@@ -211,6 +211,18 @@ pub fn load_views() -> Vec<BoxView> {
                     failure = Some(why);
                     start = crate::fleet::failed_start_step(&name);
                 }
+            } else if crate::fleet::last_failed_step(&name)
+                .is_some_and(|step| step >= crate::fleet::StartStep::Provision)
+            {
+                // **A running box whose last start or relaunch brought it up and then failed**
+                // (SKEIN-1922): up, so its state stays what its signals say, but without its kit or
+                // hooks, so those signals may be missing and the row says why beside them. Nothing
+                // else does: `hook_health` reads `never` only for a box no hook has ever reported
+                // for, and a relaunched box has its last start's logs; and its record names the
+                // kit this build would run, so its cover is not `older` either. A failure at an
+                // earlier step left whatever was running alone, and is not this box's to show.
+                failure = crate::fleet::start_failure_now(&name);
+                start = crate::fleet::failed_start_step(&name);
             }
             // The narrative signal (box-session.sh): a cheap per-box file read, no model call.
             // Headline = the blocking prompt when waiting on you, else the gist of the last
@@ -584,12 +596,13 @@ pub struct BoxView {
     pub engine_seen: String,
     /// Why the box's last start failed, with `state` `failed`: the reason `fleet::start_box` kept,
     /// which a person creating the box from the cockpit otherwise saw only in a terminal that had
-    /// already closed. `None` for every other state.
+    /// already closed. Also on a running box whose last start or relaunch brought it up and then
+    /// failed, at provisioning or after (SKEIN-1922), whatever its `state`. `None` otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure: Option<String>,
-    /// Where a start is, with `state` `starting`, or where it stopped, with `state` `failed`, and
-    /// then also what to do: see [`crate::fleet::StartView`]. `None` before a start's first step,
-    /// for a start refused before it had one, and for every other state.
+    /// Where a start is, with `state` `starting`, or where it stopped, with a `failure`, and then
+    /// also what to do: see [`crate::fleet::StartView`]. `None` before a start's first step, for a
+    /// start refused before it had one, and otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start: Option<crate::fleet::StartView>,
     /// "" | "none" | "corrupt" | "stale" | "unreadable" | "unsupported" | "newer" | "misfiled". See
@@ -1413,6 +1426,135 @@ mod tests {
             (failed.state.as_str(), failed.failure.as_deref()),
             ("failed", Some("env exited non-zero")),
             "a start that failed after the last success is hidden"
+        );
+
+        drop(pins);
+        *REPOS_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// **A relaunch whose provisioning fails is recorded, and a running box's row says so**
+    /// (SKEIN-1922). The relaunch an attach makes forgets the last failed start once the box is up
+    /// and recorded (SKEIN-1916); its provisioning comes after, and a failure there went only to the
+    /// terminal that set it off. The box ran with no kit, and nothing on its row said why.
+    ///
+    /// The provisioning is made to fail through the crossing seam, and the anchor the launcher
+    /// reports is this test's own process, so the sweep reads the box as running.
+    ///
+    /// What would make it fail: `ensure_box_session_telling` not keeping the failure (no reason on
+    /// disk), keeping it before the placement (`answered_since` hides it), or the board reading a
+    /// failure only on a box that is not running (the running row carries none).
+    #[test]
+    fn a_relaunch_whose_provisioning_fails_is_kept_and_shown_on_the_running_row() {
+        let _g = env_lock();
+        let home = tempdir();
+        let root = home.join("boxes");
+        let mut pins = env_pins();
+        pins.set("SKEIN_HOME", &home)
+            .set("SKEIN_REGISTRY", home.join("sandboxes.json"))
+            .set("SKEIN_LS_CMD", "echo '[]'")
+            .set("SKEIN_FLEET_ROOT", &root)
+            .set("SKEIN_TEST_DOCKER", "/dev/null/docker")
+            .set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
+        fs::write(home.join("sandboxes.json"), "{}").unwrap();
+        let mut config = load_config();
+        config.fleet_sandbox = "skein-fleet".into();
+        save_config(&config).unwrap();
+        *REPOS_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        crate::repos::save_repos(&[crate::repos::Repo {
+            id: "demo".into(),
+            store: home.join("store/.claude").to_string_lossy().into(),
+            ..Default::default()
+        }])
+        .unwrap();
+        let name = crate::util::Name::new("demo-task").unwrap();
+        assert!(
+            crate::repos::repo_for_box("demo-task").is_some(),
+            "the box has no repository, so the relaunch would not provision it"
+        );
+        fs::create_dir_all(root.join("demo-task")).unwrap();
+        record_place(
+            "demo-task",
+            &PlaceRecord {
+                sandbox: "skein-fleet".into(),
+                ns_pid: 4242,
+                home: "/boxes/demo-task/home".into(),
+                tree: "/boxes/demo-task/tree".into(),
+                sock: root
+                    .join("demo-task/session.sock")
+                    .to_string_lossy()
+                    .into_owned(),
+                generation: "boot-a".into(),
+                ns_start: 900,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        crate::fleet::allow_uncovered(&name, true).unwrap();
+        // Coarse file clocks: the relaunch must be visibly later than the first placement.
+        std::thread::sleep(std::time::Duration::from_millis(30));
+
+        // The new anchor is this process, on this boot, so the sweep finds it alive.
+        let pid = std::process::id();
+        let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id")
+            .unwrap()
+            .trim()
+            .to_string();
+        let started =
+            crate::place::parse_proc_starttime(&fs::read_to_string("/proc/self/stat").unwrap())
+                .unwrap();
+        let _crossing = crate::place::seam::install(Box::new(move |argv: &[String]| {
+            let all = argv.join(" ");
+            let answer = if all.contains("SKEIN_PROVISION=1") {
+                "echo 'the kit could not be installed' >&2; exit 3".to_string()
+            } else if all.contains("tree=0; sess=0") {
+                "echo 10".to_string() // a tree and no session: what sends the relaunch
+            } else if all.contains("box-session") {
+                format!("echo 'SKEIN_ANCHOR {pid}'")
+            } else if all.contains(&format!("/proc/{pid}/stat")) {
+                format!("echo 'SKEIN_BELONGS own {started}'; echo '{boot} {started}'")
+            } else {
+                String::new()
+            };
+            Some(vec![
+                "sh".into(),
+                "-c".into(),
+                format!("cat >/dev/null; {answer}"),
+            ])
+        }));
+        let err = crate::fleet::ensure_box_session(&name)
+            .expect_err("the provisioning failed, so the relaunch cannot have worked");
+        assert_eq!(
+            shared_record("demo-task").map(|r| r.ns_pid),
+            Some(pid),
+            "the relaunch did not get as far as placing the box, so this is not the provisioning \
+             failure: {err}"
+        );
+        assert_eq!(
+            crate::fleet::last_failed_step("demo-task"),
+            Some(crate::fleet::StartStep::Provision),
+            "the relaunch's provisioning failure was not kept where the board reads it: {err}"
+        );
+
+        let row = load_views()
+            .into_iter()
+            .find(|v| v.name == "demo-task")
+            .expect("the box has a row");
+        assert_ne!(
+            row.state, "failed",
+            "a box that is running reads as a failed start"
+        );
+        assert!(
+            row.failure
+                .as_deref()
+                .is_some_and(|why| why.contains("IS running")),
+            "the running box's row does not say its provisioning failed ({}): {:?}",
+            row.state,
+            row.failure
+        );
+        assert_eq!(
+            row.start.as_ref().map(|s| s.step.as_str()),
+            Some("provision"),
+            "the running box's row does not say which step failed"
         );
 
         drop(pins);

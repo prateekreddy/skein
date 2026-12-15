@@ -128,6 +128,11 @@ export function boxHeadState(box, now, { groupOf, labelOf, railDot }) {
   } else if (box && Object.hasOwn(BOX_BLOCKED, box.blocked_kind || "")) {
     lines.push(BOX_BLOCKED[box.blocked_kind]);
   }
+  // A running box whose last start or relaunch brought it up and then failed, at provisioning or
+  // after (SKEIN-1922): its state is its own, and the row's `failure` and `start` say what it is
+  // without. Only the whole box's start runs that step, so Restart is that (`boxRestartPlan`).
+  const unfinished = boxStartUnfinished(box);
+  if (unfinished) lines.push(unfinished);
   if (box && box.cover === "older" && groupOf(state) !== "stale") {
     const said = (box.stale || []).map(k => BOX_RESTART_REASONS[k]).filter(Boolean);
     const reasons = [...new Set(said.length ? said : [BOX_RESTART_REASONS.launcher])];
@@ -136,6 +141,18 @@ export function boxHeadState(box, now, { groupOf, labelOf, railDot }) {
   }
   const detail = lines.join(" ");
   return { dot, word: labelOf(state), tone: dot === "wait" || dot === "attn" ? "wait" : "", detail, step: "", todo: "" };
+}
+
+// What a box that is up says of a start that brought it up and then failed, or "" for any other
+// box (SKEIN-1922). A box that is `failed`, `starting` or not running says its start its own way.
+export function boxStartUnfinished(box) {
+  const state = (box && box.state) || "";
+  const why = String((box && box.failure) || "").trim();
+  if (!why || state === "failed" || state === "starting" || state === "stale") return "";
+  const st = box.start && typeof box.start === "object" && box.start.number > 0 ? box.start : null;
+  const where = st ? ` at step ${st.number} of ${st.of} (${st.doing || st.step})` : "";
+  return `It is running, but its last start stopped${where}, so its hooks may not report what it `
+    + `is doing: ${why}${/[.!?]$/.test(why) ? "" : "."} Restart restarts the whole box, which runs that step again.`;
 }
 
 // ---------- Files: the whole box, from its `/` ----------
@@ -491,6 +508,20 @@ export function boxRestartPlan(box, groupOf, also = []) {
   const name = box.name;
   const label = boxAgentWord(box.agent);
   const extra = (Array.isArray(also) ? also : []).map(k => BOX_RESTART_REASONS[k]).filter(Boolean);
+  if (boxStartUnfinished(box)) {
+    // Its kit is installed only as the whole box starts (SKEIN-1922), so the agent alone restarted
+    // would come back as unfinished as it went.
+    return {
+      can, whole: true, ask: true, path: "restart", body: null,
+      question: `Restart ${name}?`,
+      says: `This box's last start did not finish, and restarting ${label} alone won't finish it. `
+        + `Restarting the box stops everything running in it (${label}, its shell and anything left `
+        + "running in the background) and starts it again. Its files and conversation stay.",
+      button: "Restart box",
+      title: `Restart the whole box: its last start did not finish, and restarting ${label} alone would not finish it`,
+      doing: `Restarting ${name}…`, done: `${name} restarted.`, failed: `${name} not restarted`,
+    };
+  }
   if (box.cover === "older" || extra.length) {
     const stale = (box.stale || []).map(k => BOX_RESTART_REASONS[k]).filter(Boolean);
     const older = box.cover !== "older" ? [] : stale.length ? stale : [BOX_RESTART_REASONS.launcher];
