@@ -161,12 +161,11 @@ drift with every edit; the landmark in the third column is what to search for.
    a regular-file `sudo` to bind over (skipped otherwise, since a failed bind stops the box), the
    launcher path the request is filed through, and rustup's missing and area toolchains.
    `launcher_parts()` is the launcher and all five bodies. Every body has a test that runs what
-   the launcher writes and fails without the body: `the_shim_a_box_gets_can_actually_reach_the_queue`
-   (`tests/substrate_request.rs`) for sudo, the toolchain boxes of
+   the launcher writes and fails without the body: `a_push_or_a_sudo_inside_a_started_box_files_or_refuses_through_its_own_shims`
+   (`tests/fleet_launch/boxshims.rs`) for sudo and git, the toolchain boxes of
    `tests/fleet_launch/versions.rs` for rustup,
-   `the_gh_a_box_gets_is_the_launchers_shim_and_hands_it_the_boxs_own_token`
-   (`tests/git_write_request.rs`) for gh, that file's push tests for git, and `dockershim.rs` for
-   docker.
+   `gh_in_a_running_box_uses_the_token_placed_now` (`tests/fleet_launch/environment.rs`) for gh,
+   and `dockershim.rs` for docker.
 8. **The walls (L)**. Last and largest: the spec's mounts become a typed list of bind operations,
    rendered to bwrap arguments in the order the cover needs (ancestors before entitlements).
    Proof: the whole `tests/isolation_bwrap/` suite, unchanged, against the rendered argv.

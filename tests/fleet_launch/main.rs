@@ -93,6 +93,7 @@ fn write_remote(root: &Path) -> String {
 }
 
 mod anchor;
+mod boxshims;
 mod browsers;
 mod crosscg;
 mod dockershim;

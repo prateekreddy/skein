@@ -28,14 +28,6 @@ reason = """`fleet_serve_mounts` resolves no fleet path — it reads `skein_home
 missing = ["SKEIN_HOME"]
 reason = """Spawns `bash src/box-session.sh --request-write`, and **no shell script under `src/` reads `$SKEIN_HOME` at all** (`grep -rn 'SKEIN_HOME' src --include=*.sh` -> 0). The child resolves `${SKEIN_FLEET_ROOT:-/boxes}` and nothing else, so pinning the fleet root alone is the complete answer for it and a home pin would be a ritual. Permanent, and an argument rather than an apology: this is the callee-cannot-read-it category."""
 
-[exempt."tests/git_write_request::shim_push"]
-missing = ["SKEIN_HOME"]
-reason = """Same file and same reason as `ask_from` above."""
-
-[exempt."tests/git_write_request::the_git_shim_is_git_for_everything_that_is_not_a_push"]
-missing = ["SKEIN_HOME"]
-reason = """Same file and same reason as `ask_as` above."""
-
 [exempt."tests/harness::an_unpinned_home_is_refused_rather_than_answered"]
 missing = ["SKEIN_FLEET_ROOT"]
 reason = """**This test IS one of the two guards this gate derives its coupled set from.** It removes `$SKEIN_HOME` on purpose and asserts that `config::skein_home` panics rather than answering. Demanding a fleet-root pin from the test whose whole subject is an unpinned home would be a ritual, and pinning one would not change what it proves. Permanent — retire this entry only if the guard it tests is retired, at which point this gate has lost half its subject and refuses anyway."""
@@ -56,14 +48,6 @@ reason = """Same file and same reason as the entry above."""
 missing = ["SKEIN_HOME"]
 reason = """Same shape as `tests/git_write_request::ask_as`: it spawns `bash src/box-session.sh` with the fleet root pinned, and no shell script under `src/` reads `$SKEIN_HOME`. Permanent."""
 
-[exempt."tests/substrate_request::the_shim_a_box_gets_can_actually_reach_the_queue"]
-missing = ["SKEIN_HOME"]
-reason = """Same file and same reason as `ask_as` above."""
-
 [exempt."tests/substrate_request::a_queue_a_box_cannot_write_does_not_claim_a_request_was_filed"]
 missing = ["SKEIN_HOME"]
-reason = """Same file and same reason as `ask_as` above: it runs the sudo shim the launcher writes, a shell script that reads no `$SKEIN_HOME`, with the fleet root pinned."""
-
-[exempt."tests/substrate_request::generated_shim"]
-missing = ["SKEIN_HOME"]
-reason = """Same file and same reason as `ask_as` above: it runs the launcher's sudo block with the fleet root pinned, lifted out of `the_shim_a_box_gets_can_actually_reach_the_queue` so a second test can run the shim it writes (SKEIN-1903)."""
+reason = """Same file and same reason as `ask_as` above: it runs `--request-package`, a shell script that reads no `$SKEIN_HOME`, with the fleet root pinned."""

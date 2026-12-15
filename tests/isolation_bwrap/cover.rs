@@ -185,8 +185,11 @@ fn a_box_run_under_bwrap_can_reach_its_own_repo_and_no_one_elses() {
         "the fleet's own scripts are writable by a box, or unreachable:\n{report}"
     );
 
-    // And everything that is somebody else's.
+    // And everything that is somebody else's, or not the box's to use: its own repo's work tree,
+    // the person's checkout, which skein runs `git -C` in on the host, so a box that could write its
+    // `.git/config` would choose what the host runs (`core.fsmonitor`).
     for (path, what) in [
+        (fleet.repos.join("web/work"), "its own repo's work tree"),
         (fleet.repos.join("other/store/data"), "another repo's store"),
         (
             fleet.elsewhere.join("store/.claude"),
@@ -459,6 +462,68 @@ fn the_cover_a_spec_names_is_the_cover_bwrap_builds() {
             "a {born:?} box's spec says `{}`, and bwrap built something else \
              (other repo's store, an unchosen mount, the fleet's private token):\n{report}",
             exposure.spelled()
+        );
+    }
+}
+
+/// **A manifest that names the box's own two directories, and an ancestor of both, still leaves the
+/// box its own** (SKEIN-219).
+///
+/// The sandbox can hand skein any mount, including the fleet root, the box-state parent, or a
+/// directory holding both. A tmpfs over one of those written after the box's own root and state are
+/// bound back would throw them away, and a box would come up with no checkout and no state; a mount
+/// skipped because it holds them would leave the rest of it readable. Order is what makes both hold:
+/// every mount is covered before the box's own are bound back through it.
+///
+/// **What would make it fail**: the manifest covered after the entitlements are bound (the box
+/// loses its checkout, state and token), or a mount that contains them skipped (the other box's
+/// checkout and state come back).
+#[test]
+fn a_manifest_naming_the_boxs_own_directories_and_their_ancestor_does_not_uncover_the_box() {
+    if !bwrap_works() {
+        return skip(
+            "bwrap cannot create a user namespace here, so the cover's order was NOT exercised \
+             against a real namespace on this machine",
+        );
+    }
+    let mut fleet = Fleet::make("order");
+    fleet.also_mounted = vec![
+        fleet.fleet_root.clone(),
+        fleet.state_parent.clone(),
+        fleet.dir.to_path_buf(),
+    ];
+    let report = fleet.seen_by_box(Born::Covered);
+    for (path, want, what) in [
+        (
+            fleet.fleet_root.join("web-main"),
+            "write",
+            "its own checkout",
+        ),
+        (fleet.state_parent.join("web-main"), "see", "its own state"),
+        (
+            fleet.state_parent.join("web-main/git-tokens/owner%2Frepo"),
+            "see",
+            "the git token the host placed for it",
+        ),
+        (fleet.store(), "write", "its own store"),
+    ] {
+        assert_eq!(
+            verdict(&report, &path),
+            want,
+            "a manifest naming the box's own directories took {what} away:\n{report}"
+        );
+    }
+    for (path, what) in [
+        (
+            fleet.fleet_root.join("other-main"),
+            "another box's checkout",
+        ),
+        (fleet.state_parent.join("other-main"), "another box's state"),
+        (fleet.repos.join("other/store/data"), "another repo's store"),
+    ] {
+        assert!(
+            matches!(verdict(&report, &path), "gone" | "empty"),
+            "{what} is reachable once the manifest names an ancestor of it:\n{report}"
         );
     }
 }
