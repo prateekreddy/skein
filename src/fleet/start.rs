@@ -2752,7 +2752,9 @@ mod tests {
         // nothing about them ignores a variable, where it would have read an argument as part of
         // the agent's command line.
         assert!(
-            script.starts_with("SKEIN_FLEET_LIMITS="),
+            script
+                .find("SKEIN_FLEET_LIMITS=")
+                .is_some_and(|at| at < script.find("box-session.sh").unwrap_or(0)),
             "the ceilings must not be positional: {script}"
         );
         assert!(script.contains(&format!(
@@ -3442,7 +3444,7 @@ mod tests {
             "claude",
         );
         assert!(
-            !script.contains("SKEIN_BOX_KINDS"),
+            !script.contains("SKEIN_BOX_KINDS="),
             "a box whose kinds cannot be told is given some anyway: {script}"
         );
     }

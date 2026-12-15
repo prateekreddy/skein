@@ -191,9 +191,9 @@ launcher_revision="@SKEIN_LAUNCHER_REVISION@"
 # stderr; the box still starts, uncapped, and records `uncapped no-cgroup-root`. Falling back to the
 # real mount would make a caller that forgot to say indistinguishable from one that meant it.
 #
-# Read here, before the environment filter further down removes the name, into a variable that is
-# not exported, so no box sees it.
+# Read here into a variable that is not exported, and unset, so no box sees it.
 cgroup_mount="${SKEIN_CGROUP_ROOT-}"
+unset SKEIN_CGROUP_ROOT
 
 # The ceilings on everything that is not one box — and the ones that actually keep the sandbox
 # answering, because a per-box ceiling cannot bound a sum and does not reach inside Docker.
@@ -898,129 +898,17 @@ fi
 
 # --- What a box inherits from whoever started it (SKEIN-972) --------------------------------------
 #
-# This is the ONE list of environment variables a box's session receives from the process that ran
-# this launcher, and every name on it carries its reason. Everything else is removed here, before
-# the launcher reads anything, so no later line can depend on a variable a box does not get.
+# Decided before this file runs. skein removes every inherited variable that is not on the box's
+# list in front of this launcher: `place::INHERITED_ENV` in src/place/crossing.rs, which gives each
+# name its reason, less `place::VISITING_REMOVES` for a visiting box (`BoxSpec::render`, SKEIN-1518).
+# A crossing keeps the same list. So everything read from the environment below is on that list or
+# was set by skein on this launcher's own command line.
 #
-# Why a list and not the whole environment. The launcher is run by `skein-server`, which the
-# fleet's doorway execs, and a box used to inherit that whole environment. So every variable the
-# cockpit was started with was part of every box's contract without anybody deciding it was:
-# `SKEIN_HOME` (the cockpit's home, a host path), and `SKEIN_LISTEN_INHERITED_ONLY`, which the
-# doorway sets for the cockpit alone and which `apiauth` gives a meaning (SKEIN-962). A deny-list
-# would name the two that were noticed and pass the next one; this names what a box needs.
-#
-# Unaffected by this, on purpose (the owner's decision on SKEIN-972): the box's identity, which skein
-# sets on this launcher's command line (`BoxSpec::identity_env`); what the launcher EXPORTS after
-# this point (PATH, SKEIN_GIT_TOKENS, NO_PROXY and the rest); and whatever the box's own login
-# profile sets inside the namespace.
-#
-# Measured, not guessed. The sandbox half is the names in the fleet's own environment on
-# 2026-09-23 — `tmux -S <fleet root>/.skein/private/server.tmux show-environment -g | cut -d= -f1`,
-# the session the cockpit runs in — kept where something in a box uses them. The skein half is
-# every variable this file and the scripts a box runs (`src/probe/`, `src/kit/`,
-# `src/git-credential-skein.sh`) read from their environment. Deliberately NOT here, though that
-# environment has them: SKEIN_HOME, SKEIN_LISTEN_INHERITED_ONLY and SKEIN_IN_FLEET (the cockpit's;
-# nothing in a box reads them); WORKSPACE_DIR (the sandbox's workspace, which is the cockpit's home;
-# nothing in a box reads it); WAYLAND_DISPLAY (its socket is under the `/run` cover, so a box cannot
-# reach it); PWD, OLDPWD, SHLVL and `_` (the shell's own, remade by the shell the box starts); and
-# TMUX and TMUX_TMPDIR (the outer session's, which would point the box's tmux at the wrong server).
-#
-# `tests/fleet_launch/environment.rs::a_box_session_inherits_only_its_allow_list` starts a real box
-# with a canary in the environment and reads the environment back from inside it.
-#
-# A CROSSING into a box keeps this same list (SKEIN-1085): `place::inherited_env` in
-# `src/place/crossing.rs` reads it out of this file's text, so it is one list rather than two. Keep
-# the shape the parse expects: the line `inherited_env=(`, names and `#` comments, then a line of
-# just `)`. `place::crossing::tests::the_crossing_list_is_the_launchers_list` fails if the two
-# readings differ.
-inherited_env=(
-  # The sandbox user's home and search path. The launcher needs HOME to know what to bind the box's
-  # private home over, and replaces PATH with a fixed one before it runs anything (see the top).
-  HOME PATH
-  # skein -> launcher: set by `fleet::session_script` on this launcher's own command line, in the
-  # environment rather than as positionals so an older launcher ignores them. The launcher unsets
-  # the ones a box has no use for as it reads them.
-  SKEIN_FLEET_LIMITS SKEIN_FLEET_GUARANTEES SKEIN_BOX_REPO SKEIN_BOX_PRIVILEGED
-  SKEIN_FLEET_MOUNTS SKEIN_BOX_STORE SKEIN_FLEET_NAME
-  # The master copy of a repo that lives only on this machine, for its own boxes (SKEIN-1660).
-  SKEIN_BOX_MASTER
-  SKEIN_BOX_TELEMETRY SKEIN_BOX_VERSIONS SKEIN_BOX_KINDS
-  # The sentence this box says at start when it is not covered, decided by skein (`BoxSpec::notice`,
-  # src/fleet/spec.rs) and put in front of whoever started it there; here it is printed into the
-  # box's own pane and onto stderr, which a failed start turns into its error.
-  SKEIN_BOX_NOTICE
-  # A visiting box, and its tools area by name (SKEIN-1742, `repos::visiting`): see `visiting`.
-  SKEIN_BOX_VISITING SKEIN_BOX_TOOLS
-  # Where the agent CLIs' npm prefix is, for the fleet tests, which cannot write the real one.
-  # Unset in production, where it is /usr/local/share/npm-global (SKEIN-1372).
-  SKEIN_NPM_PREFIX
-  # Where the fleet's own files are. Unset in production (it defaults to /boxes); a test fixture
-  # sets it, and then the probes and the request helpers inside its boxes must resolve the
-  # fixture's launcher and queues rather than the live fleet's.
-  SKEIN_FLEET_ROOT
-  # The runtime directory under a name a test can point elsewhere. Unset in production.
-  SKEIN_RUNTIME_DIR
-  # The sandbox's egress: every request a box makes goes out through the sandbox proxy, and these
-  # are how each toolchain is told where it is. Without them a box has no network. The scoped block
-  # further down adds the GitHub hosts to NO_PROXY.
-  HTTP_PROXY HTTPS_PROXY http_proxy https_proxy NO_PROXY no_proxy NODE_USE_ENV_PROXY JAVA_TOOL_OPTIONS
-  # The CA the proxy signs with, so TLS through it verifies: OpenSSL/curl, Python requests, Node.
-  SSL_CERT_FILE REQUESTS_CA_BUNDLE NODE_EXTRA_CA_CERTS PROXY_CA_CERT_B64
-  # The sandbox's credential proxy: placeholder keys the proxy swaps for the real one, and the mode
-  # it runs each provider in. The runtimes a box starts authenticate through these; the launcher
-  # drops ANTHROPIC_API_KEY further down in every box when it holds the placeholder (SKEIN-1813).
-  ANTHROPIC_API_KEY OPENAI_API_KEY GOOGLE_API_KEY MISTRAL_API_KEY NEBIUS_API_KEY OPENROUTER_API_KEY
-  XAI_API_KEY SBX_CRED_ANTHROPIC_MODE SBX_CRED_OPENAI_MODE SBX_CRED_GOOGLE_MODE SBX_CRED_MISTRAL_MODE
-  SBX_CRED_NEBIUS_MODE SBX_CRED_OPENROUTER_MODE SBX_CRED_XAI_MODE
-  # The sandbox's `github` secret. Every box has it removed in the GitHub block further down
-  # (SKEIN-1643), and reads its own-repo token from a file on every call instead.
-  GH_TOKEN
-  # The sandbox's MCP gateway, which the runtimes' MCP servers are reached through.
-  MCP_GATEWAY_URL MCP_SENTINEL_TOKEN_NAME
-  # The forwarded ssh-agent and its gateway. Every box has a file bound over the socket in the
-  # GitHub block further down (SKEIN-1643); the gateway stays reachable from every box by owner
-  # decision (SKEIN-929, docs/threat-model.md).
-  SSH_AUTH_SOCK SSH_AUTH_SOCK_GATEWAY
-  # Which sandbox this is. Not SANDBOX_VM_ID: a box's is its own name, which skein sets beside
-  # SKEIN_BOX (`BoxSpec::identity_env`).
-  SANDBOX_ID SANDBOX_NAME
-  # The sandbox's layout: npm's global prefix (where the agent CLI is installed, second on every
-  # box's PATH) and the per-user runtime directory the peer network's sockets live in.
-  #
-  # NOT `BASH_ENV`, and not `ENV`, which were here as "the file every non-interactive bash
-  # sources" (SKEIN-1491). In this sandbox that file is `/etc/sandbox-persistent.sh`, owned by the
-  # uid every box runs as, so a box that inherited the name ran whatever any other box had written
-  # there, in every `bash -c` it started. The file itself is covered further down, at
-  # `shell_env_file`, because the sandbox's `/etc/profile.d` names it again for every login shell.
-  NPM_CONFIG_PREFIX XDG_RUNTIME_DIR
-)
 # The sandbox's persistent-environment file, under a name a test can point elsewhere (it must not
-# write the real one). Read here, before the filter below removes the name, into a variable that is
-# not exported, so no box sees the seam. Unset in production. The cover is at `shell_env_file`
-# further down.
+# write the real one). Read into a variable that is not exported, and unset, so no box sees the
+# seam. Unset in production. The cover is at `shell_env_file` further down.
 shell_env_file="${SKEIN_SHELL_ENV_FILE:-/etc/sandbox-persistent.sh}"
-# First the names bash cannot hold as variables, because `unset` cannot reach them: an entry whose
-# name is not an identifier — `CARGO_BIN_EXE_skein-server`, or an exported function's
-# `BASH_FUNC_<name>%%` — is passed through to every child untouched. None of them can be on the list,
-# so this launcher starts itself again without them; `env -u` takes a name, never a value, so no
-# value reaches an argv. The second run finds none and goes on.
-odd_env=()
-while IFS= read -r -d '' entry; do
-  name="${entry%%=*}"
-  [[ "$name" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || odd_env+=(-u "$name")
-done </proc/$$/environ
-[ "${#odd_env[@]}" -eq 0 ] || exec env "${odd_env[@]}" "$BASH" "$0" "$@"
-# And the box's identity, which skein decided and set on this launcher's command line
-# (`BoxSpec::identity_env`). Not on the list above, because a crossing does not inherit it: it is
-# set past the hop from the placement, or taken from the session (`place::crossing`).
-for name in $(compgen -e); do
-  keep=0
-  for want in "${inherited_env[@]}" SKEIN_BOX SANDBOX_VM_ID SKEIN_STATE SKEIN_IN_BOX CLAUDE_CODE_TMPDIR; do
-    [ "$name" = "$want" ] && { keep=1; break; }
-  done
-  [ "$keep" = 1 ] || unset -v "$name" 2>/dev/null || true
-done
-unset entry name want keep odd_env inherited_env
+unset SKEIN_SHELL_ENV_FILE
 
 
 box="${1:?usage: box-session.sh <box> <root> <pidfile> <session> <state> <cmd…>}"
@@ -1052,7 +940,8 @@ unset SKEIN_FLEET_LIMITS
 # code, and given nothing of this machine's but its namespace, its cgroup, its own tools area and the
 # sandbox's network (it may fetch crates and packages, as any box can). So no agent login (the seed
 # of `oauthAccount` and the credential loop below skip it), none of the credential proxy's
-# placeholder keys, no MCP gateway, no SSH agent or its gateway, no GitHub secret, no peer network
+# placeholder keys, no MCP gateway, no SSH agent or its gateway and no GitHub secret (skein never
+# lets those names in: `place::VISITING_REMOVES`), no peer network
 # (neither half of it, below) and no Docker socket (an empty file over it, beside the `/run` cover):
 # the owner's answer to question 5, which made "no Docker" an agreed exception to "Docker stays on
 # for every box". Its empty store already leaves it no store, no `~/shared` and no repo cache. It is
@@ -1063,13 +952,6 @@ visiting=""
 unset SKEIN_BOX_VISITING
 if [ -n "${visiting-}" ]; then
   SKEIN_BOX_PRIVILEGED=0
-  # One name list per line, never continued: `place::crossing` reads these unsets out of this text,
-  # so a crossing into the box takes them from its session (and so carries none of them) too.
-  unset ANTHROPIC_API_KEY OPENAI_API_KEY GOOGLE_API_KEY MISTRAL_API_KEY NEBIUS_API_KEY
-  unset OPENROUTER_API_KEY XAI_API_KEY GH_TOKEN SSH_AUTH_SOCK SSH_AUTH_SOCK_GATEWAY
-  unset SBX_CRED_ANTHROPIC_MODE SBX_CRED_OPENAI_MODE SBX_CRED_GOOGLE_MODE SBX_CRED_MISTRAL_MODE
-  unset SBX_CRED_NEBIUS_MODE SBX_CRED_OPENROUTER_MODE SBX_CRED_XAI_MODE
-  unset MCP_GATEWAY_URL MCP_SENTINEL_TOKEN_NAME
 fi
 [ "$#" -gt 0 ] || { echo "skein: no command to run" >&2; exit 2; }
 
@@ -2406,10 +2288,10 @@ printf "SKEIN_LIMITS %s\n" "$limits_state"
 # No box is handed the sandbox's placeholder Anthropic key (SKEIN-1813).
 #
 # sbx puts `ANTHROPIC_API_KEY=proxy-managed` in the environment of every non-agent image, for its
-# credential proxy to swap a real key into, and `inherited_env` above lets the name through. With
-# no such key given to the proxy the placeholder is simply an invalid key, and the runtimes prefer
-# an API key over a stored login, so an agent failed with "Invalid API key" while a good login sat
-# unused beside it. Measured both ways in a real box: with the variable set, `claude -p` fails;
+# credential proxy to swap a real key into, and the box's list (`place::INHERITED_ENV`) lets the
+# name through. With no such key given to the proxy the placeholder is simply an invalid key, and
+# the runtimes prefer an API key over a stored login, so an agent failed with "Invalid API key"
+# while a good login sat unused beside it. Measured both ways in a real box: with the variable set, `claude -p` fails;
 # with it unset, the same box answers.
 #
 # This used to be asked only when the box had a login at this moment. The box's tmux server keeps
@@ -3033,8 +2915,8 @@ unset runtime_dir peer_socks
 # So a box gets an EMPTY, READ-ONLY file there instead of the sandbox's. Empty and not the
 # sandbox's own copy read-only, for two reasons. A box started before this cover existed could
 # write the real file, and what it wrote is still in it. And a box is given the sandbox's
-# environment by `inherited_env` above, a list of names, and this file would be a second way in
-# that the list does not govern. Measured in this sandbox on 2026-11-17: the file is 0 bytes, so
+# environment by its list (`place::INHERITED_ENV`), a list of names, and this file would be a
+# second way in that the list does not govern. Measured in this sandbox on 2026-11-17: the file is 0 bytes, so
 # nothing a box has today comes from it.
 #
 # `--ro-bind-data` copies what the descriptor holds, which is nothing, into a file bwrap keeps

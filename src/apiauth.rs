@@ -83,8 +83,7 @@ pub fn switch_set() -> bool {
 /// session inherited the cockpit's whole environment: `env | grep SKEIN_LISTEN` in a box answered
 /// `SKEIN_LISTEN_INHERITED_ONLY=1`, so a `skein-server` started *inside a box* with the switch set
 /// was refused too — by a leak rather than by a decision. A box session now inherits only the
-/// launcher's allow-list (`inherited_env` in `src/box-session.sh`, SKEIN-972), and this variable is
-/// not on it. A box started before that still carries it until it restarts, which is why
+/// box's allow-list (`place::INHERITED_ENV`, SKEIN-972), and this variable is not on it. A box started before that still carries it until it restarts, which is why
 /// `tests/ui/harness/server.mjs` still strips it. The in-box half of the refusal is kept, on purpose
 /// now, by [`inside_a_box`] (SKEIN-1086).
 ///

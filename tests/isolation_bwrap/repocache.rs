@@ -176,7 +176,7 @@ fn in_repo_box_of_kinds(
         "repo_tools=\"$1\"\nrepo_kinds=\"$3\"\ntree={tree}\n{path}\nexport PATH=\"$box_path\"\n\
          {clear}\n{exports}\n{probe}",
         // The test's own process may run in a box whose session set these, and the launcher's
-        // `inherited_env` lets none of them through to a real box, so neither does this one.
+        // `place::INHERITED_ENV` lets none of them through to a real box, so neither does this one.
         clear = "unset CARGO_HOME CARGO_INSTALL_ROOT RUSTC_WRAPPER SCCACHE_DIR SCCACHE_SERVER_UDS \
                  SCCACHE_CACHE_SIZE npm_config_cache npm_config_store_dir pnpm_config_store_dir \
                  PIP_CACHE_DIR UV_CACHE_DIR UV_LINK_MODE GOPATH GOBIN",

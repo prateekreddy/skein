@@ -8,7 +8,8 @@ use super::*;
 ///
 /// The cockpit starts every box, so whatever the cockpit was started with used to be in every box:
 /// `SKEIN_HOME`, and `SKEIN_LISTEN_INHERITED_ONLY`, which the doorway sets for the cockpit alone.
-/// `src/box-session.sh` now keeps only the names on `inherited_env`, each with its reason.
+/// skein now removes everything not on `place::INHERITED_ENV`, each name with its reason, in front
+/// of the launcher (`BoxSpec::render`).
 ///
 /// Driven through the real mechanism: this process's environment stands for the cockpit's, because
 /// `Place::exec` spawns the launcher exactly as `skein-server` does, and the answer is read from a
@@ -21,11 +22,11 @@ use super::*;
 ///   * the cockpit's three: deleting the filter.
 ///   * `FOREIGN_TEST_LEAK_CANARY`: a filter that unsets only `SKEIN_*` names, which passes every
 ///     other canary here because they all carry that prefix.
-///   * the exported function: deleting the launcher's `exec env -u …` that drops names bash cannot
-///     unset.
+///   * the exported function: dropping the `env "${skein_odd[@]}"` in front of the launcher
+///     (`BoxSpec::render`), which removes the names bash cannot unset.
 ///   * `SANDBOX_NAME`: a filter that removes everything, which would also take the proxy and the
 ///     credential placeholders every box needs.
-///   * `SKEIN_BOX`: running the filter after the launcher's own exports rather than before them.
+///   * `SKEIN_BOX`: running the filter after the spec's identity is set rather than before it.
 ///   * `SKEIN_IN_BOX`: `BoxSpec::identity_env` no longer setting `SKEIN_IN_BOX=1` (SKEIN-1086).
 ///
 /// Only names and two chosen values leave the box: the fixture is kept when a test fails, and the
@@ -231,7 +232,7 @@ fn a_box_session_inherits_only_its_allow_list() {
 /// one folder both can reach. The hostname is not changed, and is the same in both, so the
 /// fallback cannot be what splits them.
 ///
-/// What would make it fail: putting `SANDBOX_VM_ID` back on the launcher's `inherited_env` and
+/// What would make it fail: putting `SANDBOX_VM_ID` back on `place::INHERITED_ENV` and
 /// dropping it from `BoxSpec::identity_env`, which passes the sandbox's value through and leaves
 /// one shard named after the sandbox with both sessions in it; or dropping it from the spec alone,
 /// which leaves the sandbox's value off the list and every box falling back to the one hostname.
@@ -1373,8 +1374,8 @@ fn session_and_crossing_report_state_and_scratch(
 ///   * the session's: the launcher no longer exporting the state directory it was handed. It is
 ///     the baseline the crossing is held to.
 ///   * the crossing's value: dropping `SKEIN_STATE` from the session block's export, which is the
-///     bug (the crossing then reports `none`); or putting it on `inherited_env` instead, the
-///     obvious other way to carry it, which hands the crossing this process's
+///     bug (the crossing then reports `none`); or putting it on `place::INHERITED_ENV` instead,
+///     the obvious other way to carry it, which hands the crossing this process's
 ///     `skein-test-server-state`.
 ///   * the crossing's directory: a value that names nothing from inside the box.
 #[test]
@@ -1418,8 +1419,8 @@ fn a_crossing_into_a_box_has_its_sessions_state_directory() {
 ///   * the session's: the spec no longer joining `MODEL_SCRATCH` to the box's home, or `render`
 ///     no longer handing the launcher what it joined (`BoxSpec::identity_env`).
 ///   * the crossing's: dropping `CLAUDE_CODE_TMPDIR` from the session block's export, which is the
-///     bug (the crossing then reports `none`); or putting it on `inherited_env`, which hands the
-///     crossing this process's `skein-test-server-scratch`.
+///     bug (the crossing then reports `none`); or putting it on `place::INHERITED_ENV`, which hands
+///     the crossing this process's `skein-test-server-scratch`.
 #[test]
 fn a_crossing_into_a_box_keeps_model_scratch_where_its_session_does() {
     let _env = env_lock();
@@ -1456,8 +1457,8 @@ fn a_crossing_into_a_box_keeps_model_scratch_where_its_session_does() {
 ///   * the session's: the launcher exporting a scratch path skein did not hand it.
 ///   * the crossing's: the session block's export giving the name a value (`export
 ///     CLAUDE_CODE_TMPDIR="$CLAUDE_CODE_TMPDIR"` puts an empty one in the anchor's environment, and
-///     the crossing reports that and not `none`); or the name on `inherited_env`, which hands the
-///     crossing this process's `skein-test-server-scratch`.
+///     the crossing reports that and not `none`); or the name on `place::INHERITED_ENV`, which
+///     hands the crossing this process's `skein-test-server-scratch`.
 #[test]
 fn a_crossing_into_a_box_with_no_model_scratch_set_has_none() {
     let _env = env_lock();
@@ -2430,7 +2431,7 @@ fn a_crossing_into_a_box_uses_its_repos_download_cache() {
 ///
 /// What would make it fail: a crossing that keeps the cache names from skein-server's environment
 /// (on `keep_only_listed`'s list) rather than taking them from the session, which carries
-/// `skein-test-server-cargo`; and the cache names put on the launcher's `inherited_env`, the
+/// `skein-test-server-cargo`; and the cache names put on `place::INHERITED_ENV`, the
 /// obvious way to carry them, which hands the session and every crossing skein-server's own
 /// caches. Each was run and failed this test. (Dropping the launcher's link check fails it too:
 /// the box is then given the area through the link, and its names point into `elsewhere`.)
@@ -2448,8 +2449,8 @@ fn a_crossing_into_a_box_with_no_repo_cache_carries_none_of_its_names() {
     for name in skein::place::session_cache_names() {
         let key = format!("var {name}");
         if name == "NPM_CONFIG_PREFIX" {
-            // The sandbox's own, which every box inherits (`inherited_env`) and a box with no area
-            // keeps: the prefix the agent CLIs are in. Never one in an area.
+            // The sandbox's own, which every box inherits (`place::INHERITED_ENV`) and a box with
+            // no area keeps: the prefix the agent CLIs are in. Never one in an area.
             let (session, crossed) = (field_of(&got.session, &key), field_of(&got.crossed, &key));
             assert!(
                 session == crossed && !session.contains("/.repo-tools"),

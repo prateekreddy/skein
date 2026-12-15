@@ -16,6 +16,7 @@
 //! and what bwrap builds cannot drift apart without `tests/isolation_bwrap/cover.rs` seeing it.
 
 use super::*;
+use crate::place::{INHERITED_ENV, VISITING_REMOVES};
 
 /// Everything one box's start is given, decided before the launcher runs.
 ///
@@ -62,6 +63,19 @@ pub struct BoxSpec {
     /// [`MODEL_SCRATCH`], or empty when there is no `HOME` to join it to. See
     /// [`BoxSpec::identity_env`].
     pub model_scratch: String,
+    /// The names this box inherits from the environment of whatever starts it ([`inherits`]);
+    /// everything else is removed in front of the launcher. Empty, as in `Default`, inherits
+    /// nothing.
+    pub inherits: Vec<&'static str>,
+}
+
+/// The names a box inherits: [`INHERITED_ENV`], less [`VISITING_REMOVES`] for a visiting box.
+pub fn inherits(visiting: bool) -> Vec<&'static str> {
+    INHERITED_ENV
+        .iter()
+        .copied()
+        .filter(|n| !(visiting && VISITING_REMOVES.contains(n)))
+        .collect()
 }
 
 /// What a box was born as, which the placement record keeps and "restart to apply" compares
@@ -78,6 +92,7 @@ impl BoxSpec {
     /// box's cover goes to `tell`.
     pub fn for_box(name: &Name, tell: &mut dyn FnMut(&str)) -> BoxSpec {
         let visiting = crate::repos::visiting::for_box(name);
+        let inherits = inherits(visiting.is_some());
         BoxSpec {
             // The launcher's own rule, made here: a visiting box is never the workshop box.
             privileged: visiting.is_none() && box_is_privileged(name),
@@ -99,6 +114,7 @@ impl BoxSpec {
             guarantees: fleet_guarantees(),
             cgroup_root: crate::util::cgroup_root(),
             model_scratch: scratch_under(std::env::var("HOME").ok().as_deref()),
+            inherits,
         }
     }
 
@@ -195,6 +211,13 @@ impl BoxSpec {
     /// Everything but the six positionals rides in the environment, because a sandbox keeps
     /// whichever copy of the launcher was installed when it was built, and an argument it did not
     /// expect would be read as part of the agent command; an old launcher ignores a variable.
+    ///
+    /// **What the box inherits is decided first** (slice 3): the shell in front of the launcher
+    /// removes every exported name not on [`BoxSpec::inherits`] (`place::keep_only`, the filter a
+    /// crossing runs too), and `env -u` drops the names bash cannot hold. Then skein's own values
+    /// for the launcher and the box's identity are set on the `env` that runs it, after the filter,
+    /// so nothing the caller's environment holds under those names can reach the box. It is the
+    /// shape of `env -i` with the list kept, without a kept value ever reaching an argv.
     pub fn render(&self, name: &Name, session: &str, agent_command: &str) -> String {
         let flag = |on: bool| sh_quote(if on { "1" } else { "0" });
         let kinds_env = match &self.kinds {
@@ -202,29 +225,22 @@ impl BoxSpec {
             None => String::new(),
         };
         format!(
-            "SKEIN_FLEET_LIMITS={fleet_q} SKEIN_FLEET_GUARANTEES={guard_q} \
+            "{filter}SKEIN_FLEET_LIMITS={fleet_q} SKEIN_FLEET_GUARANTEES={guard_q} \
              SKEIN_CGROUP_ROOT={cgroup_q} SKEIN_BOX_REPO={repo_q} \
              SKEIN_BOX_PRIVILEGED={priv_q} \
              SKEIN_FLEET_MOUNTS={mounts_q} SKEIN_BOX_STORE={store_q} SKEIN_BOX_MASTER={master_q} \
              SKEIN_BOX_TELEMETRY={telemetry_q} SKEIN_BOX_NOTICE={notice_q} \
              SKEIN_FLEET_NAME={fleetname_q} SKEIN_BOX_VERSIONS={versions_q} {kinds_env}\
              SKEIN_BOX_VISITING={visiting_q} SKEIN_BOX_TOOLS={tools_q} {identity}\
-             {launcher} {name_q} {root_q} {pid_q} {session_q} {state_q} {limits_q} bash -lc {cmd_q}",
+             env \"${{skein_odd[@]}}\" {launcher} {name_q} {root_q} {pid_q} {session_q} {state_q} {limits_q} bash -lc {cmd_q}",
             launcher = sh_quote(&box_session_path()),
             cgroup_q = sh_quote(&self.cgroup_root),
-            identity = {
-                let mut words = self
-                    .identity_env(name)
-                    .iter()
-                    .map(|(k, v)| format!("{k}={} ", sh_quote(v)))
-                    .collect::<String>();
-                // No scratch decided means none at all, not whatever the caller's environment
-                // holds: the launcher's filter keeps the name for the spec's value.
-                if self.model_scratch.is_empty() {
-                    words.push_str("env -u CLAUDE_CODE_TMPDIR ");
-                }
-                words
-            },
+            filter = crate::place::keep_only(&self.inherits),
+            identity = self
+                .identity_env(name)
+                .iter()
+                .map(|(k, v)| format!("{k}={} ", sh_quote(v)))
+                .collect::<String>(),
             mounts_q = sh_quote(&self.mounts),
             store_q = sh_quote(&self.store),
             master_q = sh_quote(&self.master),
@@ -385,5 +401,133 @@ mod tests {
                 "the rendered start does not hand the launcher {k}: {start}"
             );
         }
+    }
+
+    /// **A visiting box inherits the list less its removals, and every other box the whole list**
+    /// (slice 3, SKEIN-1742). What would make it fail: a visiting box handed a credential name,
+    /// or its list cut so far that it loses its network (the proxy) or its home.
+    #[test]
+    fn a_visiting_box_inherits_the_list_less_its_removals() {
+        assert_eq!(inherits(false), INHERITED_ENV);
+        let visiting = inherits(true);
+        for gone in VISITING_REMOVES {
+            assert!(
+                INHERITED_ENV.contains(gone),
+                "{gone} is not on the list to remove"
+            );
+            assert!(!visiting.contains(gone), "a visiting box inherits {gone}");
+        }
+        for kept in [
+            "HOME",
+            "PATH",
+            "HTTPS_PROXY",
+            "SSL_CERT_FILE",
+            "SKEIN_BOX_VISITING",
+        ] {
+            assert!(
+                visiting.contains(&kept),
+                "a visiting box does not inherit {kept}"
+            );
+        }
+    }
+
+    /// **The rendered start hands the launcher only what the spec lets it inherit, and the spec's
+    /// own values over whatever the caller held** (slice 3). Run for real: the rendered command
+    /// under `bash -c`, as `Place::exec` runs it, with a stand-in launcher that writes out its
+    /// environment, from a caller environment that stands for skein-server's.
+    ///
+    /// What would make it fail: dropping the filter from `render` (the canary arrives); a filter
+    /// that keeps the identity names from the caller (its forged `SKEIN_BOX` and its
+    /// `CLAUDE_CODE_TMPDIR` arrive); dropping `env "${skein_odd[@]}"` (the name bash cannot unset
+    /// arrives); the visiting removals not applied (`GH_TOKEN` reaches a visiting launcher); or
+    /// a filter that removes what is on the list (`SANDBOX_NAME` is gone).
+    #[test]
+    fn the_rendered_start_hands_the_launcher_only_the_specs_environment() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &home)
+            .set("SKEIN_FLEET_ROOT", home.join("fleet"));
+        let launcher = home.join("fleet/.skein/box-session.sh");
+        std::fs::create_dir_all(launcher.parent().unwrap()).unwrap();
+        let seen = home.join("seen");
+        std::fs::write(
+            &launcher,
+            format!(
+                "#!/bin/bash\nenv -0 > {}\n",
+                sh_quote(&seen.to_string_lossy())
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(
+            &launcher,
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .unwrap();
+        let name = Name::new("web-main").unwrap();
+        let run = |visiting: bool| -> Vec<(String, String)> {
+            let spec = BoxSpec {
+                visiting,
+                state: "/boxes/.skein/state/web-main".into(),
+                inherits: inherits(visiting),
+                ..BoxSpec::default()
+            };
+            let _ = std::fs::remove_file(&seen);
+            let ran = std::process::Command::new("bash")
+                .arg("-c")
+                .arg(spec.render(&name, "skein-shell", "exec bash -l"))
+                .env_clear()
+                .env("PATH", crate::place::FLEET_PATH)
+                .env("HOME", "/home/agent")
+                .env("SANDBOX_NAME", "skein-test-allowed")
+                .env("GH_TOKEN", "skein-test-token")
+                .env("SKEIN_TEST_LEAK_CANARY", "1")
+                .env("SKEIN_BOX", "forged")
+                .env("CLAUDE_CODE_TMPDIR", "skein-test-server-scratch")
+                .env("BASH_FUNC_skein_leak%%", "() {  echo leaked\n}")
+                .env("SKEIN_TEST_ODD-NAME", "1")
+                .status()
+                .unwrap();
+            assert!(ran.success(), "the rendered start did not run");
+            std::fs::read(&seen)
+                .expect("the stand-in launcher ran")
+                .split(|b| *b == 0)
+                .filter(|e| !e.is_empty())
+                .map(|e| {
+                    let e = String::from_utf8_lossy(e);
+                    let (k, v) = e.split_once('=').unwrap_or((&e, ""));
+                    (k.to_string(), v.to_string())
+                })
+                .collect()
+        };
+        let value = |env: &[(String, String)], key: &str| {
+            env.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())
+        };
+        let own = run(false);
+        assert_eq!(
+            value(&own, "SANDBOX_NAME").as_deref(),
+            Some("skein-test-allowed")
+        );
+        assert_eq!(value(&own, "GH_TOKEN").as_deref(), Some("skein-test-token"));
+        assert_eq!(value(&own, "SKEIN_BOX").as_deref(), Some("web-main"));
+        assert_eq!(value(&own, "SKEIN_IN_BOX").as_deref(), Some("1"));
+        for gone in [
+            "SKEIN_TEST_LEAK_CANARY",
+            "CLAUDE_CODE_TMPDIR",
+            "BASH_FUNC_skein_leak%%",
+            "SKEIN_TEST_ODD-NAME",
+        ] {
+            assert_eq!(
+                value(&own, gone),
+                None,
+                "{gone} reached the launcher: {own:?}"
+            );
+        }
+        let visiting = run(true);
+        assert_eq!(value(&visiting, "GH_TOKEN"), None, "{visiting:?}");
+        assert_eq!(
+            value(&visiting, "SANDBOX_NAME").as_deref(),
+            Some("skein-test-allowed")
+        );
     }
 }
