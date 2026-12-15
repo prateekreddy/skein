@@ -2956,8 +2956,9 @@ unset SKEIN_BOX_NOTICE
 # skein rolled out, at the path its PATH already names, and a rollout changes nothing under a running
 # box: it changes what the NEXT start binds, and the box is shown "restart to apply". A CLI with
 # nothing rolled out is the sandbox's own copy, followed live as a box with nothing rolled out
-# follows it (`share_item` below says why). What was bound is reported on the
-# `SKEIN_VERSIONS` line below, and the placement record keeps it.
+# follows it (`share_item` below says why). skein names only entries a box can be given
+# (`versions::cli_is_bindable`), and the placement record keeps the spec's names, not a report
+# from here (SKEIN-1518 slice 4).
 #
 # `SKEIN_NPM_PREFIX` exists for the fleet tests, which cannot write the real prefix; skein never
 # sets it, and it names where the projection goes, not anything a box chooses.
@@ -2970,22 +2971,17 @@ depot="${SKEIN_FLEET_ROOT:-/boxes}/.skein/depot"
 if mkdir -p -- "$depot" 2>/dev/null; then
   binds+=(--ro-bind "$depot" "$depot")
 fi
-versions_bound=""
 rustup_home=""
-# `box_version <key>`: the entry `SKEIN_BOX_VERSIONS` names for the key, when it is the shape of an
-# entry and a real directory of the depot rather than a link; fails otherwise. Read into an array,
-# so nothing in the value is globbed.
+# `box_version <key>`: the entry `SKEIN_BOX_VERSIONS` names for the key; fails when it names none.
+# skein names only published entries of an entry's shape (`versions::wanted_versions`). Read into
+# an array, so nothing in the value is globbed.
 box_version() {
-  local kv entry dir="$depot/agent-cli"
+  local kv
   local -a kvs=()
   read -r -a kvs <<<"${SKEIN_BOX_VERSIONS-}"
-  case "$1" in rust | rust-repo) dir="$depot/rust-toolchain" ;; esac
   for kv in "${kvs[@]}"; do
     [ "${kv%%=*}" = "$1" ] || continue
-    entry="${kv#*=}"
-    case "$entry" in "" | .* | *..* | */* | *[!A-Za-z0-9._@+-]*) return 1 ;; esac
-    [ -d "$dir/$entry" ] && [ ! -L "$dir/$entry" ] || return 1
-    printf '%s' "$entry"
+    printf '%s' "${kv#*=}"
     return 0
   done
   return 1
@@ -2997,11 +2993,9 @@ cli_rows=()
 for row in "${skein_clis[@]}"; do
   read -r rt pkg cmd <<<"$row"
   entry="$(box_version "$rt")" || continue
-  # The command must be the link npm made into the entry's own package, as the entry's test found it.
+  # The command is the link npm made into the entry's own package, which skein checked before
+  # naming the entry (`versions::cli_is_bindable`); the box gets the same link.
   link="$(readlink -- "$depot/agent-cli/$entry/bin/$cmd" 2>/dev/null)" || continue
-  case "$link" in "../lib/node_modules/$pkg/"*) ;; *) continue ;; esac
-  case "$link" in */../*) continue ;; esac
-  [ -d "$depot/agent-cli/$entry/lib/node_modules/$pkg" ] || continue
   cli_rows+=("$rt $entry $pkg $cmd $link")
 done
 if [ -d "$npm_prefix" ] && [ "${#cli_rows[@]}" -gt 0 ]; then
@@ -3062,7 +3056,6 @@ if [ -d "$npm_prefix" ] && [ "${#cli_rows[@]}" -gt 0 ]; then
     read -r rt entry pkg cmd link <<<"$row"
     binds+=(--ro-bind "$depot/agent-cli/$entry/lib/node_modules/$pkg" "$npm_prefix/lib/node_modules/$pkg")
     binds+=(--symlink "$link" "$npm_prefix/bin/$cmd")
-    versions_bound+=" $rt=$entry"
   done
   binds+=(--remount-ro "$npm_prefix")
 elif [ -d "$npm_prefix" ] && [ "$npm_prefix" != /usr/local/share/npm-global ]; then
@@ -3102,9 +3095,9 @@ unset SKEIN_NPM_PREFIX
 # `RUSTUP_TOOLCHAIN` choosing another, and with no such toolchain in the `RUSTUP_HOME` in force (a
 # box may have its own home that holds it, and then rustup runs it), it says which toolchain is
 # missing and what happens next, where rustup said only "could not create temp file …: Read-only
-# file system". The name is read
-# here only in the shape `box_version` allows, and the shim looks at the file with a fixed-string
-# grep, so nothing in the box's tree is run or parsed as shell.
+# file system". skein names it only in a toolchain entry's shape, the shim is handed it quoted, and
+# it looks at the file with a fixed-string grep, so nothing in the box's tree is run or parsed as
+# shell.
 #
 # **In a box with a repo tools area, rustup's home is the area's `rustup`** (SKEIN-1431), and it is
 # writable, so a toolchain the repo pins is installed there once and every box of the repo then
@@ -3156,12 +3149,8 @@ if [ -n "$repo_tools" ] && [ -z "$rust_pinned" ]; then
     done
   fi
 fi
-rust_missing="" rust_missing_channel=""
-read -r -a rust_kvs <<<"${SKEIN_BOX_VERSIONS-}"
-for kv in "${rust_kvs[@]}"; do
-  case "$kv" in rust-repo-missing=*) rust_missing="${kv#*=}" ;; esac
-done
-case "$rust_missing" in "" | .* | *..* | */* | *[!A-Za-z0-9._@+-]*) rust_missing="" ;; esac
+rust_missing="$(box_version rust-repo-missing)" || rust_missing=""
+rust_missing_channel=""
 if [ -n "$rust_missing" ]; then
   rust_missing_channel="${rust_missing%%[+@]*}"
   case "$rust_missing_channel" in
@@ -3170,7 +3159,6 @@ if [ -n "$rust_missing" ]; then
     *) rust_missing_channel="${rust_missing_channel%%-*}" ;;
   esac
 fi
-unset rust_kvs kv
 if [ -d "$toolchain/cargo/bin" ] && mkdir -p -- "$home_at/.cargo/bin" 2>/dev/null; then
   binds+=(--ro-bind "$toolchain" "$toolchain")
   binds+=(--ro-bind "$toolchain/cargo/bin" "$HOME/.cargo/bin")
@@ -3272,8 +3260,6 @@ exec "$skein_rustup" "$@"
 RUSTUPSHIM
     } >&"$new_fd" && land_new 755 keep || { drop_new; exit 1; }
     binds+=(--ro-bind-fd "$new_fd" "$HOME/.cargo/bin/rustup")
-    # What the shim was told is reported like a bound entry, so the record says the box knows.
-    [ -z "$rust_missing" ] || versions_bound+=" rust-repo-missing=$rust_missing"
   fi
   # **Which toolchains, once skein has rolled one out or the repo pins one (SKEIN-1372,
   # SKEIN-1415).** Each toolchain is then an immutable entry of the depot,
@@ -3300,7 +3286,7 @@ RUSTUPSHIM
   # link the box put there is never followed out of the box.
   #
   # With a repo tools area and no depot pin, none of this is made: the area's home is the box's,
-  # and the default reaches it as the `fleet` link above, so it is reported as bound all the same.
+  # and the default reaches it as the `fleet` link above.
   rust_repo="$rust_pinned"
   [ "$rust_repo" != "$rust_default" ] || rust_repo=""
   rust_repo_at="${rust_repo%%[+@]*}"
@@ -3313,7 +3299,6 @@ RUSTUPSHIM
   fi
   if [ -n "$rust_area_tc" ]; then
     rustup_home="$repo_tools/rustup"
-    [ -z "$rust_default" ] || versions_bound+=" rust=$rust_default"
   elif [ -n "$rust_default" ] || [ -n "$rust_repo" ]; then
     [ -e "$home_at/.rustup" ] || [ -L "$home_at/.rustup" ] || mkdir -- "$home_at/.rustup" 2>/dev/null
     if [ -d "$home_at/.rustup" ] && [ ! -L "$home_at/.rustup" ] && open_new "$bin_at" rustup-settings.toml; then
@@ -3327,7 +3312,6 @@ RUSTUPSHIM
         case "$rust_default_at" in
           1.*) binds+=(--ro-bind "$depot/rust-toolchain/$rust_default" "$rustup_home/toolchains/stable-${rust_default_at#*-}") ;;
         esac
-        versions_bound+=" rust=$rust_default"
       else
         for tc in "$toolchain/rustup/toolchains"/*; do
           [ -d "$tc" ] && [ ! -L "$tc" ] || continue
@@ -3337,7 +3321,6 @@ RUSTUPSHIM
       fi
       if [ -n "$rust_repo" ]; then
         binds+=(--ro-bind "$depot/rust-toolchain/$rust_repo" "$rustup_home/toolchains/$rust_repo_at")
-        versions_bound+=" rust-repo=$rust_repo"
       fi
       binds+=(--ro-bind-fd "$new_fd" "$rustup_home/settings.toml" --remount-ro "$rustup_home")
     fi
@@ -4348,11 +4331,6 @@ fi
 printf "SKEIN_LAUNCHER %s\n" "$launcher_revision"
 [ -z "$signals" ] || printf 'SKEIN_SIGNALS %s\n' "$signals"
 unset signals
-# What this box was given from the depot (SKEIN-1372), `key=entry` apart: each agent CLI and Rust
-# toolchain the binds above actually made, which is what the box runs until it restarts. Always
-# printed, empty when nothing was, so a box on the sandbox's own copies reads as that and not as
-# a launcher too old to say. Before the namespace exists, for `SKEIN_LAUNCHER`'s reason.
-printf "SKEIN_VERSIONS%s\n" "$versions_bound"
 
 # SURFACE 1 — the box's own terminal (SKEIN-846).
 #

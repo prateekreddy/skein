@@ -19,10 +19,13 @@
 //!     `rust-toolchain`) gets that toolchain, fetched once into the depot and shared read-only.
 //!     Every other repo gets the fleet's default, which is rolled out like a CLI.
 //!
-//! **How a box gets its versions.** skein computes the map ([`wanted_versions`]) and hands it to the
-//! launcher in `SKEIN_BOX_VERSIONS`; the launcher binds each named entry read-only where the box's
-//! PATH or rustup already looks, and reports what it bound on its first `SKEIN_VERSIONS` line; the
-//! placement record keeps that ([`versions_from_launch`]). "Restart to apply" is then a diff of the
+//! **How a box gets its versions.** skein computes the map ([`wanted_versions`]), which names only
+//! entries the depot holds in a shape a box can be given ([`cli_is_bindable`]); the box's spec
+//! carries it (`BoxSpec::versions`, SKEIN-1518 slice 4) and hands it to the launcher in
+//! `SKEIN_BOX_VERSIONS`, and the launcher binds each named entry read-only where the box's PATH or
+//! rustup already looks. The placement record keeps the spec's map: the launcher used to print what
+//! it bound on a `SKEIN_VERSIONS` line for skein to parse back, an echo of what skein had just
+//! told it, on a stream the box's own profile also writes. "Restart to apply" is then a diff of the
 //! recorded map against the one skein would hand over now, which is the binding table's stale diff
 //! (`docs/design/box-environment.md` §2.1, task A2) for these two rows.
 //!
@@ -112,8 +115,8 @@ pub const RUST: &str = "rust";
 pub const RUST_REPO: &str = "rust-repo";
 /// The key for a toolchain the box's repo pins and the depot does not hold yet (SKEIN-1415). The
 /// launcher binds nothing for it: it names the entry in the box's rustup shim, which tells a cargo
-/// run in the repo what is missing in place of rustup's read-only-file-system error, and reports
-/// it back like a bound entry. So the box records what it was told, and when the entry arrives
+/// run in the repo what is missing in place of rustup's read-only-file-system error. The box's
+/// spec names it like a bound entry, so the box records what it was told, and when the entry arrives
 /// the box is stale for `rust-toolchain` and moves onto it when idle, as onto any rollout.
 pub const RUST_REPO_MISSING: &str = "rust-repo-missing";
 
@@ -428,7 +431,9 @@ pub fn rollouts() -> Rollouts {
         .unwrap_or_default()
 }
 
-fn update_rollouts<R>(f: impl FnOnce(&mut Rollouts) -> Result<R, String>) -> Result<R, String> {
+pub(super) fn update_rollouts<R>(
+    f: impl FnOnce(&mut Rollouts) -> Result<R, String>,
+) -> Result<R, String> {
     crate::util::update_json(&rollouts_path(), f)
 }
 
@@ -610,7 +615,7 @@ fn wanted_with(r: &Rollouts, tree: &Path) -> BTreeMap<String, String> {
     let mut want = BTreeMap::new();
     for c in CLIS {
         if let Some(rolled) = r.current.get(c.runtime) {
-            if depot::is_published(&AGENT_CLI, &rolled.entry) {
+            if cli_is_bindable(&c, &rolled.entry) {
                 want.insert(c.runtime.to_string(), rolled.entry.clone());
             }
         }
@@ -633,35 +638,36 @@ fn wanted_with(r: &Rollouts, tree: &Path) -> BTreeMap<String, String> {
     want
 }
 
+/// **Whether a box can be given CLI entry `entry`**: published, and its command the link npm made
+/// into the entry's own package, `../lib/node_modules/<package>/…` with no `..` past that, with the
+/// package directory there. The launcher binds the package at the box's npm prefix and makes the
+/// command that same link, so an entry that fails this has no command a box could run. The
+/// launcher used to make this check itself and leave such an entry out of what it reported bound;
+/// now the spec never names one (SKEIN-1518 slice 4), so the record and "restart to apply" agree
+/// with what the box runs.
+pub fn cli_is_bindable(cli: &Cli, entry: &str) -> bool {
+    if !depot::is_published(&AGENT_CLI, entry) {
+        return false;
+    }
+    let at = depot::kind_dir(&AGENT_CLI).join(entry);
+    let Ok(link) = std::fs::read_link(at.join("bin").join(cli.command)) else {
+        return false;
+    };
+    let Some(link) = link.to_str() else {
+        return false;
+    };
+    link.strip_prefix(&format!("../lib/node_modules/{}/", cli.package))
+        .is_some_and(|rest| !rest.is_empty() && !format!("/{rest}/").contains("/../"))
+        && std::fs::symlink_metadata(at.join("lib/node_modules").join(cli.package))
+            .is_ok_and(|m| m.is_dir())
+}
+
 /// The map as the launcher takes it, `key=entry` separated by spaces.
 pub fn versions_env(want: &BTreeMap<String, String>) -> String {
     want.iter()
         .map(|(k, v)| format!("{k}={v}"))
         .collect::<Vec<_>>()
         .join(" ")
-}
-
-/// What the launcher bound, from its **first** `SKEIN_VERSIONS` line (the reason
-/// `fleet::launcher_from_launch` gives: a later line is one the box's profile can print). `None`
-/// for a launcher too old to say, which leaves the box alone rather than reading as stale.
-/// Only known keys with the shape of an entry survive.
-pub fn versions_from_launch(out: &str) -> Option<BTreeMap<String, String>> {
-    let line = out
-        .lines()
-        .find_map(|l| l.trim().strip_prefix("SKEIN_VERSIONS"))?;
-    if !(line.is_empty() || line.starts_with(' ')) {
-        return None;
-    }
-    Some(
-        line.split_whitespace()
-            .filter_map(|kv| kv.split_once('='))
-            .filter(|(k, v)| match *k {
-                RUST | RUST_REPO | RUST_REPO_MISSING => toolchain_is_nameable(v),
-                k => cli_entry_parts(v).is_some_and(|(c, _)| c.runtime == k),
-            })
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect(),
-    )
 }
 
 /// The stale-reason keys for a box born with `born` when skein would now hand it `now`:
@@ -1983,33 +1989,6 @@ mod tests {
         }
     }
 
-    /// **The launcher's report is read from its first line, and only known keys with an entry's
-    /// shape survive.**
-    ///
-    /// What would make it fail: reading the last line (the box's profile prints after the
-    /// launcher); keeping a key skein does not know, or a value that is a path.
-    #[test]
-    fn what_a_box_bound_is_read_from_the_launchers_own_line() {
-        let out = "SKEIN_ANCHOR 1\nSKEIN_VERSIONS claude=claude@2.1.314 rust=1.98.0-aarch64-unknown-linux-gnu evil=/etc codex=claude@1.0.0\nSKEIN_VERSIONS claude=claude@9.9.9\n";
-        let got = versions_from_launch(out).expect("the launcher said");
-        assert_eq!(
-            got,
-            BTreeMap::from([
-                ("claude".to_string(), "claude@2.1.314".to_string()),
-                (
-                    "rust".to_string(),
-                    "1.98.0-aarch64-unknown-linux-gnu".to_string()
-                ),
-            ])
-        );
-        assert_eq!(versions_from_launch("SKEIN_ANCHOR 1\n"), None);
-        assert_eq!(
-            versions_from_launch("SKEIN_VERSIONS\n"),
-            Some(BTreeMap::new())
-        );
-        assert_eq!(versions_from_launch("SKEIN_VERSIONSX a=b\n"), None);
-    }
-
     /// **A moved CLI is `agent-cli`, a moved default or repo toolchain is `rust-toolchain`, and
     /// nothing moved is nothing.**
     ///
@@ -2307,8 +2286,7 @@ mod tests {
     /// What would make it fail: `wanted_with` looking at the repo's file only inside `if let
     /// Some(default)` (the SKEIN-1415 gap: nothing comes back without a default); handing over an
     /// unpublished entry as `rust-repo` (the launcher binds nothing and the record says it did);
-    /// `stale_keys` not comparing `rust-repo-missing`; `versions_from_launch` dropping the key (a
-    /// box told of a missing toolchain would read as stale for ever, and be restarted each idle).
+    /// `stale_keys` not comparing `rust-repo-missing`.
     #[test]
     fn a_repos_pin_is_handed_over_without_a_fleet_default() {
         let _g = env_lock();
@@ -2359,8 +2337,6 @@ mod tests {
             wanted_with(&with_default, &tree),
             BTreeMap::from([(RUST.to_string(), entry.clone())])
         );
-        let said = format!("SKEIN_VERSIONS rust-repo-missing={entry}\n");
-        assert_eq!(versions_from_launch(&said), Some(missing));
     }
 
     fn rand_suffix() -> u64 {
@@ -2373,6 +2349,17 @@ mod tests {
         let out = tempdir().join("out");
         std::fs::create_dir_all(out.join(entry).join("bin")).unwrap();
         std::fs::write(out.join(entry).join("bin/x"), "x").unwrap();
+        // A CLI entry laid out as npm lays one out, so a box can be given it (`cli_is_bindable`).
+        if let Some((cli, _)) = cli_entry_parts(entry).filter(|_| kind.name == AGENT_CLI.name) {
+            let package = out.join(entry).join("lib/node_modules").join(cli.package);
+            std::fs::create_dir_all(package.join("bin")).unwrap();
+            std::fs::write(package.join("bin/cli.exe"), "x").unwrap();
+            std::os::unix::fs::symlink(
+                format!("../lib/node_modules/{}/bin/cli.exe", cli.package),
+                out.join(entry).join("bin").join(cli.command),
+            )
+            .unwrap();
+        }
         let staged = depot::verify(&out, kind).unwrap();
         depot::publish(&out, &depot::kind_dir(kind), &staged).unwrap();
     }

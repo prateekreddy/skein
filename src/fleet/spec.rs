@@ -43,8 +43,11 @@ pub struct BoxSpec {
     pub repo: String,
     /// The sandbox this box lives in, for sentences about it.
     pub fleet_name: String,
-    /// The agent CLI and Rust toolchain entries to bind, `key=entry` apart (SKEIN-1372).
-    pub versions: String,
+    /// The depot entries this box is given, by key: each agent CLI and its Rust toolchains
+    /// (SKEIN-1372), only ones the depot holds in a shape a box can be given
+    /// (`versions::wanted_versions`). The launcher binds what this names, and the placement record
+    /// keeps it (slice 4): the launcher no longer reports what it bound.
+    pub versions: std::collections::BTreeMap<String, String>,
     /// The kinds of project the repo is, when they can be told (SKEIN-1373).
     pub kinds: Option<String>,
     /// A visiting box's tools area, by repo id. Empty for every other box.
@@ -85,6 +88,8 @@ pub struct BornAs {
     pub scoped: bool,
     pub exposure: Exposure,
     pub telemetry: bool,
+    /// The depot entries it was given ([`BoxSpec::versions`]).
+    pub versions: std::collections::BTreeMap<String, String>,
 }
 
 impl BoxSpec {
@@ -103,7 +108,7 @@ impl BoxSpec {
             telemetry: crate::config::telemetry_plugin_allowed(),
             repo: crate::gitgate::box_repo_slug(name),
             fleet_name: crate::place::fleet_sandbox(),
-            versions: super::versions::versions_env(&super::versions::wanted_versions(name)),
+            versions: super::versions::wanted_versions(name),
             kinds: box_kinds(name).map(|k| k.join(" ")),
             tools: visiting.map(|v| v.repo_id).unwrap_or_default(),
             root: box_root(name),
@@ -177,6 +182,7 @@ impl BoxSpec {
             scoped: true,
             exposure: self.exposure(),
             telemetry: self.telemetry,
+            versions: self.versions.clone(),
         }
     }
 
@@ -257,7 +263,7 @@ impl BoxSpec {
             fleet_q = sh_quote(&self.fleet_limits),
             guard_q = sh_quote(&self.guarantees),
             fleetname_q = sh_quote(&self.fleet_name),
-            versions_q = sh_quote(&self.versions),
+            versions_q = sh_quote(&super::versions::versions_env(&self.versions)),
             visiting_q = sh_quote(if self.visiting { "1" } else { "" }),
             tools_q = sh_quote(&self.tools),
             cmd_q = sh_quote(agent_command),
@@ -529,5 +535,98 @@ mod tests {
             value(&visiting, "SANDBOX_NAME").as_deref(),
             Some("skein-test-allowed")
         );
+    }
+
+    /// Publish CLI entry `entry` into the pinned depot as npm lays a prefix out, its command a link
+    /// to `link` and its package directory there when `package`, and roll it out as the fleet's
+    /// claude.
+    fn publish_cli(entry: &str, link: &str, package: bool) {
+        use super::super::versions::{update_rollouts, Rolled, AGENT_CLI, CLIS};
+        let out = tempdir().join("out");
+        let at = out.join(entry);
+        let cli = &CLIS[0];
+        let dir = match package {
+            true => at.join("lib/node_modules").join(cli.package),
+            false => at.join("lib/node_modules/other"),
+        };
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        std::fs::write(dir.join("bin/cli.exe"), "x").unwrap();
+        std::fs::create_dir_all(at.join("bin")).unwrap();
+        std::os::unix::fs::symlink(link, at.join("bin").join(cli.command)).unwrap();
+        let staged = depot::verify(&out, &AGENT_CLI).unwrap();
+        depot::publish(&out, &depot::kind_dir(&AGENT_CLI), &staged).unwrap();
+        update_rollouts(|r| {
+            r.current.insert(
+                cli.runtime.into(),
+                Rolled {
+                    entry: entry.into(),
+                    ..Rolled::default()
+                },
+            );
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    /// **The spec names the depot entries a box is given, the rendered start hands the launcher
+    /// exactly those, and what the box is born as carries them for the record** (slice 4). Run
+    /// for real: entries published into a pinned depot and rolled out, and the spec built by
+    /// `for_box`, as a start builds it.
+    ///
+    /// What would make it fail: `for_box` not reading the rollouts (no `claude`); `render`
+    /// dropping `SKEIN_BOX_VERSIONS` or spelling it otherwise than `versions_env`; `born` not
+    /// carrying the map (the record would keep nothing); or a spec naming a published entry whose
+    /// command is not the link npm makes into its own package, which the launcher used to leave
+    /// out of what it reported, so that the record and "restart to apply" would say the box runs
+    /// a CLI it was never given.
+    #[test]
+    fn a_spec_names_the_depot_entries_its_box_is_given() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", home.join("home"))
+            .set("SKEIN_FLEET_ROOT", home.join("fleet"))
+            // Cgroups are not what is asserted: `for_box` reads the root, and nothing is there.
+            .set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
+        let name = Name::new("web-main").unwrap();
+        let good = "claude@1.0.0";
+        let own = "../lib/node_modules/@anthropic-ai/claude-code/bin/cli.exe";
+        publish_cli(good, own, true);
+        let spec = BoxSpec::for_box(&name, &mut |_| {});
+        let want = std::collections::BTreeMap::from([("claude".to_string(), good.to_string())]);
+        assert_eq!(spec.versions, want);
+        assert_eq!(spec.born().versions, want);
+        let start = spec.render(&name, "skein-shell", "exec bash -l");
+        assert!(
+            start.contains(" SKEIN_BOX_VERSIONS='claude=claude@1.0.0' "),
+            "{start}"
+        );
+
+        // Each stays inside its entry, which is all the depot's own check asks of a link.
+        for (entry, link, package) in [
+            (
+                "claude@1.0.1",
+                "../lib/node_modules/@anthropic-ai/claude-code/../../other/bin/cli.exe",
+                true,
+            ),
+            (
+                "claude@1.0.2",
+                "../lib/node_modules/other/bin/cli.exe",
+                true,
+            ),
+            ("claude@1.0.3", own, false),
+        ] {
+            publish_cli(entry, link, package);
+            let spec = BoxSpec::for_box(&name, &mut |_| {});
+            assert!(
+                spec.versions.is_empty(),
+                "{entry}, whose command is `{link}`, was named: {:?}",
+                spec.versions
+            );
+            assert!(spec
+                .render(&name, "skein-shell", "exec bash -l")
+                .contains(" SKEIN_BOX_VERSIONS='' "));
+        }
+        depot::make_writable(&home);
     }
 }

@@ -84,9 +84,7 @@ fn start_visiting_box_inner(name: &Name) -> Result<(), String> {
             exposure: born.as_ref().map(|b| b.exposure.spelled().to_string()),
             telemetry: born.as_ref().map(|b| b.telemetry),
             signals: launched.as_deref().and_then(signals_from_launch),
-            versions: launched
-                .as_deref()
-                .and_then(super::versions::versions_from_launch),
+            versions: born.as_ref().map(|b| b.versions.clone()),
             // A visiting box is never provisioned, so no kit ran for it (SKEIN-1327).
             kit: None,
             purpose: crate::place::Purpose::Visiting,
