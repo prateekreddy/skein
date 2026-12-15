@@ -28,7 +28,7 @@ drift with every edit; the landmark in the third column is what to search for.
 | M | 3057–3061 | `announce="${SKEIN_BOX_NOTICE-}"` | nothing now: prints the spec's notice (slice 1) | `SKEIN_BOX_NOTICE` |
 | N | 2948–3348 | `box_version()`, `toolchain=`, `browsers=` | agent CLI, Rust toolchain and browser binds of the entries the spec names (slice 4) | `SKEIN_BOX_VERSIONS`, the depot |
 | O | 3478–4050 | `{ # the GitHub block` | `NO_PROXY`, the `gh` and `git` shims, ssh-agent cover | `SKEIN_BOX_REPO`, `SKEIN_FLEET_NAME` |
-| P | 4050–4385 | `docker_real=` | the Docker shim | none |
+| P | 3935–3953 | `docker_real=` | the Docker shim: binds the real `docker` and writes the box's three values in front of `src/docker-shim.sh` (slice 7) | none |
 | Q | 4274–4278 | `Who this box is` | nothing now: the spec sets the identity on the launcher (slice 2) | none |
 | R | 4477–4789 | `tmux_bin=`, `scope_cmd=()`, `exec bwrap` | signal wall, tmux, the anchor; writes `signals.state` in `$state` (slice 5); prints `SKEIN_LAUNCHER`, `SKEIN_ANCHOR` | `SKEIN_BOX_PRIVILEGED`, the fleet's `skein` |
 
@@ -122,6 +122,20 @@ drift with every edit; the landmark in the third column is what to search for.
 7. **Shims (I, O, P)**. Generated scripts become static kit files with spec values rendered in. The
    GitHub block is the reach half of the spec. Proof: `tests/isolation_bwrap/sshagent.rs`,
    `tests/git_write_request.rs`.
+
+   *The Docker shim (P) is done.* Its 300-line body was a heredoc the launcher wrote for every
+   box after three values of its own: the box's name, its `docker.real`, the fleet root. The body
+   is `src/docker-shim.sh` now, embedded as `DOCKER_SHIM_SH`, installed beside the launcher by
+   `install_launcher` (`docker_shim_path`), and read by the launcher from its own directory
+   (`launcher_dir`), which is also where it is when a test runs the launcher out of the repo. The
+   three values stay the launcher's, written with `%q` as before, so what a box's `docker` does
+   is unchanged. `launcher_revision` hashes the body with the launcher, because what the shim
+   stamps and refuses is part of what a box was started with. Proof: the shim tests in
+   `fleet::containers`, which now run `DOCKER_SHIM_SH` itself, and
+   `the_docker_a_box_runs_is_the_shim_built_from_the_installed_body` in
+   `tests/fleet_launch/dockershim.rs`, which starts a real box from the installed copies and has
+   its `docker system prune` refused in the box's name. The sudo shim and the cover (I) and the
+   GitHub block (O) remain.
 8. **The walls (L)**. Last and largest: the spec's mounts become a typed list of bind operations,
    rendered to bwrap arguments in the order the cover needs (ancestors before entitlements).
    Proof: the whole `tests/isolation_bwrap/` suite, unchanged, against the rendered argv.
