@@ -49,11 +49,23 @@ impl Target {
             line.push(byte[0]);
         }
         child.stdout = Some(out);
-        let pid: i32 = String::from_utf8_lossy(&line)
-            .trim()
-            .parse()
-            .unwrap_or_else(|_| panic!("the target said no pid: {line:?}"));
-        let started = start_time(pid).expect("the target was gone before anything signalled it");
+        let said = String::from_utf8_lossy(&line).trim().to_string();
+        // The pid must be the spawned child or a descendant of it. A target in a PID namespace of
+        // its own would print a number that names some other process out here, and nothing may
+        // signal that, here or on drop.
+        let pid = said
+            .parse::<i32>()
+            .ok()
+            .filter(|&p| descends_from(p, child.id() as i32));
+        let started = pid.and_then(start_time);
+        let (Some(pid), Some(started)) = (pid, started) else {
+            child.kill().ok();
+            child.wait().ok();
+            panic!(
+                "the target said {said:?}, which is not a live process this test spawned, so \
+                 nothing was signalled"
+            );
+        };
         Target {
             child,
             pid,
@@ -88,6 +100,25 @@ impl Drop for Target {
         self.child.kill().ok();
         self.child.wait().ok();
     }
+}
+
+/// Is `pid` `ancestor` or below it, by the parent chain in `/proc`?
+fn descends_from(pid: i32, ancestor: i32) -> bool {
+    let mut at = pid;
+    while at > 1 {
+        if at == ancestor {
+            return true;
+        }
+        let Ok(status) = fs::read_to_string(format!("/proc/{at}/status")) else {
+            return false;
+        };
+        at = status
+            .lines()
+            .find_map(|l| l.strip_prefix("PPid:"))
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(0);
+    }
+    false
 }
 
 /// Field 22 of `/proc/<pid>/stat`, the process's start time: with the pid, what identifies it.
