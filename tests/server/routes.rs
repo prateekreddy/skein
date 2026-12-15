@@ -6,14 +6,6 @@ use super::*;
 
 #[test]
 fn server_serves_ui_vendor_and_guards_routes() {
-    let dir = Scratch::temp("skein-it-registry");
-    let reg = dir.join("sandboxes.json");
-    std::fs::write(
-        &reg,
-        r#"{"thing-a":{"branch":"a","dir":"/d","lastSeen":"2026-01-01T00:00:00Z","status":"done"}}"#,
-    )
-    .unwrap();
-
     // A placement, because that is what makes a box a box. `fleet_sandbox` defaults to
     // `skein-fleet`, so this host is in the fleet model — where the placement records are the
     // register and a registry entry alone is a box skein never placed. The board stopped asking
@@ -31,7 +23,6 @@ fn server_serves_ui_vendor_and_guards_routes() {
     // already holds — see [`handed`] for why every spawn in this file is written this way now.
     let (child, addr) = serving(
         skein_server()
-            .env("SKEIN_REGISTRY", &reg)
             .env("SKEIN_HOME", home.path())
             .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
             // **And the warden, at an address where nothing listens.** This is a real
@@ -41,7 +32,6 @@ fn server_serves_ui_vendor_and_guards_routes() {
             // (SKEIN-762). Port 1 on loopback is refused by the kernel, which is also the
             // answer `the_server_says_at_boot_when_no_warden_is_answering` is about.
             .env("SKEIN_WARDEN", "127.0.0.1:1")
-            .env_remove("SKEIN_SHARED")
             .stdout(Stdio::null())
             .stderr(Stdio::null()),
     );
@@ -230,7 +220,7 @@ fn server_serves_ui_vendor_and_guards_routes() {
         "a box of no registered repo is refused up front: {body}"
     );
     assert!(
-        body.contains("belongs to no registered repo") && body.contains("skein add"),
+        body.contains("belongs to no registered repo") && body.contains("Add a repo"),
         "the refusal says why and what to do: {body}"
     );
     let (st, _) = http_get(&addr, "/api/acts/create-thing-a");
@@ -247,7 +237,7 @@ fn server_serves_ui_vendor_and_guards_routes() {
     assert!(
         body.ends_with(
             "invalid box name \"x..y\": a box name is at most 128 letters, digits, `.`, `_` and \
-             `-`, and may not begin with `-` or `.` or hold `..`. `skein ls` lists the boxes there are"
+             `-`, and may not begin with `-` or `.` or hold `..`. The rail lists the boxes there are"
         ),
         "a refused name says what a name may hold and where the boxes are listed: {body}"
     );
@@ -261,7 +251,7 @@ fn server_serves_ui_vendor_and_guards_routes() {
         assert_eq!(st, 404, "{route}: {body}");
         assert!(
             body.ends_with(
-                "no repo with id \"no-such-repo\": `skein repos` lists the ones this machine holds"
+                "no repo with id \"no-such-repo\": the rail lists the ones this machine holds"
             ),
             "{route}: an unknown repo names where the repos are listed: {body}"
         );
@@ -363,8 +353,6 @@ fn slow_fleet_snapshot_does_not_starve_concurrent_requests() {
             .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
             // The warden too, where nothing listens — see the first spawn above.
             .env("SKEIN_WARDEN", "127.0.0.1:1")
-            .env_remove("SKEIN_REGISTRY")
-            .env_remove("SKEIN_SHARED")
             .stdout(Stdio::null())
             .stderr(Stdio::null()),
     );
@@ -409,7 +397,6 @@ fn saving_settings_leaves_untouched_fields_alone() {
             .env("SKEIN_FLEET_ROOT", fleet_root_in(&dir))
             // The warden too, where nothing listens — see the first spawn above.
             .env("SKEIN_WARDEN", "127.0.0.1:1")
-            .env_remove("SKEIN_SHARED")
             .stdout(Stdio::null())
             .stderr(Stdio::null()),
     );
@@ -507,7 +494,6 @@ fn the_repo_list_names_the_repository_the_host_will_mint_for() {
             .env("SKEIN_FLEET_ROOT", fleet_root_in(&dir))
             // The warden too, where nothing listens — see the first spawn above.
             .env("SKEIN_WARDEN", "127.0.0.1:1")
-            .env_remove("SKEIN_SHARED")
             .stdout(Stdio::null())
             .stderr(Stdio::null()),
     );
@@ -571,7 +557,6 @@ fn a_boxs_settings_say_whether_it_is_covered() {
             .env("SKEIN_HOME", dir.path())
             .env("SKEIN_FLEET_ROOT", fleet_root_in(&dir))
             .env("SKEIN_WARDEN", "127.0.0.1:1")
-            .env_remove("SKEIN_SHARED")
             .stdout(Stdio::null())
             .stderr(Stdio::null()),
     );
@@ -620,7 +605,6 @@ fn the_uncovered_switch_grants_and_revokes_and_a_box_cannot_reach_it() {
             .env("SKEIN_HOME", dir.path())
             .env("SKEIN_FLEET_ROOT", fleet_root_in(&dir))
             .env("SKEIN_WARDEN", "127.0.0.1:1")
-            .env_remove("SKEIN_SHARED")
             .stdout(Stdio::null())
             .stderr(Stdio::null()),
     );
@@ -727,7 +711,6 @@ fn forgetting_a_write_token_answers_with_what_the_boxes_could_not_give_back() {
             .env("SKEIN_HOME", home.path())
             .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
             .env("SKEIN_WARDEN", "127.0.0.1:1")
-            .env_remove("SKEIN_SHARED")
             .env_remove("GH_TOKEN")
             .env_remove("GITHUB_TOKEN")
             .stdout(Stdio::null())
@@ -816,7 +799,6 @@ fn serving_alone(home: &Scratch) -> (Child, String) {
             .env("SKEIN_FLEET_ROOT", fleet_root_in(home))
             .env("SKEIN_WARDEN", "127.0.0.1:1")
             .env("SKEIN_GITHUB_API", "http://127.0.0.1:1")
-            .env_remove("SKEIN_SHARED")
             .env_remove("GH_TOKEN")
             .env_remove("GITHUB_TOKEN")
             .stdout(Stdio::null())
@@ -959,7 +941,6 @@ fn a_tokens_expiry_is_served_as_github_said_it_and_an_sso_refusal_names_githubs_
             .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
             .env("SKEIN_WARDEN", "127.0.0.1:1")
             .env("SKEIN_GITHUB_API", dating_and_refusing_github(EXPIRES, SSO))
-            .env_remove("SKEIN_SHARED")
             .env_remove("GH_TOKEN")
             .env_remove("GITHUB_TOKEN")
             .stdout(Stdio::null())
@@ -1049,7 +1030,6 @@ fn an_sso_address_that_is_not_on_github_is_not_served() {
             .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
             .env("SKEIN_WARDEN", "127.0.0.1:1")
             .env("SKEIN_GITHUB_API", "http://127.0.0.1:1")
-            .env_remove("SKEIN_SHARED")
             .env_remove("GH_TOKEN")
             .env_remove("GITHUB_TOKEN")
             .stdout(Stdio::null())
@@ -1125,7 +1105,6 @@ fn a_refused_token_authorised_on_github_is_served_cleared_after_the_tick() {
             .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
             .env("SKEIN_WARDEN", "127.0.0.1:1")
             .env("SKEIN_GITHUB_API", accepting_github())
-            .env_remove("SKEIN_SHARED")
             .env_remove("GH_TOKEN")
             .env_remove("GITHUB_TOKEN")
             .stdout(Stdio::null())
@@ -1274,7 +1253,6 @@ fn the_app_is_set_up_through_its_route_only_when_github_accepts_the_key() {
             .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
             .env("SKEIN_WARDEN", "127.0.0.1:1")
             .env("SKEIN_GITHUB_API", github_knowing_the_app_key(right))
-            .env_remove("SKEIN_SHARED")
             .env_remove("GH_TOKEN")
             .env_remove("GITHUB_TOKEN")
             .stdout(Stdio::null())
@@ -1388,7 +1366,6 @@ fn a_red_default_branch_reaches_the_queue_from_the_servers_github_tick() {
             .env("SKEIN_GITHUB_API", github_with_red_master())
             .env("GH_TOKEN", "skein-test-ci-token")
             .env_remove("GITHUB_TOKEN")
-            .env_remove("SKEIN_SHARED")
             .stdout(Stdio::null())
             .stderr(Stdio::null()),
     );
@@ -1449,7 +1426,6 @@ fn the_repo_switch_for_jobs_on_other_machines_is_saved_both_ways() {
             .env("SKEIN_HOME", dir.path())
             .env("SKEIN_FLEET_ROOT", fleet_root_in(&dir))
             .env("SKEIN_WARDEN", "127.0.0.1:1")
-            .env_remove("SKEIN_SHARED")
             .stdout(Stdio::null())
             .stderr(Stdio::null()),
     );

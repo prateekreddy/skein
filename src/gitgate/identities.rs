@@ -1459,7 +1459,10 @@ mod tests {
         );
         // And each refusal of something not there names where the ones there are listed.
         let why = set_local_identity("ghost", Some("work"), None).unwrap_err();
-        assert!(why.contains("`skein repos`"), "{why}");
+        assert!(
+            why.contains("the rail lists the ones this machine holds"),
+            "{why}"
+        );
         let why = edit_identity("nobody", &IdentityEdit::default()).unwrap_err();
         assert!(
             why.contains("no identity \"nobody\"")

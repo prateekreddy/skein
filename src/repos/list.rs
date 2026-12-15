@@ -21,7 +21,7 @@ pub(crate) static REPOS_CACHE: std::sync::Mutex<Option<(std::time::Instant, Vec<
 /// listed. Every lookup of a repo by id says this one sentence, so none of them stops at the
 /// failure (SKEIN-752).
 pub fn no_such_repo(id: &str) -> String {
-    format!("no repo with id {id:?}: `skein repos` lists the ones this machine holds")
+    format!("no repo with id {id:?}: the rail lists the ones this machine holds")
 }
 
 /// Every repo skein manages (empty if none added yet / file absent or malformed). Micro-cached —
@@ -572,8 +572,7 @@ pub fn refuse_if_archived(id: &str, name: &str) -> Result<(), String> {
     }
     Err(format!(
         "{name} is a box of {id}, which is archived, so skein has not started it. Its checkout, \
-         branch and conversation are kept. Unarchive {id} on its page, or run `skein unarchive \
-         {id}`, then start it again."
+         branch and conversation are kept. Unarchive {id} on its page, then start it again."
     ))
 }
 
@@ -635,13 +634,14 @@ pub fn archive_for_move(
             Some(was) if was.arrived => {
                 return Err(format!(
                     "{id} was already moved to {}, so it is not moved again from here: move it \
-                     from there, or run `skein bring-back {id}` to run it here again first.",
+                     from there, or first bring it back here with Bring it back here, on its \
+                     page.",
                     move_to_text(&was.to)
                 ))
             }
             Some(was) if was.to != to => {
                 return Err(format!(
-                    "{id} is already moving to {}. `skein unarchive {id}` calls that move off; \
+                    "{id} is already moving to {}. Unarchive, on its page, calls that move off; \
                      then move it again.",
                     move_to_text(&was.to)
                 ))
@@ -907,7 +907,7 @@ mod tests {
         let why =
             refuse_if_archived("acme", "acme-one").expect_err("an archived repo's box started");
         assert!(
-            why.contains("acme, which is archived") && why.contains("`skein unarchive acme`"),
+            why.contains("acme, which is archived") && why.contains("Unarchive acme on its page"),
             "{why}"
         );
         assert!(refuse_if_archived("other", "other-x").is_ok());
@@ -990,7 +990,7 @@ mod tests {
             .expect_err("a moved repo was moved again");
         assert!(
             moved.contains("already moved to mac-studio")
-                && moved.contains("`skein bring-back acme`"),
+                && moved.contains("Bring it back here, on its page"),
             "{moved}"
         );
         assert!(

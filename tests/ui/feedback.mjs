@@ -58,7 +58,6 @@ function makeFixture() {
   fs.writeFileSync(path.join(home, "config.json"), "{}");
   fs.mkdirSync(path.join(home, "private"), { recursive: true, mode: 0o700 });
   fs.writeFileSync(path.join(home, "private", "api-token"), API_TOKEN, { mode: 0o600 });
-  fs.writeFileSync(path.join(root, "sandboxes.json"), "{}");
   fs.mkdirSync(path.join(root, "work"));
   fs.writeFileSync(path.join(home, "repos.json"), JSON.stringify([
     { id: "acme", source: "https://github.com/acme/thing.git", source_tree: path.join(root, "work"), read_prs: false,
@@ -83,7 +82,6 @@ const { log } = await startServer({
   env: {
     SKEIN_HOME: fx.home,
     SKEIN_FLEET_ROOT: path.join(fx.root, "fleet"),
-    SKEIN_REGISTRY: path.join(fx.root, "sandboxes.json"),
     SKEIN_LS_CMD: `${fx.sbx} ls --json`,
     PATH: `${fx.bin}:${process.env.PATH}`,
     GH_TOKEN: "",

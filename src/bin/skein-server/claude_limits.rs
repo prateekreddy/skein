@@ -136,8 +136,9 @@ mod tests {
 
     /// The rail reads the newest box's file, in the status line's own spelling, and passes over
     /// one that carries no limit. Fails if the oldest or first-listed file wins, if a file with
-    /// both figures null hides an older one with figures, or if the fields are renamed on either
-    /// side (the status line's `five_pct`/`week_reset`, or the route's `used_percentage`).
+    /// both figures null hides an older one with figures, or if the route's fields are renamed
+    /// (`used_percentage`, `resets_at`). The status line's side of the file is
+    /// `tests/server/limits.rs`, which runs it.
     #[test]
     fn the_newest_box_that_saw_the_limits_is_the_fleets_reading() {
         let root = scratch_dir("claude-limits-newest");
@@ -162,22 +163,6 @@ mod tests {
         }
         assert_eq!(wire["five_hour"]["used_percentage"], 42.5);
         assert_eq!(wire["seven_day"]["resets_at"], NOW + 86400);
-
-        // The writer's side of the join: the status line spells the file with these keys.
-        let writer = include_str!("../../store/statusline-command.sh");
-        for key in [
-            "written_at",
-            "five_pct",
-            "five_reset",
-            "week_pct",
-            "week_reset",
-        ] {
-            assert!(
-                writer.contains(&format!("\"{key}\":")),
-                "the status line no longer writes `{key}`, so this reads nothing"
-            );
-        }
-        assert!(writer.contains("/.claude/rate-limits.json"));
 
         // One window missing is that window missing, not the reading.
         let only_week = parse(&line(NOW, "null", "55"), "delta", NOW).unwrap();

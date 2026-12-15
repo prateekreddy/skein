@@ -68,16 +68,15 @@ fn fleet_with_the_box(root: &Scratch, pins: &mut common::EnvPins) -> std::path::
         .set("SKEIN_FLEET_ROOT", root.join("boxes"))
         .unset("SANDBOX_VM_ID")
         .unset("SKEIN_SELF");
-    // A box in no managed repo has the registry's own directory for its store (the recipe in
-    // tests/turn_state_agreement.rs), where `status/` holds the screen observer's old files. What
-    // the box reports is in its own reports under the fleet root (SKEIN-1896).
+    // The box's repo, whose store is `root`: where its registry row and `status/` are read from.
+    // What the box reports is in its own reports under the fleet root (SKEIN-1896).
+    common::register_store(root, &["thing"]);
     let reg = root.join("sandboxes.json");
     fs::write(
         &reg,
         format!(r#"{{"{NAME}":{{"branch":"main","dir":"/nowhere","lastSeen":"1","status":""}}}}"#),
     )
     .unwrap();
-    pins.set("SKEIN_REGISTRY", &reg);
 
     let mut config = skein::config::load_config();
     config.fleet_sandbox = FLEET.into();

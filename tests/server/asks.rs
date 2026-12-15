@@ -40,7 +40,6 @@ fn a_box_written_state_is_never_shown_as_an_answer() {
             .env("SKEIN_HOME", home.path())
             .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
             .env("SKEIN_WARDEN", "127.0.0.1:1")
-            .env("SKEIN_REGISTRY", "")
             .stdout(Stdio::null())
             .stderr(Stdio::null()),
     );
@@ -153,7 +152,6 @@ fn an_answer_quotes_the_question_and_says_when_it_is_late() {
             .env("SKEIN_HOME", home.path())
             .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
             .env("SKEIN_WARDEN", "127.0.0.1:1")
-            .env("SKEIN_REGISTRY", "")
             .stdout(Stdio::null())
             .stderr(Stdio::null()),
     );
@@ -180,7 +178,7 @@ fn an_answer_quotes_the_question_and_says_when_it_is_late() {
     assert_eq!(
         bodies,
         [
-            r#"question q-7f3a0002 "drop the \"fixtures\" table?", answered late, after you had moved on: "Keep it""#,
+            r#"question q-7f3a0002 "drop the \"fixtures\" table?", answered late, after the turn or session that asked it had ended: "Keep it""#,
             r#"question q-7f3a0003 "drop the \"fixtures\" table?", answered "Keep it""#,
         ]
     );
@@ -231,7 +229,6 @@ fn every_disk_ask_is_listed_with_the_owners_answer() {
             .env("SKEIN_HOME", home.path())
             .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
             .env("SKEIN_WARDEN", "127.0.0.1:1")
-            .env("SKEIN_REGISTRY", "")
             .stdout(Stdio::null())
             .stderr(Stdio::null()),
     );
@@ -391,7 +388,6 @@ fn an_answer_naming_a_tracker_item_is_posted_on_it() {
             .env("SKEIN_HOME", home.path())
             .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
             .env("SKEIN_WARDEN", "127.0.0.1:1")
-            .env("SKEIN_REGISTRY", "")
             .stdout(Stdio::null())
             .stderr(Stdio::null()),
     );
@@ -506,7 +502,6 @@ fn a_question_filed_in_the_outbox_reaches_the_owner_once_and_is_answered_as_copi
             .env("SKEIN_HOME", home.path())
             .env("SKEIN_FLEET_ROOT", &fleet)
             .env("SKEIN_WARDEN", "127.0.0.1:1")
-            .env("SKEIN_REGISTRY", "")
             .stdout(Stdio::null())
             .stderr(Stdio::null()),
     );
@@ -656,7 +651,6 @@ fn a_press_on_a_question_the_box_withdrew_is_refused_with_who_and_when() {
             .env("SKEIN_HOME", home.path())
             .env("SKEIN_FLEET_ROOT", &fleet)
             .env("SKEIN_WARDEN", "127.0.0.1:1")
-            .env("SKEIN_REGISTRY", "")
             .stdout(Stdio::null())
             .stderr(Stdio::null()),
     );

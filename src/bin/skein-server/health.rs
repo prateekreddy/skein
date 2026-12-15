@@ -56,7 +56,6 @@ fn crashed_report(error: &dyn std::fmt::Display) -> skein::health::HealthReport 
         // anything the task had to go and ask.
         build: skein::health::BUILD_REVISION,
         labels: &skein::health::CHECK_LABELS,
-        registry: failed(),
         sbx: failed(),
         git: failed(),
         gh: failed(),
@@ -281,7 +280,6 @@ mod tests {
             log.display()
         );
         let rows = [
-            &report.registry,
             &report.sbx,
             &report.git,
             &report.gh,

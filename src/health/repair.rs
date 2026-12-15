@@ -277,9 +277,9 @@ pub(crate) fn repairs_from(
                         l.id, l.url
                     ),
                     format!(
-                        "add {} again by its https:// address, from the add dialog or with \
-                         `skein add <https-url> --id {}`; its store and boxes are kept",
-                        l.id, l.id
+                        "add {} again by its https:// address, pasted as the Git URL in Add a \
+                         repo; its store and boxes are kept",
+                        l.id
                     ),
                     format!(
                         "{} is not fetched while it is registered this way, so its boxes work \
@@ -465,7 +465,7 @@ mod tests {
             check.detail
         );
         assert!(
-            check.fix.contains("`skein add <https-url> --id tools`"),
+            check.fix.contains("pasted as the Git URL in Add a repo"),
             "{}",
             check.fix
         );

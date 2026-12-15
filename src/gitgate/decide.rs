@@ -172,6 +172,7 @@ pub fn request_of(
         reason: body.reason,
         asked: env.at.clone(),
         state: "pending".into(),
+        session: env.session.clone().unwrap_or_default(),
         ..Default::default()
     };
     match r.problem() {
@@ -316,13 +317,7 @@ pub fn settled(box_name: &str, env: &crate::outbox::Envelope) -> Option<String> 
 /// that judges every kind (`inbox::copy_box`); this one is for the readers that want a request
 /// filed since skein's last pass now: the cockpit's list and the owner's press.
 pub fn copy_every_box() {
-    let mut boxes = crate::outbox::outbox_boxes();
-    boxes.extend(crate::outbox::box_dirs(std::path::Path::new(
-        &requests_dir(),
-    )));
-    boxes.sort();
-    boxes.dedup();
-    for name in boxes {
+    for name in crate::outbox::filing_boxes(&[requests_dir()]) {
         if let Err(e) = copy_box(&name) {
             eprintln!("skein: {name}'s write requests were not read: {e}");
         }
@@ -529,7 +524,7 @@ fn decision_or_why(box_name: &str, id: &str) -> Result<Option<Request>, String> 
 /// it: the direction a person can see and fix, rather than a request silently counted as answered.
 /// Pressing that button is [`decide`], which asks [`decision_or_why`] and refuses, so the unreadable
 /// file costs a confusing row and never a second answer (SKEIN-1034).
-fn decision(box_name: &str, id: &str) -> Option<Request> {
+pub(crate) fn decision(box_name: &str, id: &str) -> Option<Request> {
     decision_or_why(box_name, id).ok().flatten()
 }
 
@@ -582,13 +577,7 @@ pub fn recorded_answers(box_name: &crate::util::Name) -> Vec<(crate::mailbox::An
                 // A grant the box gave back names its withdrawal, as `revoke_as` first wrote it.
                 let by =
                     (state == "revoked" && !r.revoked_by.is_empty()).then(|| r.revoked_by.clone());
-                Some((
-                    crate::mailbox::Answers {
-                        by,
-                        ..crate::mailbox::answers_to(KIND, &r.id, state)
-                    },
-                    crate::mailbox::stamp_of(when),
-                ))
+                Some((told(&r, state, by), crate::mailbox::stamp_of(when)))
             })
             .collect();
     let name = box_name.as_str();
@@ -612,6 +601,53 @@ pub fn recorded_answers(box_name: &crate::util::Name) -> Vec<(crate::mailbox::An
         });
     }
     out
+}
+
+/// What a write request asked for, as its answers quote it (SKEIN-1566): write access to its
+/// repository, so an answer read by a session that never saw the ask still says what it answers.
+pub fn asked_for(r: &Request) -> String {
+    crate::mailbox::one_line_cut(&format!("write access to {}", r.repo))
+}
+
+/// The answer the box is told of the owner's decision on write request `r` in `state`, from its
+/// record alone: what it asked for, quoted, and, for the decision itself, whether it came late. A
+/// revocation is never late: it ends a grant, whenever it comes. [`decide`], the revocation
+/// (`grants::revoke`) and [`recorded_answers`] all make it here, so the pass that keeps an inbox
+/// finds the answer they sent and never tells it twice.
+pub fn told(r: &Request, state: &str, by: Option<String>) -> crate::mailbox::Answers {
+    crate::mailbox::Answers {
+        by,
+        question: Some(asked_for(r)),
+        late: r.late && state != "revoked",
+        ..crate::mailbox::answers_to(KIND, &r.id, state)
+    }
+}
+
+/// [`write_decision`] for the first record of a decision, which never replaces one: `Ok(false)`
+/// when the request already had its answer (`util::write_once`).
+fn commit_decision(path: &std::path::Path, req: &Request) -> Result<bool, String> {
+    let dir = path.parent().ok_or("no decisions directory")?;
+    std::fs::create_dir_all(dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
+    let body = serde_json::to_vec_pretty(req).map_err(|e| e.to_string())?;
+    crate::util::write_once(path, dir, &body)
+}
+
+/// The refusal of an answer that came second: what the first said, and when.
+fn answered_first(current: &Request) -> String {
+    first_answer(&current.box_name, &current.id)
+        .unwrap_or_else(|| format!("write request {} already has an answer", current.id))
+}
+
+/// What a second answer to write request `id` is told (`mailbox::answered_first`): `granted` or
+/// `denied`, and when. A grant revoked since still says `granted`: that was the answer.
+pub fn first_answer(box_name: &str, id: &str) -> Option<String> {
+    let d = decision_or_why(box_name, id).ok()??;
+    Some(crate::mailbox::answered_first(
+        box_name,
+        "write request",
+        &d.state,
+        &d.decided,
+    ))
 }
 
 fn write_decision(path: &std::path::Path, req: &Request) -> Result<(), String> {
@@ -682,13 +718,7 @@ fn decide_locked(
     let path = decision_path(&current.box_name, &current.id).ok_or("unusable request id")?;
     match decision_or_why(&current.box_name, &current.id) {
         Ok(None) => {}
-        Ok(Some(already)) => {
-            return Err(format!(
-                "request {} is already {} — a request is answered once; to take back a grant, \
-                 revoke it",
-                current.id, already.state
-            ))
-        }
+        Ok(Some(_)) => return Err(answered_first(&current)),
         // **A guard is not a store, so it does not get to fall back to a default** — substrate's
         // reason (SKEIN-418), and the size of the two mistakes is the same here. Refusing an id
         // nobody answered costs a person one file to move and one press again. Answering one that
@@ -723,11 +753,16 @@ fn decide_locked(
     let mut done = current.clone();
     done.state = state.into();
     done.decided = chrono::Utc::now().to_rfc3339();
+    done.late =
+        crate::transcript::answered_late(&current.box_name, &current.asked, &current.session);
     // The answer, where [`list`] reads it and no box can write it (SKEIN-940). A denial had no
     // record anywhere else. The record and its answer under the box's inbox lock
     // (`mailbox::with_inbox_lock`).
     crate::mailbox::with_inbox_lock(&current.box_name, || {
-        write_decision(&path, &done).map_err(|e| {
+        // **The commit is the exclusive create** (SKEIN-1564). The grant above is written first,
+        // on purpose, and what keeps a second one from being written is the read under this
+        // box's requests lock; the create is what makes a second answer impossible to record.
+        let created = commit_decision(&path, &done).map_err(|e| {
             format!(
             "{} but skein could not record the answer ({e}), so the request will still be shown as \
              waiting",
@@ -738,17 +773,15 @@ fn decide_locked(
             }
         )
         })?;
+        if !created {
+            return Err(answered_first(&current));
+        }
         // The answer the box can believe (SKEIN-1142): one answer in its own read-only inbox,
         // after the record above and never instead of it. Best-effort, because the decision is
         // made and recorded either way; a lost one is put back from the record by `crate::inbox`.
-        if let Err(e) = crate::mailbox::send_answer(
-            &current.box_name,
-            KIND,
-            &current.id,
-            state,
-            None,
-            &done.decided,
-        ) {
+        if let Err(e) =
+            crate::mailbox::send_fields(&current.box_name, &told(&done, state, None), &done.decided)
+        {
             eprintln!(
                 "skein: the answer to write request {} did not reach {}'s inbox: {e}",
                 current.id, current.box_name
@@ -902,11 +935,12 @@ mod tests {
             assert_eq!(m["to"], "web-main", "{m}");
             assert_eq!(
                 crate::mailbox::told(m),
-                format!("write request {id}, {word}")
+                format!("write request {id} \"write access to acme/web\", {word}")
             );
             assert_eq!(
                 m["answers"],
-                serde_json::json!({"schema": 1, "request": id, "queue": "write", "state": word}),
+                serde_json::json!({"schema": 1, "request": id, "queue": "write", "state": word,
+                    "question": "write access to acme/web"}),
                 "{id}: the answer's fields are not the request and the decision"
             );
         }
@@ -969,11 +1003,11 @@ mod tests {
         let want = vec![
             (
                 "web-main".to_string(),
-                "write request 20260924-120000-1, revoked".to_string(),
+                "write request 20260924-120000-1 \"write access to acme/web\", revoked".to_string(),
             ),
             (
                 "web-main".to_string(),
-                "write request 20260924-120000-2, revoked".to_string(),
+                "write request 20260924-120000-2 \"write access to acme/web\", revoked".to_string(),
             ),
         ];
         let mut got = revoked(&home);
@@ -1083,7 +1117,9 @@ mod tests {
             .collect();
         assert_eq!(
             told,
-            [r#"write request 20261211-100100-2, granted | "write" "20261211-100100-2" "granted""#]
+            [
+                r#"write request 20261211-100100-2 "write access to acme/docs", granted | "write" "20261211-100100-2" "granted""#
+            ]
         );
         assert!(answer_by_pairs().is_empty(), "answered twice");
 
@@ -1415,6 +1451,7 @@ mod tests {
             revoked_by: String::new(),
             access: None,
             refusal: None,
+            ..Default::default()
         })
     }
 
@@ -1552,7 +1589,7 @@ mod tests {
 
         let denied = decide(&asked, false, None);
         assert!(
-            denied.as_ref().is_err_and(|e| e.contains("already granted")),
+            denied.as_ref().is_err_and(|e| e.contains("already answered, at ") && e.contains(": granted.")),
             "a denial after a grant was accepted ({denied:?}) — the row now reads denied while the \
              grant stays live and its token keeps being minted"
         );

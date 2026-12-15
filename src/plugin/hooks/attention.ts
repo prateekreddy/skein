@@ -177,9 +177,23 @@ async function beat($: EngineInterface): Promise<void> {
 // said it ended does not beat: the next turn of it, if its process went on, says `working` first.
 // Nothing is awaited between reading the heartbeat and starting one, so two events at once start
 // one between them.
+//
+// It also moves the file to the session bound now (SKEIN-1951). A /clear or a resume binds another
+// session with no `session.start` (the types' `SessionEndInput`), so a file that kept the id the
+// start read named the session the swap had ended. Every ask the box files is stamped with the
+// session this file names (`live_session` in box-session.sh), and the host marks an answer late
+// when the file names another (`transcript::session_ended`), so the file must follow the swap.
+// It does at the swap's own `session.end` when the engine has bound the new id by then, and at the
+// session's next event otherwise: an ask is filed in a turn, whose start comes first. Not by a
+// `session.load` hook: the Claude Code skein pins (`src/claude-code.version`) has no such event.
 async function keep($: EngineInterface, by: string): Promise<void> {
-  const held = await read($, attention)
-  if (held === null || held.state === 'ended') return
+  const was = await read($, attention)
+  if (was === null || was.state === 'ended') return
+  const bound = await $.session.id().catch(() => was.session)
+  if (bound !== '' && bound !== was.session) {
+    await change($, held => (held.session === bound ? null : { ...held, session: bound }))
+  }
+  const held = (await read($, attention)) ?? was
   const now = await $.clock.now()
   const why = heartbeat === null ? 'unarmed' : now - tickedAt > SILENT_MS ? 'silent' : ''
   if (why === '') return

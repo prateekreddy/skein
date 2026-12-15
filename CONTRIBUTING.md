@@ -268,8 +268,8 @@ holds one more that CI deliberately does not run. Both numbers below are checked
 `gate-list-check`, so neither can go stale the way the pair here did before SKEIN-741:
 
 ```sh
-grep -c '^      - run:' .github/workflows/ci.yml     # → 37
-tools/gates.sh --list | wc -l                        # → 27
+grep -c '^      - run:' .github/workflows/ci.yml     # → 39
+tools/gates.sh --list | wc -l                        # → 29
 ```
 
 | gate | what it enforces | where the exceptions are declared |
@@ -293,6 +293,8 @@ tools/gates.sh --list | wc -l                        # → 27
 | `residue-check` | no identifier from before this repository | `docs/residue.toml`, `docs/residue-banned.txt` |
 | `verb-check` | every backticked `skein <verb>` under `src/` names a verb the CLI's dispatch has | — |
 | `pointer-check` | every "Settings → X" a person can read in `src/`, `cockpit/src` or `bootstrap.sh` names a page /next's Settings has, and a capitalised place after it is one that page draws; no string names a place only the old cockpit had | `ELSEWHERE` in `tools/pointer-check.py`, for pointers into other products' settings |
+| `door-check` | `bootstrap.sh` carries one copy of `src/door.sh`, byte for byte; nothing outside it runs the doorway with `python3`, carries the supervisor loop's back-off or sends `kill -USR1`; and no line runs `pkill` or `pgrep` | `PATTERN_KILL_ALLOWED` in `tools/door-check.py`, for the line that ends an `ssh` the person started |
+| `sudo-check` | every `sudo` `src/box-session.sh` runs passes `-n` | — |
 | `secret-check` | the four secrets rules: one writer for a 0600 credential, no credential on argv, every credential header built from a `Secret`, credential files under `private/`, and every test credential starting `skein-test-` | `WRITERS`, `EXPOSED`, `NOT_CREDENTIALS` and `PLACEMENT` in `tools/secret-check.py` |
 | `claude-md-check` | `CLAUDE.md` and every tracked Markdown file under `.claude/skills/` name no tracker id, project id, registered name or path under the fleet root, and it refuses when git lists no skill; `AGENTS.md` is a symlink to `CLAUDE.md`, and `sync`'s installer leaves it byte-identical | — |
 | `cockpit-tests` | the cockpit's pure functions | — |
@@ -526,7 +528,12 @@ argue with — a prohibition on its own is just something to route around.
      lane's had removed it, and `/tmp` on a fleet box is shared by every lane and the fleet itself.
      The restore is `cat snapshot > file`, so a missing or recreated snapshot truncates the working
      file (SKEIN-948). Snapshot into your own session scratchpad, with `cat src > dst` rather than
-     `cp`, which has produced all-NUL copies of the right size on this fleet's shared mounts.
+     `cp`, which has produced all-NUL copies of the right size on this fleet's shared mounts. That
+     has not been reproduced since 2026-12-14 (SKEIN-1528, SKEIN-1875). The likely mechanism was a
+     just-written file on the virtiofs share reporting `st_blocks=0` and no data at `SEEK_DATA`, so
+     cp 9.x copied it as one hole. `~/shared/skein-notes/probes/virtiofs-cp.sh` checks for it in one
+     pass, and [`no-cp-wrapper-in-boxes.md`](docs/decisions/no-cp-wrapper-in-boxes.md) says why
+     boxes still run the plain `cp`.
    * **A changed md5 proves the file changed, not that the change you named applied.** A two-part
      plant computed its first span with `s.index(…)`, which matched an earlier handler, so the span
      came back empty and the replacement was a no-op; the second part applied, the md5 moved, the

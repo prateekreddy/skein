@@ -5,8 +5,8 @@
 // starts, so while it is dead a box that starts or restarts has no working one. It is not a check,
 // so `/api/queue` has no row for it, and the Inbox makes one here. The `agent_login` check is a box
 // that will open on Claude Code's sign-in screen (`health::prompts::login_health`); that is a queue
-// row already, a failed check, and its fix starts with `skein login` when the fleet holds no working
-// Claude login (`logins` does not list it). Both get the same answer: the agent's own sign-in, in a
+// row already, a failed check, and its fix starts with "Log in to claude" when the fleet holds no
+// working Claude login (`logins` does not list it). Both get the same answer: the agent's own sign-in, in a
 // terminal on the page, over `GET /api/login/<runtime>/terminal`.
 //
 // **What the terminal says is the server's.** Its text frames are skein's own voice: first the
@@ -40,7 +40,7 @@ export function loginItems(health, stamp = s => s) {
       // What a dead login stops, drawn under "What it stops"; `why` is a box's own words, and
       // this is skein's.
       stops: "Every box is handed the fleet's login when it starts, so until this one is renewed a box that starts or restarts has no working login.",
-      fix: `Log in below, in the terminal it opens. \`skein login\` in a shell does the same, and this goes once either works.`,
+      fix: `Log in to ${runtime}, below, opens its sign-in in a terminal here, and this goes once it works.`,
       blocked: "",
       id: "",
       asked: "",
@@ -94,7 +94,7 @@ export function loginRestartAlso(name, health) {
 // health, not by the answer: `ok` only once the check no longer names the box.
 export function loginRestarted(name, plan, answer, health) {
   if (!answer || !answer.ok) {
-    return { ok: false, text: `${plan.failed}: ${String((answer && answer.error) || "no reason given").trim().replace(/[.\s]+$/, "")}. Restart it again, or run \`skein restart ${name}\` in a shell. Until one works, ${name} waits at Claude Code's sign-in screen and does no work.` };
+    return { ok: false, text: `${plan.failed}: ${String((answer && answer.error) || "no reason given").trim().replace(/[.\s]+$/, "")}. Restart it again. Until a restart works, ${name} waits at Claude Code's sign-in screen and does no work.` };
   }
   if (!signInBoxes(health).includes(name)) {
     return { ok: true, text: `${plan.done} It started with the fleet's login, and Claude Code no longer waits at its sign-in screen.` };
@@ -134,8 +134,8 @@ export function loginClosed(runtime, said, live) {
   return {
     ok: false,
     text: told
-      ? `${close(told.charAt(0).toUpperCase() + told.slice(1))} ${runtime} is still not signed in; log in again, or run \`skein login\` in a shell. ${loginUntil(runtime)}`
-      : `The sign-in closed and ${runtime} is still not signed in. Log in again, and type /login once it starts; or run \`skein login\` in a shell. ${loginUntil(runtime)}`,
+      ? `${close(told.charAt(0).toUpperCase() + told.slice(1))} ${runtime} is still not signed in; log in again with Log in to ${runtime}. ${loginUntil(runtime)}`
+      : `The sign-in closed and ${runtime} is still not signed in. Log in again with Log in to ${runtime}, and type /login once it starts. ${loginUntil(runtime)}`,
   };
 }
 

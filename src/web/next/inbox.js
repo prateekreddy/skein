@@ -116,6 +116,7 @@ function renderInbox() {
     // A failed check says what clears it in the list itself, so the list reads as what to do.
     + ((i.source === "setup" || i.source === "login") && i.fix ? `<span class="qfix">To clear it: ${esc(i.fix)}</span>` : "")
     + `</button>`).join("")
+    + ibYourTurnHtml(false)
     + ibTodayHtml(false));
   renderInboxDetail(ibSelected(items));
 }
@@ -136,7 +137,21 @@ function ibCalmHtml() {
         + `<span class="ib-what">${esc(b.headline || labelOf(b.state))}</span>`
         + (b.age_secs === undefined || b.age_secs === null ? `<span class="dim"></span>` : agedSpan(b.age_secs, NX.boxesAt, "dim")) + `</button>`).join("")
       + `</div>` : "")
+    + ibYourTurnHtml(true)
     + ibTodayHtml(true);
+}
+
+// The boxes that ended their turn, one quiet row each (`inboxYourTurn`, SKEIN-1569): no count in
+// the title, nothing to answer here, and a press opens the box, whose terminal takes its next turn.
+function ibYourTurnHtml(boxed) {
+  const turns = inboxYourTurn(NX.queue);
+  if (!turns.length) return "";
+  const rows = turns.map(t => `<button type="button" class="irow" data-open="${esc(t.box)}"><span class="dot quiet"></span>`
+    + `<span class="mono ib-box">${esc(t.box)}</span><span class="dim ib-repo">${esc(t.repo)}</span>`
+    + `<span class="ib-what dim">${esc(t.text)}</span>`
+    + (t.secs === null ? `<span class="dim"></span>` : agedSpan(t.secs, NX.queueAt, "dim")) + `</button>`).join("");
+  return `<div class="iblock${boxed ? "" : " flat"}" id="inboxyourturn"><div class="ibhead"><span class="lab">Your turn in the terminal</span>`
+    + `<span class="dim">${turns.length}</span></div>${rows}</div>`;
 }
 
 function ibTodayHtml(boxed) {
@@ -310,13 +325,11 @@ async function ibSend(item, send) {
   try {
     const r = await fetch(send.url, { method: send.method, headers: { "content-type": "application/json" }, body: JSON.stringify(send.body) });
     if (!r.ok) {
-      const why = (await r.text().catch(() => "")).trim();
-      let refusal = null;
-      try { refusal = JSON.parse(why); } catch { /* a refusal in words */ }
-      // The box withdrew or replaced the question before the press (SKEIN-1517).
-      const stale = inboxStale(refusal, ibWhen);
-      if (stale && stale.withdrawn) IB.typed.delete(item.key);
-      IB.said = { key: item.key, text: stale ? stale.text : why || `Not recorded (HTTP ${r.status}).` };
+      // The box withdrew or replaced the question before the press (SKEIN-1517), or another
+      // answer got there first (SKEIN-1564): either way a line typed on the card has nowhere to go.
+      const refused = inboxRefused(r.status, await r.text().catch(() => ""), ibWhen);
+      if (refused.withdrawn || refused.answered) IB.typed.delete(item.key);
+      IB.said = { key: item.key, text: refused.text };
     } else {
       // Where a question's answer went, said once it is there (SKEIN-1375).
       const said = inboxAnswerSaid(item.box, (await r.json().catch(() => null) || {}).posted);

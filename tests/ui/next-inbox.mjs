@@ -54,7 +54,6 @@ fs.mkdirSync(path.join(home, "places"), { recursive: true });
 fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({ fleet_sandbox: FLEET }));
 fs.mkdirSync(path.join(home, "private"), { recursive: true, mode: 0o700 });
 fs.writeFileSync(path.join(home, "private", "api-token"), API_TOKEN, { mode: 0o600 });
-fs.writeFileSync(path.join(root, "sandboxes.json"), "{}");
 // The tracker: repo `alpha` claims work through connection `t`, a gateway on this machine that
 // answers a mint, a tool call and a revocation, and keeps what it was asked (SKEIN-1375).
 const PROJECT = "5b00388b-e528-4770-94f5-c0e9dccfcfb5";
@@ -129,7 +128,6 @@ const { log } = await startServer({
   env: {
     SKEIN_HOME: home,
     SKEIN_FLEET_ROOT: fleet,
-    SKEIN_REGISTRY: path.join(root, "sandboxes.json"),
     SKEIN_LS_CMD: `${sbx} ls --json`,
     PATH: `${bin}:${process.env.PATH}`,
     // Set and empty, so a server started inside a box does not add that box to the fixture's fleet.
@@ -348,7 +346,7 @@ await check("pressing an offered answer records it and the box's inbox gets it, 
   if (hostAnswer().answer !== "<i>Local</i> stub") throw new Error(`recorded: ${hostAnswer().answer}`);
   if (hostAnswer().late !== true) throw new Error(`recorded: ${JSON.stringify(hostAnswer())}`);
   const want = 'question q-00000001 "Should the enclave tests run against <b>staging</b> or the local stub?", '
-    + 'answered late, after you had moved on: "<i>Local</i> stub"';
+    + 'answered late, after the turn or session that asked it had ended: "<i>Local</i> stub"';
   if (!(await until(() => mail().includes(want)))) throw new Error(`mail: ${JSON.stringify(mail())}`);
 });
 // SKEIN-1375. What would make this fail: the page not sending the item it drew, the server not
@@ -780,7 +778,7 @@ await check("a dead fleet login is an Inbox item that says when and how, and off
   if ((await page.locator("#inboxcount").innerText()) !== "1") throw new Error(`count: ${await page.locator("#inboxcount").innerText()}`);
   const opts = (await detail.locator(".opt .ot").allInnerTexts()).map(t => t.replace(/\s+/g, " ").trim());
   if (JSON.stringify(opts) !== JSON.stringify(["1 Log in to claude"])) throw new Error(`answers: ${JSON.stringify(opts)}`);
-  if (!/skein login/.test(await detail.innerText())) throw new Error("the detail does not say the shell's way to do it");
+  if (!/Log in to claude, below, opens its sign-in in a terminal here/.test(await detail.innerText())) throw new Error("the detail does not say what clears it");
 });
 
 // What would make this fail: the answer sending something instead of opening the sign-in, the
@@ -801,7 +799,7 @@ await check("a sign-in that did not take keeps the item, and says what the serve
   if (!(await until(async () => !(await loginOpen())))) throw new Error("the login terminal did not close");
   if (!(await until(async () => (await detail.locator(".idsaid").count()) === 1))) throw new Error("the item says nothing about the sign-in");
   const said = await detail.locator(".idsaid").innerText();
-  if (said !== "Login exited 1 — nothing changed. claude is still not signed in; log in again, or run `skein login` in a shell. Until one works, every box that starts or restarts has no working claude login.") throw new Error(`said: ${said}`);
+  if (said !== "Login exited 1 — nothing changed. claude is still not signed in; log in again with Log in to claude. Until one works, every box that starts or restarts has no working claude login.") throw new Error(`said: ${said}`);
   if ((await rows()).length !== 1) throw new Error(`rows: ${JSON.stringify(await rows())}`);
 });
 
@@ -824,7 +822,7 @@ await check("a sign-in that worked takes the item away at once and says so", asy
 await check("a box at the sign-in screen offers the login only while the fleet holds none", async () => {
   fakeQueue = [{ source: "setup", need: "you", repo: "", name: "agent_login", state: "unsatisfied", url: "/#health",
     headline: "alpha-main has no Claude login, so Claude Code will ask to sign in before starting",
-    fix: "`skein restart alpha-main` — the fleet holds a working login, and a start hands it to the box" }];
+    fix: "Restart, on alpha-main's page or on this row of the Inbox — the fleet holds a working login, and a start hands it to the box" }];
   await page.evaluate(() => loadQueue());
   if (!(await until(async () => (await rows()).length === 1))) throw new Error(`rows: ${JSON.stringify(await rows())}`);
   await page.locator("#inboxlist .qrow").first().click();
@@ -843,7 +841,7 @@ console.log("\na box at the sign-in screen, restarted from its item");
 // sends, that it asks first, and that it says from health read after it what became of the box.
 const SIGNIN_ROW = { source: "setup", need: "you", repo: "", name: "agent_login", state: "unsatisfied", url: "/#health",
   headline: `${BOX} has no Claude login, so Claude Code will ask to sign in before starting`,
-  fix: `\`skein restart ${BOX}\` — the fleet holds a working login, and a start hands it to the box` };
+  fix: `Restart, on ${BOX}'s page or on this row of the Inbox — the fleet holds a working login, and a start hands it to the box` };
 const boxState = { state: "stale" };
 await page.route("**/api/boxes", async route => {
   const res = await route.fetch();

@@ -632,6 +632,17 @@ pub(crate) fn engine_signal(name: &str) -> EngineRead {
     }
 }
 
+/// **The session box `name`'s engine names, and whether it is beating** (SKEIN-1566): from
+/// [`engine_signal`], `None` when there is none. What an answer is judged late on
+/// (`transcript::session_ended`), which the server hands this to as `transcript::ENGINE_SESSION`.
+pub fn engine_session(name: &str) -> Option<(String, bool)> {
+    match engine_signal(name) {
+        EngineRead::Fresh(sig) => Some((sig.session, true)),
+        EngineRead::Stale(sig) => Some((sig.session, false)),
+        EngineRead::Absent => None,
+    }
+}
+
 /// The status the engine signal decides, with its blocking kind, or `None` to leave the decision to
 /// the plugin's hook edge ([`turn_state`]) — which is only a box with no engine signal at all: a
 /// runtime other than Claude, a session whose mod did not load, or a file that is not this box's
@@ -1151,9 +1162,7 @@ mod tests {
         let reg = dir.join("sandboxes.json");
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", &dir)
-            .set("SKEIN_FLEET_ROOT", dir.join("fleet"))
-            .set("SKEIN_REGISTRY", &reg)
-            .unset("SKEIN_SHARED");
+            .set("SKEIN_FLEET_ROOT", dir.join("fleet"));
         fs::write(
             &reg,
             r#"{"thing-x":{"branch":"x","dir":"/d","lastSeen":"","status":""}}"#,
@@ -1165,6 +1174,7 @@ mod tests {
             r#"{"ts":"2026-06-28T00:00:00Z","kind":"stop","lastMessage":"hi"}"#,
         )
         .unwrap();
+        register_store(&dir, &["thing"]);
 
         let s = session_signal("thing-x").expect("signal present");
         assert_eq!(s.kind, "stop");
@@ -1193,8 +1203,7 @@ mod tests {
             ),
         )
         .unwrap();
-        env::set_var("SKEIN_REGISTRY", &reg);
-        env::remove_var("SKEIN_SHARED");
+        register_store(&dir, &["thing"]);
 
         // journal-only fallback: the `next …` clause of the last line, stopping at the blocked-on part.
         fs::write(
@@ -1223,7 +1232,6 @@ mod tests {
 
         assert!(current_task("../escape").is_none()); // name guard
 
-        env::remove_var("SKEIN_REGISTRY");
         std::env::remove_var("SKEIN_HOME");
     }
 
@@ -1236,9 +1244,8 @@ mod tests {
         let dir = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", &dir)
-            .set("SKEIN_FLEET_ROOT", dir.join("fleet"))
-            .set("SKEIN_REGISTRY", dir.join("sandboxes.json"))
-            .unset("SKEIN_SHARED");
+            .set("SKEIN_FLEET_ROOT", dir.join("fleet"));
+        register_store(&dir, &["fifo"]);
         fs::write(
             dir.join("sandboxes.json"),
             r#"{"fifo-box":{"branch":"b","dir":"/nope","lastSeen":"","status":""}}"#,

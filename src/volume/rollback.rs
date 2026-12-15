@@ -47,7 +47,7 @@ const ROLLBACK_DIR: &str = "rollback";
 
 /// A fleet's work as digests: per box, its checkout's refs and stashes; per repo, its store.
 #[derive(Serialize, Deserialize, Default, Debug, PartialEq)]
-struct Stock {
+pub(super) struct Stock {
     boxes: BTreeMap<String, String>,
     stores: BTreeMap<String, String>,
 }
@@ -116,7 +116,7 @@ fn git_digest(git: &Path) -> String {
 }
 
 /// The work of the fleet at `fleet` and the volume at `home`, as [`Stock`].
-fn take_stock(fleet: &Path, home: &Path) -> Stock {
+pub(super) fn take_stock(fleet: &Path, home: &Path) -> Stock {
     let mut stock = Stock::default();
     for name in sorted_names(fleet).unwrap_or_default() {
         let Some(text) = name.to_str().filter(|t| !t.starts_with('.')) else {
@@ -155,12 +155,20 @@ pub(super) fn record_arrival(into: &Path, created: &str) -> Result<(), String> {
     let json = serde_json::to_vec(&stock).map_err(|e| e.to_string())?;
     let path = dot.join(ARRIVED);
     write_atomic(&path, &dot, &json)?;
+    // Which backup this is, for a move's cutover to match against the one its source wrote after
+    // stopping its boxes (`fence::ensure_moved_out`). Dated the same way, or a resumed restore
+    // would differ from one run once by when it ran.
+    let from = dot.join(fence::ARRIVED_FROM);
+    write_atomic(&from, &dot, created.as_bytes())?;
     let when = created
         .split(' ')
         .next()
         .and_then(|stamp| chrono::DateTime::parse_from_rfc3339(stamp).ok())
         .map_or(0, |t| u64::try_from(t.timestamp()).unwrap_or(0));
-    set_mtime(&path, when).map_err(|e| format!("dating {}: {e}", path.display()))
+    for path in [&path, &from] {
+        set_mtime(path, when).map_err(|e| format!("dating {}: {e}", path.display()))?;
+    }
+    Ok(())
 }
 
 /// `a`, `a and b`, `a, b and c`.
@@ -243,14 +251,32 @@ fn boxes_named(names: &[String]) -> String {
     }
 }
 
-/// **Stop the target** (the design's rollback, its quiesce step): wait until every running box is
-/// idle, unless `now`, the owner's Stop now; then refuse starts, and stop what runs with the stop
-/// a repo's move stops its boxes with. Returns what it says it did.
+/// What [`quiesce`] says, for the verb it stops a fleet for: a rollback, or the source of a move
+/// (`super::send::migrate_send_for_move`).
+pub(super) struct Stopping<'a> {
+    /// Handed to [`Boxes::hold_starts`].
+    pub hold: &'a str,
+    /// The command that stops them without waiting, as the wait names it.
+    pub now: &'a str,
+    /// What did not happen, when a box does not stop.
+    pub not_done: &'a str,
+    /// What nothing may write during, once they are stopped.
+    pub during: &'a str,
+}
+
+/// **Stop the fleet** (the design's quiesce step, which both a rollback and a move's source take):
+/// wait until every running box is idle, unless `now`, the owner's Stop now; then refuse starts,
+/// and stop what runs with the stop a repo's move stops its boxes with. Returns what it says it
+/// did.
 ///
 /// Starts are held before the stop, so a box cannot start between the two; and the running boxes
 /// are read again after it, so one that did not stop is a refusal rather than a box writing after
-/// its work was set aside.
-fn quiesce(boxes: &impl Boxes, back_to: &str, now: bool) -> Result<Vec<String>, String> {
+/// its work was read.
+pub(super) fn quiesce(
+    boxes: &impl Boxes,
+    words: &Stopping,
+    now: bool,
+) -> Result<Vec<String>, String> {
     if !now {
         let mut told = Vec::new();
         loop {
@@ -265,47 +291,48 @@ fn quiesce(boxes: &impl Boxes, back_to: &str, now: bool) -> Result<Vec<String>, 
             if busy != told {
                 boxes.say(&format!(
                     "waiting for {} to finish {} turn before stopping {}. Ctrl-C leaves \
-                     everything as it is; `skein migrate rollback {back_to} --now` stops them \
-                     mid-turn.",
+                     everything as it is; `{}` stops them mid-turn.",
                     boxes_named(&busy),
                     if busy.len() == 1 { "its" } else { "their" },
                     if busy.len() == 1 { "it" } else { "them" },
+                    words.now,
                 ));
                 told = busy;
             }
             boxes.pause();
         }
     }
-    boxes.hold_starts(back_to)?;
+    boxes.hold_starts(words.hold)?;
     let running = boxes.running();
     for name in &running {
         boxes.stop(name).map_err(|why| {
             format!(
-                "box {name} did not stop ({why}), so the volume was not given back. Stop it, then \
-                 run this again."
+                "box {name} did not stop ({why}), so {}. Stop it, then run this again.",
+                words.not_done
             )
         })?;
     }
     let still = boxes.running();
     if !still.is_empty() {
         return Err(format!(
-            "{} still running after being stopped, so the volume was not given back. Stop {}, \
-             then run this again.",
+            "{} still running after being stopped, so {}. Stop {}, then run this again.",
             boxes_named(&still),
+            words.not_done,
             if still.len() == 1 { "it" } else { "them" }
         ));
     }
     Ok(match running.len() {
         0 => Vec::new(),
         _ => vec![format!(
-            "Stopped {}, so nothing writes here while the work is set aside.",
-            boxes_named(&running)
+            "Stopped {}, so nothing writes here while {}.",
+            boxes_named(&running),
+            words.during
         )],
     })
 }
 
 /// What changed between two readings of a fleet's work, as a sentence names it.
-fn differences(was: &Stock, now: &Stock) -> (Vec<String>, Vec<String>) {
+pub(super) fn differences(was: &Stock, now: &Stock) -> (Vec<String>, Vec<String>) {
     let changed = |a: &BTreeMap<String, String>, b: &BTreeMap<String, String>| {
         let mut names: Vec<String> = b
             .iter()
@@ -324,7 +351,7 @@ fn differences(was: &Stock, now: &Stock) -> (Vec<String>, Vec<String>) {
 }
 
 /// `box a and the store of repo p`, as one phrase.
-fn what_of(boxes: &[String], stores: &[String]) -> String {
+pub(super) fn what_of(boxes: &[String], stores: &[String]) -> String {
     let mut what = Vec::new();
     if !boxes.is_empty() {
         what.push(boxes_named(boxes));
@@ -468,7 +495,14 @@ pub fn migrate_rollback(
         return Ok(said.join("\n"));
     }
 
-    let mut said = quiesce(boxes, back_to, stop_now)?;
+    let now_line = format!("skein migrate rollback {back_to} --now");
+    let words = Stopping {
+        hold: back_to,
+        now: &now_line,
+        not_done: "the volume was not given back",
+        during: "the work is set aside",
+    };
+    let mut said = quiesce(boxes, &words, stop_now)?;
     // From here starts are held, which a refusal must say, or the person meets it at `start`.
     let held = |why: String| {
         format!(
@@ -549,6 +583,14 @@ mod tests {
     use super::*;
     use std::cell::RefCell;
 
+    /// A rollback's words, as `migrate_rollback` hands them.
+    const BACK: Stopping = Stopping {
+        hold: "fleet-old",
+        now: "skein migrate rollback fleet-old --now",
+        not_done: "the volume was not given back",
+        during: "the work is set aside",
+    };
+
     /// A fleet of named boxes: each busy for a number of readings, and stopping or not.
     #[derive(Default)]
     struct Fake {
@@ -611,7 +653,7 @@ mod tests {
     #[test]
     fn the_target_waits_for_idle_then_holds_starts_then_stops_every_running_box() {
         let fake = Fake::with(&[("busy-one", 2), ("calm-one", 0)]);
-        let said = quiesce(&fake, "fleet-old", false).unwrap();
+        let said = quiesce(&fake, &BACK, false).unwrap();
         let log = fake.log();
         let waits = log.iter().filter(|l| *l == "pause").count();
         assert_eq!(waits, 2, "it did not wait out the turn: {log:?}");
@@ -646,7 +688,7 @@ mod tests {
     #[test]
     fn stop_now_does_not_wait() {
         let fake = Fake::with(&[("busy-one", 5)]);
-        quiesce(&fake, "fleet-old", true).unwrap();
+        quiesce(&fake, &BACK, true).unwrap();
         assert_eq!(fake.log(), ["hold fleet-old", "stop busy-one"]);
     }
 
@@ -655,7 +697,7 @@ mod tests {
     fn a_box_that_does_not_stop_is_refused() {
         let mut fake = Fake::with(&[("stuck-one", 0)]);
         fake.stuck.push("stuck-one".into());
-        let why = quiesce(&fake, "fleet-old", false).unwrap_err();
+        let why = quiesce(&fake, &BACK, false).unwrap_err();
         assert!(
             why.contains("box stuck-one still running") && why.contains("not given back"),
             "{why}"

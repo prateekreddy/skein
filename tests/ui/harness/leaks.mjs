@@ -1254,8 +1254,7 @@ function names(text, checkout, all) {
  * So the tie is broken by asking the kernel where the process is standing, which is not a variable
  * and cannot be stale: `/proc/<pid>/cwd`. A test binary stands in its manifest directory, and
  * everything a suite starts inherits that — the tmux measured for SKEIN-990 stood in the lane that
- * started it, `tmux new-session` having no `-c` (`locate_registry` in `src/registry.rs` says so
- * and why).
+ * started it, `tmux new-session` having no `-c`.
  *
  * **When it stands in neither, the answer is `"unclear"` and not a guess.** Guessing "mine" is the
  * red this item is about; guessing "theirs" is the silence SKEIN-645 was, one lane over. [`main`]

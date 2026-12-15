@@ -4,7 +4,9 @@
 // The owner answers a `skein_ask_person` question in the cockpit, and skein puts one answer in the
 // box's owner inbox (`mailbox::send_question_answer`). It is read by its fields (`answers`: the
 // question's id, `answered` with the owner's words or `dismissed`, the question as quoted, and
-// whether the box had moved on), never by its sentence (SKEIN-1517). Another box's
+// whether it came late), never by its sentence (SKEIN-1517). Every answer the agent is told quotes
+// what it asked, and says when the turn or the session that asked had ended before it came
+// (SKEIN-1566), so a restarted session is never handed a bare "1". Another box's
 // mail goes into the shared mailbox. The
 // turn-boundary hooks deliver both (`mailbox.sh inbox` on UserPromptSubmit, `mailbox.sh stop-check`
 // on Stop), so a busy agent reads them at its next prompt or before it stops. An idle one reads them
@@ -284,17 +286,36 @@ export function toldAnswer(fields: unknown, ts?: unknown): string | null {
   const a = fields as Partial<Answers>
   if (typeof a.request !== 'string' || a.request === '') return null
   if (a.state === 'refused') return toldRefusal(a)
-  if (a.queue === 'disk') return toldDisk(a.request, a.state, ts)
-  if (a.queue === 'package') return toldPackage(a.request, a.state, a.why)
-  if (a.queue === 'write') return toldWrite(a.request, a.state)
-  if (a.queue !== 'question') return null
-  const asked =
-    typeof a.question === 'string' ? `your question ${a.request}, ${JSON.stringify(a.question)}` : `your question ${a.request}`
+  const told =
+    a.queue === 'disk'
+      ? toldDisk(a.request, a.state, ts, quoted(a.question))
+      : a.queue === 'package'
+        ? toldPackage(a.request, a.state, a.why, quoted(a.question))
+        : a.queue === 'write'
+          ? toldWrite(a.request, a.state, quoted(a.question))
+          : a.queue === 'question'
+            ? toldQuestion(a)
+            : null
+
+  return told === null || a.late !== true || a.state === 'dismissed' ? told : `${told}${LATE}`
+}
+
+/** What a late answer adds (SKEIN-1566): the turn or the session that asked had ended when it
+ * came, so the agent reading it may not be the one that asked, or may have gone on without it. */
+export const LATE = ' It came after the turn or session that asked it had ended: check it still applies before acting on it.'
+
+/** What the request asked, as skein's answer quotes it, as a JSON string after a comma; nothing
+ * when the answer quotes nothing (one written before answers quoted their ask). */
+function quoted(q: unknown): string {
+  return typeof q === 'string' ? `, ${JSON.stringify(q)}` : ''
+}
+
+/** What the agent is told of the owner's answer to one of its questions, or of its dismissal. */
+function toldQuestion(a: Partial<Answers>): string | null {
+  const asked = `your question ${a.request}${quoted(a.question)}`
   if (a.state === 'dismissed') return `skein: the owner dismissed ${asked}${typeof a.question === 'string' ? ',' : ''} without an answer.`
   if (a.state !== 'answered' || typeof a.said !== 'string') return null
-  return a.late === true
-    ? `skein: the owner answered ${asked}, after you had moved on from it: "${a.said}". Check it still applies before acting on it.`
-    : `skein: the owner answered ${asked}: "${a.said}".`
+  return `skein: the owner answered ${asked}: "${a.said}".`
 }
 
 /** What the agent is told of the owner's answer to its disk ask (`diskask::decide`), or null for
@@ -304,8 +325,9 @@ export function toldAnswer(fields: unknown, ts?: unknown): string | null {
  * was not running when it came, and the allowance may have changed since. The answer carries no
  * size, so the time of the press, its `ts` (`diskask::decide` and `diskask::recorded_answers` both
  * stamp it with the decision's own time), is what anchors it. */
-function toldDisk(id: string, state: string | undefined, ts: unknown): string | null {
-  const at = typeof ts === 'string' && STAMP.test(ts) ? ` at ${ts}` : ''
+function toldDisk(id: string, state: string | undefined, ts: unknown, asked: string): string | null {
+  const stamp = typeof ts === 'string' && STAMP.test(ts) ? ` at ${ts}` : ''
+  const at = asked === '' ? stamp : `${asked},${stamp}`
   if (state === 'approved') return `skein: the owner approved your disk ask ${id}${at}, which raised this box's disk allowance to the size you asked for.`
   if (state === 'denied') return `skein: the owner denied your disk ask ${id}${at}, which left this box's disk allowance as it was.`
 
@@ -320,20 +342,20 @@ const STAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/
  * own answer, `installed` or `not-installed`, which is what the agent can act on, so a grant is
  * mail and wakes nothing. `why` is one line (`mailbox::send_answer`): the owner's reason for a
  * denial, the install's last line for a failure. */
-function toldPackage(id: string, state: string | undefined, why: string | undefined): string | null {
+function toldPackage(id: string, state: string | undefined, why: string | undefined, asked: string): string | null {
   const reason = typeof why === 'string' && why.trim() !== '' ? `: ${why.trim().replace(/\.$/, '')}.` : '.'
-  if (state === 'installed') return `skein: skein installed what your package request ${id} asked for.`
-  if (state === 'not-installed') return `skein: the owner approved your package request ${id}, but it did not install${reason}`
-  if (state === 'denied') return `skein: the owner denied your package request ${id}${reason}`
+  if (state === 'installed') return `skein: skein installed what your package request ${id} asked for${asked === '' ? '' : `:${asked.slice(1)}`}.`
+  if (state === 'not-installed') return `skein: the owner approved your package request ${id}${asked}, but it did not install${reason}`
+  if (state === 'denied') return `skein: the owner denied your package request ${id}${asked}${reason}`
 
   return null
 }
 
 /** What the agent is told of the owner's answer to its write request (`gitgate::decide`), or null
  * for `revoked`, which ends a grant and is not waited on (SKEIN-1918). */
-function toldWrite(id: string, state: string | undefined): string | null {
-  if (state === 'granted') return `skein: the owner granted your write request ${id}.`
-  if (state === 'denied') return `skein: the owner denied your write request ${id}.`
+function toldWrite(id: string, state: string | undefined, asked: string): string | null {
+  if (state === 'granted') return `skein: the owner granted your write request ${id}${asked}.`
+  if (state === 'denied') return `skein: the owner denied your write request ${id}${asked}.`
 
   return null
 }

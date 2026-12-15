@@ -1028,8 +1028,8 @@ window.fetch = (...args) => nxFetch(...args).then(res => {
   return res;
 });
 const NOAUTH = { up: false, timer: 0, asking: false };
-// The same line `apiauth::OPEN_FROM_THE_HOST` gives, and `the_way_in_is_one_line_everywhere_it_is_given`
-// holds this page to it.
+// The same line `apiauth::OPEN_FROM_THE_HOST` gives; the "a visitor with no token" check in
+// `tests/ui/next.mjs` holds this page to it.
 function wallUnauthorised() {
   if (NOAUTH.up) return;
   NOAUTH.up = true;
@@ -1041,9 +1041,8 @@ function wallUnauthorised() {
     + `<div class="noauth-t" id="noauth-t">This cockpit needs the fleet's token</div>`
     + `<div class="noauth-b">Not a login — one shared secret that keeps the fleet off the network`
     + ` it is reachable on. The page loads without it; nothing behind it does.</div>`
-    + `<div class="noauth-h">Open it from the link skein gives you — the <code>cockpit</code> line`
-    + ` <code>skein doctor</code> prints — or from the host with the token in the URL, as the`
-    + ` install's last words say (<code>xdg-open</code> on Linux). Your browser keeps it in a cookie`
+    + `<div class="noauth-h">Open it from the host with the token in the URL, as the install's last`
+    + ` words say (<code>xdg-open</code> on Linux). Your browser keeps it in a cookie`
     + ` afterwards, so this is a one-time step:</div>`
     + `<pre class="noauth-c">open "http://127.0.0.1:7878/?t=$(cat ~/.skein/private/api-token)"</pre>`
     + `<div class="noauth-w" id="noauth-w">Waiting for the token — this page carries on by itself`
@@ -1474,6 +1473,7 @@ function renderInbox() {
     // A failed check says what clears it in the list itself, so the list reads as what to do.
     + ((i.source === "setup" || i.source === "login") && i.fix ? `<span class="qfix">To clear it: ${esc(i.fix)}</span>` : "")
     + `</button>`).join("")
+    + ibYourTurnHtml(false)
     + ibTodayHtml(false));
   renderInboxDetail(ibSelected(items));
 }
@@ -1494,7 +1494,21 @@ function ibCalmHtml() {
         + `<span class="ib-what">${esc(b.headline || labelOf(b.state))}</span>`
         + (b.age_secs === undefined || b.age_secs === null ? `<span class="dim"></span>` : agedSpan(b.age_secs, NX.boxesAt, "dim")) + `</button>`).join("")
       + `</div>` : "")
+    + ibYourTurnHtml(true)
     + ibTodayHtml(true);
+}
+
+// The boxes that ended their turn, one quiet row each (`inboxYourTurn`, SKEIN-1569): no count in
+// the title, nothing to answer here, and a press opens the box, whose terminal takes its next turn.
+function ibYourTurnHtml(boxed) {
+  const turns = inboxYourTurn(NX.queue);
+  if (!turns.length) return "";
+  const rows = turns.map(t => `<button type="button" class="irow" data-open="${esc(t.box)}"><span class="dot quiet"></span>`
+    + `<span class="mono ib-box">${esc(t.box)}</span><span class="dim ib-repo">${esc(t.repo)}</span>`
+    + `<span class="ib-what dim">${esc(t.text)}</span>`
+    + (t.secs === null ? `<span class="dim"></span>` : agedSpan(t.secs, NX.queueAt, "dim")) + `</button>`).join("");
+  return `<div class="iblock${boxed ? "" : " flat"}" id="inboxyourturn"><div class="ibhead"><span class="lab">Your turn in the terminal</span>`
+    + `<span class="dim">${turns.length}</span></div>${rows}</div>`;
 }
 
 function ibTodayHtml(boxed) {
@@ -1668,13 +1682,11 @@ async function ibSend(item, send) {
   try {
     const r = await fetch(send.url, { method: send.method, headers: { "content-type": "application/json" }, body: JSON.stringify(send.body) });
     if (!r.ok) {
-      const why = (await r.text().catch(() => "")).trim();
-      let refusal = null;
-      try { refusal = JSON.parse(why); } catch { /* a refusal in words */ }
-      // The box withdrew or replaced the question before the press (SKEIN-1517).
-      const stale = inboxStale(refusal, ibWhen);
-      if (stale && stale.withdrawn) IB.typed.delete(item.key);
-      IB.said = { key: item.key, text: stale ? stale.text : why || `Not recorded (HTTP ${r.status}).` };
+      // The box withdrew or replaced the question before the press (SKEIN-1517), or another
+      // answer got there first (SKEIN-1564): either way a line typed on the card has nowhere to go.
+      const refused = inboxRefused(r.status, await r.text().catch(() => ""), ibWhen);
+      if (refused.withdrawn || refused.answered) IB.typed.delete(item.key);
+      IB.said = { key: item.key, text: refused.text };
     } else {
       // Where a question's answer went, said once it is there (SKEIN-1375).
       const said = inboxAnswerSaid(item.box, (await r.json().catch(() => null) || {}).posted);
@@ -4312,9 +4324,10 @@ document.addEventListener("paste", e => {
 // the code that starts it there; once recorded it reads "moved to", lists what the copy left here
 // holds and its disk (`GET /api/repos/<id>/copy-left-behind`), and offers Bring it back here and
 // Delete the copy here (`POST /api/repos/<id>/bring-back` and `…/delete-copy` with `{"name"}`), each
-// in a dialog that says its cost, takes the name typed again and shows the command that does the
-// same. On the machine it reached, the code to carry back and a field for the answer
-// (`POST /api/repos/<id>/finish-arrival` with `{"code"}`). Each route is the command's own function.
+// in a dialog that says its cost and takes the name typed again. On the machine it reached, the code
+// to carry back and a field for the answer (`POST /api/repos/<id>/finish-arrival` with `{"code"}`).
+// Each route is the command's own function; the command itself is not shown, because there is no
+// `skein` on the host or in a box shell to type it into (SKEIN-1939).
 //
 // A repo that lives only on this machine whose master copy moved a branch backwards (SKEIN-1695),
 // read off the record's `moved_back` by `repoMovedBack`: a notice per branch above its boxes, with
@@ -4692,7 +4705,8 @@ document.addEventListener("keydown", e => {
 });
 
 // ---------- a repo in a move (SKEIN-1774) ----------
-// A command the person can run instead, shown whole and copyable: the page never withholds it.
+// A command the person can run instead, shown whole and copyable: the page never withholds it. A
+// `git` line for the master copy; never a `skein` one, which nothing the person reaches has.
 function repoCommand(id, command) {
   return `<span class="rpcmd"><span class="mono" id="${id}">${esc(command)}</span>`
     + `<button type="button" class="btn quiet" data-copy="${esc(command)}">Copy</button></span>`;
@@ -4701,7 +4715,7 @@ function repoMoveRows(mv) {
   const m = repoMv;
   const said = m.said;
   const saidHtml = `<div class="rpsaid${said && said.tone ? ` ${said.tone}` : ""}" data-said="move" aria-live="polite">${esc((said && said.text) || "")}`
-    + (said && said.code ? `<span class="rpmvanswer">Give this code to ${esc(said.where)}: <span class="mono" id="rpmvanswered">${esc(said.code)}</span></span>${repoCommand("rpmvanswercmd", said.command)}` : "")
+    + (said && said.code ? `<span class="rpmvanswer">Give this code to ${esc(said.where)}: <span class="mono" id="rpmvanswered">${esc(said.code)}</span></span>` : "")
     + `</div>`;
   const field = (label, placeholder, button) => `<label class="rptype">${esc(label)}<input type="text" id="rpmvcode" value="${esc(m.code)}" placeholder="${esc(placeholder)}" spellcheck="false" autocomplete="off"></label>`
     + `<button type="button" class="btn" id="rpmvgo"${m.busy ? " disabled" : ""}>${esc(m.busy ? "Asking…" : button)}</button>`;
@@ -4709,7 +4723,6 @@ function repoMoveRows(mv) {
     + `<span class="rpwhen" id="rpmvsays">${esc(mv.says)}</span>`;
   if (mv.kind === "arrival") {
     html += `<span class="rpmvanswer">Give this code to the machine it came from: <span class="mono" id="rpmvarrival">${esc(mv.code)}</span></span>`
-      + repoCommand("rpmvarrivalcmd", mv.command)
       + `<span class="rpwhen" id="rpmvstarts">${esc(mv.startsSays)}</span>`
       + field("The code it answers with", "16 letters and digits", mv.button);
   } else if (mv.kind === "moving") {
@@ -4768,14 +4781,14 @@ async function repoMoveCode() {
   } else {
     repoMv.said = {
       text: `Recorded: ${id} is moved, and the copy here is not started from now on.`, tone: "ok",
-      where: mv.to, code: d.answer, command: `skein unarchive ${id} --arrived ${d.answer}`,
+      where: mv.to, code: d.answer,
     };
   }
   await Promise.all([loadRepoPage(id), loadBoxes(), loadRepos()]);
 }
 // Bring it back here and Delete the copy here (screen 13's after state): each says what it costs
 // before anything is pressed, offers keeping it as it is, and goes only with the name typed again,
-// as the server checks it. The command that does the same is shown, whole.
+// as the server checks it.
 function renderRepoMoveBox() {
   let el = document.getElementById("rpmvbox");
   const mv = repoMove(RP.rec);
@@ -4800,8 +4813,7 @@ function renderRepoMoveBox() {
   } else {
     body += `<div class="dim" id="rpmvsafe">${esc(a.safe)}</div>`;
   }
-  body += `<div class="dim">Or run it yourself: ${repoCommand("rpmvcmd", a.command)}</div>`
-    + `<label class="rptype">Type <span class="mono">${esc(id)}</span> to confirm<input type="text" id="rpmvtyped" value="${esc(repoMv.typed)}" spellcheck="false" autocomplete="off" aria-label="The repo's name"></label>`
+  body += `<label class="rptype">Type <span class="mono">${esc(id)}</span> to confirm<input type="text" id="rpmvtyped" value="${esc(repoMv.typed)}" spellcheck="false" autocomplete="off" aria-label="The repo's name"></label>`
     + `<div class="rpsaid bad" id="rpmvboxsaid" aria-live="polite">${esc(repoMv.dsaid)}</div>`;
   el.innerHTML = `<div class="rpcard" role="dialog" aria-label="${esc(a.button)}">`
     + `<div class="rpchead"><h2>${esc(a.button)}: ${esc(id)}</h2><span class="grow"></span><button type="button" class="btn quiet" data-mv="close" aria-label="Close">×</button></div>`
@@ -5190,8 +5202,7 @@ function renderRepoMove() {
       if (file) left += `<div class="mvsec"><label class="rptype">Passphrase<input type="password" id="mvpass" value="${esc(MV.pass)}" autocomplete="new-password"></label>`
         + `<label class="rptype">The same again<input type="password" id="mvagain" value="${esc(MV.again)}" autocomplete="new-password"></label>`
         + `<div class="dim" id="mvpasssays">${esc(problem || "It is not kept anywhere. Without it the file cannot be opened.")}</div>`
-        + `<div class="dim">Or run it yourself: ${repoMoveCommand("mvcmd", `skein send-repo ${id} <file> --seal${MV.caches ? " --with-caches" : ""}`)}</div>`
-        + `<div class="dim" id="mvifnot">If you do neither, nothing is stopped and ${esc(id)} stays on this machine as it is.</div></div>`;
+        + `<div class="dim" id="mvifnot">If you do not move it, nothing is stopped and ${esc(id)} stays on this machine as it is.</div></div>`;
       if (flight.says) left += `<div class="rpsaid bad" id="mvflight">${esc(flight.says)}</div>`;
     }
     const ready = p && !p.error && (file ? !problem : !!peer) && !MV.busy;
@@ -5238,9 +5249,6 @@ function renderRepoMove() {
     + `<div class="rpchead"><h2>Move ${esc(id)} to another machine</h2><span class="grow"></span><button type="button" class="btn quiet" data-mvd="close" aria-label="Close">×</button></div>`
     + `<div class="rpcbody mvbody"><div class="mvleft">${left}</div><div class="mvright"><div class="lab">What happens</div>${repoMoveStepsHtml()}</div></div>`
     + `<div class="rpcfoot"><span class="rpsaid bad" id="mvsaid" aria-live="polite">${esc(MV.phase === "choose" ? MV.said : "")}</span><span class="grow"></span>${foot}</div></div>`;
-}
-function repoMoveCommand(id, command) {
-  return `<span class="rpcmd"><span class="mono" id="${id}">${esc(command)}</span><button type="button" class="btn quiet" data-mvcopy="${esc(command)}">Copy</button></span>`;
 }
 
 // Start the move by file. Nothing has stopped until the server answers.
@@ -5326,12 +5334,6 @@ document.addEventListener("click", e => {
   if (e.target.closest("#rpmoveshow")) { openRepoMove(RP.id, true); return; }
   const over = e.target.closest("#rpmovebox");
   if (!over) return;
-  const copy = e.target.closest("[data-mvcopy]");
-  if (copy) {
-    if (navigator.clipboard?.writeText) navigator.clipboard.writeText(copy.dataset.mvcopy).catch(() => {});
-    copy.textContent = "Copied";
-    return;
-  }
   if (e.target.closest('[data-mvd="close"]')) { closeRepoMove(); return; }
   if (e.target.closest('[data-mvd="stopwait"]')) { MV.phase = "choose"; clearInterval(MV.poll); MV.poll = 0; renderRepoMove(); return; }
   if (e.target.closest("#mvgo") || e.target.closest("#mvnow")) { repoMoveStart(); return; }
@@ -5379,8 +5381,7 @@ function drawRepoImport() {
       + `<div class="rpmvbtns"><button type="button" class="btn primary" id="rigo"${RI.busy ? " disabled" : ""}>${esc(RI.busy === "import" ? "Importing…" : "Import")}</button></div>` : "")
     + `<div class="rpsaid${RI.tone ? ` ${RI.tone}` : ""}" id="risaid" aria-live="polite">${esc(RI.busy === "send" ? `Sending ${RI.name} to skein…` : RI.said)}</div>`
     + (RI.repo ? `<div class="rpmvbtns"><button type="button" class="btn" id="riopen" data-repo="${esc(RI.repo)}">Open ${esc(RI.repo)}'s page for its code</button></div>` : "")
-    + `<div class="dim">Or on this machine's command line: ${repoMoveCommand("ricmd", "skein receive-repo <file>")}</div>`
-    + `<div class="dim" id="riifnot">If you do neither, nothing of the repo is on this machine, and the machine it left keeps it archived, with its boxes stopped.</div></div>`;
+    + `<div class="dim" id="riifnot">If you do not import it, nothing of the repo is on this machine, and the machine it left keeps it archived, with its boxes stopped.</div></div>`;
 }
 async function repoImportForget() {
   if (!RI.ticket) return;
@@ -5433,12 +5434,7 @@ document.addEventListener("keydown", e => { if (e.key === "Enter" && e.target.id
 document.addEventListener("click", e => {
   if (e.target.closest("#rigo")) { repoImportGo(); return; }
   const open = e.target.closest("#riopen");
-  if (open) { openRepo(open.dataset.repo); return; }
-  const copy = e.target.closest("#repoimport [data-mvcopy]");
-  if (copy) {
-    if (navigator.clipboard?.writeText) navigator.clipboard.writeText(copy.dataset.mvcopy).catch(() => {});
-    copy.textContent = "Copied";
-  }
+  if (open) openRepo(open.dataset.repo);
 });
 // ---------- adding a repo: a dialog over the app (SKEIN-1603, screen 5) ----------
 //
@@ -7787,7 +7783,7 @@ function palNewBoxIn(id) {
 function palCommands() {
   if (palMode === "new-box") return palNewBoxCommands();
   const places = [
-    { sec: "Places", label: "Inbox", meta: NX.queue.length ? `${NX.queue.length} need you` : "", run: () => go("inbox") },
+    { sec: "Places", label: "Inbox", meta: paletteInboxMeta(ibItems()), run: () => go("inbox") },
     { sec: "Places", label: "Fleet", run: () => go("fleet") },
     { sec: "Places", label: "Settings", run: () => go("settings") },
     ...SETTING_PAGES.map(p => ({

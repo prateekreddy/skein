@@ -2012,6 +2012,10 @@ def requests(_args):
                 row["withdrawal"] = {"id": wid, "state": "refused", "why": wwhy}
             row["state"] = decision or "waiting"
             row["answer"] = answer
+            # The owner's decision came after the turn or the session that asked had ended
+            # (SKEIN-1566): said for every kind, as the answer's own sentence says it.
+            if isinstance(answer, dict) and answer.get("answers", {}).get("late") is True:
+                row["late"] = True
             if kind == "write" and decision == "granted":
                 row.update(write_access_now(r.get("repo")))
             if kind == "disk" and decision in (None, "approved", "denied") and disk_now.get("id") == rid:
@@ -2442,9 +2446,39 @@ def ask_person(args):
     )
 
 
+# A session id as skein reads one in an envelope (`transcript::valid_session`).
+SESSION_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
+
+
+def live_session():
+    """The agent session this box's engine names now, or "" (SKEIN-1951): the launcher's
+    `live_session`, the one reading the package and write shims stamp their envelopes from too.
+
+    Not `CLAUDE_CODE_SESSION_ID`: the CLI sets it in this server's environment once, as it starts
+    the server, and a `/clear` or a resume moves the conversation to another session without
+    starting the server again, so every ask after one named the session it had ended. The engine
+    signal is what the host judges an answer late against (`transcript::session_ended`), and the
+    plugin moves it to the new session at the swap, so an ask stamped from it agrees with the judge."""
+    try:
+        done = subprocess.run(["bash", launcher(), "--live-session"], capture_output=True,
+                              text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    session = done.stdout.strip()
+    return session if SESSION_ID.fullmatch(session) else ""
+
+
 def write_envelope(d, rid, envelope):
     """Write one envelope into the outbox `d` as `<rid>.json`, named only once complete: skein reads
-    this directory, and a half-written envelope would be refused. Whether it was written."""
+    this directory, and a half-written envelope would be refused. Whether it was written.
+
+    An envelope names the agent session that filed it, as the box's engine names it now
+    (`live_session`; SKEIN-1566, SKEIN-1951): an answer that comes once another session runs in
+    this box is told as late, so a restarted session reads it as an answer to a question it never
+    saw."""
+    session = live_session() if "schema" in envelope else ""
+    if session:
+        envelope = dict(envelope, session=session)
     tmp = os.path.join(d, ".tmp." + rid)
     try:
         with open(tmp, "w", encoding="utf-8") as f:

@@ -2,8 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   inboxAnswerSaid, inboxAnswers, inboxAnsweredToday, inboxDecided, inboxIdentityQuestion, inboxItems, inboxKeyFor, inboxPermission, inboxRecord, inboxRule,
-  inboxReply, inboxSentence, inboxStep, inboxSteps, inboxWriteBlocked,
-  INBOX_STILL_MS, inboxChanged, inboxStale, inboxSuccessor,
+  inboxReply, inboxSentence, inboxStep, inboxSteps, inboxWriteBlocked, inboxYourTurn,
+  INBOX_STILL_MS, inboxChanged, inboxRefused, inboxStale, inboxSuccessor,
 } from "../src/inbox.mjs";
 
 // Rows spelled the way `queue::Row` serialises them, each with the ref the server gives a row the
@@ -550,6 +550,20 @@ test("a press on a question the box withdrew or replaced says who and when, and 
   assert.equal(inboxStale(null, hhmm), null);
 });
 
+// What would make it fail: an answer that came second said as a generic failure, or cut, rather
+// than in the route's sentence naming the first; its typed line kept; a stale card's 409, or any
+// other refusal, read as one that came second (SKEIN-1564).
+test("an answer that came second says what the first said, whole", () => {
+  const lost = "web-main's question was already answered, at 2026-12-15T10:03:20Z: \"Staging\". Yours came second, so it changed nothing.";
+  assert.deepEqual(inboxRefused(409, `${lost}\n`, hhmm), { text: lost, withdrawn: false, answered: true });
+  const stale = JSON.stringify({ stale: "withdrawn", box: "web-main", by: "x-1", at: "2026-12-15T10:03:20Z" });
+  assert.deepEqual(inboxRefused(409, stale, hhmm),
+    { text: "web-main withdrew this at 10:03. Nothing was sent.", withdrawn: true, answered: false });
+  assert.deepEqual(inboxRefused(400, "an answer is one line of text", hhmm),
+    { text: "an answer is one line of text", withdrawn: false, answered: false });
+  assert.deepEqual(inboxRefused(502, "", hhmm), { text: "Not recorded (HTTP 502).", withdrawn: false, answered: false });
+});
+
 // What would make it fail: a changed card's answers enabled before it has stood still for five
 // seconds, or left disabled after; the old version or the time it changed not shown; a question
 // that asks again after an answer drawn as changed, or not said as asking again.
@@ -589,4 +603,35 @@ test("answered today lists a question the box withdrew, and not one it replaced"
     { id: "q-2", box: "web-main", question: "keep it?", state: "superseded", decided: "2026-12-15T10:04:00Z" },
   ] });
   assert.deepEqual(decided.map(d => [d.what, d.text, d.box]), [["Withdrawn by web-main", "keep it?", "web-main"]]);
+});
+
+// SKEIN-1569. A box that ended its turn is one quiet row per box, in its own lane, however many
+// times it ends a turn; it is no Inbox item, so it adds nothing to the count or the tab title; and
+// nothing about it can leave the cockpit, since what a surface outside it sends is a row's `ref`
+// and `says`. What would make it fail: the collapse by box dropped (box-a would be three rows), a
+// second box folded into the first, a working box or an asking one drawn as a turn-end, a turn-end
+// counted as an Inbox item, or its row given anything a chat could send.
+test("turn-ends are one quiet row per box, never an item and never sent on", () => {
+  const ended = (name, extra = {}) => ({
+    source: "box", need: "your-attention", repo: "web", name, headline: "Tests pass.",
+    state: "waiting", waiting_secs: 30, url: `/#box=${name}`, ...extra,
+  });
+  const rows = [
+    ended("box-a", { waiting_secs: 300 }),
+    ended("box-a", { headline: "Pushed it." }),
+    ended("box-b", { repo: "api", headline: "" }),
+    ended("box-a"),
+    ended("box-c", { state: "working", need: "machine" }),
+    ended("box-d", { state: "needs-input", need: "you", blocked: "question" }),
+  ];
+  const turns = inboxYourTurn(rows);
+  assert.deepEqual(turns, [
+    { box: "box-a", repo: "web", text: "Tests pass.", secs: 300 },
+    { box: "box-b", repo: "api", text: "", secs: 30 },
+  ]);
+  assert.deepEqual(inboxItems(rows).map(i => i.box), ["box-d"]);
+  for (const t of turns) {
+    assert.ok(!("ref" in t) && !("says" in t) && !("send" in t), `a turn-end row carries something to send: ${JSON.stringify(t)}`);
+  }
+  assert.deepEqual(inboxYourTurn(undefined), []);
 });

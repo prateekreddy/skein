@@ -300,7 +300,9 @@ mod tests {
         assert_eq!(check.level, Level::Unknown, "{}", check.detail);
         assert!(!check.is_fault());
         assert!(
-            check.fix.contains("`skein restart acme-fox`"),
+            check
+                .fix
+                .contains("stop acme-fox with Stop, in Settings on its page"),
             "{}",
             check.fix
         );

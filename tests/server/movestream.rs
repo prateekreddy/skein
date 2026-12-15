@@ -68,7 +68,6 @@ fn mover(
         .env("SKEIN_WARDEN", "127.0.0.1:1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env_remove("SKEIN_SHARED")
         .env_remove("SKEIN_MACHINE_ADDR")
         // A disk with room, unless a test pins its own below: both homes are temp directories on
         // the real disk, so unpinned the target measured the machine running the suite, and with

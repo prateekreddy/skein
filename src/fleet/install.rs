@@ -282,7 +282,6 @@ pub fn skein_cli_path() -> String {
 /// Under the fleet root's `.skein` **for a security reason and not for tidiness**, and that is the
 /// whole of this item. `box-session.sh` puts a tmpfs over the fleet root and binds `.skein` back
 /// **read-only** into every box, so anything here is readable by a box and writable by none.
-/// [`shared_into_every_box`] is the other half of the same rule.
 pub fn skein_source_path() -> String {
     format!("{}/.skein/src", fleet_root())
 }
@@ -290,52 +289,16 @@ pub fn skein_source_path() -> String {
 /// Where the Rust toolchain that builds skein lives — and **why it is not the sandbox's own**.
 ///
 /// The sandbox may have its own `~/.cargo` and `~/.rustup`, and using them would be the obvious
-/// thing. Until SKEIN-1350 `box-session.sh`'s `share_paths` bound both read-write from the
-/// sandbox's real `$HOME` into *every* box, against architecture §9.2's rule: **no shared writable
-/// path may contain anything another box executes.** Build the server with that toolchain and the
-/// process holding `credentials/`, `github-pats/` and the API token is downstream of a compiler any
-/// box can overwrite — which is strictly worse than the host build it replaces, where the sandbox's
-/// most privileged process is the one thing the sandbox did not build. Nothing is shared that way
-/// now, and the sandbox's own home is still no place for it: [`shared_into_every_box`] is what
-/// says so if a share comes back.
+/// thing. But the sandbox's own `$HOME` is shadowed by every box's private home, and architecture
+/// §9.2's rule is that **no shared writable path may contain anything another box executes.** A
+/// server built with a toolchain a box could reach puts the process holding `credentials/`,
+/// `github-pats/` and the API token downstream of a compiler that box can overwrite. The fleet
+/// root's `.skein` is the one place every box gets read-only.
 ///
 /// So `CARGO_HOME` and `RUSTUP_HOME` are pointed here explicitly. Doing nothing is the unsafe
 /// option, which is exactly the kind of default worth a paragraph.
 pub fn skein_toolchain_path() -> String {
     format!("{}/.skein/toolchain", fleet_root())
-}
-
-/// Every path `src/box-session.sh` binds read-write from the sandbox's home into every box, read
-/// from the launcher itself. None since SKEIN-1350, which removed the `share_paths` list; this
-/// still reads both of its spellings, so a list put back is a test failure rather than a silent
-/// grant.
-///
-/// **Read rather than restated.** A copy of this list in Rust would be right on the day it was
-/// written and would not fail when somebody adds an entry to the shell — and the entry that
-/// matters is the one nobody thought about. The launcher is the authority; this parses it, so a
-/// new share is a test failure rather than a silent grant.
-pub fn shared_into_every_box() -> Vec<String> {
-    let mut shared = Vec::new();
-    for line in BOX_SESSION_SH.lines() {
-        let line = line.trim();
-        // Both spellings the launcher uses: the initial list, and the `+=` that adds to it.
-        let Some(rest) = line
-            .strip_prefix("share_paths=(")
-            .or_else(|| line.strip_prefix("share_paths+=("))
-        else {
-            continue;
-        };
-        let Some(inside) = rest.split_once(')').map(|(a, _)| a) else {
-            continue;
-        };
-        shared.extend(
-            inside
-                .split_whitespace()
-                .map(|w| w.trim_matches('"').to_string())
-                .filter(|w| !w.is_empty()),
-        );
-    }
-    shared
 }
 
 /// Where the socket-holder is installed.
@@ -393,18 +356,6 @@ pub fn server_tmux_sock() -> String {
 /// particular has already answered the expensive way.
 pub fn server_tmux_sock_in(fleet_root: &str) -> String {
     format!("{}/server.tmux", fleet_private_dir_in(fleet_root))
-}
-
-/// Where the cockpit's tmux session lived **before SKEIN-529** moved it under `private/`: directly
-/// in `.skein`, which every box can connect to.
-///
-/// Nothing makes a session here any more. It is spelled because a fleet serving since before the
-/// move still HAS its supervisor here until `bootstrap.sh`'s `start-door.sh` renames the socket
-/// into `private/` (SKEIN-1020) — and until then, a skein that asked only [`server_tmux_sock`]
-/// could not stop that cockpit, and would start a second supervisor beside it (SKEIN-1025).
-/// [`start_server`] and [`stop_server`] ask both.
-pub fn pre_move_server_tmux_sock() -> String {
-    format!("{}/server.tmux", skein_dir())
 }
 
 /// The port the cockpit listens on **inside** the sandbox. 7878 because that is the number every
@@ -581,10 +532,9 @@ mod tests {
     /// (architecture §9.2 — "no shared writable path may contain anything another box executes").
     /// There is no symptom. There is only the property, so the property is what is asserted.
     ///
-    /// The shared list is READ FROM `box-session.sh`, not restated here: a copy would be correct
-    /// the day it was written and would not fail when somebody adds an entry to the shell, and the
-    /// entry that matters is the one nobody thought about. Putting a `share_paths` list back, with
-    /// anything in it, fails this test.
+    /// What is asserted here is the placement; whether the launcher delivers it, a box seeing
+    /// `.skein` and unable to write it, is `tests/isolation_bwrap/cover.rs`'s
+    /// `a_box_can_read_what_skein_was_built_from_and_cannot_write_it`, against real bwrap.
     #[test]
     fn nothing_the_sandbox_builds_skein_with_is_writable_by_a_box() {
         let _env = env_lock();
@@ -594,31 +544,15 @@ mod tests {
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_FLEET_ROOT", &fixture);
 
-        let shared = shared_into_every_box();
-        assert!(
-            shared.is_empty(),
-            "box-session.sh shares {shared:?} from the sandbox's home into every box read-write \
-             again: one box can then plant what every box of every repo runs (SKEIN-1350)"
-        );
-
-        // **Not "is it under a share_path"**, which is the check this test had first and which can
-        // never fail: `share_paths` entries are `$HOME`-relative, and the fleet root is not under
-        // `$HOME`, so `$HOME/.cargo` and `/boxes/.skein` can never overlap however wrong the
-        // placement gets. Adding `.skein` to the launcher's list passed it. A test that cannot fail
-        // is worse than no test, because it reads as cover.
-        //
-        // The two things that CAN go wrong are these. Anywhere under the sandbox's own `$HOME` is
-        // either shared read-write into every box or shadowed by each box's private home — neither
-        // is somewhere skein's toolchain can live. And the fleet root's `.skein` is the one place
-        // boxes get read-only, so being merely *outside* the shared set is not enough: `/tmp` is
-        // outside it too, and every box can write there.
+        // Two things can go wrong. Anywhere under the sandbox's own `$HOME` is shadowed by each
+        // box's private home, so it is no place for skein's toolchain. And the fleet root's
+        // `.skein` is the one place boxes get read-only, so being merely outside a box's home is
+        // not enough: `/tmp` is outside it too, and every box can write there.
         let home = std::env::var("HOME").unwrap_or_else(|_| "/home/agent".into());
         for path in [skein_source_path(), skein_toolchain_path()] {
             assert!(
                 !path.starts_with(&format!("{home}/")),
-                "{path} is under the sandbox's own home, which every box's private home shadows \
-                 and which was once shared read-write into every box — a box could have \
-                 overwritten the compiler the fleet's server is built with"
+                "{path} is under the sandbox's own home, which every box's private home shadows"
             );
             assert!(
                 path.starts_with(&format!("{}/.skein/", fleet_root())),
@@ -626,14 +560,6 @@ mod tests {
                  read-only — being merely unshared is not the same as being unwritable"
             );
         }
-
-        // The launcher's side of the same claim, so this test fails if the ro-bind is dropped.
-        assert!(
-            BOX_SESSION_SH.contains("--ro-bind \"$fleet_root_dir/.skein\" \"$fleet_root_dir/.skein\""),
-            "box-session.sh no longer binds the fleet root's .skein read-only, so everything under \
-             it — the server binary, its source and the toolchain that built it — is writable by \
-             every box"
-        );
     }
 
     /// **Nothing here reaches the machine's apt** (SKEIN-1903).
@@ -1621,6 +1547,127 @@ mod tests {
         );
     }
 
+    /// A first install, run to its end with `bootstrap.sh` itself: every program it reaches for is
+    /// a stub recording into `log` on `PATH` ahead of the real ones, the fleet root is `root` and
+    /// the mounted volume `volume`. tmux is the stub that matters: `has-session` says no, so the
+    /// start branch is taken, and `new-session`'s LAST argument, the supervisor, is kept in
+    /// `session` rather than parsed out of the log, because a caller runs it.
+    struct FirstInstall {
+        root: std::path::PathBuf,
+        bin: std::path::PathBuf,
+        log: std::path::PathBuf,
+        session: std::path::PathBuf,
+        volume: std::path::PathBuf,
+        /// The stubs' directory ahead of the compile-time `PATH`.
+        path: String,
+        out: std::process::Output,
+    }
+
+    impl FirstInstall {
+        fn run(scratch: &std::path::Path) -> FirstInstall {
+            let root = scratch.join("fleet");
+            let bin = root.join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            let log = root.join("ran.log");
+            let session = root.join("session.cmd");
+            let volume = scratch.join("volume");
+            std::fs::create_dir_all(&volume).unwrap();
+
+            let write = |at: std::path::PathBuf, body: String| {
+                crate::testutil::write_executable(&at, body);
+            };
+            let stub = |name: &str, body: &str| {
+                write(
+                    bin.join(name),
+                    format!(
+                        "#!/bin/sh\nprintf '{name} %s\\n' \"$*\" >> {log}\n{body}\n",
+                        log = log.display()
+                    ),
+                )
+            };
+            write(
+                bin.join("tmux"),
+                format!(
+                    "#!/bin/sh\nprintf 'tmux %s\\n' \"$*\" >> {log}\nfor a in \"$@\"; do\n  case \"$a\" \
+                     in has-session) exit 1 ;; esac\ndone\nwhile [ $# -gt 1 ]; do shift; done\nprintf \
+                     '%s' \"$1\" > {session}\nexit 0\n",
+                    log = log.display(),
+                    session = session.display(),
+                ),
+            );
+            // The clone leaves the doorway where the install copies it from. A stub that only
+            // recorded would leave the script correctly failing on a `cp` of a file that is not
+            // there.
+            let checkout = root.join(".skein/src/src");
+            stub(
+                "git",
+                &format!(
+                    "mkdir -p {checkout}\nprintf 'DOORWAY' > {checkout}/server-doorway.py\ncase \"$*\" \
+                     in *rev-parse*|*describe*) echo deadbee ;; esac\nexit 0",
+                    checkout = checkout.display()
+                ),
+            );
+            stub(
+                "cargo",
+                &format!(
+                    "mkdir -p {src}/target/release\nprintf 'ELF' > {src}/target/release/skein-server\n\
+                     printf 'ELF' > {src}/target/release/skein\nexit 0",
+                    src = root.join(".skein/src").display(),
+                ),
+            );
+            for present in ["cc", "curl", "jq"] {
+                stub(present, "exit 0");
+            }
+            // python3 is a stub so the image counts as complete, and so the install's last step —
+            // asking the server on the port which build it is (`python3 -`) — is answered with the
+            // build the git stub reports, since nothing here serves. The real question, against a
+            // real doorway, is `tests/fleet_move.rs`'s.
+            stub("python3", "[ \"$1\" = - ] && echo deadbee\nexit 0");
+
+            let path = format!("{}:{}", bin.display(), env!("PATH"));
+            let out = std::process::Command::new("bash")
+                .arg("-c")
+                .arg(BOOTSTRAP_SH)
+                .env("PATH", &path)
+                // `$BASH_ENV` is sourced ahead of the script and puts real programs in front of
+                // stubs.
+                .env_remove("BASH_ENV")
+                .env("SKEIN_FLEET_ROOT", &root)
+                .envs(stated_size(&bin, scratch))
+                .env("SKEIN_HOME", &volume)
+                .env_remove("SKEIN_BOOTSTRAP_STOP_AFTER")
+                .env_remove("SKEIN_SOURCE_REF")
+                .output()
+                .expect("bootstrap.sh ran");
+            let installed = FirstInstall {
+                root,
+                bin,
+                log,
+                session,
+                volume,
+                path,
+                out,
+            };
+            assert!(
+                installed.out.status.success(),
+                "the install did not reach the end:\n{}\nit ran:\n{}",
+                installed.said(),
+                installed.ran()
+            );
+            installed
+        }
+
+        /// What the install printed for the person.
+        fn said(&self) -> String {
+            String::from_utf8_lossy(&self.out.stderr).into_owned()
+        }
+
+        /// Every stub call so far, one per line.
+        fn ran(&self) -> String {
+            std::fs::read_to_string(&self.log).unwrap_or_default()
+        }
+    }
+
     /// Opening the door is a **file in the sandbox**, and running that file is all it takes.
     ///
     /// Nothing in the fleet sandbox starts the cockpit at boot. pid 1 is `tini`; there is no
@@ -1646,88 +1693,20 @@ mod tests {
     #[test]
     fn the_door_is_a_file_the_install_runs_rather_than_a_passage_of_the_install() {
         let scratch = crate::testutil::tempdir();
-        let root = scratch.join("fleet");
-        let bin = root.join("bin");
-        std::fs::create_dir_all(&bin).unwrap();
-        let log = root.join("ran.log");
-        let session = root.join("session.cmd");
-        let volume = scratch.join("volume");
-        std::fs::create_dir_all(&volume).unwrap();
-
+        let installed = FirstInstall::run(&scratch);
+        let FirstInstall {
+            root,
+            bin,
+            log,
+            session,
+            volume,
+            path,
+            ..
+        } = &installed;
+        let (said, ran) = (installed.said(), installed.ran());
         let write = |at: std::path::PathBuf, body: String| {
             crate::testutil::write_executable(&at, body);
         };
-        let stub = |name: &str, body: &str| {
-            write(
-                bin.join(name),
-                format!(
-                    "#!/bin/sh\nprintf '{name} %s\\n' \"$*\" >> {log}\n{body}\n",
-                    log = log.display()
-                ),
-            )
-        };
-
-        // tmux, which is the whole fixture. `has-session` says no, so the start branch is taken;
-        // `new-session`'s LAST argument is the supervisor, and it is kept rather than parsed out of
-        // the log because assertion 3 has to run it.
-        write(
-            bin.join("tmux"),
-            format!(
-                "#!/bin/sh\nprintf 'tmux %s\\n' \"$*\" >> {log}\nfor a in \"$@\"; do\n  case \"$a\" \
-                 in has-session) exit 1 ;; esac\ndone\nwhile [ $# -gt 1 ]; do shift; done\nprintf \
-                 '%s' \"$1\" > {session}\nexit 0\n",
-                log = log.display(),
-                session = session.display(),
-            ),
-        );
-        // The clone leaves the doorway where the install copies it from. A stub that only recorded
-        // would leave the script correctly failing on a `cp` of a file that is not there.
-        let checkout = root.join(".skein/src/src");
-        stub(
-            "git",
-            &format!(
-                "mkdir -p {checkout}\nprintf 'DOORWAY' > {checkout}/server-doorway.py\ncase \"$*\" \
-                 in *rev-parse*|*describe*) echo deadbee ;; esac\nexit 0",
-                checkout = checkout.display()
-            ),
-        );
-        stub(
-            "cargo",
-            &format!(
-                "mkdir -p {src}/target/release\nprintf 'ELF' > {src}/target/release/skein-server\n\
-                 printf 'ELF' > {src}/target/release/skein\nexit 0",
-                src = root.join(".skein/src").display(),
-            ),
-        );
-        for present in ["cc", "curl", "jq"] {
-            stub(present, "exit 0");
-        }
-        // python3 is a stub here so the image counts as complete, and so the install's last step
-        // — asking the server on the port which build it is (`python3 -`) — is answered with the
-        // build the git stub reports, since nothing here serves. Assertion 3 replaces it with one
-        // that records. The real question, against a real doorway, is `tests/fleet_move.rs`'s.
-        stub("python3", "[ \"$1\" = - ] && echo deadbee\nexit 0");
-
-        let path = format!("{}:{}", bin.display(), env!("PATH"));
-        let out = std::process::Command::new("bash")
-            .arg("-c")
-            .arg(BOOTSTRAP_SH)
-            .env("PATH", &path)
-            // `$BASH_ENV` is sourced ahead of the script and puts real programs in front of stubs.
-            .env_remove("BASH_ENV")
-            .env("SKEIN_FLEET_ROOT", &root)
-            .envs(stated_size(&bin, &scratch))
-            .env("SKEIN_HOME", &volume)
-            .env_remove("SKEIN_BOOTSTRAP_STOP_AFTER")
-            .env_remove("SKEIN_SOURCE_REF")
-            .output()
-            .expect("bootstrap.sh ran");
-        let ran = std::fs::read_to_string(&log).unwrap_or_default();
-        let said = String::from_utf8_lossy(&out.stderr).to_string();
-        assert!(
-            out.status.success(),
-            "the install did not reach the end:\n{said}\nit ran:\n{ran}"
-        );
 
         // 1. The file exists, and the install opened the door by RUNNING it.
         let door = root.join(".skein/start-door.sh");
@@ -1743,16 +1722,16 @@ mod tests {
 
         // 2. And it works ALONE — no `$SKEIN_HOME`, nothing but the fleet root it is installed
         //    under, which is every environment a restart could give it.
-        std::fs::remove_file(&log).unwrap();
-        std::fs::remove_file(&session).unwrap();
+        std::fs::remove_file(log).unwrap();
+        std::fs::remove_file(session).unwrap();
         let out2 = std::process::Command::new(&door)
-            .env("PATH", &path)
+            .env("PATH", path)
             .env_remove("BASH_ENV")
-            .env("SKEIN_FLEET_ROOT", &root)
+            .env("SKEIN_FLEET_ROOT", root)
             .env_remove("SKEIN_HOME")
             .output()
             .expect("start-door.sh ran");
-        let ran2 = std::fs::read_to_string(&log).unwrap_or_default();
+        let ran2 = std::fs::read_to_string(log).unwrap_or_default();
         assert!(
             out2.status.success(),
             "start-door.sh cannot open the door on its own, so nothing that runs at sandbox start \
@@ -1769,7 +1748,7 @@ mod tests {
         //    from is the marker the install wrote — which is the point: the container's own `$HOME`
         //    is not the mount, and a server that writes its token there loses it at the next
         //    restart.
-        let supervise = std::fs::read_to_string(&session).expect("tmux was given a command");
+        let supervise = std::fs::read_to_string(session).expect("tmux was given a command");
         let doorway = root.join(".skein/server-doorway.py");
         write(
             bin.join("python3"),
@@ -1783,11 +1762,11 @@ mod tests {
         let out3 = std::process::Command::new("sh")
             .arg("-c")
             .arg(&supervise)
-            .env("PATH", &path)
+            .env("PATH", path)
             .env_remove("BASH_ENV")
             .output()
             .expect("the supervisor ran");
-        let ran3 = std::fs::read_to_string(&log).unwrap_or_default();
+        let ran3 = std::fs::read_to_string(log).unwrap_or_default();
         assert!(
             out3.status.success(),
             "the supervisor tmux was given does not run:\n{}\nfrom:\n{supervise}",
@@ -1807,6 +1786,79 @@ mod tests {
                 && started.contains("7878")
                 && started.contains(&root.join(".skein/skein-server").display().to_string()),
             "the doorway was not given the port and the server behind it: {started}"
+        );
+        // And it keeps what the doorway prints in the volume's `server.log`, under the cap
+        // `fleet::start_server`'s supervisor is given, so neither path runs unlogged or rotates at
+        // another size.
+        let cap = super::super::server::SERVER_LOG_MAX;
+        assert!(
+            supervise.contains(&volume.join("server.log").display().to_string())
+                && supervise.contains(&format!(" {cap} env SKEIN_HOME=")),
+            "start-door.sh's supervisor does not log into the volume's server.log under \
+             fleet::SERVER_LOG_MAX ({cap}):\n{supervise}"
+        );
+    }
+
+    /// **A first install ends with the line that opens the cockpit from the host**, the one the
+    /// API's refusal and the cockpit's own 401 wall give: [`crate::apiauth::OPEN_FROM_THE_HOST`]
+    /// (SKEIN-1185).
+    ///
+    /// What would make it fail: the install's last words reworded to point at output nobody sees
+    /// ("open what the cockpit prints"), or its `$(cat …)` escaped so the person is shown a token's
+    /// value or nothing.
+    #[test]
+    fn a_first_install_ends_with_the_way_into_the_cockpit() {
+        let scratch = crate::testutil::tempdir();
+        let said = FirstInstall::run(&scratch).said();
+        assert!(
+            said.contains(crate::apiauth::OPEN_FROM_THE_HOST),
+            "the install's last words do not give `{}`:\n{said}",
+            crate::apiauth::OPEN_FROM_THE_HOST
+        );
+    }
+
+    /// **The kit is what runs the cure, and it is written twice — so the two copies must agree.**
+    ///
+    /// `start-door.sh` puts the door back, and sbx's `commands.startup` is what runs it: it runs at
+    /// every sandbox start and is the only hook this sandbox has, pid 1 being `tini` with no
+    /// systemd, no cron and no `systemctl`. So the fleet gets a kit of its own.
+    ///
+    /// It has two writers by necessity. [`ensure_fleet_kit`] writes it on every server start,
+    /// which is no use on a FIRST install — nothing has ever run against that volume, and the next
+    /// line a person types is the `sbx run -d` that would attach the kit — so `bootstrap.sh` writes
+    /// it too. A writer nobody looks at starts installing a kit that parses and does nothing, and
+    /// the symptom is a restart that silently does not serve.
+    ///
+    /// So a first install is run and the kit it leaves on the volume is compared, byte for byte,
+    /// with [`fleet_kit_spec`]. The installer's heredoc is quoted, so it writes the default fleet
+    /// root `/boxes` whatever root it runs under; skein's side is rendered at the fixture root and
+    /// that root put back to the default. What would make it fail: either writer's kit edited
+    /// without the other, or the install writing no kit.
+    #[test]
+    fn the_two_writers_of_the_fleet_kit_agree() {
+        let _g = env_lock();
+        let scratch = crate::testutil::tempdir();
+        let installed = FirstInstall::run(&scratch);
+        let root = installed.root.to_string_lossy().into_owned();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_FLEET_ROOT", &root);
+        let rendered = fleet_kit_spec();
+        drop(env);
+        assert!(
+            rendered.contains(&root),
+            "fleet_kit_spec no longer writes the fleet root at all, so the swap below is vacuous"
+        );
+        let from_skein = rendered.replace(&root, crate::util::DEFAULT_FLEET_ROOT);
+        let from_bootstrap = std::fs::read_to_string(installed.volume.join("fleet-kit/spec.yaml"))
+            .expect("the install wrote no fleet kit, so a first install has none");
+        assert_eq!(
+            from_bootstrap, from_skein,
+            "the installer and skein write different fleet kits, so one of them is installing a \
+             startup hook that is not the one under test"
+        );
+        assert!(
+            from_skein.contains("commands:") && from_skein.contains("start-door.sh"),
+            "the fleet kit names no startup command, so a restart runs nothing: {from_skein}"
         );
     }
 
@@ -2024,17 +2076,17 @@ mod tests {
         }
     }
 
-    /// No branch name is written down anywhere, in any of the three places that would have to
-    /// agree.
+    /// No branch name is chosen by default, by skein or by its install.
     ///
     /// SKEIN-461: the install said `main`, this repo has no `main`, and the failure landed in two
     /// stages — a 404 fetching `bootstrap.sh`, then a failed clone for anyone who had the file
     /// already. A literal branch is a fact about somebody's remote, not about skein, and a fork
     /// would make it wrong again for a different reason.
     ///
-    /// So the assertion is an ABSENCE, which is the only shape that holds: no default branch, in
-    /// the README's URL, in `bootstrap.sh`, or in [`skein_source_ref`]. `HEAD` and a bare clone
-    /// resolve to the remote's own default, whatever it is called.
+    /// So the assertion is an ABSENCE: no default branch in [`skein_source_ref`], and none in the
+    /// clone a first install makes. A bare clone resolves to the remote's own default, whatever it
+    /// is called. The install commands the docs show fetch from `HEAD`, which
+    /// `tools/install-check.py` holds.
     #[test]
     fn no_branch_name_is_hardcoded_in_the_install() {
         let _env = env_lock();
@@ -2046,44 +2098,19 @@ mod tests {
              every install and every upgrade fails at the clone"
         );
 
-        // Read from the tree, so a change to either file is what fails rather than a stale copy.
-        let readme = include_str!("../../README.md");
-        let url = readme
+        // The install's own default, by running one: with no `$SKEIN_SOURCE_REF`, the clone it
+        // makes names no branch, so it is the remote's default whatever that is called.
+        let scratch = crate::testutil::tempdir();
+        let ran = FirstInstall::run(&scratch).ran();
+        let clones: Vec<&str> = ran
             .lines()
-            .find(|l| l.contains("raw.githubusercontent.com"))
-            .expect("the README no longer shows how to fetch the bootstrap");
-        assert!(
-            url.contains("/HEAD/"),
-            "the README fetches the bootstrap from a named branch: {url}"
-        );
-        assert!(
-            url.contains("/bootstrap.sh"),
-            "the README's install URL does not name bootstrap.sh, so it fetches something else: \
-             {url}"
-        );
-
-        // The bootstrap's own header shows the same three lines the README does, and it was still
-        // fetching itself from `/main/` — a 404 for anyone who copied the install out of the file
-        // rather than out of the README. Two places said it, only one of them was checked.
-        for line in BOOTSTRAP_SH
-            .lines()
-            .filter(|l| l.contains("raw.githubusercontent.com"))
-        {
+            .filter(|l| l.starts_with("git ") && l.contains(" clone "))
+            .collect();
+        assert!(!clones.is_empty(), "the install cloned nothing:\n{ran}");
+        for clone in clones {
             assert!(
-                line.contains("/HEAD/"),
-                "bootstrap.sh shows an install that fetches from a named branch: {line}"
-            );
-        }
-
-        for (line, no) in BOOTSTRAP_SH
-            .lines()
-            .filter(|l| l.trim_start().starts_with("ref="))
-            .flat_map(|l| ["main", "master", "trunk", "develop"].map(move |b| (l, b)))
-        {
-            assert!(
-                !line.contains(no),
-                "bootstrap.sh defaults its ref to `{no}`, which is a fact about one remote rather \
-                 than about skein: {line}"
+                !clone.contains("--branch") && !clone.contains(" -b "),
+                "the install clones a named branch when nobody asked for one: {clone}"
             );
         }
     }

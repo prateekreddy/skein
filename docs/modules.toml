@@ -135,7 +135,7 @@ depends_on = []
 # `ci` for `doctor`'s one line counting the repositories whose CI is not watched (SKEIN-1920): read
 # off `ci.json`, which the server's tick writes, so it asks GitHub nothing.
 # `help` for what `skein help` prints, kept in the library where `health`'s tests can read it.
-depends_on = ["announce", "apiauth", "board", "ci", "config", "fence", "fleet", "gitgate", "health", "help", "place", "registry", "repos", "runtime", "sandbox", "sbx", "scope", "sharedhome", "usage", "util", "volume"]
+depends_on = ["announce", "apiauth", "board", "ci", "config", "fence", "fleet", "gitgate", "health", "help", "place", "repos", "runtime", "sandbox", "sbx", "scope", "sharedhome", "usage", "util", "volume"]
 
 [current."bin/skein-server"]
 # `dockerd` because this is the process that runs the Docker watchdog. `dockerd` is pid-1-parented
@@ -202,7 +202,10 @@ depends_on = ["announce", "apiauth", "board", "ci", "config", "fence", "fleet", 
 # the child `skein start` ends, because a gate is one process's memory (SKEIN-1887, SKEIN-1893).
 # `reply` for `POST /api/queue/:ref`, the one route every owner decision is answered by: the ref is
 # looked up there, and noted answered once its kind's judge records it (SKEIN-1563).
-depends_on = ["act", "announce", "apiauth", "asks", "assets", "board", "box_rules", "boxfile", "ci", "cockpit", "config", "diskask", "dockerd", "doorway", "fence", "files", "fleet", "gitgate", "health", "inbox", "jobs", "knock", "machine", "mailbox", "memories", "operation", "permask", "place", "probes", "queue", "remotejob", "reply", "repos", "resource_signal", "runtime", "sandbox", "sbx", "stream", "substrate", "tracking", "transcript", "update", "usage", "util", "volume", "warden_client"]
+# `signals` for one thing: `signals::engine_session`, handed to `transcript::ENGINE_SESSION` at the
+# start, so an answer is judged late once the session that asked has ended (SKEIN-1566) without
+# `transcript`, which is in the knot, depending on `signals`, which SKEIN-1735 cut out of it.
+depends_on = ["act", "announce", "apiauth", "asks", "assets", "board", "box_rules", "boxfile", "ci", "cockpit", "config", "diskask", "dockerd", "doorway", "fence", "files", "fleet", "gitgate", "health", "inbox", "jobs", "knock", "machine", "mailbox", "memories", "operation", "permask", "place", "probes", "queue", "remotejob", "reply", "repos", "resource_signal", "runtime", "sandbox", "sbx", "signals", "stream", "substrate", "tracking", "transcript", "update", "usage", "util", "volume", "warden_client"]
 
 [current.knock]
 # Nothing. The doorstep hands out places and takes them back; it knows nothing about sockets,
@@ -274,7 +277,9 @@ depends_on = ["boxfile", "registry", "sbx", "util"]
 # `mailbox` for the answer in the asking box's read-only inbox. `state` for the disk noun
 # (SKEIN-1516): what an ask is shown as is derived there from the answer and the allowance in force.
 # Nothing in the knot depends on it: `asks` does not judge a disk envelope, `inbox` does.
-depends_on = ["asks", "boxfile", "fleet", "mailbox", "outbox", "place", "state", "substrate", "util"]
+# `transcript` for `answered_late` (SKEIN-1566): an answer that comes after the turn or the session
+# that asked has ended says so, as a question's does.
+depends_on = ["asks", "boxfile", "fleet", "mailbox", "outbox", "place", "state", "substrate", "transcript", "util"]
 
 [current.files]
 # `source` for the same reason as `diff`: a listing says whether it was read by entering the box or
@@ -450,6 +455,9 @@ depends_on = [
   "secret",
   # `state` for the access noun (SKEIN-1516): the grant's format and the one derived status.
   "state",
+  # `transcript` for `answered_late` (SKEIN-1566): a decision that comes after the turn or the
+  # session that asked has ended says so. Both were in the knot already.
+  "transcript",
   "util",
   "warden_client",
 ]
@@ -496,7 +504,7 @@ depends_on = ["secret", "util"]
 # its session loaded and so is past Claude Code's trust and login prompts (SKEIN-1628). The same
 # reader the board uses, so the check and the row cannot disagree about whether the mod reported.
 # Nothing in `signals` depends on `health`.
-depends_on = ["board", "config", "dockerd", "fleet", "gitgate", "github", "kit", "place", "registry", "repos", "resource_signal", "runtime", "sbx", "signals", "util", "warden_client"]
+depends_on = ["board", "config", "dockerd", "fleet", "gitgate", "github", "kit", "place", "repos", "resource_signal", "runtime", "sbx", "signals", "util", "warden_client"]
 
 [current.help]
 # What `skein help` prints, and nothing else: a constant, so no edges. In the library rather than
@@ -766,8 +774,9 @@ depends_on = ["boxfile", "config", "fleet", "mailbox", "outbox", "place", "trans
 # for the `package` envelopes a box files (SKEIN-1517 slice 7): this module is their judge and
 # reads skein's copies, and `outbox` knows no kind, so the edge runs one way. `boxfile` to read
 # the old drop-box a box started before slice 7 still files in, for `gitgate`'s reason
-# (SKEIN-1406).
-depends_on = ["boxfile", "config", "fleet", "mailbox", "outbox", "place", "util"]
+# (SKEIN-1406). `transcript` for `answered_late` (SKEIN-1566): a decision that comes after the turn
+# or the session that asked has ended says so. Both were in the knot already.
+depends_on = ["boxfile", "config", "fleet", "mailbox", "outbox", "place", "transcript", "util"]
 
 [current.testutil]
 # Nothing, and that is the claim rather than an accident — but the claim this row makes is a
@@ -957,5 +966,6 @@ depends_on = ["boxfile", "config", "fleet", "jobs", "machine", "repos", "runtime
 # that keeps a ref from being given twice. `config` for skein's home, where the refs are kept.
 # `util` for the locked read-change-write of that file. `diskask` for `gb`, so a disk row's
 # sentence says sizes the way its headline does. It knows no row: the queue hands it keys, so the
-# queue depends on it and not the other way round.
-depends_on = ["config", "diskask", "util"]
+# queue depends on it and not the other way round. `apiauth` for `Surface`: each kind's floor is
+# the lowest surface allowed to answer it, and the surface is the credential's (SKEIN-1565).
+depends_on = ["apiauth", "config", "diskask", "util"]

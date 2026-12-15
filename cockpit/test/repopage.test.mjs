@@ -167,7 +167,8 @@ test("a move's day reads as the day and the month's name", () => {
 
 // Broken by: a repo in no move read as one; the arrival not carrying the server's code or the
 // boxes it starts; a move not arrived offering Bring it back or Delete; an arrived one without the
-// warning that both machines would work on it, or without the commands that do the same.
+// warning that both machines would work on it; any of them carrying a `skein` command to run
+// instead, which nothing the person reaches can run.
 test("a repo in a move reads as waiting here, moving, or moved, each with what it offers", () => {
   assert.equal(repoMove({ id: "acme" }), null);
   assert.equal(repoMove(null), null);
@@ -175,7 +176,7 @@ test("a repo in a move reads as waiting here, moving, or moved, each with what i
   const here = repoMove({ id: "acme", archived: true, arrival: { bundle: "0123456789abcdef99", start: ["acme-one"] }, arrival_code: "0123456789abcdef" });
   assert.equal(here.kind, "arrival");
   assert.equal(here.code, "0123456789abcdef");
-  assert.equal(here.command, "skein repo-arrived acme 0123456789abcdef");
+  assert.equal(here.command, undefined);
   assert.match(here.startsSays, /starts acme-one, which was running there/);
   assert.match(repoMove({ id: "acme", arrival: { bundle: "x" }, arrival_code: "x" }).startsSays, /starts none/);
 
@@ -189,8 +190,9 @@ test("a repo in a move reads as waiting here, moving, or moved, each with what i
   assert.equal(gone.kind, "moved");
   assert.equal(gone.title, "Moved to mac-studio on 11 Dec");
   assert.match(gone.back.says, /^skein cannot see mac-studio\. If acme runs there, both machines will work on it\./);
-  assert.equal(gone.back.command, "skein bring-back acme --confirm acme");
-  assert.equal(gone.del.command, "skein delete-copy acme --confirm acme");
+  // No `skein` line to run instead: there is no `skein` on the host or in a box (SKEIN-1939).
+  assert.equal(gone.back.command, undefined);
+  assert.equal(gone.del.command, undefined);
   assert.equal(gone.del.kept, "acme on mac-studio is not touched.");
 
   const byFile = repoMove({ id: "acme", moving: { to: { file: "/tmp/acme.skein" }, at: "", arrived: true }, moved_to: "the file /tmp/acme.skein" });

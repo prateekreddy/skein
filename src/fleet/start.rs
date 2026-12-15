@@ -196,14 +196,13 @@ pub fn refuse_if_uncovered(name: &Name) -> Result<(), String> {
          way.\n\
          \n\
          Usually the repository is the fix rather than the exception:\n\
-         \x20 `skein repos` lists the ids skein knows, and a box whose name starts with one of \
-         them is covered with no further ceremony.\n\
-         \x20 `skein add <git-url> --id <id>` registers the repository this box is for.\n\
+         \x20 the cockpit's rail lists the repos skein knows, and a box whose name starts with \
+         one of their ids is covered with no further ceremony.\n\
+         \x20 Add a repo, in the cockpit, registers the repository this box is for.\n\
          \n\
-         To start it uncovered anyway, having read that, add --uncovered to the command you just \
-         ran:\n\
-         \x20 skein start {name} --uncovered   \u{2014} or skein attach {name} --uncovered\n\
-         or, in the cockpit, turn on \"Start uncovered\" under Mount cover in {name}'s settings.\n\
+         To start it uncovered anyway, having read that, turn on \"Start uncovered\" under Mount \
+         cover in {name}'s settings in the cockpit (or, where it was started by a command, add \
+         --uncovered to that command).\n\
          skein remembers that for {name}, so its restarts, attaches and heals do not ask again."
     ))
 }
@@ -344,7 +343,7 @@ fn provision_box(
     step: &dyn Fn(&str),
 ) -> Result<(), String> {
     let boxed = place_of(name).ok_or_else(|| {
-        format!("box {name} was not placed, so this start stopped: run `skein start {name}` again")
+        format!("box {name} was not placed, so this start stopped: it needs starting again")
     })?;
     // **Said before it starts, because this step can take minutes.** It installs the kit, the hooks
     // and any approved packages, over one `exec` with a fifteen-minute budget, and it used to say
@@ -362,8 +361,8 @@ fn provision_box(
         .map_err(|why| {
             format!(
                 "{why}\n       {name} IS running — its session and namespace came up — but it has \
-                 no hooks or kit, so the board cannot see its turns. Run `skein restart {name}` \
-                 to try again{}",
+                 no hooks or kit, so the board cannot see its turns. Restart, on its page, tries \
+                 again{}",
                 what_to_look_at(&why)
             )
         })
@@ -547,7 +546,8 @@ impl StartStep {
             }
             StartStep::Mirror => {
                 "Nothing was made for this box: the fleet sandbox did not answer. Start it again; \
-                 if it repeats, `skein doctor` on the host says why the sandbox is not answering."
+                 if it repeats, the sandbox itself is not answering, which nothing on this box \
+                 changes."
             }
             StartStep::Clone => {
                 "The clone did not finish. Check that the branch exists and the repo can be reached, \
@@ -1121,6 +1121,9 @@ pub fn last_start_failure(name: &str) -> Option<String> {
 ///
 /// So the advice is chosen by what actually happened, and a failure it cannot classify gets none:
 /// no advice is better than advice about a mechanism that had no part in it.
+///
+/// It once ended "`skein doctor` reports the substrate queue": a sentence on a box's row, naming a
+/// command there is no `skein` to run on the host or in a box (SKEIN-1939).
 fn what_to_look_at(why: &str) -> &'static str {
     if why.contains("was killed by") {
         return ". Nothing in the script failed — it was stopped from outside, so the fault is not \
@@ -1128,8 +1131,7 @@ fn what_to_look_at(why: &str) -> &'static str {
                 for a cause";
     }
     if why.contains("did not finish in time") || why.contains("timed out") {
-        return "; if it keeps timing out, something in the sandbox's apt is stuck and \
-                `skein doctor` reports the substrate queue";
+        return "; if it keeps timing out, something in the sandbox's apt is stuck";
     }
     ""
 }
@@ -1407,7 +1409,7 @@ fn start_box_inner(
     starting.reached(name, StartStep::Ready);
     // The rest of this start still needs the placement, for the identity script below.
     let boxed = place_of(name).ok_or_else(|| {
-        format!("box {name} was not placed, so this start stopped: run `skein start {name}` again")
+        format!("box {name} was not placed, so this start stopped: it needs starting again")
     })?;
 
     // Every start, not just a migration's. `migrate_box` used to be the only caller, and its call
@@ -1459,9 +1461,10 @@ fn uncovered_box(name: &str) -> String {
         "{name} matches no repository skein knows, so it cannot be told which mounts are \
          its own — it comes up with no mount cover over the host's, so every other repo's store \
          and work tree, and whatever this fleet's state sits on, are readable from it. Its own \
-         checkout and the other boxes' are still separate. Register its repository again (`skein \
-         add <git-url> --id <repo-id>`, under the id the box's name starts with) and `skein \
-         restart {name}` to cover it; `skein stop {name}` meanwhile keeps its checkout."
+         checkout and the other boxes' are still separate. Register its repository again, with \
+         Add a repo in the cockpit, under the id the box's name starts with, and then Restart on \
+         its page restarts the whole box and covers it; Stop, in Settings on its page, meanwhile \
+         keeps its checkout."
     )
 }
 
@@ -1660,8 +1663,8 @@ fn uncapped_warning(name: &str, why: &str) -> String {
 fn launcher_not_refreshed(sandbox: &str, name: &str, e: &str) -> String {
     format!(
         "could not refresh the launcher in {sandbox} ({e}); {name} starts with whichever \
-         copy is already there. `skein restart {name}` refreshes it first, and stops saying why if \
-         it still cannot."
+         copy is already there, so its page offers to restart the whole box: that restart \
+         refreshes the launcher first, and stops saying why if it still cannot."
     )
 }
 
@@ -1726,7 +1729,7 @@ pub fn absent_box_reason(name: &str) -> Option<String> {
     Some(format!(
         "box {name} does not exist: skein has no placement for it.\r\n\
          {}\r\n\
-         Run `skein start {name}` on the host to try again.\r\n",
+         Starting it again is what would place it.\r\n",
         absent_start_line(name)
     ))
 }
@@ -1850,7 +1853,7 @@ pub fn ensure_box_session_telling(name: &Name, tell: &mut dyn FnMut(&str)) -> Re
     }
     if !has_tree {
         return Err(format!(
-            "box {name} has no checkout in {} — `skein start {name}` to build one",
+            "box {name} has no checkout in {} — a start of it builds one",
             record.sandbox
         ));
     }
@@ -2113,8 +2116,8 @@ mod tests {
         assert_eq!(
             launcher_not_refreshed("skein-fleet", "web-main", "timed out"),
             "could not refresh the launcher in skein-fleet (timed out); web-main starts \
-             with whichever copy is already there. `skein restart web-main` refreshes it first, \
-             and stops saying why if it still cannot."
+             with whichever copy is already there, so its page offers to restart the whole box: \
+             that restart refreshes the launcher first, and stops saying why if it still cannot."
         );
         assert_eq!(
             no_usable_home(""),
@@ -2226,7 +2229,10 @@ mod tests {
         // Absent: no placement record, which is the whole of what skein has to go on.
         let why = absent_box_reason("PROJ-S6").expect("an absent box to be named as absent");
         assert!(why.contains("does not exist"), "{why}");
-        assert!(why.contains("skein start PROJ-S6"), "no way forward: {why}");
+        assert!(
+            why.contains("Starting it again is what would place it."),
+            "no way forward: {why}"
+        );
         // And it does not claim to have asked something it cannot ask. The refusal used to be able
         // to cite `sbx ls`; a sentence offering evidence skein never gathered is the kind of
         // confident wrong answer this function exists to replace.
@@ -3887,8 +3893,8 @@ mod tests {
     #[test]
     fn a_box_started_without_its_cover_says_how_to_cover_it() {
         assert!(uncovered_box("web-main").contains(
-            "and `skein restart web-main` to cover it; `skein stop web-main` meanwhile keeps its \
-             checkout"
+            "and then Restart on its page restarts the whole box and covers it; Stop, in Settings \
+             on its page, meanwhile keeps its checkout"
         ));
         assert!(
             unmountable_path("/a\nb").contains("register it there, and restart that repo's boxes")

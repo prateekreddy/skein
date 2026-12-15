@@ -3,17 +3,13 @@
 # `fleet::reload_server`, `fleet::start_server` and `fleet::stop_server` (src/fleet/server.rs)
 # embed this file with include_str!, and bootstrap.sh's start-door.sh, which
 # runs before any skein binary exists, carries it byte for byte between the `>>> door.sh` and
-# `<<< door.sh` marker lines.
-# `fleet::server`'s `the_doorway_is_found_one_way` fails when that copy differs. Edit this file,
-# then paste it there.
+# `<<< door.sh` marker lines. `tools/door-check.py` fails when that copy differs, and when the
+# supervisor's loop or the reload's signal is written anywhere but here. Edit this file, then paste
+# it there.
 #
-# Reload used to be two mechanisms: Rust sent `pkill -USR1 -f <pattern>`, a command-line match
-# the repository's own rules ban, and start-door.sh sent `kill -USR1` to the pid in the stamp.
-#
-# The supervisor's loop was two as well (SKEIN-1202): start_server built it in Rust and
-# start-door.sh typed it again in shell. Both call skein_door_start now. And a stop used to end
-# whatever had outlived its session with `pkill -f` on the doorway's and the server's paths, which
-# matches any process whose command line mentions them; skein_door_stop ends the pids it found.
+# Nothing here finds a process by its command line, which a box's process that mentions the
+# doorway's or the server's path would match too: the reload signals the pid the stamp names, and
+# skein_door_stop ends the pids it found.
 #
 # Definitions only: sourcing it runs nothing. POSIX sh, except skein_door_pane, which hands the
 # pane skein_logged's definition with bash's `declare -f`; both of its callers run under bash.

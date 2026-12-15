@@ -45,7 +45,6 @@ function makeFixture() {
   // keeps the machine busy (SKEIN-1430), and one asking for every core then never starts.
   fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({ fleet_sandbox: "example", jobs_max_cores_per_job: 4096 }));
   fs.writeFileSync(path.join(home, "repos.json"), "[]");
-  fs.writeFileSync(path.join(root, "sandboxes.json"), "{}");
   for (const box of ["web-main", "api-main"]) {
     // The box's drop-box, which the launcher makes, and its state, where its view is written.
     fs.mkdirSync(path.join(fleet, ".skein", "jobs", "requests", box), { recursive: true });
@@ -60,7 +59,6 @@ const { log } = await startServer({
   door,
   token: API_TOKEN,
   env: {
-    SKEIN_REGISTRY: path.join(fx.root, "sandboxes.json"),
     SKEIN_HOME: fx.home,
     SKEIN_FLEET_ROOT: fx.fleet,
   },

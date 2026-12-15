@@ -1,8 +1,10 @@
 // A write request answered twice, from the Inbox at /next, where a person actually presses it
 // (SKEIN-1034, moved to /next by SKEIN-1732).
 //
-// `gitgate::decide` answers a request once: a second answer is refused with a sentence —
-// "request r1 is already granted — a request is answered once; to take back a grant, revoke it".
+// `gitgate::decide` answers a request once: a second answer is refused with a sentence that says
+// what the first answer was and when (`mailbox::answered_first`, SKEIN-1564) — "web-main's write
+// request was already answered, at 2026-09-23T09:05:00Z: granted. Yours came second, so it changed
+// nothing."
 // The refusal is the server's half and `gitgate::tests::a_request_is_answered_once_and_a_second_
 // answer_changes_nothing` holds it. This is the page's half, and it lives in the wiring between a
 // POST, its body, what the page then says and a redraw — `ibSend` in src/web/next/inbox.js, whose
@@ -38,7 +40,6 @@ function makeFixture() {
   fs.writeFileSync(path.join(home, "repos.json"), JSON.stringify([
     { id: "web", source: "https://github.com/acme/web.git", store: "/nonexistent", agent: "claude", identity: "me" },
   ]));
-  fs.writeFileSync(path.join(root, "sandboxes.json"), "{}");
   // A stored token for the repository asked for, as `gitgate::store_repo_token` writes one, so the
   // row is grantable: with no token and no App the host draws Grant disabled (`token_blocker`).
   fs.writeFileSync(path.join(home, "identities.json"), JSON.stringify({
@@ -64,7 +65,6 @@ const { log } = await startServer({
   door,
   token: API_TOKEN,
   env: {
-    SKEIN_REGISTRY: path.join(fx.root, "sandboxes.json"),
     SKEIN_HOME: fx.home,
     SKEIN_FLEET_ROOT: fx.fleet,
     // /next reads the fleet's health and first run's GitHub step, which ask GitHub; nothing listens
@@ -111,7 +111,8 @@ try {
   // body's sentence goes, or saying it only on an item the redraw that follows has taken away — the
   // server's sentence would never reach the person. It is looked for on the item and in a notice,
   // since either is the page saying it.
-  const said = "request r1 is already granted — a request is answered once; to take back a grant, revoke it";
+  const said = "web-main's write request was already answered, at 2026-09-23T09:05:00Z: granted. " +
+    "Yours came second, so it changed nothing.";
   let shown = "";
   await until(async () => {
     shown = (await page.locator("#inboxdetail .idsaid, #notices .ntext").allTextContents().catch(() => []))

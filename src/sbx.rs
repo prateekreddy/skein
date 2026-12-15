@@ -799,8 +799,6 @@ mod tests {
         let _g = env_lock();
         let home = tempdir();
         env::set_var("SKEIN_HOME", &home);
-        env::set_var("SKEIN_REGISTRY", home.join("sandboxes.json"));
-        fs::write(home.join("sandboxes.json"), "{}").unwrap();
         // `sbx ls` knows nothing — the fleet's normal state.
         env::set_var("SKEIN_LS_CMD", "echo '[]'");
         save_config(&Config {
@@ -829,7 +827,6 @@ mod tests {
             "a placed box knows its own checkout even when sbx has never heard of it"
         );
         env::remove_var("SKEIN_LS_CMD");
-        env::remove_var("SKEIN_REGISTRY");
         forget_place("web-main");
         env::remove_var("SKEIN_HOME");
         *REPOS_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -846,7 +843,8 @@ mod tests {
         let _g = env_lock();
         let home = tempdir();
         env::set_var("SKEIN_HOME", &home);
-        env::set_var("SKEIN_REGISTRY", home.join("sandboxes.json"));
+        // The box's repo, whose store is where its registry entry and turn state are read from.
+        register_store(&home, &["demo"]);
         fs::write(
             home.join("sandboxes.json"),
             format!(
@@ -927,7 +925,6 @@ mod tests {
         forget_place("demo-task");
         env::remove_var("SKEIN_FLEET_ROOT");
         env::remove_var("SKEIN_LS_CMD");
-        env::remove_var("SKEIN_REGISTRY");
         env::remove_var("SKEIN_HOME");
         *REPOS_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }

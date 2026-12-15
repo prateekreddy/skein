@@ -85,7 +85,6 @@ const { check, report } = ledger();
 const env = home => ({
   SKEIN_HOME: home,
   SKEIN_FLEET_ROOT: fleet,
-  SKEIN_REGISTRY: path.join(root, "sandboxes.json"),
   SKEIN_LS_CMD: `${sbx} ls --json`,
   SKEIN_ATTACH_CMD: "exec cat",
   SKEIN_SHELL_CMD: "exec cat",
@@ -94,7 +93,6 @@ const env = home => ({
   GIT_CONFIG_GLOBAL: "/dev/null",
   GIT_CONFIG_NOSYSTEM: "1",
 });
-fs.writeFileSync(path.join(root, "sandboxes.json"), "{}");
 const doors = { from: await openDoor(), to: await openDoor() };
 const logs = {};
 for (const which of ["from", "to"]) {
@@ -225,7 +223,7 @@ await check("with an agent mid-turn, Wait for the agents is first and Move now s
   if (!(await text("#mvpasssays")).includes("differ")) throw new Error(`a mistyped passphrase says ${JSON.stringify(await text("#mvpasssays"))}`);
   await page.locator("#mvagain").fill(PASS);
   // Beside the command it offers, what doing neither costs (SKEIN-1839).
-  if (await text("#mvifnot") !== "If you do neither, nothing is stopped and web stays on this machine as it is.") throw new Error(`declining says ${JSON.stringify(await text("#mvifnot"))}`);
+  if (await text("#mvifnot") !== "If you do not move it, nothing is stopped and web stays on this machine as it is.") throw new Error(`declining says ${JSON.stringify(await text("#mvifnot"))}`);
   if (!(await text("#mvflight")).startsWith("1 agent is mid-turn. They are stopped at step 1.")) throw new Error(`the warning is ${JSON.stringify(await text("#mvflight"))}`);
   const order = await page.locator("#rpmovebox .rpcfoot button").evaluateAll(els => els.map(e => `${e.id || e.dataset.mvd}${e.classList.contains("primary") ? "*" : ""}`));
   if (JSON.stringify(order) !== JSON.stringify(["close", "mvnow", "mvwait*"])) throw new Error(`the buttons are ${order}`);
@@ -290,7 +288,7 @@ await check("Settings, Import a repo takes the file, refuses a wrong passphrase 
   await other.locator("#nav-settings").click();
   await other.locator('.setnav [data-setting="import"]').click();
   if (!(await until(() => visible("#rifile", other), 8000, other))) throw new Error("no file field");
-  if (!(await text("#riifnot", other)).startsWith("If you do neither, nothing of the repo is on this machine")) throw new Error(`declining says ${JSON.stringify(await text("#riifnot", other))}`);
+  if (!(await text("#riifnot", other)).startsWith("If you do not import it, nothing of the repo is on this machine")) throw new Error(`declining says ${JSON.stringify(await text("#riifnot", other))}`);
   await other.locator("#rifile").setInputFiles(file);
   if (!(await until(() => visible("#ripass", other), 8000, other))) throw new Error(`the file was not taken: ${JSON.stringify(await text("#risaid", other))}`);
   await other.locator("#ripass").fill("wrong horse battery");

@@ -2923,7 +2923,7 @@ mod tests {
         );
         assert!(set_repo_identity("gone", "me")
             .unwrap_err()
-            .contains("no repo with id \"gone\": `skein repos`"));
+            .contains("no repo with id \"gone\": the rail lists"));
     }
 
     /// **The GitHub App is put under the identity chosen and leaves the one that had it**

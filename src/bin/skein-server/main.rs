@@ -90,7 +90,7 @@ fn refuse_unknown_args(args: &[String]) -> Option<String> {
         None => None,
         Some("--help" | "-h") => Some(format!(
             "skein-server {} — the web cockpit; no subcommands.\n\
-             configure with the environment: $SKEIN_ADDR (default {DEFAULT_ADDR}), $SKEIN_REGISTRY.\n\
+             configure with the environment: $SKEIN_ADDR (default {DEFAULT_ADDR}).\n\
              fleet commands live on the other binary: `skein ls`, `skein doctor`, `skein attach <box>`.",
             env!("CARGO_PKG_VERSION")
         )),
@@ -1029,6 +1029,9 @@ async fn listen(app: Router, handed: Result<Option<std::os::fd::RawFd>, String>,
 /// environment. `doorway::from_environment` says why they are cleared at all.
 fn main() {
     skein::doorway::keep_from_children();
+    // An answer is late once the session that asked has ended, which the box's engine says
+    // (SKEIN-1566, `transcript::ENGINE_SESSION`).
+    let _ = skein::transcript::ENGINE_SESSION.set(skein::signals::engine_session);
     let handed = skein::doorway::from_environment();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()

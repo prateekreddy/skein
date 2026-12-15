@@ -252,11 +252,6 @@ mod tests {
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
         env.set("SKEIN_FLEET_ROOT", &fleet);
-        // An empty registry of its own, so no other fixture's `sandboxes.json` answers first.
-        let reg = home.join("sandboxes.json");
-        fs::write(&reg, "{}").unwrap();
-        env.set("SKEIN_REGISTRY", &reg);
-        env.unset("SKEIN_SHARED");
         let web = repo_with_store("web", &home);
         save_repos(std::slice::from_ref(&web)).unwrap();
 

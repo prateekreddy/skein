@@ -103,8 +103,6 @@ fn usage_server(home: &Scratch) -> (Child, String) {
             // Where nothing listens, as every other spawn in this file does: a server that goes
             // looking for a warden on the developer's machine is a test reading someone else's state.
             .env("SKEIN_WARDEN", "127.0.0.1:1")
-            .env_remove("SKEIN_REGISTRY")
-            .env_remove("SKEIN_SHARED")
             .stdout(Stdio::null())
             .stderr(Stdio::null()),
     )

@@ -32,7 +32,6 @@ function makeFixture() {
   fs.writeFileSync(path.join(home, "private", "api-token"), API_TOKEN, { mode: 0o600 });
   fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({ fleet_sandbox: "example" }));
   fs.writeFileSync(path.join(home, "repos.json"), "[]");
-  fs.writeFileSync(path.join(root, "sandboxes.json"), "{}");
   // The box's ask, where `diskask` reads it: its own package drop-box, one file by one name.
   const dropBox = path.join(fleet, ".skein", "substrate", "requests", BOX);
   fs.mkdirSync(dropBox, { recursive: true });
@@ -51,7 +50,6 @@ const { log } = await startServer({
   door,
   token: API_TOKEN,
   env: {
-    SKEIN_REGISTRY: path.join(fx.root, "sandboxes.json"),
     SKEIN_HOME: fx.home,
     SKEIN_FLEET_ROOT: fx.fleet,
     // The disk every reading answers with, instead of `df` on the fixture's directories — which
@@ -118,7 +116,7 @@ try {
     await until(async () => (await page.locator(".icalm").count()) === 1, 5000), true);
   check("the box's allowance is 20 GB at once", await allowance(), 20480);
   await until(async () => inbox().length === 1);
-  check("the box's inbox got the approved line once", inbox(), [`answer: disk request ${ID}, approved`]);
+  check("the box's inbox got the approved line once", inbox(), [`answer: disk request ${ID} "a disk allowance of 20g", approved`]);
 
   // SKEIN-1634. **What would make this fail:** the page not reading `/api/fleet/disk-asks`, the
   // route listing only waiting asks, or `inboxDecided` leaving disk asks out.

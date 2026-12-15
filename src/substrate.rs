@@ -96,6 +96,15 @@ pub struct Request {
     /// packages while this request waits, which one press answers too. Never part of a record.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub also: Vec<String>,
+    /// The agent session that asked, from the envelope (`outbox::Envelope::session`). The box's
+    /// word, which only this box's own answer turns on. Empty for one that named none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub session: String,
+    /// The owner's decision came after the turn or the session that asked had ended
+    /// (`transcript::answered_late`, SKEIN-1566), and every answer told from this record says so.
+    /// The host's, set by [`decide`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub late: bool,
 }
 
 fn yes() -> bool {
@@ -298,6 +307,7 @@ pub fn request_of(
         asked: env.at.clone(),
         state: "pending".into(),
         remember: true,
+        session: env.session.clone().unwrap_or_default(),
         ..Default::default()
     };
     match r.problem() {
@@ -416,13 +426,7 @@ pub fn settled(box_name: &str, env: &crate::outbox::Envelope) -> Option<String> 
 /// that judges every kind (`inbox::copy_box`); this one is for the readers that want a request
 /// filed since skein's last pass now: the Inbox, the owner's press, and the browser pass.
 pub fn copy_every_box() {
-    let mut boxes = crate::outbox::outbox_boxes();
-    boxes.extend(crate::outbox::box_dirs(std::path::Path::new(
-        &requests_dir(),
-    )));
-    boxes.sort();
-    boxes.dedup();
-    for name in boxes {
+    for name in crate::outbox::filing_boxes(&[requests_dir()]) {
         if let Err(e) = copy_box(&name) {
             eprintln!("skein: {name}'s package requests were not read: {e}");
         }
@@ -821,12 +825,7 @@ fn decide_once(
     let path = decision_path(&rendered.box_name, &rendered.id).ok_or("unusable request id")?;
     match decision_or_why(&rendered.box_name, &rendered.id) {
         Ok(None) => {}
-        Ok(Some((_, already))) => {
-            return Err(format!(
-                "request {} is already {} — a decision is made once",
-                rendered.id, already.state
-            ))
-        }
+        Ok(Some(_)) => return Err(answered_first(rendered)),
         // **A guard is not a store, so it does not get to fall back to a default** (SKEIN-418).
         // `record`'s file has a value in it and refusing there is about not destroying it; this
         // file's value is that it EXISTS, and the whole of the guard is asking whether it does.
@@ -856,22 +855,37 @@ fn decide_once(
     decided.decided = chrono::Utc::now().to_rfc3339();
     decided.log = why.unwrap_or_default().to_string();
     decided.also = Vec::new();
+    decided.late =
+        crate::transcript::answered_late(&rendered.box_name, &rendered.asked, &rendered.session);
     // The record and its answer under the box's inbox lock, so a pass over the inbox never writes
     // an answer read from the record before this one (`mailbox::with_inbox_lock`).
     crate::mailbox::with_inbox_lock(&rendered.box_name, || {
-        write_decision(&path, &decided)?;
+        // **The commit is the exclusive create** (SKEIN-1564): of two answers, the record that
+        // lands first counts, and the other is refused with what it said. The install's outcome
+        // is written over it later ([`install_outcome`]); the decision itself never is.
+        let dir = path.parent().ok_or("no decisions directory")?;
+        std::fs::create_dir_all(dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
+        let body = serde_json::to_vec_pretty(&decided).map_err(|e| e.to_string())?;
+        if !crate::util::write_once(&path, dir, &body)? {
+            return Err(answered_first(rendered));
+        }
 
         // The answer the box can believe (SKEIN-1142), worded as the owner approved it: an approval
         // here is "granted" to the box, the word its write requests get too. One answer in its own
         // read-only inbox, best-effort: a lost one is put back from the record by `crate::inbox`.
         // The install that follows an approval sends its own answer, `installed` or
         // `not installed: <why>` ([`install_outcome`]).
-        if let Err(e) = crate::mailbox::send_answer(
+        if let Err(e) = crate::mailbox::send_fields(
             &rendered.box_name,
-            KIND,
-            &rendered.id,
-            if approve { "granted" } else { "denied" },
-            if approve { None } else { why },
+            &told(
+                &decided,
+                if approve { "granted" } else { "denied" },
+                if approve {
+                    None
+                } else {
+                    why.map(str::to_string)
+                },
+            ),
             &decided.decided,
         ) {
             eprintln!(
@@ -882,6 +896,49 @@ fn decide_once(
         Ok(())
     })?;
     Ok(decided)
+}
+
+/// What a package request asked for, as its answers quote it (SKEIN-1566): its manager and its
+/// packages, `apt libnss3 jq`, so an answer read by a session that never saw the ask still says
+/// what it answers.
+pub fn asked_for(r: &Request) -> String {
+    crate::mailbox::one_line_cut(&format!("{} {}", r.kind, r.packages.join(" ")))
+}
+
+/// The answer the box is told of the owner's decision on `r` in `state`, from its record alone:
+/// what it asked for, quoted, and whether the decision came late. [`decide`], [`install`] and
+/// [`recorded_answers`] all make it here, so the pass that keeps an inbox finds the answer a
+/// decision sent and never tells it twice.
+fn told(r: &Request, state: &str, why: Option<String>) -> crate::mailbox::Answers {
+    crate::mailbox::Answers {
+        why,
+        question: Some(asked_for(r)),
+        late: r.late,
+        ..crate::mailbox::answers_to(KIND, &r.id, state)
+    }
+}
+
+/// The refusal of an answer that came second: what the first said, and when.
+fn answered_first(rendered: &Request) -> String {
+    first_answer(&rendered.box_name, &rendered.id)
+        .unwrap_or_else(|| format!("package request {} already has an answer", rendered.id))
+}
+
+/// What a second answer to package request `id` is told (`mailbox::answered_first`): `approved`
+/// or `denied`, and when. An install's outcome is written on the same record after an approval,
+/// and reads as the approval it followed.
+pub fn first_answer(box_name: &str, id: &str) -> Option<String> {
+    let d = decision(box_name, id)?;
+    let said = match d.state.as_str() {
+        "denied" => "denied",
+        _ => "approved",
+    };
+    Some(crate::mailbox::answered_first(
+        box_name,
+        "package request",
+        said,
+        &d.decided,
+    ))
 }
 
 fn write_decision(path: &std::path::Path, req: &Request) -> Result<(), String> {
@@ -949,14 +1006,9 @@ pub(crate) fn install_outcome_recorded(
     // The answer the box can believe, after the record and for `decide`'s reason: the owner's
     // words.
     let (answer, why) = install_outcome(&done.state, &done.log);
-    if let Err(e) = crate::mailbox::send_answer(
-        &done.box_name,
-        "package",
-        &done.id,
-        answer,
-        why.as_deref(),
-        &done.decided,
-    ) {
+    if let Err(e) =
+        crate::mailbox::send_fields(&done.box_name, &told(done, answer, why), &done.decided)
+    {
         eprintln!(
             "skein: the answer to package request {} did not reach {}'s inbox: {e}",
             done.id, done.box_name
@@ -989,11 +1041,7 @@ pub fn recorded_answers(box_name: &crate::util::Name) -> Vec<(crate::mailbox::An
                         .rfind(|l| !l.is_empty())
                         .map(str::to_string)
                 });
-                let fields = crate::mailbox::Answers {
-                    why,
-                    ..crate::mailbox::answers_to(KIND, &r.id, state)
-                };
-                Some((fields, crate::mailbox::stamp_of(&r.decided)))
+                Some((told(&r, state, why), crate::mailbox::stamp_of(&r.decided)))
             })
             .collect();
     let name = box_name.as_str();
@@ -1466,7 +1514,7 @@ mod tests {
                 answers_for(&home, id),
                 vec![(
                     "web-main".to_string(),
-                    format!("package request {id}, granted")
+                    format!("package request {id} \"apt libnss3\", granted")
                 )]
             );
         }
@@ -1497,13 +1545,15 @@ mod tests {
         let web = |body: String| ("web-main".to_string(), body);
         assert_eq!(
             answers_for(&home, ok),
-            vec![web(format!("package request {ok}, installed"))],
+            vec![web(format!(
+                "package request {ok} \"apt libnss3\", installed"
+            ))],
             "the install's answer is the one answer to its request, in place of `granted`"
         );
         assert_eq!(
             answers_for(&home, bad),
             vec![web(format!(
-                "package request {bad}, not installed: E: Unable to locate package libnss3"
+                "package request {bad} \"apt libnss3\", not installed: E: Unable to locate package libnss3"
             ))]
         );
     }
@@ -1588,7 +1638,7 @@ mod tests {
             answers_for(&home, id),
             vec![(
                 "web-main".to_string(),
-                format!("package request {id}, installed")
+                format!("package request {id} \"apt libnss3\", installed")
             )]
         );
 
@@ -1677,11 +1727,11 @@ mod tests {
             vec![
                 (
                     "api".to_string(),
-                    "package request p-0000aaa2, installed".to_string()
+                    "package request p-0000aaa2 \"apt libnss3\", installed".to_string()
                 ),
                 (
                     "web-main".to_string(),
-                    "package request p-0000aaa1, installed".to_string()
+                    "package request p-0000aaa1 \"apt libnss3\", installed".to_string()
                 ),
             ]
         );
@@ -1804,7 +1854,7 @@ mod tests {
         decided(&rendered, true, false).expect("decided");
         let granted = vec![(
             "web-main".to_string(),
-            format!("package request {id}, granted"),
+            format!("package request {id} \"apt libnss3\", granted"),
         )];
 
         let unstartable = crate::place::seam::install(Box::new(|argv: &[String]| {
@@ -1831,7 +1881,7 @@ mod tests {
             answers_for(&home, id),
             vec![(
                 "web-main".to_string(),
-                format!("package request {id}, installed")
+                format!("package request {id} \"apt libnss3\", installed")
             )]
         );
     }
@@ -1872,7 +1922,7 @@ mod tests {
             answers_for(&home, id),
             vec![(
                 "web-main".to_string(),
-                format!("package request {id}, installed")
+                format!("package request {id} \"apt libnss3\", installed")
             )]
         );
     }
@@ -1940,7 +1990,7 @@ mod tests {
         assert_eq!(
             answers_for(&home, id),
             vec![web(format!(
-                "package request {id}, not installed: E: Unable to locate package libnss3"
+                "package request {id} \"apt libnss3\", not installed: E: Unable to locate package libnss3"
             ))]
         );
     }
@@ -2017,7 +2067,7 @@ mod tests {
             assert_eq!(m["to"], "web-main", "{m}");
             assert_eq!(
                 crate::mailbox::told(m),
-                format!("package request {id}, {word}")
+                format!("package request {id} \"apt libnss3\", {word}")
             );
         }
         assert!(
@@ -2083,7 +2133,7 @@ mod tests {
         let web = |body: String| vec![("web-main".to_string(), body)];
         assert_eq!(
             answers_for(&home, id),
-            web(format!("package request {id}, granted"))
+            web(format!("package request {id} \"apt libnss3\", granted"))
         );
 
         let (read_tx, read_rx) = std::sync::mpsc::channel::<()>();
@@ -2108,7 +2158,7 @@ mod tests {
         assert_eq!(kept.expect("the pass").1, Vec::<String>::new());
         assert_eq!(
             answers_for(&home, id),
-            web(format!("package request {id}, installed")),
+            web(format!("package request {id} \"apt libnss3\", installed")),
             "the pass wrote an answer it read before the install over the install's"
         );
     }
@@ -2398,7 +2448,9 @@ mod tests {
 
         let again = decided(&mine, true, true);
         assert!(
-            again.as_ref().is_err_and(|e| e.contains("already denied")),
+            again
+                .as_ref()
+                .is_err_and(|e| e.contains(": denied. Yours came second")),
             "the moved denial was approved over: {again:?}"
         );
         let theirs = Request {
@@ -2470,7 +2522,7 @@ mod tests {
         // that was given: still denied, and still refusing a second decision.
         std::fs::write(&path, serde_json::to_vec_pretty(&denied).unwrap()).unwrap();
         let why = decided(&rendered, true, true).unwrap_err();
-        assert!(why.contains("already denied"), "{why}");
+        assert!(why.contains(": denied. Yours came second"), "{why}");
 
         std::env::remove_var("SKEIN_FLEET_ROOT");
         std::env::remove_var("SKEIN_HOME");

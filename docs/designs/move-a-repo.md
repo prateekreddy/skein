@@ -41,7 +41,7 @@ not a backup: there is no designing for a lost machine (DECISIONS.md, "Already s
   faster." Then the line "Never sent: tokens and logins. On mac-studio the repo uses the identity
   you choose there."
 - **What is not moved**, said before you press: Docker containers and volumes of the repo's boxes,
-  named, as `migrate send` names them today (`src/volume/send.rs:637`).
+  named, as `migrate send` names them today (`src/volume/send.rs:639`).
 - **A warning when work is in flight**: "2 agents are mid-turn and 1 heavy job is running. They are
   stopped at step 1. Wait for them, or move now and lose the turn in progress."
 - **What happens**, five steps on the right, each ticked as it is done: stop the boxes here; copy to
@@ -94,7 +94,7 @@ Archiving exists and does what a move needs first (SKEIN-1657). It writes the fl
 anything, so no box can start in between; every start refuses an archived repo's box
 (`src/repos/list.rs:569`, called from the create route, the restart, `fleet::start_box` and
 `fleet::ensure_box_session`); and every box of the repo gives back its GitHub tokens
-(`src/repos/list.rs:604`).
+(`src/repos/list.rs:603`).
 
 A move adds one field beside the flag (`src/repos/record.rs:116`): where the repo went and when,
 written in the same update. While it reads "moving", the page shows the move's progress. Once
@@ -105,9 +105,9 @@ repo's boxes and keeps everything.
 
 ### 3. Pack the repo
 
-`skein migrate send` packs the whole skein and has no repo filter (`src/volume/send.rs:890`). Its
-units already fall along repo lines: one per repo directory (`src/volume/send.rs:251`), one per
-box (`src/volume/send.rs:269`), and the transcripts of each box (`src/volume/send.rs:216`). A repo's
+`skein migrate send` packs the whole skein and has no repo filter (`src/volume/send.rs:895`). Its
+units already fall along repo lines: one per repo directory (`src/volume/send.rs:253`), one per
+box (`src/volume/send.rs:271`), and the transcripts of each box (`src/volume/send.rs:218`). A repo's
 send takes:
 
 - `repos/<id>`, the mirror, the store, the shared folder, and a machine-only repo's master copy,
@@ -120,12 +120,12 @@ send takes:
 - the repo's one row of `repos.json`, and nothing else of the settings.
 
 The last three bullets name things today's whole-skein send leaves behind: its allow-list has no
-rules and no memory history (`src/volume/send.rs:28`), and only transcripts travel from a box's
+rules and no memory history (`src/volume/send.rs:30`), and only transcripts travel from a box's
 state. That gap is its own item, SKEIN-1716.
 
 What never travels is the list a bundle already keeps out (`src/volume/plan.rs:123`): tokens,
 logins, `.credentials*`, SSH keys, the cockpit token. A git config with a password in a remote URL
-refuses the whole send, as today (`src/volume/send.rs:781`). Placement records are not carried
+refuses the whole send, as today (`src/volume/send.rs:785`). Placement records are not carried
 **[U]**: they describe this sandbox, and a box placed afresh on its first start there needs none.
 The packing item checks that.
 
@@ -154,7 +154,7 @@ where things land:
 - the repo's row is written **last**, and written archived, so nothing of it can start while it is
   half there;
 - an import that fails once it has begun takes back the units it placed, its stages and its
-  receipt (`src/volume/repo.rs:599`), so the next move of the repo is taken. Only a rerun of the
+  receipt (`src/volume/repo.rs:600`), so the next move of the repo is taken. Only a rerun of the
   same file keeps them: a file cut short, or the Holds switch turned off while it ran, by file. The
   link removes the file it was sent however the import ends, so its import keeps nothing
   (SKEIN-1833);
@@ -210,7 +210,7 @@ That last case is the one an order cannot close, and it is your decision, never 
 over is never automatic (DECISIONS.md, H, 2026-11-23).
 
 As built (SKEIN-1749): asking the target is not built, even for a move that went to a paired
-machine over the link, so **Bring it back here** (`skein bring-back <id>`, `src/repos/moved.rs:223`)
+machine over the link, so **Bring it back here** (`skein bring-back <id>`, `src/repos/moved.rs:224`)
 is always the confirm-in-words case and takes the repo's name given
 again. **Delete the copy here** (`skein delete-copy <id>`) lists each path with its size and takes
 the name given again; its boxes go first as a box's Delete does, the row last. The repo page's two
@@ -250,7 +250,7 @@ files every current repo already has.
 |---|---|---|
 | Target refuses (room, switch, same repo) | the reason, in the dialog | nothing has stopped |
 | Link drops while copying | "Copying stopped: mac-studio stopped answering. Nothing was started on mac-studio, and it kept nothing of synapse. synapse stays archived for the move: Cancel brings it back here." (`src/bin/skein-server/repomove.rs:906`) | source stopped; **Cancel** brings it back here; moving again sends it from a new pack |
-| A unit fails its hash | "refused: … synapse is not registered here. Pack it again on the machine it left … What of synapse had been placed here was removed, so synapse can be moved here again." (`src/volume/repo.rs:953`) | target removes the units before it and its receipt, so a new pack is taken; nothing is sent again by itself |
+| A unit fails its hash | "refused: … synapse is not registered here. Pack it again on the machine it left … What of synapse had been placed here was removed, so synapse can be moved here again." (`src/volume/repo.rs:954`) | target removes the units before it and its receipt, so a new pack is taken; nothing is sent again by itself |
 | Target disk fills while the stream arrives | "Copying stopped: mac-studio ran out of room or could not write …" (`src/bin/skein-server/repomove.rs:1016`) | the target removes what arrived; moving again sends it from a new pack |
 | You press Cancel before step 6 | "synapse runs here again. Nothing was started on mac-studio." | source unarchived; target removes its stage |
 | A wrong passphrase on import | "That passphrase does not open this file." | nothing written |

@@ -2187,7 +2187,12 @@ fn a_pair_grant_answers_the_next_box_of_that_repo_as_it_asks() {
             told_by_fields(&m)
         })
         .collect();
-    assert_eq!(told, [format!("write request {two}, granted")]);
+    assert_eq!(
+        told,
+        [format!(
+            "write request {two} \"write access to acme/thing\", granted"
+        )]
+    );
     let held: Vec<(String, String)> = skein::gitgate::grants()
         .into_iter()
         .map(|g| (g.box_name, g.expires))

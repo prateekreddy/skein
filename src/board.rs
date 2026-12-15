@@ -678,8 +678,6 @@ mod tests {
         let _g = env_lock();
         let home = tempdir();
         env::set_var("SKEIN_HOME", &home);
-        env::set_var("SKEIN_REGISTRY", home.join("sandboxes.json"));
-        fs::write(home.join("sandboxes.json"), "{}").unwrap();
         env::set_var("SKEIN_LS_CMD", "echo '[{\"name\":\"skein-fleet\"}]'");
         // **A fleet root of this test's own.** `load_views` measures every box's disk through
         // `fleet::fleet_disk_usage`, which unpinned walks `/boxes` — the owner's live fleet,
@@ -717,7 +715,6 @@ mod tests {
 
         env::remove_var("SKEIN_FLEET_ROOT");
         env::remove_var("SKEIN_LS_CMD");
-        env::remove_var("SKEIN_REGISTRY");
         env::remove_var("SKEIN_HOME");
         *REPOS_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
@@ -740,10 +737,8 @@ mod tests {
         let home = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", &home)
-            .set("SKEIN_REGISTRY", home.join("sandboxes.json"))
             .set("SKEIN_LS_CMD", "echo '[]'")
             .set("SKEIN_FLEET_ROOT", home.join("boxes"));
-        fs::write(home.join("sandboxes.json"), "{}").unwrap();
         let mut config = load_config();
         config.fleet_sandbox = "skein-fleet".into();
         save_config(&config).unwrap();
@@ -804,10 +799,8 @@ mod tests {
         let home = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", &home)
-            .set("SKEIN_REGISTRY", home.join("sandboxes.json"))
             .set("SKEIN_LS_CMD", "echo '[]'")
             .set("SKEIN_FLEET_ROOT", home.join("boxes"));
-        fs::write(home.join("sandboxes.json"), "{}").unwrap();
         let mut config = load_config();
         config.fleet_sandbox = "skein-fleet".into();
         save_config(&config).unwrap();
@@ -908,8 +901,6 @@ mod tests {
         let _g = env_lock();
         let home = tempdir();
         env::set_var("SKEIN_HOME", &home);
-        env::set_var("SKEIN_REGISTRY", home.join("sandboxes.json"));
-        fs::write(home.join("sandboxes.json"), "{}").unwrap();
         env::set_var(
             "SKEIN_LS_CMD",
             r#"echo '[{"name":"skein-fleet"},{"name":"old-box"}]'"#,
@@ -957,7 +948,6 @@ mod tests {
         forget_place("demo-task");
         env::remove_var("SKEIN_FLEET_ROOT");
         env::remove_var("SKEIN_LS_CMD");
-        env::remove_var("SKEIN_REGISTRY");
         env::remove_var("SKEIN_HOME");
         *REPOS_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
@@ -974,8 +964,6 @@ mod tests {
         let _g = env_lock();
         let home = tempdir();
         env::set_var("SKEIN_HOME", &home);
-        env::set_var("SKEIN_REGISTRY", home.join("sandboxes.json"));
-        fs::write(home.join("sandboxes.json"), "{}").unwrap();
         env::set_var("SKEIN_LS_CMD", "echo '[{\"name\":\"skein-fleet\"}]'");
         let mut config = load_config();
         config.fleet_sandbox = "skein-fleet".into();
@@ -1139,7 +1127,6 @@ mod tests {
 
         env::remove_var("SKEIN_FLEET_ROOT");
         env::remove_var("SKEIN_LS_CMD");
-        env::remove_var("SKEIN_REGISTRY");
         env::remove_var("SKEIN_HOME");
     }
 
@@ -1161,10 +1148,8 @@ mod tests {
         let root = home.join("boxes");
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", &home)
-            .set("SKEIN_REGISTRY", home.join("sandboxes.json"))
             .set("SKEIN_LS_CMD", "echo '[{\"name\":\"skein-fleet\"}]'")
             .set("SKEIN_FLEET_ROOT", &root);
-        fs::write(home.join("sandboxes.json"), "{}").unwrap();
         let mut config = load_config();
         config.fleet_sandbox = "skein-fleet".into();
         save_config(&config).unwrap();
@@ -1219,7 +1204,12 @@ mod tests {
              side of the wall a box is on, and its next start puts it behind it. The developer box \
              shop is outside it by design"
         );
-        assert!(line.fix.starts_with("`skein restart old`"), "{}", line.fix);
+        assert!(
+            line.fix
+                .starts_with("stop old with Stop, in Settings on its page"),
+            "{}",
+            line.fix
+        );
 
         drop(listening);
     }
@@ -1268,12 +1258,10 @@ mod tests {
         let root = home.join("boxes");
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", &home)
-            .set("SKEIN_REGISTRY", home.join("sandboxes.json"))
             .set("SKEIN_LS_CMD", "echo '[]'")
             .set("SKEIN_FLEET_ROOT", &root)
             .set("SKEIN_TEST_DOCKER", "/dev/null/docker")
             .set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
-        fs::write(home.join("sandboxes.json"), "{}").unwrap();
         let mut config = load_config();
         config.fleet_sandbox = "skein-fleet".into();
         save_config(&config).unwrap();
@@ -1403,12 +1391,10 @@ mod tests {
         let root = home.join("boxes");
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", &home)
-            .set("SKEIN_REGISTRY", home.join("sandboxes.json"))
             .set("SKEIN_LS_CMD", "echo '[]'")
             .set("SKEIN_FLEET_ROOT", &root)
             .set("SKEIN_TEST_DOCKER", "/dev/null/docker")
             .set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
-        fs::write(home.join("sandboxes.json"), "{}").unwrap();
         let mut config = load_config();
         config.fleet_sandbox = "skein-fleet".into();
         save_config(&config).unwrap();

@@ -165,7 +165,7 @@ fn an_uncovered_box_is_refused_until_it_is_allowed_and_then_says_so_where_someon
         refusal.contains("UNCOVERED"),
         "the refusal does not name the condition it is refusing on: {refusal}"
     );
-    for step in ["`skein repos`", "`skein add", "--uncovered"] {
+    for step in ["rail lists the repos", "Add a repo", "Start uncovered"] {
         assert!(
             refusal.contains(step),
             "the refusal never mentions `{step}`, so it names a wall and no way over or around \
@@ -647,8 +647,6 @@ fn box_terminal_says(home: &Path, name: &str) -> String {
         .env_remove("LISTEN_PID")
         .env(skein::doorway::INHERITED_ONLY, "1")
         .env_remove(skein::apiauth::IN_BOX)
-        .env("SKEIN_REGISTRY", "")
-        .env_remove("SKEIN_SHARED")
         .env("SKEIN_ATTACH_CMD", "true")
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())

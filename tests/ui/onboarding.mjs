@@ -273,11 +273,6 @@ const { log } = await startServer({
     // machine running these tests is either nothing or, worse, somebody's real warden.
     SKEIN_WARDEN: `127.0.0.1:${warden.port}`,
     PATH: `${fx.bin}:${process.env.PATH}`,
-    // Deliberately NOT set: SKEIN_REGISTRY. A new machine has no `sandboxes.json`, and the
-    // fallback hunts for a sibling `skein-shared/` named after another project entirely — the
-    // exact state in which a first run used to declare itself broken.
-    SKEIN_REGISTRY: "",
-    SKEIN_SHARED: "",
     // The clone below goes to `githost`, on loopback. Anyone working inside a box has an
     // `http_proxy` pointing at the sandbox's egress proxy, and git honours it — so without this the
     // fixture's own remote is fetched via somebody's proxy, which either fails or, worse, does not.
@@ -369,14 +364,6 @@ await check("a fleet with no warden reads the same on the walk", async () => {
       at({ level: "unsatisfied", detail: "something is answering on that port", fix: "check it" })];
   });
   if (both[0] !== both[1]) throw new Error(`the walk reads differently with no usable warden:\n${both[0]}\n${both[1]}`);
-});
-
-// A first run has no `sandboxes.json` and no `$SKEIN_REGISTRY`. That is not a fault, and reporting
-// it as one used to be the first thing anyone saw.
-await check("an absent legacy registry is not reported as a fault", async () => {
-  const h = await (await fetch(`http://127.0.0.1:${port}/api/health`, { headers: authHeader() })).json();
-  if (h.registry?.level === "unsatisfied")
-    throw new Error(`a fresh install is told its registry is broken: ${h.registry.detail}`);
 });
 
 console.log("\nadding the first repo");

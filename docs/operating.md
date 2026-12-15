@@ -15,12 +15,6 @@ It is not a design document. [`ARCHITECTURE.md`](../ARCHITECTURE.md) is the sign
 they answer why skein is shaped the way it is; this one answers what it does today and how to drive
 it.
 
-## Registry resolution (first match wins)
-
-1. `$SKEIN_REGISTRY` — full path to `sandboxes.json`
-2. `$SKEIN_SHARED/sandboxes.json`
-3. `<git-toplevel>/../skein-shared/.claude/sandboxes.json`
-
 ## Adding repos
 
 skein manages a set of repos itself — you don't wire anything into the repo. Add one by its git
@@ -519,14 +513,10 @@ can just run `skein` / `skein-server` with no prefix:
 | var | what | default |
 |-----|------|---------|
 | `SKEIN_HOME` | skein's own dir (`repos.json`, embedded `kit/`, cloned repos) | `~/.skein` |
-| `SKEIN_REGISTRY` | full path to `sandboxes.json` | (see resolution above) |
-| `SKEIN_SHARED` | shared store dir (`/sandboxes.json` appended) | — |
 | `SKEIN_ADDR` | server bind address | `127.0.0.1:7878` |
 | `SKEIN_ALLOWED_ORIGINS` | extra WS origins to allow (comma-sep hosts). Always allowed: loopback, any `*.ts.net` host, and any Tailscale IP — CGNAT `100.64.0.0/10` and `fd7a:115c:a1e0::/48` (`origin_ok`, `src/bin/skein-server/door.rs`) | — |
 | `SKEIN_SELF` | this box's vmid (kept `live` when its `lastSeen` is quiet) | `$SANDBOX_VM_ID`, which inside a box is the box's name (SKEIN-329) |
-| `SKEIN_REPO` | working directory for the tools skein runs (`git`, host-side diffs) **and to launch/attach from** — so relative `*_CMD` paths resolve here | cwd |
-| `SKEIN_LAUNCH_CMD` | launch-a-box template — `{branch}`/`{name}` substituted; relative to `$SKEIN_REPO`. **Optional**: unset, skein builds the launch itself (below), so the repo needs no launch script | _(native builder)_ |
-| `SKEIN_AGENT` | sbx runtime override; must match a registered Skein runtime adapter | repo/default runtime |
+| `SKEIN_LAUNCH_CMD` | launch-a-box template — `{branch}`/`{name}` substituted; a relative path resolves against the server's working directory. **Optional**: unset, skein builds the launch itself (below), so the repo needs no launch script | _(native builder)_ |
 | `SKEIN_ATTACH_CMD` | agent-terminal attach — `{name}`/`{dir}` substituted | the box's `skein-agent` tmux session (`agent_session_name`, `src/runtime.rs`) |
 | `SKEIN_SHELL_CMD` | shell-terminal command (the **Shell** tab) — `{name}`/`{dir}` substituted | the box's `skein-shell` tmux session (`shell_argv`, `src/sandbox.rs`) |
 | `SKEIN_LS_CMD` | fleet-liveness probe (run via `sh -c`); must emit the `sbx ls --json` shape. A running box shows `live` regardless of `lastSeen`; on any failure skein falls back to `lastSeen` | none: inside the fleet `sbx ls` cannot be asked, and boxes are read from their placement records (`src/sbx.rs`) |
@@ -581,10 +571,10 @@ back from, and no transport to choose (`reach`, `src/place/argv.rs`).
 
 ## How it fits the sbx setup
 
-skein **reads** the shared store the sandboxes already maintain (`sandboxes.json`,
-`mailbox/`) and **drives** `git` and GitHub's API. It owns no state the bootstrap owns. `sbx` is
+skein **reads** each repo's store, which that repo's boxes maintain (`sandboxes.json`,
+`mailbox/`), and **drives** `git` and GitHub's API. It owns no state the bootstrap owns. `sbx` is
 host-only, so skein inside the fleet runs none of it; what needs `sbx` is a line it shows a person
-to run, and a read-only `ls` works from anywhere with `$SKEIN_REGISTRY` set.
+to run.
 
 ## Terminal responsiveness (an invariant worth guarding)
 

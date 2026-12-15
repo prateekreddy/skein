@@ -142,7 +142,8 @@ fn a_board_tick_forks_exactly_what_its_signals_declare() {
         .unset("SKEIN_SELF");
     let reg = root.join("sandboxes.json");
     registry(&reg, true);
-    pins.set("SKEIN_REGISTRY", &reg);
+    // The boxes' repo, whose store is where their registry rows and signals are read from.
+    common::register_store(&root, &["cost"]);
 
     let mut config = skein::config::load_config();
     config.fleet_sandbox = FLEET.into();

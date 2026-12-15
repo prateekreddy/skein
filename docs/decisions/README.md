@@ -69,6 +69,7 @@ not deleted: a reversed decision says what replaced it and why.
 | [a-box-is-covered-not-enumerated.md](a-box-is-covered-not-enumerated.md) | a box's launcher covers whole directories and binds back what the box is entitled to; no shared writable path holds what another box runs |
 | [a-credential-never-wins-on-its-own-word.md](a-credential-never-wins-on-its-own-word.md) | the agent login flows down; git and gh reach GitHub directly with the box's own token; the agent login cannot be scoped |
 | [surfaces-are-designed-from-five-jobs.md](surfaces-are-designed-from-five-jobs.md) | the cockpit and CLI are designed from what a person does; the board is a queue; page functions are leaf modules |
+| [no-cp-wrapper-in-boxes.md](no-cp-wrapper-in-boxes.md) | boxes run the system `cp`, with no wrapper that pre-reads virtiofs sources; skein's own copies of just-written files read the bytes |
 
 Two more pieces of settled knowledge already live in the design documents, and are not repeated here:
 

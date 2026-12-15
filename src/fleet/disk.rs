@@ -3053,10 +3053,9 @@ mod tests {
         /// a name this carries and the code has dropped fails too.
         ///
         /// `server.tmux` left this list with SKEIN-529, when the socket moved under `private/` on
-        /// both sides, and came back with SKEIN-1020 for `review-github.token`'s reason:
-        /// `start-door.sh` spells the OLD path, because a fleet serving since before the move still
-        /// has its cockpit's session there and the upgrade has to find it and move it. It is the
-        /// live socket on such a fleet, so it is skein's own and never a stray.
+        /// both sides, and is here for `review-github.token`'s reason: `heal_fleet` spells the OLD
+        /// path to remove the socket file a fleet from before the move still has there
+        /// (SKEIN-1513).
         /// `review-github.token` stays because `stale_sandbox_secrets` still spells the OLD path it
         /// exists to delete.
         const FILES: &[&str] = &[

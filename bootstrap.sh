@@ -1048,7 +1048,8 @@ fi
 # The supervisor is door.sh's `skein_door_start`, the same function `fleet::start_server` calls, so
 # the loop that keeps the door has one source (SKEIN-1202): its stopping condition, its back-off and
 # the reader that keeps what the doorway and the server print in `$skein_home/server.log`, moved
-# aside past `log_max` bytes (SKEIN-1317) — door.sh says why each is the way it is.
+# aside past the cap on the next line (SKEIN-1317), which is `fleet::SERVER_LOG_MAX` — door.sh says
+# why each is the way it is.
 log_max=10485760
 
 # Before the `has-session`, not just before the `new-session`: tmux does not create a socket's
@@ -1056,23 +1057,6 @@ log_max=10485760
 # first one after an upgrade, on a fleet whose `.skein` predates `private/` existing at all.
 mkdir -p "$private"
 chmod 700 "$private"
-
-# ---- a supervisor still on the socket every fleet had before SKEIN-529 --------------------------
-#
-# The session used to live at `.skein/server.tmux`, beside `private/` instead of in it. A fleet
-# serving since then still has it there, and asking only the new path whether the cockpit runs
-# answered "no" about a cockpit that was running: this started a SECOND supervisor, whose doorway
-# looped on "cannot bind" while the first kept the port and kept serving the build it was started
-# with (SKEIN-1020). Both are asked now.
-#
-# The old session is MOVED, not restarted: its socket file is renamed into `private/`. The tmux
-# server keeps its listening socket — a rename moves the name, not the socket — so it goes on
-# answering at the new path and nowhere else, and the doorway it supervises is reloaded in place
-# below like any other. Restarting it on the new socket instead would mean letting go of the port
-# for a moment, which is architecture §9.4's squat window; leaving it where it is would keep a tmux
-# socket every box can connect to, which is the fleet-scope command channel SKEIN-529 closed. The
-# rename costs neither.
-legacy_sock="$skein_dir/server.tmux"
 
 supervising() { tmux -S "$1" has-session -t skein-server 2>/dev/null; }
 
@@ -1084,17 +1068,13 @@ supervising() { tmux -S "$1" has-session -t skein-server 2>/dev/null; }
 # `fleet::reload_server`, `fleet::start_server` and `fleet::stop_server` (src/fleet/server.rs)
 # embed this file with include_str!, and bootstrap.sh's start-door.sh, which
 # runs before any skein binary exists, carries it byte for byte between the `>>> door.sh` and
-# `<<< door.sh` marker lines.
-# `fleet::server`'s `the_doorway_is_found_one_way` fails when that copy differs. Edit this file,
-# then paste it there.
+# `<<< door.sh` marker lines. `tools/door-check.py` fails when that copy differs, and when the
+# supervisor's loop or the reload's signal is written anywhere but here. Edit this file, then paste
+# it there.
 #
-# Reload used to be two mechanisms: Rust sent `pkill -USR1 -f <pattern>`, a command-line match
-# the repository's own rules ban, and start-door.sh sent `kill -USR1` to the pid in the stamp.
-#
-# The supervisor's loop was two as well (SKEIN-1202): start_server built it in Rust and
-# start-door.sh typed it again in shell. Both call skein_door_start now. And a stop used to end
-# whatever had outlived its session with `pkill -f` on the doorway's and the server's paths, which
-# matches any process whose command line mentions them; skein_door_stop ends the pids it found.
+# Nothing here finds a process by its command line, which a box's process that mentions the
+# doorway's or the server's path would match too: the reload signals the pid the stamp names, and
+# skein_door_stop ends the pids it found.
 #
 # Definitions only: sourcing it runs nothing. POSIX sh, except skein_door_pane, which hands the
 # pane skein_logged's definition with bash's `declare -f`; both of its callers run under bash.
@@ -1313,65 +1293,14 @@ skein_door_stop() {
 }
 # <<< door.sh
 
-# Is the doorway $2 the one the session on socket $1 runs? The supervisor loop is the pane's shell
-# and the doorway is its child.
-runs_door() {
-  pane=$(tmux -S "$1" list-panes -t skein-server -F '#{pane_pid}' 2>/dev/null | head -n1)
-  parent=$(awk '/^PPid:/ { print $2 }' "/proc/$2/status" 2>/dev/null)
-  [ -n "$pane" ] && [ "$pane" = "$parent" ]
-}
-
-# End the tmux server on socket $1 and wait for it to be gone. The wait is not politeness: tmux
-# unlinks its socket's path as it exits, and a rename onto that path made before it has finished
-# would be deleted by it.
-retire() {
-  t=$(tmux -S "$1" display-message -p '#{pid}' 2>/dev/null || true)
-  tmux -S "$1" kill-server 2>/dev/null || true
-  n=0
-  while [ -n "$t" ] && kill -0 "$t" 2>/dev/null && [ "$n" -lt 50 ]; do
-    sleep 0.1
-    n=$((n + 1))
-  done
-}
-
-door=$(skein_stamped_door "$stamp" "$port" "$doorway" || true)
-on_new=''
-on_old=''
-supervising "$sock" && on_new=yes
-supervising "$legacy_sock" && on_old=yes
-
-# Both at once is what the bug above leaves behind. The one to keep is the one whose doorway holds
-# the port, so ending the other frees nothing; with no stamp to say which, the new socket's.
-if [ -n "$on_new" ] && [ -n "$on_old" ]; then
-  if [ -n "$door" ] && runs_door "$legacy_sock" "$door"; then
-    say "two cockpit supervisors are running; ending the one on $sock, which does not hold :$port"
-    retire "$sock"
-    on_new=''
-  else
-    say "two cockpit supervisors are running; ending the one on $legacy_sock"
-    retire "$legacy_sock"
-    on_old=''
-  fi
-fi
-
-if [ -n "$on_old" ]; then
-  if mv -f "$legacy_sock" "$sock"; then
-    say "moved the running cockpit's tmux socket from $legacy_sock to $sock, where no box can reach it"
-    on_new=yes
-  else
-    say "could not move the cockpit's tmux socket from $legacy_sock into $private, so it keeps"
-    say "running there — a socket every box can connect to (SKEIN-529). Reloading it in place."
-  fi
-fi
-
-if [ -n "$on_new" ] || [ -n "$on_old" ]; then
+if supervising "$sock"; then
   if [ -z "$quiet" ]; then
     say "the cockpit is already running; sending it the reload it uses to swap binaries"
   fi
   # SIGUSR1 re-execs the doorway across the SAME descriptor, so the socket is never closed and the
   # port is never free. Killing and restarting here would reopen exactly the window the doorway
   # exists to close (architecture §9.4).
-  if ! skein_door_reload "$stamp" "$port" "$doorway" "$sock" "$legacy_sock" >/dev/null \
+  if ! skein_door_reload "$stamp" "$port" "$doorway" "$sock" >/dev/null \
     && [ -z "$quiet" ]; then
     say "no doorway holds :$port by its stamp at $stamp, and the supervisor is not running one, so"
     say "there is nothing to reload; the supervisor starts the doorway on disk the next time round"

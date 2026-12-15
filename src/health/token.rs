@@ -49,7 +49,16 @@ pub(crate) fn renew_recipe(source: crate::gitgate::GhToken, fleet: &str) -> Stri
                      open Settings → GitHub identities, press Replace token on that token's own \
                      line and paste the new one: the repositories ticked on it stay ticked"
             .to_string(),
-        GhCli => "run `gh auth login` again on the host that holds this login".to_string(),
+        // The login read is `gh auth token` run by skein's server (`repos::gh_cli_token`), so it is
+        // the `gh` of the fleet sandbox the server runs in, under the server's own HOME: not one on
+        // the person's machine, and not a box's, whose HOME is its own. And it is asked once per
+        // server (`gitgate::gh_login` remembers the answer), so a new login is read only after the
+        // server starts again (SKEIN-1939). No page holds it, so this is said in words.
+        GhCli => format!(
+            "sign gh in again inside the fleet sandbox {fleet} itself (`gh auth login` in that \
+             sandbox's own shell, not in a box, whose home is its own), then restart skein's \
+             server, which asks gh for its login once each time it starts"
+        ),
         // Unreachable from `credential_lives`, which lists only credentials it found. Written out
         // rather than left to a catch-all so that adding a source to `GhToken` fails to compile
         // here instead of silently acquiring the wrong recipe.

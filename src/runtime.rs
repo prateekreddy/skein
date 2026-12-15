@@ -749,13 +749,12 @@ mod tests {
     /// SKEIN-1458 named the first two, no box used either: the question tool is deferred, so an
     /// agent saw only its name.
     ///
-    /// And the kit says it nowhere else: `agent-guide.sh` carries no guide text of its own (for a
-    /// session with no hooks module it copies this same file, SKEIN-1661), where the guide was once
-    /// said again.
+    /// The kit says it nowhere else: for a session with no hooks module `agent-guide.sh` copies
+    /// this same file, byte for byte (SKEIN-1661), which `kit`'s
+    /// `the_box_guide_is_in_claude_md_only_when_the_hooks_module_will_not_load` runs.
     ///
     /// What would make it fail: a section deleted or a name reworded out of the guide; a second
-    /// `guide/` file shipped, or the guide not shipped; a block of text put back into the kit's
-    /// guide writer.
+    /// `guide/` file shipped, or the guide not shipped.
     #[test]
     fn the_box_guide_has_one_source_and_names_what_a_box_cannot_find_out() {
         let guides: Vec<_> = PLUGIN_FILES
@@ -791,12 +790,6 @@ mod tests {
                 "the box guide does not name `{name}`, so no agent learns of it"
             );
         }
-
-        let writer = include_str!("store/agent-guide.sh");
-        assert!(
-            !writer.contains("<<"),
-            "the kit's guide writer writes a text of its own again"
-        );
     }
 
     /// **The box guide stays under 600 words** (SKEIN-1876). Every box carries it whole in its

@@ -48,7 +48,7 @@ pub use rollback::{migrate_rollback, Boxes as RollbackBoxes};
 pub use seal::{
     migrate_seal, migrate_seal_command, migrate_unseal, migrate_unseal_command, PassphraseFrom,
 };
-pub use send::{migrate_send, SendOptions};
+pub use send::{migrate_send, migrate_send_for_move, SendOptions};
 
 /// The volume schema this build writes until its update is sealed, and so the one the build before
 /// it reads.

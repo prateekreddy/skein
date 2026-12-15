@@ -44,7 +44,8 @@ pub fn box_agent_verdict(
             [] => String::new(),
             names => format!(
             "; {} running {} still on another Claude Code: {}. Each moves onto {entry} once it \
-             has been idle for {} minutes, or now with `skein restart <box>`",
+             has been idle for {} minutes, or now with Restart, on its page, which restarts the \
+             whole box",
             names.len(),
             if names.len() == 1 { "box is" } else { "boxes are" },
             names.join(", "),
@@ -57,8 +58,8 @@ pub fn box_agent_verdict(
                 "versions.json rolls out {entry}, and the fleet's depot does not hold it{moving}"
             ),
             format!(
-                "the next box start repairs it: `skein start <box>` fetches {floor} into the \
-                 depot, tests skein's mod against it, and rolls out the newest Claude Code there \
+                "the next box start repairs it: a box's start fetches {floor} into the depot, \
+                 tests skein's mod against it, and rolls out the newest Claude Code there \
                  that passes"
             ),
             "Every box started until then waits while that fetch and test run, and does not \
@@ -156,7 +157,7 @@ mod tests {
         let v = box_agent_verdict(&r, &|e| e != ENTRY, &[]);
         assert_eq!(v.level, Level::Unsatisfied, "{}", v.detail);
         assert!(v.detail.contains("does not hold it"), "{}", v.detail);
-        assert!(v.fix.contains("`skein start <box>`"), "{}", v.fix);
+        assert!(v.fix.contains("a box's start fetches"), "{}", v.fix);
     }
 
     /// **A running box on another entry is named**, from the same census Settings → Update lists.

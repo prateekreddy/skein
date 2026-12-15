@@ -42,7 +42,7 @@ const FLEET_KIT_ROOT_MARKER: &str = "@SKEIN_FLEET_ROOT@";
 
 /// The fleet kit spec, with the fleet root filled in.
 ///
-/// `pub` because a test compares these bytes to the copy `bootstrap.sh` writes. Two writers is a
+/// `pub` because a test compares these bytes to the copy a run of `bootstrap.sh` writes. Two writers is a
 /// necessity ([`ensure_fleet_kit`]) and drift between them is how one quietly starts installing a
 /// kit that parses and does nothing.
 pub fn fleet_kit_spec() -> String {
@@ -78,6 +78,62 @@ pub fn ensure_fleet_kit() -> Result<std::path::PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **The launcher's two test seams default to the paths production has** (SKEIN-572,
+    /// SKEIN-1491): `$SKEIN_RUNTIME_DIR` to `/run/user/<uid>`, the runtime directory the `/run`
+    /// cover hides, and `$SKEIN_SHELL_ENV_FILE` to `/etc/sandbox-persistent.sh`, the file a box may
+    /// neither write nor run. Each exists so `tests/isolation_bwrap/network.rs` and
+    /// `tests/fleet_launch/shellenv.rs` can plant files of their own and ask a real namespace about
+    /// them, and every one of those tests runs through the seam. So the seam is honest only while,
+    /// unset, it is the path production has: nothing in production sets either.
+    ///
+    /// Each assignment is run as the launcher spells it, with its variable unset, and its value
+    /// read back. What would make it fail: a fallback changed, or the variable made mandatory
+    /// (`${…:?}`), which would leave production covering nothing.
+    #[test]
+    fn the_launchers_test_seams_default_to_the_paths_production_has() {
+        let uid = std::process::Command::new("id").arg("-u").output().unwrap();
+        let uid = String::from_utf8_lossy(&uid.stdout).trim().to_string();
+        for (name, seam, production) in [
+            (
+                "runtime_dir",
+                "SKEIN_RUNTIME_DIR",
+                format!("/run/user/{uid}"),
+            ),
+            (
+                "shell_env_file",
+                "SKEIN_SHELL_ENV_FILE",
+                "/etc/sandbox-persistent.sh".to_string(),
+            ),
+        ] {
+            let assigned: Vec<&str> = BOX_SESSION_SH
+                .lines()
+                .filter(|l| l.starts_with(&format!("{name}=")))
+                .collect();
+            assert_eq!(
+                assigned.len(),
+                1,
+                "where the launcher sets `{name}`: {assigned:?}"
+            );
+            let out = std::process::Command::new("bash")
+                .arg("-c")
+                .arg(format!("set -u\n{}\nprintf %s \"${name}\"", assigned[0]))
+                .env_remove(seam)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "the launcher cannot set `{name}` without `{seam}`: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert_eq!(
+                String::from_utf8_lossy(&out.stdout),
+                production,
+                "with `{seam}` unset, `{name}` is not the path production has, so the cover and \
+                 every test of it are aimed somewhere production never looks"
+            );
+        }
+    }
     use crate::testutil::*;
 
     /// The create attaches the fleet kit, and attaches it where sbx will read it.
@@ -119,66 +175,6 @@ mod tests {
             at < agent,
             "--kit comes after `shell`, where sbx reads it as an argument to the shell rather than \
              as a flag — the sandbox is created with no kit and the command still succeeds: {argv:?}"
-        );
-    }
-
-    /// **The kit is what runs the cure, and it is written twice — so the two copies must agree.**
-    ///
-    /// `start-door.sh` puts the door back; nothing ran it. sbx's `commands.startup` runs at every
-    /// sandbox start and is the only hook this sandbox has, pid 1 being `tini` with no systemd, no
-    /// cron and no `systemctl`. So the fleet gets a kit of its own.
-    ///
-    /// It has two writers by necessity. `fleet::ensure_fleet_kit` writes it on every server start,
-    /// which is no use on a FIRST install — nothing has ever run against that volume, and the next
-    /// line a person types is the `sbx run -d` that would attach the kit — so `bootstrap.sh` writes
-    /// it too. Two writers of one file is exactly the shape that rots: the one nobody looks at
-    /// starts installing a kit that parses and does nothing, and the symptom is a restart that
-    /// silently does not serve, which is indistinguishable from the bug this fixes.
-    ///
-    /// So they are compared, byte for byte, against the real `bootstrap.sh` — the same method
-    /// `the_host_and_the_launcher_agree_on_what_a_login_is` uses, and for the same reason: a copy of
-    /// the expected text in this test would be a third writer.
-    #[test]
-    fn the_two_writers_of_the_fleet_kit_agree() {
-        let _g = crate::testutil::env_lock();
-        // The fleet root the shipped installer writes is the default: `bootstrap.sh`'s heredoc
-        // carries `/boxes` literally (it is `<<'KITEOF'`, so nothing in it expands), and
-        // `fleet_kit_spec` substitutes `fleet_root()` for the same marker. This used to pin the
-        // environment AT `/boxes` so the two sides would match, with a comment that nothing here
-        // opens a path; a test may not pin the live fleet root any more (SKEIN-676). So skein's side
-        // is rendered at a fixture root and the fixture is put back to the default afterwards. The
-        // fixture is a unique temp path, so the swap can only touch what `fleet_kit_spec` put there.
-        let fixture = crate::testutil::tempdir();
-        let root = fixture.to_str().unwrap();
-        let mut env = crate::testutil::env_pins();
-        env.set("SKEIN_FLEET_ROOT", root);
-        let rendered = fleet_kit_spec();
-        drop(env);
-        assert!(
-            rendered.contains(root),
-            "fleet_kit_spec no longer writes the fleet root at all, so the swap below is vacuous"
-        );
-        let from_skein = rendered.replace(root, crate::util::DEFAULT_FLEET_ROOT);
-
-        let bootstrap = include_str!("../../bootstrap.sh");
-        let from_bootstrap = bootstrap
-            .split_once("cat > \"$fleet_kit/spec.yaml.new\" <<'KITEOF'\n")
-            .expect("bootstrap.sh no longer writes a fleet kit at all, so a first install has none")
-            .1
-            .split_once("\nKITEOF")
-            .expect("the KITEOF heredoc is unterminated")
-            .0;
-
-        assert_eq!(
-            from_bootstrap.trim_end(),
-            from_skein.trim_end(),
-            "the installer and skein write different fleet kits, so one of them is installing a \
-             startup hook that is not the one under test"
-        );
-        // Non-vacuity: an empty match on either side would satisfy the equality above.
-        assert!(
-            from_skein.contains("commands:") && from_skein.contains("start-door.sh"),
-            "the fleet kit names no startup command, so a restart runs nothing: {from_skein}"
         );
     }
 

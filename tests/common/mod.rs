@@ -1082,6 +1082,26 @@ fn named_in(table: &[(u32, String, String)], dir: &Path) -> Vec<(u32, String)> {
 /// still fails that gate if it stops.
 pub struct EnvPins(Vec<(std::ffi::OsString, Option<std::ffi::OsString>)>);
 
+/// **`store`, registered as the store of one repo per id in `ids`**, in the `repos.json` of the
+/// `$SKEIN_HOME` the caller has pinned, and created. A box named `<id>` or `<id>-…` then reads its
+/// signals and registry entry from `store`, because a box's store is its repo's and nothing else's
+/// (SKEIN-1950). The replacement for pointing `$SKEIN_REGISTRY` at a fixture, whose store every box
+/// of no repo fell back to; that store is gone. The library's tests have the same helper in
+/// `src/testutil.rs`; the crate boundary is why there are two.
+pub fn register_store(store: &Path, ids: &[&str]) {
+    std::fs::create_dir_all(store).unwrap();
+    let repos: Vec<skein::repos::Repo> = ids
+        .iter()
+        .map(|id| skein::repos::Repo {
+            id: (*id).into(),
+            source: format!("https://example.com/{id}.git"),
+            store: store.to_string_lossy().into_owned(),
+            ..Default::default()
+        })
+        .collect();
+    skein::repos::save_repos(&repos).unwrap();
+}
+
 /// Start pinning environment variables. See [`EnvPins`].
 pub fn env_pins() -> EnvPins {
     EnvPins(Vec::new())
