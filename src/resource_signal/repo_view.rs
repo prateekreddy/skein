@@ -842,7 +842,7 @@ mod tests {
         );
         assert_eq!(
             fleet_path(b, home, "/home/agent/wt"),
-            Some(PathBuf::from("/fleet/web-a/home/wt"))
+            Some(b.join("home").join("wt"))
         );
         assert_eq!(
             fleet_path(b, home, "/fleet/web-a/tree/.worktrees/x"),
