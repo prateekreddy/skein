@@ -1515,63 +1515,11 @@ mod tests {
         Command::new("jq").arg("--version").output().is_ok()
     }
 
-    /// A takeover's snapshot, written the way the removed takeover wrote one: a bundle
-    /// of the clone's HEAD, its manifest, and `untracked.tgz` built from `untracked` (relative
-    /// path, contents). `unproduced` builds an `agent-state.tgz` beside them, which nothing has
-    /// written since SKEIN-1289 and the kit must leave alone (SKEIN-1314). Built in `stage`, a
-    /// directory of the test's own.
-    fn handoff_snapshot(
-        kit: &KitBox,
-        at: &Path,
-        untracked: &[(&str, &str)],
-        unproduced: &[(&str, &str)],
-    ) {
-        fs::create_dir_all(at).unwrap();
-        kit.git(&[
-            "bundle",
-            "create",
-            &at.join("repo.bundle").to_string_lossy(),
-            "HEAD",
-        ]);
-        let head = kit.git(&["rev-parse", "HEAD"]);
-        fs::write(
-            at.join("manifest.json"),
-            format!("{{\"head\":\"{}\"}}\n", head.trim()),
-        )
-        .unwrap();
-        for (archive, members) in [
-            ("untracked.tgz", untracked),
-            ("agent-state.tgz", unproduced),
-        ] {
-            if members.is_empty() {
-                continue;
-            }
-            let stage = at.join(format!("{archive}.stage"));
-            for (rel, body) in members {
-                let p = stage.join(rel);
-                fs::create_dir_all(p.parent().unwrap()).unwrap();
-                fs::write(p, body).unwrap();
-            }
-            let names: Vec<&str> = members.iter().map(|(rel, _)| *rel).collect();
-            let ok = Command::new("tar")
-                .arg("-C")
-                .arg(&stage)
-                .arg("-czf")
-                .arg(at.join(archive))
-                .args(&names)
-                .status()
-                .unwrap()
-                .success();
-            assert!(ok, "could not build {archive}");
-            fs::remove_dir_all(&stage).unwrap();
-        }
-    }
-
     impl KitBox {
-        /// The kit, as [`KitBox::start`] runs it, with the box's host-only state directory named
-        /// (or not) and the launch spec asking for a handoff from `dir`; the outcome is returned
-        /// rather than asserted, because refusing is what some of these runs are for.
-        fn start_handoff(&self, dir: &str, state: Option<&Path>) -> std::process::Output {
+        /// The kit, as [`KitBox::start`] runs it, with a launch spec that names a handoff from
+        /// `dir` the way the takeover removed in SKEIN-1511 wrote one, and no `$SKEIN_STATE`. The
+        /// outcome is returned rather than asserted.
+        fn start_with_a_handoff_spec(&self, dir: &str) -> std::process::Output {
             let branch = self.git(&["rev-parse", "--abbrev-ref", "HEAD"]);
             fs::write(
                 self.store.join("skein/launch/web-main.json"),
@@ -1599,215 +1547,37 @@ mod tests {
                 .env("SKEIN_STARTUP_MARKERS", self.dir.join("markers"))
                 .env_remove("SKEIN_STATE")
                 .stdin(std::process::Stdio::null());
-            if let Some(state) = state {
-                kit.env("SKEIN_STATE", state);
-            }
             kit.output().unwrap()
         }
     }
 
-    /// **A takeover's snapshot is restored only from the box's own host-only state directory**
-    /// (SKEIN-1258). The repo's store is writable by every box of the repo, so a snapshot there is
-    /// whatever a box made of it before the kit ran; `$SKEIN_STATE` is bound read-only into this box
-    /// and no other.
+    /// **A launch spec that still names a handoff starts the box, and the kit restores nothing**
+    /// (SKEIN-1513). The kit used to restore the snapshot the takeover removed in SKEIN-1511 left
+    /// for a replacement box, and refused to start one whose snapshot was missing. Nothing writes a
+    /// snapshot now, and the two boxes whose spec still named one had no snapshot left, so the
+    /// restore was the only thing stopping them from starting.
     ///
-    /// What would make it fail: the kit accepting `skein/handoff-snapshots/…` in the store again
-    /// (the first run succeeds and restores the store's file); the kit restoring without
-    /// `$SKEIN_STATE` (the second run succeeds); the kit no longer restoring from the state
-    /// directory at all (the last run leaves `notes.txt` absent).
+    /// What would make it fail: the restore put back (with no `$SKEIN_STATE` it exits 1, "this box
+    /// has a handoff to restore but no host-only state directory", and the start fails).
     #[test]
-    fn a_handoff_is_restored_only_from_the_boxs_own_host_only_state_directory() {
+    fn a_launch_spec_that_still_names_a_handoff_starts_the_box_and_restores_nothing() {
         if !have_jq() {
-            return skip(
-                "no jq here, and the kit reads the handoff out of the launch spec with jq",
-            );
+            return skip("no jq here, and the kit reads the launch spec with jq");
         }
         let _lock = env_lock();
         let skein_home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &skein_home);
         let kit = KitBox::new("claude", None);
-        let state = kit.dir.join("state/web-main");
 
-        // The old place: the repo's store. Complete and well-formed, and still refused.
-        handoff_snapshot(
-            &kit,
-            &kit.store.join("skein/handoff-snapshots/web-main/r1"),
-            &[("notes.txt", "from the store\n")],
-            &[],
-        );
-        let out = kit.start_handoff("skein/handoff-snapshots/web-main/r1", Some(&state));
+        let out = kit.start_with_a_handoff_spec("handoff/r1");
         assert!(
-            !out.status.success(),
-            "a snapshot in the store must be refused: {out:?}"
-        );
-        assert!(!kit.tree.join("notes.txt").exists());
-
-        // The right place, but the kit was not told where this box's state is.
-        handoff_snapshot(
-            &kit,
-            &state.join("handoff/r1"),
-            &[("notes.txt", "from the host\n")],
-            &[],
-        );
-        let out = kit.start_handoff("handoff/r1", None);
-        assert!(!out.status.success(), "no SKEIN_STATE, no restore: {out:?}");
-        assert!(!kit.tree.join("notes.txt").exists());
-
-        // A spec that tries to climb out of the state directory.
-        let out = kit.start_handoff("handoff/../../web-main/handoff/r1", Some(&state));
-        assert!(!out.status.success(), "{out:?}");
-
-        let out = kit.start_handoff("handoff/r1", Some(&state));
-        assert!(out.status.success(), "{out:?}");
-        assert_eq!(
-            fs::read_to_string(kit.tree.join("notes.txt")).unwrap(),
-            "from the host\n"
-        );
-    }
-
-    /// **An archive in a snapshot is listed before it is opened, and one carrying more than it may
-    /// is refused whole** (SKEIN-1258). The untracked-files archive may not reach under `.git`.
-    ///
-    /// What would make it fail: `archive_members_ok` returning success for everything (the hook
-    /// lands under `.git/hooks`).
-    #[test]
-    fn a_handoff_archive_carrying_more_than_it_may_is_refused_whole() {
-        if !have_jq() {
-            return skip(
-                "no jq here, and the kit reads the handoff out of the launch spec with jq",
-            );
-        }
-        let _lock = env_lock();
-        let skein_home = tempdir();
-        let mut env = env_pins();
-        env.set("SKEIN_HOME", &skein_home);
-
-        let kit = KitBox::new("claude", None);
-        let state = kit.dir.join("state/web-main");
-        handoff_snapshot(
-            &kit,
-            &state.join("handoff/r1"),
-            &[
-                ("notes.txt", "work\n"),
-                (".git/hooks/post-checkout", "#!/bin/sh\n"),
-            ],
-            &[],
-        );
-        let out = kit.start_handoff("handoff/r1", Some(&state));
-        assert!(
-            !out.status.success(),
-            "an archive reaching under .git must be refused: {out:?}"
-        );
-        assert!(!kit.tree.join(".git/hooks/post-checkout").exists());
-        assert!(
-            !kit.tree.join("notes.txt").exists(),
-            "refused whole, not member by member"
-        );
-    }
-
-    /// **An agent-state archive in a snapshot is not restored** (SKEIN-1314).
-    ///
-    /// The kit unpacked `agent-state.tgz` into `$HOME` — prompt history, todos, `.claude.json` —
-    /// for a fleet resize's snapshot, whose producer SKEIN-1289 deleted; a takeover writes none.
-    /// The restore is gone, and an archive found anyway is left where it is while the tree is
-    /// restored as usual.
-    ///
-    /// What would make it fail: the kit's restore branch put back (the todo and `.claude.json`
-    /// land in `$HOME`). The tree assertion is the control: the snapshot was restored, so the
-    /// absence below is not a start that never reached the handoff.
-    #[test]
-    fn an_agent_state_archive_in_a_snapshot_is_left_alone() {
-        if !have_jq() {
-            return skip(
-                "no jq here, and the kit reads the handoff out of the launch spec with jq",
-            );
-        }
-        let _lock = env_lock();
-        let skein_home = tempdir();
-        let mut env = env_pins();
-        env.set("SKEIN_HOME", &skein_home);
-
-        let kit = KitBox::new("claude", None);
-        let state = kit.dir.join("state/web-main");
-        handoff_snapshot(
-            &kit,
-            &state.join("handoff/r1"),
-            &[("notes.txt", "work\n")],
-            &[(".claude/todos/t.json", "[]\n"), (".claude.json", "{}\n")],
-        );
-        let out = kit.start_handoff("handoff/r1", Some(&state));
-        assert!(out.status.success(), "{out:?}");
-        assert_eq!(
-            fs::read_to_string(kit.tree.join("notes.txt")).unwrap(),
-            "work\n"
+            out.status.success(),
+            "a spec naming a handoff must not stop the box starting: {out:?}"
         );
         assert!(
-            !kit.home.join(".claude/todos/t.json").exists(),
-            "an agent-state archive nothing produces was unpacked into $HOME"
-        );
-        assert_ne!(
-            fs::read_to_string(kit.home.join(".claude.json"))
-                .ok()
-                .as_deref(),
-            Some("{}\n"),
-            "an agent-state archive nothing produces replaced .claude.json"
-        );
-    }
-
-    /// **A snapshot's bundle is restored from its HEAD, the commit its manifest records**
-    /// (SKEIN-1321). The one producer, the removed takeover, bundled HEAD alone; the kit
-    /// used to prefer `refs/heads/<branch>` from the bundle, for a fleet resize's `--all` bundle
-    /// that nothing has written since SKEIN-1289.
-    ///
-    /// What would make it fail: the all-branches attempt put back (the bundle here also carries
-    /// the box's branch at an older commit, and the restore lands there instead of on HEAD).
-    #[test]
-    fn a_handoff_bundle_is_restored_from_its_head() {
-        if !have_jq() {
-            return skip(
-                "no jq here, and the kit reads the handoff out of the launch spec with jq",
-            );
-        }
-        let _lock = env_lock();
-        let skein_home = tempdir();
-        let mut env = env_pins();
-        env.set("SKEIN_HOME", &skein_home);
-
-        let kit = KitBox::new("claude", None);
-        let state = kit.dir.join("state/web-main");
-        let at = state.join("handoff/r1");
-        fs::create_dir_all(&at).unwrap();
-        let base = kit.git(&["rev-parse", "HEAD"]).trim().to_string();
-        let branch = kit
-            .git(&["rev-parse", "--abbrev-ref", "HEAD"])
-            .trim()
-            .to_string();
-        kit.git(&["commit", "-q", "--allow-empty", "-m", "on the branch"]);
-        kit.git(&["checkout", "-q", "--detach"]);
-        kit.git(&["commit", "-q", "--allow-empty", "-m", "the box's HEAD"]);
-        let head = kit.git(&["rev-parse", "HEAD"]).trim().to_string();
-        kit.git(&[
-            "bundle",
-            "create",
-            &at.join("repo.bundle").to_string_lossy(),
-            "HEAD",
-            &format!("refs/heads/{branch}"),
-        ]);
-        fs::write(
-            at.join("manifest.json"),
-            format!("{{\"head\":\"{head}\"}}\n"),
-        )
-        .unwrap();
-        kit.git(&["checkout", "-q", &branch]);
-        kit.git(&["reset", "-q", "--hard", &base]);
-
-        let out = kit.start_handoff("handoff/r1", Some(&state));
-        assert!(out.status.success(), "{out:?}");
-        assert_eq!(kit.git(&["rev-parse", "HEAD"]).trim(), head);
-        assert_eq!(
-            kit.git(&["rev-parse", "--abbrev-ref", "HEAD"]).trim(),
-            branch
+            !kit.tree.join(".git/skein-handoff-restored").exists(),
+            "the kit marked a handoff restored, so it still reads one"
         );
     }
 
