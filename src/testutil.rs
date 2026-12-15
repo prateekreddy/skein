@@ -822,8 +822,7 @@ pub(crate) fn non_interactive_sudo_stub(before: &str) -> String {
 /// most of those reads are a `!contains` — a field that must not come back, a second caller that
 /// must not appear — which a read of one of its files would pass over the others. So the directory
 /// is read rather than a list of it, and a read that finds `main.rs` alone refuses rather than let
-/// a `!contains` pass over too little text. `main.rs` first and the rest by name; the binary's own
-/// tests read it the same way, through its own `server_source`.
+/// a `!contains` pass over too little text. `main.rs` first and the rest by name.
 pub(crate) fn server_source() -> &'static str {
     static SOURCE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     SOURCE.get_or_init(|| {
