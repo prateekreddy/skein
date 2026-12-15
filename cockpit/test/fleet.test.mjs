@@ -130,6 +130,25 @@ test("a box outside the signal wall says so on its hint line, and the workshop b
   assert.match(both.hint, /^New conversation: .*\. Outside the signal wall: /);
 });
 
+// SKEIN-1523, "unattended jobs are visible". What would make it fail: the hint not read from the
+// row's `unattended_job`, its time not aged from `since` by `now`, the count ignored, or a hint that
+// was there already replaced rather than followed.
+test("a box whose heavy jobs run with no turn on says so on its hint line", () => {
+  const now = Date.parse("2026-12-15T10:12:00Z");
+  const rowOf = b => fleetRows([b], [], res, { groupOf, labelOf, engineState: boxEngineState, now })[0];
+  const bare = { name: "plain", repo: "web", state: "waiting", task: "", age: "3m" };
+  const job = { short: "cargo test", since: "2026-12-15T10:00:00Z", count: 1 };
+  assert.equal(rowOf({ ...bare, unattended_job: job }).hint,
+    "A heavy job is still running though its agent's turn has ended: cargo test, for 12 min.");
+  assert.equal(rowOf({ ...bare, unattended_job: { ...job, count: 3 } }).hint,
+    "3 heavy jobs are still running though its agent's turn has ended; the longest-running is cargo test, for 12 min.");
+  assert.equal(rowOf({ ...bare, unattended_job: { ...job, since: "" } }).hint,
+    "A heavy job is still running though its agent's turn has ended: cargo test.", "no time is said rather than a wrong one");
+  assert.equal(rowOf(bare).hint, "", "no job, no line");
+  const both = rowOf({ ...bare, resume_failed: 1, unattended_job: job });
+  assert.match(both.hint, /^New conversation: .*\. A heavy job is still running/);
+});
+
 // SKEIN-1923. What would make it fail: the hint not read from a running row's `failure` and
 // `start`, a failed or starting box given it as well as its own step (it says its start its own
 // way), a hint that was there already replaced rather than followed, or the state changed by it.

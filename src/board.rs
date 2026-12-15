@@ -102,6 +102,10 @@ pub fn load_views() -> Vec<BoxView> {
     // One measurement for the whole board, not one per row: it is a single `du` in the sandbox, and
     // asking per box would be one round trip each for a number they all read from the same walk.
     let usage = fleet_disk_usage();
+    // The heavy-work queue, read once for the board as the disk is: each row says the jobs that run
+    // with no turn watching them (SKEIN-1523).
+    let running_jobs =
+        crate::jobs::running_by_box(&crate::jobs::read_queue(&crate::jobs::queue_path()));
 
     let mut views: Vec<BoxView> = names
         .into_iter()
@@ -326,6 +330,7 @@ pub fn load_views() -> Vec<BoxView> {
                 .as_ref()
                 .filter(|l| l.agent == agent)
                 .and_then(|l| l.resume_failed);
+            let unattended = unattended_job(&state, running_jobs.get(&name));
             BoxView {
                 name: name.clone(),
                 state,
@@ -389,6 +394,7 @@ pub fn load_views() -> Vec<BoxView> {
                 disk_limit_mb: usage
                     .get(&name)
                     .and(Name::new(&name).and_then(|name| box_disk_limit(&name))),
+                unattended_job: unattended,
                 resume_failed,
             }
         })
@@ -631,6 +637,28 @@ pub struct BoxView {
     /// says it on the row's hint line.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resume_failed: Option<i64>,
+    /// This box's heavy jobs, while any runs and no turn of its agent does (SKEIN-1523, "unattended
+    /// jobs are visible"): one the agent started in the background and stopped watching, or one
+    /// still running after its turn ended. [`unattended_job`] says when. `None` while the agent is
+    /// in a turn, which is watching its own work, and for a box with no job running. The cockpit
+    /// says it on the row's hint line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unattended_job: Option<crate::jobs::Running>,
+}
+
+/// What a box's row says of its running heavy jobs ([`BoxView::unattended_job`]): `running`, its
+/// entry in [`crate::jobs::running_by_box`], unless `state` is a turn going on. `working` and
+/// `compacting` are the two states the plugin writes while a turn runs; every other state is a turn
+/// that ended (waiting on the person, done, an error), a session that is over, or a box that has
+/// not said.
+pub(crate) fn unattended_job(
+    state: &str,
+    running: Option<&crate::jobs::Running>,
+) -> Option<crate::jobs::Running> {
+    match state {
+        "working" | "compacting" => None,
+        _ => running.cloned(),
+    }
 }
 
 #[cfg(test)]
@@ -1578,5 +1606,56 @@ mod tests {
 
         drop(pins);
         *REPOS_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// **A box's row says its heavy jobs while they run with no turn of its agent on** (SKEIN-1523,
+    /// "unattended jobs are visible"): the one granted first, and how many run. A turn in progress
+    /// is the agent watching its own work, so the row says nothing then.
+    ///
+    /// **What would make this fail:** the row carrying the job whatever the state (or never), the
+    /// count or the first job taken from the queue's order rather than the grants, or a waiting
+    /// job, or another box's, counted as this box's.
+    #[test]
+    fn a_running_job_is_on_the_row_only_while_no_turn_is() {
+        use crate::jobs::{running_by_box, Job, Queue};
+        let job = |id: &str, box_name: &str, state: &str, granted: &str| Job {
+            id: id.into(),
+            box_name: box_name.into(),
+            state: state.into(),
+            short: format!("cargo {id}"),
+            granted: granted.into(),
+            ..Job::default()
+        };
+        let queue = Queue {
+            schema: 1,
+            jobs: vec![
+                job("build", "api-main", "granted", "2026-12-15T10:05:00Z"),
+                job("test", "api-main", "granted", "2026-12-15T10:00:00Z"),
+                job("bench", "api-main", "waiting", ""),
+                job("doc", "web-main", "granted", "2026-12-15T09:00:00Z"),
+            ],
+        };
+        let running = running_by_box(&queue);
+        let api = running.get("api-main");
+        let said = unattended_job("waiting", api).expect("a turn that ended hid the box's jobs");
+        assert_eq!(
+            (said.short.as_str(), said.since.as_str(), said.count),
+            ("cargo test", "2026-12-15T10:00:00Z", 2),
+            "[the job granted first, when, how many run]"
+        );
+        for state in ["done", "idle", "ended", "live", "needs-input"] {
+            assert!(
+                unattended_job(state, api).is_some(),
+                "{state} hid the box's jobs"
+            );
+        }
+        for state in ["working", "compacting"] {
+            assert_eq!(
+                unattended_job(state, api),
+                None,
+                "{state} said the box's jobs"
+            );
+        }
+        assert_eq!(unattended_job("idle", running.get("ops-main")), None);
     }
 }

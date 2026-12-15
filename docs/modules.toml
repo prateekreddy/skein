@@ -337,7 +337,10 @@ depends_on = []
 depends_on = []
 
 [current.board]
-depends_on = ["diff", "fleet", "place", "registry", "repos", "runtime", "sbx", "signals", "util"]
+# `jobs` for the heavy-work queue, read once per board: a row says the jobs of its box that run with
+# no turn of its agent watching them (SKEIN-1523). `jobs` reads nothing of the board, so the edge
+# closes no cycle.
+depends_on = ["diff", "fleet", "jobs", "place", "registry", "repos", "runtime", "sbx", "signals", "util"]
 
 [current.boxfile]
 # Nothing: it opens a file a box wrote and reads it, and knowing whose file it is belongs to the

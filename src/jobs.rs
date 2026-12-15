@@ -2017,6 +2017,42 @@ pub fn list_moved(was: Option<&Queue>, now: &Queue) -> bool {
     was.is_none_or(|w| w.schema != now.schema || listed(w) != listed(now))
 }
 
+/// A box's heavy jobs running now, as its row on the board says them (SKEIN-1523).
+#[derive(Debug, Default, Clone, PartialEq, Serialize)]
+pub struct Running {
+    /// The command of the one granted first, in two words ([`Job::short`]).
+    pub short: String,
+    /// When that one was granted, by the host's clock: a fixed time, so the row does not change on
+    /// every tick, which the page ages.
+    pub since: String,
+    /// How many of the box's jobs are running, that one included.
+    pub count: u32,
+}
+
+/// Each box's running jobs, by box name ([`Running`]). A job sent to another machine runs there,
+/// not in the box, and is left out.
+pub fn running_by_box(queue: &Queue) -> BTreeMap<String, Running> {
+    let mut out: BTreeMap<String, Running> = BTreeMap::new();
+    for j in queue.jobs.iter().filter(|j| j.state == "granted") {
+        let first = Running {
+            short: j.short.clone(),
+            since: j.granted.clone(),
+            count: 0,
+        };
+        let r = out
+            .entry(j.box_name.clone())
+            .or_insert_with(|| first.clone());
+        if parse_stamp(&j.granted) < parse_stamp(&r.since) {
+            *r = Running {
+                count: r.count,
+                ..first
+            };
+        }
+        r.count += 1;
+    }
+    out
+}
+
 /// The loop skein-server runs, handing each job asked onto another machine to `send`
 /// (`remotejob::dispatcher`, SKEIN-1743). Never returns. An error is printed once each time it changes, so a
 /// fleet with a broken drop-box does not print a line every two seconds.
