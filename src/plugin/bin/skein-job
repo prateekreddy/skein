@@ -33,13 +33,14 @@
 #      status as a shell says it, which the cockpit shows as passed or failed (SKEIN-1633). Skein frees the cores when this
 #      pid leaves the box's cgroup, so a wrapper killed with -9 frees them too.
 #
-# **It ends with what the job used**, one line on stderr: `asked 4 cores, used 1.3 avg (peak
-# 3.8), 1.4 GB peak, 6m12s`. skein measures it from the job's own cgroup in the tick that sees the
-# job end, and the wrapper waits a few seconds for that tick's view; skein keeps the run, per repo
-# and command, to pick the cores a later run asks for when it names none (SKEIN-1421). A job skein
-# did not measure (no cgroup of its own, or not scheduled at all) is told what this wrapper counted
-# of its children itself, which has no peak. A job the queue never granted leaves out `asked`, so
-# the line cannot read as a grant: `used 1.3 avg, 6m12s`.
+# **It ends with what the job used**, one line on stderr: `asked 4 cores, used 1.3 avg (peak 3.8),
+# 1.4 GB peak, 6m12s`; `asked 8 cores, granted 4, …` when skein granted other than the ask, and
+# `granted 4 cores, …` when it named none. skein measures it from the job's own cgroup in the tick
+# that sees the job end, and the wrapper waits a few seconds for that tick's view; skein keeps the
+# run, per repo and command, to pick the cores a later run asks for when it names none (SKEIN-1421).
+# A job skein did not measure (no cgroup of its own, or not scheduled at all) is told what this
+# wrapper counted of its children itself, which has no peak. A job the queue never granted leaves
+# out `asked`, so the line cannot read as a grant: `used 1.3 avg, 6m12s`.
 #
 # **A nested call never waits.** The child runs with `SKEIN_JOB_ID` set, and a `skein-job` that
 # finds it set runs its command straight away: it already holds its parent's cores, and waiting for
@@ -494,12 +495,18 @@ def cores_said(n):
     return "%d core%s" % (n, "" if n == 1 else "s")
 
 
-def said_used(asked, used, own_cpu, own_secs):
-    """The job's last line: what it asked for and what it used, skein's measurement `used` where
-    there is one, else this wrapper's own count of its children's CPU over `own_secs`."""
+def said_used(asked, got, used, own_cpu, own_secs):
+    """The job's last line: what it asked for with `--cores`, what skein granted it where that
+    differs or nothing was asked, and what it used, skein's measurement `used` where there is one,
+    else this wrapper's own count of its children's CPU over `own_secs`. `asked 8 cores, granted 4`
+    for an ask past the per-job cap (SKEIN-1522); `granted 4 cores` for a job that named none."""
     parts = []
     if number(asked):
         parts.append("asked " + cores_said(int(asked)))
+        if number(got) and int(got) != int(asked):
+            parts.append("granted %d" % int(got))
+    elif number(got):
+        parts.append("granted " + cores_said(int(got)))
     if isinstance(used, dict) and number(used.get("avg_cores")):
         peak = used.get("peak_cores")
         parts.append("used %.1f avg%s" % (used["avg_cores"],
@@ -947,13 +954,16 @@ def run_job(argv, job_class, counts, on, job_id, drop, unqueued, first=False):
     own_secs = time.monotonic() - started
     children = resource.getrusage(resource.RUSAGE_CHILDREN)
     # Only a job the queue granted says what it asked for: on any other run "asked 2 cores" reads as
-    # cores the fleet gave it, and the line before the run already said why it was not queued.
-    asked, used = None, None
+    # cores the fleet gave it, and the line before the run already said why it was not queued. What
+    # it asked is its own `--cores`, never the queue's copy, which is held to the per-job cap: that
+    # said "asked 4 cores" of a job run with `--cores 8` (SKEIN-1522).
+    asked, got, used = None, None, None
     if isinstance(granted, dict) and request is not None:
-        asked = granted.get("cores") or cores
+        asked = counts.get("cores")
+        got = cores
         job = wait_for_end(job_id)
         used = job.get("used") if isinstance(job, dict) else None
-    say(said_used(asked, used, children.ru_utime + children.ru_stime, own_secs))
+    say(said_used(asked, got, used, children.ru_utime + children.ru_stime, own_secs))
     return status if status >= 0 else 128 - status
 
 
