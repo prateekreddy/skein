@@ -1188,7 +1188,7 @@ cited_by = ["docs/decisions/login-is-judged-by-its-last-refresh.md"]
 line = "fn the_two_elections_agree_on_which_login_is_best() {"
 cited_by = ["docs/decisions/login-is-judged-by-its-last-refresh.md"]
 
-["src/fleet/mod.rs:153"]
+["src/fleet/mod.rs:154"]
 line = "/// Every function in this module used to open with `if sandbox.is_empty()`. None of those"
 cited_by = ["docs/recovery-survey.md"]
 
