@@ -1839,13 +1839,14 @@ mod tests {
     /// What would make it fail: `.claude` linked to the store whole, as before (the first
     /// assertion); either settings file, or `memory/`, linked; `skein/` or `skills/` not linked;
     /// the directory not excluded (`git status` lists it).
-    /// **The boot record says what Claude Code will ask before it starts** (SKEIN-1628), read off
-    /// the box's own `~/.claude.json` and `~/.claude/.credentials.json` — the files Claude Code
-    /// decides its trust dialog and its sign-in screen from — so the cockpit reports both without
-    /// reading the screen. What would make it fail: trust read from anything but
+    /// **The boot record says whether Claude Code will ask to trust the tree before it starts**
+    /// (SKEIN-1628), read off the box's own `~/.claude.json`, the file Claude Code decides its trust
+    /// dialog from, so the cockpit reports it without reading the screen; and it says nothing of
+    /// the sign-in screen, which skein reads from the box's home when it asks
+    /// (`health::box_login`, SKEIN-1516). What would make it fail: trust read from anything but
     /// `projects[<tree or a folder above it>].hasTrustDialogAccepted` (the first two starts); a
-    /// credential's refresh-token expiry ignored (`expired`); `hasCompletedOnboarding` ignored
-    /// (`onboarding`); a `~/.claude.json` the kit cannot read taken as a prompt.
+    /// `~/.claude.json` the kit cannot read taken as a prompt; an `agent_login` written again,
+    /// a verdict that goes stale the moment the fleet shares a login in.
     #[test]
     fn the_boot_record_says_which_setup_prompt_claude_code_will_show() {
         if !have_jq() {
@@ -1859,7 +1860,8 @@ mod tests {
         let kit = KitBox::new("claude", None);
         let said = |kit: &KitBox| {
             let boot = kit.boot();
-            format!("{} {}", boot["agent_trust"], boot["agent_login"])
+            assert!(boot.get("agent_login").is_none(), "{boot}");
+            boot["agent_trust"].to_string()
         };
         let tree = kit.tree.to_string_lossy().into_owned();
         let config = |onboarded: bool, trusted: &str| {
@@ -1870,44 +1872,30 @@ mod tests {
             body["projects"][trusted] = serde_json::json!({ "hasTrustDialogAccepted": true });
             fs::write(kit.home.join(".claude.json"), body.to_string()).unwrap();
         };
-        let credential = |dies: i64| {
-            fs::create_dir_all(kit.home.join(".claude")).unwrap();
-            fs::write(
-                kit.home.join(".claude/.credentials.json"),
-                serde_json::json!({"claudeAiOauth": {
-                    "accessToken": "a", "refreshToken": "r", "refreshTokenExpiresAt": dies,
-                }})
-                .to_string(),
-            )
-            .unwrap();
-        };
-
-        // A box with nothing: Claude Code asks both.
+        // A box with nothing: Claude Code asks.
         kit.start();
-        assert_eq!(said(&kit), r#""asks" "absent""#, "{}", kit.boot());
+        assert_eq!(said(&kit), r#""asks""#, "{}", kit.boot());
 
-        // Another folder trusted, a dead login.
+        // Another folder trusted.
         config(true, "/elsewhere");
-        credential(1);
         kit.start();
-        assert_eq!(said(&kit), r#""asks" "expired""#, "{}", kit.boot());
+        assert_eq!(said(&kit), r#""asks""#, "{}", kit.boot());
 
-        // The tree trusted, a good login, never onboarded: the sign-in screen all the same.
+        // The tree trusted.
         config(false, &tree);
-        credential(i64::MAX / 2);
         kit.start();
-        assert_eq!(said(&kit), r#""accepted" "onboarding""#, "{}", kit.boot());
+        assert_eq!(said(&kit), r#""accepted""#, "{}", kit.boot());
 
-        // A folder above the tree trusted (trust is inherited), onboarded: nothing to ask.
+        // A folder above the tree trusted (trust is inherited): nothing to ask.
         let above = kit.tree.parent().unwrap().to_string_lossy().into_owned();
         config(true, &above);
         kit.start();
-        assert_eq!(said(&kit), r#""accepted" "live""#, "{}", kit.boot());
+        assert_eq!(said(&kit), r#""accepted""#, "{}", kit.boot());
 
         // A `~/.claude.json` that is not JSON: no verdict either way, never a prompt.
         fs::write(kit.home.join(".claude.json"), "{ not json").unwrap();
         kit.start();
-        assert_eq!(said(&kit), r#""unknown" "unknown""#, "{}", kit.boot());
+        assert_eq!(said(&kit), r#""unknown""#, "{}", kit.boot());
     }
 
     #[test]

@@ -663,13 +663,17 @@ pub fn health_report() -> HealthReport {
                     probe_errors.push(format!("{box_name} durable agent guidance is unavailable"));
                 }
                 // What Claude Code will ask before it starts (SKEIN-1628), unless the box's mod has
-                // reported since the record was written, which it does only past both prompts.
+                // reported since the record was written, which it does only past both prompts. The
+                // trust half from the record; the login half from the box's home as it is now
+                // (`box_login`, SKEIN-1516), read only for a box not yet past them.
                 if let Some(boot) = boot.as_ref() {
-                    let launch = crate::signals::agent_launch(box_name);
-                    let (trust, login) = prompts_of(boot, launch.as_ref());
-                    if (trust.is_some() || login.is_some())
-                        && !got_past(&crate::signals::engine_signal(box_name), boot)
-                    {
+                    if !got_past(&crate::signals::engine_signal(box_name), boot) {
+                        let launch = crate::signals::agent_launch(box_name);
+                        let trust = trust_prompt_of(boot, launch.as_ref());
+                        let login = crate::util::Name::new(box_name).and_then(|name| {
+                            let home = Path::new(&crate::fleet::box_root(&name)).join("home");
+                            box_login(&home, chrono::Utc::now().timestamp_millis())
+                        });
                         if let Some(trust) = trust {
                             trust_asking.push((box_name.to_string(), trust));
                         }

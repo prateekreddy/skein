@@ -228,7 +228,7 @@ pub enum LoginState {
 /// The `claudeAiOauth` block's expiry is the one believed, which is the heal script's walk
 /// exactly; `the_host_and_the_launcher_agree_on_what_a_login_is` holds
 /// the two implementations together.
-pub(super) fn login_state(bytes: &[u8], now_ms: i64) -> LoginState {
+pub fn login_state(bytes: &[u8], now_ms: i64) -> LoginState {
     if !carries_login(bytes) {
         return LoginState::Absent;
     }
