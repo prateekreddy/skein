@@ -1224,7 +1224,7 @@ overlay_paths=(".local")
 # ORIGINAL filesystem, so these still name the sandbox's real directories even though each
 # destination now sits inside the box's private HOME — a symlink could not do this, because the
 # path it would point at is the one being shadowed.
-# The held descriptors, not the names (SKEIN-1287, beside `pin_dir`). bwrap closes each one once it
+# The held descriptors, not the names (SKEIN-1287, `skein box-start`). bwrap closes each one once it
 # has bound it, so none of them reaches the box.
 binds=(--bind-fd "${home_at##*/}" "$HOME")
 # ...and the copy-on-write ones on top of it, lower layer first.

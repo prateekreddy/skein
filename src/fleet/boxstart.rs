@@ -1,8 +1,8 @@
-//! `skein box-start`: a box's own directories made, checked and held, and its home's files written
-//! through them (SKEIN-1518, slice 9 step 1).
+//! `skein box-start`: a box's own directories made, checked and held, its home's files written
+//! through them, and the launcher exec'd with the descriptors (SKEIN-1518, slice 9 steps 1 and 2).
 //!
-//! The launcher runs this in the sandbox, at fleet scope, before it pins the same directories for
-//! bwrap. It was the launcher's own bash and python until this slice: its directory check, the seed loop, the
+//! `BoxSpec::render` runs this in the sandbox, at fleet scope, in front of the launcher ([`run`]).
+//! It was the launcher's own bash and python until this slice: its directory check, the seed loop, the
 //! login's direction, the onboarding flag, the tree's trust, `crossSessionInbound` and the telemetry
 //! setting (regions F, G and H of `docs/designs/box-spec.md`).
 //!
@@ -23,7 +23,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
-/// The verb the launcher runs: `skein box-start <box> <root> <visiting> <telemetry>`.
+/// The verb a start runs: `skein box-start --launch <launcher> <the launcher's arguments>` ([`run`]).
 pub const VERB: &str = "box-start";
 
 /// Seeded into a new box from the sandbox's home on its first start and diverging from there: the
@@ -848,7 +848,7 @@ pub fn say_telemetry(box_name: &str, claude: &Held, setting: &str, tell: &mut dy
 // The verb
 // ------------------------------------------------------------------------------------------------
 
-/// The skein the launcher runs `box-start` with: the fleet's own, under the fleet root's `.skein`,
+/// The skein a start runs `box-start` from: the fleet's own, under the fleet root's `.skein`,
 /// which every covered box sees read-only and none writes. `$SKEIN_BOX_START_BIN` is a test's seam,
 /// for a fixture fleet with no installed skein: the test names the binary cargo built. Nothing in
 /// production sets it.
@@ -1119,9 +1119,11 @@ pub fn run(args: &[String]) -> ! {
     if let Some(b) = &skein_bin {
         held.push(("skeinbin", b));
     }
-    std::env::set_var("SKEIN_BOX_HELD", hand_over(&held));
     use std::os::unix::process::CommandExt;
-    let err = std::process::Command::new(launcher).args(&args[2..]).exec();
+    let err = std::process::Command::new(launcher)
+        .args(&args[2..])
+        .env("SKEIN_BOX_HELD", hand_over(&held))
+        .exec();
     fail(
         1,
         &format!("skein: {box_name} cannot start: the launcher {launcher} did not run ({err})"),
