@@ -1092,6 +1092,23 @@ fn a_failed_resume_is_on_the_row_while_the_new_conversation_runs() {
         said(&row()),
         "working from screen, resume_failed None",
     );
+    // A `--continue` that failed after its first 15 s is the session's own exit, which starts
+    // nothing new: the guard keeps the shell and records `exited 1`, and the row says it as any
+    // exit. Fails if `launch_line` stops saying a non-zero exit.
+    write_launch(&status, "claude", "exited", Some(1), 0);
+    let r = row();
+    hold(
+        "a resumed session that exited 1 later",
+        format!(
+            "{} from {}, resume_failed {:?} ({})",
+            r.state,
+            r.status_from,
+            r.resume_failed,
+            r.headline.as_deref().unwrap_or("")
+        ),
+        "ended from launcher, resume_failed None (claude exited with status 1. Its session is a \
+         shell now: read the error there, then stop and start the box.)",
+    );
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
