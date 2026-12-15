@@ -785,7 +785,8 @@ mod tests {
         let home = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", home.as_ref() as &std::path::Path)
-            .set("SKEIN_FLEET_ROOT", home.join("fleet"));
+            .set("SKEIN_FLEET_ROOT", home.join("fleet"))
+            .set("SKEIN_TEST_CGROUP_ROOT", "/nonexistent/cgroup");
         for good in ["", "18g", " 18G ", "4096m", "26gi"] {
             assert_eq!(box_memory_problem(good, ""), None, "{good:?} was refused");
         }
