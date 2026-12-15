@@ -563,6 +563,32 @@ export function dismissing({ storage = "memory" } = {}) {
 }
 
 // The tiny assert harness both suites share.
+// **A suite that stubs `/api/boxes` or `/api/queue` stubs the event stream too** (SKEIN-1523).
+//
+// The page draws its board and its Inbox from `/api/events` and asks those two routes only after
+// its own acts, so the fixture server's real stream would draw the real board over the stub. This
+// answers the stream with the stubbed routes' current answers, asked through the page so every
+// `page.route` the suite installed applies: a `snapshot` of `/api/boxes` and a `queue` of
+// `/api/queue`. The answer ends, as a fulfilled response must, and the page opens the stream again
+// after its backoff (`streamRetryIn`, a second after an open), so a stub whose answer changes is
+// drawn a second later, as a change from the real producer is drawn at its next turn.
+//
+// Call it after the suite's own `page.route`s and before the page is opened.
+export async function streamFromRoutes(page) {
+  await page.route("**/api/events", async route => {
+    let body = "";
+    try {
+      const [boxes, queue] = await page.evaluate(async () => {
+        const read = async url => { try { const r = await fetch(url); return r.ok ? r.json() : null; } catch { return null; } };
+        return Promise.all([read("/api/boxes"), read("/api/queue")]);
+      });
+      if (Array.isArray(boxes)) body += `event: snapshot\ndata: ${JSON.stringify({ event: "snapshot", boxes })}\n\n`;
+      if (queue && Array.isArray(queue.waiting)) body += `event: queue\ndata: ${JSON.stringify({ event: "queue", ...queue })}\n\n`;
+    } catch { /* the page went away mid-read: an empty stream, opened again */ }
+    await route.fulfill({ status: 200, headers: { "content-type": "text/event-stream", "cache-control": "no-cache" }, body }).catch(() => {});
+  });
+}
+
 export function harness() {
   let failures = 0;
   return {

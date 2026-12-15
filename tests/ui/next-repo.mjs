@@ -91,7 +91,7 @@ import { chromium } from "playwright";
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
-import { fixtureRoot, freshFixture, openDoor } from "./lift.mjs";
+import { fixtureRoot, freshFixture, openDoor, streamFromRoutes } from "./lift.mjs";
 import { erring, ledger } from "./harness/browser.mjs";
 import { startServer } from "./harness/server.mjs";
 import { stopThenRemove } from "./harness/teardown.mjs";
@@ -355,6 +355,8 @@ const text = sel => page.locator(sel).innerText();
 const git = args => execFileSync("git", args, { encoding: "utf8" }).trim();
 const visible = async sel => (await page.locator(sel).count()) > 0 && page.locator(sel).first().isVisible();
 
+// The routes this suite stubs, through the event stream the page draws them from (lift.mjs).
+await streamFromRoutes(page);
 await page.goto(`${base}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
 await until(async () => (await page.locator("#railbody").innerText()).includes("alpha"));
 

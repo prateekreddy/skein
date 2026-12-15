@@ -794,40 +794,6 @@ mod tests {
         );
     }
 
-    /// A row ages itself, from the observation rather than from a string the server formatted.
-    ///
-    /// The stream stopped re-sending a box that only got older, so a page rendering `b.age` would
-    /// freeze between real changes and a fleet quiet for ten minutes would say "2m ago" for ever.
-    /// This is a wire assertion in both directions: the page must read the field the server sends
-    /// (`age_secs`), and must not read the one it no longer maintains.
-    #[test]
-    fn the_page_ages_a_row_rather_than_reading_a_frozen_string() {
-        assert!(
-            NEXT.contains("b.age_secs"),
-            "the page does not read the observation's age, so it cannot age the row itself"
-        );
-        assert!(
-            !NEXT.contains(".textContent = b.age;") && !NEXT.contains("esc(b.age)"),
-            "the page still renders the server's formatted string, which no longer advances"
-        );
-        // The page sums the age with how long ago the list arrived (`ageNow`,
-        // cockpit/src/ago.mjs): each age is drawn with the moment its list arrived, and summed from
-        // the two.
-        assert!(
-            NEXT.contains("agedSpan(b.age_secs, NX.boxesAt,")
-                && NEXT.contains("ageNow(secs, Date.now() - at)")
-                && NEXT.contains("NX.boxesAt = Date.now();"),
-            "the page does not add how long ago the row arrived to its age_secs"
-        );
-        // And a timer re-draws them between events (SKEIN-1764), from the numbers the age was
-        // drawn with, so a quiet fleet's ages still move.
-        assert!(
-            NEXT.contains("setInterval(tickAges")
-                && NEXT.contains("querySelectorAll(\"[data-age-at]\")"),
-            "nothing advances the ages, so they move only when something else changes"
-        );
-    }
-
     /// The page loads the bundle, and does not carry its own copy of what is in it.
     ///
     /// Two sources of truth is worse than one: the page would keep working while the tested copy

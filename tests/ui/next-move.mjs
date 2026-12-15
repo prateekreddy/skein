@@ -34,7 +34,7 @@
 import { chromium } from "playwright";
 import fs from "node:fs";
 import path from "node:path";
-import { fixtureRoot, freshFixture, openDoor } from "./lift.mjs";
+import { fixtureRoot, freshFixture, openDoor, streamFromRoutes } from "./lift.mjs";
 import { erring, ledger } from "./harness/browser.mjs";
 import { startServer } from "./harness/server.mjs";
 import { stopThenRemove } from "./harness/teardown.mjs";
@@ -152,6 +152,8 @@ const visible = async (sel, on = page) => (await on.locator(sel).count()) > 0 &&
 const record = (id, on = page) => on.evaluate(async i => (await (await fetch("/api/repos")).json()).find(x => x.id === i) || null, id);
 const steps = () => page.locator("#mvsteps li").evaluateAll(els => els.map(e => e.classList.contains("done") ? "x" : e.classList.contains("now") ? ">" : "-").join(""));
 
+// The routes this suite stubs, through the event stream the page draws them from (lift.mjs).
+await streamFromRoutes(page);
 await page.goto(`${base("from")}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
 await until(async () => (await page.locator("#railbody").innerText()).includes("web"));
 
