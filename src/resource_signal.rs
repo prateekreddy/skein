@@ -4405,7 +4405,7 @@ mod tests {
     ///
     /// * A disk share ask has an approved start line: the session is told at start and its first
     ///   command runs. Fails if the SessionStart hook does not record what it printed.
-    /// * An ask with no start line — which skein no longer writes (see
+    /// * An ask with no start line — which skein does not write (see
     ///   [`every_live_ask_has_a_start_line`]), so it is put in the file by hand here — prints
     ///   nothing at start, so the first command is held. Fails if the SessionStart hook records
     ///   ids it did not print.
@@ -4667,7 +4667,7 @@ mod tests {
 
     /// **Three channels, one telling** (SKEIN-1610): a crossing the monitor told a session first is
     /// not held for in that session, nor told again at its next prompt, and a session the monitor
-    /// is not in is still held. One prompt used to carry the same disk warning three times.
+    /// is not in is still held, so one prompt never carries the same disk warning three times.
     ///
     /// What would make it fail: the monitor not recording what it told in the session's record
     /// (the call is held and the prompt says it again); the record not per session (`s2` is not

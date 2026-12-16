@@ -1004,7 +1004,7 @@ fn walk_jsonl(root: &Path, out: &mut Vec<(PathBuf, u64, u128)>, notes: &mut Note
 ///
 /// **Why a limit on a line remains at all.** A box writes this directory, so the length of a line
 /// is the box's to choose, and a file with no newline in it would otherwise be held whole — the
-/// memory a whole-file read used to spend, moved one level down. The longest line in any
+/// memory a whole-file read would spend, moved one level down. The longest line in any
 /// transcript on this box on 2026-12-14 was 1,149,285 bytes, so 64 MiB is over fifty times what a
 /// real record needs and still a bound on what one line can cost.
 const LINE_CAP: usize = 64 << 20;
@@ -1056,9 +1056,8 @@ impl<R: std::io::BufRead> Lines<R> {
     /// The next non-blank line, trimmed, or `None` at the end of the file.
     ///
     /// A line over the limit is skipped and counted in [`Notes::oversized_lines`]; a line that is
-    /// not UTF-8 is counted in [`Notes::unparsable_lines`]. Neither ends the file, as a bad line
-    /// did not when the file was read whole — except that invalid UTF-8 anywhere used to cost the
-    /// whole file, and now costs only its own line.
+    /// not UTF-8 is counted in [`Notes::unparsable_lines`]. Neither ends the file: invalid UTF-8
+    /// costs only its own line.
     pub(crate) fn next_line(&mut self, notes: &mut Notes) -> std::io::Result<Option<&str>> {
         let Some(range) = self.fill(notes)? else {
             return Ok(None);
@@ -1172,11 +1171,9 @@ type DigestRow = (u64, u32, u32, u64, u64, u64, u64, u64, u64);
 ///   that does not provide them.
 /// * **Not** "the file only ever grows" — nothing in Claude Code promises it, and a scheme keyed on
 ///   length *alone* would be wrong for as long as a rewritten file stayed the same size. No rewrite
-///   has been seen on this fleet, though. The loss once read as one (SKEIN-843: two days gone from
-///   a box between 02:56 and 04:00 on 2026-09-12) was Claude Code's own `cleanupPeriodDays` sweep,
-///   default 30, which at 03:12:03 deleted whole session files last written before 2026-08-13
-///   03:12; the 114 MB transcript it was blamed on is in append order and still holds every
-///   record it ever had for those days.
+///   has been seen on this fleet, though: days that vanish from a box are Claude Code's own
+///   `cleanupPeriodDays` sweep (default 30), which deletes whole session files, not a rewrite of
+///   one (SKEIN-843).
 /// * **A file that is gone takes its turns with it.** The digests are rebuilt from the files that
 ///   are there, so once that sweep deletes a session, its spend leaves the tally too.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1821,7 +1818,7 @@ mod tests {
 
     /// Fails if the duplicate rule keeps the first copy instead of the largest.
     ///
-    /// This is the bug that cost the most to find: the three other fields repeat unchanged across a
+    /// The failure is the hardest one here to see: the three other fields repeat unchanged across a
     /// streamed response's partials, so keeping the wrong copy leaves input, cache read and cache
     /// write exactly right and halves output alone.
     #[test]
@@ -1983,8 +1980,8 @@ mod tests {
     }
 
     /// **Only a dated snapshot borrows its model's row; a minor version the table does not know is
-    /// unpriced** (SKEIN-1921). `claude-fable-5-2` was priced as `claude-fable-5` by the old
-    /// longest-prefix rule, its cache reads at $1.00 against $0.20, on about 98% of its tokens.
+    /// unpriced** (SKEIN-1921). A longest-prefix rule would price `claude-fable-5-2` as
+    /// `claude-fable-5`, its cache reads at $1.00 against $0.20, on about 98% of its tokens.
     ///
     /// Fails if any unknown minor version, or a suffix that only looks like a date, is lent the row
     /// it starts with.

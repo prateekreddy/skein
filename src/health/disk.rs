@@ -15,9 +15,9 @@ pub(super) const DISK_FULL_PCT: u64 = 85;
 /// keeps its images on?
 ///
 /// Disk is the resource this fleet actually runs out of (`box-session.sh` and `BoxLoad::disk_mb`
-/// both say so, and the sandbox has hit 100% mid-build), and until SKEIN-133 nothing said a word
-/// about it unprompted: the figures existed only inside the resources overlay, which you have to
-/// already suspect something to open.
+/// both say so, and the sandbox has hit 100% mid-build), so it is said unprompted (SKEIN-133)
+/// rather than left to the resources overlay, which a person has to already suspect something to
+/// open.
 ///
 /// **Two filesystems, told apart.** sbx gives a sandbox a root sized by
 /// `DOCKER_SANDBOXES_ROOT_SIZE` and an image store sized by `DOCKER_SANDBOXES_DOCKER_SIZE`, so one
@@ -25,13 +25,11 @@ pub(super) const DISK_FULL_PCT: u64 = 85;
 /// the whole reason for naming them separately rather than summing them. The boxes' disk is
 /// cleared by stopping or clearing a box; the image store by pruning what Docker is keeping.
 ///
-/// **The `None` arm says the sandbox did not answer, and that is now the only thing it can say**
-/// (SKEIN-770). It used to say "no fleet sandbox is configured", which was false about its own
-/// cause and sent a person to Settings to fix a field holding a name:
-/// [`crate::fleet::fleet_resources`] had two ways to answer `None`, and
-/// [`crate::config::load_config`] had already foreclosed the blank-name one
-/// before SKEIN-756 deleted that arm outright. What is left is the measurement itself, and there
-/// are exactly two ways for it to fail — the command did not run (it could not be spawned, it
+/// **The `None` arm says the sandbox did not answer, and that is the only thing it can say**
+/// (SKEIN-770). It never blames configuration: [`crate::config::load_config`] refuses a blank
+/// sandbox name, so no setting explains this arm, and sending a person to Settings would send them
+/// to a field holding a name. What answers `None` is the measurement itself, and there are exactly
+/// two ways for it to fail — the command did not run (it could not be spawned, it
 /// outlived the 20s deadline, or it exited non-zero: `Place::bytes`) or it ran and
 /// printed nothing `fleet::parse_resources` could read. `Option`
 /// carries no room to tell those apart, so the sentence says it cannot rather than picking one.
@@ -88,8 +86,7 @@ fn fleet_disk_health() -> HealthCheck {
 
 /// Which box is holding the most of the fleet's disk, largest first.
 ///
-/// Its own function rather than the closure it used to be, because [`crate::announce`] asks the
-/// same question of the same map and a second ordering is a second answer: the fix line would name
+/// Its own function because [`crate::announce`] asks the same question of the same map and a second ordering is a second answer: the fix line would name
 /// one box while the agent that got interrupted was another, with nothing to say which was right.
 /// Ties are broken by name so the order is total and the two cannot disagree on equal figures
 /// either.
@@ -407,8 +404,7 @@ mod tests {
             "an unknown offers no fix, so its next step has to be in the detail: {}",
             blind.fix
         );
-        // The false cause, in the words it used to reach a person in. Nothing about a *setting*
-        // belongs here: there is no path left to this arm that a setting explains.
+        // A false cause: nothing about a *setting* belongs here: there is no path left to this arm that a setting explains.
         assert!(
             !blind.detail.contains("configured"),
             "the banner blames configuration for a sandbox that did not answer: {}",
@@ -438,7 +434,7 @@ mod tests {
 
     /// **A reading that carried no total says how to ask by hand, stale or not** (SKEIN-752).
     ///
-    /// Both arms used to stop at what was wrong. What would make it fail: either arm's step
+    /// Each arm goes past what is wrong to a step. What would make it fail: either arm's step
     /// dropped, or the root interpolated from anywhere but `fleet_root`.
     #[test]
     fn a_reading_with_no_total_says_how_to_ask_by_hand() {
