@@ -1183,6 +1183,13 @@ pub fn run(args: &[String]) -> ! {
             &format!("skein: {box_name} cannot start: its root {root} cannot be made ({e})"),
         );
     }
+    // The box's host state directory and its project history, made now rather than where they are
+    // bound: the launcher writes `limits.state` into the one, and the walls check it is there
+    // before they cover it read-only, both long before bwrap. Made again, harmlessly, by
+    // `binds::own_binds`, which binds the history.
+    if let Err(why) = binds::make_project_history(box_name, state) {
+        fail(1, &why);
+    }
     let env = |name: &str| std::env::var(name).unwrap_or_default();
     let visiting = env("SKEIN_BOX_VISITING") == "1";
     let telemetry = std::env::var("SKEIN_BOX_TELEMETRY").unwrap_or_else(|_| "0".into());
