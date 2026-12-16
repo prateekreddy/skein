@@ -392,8 +392,8 @@ impl Usage {
 /// It is also what a command's runs are kept under in the history, so leading launchers are skipped
 /// first, with their own flags and arguments: `env`, `bash`/`sh`/`zsh`/`dash`, `timeout`, `nice`,
 /// `nohup`, `stdbuf`, `time` and `ionice`, stacked in any order. `env A=1 timeout 200 bash x.sh
-/// foo` is `x.sh foo`; kept whole it was `env timeout`, one record for every command run that way,
-/// without the word that tells them apart. A shell given `-c` or `-s` has no script to name, so it
+/// foo` is `x.sh foo`; kept whole it would be `env timeout`, one record for every command run that
+/// way, without the word that tells them apart. A shell given `-c` or `-s` has no script to name, so it
 /// is `bash -c` (or `-s`). A command that is nothing but launchers, such as `timeout 200`, is named
 /// as before.
 pub fn short_command(argv: &[String]) -> String {

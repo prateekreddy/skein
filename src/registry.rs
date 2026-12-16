@@ -47,8 +47,7 @@ pub(crate) fn parse_registry(data: &str) -> Result<serde_json::Value, String> {
 /// The store to read a *specific box's* per-box signals from: its repo's own
 /// (`~/.skein/repos/<id>/store/data`, mounted into its boxes), so turn-state / task / session /
 /// journal for a box come from ITS repo's store. A box that matches no registered repo has no store
-/// (SKEIN-1950): the single-repo store it used to fall back to, named by `$SKEIN_REGISTRY` or
-/// `$SKEIN_SHARED`, belonged to a layout no install has any more.
+/// (SKEIN-1950): there is no single-repo store to fall back to.
 ///
 /// **A repo whose store is not there says so.** The box HAS a repo, the repo names a store, and the
 /// store is missing or is not a directory — so every per-box read for it answers nothing. Once per
@@ -253,8 +252,7 @@ mod tests {
     /// the scaffold and none of the rest, which is why both changes exist.
     ///
     /// The relative-but-not-empty repo is not a second case: it is the same resolution against the
-    /// same cwd, reachable by a hand edit of `repos.json` (or, before SKEIN-1607, through
-    /// `skein add --store some/dir`).
+    /// same cwd, reachable by a hand edit of `repos.json`.
     #[test]
     fn a_repo_whose_store_is_not_absolute_contributes_no_store() {
         let _g = env_lock();
@@ -343,9 +341,8 @@ mod tests {
 
     /// A missing store speaks once per box, not once per board tick.
     ///
-    /// A repo whose store is missing answers every per-box read with nothing, and that used to be
-    /// silent. Saying it is only useful if it
-    /// is readable: `store_for_box` runs for every row of every 2s board tick, so an unconditional
+    /// A repo whose store is missing answers every per-box read with nothing, so it is said. Saying
+    /// it is only useful if it is readable: `store_for_box` runs for every row of every 2s board tick, so an unconditional
     /// line would bury itself thousands deep, and the box name has to be the key or one broken
     /// repo silences the next.
     #[test]

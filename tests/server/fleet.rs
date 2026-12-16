@@ -122,6 +122,95 @@ fn a_server_start_removes_the_socket_file_from_before_the_move() {
     );
 }
 
+/// **A server start with a host `gh` login present asks `sbx` nothing** (SKEIN-521,
+/// docs/decisions/five-nouns-replace-the-primitives.md §13a).
+///
+/// The fleet's GitHub credential lives on the fleet's volume, per repository; `sbx secret set -g`
+/// would put one in a store that belongs to the machine, shared by every fleet on it, and on
+/// argv. So the server starts with what that seeding would need in reach — a host `gh` login that
+/// answers a token, and an `sbx` first on its `$PATH` that records every call — and runs until
+/// the passes it makes at start have ended. `sbx` is asked nothing.
+///
+/// What would make it fail: a start, or a pass it runs at start, that hands a token to `sbx`.
+#[test]
+fn a_server_start_asks_sbx_nothing() {
+    let home = token_home("no-sbx");
+    let bin = home.join("host-bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let asked = home.join("sbx-asked");
+    for (name, body) in [
+        (
+            "gh",
+            "#!/bin/sh\necho skein-test-host-gh-login\n".to_string(),
+        ),
+        (
+            "sbx",
+            format!("#!/bin/sh\necho \"$*\" >> '{}'\n", asked.display()),
+        ),
+    ] {
+        let path = bin.join(name);
+        std::fs::write(&path, body).unwrap();
+        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+    }
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let (child, addr) = serving(
+        skein_server()
+            .env("SKEIN_HOME", home.path())
+            .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
+            .env("SKEIN_WARDEN", "127.0.0.1:1")
+            .env("SKEIN_GITHUB_API", "http://127.0.0.1:1")
+            .env("PATH", &path)
+            .env_remove("GH_TOKEN")
+            .env_remove("GITHUB_TOKEN")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
+    let _kid = Kid(child);
+    // The passes made at start have ended: each of these rows' first run is in.
+    let mut body = String::new();
+    let mut ended = false;
+    for _ in 0..150 {
+        let (st, got) = http_get(&addr, "/api/reconcilers");
+        assert_eq!(st, 200, "/api/reconcilers is not a route: {got}");
+        let listed: serde_json::Value =
+            serde_json::from_str(got.split("\r\n\r\n").nth(1).unwrap_or("{}")).unwrap_or_default();
+        body = got;
+        ended = [
+            "logins",
+            "tokens",
+            "fleet-disk",
+            "inboxes",
+            "outboxes",
+            "fleet-owner",
+            "heavy-jobs",
+            "docker",
+        ]
+        .iter()
+        .all(|name| {
+            listed["reconcilers"]
+                .as_array()
+                .and_then(|r| r.iter().find(|r| r["name"] == *name))
+                .is_some_and(|row| row["last"].is_string())
+        });
+        if ended {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(ended, "the passes made at start never ended: {body}");
+    let said = std::fs::read_to_string(&asked).unwrap_or_default();
+    assert!(
+        said.is_empty(),
+        "the server asked `sbx` something as it started, and a token handed to it is the \
+         machine's rather than the fleet's: {said}"
+    );
+}
+
 /// **A start whose fleet repair failed still serves, and says so where a test reads readiness**
 /// (SKEIN-795).
 ///

@@ -1819,15 +1819,6 @@ cited_by = ["docs/recovery-survey.md"]
 line = "\"{} has nothing to mirror from: its record in {} has no address. Put the repository's \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/repos/mirror.rs:276"]
-line = "fetch_machine_only(repo, &mirror)?;"
-cited_by = ["docs/decisions/machine-only-history-is-recoverable.md"]
-
-["src/repos/mirror.rs:317"]
-line = "/// A repo's files, read out of its **mirror** rather than off somebody's disk."
-distant = "the doc comment that opens `repos::Tree`'s item; the `pub struct Tree` it documents is at :312, past the comment's own fourteen lines (SKEIN-1131)"
-cited_by = ["docs/decisions/a-box-is-covered-not-enumerated.md", "docs/decisions/the-volume-is-the-only-thing-that-persists.md"]
-
 ["src/repos/mirror.rs:373"]
 line = "\"the mirror at {path} has no readable HEAD — an empty repository, or a mirror that \\"
 cited_by = ["docs/recovery-survey.md"]
@@ -2417,3 +2408,13 @@ cited_by = ["docs/recovery-survey.md"]
 ["warden/src/wire.rs:178"]
 line = ".map_err(|_| Response::fault(400, \"the body was shorter than Content-Length said\"))?;"
 cited_by = ["docs/recovery-survey.md"]
+
+["src/repos/mirror.rs:276"]
+line = "fetch_machine_only(repo, &mirror)?;"
+cited_by = ["docs/decisions/machine-only-history-is-recoverable.md"]
+
+["src/repos/mirror.rs:317"]
+line = "/// A repo's files, read out of its **mirror** rather than off somebody's disk."
+distant = "the doc comment that opens `repos::Tree`'s item; the `pub struct Tree` it documents is at :312, past the comment's own fourteen lines (SKEIN-1131)"
+cited_by = ["docs/decisions/a-box-is-covered-not-enumerated.md", "docs/decisions/the-volume-is-the-only-thing-that-persists.md"]
+

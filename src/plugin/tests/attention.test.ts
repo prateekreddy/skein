@@ -518,8 +518,8 @@ test('a /clear leaves the person at a prompt, and any other end is the end', asy
 // with the session this file names, and the host marks an answer late once it names another, so
 // the file must follow the swap (SKEIN-1951).
 //
-// What would make it fail: `keep` not reading the session bound now, as before SKEIN-1951, when the
-// file named the session the start read for as long as the process lived.
+// What would make it fail: `keep` not reading the session bound now, so the file names the session
+// the start read for as long as the process lives.
 test('a /clear moves the file to the session it binds, with no start', async ($, on) => {
   const box = engine(on)
   const resume = { sessionId: 'session-1', command: 'claude --resume session-1' }
