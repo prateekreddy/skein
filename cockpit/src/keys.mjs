@@ -37,10 +37,8 @@ const FLEET = {
 // the fleet's own `keys` action because the key sheet is one surface whichever pane asks for it
 // (and `⌘K`/`⌘N` never reach either table — they are decided before the guard).
 //
-// **One table, and now one mode.** This block used to say the table served two — a queue and a
-// reading view of skein's own — with the page dispatching each action by whichever was showing.
-// CKP-7 removed the reading view, so `where.pane === "review"` names a single surface and there is
-// no second mode for a key to mean something else in. Four entries are deliberate and are stated
+// **One table, and one mode.** `where.pane === "review"` names a single surface, so there is no
+// second mode for a key to mean something else in. Four entries are deliberate and are stated
 // because an odd line is otherwise indistinguishable from a forgotten one:
 //   * `m` (merge) is UNBOUND. It is the one act that cannot be undone from this pane, and on a
 //     surface used thirty times a day one letter must not land a commit on a base branch. The
@@ -157,7 +155,7 @@ export function shortcutFor(event, where) {
   return FLEET[key] || null;
 }
 
-// ---- /next's own plain keys (SKEIN-1759) -------------------------------------------------------
+// ---- the page's own plain keys (SKEIN-1759) ----------------------------------------------------
 //
 // **⌘N does not reach a page in an ordinary browser tab.** Chromium handles a "reserved" command
 // before the page sees the key, and IDC_NEW_WINDOW is one (`kReservedCommandIds` in
@@ -170,13 +168,12 @@ export function shortcutFor(event, where) {
 // browser delivers, and ⌘N stays bound for where it does arrive. A plain letter is behind the
 // guard like every fleet key: typed into a terminal or a field it is the terminal's or the field's.
 //
-// /next's alone: the current cockpit's dispatcher does not act on it, and its sheet is built from
-// FLEET, so putting `n` there would list a key that page ignores.
+// Kept out of FLEET, which `shortcutFor` and `keySheet` read: `n` is the page's alone.
 const NEXT_PLAIN = {
   n: "new-box",
 };
 
-// What a key means on /next: everything `shortcutFor` says, and failing that one of NEXT_PLAIN —
+// What a key means on the page: everything `shortcutFor` says, and failing that one of NEXT_PLAIN —
 // never while a dialog is open, somebody is typing, or a modifier is held.
 export function nextShortcutFor(event, where) {
   const action = shortcutFor(event, where);
@@ -326,10 +323,10 @@ export function platformKeys(text, mac) {
 }
 
 
-// ---- the key sheet of the new cockpit at /next (SKEIN-1727) ---------------------------------
+// ---- the page's key sheet (SKEIN-1727) ------------------------------------------------------
 //
-// **Only what /next acts on.** `keySheet` above is the current cockpit's, and most of what it lists
-// — the board's j/k, `d`, the review queue — is not bound on /next. A sheet that lists a key the
+// **Only what the page acts on.** `keySheet` above lists every key the tables bind, and most of
+// them — the board's j/k, `d`, the review queue — the page does not act on. A sheet that lists a key the
 // page ignores teaches a reflex that does nothing, so this one takes `acts`, the actions the
 // page's dispatcher actually handles (the keys of `NX_KEY_ACTS` in src/web/next/boot.js), and a
 // row appears only when its action is among them. The keys come from the same tables, so a key

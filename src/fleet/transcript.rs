@@ -205,9 +205,8 @@ mod tests {
             "a box on the shipped fleet root keys its conversation by this slug"
         );
 
-        let projects =
-            std::path::PathBuf::from(box_state(&crate::util::Name::new("sample-master").unwrap()))
-                .join("claude-projects");
+        let projects = crate::state::boxes::of_box(&crate::config::skein_home(), "sample-master")
+            .join("claude-projects");
         let old = projects.join("-Users-you--skein-repos-sync-work");
         fs::create_dir_all(&old).unwrap();
         fs::write(old.join("a.jsonl"), "{}").unwrap();
@@ -256,9 +255,8 @@ mod tests {
         env::set_var("SKEIN_HOME", &home);
         env::set_var("SKEIN_FLEET_ROOT", &fleet);
 
-        let projects =
-            std::path::PathBuf::from(box_state(&crate::util::Name::new("lattice-main").unwrap()))
-                .join("claude-projects");
+        let projects = crate::state::boxes::of_box(&crate::config::skein_home(), "lattice-main")
+            .join("claude-projects");
         let real = projects.join("-Users-you-work-lattice");
         fs::create_dir_all(&real).unwrap();
         fs::write(real.join("long.jsonl"), vec![b'x'; 60_000]).unwrap();
@@ -323,9 +321,8 @@ mod tests {
         fs::create_dir_all(&outside).unwrap();
         fs::write(outside.join("credential"), "skein-test-not-a-secret").unwrap();
 
-        let projects =
-            std::path::PathBuf::from(box_state(&crate::util::Name::new("link-box").unwrap()))
-                .join("claude-projects");
+        let projects = crate::state::boxes::of_box(&crate::config::skein_home(), "link-box")
+            .join("claude-projects");
         let old = projects.join("-Users-you-work-link");
         fs::create_dir_all(&old).unwrap();
         fs::write(old.join("real.jsonl"), "{\"the\":\"conversation\"}").unwrap();
@@ -369,9 +366,8 @@ mod tests {
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", &home)
             .set("SKEIN_FLEET_ROOT", home.join("fleet"));
-        let projects =
-            std::path::PathBuf::from(box_state(&crate::util::Name::new("dest-box").unwrap()))
-                .join("claude-projects");
+        let projects = crate::state::boxes::of_box(&crate::config::skein_home(), "dest-box")
+            .join("claude-projects");
         let old = projects.join("-Users-you-work-dest");
         fs::create_dir_all(&old).unwrap();
         fs::write(old.join("real.jsonl"), "{}").unwrap();
@@ -408,9 +404,8 @@ mod tests {
         let decoy = home.join("decoy");
         fs::write(&decoy, "skein-test-decoy").unwrap();
 
-        let projects =
-            std::path::PathBuf::from(box_state(&crate::util::Name::new("file-box").unwrap()))
-                .join("claude-projects");
+        let projects = crate::state::boxes::of_box(&crate::config::skein_home(), "file-box")
+            .join("claude-projects");
         let old = projects.join("-Users-you-work-file");
         fs::create_dir_all(&old).unwrap();
         fs::write(old.join("real.jsonl"), "{\"the\":\"conversation\"}").unwrap();

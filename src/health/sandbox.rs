@@ -11,18 +11,16 @@ use super::*;
 /// host act is a command skein shows the person. So no warden is a supported state with an
 /// ordinary path through it, and this line says what this fleet has rather than grading it.
 ///
-/// **It used to be a fault, counted on the banner, and the argument for that is overturned rather
-/// than forgotten.** It read: fleet create and destroy go only through the warden, so without one
-/// skein cannot do something it offers — and finding out late means a fleet you cannot resize at
-/// the moment you need to. Both premises went: a fleet is created by the person on the host before
-/// skein exists (`README.md`, "Getting started"), a resize from inside the fleet is always the line
-/// to run on the host (`fleet_lifecycle_refusal`), and a tunnel the warden will not keep is a
-/// prompt carrying the command, why, and what declining costs. What the fault's fix told a first run to do was compile Rust on a host the install
-/// deliberately keeps free of it.
+/// **Why no warden is not a fault**: nothing skein offers waits on one. A fleet is created by the
+/// person on the host before skein exists (`README.md`, "Getting started"), a resize from inside
+/// the fleet is always the line to run on the host (`fleet_lifecycle_refusal`), and a tunnel the
+/// warden will not keep is a prompt carrying the command, why, and what declining costs. A fault
+/// would also need a fix, and the only one is to compile Rust on a host the install deliberately
+/// keeps free of it (`docs/decisions/warden-audits-and-observes.md`).
 ///
 /// **Something answering and refusing is still a fault**, because that is a warden somebody tried
-/// to run and got wrong — a port the two ends disagree about — and it has one fix. It no longer
-/// reaches the banner (`OnBanner::NotCounted` in `report.rs`); it stays on the diagnostics pane,
+/// to run and got wrong — a port the two ends disagree about — and it has one fix. It does not
+/// reach the banner (`OnBanner::NotCounted` in `report.rs`); it stays on the diagnostics pane,
 /// where a person looking at their warden will see it.
 pub(super) fn warden_health(seen: Option<crate::warden_client::Sighting>) -> HealthCheck {
     // Said whichever way the check goes, because setting the warden's own variable on a client is a
@@ -463,13 +461,13 @@ const UNSERVED: &str = "boxes hold no GitHub credential of their own";
 /// Render [`crate::gitgate::ScopeStatus`] as a health line.
 ///
 /// Presentation only — the states themselves belong to `gitgate`, which is the module that knows
-/// what they mean. This file used to derive them by reaching into five of its internals, which is
-/// how two callers of the same question end up disagreeing.
+/// what they mean. Deriving them here from its internals would give two callers of the same
+/// question two answers that can disagree.
 fn scope_line() -> HealthCheck {
     use crate::gitgate::ScopeStatus::*;
-    // Every line here says what a box HOLDS, and none of them says what a box can REACH. They used
-    // to — "cannot push", "boxes write only their own repo" without the token named — and that was
-    // false: the sandbox proxy answers a request carrying no credential as the account
+    // Every line here says what a box HOLDS, and none of them says what a box can REACH ("cannot
+    // push", "boxes write only their own repo"), because what it can reach is not known: the sandbox
+    // proxy answers a request carrying no credential as the account
     // (SKEIN-548, open; `gitgate`'s module note has the measurement). Every box is scoped
     // (SKEIN-1643), so a box that is not served holds nothing rather than a fleet-wide credential.
     let unserved = UNSERVED;
@@ -667,12 +665,12 @@ mod tests {
     /// not a fault** (SKEIN-1184, `docs/decisions/warden-audits-and-observes.md`): the person is shown the
     /// command instead, so nothing is blocked, and the line says what a warden would add without
     /// telling anybody to compile one. A warden that IS there is described by what it does, and
-    /// never by the `sbx` acts it no longer does (SKEIN-1515).
+    /// never by `sbx` acts it does not do (SKEIN-1515).
     ///
-    /// **The concrete change that makes it fail, named before it was written:** putting the old
-    /// `HealthCheck::unsatisfied` arm back for a warden that is not there fails `a missing warden
-    /// is not a fault`; restoring its `cargo build --release --workspace` advice fails `nobody is
-    /// sent to a compiler`.
+    /// **The concrete change that makes it fail:** a `HealthCheck::unsatisfied` arm for a warden
+    /// that is not there fails `a missing warden
+    /// is not a fault`; `cargo build --release --workspace` advice in it fails `nobody is sent to a
+    /// compiler`.
     #[test]
     fn a_warden_that_is_not_answering_is_information_that_says_what_one_adds() {
         let _g = crate::testutil::env_lock();
@@ -754,7 +752,7 @@ mod tests {
             "a satisfied check carries a fix for a problem it does not have: {:?}",
             answering.fix
         );
-        // What it does now, and nothing it no longer does (SKEIN-1515).
+        // What it does, and no act it does not (SKEIN-1515).
         assert!(
             answering.detail.contains("keeps the SSH tunnels")
                 && answering.detail.contains("1 sandbox(es) in view"),
@@ -764,7 +762,7 @@ mod tests {
         for gone in ["create", "destroy"] {
             assert!(
                 !answering.detail.contains(gone),
-                "the report says the warden does something it no longer does: {:?}",
+                "the report says the warden does something it does not do: {:?}",
                 answering.detail
             );
         }
@@ -772,10 +770,9 @@ mod tests {
 
     /// Something answering on the warden's port is not the same fault as nothing being there.
     ///
-    /// Written because the first version of this check got it wrong in the way that wastes somebody's
-    /// afternoon: every unsatisfied arm printed `cargo build --release --workspace`, so a person
-    /// looking at a warden they had just started and were watching log to their terminal was told to
-    /// go and build one. The two failures send a reader to opposite places — a compiler, or the
+    /// Telling a person watching a warden they just started log to their terminal to go and build one
+    /// wastes their afternoon (`cargo build --release --workspace` on every unsatisfied arm). The two
+    /// failures send a reader to opposite places — a compiler, or the
     /// question of what is actually on that port — and the advice has to know which it is looking at.
     #[test]
     fn a_warden_that_answers_and_refuses_is_not_told_to_go_and_build_one() {
@@ -887,13 +884,11 @@ mod tests {
         std::env::remove_var("SKEIN_WARDEN");
     }
 
-    /// **The scope line names a repo's write token by its one name and its one home** (SKEIN-1319).
-    /// SKEIN-1269 made it "write token"; this line, shown in the health banner, still said
-    /// "per-repo token" with no place to put one. The place is now the new cockpit's GitHub
-    /// identities page, where a token is ticked for its repos (SKEIN-1733).
+    /// **The scope line names a repo's write token by its one name and its one home** (SKEIN-1319):
+    /// "write token" (SKEIN-1269), and the cockpit's GitHub identities page, where a token is ticked
+    /// for its repos (SKEIN-1733).
     ///
-    /// What would make it fail: either arm's old wording put back ("per-repo token", or the old
-    /// page's repository card), in the detail of a fresh fleet or the fix of one where an App was
+    /// What would make it fail: either arm saying "per-repo token" or naming a repository card, in the detail of a fresh fleet or the fix of one where an App was
     /// tried and cannot work.
     /// **Two repositories waiting for an identity read as two sentences, and the place to choose
     /// is said once** (SKEIN-1642). One question is `identity_questions`' own, the other the note

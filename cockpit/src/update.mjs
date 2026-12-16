@@ -1,7 +1,6 @@
-// Settings → Update on /next (SKEIN-1724): skein's own build, and the versions boxes start on.
+// Settings → Update (SKEIN-1724): skein's own build, and the versions boxes start on.
 //
-// The old page's pane (its boot.js, `loadUpdate` to `tailUpdate`), with what it
-// decides moved here so it can be called: which revisions disagree, how a revision is cut, what a
+// What the pane decides, here so it can be called: which revisions disagree, how a revision is cut, what a
 // refused token or a refused restart says, when a quiet log counts as no progress, and which
 // version rows offer a press. The page (src/web/next/update.js) fetches, polls and draws.
 //

@@ -87,7 +87,7 @@ fn volume_marker() -> Option<PathBuf> {
 }
 
 pub(crate) fn repos_json() -> PathBuf {
-    skein_home().join("repos.json")
+    crate::state::home::repos(&crate::config::skein_home())
 }
 
 /// skein's app settings (`~/.skein/config.json`) — the toggles the cockpit exposes. Every field has a
@@ -401,7 +401,7 @@ pub(crate) fn default_true() -> bool {
 }
 
 pub(crate) fn config_json() -> PathBuf {
-    skein_home().join("config.json")
+    crate::state::home::config(&crate::config::skein_home())
 }
 
 /// Read `config.json`, keeping "absent" and "present but unreadable" apart.
@@ -571,7 +571,7 @@ pub fn save_config(c: &Config) -> Result<(), String> {
 /// Where the settings lock lives. Beside the file it guards, and hidden, because it is skein's own
 /// bookkeeping rather than anything a person edits.
 fn config_lock() -> std::path::PathBuf {
-    skein_home().join(".config.lock")
+    crate::state::home::config_lock(&crate::config::skein_home())
 }
 
 /// Write the settings with the lock **already held**. Never call this without it.
@@ -705,7 +705,7 @@ mod tests {
         let _g = crate::testutil::env_lock();
         let dir = crate::testutil::tempdir();
         std::env::set_var("SKEIN_HOME", dir.as_ref() as &std::path::Path);
-        let path = (dir.as_ref() as &std::path::Path).join("config.json");
+        let path = crate::state::home::config(dir.as_ref() as &std::path::Path);
         for written in [
             r#"{"fleet_sandbox":""}"#,
             r#"{"fleet_sandbox":"   "}"#,
@@ -743,7 +743,7 @@ mod tests {
         env.set("SKEIN_HOME", &home);
         for written in [None, Some("{}")] {
             if let Some(text) = written {
-                std::fs::write(home.join("config.json"), text).unwrap();
+                std::fs::write(crate::state::home::config(&home), text).unwrap();
             }
             let c = load_config();
             assert!(c.holds_repos, "{written:?}: a fresh install holds no repos");
@@ -751,7 +751,11 @@ mod tests {
             assert_eq!(holds_refusal(), None, "{written:?}");
         }
         assert!(Config::default().holds_repos && !Config::default().takes_jobs);
-        std::fs::write(home.join("config.json"), r#"{"holds_repos":false}"#).unwrap();
+        std::fs::write(
+            crate::state::home::config(&home),
+            r#"{"holds_repos":false}"#,
+        )
+        .unwrap();
         assert_eq!(
             holds_refusal().as_deref(),
             Some(

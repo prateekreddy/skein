@@ -290,32 +290,33 @@ test("⌘F and Ctrl+F search the open box's transcript, and only with a box open
   assert.equal(shortcutFor(key("f"), { boxOpen: true }), null, "a bare f is a letter");
 });
 
-// ---- /next's key sheet (SKEIN-1727) ----
+// ---- the page's key sheet (SKEIN-1727) ----
 
-// What /next's dispatcher acts on, read out of the page part itself: the keys of `NX_KEY_ACTS` in
-// src/web/next/boot.js. Read rather than copied, so the sheet below is held to the page.
+// What the page's dispatcher acts on: `Object.keys(NX_KEY_ACTS)`, the same list the page hands
+// `nextKeySheet` (src/web/next/keys.js). The table is evaluated, not read as text: its entries are
+// functions that are only called on a key, so the object builds here with nothing else of the page.
 const nextActs = () => {
   const boot = readFileSync(new URL("../../src/web/next/boot.js", import.meta.url), "utf8");
-  const m = /^const NX_KEY_ACTS = \{\n([\s\S]*?)\n\};$/m.exec(boot);
+  const m = /^const NX_KEY_ACTS = \{$[\s\S]*?^\};$/m.exec(boot);
   assert.ok(m, "boot.js has no NX_KEY_ACTS table");
-  const acts = [...m[1].matchAll(/(?:^|[\s,])"?([a-z][a-z0-9-]*)"?: \(\) =>/g)].map(x => x[1]);
-  assert.ok(acts.length >= 10, `read only ${acts.length} actions out of NX_KEY_ACTS`);
+  const acts = new Function(`${m[0]}\nreturn Object.keys(NX_KEY_ACTS);`)();
+  assert.ok(acts.length >= 10, `NX_KEY_ACTS has only ${acts.length} actions`);
   return acts;
 };
 const sheetKeys = sheet => sheet.flatMap(s => s.items.flatMap(([keys]) => keys));
 
 // Fails on: a row listed whatever `acts` says (the board's j/k, `d`, the review queue, or ⌥⇧[ which
-// /next does not bind), or a row for an action /next does act on left out.
-test("/next's sheet lists a key exactly when the page acts on it", () => {
+// the page does not bind), or a row for an action the page does act on left out.
+test("the page's sheet lists a key exactly when the page acts on it", () => {
   const acts = nextActs();
   for (const a of ["palette", "new-box", "filter", "keys", "close-dialog", "tab-1", "tab-next", "tab-previous"]) {
     assert.ok(acts.includes(a), `boot.js does not act on ${a}`);
   }
   const listed = sheetKeys(nextKeySheet(true, acts));
   for (const k of ["⌘K", "⌘N", "n", "/", "?", "esc", "⌥1", "⌥[", "⌥]"]) assert.ok(listed.includes(k), `${k} is not listed`);
-  // Bound by the tables for the current cockpit, and not acted on by /next.
-  for (const k of ["⌥⇧[", "⌥⇧]", "d", "l", "L", "o", "]", "}", "g"]) assert.ok(!listed.includes(k), `${k} is listed and /next ignores it`);
-  if (!acts.includes("tx-search")) assert.ok(!listed.includes("⌘F"), "⌘F is listed and /next does not act on it");
+  // Bound by the tables, and not acted on by the page.
+  for (const k of ["⌥⇧[", "⌥⇧]", "d", "l", "L", "o", "]", "}", "g"]) assert.ok(!listed.includes(k), `${k} is listed and the page ignores it`);
+  if (!acts.includes("tx-search")) assert.ok(!listed.includes("⌘F"), "⌘F is listed and the page does not act on it");
   // And an action the page drops goes from the sheet with it.
   const without = sheetKeys(nextKeySheet(true, acts.filter(a => a !== "new-box" && a !== "tab-1")));
   assert.ok(!without.includes("⌘N"), "⌘N stays listed when the page no longer acts on it");
@@ -323,16 +324,16 @@ test("/next's sheet lists a key exactly when the page acts on it", () => {
   assert.ok(!without.includes("⌥1"), "⌥1…⌥9 stays listed when the page no longer acts on it");
   // Every key the sheet says opens or does something global is one `shortcutFor` returns that action for.
   for (const [k, ev] of [["⌘N", { key: "n", metaKey: true }], ["n", { key: "n" }], ["⌘K", { key: "k", metaKey: true }], ["/", { key: "/" }], ["?", { key: "?" }]]) {
-    assert.ok(acts.includes(nextShortcutFor(ev, {})), `${k} does not reach an action /next acts on`);
+    assert.ok(acts.includes(nextShortcutFor(ev, {})), `${k} does not reach an action the page acts on`);
   }
 });
 
-// SKEIN-1759. ⌘N reaches a page only in an installed-app window or full screen, so /next gives new
+// SKEIN-1759. ⌘N reaches a page only in an installed-app window or full screen, so the page gives new
 // box a plain `n` too. Fails on: `n` not bound, `n` taken from a terminal, a field or an open
 // palette (the typing guard), `n` with a modifier taken (⌥N is a character on a Mac, ⌃N is the
-// terminal's), or the current cockpit's `shortcutFor` answering `n` (its sheet would then list a
+// terminal's), or `shortcutFor` answering `n` (its sheet would then list a
 // key its page ignores).
-test("/next's n is new box, and only when nobody is typing", () => {
+test("the page's n is new box, and only when nobody is typing", () => {
   assert.equal(nextShortcutFor(key("n"), {}), "new-box");
   assert.equal(nextShortcutFor(key("n"), { boxOpen: true }), "new-box");
   assert.equal(nextShortcutFor(key("n"), { inTerm: true }), null);
@@ -357,7 +358,7 @@ test("/next's n is new box, and only when nobody is typing", () => {
 // The Inbox's rows are written in keys.mjs because it cannot import inbox.mjs. Fails on: a row
 // naming a key `inboxKeyFor` ignores, or `inboxKeyFor` binding a key (here `r`, or the digits) the
 // sheet leaves out.
-test("/next's Inbox rows are the keys inboxKeyFor answers", () => {
+test("the page's Inbox rows are the keys inboxKeyFor answers", () => {
   const printed = { "↓": "ArrowDown", "↑": "ArrowUp", "↵": "Enter", esc: "Escape" };
   const listed = NEXT_INBOX_KEYS.flatMap(([keys]) => keys).filter(k => k !== "…");
   for (const k of listed) {
@@ -376,7 +377,7 @@ test("/next's Inbox rows are the keys inboxKeyFor answers", () => {
 });
 
 // Fails on: the paste row printed as ⌘V off a Mac, or any row dropped from the terminal section.
-test("/next's terminal rows name each keyboard's own chord", () => {
+test("the page's terminal rows name each keyboard's own chord", () => {
   const rows = mac => nextKeySheet(mac, []).find(s => s.sec === "In a box's terminal").items.map(([k]) => k.map(x => platformKeys(x, mac)).join(" "));
   assert.deepEqual(rows(true), ["⇧↵", "⌃C", "⌘V file"]);
   assert.deepEqual(rows(false), ["Shift+↵", "Ctrl+C", "Ctrl+Shift+V file"]);

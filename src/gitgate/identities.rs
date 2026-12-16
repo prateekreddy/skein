@@ -102,7 +102,7 @@ impl Identities {
 }
 
 pub(super) fn identities_path() -> std::path::PathBuf {
-    crate::config::skein_home().join("identities.json")
+    crate::state::home::identities(&crate::config::skein_home())
 }
 
 /// Is this credential a token skein hands to boxes for the repositories ticked on it: not the App,
@@ -1076,7 +1076,7 @@ mod tests {
         config.github_app_id = "12345".into();
         crate::config::save_config(&config).unwrap();
         // The read token's note wrote the file; take it away, so this is a fleet before one.
-        let file = home.join("identities.json");
+        let file = crate::state::home::identities(&home);
         std::fs::remove_file(&file).unwrap();
 
         let shape = || -> Vec<Vec<String>> {
@@ -1121,7 +1121,7 @@ mod tests {
             crate::testutil::fleet_root_beside(&home),
         );
         std::fs::write(
-            home.join("identities.json"),
+            crate::state::home::identities(&home),
             r#"{"identities":[{"id":"me","name":"me"},{"id":"work","name":"work"}]}"#,
         )
         .unwrap();

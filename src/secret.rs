@@ -225,18 +225,18 @@ pub fn write_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
 /// ([`crate::fleet::fleet_private_dir`]). Secrets Rule 1: the directory is the cover.
 pub const PRIVATE: &str = "private";
 
-/// The one directory name a credential skein hands **to a box** is under: `<box state>/git-tokens/`
-/// ([`crate::state::access::tokens_dir`]), bound read-only into that box alone. Rule 1 keeps it out
-/// of `private/` on purpose — a box has to read it, and `private/` is the half no box reads.
-pub const FOR_A_BOX: &str = "git-tokens";
-
 /// [`write`], for a credential placed in a box's own `git-tokens/` for that box to read.
 ///
 /// A second door rather than a second name `write` accepts, so a call site says which of the two
 /// it is: one that meant `private/` and got `git-tokens/` by a wrong join is refused by `write`, and
 /// one that meant a box's token and landed anywhere else is refused here.
 pub fn write_for_box(path: &Path, value: &Secret) -> Result<(), String> {
-    if !under(path, FOR_A_BOX) {
+    // The one directory name a credential skein hands **to a box** is under: `<box state>/git-tokens/`
+    // (`state::access::tokens_dir`, whose last component this is), bound read-only into that box
+    // alone. Rule 1 keeps it out of `private/` on purpose — a box has to read it, and `private/`
+    // is the half no box reads.
+    let for_a_box = crate::state::access::tokens_dir(Path::new(""));
+    if !under(path, &for_a_box.to_string_lossy()) {
         return Err(outside(path, "a box's `git-tokens/` directory"));
     }
     place(path, value.expose().as_bytes())

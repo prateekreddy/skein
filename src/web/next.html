@@ -959,7 +959,6 @@ const NX = {
   res: null,          // /api/fleet/resources
   limits: null,       // /api/fleet/claude-limits
   reconcilers: null,  // /api/reconcilers, each loop skein runs by itself and its last pass
-  outside: null,      // /api/reconcilers/outside, the loops it runs that are not on its registry
   place: "inbox",     // inbox | fleet | settings | box | setup (firstrun.js)
   box: null,          // the box on screen when place is "box"
   setting: "cost",    // which of Settings' pages: a key of SETTING_PAGES (settings.js)
@@ -1013,11 +1012,11 @@ function go(place, box) {
 // ---------- the wall a visitor without the fleet's token gets (SKEIN-1762) ----------
 //
 // Every /api route asks for the fleet's token, so a browser that has none gets a 401 from all of
-// them. Left to `readJson` (boot.js) each 401 is a `null`, and the page drew exactly what the old
-// cockpit's comment calls worse than no note: an empty rail and an empty Inbox, insisting there is
-// nothing here. That is what a teammate handed the bare `127.0.0.1:7878/next` lands on.
+// them. Left to `readJson` (boot.js) each 401 is a `null`, and the page would draw what is worse
+// than no note: an empty rail and an empty Inbox, insisting there is nothing here. That is what a
+// teammate handed the bare `127.0.0.1:7878/` would land on.
 //
-// Caught once, at `fetch`, as the old page did (its board.js): a refusal is a property of
+// Caught once, at `fetch`: a refusal is a property of
 // the page's credentials, not of whichever request noticed first, and every caller's own error
 // path stays as it was. A wall, not a notice: nothing behind it is real without the token.
 //
@@ -1321,8 +1320,8 @@ async function loadLimits() {
 }
 // ---------- the tab strip of open boxes ----------
 //
-// The boxes in hand, above every place (the owner kept the current cockpit's tabs for this). The
-// keys are the current cockpit's (`tabShortcutFor`, cockpit/src/keys.mjs): ⌥[ and ⌥] step, ⌥1…⌥9
+// The boxes in hand, above every place. The keys are `tabShortcutFor`'s (cockpit/src/keys.mjs):
+// ⌥[ and ⌥] step, ⌥1…⌥9
 // jump, and they work from inside a terminal too.
 const tabsEl = document.getElementById("tabs");
 function renderTabs() {
@@ -1954,7 +1953,8 @@ function flJobLine(l, right, ended) {
     + `<span class="fjl">${said}</span></div>${right}</div>`;
 }
 // The loops skein runs by itself, under the heavy jobs (SKEIN-1523): one plain line each, what
-// it keeps and how its last pass went (`fleetReconcilers`, cockpit/src/fleet.mjs).
+// it keeps and how its last pass went, and for one on a clock of its own why it is
+// (`fleetReconcilers`, cockpit/src/fleet.mjs).
 function flReconcilers() {
   const lines = fleetReconcilers(NX.reconcilers, Date.now());
   if (!lines.length) return "";
@@ -1962,17 +1962,9 @@ function flReconcilers() {
     + lines.map(r => `<div class="fjob frecon" data-reconciler="${esc(r.name)}"><div class="fjt">`
       + `<span class="fjc"><span class="fcmd">${esc(r.name)}</span><span class="fwhere">${esc(r.keeps)}</span></span>`
       + `<span class="fjl"><span class="fend${r.tone ? ` ${r.tone}` : ""}">${esc(r.said)}</span>`
-      + (r.ago ? ` · last ran ${esc(r.ago)}` : "") + `</span></div></div>`).join("");
-}
-// The loops skein runs by itself that are not on the registry, under the ones that are: what each
-// keeps and why it is outside (`fleetOutside`, cockpit/src/fleet.mjs). Read-only, with no last pass.
-function flOutside() {
-  const lines = fleetOutside(NX.outside);
-  if (!lines.length) return "";
-  return `<div class="fjhead freconhead"><span class="fjtitle">Also running</span><span class="dim">kept outside the registry, so no last pass is shown</span></div>`
-    + lines.map(o => `<div class="fjob frecon" data-outside="${esc(o.name)}"><div class="fjt">`
-      + `<span class="fjc"><span class="fcmd">${esc(o.name)}</span><span class="fwhere">${esc(o.keeps)}</span></span>`
-      + `<span class="fjl dim">kept outside the registry: ${esc(o.why)}</span></div></div>`).join("");
+      + (r.ago ? ` · last ran ${esc(r.ago)}` : "")
+      + (r.why ? ` · <span class="dim" data-why>on a clock of its own: ${esc(r.why)}</span>` : "")
+      + `</span></div></div>`).join("");
 }
 function flStop(l, word) {
   const busy = FL.stopping.has(l.key);
@@ -2080,8 +2072,7 @@ function renderFleet() {
     + sub("Finished", "last hour")
     + (j.finished.length ? j.finished.map(l => flJobLine({ ...l, line: "" }, `<span class="dim fago">${esc(l.ago)}</span>`, l)).join("") : none("Nothing finished in the last hour."))
     + `<div class="note">A box runs heavy work with <code>skein-job run -- &lt;command&gt;</code>. A job never uses more than its grant; spare cores are lent while nobody waits.</div>`
-    + flReconcilers()
-    + flOutside();
+    + flReconcilers();
 
   list.innerHTML = `<div class="fpage"><div class="fmain">${pulse}<div class="fscroll">${head}${boxes}</div>${measuring}</div>`
     + `<aside class="fjobs" aria-label="Heavy jobs">${jobs}</aside></div>`;
@@ -2428,8 +2419,8 @@ function fsTakePeers(answer) {
 
 // The peers' statuses, asked again when the event stream names `/api/machine/peers` (SKEIN-1938):
 // the server does at each look at the paired machines, which is what moves a row's "seen 12 s ago",
-// when a machine asks this one, and when a pairing is made or forgotten from either side. It used to
-// be asked every ten seconds. Only while Fleet is on screen, and only their block redrawn, so a field
+// when a machine asks this one, and when a pairing is made or forgotten from either side; nothing
+// asks on a timer. Only while Fleet is on screen, and only their block redrawn, so a field
 // being typed in elsewhere on the page keeps its focus and its text.
 async function fsPeersAgain() {
   if (!fsEl || fsEl.hidden || !FS.settings || FS.forget.busy) return;
@@ -2919,11 +2910,10 @@ if (fsEl) {
 // settings beside them when opened (screen 12). Which tab is which, and what the header says of a
 // state, is cockpit/src/boxview.mjs; this draws and acts.
 //
-// The terminal is the old page's (`createSession`, its board.js), moved rather than
-// redesigned: the same socket (`/api/boxes/<name>/terminal?agent=<runtime>`, or `?shell=1` for the
-// box's shell), the same binary PTY frames one way and keystrokes the other, the same
-// `{"resize":{"cols","rows"}}` frame the server's terminal route parses, the same OSC 52 copy, and
-// the same Shift+Enter that sends Ctrl+J to an agent (SKEIN-1243).
+// A terminal is one socket (`/api/boxes/<name>/terminal?agent=<runtime>`, or `?shell=1` for the
+// box's shell): binary PTY frames one way and keystrokes the other, a
+// `{"resize":{"cols","rows"}}` frame the server's terminal route parses, OSC 52 for copy, and
+// Shift+Enter sent to an agent as Ctrl+J (SKEIN-1243).
 //
 // A closed terminal recovers by itself (SKEIN-1730): what each close means and what the pane says
 // meanwhile is cockpit/src/reconnect.mjs; the timers and the sockets are here. A dropped connection
@@ -3085,7 +3075,7 @@ function createTerm(name, kind) {
   // says it reconnects by itself is not also asking to be pressed.
   disco.addEventListener("click", e => { if (e.target.closest(".disco-go")) reconnectTerm(name, kind); });
   host.append(disco);
-  // cursorBlink off, as on the current cockpit: a blinking cursor reads as typing lag.
+  // cursorBlink off: a blinking cursor reads as typing lag.
   const term = new Terminal({ fontFamily: "ui-monospace,'JetBrains Mono','SF Mono',Menlo,monospace", fontSize: 13,
     cursorBlink: false, customGlyphs: true, scrollback: 8000,
     theme: { background: "#06080a", foreground: "#e6edf3", cursor: "#7c7cf0" } });
@@ -3322,8 +3312,7 @@ document.addEventListener("copy", e => {
 });
 // ---------- a box's Files: the whole box, from its own root (SKEIN-1593) ----------
 //
-// The old page's Files pane (its box.js), widened from the checkout to the box's
-// `/`. `/files?scope=box` lists inside the box's own namespace, so this can never show more than
+// The pane shows the box's whole tree, from its `/`. `/files?scope=box` lists inside the box's own namespace, so this can never show more than
 // the box itself can, and its root listing says where the box's checkout and HOME are; the pane
 // opens at the checkout, with both as shortcuts. A box that is not running cannot be read whole —
 // there is no host copy of a box's whole tree — and the server's words say so in the pane.
@@ -3454,8 +3443,7 @@ async function readFile(name, path) {
 }
 // ---------- a box's Transcript: the conversation from the box's own record (SKEIN-1593) ----------
 //
-// The old page's Transcript pane (its box.js), on the same route
-// (`/api/boxes/<name>/transcript?bytes=`): the JSONL the runtime itself writes, so a box reboot
+// It reads `/api/boxes/<name>/transcript?bytes=`: the JSONL the runtime itself writes, so a box reboot
 // costs the colours and nothing else. Tail-first, because the record is megabytes; "load older"
 // doubles the window.
 //
@@ -4083,8 +4071,7 @@ boxSetEl.addEventListener("change", e => {
 // to open (`attachHandover`, cockpit/src/attach.mjs). One drop is one batch, so a folder keeps its
 // structure. A text paste is untouched: it goes to the terminal as before.
 //
-// Carried from the old page's attach path (its boot.js), which SKEIN-267 and SKEIN-269
-// shaped: the handover waits by terminal, not on the session object, so a terminal that dropped
+// Four rules hold it, from SKEIN-267 and SKEIN-269: the handover waits by terminal, not on the session object, so a terminal that dropped
 // and reconnected still gets it; "attached →" is said only once the terminal has been sent it;
 // every sentence that is not that one names where the file is in the box; and an upload that has
 // not answered says so while it is still going. tests/ui/attach.mjs runs these functions, lifted
@@ -6093,7 +6080,11 @@ function drawIds() {
     ? [...idsEl.querySelectorAll(".idform input[id]")].filter(i => i.type !== "checkbox" && i.type !== "file").map(i => ({ id: i.id, value: i.value })) : [];
   idsFormDrawn = formKey;
   const focus = document.activeElement && idsEl.contains(document.activeElement) ? document.activeElement.id : "";
-  const caret = focus ? (() => { try { return document.activeElement.selectionStart; } catch { return null; } })() : null;
+  // The selection as well as the caret: text selected to be typed over stays selected. Keeping only
+  // its start collapsed it, so a Delete pressed after a redraw took one letter where it meant all —
+  // which is how Playwright clears a field, a selection and then a Delete, and the filter was left
+  // at "k" with three identities hidden when a GitHub answer redrew the page in between.
+  const caret = focus ? (() => { try { const a = document.activeElement; return a.selectionStart == null ? null : [a.selectionStart, a.selectionEnd, a.selectionDirection]; } catch { return null; } })() : null;
 
   const rows = idnRows(IDS.grants, IDS.repos, IDS.filter, Date.now());
   const n = ((IDS.grants && IDS.grants.identities) || []).length;
@@ -6171,7 +6162,7 @@ function drawIds() {
   idsWatchInstall();
   if (focus) {
     const el = document.getElementById(focus);
-    if (el) { el.focus(); try { if (caret != null) el.setSelectionRange(caret, caret); } catch { /* not a text field */ } }
+    if (el) { el.focus(); try { if (caret) el.setSelectionRange(...caret); } catch { /* not a text field */ } }
   }
 }
 
@@ -6547,10 +6538,9 @@ if (idsEl) {
 }
 // ---------- Settings → Update: skein's own build, and the versions boxes start on (SKEIN-1724) ----------
 //
-// The old page's Update pane (its boot.js), moved: the same routes, the same
-// polling, and what it decides is cockpit/src/update.mjs. What changed is that a confirmation is a
-// line drawn in the row it is about, with its two buttons, never `confirm()`, and that a result is
-// said in the pane rather than in a toast.
+// What it decides is cockpit/src/update.mjs; this draws, polls and acts. A confirmation is a line
+// drawn in the row it is about, with its two buttons, never `confirm()`, and a result is said in the
+// pane rather than in a toast.
 //
 // Everything that polls stops when the pane is not on screen, except a build's log tail: a build
 // that is running ends by replacing this server, and the page has to be there to reload onto it.
@@ -7410,8 +7400,8 @@ if (memEl) {
 // into the store themselves, so no write of skein's names it: the stream's producer looks at the
 // mailbox's files every four seconds while a page is open, a `stat` of each and no read
 // (`mailbox::mark`, SKEIN-1523), and this reads them only when that look says something moved.
-// Nothing is sent from here — the current cockpit's send and broadcast are not carried over
-// (docs/designs/cockpit-swap.md, step 1 item 7).
+// Nothing is sent from here: the page has no send or broadcast (docs/designs/cockpit-swap.md, step 1
+// item 7).
 //
 // What each row says is cockpit/src/mailbox.mjs's; this draws it. `sender` is the server's: "you"
 // for what skein delivered, and a box's own claim, said to be unchecked, for the rest.
@@ -7484,7 +7474,7 @@ mbEl.addEventListener("click", e => {
 });
 // ---------- Settings → Keyboard shortcuts, and `?` (SKEIN-1727) ----------
 //
-// The keys /next acts on, rendered from `nextKeySheet` (cockpit/src/keys.mjs) with the actions
+// The keys the page acts on, rendered from `nextKeySheet` (cockpit/src/keys.mjs) with the actions
 // boot.js's dispatcher handles, so the list is the dispatcher's own: a key the page does not act
 // on is not listed, and one it starts acting on appears. `?` and the palette open it.
 //
@@ -7785,8 +7775,7 @@ function frAfterBoxes() {
 }
 // ---------- the command palette ----------
 //
-// The old page's palette (its panels.js), with its matching moved to
-// cockpit/src/palette.mjs. ⌘K opens it from anywhere, a terminal included.
+// What matches what is cockpit/src/palette.mjs; this draws and acts. ⌘K opens it from anywhere, a terminal included.
 //
 // ⌘N opens the same palette asking only which repo a new box is for (SKEIN-1727): the repo on
 // screen, or the open box's, first and selected, so ⌘N ↵ starts a box where you already are. ↵
@@ -7887,14 +7876,14 @@ palInput.addEventListener("keydown", e => {
 });
 // A click on the backdrop, and Escape, are the dialog layer's (dialog.js).
 document.getElementById("palbtn").addEventListener("click", () => openPalette());
-// ---------- the dialog layer: what every /next popup does as a dialog (SKEIN-1773) ----------
+// ---------- the dialog layer: what every popup does as a dialog (SKEIN-1773) ----------
 //
-// /next has six popups over the page: the palette (`#pal`), Add a repo (`#addrepo`), the mailbox
+// The page has six popups over it: the palette (`#pal`), Add a repo (`#addrepo`), the mailbox
 // reader (`#mailbox`), a repo's Remove (`#rprmbox`), its Move (`#rpmovebox`) and the agent's sign-in
 // (`#loginterm`). Each says how it opens, how it draws and how it closes; this file does the rest,
 // once, so a popup added later gets it by being named in `DLG_LIST` rather than by its author
-// remembering five things. The old page learned the same lesson (its panels.js, "the dialog
-// layer"): patched one popup at a time, each patch covered what its author was looking at.
+// remembering five things: patched one popup at a time, each patch covers only what its author
+// was looking at.
 //
 // * **Watched, not called.** Each popup's own open and close end in the DOM changing — `#pal`'s
 //   `open` class, the overlays' `hidden`, `#rprmbox` made and removed — so the layer follows the DOM
@@ -8162,10 +8151,6 @@ function takeReconcilers(list) {
   NX.reconcilers = list;
   renderFleet();
 }
-// The loops kept outside the registry, which do not change while the server runs: asked once.
-async function loadOutside() {
-  try { NX.outside = (await readJson("/api/reconcilers/outside")).outside; renderFleet(); } catch { /* the list is left out */ }
-}
 async function loadReconcilers() {
   try { takeReconcilers((await readJson("/api/reconcilers")).reconcilers); } catch { /* the last list stays up */ }
 }
@@ -8331,7 +8316,6 @@ document.getElementById("addrepobtn").addEventListener("click", () => openAddRep
 // they move.
 loadRepos();
 loadJobs();
-loadOutside();
 follow();
 </script>
 </body>

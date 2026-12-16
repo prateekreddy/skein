@@ -176,7 +176,7 @@ type Watches = BTreeMap<String, Watch>;
 
 /// Beside skein's other state. Losing it costs one red commit said again at the next pass.
 fn watch_path() -> PathBuf {
-    crate::config::skein_home().join("ci.json")
+    crate::state::home::ci(&crate::config::skein_home())
 }
 
 fn watches() -> Watches {

@@ -1024,7 +1024,7 @@ mod tests {
                 "proj has nothing to mirror from: its record in {} has no address. Put the \
                  repository's address back as its `source` there, and the next box start makes \
                  the mirror from it",
-                home.join("repos.json").display()
+                crate::state::home::repos(&home).display()
             )
         );
 

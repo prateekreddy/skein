@@ -5,7 +5,7 @@ import { goneTabs } from "../src/gonetabs.mjs";
 const fleet = (...names) => names.map(name => ({ name, state: "running" }));
 
 // Fails on: an empty list (a slow `sbx ls`, or the fleet not read yet) taken as "every box is
-// gone", which is the bug the current cockpit shipped and tests/ui/tabs.mjs tells.
+// gone" (tests/ui/tabs.mjs).
 test("an empty fleet list drops no tab", () => {
   assert.deepEqual(goneTabs(["a", "b"], []), []);
   assert.deepEqual(goneTabs(["a"], null), []);

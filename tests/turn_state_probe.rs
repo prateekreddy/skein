@@ -232,3 +232,97 @@ fn a_restarted_session_does_not_go_on_reading_ended() {
     p.fire("started");
     assert_eq!(p.state(), ("waiting".into(), String::new()));
 }
+
+/// **Every word the plugin's turn-state hooks write reads on the board as it did before `done`
+/// went** (SKEIN-1523). The hooks are the ones a box's plugin is installed with
+/// (`probes::plugin_install_under`, the variant every box loads): each command that runs
+/// `box-status.sh` is fired as wired, from a fresh box, from a box mid-turn and from one
+/// mid-compaction, and `notify-auto` with each notification type the wiring's matchers name. Each
+/// word it leaves in `turn.json` is put through the board's own status
+/// (`state::box_status::derive`) on a running box.
+///
+/// What would make it fail: the script writing a word the board does not read as it did (`done`,
+/// which nothing writes), a written word's board word or tier changed (the `blocked` arm dropped
+/// with `needs-decision`), or the hooks no longer writing one of the words the table holds.
+#[test]
+fn every_word_the_hooks_write_reads_on_the_board_as_it_did() {
+    use skein::state::box_status::{derive, Live, Observed};
+    let installed = skein::probes::plugin_install_under("/fleet-root-example");
+    let (_, hooks) = installed
+        .iter()
+        .find(|(path, _)| path.ends_with("/plugin-turn-state/hooks/hooks.json"))
+        .expect("the turn-state variant has hooks");
+    let hooks: serde_json::Value = serde_json::from_str(hooks).unwrap();
+    let mut modes = std::collections::BTreeSet::new();
+    let mut kinds = std::collections::BTreeSet::new();
+    for groups in hooks["hooks"].as_object().unwrap().values() {
+        for group in groups.as_array().unwrap() {
+            for hook in group["hooks"].as_array().unwrap() {
+                let command = hook["command"].as_str().unwrap_or_default();
+                let Some((_, args)) = command.split_once("box-status.sh\" ") else {
+                    continue;
+                };
+                modes.insert(args.trim().to_string());
+                if let Some(matcher) = group["matcher"].as_str() {
+                    kinds.extend(matcher.split('|').map(str::to_string));
+                }
+            }
+        }
+    }
+    assert!(
+        modes.contains("waiting") && modes.contains("notify-auto"),
+        "the wiring runs box-status.sh for no turn: {modes:?}"
+    );
+
+    let mut written = std::collections::BTreeSet::new();
+    for (i, mode) in modes.iter().enumerate() {
+        let payloads: Vec<String> = match mode.as_str() {
+            "notify-auto" => kinds
+                .iter()
+                .map(|k| format!(r#"{{"notification_type":"{k}"}}"#))
+                .collect(),
+            _ => vec![String::new()],
+        };
+        for (j, payload) in payloads.iter().enumerate() {
+            for (k, before) in [&[][..], &["working"][..], &["working", "compacting"][..]]
+                .iter()
+                .enumerate()
+            {
+                let p = Probe::new(&format!("word-{i}-{j}-{k}"));
+                for step in *before {
+                    p.fire(step);
+                }
+                p.fire_with(mode, payload);
+                if Probe::reports(&p.root).join("turn.json").exists() {
+                    written.insert(p.status());
+                }
+            }
+        }
+    }
+
+    let reads: [(&str, (&str, u8)); 6] = [
+        ("error", ("error", 0)),
+        ("blocked", ("needs-input", 0)),
+        ("waiting", ("waiting", 1)),
+        ("working", ("working", 3)),
+        ("compacting", ("compacting", 3)),
+        ("ended", ("ended", 4)),
+    ];
+    let table: std::collections::BTreeSet<String> =
+        reads.iter().map(|(w, _)| w.to_string()).collect();
+    assert_eq!(
+        written, table,
+        "the words the hooks wrote, and the words this table reads"
+    );
+    for (word, (want, tier)) in reads {
+        let shown = derive(&Observed {
+            turn: word.into(),
+            live: Live::Running,
+            last_seen_secs: None,
+            starting: false,
+            start_failure: None,
+            failed_after_up: false,
+        });
+        assert_eq!((shown.state.as_str(), shown.tier), (want, tier), "{word}");
+    }
+}

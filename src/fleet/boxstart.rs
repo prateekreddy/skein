@@ -1,8 +1,8 @@
-//! `skein box-start`: a box's own directories made, checked and held, and its home's files written
-//! through them (SKEIN-1518, slice 9 step 1).
+//! `skein box-start`: a box's own directories made, checked and held, its home's files written
+//! through them, and the launcher exec'd with the descriptors (SKEIN-1518, slice 9 steps 1 and 2).
 //!
-//! The launcher runs this in the sandbox, at fleet scope, before it pins the same directories for
-//! bwrap. It was the launcher's own bash and python until this slice: its directory check, the seed loop, the
+//! `BoxSpec::render` runs this in the sandbox, at fleet scope, in front of the launcher ([`run`]).
+//! It was the launcher's own bash and python until this slice: its directory check, the seed loop, the
 //! login's direction, the onboarding flag, the tree's trust, `crossSessionInbound` and the telemetry
 //! setting (regions F, G and H of `docs/designs/box-spec.md`).
 //!
@@ -23,7 +23,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
-/// The verb the launcher runs: `skein box-start <box> <root> <visiting> <telemetry>`.
+/// The verb a start runs: `skein box-start --launch <launcher> <the launcher's arguments>` ([`run`]).
 pub const VERB: &str = "box-start";
 
 /// Seeded into a new box from the sandbox's home on its first start and diverging from there: the
@@ -848,7 +848,7 @@ pub fn say_telemetry(box_name: &str, claude: &Held, setting: &str, tell: &mut dy
 // The verb
 // ------------------------------------------------------------------------------------------------
 
-/// The skein the launcher runs `box-start` with: the fleet's own, under the fleet root's `.skein`,
+/// The skein a start runs `box-start` from: the fleet's own, under the fleet root's `.skein`,
 /// which every covered box sees read-only and none writes. `$SKEIN_BOX_START_BIN` is a test's seam,
 /// for a fixture fleet with no installed skein: the test names the binary cargo built. Nothing in
 /// production sets it.
@@ -868,7 +868,7 @@ pub fn prepare(
     visiting: bool,
     telemetry: &str,
     tell: &mut dyn FnMut(&str),
-) -> Result<(), String> {
+) -> Result<Prepared, String> {
     let root_held = Held::open_path(root).map_err(|e| {
         format!(
             "skein: {box_name} cannot start: its root {} cannot be entered ({e})",
@@ -878,13 +878,14 @@ pub fn prepare(
     let home = hold(&root_held, "home", Some(0o777), box_name)?;
     let tmp = hold(&root_held, "tmp", Some(0o777), box_name)?;
     let local = hold(&home, ".local", Some(0o777), box_name)?;
-    hold(&local, "state", Some(0o777), box_name)?;
-    hold(&root_held, "bin", Some(0o777), box_name)?;
+    let state = hold(&local, "state", Some(0o777), box_name)?;
+    let bin = hold(&root_held, "bin", Some(0o777), box_name)?;
     // /var/tmp is private too, but only when the box root is not under it, or the bind would hide the
     // box's own tree from inside.
-    if !root.starts_with("/var/tmp/") {
-        hold(&root_held, "vartmp", Some(0o777), box_name)?;
-    }
+    let vartmp = match root.starts_with("/var/tmp/") {
+        true => None,
+        false => Some(hold(&root_held, "vartmp", Some(0o777), box_name)?),
+    };
     // 0700: this holds the box's tracker token and its agent credentials.
     for d in [&home, &tmp] {
         // SAFETY: a valid descriptor.
@@ -917,38 +918,216 @@ pub fn prepare(
     }
     accept_peers(&claude);
     say_telemetry(box_name, &claude, telemetry, tell);
-    Ok(())
+    Ok(Prepared {
+        home,
+        tmp,
+        state,
+        bin,
+        vartmp,
+    })
 }
 
-/// `skein box-start <box> <root> <visiting> <telemetry>`, as the launcher runs it: `HOME` is the
-/// sandbox's home, `visiting` and `telemetry` are `1` or anything else. Exits 0 when the box may
-/// go on starting, 1 with the reason on stderr when it may not.
-pub fn run(args: &[String]) -> ! {
-    let [box_name, root, visiting, telemetry] = args else {
-        eprintln!(
-            "skein: {VERB} takes a box, its root, and whether it is visiting and allows telemetry"
-        );
-        std::process::exit(2);
-    };
-    let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty()) else {
-        eprintln!("skein: {box_name} cannot start: there is no HOME to seed its home from");
-        std::process::exit(1);
-    };
-    let flag = |v: &str| matches!(v, "1" | "on" | "yes" | "true");
-    match prepare(
-        box_name,
-        Path::new(root),
-        Path::new(&home),
-        flag(visiting),
-        telemetry,
-        &mut |line| eprintln!("{line}"),
-    ) {
-        Ok(()) => std::process::exit(0),
-        Err(why) => {
-            eprintln!("{why}");
-            std::process::exit(1)
+/// The box's own directories as [`prepare`] made, checked and held them: what bwrap is handed, by
+/// descriptor, so that whatever is at their names by the time it binds is never asked.
+pub struct Prepared {
+    pub home: Held,
+    pub tmp: Held,
+    /// `home/.local/state`, bound back over the box's `~/.local` overlay.
+    pub state: Held,
+    pub bin: Held,
+    /// `None` for a root under `/var/tmp`, where the bind would hide the box's own tree.
+    pub vartmp: Option<Held>,
+}
+
+/// The repo's tools area, `<fleet root>/.repo-tools/<id>`, made and held, with its mount point
+/// `~/.repo-tools` made in the box's home (SKEIN-1373, `fleet::tools_area_id`).
+///
+/// Both directories of the area are skein's, at fleet scope, and each is opened from the one above
+/// it without following a link, as the box's own are. The fleet root is opened as named: it is the
+/// fleet's layout. `None`, with the sentence the launcher said, when any of the three is something
+/// else: the box then keeps its installs and caches in itself rather than in somebody else's
+/// directory. `None` and silence for no id at all: a store kept elsewhere has no area.
+pub fn tools_area(
+    box_name: &str,
+    home: &Held,
+    id: &str,
+    fleet_root: &Path,
+    tell: &mut dyn FnMut(&str),
+) -> Option<Held> {
+    let shape_ok = !id.is_empty()
+        && !id.starts_with('.')
+        && !id.starts_with('-')
+        && !id.contains("..")
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+    if !shape_ok {
+        return None;
+    }
+    let real = std::fs::canonicalize(fleet_root).ok()?;
+    let area = real.join(".repo-tools");
+    let held = Held::open_path(&real).ok().and_then(|fleet| {
+        let tools = hold(&fleet, ".repo-tools", Some(0o700), box_name).ok()?;
+        let mine = hold(&tools, id, Some(0o700), box_name).ok()?;
+        hold(home, ".repo-tools", Some(0o777), box_name).ok()?;
+        Some(mine)
+    });
+    if held.is_none() {
+        tell(&format!(
+            "skein: {box_name} gets no repo tools area: {}/{id}, or ~/.repo-tools in its home, is \
+             not a real directory of skein's own, so its installs and caches stay in this box. Move \
+             whichever it is aside and start the box again, and a new one is made.",
+            area.display()
+        ));
+    }
+    held
+}
+
+/// skein's own commands for every agent in the box (SKEIN-1436): the turn-state plugin's `bin`
+/// under the fleet's read-only `.skein`, held, with its mount point `~/.skein-bin` made in the box's
+/// home. `None` for a fleet whose install has no such directory, or one that is a link, and for a
+/// home whose `.skein-bin` is not a directory of the box's: the box goes without, as before.
+pub fn skein_bin(box_name: &str, home: &Held, fleet_root: &Path) -> Option<Held> {
+    let plugin = Held::open_path(&fleet_root.join(".skein/plugin-turn-state")).ok()?;
+    let bin = hold(&plugin, "bin", None, box_name).ok()?;
+    hold(home, ".skein-bin", Some(0o777), box_name).ok()?;
+    Some(bin)
+}
+
+/// Keep `held` open across the `exec` of the launcher, and name each in the form the launcher
+/// reads from `SKEIN_BOX_HELD`: `<what>=<descriptor>`, space-separated.
+pub fn hand_over(held: &[(&str, &Held)]) -> String {
+    held.iter()
+        .map(|(what, h)| {
+            // SAFETY: a valid descriptor; clearing FD_CLOEXEC changes only whether exec closes it.
+            unsafe { libc::fcntl(h.raw(), libc::F_SETFD, 0) };
+            format!("{what}={}", h.raw())
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Why a launch's box name or paths are refused, in the launcher's words, before anything is made
+/// for them: a name that is not one path component, or a path that is relative or under one the box
+/// binds over, where it would be unreadable from outside.
+fn refuse_launch(box_name: &str, paths: &[&str], home: &Path) -> Option<(i32, String)> {
+    if box_name.is_empty() || box_name.contains('/') || box_name.contains("..") {
+        return Some((2, format!("skein: refusing box name: {box_name}")));
+    }
+    for p in paths {
+        let path = Path::new(p);
+        if path.starts_with("/tmp") || path.starts_with(home) {
+            return Some((
+                2,
+                format!(
+                    "skein: {p} is under a path this box binds over; it would be unreadable from \
+                     outside"
+                ),
+            ));
+        }
+        if !path.is_absolute() {
+            return Some((2, format!("skein: {p} must be an absolute path")));
         }
     }
+    None
+}
+
+/// `skein box-start --launch <launcher> <box> <root> <pidfile> <session> <state> <limits> <cmd…>`,
+/// as `BoxSpec::render` runs it (SKEIN-1518, slice 9 steps 1 and 2).
+///
+/// [`prepare`] makes, checks and holds the box's own directories and writes its home through them;
+/// [`tools_area`] and [`skein_bin`] hold the two directories bound into the home from outside it.
+/// Then the launcher is exec'd with the same arguments, every one of those descriptors still open,
+/// and their numbers in `SKEIN_BOX_HELD`: the launcher builds bwrap's argument list from the
+/// descriptors (`--bind-fd`), so the directory bwrap binds is the one that was checked, whatever a
+/// box process left at its name since (SKEIN-1287). The process is the same one throughout, so
+/// `/proc/$$/fd/<n>` in the launcher is the descriptor opened here.
+///
+/// `HOME` is the sandbox's home; `SKEIN_BOX_VISITING`, `SKEIN_BOX_TELEMETRY` and `SKEIN_BOX_TOOLS`
+/// are read as the launcher reads them, and left for it to unset. Exits 1 with the reason on stderr
+/// when the box may not start, 2 for arguments no start could have.
+pub fn run(args: &[String]) -> ! {
+    let fail = |code: i32, why: &str| -> ! {
+        eprintln!("{why}");
+        std::process::exit(code)
+    };
+    let [flag, launcher, box_name, root, pidfile, _session, state, _limits, cmd @ ..] = args else {
+        fail(
+            2,
+            &format!(
+                "skein: {VERB} takes --launch, the launcher, and the launcher's own arguments: a \
+                 box, its root, pid file, session, state, limits and command"
+            ),
+        );
+    };
+    if flag != "--launch" {
+        fail(2, &format!("skein: {VERB} has no mode {flag}"));
+    }
+    if cmd.is_empty() {
+        fail(2, "skein: no command to run");
+    }
+    let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty()) else {
+        fail(
+            1,
+            &format!("skein: {box_name} cannot start: there is no HOME to seed its home from"),
+        );
+    };
+    let home = Path::new(&home);
+    if let Some((code, why)) = refuse_launch(box_name, &[root, pidfile, state], home) {
+        fail(code, &why);
+    }
+    let root_path = Path::new(root);
+    if let Err(e) = std::fs::create_dir_all(root_path) {
+        fail(
+            1,
+            &format!("skein: {box_name} cannot start: its root {root} cannot be made ({e})"),
+        );
+    }
+    let env = |name: &str| std::env::var(name).unwrap_or_default();
+    let visiting = env("SKEIN_BOX_VISITING") == "1";
+    let telemetry = std::env::var("SKEIN_BOX_TELEMETRY").unwrap_or_else(|_| "0".into());
+    let mut tell = |line: &str| eprintln!("{line}");
+    let prepared = match prepare(box_name, root_path, home, visiting, &telemetry, &mut tell) {
+        Ok(p) => p,
+        Err(why) => fail(1, &why),
+    };
+    let fleet_root = std::env::var_os("SKEIN_FLEET_ROOT")
+        .filter(|r| !r.is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| "/boxes".into());
+    let tools = tools_area(
+        box_name,
+        &prepared.home,
+        &env("SKEIN_BOX_TOOLS"),
+        &fleet_root,
+        &mut tell,
+    );
+    let skein_bin = skein_bin(box_name, &prepared.home, &fleet_root);
+
+    let mut held: Vec<(&str, &Held)> = vec![
+        ("home", &prepared.home),
+        ("tmp", &prepared.tmp),
+        ("state", &prepared.state),
+        ("bin", &prepared.bin),
+    ];
+    if let Some(v) = &prepared.vartmp {
+        held.push(("vartmp", v));
+    }
+    if let Some(t) = &tools {
+        held.push(("tools", t));
+    }
+    if let Some(b) = &skein_bin {
+        held.push(("skeinbin", b));
+    }
+    use std::os::unix::process::CommandExt;
+    let err = std::process::Command::new(launcher)
+        .args(&args[2..])
+        .env("SKEIN_BOX_HELD", hand_over(&held))
+        .exec();
+    fail(
+        1,
+        &format!("skein: {box_name} cannot start: the launcher {launcher} did not run ({err})"),
+    )
 }
 
 #[cfg(test)]
@@ -1030,9 +1209,9 @@ mod tests {
                 said.push_str(l)
             });
 
-            let why = got.expect_err(&format!(
-                "{rel} was a link to a directory outside the box, and the start went on"
-            ));
+            let Err(why) = got else {
+                panic!("{rel} was a link to a directory outside the box, and the start went on")
+            };
             assert!(
                 why.contains(&format!("{} is a symbolic link", root.join(rel).display()))
                     && why.contains("cannot start"),

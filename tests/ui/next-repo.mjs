@@ -964,10 +964,14 @@ page.on("request", r => { if (r.method() === "GET" && new URL(r.url()).pathname 
 page.on("requestfinished", r => { const x = repoReads.find(e => e.req === r); if (x) x.done = Date.now(); });
 const readsSince = t => JSON.stringify(repoReads.filter(e => e.at >= t).map(e => ({ after_ms: e.at - t, took_ms: e.done ? e.done - e.at : null })));
 const record = id => page.evaluate(async id => (await (await fetch("/api/repos")).json()).find(x => x.id === id), id);
+// Open once the page's own read of the repo has landed (`repoMv` is this repo's): the page is drawn
+// before it, and that read starts the move's field over, so a code typed into the first drawing is
+// gone by the press, which then says "Type the code first."
 const openArchived = async id => {
   if (!(await railHas(`[data-arepo="${id}"]`))) await page.locator("#railbody [data-archived]").click();
   await page.locator(`#railbody [data-arepo="${id}"]`).click();
-  if (!(await until(async () => (await visible("#place-repo.on #repopage h1")) && (await text("#repopage h1")) === id && (await record(id)) && (await visible("#rpmvtitle"))))) {
+  const read = () => page.evaluate(i => repoMv.id === i, id);
+  if (!(await until(async () => (await visible("#place-repo.on #repopage h1")) && (await text("#repopage h1")) === id && (await record(id)) && (await visible("#rpmvtitle")) && (await read())))) {
     throw new Error(`${id}'s page did not open with its move: ${JSON.stringify(await text("#repopage"))}`);
   }
 };

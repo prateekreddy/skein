@@ -597,8 +597,7 @@ mod tests {
         // And each stored token is sent to the field that holds it (SKEIN-1179, SKEIN-1669,
         // SKEIN-1728): the read token to the "Read-only token" section of the GitHub identities
         // page, a write token to its own line of that page, which replaces it keeping its ticks.
-        // Collapsing the two arms back into one sentence, or sending either back to the old
-        // page's panes, makes one of these fail.
+        // One sentence for both arms, or either naming another page, makes one of these fail.
         let read = renew_recipe(GhToken::ReadToken, "thing-fleet");
         assert!(
             read.contains("Settings → GitHub identities → Read-only token")

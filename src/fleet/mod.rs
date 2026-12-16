@@ -54,6 +54,7 @@ use crate::util::*;
 use chrono::Utc;
 use std::time::Duration;
 
+pub mod binds;
 pub mod boxstart;
 pub mod browsers;
 mod checkout;
@@ -178,7 +179,7 @@ mod tests {
             (dir.as_ref() as &std::path::Path).join("fleet"),
         );
         pins.set("SKEIN_HOME", &home);
-        let config = home.join("config.json");
+        let config = crate::state::home::config(&home);
         assert!(
             !crate::place::fleet_sandbox().is_empty(),
             "with no config.json at all the fleet came back unnamed"
