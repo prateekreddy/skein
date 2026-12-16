@@ -114,6 +114,7 @@ mod onboarding;
 // tests of SKEIN-1529.
 #[allow(dead_code)]
 mod realbox;
+mod repotools;
 mod shellenv;
 mod sigscope;
 mod start;
