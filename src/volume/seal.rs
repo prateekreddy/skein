@@ -20,7 +20,6 @@ use crate::secret::create_private;
 use crate::util::Sha256;
 use age::secrecy::{ExposeSecret, SecretString};
 use age::{scrypt, DecryptError, Decryptor, Encryptor};
-use fs2::FileExt;
 use std::cell::UnsafeCell;
 use std::ffi::{CString, OsStr};
 use std::fs::{self, File, OpenOptions};
@@ -191,7 +190,7 @@ fn remove_dead_temps(destination: &Path) {
         else {
             continue;
         };
-        if file.try_lock_exclusive().is_ok() && fs::remove_file(&path).is_ok() {
+        if file.try_lock().is_ok() && fs::remove_file(&path).is_ok() {
             removed += 1;
         }
     }
@@ -202,12 +201,10 @@ fn remove_dead_temps(destination: &Path) {
 
 /// Lock a new temp. `false` means another run's sweep reached it first, so it must not be used.
 fn hold(path: &Path, file: &File) -> Result<bool, io::Error> {
-    if let Err(e) = file.try_lock_exclusive() {
-        return if e.kind() == io::ErrorKind::WouldBlock {
-            Ok(false)
-        } else {
-            Err(e)
-        };
+    match file.try_lock() {
+        Ok(()) => {}
+        Err(fs::TryLockError::WouldBlock) => return Ok(false),
+        Err(fs::TryLockError::Error(e)) => return Err(e),
     }
     let mine = file.metadata()?;
     Ok(fs::symlink_metadata(path).is_ok_and(|at| at.dev() == mine.dev() && at.ino() == mine.ino()))
