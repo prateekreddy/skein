@@ -192,7 +192,7 @@ fn plan_repo_units(
 
     for key in boxes {
         let mut held = Unit::new(format!("box-state:{key}"));
-        let state_dir = home.join("boxes").join(key);
+        let state_dir = crate::state::boxes::of_box(&home, key);
         for part in BOX_STATE {
             if fs::symlink_metadata(state_dir.join(part)).is_ok() {
                 held.roots.push(root(
@@ -400,7 +400,7 @@ impl Import {
             Some(("box-state", key)) if of_box(key) => {
                 let mut paths: Vec<PathBuf> = BOX_STATE
                     .iter()
-                    .map(|part| home.join("boxes").join(key).join(part))
+                    .map(|part| crate::state::boxes::of_box(home, key).join(part))
                     .collect();
                 paths.push(crate::state::declared::of_box(home, key));
                 paths
@@ -625,7 +625,7 @@ fn discard(import: &Import, manifest: &Manifest, receipt: &Receipt) -> String {
     // A box's folder under the home that its state unit made, now empty; one holding anything else
     // was not this import's and stays.
     for key in &import.boxes {
-        let _ = fs::remove_dir(import.home.join("boxes").join(key));
+        let _ = fs::remove_dir(crate::state::boxes::of_box(&import.home, key));
     }
     if left.is_empty() {
         return format!(
@@ -1280,7 +1280,11 @@ mod tests {
         let home = tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
-        fs::write(home.join("config.json"), r#"{"holds_repos":false}"#).unwrap();
+        fs::write(
+            crate::state::home::config(&home),
+            r#"{"holds_repos":false}"#,
+        )
+        .unwrap();
         let said = crate::config::holds_refusal().expect("the switch is off");
         let row = Repo {
             id: "web".into(),
@@ -1297,7 +1301,7 @@ mod tests {
             "the row was written over the switch"
         );
 
-        fs::write(home.join("config.json"), r#"{"holds_repos":true}"#).unwrap();
+        fs::write(crate::state::home::config(&home), r#"{"holds_repos":true}"#).unwrap();
         assert!(
             record_row(row, false, Rerun::SameFile).is_ok(),
             "refused with the switch on"

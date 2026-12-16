@@ -33,7 +33,6 @@ import { fixtureRoot, freshFixture, openDoor } from "./lift.mjs";
 import { ledger } from "./harness/browser.mjs";
 import { startServer } from "./harness/server.mjs";
 import { stopThenRemove } from "./harness/teardown.mjs";
-import { writeExecutable } from "./harness/executable.mjs";
 
 const BOX = "txs-box";
 const API_TOKEN = "s".repeat(64);
@@ -77,11 +76,7 @@ function makeFixture() {
     ...late,
     user("2026-10-02T11:00:00Z", "the newest ask"),
   ].join("\n") + "\n");
-  const bin = path.join(root, "bin");
-  fs.mkdirSync(bin);
-  const sbx = path.join(bin, "sbx");
-  writeExecutable(sbx, "#!/usr/bin/env bash\ncase \"$1\" in\n  ls) echo '[]'; exit 0 ;;\nesac\nexit 0\n");
-  return { root, home, bin, sbx };
+  return { root, home };
 }
 
 const { check, report } = ledger();
@@ -93,8 +88,6 @@ const { log } = await startServer({
   env: {
     SKEIN_HOME: fx.home,
     SKEIN_FLEET_ROOT: path.join(fx.root, "fleet"),
-    SKEIN_LS_CMD: `${fx.sbx} ls --json`,
-    PATH: `${fx.bin}:${process.env.PATH}`,
   },
 });
 

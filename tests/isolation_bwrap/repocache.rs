@@ -20,24 +20,28 @@ fn lift(from: &str, to: &str, what: &str) -> String {
     lines[start..=end].join("\n")
 }
 
-/// The launcher's repo-tools block, lifted: it makes the repo's area under the fleet root, holds
-/// it open, and binds it at `~/.repo-tools`. Needs `$box`, `$home_at` and `$HOME`, and the area's
-/// repo in `$SKEIN_BOX_TOOLS`, which the spec decides (`fleet::tools_area_id`).
-fn repo_tools_block() -> String {
+/// The launcher's reading of the descriptors `skein box-start` hands it in `SKEIN_BOX_HELD`
+/// (SKEIN-1518, slice 9), lifted: from the names it sets to the `unset` after the loop. The refusal
+/// of a start missing the box's own directories comes after, and is not this file's.
+fn held_block() -> String {
     lift(
-        r#"repo_tools="" repo_tools_id="${SKEIN_BOX_TOOLS-}" repo_tools_fd="""#,
-        "unset repo_tools_id repo_tools_at repo_tools_dir repo_tools_fd",
-        "repo-tools block",
+        r#"home_at="" tmp_at="" state_at="" bin_at="" vartmp_at="" tools_at="" skeinbin_at="""#,
+        "unset held_pair held_fd SKEIN_BOX_HELD SKEIN_BOX_TELEMETRY",
+        "reading of the held descriptors",
     )
 }
 
-/// The launcher's block that binds skein's own commands at `~/.skein-bin` (SKEIN-1436), lifted.
+/// The launcher's repo-tools block, lifted: it binds the area `skein box-start` made and held
+/// (`fleet::boxstart::tools_area`) at `~/.repo-tools`. Needs `$tools_at` from [`held_block`] and
+/// `$HOME`.
+fn repo_tools_block() -> String {
+    lift(r#"repo_tools="""#, "fi", "repo-tools block")
+}
+
+/// The launcher's block that binds skein's own commands at `~/.skein-bin` (SKEIN-1436), lifted:
+/// the directory `skein box-start` held (`fleet::boxstart::skein_bin`).
 fn skein_bin_block() -> String {
-    lift(
-        r#"skein_bin_at="${SKEIN_FLEET_ROOT:-/boxes}/.skein/plugin-turn-state/bin""#,
-        "unset skein_bin_at",
-        "skein-bin block",
-    )
+    lift(r#"if [ -n "$skeinbin_at" ]; then"#, "fi", "skein-bin block")
 }
 
 /// The launcher's reading of the repo's kinds at fleet scope (SKEIN-1373), lifted: from
@@ -182,7 +186,7 @@ fn in_repo_box_of_kinds(
          root={root}\n\
          state={state}\n\
          export HOME={home}\n\
-         home_at=\"$HOME\"\n\
+         {held}\n\
          export SKEIN_FLEET_ROOT={fleet} SKEIN_BOX_PRIVILEGED=0 \
          SKEIN_BOX_WALLS={walls} SKEIN_BOX_STORE={store} SKEIN_BOX_TOOLS={tools_id}\n\
          {iso}\n\
@@ -201,6 +205,7 @@ fn in_repo_box_of_kinds(
         store = q(&store),
         tools_id = skein::util::sh_quote(&skein::fleet::tools_area_id(&store.to_string_lossy())),
         iso = isolation_block(),
+        held = held_block(),
         tools = repo_tools_block(),
         kinds_env = match kinds {
             Some(k) => format!("export SKEIN_BOX_KINDS={}\n", skein::util::sh_quote(k)),
@@ -211,9 +216,36 @@ fn in_repo_box_of_kinds(
         inside = skein::util::sh_quote(&inside),
         arg = q(arg),
     );
+    // What `skein box-start` does before it execs the launcher, done by the same functions: the
+    // tools area and `~/.skein-bin` made, checked and held, and handed over by descriptor. This
+    // process is the one that runs the runner, so the descriptors reach it as they reach the
+    // launcher; they are closed here once it has finished.
+    use skein::fleet::boxstart::{hand_over, skein_bin, tools_area, Held};
+    let home_held = Held::open_path(&root.join("home")).expect("the box's home opens");
+    let mut said = String::new();
+    let tools = tools_area(
+        name,
+        &home_held,
+        &skein::fleet::tools_area_id(&store.to_string_lossy()),
+        &f.fleet_root,
+        &mut |l| {
+            said.push_str(l);
+            said.push('\n');
+        },
+    );
+    let skeinbin = skein_bin(name, &home_held, &f.fleet_root);
+    let mut held: Vec<(&str, &Held)> = vec![("home", &home_held)];
+    if let Some(t) = &tools {
+        held.push(("tools", t));
+    }
+    if let Some(b) = &skeinbin {
+        held.push(("skeinbin", b));
+    }
+    let handed = hand_over(&held);
     let out = box_runner("bash")
         .arg("-c")
         .arg(&runner)
+        .env("SKEIN_BOX_HELD", &handed)
         .output()
         .expect("bash");
     assert!(

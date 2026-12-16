@@ -132,7 +132,7 @@ fn unreadable_refusal(why: String) -> String {
 
 /// Where the repo-list lock lives. Beside the file it guards.
 fn repos_lock() -> std::path::PathBuf {
-    skein_home().join(".repos.lock")
+    crate::state::home::repos_lock(&crate::config::skein_home())
 }
 
 /// Write the repo list with the lock **already held**. Never call this without it.
@@ -1016,10 +1016,7 @@ mod tests {
         let _warden = crate::testutil::no_warden();
         one_repo();
         let tokens = |name: &str| {
-            std::path::PathBuf::from(crate::fleet::box_state(
-                &crate::util::Name::new(name).unwrap(),
-            ))
-            .join("git-tokens")
+            crate::state::boxes::of_box(&crate::config::skein_home(), name).join("git-tokens")
         };
         for name in ["acme-idle", "acme-up", "acme-stuck"] {
             std::fs::create_dir_all(tokens(name).join("read")).unwrap();
@@ -1029,8 +1026,9 @@ mod tests {
         // One box whose token directory skein will not empty: a link, which it refuses to follow.
         let elsewhere = home.join("elsewhere");
         std::fs::create_dir_all(&elsewhere).unwrap();
-        std::fs::create_dir_all(crate::fleet::box_state(
-            &crate::util::Name::new("acme-linked").unwrap(),
+        std::fs::create_dir_all(crate::state::boxes::of_box(
+            &crate::config::skein_home(),
+            "acme-linked",
         ))
         .unwrap();
         std::os::unix::fs::symlink(&elsewhere, tokens("acme-linked")).unwrap();
@@ -1191,7 +1189,6 @@ mod tests {
         let dir = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &dir);
-        env.set("SKEIN_LS_CMD", "false");
         crate::tracking::upsert_connection(Some("ours"), "ours", "https://plane.example", None)
             .unwrap();
         save_repos(&[Repo {

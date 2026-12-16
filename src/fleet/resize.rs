@@ -4,7 +4,9 @@
 use super::*;
 
 pub(super) fn box_archive(name: &Name, run: &str) -> String {
-    format!("{}/{run}.tar", box_state(name))
+    crate::state::boxes::archive(&skein_home(), name.as_str(), run)
+        .display()
+        .to_string()
 }
 
 /// Copy one box out of the sandbox, whole, onto the host.
@@ -70,7 +72,11 @@ pub(super) fn archive_script(name: &Name, archive: &str) -> String {
          sudo tar -C {root} --exclude=./anchor.pid --warning=no-file-ignored -cf {archive} . ; \
          sudo chown \"$(id -u):$(id -g)\" {archive}; \
          du -sm {archive} | cut -f1",
-        state = sh_quote(&box_state(name)),
+        state = sh_quote(
+            &crate::state::boxes::of_box(&crate::config::skein_home(), name.as_str())
+                .display()
+                .to_string()
+        ),
         root = sh_quote(&box_root(name)),
         archive = sh_quote(archive),
     )
@@ -303,7 +309,7 @@ fn room_to_copy_out(fleet: &Place, boxes: &[Name]) -> Result<(), String> {
             .map(|name| sh_quote(&box_root(name)))
             .collect::<Vec<_>>()
             .join(" "),
-        state = sh_quote(&box_state_root()),
+        state = sh_quote(&crate::state::boxes::root(&crate::config::skein_home()).display().to_string()),
     );
     let out = fleet.exec(&script, Duration::from_secs(300))?;
     let read = |key: &str| -> Option<u64> {
@@ -338,7 +344,7 @@ fn room_to_copy_out(fleet: &Place, boxes: &[Name]) -> Result<(), String> {
                     " {mib} MiB of that is held by archives already under {}: saves somebody asked \
                      for, or copies from a resize that did not finish. Check which before deleting \
                      them — for a box that never came back, the copy is the box.",
-                    box_state_root()
+                    crate::state::boxes::root(&crate::config::skein_home()).display()
                 ),
             }
         ));

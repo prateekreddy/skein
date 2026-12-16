@@ -673,13 +673,6 @@ mod tests {
         sandbox_has: Option<&str>,
         newer: &str,
     ) -> (String, String, String) {
-        let block = BOX_SESSION_SH
-            .lines()
-            .skip_while(|l| !l.starts_with("login_life() {"))
-            .take_while(|l| !l.starts_with("done"))
-            .collect::<Vec<_>>()
-            .join("\n")
-            + "\ndone";
         let rel = ".claude/.credentials.json";
         let home = root.join("boxhome");
         let sandbox = root.join("sandboxhome");
@@ -700,27 +693,23 @@ mod tests {
                 .and_then(|f| f.set_times(std::fs::FileTimes::new().set_modified(when)))
                 .unwrap();
         }
-        let out = std::process::Command::new("bash")
-            .arg("-c")
-            .arg(format!(
-                // The held directories the launcher reaches the box's home through (SKEIN-1287);
-                // the plain paths stand in for them here.
-                "set -uo pipefail\nhome={home}\nhome_at=\"$home\"\nclaude_at=\"$home/.claude\"\n\
-                 export HOME={sandbox}\n{block}\n",
-                home = home.display(),
-                sandbox = sandbox.display(),
-            ))
-            .output()
-            .expect("bash to run the launcher's credential sync");
-        assert!(
-            out.status.success(),
-            "the sync itself failed, which would abort the box start: {}",
-            String::from_utf8_lossy(&out.stderr)
+        // `skein box-start`'s move, through the directories it holds; the sandbox's home is the
+        // one it is handed as `HOME`.
+        let hold = |p: std::path::PathBuf| super::super::boxstart::Held::open_path(&p).unwrap();
+        let mut said = String::new();
+        super::super::boxstart::sync_login(
+            &hold(home.join(".claude")),
+            &hold(sandbox.join(".claude")),
+            "skein-test",
+            &mut |line| {
+                said.push_str(line);
+                said.push('\n');
+            },
         );
         (
             std::fs::read_to_string(home.join(rel)).unwrap_or_default(),
             std::fs::read_to_string(sandbox.join(rel)).unwrap_or_default(),
-            String::from_utf8_lossy(&out.stderr).into_owned(),
+            said,
         )
     }
 
@@ -1074,7 +1063,7 @@ mod tests {
         env.set("SKEIN_HOME", &volume)
             .set("SKEIN_FLEET_ROOT", volume.join("fleet"));
         std::fs::write(
-            volume.join("config.json"),
+            crate::state::home::config(&volume),
             r#"{"fleet_sandbox":"skein-fleet"}"#,
         )
         .unwrap();
@@ -1134,7 +1123,7 @@ mod tests {
             .set("SKEIN_FLEET_ROOT", volume.join("fleet"));
         std::fs::create_dir_all(volume.join("fleet")).unwrap();
         std::fs::write(
-            volume.join("config.json"),
+            crate::state::home::config(&volume),
             r#"{"fleet_sandbox":"skein-fleet"}"#,
         )
         .unwrap();
@@ -1188,12 +1177,6 @@ mod tests {
         let dir = tempdir();
         let root = dir.as_ref() as &std::path::Path;
         std::env::set_var("SKEIN_FLEET_ROOT", root.join("fleet"));
-        let block = BOX_SESSION_SH
-            .lines()
-            .skip_while(|l| !l.starts_with("login_life() {"))
-            .take_while(|l| !l.starts_with("better_login() {"))
-            .collect::<Vec<_>>()
-            .join("\n");
         let cases: [(&str, bool); 8] = [
             (
                 r#"{"claudeAiOauth":{"accessToken":"sk","refreshToken":"r"}}"#,
@@ -1217,18 +1200,12 @@ mod tests {
             ("not json at all", false),
         ];
         for (body, want) in cases {
-            let p = root.join("cred.json");
-            std::fs::write(&p, body).unwrap();
-            let out = std::process::Command::new("bash")
-                .arg("-c")
-                .arg(format!(
-                    "set -uo pipefail\n{block}\nlogin_life {}",
-                    p.display()
-                ))
-                .output()
-                .expect("bash to run the launcher's login test");
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis() as f64;
             assert_eq!(
-                out.status.success(),
+                super::super::boxstart::login_life(body.as_bytes(), now).is_some(),
                 want,
                 "the launcher disagrees about `{body}`"
             );
@@ -1449,14 +1426,6 @@ mod tests {
             })
             .collect();
 
-        // The launcher's half, lifted whole: `login_life` decides candidacy, `better_login` decides
-        // which of two candidates wins. Both, because the pair IS the launcher's election.
-        let launcher = BOX_SESSION_SH
-            .lines()
-            .skip_while(|l| !l.starts_with("login_life() {"))
-            .take_while(|l| !l.starts_with("merge_login() {"))
-            .collect::<Vec<_>>()
-            .join("\n");
         let said = |program: &str, code: String| {
             let out = std::process::Command::new(program)
                 .arg("-c")
@@ -1475,27 +1444,44 @@ mod tests {
             );
             String::from_utf8_lossy(&out.stdout).into_owned()
         };
-        let by_launcher = said(
-            "bash",
-            format!(
-                r#"set -u
-{launcher}
-for a in "$@"; do
-  for b in "$@"; do
-    [ "$a" = "$b" ] && continue
-    la=$(login_life "$a") || la=""
-    lb=$(login_life "$b") || lb=""
-    if [ -z "$la" ] && [ -z "$lb" ]; then v=neither
-    elif [ -z "$la" ]; then v=second
-    elif [ -z "$lb" ]; then v=first
-    elif better_login "$la" "$lb" "$a" "$b"; then v=first
-    else v=second
-    fi
-    printf '%s %s %s\n' "$(basename "$a")" "$(basename "$b")" "$v"
-  done
-done"#
-            ),
-        );
+        // The launcher's half, as `skein box-start` asks it: `login_life` decides candidacy,
+        // `better_login` decides which of two candidates wins. Both, because the pair IS the
+        // launcher's election.
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as f64;
+        let judged = |p: &String| {
+            use std::os::unix::fs::MetadataExt;
+            let path = std::path::Path::new(p);
+            let life = std::fs::read(path)
+                .ok()
+                .and_then(|b| super::super::boxstart::login_life(&b, now));
+            let mtime = std::fs::metadata(path)
+                .ok()
+                .map(|m| (m.mtime(), m.mtime_nsec()));
+            let base = path.file_name().unwrap().to_string_lossy().into_owned();
+            (life, mtime, base)
+        };
+        let mut by_launcher = String::new();
+        for a in &paths {
+            for b in &paths {
+                if a == b {
+                    continue;
+                }
+                let ((la, fa, na), (lb, fb, nb)) = (judged(a), judged(b));
+                let v = match (la, lb) {
+                    (None, None) => "neither",
+                    (None, _) => "second",
+                    (_, None) => "first",
+                    (Some(x), Some(y)) if super::super::boxstart::better_login(x, y, fa, fb) => {
+                        "first"
+                    }
+                    _ => "second",
+                };
+                by_launcher.push_str(&format!("{na} {nb} {v}\n"));
+            }
+        }
         let by_heal = said(
             "python3",
             heal_judge()

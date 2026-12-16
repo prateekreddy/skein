@@ -724,7 +724,11 @@ mod tests {
     fn holds_off_refuses_every_add_and_cannot_be_turned_off_over_a_repo() {
         let _g = env_lock();
         let (home, _env) = home();
-        std::fs::write(home.join("config.json"), r#"{"holds_repos":false}"#).unwrap();
+        std::fs::write(
+            crate::state::home::config(&home),
+            r#"{"holds_repos":false}"#,
+        )
+        .unwrap();
         let said = crate::config::holds_refusal().expect("the switch is off");
         assert!(
             said.ends_with(
@@ -760,7 +764,7 @@ mod tests {
         );
 
         // On again, a repo is added; turning it off over that repo is refused and names it.
-        std::fs::write(home.join("config.json"), r#"{"holds_repos":true}"#).unwrap();
+        std::fs::write(crate::state::home::config(&home), r#"{"holds_repos":true}"#).unwrap();
         add_machine_only_repo("notes", LocalStart::Empty).expect("added with Holds on");
         let off = || {
             crate::config::update_config(|c| {

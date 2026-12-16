@@ -513,17 +513,17 @@ pub fn substrate_strays() -> Result<Vec<Stray>, String> {
 /// * the box's **reports** ([`crate::reports::box_reports_dir`], SKEIN-1896), the one other
 ///   directory the launcher binds writable into it alone.
 ///
-/// * the box's **`git-tokens/`** inside [`box_state`] (SKEIN-1242): the credentials the host
+/// * the box's **`git-tokens/`** inside [`crate::state::boxes::of_box`] (SKEIN-1242): the credentials the host
 ///   minted for it, one per repository. Nothing reads them once the box is gone, and on the owner's
 ///   fleet seven departed boxes still held theirs — live tokens for repositories no box served.
 ///
-/// **The rest of [`box_state`] is deliberately absent**, and that is a decision rather than an
+/// **The rest of [`crate::state::boxes::of_box`] is deliberately absent**, and that is a decision rather than an
 /// omission: it holds the box's conversation, and `sandbox::forget_box_files`' own doc says that
 /// must outlive the box. Only `git-tokens/` is taken from it.
 fn box_side_state(name: &Name) -> Vec<std::path::PathBuf> {
     vec![
         box_declared(name),
-        std::path::Path::new(&box_state(name)).join(crate::secret::FOR_A_BOX),
+        crate::state::boxes::git_tokens(&skein_home(), name.as_str()),
         std::path::PathBuf::from(crate::substrate::box_requests_dir(name)),
         std::path::PathBuf::from(crate::gitgate::box_requests_dir(name)),
         std::path::PathBuf::from(crate::asks::box_requests_dir(name)),
@@ -1161,7 +1161,7 @@ fn parse_disk_usage(out: &str) -> std::collections::HashMap<String, u64> {
 // anything: what to keep of a box's past is the person's call. The one exception is
 // [`sweep_departed_tokens`], and it takes only `git-tokens/`, which is no part of a box's past.
 
-/// What skein still keeps under [`box_state_root`] for a box that is gone.
+/// What skein still keeps under [`crate::state::boxes::root`] for a box that is gone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DepartedRecord {
     pub name: String,
@@ -1171,7 +1171,7 @@ pub struct DepartedRecord {
     pub tokens: bool,
 }
 
-/// Every record under [`box_state_root`] whose name [`live_box_names`] does not account for.
+/// Every record under [`crate::state::boxes::root`] whose name [`live_box_names`] does not account for.
 ///
 /// **`Err` rather than an empty answer when the live set could not be read or came back empty**,
 /// [`substrate_strays`]' discipline: with no live names every record reads as departed, and the
@@ -1180,14 +1180,14 @@ pub struct DepartedRecord {
 ///
 /// Biggest first, because the only reason anybody runs this is that a disk is full.
 pub fn departed_box_records() -> Result<Vec<DepartedRecord>, String> {
-    let state = box_state_root();
+    let state = crate::state::boxes::root(&crate::config::skein_home());
     use std::os::unix::fs::MetadataExt;
     let on_disk = std::fs::metadata(&state).map(|m| m.dev()).ok();
     let mut departed: Vec<DepartedRecord> = departed_record_dirs()?
         .into_iter()
         .map(|(name, dir)| DepartedRecord {
             bytes: tree_bytes(&dir, on_disk),
-            tokens: dir.join(crate::secret::FOR_A_BOX).exists(),
+            tokens: crate::state::access::tokens_dir(&dir).exists(),
             name,
         })
         .collect();
@@ -1200,7 +1200,9 @@ pub fn departed_box_records() -> Result<Vec<DepartedRecord>, String> {
 /// skein-server removes at start), so the two can never disagree about a box (SKEIN-1879).
 /// [`departed_box_records`]' doc says why each refusal is there.
 fn departed_record_dirs() -> Result<Vec<(String, std::path::PathBuf)>, String> {
-    let state = box_state_root();
+    let state = crate::state::boxes::root(&crate::config::skein_home())
+        .display()
+        .to_string();
     let entries = match std::fs::read_dir(&state) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -1237,7 +1239,7 @@ fn departed_record_dirs() -> Result<Vec<(String, std::path::PathBuf)>, String> {
 pub fn sweep_departed_tokens() -> Result<Vec<String>, String> {
     let mut said = Vec::new();
     for (name, dir) in departed_record_dirs()? {
-        let tokens = dir.join(crate::secret::FOR_A_BOX);
+        let tokens = crate::state::access::tokens_dir(&dir);
         // Not followed: a `git-tokens` that is a link is removed as the link.
         let removed = match std::fs::symlink_metadata(&tokens) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
@@ -1273,7 +1275,7 @@ pub struct ResizeBackup {
 pub fn resize_backups() -> Result<Vec<ResizeBackup>, String> {
     let live = live_box_names()
         .map_err(|why| format!("skein could not read which boxes exist ({why})"))?;
-    let state = std::path::PathBuf::from(box_state_root());
+    let state = crate::state::boxes::root(&crate::config::skein_home());
     let mut backups = Vec::new();
     for name in &live {
         let Ok(entries) = std::fs::read_dir(state.join(name)) else {
@@ -1364,7 +1366,9 @@ pub fn reclaimable_report(
         b if b >= 1 << 30 => format!("{:.1}G", b as f64 / (1u64 << 30) as f64),
         b => format!("{}M", b.div_ceil(1 << 20)),
     };
-    let state = box_state_root();
+    let state = crate::state::boxes::root(&crate::config::skein_home())
+        .display()
+        .to_string();
     let mut said = Vec::new();
     let mut offers = Vec::new();
     match &departed {
@@ -1385,7 +1389,13 @@ pub fn reclaimable_report(
             let tokens = records
                 .iter()
                 .filter(|r| r.tokens)
-                .map(|r| sh_quote(&format!("{state}/{}/{}", r.name, crate::secret::FOR_A_BOX)))
+                .map(|r| {
+                    sh_quote(
+                        &crate::state::boxes::git_tokens(&skein_home(), &r.name)
+                            .display()
+                            .to_string(),
+                    )
+                })
                 .collect::<Vec<_>>();
             if !tokens.is_empty() {
                 offer.push_str(&format!(
@@ -1399,7 +1409,13 @@ pub fn reclaimable_report(
                 "\nTo remove the records whole, conversations included:\n\x20   rm -rf {}",
                 records
                     .iter()
-                    .map(|r| sh_quote(&format!("{state}/{}", r.name)))
+                    .map(|r| {
+                        sh_quote(
+                            &crate::state::boxes::of_box(&skein_home(), &r.name)
+                                .display()
+                                .to_string(),
+                        )
+                    })
                     .collect::<Vec<_>>()
                     .join(" ")
             ));
@@ -1983,7 +1999,7 @@ mod tests {
     /// presence proves nothing; the transcript beside them is the half that must survive.
     ///
     /// **What would make this fail**: `git-tokens/` missing from [`box_side_state`] — *"a departed
-    /// box's git tokens outlived it"*. Or the whole of [`box_state`] in that list — *"the departed
+    /// box's git tokens outlived it"*. Or the whole of [`crate::state::boxes::of_box`] in that list — *"the departed
     /// box's conversation went with its tokens"*.
     #[test]
     fn a_departed_boxs_git_tokens_are_removed_and_its_conversation_kept() {
@@ -1991,9 +2007,8 @@ mod tests {
         let dir = crate::testutil::tempdir();
         let (root, _pins) = pinned_fleet(&dir);
         plant_fleet(&root, &["web-other"], &[]);
-        let state =
-            std::path::PathBuf::from(box_state(&crate::util::Name::new("web-main").unwrap()));
-        let tokens = state.join(crate::secret::FOR_A_BOX);
+        let state = crate::state::boxes::of_box(&crate::config::skein_home(), "web-main");
+        let tokens = crate::state::access::tokens_dir(&state);
         std::fs::create_dir_all(tokens.join("read")).unwrap();
         std::fs::write(tokens.join("o%2Fweb"), "skein-test-token").unwrap();
         std::fs::create_dir_all(state.join("projects")).unwrap();
@@ -2029,7 +2044,7 @@ mod tests {
         let dir = crate::testutil::tempdir();
         let (root, _pins) = pinned_fleet(&dir);
         plant_fleet(&root, &["web-main"], &[]);
-        let state = std::path::PathBuf::from(box_state_root());
+        let state = crate::state::boxes::root(&crate::config::skein_home());
         for name in ["web-main", "web-gone"] {
             std::fs::create_dir_all(state.join(name).join("git-tokens")).unwrap();
             std::fs::write(
@@ -2220,7 +2235,7 @@ mod tests {
         let dir = crate::testutil::tempdir();
         let (root, _pins) = pinned_fleet(&dir);
         plant_fleet(&root, &["web-main"], &[]);
-        let state = std::path::PathBuf::from(box_state_root());
+        let state = crate::state::boxes::root(&crate::config::skein_home());
         std::fs::create_dir_all(state.join("web-main")).unwrap();
         std::fs::write(
             state.join("web-main/resize-20260805T1.tar"),
@@ -2323,7 +2338,7 @@ mod tests {
         let _lock = env_lock();
         let dir = crate::testutil::tempdir();
         let (_root, _pins) = pinned_fleet(&dir);
-        let state = std::path::PathBuf::from(box_state_root());
+        let state = crate::state::boxes::root(&crate::config::skein_home());
         std::fs::create_dir_all(state.join("web-main/projects")).unwrap();
         let departed = departed_box_records();
         assert!(
@@ -2827,7 +2842,7 @@ mod tests {
 
         let offered = |days: u32| {
             std::fs::write(
-                skein_home().join("config.json"),
+                crate::state::home::config(&crate::config::skein_home()),
                 format!(r#"{{"stale_build_days":{days}}}"#),
             )
             .unwrap();
@@ -2854,7 +2869,7 @@ mod tests {
              fleet, the same files, and the only thing that changed was the setting"
         );
         // And the default is the owner's number rather than whatever the last case wrote.
-        std::fs::remove_file(skein_home().join("config.json")).unwrap();
+        std::fs::remove_file(crate::state::home::config(&crate::config::skein_home())).unwrap();
         assert_eq!(
             crate::config::load_config().stale_build_days,
             5,

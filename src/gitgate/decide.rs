@@ -29,25 +29,24 @@ pub(crate) fn box_requests_dir(box_name: &str) -> String {
 /// vanished on rebuild would have every box asking again for access its owner already approved.
 /// The queue is in the sandbox because boxes write it; the record is not, because only the host does.
 pub(super) fn grants_path() -> std::path::PathBuf {
-    crate::config::skein_home().join("git-grants.json")
+    crate::state::access::grants_path(&crate::config::skein_home())
 }
 
 /// The standing grants for a pair of repositories ([`PairGrant`]), on the host beside
 /// [`grants_path`] and for its reasons.
 pub(super) fn pairs_path() -> std::path::PathBuf {
-    crate::config::skein_home().join("git-pair-grants.json")
+    crate::state::access::pair_grants_path(&crate::config::skein_home())
 }
 
 /// Where the fleet owner's answer to one request is kept: on the **host**, one file per request,
 /// under the box that asked (SKEIN-940).
 ///
 /// The queue says what was ASKED and this says what was DECIDED, and the two are kept apart because
-/// only one of them is a box's to write. The queue file is bound read-write into the asking box,
-/// so its `state` is that box's word like every other field in it — and it used to be the only
-/// record a denial ever had, and the only thing the cockpit read to decide whether to offer Grant.
-/// A box that wrote `"state": "granted"` into its own ask was shown as answered, with nothing to
-/// press, and its owner was never asked. [`grants_path`] could not stand in for this: it is keyed
-/// by box and repository rather than by request, and it holds approvals only.
+/// only one of them is a box's to write. The envelope is the box's own file, so anything it says
+/// about its state is that box's word like every other field in it. Were a decision read from
+/// there, a box that wrote `"state": "granted"` into its own ask would be shown as answered, with
+/// nothing to press, and its owner never asked. [`grants_path`] could not stand in for this: it is
+/// keyed by box and repository rather than by request, and it holds approvals only.
 ///
 /// Beside [`grants_path`] and for its reason: `$SKEIN_HOME` is the volume on an in-fleet fleet, and
 /// the launcher covers the volume in every box except for that box's own state, bound read-only. The
@@ -109,7 +108,7 @@ pub fn token_file(box_name: &crate::util::Name, slug: &str) -> String {
 
 /// A box's token directory, which [`crate::state::access`] is handed rather than working out.
 pub(super) fn box_tokens_dir(box_name: &crate::util::Name) -> std::path::PathBuf {
-    crate::state::access::tokens_dir(std::path::Path::new(&crate::fleet::box_state(box_name)))
+    crate::state::boxes::git_tokens(&crate::config::skein_home(), box_name.as_str())
 }
 
 /// Where the host says why a box holds no token for a repository it was granted: `why/<slug>` in
@@ -448,16 +447,10 @@ pub(crate) fn decision(box_name: &str, id: &str) -> Option<Request> {
 /// so (SKEIN-1517). The decision itself is left as it was. [`super::grants::revoke`] calls this
 /// before it tells the box, so the record says `revoked` before the inbox does.
 ///
-/// Returns when the record says it was revoked, which the answer is stamped with. `at` is when,
-/// or now: `crate::inbox::carry_old_revocations` passes the time of a revocation the box was told
-/// before records carried one. `by` is the box's withdrawal that gave the grant back, or `None`
+/// Returns when the record says it was revoked, which the answer is stamped with. `by` is the
+/// box's withdrawal that gave the grant back, or `None`
 /// for the owner's revoke ([`super::grants::revoke_as`]). The caller holds the box's inbox lock.
-pub fn record_revoked(
-    box_name: &str,
-    id: &str,
-    at: Option<&str>,
-    by: Option<&str>,
-) -> Result<String, String> {
+pub fn record_revoked(box_name: &str, id: &str, by: Option<&str>) -> Result<String, String> {
     let path = decision_path(box_name, id).ok_or_else(|| format!("unusable request id {id:?}"))?;
     let Some(mut done) = decision_or_why(box_name, id)? else {
         return Err(format!("no decision is recorded for {id}"));
@@ -468,7 +461,7 @@ pub fn record_revoked(
     if done.state != "granted" {
         return Err(format!("write request {id} is {}, not granted", done.state));
     }
-    done.revoked = at.map_or_else(|| chrono::Utc::now().to_rfc3339(), str::to_string);
+    done.revoked = chrono::Utc::now().to_rfc3339();
     done.revoked_by = by.unwrap_or_default().to_string();
     write_decision(&path, &done)?;
     Ok(done.revoked)
@@ -819,8 +812,8 @@ mod tests {
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
         env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
-        std::fs::create_dir_all(home.join("boxes/other-box/inbox")).unwrap();
-        std::fs::create_dir_all(home.join("boxes/web-main/inbox")).unwrap();
+        std::fs::create_dir_all(crate::state::boxes::inbox(&home, "other-box")).unwrap();
+        std::fs::create_dir_all(crate::state::boxes::inbox(&home, "web-main")).unwrap();
         tokens_for(&["acme/web"]);
         web_main_has_an_identity();
 
@@ -881,8 +874,8 @@ mod tests {
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
         env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
-        std::fs::create_dir_all(home.join("boxes/other-box/inbox")).unwrap();
-        std::fs::create_dir_all(home.join("boxes/web-main/inbox")).unwrap();
+        std::fs::create_dir_all(crate::state::boxes::inbox(&home, "other-box")).unwrap();
+        std::fs::create_dir_all(crate::state::boxes::inbox(&home, "web-main")).unwrap();
         tokens_for(&["acme/web", "acme/other"]);
         web_main_has_an_identity();
 
@@ -1073,7 +1066,7 @@ mod tests {
 
     fn inbox_messages(home: &std::path::Path) -> Vec<(String, serde_json::Value)> {
         let mut out: Vec<(String, String, serde_json::Value)> = Vec::new();
-        let Ok(boxes) = std::fs::read_dir(home.join("boxes")) else {
+        let Ok(boxes) = std::fs::read_dir(crate::state::boxes::root(home)) else {
             return Vec::new();
         };
         for b in boxes.flatten() {
@@ -1237,7 +1230,7 @@ mod tests {
             "and so does the expiry: a grant meant for a day must not become permanent"
         );
         std::env::remove_var("SKEIN_FLEET_ROOT");
-        // And `$SKEIN_HOME`, which this test did not put back until SKEIN-693: the env lock
+        // And `$SKEIN_HOME` (SKEIN-693): the env lock
         // serialises the tests that take it and restores nothing, so a home left set is the next
         // test's store — this temp directory, read after it has been deleted, by a test that
         // pinned none of its own. REMOVED rather than restored to whatever the process started
@@ -1296,7 +1289,7 @@ mod tests {
 
     #[test]
     fn a_token_file_is_named_so_a_repo_cannot_address_another_boxs_file() {
-        // `token_file` builds its path under `fleet::box_state_root`, which is `config::skein_home`
+        // `token_file` builds its path under `state::boxes::root`, which is `config::skein_home`
         // — so unpinned this containment test was naming a file inside the owner's live
         // `~/.skein/boxes/web-main`, which is a real box on this machine. It only ever passed
         // because a neighbour had left `$SKEIN_HOME` set (SKEIN-646); the guard added by SKEIN-626
@@ -1465,9 +1458,9 @@ mod tests {
     /// **A request is answered once, and a second answer changes nothing** (SKEIN-1034).
     ///
     /// Granted, then denied: the denial is refused, and the grant, its expiry and the recorded
-    /// answer are byte-for-byte what the first answer left. Then granted again, for the fresh-expiry
-    /// half of the bug. Then a request whose answer is on disk and will not parse: refused too, and
-    /// nothing is granted or written.
+    /// answer are byte-for-byte what the first answer left. Then granted again, which is refused
+    /// too rather than re-recording the grant with a fresh expiry. Then a request whose answer is
+    /// on disk and will not parse: refused too, and nothing is granted or written.
     ///
     /// **What would make this fail**: drop the guard in [`decide`] (the denial goes through — first
     /// assertion — and overwrites the record while the grant stays live); or read the guard through
@@ -1554,7 +1547,7 @@ mod tests {
     }
 
     /// **A box withdraws a write it filed by mistake, and the card disappears** (SKEIN-1489,
-    /// SKEIN-1517 slice 8). A push to the wrong remote used to cost the owner a card they could
+    /// SKEIN-1517 slice 8), so a push to the wrong remote does not leave the owner a card they can
     /// only deny. The box files a `withdraw` envelope naming it; the card leaves the Inbox, the
     /// box's inbox reads `withdrawn`, and a press the owner made from the card they had drawn is
     /// refused, naming the withdrawal, with nothing granted.
@@ -1952,7 +1945,7 @@ mod tests {
         assert_eq!(status(Some(&grants())), "granted");
 
         // Fails if `shown_access` drops what GitHub said about the stored token.
-        let pats = home.join("identities.json");
+        let pats = crate::state::home::identities(&home);
         let kept = std::fs::read_to_string(&pats).unwrap();
         let mut described: serde_json::Value = serde_json::from_str(&kept).unwrap();
         described["identities"][0]["credentials"][0]["turned_down"] = "401 Bad credentials".into();

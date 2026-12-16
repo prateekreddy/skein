@@ -442,7 +442,6 @@ function drawFleetSet() {
         + `<span class="bswhen">Its size is fixed when it is made, and skein runs inside it, so this page cannot remake it.</span></div>`
         + (host.line ? `<div class="bshint mono" id="fshostline">${esc(host.line)}</div>` : "")
         + (host.size ? `<div class="bshint" id="fshostsize">${esc(host.size)}</div>` : "")
-        + (host.why ? `<div class="bshint dim" id="fsplanwhy">${esc(host.why)}</div>` : "")
         + `</div>`;
     }
     if (g.key === "boxes") {

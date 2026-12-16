@@ -14,6 +14,9 @@ use std::process::Output;
 /// What a planted link leads to: a file whose bytes and mode must come through a start unchanged.
 const DECOY: &str = "skein-test-decoy: nothing may write here\n";
 
+/// The tools area every box this fixture starts is given (`SKEIN_BOX_TOOLS`).
+const TOOLS_ID: &str = "skein-test";
+
 /// A fixture fleet with one box root in it, and the launcher run directly against it.
 struct Swap {
     dir: Scratch,
@@ -92,11 +95,14 @@ impl Swap {
             .expect("bash to run the launcher")
     }
 
-    /// The launcher's command line for this box, with `pane` as the box's pane command.
+    /// The start's command line for this box, with `pane` as the box's pane command: the launcher
+    /// run as `BoxSpec::render` runs it, behind `skein box-start --launch`, which makes, checks
+    /// and holds the box's own directories and its tools area first (SKEIN-1518, slice 9).
     fn launcher(&self, pane: &str) -> Command {
         let launcher = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/box-session.sh");
-        let mut cmd = Command::new("bash");
-        cmd.arg(&launcher)
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_skein"));
+        cmd.args([skein::fleet::boxstart::VERB, "--launch"])
+            .arg(&launcher)
             .arg(&self.name)
             .arg(self.root())
             .arg(self.dir.join("pid").join(&self.name))
@@ -117,7 +123,10 @@ impl Swap {
             .env("SKEIN_BOX_STORE", self.dir.join("store"))
             // The walls skein hands every box that is not the workshop box (SKEIN-1518, slice 8),
             // from this fixture's paths; no manifest, as `session_script` passed none here before.
-            .env("SKEIN_BOX_WALLS", self.walls());
+            .env("SKEIN_BOX_WALLS", self.walls())
+            // The repo's tools area, `<fleet>/.repo-tools/skein-test`, as `fleet::tools_area_id`
+            // names one for a managed store.
+            .env("SKEIN_BOX_TOOLS", TOOLS_ID);
         cmd
     }
 
@@ -196,12 +205,14 @@ fn listing(p: &Path) -> Vec<String> {
 /// leads to a decoy directory outside the box's root, which stands for another box's home or the
 /// fleet's own state.
 ///
-/// What makes each case fail, named before it was written and then done: deleting that path's
-/// `own_dir` call from `box-session.sh`. The start then goes ahead: for `home` the box is started
-/// with the decoy bound as its HOME and the launcher writes `.claude.json` and the gitconfig into
-/// it; for `tmp` the start id lands in the decoy; for `.local/state` and `bin` the launcher creates
-/// or writes into the decoy. The exit status, the absence of a running box, and the decoy's
-/// listing each fail.
+/// Since SKEIN-1518 slice 9 the check is `skein box-start`'s (`fleet::boxstart::hold`): each
+/// directory is opened from the one above it with `O_NOFOLLOW`, so the link is refused at the open,
+/// before anything is written through it. What makes a case fail: dropping `O_NOFOLLOW` from that
+/// directory's open. The open then follows the link to the decoy, which is a directory this uid
+/// owns and passes the rest of the check, and the start writes through it: for `home`,
+/// `.claude/` and `.claude.json` land in the decoy, which the listing assertion catches. The
+/// launcher's later `pin_dir` still refuses the start, so it is the decoy's listing and the
+/// refusal's wording (a link, named) that tell the two checks apart.
 #[test]
 fn a_box_whose_own_directory_was_swapped_for_a_link_is_refused() {
     if !can_host_a_box() {
@@ -524,22 +535,28 @@ fn a_shared_paths_list_left_in_a_store_binds_nothing_into_the_checkout() {
 ///
 /// Nothing unshares a box's pid namespace, so a `setsid` from inside a box is still running while
 /// the box restarts, and it can rename the box's `home`, `tmp`, `~/.local/state` and `bin` and put
-/// links to elsewhere in their place after `own_dir` has passed them. Here the test plays that
+/// links to elsewhere in their place after the check at the start has passed them. Here the test plays that
 /// process: it makes the swaps the moment the launcher's start id appears, which is after the
 /// checks and before any bind, and the launcher still has python and the shims to run. Each link
 /// leads to a decoy directory outside the root, standing for another box's home or the fleet's
 /// state, and every decoy must come through untouched.
 ///
-/// Two starts. In the first `home`, `tmp` and `~/.local/state` are swapped and the box must still
-/// start on the directories it was checked with: the pane writes a marker into `$HOME`, `/tmp` and
-/// `~/.local/state`, and they land in the moved-aside originals. In the second `bin` is swapped,
+/// Since SKEIN-1518 slice 9 the check is `skein box-start`'s, which execs the launcher with the
+/// descriptors it opened: the start id is written after that exec, so every swap below happens
+/// after `box-start` checked the directory and before bwrap binds it.
+///
+/// Two starts. In the first `home`, `tmp`, `~/.local/state` and the repo's tools area are swapped
+/// and the box must still start on the directories it was checked with: the pane writes a marker
+/// into `$HOME`, `/tmp`, `~/.local/state` and `~/.repo-tools`, and they land in the moved-aside
+/// originals. In the second `bin` is swapped,
 /// and the shims must land in the moved-aside `bin`. That start need not succeed — the shims' mount
 /// points are under `bin` inside the box's own namespace too, and a box that breaks its own start
 /// is refused nothing it was owed.
 ///
 /// What makes it fail, named before it was written and then done: binding `home` by name again
 /// (`--bind "$home" "$HOME"` in place of `--bind-fd`) mounts the decoy as HOME, so the pane's
-/// marker lands in it; writing the shims into `$root/bin` rather than `$bin_at` puts them in the
+/// marker lands in it; binding the tools area by its path rather than the descriptor `box-start`
+/// handed over puts the tools marker in its decoy; writing the shims into `$root/bin` rather than `$bin_at` puts them in the
 /// bin decoy.
 #[test]
 fn a_directory_swapped_after_it_was_checked_is_not_what_the_box_gets() {
@@ -549,15 +566,22 @@ fn a_directory_swapped_after_it_was_checked_is_not_what_the_box_gets() {
         );
     }
     let pane = "touch \"$HOME/skein-test-was-home\" /tmp/skein-test-was-tmp \
-                \"$HOME/.local/state/skein-test-was-state\"; exec sleep 300";
+                \"$HOME/.local/state/skein-test-was-state\" \"$HOME/.repo-tools/skein-test-was-tools\"; \
+                exec sleep 300";
     for (i, (swaps, must_start, landed)) in [
         (
-            &["home", "tmp", "home.moved/.local/state"][..],
+            &[
+                "home",
+                "tmp",
+                "home.moved/.local/state",
+                "../.repo-tools/skein-test",
+            ][..],
             true,
             &[
                 "home.moved/skein-test-was-home",
                 "tmp.moved/skein-test-was-tmp",
                 "home.moved/.local/state.moved/skein-test-was-state",
+                "../.repo-tools/skein-test.moved/skein-test-was-tools",
             ][..],
         ),
         (
@@ -708,57 +732,50 @@ fn a_box_credentials_file_that_is_a_link_is_not_its_login() {
 /// **Each of the two readers in the login merge refuses a link on its own** (SKEIN-1303).
 ///
 /// The whole-launcher test above needs both to be broken before it fails, because either one alone
-/// stops the promotion. This runs each by itself, lifted out of the launcher:
+/// stops the promotion. This runs each by itself, as `skein box-start` calls them:
 ///
-/// * `login_life` on a link to a valid login answers "no login". Fails if its open loses
-///   `O_NOFOLLOW`: the decoy's login is then judged the box's.
+/// * `has_login` on a box whose credentials file is a link to a valid login answers "no login".
+///   Fails if `read_regular` loses `O_NOFOLLOW`: the decoy's login is then judged the box's.
 /// * `merge_login` into a box's copy that is a link replaces the link with a file holding the
 ///   login, and nothing else from what the link led to. Fails if its read of the destination
 ///   loses `O_NOFOLLOW`: the decoy's other keys are merged in and copied into the box.
 #[test]
 fn the_login_merge_reads_neither_side_through_a_link() {
-    use super::onboarding::launcher_block;
+    use skein::fleet::boxstart::{has_login, merge_login, LOGIN_REL};
     let dir = scratch_named("swapmerge");
-    let decoy = dir.join("decoy.json");
+    let [decoy_dir, canon_dir, mine_dir] = ["decoy", "canon", "mine"].map(|d| {
+        let at = dir.join(d);
+        fs::create_dir_all(&at).unwrap();
+        at
+    });
+    let decoy = decoy_dir.join(LOGIN_REL);
     fs::write(
         &decoy,
         r#"{"claudeAiOauth":{"accessToken":"skein-test-decoy","expiresAt":9999999999999},"skein-test-other":"from-the-decoy"}"#,
     )
     .unwrap();
-    let canon = dir.join("canon.json");
     fs::write(
-        &canon,
+        canon_dir.join(LOGIN_REL),
         r#"{"claudeAiOauth":{"accessToken":"skein-test-canon","expiresAt":9999999999999}}"#,
     )
     .unwrap();
-    let mine = dir.join("mine.json");
+    let mine = mine_dir.join(LOGIN_REL);
     symlink(&decoy, &mine).unwrap();
-    let run = |call: String| {
-        Command::new("bash")
-            .arg("-c")
-            .arg(format!(
-                "set -uo pipefail\n{}\n{}\n{call}",
-                launcher_block("login_life() {", "}"),
-                launcher_block("merge_login() {", "}"),
-            ))
-            .output()
-            .expect("bash runs the launcher's login functions")
-    };
-    let q = |p: &Path| skein::util::sh_quote(p.to_string_lossy().as_ref());
+    let held = super::onboarding::held;
 
-    let life = run(format!("login_life {}", q(&mine)));
     assert!(
-        !life.status.success(),
-        "login_life read a login through a link: {}",
-        String::from_utf8_lossy(&life.stdout)
+        !has_login(&held(&mine_dir)),
+        "a login was read through a link"
     );
     assert!(
-        run(format!("login_life {}", q(&decoy))).status.success(),
+        has_login(&held(&decoy_dir)),
         "the control: the decoy read by its own name is a login"
     );
 
-    let merged = run(format!("merge_login {} {}", q(&canon), q(&mine)));
-    assert!(merged.status.success(), "merge_login failed");
+    assert!(
+        merge_login(&held(&canon_dir), &held(&mine_dir)),
+        "merge_login failed"
+    );
     assert!(
         fs::symlink_metadata(&mine).unwrap().file_type().is_file(),
         "the box's copy is still a link after the merge"

@@ -121,7 +121,6 @@ fn an_uncovered_box_is_refused_until_it_is_allowed_and_then_says_so_where_someon
     pins.set("SKEIN_HOME", root.join("skein"))
         .set("SKEIN_FLEET_ROOT", root.join("boxes"))
         .set("HOME", &sandbox_home)
-        .set("SKEIN_LS_CMD", format!("echo '[{{\"name\":\"{FLEET}\"}}]'"))
         // The stop and destroy below run the box's docker teardown (SKEIN-1408).
         .set("SKEIN_TEST_DOCKER", common::NO_DOCKER)
         // And skein's own cgroup paths where nothing is (SKEIN-1840): `util::cgroup_root` refuses
@@ -249,7 +248,6 @@ fn an_uncovered_box_is_refused_until_it_is_allowed_and_then_says_so_where_someon
         .env("SKEIN_TEST_CGROUP_ROOT", common::NO_CGROUP)
         .env("SKEIN_WARDEN", "127.0.0.1:1")
         .env("HOME", &sandbox_home)
-        .env("SKEIN_LS_CMD", format!("echo '[{{\"name\":\"{FLEET}\"}}]'"))
         .stdin(std::process::Stdio::null())
         .output()
         .expect("run the real skein");
@@ -333,74 +331,43 @@ fn an_uncovered_box_is_refused_until_it_is_allowed_and_then_says_so_where_someon
 // box's login is, a box that HAS one must not be asked to onboard. A test pinned to an example pair
 // of JSON blobs would stay green under a seed path that learned to forget the flag somewhere else.
 
-/// A block of the launcher, lifted from the first line beginning `from` up to and including the
-/// first line after it that is exactly `to`.
+/// skein's own `login_life` — the judgement `skein box-start` makes of whether a box's file is a
+/// login at all, asked of the directory the file is in, as the start asks it.
 ///
-/// Read out of `box-session.sh` rather than copied, so a change to the launcher is a change to what
-/// these tests run — a copy would keep passing against the version it was written from. It panics
-/// rather than returning an empty block: a landmark that has moved must fail loudly here, not
-/// quietly hand the shell nothing to run and report that nothing went wrong.
-pub(super) fn launcher_block(from: &str, to: &str) -> String {
-    let lines: Vec<&str> = LAUNCHER.lines().collect();
-    let start = lines
-        .iter()
-        .position(|l| l.starts_with(from))
-        .unwrap_or_else(|| {
-            panic!("box-session.sh has no line beginning `{from}` any more, so this harness is not lifting what it names")
-        });
-    let end = lines[start + 1..]
-        .iter()
-        .position(|l| *l == to)
-        .map(|i| start + 1 + i)
-        .unwrap_or_else(|| {
-            panic!("the block beginning `{from}` in box-session.sh does not end at a line `{to}`")
-        });
-    lines[start..=end].join("\n")
+/// Asked of skein's copy rather than by reading the JSON here: a second opinion written in this test
+/// would be a second spelling of the rule, which is how the credential merge and the host's heal
+/// once elected opposite winners on the same five files.
+fn launcher_says_there_is_a_login(claude: &Path) -> bool {
+    use skein::fleet::boxstart::{has_login, Held};
+    Held::open_path(claude).is_ok_and(|held| has_login(&held))
 }
 
-/// The launcher's own `login_life` — the judgement that decides whether a file is a login at all.
-///
-/// Asked by RUNNING the launcher's copy rather than by reading the JSON here: a second opinion
-/// written in Rust would be a second spelling of the rule, which is how the credential merge and the
-/// host's heal once elected opposite winners on the same five files.
-fn launcher_says_there_is_a_login(credential: &Path) -> bool {
-    let block = launcher_block("login_life() {", "}");
-    assert!(
-        block.contains("refreshTokenExpiresAt"),
-        "the lifted `login_life` no longer asks about an expired refresh token, so this harness is \
-         running something other than the launcher's judgement of what a login is"
-    );
-    Command::new("bash")
-        .arg("-c")
-        .arg(format!(
-            "set -uo pipefail\n{block}\nlogin_life '{}'",
-            credential.display()
-        ))
-        .output()
-        .expect("bash runs the launcher's login test")
-        .status
-        .success()
+/// What one of `skein box-start`'s steps did, as the output of a command: what it said on stderr,
+/// and success, since a step that writes a box's home never stops its start.
+pub(super) fn said_by(step: impl FnOnce(&mut dyn FnMut(&str))) -> std::process::Output {
+    use std::os::unix::process::ExitStatusExt;
+    let mut said = String::new();
+    step(&mut |line| {
+        said.push_str(line);
+        said.push('\n');
+    });
+    std::process::Output {
+        status: std::process::ExitStatus::from_raw(0),
+        stdout: Vec::new(),
+        stderr: said.into_bytes(),
+    }
 }
 
-/// Run the launcher's onboarding block against one fixture home, exactly as a box start runs it.
+/// Hold a fixture's directory as `skein box-start` holds a box's.
+pub(super) fn held(dir: &Path) -> skein::fleet::boxstart::Held {
+    skein::fleet::boxstart::Held::open_path(dir)
+        .unwrap_or_else(|e| panic!("{} cannot be held: {e}", dir.display()))
+}
+
+/// Run `skein box-start`'s onboarding step against one fixture home, exactly as a box start runs it.
 fn run_onboarding_block(home: &Path) -> std::process::Output {
-    let block = launcher_block("if command -v python3 >/dev/null 2>&1 && login_life", "fi");
-    assert!(
-        block.contains("hasCompletedOnboarding"),
-        "the lifted block no longer writes the key the onboarding screen is gated on, so this \
-         harness is running something that cannot answer the question it was written for"
-    );
-    let life = launcher_block("login_life() {", "}");
-    Command::new("bash")
-        .arg("-c")
-        .arg(format!(
-            // The held directories the launcher writes through (SKEIN-1287); here the plain paths
-            // stand in for them.
-            "set -uo pipefail\nhome='{}'\nhome_at=\"$home\"\nclaude_at=\"$home/.claude\"\n{life}\n{block}",
-            home.display()
-        ))
-        .output()
-        .expect("bash runs the launcher's onboarding block")
+    let (home_at, claude_at) = (held(home), held(&home.join(".claude")));
+    said_by(|tell| skein::fleet::boxstart::say_onboarding("skein-test", &home_at, &claude_at, tell))
 }
 
 /// Every box home under `fleet_root` the launcher itself would say carries a login.
@@ -413,7 +380,7 @@ pub(super) fn homes_carrying_a_login(fleet_root: &Path) -> Vec<PathBuf> {
     boxes.sort();
     for at in boxes {
         let home = at.join("home");
-        if launcher_says_there_is_a_login(&home.join(".claude/.credentials.json")) {
+        if launcher_says_there_is_a_login(&home.join(".claude")) {
             found.push(home);
         }
     }
@@ -445,9 +412,6 @@ pub(super) fn onboarding_flag(home: &Path) -> Option<serde_json::Value> {
 ///     `a box with no login must still be asked` fails.
 #[test]
 fn a_box_that_has_a_login_is_never_asked_to_onboard() {
-    if !have("python3") {
-        return skip("the launcher writes this key with python3, and there is none here");
-    }
     // A live login, a husk a logout leaves behind, and a credential whose refresh token died in
     // 2001 — the last two are files, and neither is a login.
     const LOGIN: &str = r#"{"claudeAiOauth":{"accessToken":"a","refreshToken":"r"}}"#;
@@ -512,7 +476,7 @@ fn a_box_that_has_a_login_is_never_asked_to_onboard() {
         );
         let said = String::from_utf8_lossy(&out.stderr).to_string();
         let after = fs::read_to_string(home.join(".claude.json")).ok();
-        let has_login = launcher_says_there_is_a_login(&home.join(".claude/.credentials.json"));
+        let has_login = launcher_says_there_is_a_login(&home.join(".claude"));
         let was: Option<serde_json::Value> = before
             .filter(|b| !b.trim().is_empty())
             .map(|b| serde_json::from_str(b).unwrap_or(serde_json::Value::Null));

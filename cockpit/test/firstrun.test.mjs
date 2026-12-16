@@ -58,12 +58,12 @@ test("a machine name is letters, digits, dot, dash and underscore", () => {
   assert.equal(firstRunMachineProblem("x".repeat(63)), "");
 });
 
-// Broken by: counting an archived repo or a sandbox skein did not make.
-test("an archived repo and a foreign sandbox do not count", () => {
-  const walk = firstRunSteps({ machine: named, repos: [{ id: "old", archived: true }], boxes: [{ name: "x", foreign: true }] });
+// Broken by: counting an archived repo, or opening on the walk with a box on the board.
+test("an archived repo does not count, and a board with a box opens on the Inbox", () => {
+  const walk = firstRunSteps({ machine: named, repos: [{ id: "old", archived: true }], boxes: [] });
   assert.equal(walk.steps[4].state, "todo");
   assert.equal(walk.steps[5].state, "todo");
-  assert.equal(firstRunOpens([{ name: "x", foreign: true }], true), true);
+  assert.equal(firstRunOpens([], true), true);
   assert.equal(firstRunOpens([{ name: "y" }], true), false);
   assert.equal(firstRunOpens([], false), false, "nothing is decided before the fleet has been read");
 });

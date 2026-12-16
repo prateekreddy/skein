@@ -53,7 +53,6 @@ import { fixtureRoot, freshFixture, openDoor } from "./lift.mjs";
 import { erring, ledger } from "./harness/browser.mjs";
 import { startServer } from "./harness/server.mjs";
 import { stopThenRemove } from "./harness/teardown.mjs";
-import { writeExecutable } from "./harness/executable.mjs";
 
 const API_TOKEN = "c".repeat(64);
 const FLEET = "skein-next-tracking";
@@ -75,10 +74,6 @@ fs.writeFileSync(path.join(home, "repos.json"), JSON.stringify([{
   check: "", plane_project: "", sync_connection: "", review_queue: false,
 }]));
 const reposFile = () => JSON.parse(fs.readFileSync(path.join(home, "repos.json"), "utf8")).find(r => r.id === "alpha");
-const bin = path.join(root, "bin");
-fs.mkdirSync(bin);
-const sbx = path.join(bin, "sbx");
-writeExecutable(sbx, "#!/bin/bash\ncase \"$1\" in\n  ls) echo '[]'; exit 0 ;;\nesac\nexit 0\n");
 const listeners = [];
 fs.writeFileSync(path.join(home, "places", `${BOX}.json`), JSON.stringify({ sandbox: FLEET, ns_pid: 0, home: "", tree: "" }));
 fs.mkdirSync(path.join(fleet, BOX), { recursive: true });
@@ -96,11 +91,8 @@ const { log } = await startServer({
   env: {
     SKEIN_HOME: home,
     SKEIN_FLEET_ROOT: fleet,
-    SKEIN_LS_CMD: `${sbx} ls --json`,
     SKEIN_ATTACH_CMD: "exec cat",
     SKEIN_SHELL_CMD: "exec cat",
-    PATH: `${bin}:${process.env.PATH}`,
-    SKEIN_SELF: "",
   },
 });
 

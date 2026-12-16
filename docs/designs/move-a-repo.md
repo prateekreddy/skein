@@ -96,7 +96,7 @@ anything, so no box can start in between; every start refuses an archived repo's
 `fleet::ensure_box_session`); and every box of the repo gives back its GitHub tokens
 (`src/repos/list.rs:603`).
 
-A move adds one field beside the flag (`src/repos/record.rs:116`): where the repo went and when,
+A move adds one field beside the flag (`src/repos/record.rs:115`): where the repo went and when,
 written in the same update. While it reads "moving", the page shows the move's progress. Once
 the target confirms, it reads "moved to mac-studio", and **Unarchive** gives way to **Bring it back
 here**. That replaces the per-repo "moved-out" mark the pool design proposed
@@ -115,7 +115,7 @@ send takes:
 - each box of the repo, the box's repo read as every start reads it (`src/repos/boxes.rs:15`),
   with its checkout and home, and download caches out unless ticked;
 - each box's transcripts, its owner rules (`src/box_rules.rs:8`), and its declared files
-  (`src/fleet/declared.rs:100`);
+  (`src/fleet/declared.rs:81`);
 - the repo's own rules (`src/box_rules.rs:25`) and its memory history (`src/memories.rs:193`);
 - the repo's one row of `repos.json`, and nothing else of the settings.
 
@@ -137,9 +137,9 @@ the skein revision, and a file cut anywhere valid up to its last whole unit (`sr
 To a paired machine it is streamed over the machine port, encrypted and authenticated as that
 design says. The target writes it to its own disk as it arrives, and imports it only once it is
 whole. Not built: resuming. A link that drops mid-stream leaves the target nothing, since it removes
-what had arrived (`src/bin/skein-server/repomove.rs:1027`); the repo stays archived here for
+what had arrived (`src/bin/skein-server/repomove.rs:1028`); the repo stays archived here for
 **Cancel** to bring back, and a second move sends it again from a new pack
-(`src/bin/skein-server/repomove.rs:843`). To a file it is written and then sealed (`src/volume/seal.rs:1`).
+(`src/bin/skein-server/repomove.rs:844`). To a file it is written and then sealed (`src/volume/seal.rs:1`).
 
 ### 5. Import into a running skein
 
@@ -159,10 +159,10 @@ where things land:
   link removes the file it was sent however the import ends, so its import keeps nothing
   (SKEIN-1833);
 - the store's absolute path in that row is rewritten, since the Macs can have different home
-  paths. The local volume move rewrites it this way (`src/volume.rs:851`); the whole-skein receive
+  paths. The local volume move rewrites it this way (`src/volume.rs:850`); the whole-skein receive
   does not, which is one more reason an import is not a receive;
 - the identity id and tracker connection id in the row are this machine's question: the identity is
-  chosen as adding a repo chooses one (`src/gitgate/identities.rs:676`), asked only when two
+  chosen as adding a repo chooses one (`src/gitgate/identities.rs:561`), asked only when two
   reach it, and the connection is matched by gateway.
 
 Box checkouts land at the same path they had, because a box's root is the fleet root and its key
@@ -190,9 +190,9 @@ with the start of the bundle's id, which only the machine that packed that bundl
 code derived from the bundle id, which only the target holding that bundle accepts
 (`skein unarchive <id> --arrived <code>`). Between paired machines the link carries the same two
 codes itself (SKEIN-1805): the target's import answers its code over the stream
-(`src/bin/skein-server/repomove.rs:1050`), the source records the arrival with it
-(`src/bin/skein-server/repomove.rs:915`), and carries the answer back to the target, which starts
-the repo (`src/bin/skein-server/repomove.rs:1065`). Before the import, it rewrites the remotes that name the old home's mirror or master
+(`src/bin/skein-server/repomove.rs:1051`), the source records the arrival with it
+(`src/bin/skein-server/repomove.rs:916`), and carries the answer back to the target, which starts
+the repo (`src/bin/skein-server/repomove.rs:1066`). Before the import, it rewrites the remotes that name the old home's mirror or master
 copy, in each box's checkout and in the mirror, as text (SKEIN-1755).
 
 ### Never running on both
@@ -249,9 +249,9 @@ files every current repo already has.
 | What happens | What is said | What stays |
 |---|---|---|
 | Target refuses (room, switch, same repo) | the reason, in the dialog | nothing has stopped |
-| Link drops while copying | "Copying stopped: mac-studio stopped answering. Nothing was started on mac-studio, and it kept nothing of synapse. synapse stays archived for the move: Cancel brings it back here." (`src/bin/skein-server/repomove.rs:906`) | source stopped; **Cancel** brings it back here; moving again sends it from a new pack |
+| Link drops while copying | "Copying stopped: mac-studio stopped answering. Nothing was started on mac-studio, and it kept nothing of synapse. synapse stays archived for the move: Cancel brings it back here." (`src/bin/skein-server/repomove.rs:907`) | source stopped; **Cancel** brings it back here; moving again sends it from a new pack |
 | A unit fails its hash | "refused: … synapse is not registered here. Pack it again on the machine it left … What of synapse had been placed here was removed, so synapse can be moved here again." (`src/volume/repo.rs:954`) | target removes the units before it and its receipt, so a new pack is taken; nothing is sent again by itself |
-| Target disk fills while the stream arrives | "Copying stopped: mac-studio ran out of room or could not write …" (`src/bin/skein-server/repomove.rs:1016`) | the target removes what arrived; moving again sends it from a new pack |
+| Target disk fills while the stream arrives | "Copying stopped: mac-studio ran out of room or could not write …" (`src/bin/skein-server/repomove.rs:1017`) | the target removes what arrived; moving again sends it from a new pack |
 | You press Cancel before step 6 | "synapse runs here again. Nothing was started on mac-studio." | source unarchived; target removes its stage |
 | A wrong passphrase on import | "That passphrase does not open this file." | nothing written |
 | No identity on the target reaches the repo | on its page: "No identity here can reach synapse. Pick one; until then its boxes cannot push." | boxes run |

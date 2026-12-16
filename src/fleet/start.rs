@@ -220,8 +220,8 @@ pub fn refuse_if_uncovered(name: &Name) -> Result<(), String> {
 ///
 /// The codebase already had the rule and applied it one layer down: the agent client asked for
 /// `timeout + 5s` because "a socket deadline that fired first would turn its answer into silence".
-/// This is the same rule, at the layer above, and `the_provisioning_budget_outlasts_the_script`
-/// keeps the two in step by reading the script rather than trusting this comment.
+/// This is the same rule, at the layer above, and `tools/provision-budget-check.py` keeps the two in
+/// step by reading the script rather than trusting this comment.
 pub(crate) const PROVISION_BUDGET: Duration = Duration::from_secs(900);
 
 /// How much longer the agent launch waits than provisioning is allowed to take.
@@ -914,121 +914,6 @@ pub fn forget_failed_start(name: &str) -> Result<bool, String> {
     Ok(had)
 }
 
-/// When destroying a box began to clear its start records (SKEIN-760, 2501857e). A record older
-/// than this, for a name that is not a box, cannot be told from what a destroy left behind.
-const DESTROY_FORGETS_STARTS_SINCE: &str = "2026-12-14T17:59:44Z";
-
-/// **Carry away the start records the fixes came too late for** (SKEIN-1919): skein-server runs
-/// this once as it starts, beside `sweep_departed_tokens`. Three kinds, each by a rule the record
-/// itself answers:
-///
-/// * **a name that is no box name at all** (`--help.err`): written by a skein from before
-///   `valid_name` refused a leading `-` (b2e19aa8), when `skein start --help` started a box called
-///   `--help`. No row can show it and no destroy can reach it, so nothing else ever would.
-/// * **a reason older than the box's last success** ([`answered_since`]): a box placed and
-///   running, whose failure a relaunch never forgot (SKEIN-1916). Already not believed; this
-///   removes the file.
-/// * **a name that is not a box, with a record from before [`DESTROY_FORGETS_STARTS_SINCE`]**.
-///   Until then a destroy left a box's start records, so a failed start of a box that was later
-///   destroyed reads, on the board and in its terminal, as a create that failed. Nothing on disk
-///   tells the two apart: what a destroy leaves of a box is also what a failed create leaves of
-///   one. The date does: from it on, a destroy forgets the records, so a record that is newer
-///   belongs to a create that failed and that nobody has dismissed, and it stays.
-///
-/// Which names are boxes is `live_box_names`' answer, `forget_departed_box`'s own; when it cannot
-/// be read, or reads as no boxes at all, the third kind is left for the next start rather than
-/// judged on a register that is missing. A start running now keeps its records whatever they are.
-///
-/// One line per name, for the server's log.
-pub fn sweep_stale_start_records() -> Vec<String> {
-    let dir = crate::state::starts::dir(&skein_home());
-    let Ok(entries) = std::fs::read_dir(&dir) else {
-        return Vec::new();
-    };
-    let mut files: std::collections::BTreeMap<String, Vec<std::path::PathBuf>> = Default::default();
-    for entry in entries.flatten() {
-        let Ok(file) = entry.file_name().into_string() else {
-            continue;
-        };
-        let stem = crate::state::starts::of_file(&file).map(|(name, _)| name);
-        if let Some(stem) = stem {
-            files
-                .entry(stem.to_string())
-                .or_default()
-                .push(entry.path());
-        }
-    }
-    let cut = chrono::DateTime::parse_from_rfc3339(DESTROY_FORGETS_STARTS_SINCE)
-        .map(std::time::SystemTime::from)
-        .ok();
-    let live = super::disk::live_box_names()
-        .ok()
-        .filter(|names| !names.is_empty());
-    let mut said = Vec::new();
-    let mut gone = |name: &str, paths: &[std::path::PathBuf], why: &str| {
-        let mut failed = Vec::new();
-        for path in paths {
-            match std::fs::remove_file(path) {
-                Ok(()) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => failed.push(format!("{}: {e}", path.display())),
-            }
-        }
-        said.push(match failed.is_empty() {
-            true => format!("removed the start records of {name:?}: {why}"),
-            false => format!(
-                "the start records of {name:?} could not all be removed ({}); they are tried \
-                 again at the next start",
-                failed.join("; ")
-            ),
-        });
-    };
-    for (name, paths) in &files {
-        if !valid_name(name) {
-            gone(name, paths, "it is not a box name");
-            continue;
-        }
-        if start_in_progress(name) {
-            continue;
-        }
-        let answered: Vec<_> = paths
-            .iter()
-            .filter(|p| answered_since(name, p))
-            .cloned()
-            .collect();
-        if !answered.is_empty() {
-            // The step goes with the reason it belongs to, whatever its own time.
-            let mut answered = answered;
-            if answered
-                .iter()
-                .any(|p| Some(p) == start_failure_path(name).as_ref())
-            {
-                answered.extend(failed_step_path(name));
-            }
-            gone(
-                name,
-                &answered,
-                "a later start or relaunch brought the box up",
-            );
-            continue;
-        }
-        let Some(live) = &live else { continue };
-        let older = |p: &std::path::PathBuf| {
-            std::fs::metadata(p)
-                .and_then(|m| m.modified())
-                .is_ok_and(|at| cut.is_some_and(|cut| at < cut))
-        };
-        if !live.contains(name) && paths.iter().all(older) {
-            gone(
-                name,
-                paths,
-                "it is not a box, and the record is from before a destroy cleared them",
-            );
-        }
-    }
-    said
-}
-
 /// Where the last failed start's reason is kept, per box.
 ///
 /// Under `$SKEIN_HOME` rather than in the fleet, because a start that failed may never have reached
@@ -1707,8 +1592,8 @@ pub fn absent_box_reason(name: &str) -> Option<String> {
     // failing, so this can be reading a stale list. Safe in the direction that matters — a box created
     // since the snapshot has a placement record, which is checked first.
     // **In-fleet there is no second register to consult, and `None` was the wrong answer.**
-    // `fleet_boxes` returns `None` in here by design, `?` turned that into "cannot tell", and the
-    // caller reads that as "go ahead and try" — so a box whose start FAILED got no refusal at all
+    // The `sbx ls` listing returned `None` in here by design, `?` turned that into "cannot tell",
+    // and the caller reads that as "go ahead and try" — so a box whose start FAILED got no refusal at all
     // and its terminal reconnected for ever behind the real error. That is the exact case this
     // function was written for.
     //
@@ -2076,7 +1961,7 @@ mod tests {
         pins.set("SKEIN_HOME", home.as_ref() as &std::path::Path)
             .set("SKEIN_FLEET_ROOT", fleet.as_ref() as &std::path::Path);
         let name = crate::util::Name::new("web-main").unwrap();
-        let state = std::path::PathBuf::from(box_state(&name));
+        let state = crate::state::boxes::of_box(&crate::config::skein_home(), name.as_str());
         std::fs::create_dir_all(&state).unwrap();
         let said = state.join("limits.state");
         std::fs::write(&said, "uncapped no-limit-computed\n").unwrap();
@@ -2112,7 +1997,7 @@ mod tests {
             "",
             "a box with nothing in its host state was read as having said something"
         );
-        let state = std::path::PathBuf::from(box_state(&name));
+        let state = crate::state::boxes::of_box(&crate::config::skein_home(), name.as_str());
         std::fs::create_dir_all(&state).unwrap();
         std::fs::write(
             state.join("limits.state"),
@@ -2259,7 +2144,7 @@ mod tests {
         let home = tempdir();
         std::env::set_var("SKEIN_HOME", home.as_ref() as &std::path::Path);
         std::fs::write(
-            home.join("config.json"),
+            crate::state::home::config(&home),
             serde_json::json!({ "fleet_sandbox": "skein-fleet" }).to_string(),
         )
         .unwrap();
@@ -2311,8 +2196,6 @@ mod tests {
         let _g = env_lock();
         let home = tempdir();
         std::env::set_var("SKEIN_HOME", home.as_ref() as &std::path::Path);
-        // sbx answers, and has no sandbox by that name: the "box does not exist" branch.
-        std::env::set_var("SKEIN_LS_CMD", "echo '[]'");
 
         let bare = absent_box_reason("web-main").expect("an unplaced box has a reason");
         assert!(
@@ -2335,7 +2218,6 @@ mod tests {
         forget_start_failure("web-main");
         assert_eq!(last_start_failure("web-main"), None);
 
-        std::env::remove_var("SKEIN_LS_CMD");
         std::env::remove_var("SKEIN_HOME");
     }
 
@@ -2871,12 +2753,14 @@ mod tests {
         assert!(
             script.contains(&format!(
                 "'{}'",
-                box_state(&crate::util::Name::new("web-main").unwrap())
+                crate::state::boxes::of_box(&crate::config::skein_home(), "web-main").display()
             )),
             "the box must be told where its durable state lives: {script}"
         );
         assert!(
-            !box_state(&crate::util::Name::new("web-main").unwrap())
+            !crate::state::boxes::of_box(&crate::config::skein_home(), "web-main")
+                .display()
+                .to_string()
                 .starts_with(&format!("{root}/")),
             "box state on VM-local disk would defeat the entire point"
         );
@@ -2949,192 +2833,6 @@ mod tests {
         assert_eq!(
             box_exposure(&crate::util::Name::new("adrift-main").unwrap()).spelled(),
             "workshop"
-        );
-    }
-
-    /// Every `timeout <n>` and `-lt <n>` in the provisioning script, summed.
-    ///
-    /// Bounds are written two ways and both have to be readable here. `timeout 120 sudo apt-get …`
-    /// states its number; `timeout "$sync_budget" bash …` names one, because the same number is
-    /// handed to the script it bounds and a second literal would be a second place to update. So the
-    /// plain `name=<n>` assignments are resolved first, and a bound this cannot read is an ERROR
-    /// rather than a zero — a silently unread bound is a bound that is not checked, which is the
-    /// whole failure this test exists to end.
-    ///
-    /// **The shared package install is read the way it runs** (src/package-install.sh, carried here
-    /// between marker lines). `_skein_bounded <n> …` is `timeout <n> …` where the image has it, so it
-    /// is counted as one. Its own body is `timeout "$@"`, whose bound is whatever each call passes,
-    /// so that body is not read again. And a function this script defines and never calls bounds
-    /// nothing it does: the kit carries `skein_npm_install` for the byte-for-byte copy and runs no
-    /// npm, and counting that would fail a budget on work that never happens. Any other body is
-    /// read line by line like the rest.
-    fn bounds_in(script: &str) -> Result<u64, String> {
-        let mut known: std::collections::HashMap<&str, u64> = std::collections::HashMap::new();
-        for line in script.lines() {
-            let trimmed = line.trim();
-            if trimmed.starts_with('#') {
-                continue;
-            }
-            if let Some((name, value)) = trimmed.split_once('=') {
-                let named =
-                    !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-                if named {
-                    if let Ok(n) = value.trim().parse::<u64>() {
-                        known.insert(name, n);
-                    }
-                }
-            }
-        }
-        let mut allows = 0u64;
-        let mut skipping = false;
-        for line in script.lines() {
-            if line.trim().starts_with('#') {
-                continue;
-            }
-            if skipping {
-                skipping = line != "}";
-                continue;
-            }
-            if let Some(function) = line.strip_suffix("() {") {
-                let named = !function.is_empty()
-                    && function
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || c == '_');
-                let called = || {
-                    script.lines().any(|other| {
-                        !other.trim().starts_with('#')
-                            && other != line
-                            && other.split_whitespace().any(|word| word == function)
-                    })
-                };
-                if named && (function == "_skein_bounded" || !called()) {
-                    skipping = true;
-                    continue;
-                }
-            }
-            let mut words = line.split_whitespace().peekable();
-            let mut before: Option<&str> = None;
-            while let Some(word) = words.next() {
-                let previous = before;
-                before = Some(word);
-                if word != "timeout" && word != "_skein_bounded" {
-                    continue;
-                }
-                // `command -v timeout` asks whether the tool exists and bounds nothing. That is the
-                // ONLY exemption, and it is spelled as narrowly as it is on purpose: the first
-                // version of this test allowed any word that did not look like command position,
-                // and quietly dropped `SKEIN_SYNC_BUDGET=$((sync_budget - 30)) timeout …` because
-                // the arithmetic tokenised badly. A guard against unread bounds that skips the ones
-                // it cannot parse is the bug wearing the fix's clothes. Everything else reaches the
-                // error below.
-                if previous == Some("-v") {
-                    continue;
-                }
-                // `timeout -k <n> <bound>`: the kill-after is time the script may ALSO spend —
-                // SIGTERM at `<bound>`, SIGKILL `<n>` later — so it is added rather than skipped.
-                // Skipping it would be the same bug the exemption above is written against: a
-                // guard against unread bounds that quietly drops the ones it cannot parse.
-                if words.peek().copied() == Some("-k") {
-                    words.next();
-                    let Some(after) = words.next() else { continue };
-                    match after.trim_matches('"').parse::<u64>() {
-                        Ok(n) => allows += n,
-                        Err(_) => {
-                            return Err(format!(
-                                "`timeout -k {after}` — this test cannot read that kill-after, so \
-                                 the total below is short by however long it is.\n  {}",
-                                line.trim()
-                            ))
-                        }
-                    }
-                }
-                let Some(raw) = words.peek().copied() else {
-                    continue;
-                };
-                let bare = raw
-                    .trim_matches('"')
-                    .trim_start_matches('$')
-                    .trim_matches(|c| c == '{' || c == '}');
-                if let Ok(n) = bare.parse::<u64>() {
-                    allows += n;
-                } else if let Some(n) = known.get(bare) {
-                    allows += n;
-                } else {
-                    return Err(format!(
-                        "`timeout {raw}` — this test cannot read that bound, so it is not counted \
-                         and the total below is short by however long it is. Write the number, or \
-                         set it as `name=<seconds>` in this script.\n  {}",
-                        line.trim()
-                    ));
-                }
-            }
-            // `while apt_busy && [ "$waited" -lt 240 ]` — the wait before it tries at all.
-            if line.contains("waited") {
-                if let Some((_, rest)) = line.split_once("-lt ") {
-                    if let Some(n) = rest
-                        .split_whitespace()
-                        .next()
-                        .and_then(|n| n.parse::<u64>().ok())
-                    {
-                        allows += n;
-                    }
-                }
-            }
-        }
-        Ok(allows)
-    }
-
-    /// The provisioning deadline outlasts everything the provisioning script allows itself.
-    ///
-    /// **Read out of the script, not restated here.** A deadline shorter than the callee's own
-    /// budget turns its answer into silence, and that is not hypothetical: the caller allowed 300s
-    /// while `skein-startup.sh` allows itself 600 — 240 waiting for the agent image's background
-    /// `apt` rather than racing it, then 120 to install, 120 to update, 120 to install again. A box
-    /// that started while apt was busy waited four minutes BY DESIGN, was killed at five, and the
-    /// start failed. It reads as a hung restart on a fleet where everything is working.
-    ///
-    /// Summing every bound is deliberately conservative — some are alternatives on one path — and
-    /// conservative is the right direction: being generous costs a start that takes longer to fail,
-    /// being tight costs this bug.
-    #[test]
-    fn the_provisioning_budget_outlasts_the_script() {
-        let allows = bounds_in(KIT_STARTUP_SH).unwrap_or_else(|why| panic!("{why}"));
-        assert!(
-            allows > 0,
-            "no bounded waits found in the provisioning script, so this test checks nothing — the \
-             shapes it reads (`timeout <n>` and `-lt <n>`) must have changed"
-        );
-        assert!(
-            PROVISION_BUDGET.as_secs() > allows,
-            "provisioning is given {}s and the script allows itself {allows}s. The shorter deadline \
-             wins, so the script is killed part-way through work it was told it had time for, and \
-             the start fails on a fleet where nothing is wrong.",
-            PROVISION_BUDGET.as_secs()
-        );
-    }
-
-    /// The three deadlines a box start depends on are in the one order that works.
-    ///
-    /// A start runs three clocks, and any pair inverted kills a start that was going to succeed:
-    ///
-    ///   the script's own bounds  <  the provisioning deadline  <  the agent launch's setup wait
-    ///
-    /// Both inversions have happened. `PROVISION_BUDGET` was 300s against a script allowing 600, and
-    /// `INITIAL_SETUP_WAIT` was 600s against a budget of 900 — and the second is worse than it looks,
-    /// because that wait OPENS FIRST: `start_box_inner` starts the session, reads the anchor, records
-    /// the placement, and provisions last, so the setup wait is already running down before
-    /// provisioning begins. Equal is not good enough; each has to outlast the one inside it.
-    #[test]
-    fn each_deadline_a_start_depends_on_outlasts_the_one_inside_it() {
-        let script = bounds_in(KIT_STARTUP_SH).unwrap_or_else(|why| panic!("{why}"));
-        let provisioning = PROVISION_BUDGET.as_secs();
-        let setup_wait = setup_wait_secs();
-        assert!(
-            script < provisioning && provisioning < setup_wait,
-            "the script allows itself {script}s, provisioning is given {provisioning}s, and the \
-             agent launch waits {setup_wait}s for the marker provisioning writes. They have to \
-             increase in that order — the innermost clock is the one doing the work, and whichever \
-             of the outer two fires first turns its answer into a failure on a healthy fleet."
         );
     }
 
@@ -3211,7 +2909,7 @@ mod tests {
     ///
     /// A box's /tmp is `$root/tmp` on disk and a restart keeps it, so both markers of the previous
     /// start are still there when the next start's setup wait opens — and that wait opens BEFORE
-    /// provisioning runs (see `each_deadline_a_start_depends_on_outlasts_the_one_inside_it`).
+    /// provisioning runs (`tools/provision-budget-check.py` holds the order).
     /// Observed live as the bare-name failure this drives: a box whose provisioning timed out came
     /// up "working", its wait satisfied by the ready marker of the start before.
     ///
@@ -3364,8 +3062,8 @@ mod tests {
 
     /// The repairs that asked `sbx ls` about the host stop skipping themselves inside (SKEIN-469).
     ///
-    /// `sbx::fleet_boxes` answers `None` in-fleet on purpose — `sbx ls` is a question about the
-    /// HOST's machine, which nothing in here can reach. Five callers read that `None` as "I could
+    /// The `sbx ls` listing answered `None` in-fleet on purpose — it is a question about the HOST's
+    /// machine, which nothing in here can reach — and it is gone now (SKEIN-1513). Five callers read that `None` as "I could
     /// not see the fleet" and declined to act, which is the right reflex for a wedged daemon and
     /// exactly wrong for a deployment where the answer is knowable without asking: **this process is
     /// running inside the sandbox it is asking about.**
@@ -3384,8 +3082,6 @@ mod tests {
         let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         std::env::set_var("SKEIN_HOME", home.as_ref() as &std::path::Path);
-        // An `sbx ls` that answers nothing, so anything still consulting it cannot pass by luck.
-        std::env::set_var("SKEIN_LS_CMD", "exit 1");
 
         let mine = fleet_sandbox();
         assert!(
@@ -3413,7 +3109,6 @@ mod tests {
         // protected is now the answer for every name but this fleet's, which the second assertion
         // above holds shut.
 
-        std::env::remove_var("SKEIN_LS_CMD");
         std::env::remove_var("SKEIN_HOME");
     }
 
@@ -3829,7 +3524,11 @@ mod tests {
         // Past the fleet step, which fetches Claude Code on a fleet with none (SKEIN-1382).
         crate::testutil::plant_claude_rollout();
         // The rule is set from another box of the repo, the way the cockpit sets one.
-        std::fs::create_dir_all(box_state(&crate::util::Name::new("thing-a").unwrap())).unwrap();
+        std::fs::create_dir_all(crate::state::boxes::of_box(
+            &crate::config::skein_home(),
+            "thing-a",
+        ))
+        .unwrap();
         crate::box_rules::change_box_rules(
             &crate::util::Name::new("thing-a").unwrap(),
             &crate::box_rules::Change {
@@ -3966,94 +3665,6 @@ mod tests {
             "{said}"
         );
         assert!(!said.contains("sbx create"), "{said}");
-        drop(pins);
-    }
-
-    /// **Start records the fixes came too late for are carried away, and a create that failed
-    /// since is not** (SKEIN-1919). What the owner's `starts/` held: `--help.err`, from before a
-    /// box name could not begin with `-`; reasons for boxes destroyed before a destroy cleared
-    /// them; and a reason on a placed, running box that a relaunch never forgot (SKEIN-1916).
-    ///
-    /// What would make it fail, row by row: not removing names that are no box name (`--help`);
-    /// not judging a record by the cut (the old departed one stays, or the fresh create goes);
-    /// counting a placed box as departed (the newer failure of `live-failed` goes); not removing a
-    /// reason older than the box's placement (`live-answered` stays).
-    #[test]
-    fn records_from_before_the_fixes_are_swept_and_a_fresh_failed_create_is_kept() {
-        let _g = env_lock();
-        let home = tempdir();
-        let mut pins = env_pins();
-        pins.set("SKEIN_HOME", &home)
-            .set("SKEIN_FLEET_ROOT", home.join("fleet"));
-        std::fs::write(
-            home.join("config.json"),
-            serde_json::json!({ "fleet_sandbox": "skein-fleet" }).to_string(),
-        )
-        .unwrap();
-        let starts = crate::state::starts::dir(&home);
-        std::fs::create_dir_all(&starts).unwrap();
-        let age = |file: &str, at: std::time::SystemTime| {
-            std::fs::File::options()
-                .write(true)
-                .open(starts.join(file))
-                .unwrap()
-                .set_modified(at)
-                .unwrap();
-        };
-        let cut: std::time::SystemTime =
-            chrono::DateTime::parse_from_rfc3339(DESTROY_FORGETS_STARTS_SINCE)
-                .unwrap()
-                .into();
-        let day = std::time::Duration::from_secs(86_400);
-
-        std::fs::write(
-            starts.join("--help.err"),
-            "no registered repo for box --help",
-        )
-        .unwrap();
-        remember_start_failure("departed", "fleet agent: command exited -15");
-        remember_failed_step("departed", StartStep::Provision);
-        age("departed.err", cut - 100 * day);
-        age("departed.step", cut - 100 * day);
-        remember_start_failure(
-            "fresh-create",
-            "clone: fatal: Remote branch feat/x not found",
-        );
-        for name in ["live-answered", "live-failed"] {
-            record_place(
-                name,
-                &crate::place::PlaceRecord {
-                    sandbox: "skein-fleet".into(),
-                    ns_pid: 1,
-                    generation: "test-boot".into(),
-                    ns_start: 1,
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-        }
-        let placed = crate::place::place_recorded_at("live-answered").unwrap();
-        remember_start_failure("live-answered", "env exited non-zero");
-        age("live-answered.err", placed - 50 * day);
-        remember_start_failure("live-failed", "env exited non-zero");
-        age("live-failed.err", placed + day);
-
-        let said = sweep_stale_start_records();
-        let mut left: Vec<String> = std::fs::read_dir(&starts)
-            .unwrap()
-            .flatten()
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            .collect();
-        left.sort();
-        assert_eq!(
-            left,
-            ["fresh-create.err", "live-failed.err"],
-            "the sweep said:\n{}",
-            said.join("\n")
-        );
-        assert_eq!(said.len(), 3, "one line per name swept: {said:?}");
-        // Once: a second run finds nothing to say.
-        assert_eq!(sweep_stale_start_records(), Vec::<String>::new());
         drop(pins);
     }
 }

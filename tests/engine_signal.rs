@@ -65,9 +65,7 @@ fn fleet_with_the_box(root: &Scratch, pins: &mut common::EnvPins) -> std::path::
     let status = root.join("status");
     fs::create_dir_all(&status).unwrap();
     pins.set("SKEIN_HOME", root.join("skein"))
-        .set("SKEIN_FLEET_ROOT", root.join("boxes"))
-        .unset("SANDBOX_VM_ID")
-        .unset("SKEIN_SELF");
+        .set("SKEIN_FLEET_ROOT", root.join("boxes"));
     // The box's repo, whose store is `root`: where its registry row and `status/` are read from.
     // What the box reports is in its own reports under the fleet root (SKEIN-1896).
     common::register_store(root, &["thing"]);
@@ -1312,8 +1310,7 @@ fn the_trust_and_login_prompts_are_failed_checks_without_a_screen() {
         .set(disk, figures)
         // And the cgroup tree where nothing is: the report reads the fleet's resources, whose
         // script names it, and `util::cgroup_root` refuses an unpinned test (SKEIN-1840).
-        .set("SKEIN_TEST_CGROUP_ROOT", common::NO_CGROUP)
-        .unset("SKEIN_LS_CMD");
+        .set("SKEIN_TEST_CGROUP_ROOT", common::NO_CGROUP);
     let _crossing = skein::place::seam::doing_nothing();
     // The box's repo, so its boot record and its mod's signal are read from this store.
     let store = root.join("store");

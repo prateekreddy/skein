@@ -907,7 +907,10 @@ mod tests {
         // existed**, and not because it did not need one: `a_repo_switched_off_...` above set the
         // variable and never put it back, so a suite run answered this test out of another's
         // fixture and `alone-check` was the only thing that could see it (SKEIN-696).
-        env.set("SKEIN_FLEET_ROOT", home.join("boxes"));
+        env.set(
+            "SKEIN_FLEET_ROOT",
+            crate::testutil::fleet_root_beside(&home),
+        );
 
         let checkout = tempdir();
         origin_repo(&checkout);
@@ -1021,7 +1024,7 @@ mod tests {
                 "proj has nothing to mirror from: its record in {} has no address. Put the \
                  repository's address back as its `source` there, and the next box start makes \
                  the mirror from it",
-                home.join("repos.json").display()
+                crate::state::home::repos(&home).display()
             )
         );
 

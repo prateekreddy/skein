@@ -117,13 +117,13 @@ pub const CLEAN_SIBLINGS_FRESH: Duration = Duration::from_secs(180);
 
 /// Where the file lives for one box, given that box's state directory.
 pub fn signal_path(state: &Path) -> PathBuf {
-    state.join("signals").join("resources.json")
+    crate::state::boxes::signal_in(state)
 }
 
 /// Where one box's own spend lives, beside [`signal_path`] in the same read-only directory
 /// (SKEIN-1384).
 pub fn usage_path(state: &Path) -> PathBuf {
-    signal_path(state).with_file_name("usage.json")
+    crate::state::boxes::usage_in(state)
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -2359,8 +2359,8 @@ type MeasureAsks = Vec<(String, DateTime<Utc>)>;
 /// box still gets its disk figures; its cgroup is gone, so its memory and process bands stay where
 /// they were until it runs again.
 pub fn write_every_box() -> Result<usize, String> {
-    let root = crate::fleet::box_state_root();
-    let entries = std::fs::read_dir(&root).map_err(|e| format!("{root}: {e}"))?;
+    let root = crate::state::boxes::root(&crate::config::skein_home());
+    let entries = std::fs::read_dir(&root).map_err(|e| format!("{}: {e}", root.display()))?;
     let boxes: Vec<(Name, PathBuf, Option<Signals>)> = entries
         .flatten()
         .filter_map(|entry| {
@@ -2508,8 +2508,8 @@ pub fn write_every_box() -> Result<usize, String> {
 /// is [`crate::usage::box_spend`] for that box alone, zeros for a box with no turn in the reading,
 /// so no box is told another's figure.
 pub fn write_box_spend(report: &crate::usage::UsageReport) -> Result<usize, String> {
-    let root = crate::fleet::box_state_root();
-    let entries = std::fs::read_dir(&root).map_err(|e| format!("{root}: {e}"))?;
+    let root = crate::state::boxes::root(&crate::config::skein_home());
+    let entries = std::fs::read_dir(&root).map_err(|e| format!("{}: {e}", root.display()))?;
     let mut written = 0;
     let mut failed = Vec::new();
     for entry in entries.flatten() {
@@ -5489,7 +5489,7 @@ mod tests {
         pins.set("SKEIN_FLEET_ROOT", dir.join("fleet"));
         let ts = format!("{}T00:00:01Z", Utc::now().format("%Y-%m-%d"));
         let put = |rel: &str, body: String| {
-            let p = home.join("boxes").join(rel);
+            let p = crate::state::boxes::of_box(&home, rel);
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             std::fs::write(p, body).unwrap();
         };
@@ -5505,15 +5505,13 @@ mod tests {
             "beta/claude-projects/-w/s2.jsonl",
             turn_line("m3", &ts, 10_000, 0),
         );
-        std::fs::create_dir_all(home.join("boxes/gamma")).unwrap();
+        std::fs::create_dir_all(crate::state::boxes::of_box(&home, "gamma")).unwrap();
         let report = crate::usage::refresh().expect("the fixture fleet reads");
         (pins, report)
     }
 
     fn spend_of(name: &str) -> crate::usage::BoxSpend {
-        let state = PathBuf::from(crate::fleet::box_state(
-            &crate::util::Name::new(name).unwrap(),
-        ));
+        let state = crate::state::boxes::of_box(&crate::config::skein_home(), name);
         let body = std::fs::read_to_string(usage_path(&state)).expect("a box's spend was written");
         serde_json::from_str(&body).unwrap()
     }
@@ -5605,7 +5603,7 @@ mod tests {
         };
         assert!(crate::usage::price_of("claude-sonnet-5-6", false).is_none());
         let put = |rel: &str, body: String| {
-            let p = home.join("boxes").join(rel);
+            let p = crate::state::boxes::of_box(&home, rel);
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             std::fs::write(p, body).unwrap();
         };

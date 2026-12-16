@@ -101,7 +101,7 @@ struct Refs {
 
 /// Beside skein's other state on the host. Nothing in a box can read or write it.
 pub fn refs_path() -> PathBuf {
-    crate::config::skein_home().join("queue-refs.json")
+    crate::state::home::queue_refs(&crate::config::skein_home())
 }
 
 /// What one row is, for finding its ref: its kind as the queue spells its source (`question`,

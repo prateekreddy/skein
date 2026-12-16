@@ -362,7 +362,7 @@ fn asked_of_you(ask: &Ask) -> String {
 /// It is a *recorded* fact about what skein has already said, in [`crate::stream`]'s sense: nothing
 /// reconciles against it and losing it costs one repeated warning, not a wrong fleet.
 fn said_path() -> PathBuf {
-    crate::config::skein_home().join("disk-announced.json")
+    crate::state::home::disk_announced(&crate::config::skein_home())
 }
 
 /// What skein last said. **An unreadable record reads as "never said"**, and that is the safe
@@ -664,7 +664,7 @@ mod tests {
     /// could not fail: it passed with [`compose`] ignoring its [`Ask`] entirely, which is the one
     /// implementation it exists to reject.
     fn inbox(home: &std::path::Path, name: &str) -> Vec<String> {
-        let dir = home.join("boxes").join(name).join("inbox");
+        let dir = crate::state::boxes::inbox(home, name);
         let mut files: Vec<_> = match std::fs::read_dir(&dir) {
             Ok(d) => d.flatten().map(|e| e.path()).collect(),
             Err(_) => return Vec::new(),

@@ -652,7 +652,7 @@ mod tests {
         // library's, for the reason its doc gives, and a third copy is how copies drift.
         let mut env = super::env_pins();
         env.set("SKEIN_HOME", &home);
-        let file = home.join("boxes/probe-a/tracking");
+        let file = skein::state::boxes::tracking(&home, "probe-a");
 
         let post = |connection: &str| {
             let r = TrackingReq {
@@ -687,7 +687,7 @@ mod tests {
         // ones that exist (SKEIN-1134). Measured against a configured one that IS saved, so the
         // refusal cannot be passing because nothing is ever saved.
         std::fs::write(
-            home.join("connections.json"),
+            skein::state::home::connections(&home),
             br#"[{"id":"plane","label":"plane","gateway_url":"https://plane.example"}]"#,
         )
         .unwrap();
@@ -822,14 +822,13 @@ mod tests {
         let mut env = super::env_pins();
         env.set("SKEIN_HOME", home.join("home"))
             .set("SKEIN_FLEET_ROOT", home.join("fleet"))
-            .set("SKEIN_LS_CMD", "printf '[]'")
             .set("SKEIN_WARDEN", "127.0.0.1:1")
             .set("HOME", home.join("person"))
             .set("GIT_CONFIG_GLOBAL", &gitconfig)
             .set("GIT_CONFIG_SYSTEM", "/dev/null")
             .set("GIT_CONFIG_NOSYSTEM", "1");
         let name = skein::util::Name::new("web-main").unwrap();
-        let own = std::path::PathBuf::from(skein::fleet::box_state(&name));
+        let own = skein::state::boxes::of_box(&skein::config::skein_home(), name.as_str());
         std::fs::create_dir_all(&own).unwrap();
         std::fs::write(own.join("disk"), "999g\n").unwrap();
         std::fs::write(own.join("privileged"), "1\n").unwrap();
@@ -878,7 +877,6 @@ mod tests {
         let mut env = super::env_pins();
         env.set("SKEIN_HOME", home.join("home"))
             .set("SKEIN_FLEET_ROOT", home.join("fleet"))
-            .set("SKEIN_LS_CMD", "printf '[]'")
             // Where nothing listens, so a route that got past its mint could not report anywhere.
             .set("SKEIN_WARDEN", "127.0.0.1:1");
         // A box beside the climb's target, with a setting of each kind, so a stray write has

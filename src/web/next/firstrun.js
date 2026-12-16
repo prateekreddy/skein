@@ -172,14 +172,8 @@ function frBody(step, walk) {
 function frChecks() {
   const h = FR.health;
   if (!h) return `<span class="dim">Asking skein…</span>`;
-  const line = (ok, text) => `<span class="frcheck"><span class="${ok ? "ok" : "no"}">${ok ? "✓" : "○"}</span> ${esc(text)}</span>`;
-  const sbx = h.sbx || {};
-  const rows = [
-    line(sbx.level === "satisfied", sbx.level === "satisfied" ? "The sandbox answers" : `The sandbox: ${sbx.detail || "not answering"}`),
-  ];
   // Information, never a step and never a question (docs/decisions/warden-audits-and-observes.md).
-  if (h.warden && h.warden.detail) rows.push(`<span class="frcheck frinfo"><span>·</span> Host warden, optional: ${esc(h.warden.detail)}</span>`);
-  return rows.join("");
+  return h.warden && h.warden.detail ? `<span class="frcheck frinfo"><span>·</span> Host warden, optional: ${esc(h.warden.detail)}</span>` : "";
 }
 function drawFirstRun() {
   if (!frEl) return;
@@ -187,7 +181,7 @@ function drawFirstRun() {
   const rows = walk.steps.map(s => `<div class="frstep ${s.state}" data-step="${s.key}">`
     + `<div class="frline"><span class="frn">${s.state === "done" ? "✓" : s.n}</span><span class="frt">${esc(s.title)}</span><span class="frnote">${esc(s.note)}</span></div>`
     + (s.state === "now" ? `<div class="frbody">${frBody(s, walk)}</div>` : "") + `</div>`).join("");
-  const box = NX.boxes.find(b => !b.foreign);
+  const box = NX.boxes[0];
   const html = `<div class="phead"><h1>Set up skein</h1><span class="dim" id="frhead">${esc(walk.head)}</span></div>`
     + (FR.error ? `<div class="frsaid bad">${esc(FR.error)}</div>` : "")
     + `<div class="frpage"><div class="frmain">${rows}`

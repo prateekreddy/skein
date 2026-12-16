@@ -27,6 +27,8 @@
 //   health report's own words".
 // - the filter field's typing thrown away: "one identity is open at a time, and the filter narrows
 //   the list".
+// - `drawIds` keeping the caret and not the selection: the same check, "a redraw lost what was
+//   selected, and the filter is left at \"k\"".
 // - `idnTicks` without its page slice: "a token's repos are searched and shown a page at a time".
 // - `idsTick` sending the token field too: "a tick sends the id, the label and the repos, and no token".
 // - `idnTickBody` letting the last tick through: "the last tick is refused in words and nothing is sent".
@@ -116,8 +118,6 @@ const { log } = await startServer({
   env: {
     SKEIN_HOME: home,
     SKEIN_FLEET_ROOT: fleet,
-    SKEIN_LS_CMD: "echo []",
-    SKEIN_SELF: "",
   },
 });
 
@@ -336,7 +336,13 @@ await check("one identity is open at a time, and the filter narrows the list", a
   await page.locator("#idsfilter").fill("wk");
   if (!(await until(async () => (await page.locator("#identities .idrow").count()) === 1))) throw new Error("the filter did not narrow the list");
   if (!(await names("#identities .idrow"))[0].includes("work")) throw new Error("the filter kept the wrong identity");
-  await page.locator("#idsfilter").fill("");
+  // Cleared as Playwright's `fill("")` does it, a selection and then a Delete, with a redraw in
+  // between, as a GitHub answer arriving at that moment makes one. Keeping only the caret collapsed
+  // the selection, the Delete took the "w", and every later check that needed another identity
+  // failed on a list filtered to "k".
+  await page.evaluate(() => { const f = document.getElementById("idsfilter"); f.focus(); f.select(); drawIds(); });
+  await page.keyboard.press("Delete");
+  if (!(await until(async () => (await page.locator("#identities .idrow").count()) === 3))) throw new Error(`a redraw lost what was selected, and the filter is left at ${JSON.stringify(await page.locator("#idsfilter").inputValue())}`);
   await page.locator('#identities [data-identity="work"]').click();
   await until(async () => (await page.locator('#identities .idcred').count()) === 2);
 });

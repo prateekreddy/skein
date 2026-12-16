@@ -319,7 +319,6 @@ fn every_word_the_hooks_write_reads_on_the_board_as_it_did() {
             turn: word.into(),
             live: Live::Running,
             last_seen_secs: None,
-            self_box: false,
             starting: false,
             start_failure: None,
             failed_after_up: false,

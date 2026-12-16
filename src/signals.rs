@@ -1143,7 +1143,6 @@ mod tests {
                 turn: word.into(),
                 live: Live::Running,
                 last_seen_secs: None,
-                self_box: false,
                 starting: false,
                 start_failure: None,
                 failed_after_up: false,

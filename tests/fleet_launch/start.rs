@@ -127,10 +127,7 @@ fn start_box_leaves_a_box_that_is_actually_usable() {
         ),
     )
     .unwrap();
-    pins.set("HOME", &sandbox_home)
-        // The fleet sandbox already exists, so `ensure_fleet` goes straight to substrate +
-        // launcher.
-        .set("SKEIN_LS_CMD", format!("echo '[{{\"name\":\"{FLEET}\"}}]'"));
+    pins.set("HOME", &sandbox_home);
 
     let store = root.join("store");
     fs::create_dir_all(&store).unwrap();
@@ -273,7 +270,7 @@ fn start_box_leaves_a_box_that_is_actually_usable() {
     // Asked from INSIDE the box, because that is what `sync-install.sh` reads: the sandbox's
     // `~/.local` is the overlay's lower layer, so the stamps planted above would show through if
     // the private bind were missing, as well as if the launcher copied them. What fails it: putting
-    // `.local/state` back in `seed_paths`, or dropping the bind of the box's own `~/.local/state`.
+    // `.local/state` back in `fleet::boxstart::SEED_PATHS`, or dropping the bind of the box's own `~/.local/state`.
     // The credential assertion further down is the presence half: the seed loop did run for this
     // box, it just no longer carries the state.
     for stamp in &seeded_stamps {
@@ -363,7 +360,7 @@ fn start_box_leaves_a_box_that_is_actually_usable() {
     // ---- and the login is ALL it gets of the sandbox's Claude Code home (SKEIN-1235) ----
     // The sandbox's home is the privileged box's, and a new box's `~/.claude` and `~/.claude.json`
     // hold the login plus what skein writes for every box, and nothing of that box's own. What
-    // fails each assertion: `.claude` back in `seed_paths` fails the walk (history, memory, the
+    // fails each assertion: `.claude` back in `SEED_PATHS` fails the walk (history, memory, the
     // plugin marker, settings, all of it), and so does any one file of it seeded alone;
     // `.claude.json` back in it fails the walk on `userID` and the project entry; dropping the
     // `oauthAccount` step fails the account check; seeding `.claude/.credentials.json` whole
@@ -750,9 +747,6 @@ fn start_box_leaves_a_box_that_is_actually_usable() {
 /// could not start. Nothing else in a run observes that mismatch, which is why the repair belongs to
 /// the restart.
 ///
-/// And it must not cost a VM boot. Starting the cockpit is not a request to run the fleet, so a
-/// sleeping sandbox is asked about (`sbx ls`) rather than asked *of* (`sbx exec`) — the launcher it
-/// carries is repaired by `ensure_box_session` on the path that wakes it instead.
 #[test]
 fn a_server_restart_repairs_a_fleet_that_predates_it() {
     let _env = env_lock();
@@ -794,11 +788,6 @@ fn a_server_restart_repairs_a_fleet_that_predates_it() {
     // not. What replaced the observation is that `sbx ls` is not asked at all from in here.
     //
     // ---- the copy out there becomes this binary's copy ----
-    pins.set(
-        "SKEIN_LS_CMD",
-        format!(r#"echo '[{{"name":"{FLEET}","status":"running"}}]'"#),
-    );
-    await_ls(Some(Liveness::Running));
     heal_fleet().expect("heal a running fleet");
     let now = fs::read_to_string(&launcher).unwrap();
     assert_ne!(
@@ -903,26 +892,6 @@ fn a_server_restart_repairs_a_fleet_that_predates_it() {
          under it is the state nothing else in this suite can observe, and the count that would \
          report it is `node tests/ui/harness/leaks.mjs`, not this suite's own result: {left:#?}"
     );
-}
-
-/// Wait until `fleet_boxes` serves what `sbx ls` is now saying about the fleet sandbox.
-///
-/// Changing what sbx says is not the same as skein seeing it. The answer is gated (1.5s), and once
-/// it ages out the *first* caller is handed the remembered one while the refresh runs behind — that
-/// is deliberate, so a wedged daemon makes the cockpit stale instead of making it stop, and it is
-/// exactly why a test cannot assume its next call reflects the change it just made. Bounded, so a
-/// gate that never comes round fails the assertion it was called for rather than hanging the suite.
-fn await_ls(want: Option<Liveness>) {
-    for _ in 0..60 {
-        if fleet_boxes()
-            .unwrap_or_default()
-            .iter()
-            .any(|b| b.name == FLEET && b.live == want)
-        {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
 }
 
 /// The start a box is on, as its launcher wrote it: `<root>/tmp/skein-start-id`, the id the kit

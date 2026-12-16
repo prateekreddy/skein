@@ -235,6 +235,9 @@ jobs:
       # bootstrap.sh and the kit carry src/package-install.sh byte for byte, and nothing else under
       # src/ installs a package another way: a copy edited by hand or a sixth copy (SKEIN-1198).
       - run: tools/gates.sh run package-install-check
+      # The kit's own bounds, read from the script, stay under PROVISION_BUDGET, and that under the
+      # agent launch's setup wait: a new `timeout` in the kit is a line nobody has written yet.
+      - run: tools/gates.sh run provision-budget-check
       # The four secrets rules of SKEIN-516: one writer for a 0600 credential, nothing on argv,
       # every header built from a `Secret`, a credential file under `private/`, and every test
       # credential visibly not one. The allow-lists, with their reasons, are in the tool.

@@ -83,7 +83,8 @@ const NEVER_OFFERED: &[&str] = &[".cache/ms-playwright"];
 /// `target` is two levels down (`tree/target`), a worktree's under the box's `/var/tmp` three.
 const BUILD_DEPTH: usize = 5;
 
-/// Where a box installs a tool for itself (the box guide: "for example in `~/opt/node-22.11.0`").
+/// `~/opt`, the conventional place for a tool installed by hand, such as `~/opt/node-22.11.0`; the
+/// box guide once named it as the place to put one, and now names the repo's tools area instead.
 /// Nothing under it is offered: a hand-installed Node's `lib/node_modules` is the tool, not a
 /// build's output, and removing it broke the box's local CI with exit 127.
 const INSTALLED_TOOLS: &str = "opt";

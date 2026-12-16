@@ -35,8 +35,8 @@ pub const KIND: &str = "disk";
 pub const MAX_WHY: usize = 300;
 
 /// Where the owner's answer to one ask is kept, in the box's declared state on the host:
-/// `disk-ask.<id>`. Before slice 6 one record, `disk-ask`, held the latest answer alone; it is
-/// still read for the ask it names.
+/// `disk-ask.<id>`. A single `disk-ask` record, holding one latest answer, is read too, for the ask
+/// it names.
 const DECISION_FLAG: &str = "disk-ask";
 
 /// One box's ask, as the cockpit is shown it.
@@ -356,8 +356,8 @@ pub fn settled(box_name: &str, env: &crate::outbox::Envelope) -> Option<String> 
 
 /// The answer this box's inbox should hold for each disk ask skein copied from it, each with when
 /// (SKEIN-1517): `approved` or `denied` from the owner's record, `withdrawn` or `superseded` once the
-/// box ended it, `received` until then. An answer recorded before slice 6, for an ask that was
-/// never in the outbox, is kept too. `crate::inbox` keeps the inbox equal to this.
+/// box ended it, `received` until then. An answer recorded for an ask that never came through the
+/// outbox is kept too. `crate::inbox` keeps the inbox equal to this.
 pub fn recorded_answers(box_name: &Name) -> Vec<(crate::mailbox::Answers, String)> {
     let name = box_name.as_str();
     let mut out = Vec::new();
@@ -597,12 +597,12 @@ fn decide_locked(name: &Name, rendered: &Ask, approve: bool) -> Result<Ask, Stri
 ///
 /// An ask waits for the owner's press. When the owner gives the box more in its settings instead,
 /// or raises the fleet's default, the ask is met but nothing answers it: its row leaves the Inbox
-/// ([`open_above`]), so no press can come, and the host's record goes on saying `waiting`. Before
-/// this pass that word hid three things: the box's inbox said `received` for ever, the envelope
-/// never settled so its outbox kept it, and if the allowance went down again the old ask came
-/// back to the owner as if new. This records the ask `covered`, once, under the same locks and
-/// the same exclusive create as the owner's press ([`decide`]), so of a press and this pass the
-/// first wins, and tells the box. One line for each ask it closed.
+/// ([`open_above`]), so no press can come, and the host's record would go on saying `waiting`. Left
+/// so, that word would hide three things: the box's inbox would say `received` for ever, the
+/// envelope would never settle so its outbox would keep it, and if the allowance went down again
+/// the old ask would come back to the owner as if new. This records the ask `covered`, once, under
+/// the same locks and the same exclusive create as the owner's press ([`decide`]), so of a press
+/// and this pass the first wins, and tells the box. One line for each ask it closed.
 pub fn settle_covered(sandbox: &str) -> Result<Vec<String>, String> {
     let mut closed = Vec::new();
     let mut failed = Vec::new();
@@ -767,7 +767,7 @@ mod tests {
         env.set("SKEIN_HOME", &home);
         env.set("SKEIN_FLEET_ROOT", &fleet);
         std::fs::write(
-            home.join("config.json"),
+            crate::state::home::config(&home),
             r#"{"fleet_sandbox":"skein-fleet"}"#,
         )
         .unwrap();

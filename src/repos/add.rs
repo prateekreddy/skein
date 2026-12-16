@@ -238,9 +238,9 @@ fn add_repo_with_token_with(
     let mirror = ensure_mirror_at_add(&repo, offered, true, git_env)?;
     drop(given);
     // A mirror kept from before (a repo removed and added again keeps its files) still fetches from
-    // whatever it was pointed at, and for a repo registered by an SSH address that is an address
-    // nothing fetches any more. `id_collision` has already said it is this same repository, so it
-    // is pointed at what was typed (SKEIN-1671). A mirror this add just cloned already is.
+    // whatever it was pointed at, which may be the same repository spelled another way.
+    // `id_collision` has already said it is this same repository, so it is pointed at what was
+    // typed (SKEIN-1671). A mirror this add just cloned already is.
     if origin_as_configured(&mirror).as_deref() != Some(source.trim()) {
         let mut set = Command::new("git");
         set.arg("-C")
@@ -372,16 +372,7 @@ fn id_collision(repos: &[Repo], id: &str, source: &str) -> Option<String> {
              one; the add dialog names a repo after its address and cannot."
         ));
     }
-    // An SSH address held from before skein spoke only HTTPS is compared as its https form, so the
-    // add that replaces it — what the `repairs` check asks of the owner — is the same repository.
-    let theirs = repo_origin_url(held)
-        .map(|url| match is_ssh_url(&url) {
-            true => github_https_of_ssh(&url)
-                .or_else(|| ssh_to_https(&url))
-                .unwrap_or(url),
-            false => url,
-        })
-        .filter(|url| registrable_source(url).is_ok())?;
+    let theirs = repo_origin_url(held).filter(|url| registrable_source(url).is_ok())?;
     if same_remote(&theirs, source) {
         return None;
     }
@@ -478,7 +469,7 @@ mod tests {
             ..Repo::default()
         };
         save_repos(std::slice::from_ref(&first)).unwrap();
-        let before = std::fs::read(home.join("repos.json")).unwrap();
+        let before = std::fs::read(crate::state::home::repos(&home)).unwrap();
 
         let second = "https://127.0.0.1:1/owner-b/tools.git";
         let why = add_repo(second, None).expect_err("the id belongs to another repo");
@@ -487,7 +478,7 @@ mod tests {
             "the refusal does not name both repos and a way to choose an id: {why}"
         );
         assert_eq!(
-            std::fs::read(home.join("repos.json")).unwrap(),
+            std::fs::read(crate::state::home::repos(&home)).unwrap(),
             before,
             "the registry changed"
         );
@@ -594,16 +585,6 @@ mod tests {
                 "https://github.com/acme/tools.git",
                 "git@github.com:Acme/Tools.git",
             ),
-            // Held from before skein spoke only HTTPS, and added again by https, which is what the
-            // `repairs` check tells the owner to do (SKEIN-1671).
-            (
-                "git@gitlab.example:acme/tools.git",
-                "https://gitlab.example/acme/tools",
-            ),
-            (
-                "git@github.com:acme/tools.git",
-                "https://github.com/acme/tools.git",
-            ),
         ] {
             assert_eq!(
                 id_collision(&held(was), "tools", now),
@@ -628,11 +609,6 @@ mod tests {
             (
                 "https://gitlab.example/a/tools",
                 "https://gitlab.example/A/tools",
-            ),
-            // An SSH address held is still a repository: another one may not take its id.
-            (
-                "git@gitlab.example:a/tools.git",
-                "https://gitlab.example/b/tools",
             ),
         ] {
             assert!(
@@ -711,39 +687,38 @@ mod tests {
         );
     }
 
-    /// **A repo left on an SSH address off GitHub is moved by adding it again by https, and its kept
+    /// **A repo added again under another spelling of its address is the same repo, and its kept
     /// mirror then fetches from what was typed** (SKEIN-1671).
     ///
-    /// The migration cannot carry such a repo over, and the `repairs` check tells the owner to add
-    /// it again. No network: the mirror is already on disk, so the add clones nothing.
+    /// No network: the mirror is already on disk, so the add clones nothing.
     ///
-    /// What would make this fail: `id_collision` refusing the held SSH address as some other
-    /// repository, or the kept mirror left pointing at the SSH address, which nothing fetches.
+    /// What would make this fail: `id_collision` refusing the held address as some other
+    /// repository, or the kept mirror left pointing at the address it was cloned from.
     #[test]
-    fn a_repo_left_on_ssh_is_moved_by_adding_it_again_by_https() {
+    fn a_repo_added_again_by_another_spelling_keeps_its_mirror_pointed_at_what_was_typed() {
         let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
-        let ssh = "ssh://git@gitlab.example.com/acme/tools";
+        let held = "https://gitlab.example.com/acme/tools";
         let mirror = mirror_path("tools");
         fs::create_dir_all(&mirror).unwrap();
         crate::repos::testkit::git(&mirror, &["init", "--bare", "-q"]);
-        crate::repos::testkit::git(&mirror, &["remote", "add", "origin", ssh]);
+        crate::repos::testkit::git(&mirror, &["remote", "add", "origin", held]);
         save_repos(&[Repo {
             id: "tools".into(),
-            source: ssh.into(),
+            source: held.into(),
             ..Repo::default()
         }])
         .unwrap();
 
-        let https = "https://gitlab.example.com/acme/tools.git";
-        let repo = add_repo(https, Some("tools")).expect("the same repository, by https");
-        assert_eq!(repo.source, https);
+        let typed = "https://gitlab.example.com/acme/tools.git";
+        let repo = add_repo(typed, Some("tools")).expect("the same repository, spelled otherwise");
+        assert_eq!(repo.source, typed);
         assert_eq!(
             origin_as_configured(&mirror).as_deref(),
-            Some(https),
-            "the kept mirror still fetches from its SSH address"
+            Some(typed),
+            "the kept mirror still fetches from the address it was cloned from"
         );
         assert_eq!(load_repos().len(), 1);
     }
@@ -1020,7 +995,10 @@ mod tests {
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
-        env.set("SKEIN_FLEET_ROOT", home.join("boxes"));
+        env.set(
+            "SKEIN_FLEET_ROOT",
+            crate::testutil::fleet_root_beside(&home),
+        );
         no_host_credential(&home, &mut env);
         let github = private_github(&home, &mut env);
 
@@ -1096,7 +1074,10 @@ mod tests {
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
-        env.set("SKEIN_FLEET_ROOT", home.join("boxes"));
+        env.set(
+            "SKEIN_FLEET_ROOT",
+            crate::testutil::fleet_root_beside(&home),
+        );
         no_host_credential(&home, &mut env);
         let github = private_github(&home, &mut env);
 
@@ -1193,7 +1174,10 @@ mod tests {
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
-        env.set("SKEIN_FLEET_ROOT", home.join("boxes"));
+        env.set(
+            "SKEIN_FLEET_ROOT",
+            crate::testutil::fleet_root_beside(&home),
+        );
         no_host_credential(&home, &mut env);
         let github = private_github(&home, &mut env);
         let first = crate::gitgate::store_repo_token("acme/first", LET_IN).unwrap();
@@ -1278,7 +1262,10 @@ mod tests {
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
-        env.set("SKEIN_FLEET_ROOT", home.join("boxes"));
+        env.set(
+            "SKEIN_FLEET_ROOT",
+            crate::testutil::fleet_root_beside(&home),
+        );
         no_host_credential(&home, &mut env);
         let github = private_github(&home, &mut env);
         let identities = |which: &[(&str, &str)]| {
@@ -1308,7 +1295,7 @@ mod tests {
                     .collect(),
             };
             fs::write(
-                home.join("identities.json"),
+                crate::state::home::identities(&home),
                 serde_json::to_string(&file).unwrap(),
             )
             .unwrap();

@@ -573,14 +573,15 @@ fn import_file(ticket: &str) -> Result<std::path::PathBuf, String> {
     if ticket.len() != 32 || !ticket.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err("not an import ticket".into());
     }
-    Ok(skein::config::skein_home()
-        .join(".skein-import-files")
-        .join(format!("{ticket}.sealed")))
+    Ok(
+        skein::state::home::import_files(&skein::config::skein_home())
+            .join(format!("{ticket}.sealed")),
+    )
 }
 
 /// Imports a day old or more, which a dialog closed without saying so left behind.
 fn sweep_imports() {
-    let dir = skein::config::skein_home().join(".skein-import-files");
+    let dir = skein::state::home::import_files(&skein::config::skein_home());
     let day = Duration::from_secs(24 * 3600);
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let old = entry
@@ -1001,7 +1002,7 @@ pub(super) async fn machine_repo_send(body: axum::body::Body) -> Response {
         return machine_refused(StatusCode::INTERNAL_SERVER_ERROR, "no randomness".into());
     }
     let name: String = raw.iter().map(|b| format!("{b:02x}")).collect();
-    let dir = skein::config::skein_home().join(".skein-import-files");
+    let dir = skein::state::home::import_files(&skein::config::skein_home());
     let path = dir.join(format!("{name}.bundle"));
     let partial = dir.join(format!("{name}.partial"));
     let wrote: Result<(), String> = async {
