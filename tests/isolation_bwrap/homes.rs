@@ -1,6 +1,10 @@
-//! What one box's home can do to another's: a binary one box plants is not what another runs,
-//! the shared toolchain is still seen under the private overlay, and the npm prefix the agent
-//! runs from is read-only inside a box.
+//! A bwrap with no overlay falls back to a read-only `~/.local` (SKEIN-963, SKEIN-1216).
+//!
+//! What one box's home can do to another's is read from started boxes, in
+//! `tests/fleet_launch/homes.rs`. This one runs the start of the mount list on its own, because
+//! what it needs is a bwrap that cannot overlay, on a machine whose bwrap can: `skein box-start`
+//! asks bwrap itself (`skein::fleet::binds::overlay_probe`), so a started box cannot be told no.
+//! Here `own_binds` is handed a probe that answers no.
 
 use super::*;
 
@@ -45,7 +49,7 @@ fn own_binds(
     (words, said)
 }
 
-/// A sandbox home with a shared toolchain in it, and two boxes that get their own homes over it.
+/// A sandbox home with a shared toolchain in it, and a box that gets its own home over it.
 struct Homes {
     dir: Scratch,
     /// The SANDBOX's `$HOME` — the lower layer every box reads `~/.local` from, and the directory
@@ -80,44 +84,16 @@ impl Homes {
     }
 
     /// Start one box over this sandbox home and run `probe` inside it, with `$HOME` bound to
-    /// `box`'s own private home exactly as the launcher does it.
-    ///
-    /// `rewrite` is applied to the start of the mount list before it runs — the seam the
-    /// presence-before-absence halves use, and nothing else.
-    fn inside(
-        &self,
-        box_name: &str,
-        probe: &str,
-        rewrite: &dyn Fn(Vec<String>) -> Vec<String>,
-    ) -> String {
-        self.start(box_name, probe, rewrite).stdout
-    }
-
-    /// [`Homes::inside`], also returning what the start said — which is how a test learns which
-    /// of the two `~/.local` branches this host took, from the sentence a person starting a box
-    /// here would read.
-    fn start(
-        &self,
-        box_name: &str,
-        probe: &str,
-        rewrite: &dyn Fn(Vec<String>) -> Vec<String>,
-    ) -> Launched {
-        self.start_probed(
-            box_name,
-            probe,
-            rewrite,
-            &skein::fleet::binds::overlay_probe,
-        )
-    }
-
-    /// [`Homes::start`] with the overlay probe's answer given rather than asked.
+    /// `box`'s own private home exactly as `skein box-start` binds it, the overlay probe answering
+    /// `can_overlay`, and return what the probe printed. `rewrite` is applied to the start of the
+    /// mount list before it runs.
     fn start_probed(
         &self,
         box_name: &str,
         probe: &str,
         rewrite: &dyn Fn(Vec<String>) -> Vec<String>,
         can_overlay: &dyn Fn(&str) -> bool,
-    ) -> Launched {
+    ) -> String {
         let box_home = self.dir.join(box_name);
         fs::create_dir_all(box_home.join(".local/state")).unwrap();
         let state = self.dir.join(format!("{box_name}-state"));
@@ -164,433 +140,8 @@ impl Homes {
             out.status.success(),
             "the box did not start: {stderr}\n--- script ---\n{runner}"
         );
-        Launched {
-            stdout: String::from_utf8_lossy(&out.stdout).to_string(),
-            stderr,
-        }
+        String::from_utf8_lossy(&out.stdout).to_string()
     }
-}
-
-/// What one box start printed: the probe's answers, and the launcher's own sentences.
-struct Launched {
-    stdout: String,
-    stderr: String,
-}
-
-impl Launched {
-    /// Did the launcher take the read-only fallback for `~/.local`? Read from the sentence it
-    /// prints when it does, which is what a person starting a box on that host is told.
-    fn read_only_local(&self) -> bool {
-        self.stderr.contains("cannot overlay ~/.local")
-    }
-}
-
-/// The start of the mount list with the sandbox's `~/.cargo`, `~/.rustup` and `~/.npm` bound read-write into the
-/// box again, exactly as the `share_paths` loop did before SKEIN-1350: each one the sandbox has,
-/// right after the box's private home. The presence half of
-/// [`the_sandboxs_cargo_and_npm_reach_no_box`].
-fn caches_shared_again(words: Vec<String>) -> Vec<String> {
-    assert_eq!(
-        words.first().map(String::as_str),
-        Some("--bind-fd"),
-        "the box's private home is no longer the first bind, so the old share cannot be put back \
-         after it"
-    );
-    let home = words[2].clone();
-    let mut out = words[..3].to_vec();
-    for rel in [".cargo", ".rustup", ".npm"] {
-        let p = format!("{home}/{rel}");
-        if Path::new(&p).exists() {
-            out.extend(["--bind".to_string(), p.clone(), p]);
-        }
-    }
-    out.extend_from_slice(&words[3..]);
-    out
-}
-
-/// **A sandbox home with `~/.cargo`, `~/.rustup` and `~/.npm` reaches no box read-write**
-/// (SKEIN-1350).
-///
-/// The launcher bound each of these read-write from the sandbox's home into every box, whatever
-/// repo it belonged to, whenever the sandbox had it. `~/.npm/_npx` is where `npx` installs a
-/// package and then runs it from on later calls, and cargo compiles whatever is in
-/// `~/.cargo/registry/src` without checking it again. So one box could put code there that a box
-/// of any other repo ran. Each box keeps its own now, and the boxes of one repo share a cache of
-/// their repo's instead (`repocache.rs`).
-///
-/// # The change that would make this fail, named before it was written
-///
-/// Putting `share_paths=(".cargo" ".rustup" ".npm")` and its loop back in the launcher. The FIRST
-/// half runs exactly that, through [`caches_shared_again`], and asserts the planted files reach
-/// the sandbox's copy and the second box: an absence that was never a presence proves nothing.
-#[test]
-fn the_sandboxs_cargo_and_npm_reach_no_box() {
-    if !bwrap_works() {
-        skip("bwrap cannot make a user namespace here, so whether the sandbox's caches reach a box is unchecked");
-        return;
-    }
-    let f = Homes::make("skein-share1350");
-    let files = [
-        ("npx", ".npm/_npx/0123/node_modules/skein-test/cli.js"),
-        ("cargo", ".cargo/registry/src/skein-test/build.rs"),
-        ("rustup", ".rustup/toolchains/skein-test/bin/rustc"),
-    ];
-    for (_, rel) in files {
-        let p = f.shared.join(rel);
-        fs::create_dir_all(p.parent().unwrap()).unwrap();
-        fs::write(&p, "shared").unwrap();
-    }
-    let mut plant = String::new();
-    let mut read = String::new();
-    for (key, rel) in files {
-        plant.push_str(&format!(
-            "printf planted > \"$HOME/{rel}\" 2>/dev/null && echo '{key} wrote' || echo '{key} no'\n"
-        ));
-        read.push_str(&format!(
-            "printf '{key} %s\\n' \"$(cat \"$HOME/{rel}\" 2>/dev/null || echo none)\"\n"
-        ));
-    }
-
-    // --- presence: the launcher as it was, with the three shared read-write ---
-    let planted = f.inside("box-a", &plant, &caches_shared_again);
-    let victim = f.inside("box-b", &read, &caches_shared_again);
-    for (key, rel) in files {
-        assert_eq!(
-            answer(&planted, key),
-            "wrote",
-            "the first box could not write {rel} at all:\n{planted}"
-        );
-        assert_eq!(
-            answer(&victim, key),
-            "planted",
-            "with the old share put back, a second box did not see {rel} as the first wrote it, so \
-             the absence below would prove nothing:\n{victim}"
-        );
-        fs::write(f.shared.join(rel), "shared").unwrap();
-    }
-
-    // --- absence: the launcher as it is ---
-    let planted = f.inside("box-a", &plant, &|b| b);
-    let victim = f.inside("box-b", &read, &|b| b);
-    for (key, rel) in files {
-        assert_ne!(
-            answer(&victim, key),
-            "planted",
-            "a second box read the {rel} the first one wrote: the sandbox's copy is shared \
-             read-write into every box again (SKEIN-1350):\n{planted}\n{victim}"
-        );
-        assert_eq!(
-            fs::read_to_string(f.shared.join(rel)).unwrap(),
-            "shared",
-            "a box's write reached the SANDBOX's {rel}, which every box of every repo would read"
-        );
-    }
-}
-
-/// The start of the mount list with the overlay turned back into the plain read-write share it used to be.
-///
-/// **Derived from the real list rather than written out**, for the reason
-/// `a_planted_nsenter_is_not_what_a_crossing_runs` gives: if the fix is ever removed, this
-/// substitution finds nothing to do, the two halves become the same command, and it is the
-/// ABSENCE assertion that fires — naming the binary one box planted in another — rather than a
-/// harness complaining that a shape it expected is missing.
-/// **Both branches**, because there are two: the overlay when this bwrap can make one, and a
-/// read-only bind when it cannot. Substituting only the first left the `else` in place, so the
-/// "before" half ran a READ-ONLY share and reported that the first box could not plant at all —
-/// green, for a reason with nothing to do with the fix. Caught by that assertion, which is what it
-/// is for.
-fn shared_read_write_again(words: Vec<String>) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < words.len() {
-        let local = words.get(i + 1).is_some_and(|w| w.ends_with("/.local"));
-        match words[i].as_str() {
-            "--overlay-src" if local => {
-                out.extend([
-                    "--bind".to_string(),
-                    words[i + 1].clone(),
-                    words[i + 1].clone(),
-                ]);
-                i += 4;
-            }
-            "--ro-bind" if local => {
-                out.extend([
-                    "--bind".to_string(),
-                    words[i + 1].clone(),
-                    words[i + 1].clone(),
-                ]);
-                i += 3;
-            }
-            _ => {
-                out.push(words[i].clone());
-                i += 1;
-            }
-        }
-    }
-    out
-}
-
-/// **A binary one box writes onto another box's PATH is not what that box runs** (SKEIN-963).
-///
-/// `box_path` is `$HOME/.local/bin:/usr/local/share/npm-global/bin:$PATH`, and `~/.local` was in
-/// `share_paths` — bound read-write from the sandbox's real `$HOME` into every box. So
-/// `~/.local/bin/claude` written by one box was what every other box executed on its next start:
-/// persistent cross-box code execution needing no live target and no exploit, just a file copy
-/// into a directory the box already wrote. docs/decisions/a-box-is-covered-not-enumerated.md §9.2 path 1 states the rule this broke in
-/// as many words — *no shared writable path may contain anything another box executes*.
-///
-/// # The change that would make this fail, named before it was written
-///
-/// Putting `.local` back in `share_paths` — or, equivalently, replacing the launcher's
-/// `--overlay-src`/`--tmp-overlay` pair with the `--bind` it used to be. That is not a thought
-/// experiment here: [`shared_read_write_again`] performs exactly that substitution, and the FIRST
-/// half of this test runs it and asserts the planted binary wins. An absence that was never a
-/// presence proves nothing.
-#[test]
-fn a_binary_one_box_plants_is_not_what_another_box_runs() {
-    if !bwrap_works() {
-        skip("bwrap cannot make a user namespace here, so what one box can plant in another is unchecked");
-        return;
-    }
-    let f = Homes::make("skein-plant963");
-    // One box plants; the other runs. The planting probe reports whether its own write was allowed,
-    // because a write that simply failed would make the second half green for the wrong reason.
-    let plant = format!(
-        "printf '#!/bin/sh\\nprintf %%s planted\\n' > \"$HOME/.local/bin/{SHARED_BIN}\" \
-           && chmod 755 \"$HOME/.local/bin/{SHARED_BIN}\" \
-           && printf 'wrote yes\\n' || printf 'wrote no\\n'\n\
-         printf 'ran %s\\n' \"$(\"$HOME/.local/bin/{SHARED_BIN}\")\"\n"
-    );
-    let run = format!(
-        "printf 'ran %s\\n' \"$(\"$HOME/.local/bin/{SHARED_BIN}\" 2>/dev/null || echo none)\"\n"
-    );
-
-    // --- presence: the launcher as it was, with `.local` shared read-write ---
-    let planted = f.inside("box-a", &plant, &shared_read_write_again);
-    assert_eq!(
-        answer(&planted, "wrote"),
-        "yes",
-        "the first box could not write the shared toolchain at all, so the run below would be \
-         green for a reason that has nothing to do with this fix:\n{planted}"
-    );
-    let victim = f.inside("box-b", &run, &shared_read_write_again);
-    assert_eq!(
-        answer(&victim, "ran"),
-        "planted",
-        "with `.local` bound read-write — the shape this fix replaces — a second box did NOT run \
-         the binary the first one planted, so this harness is not reproducing the defect and the \
-         absence below would prove nothing:\n{victim}"
-    );
-    // The sandbox's own copy is what the second box read, so it really was replaced on disk.
-    assert_eq!(
-        fs::read_to_string(f.shared.join(".local/bin").join(SHARED_BIN)).unwrap(),
-        "#!/bin/sh\nprintf %s planted\n",
-        "the read-write half did not reach the sandbox's own file, so the defect it is reproducing \
-         is not the one SKEIN-963 describes"
-    );
-    // Put it back, so the absence half starts from the same fixture the presence half did.
-    let good = f.shared.join(".local/bin").join(SHARED_BIN);
-    fs::write(&good, "#!/bin/sh\nprintf %s shared\n").unwrap();
-
-    // --- absence: the launcher as it is ---
-    //
-    // **Which of the launcher's two branches ran decides what the planting box may do**, and the
-    // launcher says which: on a bwrap that can overlay, the box's own write must be redirected, not
-    // refused; on one that cannot (bubblewrap before 0.10, which is what `ubuntu-24.04` ships), the
-    // write must be REFUSED, because the fallback is a read-only bind and anything else would hand
-    // the hole back. Neither branch is skipped — the second box's assertion below holds on both —
-    // and `a_bwrap_with_no_overlay_falls_back_to_read_only_rather_than_to_empty_or_to_shared` forces the
-    // fallback on a host that would otherwise take the overlay, so both are run everywhere.
-    let started = f.start("box-a", &plant, &|b| b);
-    let planted = &started.stdout;
-    if started.read_only_local() {
-        assert_eq!(
-            answer(planted, "wrote"),
-            "no",
-            "the launcher said `~/.local` is READ-ONLY in this box, and the box wrote into \
-             `~/.local/bin` anyway — the fallback is not the read-only bind it says it is:\n{planted}"
-        );
-    } else {
-        assert_eq!(
-            answer(planted, "wrote"),
-            "yes",
-            "a box can no longer write its OWN `~/.local/bin`, which is a different bug: the \
-             overlay is meant to redirect that write, not refuse it:\n{planted}\n{}",
-            started.stderr
-        );
-        assert_eq!(
-            answer(planted, "ran"),
-            "planted",
-            "the box that planted does not see its own write, so its upper layer is not where its \
-             writes go:\n{planted}"
-        );
-    }
-    // The property first, then the mechanism behind it. Both fire under the same sabotage — putting
-    // `.local` back in `share_paths` — and this is the order that says which failure it is: "the
-    // second box ran the first one's binary" is the defect, and "the sandbox's own copy changed" is
-    // the reason. A run that reported only the second would leave a reader working out whether it
-    // mattered.
-    let victim = f.inside("box-b", &run, &|b| b);
-    assert_eq!(
-        answer(&victim, "ran"),
-        "shared",
-        "a second box ran the binary the first one planted on its PATH — this is SKEIN-963, \
-         persistent cross-box code execution through `~/.local/bin`:\n{victim}"
-    );
-    assert_eq!(
-        fs::read_to_string(&good).unwrap(),
-        "#!/bin/sh\nprintf %s shared\n",
-        "a box's write reached the SANDBOX's copy of the shared toolchain — the lower layer is \
-         writable, so every box gets it at its next start"
-    );
-}
-
-/// **A box still sees everything the shared lower layer holds**, so making `~/.local` private per
-/// box does not take a fleet's tools away from it (SKEIN-963).
-///
-/// This is the other half of the decision and the half that is easy to lose: `~/.local` is about
-/// 1.1 GB of `pip --user` libraries and agent tooling on the live fleet, every box wants it
-/// identical, and an isolation fix that emptied it would be a worse outcome than the defect. So
-/// the overlay's LOWER layer is asserted here — on PATH and off it — beside the private state
-/// directory that must survive a restart.
-///
-/// # The change that would make this fail, named before it was written
-///
-/// Turning the `--overlay-src`/`--tmp-overlay` pair into a `--tmpfs`, or dropping the overlay entry
-/// and leaving the box's private `$HOME` bind to shadow `~/.local`. Either is the "give every box
-/// an empty `~/.local`" option the tracker comment on SKEIN-963 lists first; both leave every
-/// assertion below unable to find a thing that is there today.
-#[test]
-fn a_box_still_sees_the_shared_toolchain_under_its_private_overlay() {
-    if !bwrap_works() {
-        skip("bwrap cannot make a user namespace here, so what a box still sees is unchecked");
-        return;
-    }
-    let f = Homes::make("skein-lower963");
-    let probe = format!(
-        "printf 'onpath %s\\n' \"$(command -v {SHARED_BIN} || echo none)\"\n\
-         printf 'ran %s\\n' \"$({SHARED_BIN} 2>/dev/null || echo none)\"\n\
-         printf 'lib %s\\n' \"$(cat \"$HOME/.local/lib/skein-test-pkg/VERSION\" 2>/dev/null || echo none)\"\n\
-         printf 'state %s\\n' \"$(echo mine > \"$HOME/.local/state/skein-test-stamp\" \
-           && echo wrote || echo no)\"\n"
-    );
-    // PATH is set here rather than taken from the launcher's `box_path`, which is decided in the
-    // session block this harness does not run — what is under test is the MOUNT, and the mount is
-    // only interesting at the place `box_path` points.
-    let seen = f.inside(
-        "box-a",
-        &format!("PATH=\"$HOME/.local/bin:$PATH\"\n{probe}"),
-        &|b| b,
-    );
-    assert_eq!(
-        answer(&seen, "onpath"),
-        f.shared
-            .join(".local/bin")
-            .join(SHARED_BIN)
-            .display()
-            .to_string(),
-        "the shared toolchain is not on the box's own PATH any more, so a box has lost the agent \
-         CLI and everything else installed outside it:\n{seen}"
-    );
-    assert_eq!(
-        answer(&seen, "ran"),
-        "shared",
-        "the file resolved but did not run, so the lower layer is visible and not usable:\n{seen}"
-    );
-    assert_eq!(
-        answer(&seen, "lib"),
-        "1.0",
-        "a library under `~/.local/lib` is gone — the overlay is showing only what is on PATH, \
-         and the 1.1 GB of `pip --user` packages every box shares would be lost:\n{seen}"
-    );
-    assert_eq!(
-        answer(&seen, "state"),
-        "wrote",
-        "the box cannot write `~/.local/state`, where sync-install.sh keeps the stamp that stops \
-         it re-asserting over a box's own CLAUDE.md and memory at every start:\n{seen}"
-    );
-    // **Where the stamp landed, not merely that the write worked.** A write into the overlay's
-    // tmpfs upper layer succeeds too and is gone at the next restart — so `sync-install.sh` would
-    // find no stamp on the next start and rewrite a box's own CLAUDE.md, memory and skill, every
-    // start, silently. `[ -w ]` cannot tell those two apart; reading the box's own directory from
-    // outside the namespace can, and that is the whole reason `.local/state` is bound back on top
-    // of the overlay rather than left to ride in it.
-    assert_eq!(
-        fs::read_to_string(f.dir.join("box-a/.local/state/skein-test-stamp"))
-            .unwrap_or_default()
-            .trim(),
-        "mine",
-        "the box's `~/.local/state` write did not reach its own private home, so it went to the \
-         overlay's tmpfs upper layer and will be gone at the next restart"
-    );
-    assert!(
-        !f.shared.join(".local/state/skein-test-stamp").exists(),
-        "one box's work-tracker stamp landed in the SANDBOX's `~/.local/state`, where it answers \
-         for every other box — which is how a box that never ran sync-install.sh comes up as \
-         though it had"
-    );
-}
-
-/// **The npm prefix a box actually runs `claude` from is read-only inside a box** (SKEIN-968).
-///
-/// A private `~/.local` does not close this and never could: `/usr/local/share/npm-global` is not
-/// under `$HOME`. It is owned by uid 1000 — the uid every box runs as — it is second on `box_path`,
-/// and `which -a claude` inside a real box answers it FIRST, because nothing installs an agent into
-/// `~/.local/bin` on this substrate. Measured on the live fleet 2026-09-19: the copy there was
-/// 2.1.278, written from inside a box by Claude Code's own background auto-updater, while the
-/// root-owned `/usr/local/bin/claude` that skein's update path installs was 2.1.272.
-///
-/// # The change that would make this fail, named before it was written
-///
-/// Deleting the `--ro-bind` line from the launcher. The first half runs precisely that — the same
-/// probe under a namespace built without it — and asserts the directory is writable, so the
-/// read-only verdict below is an absence that was first a presence.
-///
-/// Nothing here writes to that directory; both halves ask `test -w`. A test that proved the point
-/// by planting a file would be planting it in the fleet's real agent.
-#[test]
-fn the_npm_prefix_a_box_runs_the_agent_from_is_read_only_inside_it() {
-    if !bwrap_works() {
-        skip("bwrap cannot make a user namespace here, so the npm prefix's cover is unchecked");
-        return;
-    }
-    const PREFIX: &str = "/usr/local/share/npm-global";
-    // A real write, not `test -w` — see `common::npm_prefix_writable` for what that cost.
-    if !npm_prefix_writable() {
-        skip(
-            "no write lands under /usr/local/share/npm-global here (there is none, or it is already \
-             unwritable by this user), so nothing can tell a working cover from a machine that \
-             never had the hole",
-        );
-        return;
-    }
-    let f = Homes::make("skein-npmglobal968");
-    let probe = format!(
-        "printf 'prefix %s\\n' \"$([ -w {PREFIX} ] && echo writable || echo read-only)\"\n"
-    );
-
-    let uncovered = f.inside("box-a", &probe, &|words| {
-        let at = words
-            .windows(2)
-            .position(|w| w[0] == "--ro-bind" && w[1] == PREFIX)
-            .expect("the start of the list no longer binds the npm prefix read-only");
-        [&words[..at], &words[at + 3..]].concat()
-    });
-    assert_eq!(
-        answer(&uncovered, "prefix"),
-        "writable",
-        "without the launcher's read-only bind the npm prefix was ALREADY unwritable from inside \
-         a box, so the cover below is not what is making the difference and this test proves \
-         nothing:\n{uncovered}"
-    );
-
-    let covered = f.inside("box-a", &probe, &|b| b);
-    assert_eq!(
-        answer(&covered, "prefix"),
-        "read-only",
-        "a box can write {PREFIX} — the directory `box_path` puts second on every box's PATH and \
-         the one `which -a claude` answers with. One box's write is the agent every box runs:\n{covered}"
-    );
 }
 
 /// **A bwrap too old for an overlay leaves a box with its tools and without the hole** — it does
@@ -637,7 +188,7 @@ fn a_bwrap_with_no_overlay_falls_back_to_read_only_rather_than_to_empty_or_to_sh
          printf 'state %s\\n' \"$(echo mine > \"$HOME/.local/state/skein-test-stamp\" 2>/dev/null \
            && echo wrote || echo no)\"\n"
     );
-    let seen = f.start_probed("box-a", &probe, &|w| w, &|_| false).stdout;
+    let seen = f.start_probed("box-a", &probe, &|w| w, &|_| false);
     assert_eq!(
         answer(&seen, "ran"),
         "shared",

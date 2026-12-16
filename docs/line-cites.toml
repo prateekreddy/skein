@@ -77,7 +77,7 @@ cited_by = ["docs/recovery-survey.md"]
 line = "return { title: \"skein does not serve this page's address\","
 cited_by = ["docs/recovery-survey.md"]
 
-["docs/decisions/a-box-is-covered-not-enumerated.md:465"]
+["docs/decisions/a-box-is-covered-not-enumerated.md:466"]
 line = "everything above it.** `fleet::install_docker_config` points the sandbox's dockerd at the workload"
 cited_by = ["docs/threat-model.md"]
 
