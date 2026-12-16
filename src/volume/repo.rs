@@ -28,7 +28,7 @@ use super::send::{
     box_build_output, box_caches, check_destination, left_out_text, real_dir, sorted_names,
     tar_path, write_bundle, Root, Unit, Written,
 };
-use super::{available_kb, below, human, migrating_path, moved_to, schema_of, SCHEMA};
+use super::{available_kb, below, human, moved_to, schema_of, SCHEMA};
 use crate::config::skein_home;
 use crate::repos::{arrival_code, load_repos, repo_for_box, update_repos, Arrival, Repo};
 use crate::util::{bounded_output, fleet_root, resolved, valid_name};
@@ -251,12 +251,12 @@ pub fn send_repo(id: &str, file: &str, options: &RepoSendOptions) -> Result<Stri
              SKEIN_HOME to it and run this again. Nothing was written."
         ));
     }
-    if migrating_path(&skein_home()).exists() {
+    if crate::state::home::migrating(&skein_home()).exists() {
         return Err(format!(
             "{} holds a half-finished move of the whole skein. Nothing was written. Delete it \
              and move again, or remove {} if you know the copy completed.",
             skein_home().display(),
-            migrating_path(&skein_home()).display()
+            crate::state::home::migrating(&skein_home()).display()
         ));
     }
     let repo = load_repos()
@@ -756,7 +756,7 @@ fn receive(file: &str, rerun: Rerun) -> Result<String, String> {
         .map_err(flatten)?;
     let manifest: Manifest = parse(&payload, "the manifest").map_err(flatten)?;
     if manifest.format != FORMAT
-        || manifest.volume_schema != schema_of(&skein_home()).unwrap_or(SCHEMA)
+        || manifest.volume_schema != schema_of(&crate::state::home::canonical()).unwrap_or(SCHEMA)
     {
         return Err(format!(
             "{file} was written by a skein whose bundle format is {} and volume schema {}, and \

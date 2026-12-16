@@ -137,6 +137,9 @@ def home_calls(path, text):
             continue
         if STATE_ARG.search(bare[max(0, m.start() - 200):m.start()].replace("\n", " ")):
             continue
+        # Naming the home in a sentence builds no path under it.
+        if bare[m.end():m.end() + 10] == ".display()":
+            continue
         if MARK.search(lines[n - 1]) or (n > 1 and MARK.search(lines[n - 2])):
             continue
         out.append((path, n))
@@ -219,6 +222,7 @@ def self_test():
         ("src/tracking.rs", "let h = skein_home();\nh.join(name)"),
         ("src/bin/skein.rs", "let h = skein::config::skein_home();"),
         ("src/fleet/disk.rs", "f(&crate::config::skein_home())"),
+        ("src/fleet/disk.rs", "skein_home().display_name()"),
     ]
     home_allowed = [
         ("src/tracking.rs", "crate::state::home::config(&crate::config::skein_home())"),
@@ -229,6 +233,7 @@ def self_test():
         ("src/board.rs", 'let site = "start(skein_home())";'),
         ("src/board.rs", "pub fn skein_home() -> PathBuf {"),
         ("src/board.rs", "let h = skein_home(); // state-paths: a reason"),
+        ("src/board.rs", 'format!("{} is full", skein_home().display())'),
     ]
     wrong = []
     for path, text in home_refused:

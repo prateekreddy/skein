@@ -14,7 +14,7 @@ use super::plan::{
     stays_inside, tool_caches, FLOOR_KB,
 };
 use super::rollback::{differences, quiesce, take_stock, what_of, Boxes, Stopping};
-use super::{available_kb, human, migrating_path, moved_to, schema_of, SCHEMA};
+use super::{available_kb, human, moved_to, schema_of, SCHEMA};
 use crate::config::skein_home;
 use crate::fence;
 use crate::util::{fleet_root, Sha256};
@@ -806,7 +806,7 @@ pub(super) fn write_bundle(
 
     let manifest = Manifest {
         format: FORMAT,
-        volume_schema: schema_of(&skein_home()).unwrap_or(SCHEMA),
+        volume_schema: schema_of(&crate::state::home::canonical()).unwrap_or(SCHEMA),
         skein_commit: env!("SKEIN_BUILD_REVISION").to_string(),
         arch: std::env::consts::ARCH.to_string(),
         os: std::env::consts::OS.to_string(),
@@ -962,12 +962,12 @@ fn send(file: &str, options: &SendOptions, stopped: bool) -> Result<(String, Str
              SKEIN_HOME to it and run this again. Nothing was written."
         ));
     }
-    if migrating_path(&skein_home()).exists() {
+    if crate::state::home::migrating(&skein_home()).exists() {
         return Err(format!(
             "{} holds a half-finished move, so it is not a whole installation. Nothing was \
              written. Delete it and move again, or remove {} if you know the copy completed.",
             skein_home().display(),
-            migrating_path(&skein_home()).display()
+            crate::state::home::migrating(&skein_home()).display()
         ));
     }
     let target = check_destination(Path::new(file))?;

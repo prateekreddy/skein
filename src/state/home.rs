@@ -315,6 +315,33 @@ pub fn decisions_of(home: &Path, kind: &str, name: &str) -> PathBuf {
     home.join(kind).join(name)
 }
 
+/// The volume's schema version, one number: `VERSION`.
+pub fn version(home: &Path) -> PathBuf {
+    home.join("VERSION")
+}
+
+/// Written into a volume's target before a copy starts and removed when it finishes, so that a
+/// move interrupted halfway is a directory that says so rather than one that looks complete:
+/// `MIGRATING`.
+pub fn migrating(home: &Path) -> PathBuf {
+    home.join("MIGRATING")
+}
+
+/// Left in a volume's *source* after a successful move, naming where it went: `moved-to`. Not a
+/// pointer skein follows; it turns the mistake of moving the volume and forgetting `$SKEIN_HOME`
+/// into a refusal naming the new path.
+pub fn moved_to(home: &Path) -> PathBuf {
+    home.join("moved-to")
+}
+
+/// This installation's home, canonical, so `/home/x/.skein`, `/home/x/./.skein` and a symlinked
+/// parent are one answer rather than three ways to be told a volume has moved when it has not.
+/// The home itself when it cannot be resolved.
+pub fn canonical() -> PathBuf {
+    let home = crate::config::skein_home();
+    home.canonicalize().unwrap_or(home)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -405,6 +432,9 @@ mod tests {
                 at(decisions_of(home, "gitgate", "web-main")),
                 "gitgate/web-main",
             ),
+            (at(version(home)), "VERSION"),
+            (at(migrating(home)), "MIGRATING"),
+            (at(moved_to(home)), "moved-to"),
         ];
         for (got, want) in names {
             assert_eq!(got, want);

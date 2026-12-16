@@ -60,12 +60,11 @@ pub fn record_start(addr: &str) -> Result<(), String> {
             Err(e) => serde_json::json!({ "ok": false, "error": e }),
         },
     });
-    let home = crate::config::skein_home();
-    write_atomic(
-        &crate::state::home::start_record(&home),
-        &home,
-        format!("{record}\n").as_bytes(),
-    )
+    let at = crate::state::home::start_record(&crate::config::skein_home());
+    let home = at
+        .parent()
+        .ok_or_else(|| format!("{} has no folder", at.display()))?;
+    write_atomic(&at, home, format!("{record}\n").as_bytes())
 }
 
 /// The check, from what this process's repairs recorded.
