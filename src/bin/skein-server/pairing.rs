@@ -167,7 +167,8 @@ pub(super) async fn api_machine_tunnels() -> Response {
             .into_iter()
             .filter_map(|peer| {
                 let route = peer.ssh.clone()?;
-                let looked = skein::machine::tunnel::up(&home, &route, peer.fingerprint.clone());
+                let looked =
+                    skein::machine::tunnel::up(&home, &route, Some(peer.fingerprint.clone()));
                 let prompt = route.act(&peer.name).prompt(None);
                 Some(serde_json::json!({
                     "fleet_id": peer.fleet_id,
@@ -201,14 +202,14 @@ pub(super) async fn api_open_tunnel(Path(fleet_id): Path<String>) -> Response {
             .ssh
             .clone()
             .ok_or_else(|| format!("{} is reached at its address, not through SSH", peer.name))?;
-        if skein::machine::tunnel::up(&home, &route, peer.fingerprint.clone()).is_ok() {
+        if skein::machine::tunnel::up(&home, &route, Some(peer.fingerprint.clone())).is_ok() {
             return Ok(skein::machine::tunnel::Opened::Up);
         }
         Ok(skein::machine::tunnel::open(
             &home,
             &route,
             &peer.name,
-            peer.fingerprint.clone(),
+            Some(peer.fingerprint.clone()),
         ))
     })
     .await;

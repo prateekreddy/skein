@@ -775,6 +775,7 @@ pub fn claim_command(owner: &Owner) -> Option<String> {
 /// Stop the log reader writing to the volume. VM-local, and written before the server prints.
 pub fn hold_log() {
     if let Some(dot) = fleet_dir() {
+        // state-paths: the fleet's own `.skein/private`, under the fleet root, not the home
         let private = dot.join("private");
         if fs::create_dir_all(&private).is_ok() {
             let _ = fs::write(private.join(LOG_HOLD), "");
@@ -786,7 +787,9 @@ pub fn hold_log() {
 /// forgets that it was once taken over.
 pub fn release_log() {
     if let Some(dot) = fleet_dir() {
+        // state-paths: the fleet's own `.skein/private`, under the fleet root, not the home
         let _ = fs::remove_file(dot.join("private").join(LOG_HOLD));
+        // state-paths: the fleet's own `.skein/private`, under the fleet root, not the home
         let _ = fs::remove_file(dot.join("private").join(STEPPED_BACK));
     }
 }
@@ -844,6 +847,7 @@ pub fn beat(home: &Path) -> Beat {
         }
         Standing::Fenced(owner) => {
             if let Some(dot) = fleet_dir() {
+                // state-paths: the fleet's own `.skein/private`, under the fleet root, not the home
                 let private = dot.join("private");
                 if fs::create_dir_all(&private).is_ok() {
                     let _ = fs::write(private.join(STEPPED_BACK), unix_now().to_string());
@@ -870,6 +874,7 @@ pub fn last_heard(home: &Path, owner: &Owner) -> Option<u64> {
 /// When this fleet's running server found it had been taken over and stopped (Unix seconds), if it
 /// has since. Cleared when this fleet owns the volume again.
 pub fn stepped_back_at() -> Option<u64> {
+    // state-paths: the fleet's own `.skein/private`, under the fleet root, not the home
     let text = fs::read_to_string(fleet_dir()?.join("private").join(STEPPED_BACK)).ok()?;
     text.trim().parse().ok()
 }

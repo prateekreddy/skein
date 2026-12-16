@@ -28,9 +28,8 @@ pub fn record_fleet_heal(outcome: &Result<(), String>) {
     }
 }
 
-/// The file a server start writes under `$SKEIN_HOME` once it holds its socket and is about to
-/// serve: which process, on which address, and what this start's fleet repair came to.
-pub const START_RECORD: &str = "server-started.json";
+/// The file a server start writes under `$SKEIN_HOME`, which `state::home` names.
+pub use crate::state::home::START_RECORD;
 
 /// Write [`START_RECORD`] for this start, from the fleet repair [`record_fleet_heal`] recorded.
 ///
@@ -61,7 +60,7 @@ pub fn record_start(addr: &str) -> Result<(), String> {
     });
     let home = crate::config::skein_home();
     write_atomic(
-        &home.join(START_RECORD),
+        &crate::state::home::start_record(&home),
         &home,
         format!("{record}\n").as_bytes(),
     )
@@ -106,7 +105,7 @@ impl LastStart {
 /// Read [`START_RECORD`] under `$SKEIN_HOME`. `Err` says why there is nothing to report, in words
 /// that finish "…and {err}".
 pub(crate) fn last_start() -> Result<LastStart, String> {
-    let at = crate::config::skein_home().join(START_RECORD);
+    let at = crate::state::home::start_record(&crate::config::skein_home());
     let text = fs::read_to_string(&at).map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => {
             format!("no server start has recorded one at {}", at.display())
@@ -407,7 +406,7 @@ mod tests {
         let pid = server.0.id();
         let record_by = |pid: u32, repair: serde_json::Value| {
             std::fs::write(
-                home.join(START_RECORD),
+                crate::state::home::start_record(&home),
                 json!({ "pid": pid, "addr": "127.0.0.1:7878", "build": "b", "fleet_repair": repair })
                     .to_string(),
             )
@@ -473,13 +472,13 @@ mod tests {
             check.detail
         );
 
-        std::fs::remove_file(home.join(START_RECORD)).unwrap();
+        std::fs::remove_file(crate::state::home::start_record(&home)).unwrap();
         let check = repairs_health();
         assert_eq!(check.level, Level::Unknown, "{check:?}");
         assert!(
             check.detail.contains(&format!(
                 "no server start has recorded one at {}",
-                home.join(START_RECORD).display()
+                crate::state::home::start_record(&home).display()
             )),
             "{}",
             check.detail

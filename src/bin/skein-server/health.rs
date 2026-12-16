@@ -281,7 +281,7 @@ mod tests {
         let mut env = super::super::env_pins();
         env.set("SKEIN_HOME", &home);
         let report = crashed_report(&"task 7 panicked with message \"boom\"");
-        let log = home.join("server.log");
+        let log = skein::state::home::server_log(&home);
         let want = format!(
             "the health check itself failed: task 7 panicked with message \"boom\". What it \
              panicked on is in the server's log, {}; the page asks again every 15 seconds, and the \

@@ -98,7 +98,7 @@ line = "|---|---|"
 window = "| architecture said | code says |\u000b|---|---|\u000b| no displayed state from an edge alone | …without saying so (§5) |"
 cited_by = ["docs/prose-symbols.toml"]
 
-["docs/modules.toml:536"]
+["docs/modules.toml:537"]
 line = "# (`seed_shared_paths`, `record_repo_source`) and for `write_atomic` to record where that checkout"
 cited_by = ["docs/prose-symbols.toml"]
 
@@ -126,7 +126,7 @@ cited_by = ["docs/designs/jobs-on-another-machine.md"]
 line = "std::env::var(\"SKEIN_NO_API_AUTH\").ok().as_deref(),"
 cited_by = ["docs/threat-model.md"]
 
-["src/asks.rs:808"]
+["src/asks.rs:806"]
 line = "/// The record is written first and the inbox line second, so a lost line leaves the box reading"
 cited_by = ["docs/designs/one-outbox.md"]
 
@@ -212,24 +212,24 @@ line = "skein::util::box_name_refusal(&name),"
 window = "StatusCode::BAD_REQUEST,\u000bskein::util::box_name_refusal(&name),\u000b)"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/boxes.rs:126"]
+["src/bin/skein-server/boxes.rs:124"]
 line = "// is a conflict rather than a bad request, and the message says which act to watch."
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/boxes.rs:128"]
+["src/bin/skein-server/boxes.rs:126"]
 line = "StatusCode::CONFLICT,"
 window = "Err(why) => (\u000bStatusCode::CONFLICT,\u000bJson(serde_json::json!({ \"error\": why })),"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/boxes.rs:236"]
+["src/bin/skein-server/boxes.rs:234"]
 line = "Err(e) => ("
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/boxes.rs:252"]
+["src/bin/skein-server/boxes.rs:250"]
 line = "\"error\": \"no such act — it may have finished longer ago than the warden keeps them\""
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/boxes.rs:269"]
+["src/bin/skein-server/boxes.rs:267"]
 line = "return refuse_origin(ws, &headers);"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1026,35 +1026,35 @@ cited_by = ["docs/prose-symbols.toml"]
 line = "for path in [repo.store.clone()] {"
 cited_by = ["docs/decisions/a-box-is-covered-not-enumerated.md"]
 
-["src/fleet/create.rs:610"]
+["src/fleet/create.rs:612"]
 line = "pub fn fleet_exists(sandbox: &str) -> bool {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/create.rs:632"]
+["src/fleet/create.rs:634"]
 line = "return Err(\"invalid fleet sandbox name\".into());"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/create.rs:656"]
+["src/fleet/create.rs:658"]
 line = "if !fleet_exists(sandbox) {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/create.rs:658"]
+["src/fleet/create.rs:660"]
 line = "\"{sandbox} is not the fleet sandbox this skein is running inside, and from in here \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/create.rs:680"]
+["src/fleet/create.rs:682"]
 line = "eprintln!(\"{}\", door_not_open(sandbox, &e));"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/create.rs:693"]
+["src/fleet/create.rs:695"]
 line = "eprintln!(\"{}\", docker_not_pointed(sandbox, &e));"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/create.rs:750"]
+["src/fleet/create.rs:752"]
 line = "use crate::fleet::testkit::*;"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/create.rs:970"]
+["src/fleet/create.rs:972"]
 line = "assert!(!under(\"/Users/y/dev/skein-shared/.claude\", &workspace));"
 cited_by = ["docs/residue.toml"]
 
@@ -1176,7 +1176,7 @@ cited_by = ["docs/recovery-survey.md"]
 line = "return Err(format!(\"unusable repo id {repo_id:?}\"));"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/names.rs:170"]
+["src/fleet/names.rs:169"]
 line = "return Err(Refused::Bad(format!(\"{key:?} is not a usable box name\")));"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1220,7 +1220,7 @@ cited_by = ["docs/recovery-survey.md"]
 line = "fn parse_resources(out: &str) -> Option<FleetResources> {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/server.rs:160"]
+["src/fleet/server.rs:159"]
 line = "/// session; the same call with a short one created it. `MAX_IMSGSIZE` is 16384 and the header eats"
 cited_by = ["docs/prose-symbols.toml"]
 
@@ -1595,11 +1595,11 @@ cited_by = ["docs/designs/jobs-on-another-machine.md"]
 line = "pub fn view_path(state: &Path) -> PathBuf {"
 cited_by = ["docs/designs/jobs-on-another-machine.md"]
 
-["src/jobs.rs:1271"]
+["src/jobs.rs:1264"]
 line = "pub fn schedule("
 cited_by = ["docs/designs/jobs-on-another-machine.md"]
 
-["src/jobs.rs:2507"]
+["src/jobs.rs:2500"]
 line = "pub fn stop_from_cockpit(box_name: &str, id: &str) -> Result<bool, String> {"
 cited_by = ["docs/designs/move-a-repo.md"]
 
@@ -1636,7 +1636,7 @@ line = "format!(\"{} request {id}{asked}, {}\", a.queue, late(outcome))"
 cited_by = ["docs/designs/one-outbox.md"]
 
 ["src/memories.rs:193"]
-line = "history: home.join(\"memory-history\").join(repo),"
+line = "history: crate::state::home::repo_memory_history(home, repo),"
 cited_by = ["docs/designs/move-a-repo.md"]
 
 ["src/outbox.rs:38"]
@@ -1700,39 +1700,39 @@ cited_by = ["docs/recovery-survey.md"]
 historical = "Gone with `Repo::agent` (SKEIN-1207, the owner 2026-09-27: one fleet default plus a per-box pick). A repository has no runtime of its own any more, so `add_repo` takes none and this refusal of a bad one has nothing to refuse; `skein add --agent` is now refused outright by `src/bin/skein.rs`, naming where a runtime is chosen. Declared rather than re-pointed because the row is the record of the refusal as it was measured, and moving it onto a different message would make the survey claim it found words that were never in this file."
 cited_by = ["docs/recovery-survey.md"]
 
-["src/repos/add.rs:144"]
+["src/repos/add.rs:140"]
 line = "\"{source} is a path, and skein registers repos by remote. skein runs inside the fleet \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/repos/add.rs:334"]
+["src/repos/add.rs:330"]
 line = "\"skein names a repo after the last part of its address, and {source:?} has none to name \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/repos/add.rs:347"]
+["src/repos/add.rs:343"]
 line = "\"{source} could not be set as where {id}'s mirror fetches from ({git}), so the repo was \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/repos/backwards.rs:63"]
+["src/repos/backwards.rs:60"]
 line = "pub fn restore_command(id: &str, m: &MovedBack) -> String {"
 cited_by = ["docs/decisions/machine-only-history-is-recoverable.md"]
 
-["src/repos/backwards.rs:68"]
+["src/repos/backwards.rs:65"]
 line = "\"git -c core.hooksPath=/dev/null -c receive.denyNonFastForwards=false receive-pack\""
 cited_by = ["docs/decisions/machine-only-history-is-recoverable.md"]
 
-["src/repos/backwards.rs:154"]
+["src/repos/backwards.rs:151"]
 line = "\"--no-prune\","
 cited_by = ["docs/decisions/machine-only-history-is-recoverable.md"]
 
-["src/repos/backwards.rs:232"]
+["src/repos/backwards.rs:229"]
 line = "pub fn accept_new_history("
 cited_by = ["docs/decisions/machine-only-history-is-recoverable.md"]
 
-["src/repos/backwards.rs:361"]
+["src/repos/backwards.rs:358"]
 line = "fn a_rewritten_or_deleted_branch_is_kept_and_reported_and_a_fast_forward_still_moves() {"
 cited_by = ["docs/decisions/machine-only-history-is-recoverable.md"]
 
-["src/repos/backwards.rs:454"]
+["src/repos/backwards.rs:451"]
 line = "fn the_old_tip_comes_back_by_the_command_shown_or_the_new_history_is_accepted() {"
 cited_by = ["docs/decisions/machine-only-history-is-recoverable.md"]
 
@@ -1784,15 +1784,15 @@ cited_by = ["docs/decisions/machine-only-history-is-recoverable.md"]
 line = "\"setting {key} in {config}: {git}. skein will not leave a master copy that takes \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/repos/local.rs:477"]
+["src/repos/local.rs:473"]
 line = "\"{} is not a folder skein holds, so there is nothing to start {id} from. Nothing \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/repos/local.rs:515"]
+["src/repos/local.rs:511"]
 line = "\"reading the folder's files: {}. Nothing was added.\\n git names the file it could \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/repos/local.rs:543"]
+["src/repos/local.rs:539"]
 line = "\"committing the folder's files: {}. Nothing was added.\\n git's words say what \\"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -2054,6 +2054,11 @@ cited_by = ["docs/recovery-survey.md"]
 line = "\"{} already holds a skein installation ({marker} is there). Move onto an empty \\"
 cited_by = ["docs/recovery-survey.md"]
 
+["src/volume.rs:606"]
+line = "return Err(format!("
+window = "// they are told to type cannot drift from what the warden would run.\u000breturn Err(format!(\u000b\"the fleet sandbox {sandbox} is up, and its boxes are reading the volume you are \\"
+cited_by = ["docs/recovery-survey.md"]
+
 ["src/volume.rs:607"]
 line = "\"the fleet sandbox {sandbox} is up, and its boxes are reading the volume you are \\"
 cited_by = ["docs/recovery-survey.md"]
@@ -2183,7 +2188,7 @@ cited_by = ["docs/decisions/warden-audits-and-observes.md", "docs/decisions/ward
 line = "pub fn perform_through(warden: &Warden, act: &Act) -> Performed {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/warden_client.rs:1144"]
+["src/warden_client.rs:1148"]
 line = "fn the_fleets_create_and_destroy_are_shown_to_the_person_and_never_sent_to_the_warden() {"
 cited_by = ["docs/decisions/warden-audits-and-observes.md"]
 
@@ -2195,7 +2200,7 @@ cited_by = ["docs/decisions/warden-or-prompt.md"]
 historical = "warden-or-prompt.md is superseded by warden-audits-and-observes.md (SKEIN-1515) and cites the code as it stood then. The rule it quoted was rewritten when the warden lost its sbx doers; `perform` still holds the rule as it is now."
 cited_by = ["docs/decisions/warden-or-prompt.md"]
 
-["src/warden_client.rs:1333"]
+["src/warden_client.rs:1337"]
 line = "fn every_prompt_says_the_command_why_it_is_wanted_and_what_declining_costs() {"
 cited_by = ["docs/decisions/warden-audits-and-observes.md", "docs/decisions/warden-or-prompt.md"]
 
@@ -2211,15 +2216,15 @@ cited_by = ["docs/recovery-survey.md"]
 line = "try { d = await boxAsk(`/api/boxes/${encodeURIComponent(name)}/files?scope=box&path=${encodeURIComponent(dir)}`); }"
 cited_by = ["docs/recovery-survey.md"]
 
-["tests/common/mod.rs:1119"]
+["tests/common/mod.rs:1125"]
 line = "pub fn env_pins() -> EnvPins {"
 cited_by = ["docs/env-lock.toml"]
 
-["tests/common/mod.rs:1159"]
+["tests/common/mod.rs:1165"]
 line = "/// Set `name` to `value`, or remove it when there is no value."
 cited_by = ["docs/env-lock.toml"]
 
-["tests/common/mod.rs:1173"]
+["tests/common/mod.rs:1179"]
 line = "fn put(name: &std::ffi::OsStr, value: Option<&std::ffi::OsStr>) {"
 cited_by = ["docs/env-lock.toml"]
 

@@ -229,9 +229,7 @@ pub(crate) fn box_requests_dir(box_name: &str) -> String {
 /// not an identity: a box can read every other box's queue and file an id it saw there.
 pub fn decision_path(box_name: &str, id: &str) -> Option<std::path::PathBuf> {
     (crate::util::valid_name(box_name) && id_is_nameable(id)).then(|| {
-        crate::config::skein_home()
-            .join("asks")
-            .join(box_name)
+        crate::state::home::asks_box(&crate::config::skein_home(), box_name)
             .join(format!("{id}.json"))
     })
 }

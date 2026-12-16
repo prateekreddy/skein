@@ -1155,7 +1155,10 @@ mod tests {
         let moves = |name: &str, parent: &Path| !never_moves(OsStr::new(name), parent);
         // Fails if `identities.json` is added to the list: `repos.json` travels naming its ids.
         assert!(moves("identities.json", home));
-        assert!(moves("identities.json", &home.join("repos/proj/store")));
+        assert!(moves(
+            "identities.json",
+            &crate::state::home::repo_store(home, "proj")
+        ));
         assert!(moves("config.json", home));
         // The secrets beside it, so the test is not satisfied by a list that matches nothing.
         assert!(!moves("github-pats", home));

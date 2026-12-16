@@ -939,7 +939,7 @@ mod tests {
         let _g = env_lock();
         let home = tempdir();
         std::env::set_var("SKEIN_HOME", &home);
-        let store = home.join("repos/demo/store/.claude");
+        let store = crate::state::home::repo_store(&home, "demo").join(".claude");
         let made = crate::kit::ensure_store(&store);
         std::env::remove_var("SKEIN_HOME");
         made.expect("a store is built");
@@ -970,7 +970,7 @@ mod tests {
     fn populate(home: &Path) {
         fs::create_dir_all(crate::state::boxes::of_box(home, "web-main")).unwrap();
         fs::create_dir_all(crate::state::declared::of_box(home, "web-main")).unwrap();
-        fs::create_dir_all(home.join("repos/web/mirror")).unwrap();
+        fs::create_dir_all(crate::state::home::repo_mirror(home, "web")).unwrap();
         fs::write(crate::state::home::config(home), "{}").unwrap();
         fs::write(crate::state::home::repos(home), "[]").unwrap();
         fs::write(
@@ -992,8 +992,8 @@ mod tests {
             crate::state::boxes::of_box(home, "web-main").join("mirror"),
         )
         .unwrap();
-        fs::create_dir_all(home.join("private")).unwrap();
-        let token = home.join("private/api-token");
+        fs::create_dir_all(crate::state::home::private(home)).unwrap();
+        let token = crate::state::home::private(home).join("api-token");
         fs::write(&token, "secret").unwrap();
         #[cfg(unix)]
         {
@@ -1032,7 +1032,7 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = fs::metadata(target.join("private/api-token"))
+            let mode = fs::metadata(crate::state::home::private(&target).join("api-token"))
                 .unwrap()
                 .permissions()
                 .mode()
@@ -1138,7 +1138,7 @@ mod tests {
                     "id": "inside",
                     "source": "https://example.com/x.git",
                     "source_tree": "",
-                    "store": home.join("repos/inside/store/.claude").to_string_lossy(),
+                    "store": crate::state::home::repo_store(&home, "inside").join(".claude").to_string_lossy(),
                     "agent": "claude",
                     "plane_project": "", "sync_connection": ""
                 },
@@ -1220,16 +1220,16 @@ mod tests {
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
         populate(&home);
-        let pairs = home.join("private/machine/pair");
+        let pairs = crate::state::home::machine(&home).join("pair");
         fs::create_dir_all(&pairs).unwrap();
         fs::write(pairs.join("fleet-bbbb"), b"skein-test-pair-secret").unwrap();
-        fs::write(home.join("private/machine/peers.json"), b"[]").unwrap();
+        fs::write(crate::state::home::machine(&home).join("peers.json"), b"[]").unwrap();
 
         let elsewhere = tempdir();
         let target = elsewhere.join("volume");
         let report = carry_to(&target).unwrap();
         assert!(
-            !target.join("private/machine").exists(),
+            !crate::state::home::machine(&target).exists(),
             "the pairings were copied, so two installations answer as one machine"
         );
         assert!(
@@ -1249,7 +1249,7 @@ mod tests {
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
         populate(&home);
-        let private = home.join("private");
+        let private = crate::state::home::private(&home);
         for name in CARRIED {
             fs::write(private.join(name), format!("skein-test-{name}")).unwrap();
         }
@@ -1261,13 +1261,15 @@ mod tests {
 
         for name in CARRIED {
             assert_eq!(
-                fs::read_to_string(target.join("private").join(name)).ok(),
+                fs::read_to_string(crate::state::home::private(&target).join(name)).ok(),
                 Some(format!("skein-test-{name}")),
                 "{name} did not travel"
             );
         }
         assert!(
-            !target.join("private/some-new-secret").exists(),
+            !crate::state::home::private(&target)
+                .join("some-new-secret")
+                .exists(),
             "a credential nobody listed travelled with the volume"
         );
         assert!(report.contains("private/some-new-secret"), "{report}");
@@ -1596,7 +1598,7 @@ mod tests {
                 "id": "inside",
                 "source": "https://example.invalid/x.git",
                 "source_tree": "",
-                "store": home.join("repos/inside/store").to_string_lossy(),
+                "store": crate::state::home::repo_store(&home, "inside").to_string_lossy(),
             }]))
             .unwrap(),
         )
@@ -1671,7 +1673,7 @@ mod tests {
         let _g = crate::testutil::env_lock();
         let old = crate::testutil::tempdir();
         let new = crate::testutil::tempdir();
-        let store = old.join("repos/demo/store");
+        let store = crate::state::home::repo_store(&old, "demo");
         fs::create_dir_all(&store).unwrap();
         fs::write(
             crate::state::home::repos(&old),

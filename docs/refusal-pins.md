@@ -216,9 +216,9 @@ gives today's lines. "Refusals" is the count on the action's path.
 | `src/volume/send.rs` | `a_bundle_that_does_not_fit_is_refused_and_says_both_numbers` | `send::room` | 2 | none | **a-fixed** |
 | `tests/fleet_launch/lifecycle.rs` | `a_box_lives_and_dies_inside_the_fleet_sandbox` | `box-session.sh second launch` | 19 | 60s timeout only | **a-timing** |
 | `tests/fleet_launch/lifecycle.rs` | `a_box_lives_and_dies_inside_the_fleet_sandbox` | `Place::exec anchor guard` | 5 | 30s timeout only | **a-timing** |
-| `tests/git_write_request.rs` | `a_box_never_told_its_sandbox_name_says_so_instead_of_writing_half_a_command` | `git shim ls-remote` | 2 | none | **a-fixed** |
-| `tests/git_write_request.rs` | `a_push_to_a_repo_this_box_cannot_write_files_the_ask_and_still_runs` ×3 | `git shim push` | 13 | none | **a-fixed** |
-| `tests/git_write_request.rs` | `a_push_whose_ask_could_not_be_filed_says_to_ask_the_owner_with_the_tool_that_still_works` ×2 | `git shim push` | 13 | none | **a-fixed** |
+| `tests/fleet_launch/boxshims.rs` | `a_box_started_with_no_sandbox_name_says_so_instead_of_writing_half_a_command` | `git shim ls-remote` | 2 | none | **a-fixed** |
+| `tests/fleet_launch/boxshims.rs` | `a_push_or_a_sudo_inside_a_started_box_files_or_refuses_through_its_own_shims` ×3 | `git shim push` | 13 | none | **a-fixed** |
+| `tests/fleet_launch/boxshims.rs` | `a_push_or_a_sudo_inside_a_started_box_files_or_refuses_through_its_own_shims` ×2 | `git shim push` | 13 | none | **a-fixed** |
 | `tests/save_boxes.rs` | `a_fleet_root_that_cannot_be_listed_refuses_rather_than_saving_nothing` ×2 | `save_boxes` | 6 | none | **a-fixed** |
 | `tests/save_boxes.rs` | `a_box_that_is_not_there_is_refused_rather_than_archived_empty` | `save_boxes` | 6 | none | **a-fixed** |
 | `tests/save_boxes.rs` | `saving_one_box_that_fits_is_not_refused_for_the_size_of_the_whole_fleet` | `save_boxes → room_to_copy_out` | 6 | 300s timeout only | **a-timing** |
@@ -342,8 +342,7 @@ gives today's lines. "Refusals" is the count on the action's path.
 | `tests/harness.rs` | `an_unpinned_home_is_refused_rather_than_answered` | `config::skein_home` | 1 | none | **a** |
 | `tests/server/requests.rs` | `a_store_is_refused_over_http_and_from_the_cli_and_nothing_is_written` | `skein add --store` | 13 | none | **a-fixed** |
 | `tests/server/requests.rs` | `a_server_that_accepts_and_never_answers_fails_the_request_instead_of_hanging_it` | `send_within` | 1 | none | **a** |
-| `tests/substrate_request.rs` | `the_shim_a_box_gets_can_actually_reach_the_queue` | `sudo shim → request_package` | 15 exits | jq absent from launcher's forced PATH box-session.sh | **b** |
-| `tests/substrate_request.rs` | `the_shim_a_box_gets_can_actually_reach_the_queue` ×2 | `sudo shim` | 15 | none | **a-fixed** |
+| `tests/fleet_launch/boxshims.rs` | `a_push_or_a_sudo_inside_a_started_box_files_or_refuses_through_its_own_shims` ×2 | `sudo shim` | 15 | none | **a-fixed** |
 | `src/bin/skein.rs` | `drop` | `cmd_add` | 3 | none | **a-fixed** |
 | `src/bin/skein.rs` | `drop` | `settle_start` | 2 | none | **a-fixed** |
 | `src/fleet/containers.rs` | `a_box_cannot_stop_or_remove_another_boxs_containers` ×3 | `docker shim` | 3 | none | **a-fixed** |
@@ -406,8 +405,8 @@ Each finding was made real and read, rather than taken from section 5.
   `curl` the cause is `NO_CURL`'s words, so the stale-hold pin is now a `pinned_refusal`.
 - **The sudo shim's silent 4: a defect, fixed.** The launcher's `jq_will_run` runs `jq` once and
   prints what it said when it will not run. The two request writes and their `mv` no longer send
-  their stderr to /dev/null. `tests/substrate_request.rs`'s
-  `a_jq_that_is_found_and_will_not_run_is_named_as_the_cause` hands the launcher a `jq` that runs a
+  their stderr to /dev/null. `tests/fleet_launch/boxshims.rs`'s
+  `a_push_or_a_sudo_inside_a_started_box_files_or_refuses_through_its_own_shims` hands the launcher, from inside a started box, a `jq` that runs a
   file with no execute bit, through `$BASH_ENV`.
 - **`run_bounded`'s fused sentence: a defect, fixed.** It was `util::bounded_output`'s and
   `Place::exec_steps`'s, which both threw away the why that `run_bounded` already gave. Both now

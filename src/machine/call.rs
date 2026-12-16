@@ -60,12 +60,7 @@ pub fn call(
     body: Body,
     wait: Wait,
 ) -> Result<Reply, String> {
-    let pin = peer.fingerprint.clone().ok_or_else(|| {
-        format!(
-            "{} paired before machines pinned each other's certificates; pair with it again",
-            peer.name
-        )
-    })?;
+    let pin = peer.fingerprint.clone();
     let address = peer.address.as_deref().ok_or_else(|| {
         format!(
             "this machine does not know where {} is reached: {} paired with this one, so it \
