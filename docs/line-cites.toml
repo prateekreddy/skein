@@ -212,24 +212,24 @@ line = "skein::util::box_name_refusal(&name),"
 window = "StatusCode::BAD_REQUEST,\u000bskein::util::box_name_refusal(&name),\u000b)"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/boxes.rs:126"]
+["src/bin/skein-server/boxes.rs:124"]
 line = "// is a conflict rather than a bad request, and the message says which act to watch."
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/boxes.rs:128"]
+["src/bin/skein-server/boxes.rs:126"]
 line = "StatusCode::CONFLICT,"
 window = "Err(why) => (\u000bStatusCode::CONFLICT,\u000bJson(serde_json::json!({ \"error\": why })),"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/boxes.rs:236"]
+["src/bin/skein-server/boxes.rs:234"]
 line = "Err(e) => ("
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/boxes.rs:252"]
+["src/bin/skein-server/boxes.rs:250"]
 line = "\"error\": \"no such act — it may have finished longer ago than the warden keeps them\""
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/boxes.rs:269"]
+["src/bin/skein-server/boxes.rs:267"]
 line = "return refuse_origin(ws, &headers);"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1196,7 +1196,7 @@ cited_by = ["docs/recovery-survey.md"]
 line = "return Err(format!(\"unusable repo id {repo_id:?}\"));"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/names.rs:179"]
+["src/fleet/names.rs:178"]
 line = "return Err(Refused::Bad(format!(\"{key:?} is not a usable box name\")));"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1616,11 +1616,11 @@ cited_by = ["docs/designs/jobs-on-another-machine.md"]
 line = "pub fn view_path(state: &Path) -> PathBuf {"
 cited_by = ["docs/designs/jobs-on-another-machine.md"]
 
-["src/jobs.rs:1271"]
+["src/jobs.rs:1264"]
 line = "pub fn schedule("
 cited_by = ["docs/designs/jobs-on-another-machine.md"]
 
-["src/jobs.rs:2496"]
+["src/jobs.rs:2489"]
 line = "pub fn stop_from_cockpit(box_name: &str, id: &str) -> Result<bool, String> {"
 cited_by = ["docs/designs/move-a-repo.md"]
 
