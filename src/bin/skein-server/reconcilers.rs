@@ -440,6 +440,11 @@ impl Reconciler for Inboxes {
     fn every(&self) -> Duration {
         skein::inbox::KEEP_EVERY
     }
+    /// At once, as its own loop did before it was moved here: an answer recorded while the server
+    /// was down is in the box's inbox when it starts, not one period later.
+    fn first(&self) -> Duration {
+        Duration::ZERO
+    }
     fn pass(&self) -> Result<Vec<String>, String> {
         let put = skein::inbox::keep_every_box()
             .map_err(|e| format!("answers not put back in the boxes' inboxes: {e}"))?;
@@ -463,6 +468,11 @@ impl Reconciler for Outboxes {
     }
     fn every(&self) -> Duration {
         skein::outbox::COPY_EVERY
+    }
+    /// At once, as its own loop did before it was moved here: a request filed while the server was
+    /// down is answered when it starts, not one period later.
+    fn first(&self) -> Duration {
+        Duration::ZERO
     }
     fn pass(&self) -> Result<Vec<String>, String> {
         match skein::inbox::read_outboxes() {
