@@ -89,6 +89,11 @@ WHAT THIS COVERS
   a citation left behind by    The common case, and the only one with a mechanical repair. The
   an edit above it             anchor is found elsewhere in the file, `--relocate` names the new
                                line, `--write` applies it to the document and the ledger.
+  copies of one line, cited    `ordered`, when order alone can tell them apart: as many lines
+  once each, moved together    hold the text as citations name it, and only one matching keeps
+                               their order and every resolved citation's around them. Relocated
+                               like `moved`, and said to be by order (`by_order`, SKEIN-983).
+                               More lines than citations, or a fence crossed, stays `ambiguous`.
   a citation whose target      Caught, and deliberately NOT repaired: the sentence has to be
   was changed or deleted       re-read by a person, and the finding says so and prints what the
                                line used to say, which is what they need to find its successor.
@@ -1270,6 +1275,7 @@ def check(cites, ledger, tree, blames=None, history=True):
                       `detail` says which way the two disagree so a person can read the row.
     """
     findings, words, blames = [], {}, {} if blames is None else blames
+    undecided = []
     # WHERE EVERY DRIFTED CITATION IN THIS SET WOULD LAND, worked out before any of them is
     # judged, because a row's OTHER sites are evidence about this one and they have moved too.
     # `unaccounted` subtracts the lines a row's other addresses answer for; those addresses are
@@ -1391,9 +1397,78 @@ def check(cites, ledger, tree, blames=None, history=True):
             findings.append((cite, "moved", f"{cite.target}:{hits[0]}"))
         elif hits:
             findings.append((cite, "ambiguous", f"{len(hits)} line(s) hold it"))
+            undecided.append((len(findings) - 1, cite, hits, mine))
         else:
             findings.append((cite, "gone", entry["line"][:96]))
+    for at, verdict in by_order(undecided, cites, ledger, tree, landing, blames, history).items():
+        findings[at] = verdict
     return findings
+
+
+def by_order(undecided, cites, ledger, tree, landing, blames, history):
+    """`{index into the findings: ("ordered", "file:line")}` for the `ambiguous` citations whose
+    copies can be told apart by ORDER alone (SKEIN-983). The rest stay `ambiguous`.
+
+    `undecided` is `[(index, cite, hits, mine)]`, one per `ambiguous` finding. An insertion or a
+    cut is monotone: what was above stays above. So where several citations to one file all have
+    anchors whose hits are the SAME lines, and there are exactly as many lines as citations, the
+    lower citation goes to the lower line, and no other assignment that keeps their order exists.
+    With more lines than citations, `m` lines take `n` citations in order `C(m, n)` ways, so more
+    than one fits and it stays a person's; with fewer, some citation has nowhere to go. Both are
+    refused by the one count, which is the uniqueness rule written as arithmetic.
+
+    Order is weaker evidence than an anchor, so the verdict says which it was, `ordered`, and
+    three more things must agree before it is offered. Every other citation of the file that
+    resolved (unchanged, or `moved` to one line) is a FENCE, and the assignment together with the
+    fences must still keep every citation's order: a copy cut above and another added below is
+    the wrong answer order alone would give, and a fence between them is what shows it. A row that
+    quotes its message must find its words at the line it is given, as `moved` must. And the
+    provenance rule is asked of each citation, as of a `moved` one (`inherited`, SKEIN-936). One
+    failure leaves the whole group `ambiguous`, since each citation's line rests on the others'.
+
+    What it cannot see: a copy cut and another added on the same side of every fence, where both
+    copies' windows were the same, reads exactly like an insertion. That is why it is `ordered`
+    and printed as such, and not `moved`.
+    """
+    groups = {}
+    for at, cite, hits, mine in undecided:
+        if not cite.heirs:
+            groups.setdefault((cite.target, tuple(hits)), []).append((at, cite, mine))
+    decided = {}
+    for (target, hits), members in groups.items():
+        keys = sorted({cite.line for _, cite, _ in members})
+        if len(keys) != len(hits):
+            continue
+        given = dict(zip(keys, hits))
+        lines = tree.now(target)
+        fences = {}
+        for cite in cites:
+            entry = ledger.get(cite.key)
+            if (
+                cite.target != target
+                or cite.heirs
+                or cite.line in given
+                or entry is None
+                or "historical" in entry
+            ):
+                continue
+            if cite.line <= len(lines) and norm(lines[cite.line - 1]) == entry["line"]:
+                fences[cite.line] = cite.line
+            elif cite.key in landing:
+                fences[cite.line] = landing[cite.key]
+        both = sorted({**fences, **given}.items())
+        if any(b[1] <= a[1] for a, b in zip(both, both[1:])):
+            continue
+        if any(
+            mine and not any(n in message_region(lines, at_line(cite, given[cite.line])) for v in mine.values() for n in v)
+            for _, cite, mine in members
+        ):
+            continue
+        if any(inherited(cite, ledger[cite.key], tree, blames, history) for _, cite, _ in members):
+            continue
+        for at, cite, _ in members:
+            decided[at] = (cite, "ordered", f"{target}:{given[cite.line]}")
+    return decided
 
 
 def split_verdict(cite, entry, tree, words, landing, crossing, blames, history):
@@ -1533,8 +1608,13 @@ def under(path, roots):
     return not roots or any(path == r or path.startswith(r.rstrip("/") + "/") for r in roots)
 
 
+# The verdicts `--relocate` writes: `moved`, by the anchor, and `ordered`, by the order of the
+# anchor's copies when the anchor alone cannot choose (`by_order`, SKEIN-983).
+MOVES = ("moved", "ordered")
+
+
 def relocate(findings, write=False, root=None, select=None):
-    """Rewrite each `moved` citation's line number in its document. Returns (moved, left).
+    """Rewrite each `moved` or `ordered` citation's line number in its document. Returns (moved, left).
 
     `select` is the filter `--only` and `--in` build, and it is applied HERE rather than to the
     findings, so that what is withheld can be printed beside what was written: a partial repair
@@ -1542,7 +1622,7 @@ def relocate(findings, write=False, root=None, select=None):
     over a dropped anchor.
     """
     moves = [
-        (c, d) for c, v, d in findings if v == "moved" and (select is None or select(c))
+        (c, d) for c, v, d in findings if v in MOVES and (select is None or select(c))
     ]
     if not write:
         return moves, []
@@ -2800,6 +2880,46 @@ def self_check():
     if len(caught) != len(want):
         bad.append(f"a `file:line` in code or outside src/ and tests/ was reported — got {caught}")
 
+    # 35. COPIES TOLD APART BY ORDER, AND ONLY WHERE ORDER IS ALL THERE IS (SKEIN-983). `SELF_TWICE`
+    #     holds `warn("x");` at `:2` and `:6`, both cited, the anchors recorded with no window so
+    #     the text alone is all the ledger has, as for a window an edit broke. Two lines in above
+    #     both: the hits are `:4` and `:8`, two lines for two citations, and the only assignment
+    #     keeping their order is `:2`→`:4`, `:6`→`:8`, which `--relocate` offers as `ordered`.
+    #     Falsify by dropping the `by_order` call from `check`: the first assertion goes red.
+    #     The rest are the refusals. A copy cut at `:2` and one added at the end gives the same
+    #     two-for-two shape with the wrong answer, and `fn c` at `:4`, cited and resolved, is the
+    #     fence it crosses: skip the fence test and the second goes red. With windows recorded the
+    #     surviving copy is `moved` by its window, and the cut one's two hits are more than its one
+    #     citation, so it stays a person's (the third; the count refuses it, and the surviving
+    #     copy's move is a fence it could not cross either). And a third copy with only two
+    #     citations is two ways to keep order, which is a person's: let fewer citations than lines
+    #     through the count test and the fourth goes red.
+    twice = lambda n: Cite("docs/one.md", n, f"src/fake.rs:{n}", "src/fake.rs", n)
+    pair_cites = [twice(2), twice(6)]
+    bare = {c.key: {"line": norm(SELF_TWICE[c.line - 1])} for c in pair_cites}
+    found = check(pair_cites, dict(bare), FakeTree(["// added"] * 2 + SELF_TWICE))
+    if [(v, d) for _, v, d in found] != [("ordered", "src/fake.rs:4"), ("ordered", "src/fake.rs:8")] or [
+        d for _, d in relocate(found)[0]
+    ] != ["src/fake.rs:4", "src/fake.rs:8"]:
+        bad.append(f"two copies an insertion moved together were not `ordered` to :4 and :8 — got {found}")
+    swapped = SELF_TWICE[:1] + SELF_TWICE[2:] + ['    warn("x");']
+    fenced = pair_cites + [twice(4)]
+    fence_ledger = {**bare, "src/fake.rs:4": {"line": norm(SELF_TWICE[3])}}
+    found = check(fenced, dict(fence_ledger), FakeTree(swapped))
+    if sorted((c.key, v) for c, v, _ in found) != [
+        ("src/fake.rs:2", "ambiguous"),
+        ("src/fake.rs:4", "moved"),
+        ("src/fake.rs:6", "ambiguous"),
+    ]:
+        bad.append(f"a copy cut above a fence and one added below it was resolved by order — got {found}")
+    windowed = {c.key: {**bare[c.key], "window": window(SELF_TWICE, c.line)} for c in pair_cites}
+    found = check(pair_cites, windowed, FakeTree(swapped))
+    if [(c.key, v) for c, v, _ in found] != [("src/fake.rs:2", "ambiguous"), ("src/fake.rs:6", "moved")]:
+        bad.append(f"a cut copy whose two hits are more than its one citation was resolved — got {found}")
+    found = check(pair_cites, dict(bare), FakeTree(['    warn("x");'] + SELF_TWICE))
+    if [v for _, v, _ in found] != ["ambiguous", "ambiguous"]:
+        bad.append(f"three copies for two citations were resolved by order — got {found}")
+
     return bad
 
 
@@ -2972,7 +3092,7 @@ def main(argv):
     # would MOVE, so on a tree with nothing drifted the honest number is zero and says so. The
     # state it exists to make visible is the other one — citations moving while the rule that
     # stops a drag could not be consulted (SKEIN-936, SKEIN-647).
-    would_move = [c for c, v, _ in findings if v in ("moved", "inherited")]
+    would_move = [c for c, v, _ in findings if v in (*MOVES, "inherited")]
     vouched = [c for c in would_move if blames.get(c.doc)] if history else []
 
     if doing_relocate:
@@ -2980,9 +3100,11 @@ def main(argv):
         moves, _ = relocate(findings, write=False, select=select)
         all_moves, _ = relocate(findings, write=False)
         withheld = [m for m in all_moves if m not in moves]
+        by_order_of = {id(c) for c, v, _ in findings if v == "ordered"}
         for cite, detail in moves:
-            print(f"{cite.doc}:{cite.doc_line}  {cite.text}  ->  {detail}")
-        stuck = [(c, v, d) for c, v, d in findings if v != "moved"]
+            how = "  (by the order of its copies, not by its anchor)" if id(cite) in by_order_of else ""
+            print(f"{cite.doc}:{cite.doc_line}  {cite.text}  ->  {detail}{how}")
+        stuck = [(c, v, d) for c, v, d in findings if v not in MOVES]
 
         # WHAT THE FILTER HELD BACK, PRINTED WHETHER OR NOT IT IS WRITING. A filter that is
         # honoured silently turns "0 left for a person" into a statement about a subset, which is
@@ -3060,6 +3182,12 @@ def main(argv):
             f"\n{len(moves)} citation(s) rewritten; {LEDGER_REL} rekeyed to match"
             f" ({len(planned)} entry(ies), {len(ledger) - len(planned)} pruned)"
         )
+        ordered_n = sum(1 for c, _ in moves if id(c) in by_order_of)
+        if ordered_n:
+            print(
+                f"{ordered_n} of them by the order of their copies, not by an anchor match:"
+                " the lines marked above"
+            )
         print(
             f"{len(after)} left for a person — counted by re-reading the documents and the"
             " ledger back off the disk after the write, not from the repair's own plan"
@@ -3144,7 +3272,7 @@ def main(argv):
     by_verdict = {}
     for cite, verdict, detail in findings:
         by_verdict.setdefault(verdict, []).append((cite, detail))
-    for verdict in ("misanchored", "inherited", "unrecorded", "moved", "gone", "ambiguous", "distant"):
+    for verdict in ("misanchored", "inherited", "unrecorded", "moved", "ordered", "gone", "ambiguous", "distant"):
         for cite, detail in by_verdict.get(verdict, []):
             print(f"{cite.doc}:{cite.doc_line}  {cite.text}  {verdict}" + (f"  {detail}" if detail else ""))
     print(f"\n{len(findings)} of {read} no longer name what they were written to name{extra}")
@@ -3177,6 +3305,12 @@ def main(argv):
         "              it in the same diff as the citation.\n"
         "  moved       the line it cited is still in the file, at the line named above.\n"
         "              `python3 tools/line-cite-check.py --relocate --write` rewrites them.\n"
+        "  ordered     the cited text is in the file several times, and so are its neighbours'\n"
+        "              copies: as many lines hold it as citations name it, and only one way of\n"
+        "              matching them keeps their order and the order of every citation around them\n"
+        "              (SKEIN-983). `--relocate --write` rewrites them, as for `moved`; the line\n"
+        "              is chosen by order rather than by the anchor, so read the row if a copy was\n"
+        "              cut in one place and added in another.\n"
         "  gone        the line it cited is not in the file any more, and the text it used to\n"
         "              hold is printed above. Re-read the sentence and re-cite it; or, if the\n"
         "              citation is MEANT to name code this tree no longer has, declare it in\n"
