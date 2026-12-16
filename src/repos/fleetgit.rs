@@ -46,7 +46,7 @@ fn stored_credential_path(id: &str) -> PathBuf {
 /// The file that says which repositories each stored credential is ticked for —
 /// `~/.skein/identities.json` (SKEIN-1599; `github-pats.json` before it).
 fn stored_credentials_path() -> PathBuf {
-    skein_home().join("identities.json")
+    crate::state::home::identities(&crate::config::skein_home())
 }
 
 /// The fleet's optional read-only PAT — `~/.skein/private/github-read-token`, as
@@ -449,7 +449,7 @@ mod tests {
 
         for wanted in [
             "acme/thing",
-            &home.join("identities.json").display().to_string(),
+            &crate::state::home::identities(&home).display().to_string(),
             &home.join("private/github-read-token").display().to_string(),
         ] {
             assert!(
@@ -509,7 +509,7 @@ mod tests {
 
         fs::create_dir_all(home.join("private/github-pats")).unwrap();
         fs::write(
-            home.join("identities.json"),
+            crate::state::home::identities(&home),
             serde_json::json!({"identities": [{"id": "me", "credentials": [
                 {"id": "first", "label": "some other repo", "repos": ["acme/other"]},
                 {"id": "second", "label": "this repo", "repos": ["acme/thing"]},

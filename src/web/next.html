@@ -6093,7 +6093,11 @@ function drawIds() {
     ? [...idsEl.querySelectorAll(".idform input[id]")].filter(i => i.type !== "checkbox" && i.type !== "file").map(i => ({ id: i.id, value: i.value })) : [];
   idsFormDrawn = formKey;
   const focus = document.activeElement && idsEl.contains(document.activeElement) ? document.activeElement.id : "";
-  const caret = focus ? (() => { try { return document.activeElement.selectionStart; } catch { return null; } })() : null;
+  // The selection as well as the caret: text selected to be typed over stays selected. Keeping only
+  // its start collapsed it, so a Delete pressed after a redraw took one letter where it meant all —
+  // which is how Playwright clears a field, a selection and then a Delete, and the filter was left
+  // at "k" with three identities hidden when a GitHub answer redrew the page in between.
+  const caret = focus ? (() => { try { const a = document.activeElement; return a.selectionStart == null ? null : [a.selectionStart, a.selectionEnd, a.selectionDirection]; } catch { return null; } })() : null;
 
   const rows = idnRows(IDS.grants, IDS.repos, IDS.filter, Date.now());
   const n = ((IDS.grants && IDS.grants.identities) || []).length;
@@ -6171,7 +6175,7 @@ function drawIds() {
   idsWatchInstall();
   if (focus) {
     const el = document.getElementById(focus);
-    if (el) { el.focus(); try { if (caret != null) el.setSelectionRange(caret, caret); } catch { /* not a text field */ } }
+    if (el) { el.focus(); try { if (caret) el.setSelectionRange(...caret); } catch { /* not a text field */ } }
   }
 }
 

@@ -469,7 +469,7 @@ mod tests {
             ..Repo::default()
         };
         save_repos(std::slice::from_ref(&first)).unwrap();
-        let before = std::fs::read(home.join("repos.json")).unwrap();
+        let before = std::fs::read(crate::state::home::repos(&home)).unwrap();
 
         let second = "https://127.0.0.1:1/owner-b/tools.git";
         let why = add_repo(second, None).expect_err("the id belongs to another repo");
@@ -478,7 +478,7 @@ mod tests {
             "the refusal does not name both repos and a way to choose an id: {why}"
         );
         assert_eq!(
-            std::fs::read(home.join("repos.json")).unwrap(),
+            std::fs::read(crate::state::home::repos(&home)).unwrap(),
             before,
             "the registry changed"
         );
@@ -1295,7 +1295,7 @@ mod tests {
                     .collect(),
             };
             fs::write(
-                home.join("identities.json"),
+                crate::state::home::identities(&home),
                 serde_json::to_string(&file).unwrap(),
             )
             .unwrap();

@@ -371,7 +371,7 @@ pub fn delete_copy(
 /// Where the cockpit writes a repo's sealed file for a move by file, for the person to download:
 /// under skein's own home, where no box reads, and outside every repo's directory.
 pub fn moves_dir() -> PathBuf {
-    crate::config::skein_home().join("moves")
+    crate::state::home::moves(&crate::config::skein_home())
 }
 
 /// The bundle a move to a paired machine packs for repo `id` before it is streamed, in

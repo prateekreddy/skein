@@ -244,7 +244,7 @@ pub(crate) fn box_requests_dir(box_name: &str) -> String {
 /// had already said yes to, and every box would start asking again. The queue stays in the sandbox
 /// because boxes must be able to write it; the record does not, because only the host reads it.
 fn manifest_path() -> std::path::PathBuf {
-    crate::config::skein_home().join("substrate.json")
+    crate::state::home::substrate(&crate::config::skein_home())
 }
 
 // ───────────────────────────── the outbox ─────────────────────────────
@@ -1040,13 +1040,8 @@ impl From<String> for NotRun {
 /// still expire under a slow install that was alive. What an flock does not give is a record of
 /// who holds it and since when; nothing reads that today.
 fn install_lease_path(box_name: &str, id: &str) -> Option<std::path::PathBuf> {
-    (crate::util::valid_name(box_name) && id_is_nameable(id)).then(|| {
-        crate::config::skein_home()
-            .join("locks")
-            .join("install")
-            .join(box_name)
-            .join(format!("{id}.lock"))
-    })
+    (crate::util::valid_name(box_name) && id_is_nameable(id))
+        .then(|| crate::state::home::install_lease(&crate::config::skein_home(), box_name, id))
 }
 
 /// `f` under the request's install lease, or `Ok(None)` without running it when the lease is held.
@@ -1408,7 +1403,7 @@ mod tests {
         // The sandbox this skein stands in, so the crossing needs no hop and the seam's stand-in is
         // what runs.
         std::fs::write(
-            home.join("config.json"),
+            crate::state::home::config(&home),
             r#"{"fleet_sandbox":"skein-fleet"}"#,
         )
         .unwrap();
@@ -1486,7 +1481,7 @@ mod tests {
         env.set("SKEIN_HOME", &home);
         env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
         std::fs::write(
-            home.join("config.json"),
+            crate::state::home::config(&home),
             r#"{"fleet_sandbox":"skein-fleet"}"#,
         )
         .unwrap();
@@ -1858,7 +1853,7 @@ mod tests {
         env.set("SKEIN_HOME", &home);
         env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
         std::fs::write(
-            home.join("config.json"),
+            crate::state::home::config(&home),
             r#"{"fleet_sandbox":"skein-fleet"}"#,
         )
         .unwrap();

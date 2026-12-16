@@ -2359,8 +2359,8 @@ type MeasureAsks = Vec<(String, DateTime<Utc>)>;
 /// box still gets its disk figures; its cgroup is gone, so its memory and process bands stay where
 /// they were until it runs again.
 pub fn write_every_box() -> Result<usize, String> {
-    let root = crate::fleet::box_state_root();
-    let entries = std::fs::read_dir(&root).map_err(|e| format!("{root}: {e}"))?;
+    let root = crate::state::boxes::root(&crate::config::skein_home());
+    let entries = std::fs::read_dir(&root).map_err(|e| format!("{}: {e}", root.display()))?;
     let boxes: Vec<(Name, PathBuf, Option<Signals>)> = entries
         .flatten()
         .filter_map(|entry| {
@@ -2508,8 +2508,8 @@ pub fn write_every_box() -> Result<usize, String> {
 /// is [`crate::usage::box_spend`] for that box alone, zeros for a box with no turn in the reading,
 /// so no box is told another's figure.
 pub fn write_box_spend(report: &crate::usage::UsageReport) -> Result<usize, String> {
-    let root = crate::fleet::box_state_root();
-    let entries = std::fs::read_dir(&root).map_err(|e| format!("{root}: {e}"))?;
+    let root = crate::state::boxes::root(&crate::config::skein_home());
+    let entries = std::fs::read_dir(&root).map_err(|e| format!("{}: {e}", root.display()))?;
     let mut written = 0;
     let mut failed = Vec::new();
     for entry in entries.flatten() {
@@ -5511,9 +5511,7 @@ mod tests {
     }
 
     fn spend_of(name: &str) -> crate::usage::BoxSpend {
-        let state = PathBuf::from(crate::fleet::box_state(
-            &crate::util::Name::new(name).unwrap(),
-        ));
+        let state = crate::state::boxes::of_box(&crate::config::skein_home(), name);
         let body = std::fs::read_to_string(usage_path(&state)).expect("a box's spend was written");
         serde_json::from_str(&body).unwrap()
     }

@@ -1961,7 +1961,7 @@ mod tests {
         pins.set("SKEIN_HOME", home.as_ref() as &std::path::Path)
             .set("SKEIN_FLEET_ROOT", fleet.as_ref() as &std::path::Path);
         let name = crate::util::Name::new("web-main").unwrap();
-        let state = std::path::PathBuf::from(box_state(&name));
+        let state = crate::state::boxes::of_box(&crate::config::skein_home(), name.as_str());
         std::fs::create_dir_all(&state).unwrap();
         let said = state.join("limits.state");
         std::fs::write(&said, "uncapped no-limit-computed\n").unwrap();
@@ -1997,7 +1997,7 @@ mod tests {
             "",
             "a box with nothing in its host state was read as having said something"
         );
-        let state = std::path::PathBuf::from(box_state(&name));
+        let state = crate::state::boxes::of_box(&crate::config::skein_home(), name.as_str());
         std::fs::create_dir_all(&state).unwrap();
         std::fs::write(
             state.join("limits.state"),
@@ -2144,7 +2144,7 @@ mod tests {
         let home = tempdir();
         std::env::set_var("SKEIN_HOME", home.as_ref() as &std::path::Path);
         std::fs::write(
-            home.join("config.json"),
+            crate::state::home::config(&home),
             serde_json::json!({ "fleet_sandbox": "skein-fleet" }).to_string(),
         )
         .unwrap();
@@ -2753,12 +2753,14 @@ mod tests {
         assert!(
             script.contains(&format!(
                 "'{}'",
-                box_state(&crate::util::Name::new("web-main").unwrap())
+                crate::state::boxes::of_box(&crate::config::skein_home(), "web-main").display()
             )),
             "the box must be told where its durable state lives: {script}"
         );
         assert!(
-            !box_state(&crate::util::Name::new("web-main").unwrap())
+            !crate::state::boxes::of_box(&crate::config::skein_home(), "web-main")
+                .display()
+                .to_string()
                 .starts_with(&format!("{root}/")),
             "box state on VM-local disk would defeat the entire point"
         );
@@ -3522,7 +3524,11 @@ mod tests {
         // Past the fleet step, which fetches Claude Code on a fleet with none (SKEIN-1382).
         crate::testutil::plant_claude_rollout();
         // The rule is set from another box of the repo, the way the cockpit sets one.
-        std::fs::create_dir_all(box_state(&crate::util::Name::new("thing-a").unwrap())).unwrap();
+        std::fs::create_dir_all(crate::state::boxes::of_box(
+            &crate::config::skein_home(),
+            "thing-a",
+        ))
+        .unwrap();
         crate::box_rules::change_box_rules(
             &crate::util::Name::new("thing-a").unwrap(),
             &crate::box_rules::Change {

@@ -25,7 +25,8 @@ use crate::place::{INHERITED_ENV, VISITING_REMOVES};
 /// which a test fills in field by field.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BoxSpec {
-    /// The skein the launcher runs `box-start` with ([`super::boxstart::box_start_bin`]).
+    /// The skein that runs the start, `skein box-start --launch`, in front of the launcher
+    /// ([`super::boxstart::box_start_bin`]).
     pub start_bin: String,
     /// The workshop box: exempt from the mount cover by a switch somebody threw. Already `false`
     /// for a visiting box, which is never the workshop box whatever the switch says.
@@ -166,7 +167,9 @@ impl BoxSpec {
             shell_env_file: shell_env_file(),
             root: box_root(name),
             pidfile: box_pidfile(name),
-            state: box_state(name),
+            state: crate::state::boxes::of_box(&crate::config::skein_home(), name.as_str())
+                .display()
+                .to_string(),
             limits: box_limits(),
             fleet_limits: fleet_limits(),
             guarantees: fleet_guarantees(),
@@ -318,14 +321,15 @@ impl BoxSpec {
             None => String::new(),
         };
         format!(
-            "{filter}SKEIN_FLEET_LIMITS={fleet_q} SKEIN_FLEET_GUARANTEES={guard_q} \
+            "[ -f {start_q} ] && [ -x {start_q} ] || {{ echo {missing_q} >&2; exit 1; }}\n\
+             {filter}SKEIN_FLEET_LIMITS={fleet_q} SKEIN_FLEET_GUARANTEES={guard_q} \
              SKEIN_CGROUP_ROOT={cgroup_q} SKEIN_BOX_REPO={repo_q} \
              SKEIN_BOX_PRIVILEGED={priv_q} \
              SKEIN_BOX_WALLS={walls_q} SKEIN_BOX_STORE={store_q} SKEIN_BOX_MASTER={master_q} \
              SKEIN_BOX_TELEMETRY={telemetry_q} SKEIN_BOX_NOTICE={notice_q} \
              SKEIN_FLEET_NAME={fleetname_q} SKEIN_BOX_VERSIONS={versions_q} {kinds_env}\
-             SKEIN_BOX_VISITING={visiting_q} SKEIN_BOX_TOOLS={tools_q} SKEIN_BOX_START={start_q} {identity}\
-             env \"${{skein_odd[@]}}\" {launcher} {name_q} {root_q} {pid_q} {session_q} {state_q} {limits_q} bash -lc {cmd_q}",
+             SKEIN_BOX_VISITING={visiting_q} SKEIN_BOX_TOOLS={tools_q} {identity}\
+             env \"${{skein_odd[@]}}\" {start_q} {verb} --launch {launcher} {name_q} {root_q} {pid_q} {session_q} {state_q} {limits_q} bash -lc {cmd_q}",
             launcher = sh_quote(&box_session_path()),
             cgroup_q = sh_quote(&self.cgroup_root),
             filter = crate::place::keep_only(&self.inherits),
@@ -354,6 +358,12 @@ impl BoxSpec {
             visiting_q = sh_quote(if self.visiting { "1" } else { "" }),
             tools_q = sh_quote(&self.tools),
             start_q = sh_quote(&self.start_bin),
+            verb = super::boxstart::VERB,
+            missing_q = sh_quote(&format!(
+                "skein: {name} cannot start: there is no skein at {} to make and check its home \
+                 with. Updating skein in this sandbox puts it back.",
+                self.start_bin
+            )),
             cmd_q = sh_quote(agent_command),
         )
     }
@@ -600,9 +610,16 @@ mod tests {
             std::os::unix::fs::PermissionsExt::from_mode(0o755),
         )
         .unwrap();
+        // A stand-in for `skein box-start --launch <launcher> …`, which execs the launcher with its
+        // environment and nothing else of its own but `SKEIN_BOX_HELD`.
+        let start = home.join("fleet/.skein/skein");
+        std::fs::write(&start, "#!/bin/bash\nshift 2\nexec \"$@\"\n").unwrap();
+        std::fs::set_permissions(&start, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
         let name = Name::new("web-main").unwrap();
         let run = |visiting: bool| -> Vec<(String, String)> {
             let spec = BoxSpec {
+                start_bin: start.to_string_lossy().into_owned(),
                 visiting,
                 state: "/boxes/.skein/state/web-main".into(),
                 inherits: inherits(visiting),

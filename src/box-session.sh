@@ -963,19 +963,19 @@ mkdir -p "$root" "$tree" "$(dirname "$pidfile")" || exit 1
 # and every file the launcher writes below would land wherever its directory points.
 #
 # So each directory the launcher binds from or writes into is checked before anything uses it: a
-# real directory, not a link, owned by this uid, and resolving to exactly the path it is named by.
-# The last is what catches a link further up (`home/.local` swapped while `state` is real). A start
-# that fails it is refused, naming the path, rather than repaired: the launcher cannot know whether
-# the real directory was moved aside or never existed, and guessing wrong either loses the box's
-# login or mounts the wrong thing.
+# real directory, not a link, owned by this uid. A start that fails it is refused, naming the path,
+# rather than repaired: nothing can know whether the real directory was moved aside or never
+# existed, and guessing wrong either loses the box's login or mounts the wrong thing.
 #
 # A check on a name is only as good as the moment it was made, and a box's processes need not stop
 # when the box does: nothing here unshares the pid namespace, so a `setsid` or `nohup` from inside
 # the box outlives its restart and can swap a checked directory for a link between the check and
-# the use. So each one is then HELD OPEN (`pin_dir`) and checked again through the descriptor, and
-# everything after that reaches it through the descriptor rather than by name: a write through
-# `/proc/$$/fd/<n>/<file>`, a bind through `bwrap --bind-fd`. Whatever is at the name afterwards
-# is no longer asked (SKEIN-1287).
+# the use. So the check is an open, and the descriptor that opened is what everything after uses: a
+# write through `/proc/$$/fd/<n>/<file>`, a bind through `bwrap --bind-fd`. Whatever is at the name
+# afterwards is no longer asked (SKEIN-1287). The box's own directories, its tools area and
+# `~/.skein-bin` are opened and checked by `skein box-start` before this script runs (below); the
+# few directories still held here, the checkout's git directory and a linked gitconfig's, use
+# `pin_dir`.
 root_real="$(cd -P -- "$root" 2>/dev/null && pwd -P)" || {
   echo "skein: $box cannot start: its root $root cannot be entered" >&2
   exit 1
@@ -1016,30 +1016,41 @@ ${got:-nothing that opens}). The launcher binds or writes this path at fleet sco
 real directory belonging to the box; stop whatever in the box is still running and start it again." >&2
   exit 1
 }
-# --- The box's own directories, and its home's files: `skein box-start` (SKEIN-1518, slice 9) ----
+# --- The box's own directories, made, checked and held by `skein box-start` (SKEIN-1518, slice 9) --
 #
-# skein makes each directory below and checks it by opening it: `openat` from the one above, with
+# This script is not the start's first program: skein runs `skein box-start --launch`, which makes
+# each of the box's own directories and checks it by opening it, `openat` from the one above with
 # `O_NOFOLLOW`, so a link at any of the names is refused before anything is written through it, and
-# the descriptor that opened is asked whether it is a directory of this uid's. Then it writes the
-# home's files through those descriptors: the seed (`fleet::boxstart::SEED_PATHS`), a new box's
-# empty `.claude` and the `oauthAccount` its login belongs to, the login's move in the one direction
-# that cannot be poisoned (`fleet::boxstart::sync_login`), the onboarding flag, the tree's trust,
-# `crossSessionInbound` and the telemetry setting. Each reason is beside its code in
-# `src/fleet/boxstart.rs`. It refuses the start, naming the path, rather than repairing what it
-# finds. `pin_dir` below then holds the same directories for bwrap's `--bind-fd`, and checks them
-# once more through its own descriptors.
+# asks the descriptor whether it is a directory of this uid's. It writes the home's files through
+# those descriptors: the seed (`fleet::boxstart::SEED_PATHS`), a new box's empty `.claude` and the
+# `oauthAccount` its login belongs to, the login's move in the one direction that cannot be poisoned
+# (`fleet::boxstart::sync_login`), the onboarding flag, the tree's trust, `crossSessionInbound` and
+# the telemetry setting. It holds the repo's tools area and skein's `~/.skein-bin` the same way. Then
+# it execs this script, in the same process, with every one of those descriptors still open and
+# their numbers in `SKEIN_BOX_HELD`. Each reason is beside its code in `src/fleet/boxstart.rs`.
 #
-# skein names itself in `SKEIN_BOX_START` (`fleet::box_start_bin`). With none there, the box does
-# not start: its home would go unchecked and its login unshared, and saying so is the honest end.
-box_start="${SKEIN_BOX_START-}"
-unset SKEIN_BOX_START
-if [ -z "$box_start" ] || [ ! -f "$box_start" ] || [ ! -x "$box_start" ]; then
-  echo "skein: $box cannot start: there is no skein at ${box_start:-the path skein names} to make and check its home with. Updating skein in this sandbox puts it back." >&2
+# So nothing below opens one of these directories by name: `/proc/$$/fd/<n>` is the directory that
+# was checked, and bwrap binds it with `--bind-fd`. Whatever a box process left at the name since,
+# a link included, is never asked (SKEIN-1287). A start that did not come through `box-start` has
+# no such descriptors and is refused: its home would go unchecked and its login unshared.
+home_at="" tmp_at="" state_at="" bin_at="" vartmp_at="" tools_at="" skeinbin_at=""
+for held_pair in ${SKEIN_BOX_HELD-}; do
+  held_fd="${held_pair#*=}"
+  case "$held_fd" in "" | *[!0-9]*) continue ;; esac
+  [ -d "/proc/$$/fd/$held_fd" ] || continue
+  case "${held_pair%%=*}" in
+    home | tmp | state | bin | vartmp | tools | skeinbin)
+      printf -v "${held_pair%%=*}_at" '/proc/%s/fd/%s' "$$" "$held_fd" ;;
+  esac
+done
+unset held_pair held_fd SKEIN_BOX_HELD SKEIN_BOX_TELEMETRY
+if [ -z "$home_at" ] || [ -z "$tmp_at" ] || [ -z "$state_at" ] || [ -z "$bin_at" ]; then
+  echo "skein: $box cannot start: it was not started through \`skein box-start\`, which makes and \
+checks the box's own directories, so there is nothing here to bind its home from. Starting it from \
+the cockpit or with skein does that." >&2
   exit 1
 fi
-"$box_start" box-start "$box" "$root" "${visiting:+1}" "${SKEIN_BOX_TELEMETRY-0}" || exit 1
-unset box_start SKEIN_BOX_TELEMETRY
-# `open_new <held dir> <name>`: make a new file beside `<name>` in a directory `pin_dir` holds, and
+# `open_new <held dir> <name>`: make a new file beside `<name>` in a directory held open, and
 # hold it open for writing in `new_fd`. Made and opened in one call, `set -C` being `O_CREAT|O_EXCL`,
 # so there is no moment at which the new name is in the directory and not yet open. `mktemp` and a
 # `>` after it reopened, by name, a file `mktemp` had just announced, and a box process watching
@@ -1067,10 +1078,6 @@ drop_new() {
   rm -f -- "${new_at-}"
   new_fd=''
 }
-pin_dir home_at "$home"
-pin_dir tmp_at "$tmp"
-pin_dir state_at "$home_at/.local/state"
-pin_dir bin_at "$root/bin"
 # 0700: this holds the box's tracker token and its agent credentials. Other boxes here are not a
 # security boundary, but they are not entitled to read them by accident either.
 chmod 700 "$home_at" "$tmp_at" 2>/dev/null || true
@@ -1217,7 +1224,7 @@ overlay_paths=(".local")
 # ORIGINAL filesystem, so these still name the sandbox's real directories even though each
 # destination now sits inside the box's private HOME — a symlink could not do this, because the
 # path it would point at is the one being shadowed.
-# The held descriptors, not the names (SKEIN-1287, beside `pin_dir`). bwrap closes each one once it
+# The held descriptors, not the names (SKEIN-1287, `skein box-start`). bwrap closes each one once it
 # has bound it, so none of them reaches the box.
 binds=(--bind-fd "${home_at##*/}" "$HOME")
 # ...and the copy-on-write ones on top of it, lower layer first.
@@ -1275,7 +1282,7 @@ done
 # is not seeded from the sandbox (SKEIN-1234, beside the seed above), so a new box has none until this
 # line runs, and `--bind` of a missing source is a hard bwrap failure — no new box could start. On
 # a box's first start this is what gives it an empty `~/.local/state` of its own. (Made, checked
-# and held with the box's other directories, at `pin_dir state_at`.)
+# and held with the box's other directories, by `skein box-start`.)
 # The DESTINATION has to exist as well as the source, and under the read-only fallback bwrap cannot
 # make it: it creates a missing mount point with mkdir, and inside a read-only bind that is
 # `Can't mkdir …/.local/state: Read-only file system` — every box failing to start right after the
@@ -1347,7 +1354,8 @@ done
 # (Caught exactly that while testing from /var/tmp; the real layout is /boxes.)
 case "$root" in
   /var/tmp/*) ;;
-  *) pin_dir vartmp_at "$root/vartmp"; binds+=(--bind-fd "${vartmp_at##*/}" /var/tmp) ;;
+  *) [ -n "$vartmp_at" ] || { echo "skein: $box cannot start: its /var/tmp was not held by skein box-start" >&2; exit 1; }
+     binds+=(--bind-fd "${vartmp_at##*/}" /var/tmp) ;;
 esac
 
 # `sudo` cannot work in here, and the way it fails is worse than it not existing: the real one says
@@ -1771,32 +1779,18 @@ fi
 #
 # Which repo's area is skein's to say, in `SKEIN_BOX_TOOLS` (`fleet::tools_area_id`, SKEIN-1518
 # slice 9): the repo of a managed store, or a visiting box's repo; empty for a store kept elsewhere
-# by the old `skein add --store`, whose boxes get no area and keep their own tools and caches. The
-# name is checked again here, since it becomes a path component. Both directories are made here, at fleet scope,
-# and the area is then held open and checked through the descriptor, as the box's own directories
-# are (SKEIN-1287): a real directory owned by this uid, at exactly the path it is named by. Anything
-# else is refused, with a line saying so, rather than bound.
-repo_tools="" repo_tools_id="${SKEIN_BOX_TOOLS-}" repo_tools_fd=""
+# by the old `skein add --store`, whose boxes get no area and keep their own tools and caches.
+# `skein box-start` checks the name, since it becomes a path component, makes both directories at
+# fleet scope and the mount point in the box's home, each opened without following a link and
+# checked through the descriptor, as the box's own directories are (SKEIN-1287), and hands the area
+# over held (`fleet::boxstart::tools_area`). Anything else is refused, with a line saying so, rather
+# than bound.
+repo_tools=""
 unset SKEIN_BOX_TOOLS
-case "$repo_tools_id" in "" | .* | -* | *..* | *[!A-Za-z0-9._-]*) repo_tools_id="" ;; esac
-if [ -n "$repo_tools_id" ] &&
-  repo_tools_at="$(cd -P -- "${SKEIN_FLEET_ROOT:-/boxes}" 2>/dev/null && pwd -P)/.repo-tools"; then
-  for repo_tools_dir in "$repo_tools_at" "$repo_tools_at/$repo_tools_id"; do
-    [ -e "$repo_tools_dir" ] || [ -L "$repo_tools_dir" ] || mkdir -m 700 -- "$repo_tools_dir" 2>/dev/null
-  done
-  [ -e "$home_at/.repo-tools" ] || [ -L "$home_at/.repo-tools" ] || mkdir -- "$home_at/.repo-tools" 2>/dev/null
-  if [ -d "$home_at/.repo-tools" ] && [ ! -L "$home_at/.repo-tools" ] &&
-    { exec {repo_tools_fd}<"$repo_tools_at/$repo_tools_id/."; } 2>/dev/null &&
-    [ "$(readlink -- "/proc/$$/fd/$repo_tools_fd")" = "$repo_tools_at/$repo_tools_id" ] &&
-    [ -O "/proc/$$/fd/$repo_tools_fd" ]; then
-    binds+=(--bind-fd "$repo_tools_fd" "$HOME/.repo-tools")
-    repo_tools="$HOME/.repo-tools"
-  else
-    [ -z "$repo_tools_fd" ] || exec {repo_tools_fd}<&-
-    echo "skein: $box gets no repo tools area: $repo_tools_at/$repo_tools_id, or ~/.repo-tools in its home, is not a real directory of skein's own, so its installs and caches stay in this box. Move whichever it is aside and start the box again, and a new one is made." >&2
-  fi
+if [ -n "$tools_at" ]; then
+  binds+=(--bind-fd "${tools_at##*/}" "$HOME/.repo-tools")
+  repo_tools="$HOME/.repo-tools"
 fi
-unset repo_tools_id repo_tools_at repo_tools_dir repo_tools_fd
 
 # --- Which of the repo's caches this box is pointed at: the repo's kinds (SKEIN-1373) ------------
 #
@@ -1821,15 +1815,12 @@ unset kind kinds_in SKEIN_BOX_KINDS
 # turn-state variant of the plugin is installed under the read-only `.skein` whatever the fleet's
 # switch says (`probes::plugin_install`), and its `bin` holds what every agent needs; it is bound
 # read-only at `~/.skein-bin`, which `box_path` names. Read-only, so no box can change what another
-# box runs by that name. A fleet whose install predates it has no such directory, and its boxes go
-# without, as before.
-skein_bin_at="${SKEIN_FLEET_ROOT:-/boxes}/.skein/plugin-turn-state/bin"
-if [ -d "$skein_bin_at" ] && [ ! -L "$skein_bin_at" ] &&
-  { [ -d "$home_at/.skein-bin" ] || mkdir -- "$home_at/.skein-bin" 2>/dev/null; } &&
-  [ ! -L "$home_at/.skein-bin" ]; then
-  binds+=(--ro-bind "$skein_bin_at" "$HOME/.skein-bin")
+# box runs by that name. `skein box-start` holds it, and makes the mount point in the box's home
+# (`fleet::boxstart::skein_bin`). A fleet whose install predates it has no such directory, and its
+# boxes go without, as before.
+if [ -n "$skeinbin_at" ]; then
+  binds+=(--ro-bind-fd "${skeinbin_at##*/}" "$HOME/.skein-bin")
 fi
-unset skein_bin_at
 
 # Not a box's to pass on: the mount set names every repo on the host, which is the shape of the
 # fleet, and the box has no use for it after this point.

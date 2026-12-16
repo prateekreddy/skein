@@ -1,0 +1,210 @@
+//! The files and locks at the top of skein's home: its settings, its repos and identities, the
+//! files a single module owns, and the locks the home's writers take. One function per path, each
+//! given the home, so the layout of the home is written down once (SKEIN-1975). What each file
+//! holds stays with the module that reads it; only where it is lives here.
+//!
+//! Each box's own state directory is [`super::boxes`]'s, the placement and start records are
+//! [`super::places`]' and [`super::starts`]', what skein decided about a box is
+//! [`super::declared`]'s, and the grants files are [`super::access`]'s.
+
+use std::path::{Path, PathBuf};
+
+/// skein's settings: `config.json`.
+pub fn config(home: &Path) -> PathBuf {
+    home.join("config.json")
+}
+
+/// The lock every read-change-write of `config.json` is done under: `.config.lock`.
+pub fn config_lock(home: &Path) -> PathBuf {
+    home.join(".config.lock")
+}
+
+/// The repositories skein knows: `repos.json`.
+pub fn repos(home: &Path) -> PathBuf {
+    home.join("repos.json")
+}
+
+/// The lock every change to `repos.json` is done under: `.repos.lock`.
+pub fn repos_lock(home: &Path) -> PathBuf {
+    home.join(".repos.lock")
+}
+
+/// The git identities and their tokens: `identities.json`.
+pub fn identities(home: &Path) -> PathBuf {
+    home.join("identities.json")
+}
+
+/// The work-tracking connections: `connections.json`.
+pub fn connections(home: &Path) -> PathBuf {
+    home.join("connections.json")
+}
+
+/// Agent tokens still to be revoked at the connection that minted them: `tracking-revocations`.
+pub fn tracking_revocations(home: &Path) -> PathBuf {
+    home.join("tracking-revocations")
+}
+
+/// The entry each component's new boxes start on: `versions.json`.
+pub fn versions(home: &Path) -> PathBuf {
+    home.join("versions.json")
+}
+
+/// `ci.json`, whose contents the `ci` module owns.
+pub fn ci(home: &Path) -> PathBuf {
+    home.join("ci.json")
+}
+
+/// `browsers.json`, whose contents `fleet::browsers` owns.
+pub fn browsers(home: &Path) -> PathBuf {
+    home.join("browsers.json")
+}
+
+/// `substrate.json`, whose contents the `substrate` module owns.
+pub fn substrate(home: &Path) -> PathBuf {
+    home.join("substrate.json")
+}
+
+/// `queue-refs.json`, whose contents the `reply` module owns.
+pub fn queue_refs(home: &Path) -> PathBuf {
+    home.join("queue-refs.json")
+}
+
+/// `github-app-reads.json`, whose contents `gitgate::mint` owns.
+pub fn github_app_reads(home: &Path) -> PathBuf {
+    home.join("github-app-reads.json")
+}
+
+/// `disk-announced.json`, whose contents the `announce` module owns.
+pub fn disk_announced(home: &Path) -> PathBuf {
+    home.join("disk-announced.json")
+}
+
+/// `usage.json`, the tally the `usage` module keeps.
+pub fn usage(home: &Path) -> PathBuf {
+    home.join("usage.json")
+}
+
+/// `usage-digests.json`, the per-file digests beside the `usage` tally.
+pub fn usage_digests(home: &Path) -> PathBuf {
+    home.join("usage-digests.json")
+}
+
+/// `update.log`, the `update` module's log.
+pub fn update_log(home: &Path) -> PathBuf {
+    home.join("update.log")
+}
+
+/// `update.done`, which the `update` module writes when an update ends.
+pub fn update_done(home: &Path) -> PathBuf {
+    home.join("update.done")
+}
+
+/// `update.run`, the `update` module's record of an update under way.
+pub fn update_run(home: &Path) -> PathBuf {
+    home.join("update.run")
+}
+
+/// A box's first task, kept by `sandbox`: `first-tasks/<name>`.
+pub fn first_task(home: &Path, name: &str) -> PathBuf {
+    home.join("first-tasks").join(name)
+}
+
+/// `fleet-kit/`, which `fleet::kit` owns.
+pub fn fleet_kit(home: &Path) -> PathBuf {
+    home.join("fleet-kit")
+}
+
+/// `moves/`, which `repos::moved` owns.
+pub fn moves(home: &Path) -> PathBuf {
+    home.join("moves")
+}
+
+/// `.skein-unsealed/`, which `volume::carry` owns.
+pub fn unsealed(home: &Path) -> PathBuf {
+    home.join(".skein-unsealed")
+}
+
+/// `.skein-import-files/`, which skein-server's repository move owns.
+pub fn import_files(home: &Path) -> PathBuf {
+    home.join(".skein-import-files")
+}
+
+/// The locks of the home's per-box writers, where no box can reach them: `locks/`.
+pub fn locks(home: &Path) -> PathBuf {
+    home.join("locks")
+}
+
+/// The lock one box's inbox is written under: `locks/inbox/<name>.lock`.
+pub fn inbox_lock(home: &Path, name: &str) -> PathBuf {
+    locks(home).join("inbox").join(format!("{name}.lock"))
+}
+
+/// The lock one box's outbox is copied under: `locks/outbox/<name>.lock`.
+pub fn outbox_lock(home: &Path, name: &str) -> PathBuf {
+    locks(home).join("outbox").join(format!("{name}.lock"))
+}
+
+/// The lease one install for one box is held under: `locks/install/<name>/<id>.lock`.
+pub fn install_lease(home: &Path, name: &str, id: &str) -> PathBuf {
+    locks(home)
+        .join("install")
+        .join(name)
+        .join(format!("{id}.lock"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// **Each file and lock is at the name the home has always had.** An installed skein's home
+    /// already holds these files; a renamed one here is a skein that reads no settings, no repos
+    /// and no identities, and takes a lock nobody else does.
+    ///
+    /// What would make it fail: any name here changed, or a path moved out from under the home.
+    #[test]
+    fn each_file_is_at_its_name_under_the_home() {
+        let home = Path::new("/h");
+        let at = |p: PathBuf| p.strip_prefix("/h").unwrap().display().to_string();
+        let names = [
+            (at(config(home)), "config.json"),
+            (at(config_lock(home)), ".config.lock"),
+            (at(repos(home)), "repos.json"),
+            (at(repos_lock(home)), ".repos.lock"),
+            (at(identities(home)), "identities.json"),
+            (at(connections(home)), "connections.json"),
+            (at(tracking_revocations(home)), "tracking-revocations"),
+            (at(versions(home)), "versions.json"),
+            (at(ci(home)), "ci.json"),
+            (at(browsers(home)), "browsers.json"),
+            (at(substrate(home)), "substrate.json"),
+            (at(queue_refs(home)), "queue-refs.json"),
+            (at(github_app_reads(home)), "github-app-reads.json"),
+            (at(disk_announced(home)), "disk-announced.json"),
+            (at(usage(home)), "usage.json"),
+            (at(usage_digests(home)), "usage-digests.json"),
+            (at(update_log(home)), "update.log"),
+            (at(update_done(home)), "update.done"),
+            (at(update_run(home)), "update.run"),
+            (at(first_task(home, "web-main")), "first-tasks/web-main"),
+            (at(fleet_kit(home)), "fleet-kit"),
+            (at(moves(home)), "moves"),
+            (at(unsealed(home)), ".skein-unsealed"),
+            (at(import_files(home)), ".skein-import-files"),
+            (
+                at(inbox_lock(home, "web-main")),
+                "locks/inbox/web-main.lock",
+            ),
+            (
+                at(outbox_lock(home, "web-main")),
+                "locks/outbox/web-main.lock",
+            ),
+            (
+                at(install_lease(home, "web-main", "7")),
+                "locks/install/web-main/7.lock",
+            ),
+        ];
+        for (got, want) in names {
+            assert_eq!(got, want);
+        }
+    }
+}
