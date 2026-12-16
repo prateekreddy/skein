@@ -111,7 +111,6 @@ fn add_repo_with_token_with(
             VISITING_PREFIX
         ));
     }
-    let home = skein_home();
     // The repo's shared-data folder (its store), shared live across all the repo's boxes —
     // cross-box memory/mailbox/skills/statusline. Always skein's own, under its home, named `data`
     // and never `.claude` (SKEIN-1330, `docs/decisions/store-is-not-dot-claude.md`). An add takes
@@ -119,7 +118,7 @@ fn add_repo_with_token_with(
     // everything that mounts one reads `Repo::store`. `ensure_store` is idempotent (adds the probe,
     // seeds only what's absent), so a store left by an earlier add of this id is adopted, not
     // clobbered.
-    let store = crate::state::home::repo_store(&home, &id).join(crate::kit::STORE_NAME);
+    let store = crate::state::home::repo_store(&skein_home(), &id).join(crate::kit::STORE_NAME);
 
     // **A repo is a remote, and a path is not one.** Adopting a local checkout is no longer
     // supported: skein runs inside the fleet sandbox, where no host checkout is reachable at all, so
@@ -403,8 +402,7 @@ fn same_remote(a: &str, b: &str) -> bool {
 /// would mount it, which skein's own store under `repos/` always is.
 pub(super) fn store_refusal(store: &Path, id: &str) -> Option<String> {
     let path = store.to_string_lossy();
-    let home = skein_home();
-    let home = home.display();
+    let home = skein_home().display().to_string();
     let relation = match crate::fleet::volume_exposure(&path)? {
         crate::fleet::VolumeExposure::Contains => "contains",
         crate::fleet::VolumeExposure::Inside => "is inside",

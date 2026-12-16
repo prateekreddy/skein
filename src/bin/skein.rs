@@ -287,9 +287,6 @@ fn cmd_add(source: &str, opts: &[String]) -> Result<(), String> {
         skein::repos::mirror_path(&repo.id).display()
     );
     println!("  {DIM}store {RESET}  {}", repo.store);
-    if let Some(w) = skein::repos::remote_warning(&repo) {
-        println!("\n\x1b[33m!\x1b[0m {w}");
-    }
     println!(
         "\n{DIM}launch a box:{RESET} open the cockpit and create {CYAN}{}-<branch>{RESET}",
         repo.id

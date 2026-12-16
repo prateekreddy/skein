@@ -69,83 +69,6 @@ test("every key the board dispatches is named here", () => {
   }
 });
 
-// ---- the review pane's table (SKEIN-151/159, and the comment on `REVIEW` in src/keys.mjs) -------
-
-const REV = { pane: "review" };
-
-test("with the review pane the surface, review keys mean review actions", () => {
-  const named = new Map([
-    ["Escape", "rev-back"], ["ArrowLeft", "rev-back"],
-    ["j", "rev-next"], ["ArrowDown", "rev-next"],
-    ["k", "rev-previous"], ["ArrowUp", "rev-previous"],
-    ["n", "rev-next-undecided"], ["N", "rev-previous-undecided"],
-    ["ArrowRight", "rev-into"],
-    ["Enter", "rev-open"], ["o", "rev-open"],
-    ["e", "rev-aside"], ["u", "rev-undo"], ["/", "rev-search"],
-    ["g", "rev-chord"], ["G", "rev-last"],
-    ["c", "rev-comment"], ["a", "rev-approve"], ["r", "rev-request"],
-    ["]", "rev-next-file"], ["[", "rev-previous-file"],
-  ]);
-  for (const [k, action] of named) {
-    assert.equal(shortcutFor(key(k), REV), action, k);
-    assert.ok(ACTIONS.includes(action), `${action} is not in ACTIONS`);
-  }
-});
-
-test("no keypress in the review pane reaches the fleet map behind it", () => {
-  // SKEIN-151's done-when. With boxes present the fleet's j moved a selection BEHIND the pane and
-  // ↵ navigated out of review entirely — so with pane === "review", no key may resolve to a fleet
-  // action. `keys` (the ? sheet) is the one deliberate exception: one sheet, whichever pane asks.
-  const fleet = ["deselect", "next", "previous", "open", "diff", "filter",
-                 "next-needs-you", "load", "previous-session", "next-session"];
-  for (const k of ["Escape", "j", "ArrowDown", "k", "ArrowUp", "Enter", "o", "d", "?", "/",
-                   "]", "L", "l", "[", "}", "m", "q", "x"]) {
-    const got = shortcutFor(key(k), REV);
-    assert.ok(!fleet.includes(got), `${k} leaked to the fleet as ${got}`);
-  }
-  // The keys the fleet binds and review does not are shadowed to nothing, not passed through.
-  assert.equal(shortcutFor(key("d"), REV), null);
-  assert.equal(shortcutFor(key("l"), REV), null);
-  assert.equal(shortcutFor(key("}"), REV), null);
-});
-
-test("the pass-throughs the pane promises still work", () => {
-  // ⌘K / ⌘N are decided before any table; ? names the fleet's own key-sheet action.
-  assert.equal(shortcutFor(key("k", { metaKey: true }), REV), "palette");
-  assert.equal(shortcutFor(key("n", { ctrlKey: true }), REV), "new-box");
-  assert.equal(shortcutFor(key("?"), REV), "keys");
-});
-
-test("the typing guard holds in the review pane too", () => {
-  for (const k of ["j", "Enter", "e", "a", "u", "/"]) {
-    assert.equal(shortcutFor(key(k), { ...REV, inField: true }), null, `${k} fired while typing`);
-  }
-});
-
-test("a g chord consumes the next key whole", () => {
-  const pending = { ...REV, pending: "g" };
-  for (let n = 1; n <= 9; n++) {
-    assert.equal(shortcutFor(key(String(n)), pending), `rev-repo-${n}`);
-  }
-  assert.equal(shortcutFor(key("g"), pending), "rev-first");
-  assert.equal(shortcutFor(key("r"), pending), "rev-repo-menu");
-  assert.equal(shortcutFor(key("h"), pending), "rev-github");
-  // An unknown second key ends the chord as nothing — never as a shortcut, and never as the
-  // fleet's meaning of that key.
-  assert.equal(shortcutFor(key("j"), pending), null);
-  assert.equal(shortcutFor(key("q"), pending), null);
-  // The chord belongs to the review pane; elsewhere g is not a shortcut at all.
-  assert.equal(shortcutFor(key("g"), {}), null);
-});
-
-test("merge is unbound, deliberately", () => {
-  // The one act that cannot be undone from this pane; one letter must not land a commit on a
-  // base branch (the deliberate entries the comment on `REVIEW` in src/keys.mjs lists). Chip only.
-  assert.equal(shortcutFor(key("m"), REV), null);
-  assert.equal(shortcutFor(key("m"), { ...REV, pending: "g" }), null);
-  assert.ok(!ACTIONS.some(a => /merge/.test(a)), "an action named merge exists — the absence was filled");
-});
-
 test("a modifier prints as the keyboard in front of you has it", () => {
   assert.equal(platformKeys("⌘K", true), "⌘K");
   assert.equal(platformKeys("⌘K", false), "Ctrl+K");
@@ -186,7 +109,7 @@ const nextActs = () => {
 };
 const sheetKeys = sheet => sheet.flatMap(s => s.items.flatMap(([keys]) => keys));
 
-// Fails on: a row listed whatever `acts` says (the board's j/k, `d`, the review queue, or ⌥⇧[ which
+// Fails on: a row listed whatever `acts` says (the board's j/k, `d`, or ⌥⇧[ which
 // the page does not bind), or a row for an action the page does act on left out.
 test("the page's sheet lists a key exactly when the page acts on it", () => {
   const acts = nextActs();

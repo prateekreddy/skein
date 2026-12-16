@@ -284,14 +284,12 @@ pub(super) async fn api_add_repo(Json(mut r): Json<AddRepoReq>) -> Response {
     .await;
     match res {
         Ok(Ok(repo)) => {
-            // Warn up-front if the push path is shaky (no origin, or an SSH origin kept from before).
-            let warning = skein::repos::remote_warning(&repo);
             // The repository this maps to, answered once the repo is registered rather than left to
             // the browser to parse out of what was typed — the host and the page agreeing on one
             // slug is what lets a write token offered in the dialog be stored against the right repo.
             let slug = skein::gitgate::repo_slug(&repo).unwrap_or_default();
             Json(serde_json::json!({
-                "repo": repo, "warning": warning, "slug": slug, "token_note": token_note,
+                "repo": repo, "slug": slug, "token_note": token_note,
             }))
             .into_response()
         }

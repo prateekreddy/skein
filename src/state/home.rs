@@ -315,6 +315,34 @@ pub fn decisions_of(home: &Path, kind: &str, name: &str) -> PathBuf {
     home.join(kind).join(name)
 }
 
+/// The volume's schema version, one number: `VERSION`.
+pub fn version(home: &Path) -> PathBuf {
+    home.join("VERSION")
+}
+
+/// Written into a volume's target before a copy starts and removed when it finishes, so that a
+/// move interrupted halfway is a directory that says so rather than one that looks complete:
+/// `MIGRATING`.
+pub fn migrating(home: &Path) -> PathBuf {
+    home.join("MIGRATING")
+}
+
+/// Left in a volume's *source* after a successful move, naming where it went: `moved-to`. Not a
+/// pointer skein follows; it turns the mistake of moving the volume and forgetting `$SKEIN_HOME`
+/// into a refusal naming the new path.
+pub fn moved_to(home: &Path) -> PathBuf {
+    home.join("moved-to")
+}
+
+/// Where a volume records the path it was written at: `written-at`.
+///
+/// A separate marker from `moved-to`, which answers the opposite question — that one is left on the
+/// volume somebody *left*, this one is on the volume somebody is using. A single file could not say
+/// both: an installation that was moved away from and then copied somewhere is two facts.
+pub fn written_at(home: &Path) -> PathBuf {
+    home.join("written-at")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -405,6 +433,10 @@ mod tests {
                 at(decisions_of(home, "gitgate", "web-main")),
                 "gitgate/web-main",
             ),
+            (at(version(home)), "VERSION"),
+            (at(migrating(home)), "MIGRATING"),
+            (at(moved_to(home)), "moved-to"),
+            (at(written_at(home)), "written-at"),
         ];
         for (got, want) in names {
             assert_eq!(got, want);

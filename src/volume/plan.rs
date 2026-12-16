@@ -4,7 +4,6 @@
 //! could not be read is a range with an open end, never a zero.
 
 use super::{available_kb, human};
-use crate::config::skein_home;
 use crate::fleet::{checkouts_on_disk, DOWNLOAD_CACHES};
 use crate::place::place_records;
 use crate::util::fleet_root;
@@ -1059,7 +1058,7 @@ pub fn migrate_plan() -> Result<String, String> {
         .to_string();
     let (entries, unopened) = survey(&sandbox)
         .map_err(|why| format!("could not read the fleet: {why}. Nothing was changed."))?;
-    let free = available_kb(&skein_home());
+    let free = available_kb(&crate::config::canonical_home());
     Ok(render(
         &fleet_root(),
         &entries,

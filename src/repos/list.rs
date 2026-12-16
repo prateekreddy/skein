@@ -142,10 +142,13 @@ fn repos_lock() -> std::path::PathBuf {
 fn write_repos(repos: &[Repo]) -> Result<(), String> {
     let mut cache = REPOS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
     *cache = None;
-    let home = skein_home();
-    fs::create_dir_all(&home).map_err(|e| format!("mkdir {}: {e}", home.display()))?;
+    let at = repos_json();
+    let home = at
+        .parent()
+        .ok_or_else(|| format!("{} has no folder", at.display()))?;
+    fs::create_dir_all(home).map_err(|e| format!("mkdir {}: {e}", home.display()))?;
     let bytes = serde_json::to_vec_pretty(repos).map_err(|e| e.to_string())?;
-    write_atomic(&repos_json(), &home, &bytes)?;
+    write_atomic(&at, home, &bytes)?;
     *cache = Some((std::time::Instant::now(), repos.to_vec()));
     Ok(())
 }

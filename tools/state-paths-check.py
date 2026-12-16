@@ -62,7 +62,8 @@ OWNED = {
             "update.done", "update.run", "first-tasks", "fleet-kit", "moves", ".skein-unsealed",
             ".skein-import-files", "locks", "private", "warden", "rules", "repo-folders",
             "memory-history", "gitgate", "gitconfig", "substrate", "jobs", "outbox", "repos",
-            "asks", "launch", "server.log", "server-started.json",
+            "asks", "launch", "server.log", "server-started.json", "VERSION", "MIGRATING",
+            "moved-to", "written-at",
         )
     },
 }
@@ -84,31 +85,33 @@ HOME_USERS = {
     "src/bin/skein-server/repomove.rs": (2, "the peer a repo moves to is read from the home"),
     "src/bin/skein-server/update.rs": (2, "sealing an update seals the whole home"),
     "src/bin/skein.rs": (3, "`skein fence` and a move's hold, which act on the whole home"),
-    "src/fleet/create.rs": (4, "the home is one of the sandbox's mounts, by its whole path"),
+    "src/fleet/create.rs": (3, "the home is one of the sandbox's mounts, by its whole path"),
     "src/fleet/server.rs": (3, "the server is started with `SKEIN_HOME` set to the home"),
     "src/fleet/start.rs": (1, "the fence's may-start check, given the home"),
     "src/fleet/visiting.rs": (1, "the fence's may-start check, given the home"),
-    "src/gitgate/appsetup.rs": (1, "the home's path is part of what the App setup asks to tell "
-                                   "two homes apart"),
-    "src/health/repair.rs": (1, "the start record's atomic write is made in the home itself"),
     "src/health/volume.rs": (1, "how full the disk the home is on is"),
     "src/machine/pair.rs": (1, "a pairing carries the home it was made in"),
-    "src/memories.rs": (1, "`Memory::at` is given the home and asks `state::home` for the history"),
     "src/remotejob.rs": (3, "a remote job is given the home; its paths are `state::home::machine`"),
-    "src/repos/add.rs": (2, "a new repo's store is made under the home, and a refusal names the "
-                            "home by its path"),
-    "src/repos/list.rs": (1, "`repos.json`'s atomic write is made in the home itself"),
-    "src/repos/moved.rs": (1, "a moved repo's leftovers are each asked of `state::home`"),
     "src/repos/visiting.rs": (1, "the visiting list is given the home"),
-    "src/testutil.rs": (1, "a fixture writes `versions.json` into a home it makes first"),
-    "src/tracking.rs": (1, "`connections.json`'s atomic write is made in the home itself"),
-    "src/update.rs": (1, "an update makes sure the home exists before it logs into it"),
-    "src/volume.rs": (8, "the volume move, which carries the whole home"),
-    "src/volume/carry.rs": (1, "the volume move, which carries the whole home"),
-    "src/volume/plan.rs": (1, "the free space of the disk the home is on"),
-    "src/volume/repo.rs": (10, "a repo's move between volumes, which reads the home whole"),
+    "src/volume.rs": (4, "the volume's owner and usability checks, and the move and repoint, which act on "
+                       "the home as the volume it is; its files are `state::home`'s"),
+    "src/volume/repo.rs": (6, "a repo's move between volumes reads the home whole and spells it in its manifest"),
     "src/volume/rollback.rs": (1, "the volume move's rollback, which restores the whole home"),
-    "src/volume/send.rs": (9, "the volume move, which carries the whole home"),
+    "src/volume/send.rs": (4, "a backup reads the home whole and refuses a destination inside it"),
+}
+# Names test fixtures join onto a scratch home that skein itself never keeps there, and why each is
+# not in `OWNED`. A name here must not be owned, and must still be used, so the list cannot hide an
+# owned name nor outlive its fixture.
+FIXTURE_NAMES = {
+    "gh-secret-seeded": "a file the volume move must carry because it is in the home, whatever it is",
+    "layout-moved": "a marker a volume test's own migration writes, to see the migration ran",
+    "app.pem": "a key file a test hands the App setup by path; skein keeps its own under `private/`",
+    "upload": "a folder a test uploads from, which only happens to sit in the scratch home",
+    "claude.log": "a log a test's stand-in `claude` writes, not skein",
+    "monitor.json": "a resource test's own record of what it watched",
+    "fleet": "a test's fleet root beside its home, which is not under the home in production",
+    "store": "a repo's store given by the test, which is the repo's own and not the home's",
+    ".claude": "a box's or a store's `.claude`, never the home's",
 }
 # Files whose joins of an owned name are not this lane's to convert, and why.
 NAMES_ELSEWHERE = {
@@ -120,6 +123,16 @@ STRING = re.compile(r'"(?:[^"\\\n]|\\.)*"')
 MARK = re.compile(r"//.*state-paths:\s*\S")
 OWNER = "src/state/"
 JOIN = re.compile(r'\.join\(\s*"(%s)(?:/[^"]*)?"\s*,?\s*\)' % "|".join(map(re.escape, OWNED)))
+
+
+def fixture_findings(files):
+    """What `FIXTURE_NAMES` says against the tree: an owned name in it, or a name nothing joins."""
+    out = [f"{n}: in both `FIXTURE_NAMES` and `OWNED`" for n in FIXTURE_NAMES if n in OWNED]
+    for n in FIXTURE_NAMES:
+        joined = re.compile(r'\.join\(\s*"' + re.escape(n) + r'(?:/[^"]*)?"')
+        if not any(joined.search(text) for _, text in files):
+            out.append(f"{n}: `FIXTURE_NAMES` lists it and nothing under src/ joins it; delete it")
+    return out
 
 
 def home_calls(path, text):
@@ -138,6 +151,9 @@ def home_calls(path, text):
         if "//" in bare[start:m.start()] or bare[max(0, m.start() - 3):m.start()] == "fn ":
             continue
         if STATE_ARG.search(bare[max(0, m.start() - 200):m.start()].replace("\n", " ")):
+            continue
+        # Naming the home in a sentence builds no path under it.
+        if bare[m.end():m.end() + 10] == ".display()":
             continue
         if MARK.search(lines[n - 1]) or (n > 1 and MARK.search(lines[n - 2])):
             continue
@@ -221,6 +237,7 @@ def self_test():
         ("src/tracking.rs", "let h = skein_home();\nh.join(name)"),
         ("src/bin/skein.rs", "let h = skein::config::skein_home();"),
         ("src/fleet/disk.rs", "f(&crate::config::skein_home())"),
+        ("src/fleet/disk.rs", "skein_home().display_name()"),
     ]
     home_allowed = [
         ("src/tracking.rs", "crate::state::home::config(&crate::config::skein_home())"),
@@ -231,6 +248,7 @@ def self_test():
         ("src/board.rs", 'let site = "start(skein_home())";'),
         ("src/board.rs", "pub fn skein_home() -> PathBuf {"),
         ("src/board.rs", "let h = skein_home(); // state-paths: a reason"),
+        ("src/board.rs", 'format!("{} is full", skein_home().display())'),
     ]
     wrong = []
     for path, text in home_refused:
@@ -239,6 +257,8 @@ def self_test():
     for path, text in home_allowed:
         if home_calls(path, text):
             wrong.append(f"home call refused: {path}: {text!r}")
+    if not fixture_findings([("src/x.rs", 'h.join("config.json")')]):
+        wrong.append("a `FIXTURE_NAMES` entry nothing joins was not refused")
     if not home_findings([("src/volume.rs", 1)]):
         wrong.append("a `HOME_USERS` count that moved was not refused")
     for path, text in refused:
@@ -252,7 +272,7 @@ def self_test():
     if wrong:
         return 1
     print(
-        f"state-paths-check --self-test: {len(refused) + len(home_refused) + 1} refused, "
+        f"state-paths-check --self-test: {len(refused) + len(home_refused) + 2} refused, "
         f"{len(allowed) + len(home_allowed)} left alone, as meant"
     )
     return 0
@@ -267,6 +287,7 @@ def main():
     files = list(tree())
     found = [f for path, text in files for f in findings(path, text)]
     home = home_findings([c for path, text in files for c in home_calls(path, text)])
+    home += fixture_findings(files)
     for line in home:
         print(line, file=sys.stderr)
     for path, line, owned in found:
