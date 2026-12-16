@@ -135,7 +135,7 @@ WRITERS = {
         "the box's sync env file, written inside the box over stdin: `umask 077` so it is born "
         "0600, and a chmod for a file that already existed",
     ),
-    "src/fleet/boxstart.rs::write_new": (
+    "src/fleet/boxstart.rs::write_new_kept": (
         1,
         "`skein box-start`'s one writer into a box's home, run in the sandbox at a box's start "
         "(SKEIN-1518): a new file made 0600 with O_CREAT|O_EXCL|O_NOFOLLOW in a directory held "

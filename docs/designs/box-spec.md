@@ -281,17 +281,13 @@ drift with every edit; the landmark in the third column is what to search for.
       writing the home files (G) and the login copy (H) through them;
    2. (done, above) the repo tools area and `~/.skein-bin` the same way, with the descriptors
       passed to bwrap as `--bind-fd`;
-   3. the walls applied from the typed `Vec<Wall>` directly, with the checks run in the verb,
-      which retires their line format and `SKEIN_BOX_WALLS`. *Built and proved, not switched.*
-      `fleet::walls::apply` asks each wall's checks as the launcher's walls block does (making
-      what `made:` and `mkdir:` make) and returns the mounts that hold, in `cover`'s order.
-      `applied_walls_are_the_launchers_mount_for_mount` runs it and the launcher's own block,
-      lifted, over one fixture sandbox where the checks go both ways (half the paths there, a
-      link where a real directory is wanted), for a covered and a visiting box, and requires the
-      two argument lists equal item for item; a sabotage swapping two applied walls fails it.
-      The switch waits for step 4: the walls are bound among the launcher's other binds, in an
-      order bwrap obeys, so the verb can apply them only once it builds the whole argument list.
-      Switched alone, one list would be split across two programs;
+   3. the walls applied in the verb, with the checks run there. *Switched with step 4's rows 7
+      and 8, below.* `fleet::walls::apply` asks each wall's checks, every one of them even after
+      one has failed, as the launcher's loop did (making what `made:` and `mkdir:` make), and
+      returns the mounts that hold, in `cover`'s order. The walls still reach the start as
+      `SKEIN_BOX_WALLS` lines, read back by `fleet::walls::read_walls`: skein builds the spec where
+      it runs and the start runs in the sandbox, so the line format is the hand-over between the
+      two processes, and it retires only when the spec itself is handed over;
    4. bwrap exec'd by the verb with the rendered argv, the anchor pid read from its own child, so
       `SKEIN_LAUNCHER`, `SKEIN_ANCHOR` and `box-session.sh` go. *Every section built and proved,
       not switched*; the assembly is the plan below. Each section is a pure function in
@@ -303,18 +299,26 @@ drift with every edit; the landmark in the third column is what to search for.
       static script byte for byte. Then `PlaceRecord` stores the spec, and "restart to apply"
       becomes the one comparison described next.
 
-      *Switched so far: the verb execs bwrap, and builds rows 1–6.* The launcher's last act is
+      *Switched so far: the verb execs bwrap, and builds rows 1–8.* The launcher's last act is
       `skein box-start --bwrap` (`exec_bwrap`) in place of `exec bwrap`, handing it the box, its
-      root and state, the held descriptors and the rest of the list; the verb puts `/`, the box's
-      `/tmp` and `own_binds` (rows 1–6, with the probe, the warning, the `~/.local/state` mkdir and
-      the `/var/tmp` refusal) in front of it and execs bwrap in the same process. The project
-      history's directory is made by `skein box-start --launch` before the launcher runs, because
-      making it also made the state directory, which the launcher writes `limits.state` into and
-      the walls check before they cover it — moved to the exec, it left a fresh box's state
-      uncovered (`fleet_launch`'s `anchor` and `lifecycle` caught it). Row 7 onward is the
-      launcher's still. Row 7 (the sudo shim) is next only after `tests/substrate_request.rs`,
-      which lifts its block, becomes a real-box test; the walls need the isolation harness, which
-      lifts the launcher's walls block into every test it runs, to take the Rust list instead.
+      root and state, the held descriptors, its own path and the rest of the list; the verb puts
+      `/`, the box's `/tmp`, `own_binds` (rows 1–6, with the probe, the warning, the
+      `~/.local/state` mkdir and the `/var/tmp` refusal), the sudo shim (row 7, `sudo_binds`:
+      written into the box's `bin` through the held descriptor, which the launcher no longer
+      closes, and bound from the file's own) and the walls (row 8, `binds::wall_binds`: the
+      drop-boxes, outbox and reports made, then `SKEIN_BOX_WALLS` read and applied, and a covered
+      box with none refused) in front of it, and execs bwrap in the same process, without
+      `SKEIN_BOX_WALLS` in the box's environment. The project history's directory is made by
+      `skein box-start --launch` before the launcher runs, because making it also made the state
+      directory, which the launcher writes `limits.state` into and the walls check before they
+      cover it — moved to the exec, it left a fresh box's state uncovered (`fleet_launch`'s
+      `anchor` and `lifecycle` caught it). The acts of rows 7 and 8 now come after the
+      launcher's, at the exec; none of the launcher's later acts reads what they make.
+
+      The isolation suite applies the walls through the same code: each runner has the real
+      binary print them (`skein box-start --walls`, the walls half of `--bwrap`) where the runner
+      runs, so a runner inside a namespace of its own has the checks asked there, and nothing in
+      the suite lifts the launcher's walls any more. Row 9 onward is the launcher's still.
 
 ### Step 4's assembly, in the launcher's order
 
@@ -330,9 +334,9 @@ and so are the acts between the sections, which the verb has to do at the same p
 | 4 | npm prefix, read-only | `binds::npm_prefix` | |
 | 5 | project history | `binds::project_history` | `mkdir -p $state/claude-projects`, or refuse; `chmod 700` it — done first, by `--launch` (`binds::make_project_history`) |
 | 6 | `/var/tmp` | `binds::var_tmp` | refuse when it was not held (`NoVarTmp`) |
-| 7 | sudo shim | `binds::sudo`, `binds::sudo_shim` | resolve `sudo`; write the shim into `~/.skein-bin` by descriptor, mode 755 |
-| — | | | between 7 and 8: refuse a box already running (its tmux socket answers); make the cgroup and record the limits; make the box's drop, outbox and reports directories |
-| 8 | walls | `walls::apply` | the checks and `made:`/`mkdir:` acts, inside `apply` |
+| 7 | sudo shim | `binds::sudo`, `binds::sudo_shim` — switched, `boxstart::sudo_binds` | resolve `sudo` (`binds::sudo_on_path`); write the shim into the box's `bin` by descriptor, mode 755 |
+| — | | | between 7 and 8: refuse a box already running (its tmux socket answers); make the cgroup and record the limits — the launcher's, before the exec; then, at the exec, make the box's drop, outbox and reports directories (`binds::make_drop_boxes`) |
+| 8 | walls | `walls::read_walls`, `walls::apply` — switched, `binds::wall_binds` | the checks and `made:`/`mkdir:` acts, inside `apply`; refuse a covered box with no walls, or a line that is not a wall |
 | 9 | tools area | `binds::tools_area` | parse `SKEIN_BOX_KINDS`, for the start |
 | 10 | `~/.skein-bin` | `binds::skein_bin` | remove `$root/no-fleet-token`; print `SKEIN_BOX_NOTICE` |
 | 11 | depot, read-only | `binds::shared_dir` | `mkdir -p` the depot, or leave it out |
@@ -343,7 +347,7 @@ and so are the acts between the sections, which the verb has to do at the same p
 | 16 | ssh-agent cover | `binds::ssh_agent` | write an empty `no-ssh-agent` in the root, kept open; unset `SSH_AUTH_SOCK` |
 | 17 | `git` shim | `binds::wrapped`, `binds::git_shim` | before it: edit the box's `~/.gitconfig` (the credential helper, `useHttpPath`, the GitHub `insteadOf`s), through a pinned directory when it is a link into the box's own home, and warn when it leads out; write the shim (755) and an empty `git.real` |
 | 18 | `docker` shim | `binds::wrapped`, `binds::docker_shim` | write the shim (755) and an empty `docker.real` |
-| — | | | after 18: record the store in the tree's `.git/skein-store`; find tmux, or refuse; decide signal scoping and write `signals.state`; print `SKEIN_LAUNCHER`; close the held `bin` descriptor |
+| — | | | after 18: record the store in the tree's `.git/skein-store`; find tmux, or refuse; decide signal scoping and write `signals.state`; print `SKEIN_LAUNCHER`; the held `bin` descriptor is handed to the verb, which writes the sudo shim through it and closes it at the exec |
 
 Two things the builders take as given that the verb has to decide the same way the launcher did:
 the glob order of a listing is the launcher's locale's, and the tests pin `LC_ALL=C`, which is

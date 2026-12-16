@@ -9,7 +9,7 @@ fn calls(paths: &[String]) -> String {
     format!("{call}\n")
 }
 
-/// Start covered box `web-main` of repo `web` with the launcher's walls, the repo cache among them,
+/// Start covered box `web-main` of repo `web` with skein's walls, the repo cache among them,
 /// its `$HOME` bound from `home_from` as the launcher binds `<box>/home`, and run the
 /// shipped `skein-mcp` in it with `input` on stdin. Returns what the server printed.
 fn clean_in_box(f: &Fleet, server: &Path, home_from: &Path, input: &str) -> String {
