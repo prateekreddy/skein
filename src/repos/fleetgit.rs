@@ -280,17 +280,6 @@ fn refused_for_want_of_a_credential(stderr: &str) -> bool {
 /// so a network outage is still reported as a network outage.
 pub(super) fn git_refusal(doing: &str, stderr: &str, auth: &FleetGit) -> String {
     let stderr = stderr.trim();
-    // An SSH address on a host that is not GitHub: the one kind `only_https` cannot rewrite, left
-    // from before skein spoke only HTTPS (SKEIN-1671). git's words for it name a transport, not
-    // the repo or the way out.
-    if stderr.contains("transport 'ssh' not allowed") {
-        return format!(
-            "{doing}: its remote is an SSH address on a host that is not GitHub ({}), and skein \
-             speaks only HTTPS to git hosts, so it is not fetched. Add the repo again by its \
-             https:// address. git said: {stderr}",
-            auth.remote
-        );
-    }
     if !refused_for_want_of_a_credential(stderr) {
         return format!("{doing}: {stderr}");
     }
@@ -696,9 +685,8 @@ mod tests {
     /// 1. `git@github.com:acme/thing.git` — git must try `https://github.com/acme/thing.git` and
     ///    never ssh. Dropping the `insteadOf` pair from [`only_https`] makes it fail (git then
     ///    refuses the ssh transport instead of reaching HTTPS).
-    /// 2. `ssh://git@gitlab.example.com/acme/tools` — refused, ssh never spawned, and the refusal
-    ///    names the remote and the way out. Deleting the `GIT_ALLOW_PROTOCOL` line from `wire`
-    ///    makes ssh run; removing the transport branch of [`git_refusal`] loses the sentence.
+    /// 2. `ssh://git@gitlab.example.com/acme/tools` — refused by git, and ssh never spawned.
+    ///    Deleting the `GIT_ALLOW_PROTOCOL` line from `wire` makes ssh run.
     #[test]
     fn fleet_side_git_never_speaks_ssh() {
         let _g = env_lock();
@@ -761,16 +749,10 @@ mod tests {
             "a GitHub SSH address was not fetched over HTTPS: {why}"
         );
         let why = fetch("tools", "ssh://git@gitlab.example.com/acme/tools");
-        for wanted in [
-            "ssh://git@gitlab.example.com/acme/tools",
-            "skein speaks only HTTPS to git hosts",
-            "Add the repo again by its https:// address",
-        ] {
-            assert!(
-                why.contains(wanted),
-                "the refusal never says {wanted}: {why}"
-            );
-        }
+        assert!(
+            why.contains("transport 'ssh' not allowed"),
+            "git did not refuse the ssh transport: {why}"
+        );
         let ran = fs::read_to_string(&log).unwrap_or_default();
         assert!(ran.is_empty(), "fleet-side git ran ssh:\n{ran}");
     }
