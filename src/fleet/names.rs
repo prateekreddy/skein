@@ -160,17 +160,16 @@ pub enum Refused {
 
 /// Admit a new box under `key`, record the repo it is made in, and hand that repo back.
 ///
-/// `repo` is the id the person picked. With it, the key must be `<repo>-<short>` with a
+/// `repo` is the id the person picked. The key must be `<repo>-<short>` with a
 /// [`valid_short_name`], and the repo is recorded as given — whatever the prefix rule would make of
-/// the key, because the record is what [`crate::repos::repo_for_box`] reads. Without it, which is
-/// what a page from before short names sends, the repo is the prefix rule's answer and is recorded
-/// as that, so the box is frozen to the repo it was made in even if a repo with a longer matching
-/// id is registered later.
+/// the key, because the record is what [`crate::repos::repo_for_box`] reads. An empty `repo` is
+/// refused: a page from before short names sent none and had the prefix rule pick, and every page
+/// and verb since names it (SKEIN-1513).
 ///
-/// A key some box already has is refused either way. That is what replaces the one-box-per-branch
+/// A key some box already has is refused. That is what replaces the one-box-per-branch
 /// rule that used to fall out of naming: two boxes may sit on the same branch, and two boxes may
 /// not have the same name.
-pub fn admit_new_box(key: &str, repo: Option<&str>) -> Result<Repo, Refused> {
+pub fn admit_new_box(key: &str, repo: &str) -> Result<Repo, Refused> {
     // First, so a machine set to hold no repos says that, not that the repo is unknown.
     if let Some(why) = crate::config::holds_refusal() {
         return Err(Refused::Bad(why));
@@ -178,37 +177,33 @@ pub fn admit_new_box(key: &str, repo: Option<&str>) -> Result<Repo, Refused> {
     if !valid_name(key) {
         return Err(Refused::Bad(format!("{key:?} is not a usable box name")));
     }
-    let repo = match repo.map(str::trim).filter(|r| !r.is_empty()) {
-        Some(id) => {
-            let found = load_repos()
-                .into_iter()
-                .find(|r| r.id == id)
-                .ok_or_else(|| {
-                    Refused::Bad(format!(
-                        "no registered repo {id:?} — the rail lists the repos skein knows"
-                    ))
-                })?;
-            match short_name_of(key, id) {
-                Some(short) if valid_short_name(short) => {}
-                _ => {
-                    return Err(Refused::Bad(format!(
-                        "a box of {id} is called {id}-<name>, where <name> is lowercase letters, \
-                         digits and dashes, at most {SHORT_NAME_MAX} long; {key:?} is not"
-                    )))
-                }
-            }
-            // No refusal for a key the prefix rule would give to another repo (`api-x` of `web`
-            // is `web-api-x`, which the prefix hands to `web-api`): the repo is recorded below,
-            // and `repo_for_box` reads the record before it reads the name.
-            found
-        }
-        None => repo_for_box(key).ok_or_else(|| {
+    let id = repo.trim();
+    if id.is_empty() {
+        return Err(Refused::Bad(format!(
+            "{key}: a new box names the repo it is made in, and this asked for none. Reload the \
+             page and make it again; the page names the repo"
+        )));
+    }
+    let repo = load_repos()
+        .into_iter()
+        .find(|r| r.id == id)
+        .ok_or_else(|| {
             Refused::Bad(format!(
-                "{key} belongs to no registered repo; say which with `repo`, or register one with \
-                 Add a repo"
+                "no registered repo {id:?} — the rail lists the repos skein knows"
             ))
-        })?,
-    };
+        })?;
+    match short_name_of(key, id) {
+        Some(short) if valid_short_name(short) => {}
+        _ => {
+            return Err(Refused::Bad(format!(
+                "a box of {id} is called {id}-<name>, where <name> is lowercase letters, \
+                 digits and dashes, at most {SHORT_NAME_MAX} long; {key:?} is not"
+            )))
+        }
+    }
+    // No refusal for a key the prefix rule would give to another repo (`api-x` of `web` is
+    // `web-api-x`, which the prefix hands to `web-api`): the repo is recorded below, and
+    // `repo_for_box` reads the record before it reads the name.
     // Before the name is recorded, so a box refused for an archived repo leaves nothing behind.
     crate::repos::refuse_if_archived(&repo.id, key).map_err(Refused::Bad)?;
     // A census that failed refuses the create: a box made over one skein could not see would share
@@ -356,7 +351,7 @@ mod tests {
         env.set("SKEIN_FLEET_ROOT", &fleet);
         crate::repos::save_repos(&[repo("web", &home), repo("web-api", &home)]).unwrap();
 
-        let overlapping = admit_new_box("web-api-x", Some("web")).expect("admitted");
+        let overlapping = admit_new_box("web-api-x", "web").expect("admitted");
         assert_eq!(overlapping.id, "web", "admitted in web");
         assert_eq!(recorded_repo("web-api-x").as_deref(), Some("web"));
         assert_eq!(
@@ -364,7 +359,7 @@ mod tests {
             Some("web"),
             "a box made in web was not read as web's"
         );
-        let admitted = admit_new_box("web-swift-otter", Some("web")).expect("admitted");
+        let admitted = admit_new_box("web-swift-otter", "web").expect("admitted");
         assert_eq!(admitted.id, "web");
         assert_eq!(recorded_repo("web-swift-otter").as_deref(), Some("web"));
         std::fs::remove_dir_all(box_declared(
@@ -377,10 +372,12 @@ mod tests {
             Some("web"),
             "the copy outlives the declared record"
         );
-        // An old page names no repo: the prefix's answer is the one recorded.
-        let legacy = admit_new_box("web-api-feat-x", None).expect("admitted by prefix");
-        assert_eq!(legacy.id, "web-api");
-        assert_eq!(recorded_repo("web-api-feat-x").as_deref(), Some("web-api"));
+        // A create that names no repo is refused, and records nothing.
+        assert!(matches!(
+            admit_new_box("web-api-feat-x", " "),
+            Err(Refused::Bad(_))
+        ));
+        assert_eq!(recorded_repo("web-api-feat-x"), None);
     }
 
     /// **Two boxes of one repo may be made on the same branch, and two boxes may not share a name.**
@@ -403,24 +400,24 @@ mod tests {
         env.set("SKEIN_FLEET_ROOT", &fleet);
         crate::repos::save_repos(&[repo("web", &home)]).unwrap();
 
-        admit_new_box("web-swift-otter", Some("web")).expect("the first box");
+        admit_new_box("web-swift-otter", "web").expect("the first box");
         // It exists now: its tree is in the fleet root, as `clone_script` leaves it.
         std::fs::create_dir_all(fleet.join("web-swift-otter/tree")).unwrap();
-        admit_new_box("web-calm-heron", Some("web")).expect("a second box of the same repo");
-        match admit_new_box("web-swift-otter", Some("web")) {
+        admit_new_box("web-calm-heron", "web").expect("a second box of the same repo");
+        match admit_new_box("web-swift-otter", "web") {
             Err(Refused::Taken(why)) => assert!(why.contains("already exists"), "{why}"),
             other => panic!("a second box under one name was not refused as taken: {other:?}"),
         }
         assert!(matches!(
-            admit_new_box("web-Bad_Name", Some("web")),
+            admit_new_box("web-Bad_Name", "web"),
             Err(Refused::Bad(_))
         ));
         assert!(matches!(
-            admit_new_box("web-x", Some("nope")),
+            admit_new_box("web-x", "nope"),
             Err(Refused::Bad(_))
         ));
         assert!(matches!(
-            admit_new_box("other-x", Some("web")),
+            admit_new_box("other-x", "web"),
             Err(Refused::Bad(_))
         ));
     }
@@ -444,7 +441,7 @@ mod tests {
         crate::repos::save_repos(&[repo("web", &home)]).unwrap();
         std::fs::write(crate::state::places::dir(&home), b"not a directory").unwrap();
 
-        match admit_new_box("web-swift-otter", Some("web")) {
+        match admit_new_box("web-swift-otter", "web") {
             Err(Refused::Bad(why)) => assert!(
                 why.contains("could not tell whether a box called web-swift-otter already exists")
                     && why.contains("places"),
@@ -469,7 +466,7 @@ mod tests {
         let mut web = repo("web", &home);
         web.archived = true;
         crate::repos::save_repos(&[web]).unwrap();
-        match admit_new_box("web-swift-otter", Some("web")) {
+        match admit_new_box("web-swift-otter", "web") {
             Err(Refused::Bad(why)) => assert!(why.contains("web, which is archived"), "{why}"),
             other => panic!("admitted into an archived repo: {other:?}"),
         }
@@ -492,13 +489,13 @@ mod tests {
         crate::repos::save_repos(&[repo("web", &home)]).unwrap();
         std::fs::write(home.join("config.json"), r#"{"holds_repos":false}"#).unwrap();
         let said = crate::config::holds_refusal().expect("the switch is off");
-        match admit_new_box("web-swift-otter", Some("web")) {
+        match admit_new_box("web-swift-otter", "web") {
             Err(Refused::Bad(why)) => assert_eq!(why, said),
             other => panic!("a box was admitted with Holds off: {other:?}"),
         }
         assert_eq!(recorded_repo("web-swift-otter"), None);
         std::fs::write(home.join("config.json"), r#"{"holds_repos":true}"#).unwrap();
-        admit_new_box("web-swift-otter", Some("web")).expect("admitted with Holds on");
+        admit_new_box("web-swift-otter", "web").expect("admitted with Holds on");
     }
 
     /// **A suggestion is never a name the repo already has.** Drawn again past a taken one, and

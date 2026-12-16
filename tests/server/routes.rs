@@ -206,21 +206,21 @@ fn server_serves_ui_vendor_and_guards_routes() {
     // ---- creating a box is something a surface that is not a terminal can ask for ----
     // Before the route, creation was `?launch=` on the terminal WebSocket, so porting the REST API
     // alone would have lost it. Since short box names (SKEIN-1584) the route admits the box first:
-    // `thing-a` belongs to no registered repo, so it is refused there, before any act starts, and
+    // `thing` is no registered repo, so `thing-a` is refused there, before any act starts, and
     // the refusal names what to do. That an act's outcome stays readable after its stream closes
     // is `act`'s own tests (`what_it_said_is_all_there_the_moment_it_says_it_ended`).
     let (st, body) = http_post(
         &addr,
         "/api/boxes/thing-a/create",
         "Content-Type: application/json\r\n",
-        br#"{"branch":"feat/x"}"#,
+        br#"{"repo":"thing","branch":"feat/x"}"#,
     );
     assert_eq!(
         st, 400,
         "a box of no registered repo is refused up front: {body}"
     );
     assert!(
-        body.contains("belongs to no registered repo") && body.contains("Add a repo"),
+        body.contains("no registered repo") && body.contains("the rail lists"),
         "the refusal says why and what to do: {body}"
     );
     let (st, _) = http_get(&addr, "/api/acts/create-thing-a");
