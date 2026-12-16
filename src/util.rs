@@ -3036,7 +3036,7 @@ mod tests {
     #[test]
     fn a_held_lock_refuses_a_second_taker_until_it_is_let_go() {
         let dir = tempdir();
-        let path = dir.join("locks/the.lock");
+        let path = dir.join("held.lock");
         let during = with_lock(&path, || {
             with_lock_within(&path, Duration::ZERO, || Ok("taken while held"))
         })
