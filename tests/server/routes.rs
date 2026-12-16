@@ -498,44 +498,17 @@ fn saving_settings_leaves_untouched_fields_alone() {
     assert_eq!(saved["box_disk_max"], "9g", "and so must every other one");
 }
 
-/// The repo list must name the GitHub repository the host will mint a token for — including for a
-/// repo whose `source` is not a URL, where the answer is on the MIRROR and the browser has no way
-/// to look. Parsing `source` in the page instead left such a repo reading "not a GitHub remote"
-/// while its boxes needed a token to push at all.
-///
-/// `source` is a URL for every repo registered now, but a `repos.json` written before that still
-/// carries a path — seen live on 2026-08-30, where a repo's `source` was a dead local path while
-/// its mirror fetched from GitHub perfectly well. The mirror is the answer in that case.
+/// The repo list must name the GitHub repository the host will mint a token for, answered by the
+/// host from the repo's `source` rather than left to the page to parse; a repo whose `source` names
+/// no GitHub repository has none, and no token field to offer.
 #[test]
 fn the_repo_list_names_the_repository_the_host_will_mint_for() {
     let dir = doorway_stopped(Scratch::temp("skein-repos-it"));
     std::fs::create_dir_all(dir.join("private")).unwrap();
     std::fs::write(dir.join("private/api-token"), API_TOKEN).unwrap();
 
-    // `source` is a path, and only the MIRROR knows it is a GitHub repo.
-    let adopted = dir.join("code/adopted");
     let plain = dir.join("code/plain");
-    for (id, origin) in [
-        ("adopted", "git@github.com:acme/adopted.git"),
-        ("plain", ""),
-    ] {
-        let mirror = dir.join("repos").join(id).join("mirror");
-        std::fs::create_dir_all(&mirror).unwrap();
-        let git = |args: &[&str]| {
-            Command::new("git")
-                .args(args)
-                .current_dir(&mirror)
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .unwrap()
-        };
-        git(&["init", "-q", "--bare"]);
-        if !origin.is_empty() {
-            git(&["remote", "add", "origin", origin]);
-        }
-    }
-    // **Each repo names a store of its own, under this test's scratch.** All three carried
+    // **Each repo names a store of its own, under this test's scratch.** Each carried
     // `"store": ""` until SKEIN-551: the server scaffolds every store `registry::all_stores`
     // yields, an empty one resolved against the server's own working directory — which is this
     // crate's root, since nothing below sets `current_dir` — and this single test put
@@ -552,7 +525,6 @@ fn the_repo_list_names_the_repository_the_host_will_mint_for() {
     std::fs::write(
         dir.join("repos.json"),
         serde_json::json!([
-            { "id": "adopted", "source": adopted.to_string_lossy(), "store": store_of("adopted") },
             { "id": "plain", "source": plain.to_string_lossy(), "store": store_of("plain") },
             { "id": "cloned", "source": "https://github.com/acme/cloned.git", "store": store_of("cloned") },
         ])
@@ -585,11 +557,6 @@ fn the_repo_list_names_the_repository_the_host_will_mint_for() {
             .to_string()
     };
     assert_eq!(
-        slug_of("adopted"),
-        "acme/adopted",
-        "the mirror's origin is what names it"
-    );
-    assert_eq!(
         slug_of("cloned"),
         "acme/cloned",
         "and a URL-added repo is named by the URL"
@@ -597,7 +564,7 @@ fn the_repo_list_names_the_repository_the_host_will_mint_for() {
     assert_eq!(
         slug_of("plain"),
         "",
-        "a repo with no remote anywhere has nothing to name — and no token field to offer"
+        "a repo with no GitHub source has nothing to name — and no token field to offer"
     );
 }
 

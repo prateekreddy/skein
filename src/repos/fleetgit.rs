@@ -71,9 +71,6 @@ pub(super) struct FleetGit {
     /// Where the token handed to git came from, if one was — a stored file's path, or the name of
     /// the source that is not a file (`$GH_TOKEN`, the host's `gh` login).
     sent: Option<String>,
-    /// The remote git was pointed at, as the repo records it. Named when git refuses an SSH
-    /// address, where the remote is the thing a person has to go and fix and the repo id is not.
-    remote: String,
     /// This git is the clone that adds the repo, so there is no card yet to store a token on: a
     /// refusal points at Settings → GitHub identities, where a token is entered, and back to Add
     /// (SKEIN-1231; the add dialog has no token field, SKEIN-1768).
@@ -153,12 +150,10 @@ fn wire(
     // lives only on this machine, fetched from its master copy.
     command.env("GIT_ALLOW_PROTOCOL", "https:http:file");
     only_https(command, false);
-    let remote = repo.source.trim().to_string();
     let Some(slug) = crate::gitgate::repo_slug(repo) else {
         return FleetGit {
             slug: None,
             sent: None,
-            remote,
             adding,
             given: false,
         };
@@ -169,7 +164,6 @@ fn wire(
         return FleetGit {
             slug: Some(slug),
             sent: Some(named.to_string()),
-            remote,
             adding,
             given: true,
         };
@@ -201,7 +195,6 @@ fn wire(
         return FleetGit {
             slug: Some(slug),
             sent: None,
-            remote,
             adding,
             given: false,
         };
@@ -211,7 +204,6 @@ fn wire(
     FleetGit {
         slug: Some(slug),
         sent: Some(path),
-        remote,
         adding,
         given: false,
     }
@@ -459,7 +451,6 @@ mod tests {
             &FleetGit {
                 slug: Some("acme/thing".into()),
                 sent: None,
-                remote: "https://github.com/acme/thing.git".into(),
                 adding: false,
                 given: false,
             },
