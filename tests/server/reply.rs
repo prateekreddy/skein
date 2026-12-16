@@ -476,31 +476,12 @@ fn an_answer_quotes_what_it_answers_and_is_late_once_the_session_that_asked_has_
     );
 }
 
-/// **An ask made after a `/clear` names the session the `/clear` bound, though the tool that files
-/// it was started under the one before, so its answer is not late; the answer to an ask made
-/// before the `/clear` is** (SKEIN-1951).
-///
-/// A `/clear` moves the conversation to a new session id in the same process: no `session.start`,
-/// and skein-mcp, started once with the CLI, is not started again, so its `CLAUDE_CODE_SESSION_ID`
-/// still names the session the `/clear` ended. The box's engine signal follows the swap (the
-/// plugin's attention module, tested in `src/plugin/tests/attention.test.ts`), and that is what this
-/// test does between the two asks: it rewrites the box's engine signal, `mod.json` in its own
-/// reports (SKEIN-1896), to the new session while one skein-mcp process, with the old id in its
-/// environment, files a question before and a question and a package request after. The package
-/// request goes through the launcher's `--request-package`, the path the sudo shim takes. The
-/// reports are found the way the box finds them, by box-self.sh from the box's name.
-///
-/// **What would make it fail**: either envelope writer stamping `CLAUDE_CODE_SESSION_ID` (the asks
-/// after the `/clear` are marked late, SKEIN-1951); `live_session` reading
-/// anything but the engine signal the host judges by, or failing to find it (no session: the
-/// first answer is not late).
-#[test]
-fn an_ask_after_a_clear_names_the_new_session_and_only_the_one_before_is_answered_late() {
-    if !have("python3") || !have("jq") || !have("git") {
-        return skip("no python3, jq or git, so the box's tool and launcher cannot run");
-    }
-    let home = fresh_home("reply-clear");
-    let fleet = fleet_root_in(&home);
+/// A box `web-main` whose own tool, skein-mcp, can file asks: the fleet's launcher and the
+/// box-self.sh it finds the store with where a box finds them, the repo's store, and the box's
+/// checkout that records it. Returns the box's outbox, its checkout and the source directory the
+/// tool runs from.
+fn a_box_whose_tool_files(home: &Scratch) -> (PathBuf, PathBuf, PathBuf) {
+    let fleet = fleet_root_in(home);
     let outbox = fleet.join(".skein/outbox/web-main");
     std::fs::create_dir_all(&outbox).unwrap();
     // The fleet's launcher and the box-self.sh it finds the store with, where a box finds them.
@@ -542,16 +523,49 @@ fn an_ask_after_a_clear_names_the_new_session_and_only_the_one_before_is_answere
         .to_string(),
     )
     .unwrap();
-    let beat = |session: &str| {
-        let now = chrono::Utc::now().to_rfc3339();
-        std::fs::write(
-            engine_report(&home, "web-main"),
-            serde_json::json!({"box": "web-main", "from": "mod", "shape": "attention-1",
-                "state": "waiting", "at": now, "seen": now, "session": session})
-            .to_string(),
-        )
-        .unwrap();
-    };
+    (outbox, tree, src)
+}
+
+/// Writes box `web-main`'s engine signal as the plugin's attention module does: `state`, naming
+/// `session`, last beaten `seen_secs_ago` seconds ago.
+fn beat_engine(home: &Scratch, state: &str, session: &str, seen_secs_ago: i64) {
+    let seen = (chrono::Utc::now() - chrono::Duration::seconds(seen_secs_ago)).to_rfc3339();
+    std::fs::write(
+        engine_report(home, "web-main"),
+        serde_json::json!({"box": "web-main", "from": "mod", "shape": "attention-1",
+            "state": state, "at": seen, "seen": seen, "session": session})
+        .to_string(),
+    )
+    .unwrap();
+}
+
+/// **An ask made after a `/clear` names the session the `/clear` bound, though the tool that files
+/// it was started under the one before, so its answer is not late; the answer to an ask made
+/// before the `/clear` is** (SKEIN-1951).
+///
+/// A `/clear` moves the conversation to a new session id in the same process: no `session.start`,
+/// and skein-mcp, started once with the CLI, is not started again, so its `CLAUDE_CODE_SESSION_ID`
+/// still names the session the `/clear` ended. The box's engine signal follows the swap (the
+/// plugin's attention module, tested in `src/plugin/tests/attention.test.ts`), and that is what this
+/// test does between the two asks: it rewrites the box's engine signal, `mod.json` in its own
+/// reports (SKEIN-1896), to the new session while one skein-mcp process, with the old id in its
+/// environment, files a question before and a question and a package request after. The package
+/// request goes through the launcher's `--request-package`, the path the sudo shim takes. The
+/// reports are found the way the box finds them, by box-self.sh from the box's name.
+///
+/// **What would make it fail**: either envelope writer stamping `CLAUDE_CODE_SESSION_ID` (the asks
+/// after the `/clear` are marked late, SKEIN-1951); `live_session` reading
+/// anything but the engine signal the host judges by, or failing to find it (no session: the
+/// first answer is not late).
+#[test]
+fn an_ask_after_a_clear_names_the_new_session_and_only_the_one_before_is_answered_late() {
+    if !have("python3") || !have("jq") || !have("git") {
+        return skip("no python3, jq or git, so the box's tool and launcher cannot run");
+    }
+    let home = fresh_home("reply-clear");
+    let fleet = fleet_root_in(&home);
+    let (outbox, tree, src) = a_box_whose_tool_files(&home);
+    let beat = |session: &str| beat_engine(&home, "waiting", session, 0);
     beat("s-before");
 
     let mut tool = Kid(Command::new("python3")
@@ -671,4 +685,127 @@ fn an_ask_after_a_clear_names_the_new_session_and_only_the_one_before_is_answere
         bodies, expected,
         "the envelopes' (kind, session): {sessions:?}"
     );
+}
+
+/// **An ask made before a box restarts with `--continue` is not answered late after the restart,
+/// though the process that filed it is gone and the engine's heartbeat is a new one; an ask made in
+/// a conversation the restart did not continue is** (SKEIN-1956).
+///
+/// A box starts its agent with `claude --continue` (`src/runtime.rs`), which goes on writing the
+/// conversation's own transcript, and the session id the box's engine signal names is that
+/// transcript's: `$.session.id()` returns "the transcript file's name" (the engine's types,
+/// `claude-code.d.ts`), and the plugin's attention module writes it into the signal at
+/// `session.start`. So a restart names the session it named before, and the earlier ask's session
+/// has not ended. What each process of the box was started with is not read: the envelope is
+/// stamped from the signal (`live_session`), so the two tool processes here are given different
+/// `CLAUDE_CODE_SESSION_ID`s, and the verdict does not turn on them.
+///
+/// The test runs a restart: one skein-mcp process files a question while the engine names the
+/// conversation; the box goes down, its signal last beaten ten minutes ago; it comes back, a new
+/// start writes the signal afresh naming the same conversation, and a second skein-mcp process files
+/// another question. The first is answered: not late. Then the box restarts again and its
+/// `--continue` fails, so the launcher starts a new conversation and the signal names that; the
+/// second is answered: late.
+///
+/// **What would make it fail**: the envelope or the host telling sessions apart by anything a
+/// restart changes rather than by the conversation (the process that filed the ask, its
+/// environment, when the signal was started or last beaten), which marks the first answer late; or
+/// `transcript::session_ended` no longer comparing sessions, which leaves
+/// the second answer on time.
+#[test]
+fn an_ask_made_before_a_continued_restart_is_not_late_and_one_from_a_new_conversation_is() {
+    if !have("python3") || !have("jq") || !have("git") {
+        return skip("no python3, jq or git, so the box's tool and launcher cannot run");
+    }
+    let home = fresh_home("reply-continue");
+    let fleet = fleet_root_in(&home);
+    let (outbox, tree, src) = a_box_whose_tool_files(&home);
+    // One process of the box's tool: started, one question filed, gone, as a restart ends it.
+    let ask = |process_session: &str, question: &str| -> String {
+        let before: Vec<_> = std::fs::read_dir(&outbox)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .collect();
+        let mut tool = Kid(Command::new("python3")
+            .arg(src.join("plugin/bin/skein-mcp"))
+            .current_dir(&tree)
+            .env("SKEIN_BOX", "web-main")
+            .env("SKEIN_HOME", home.path())
+            .env("SKEIN_FLEET_ROOT", &fleet)
+            .env("SKEIN_STATE", home.join("boxes/web-main"))
+            .env("CLAUDE_CODE_SESSION_ID", process_session)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("the tool runs"));
+        let mut stdin = tool.0.stdin.take().unwrap();
+        let mut stdout = std::io::BufReader::new(tool.0.stdout.take().unwrap());
+        let line = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "skein_ask_person",
+                "arguments": {"question": question, "options": ["Keep it"]}}});
+        writeln!(stdin, "{line}").unwrap();
+        stdin.flush().unwrap();
+        let mut said = String::new();
+        std::io::BufRead::read_line(&mut stdout, &mut said).unwrap();
+        drop(stdin);
+        let _ = tool.0.wait();
+        let filed: Vec<serde_json::Value> = std::fs::read_dir(&outbox)
+            .unwrap()
+            .flatten()
+            .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
+            .filter(|e| !before.contains(&e.path()))
+            .map(|e| serde_json::from_slice(&std::fs::read(e.path()).unwrap()).unwrap())
+            .collect();
+        assert_eq!(filed.len(), 1, "one question filed: {said}");
+        assert_eq!(
+            filed[0]["session"], "conversation-1",
+            "stamped from the engine signal, not the process: {}",
+            filed[0]
+        );
+        filed[0]["id"].as_str().unwrap().to_string()
+    };
+
+    beat_engine(&home, "working", "conversation-1", 0);
+    let first = ask("process-1", "keep the table?");
+    // The box goes down: nothing beats, and the signal says the session the box ran.
+    beat_engine(&home, "ended", "conversation-1", 600);
+    // `claude --continue` comes back to the same conversation: a new start names it again.
+    beat_engine(&home, "waiting", "conversation-1", 0);
+    let second = ask("process-2", "drop the index?");
+
+    let (_kid, addr) = serve(&home);
+    let answer = |id: &str, question: &str| {
+        let body = serde_json::json!({"box": "web-main", "question": question,
+            "options": ["Keep it"], "answer": "Keep it"})
+        .to_string();
+        let (code, raw) = answer_by_ref(&addr, "question", id, body.as_bytes());
+        assert_eq!(code, 200, "{id}: {raw}");
+    };
+    beat_engine(&home, "waiting", "conversation-1", 0);
+    answer(&first, "keep the table?");
+    // Restarted again, and `--continue` failed: the launcher starts a new conversation.
+    beat_engine(&home, "waiting", "conversation-2", 0);
+    answer(&second, "drop the index?");
+
+    let mut bodies: Vec<String> = std::fs::read_dir(home.join("boxes/web-main/inbox"))
+        .unwrap()
+        .flatten()
+        .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
+        .map(|e| {
+            let m: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(e.path()).unwrap()).unwrap();
+            m["body"].as_str().unwrap_or_default().to_string()
+        })
+        .collect();
+    bodies.sort();
+    let mut expected = [
+        format!(r#"question {first} "keep the table?", answered "Keep it""#),
+        format!(
+            r#"question {second} "drop the index?", answered late, after the turn or session that asked it had ended: "Keep it""#
+        ),
+    ];
+    expected.sort();
+    assert_eq!(bodies, expected);
 }

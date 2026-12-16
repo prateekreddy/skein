@@ -645,8 +645,13 @@ pub fn moved_on_since(name: &str, since: chrono::DateTime<chrono::Utc>) -> Optio
 
 /// **Whether the agent session `session` of box `name` has ended** (SKEIN-1566): the box's engine
 /// names another session, or has stopped beating, so the session that asked is not the one
-/// running. A box restarted runs a new session, and so does one whose conversation was cleared or
-/// resumed under another id.
+/// running. A conversation cleared, or resumed under another id, runs a new session. A box
+/// restarted does not, once it beats again: it starts its agent with `claude --continue`, which
+/// goes on writing the same transcript, and the session its engine names is that transcript's
+/// (`$.session.id()`, "the transcript file's name" in the engine's types), so an ask made before
+/// the restart is not late for its session's sake (SKEIN-1956). While the box is down nothing
+/// beats, and an answer then is late. A restart whose `--continue` failed starts a new
+/// conversation, and that is a new session.
 ///
 /// `None` when it cannot be said: no session named, no engine reader set ([`ENGINE_SESSION`]), or
 /// no engine signal that names one (a runtime other than Claude, or a mod that predates the field).

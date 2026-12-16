@@ -133,8 +133,9 @@ One file per envelope, `<id>.json`, written to a temporary name and renamed into
   that box's own answer turns on it: an answer that comes once another session is running in the
   box, or the box has started another turn since `at`, is marked `late` (`transcript::answered_late`).
   A value that is not a session id is refused. It is stamped from the session the box's engine
-  signal names, `<store>/status/<box>.mod.json` (`live_session` in `src/box-session.sh`, which the
-  package and write shims call and skein-mcp asks through `--live-session`), because that signal is
+  signal names, `mod.json` in the box's own reports (SKEIN-1896; `live_session` in
+  `src/box-session.sh`, which the package and write shims call and skein-mcp asks through
+  `--live-session`), because that signal is
   what the host judges against, and stamped from anything else the two can disagree (SKEIN-1951).
   `CLAUDE_CODE_SESSION_ID` was the source first, and it is fixed when a process starts: a `/clear`
   or a resume moves the conversation to a new session id in the same process with no
@@ -142,6 +143,12 @@ One file per envelope, `<id>.json`, written to a temporary name and renamed into
   started again, so its asks went on naming the ended session. The plugin's attention module moves
   the signal to the session bound at every event of the session (`keep`), and permask names
   the bound session in a permission ask, since the cockpit offers only the signal's session's asks.
+  A box restarted keeps its session: it starts its agent with `claude --continue`, which goes on
+  writing the conversation's transcript, and `$.session.id()` is that transcript's name (the
+  engine's types), so the signal names the session it named before, and an ask made before the
+  restart is not late once the box beats again (SKEIN-1956). Read off a box restarted with
+  `--continue` across Claude Code 2.1.220 to 2.1.347: one transcript, one `sessionId` in every
+  line, and the live process's `CLAUDE_CODE_SESSION_ID` and scratchpad named the same id.
 
 skein reads each envelope **once**, through the same reader the drop-boxes use today
 (`boxfile::drop_box_objects`: no link, no FIFO, a regular file, at most 64 KB). It then copies the
