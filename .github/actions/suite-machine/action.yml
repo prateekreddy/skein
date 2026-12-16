@@ -47,6 +47,11 @@ runs:
     # `tests/platform_gates.rs` reads this line into each job that uses this action, so a job that
     # stops using it, or installs less of its own, is named there.
     #
+    # **The runner image's Microsoft apt source is taken away before `apt-get update`** (SKEIN-1982).
+    # Nothing here installs from it, and when it answers 403 the update exits 100 and the job fails
+    # before any test runs. Without it, apt reads only Ubuntu's own archive.
+    - run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources
+      shell: bash
     # bubblewrap is no longer apt's (SKEIN-1217): the step after this builds the release pinned
     # in the first step, and the rest of this line is what that build needs —
     # meson and ninja to drive it, libcap for bwrap's capability handling, pkg-config to find it.

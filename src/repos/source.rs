@@ -109,9 +109,8 @@ pub(crate) fn is_ssh_url(s: &str) -> bool {
 /// [`add_repo`] refuses unless it is a remote, or its master copy for a repo that lives only on
 /// this machine.
 ///
-/// The mirror's `origin` was a fallback here for a repo registered from a local path before that
-/// refusal (SKEIN-468); no live `repos.json` has one, so it went (SKEIN-1513). `None` is a source
-/// that is not a git URL, which nothing registers now.
+/// `source` is the answer, because [`add_repo`] refuses anything that is not a remote. `None` is a
+/// source that is not a git URL, which nothing registers.
 pub fn repo_origin_url(repo: &Repo) -> Option<String> {
     // A repo that lives only on this machine pushes to its master copy, and that is answered from
     // skein's record and never from a repository's config: every box of the repo can write the
