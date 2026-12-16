@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { fleetCpuGauge, fleetEnd, fleetGb, fleetJobs, fleetOutside, fleetReconcilers, fleetRows, fleetSandbox, fleetSpan, fleetSummary } from "../src/fleet.mjs";
+import { fleetCpuGauge, fleetEnd, fleetGb, fleetJobs, fleetReconcilers, fleetRows, fleetSandbox, fleetSpan, fleetSummary } from "../src/fleet.mjs";
 import { boxEngineState } from "../src/boxview.mjs";
 import { groupOf, labelOf } from "../src/groups.mjs";
 import { railDot } from "../src/rail.mjs";
@@ -48,19 +48,19 @@ test("each loop skein runs by itself says how its last pass went, in its own wor
   assert.deepEqual(fleetReconcilers(null, now), []);
 });
 
-// The loops kept outside the registry (SKEIN-1523). Fails on: an entry without a name drawn; what
-// it keeps or why it is outside dropped; a missing why drawn as "undefined".
-test("each loop kept outside the registry says what it keeps and why it is outside", () => {
-  assert.deepEqual(fleetOutside([
-    { name: "fleet owner", keeps: "this machine the owner", why: "it stops this server" },
-    { name: "", keeps: "x", why: "y" },
-    { keeps: "nameless" },
-    { name: "docker", keeps: "dockerd running" },
-  ]), [
-    { name: "fleet owner", keeps: "this machine the owner", why: "it stops this server" },
-    { name: "docker", keeps: "dockerd running", why: "" },
+// A loop on a clock of its own is on the registry too (SKEIN-1523), with its last pass like any
+// other and why it runs by itself. Fails on: its reason dropped, a missing reason drawn as
+// "undefined", or its last pass not said as another reconciler's is.
+test("a loop on a clock of its own says its last pass and why it runs by itself", () => {
+  const now = Date.parse("2026-12-15T10:00:00Z");
+  const got = fleetReconcilers([
+    { name: "docker", keeps: "dockerd running", last: "ok", last_ended: "2026-12-15T09:59:55Z", why: "a look waits out dockerd's grace" },
+    { name: "logins", keeps: "a login", last: "ok", last_ended: "2026-12-15T09:59:20Z" },
+  ], now);
+  assert.deepEqual(got.map(r => [r.name, r.said, r.ago, r.why]), [
+    ["docker", "ok", "5s ago", "a look waits out dockerd's grace"],
+    ["logins", "ok", "40s ago", ""],
   ]);
-  assert.deepEqual(fleetOutside(null), []);
 });
 
 test("sizes and spans read as a person would say them", () => {

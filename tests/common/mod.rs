@@ -311,6 +311,10 @@ pub const NODE: Tool = Tool {
     name: "node",
     probe: None,
 };
+pub const SUDO: Tool = Tool {
+    name: "sudo",
+    probe: None,
+};
 pub const PYTHON3: Tool = Tool {
     name: "python3",
     probe: None,
@@ -379,6 +383,9 @@ pub const REQUIREMENTS: &[(&str, &[Tool])] = &[
     // `docker` because the launcher gives a box its docker shim only where there is a docker to
     // bind behind it, and the test that runs the shim a box gets skips without one
     // (`dockershim.rs`, SKEIN-1518).
+    // `sudo` because the launcher gives a box its sudo shim only where there is a sudo to bind it
+    // over, and `curl` because the git shim's reachability probe IS a curl call: the started box
+    // that pushes and sudos (`boxshims.rs`, SKEIN-1529) skips without either.
     (
         "fleet_launch",
         &[
@@ -393,15 +400,14 @@ pub const REQUIREMENTS: &[(&str, &[Tool])] = &[
             CGROUPS,
             LANDLOCK_SCOPE,
             DOCKER,
+            SUDO,
+            CURL,
         ],
     ),
     ("fleet_move", &[TMUX, PYTHON3, RUSTUP]),
-    // `curl` because the git shim's reachability probe IS a curl call: the two tests that drive the
-    // blocked-egress hint guard on it, and without it here a machine with no curl skips them while
-    // this list still says the binary needs only jq and git (SKEIN-548).
     // `mode-bits` because one test asks for a token in another box's name through a directory
     // that box cannot read (SKEIN-898).
-    ("git_write_request", &[JQ, GIT, CURL, MODE_BITS]),
+    ("git_write_request", &[JQ, MODE_BITS]),
     // `git` because the workshop-restart tests commit the checkout they restart from
     // (`startscripts.rs::restart_workshop`, SKEIN-1173) and skip without it (SKEIN-1192).
     // **`tmux` because `path.rs` starts a real box session** (SKEIN-851): it runs

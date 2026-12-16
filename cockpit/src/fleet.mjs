@@ -215,7 +215,8 @@ export function fleetRows(boxes, loads, res, { groupOf, labelOf, engineState, no
 // `reconcile::Status`; SKEIN-1523): one line each, `{ name, keeps, said, tone, ago }`. `said` is
 // "ok", or the failure in the reconciler's own words with how many passes in a row failed; `ago`
 // is how long since its last pass ended, at `now` (ms). A reconciler that has not finished a pass
-// says so rather than look like one that passed.
+// says so rather than look like one that passed. `why` is said as is for a loop that runs by itself
+// rather than on the registry's clock, and is "" for the others.
 export function fleetReconcilers(list, now) {
   if (!Array.isArray(list)) return [];
   return list.filter(r => r && typeof r.name === "string").map(r => {
@@ -233,17 +234,8 @@ export function fleetReconcilers(list, now) {
       said = r.running ? "running its first pass" : "not run yet";
       tone = "";
     }
-    return { name: r.name, keeps: String(r.keeps || ""), said, tone, ago };
+    return { name: r.name, keeps: String(r.keeps || ""), said, tone, ago, why: String(r.why || "") };
   });
-}
-
-// The loops skein runs by itself that are not on its registry (SKEIN-1523), as
-// `/api/reconcilers/outside` lists them: what each keeps and why it is kept outside, said as is.
-// They have no last pass to say.
-export function fleetOutside(list) {
-  if (!Array.isArray(list)) return [];
-  return list.filter(o => o && typeof o.name === "string" && o.name)
-    .map(o => ({ name: o.name, keeps: String(o.keeps || ""), why: String(o.why || "") }));
 }
 
 // A span of seconds, short: `40s`, `3 min`, `2 h 5 min`.

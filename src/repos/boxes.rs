@@ -49,9 +49,7 @@ pub(crate) fn launch_spec_branch(name: &str) -> Option<String> {
 /// the branch its kit checks out. The kit is handed the two it needs by provisioning
 /// (`fleet::provision_script`), so no box reads this file either.
 pub fn launch_spec_path(name: &str) -> PathBuf {
-    crate::config::skein_home()
-        .join("launch")
-        .join(format!("{name}.json"))
+    crate::state::home::launch_spec(&crate::config::skein_home(), name)
 }
 
 pub(crate) fn launch_spec(name: &str) -> Option<serde_json::Value> {
@@ -76,6 +74,7 @@ pub(crate) fn launch_spec_agent(name: &str) -> Option<String> {
 pub fn carry_launch_specs_from(stores: &[PathBuf]) -> usize {
     let mut moved = 0;
     for store in stores {
+        // state-paths: the store's own `skein/launch`, not the home's
         let dir = store.join("skein").join("launch");
         let Ok(entries) = fs::read_dir(&dir) else {
             continue;

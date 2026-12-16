@@ -611,7 +611,7 @@ mod tests {
         // The host's own identity, in a config this test owns. `box_identity` asks
         // `git config --global`, which used to be aimed at an adopted repo's checkout with `-C` —
         // so the fixture writes a global one rather than a repo-local one.
-        let gitconfig = home.join("gitconfig");
+        let gitconfig = crate::state::home::gitconfig(&home);
         std::fs::write(
             &gitconfig,
             "[user]\n\tname = Host Default\n\temail = host@example.com\n",

@@ -3,10 +3,8 @@
 //! skein repairs two things without being asked (DECISIONS A10, A11): at every server start it
 //! brings the fleet sandbox's box launcher and shared ceilings up to date with this build
 //! ([`crate::fleet::heal_fleet`]), and while it runs it restarts the Docker daemon when that dies
-//! ([`crate::dockerd`]). The move of SSH-registered repos to HTTPS that was a third (SKEIN-1671)
-//! went once no repo had one (SKEIN-1513). Each used to say it had failed only on the server's stderr, which nobody
-//! reads, so a repair that did not happen looked exactly like one that did. This check is where
-//! each says so instead, in one sentence of what it tried and what happened, with what clears it —
+//! ([`crate::dockerd`]). The server's stderr is read by nobody, so a repair that failed only there
+//! would look exactly like one that worked. This check is where each says so instead, in one sentence of what it tried and what happened, with what clears it —
 //! and, being a check, it reaches the Inbox as a failed-check item (`queue::who_needs_you`).
 //!
 //! **Read where the repairs keep their outcome, never re-run.** The fleet repair runs once per
@@ -30,9 +28,8 @@ pub fn record_fleet_heal(outcome: &Result<(), String>) {
     }
 }
 
-/// The file a server start writes under `$SKEIN_HOME` once it holds its socket and is about to
-/// serve: which process, on which address, and what this start's fleet repair came to.
-pub const START_RECORD: &str = "server-started.json";
+/// The file a server start writes under `$SKEIN_HOME`, which `state::home` names.
+pub use crate::state::home::START_RECORD;
 
 /// Write [`START_RECORD`] for this start, from the fleet repair [`record_fleet_heal`] recorded.
 ///
@@ -63,7 +60,7 @@ pub fn record_start(addr: &str) -> Result<(), String> {
     });
     let home = crate::config::skein_home();
     write_atomic(
-        &home.join(START_RECORD),
+        &crate::state::home::start_record(&home),
         &home,
         format!("{record}\n").as_bytes(),
     )
@@ -108,7 +105,7 @@ impl LastStart {
 /// Read [`START_RECORD`] under `$SKEIN_HOME`. `Err` says why there is nothing to report, in words
 /// that finish "…and {err}".
 pub(crate) fn last_start() -> Result<LastStart, String> {
-    let at = crate::config::skein_home().join(START_RECORD);
+    let at = crate::state::home::start_record(&crate::config::skein_home());
     let text = fs::read_to_string(&at).map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => {
             format!("no server start has recorded one at {}", at.display())
@@ -376,8 +373,8 @@ mod tests {
     }
 
     /// **`skein doctor` reports the last server start's repair from its record: when, what it came
-    /// to, and whether that server is the one running now** (SKEIN-1905). It used to say `unknown`
-    /// for a repair the server had recorded.
+    /// to, and whether that server is the one running now** (SKEIN-1905), never `unknown` for a
+    /// repair the server recorded.
     ///
     /// The "server" is a shell script named `skein-server` that waits on its stdin, so its process
     /// name is the one a real server has; it ends when its stdin closes or it is killed, and the
@@ -409,7 +406,7 @@ mod tests {
         let pid = server.0.id();
         let record_by = |pid: u32, repair: serde_json::Value| {
             std::fs::write(
-                home.join(START_RECORD),
+                crate::state::home::start_record(&home),
                 json!({ "pid": pid, "addr": "127.0.0.1:7878", "build": "b", "fleet_repair": repair })
                     .to_string(),
             )
@@ -475,13 +472,13 @@ mod tests {
             check.detail
         );
 
-        std::fs::remove_file(home.join(START_RECORD)).unwrap();
+        std::fs::remove_file(crate::state::home::start_record(&home)).unwrap();
         let check = repairs_health();
         assert_eq!(check.level, Level::Unknown, "{check:?}");
         assert!(
             check.detail.contains(&format!(
                 "no server start has recorded one at {}",
-                home.join(START_RECORD).display()
+                crate::state::home::start_record(&home).display()
             )),
             "{}",
             check.detail

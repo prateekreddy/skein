@@ -14,8 +14,8 @@
 //! as the box, from `~/.claude.json`'s `projects[<dir>].hasTrustDialogAccepted`. The login half is
 //! read now, from the box's own home ([`box_login`]): `~/.claude/.credentials.json` and
 //! `~/.claude.json`'s `hasCompletedOnboarding`, judged by the login noun (`crate::state::login`).
-//! It used to be a word in the boot record too, `agent_login`, judged once at the start, so a login
-//! the fleet shared into the box afterwards still read as none (SKEIN-1516). Either is a
+//! It is read each time rather than recorded at the start, because the fleet can share a login into
+//! the box after it starts, and that login counts (SKEIN-1516). Either is a
 //! prediction made from what Claude Code reads, not an observation of its screen, so it is cleared
 //! by the one thing that proves it wrong or out of date: the box's mod reporting after the record
 //! was written ([`got_past`]). A session whose mod loaded is past both prompts.
@@ -281,7 +281,8 @@ mod tests {
         );
         assert_eq!(trust_prompt_of(&boot("accepted"), None), None);
         assert_eq!(trust_prompt_of(&boot("unknown"), None), None);
-        // A kit from before SKEIN-1628, or a box of another runtime: no field, no claim.
+        // A record with no such field (a kit that writes none, or a box of another runtime): no
+        // claim.
         assert_eq!(trust_prompt_of(&serde_json::json!({"ts": "x"}), None), None);
     }
 

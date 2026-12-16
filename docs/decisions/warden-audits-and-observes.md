@@ -38,9 +38,9 @@ tested less than the line the person runs.
 
 **Enforced at.**
 
-- `src/warden_client.rs:1144`: the fleet's create and destroy are shown to the person, and are never
+- `src/warden_client.rs:1148`: the fleet's create and destroy are shown to the person, and are never
   sent to the warden.
-- `src/warden_client.rs:1333`: every prompt carries all three parts.
+- `src/warden_client.rs:1337`: every prompt carries all three parts.
 - `src/machine/tunnel.rs:625`: a forgotten machine's tunnel counts as ended only once nothing
   holds its port, and the person's line carries the near end the page watches.
 - `tests/warden_roundtrip.rs`: the real warden binary records, lists, and answers 404 for the

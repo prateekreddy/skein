@@ -1701,10 +1701,14 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = fs::metadata(dir.join("private/tokens").join("shared"))
-                .unwrap()
-                .permissions()
-                .mode();
+            let mode = fs::metadata(
+                crate::state::home::private(&dir)
+                    .join("tokens")
+                    .join("shared"),
+            )
+            .unwrap()
+            .permissions()
+            .mode();
             assert_eq!(mode & 0o777, 0o600, "the token file must be owner-only");
         }
 

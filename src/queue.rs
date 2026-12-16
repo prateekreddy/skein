@@ -1727,7 +1727,7 @@ mod tests {
             file(b, "p-1");
         }
         // web-two: its copies cannot be made.
-        std::fs::create_dir_all(home.join("outbox")).unwrap();
+        std::fs::create_dir_all(crate::state::home::outbox_copies(&home)).unwrap();
         std::fs::write(crate::outbox::copies_dir("web-two"), "not a directory").unwrap();
         // web-three: the owner's record of it cannot be read.
         let web_three = crate::util::Name::new("web-three").unwrap();
@@ -1882,7 +1882,7 @@ mod tests {
                      "reason": "it keeps failing CI"},
         });
         std::fs::write(dir.join("p-1.json"), body.to_string()).unwrap();
-        let root = home.join("outbox");
+        let root = crate::state::home::outbox_copies(&home);
         std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o000)).unwrap();
         let listed = std::fs::read_dir(&root).map(|_| ());
         let unread = crate::outbox::fleet_unreadable();

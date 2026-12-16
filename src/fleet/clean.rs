@@ -1932,7 +1932,11 @@ mod tests {
         for b in ["web-main", "web-two", "webapp-main"] {
             std::fs::create_dir_all(root.join(b).join("home")).unwrap();
         }
-        (home.clone(), home.join("repos/web/store/cache"), pins)
+        (
+            home.clone(),
+            crate::state::home::repo_store(&home, "web").join("cache"),
+            pins,
+        )
     }
 
     fn live(pairs: &[(&str, bool)]) -> std::collections::HashMap<String, bool> {

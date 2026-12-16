@@ -19,6 +19,15 @@ A JOIN THAT IS NOT THE SKEIN HOME'S. A test's fleet root is often `<home>/boxes`
 for a different directory. Such a line says so with a `state-paths: <why>` comment on it or on the
 line above, and the reason is the record; `testutil::fleet_root_beside` is the one helper for it.
 
+THE HOME ITSELF. A literal name is only half of it: `let h = skein_home(); h.join(x)` with a name
+held in a variable is a path under the home that no list of names sees. So `skein_home()` itself
+is refused outside `src/state/` and `src/config.rs`, except as the home handed straight to a
+`state::` function (`state::home::config(&skein_home())`). A file that works on the home as a
+whole (the volume move, the fence, pairing) is in `HOME_USERS` with how many calls it makes and
+why; the count is exact both ways, so a new call is refused and a converted one must shrink the
+list. `src/apiauth.rs` is in it and in `NAMES_ELSEWHERE` while its token paths are on another
+branch.
+
 WHAT IT DOES NOT. `tests/` is not read: an integration test is the outside observer of the volume's
 layout, and building a fixture through the function under test would make the layout untestable. A
 join that only ends in one of the names (`dir.join("home/places")`, a staged volume's own home) is
@@ -51,18 +60,116 @@ OWNED = {
             "browsers.json", "substrate.json", "queue-refs.json", "github-app-reads.json",
             "disk-announced.json", "usage.json", "usage-digests.json", "update.log",
             "update.done", "update.run", "first-tasks", "fleet-kit", "moves", ".skein-unsealed",
-            ".skein-import-files", "locks",
+            ".skein-import-files", "locks", "private", "warden", "rules", "repo-folders",
+            "memory-history", "gitgate", "gitconfig", "substrate", "jobs", "outbox", "repos",
+            "asks", "launch", "server.log", "server-started.json",
         )
     },
 }
+# Files that call `skein_home()` for the home as a whole, how many times, and why. Exact: a call
+# more or fewer fails, so this list only shrinks by converting a call.
+HOME_USERS = {
+    "src/apiauth.rs": (3, "its token paths, `private/api-token` and `private/chat-token`, move with "
+                          "the hostfloor branch, which owns this file now"),
+    "src/fleet/client.rs": (1, "reads the API token through `apiauth::token_path_in`, as above"),
+    "src/bin/skein-server/fenced.rs": (3, "the fence's standing, which reads the whole home"),
+    "src/bin/skein-server/main.rs": (2, "the fence check before serving, and the machine port, "
+                                        "which is given the home"),
+    "src/bin/skein-server/pairing.rs": (8, "pairing is given the home; its paths are "
+                                           "`state::home::machine`"),
+    "src/bin/skein-server/reconcilers.rs": (1, "the paired-machine look is a reconciler given the "
+                                               "home; its paths are `state::home::machine`"),
+    "src/bin/skein-server/remotejob.rs": (4, "a remote job is given the home; its paths are "
+                                             "`state::home::machine`"),
+    "src/bin/skein-server/repomove.rs": (2, "the peer a repo moves to is read from the home"),
+    "src/bin/skein-server/update.rs": (2, "sealing an update seals the whole home"),
+    "src/bin/skein.rs": (3, "`skein fence` and a move's hold, which act on the whole home"),
+    "src/fleet/create.rs": (4, "the home is one of the sandbox's mounts, by its whole path"),
+    "src/fleet/server.rs": (3, "the server is started with `SKEIN_HOME` set to the home"),
+    "src/fleet/start.rs": (1, "the fence's may-start check, given the home"),
+    "src/fleet/visiting.rs": (1, "the fence's may-start check, given the home"),
+    "src/gitgate/appsetup.rs": (1, "the home's path is part of what the App setup asks to tell "
+                                   "two homes apart"),
+    "src/health/repair.rs": (1, "the start record's atomic write is made in the home itself"),
+    "src/health/volume.rs": (1, "how full the disk the home is on is"),
+    "src/machine/pair.rs": (1, "a pairing carries the home it was made in"),
+    "src/memories.rs": (1, "`Memory::at` is given the home and asks `state::home` for the history"),
+    "src/remotejob.rs": (3, "a remote job is given the home; its paths are `state::home::machine`"),
+    "src/repos/add.rs": (2, "a new repo's store is made under the home, and a refusal names the "
+                            "home by its path"),
+    "src/repos/list.rs": (1, "`repos.json`'s atomic write is made in the home itself"),
+    "src/repos/moved.rs": (1, "a moved repo's leftovers are each asked of `state::home`"),
+    "src/repos/visiting.rs": (1, "the visiting list is given the home"),
+    "src/testutil.rs": (1, "a fixture writes `versions.json` into a home it makes first"),
+    "src/tracking.rs": (1, "`connections.json`'s atomic write is made in the home itself"),
+    "src/update.rs": (1, "an update makes sure the home exists before it logs into it"),
+    "src/volume.rs": (8, "the volume move, which carries the whole home"),
+    "src/volume/carry.rs": (1, "the volume move, which carries the whole home"),
+    "src/volume/plan.rs": (1, "the free space of the disk the home is on"),
+    "src/volume/repo.rs": (10, "a repo's move between volumes, which reads the home whole"),
+    "src/volume/rollback.rs": (1, "the volume move's rollback, which restores the whole home"),
+    "src/volume/send.rs": (9, "the volume move, which carries the whole home"),
+}
+# Files whose joins of an owned name are not this lane's to convert, and why.
+NAMES_ELSEWHERE = {
+    "src/apiauth.rs": "the hostfloor branch owns this file's `private/` token paths",
+}
+HOME_CALL = re.compile(r"\bskein_home\(\)")
+STATE_ARG = re.compile(r"state::\w+::\w+\(\s*&?(?:(?:crate|skein)::config::)?$")
+STRING = re.compile(r'"(?:[^"\\\n]|\\.)*"')
 MARK = re.compile(r"//.*state-paths:\s*\S")
 OWNER = "src/state/"
 JOIN = re.compile(r'\.join\(\s*"(%s)(?:/[^"]*)?"\s*,?\s*\)' % "|".join(map(re.escape, OWNED)))
 
 
+def home_calls(path, text):
+    """`(path, line)` for every `skein_home()` call `path` makes that is not the home handed
+    straight to a `state::` function."""
+    if not path.startswith("src/") or not path.endswith(".rs") or path.startswith(OWNER):
+        return []
+    if path == "src/config.rs":
+        return []
+    bare = STRING.sub(lambda m: '"' + " " * (len(m.group(0)) - 2) + '"', text)
+    lines = bare.split("\n")
+    out = []
+    for m in HOME_CALL.finditer(bare):
+        n = bare.count("\n", 0, m.start()) + 1
+        start = bare.rfind("\n", 0, m.start()) + 1
+        if "//" in bare[start:m.start()] or bare[max(0, m.start() - 3):m.start()] == "fn ":
+            continue
+        if STATE_ARG.search(bare[max(0, m.start() - 200):m.start()].replace("\n", " ")):
+            continue
+        if MARK.search(lines[n - 1]) or (n > 1 and MARK.search(lines[n - 2])):
+            continue
+        out.append((path, n))
+    return out
+
+
+def home_findings(calls):
+    """What `HOME_USERS` says against the calls found: a file not in it, or a count that moved."""
+    by_file = {}
+    for path, n in calls:
+        by_file.setdefault(path, []).append(n)
+    out = []
+    for path, ns in sorted(by_file.items()):
+        if path not in HOME_USERS:
+            out += [f"{path}:{n}: `skein_home()` outside `src/state/`; ask the `state::` function "
+                    "for the path, handing it the home" for n in ns]
+        elif HOME_USERS[path][0] != len(ns):
+            out.append(f"{path}: `HOME_USERS` says {HOME_USERS[path][0]} `skein_home()` call(s) "
+                       f"and the file makes {len(ns)}; a converted call shrinks the entry, a new "
+                       "one asks `state::`")
+    for path in sorted(set(HOME_USERS) - set(by_file)):
+        out.append(f"{path}: `HOME_USERS` lists it and it calls `skein_home()` no more; delete "
+                   "the entry")
+    return out
+
+
 def findings(path, text):
     """`(path, line, the directory)` for every join `path` may not spell."""
     if not path.startswith("src/") or not path.endswith(".rs") or path.startswith(OWNER):
+        return []
+    if path in NAMES_ELSEWHERE:
         return []
     lines = text.split("\n")
     out = []
@@ -110,7 +217,30 @@ def self_test():
         ("src/board.rs", 'home.join("boxes") // state-paths: the fleet root, not the home'),
         ("src/board.rs", '// state-paths: the fleet root\nlet root = home.join("boxes");'),
     ]
+    home_refused = [
+        ("src/tracking.rs", "let h = skein_home();\nh.join(name)"),
+        ("src/bin/skein.rs", "let h = skein::config::skein_home();"),
+        ("src/fleet/disk.rs", "f(&crate::config::skein_home())"),
+    ]
+    home_allowed = [
+        ("src/tracking.rs", "crate::state::home::config(&crate::config::skein_home())"),
+        ("src/tracking.rs", "crate::state::boxes::inbox(\n    &skein_home(),\n    name)"),
+        ("src/config.rs", "let h = skein_home();"),
+        ("src/state/home.rs", "let h = skein_home();"),
+        ("src/board.rs", "// the skein_home() of the box"),
+        ("src/board.rs", 'let site = "start(skein_home())";'),
+        ("src/board.rs", "pub fn skein_home() -> PathBuf {"),
+        ("src/board.rs", "let h = skein_home(); // state-paths: a reason"),
+    ]
     wrong = []
+    for path, text in home_refused:
+        if not home_calls(path, text):
+            wrong.append(f"home call not refused: {path}: {text!r}")
+    for path, text in home_allowed:
+        if home_calls(path, text):
+            wrong.append(f"home call refused: {path}: {text!r}")
+    if not home_findings([("src/volume.rs", 1)]):
+        wrong.append("a `HOME_USERS` count that moved was not refused")
     for path, text in refused:
         if not findings(path, text):
             wrong.append(f"not refused: {path}: {text!r}")
@@ -121,7 +251,10 @@ def self_test():
         print(f"state-paths-check --self-test: {w}", file=sys.stderr)
     if wrong:
         return 1
-    print(f"state-paths-check --self-test: {len(refused)} refused, {len(allowed)} left alone, as meant")
+    print(
+        f"state-paths-check --self-test: {len(refused) + len(home_refused) + 1} refused, "
+        f"{len(allowed) + len(home_allowed)} left alone, as meant"
+    )
     return 0
 
 
@@ -131,13 +264,25 @@ def main():
     bad = self_test()
     if bad or sys.argv[1:] == ["--self-test"]:
         return bad
-    found = [f for path, text in tree() for f in findings(path, text)]
+    files = list(tree())
+    found = [f for path, text in files for f in findings(path, text)]
+    home = home_findings([c for path, text in files for c in home_calls(path, text)])
+    for line in home:
+        print(line, file=sys.stderr)
     for path, line, owned in found:
         print(
             f"{path}:{line}: `{owned}` under the skein home is `state::{OWNED[owned]}`'s; call "
             f"it rather than joining the name here",
             file=sys.stderr,
         )
+    if home and not found:
+        print(
+            f"\nstate-paths-check: {len(home)} finding(s) about `skein_home()`. The rule: outside "
+            "`src/state/` and `src/config.rs` the home is only handed straight to a `state::` "
+            "function, or the file is in `HOME_USERS` with its count and why.",
+            file=sys.stderr,
+        )
+        return 1
     if found:
         print(
             f"\nstate-paths-check: {len(found)} join(s) of a path `src/state/` owns. The rule: "
@@ -147,7 +292,9 @@ def main():
         )
         return 1
     print(
-        f"state-paths-check: {len(OWNED)} names under the skein home are joined only in src/state/"
+        f"state-paths-check: {len(OWNED)} names under the skein home are joined only in "
+        f"src/state/, and `skein_home()` is called outside it only as a `state::` argument or by "
+        f"the {len(HOME_USERS)} file(s) in `HOME_USERS`"
     )
     return 0
 

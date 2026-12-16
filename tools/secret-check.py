@@ -208,6 +208,8 @@ PLACEMENT = {
     "warden's own home; the warden is its only minter and mover",
     ("warden/src/secret.rs", ".skein/warden/secret"): "the warden's OLD location under the host "
     "`$HOME`, named so the warden can adopt what an older install left there",
+    ("src/state/home.rs", "secret"): WARDEN_HOME + " — `state::home::warden_secret`, the one "
+    "place the path is spelled; skein only READS it",
     ("src/state/access.rs", "git-tokens"): "kept by Rule 1 on purpose: `<box state>/git-tokens/` "
     "holds the only secrets a box receives, bound read-only into that box alone. Its `why/` holds "
     "no token bytes, only a sentence saying why a granted repository has no token",
