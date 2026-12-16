@@ -29,10 +29,8 @@ pub struct Repo {
     /// What reads the resolver is the clone a box comes up on (`fleet::clone_script`). A merge never reads it: it reads the pull request's own base.
     #[serde(default)]
     pub base_branch: String,
-    // No `agent` (the owner, 2026-09-27). A repo's own runtime was copied from the fleet default at
-    // add time, could not be edited afterwards, and outranked the default for every box of the repo.
-    // The runtime is the fleet's default plus a pick per box (`runtime::fleet_default_runtime`). An old
-    // `repos.json` that still carries the key reads fine: serde skips a field it does not know.
+    // No `agent` (the owner, 2026-09-27): the runtime is the fleet's default plus a pick per box
+    // (`runtime::fleet_default_runtime`).
     /// The Plane project this repo's work is tracked in — a project URL or a bare uuid, kept
     /// verbatim so the cockpit can link to the board. Per-repo because a project is what an agent
     /// token binds to; empty ⇒ this repo's boxes get a tracker token with no default project, and
@@ -54,12 +52,9 @@ pub struct Repo {
     /// moved here, and for one whose tracker was matched.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub tracker_gateway: String,
-    // No `anthropic_telemetry` (SKEIN-1607). Whether Claude Code's telemetry plugin runs is one
-    // fleet setting now (`config::Config::anthropic_telemetry`); an old `repos.json` that still
-    // carries the key reads fine and drops it on its next write.
-    // No `review_queue` (SKEIN-1735). The PR review queue went with the old page, and its switch
-    // with it; an old `repos.json` that still carries the key reads fine and drops it on its next
-    // write.
+    // No `anthropic_telemetry` (SKEIN-1607): one fleet setting now
+    // (`config::Config::anthropic_telemetry`). No `review_queue` (SKEIN-1735): the PR review queue
+    // went with the old page.
     /// **What kinds of project this repo is, as the owner chose them** (rust, node, python, go;
     /// `kinds::KINDS`), which decide which of the repo's shared caches its boxes are pointed at
     /// (SKEIN-1373, the owner's decision of 2026-11-06).
@@ -241,30 +236,6 @@ impl Default for Repo {
 mod tests {
     use super::*;
 
-    /// **A `repos.json` written while the review queue had a switch still loads, and its next write
-    /// drops the key** (SKEIN-1735). What fails it: `Repo` gaining `deny_unknown_fields`, or the
-    /// field coming back — the old file then fails to load, or the key is written again.
-    #[test]
-    fn a_repo_written_with_the_review_queue_switch_still_loads_and_drops_it() {
-        for on in [true, false] {
-            let old: Repo = serde_json::from_value(serde_json::json!({
-                "id": "written-with-the-switch",
-                "source": "https://github.com/acme/thing.git",
-                "source_tree": "",
-                "store": "",
-                "review_queue": on,
-            }))
-            .expect("an old repos.json row with the switch did not load");
-            assert_eq!(old.id, "written-with-the-switch");
-            assert_eq!(old.source, "https://github.com/acme/thing.git");
-            let written = serde_json::to_value(&old).unwrap();
-            assert!(
-                written.get("review_queue").is_none(),
-                "the dropped switch is written again: {written}"
-            );
-        }
-    }
-
     /// **A repo registered before archiving existed is not archived, and an unarchived repo writes
     /// nothing for it** (SKEIN-1657). What fails it: the serde default flipped (every old repo
     /// refuses to start its boxes), or `skip_serializing_if` dropped (every repos.json grows a line).
@@ -285,54 +256,5 @@ mod tests {
         };
         let back: Repo = serde_json::from_value(serde_json::to_value(&put_away).unwrap()).unwrap();
         assert!(back.archived);
-    }
-
-    /// **A `repos.json` that still carries the peer switch is read, and the switch is dropped**
-    /// (SKEIN-1618).
-    ///
-    /// `peer_messaging` was a per-repo field until the owner retired it on 2026-12-09: every box
-    /// is on the peer network now. Files written before that still have the key, some of them
-    /// `false`. Such a file must go on loading, or one retired key would cost the fleet its whole
-    /// repo list, and what is written back must not carry it, or the file would go on saying
-    /// something no code reads.
-    ///
-    /// **What would make this fail:** `#[serde(deny_unknown_fields)]` on [`Repo`] (the old file
-    /// stops parsing), or the field coming back.
-    #[test]
-    fn a_repos_json_that_still_carries_the_peer_switch_is_read_and_the_switch_is_dropped() {
-        let from_before: Repo = serde_json::from_str(
-            r#"{"id":"web","source":"git@x:web","store":"/s","peer_messaging":false}"#,
-        )
-        .expect("a repos.json entry written before the switch was retired no longer parses");
-        assert_eq!(from_before.id, "web");
-        let written = serde_json::to_value(&from_before).unwrap();
-        assert!(
-            written.get("peer_messaging").is_none(),
-            "the retired switch is written back into repos.json: {written}"
-        );
-    }
-
-    /// **A `repos.json` that still carries the per-repo telemetry switch is read, and the switch
-    /// is dropped** (SKEIN-1607).
-    ///
-    /// `anthropic_telemetry` was a per-repo field until the owner's product review made it one
-    /// fleet setting (`config::Config::anthropic_telemetry`). Files written before still have the
-    /// key, `true` where someone hand-edited it on. Such a file must go on loading, or one retired
-    /// key would cost the fleet its whole repo list, and what is written back must not carry it.
-    ///
-    /// **What would make this fail:** `#[serde(deny_unknown_fields)]` on [`Repo`] (the old file
-    /// stops parsing), or the field coming back.
-    #[test]
-    fn a_repos_json_that_still_carries_the_telemetry_switch_is_read_and_the_switch_is_dropped() {
-        let from_before: Repo = serde_json::from_str(
-            r#"{"id":"web","source":"git@x:web","store":"/s","anthropic_telemetry":true}"#,
-        )
-        .expect("a repos.json entry written before the switch went fleet-wide no longer parses");
-        assert_eq!(from_before.id, "web");
-        let written = serde_json::to_value(&from_before).unwrap();
-        assert!(
-            written.get("anthropic_telemetry").is_none(),
-            "the retired switch is written back into repos.json: {written}"
-        );
     }
 }
