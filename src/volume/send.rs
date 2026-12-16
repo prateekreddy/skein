@@ -806,7 +806,7 @@ pub(super) fn write_bundle(
 
     let manifest = Manifest {
         format: FORMAT,
-        volume_schema: schema_of(&crate::state::home::canonical()).unwrap_or(SCHEMA),
+        volume_schema: schema_of(&crate::config::canonical_home()).unwrap_or(SCHEMA),
         skein_commit: env!("SKEIN_BUILD_REVISION").to_string(),
         arch: std::env::consts::ARCH.to_string(),
         os: std::env::consts::OS.to_string(),

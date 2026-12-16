@@ -1058,7 +1058,7 @@ pub fn migrate_plan() -> Result<String, String> {
         .to_string();
     let (entries, unopened) = survey(&sandbox)
         .map_err(|why| format!("could not read the fleet: {why}. Nothing was changed."))?;
-    let free = available_kb(&crate::state::home::canonical());
+    let free = available_kb(&crate::config::canonical_home());
     Ok(render(
         &fleet_root(),
         &entries,

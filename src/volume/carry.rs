@@ -205,7 +205,7 @@ pub fn move_plan(id: &str) -> Result<MovePlan, String> {
         caches: Part::of(caches),
         total: Part::of(total),
         total_with_caches: Part::of(total + caches),
-        free: available_kb(&crate::state::home::canonical())
+        free: available_kb(&crate::config::canonical_home())
             .map(|kb| Part::of(kb.saturating_mul(1024))),
         never_sent: "Never sent: tokens and logins. On the other machine the repo uses the \
                      identity you choose there."

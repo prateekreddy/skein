@@ -756,7 +756,7 @@ fn receive(file: &str, rerun: Rerun) -> Result<String, String> {
         .map_err(flatten)?;
     let manifest: Manifest = parse(&payload, "the manifest").map_err(flatten)?;
     if manifest.format != FORMAT
-        || manifest.volume_schema != schema_of(&crate::state::home::canonical()).unwrap_or(SCHEMA)
+        || manifest.volume_schema != schema_of(&crate::config::canonical_home()).unwrap_or(SCHEMA)
     {
         return Err(format!(
             "{file} was written by a skein whose bundle format is {} and volume schema {}, and \

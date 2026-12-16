@@ -343,14 +343,6 @@ pub fn written_at(home: &Path) -> PathBuf {
     home.join("written-at")
 }
 
-/// This installation's home, canonical, so `/home/x/.skein`, `/home/x/./.skein` and a symlinked
-/// parent are one answer rather than three ways to be told a volume has moved when it has not.
-/// The home itself when it cannot be resolved.
-pub fn canonical() -> PathBuf {
-    let home = crate::config::skein_home();
-    home.canonicalize().unwrap_or(home)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

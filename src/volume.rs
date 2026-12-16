@@ -139,7 +139,7 @@ pub fn written_at(home: &Path) -> Option<String> {
 /// Canonical, so `/home/x/.skein`, `/home/x/./.skein` and a symlinked parent are one answer rather
 /// than three ways to be told a volume has moved when it has not.
 pub fn here() -> PathBuf {
-    crate::state::home::canonical()
+    crate::config::canonical_home()
 }
 
 /// Where this installation says it moved to, if it did.
@@ -524,7 +524,7 @@ pub fn migrate(target: &str) -> Result<String, String> {
     // Expanded here rather than by the caller: `skein migrate '~/vol'` quoted past the shell is the
     // same request as the unquoted one, and a directory literally named `~` is nobody's intent.
     let target = &PathBuf::from(crate::util::expand_tilde(target));
-    let source = crate::state::home::canonical();
+    let source = crate::config::canonical_home();
     if !source.is_dir() {
         return Err(format!("there is nothing at {} to move", source.display()));
     }
@@ -885,7 +885,7 @@ mod tests {
     /// machinery the move keeps, for the two reasons `carry_the_volume_to` gives: what a person's
     /// `mv` is measured against, and what a doer would call the day one exists.
     fn carry_to(target: &Path) -> Result<String, String> {
-        let source = crate::state::home::canonical();
+        let source = crate::config::canonical_home();
         carry_the_volume_to(&source, &resolved_without_creating(target))
     }
 
