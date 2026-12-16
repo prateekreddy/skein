@@ -176,7 +176,6 @@ pub fn cgroup_root() -> String {
 }
 
 pub fn with_lock<T>(lock_path: &Path, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
-    use fs2::FileExt;
     if let Some(dir) = lock_path.parent() {
         fs::create_dir_all(dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
     }
@@ -186,12 +185,12 @@ pub fn with_lock<T>(lock_path: &Path, f: impl FnOnce() -> Result<T, String>) -> 
         .truncate(false)
         .open(lock_path)
         .map_err(|e| format!("opening {}: {e}", lock_path.display()))?;
-    lock.lock_exclusive()
+    lock.lock()
         .map_err(|e| format!("locking {}: {e}", lock_path.display()))?;
     let out = f();
     // Explicit rather than left to the drop: the unlock has to happen whichever way `f` went, and
     // saying so is cheaper to check than tracing the lifetime of a file handle.
-    let _ = FileExt::unlock(&lock);
+    let _ = lock.unlock();
     out
 }
 
@@ -203,7 +202,6 @@ pub fn with_lock_within<T>(
     within: Duration,
     f: impl FnOnce() -> Result<T, String>,
 ) -> Result<Option<T>, String> {
-    use fs2::FileExt;
     if let Some(dir) = lock_path.parent() {
         fs::create_dir_all(dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
     }
@@ -215,7 +213,7 @@ pub fn with_lock_within<T>(
         .map_err(|e| format!("opening {}: {e}", lock_path.display()))?;
     let deadline = std::time::Instant::now() + within;
     loop {
-        match lock.try_lock_exclusive() {
+        match lock.try_lock() {
             Ok(()) => break,
             Err(_) if std::time::Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(10))
@@ -224,7 +222,7 @@ pub fn with_lock_within<T>(
         }
     }
     let out = f();
-    let _ = FileExt::unlock(&lock);
+    let _ = lock.unlock();
     out.map(Some)
 }
 
@@ -3024,6 +3022,35 @@ mod tests {
             read_json_or_why::<Vec<String>>(&path).unwrap(),
             Some(vec!["gamma".to_string()]),
             "the lossy form has to still be able to take the default, or `attempt` blocks for ever"
+        );
+    }
+
+    /// **While [`with_lock`] holds a lock, a second taker is refused; once it returns, the next one
+    /// gets it** (SKEIN-966): the second taker is [`with_lock_within`] with no wait, on its own open
+    /// of the same file, as another process's would be.
+    ///
+    /// What would make it fail: `with_lock` not taking the lock, or taking one a second exclusive
+    /// taker does not conflict with (the refusal is `Some`); `with_lock_within` taking it whatever
+    /// the holder does, or reading a refusal as taken; or the lock outliving `with_lock` (the later
+    /// take is `None`).
+    #[test]
+    fn a_held_lock_refuses_a_second_taker_until_it_is_let_go() {
+        let dir = tempdir();
+        let path = dir.join("held.lock");
+        let during = with_lock(&path, || {
+            with_lock_within(&path, Duration::ZERO, || Ok("taken while held"))
+        })
+        .expect("the first taker gets the lock");
+        assert_eq!(
+            during, None,
+            "a second taker got the lock while it was held"
+        );
+        let after = with_lock_within(&path, Duration::ZERO, || Ok("taken after"))
+            .expect("the lock file opens");
+        assert_eq!(
+            after,
+            Some("taken after"),
+            "the lock was still held after with_lock returned"
         );
     }
 }

@@ -484,7 +484,6 @@ fn forget_box_files(store: &Path, name: &str) {
 /// `mailbox.sh` inside the box's siblings, asking whom it can mail. skein itself reads each box's
 /// own registry entry, in its reports (SKEIN-1948), which `forget_box_files` removes.
 fn delist_from_registry(store: &Path, name: &str) -> Result<(), String> {
-    use fs2::FileExt;
     use std::io::Write as _;
     let path = store.join("sandboxes.json");
 
@@ -497,7 +496,7 @@ fn delist_from_registry(store: &Path, name: &str) -> Result<(), String> {
         .truncate(false)
         .open(store.join(".sandboxes.lock"))
         .map_err(|e| format!("lock open: {e}"))?;
-    lock.lock_exclusive().map_err(|e| format!("lock: {e}"))?;
+    lock.lock().map_err(|e| format!("lock: {e}"))?;
 
     let result = (|| {
         let data = fs::read_to_string(&path).map_err(|e| format!("reading registry: {e}"))?;

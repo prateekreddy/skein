@@ -20,10 +20,6 @@
 # `"<unit>::<fn>" = "reason"` line parses fine and is then silently ignored — the entry
 # looks declared and the gate still fails.
 
-[exempt."tests/fleet_move::the_volume_mount_is_the_volume_root_plus_the_strays_outside_it"]
-missing = ["SKEIN_FLEET_ROOT"]
-reason = """`fleet_serve_mounts` resolves no fleet path — it reads `skein_home`, `box_state_root` and `load_repos`, and calls `fleet_root` nowhere (verified: 0 `fleet_root` calls on that path) — so this pin's absence is latent rather than live. `tests/fleet_create_mounts.rs` calls the SAME function and is pinned, so the pair is what this one should be; it is declared only because `tests/fleet_move.rs` is not in this change's file set. Retire this entry by adding `.set("SKEIN_FLEET_ROOT", root.join("boxes"))` beside this scope's existing `$SKEIN_HOME` pin — the `stage` fixture in the same file already pins both exactly that way."""
-
 [exempt."tests/git_write_request::ask_from"]
 missing = ["SKEIN_HOME"]
 reason = """Spawns `bash src/box-session.sh --request-write`, and **no shell script under `src/` reads `$SKEIN_HOME` at all** (`grep -rn 'SKEIN_HOME' src --include=*.sh` -> 0). The child resolves `${SKEIN_FLEET_ROOT:-/boxes}` and nothing else, so pinning the fleet root alone is the complete answer for it and a home pin would be a ritual. Permanent, and an argument rather than an apology: this is the callee-cannot-read-it category."""
@@ -35,14 +31,6 @@ reason = """**This test IS one of the two guards this gate derives its coupled s
 [exempt."tests/harness::an_unpinned_fleet_root_is_refused_rather_than_answered"]
 missing = ["SKEIN_HOME"]
 reason = """The mirror image of the entry above, for `util::fleet_root`'s half of the pair. It pins `$SKEIN_FLEET_ROOT` to `/tmp/a-fixture-fleet`, removes it, and asserts the refusal names the variable. Permanent, same argument."""
-
-[exempt."tests/isolation_bwrap/path::a_planted_binary_is_not_what_a_fleet_scope_script_runs"]
-missing = ["SKEIN_FLEET_ROOT"]
-reason = """`place::fleet_sandbox` and `Place::exec_argv` resolve no fleet path: `src/place/` contains 0 `fleet_root` calls, the byte-identical copy it used to hold having moved to `util`, as that function's own doc comment records. So the absence is latent. Declared rather than fixed because `tests/isolation_bwrap.rs` (now `tests/isolation_bwrap/`) was held by another lane that round; retire by pinning it in `tests/isolation_bwrap/path.rs`."""
-
-[exempt."tests/isolation_bwrap/path::a_planted_nsenter_is_not_what_a_crossing_runs"]
-missing = ["SKEIN_FLEET_ROOT"]
-reason = """Same file and same reason as the entry above."""
 
 [exempt."tests/substrate_request::ask_as"]
 missing = ["SKEIN_HOME"]
