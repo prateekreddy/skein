@@ -1657,9 +1657,9 @@ mod tests {
         fs::write(
             crate::state::home::repos(&old),
             format!(
-                r#"[{{"id":"demo","source":"","store":"{}","work":"{}/repos/demo/work"}}]"#,
-                store.display(),
-                old.display()
+                r#"[{{"id":"demo","source":"{}/repos/demo/master","store":"{}"}}]"#,
+                old.display(),
+                store.display()
             ),
         )
         .unwrap();
@@ -1726,7 +1726,7 @@ mod tests {
             serde_json::from_str(&fs::read_to_string(crate::state::home::repos(&old)).unwrap())
                 .unwrap();
         for repo in &source {
-            for key in ["store", "work"] {
+            for key in ["store", "source"] {
                 let Some(path) = repo.get(key).and_then(|v| v.as_str()) else {
                     continue;
                 };
