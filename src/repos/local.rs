@@ -145,10 +145,8 @@ pub fn box_master_copy(box_name: &str) -> String {
 /// [`master_path`], mirror that as any repo's remote is mirrored, provision its store,
 /// and record it with [`Repo::machine_only`] set and no `source`.
 ///
-/// **This is not the local-path repo that was removed** (`f9174ae4`). That one registered a
-/// checkout on the person's disk as the repo's upstream, which skein then read at every box start
-/// (to clone from, and to copy gitignored files out of) and which is not reachable from inside
-/// the fleet sandbox. Here nothing outside skein's own home is read after the add returns, and at
+/// **No checkout on the person's disk is the repo's upstream**: one would be read at every box start
+/// and is not reachable from inside the fleet sandbox. Here nothing outside skein's own home is read after the add returns, and at
 /// the add the only things read are the directory skein itself was handed ([`LocalStart::Folder`],
 /// an upload) or a remote, once ([`LocalStart::Copy`]). [`add_repo`] still refuses a path.
 ///

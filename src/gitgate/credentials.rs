@@ -303,11 +303,11 @@ pub fn any_user_pat() -> Option<Secret> {
 /// less the repositories now ticked, which are no longer reach beyond its ticks.
 ///
 /// **Read-modify-write over the whole list, so it is done under the file's own lock and refuses on
-/// a file it could not read** ([`crate::util::update_json`], SKEIN-359). Both halves were missing
-/// once. There was no lock at all, so two credentials stored from two cockpit tabs was
-/// last-write-wins and one of them simply never happened; and the read answered "no credentials"
-/// for a file that was merely unparseable, so storing one credential over a corrupt list deleted
-/// the description of every other one. That is not a cosmetic loss: the tokens live in
+/// a file it could not read** ([`crate::util::update_json`], SKEIN-359). Without the lock, two
+/// credentials stored from two cockpit tabs would be last-write-wins and one of them would simply
+/// never happen; and a read answering "no credentials" for a file that is merely unparseable would
+/// have storing one credential over a corrupt list delete the description of every other one. That
+/// is not a cosmetic loss: the tokens live in
 /// `github-pats/` keyed by id, and an entry that is gone is a token skein can no longer match to a
 /// repository — a live secret on disk that nothing will ever use again or name to the person who
 /// put it there.
@@ -2095,8 +2095,7 @@ mod tests {
     }
 
     /// **A token is handed out for exactly its ticked repositories, hand-edited file included**
-    /// (SKEIN-1599, decision D). What replaced "one repository per token unless shared": a token is
-    /// entered once and ticked for as many repositories as the owner chooses, and the ticks are
+    /// (SKEIN-1599, decision D): a token is entered once and ticked for as many repositories as the owner chooses, and the ticks are
     /// the rule — at the form, and at the point a token is placed, read from whatever the file says.
     ///
     /// What fails it: `covers` reading anything but the ticks — ignoring them hands the token out

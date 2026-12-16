@@ -126,9 +126,7 @@ fn clone_mirror(
     if mirror_is_made(mirror) {
         return Ok(mirror.to_path_buf());
     }
-    // The remote, and only ever the remote. This used to prefer an adopted repo's checkout because
-    // cloning from it was a local copy rather than a trip over the network; there is no checkout to
-    // prefer any more, and `source` is a URL by construction (see [`add_repo`]).
+    // The remote, and only ever the remote: `source` is a URL by construction (see [`add_repo`]).
     //
     // For a repo that lives only on this machine it is the master copy its boxes push to, a path
     // under skein's own home (`master_copy`): cloned over git's transport like any remote, and
@@ -618,10 +616,9 @@ mod tests {
 
     /// Two readers of a repo with no mirror yet get one mirror between them, not neither.
     ///
-    /// Both used to run `git clone --mirror` into the same directory and git refused the second —
-    /// `fatal: cannot copy .../templates/description: File exists` — so **both** failed and the repo
-    /// was left with nothing. That is not a transient, because of what the callers do with `None`:
-    /// the module notes (removed in SKEIN-1607) read it as a repo with no modules.
+    /// Two unlocked `git clone --mirror` runs into the same directory have git refuse the second —
+    /// `fatal: cannot copy .../templates/description: File exists` — so **both** fail and the repo
+    /// is left with nothing, which a caller reads as a repo with nothing in it.
     ///
     /// **What this test can and cannot see.** It asserts the outcome — every caller gets a usable
     /// mirror — because "both failed" IS the bug, and against the unlocked code it fails reliably at
@@ -676,10 +673,8 @@ mod tests {
 
     /// A repo that cannot be read says why, distinguishably from a repo with nothing to say.
     ///
-    /// `Tree::open` folds both into `None`, and every caller used to read that as "nothing there":
-    /// the module notes (removed in SKEIN-1607) answered
-    /// "this repo has no modules" about a repo skein could not look at (SKEIN-117). The telling
-    /// form is the seam those callers now stand on, so what it promises is pinned here: an
+    /// `Tree::open` folds both into `None`, which a caller would read as "nothing there" about a
+    /// repo skein could not look at (SKEIN-117). The telling form is the seam callers stand on, so what it promises is pinned here: an
     /// unreadable repo is `Err` with a reason, and a readable one whose files are then absent is
     /// `Ok` — an absence found *through* the tree, which is the repo's own answer.
     #[test]
@@ -724,9 +719,8 @@ mod tests {
 
     /// The mirror advances when it is fetched, and not before.
     ///
-    /// This is what replaced "every box clones from the host checkout, so the checkout's freshness
-    /// is what a box starts from". The staleness did not disappear — it moved somewhere with a name
-    /// and a command that advances it.
+    /// A box starts from the mirror, so its freshness is the mirror's: staleness has somewhere with
+    /// a name and a command that advances it.
     #[test]
     fn the_mirror_is_as_fresh_as_its_last_fetch() {
         let _g = env_lock();
@@ -761,10 +755,9 @@ mod tests {
 
     /// A repo registered from a URL gets a mirror and no checkout.
     ///
-    /// It used to get both: `git clone <url>` into `repos/<id>/work`, a full working tree on the
-    /// volume that nothing in a box could see and skein only read for host-side conveniences —
-    /// every one of which the mirror answers, and answers about the committed state rather than
-    /// about whatever branch that clone happened to be left on.
+    /// A working tree on the volume would be one nothing in a box can see: every question skein asks
+    /// of the repo the mirror answers, about the committed state rather than about whatever branch
+    /// a clone happened to be left on.
     ///
     /// The URL here is a bare repository on disk, because a path ending in `.git` IS a git URL and
     /// git is content to clone one. That is the same code path a `https://` source takes, without

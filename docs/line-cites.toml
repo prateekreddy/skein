@@ -1719,15 +1719,15 @@ cited_by = ["docs/recovery-survey.md"]
 historical = "Gone with `Repo::agent` (SKEIN-1207, the owner 2026-09-27: one fleet default plus a per-box pick). A repository has no runtime of its own any more, so `add_repo` takes none and this refusal of a bad one has nothing to refuse; `skein add --agent` is now refused outright by `src/bin/skein.rs`, naming where a runtime is chosen. Declared rather than re-pointed because the row is the record of the refusal as it was measured, and moving it onto a different message would make the survey claim it found words that were never in this file."
 cited_by = ["docs/recovery-survey.md"]
 
-["src/repos/add.rs:139"]
+["src/repos/add.rs:137"]
 line = "\"{source} is a path, and skein registers repos by remote. skein runs inside the fleet \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/repos/add.rs:329"]
+["src/repos/add.rs:327"]
 line = "\"skein names a repo after the last part of its address, and {source:?} has none to name \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/repos/add.rs:342"]
+["src/repos/add.rs:340"]
 line = "\"{source} could not be set as where {id}'s mirror fetches from ({git}), so the repo was \\"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1803,32 +1803,32 @@ cited_by = ["docs/decisions/machine-only-history-is-recoverable.md"]
 line = "\"setting {key} in {config}: {git}. skein will not leave a master copy that takes \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/repos/local.rs:473"]
+["src/repos/local.rs:471"]
 line = "\"{} is not a folder skein holds, so there is nothing to start {id} from. Nothing \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/repos/local.rs:511"]
+["src/repos/local.rs:509"]
 line = "\"reading the folder's files: {}. Nothing was added.\\n git names the file it could \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/repos/local.rs:539"]
+["src/repos/local.rs:537"]
 line = "\"committing the folder's files: {}. Nothing was added.\\n git's words say what \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/repos/mirror.rs:148"]
+["src/repos/mirror.rs:146"]
 line = "\"{} has nothing to mirror from: its record in {} has no address. Put the repository's \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/repos/mirror.rs:278"]
+["src/repos/mirror.rs:276"]
 line = "fetch_machine_only(repo, &mirror)?;"
 cited_by = ["docs/decisions/machine-only-history-is-recoverable.md"]
 
-["src/repos/mirror.rs:319"]
+["src/repos/mirror.rs:317"]
 line = "/// A repo's files, read out of its **mirror** rather than off somebody's disk."
 distant = "the doc comment that opens `repos::Tree`'s item; the `pub struct Tree` it documents is at :312, past the comment's own fourteen lines (SKEIN-1131)"
 cited_by = ["docs/decisions/a-box-is-covered-not-enumerated.md", "docs/decisions/the-volume-is-the-only-thing-that-persists.md"]
 
-["src/repos/mirror.rs:375"]
+["src/repos/mirror.rs:373"]
 line = "\"the mirror at {path} has no readable HEAD — an empty repository, or a mirror that \\"
 cited_by = ["docs/recovery-survey.md"]
 

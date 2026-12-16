@@ -43,9 +43,8 @@ pub(crate) fn launch_spec_branch(name: &str) -> Option<String> {
 }
 
 /// Where skein keeps a box's launch spec: `<skein home>/launch/<name>.json`, beside its placement
-/// records and written by skein alone (SKEIN-1954). It was `<store>/skein/launch/<name>.json`, in
-/// the repo's store, which every box of the repo can write: a box could set a sibling's branch on
-/// the board, the branch a pull request is opened from (`branch_of`), the runtime it starts and
+/// records and written by skein alone (SKEIN-1954). Not in the repo's store, which every box of the
+/// repo can write: there a box could set a sibling's branch on the board, the branch a pull request is opened from (`branch_of`), the runtime it starts and
 /// the branch its kit checks out. The kit is handed the two it needs by provisioning
 /// (`fleet::provision_script`), so no box reads this file either.
 pub fn launch_spec_path(name: &str) -> PathBuf {
@@ -152,10 +151,10 @@ pub fn write_launch_spec_for_agent(name: &str, branch: &str, agent: &str) -> Res
 /// of its name, which no longer encodes one.
 pub fn branch_of(name: &str) -> Option<String> {
     // SAME cascade as the board (load_views): live registry → launch spec → host git.
-    // This feeds *write* actions (gh pr create/merge --head), where the old registry-else-host-git
-    // shortcut was dangerous: for a clone-mode box, `lookup_dir` is the SHARED host clone (often
-    // sitting on master) — a missing registry branch meant creating/merging a PR for master, not
-    // the box's real branch. The board never made that mistake; now the actions can't either.
+    // This feeds *write* actions (gh pr create/merge --head), where falling from the registry
+    // straight to host git is dangerous: for a clone-mode box, `lookup_dir` is the SHARED host
+    // clone (often sitting on master), so a missing registry branch would mean creating or merging
+    // a PR for master, not the box's real branch.
     if let Some(branch) = registry_entry_for_box(name)
         .map(|box_| box_.branch)
         .filter(|branch| !branch.is_empty() && branch != "?")
@@ -164,7 +163,7 @@ pub fn branch_of(name: &str) -> Option<String> {
     }
     // A box of a registered repo stops here, with or without an answer. `lookup_dir` for it is the
     // shared host clone, whose branch is somebody else's — the reason the comment above exists —
-    // and the name-slug step that used to stand between was a guess shaped like an answer.
+    // and a branch guessed from the name would be a guess shaped like an answer.
     if repo_for_box(name).is_some() {
         return launch_spec_branch(name);
     }
