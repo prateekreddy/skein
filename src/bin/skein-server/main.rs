@@ -250,6 +250,20 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         ),
         Err(e) => eprintln!("skein: the sweep of departed boxes' git tokens stopped: {e}"),
     }
+    // **Departed boxes' old question drop-boxes, removed** (SKEIN-1513): skein reads none, and a
+    // destroy no longer removes them. A no-op once none is left.
+    match tokio::task::spawn_blocking(skein::fleet::sweep_departed_ask_drop_boxes).await {
+        Ok(Ok(said)) => {
+            for line in said {
+                eprintln!("skein: {line}");
+            }
+        }
+        Ok(Err(e)) => eprintln!(
+            "skein: departed boxes' old question drop-boxes were not removed ({e}); they are \
+             tried again at the next start"
+        ),
+        Err(e) => eprintln!("skein: the removal of old question drop-boxes stopped: {e}"),
+    }
     // **Package decisions from before they were filed per box, moved under their box**, and old
     // token-usage counts nobody can place, dropped (SKEIN-1513). Both a no-op once none is left.
     match tokio::task::spawn_blocking(|| {
