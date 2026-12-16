@@ -807,9 +807,192 @@ pub fn render_walls(walls: &[Wall]) -> String {
     out
 }
 
+/// What holds in this sandbox for one check, asked as the launcher's walls block asks it, with the
+/// two that make a directory making it first (SKEIN-1518, slice 9 step 3).
+fn holds(check: &Check) -> bool {
+    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+    let followed = |p: &str| std::fs::metadata(p).ok();
+    let not_link = |p: &str| {
+        std::fs::symlink_metadata(p)
+            .map(|m| !m.file_type().is_symlink())
+            .unwrap_or(false)
+    };
+    match check {
+        Check::Dir(p) => followed(p).is_some_and(|m| m.is_dir()),
+        Check::RealDir(p) => followed(p).is_some_and(|m| m.is_dir()) && not_link(p),
+        Check::RealFile(p) => followed(p).is_some_and(|m| m.is_file()) && not_link(p),
+        Check::Socket(p) => followed(p).is_some_and(|m| m.file_type().is_socket()),
+        Check::Ensured(p) => {
+            std::fs::create_dir_all(p).is_ok() && followed(p).is_some_and(|m| m.is_dir())
+        }
+        Check::Made(p) => {
+            let _ = std::fs::create_dir_all(p);
+            let _ = std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o700));
+            followed(p).is_some_and(|m| m.is_dir())
+        }
+    }
+}
+
+/// **The walls applied: the mounts bwrap is given, in the order it must apply them** (SKEIN-1518,
+/// slice 9 step 3). Each wall whose checks all hold in this sandbox, in the order [`cover`] decided
+/// them; a wall whose checks fail is left out, exactly as the launcher's walls block leaves it out.
+/// Made from the typed walls, so there is no line to fail to render and nothing to `refuse`.
+///
+/// Not yet what a start runs: the launcher still applies `SKEIN_BOX_WALLS` itself, among its other
+/// binds. This is the half of the switch that can be proved first, and is:
+/// `applied_walls_are_the_launchers_mount_for_mount` runs both over the same sandbox.
+pub fn apply(walls: &[Wall]) -> Vec<Mount> {
+    walls
+        .iter()
+        .filter(|w| w.when.iter().all(holds))
+        .map(|w| w.mount.clone())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **The walls the verb applies are the launcher's, mount for mount and in its order**
+    /// (SKEIN-1518, slice 9 step 3).
+    ///
+    /// One fixture sandbox, set up so the checks go both ways: walk every check the cover asks and
+    /// make every other one hold (a directory, a file or a listening socket where it names one),
+    /// plant a link where a real directory is wanted once, and leave the rest absent. Then the
+    /// launcher's own walls block, lifted from `box-session.sh`, is run over the rendered walls with
+    /// a `binds` it prints, and [`apply`] over the typed ones. The two argument lists must be equal
+    /// item for item, the empty-file descriptor aside, whose number is the launcher's to choose. Run
+    /// for a covered box and a visiting one, whose walls differ.
+    ///
+    /// What makes it fail: [`apply`] reordering two walls, or keeping one whose check failed (or
+    /// dropping one whose check held), or asking a check differently from the launcher (following
+    /// a link where it does not).
+    #[test]
+    fn applied_walls_are_the_launchers_mount_for_mount() {
+        let dir = crate::testutil::tempdir();
+        let base: &std::path::Path = dir.as_ref();
+        let block = {
+            let lines: Vec<&str> = super::super::kit::BOX_SESSION_SH.lines().collect();
+            let from = lines
+                .iter()
+                .position(|l| l.starts_with(r#"if [ "${SKEIN_BOX_PRIVILEGED-}" != "1" ] && [ -z "${SKEIN_BOX_WALLS-}" ]"#))
+                .expect("the launcher's walls block moved");
+            let to = from
+                + lines[from..]
+                    .iter()
+                    .position(|l| *l == "unset SKEIN_BOX_WALLS")
+                    .expect("the launcher's walls block has no end");
+            lines[from..=to].join("\n")
+        };
+        let mut listeners = Vec::new();
+        for (n, visiting) in [false, true].into_iter().enumerate() {
+            let at = |rel: &str| {
+                base.join(format!("{n}/{rel}"))
+                    .to_string_lossy()
+                    .into_owned()
+            };
+            let (fleet, root, state, home, run) = (
+                at("boxes"),
+                at("boxes/web-main"),
+                at("boxes/.skein/state/web-main"),
+                at("home"),
+                at("run/user/1000"),
+            );
+            let (store, master, env_file) = (
+                at("repos/web/store/data"),
+                at("repos/web/master"),
+                at("etc/sandbox-persistent.sh"),
+            );
+            let mounts = format!("{}\n{}\n", at("host/one"), at("host/two"));
+            let walls = cover(&CoverOf {
+                name: "web-main",
+                fleet_root: &fleet,
+                root: &root,
+                state: &state,
+                mounts: &mounts,
+                store: &store,
+                master: &master,
+                privileged: false,
+                visiting,
+                home: &home,
+                runtime_dir: &run,
+                shell_env_file: &env_file,
+            });
+            let mut i = 0;
+            let mut linked = false;
+            for check in walls.iter().flat_map(|w| &w.when) {
+                i += 1;
+                let path = match check {
+                    Check::Made(_) | Check::Ensured(_) => continue,
+                    Check::Dir(p) | Check::RealDir(p) | Check::RealFile(p) | Check::Socket(p) => p,
+                };
+                let path = std::path::Path::new(path);
+                if i % 2 == 0 || path.exists() || std::fs::symlink_metadata(path).is_ok() {
+                    continue;
+                }
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                match check {
+                    Check::RealDir(_) if !linked => {
+                        let real = base.join(format!("{n}/elsewhere"));
+                        std::fs::create_dir_all(&real).unwrap();
+                        std::os::unix::fs::symlink(&real, path).unwrap();
+                        linked = true;
+                    }
+                    Check::Dir(_) | Check::RealDir(_) => std::fs::create_dir_all(path).unwrap(),
+                    Check::RealFile(_) => std::fs::write(path, "").unwrap(),
+                    Check::Socket(_) => {
+                        listeners.push(std::os::unix::net::UnixListener::bind(path).unwrap())
+                    }
+                    _ => {}
+                }
+            }
+
+            let out = std::process::Command::new("bash")
+                .arg("-c")
+                .arg(format!(
+                    "set -uo pipefail\nbox=web-main\nbinds=()\n{block}\nprintf '%s\\0' \"${{binds[@]}}\""
+                ))
+                .env("SKEIN_BOX_PRIVILEGED", "0")
+                .env("SKEIN_BOX_WALLS", render_walls(&walls))
+                .output()
+                .expect("bash runs the launcher's walls block");
+            assert!(
+                out.status.success(),
+                "the launcher's walls block refused: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let mut launcher: Vec<String> = out
+                .stdout
+                .split(|b| *b == 0)
+                .filter(|w| !w.is_empty())
+                .map(|w| String::from_utf8_lossy(w).into_owned())
+                .collect();
+            for k in 0..launcher.len() {
+                if launcher[k] == "--ro-bind-data" {
+                    launcher[k + 1] = "<empty>".into();
+                }
+            }
+
+            let applied = apply(&walls);
+            let verb: Vec<String> = applied
+                .iter()
+                .flat_map(|m| m.args())
+                .map(str::to_string)
+                .collect();
+            assert_eq!(
+                verb, launcher,
+                "visiting {visiting}: the walls the verb applies are not the launcher's"
+            );
+            assert!(
+                applied.len() >= 5 && applied.len() < walls.len(),
+                "visiting {visiting}: {} of {} walls applied, so this fixture did not make the \
+                 checks go both ways and the comparison proves little",
+                applied.len(),
+                walls.len()
+            );
+        }
+        drop(listeners);
+    }
 
     /// **The walls' two test seams default to the paths production has** (SKEIN-572,
     /// SKEIN-1491): `$SKEIN_RUNTIME_DIR` to `/run/user/<uid>`, the runtime directory the `/run`
