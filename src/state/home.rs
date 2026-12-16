@@ -334,6 +334,15 @@ pub fn moved_to(home: &Path) -> PathBuf {
     home.join("moved-to")
 }
 
+/// Where a volume records the path it was written at: `written-at`.
+///
+/// A separate marker from `moved-to`, which answers the opposite question — that one is left on the
+/// volume somebody *left*, this one is on the volume somebody is using. A single file could not say
+/// both: an installation that was moved away from and then copied somewhere is two facts.
+pub fn written_at(home: &Path) -> PathBuf {
+    home.join("written-at")
+}
+
 /// This installation's home, canonical, so `/home/x/.skein`, `/home/x/./.skein` and a symlinked
 /// parent are one answer rather than three ways to be told a volume has moved when it has not.
 /// The home itself when it cannot be resolved.
@@ -435,6 +444,7 @@ mod tests {
             (at(version(home)), "VERSION"),
             (at(migrating(home)), "MIGRATING"),
             (at(moved_to(home)), "moved-to"),
+            (at(written_at(home)), "written-at"),
         ];
         for (got, want) in names {
             assert_eq!(got, want);

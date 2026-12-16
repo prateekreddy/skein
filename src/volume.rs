@@ -125,19 +125,10 @@ fn seal_in(home: &Path, pending: &[Migration], to: u32) -> Result<u32, NotSealed
     Ok(schema_of(home).unwrap_or(SCHEMA))
 }
 
-/// Where a volume records the path it was written at.
-///
-/// A separate marker from `moved-to`, which answers the opposite question — that one is left on the
-/// volume somebody *left*, this one is on the volume somebody is using. A single file could not say
-/// both: an installation that was moved away from and then copied somewhere is two facts.
-fn written_at_path(home: &Path) -> PathBuf {
-    home.join("written-at")
-}
-
 /// The path this volume believes it lives at, canonical, or `None` on a volume from before the
 /// marker existed.
 pub fn written_at(home: &Path) -> Option<String> {
-    fs::read_to_string(written_at_path(home))
+    fs::read_to_string(crate::state::home::written_at(home))
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
@@ -355,7 +346,7 @@ pub fn stamp(home: &Path) -> Result<(), String> {
 pub fn remember_here(home: &Path) -> Result<(), String> {
     let canonical = home.canonicalize().unwrap_or_else(|_| home.to_path_buf());
     write_atomic(
-        &written_at_path(home),
+        &crate::state::home::written_at(home),
         home,
         format!("{}\n", canonical.display()).as_bytes(),
     )
@@ -565,8 +556,15 @@ pub fn migrate(target: &str) -> Result<String, String> {
     }
     // Anything that makes the target an installation already — not just VERSION, because an
     // installation that predates versioning has no VERSION and is no less real.
-    for marker in ["VERSION", "config.json", "repos.json", "boxes", "repos"] {
-        if target.join(marker).exists() {
+    for marker in [
+        crate::state::home::version(&target),
+        crate::state::home::config(&target),
+        crate::state::home::repos(&target),
+        crate::state::boxes::root(&target),
+        crate::state::home::repos_dir(&target),
+    ] {
+        if marker.exists() {
+            let marker = marker.file_name().unwrap_or_default().to_string_lossy();
             return Err(format!(
                 "{} already holds a skein installation ({marker} is there). Move onto an empty \
                  directory — merging two volumes is not something this can do safely.",
@@ -1759,8 +1757,12 @@ mod tests {
     fn a_marker_that_is_wrong_about_nothing_is_fixed_rather_than_raised() {
         let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
-        fs::write(home.join("VERSION"), "1\n").unwrap();
-        fs::write(home.join("written-at"), "/somewhere/that/never/was\n").unwrap();
+        fs::write(crate::state::home::version(&home), "1\n").unwrap();
+        fs::write(
+            crate::state::home::written_at(&home),
+            "/somewhere/that/never/was\n",
+        )
+        .unwrap();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", home.as_ref() as &Path);
 
@@ -1780,7 +1782,7 @@ mod tests {
     fn a_volume_from_before_the_marker_is_adopted_rather_than_doubted() {
         let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
-        fs::write(home.join("VERSION"), "1\n").unwrap();
+        fs::write(crate::state::home::version(&home), "1\n").unwrap();
         fs::write(crate::state::home::config(&home), "{}").unwrap();
         assert!(written_at(&home).is_none(), "the fixture is not old enough");
         let mut env = crate::testutil::env_pins();

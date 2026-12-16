@@ -1253,15 +1253,15 @@ mod tests {
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
         let options = RepoSendOptions::default();
-        fs::write(home.join("MIGRATING"), "").unwrap();
+        fs::write(crate::state::home::migrating(&home), "").unwrap();
         let half = send_repo("acme", "/nowhere/acme.skein", &options).unwrap_err();
         assert!(
             half.contains("Delete it and move again")
-                && half.contains(&home.join("MIGRATING").display().to_string()),
+                && half.contains(&crate::state::home::migrating(&home).display().to_string()),
             "{half}"
         );
-        fs::remove_file(home.join("MIGRATING")).unwrap();
-        fs::write(home.join("moved-to"), "/elsewhere/skein").unwrap();
+        fs::remove_file(crate::state::home::migrating(&home)).unwrap();
+        fs::write(crate::state::home::moved_to(&home), "/elsewhere/skein").unwrap();
         let moved = send_repo("acme", "/nowhere/acme.skein", &options).unwrap_err();
         assert!(
             moved.contains("Set SKEIN_HOME to it and run this again"),
