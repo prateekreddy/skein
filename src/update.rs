@@ -812,8 +812,6 @@ pub fn cancel(sandbox: &str, run: &str) -> Result<Cancelled, String> {
     if !believed_running() || LAUNCHING.load(std::sync::atomic::Ordering::SeqCst) {
         return Ok(Cancelled::AlreadyEnded);
     }
-    // Both empty is allowed and is one run: one started by a skein from before runs were named,
-    // which is still the only run there is.
     if run != run_id() {
         return Err(
             "that update has already ended, and a different one is running now".to_string(),

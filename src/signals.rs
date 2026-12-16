@@ -231,11 +231,11 @@ pub struct AgentLaunch {
     pub at: i64,
     /// Whether the two variables that decide Claude Code's folder-trust dialog were set in the
     /// agent's environment, as a `started` record says them (SKEIN-1705). `None` for any other
-    /// event and for a record from before the field.
+    /// event, and for a value `box-launch.sh` would not write.
     pub trust_env: Option<TrustEnv>,
     /// The status `claude --continue` exited with, when a `started` record says the agent now
     /// running is the new conversation `interactive_resume` fell back to (SKEIN-1892). `None` for
-    /// any other event, for a resume that worked, and for a record from before the field. A
+    /// any other event, and for a start whose resume worked or that resumed nothing. A
     /// status only, 1 to 255: the words the row says of it are skein's, so a box that writes it
     /// can make its row say no more than that its conversation started new.
     pub resume_failed: Option<i64>,
