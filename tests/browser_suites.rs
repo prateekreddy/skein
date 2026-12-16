@@ -111,7 +111,7 @@ const NODE_SUITES: [&str; 12] = [
 ];
 
 /// Needs Playwright's chromium as well.
-const BROWSER_SUITES: [&str; 33] = [
+const BROWSER_SUITES: [&str; 34] = [
     // Adding a private repository from /next's add dialog with the token an identity holds, reused
     // by id after GitHub's push check and cloned through it from a private host; the identities
     // page asking GitHub before it stores a token; and no response, page or log carrying a token
@@ -257,6 +257,10 @@ const BROWSER_SUITES: [&str; 33] = [
     // found in the rail, its Files over the real whole-box listing and its Transcript from a real
     // record, Settings → Fleet's per-box ceiling, the API gate, and the rail's gauges.
     "smoke",
+    // The harness's stubbed event stream: a read of a stub held across a change of it sends the
+    // new queue rather than the one it was answered first, and a read overtaken every time is left
+    // out (SKEIN-1973). Against a page served by `page.route`, with no server.
+    "streamfresh",
     // Shift+Enter in a box's terminal at /next: a newline for the Agent tab, Enter still
     // submitting, and the Shell tab unchanged (SKEIN-1765) — read off the socket for a real
     // keypress, because xterm asks a key handler about keypress as well as keydown (SKEIN-1243).

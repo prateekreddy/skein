@@ -376,7 +376,7 @@ test("By day is readable without hovering: the latest days as rows with their co
   assert.equal(UG_DAY_ROWS, 14);
 });
 
-// ── the cost page at /next: one chosen period (SKEIN-1623) ───────────────────────────────────────
+// ── the cost page: one chosen period (SKEIN-1623) ───────────────────────────────────────────────
 //
 // Two answers, as `/api/usage` gives them after SKEIN-1622 and SKEIN-1630: `ALL` with no period and
 // `WEEK` for 7–13 Dec 2026. The owner's today is Thursday 10 Dec, so the week is four days in.

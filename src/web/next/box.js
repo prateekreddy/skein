@@ -4,11 +4,10 @@
 // settings beside them when opened (screen 12). Which tab is which, and what the header says of a
 // state, is cockpit/src/boxview.mjs; this draws and acts.
 //
-// The terminal is the old page's (`createSession`, its board.js), moved rather than
-// redesigned: the same socket (`/api/boxes/<name>/terminal?agent=<runtime>`, or `?shell=1` for the
-// box's shell), the same binary PTY frames one way and keystrokes the other, the same
-// `{"resize":{"cols","rows"}}` frame the server's terminal route parses, the same OSC 52 copy, and
-// the same Shift+Enter that sends Ctrl+J to an agent (SKEIN-1243).
+// A terminal is one socket (`/api/boxes/<name>/terminal?agent=<runtime>`, or `?shell=1` for the
+// box's shell): binary PTY frames one way and keystrokes the other, a
+// `{"resize":{"cols","rows"}}` frame the server's terminal route parses, OSC 52 for copy, and
+// Shift+Enter sent to an agent as Ctrl+J (SKEIN-1243).
 //
 // A closed terminal recovers by itself (SKEIN-1730): what each close means and what the pane says
 // meanwhile is cockpit/src/reconnect.mjs; the timers and the sockets are here. A dropped connection
@@ -170,7 +169,7 @@ function createTerm(name, kind) {
   // says it reconnects by itself is not also asking to be pressed.
   disco.addEventListener("click", e => { if (e.target.closest(".disco-go")) reconnectTerm(name, kind); });
   host.append(disco);
-  // cursorBlink off, as on the current cockpit: a blinking cursor reads as typing lag.
+  // cursorBlink off: a blinking cursor reads as typing lag.
   const term = new Terminal({ fontFamily: "ui-monospace,'JetBrains Mono','SF Mono',Menlo,monospace", fontSize: 13,
     cursorBlink: false, customGlyphs: true, scrollback: 8000,
     theme: { background: "#06080a", foreground: "#e6edf3", cursor: "#7c7cf0" } });

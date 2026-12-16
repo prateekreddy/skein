@@ -1,4 +1,4 @@
-// A repo's page at /next (SKEIN-1604, screen 4; its Remove is screen 11): which of the fleet's
+// A repo's page (SKEIN-1604, screen 4; its Remove is screen 11): which of the fleet's
 // boxes are this repo's, when each of its settings takes effect, and what removing it would lose.
 // Pure: the page (src/web/next/repo.js) asks the routes and draws what these say.
 

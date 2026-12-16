@@ -1,8 +1,7 @@
 // The command palette's matching: which commands a typed query keeps, in what order.
 //
-// The rule is the old page's (`fuzzy` in its panels.js): every character of the
-// query appears in the label, in order, ignoring case. Moved here so the new cockpit's palette is
-// the same palette and can be tested without a page.
+// The rule: every character of the query appears in the label, in order, ignoring case. Here
+// rather than in the page so it can be tested without one.
 
 export function paletteFuzzy(q, s) {
   q = String(q || "").toLowerCase();
