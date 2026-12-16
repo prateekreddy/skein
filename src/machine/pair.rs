@@ -420,7 +420,7 @@ fn grouped(code: &str) -> String {
 // ------------------------------------------------------------------------------------------------
 
 fn dir(home: &Path) -> PathBuf {
-    crate::state::home::machine(&home)
+    crate::state::home::machine(home)
 }
 
 fn ensure_dir(home: &Path) -> Result<PathBuf, String> {

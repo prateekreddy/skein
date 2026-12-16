@@ -133,7 +133,7 @@ pub fn move_plan(id: &str) -> Result<MovePlan, String> {
     let home = skein_home();
     let fleet = PathBuf::from(fleet_root());
 
-    let repo_dir = crate::state::home::repo(&home, &id);
+    let repo_dir = crate::state::home::repo(&home, id);
     let mut repo_cache = HashSet::new();
     if let Some(cache) = crate::kit::repo_cache_dir(Path::new(&repo.store)) {
         if cache.starts_with(&repo_dir) && real_dir(&cache) {
@@ -145,9 +145,9 @@ pub fn move_plan(id: &str) -> Result<MovePlan, String> {
         .iter()
         .map(|c| bytes_under(c, &HashSet::new()))
         .sum();
-    let memories = bytes_under(&crate::state::home::repo_rules(&home, &id), &HashSet::new())
+    let memories = bytes_under(&crate::state::home::repo_rules(&home, id), &HashSet::new())
         + bytes_under(
-            &crate::state::home::repo_memory_history(&home, &id),
+            &crate::state::home::repo_memory_history(&home, id),
             &HashSet::new(),
         );
 

@@ -970,7 +970,7 @@ mod tests {
     fn populate(home: &Path) {
         fs::create_dir_all(crate::state::boxes::of_box(home, "web-main")).unwrap();
         fs::create_dir_all(crate::state::declared::of_box(home, "web-main")).unwrap();
-        fs::create_dir_all(crate::state::home::repo_mirror(&home, "web")).unwrap();
+        fs::create_dir_all(crate::state::home::repo_mirror(home, "web")).unwrap();
         fs::write(crate::state::home::config(home), "{}").unwrap();
         fs::write(crate::state::home::repos(home), "[]").unwrap();
         fs::write(
@@ -992,8 +992,8 @@ mod tests {
             crate::state::boxes::of_box(home, "web-main").join("mirror"),
         )
         .unwrap();
-        fs::create_dir_all(crate::state::home::private(&home)).unwrap();
-        let token = crate::state::home::private(&home).join("api-token");
+        fs::create_dir_all(crate::state::home::private(home)).unwrap();
+        let token = crate::state::home::private(home).join("api-token");
         fs::write(&token, "secret").unwrap();
         #[cfg(unix)]
         {

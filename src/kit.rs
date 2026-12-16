@@ -551,7 +551,7 @@ mod tests {
 
     /// A store skein manages, under a pinned `$SKEIN_HOME`, with nothing in it yet.
     fn managed_store(home: &Path) -> PathBuf {
-        crate::state::home::repos_dir(&home)
+        crate::state::home::repos_dir(home)
             .join("x")
             .join("store")
             .join("data")
@@ -559,7 +559,7 @@ mod tests {
 
     /// The same store at the name it had before SKEIN-1330.
     fn old_managed_store(home: &Path) -> PathBuf {
-        crate::state::home::repos_dir(&home)
+        crate::state::home::repos_dir(home)
             .join("x")
             .join("store")
             .join(".claude")

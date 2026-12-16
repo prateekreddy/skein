@@ -1157,7 +1157,7 @@ mod tests {
         assert!(moves("identities.json", home));
         assert!(moves(
             "identities.json",
-            &crate::state::home::repo_store(&home, "proj")
+            &crate::state::home::repo_store(home, "proj")
         ));
         assert!(moves("config.json", home));
         // The secrets beside it, so the test is not satisfied by a list that matches nothing.

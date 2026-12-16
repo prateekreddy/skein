@@ -371,7 +371,7 @@ pub fn owner_record(name: &Name) -> PathBuf {
 
 /// A repo's own record of its repo-wide rules. Host-only: no box reads this file.
 pub fn repo_record(repo: &str) -> PathBuf {
-    crate::state::home::repo_rules(&crate::config::skein_home(), &repo)
+    crate::state::home::repo_rules(&crate::config::skein_home(), repo)
 }
 
 fn lock_path() -> PathBuf {

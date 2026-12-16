@@ -54,7 +54,7 @@ pub struct CiBuilds {
 /// `$SKEIN_HOME`, which the boxes cannot write. Its own file rather than a field of the repo
 /// record, so it can be read and written without the whole-list lock `repos.json` needs.
 pub fn ci_builds_path(id: &str) -> PathBuf {
-    crate::state::home::repo_ci_builds(&skein_home(), &id)
+    crate::state::home::repo_ci_builds(&skein_home(), id)
 }
 
 /// Repo `id`'s CI build settings. An unreadable file reads as none declared, which charges every

@@ -920,7 +920,7 @@ mod tests {
                 }
             }
         });
-        let config = crate::state::home::gitconfig(&home);
+        let config = crate::state::home::gitconfig(home);
         fs::write(
             &config,
             format!("[url \"http://127.0.0.1:{port}/\"]\n\tinsteadOf = https://github.com/\n"),
@@ -968,7 +968,7 @@ mod tests {
 
     /// Every file under `github-pats/`, which is where a token would be if one had been saved.
     fn stored_token_files(home: &Path) -> usize {
-        fs::read_dir(crate::state::home::private(&home).join("github-pats"))
+        fs::read_dir(crate::state::home::private(home).join("github-pats"))
             .map(|d| d.count())
             .unwrap_or(0)
     }

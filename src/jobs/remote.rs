@@ -178,7 +178,7 @@ pub(crate) mod tests {
         Places {
             requests: home.join("fleet/.skein/jobs/requests"),
             states: home.join("states"),
-            queue: crate::state::home::jobs_queue(&home),
+            queue: crate::state::home::jobs_queue(home),
             cgroups: home.join("cgroups"),
         }
     }

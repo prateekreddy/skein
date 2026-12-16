@@ -21,7 +21,7 @@ use super::*;
 /// absent from a mirror however it is made. Such a file reaches a box through the repo's `~/shared`
 /// instead, where the person or an agent puts it, which is a different thing from this.
 pub fn mirror_path(id: &str) -> PathBuf {
-    crate::state::home::repo_mirror(&skein_home(), &id)
+    crate::state::home::repo_mirror(&skein_home(), id)
 }
 
 /// Is there a mirror at `path` — a git repository rather than an empty or half-made directory?

@@ -1652,7 +1652,7 @@ line = "format!(\"{} request {id}{asked}, {}\", a.queue, late(outcome))"
 cited_by = ["docs/designs/one-outbox.md"]
 
 ["src/memories.rs:193"]
-line = "history: home.join(\"memory-history\").join(repo),"
+line = "history: crate::state::home::repo_memory_history(home, repo),"
 cited_by = ["docs/designs/move-a-repo.md"]
 
 ["src/outbox.rs:38"]

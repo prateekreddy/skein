@@ -127,7 +127,7 @@ pub(super) fn take_stock(fleet: &Path, home: &Path) -> Stock {
             stock.boxes.insert(text.to_string(), git_digest(&git));
         }
     }
-    let repos = crate::state::home::repos_dir(&home);
+    let repos = crate::state::home::repos_dir(home);
     for name in sorted_names(&repos).unwrap_or_default() {
         let store = repos.join(&name).join("store");
         if let (Some(id), true) = (name.to_str(), real_dir(&store)) {
@@ -407,7 +407,7 @@ fn set_aside_changes(
         let mut tar = tar_path("home/repos", OsStr::new(id));
         tar.extend_from_slice(b"/store");
         unit.roots.push(Root {
-            source: crate::state::home::repo_store(&home, &id),
+            source: crate::state::home::repo_store(home, id),
             tar,
         });
         units.push(unit);

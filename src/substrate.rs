@@ -543,7 +543,7 @@ fn undecided(mut asked: Request) -> Request {
 /// box so that no box can flip another's request; an index over every box's ids put that back.
 fn decision_path(box_name: &str, id: &str) -> Option<std::path::PathBuf> {
     (crate::util::valid_name(box_name) && id_is_nameable(id)).then(|| {
-        crate::state::home::substrate_box(&crate::config::skein_home(), &box_name)
+        crate::state::home::substrate_box(&crate::config::skein_home(), box_name)
             .join(format!("{id}.json"))
     })
 }

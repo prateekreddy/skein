@@ -265,9 +265,9 @@ pub fn copy_left_behind(id: &str, boxes: &[String]) -> Result<Vec<(PathBuf, u64)
     let home = skein_home();
     let fleet = PathBuf::from(fleet_root());
     let mut paths = vec![
-        crate::state::home::repo(&home, &id),
-        crate::state::home::repo_rules(&home, &id),
-        crate::state::home::repo_memory_history(&home, &id),
+        crate::state::home::repo(&home, id),
+        crate::state::home::repo_rules(&home, id),
+        crate::state::home::repo_memory_history(&home, id),
     ];
     for key in boxes {
         paths.push(fleet.join(key));

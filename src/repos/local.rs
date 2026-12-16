@@ -42,7 +42,7 @@ const FIRST_BRANCH: &str = "main";
 /// execution as the host user"). So skein never runs git in it once it is made: it is fetched
 /// from, over git's own transport, into the mirror, and the mirror is what skein reads.
 pub fn master_path(id: &str) -> PathBuf {
-    crate::state::home::repo_master(&skein_home(), &id)
+    crate::state::home::repo_master(&skein_home(), id)
 }
 
 /// The master copy of machine-only repo `repo`, or why it cannot be used: an error when it is not

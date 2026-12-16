@@ -30,13 +30,13 @@ pub struct MovedBack {
 /// Where the record is kept: beside the mirror, under skein's own home, and never in the master
 /// copy, which the repo's boxes can write.
 pub fn moved_back_path(id: &str) -> PathBuf {
-    crate::state::home::repo_moved_back(&skein_home(), &id)
+    crate::state::home::repo_moved_back(&skein_home(), id)
 }
 
 /// The lock a fetch of a machine-only repo's mirror and an accept of its new history share, so an
 /// accept cannot land between a fetch and the record that fetch writes.
 fn fetch_lock(id: &str) -> PathBuf {
-    crate::state::home::repo_mirror_fetch_lock(&skein_home(), &id)
+    crate::state::home::repo_mirror_fetch_lock(&skein_home(), id)
 }
 
 /// What the last fetch of machine-only repo `id` found moved backwards; empty when nothing did, or

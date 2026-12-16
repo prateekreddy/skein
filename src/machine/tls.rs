@@ -416,7 +416,7 @@ mod tests {
         let _g = env_lock();
         let (a, b, c) = (tempdir(), tempdir(), tempdir());
         let private = |root: &Path| {
-            let dir = crate::state::home::machine(&root);
+            let dir = crate::state::home::machine(root);
             std::fs::create_dir_all(&dir).unwrap();
             dir
         };
