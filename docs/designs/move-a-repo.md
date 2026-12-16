@@ -86,7 +86,7 @@ move recorded by a command run beside the server.
 The source asks the target for room, both switches and whether it already has a repo with this id
 or a box with any of these keys. Each refusal is said in the dialog and nothing is touched. On the
 source it lists the repo's boxes, which are running, which are mid-turn, the heavy jobs running
-(`src/jobs.rs:2500` is what stops one), and the containers.
+(`src/jobs.rs:2494` is what stops one), and the containers.
 
 ### 2. Stop the repo here: archive it, and mark where it is going
 
@@ -159,7 +159,7 @@ where things land:
   link removes the file it was sent however the import ends, so its import keeps nothing
   (SKEIN-1833);
 - the store's absolute path in that row is rewritten, since the Macs can have different home
-  paths. The local volume move rewrites it this way (`src/volume.rs:834`); the whole-skein receive
+  paths. The local volume move rewrites it this way (`src/volume.rs:835`); the whole-skein receive
   does not, which is one more reason an import is not a receive;
 - the identity id and tracker connection id in the row are this machine's question: the identity is
   chosen as adding a repo chooses one (`src/gitgate/identities.rs:561`), asked only when two
