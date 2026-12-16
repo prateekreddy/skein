@@ -203,8 +203,7 @@ async function keep($: EngineInterface, by: string): Promise<void> {
 
 /**
  * A turn of the main loop began, and with what: the first line of its prompt is what the cockpit
- * says the box is working on, where it used to read the terminal's title off the screen
- * (SKEIN-1583). A subagent's turn is not the box's, and neither is its prompt.
+ * says the box is working on, rather than a terminal title read off the screen (SKEIN-1583). A subagent's turn is not the box's, and neither is its prompt.
  */
 export async function onTurnStart($: EngineInterface, e: TurnStartInput): Promise<void> {
   if (e.agentId === undefined) {

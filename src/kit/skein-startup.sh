@@ -5,9 +5,7 @@
 # settings/skills/hooks + skein's probe. Idempotent; missing required session/probe tools block
 # agent startup with a diagnostic rather than degrading silently.
 #
-# brace-free reads only, as it was written while sbx also ran it as a kit's initFiles, whose
-# resolver refused a dollar-brace it did not know (until SKEIN-1513). printenv
-# reads the env without braces and exits nonzero when unset, safe under `set -u`.
+# printenv reads the env without braces and exits nonzero when unset, safe under `set -u`.
 set -uo pipefail
 
 # The first attach waits on this handshake so it cannot race dependency or hook installation.

@@ -5,8 +5,7 @@
 //! user owns, and the probe installer beside it (see [`crate::probes`]) is the only thing here that
 //! rewrites anything. The **kit** is the script that provisions a box at every start; the fleet
 //! installs it under the fleet root (`fleet::box_provision_path`) and runs it inside the box
-//! ([`crate::fleet::provision_script`]). It used to be an sbx kit spec too, for a box that was its
-//! own sandbox; that model is gone (SKEIN-1513).
+//! ([`crate::fleet::provision_script`]).
 
 use crate::probes::ensure_probe_in;
 use std::fs;
@@ -36,7 +35,7 @@ const STORE_README: &str = include_str!("store/README.md");
 /// with their own content.
 ///
 /// **A store path that is not absolute is refused, and the refusal is the fix for SKEIN-551.** See
-/// [`store_freshly_created`] for what an empty one used to do.
+/// [`store_freshly_created`] for what an empty one would do.
 pub fn ensure_store(store: &Path) -> Result<(), String> {
     // Said here rather than inside, because the note is about a store appearing where the person
     // did not expect one, and the only moment that is observable is the run that creates it. A
@@ -58,12 +57,10 @@ pub fn ensure_store(store: &Path) -> Result<(), String> {
 ///
 /// **The absolute-path check is the whole of SKEIN-551/539/483.** `fs::create_dir_all("")` is
 /// `Ok(())` in Rust rather than an error, and every `store.join(d)` below is then a *relative* path,
-/// so a repo whose `store` field in `repos.json` is the empty string scaffolded this entire layout
-/// into whatever directory the process happened to be standing in. Measured, not reasoned: one
-/// `cargo test --test server` put sixteen entries — `settings.json`, `skein/` and fourteen empty
-/// directories — at this repository's own checkout root, and a `git add -A` from there once swept a
-/// whole scaffold into an unrelated commit (582d017). `.gitignore`'s block of scaffold names at the
-/// root was the defence, and a denylist that has to grow every time the layout does is the symptom.
+/// so a repo whose `store` field in `repos.json` is the empty string would scaffold this entire
+/// layout into whatever directory the process happened to be standing in — a checkout root, where a
+/// `git add -A` sweeps it into an unrelated commit. A denylist of scaffold names in `.gitignore`
+/// would have to grow every time the layout does.
 ///
 /// Refused rather than resolved, deliberately: a repo whose store is empty loses its store and is
 /// told so, which is a smaller loss than a person finding a `.claude` layout scattered through the
@@ -367,11 +364,10 @@ mod tests {
     /// So this counts the working directory before and after rather than matching on the error
     /// text: a message can be right while the directories are still created, and it is the
     /// directories that cost somebody a commit. The scaffold's names are deliberately not listed —
-    /// a denylist that has to grow with the layout is the thing this replaces.
+    /// a denylist would have to grow with the layout.
     ///
     /// A relative path that is not empty is here for the same reason and not a separate case: it
-    /// is the same resolution against the same cwd, and the old `skein add --store some/dir` was how a
-    /// person reaches it by hand.
+    /// is the same resolution against the same cwd, reachable by a hand edit of `repos.json`.
     #[test]
     fn a_store_path_that_is_not_absolute_is_refused_and_creates_nothing() {
         // **`$SKEIN_HOME` is pinned for the counterfactual, not for the test.** Nothing below reads
@@ -943,8 +939,8 @@ mod tests {
 
     /// **The kit's guide writer takes skein's old block out of a box's instruction files and leaves
     /// the owner's own lines** (SKEIN-1615). The box guide has one source, which the plugin puts in
-    /// the system prompt; the block this helper used to write into `~/.claude/CLAUDE.md` was a
-    /// second copy, and a box that has it still carries it until the helper takes it out. Whatever
+    /// the system prompt; skein's block in `~/.claude/CLAUDE.md` is a second copy, and a box that
+    /// has one carries it until the helper takes it out. Whatever
     /// the owner wrote there is a rule the box must still read.
     ///
     /// What would make it fail: the helper writing a block again (the fresh file grows one), its

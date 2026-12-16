@@ -5,12 +5,9 @@
 //! nothing supervising it, so a container that gets it killed costs a rebuild of the *whole fleet*
 //! to recover one process. Something long-lived inside the sandbox has to watch it.
 //!
-//! **Why here rather than in an agent.** It used to live in `src/fleet-agent.py`, on the correct
-//! grounds that the agent was already the long-lived in-sandbox process. The agent is deleted
-//! (docs/decisions/five-nouns-replace-the-primitives.md §13a, SKEIN-521) because it existed to survive a host-to-guest hop that no longer
-//! happens — and `skein-server` is now the long-lived in-sandbox process, so the two jobs the agent
-//! had that were *not* transport moved here rather than going with it. Neither capability is lost:
-//! the watchdog is the same decisions, and [`counters`] reads the same files.
+//! **Why in the server.** `skein-server` is the long-lived in-sandbox process, so the watchdog and
+//! [`counters`] live with it (docs/decisions/five-nouns-replace-the-primitives.md §13a,
+//! SKEIN-521): no separate agent survives a host-to-guest hop that does not happen.
 //!
 //! ## The decisions, and why each is the way it is
 //!
@@ -260,7 +257,7 @@ impl Watch {
 /// The one watchdog this process runs, so the reading and the loop are the same state.
 static WATCH: Mutex<Option<Watch>> = Mutex::new(None);
 
-/// What `/machine` used to answer about the daemon.
+/// What the watchdog last found about the daemon, for the health report's repairs.
 ///
 /// `null` until the loop has started, which is honest: a snapshot from a watchdog that has never
 /// looked would be a fact nobody established.
@@ -367,7 +364,7 @@ pub fn shield(pid: u32, score: i32, proc: &str) -> bool {
     reads(&path).is_some_and(|now| now <= score)
 }
 
-/// Spawn it detached, so it outlives this process exactly as the original did.
+/// Spawn it detached, so it outlives this process as a daemon started any other way would.
 ///
 /// `sudo` only when skein is not already root — dockerd needs root, and asking for it when it is
 /// already held would fail on a sandbox with no sudo rather than work.
