@@ -213,15 +213,10 @@ pub fn asks_dir() -> String {
 }
 
 /// The root of the question drop-boxes boxes filed in before the outbox. skein reads none of them,
-/// and no box started now is given one.
+/// and no box started now is given one; the server's start removes a departed box's
+/// (`fleet::sweep_departed_ask_drop_boxes`).
 pub(crate) fn requests_dir() -> String {
     format!("{}/requests", asks_dir())
-}
-
-/// One box's old question drop-box, spelled once so what sweeps it when the box departs
-/// (`fleet::disk`'s `box_side_state`) cannot drift from the layout.
-pub(crate) fn box_requests_dir(box_name: &str) -> String {
-    format!("{}/{box_name}", requests_dir())
 }
 
 /// Where the owner's answer to one question is kept: on the **host**, one file per question, under

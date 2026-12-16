@@ -501,9 +501,11 @@ pub fn substrate_strays() -> Result<Vec<Stray>, String> {
 ///   It goes first so a drop-box that will not delete cannot leave it behind.
 /// * the jobs, ports and claims **drop-boxes**, `requests/<box>/`, made by the launcher outside the
 ///   box's mount namespace at every start (`src/box-session.sh`, the `for asking in jobs ports
-///   claims` loop) and bound read-write into that box alone, and the substrate, gitgate and asks
-///   drop-boxes a box started before its outbox was given. Addressed through [`crate::substrate::box_requests_dir`],
-///   [`crate::gitgate::box_requests_dir`], [`crate::asks::box_requests_dir`],
+///   claims` loop) and bound read-write into that box alone, and the substrate and gitgate
+///   drop-boxes a box started before its outbox was given. The asks drop-box is not here: skein
+///   reads none, and the server's start removes every departed box's
+///   ([`sweep_departed_ask_drop_boxes`]). Addressed through [`crate::substrate::box_requests_dir`],
+///   [`crate::gitgate::box_requests_dir`],
 ///   [`crate::jobs::box_requests_dir`], [`crate::ports::box_requests_dir`] and
 ///   [`crate::claims::box_requests_dir`] rather than spelled again here, so there is one path per
 ///   queue and not two.
@@ -526,7 +528,6 @@ fn box_side_state(name: &Name) -> Vec<std::path::PathBuf> {
         crate::state::boxes::git_tokens(&skein_home(), name.as_str()),
         std::path::PathBuf::from(crate::substrate::box_requests_dir(name)),
         std::path::PathBuf::from(crate::gitgate::box_requests_dir(name)),
-        std::path::PathBuf::from(crate::asks::box_requests_dir(name)),
         std::path::PathBuf::from(crate::jobs::box_requests_dir(name)),
         std::path::PathBuf::from(crate::ports::box_requests_dir(name)),
         std::path::PathBuf::from(crate::claims::box_requests_dir(name)),
@@ -1256,6 +1257,60 @@ pub fn sweep_departed_tokens() -> Result<Vec<String>, String> {
             ),
         });
     }
+    Ok(said)
+}
+
+/// **Remove every departed box's old question drop-box, `asks/requests/<box>/`** (SKEIN-1513).
+///
+/// skein-server runs this as it starts. skein reads none of these: a box's questions, permission
+/// prompts and rule asks go into its outbox (SKEIN-1517), and only a box plugin from before that
+/// still makes `rule/` and `permission/` here, at each session start. So a departed box's directory
+/// is nothing but residue, and a live box's is left for the start after the box is gone, which is
+/// why a destroy no longer removes it ([`box_side_state`]). Which boxes are live is
+/// [`live_box_names`]' answer, with [`departed_record_dirs`]' refusals: a live set that cannot be
+/// read, or reads as empty, is an `Err` and nothing is removed.
+///
+/// One line per directory, for the server's log: what was removed, or why it could not be.
+pub fn sweep_departed_ask_drop_boxes() -> Result<Vec<String>, String> {
+    let requests = std::path::PathBuf::from(crate::asks::requests_dir());
+    let entries = match std::fs::read_dir(&requests) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("listing {}: {e}", requests.display())),
+        Ok(entries) => entries,
+    };
+    let live = live_box_names()
+        .map_err(|why| format!("skein could not read which boxes exist ({why})"))?;
+    if live.is_empty() {
+        return Err(format!(
+            "skein can see no boxes at all, so every drop-box in {} would read as departed",
+            requests.display()
+        ));
+    }
+    let mut said = Vec::new();
+    for entry in entries.flatten() {
+        let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        if name.starts_with('.') || live.contains(&name) {
+            continue;
+        }
+        let path = entry.path();
+        // Not followed: a name that is a link is removed as the link.
+        let removed = match std::fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(&path),
+            Ok(_) => std::fs::remove_file(&path),
+            Err(e) => Err(e),
+        };
+        said.push(match removed {
+            Ok(()) => format!("removed the old question drop-box of departed box {name}"),
+            Err(e) => format!(
+                "the old question drop-box of departed box {name} could not be removed ({}: {e}); \
+                 it is tried again at the next start",
+                path.display()
+            ),
+        });
+    }
+    said.sort();
     Ok(said)
 }
 
@@ -2093,6 +2148,49 @@ mod tests {
                 .all(|r| !r.tokens),
             "doctor still lists a departed box as holding tokens"
         );
+    }
+
+    /// **At server start, a departed box's old question drop-box goes and a live box's stays, and a
+    /// second start removes nothing** (SKEIN-1513).
+    ///
+    /// **What would make this fail**: [`sweep_departed_ask_drop_boxes`] not subtracting
+    /// [`live_box_names`] — *"a live box's drop-box was removed"*; or not removing at all —
+    /// *"a departed box's drop-box outlived the start"*.
+    #[test]
+    fn at_start_only_a_departed_boxs_old_question_drop_box_is_removed() {
+        let _lock = env_lock();
+        let dir = crate::testutil::tempdir();
+        let (root, _pins) = pinned_fleet(&dir);
+        plant_fleet(&root, &["web-main"], &[]);
+        let requests = std::path::PathBuf::from(crate::asks::requests_dir());
+        for name in ["web-main", "web-gone"] {
+            for kind in ["rule", "permission"] {
+                std::fs::create_dir_all(requests.join(name).join(kind)).unwrap();
+            }
+            std::fs::write(requests.join(name).join("rule/r-1.json"), "{}").unwrap();
+        }
+
+        let said = sweep_departed_ask_drop_boxes().expect("the live set is readable");
+        assert_eq!(
+            said,
+            ["removed the old question drop-box of departed box web-gone"],
+            "the log is not one line for the one departed box"
+        );
+        assert!(
+            !requests.join("web-gone").exists(),
+            "a departed box's drop-box outlived the start"
+        );
+        assert!(
+            requests.join("web-main/rule/r-1.json").exists()
+                && requests.join("web-main/permission").is_dir(),
+            "a live box's drop-box was removed"
+        );
+        assert_eq!(
+            sweep_departed_ask_drop_boxes().expect("the live set is readable"),
+            Vec::<String>::new(),
+            "a second start removed something"
+        );
+        assert!(requests.join("web-main/rule/r-1.json").exists());
     }
 
     /// **A destroyed box's port claims go with it, and a live box's stay** (SKEIN-1880).
