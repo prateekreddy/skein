@@ -1193,7 +1193,7 @@ mod tests {
     fn the_walls_make_the_drop_boxes_refuse_none_and_bind_each_empty_file_from_its_descriptor() {
         let dir = crate::testutil::tempdir();
         let base: &Path = dir.as_ref();
-        let fleet = base.join("boxes").to_string_lossy().into_owned();
+        let fleet = base.join("fleet").to_string_lossy().into_owned();
         let made = |b: &str| {
             DROP_BOXES
                 .iter()

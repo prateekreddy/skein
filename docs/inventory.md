@@ -165,7 +165,7 @@ requester's file. `docs/decisions/the-approving-side-keeps-the-bytes.md` §8.4 h
 
 Both halves are readable in the code now, and neither is a line number:
 
-- `grep -n 'requests/\$box\|for asking in gitgate' src/box-session.sh` — the queue is
+- `grep -n 'requests/{}' src/fleet/walls.rs` — the queue is
   unmasked **per box**, `requests/<box>/` bound writable into that box alone, so a request lands and
   no box can rewrite another's. A package request no longer uses one: it is an envelope in the
   box's own outbox (SKEIN-1517), bound writable into that box alone the same way.

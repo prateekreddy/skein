@@ -13,7 +13,7 @@
 //!
 //! The mount cover is the spec's too since slice 8 ([`BoxSpec::walls`], `fleet::walls`), decided
 //! from `privileged` and `mounts`, the same two values [`BoxSpec::exposure`] reads, so what the
-//! spec says the cover is and the walls the launcher applies are one value's.
+//! spec says the cover is and the walls the start applies are one value's.
 
 use super::*;
 use crate::place::{INHERITED_ENV, VISITING_REMOVES};

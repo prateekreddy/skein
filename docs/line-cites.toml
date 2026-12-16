@@ -767,51 +767,51 @@ cited_by = ["docs/designs/one-outbox.md"]
 line = "pin_dir() {"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:1261"]
+["src/box-session.sh:1212"]
 line = "open_new \"$tmp_at\" skein-start-id && printf '%s\\n' \"$start_id\" >&\"$new_fd\" && land_new =rw || { drop_new; exit 1; }"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:1574"]
+["src/box-session.sh:1395"]
 line = "# roots and their checkouts are on (measured: one device number), so a toolchain unpacks at local"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:1606"]
+["src/box-session.sh:1427"]
 line = "# npm's. skein reads them off the box's checkout, or takes the owner's choice for the repo, and"
 cited_by = ["docs/decisions/repos-are-the-trust-boundary.md", "docs/threat-model.md"]
 
-["src/box-session.sh:1783"]
+["src/box-session.sh:1604"]
 line = "binds+=(--remount-ro \"$npm_prefix\")"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:1785"]
+["src/box-session.sh:1606"]
 line = "binds+=(--ro-bind \"$npm_prefix\" \"$npm_prefix\")"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:2032"]
+["src/box-session.sh:1853"]
 line = "{ # the GitHub block"
 cited_by = ["docs/decisions/one-identity.md", "docs/threat-model.md"]
 
-["src/box-session.sh:2150"]
+["src/box-session.sh:1971"]
 line = "binds+=(--ro-bind-fd \"$new_fd\" \"$SSH_AUTH_SOCK\")"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:2364"]
+["src/box-session.sh:2185"]
 line = "# No --unshare-pid: the pid recorded below has to be the pid skein sees from outside, or nsenter has"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:2525"]
+["src/box-session.sh:2337"]
 line = "export DISABLE_AUTOUPDATER=1 DISABLE_UPDATES=1"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:2535"]
+["src/box-session.sh:2347"]
 line = "export SKEIN_GIT_TOKENS NO_PROXY no_proxy"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:2567"]
+["src/box-session.sh:2379"]
 line = "export SKEIN_STATE CLAUDE_CODE_TMPDIR"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:2637"]
+["src/box-session.sh:2449"]
 line = "export SKEIN_REPO_TOOLS=\"$repo_tools\" CARGO_INSTALL_ROOT=\"$repo_tools/tools\" \\"
 cited_by = ["docs/decisions/repos-are-the-trust-boundary.md", "docs/threat-model.md"]
 
@@ -965,19 +965,19 @@ cited_by = ["docs/recovery-survey.md"]
 line = "pub const SEED_PATHS: [&str; 3] = [\".gitconfig\", \".bashrc\", \".profile\"];"
 cited_by = ["docs/threat-model.md"]
 
-["src/fleet/boxstart.rs:154"]
+["src/fleet/boxstart.rs:167"]
 line = "pub fn hold("
 cited_by = ["docs/threat-model.md"]
 
-["src/fleet/boxstart.rs:407"]
+["src/fleet/boxstart.rs:431"]
 line = "pub fn login_life(bytes: &[u8], now_ms: f64) -> Option<i64> {"
 cited_by = ["docs/decisions/login-is-judged-by-its-last-refresh.md"]
 
-["src/fleet/boxstart.rs:563"]
+["src/fleet/boxstart.rs:587"]
 line = "merge_login(mine.dir, canon.dir);"
 cited_by = ["docs/threat-model.md"]
 
-["src/fleet/boxstart.rs:728"]
+["src/fleet/boxstart.rs:752"]
 line = "data.insert(\"crossSessionInbound\".into(), \"accept\".into());"
 cited_by = ["docs/threat-model.md"]
 
@@ -1586,19 +1586,19 @@ cited_by = ["docs/recovery-survey.md"]
 line = "pub(super) fn nothing_can_issue(why: &str, refused: &[String]) -> HealthCheck {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/jobs.rs:22"]
+["src/jobs.rs:23"]
 line = "//! **The job runs inside the box, as the wrapper's own child.** The wrapper is a child of the box's"
 cited_by = ["docs/designs/jobs-on-another-machine.md"]
 
-["src/jobs.rs:178"]
+["src/jobs.rs:179"]
 line = "pub fn view_path(state: &Path) -> PathBuf {"
 cited_by = ["docs/designs/jobs-on-another-machine.md"]
 
-["src/jobs.rs:1264"]
+["src/jobs.rs:1265"]
 line = "pub fn schedule("
 cited_by = ["docs/designs/jobs-on-another-machine.md"]
 
-["src/jobs.rs:2500"]
+["src/jobs.rs:2501"]
 line = "pub fn stop_from_cockpit(box_name: &str, id: &str) -> Result<bool, String> {"
 cited_by = ["docs/designs/move-a-repo.md"]
 

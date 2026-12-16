@@ -109,8 +109,8 @@ fn wall(mount: Mount, when: Vec<Check>) -> Wall {
     Wall { mount, when }
 }
 
-/// Everything [`cover`] decides from: the inputs the launcher's walls block read, by the names it
-/// read them under.
+/// Everything [`cover`] decides from: the inputs the launcher's walls block once read, by the
+/// names it read them under.
 #[derive(Debug, Clone, Default)]
 pub struct CoverOf<'a> {
     /// The box's name, which its drop-boxes and outbox are named by.
@@ -867,7 +867,7 @@ pub fn read_walls(box_name: &str, text: &str) -> Result<Vec<Wall>, String> {
     Ok(walls)
 }
 
-/// What holds in this sandbox for one check, asked as the launcher's walls block asks it, with the
+/// What holds in this sandbox for one check, asked as the launcher's walls block asked it, with the
 /// two that make a directory making it first (SKEIN-1518, slice 9 step 3).
 fn holds(check: &Check) -> bool {
     use std::os::unix::fs::{FileTypeExt, PermissionsExt};
@@ -895,7 +895,7 @@ fn holds(check: &Check) -> bool {
 
 /// **The walls applied: the mounts bwrap is given, in the order it must apply them** (SKEIN-1518,
 /// slice 9 step 3). Each wall whose checks all hold in this sandbox, in the order [`cover`] decided
-/// them; a wall whose checks fail is left out, exactly as the launcher's walls block leaves it out.
+/// them; a wall whose checks fail is left out, exactly as the launcher's walls block left it out.
 /// Made from the typed walls, so there is no line to fail to render and nothing to `refuse`.
 ///
 /// Every check of a wall is asked, even after one has failed, as the launcher's loop asked them:
