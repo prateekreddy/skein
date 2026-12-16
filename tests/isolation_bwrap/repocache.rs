@@ -204,7 +204,7 @@ fn in_repo_box_of_kinds(
         walls = f.walls(name, Born::Covered, &store.to_string_lossy(), ""),
         store = q(&store),
         tools_id = skein::util::sh_quote(&skein::fleet::tools_area_id(&store.to_string_lossy())),
-        iso = isolation_block(),
+        iso = applied_walls(),
         held = held_block(),
         tools = repo_tools_block(),
         kinds_env = match kinds {

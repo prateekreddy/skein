@@ -9,12 +9,11 @@ use super::*;
 // ---------------------------------------------------------------------------------------------
 
 /// The `/run` cover and the peer network that opens one named hole in it, as the box's walls name
-/// them (`fleet::walls`, SKEIN-1518 slice 8b), rendered for the launcher's own walls applier.
+/// them (`fleet::walls`, SKEIN-1518 slice 8b), rendered as skein hands them over.
 ///
-/// The walls are the spec's, and the applier is lifted out of `box-session.sh` rather than copied,
-/// for the reason [`isolation_block`] is: a copy keeps passing against the version it was written
-/// from. Only the walls under the sandbox's `HOME` and `/run`: the rest are the mount cover, which
-/// these fixtures do not build.
+/// The walls are the spec's, and they are applied by `skein box-start` itself ([`applied_walls`]),
+/// so what is tested is what a start runs. Only the walls under the sandbox's `HOME` and `/run`:
+/// the rest are the mount cover, which these fixtures do not build.
 fn run_and_peer_walls(privileged: bool, home: &Path, runtime: &Path) -> String {
     let home = home.to_string_lossy();
     let runtime = runtime.to_string_lossy();
@@ -149,7 +148,7 @@ impl Peers {
             "set -uo pipefail\n\
              export HOME={home}\n\
              {peers}\
-             export SKEIN_BOX_PRIVILEGED={priv} SKEIN_BOX_WALLS={walls}\n\
+             export SKEIN_FLEET_ROOT={fleet} SKEIN_BOX_PRIVILEGED={priv} SKEIN_BOX_WALLS={walls}\n\
              box=web-main\n\
              binds=(--bind {boxhome} {home})\n\
              {block}\n\
@@ -162,13 +161,15 @@ impl Peers {
             // every path in the sandbox and proves nothing about the peer network.
             home = skein::util::sh_quote(self.sandbox_home.to_string_lossy().as_ref()),
             boxhome = skein::util::sh_quote(self.box_home.to_string_lossy().as_ref()),
+            // Where `skein box-start --walls` makes this box's drop-boxes: the fixture's own.
+            fleet = skein::util::sh_quote(self.dir.path().join("fleet").to_string_lossy().as_ref()),
             walls = run_and_peer_walls(privileged, &self.sandbox_home, &self.runtime),
             priv = if privileged { "1" } else { "0" },
             peers = match peers {
                 None => String::new(),
                 Some(v) => format!("export SKEIN_BOX_PEERS={}\n", skein::util::sh_quote(v)),
             },
-            block = walls_applier(),
+            block = applied_walls(),
             probe = skein::util::sh_quote(probe),
             args = quoted.join(" "),
         );
@@ -251,8 +252,8 @@ fn a_box_is_never_discoverable_on_a_socket_it_cannot_reach() {
 /// **The cover that remains: one hole, the size of one directory** (docs/decisions/a-box-is-covered-not-enumerated.md, R11).
 ///
 /// Opening `cc-socks` is only safe if the next path under `/run/user/<uid>` cannot be opened by
-/// accident, and until now that cover had no test at all — `isolation_block` stops at the mount
-/// cover, hundreds of lines above this one. So what is asserted is a neighbour's runtime state
+/// accident, and until now that cover had no test at all — the suite's other runners stop at the
+/// mount cover. So what is asserted is a neighbour's runtime state
 /// still gone with the hole open, which it always is.
 ///
 /// **What would make this fail.** Binding `$runtime_dir` back instead of `$runtime_dir/cc-socks`,
@@ -463,7 +464,7 @@ fn a_box_reaches_another_repos_running_box_by_message_and_nothing_else_of_that_r
             &runtime.to_string_lossy(),
         ),
         store = q(&fleet.store()),
-        cover = isolation_block(),
+        cover = applied_walls(),
         probe = skein::util::sh_quote(probe),
         args = quoted.join(" "),
     );

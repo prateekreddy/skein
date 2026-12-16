@@ -1137,10 +1137,7 @@ fn exec_bwrap(args: &[String]) -> ! {
         vartmp_fd: (!vartmp_fd.is_empty()).then(|| held("/var/tmp", vartmp_fd)),
     };
     let bin = Held::adopt(held("bin", bin_fd), format!("{root}/bin"));
-    let fleet_root = std::env::var("SKEIN_FLEET_ROOT")
-        .ok()
-        .filter(|r| !r.is_empty())
-        .unwrap_or_else(|| "/boxes".to_string());
+    let fleet_root = fleet_root_env();
     let mut tell = |line: &str| eprintln!("{line}");
     let words = match binds::own_binds(&own, &binds::overlay_probe, &mut tell) {
         Ok(w) => w,
@@ -1152,19 +1149,12 @@ fn exec_bwrap(args: &[String]) -> ! {
         Err(why) => fail(1, &why),
     };
     drop(bin);
-    let walls = std::env::var("SKEIN_BOX_WALLS").unwrap_or_default();
-    let walls = binds::WallsOf {
-        box_name,
-        fleet_root: &fleet_root,
-        privileged: std::env::var("SKEIN_BOX_PRIVILEGED").as_deref() == Ok("1"),
-        walls: &walls,
-    };
     let mut empty = || -> Result<i32, String> {
         std::fs::File::open("/dev/null")
             .map(|f| kept_open(OwnedFd::from(f)))
             .map_err(|e| format!("skein: {box_name} cannot start: /dev/null did not open ({e})"))
     };
-    let walls = match binds::wall_binds(&walls, &mut empty) {
+    let walls = match walls_from_env(box_name, &fleet_root, &mut empty) {
         Ok(w) => w,
         Err(why) => fail(1, &why),
     };
@@ -1188,6 +1178,62 @@ fn exec_bwrap(args: &[String]) -> ! {
         127,
         &format!("skein: {box_name} cannot start: bwrap did not run ({err})"),
     )
+}
+
+/// The fleet root the box's drop-boxes are under: `SKEIN_FLEET_ROOT`, else `/boxes`.
+fn fleet_root_env() -> String {
+    std::env::var("SKEIN_FLEET_ROOT")
+        .ok()
+        .filter(|r| !r.is_empty())
+        .unwrap_or_else(|| "/boxes".to_string())
+}
+
+/// The box's walls as bwrap's words ([`binds::wall_binds`]), from what skein handed the start:
+/// `SKEIN_BOX_WALLS`, and `SKEIN_BOX_PRIVILEGED` for the workshop box.
+fn walls_from_env(
+    box_name: &str,
+    fleet_root: &str,
+    empty_fd: &mut dyn FnMut() -> Result<i32, String>,
+) -> Result<Vec<String>, String> {
+    let walls = std::env::var("SKEIN_BOX_WALLS").unwrap_or_default();
+    binds::wall_binds(
+        &binds::WallsOf {
+            box_name,
+            fleet_root,
+            privileged: std::env::var("SKEIN_BOX_PRIVILEGED").as_deref() == Ok("1"),
+            walls: &walls,
+        },
+        empty_fd,
+    )
+}
+
+/// `skein box-start --walls <box> <empty-fd>`: the walls half of `--bwrap`, for a caller that runs
+/// bwrap itself — the isolation suite, which builds each box's namespace from parts. The same
+/// [`walls_from_env`], asked in the caller's own namespace, and its words printed one per line
+/// (a path with a newline in it is never a wall: [`super::walls::render_walls`] leaves it out or
+/// refuses it). `<empty-fd>` is a descriptor of an empty file the caller holds and bwrap will
+/// inherit, named for each `empty` wall. Exits 1 with the sentence the start would fail with.
+fn print_walls(args: &[String]) -> ! {
+    let [box_name, empty_fd] = args else {
+        eprintln!("skein: {VERB} --walls takes a box and the descriptor of an empty file");
+        std::process::exit(2)
+    };
+    let empty: i32 = empty_fd.parse().unwrap_or_else(|_| {
+        eprintln!("skein: {VERB} --walls was given {empty_fd:?}, which is not a descriptor");
+        std::process::exit(2)
+    });
+    match walls_from_env(box_name, &fleet_root_env(), &mut || Ok(empty)) {
+        Ok(words) => {
+            for w in words {
+                println!("{w}");
+            }
+            std::process::exit(0)
+        }
+        Err(why) => {
+            eprintln!("{why}");
+            std::process::exit(1)
+        }
+    }
 }
 
 /// `fd`, left open across the exec of bwrap, which binds it and closes it: its number.
@@ -1245,8 +1291,10 @@ pub fn run(args: &[String]) -> ! {
         eprintln!("{why}");
         std::process::exit(code)
     };
-    if args.first().map(String::as_str) == Some("--bwrap") {
-        exec_bwrap(&args[1..]);
+    match args.first().map(String::as_str) {
+        Some("--bwrap") => exec_bwrap(&args[1..]),
+        Some("--walls") => print_walls(&args[1..]),
+        _ => {}
     }
     let [flag, launcher, box_name, root, pidfile, _session, state, _limits, cmd @ ..] = args else {
         fail(

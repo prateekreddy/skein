@@ -3,9 +3,9 @@
 //!
 //! A box claims a file with `skein-claim <path>` (`src/plugin/bin/skein-claim`), which writes one
 //! file, named for a hash of the path, into the box's own drop-box,
-//! `<fleet root>/.skein/claims/requests/<box>/`. The launcher makes that directory outside the box's
-//! mount namespace and binds it, alone, read-write into that box — the `for asking in …` loop in
-//! `src/box-session.sh` — so, as for [`crate::ports`], **the directory is the holder**: no box can
+//! `<fleet root>/.skein/claims/requests/<box>/`. The box's start makes that directory outside its
+//! mount namespace and binds it, alone, read-write into that box — `fleet::binds::DROP_BOXES` and
+//! the walls — so, as for [`crate::ports`], **the directory is the holder**: no box can
 //! write a claim into another box's name. Every box reads every other box's claims through the
 //! read-only queue root, which is the point: a claim is only worth anything if the others can see it.
 //!
