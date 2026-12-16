@@ -63,14 +63,13 @@ const PROBE_JOURNAL_SH: &str = include_str!("probe/box-journal.sh");
 // Stop hook points at) to <store>/telemetry/<vmid>.jsonl, a durable per-turn log that outlives the
 // box, feeding the same cross-run learn-loop as journals/diffs.
 const PROBE_TOKEN_USAGE_SH: &str = include_str!("probe/box-token-usage.sh");
-// Delivers a one-shot brief left for this box, by the takeover skein no longer has (SKEIN-1511), to
-// a replacement box that has not started yet.
+// Delivers a one-shot brief left for this box to a replacement box that has not started yet. Nothing
+// in skein leaves one (SKEIN-1511); a brief already on disk is still delivered.
 const PROBE_HANDOFF_SH: &str = include_str!("probe/box-handoff.sh");
 // box-session.sh writes the narrative signal (<store>/sessions/<vmid>.json) that session_signal()
 // reads — the last assistant message at Stop, the blocking prompt at Notification. Without it the
-// whole headline / fork-detector / digest pipeline reads a file nothing writes (which is exactly
-// what happened for skein's first months: the feature was tested against hand-written fixtures and
-// dark in production).
+// whole headline / fork-detector / digest pipeline reads a file nothing writes, while tests against
+// hand-written fixtures still pass.
 const PROBE_SESSION_SH: &str = include_str!("probe/box-session.sh");
 // skein-owned machinery installed alongside the probe so an empty shared folder works end-to-end:
 // the SessionStart bootstrap (memory bridge + mailbox inbox + box registration), the mailbox, and a
@@ -87,8 +86,8 @@ const STATUSLINE_SH: &str = include_str!("store/statusline-command.sh");
 /// file in a box: the shared-home import pastes it in front of its own script.
 pub(crate) const BOX_SELF_SH: &str = include_str!("probe/box-self.sh");
 // Box-side path of the store's copies of the scripts (the store is linked at `<clone>/.claude`).
-// **No hook runs these any more** (SKEIN-1144): they are the commands a past skein wired, kept as
-// the source [`turn_state_entries`] is derived from. The hooks run the plugin's copies instead —
+// **No hook runs these** (SKEIN-1144): they are the commands a store's settings carry from before
+// the plugin, kept as the source [`turn_state_entries`] is derived from and recognised in them. The hooks run the plugin's copies instead —
 // see [`PLUGIN_PROBE`].
 const PROBE_STATUS_CMD: &str = "$CLAUDE_PROJECT_DIR/.claude/skein/bin/box-status.sh";
 const PROBE_TASK_CMD: &str = "$CLAUDE_PROJECT_DIR/.claude/skein/bin/box-task.sh";
@@ -1075,8 +1074,8 @@ mod tests {
         );
     }
 
-    /// **The plugin's turn-state hooks are the set the store used to carry**, event by event and
-    /// matcher by matcher. A fresh store's settings carry none of them, and still get skein's
+    /// **The plugin's turn-state hooks are the set a store provisioned before the plugin carries**,
+    /// event by event and matcher by matcher. A fresh store's settings carry none of them, and still get skein's
     /// `tui` and status line.
     ///
     /// What would make it fail: an entry dropped from [`turn_state_entries`] or its matcher moved,
@@ -1363,14 +1362,10 @@ mod tests {
 
     /// A box that failed to install its plugins tries again; a box that succeeded does not.
     ///
-    /// The marker used to be written unconditionally, and every step in that block is `|| true`. So
-    /// a box that could not reach the marketplace — no network yet, an unauthenticated agent, a slow
-    /// first boot — finished having installed nothing and was marked done permanently. Verified in
-    /// this fleet: the marker present since Aug 4, and `claude plugin list` empty.
-    ///
-    /// It also recorded only *that* it ran, never *what* was wanted, so enabling a plugin later
-    /// reached no box that already existed. That half has not bitten yet only because nothing has
-    /// been enabled — it would have, on the first one.
+    /// Every step in that block is `|| true`, so a marker written unconditionally would mark a box
+    /// done for good after a run that installed nothing — no network yet, an unauthenticated agent,
+    /// a slow first boot. And the marker records *what* was wanted, not only *that* it ran, so a
+    /// plugin enabled later reaches a box that already exists.
     #[test]
     fn a_box_retries_the_plugins_it_failed_to_install() {
         let block: String = BOOTSTRAP_SH
@@ -1410,11 +1405,11 @@ mod tests {
 
         // A `claude` whose installs either work or silently do not — which is the whole question
         // here, since the real one fails exactly that quietly. Which of the two is a file it reads,
-        // `installs`, and the script itself is written once, by a child process (SKEIN-1783). It
-        // used to be rewritten here before each leg, and an exec of a file this process has just
-        // written fails "Text file busy" while a sibling test's fork still holds the write
-        // descriptor: in a full `cargo test --lib`, the install leg then installed nothing.
-        // Holding `bin/claude` open for write across that leg gives exactly the recorded failure.
+        // `installs`, and the script itself is written once, by a child process (SKEIN-1783): an
+        // exec of a file this process has just written fails "Text file busy" while a sibling
+        // test's fork still holds the write descriptor, and in a full `cargo test --lib` the
+        // install leg would then install nothing. Holding `bin/claude` open for write across that
+        // leg gives exactly that failure.
         let installs = root.join("installs");
         // Every call the stub has no case for, which must stay empty (SKEIN-396): a stub that
         // answers an unexpected argv with a quiet default lets the test run on an answer nobody
@@ -1535,8 +1530,8 @@ mod tests {
             printed()
         );
 
-        // Enabling one more must reach a box that already exists. This is the half that would have
-        // bitten on the first plugin ever enabled: the old marker said "done" and meant it forever.
+        // Enabling one more must reach a box that already exists: a marker that only said "done"
+        // would mean it forever.
         std::fs::write(
             store.join("settings.json"),
             r#"{"enabledPlugins":{"beta@market":true,"alpha@market":true,"gamma@market":true}}"#,
@@ -1556,7 +1551,7 @@ mod tests {
     /// an ASCII letter or digit to `-`; the bridge mapped only `/`, so for a checkout under a box
     /// named `api.v2` it linked `-…-api.v2` while Claude Code read `-…-api-v2`, and that box's
     /// memory never reached the store. The fixture path carries a dot, the box-name case, and an
-    /// underscore, which the old mapping also kept.
+    /// underscore, which a `/`-only mapping also keeps.
     ///
     /// What would make it fail: the slug mapping `/` alone again (no link where Claude Code looks).
     #[test]
@@ -1980,13 +1975,13 @@ mod tests {
     ///      this sandbox. Nothing is written. A signal that is absent reads as a box that has not
     ///      reported, which is true; a signal under the wrong name is well-formed, fresh, and
     ///      renders as another box's state with nothing to mark it;
-    ///   3. **no SKEIN_BOX and no launcher** — once a box alone in its VM, which reported under the
-    ///      sandbox's name, until the per-VM model went (SKEIN-1513). Nothing is written here either.
+    ///   3. **no SKEIN_BOX and no launcher** — nothing is written here either; the sandbox's name
+    ///      is never a box's (SKEIN-1513).
     ///
     /// The invariant is checked over the whole store rather than per script: after every run, no
     /// file anywhere under it may be named after the sandbox or the host. That is what makes this a
     /// test of the *rule* and not of eleven separate spellings of it — a new probe added tomorrow
-    /// with the old chain in it fails here the first time it writes anything.
+    /// that falls back to the sandbox's name fails here the first time it writes anything.
     #[cfg(target_os = "linux")]
     #[test]
     fn no_probe_files_a_signal_under_the_sandboxs_name() {
@@ -2221,8 +2216,8 @@ mod tests {
             );
             no_sandbox_named(&after, script, "skein-fleet");
 
-            // 2. A shared sandbox with no SKEIN_BOX: the old chain wrote `skein-fleet.*` here, on
-            //    top of whatever already owned that name. Nothing at all is written now.
+            // 2. A shared sandbox with no SKEIN_BOX: a fallback to the sandbox's name would write
+            //    `skein-fleet.*` here, on top of whatever owns that name. Nothing at all is written.
             let before = written();
             let out = run(script, args, stdin, None, "skein-fleet", &fleet_root);
             assert!(out.status.success(), "{script}: {out:?}");

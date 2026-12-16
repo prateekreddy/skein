@@ -24,9 +24,8 @@
 //! **Which Source produced a signal** (docs/decisions/a-signal-says-where-it-came-from.md §2.2's third facet) is [`Signal::sources`], and settling it
 //! meant settling whether docs/decisions/five-nouns-replace-the-primitives.md §2.3 was short a primitive. It was not, and the design already said so:
 //! docs/decisions/five-nouns-replace-the-primitives.md §13a puts "every `sbx exec` path" and "sandbox listing as the truth about boxes" on the delete
-//! list, and says they survive only until skein moves into the fleet. `sbx exec` is the **transport**
-//! around a reach, not a reach — so the liveness sweep is `file` and `socket` today and will still
-//! be `file` and `socket` when the shell around it is gone.
+//! list. `sbx exec` is the **transport** around a reach, not a reach — so the liveness sweep is
+//! `file` and `socket`, whatever shell it runs in.
 //!
 //! It is a **list**, not one Source, and that is not generality for its own sake: the liveness sweep
 //! reads `/proc` for every anchored box and falls back to each undecided box's tmux socket, so which
@@ -300,10 +299,8 @@ pub enum Signal {
     ///
     /// Free of subprocesses and **not** free of everything: the counters are files under
     /// `/sys/fs/cgroup` and `/proc`, read in this process by `fleet::pressure` (src/dockerd.rs
-    /// `counters`), and the watchdog's restart count is a variable beside them. It used to be one
-    /// HTTP call to an in-sandbox agent; skein is in the sandbox that owns the files now
-    /// (SKEIN-521), and the route that served the numbers is gone (SKEIN-1823). `skein doctor`
-    /// asks, the board's tick does not.
+    /// `counters`), and the watchdog's restart count is a variable beside them: skein is in the
+    /// sandbox that owns the files (SKEIN-521). `skein doctor` asks, the board's tick does not.
     MachinePressure,
 }
 
@@ -360,8 +357,8 @@ impl Signal {
         use crate::source::Source::{File, Socket};
         match self {
             // A `du` over the fleet root, or the same walk in-process when skein is in the fleet.
-            // The volume either way, so `file` — and the `sbx exec` that used to wrap it was
-            // transport, never a Source of its own (docs/sources.toml says so).
+            // The volume either way, so `file`: an `sbx exec` around it would be transport, never a
+            // Source of its own (docs/sources.toml says so).
             Signal::FleetDisk => &[File],
             // `/proc/<pid>/stat` for every anchored box, then the box's tmux socket for the ones
             // the anchors could not decide — which is per box and per tick, and is why this returns
@@ -425,9 +422,8 @@ impl Signal {
     ///
     /// `None` is not "no cadence" — it is **ungated**, which for a per-box signal means the cost is
     /// paid on every tick for every row. That combination is worth being able to see in one place:
-    /// [`Signal::BoxBranchFromHead`] was the only signal on the board that both forked and was
-    /// ungated, it was invisible until this table existed, and it does not fork any more. Nothing
-    /// on the board is in that quadrant now, and a test keeps it that way.
+    /// a signal that both forks and is ungated costs a fork per row per tick. Nothing on the board
+    /// is in that quadrant, and a test keeps it that way.
     pub fn gate(self) -> Option<Duration> {
         match self {
             Signal::FleetLiveness => Some(Duration::from_millis(1500)),
@@ -455,11 +451,9 @@ impl Signal {
     /// measured ones — `tests/board_cost.rs` runs a tick with a counting `PATH` and compares.
     pub fn cost(self) -> Cost {
         match self {
-            // **Neither forks, and the reason is that neither reaches through a process.** Both
-            // used to branch on the deployment, because the fork was the *transport* rather than
-            // the observation: `sbx exec` was how a host reached into the sandbox, and skein is
-            // already there. With one deployment left (SKEIN-576) the branch has one arm — and the
-            // number now agrees with `sources()`, which said `file` and `file`+`socket` all along.
+            // **Neither forks, and the reason is that neither reaches through a process**: skein
+            // runs in the sandbox (SKEIN-576), so there is no `sbx exec` transport to pay for, and
+            // the number agrees with `sources()`, `file` and `file`+`socket`.
             // `source::Source::forks` is where that arithmetic lives, and `tests/board_cost.rs`
             // sums it rather than spelling a total.
             Signal::FleetDisk => Cost::free(
@@ -560,9 +554,8 @@ mod tests {
     /// The property the whole fleet's affordability rests on: three of the four fleet-subject
     /// signals answer for every box in one call, so growing the fleet does not grow the tick.
     ///
-    /// The *number* used to be two, and both of those were the transport rather than the
-    /// observation — `sbx exec` reaching a sandbox skein was not standing in. With one deployment
-    /// left (SKEIN-576) there is no hop to pay for and the whole tick forks nothing, cold or warm.
+    /// skein runs in the sandbox (SKEIN-576), so there is no hop to pay for and the whole tick forks
+    /// nothing, cold or warm.
     ///
     /// **What would make this fail**: giving any signal on the board a per-box `Cost::forks`. The
     /// first assertion then separates — one box pays once, fifty pay fifty — and the second and

@@ -44,12 +44,12 @@ pub(crate) fn probe_is_stale(name: &str) -> bool {
 
 /// **Is this signal the box's own?** — the filename says so, and this is what checks it.
 ///
-/// Every per-box signal lives at `<store>/<kind>/<box>.json`, and until the probes wrote the name
-/// *inside* the file the path was the only thing asserting whose signal it was. A file misfiled
+/// Every per-box signal lives at `<store>/<kind>/<box>.json`, and the probes write the name
+/// *inside* the file too, so the path is not the only thing asserting whose signal it is. A file misfiled
 /// under another box's name is the worst possible shape for that: well-formed, fresh, and rendering
-/// as that box's own state with nothing on the row to mark it. The probes cannot write the wrong
-/// name any more ("The BOX, not the VM" in each of them); this is for the files a probe that could
-/// already left on disk, and for a store that was copied or restored.
+/// as that box's own state with nothing on the row to mark it. The probes write the box's own name
+/// ("The BOX, not the VM" in each of them); this is for a store that was copied or restored, and
+/// any file written some other way.
 ///
 /// A signal that names nobody passes — it came from a probe that could not say, which is
 /// `health::Level::Unknown`: not checked, not a fault. Refusing those would take the signal away
@@ -673,8 +673,7 @@ pub fn engine_session(name: &str) -> Option<(String, bool)> {
 /// a session that ended and stopped the heartbeat on purpose, so the session is over. Anything else
 /// is a session that stopped reporting without saying so — killed, hung, or its mod unloaded — and
 /// the row says exactly that, `not-reporting`, rather than the hooks' or the registry's guess:
-/// a stale engine on a live box used to fall back to the inference, and with nothing written
-/// recently that read as `idle` while the box might be at work.
+/// with nothing written recently, the inference reads `idle` while the box might be at work.
 fn engine_decides(engine: &EngineRead) -> Option<(&'static str, &'static str)> {
     let sig = match engine {
         EngineRead::Absent => return None,
@@ -961,7 +960,7 @@ impl Blocked {
 
 /// Where a box's turn state came from. Every value is something written about the agent by
 /// skein's plugin or the shell that ran it; none of them is the box's screen, which nothing reads
-/// any more (SKEIN-1523).
+/// (SKEIN-1523).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StatusFrom {
     /// The plugin's command hooks alone (`box-status.sh`, the box's `turn.json` report): a session
