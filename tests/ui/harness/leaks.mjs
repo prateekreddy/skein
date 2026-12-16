@@ -1559,10 +1559,23 @@ export function rootsCarriedBy(p, shared) {
  * worktree (SKEIN-918 measured that and said so), and every fixture in this tier is created inside
  * this root.
  *
- * What it does not reach is a process that names some OTHER file under the shared root, because the
- * root's own basename starts with `skein-ui` and matches on its own. That is a directory only this
- * tier writes into, so naming something in it is close to the definition of a fixture process — and
- * the direction of the residue is the safe one: such a process is still reported, not hidden.
+ * **What it does not reach, and why that is kept** (SKEIN-988). A process that names some OTHER file
+ * under the shared root, `A=<root>/not-a-fixture.log`, still reads as fixture-named, because the
+ * root's own basename starts with the derived `skein-ui` and matches on its own. That is accepted
+ * rather than fixed, for three reasons:
+ *
+ *   · Only this tier writes under the root, and what it writes there is a fixture DIRECTORY each
+ *     time (`freshFixture` in `tests/ui/lift.mjs`), so a process naming a plain file there names
+ *     something no fixture creates and nobody else writes.
+ *   · The error is toward reporting. Such a process is printed in `theirs` or `attached`, never
+ *     dropped, so at worst the residue is noise and never a missed leak.
+ *   · The two ways to tell such a file from a fixture directory both cost more than the noise.
+ *     Requiring a derived prefix to end at a boundary was rejected for SKEIN-918, because it
+ *     changes what every run hunts for and stops a real `skein-review42` being seen. Asking the
+ *     disk whether the named path is a directory would make a verdict depend on the filesystem at
+ *     scan time. A leaked fixture's directory is often already gone by then, so "not a directory"
+ *     cannot be read as "not a fixture", and the only safe reading left would be the one the scan
+ *     already makes.
  *
  * `args` and `env` only, and `envState` untouched, for [`withoutWorktree`]'s reason. */
 export function withoutSharedRoots(p, roots) {
