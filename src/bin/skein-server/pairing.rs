@@ -431,41 +431,47 @@ async fn machine_forget(
     }
 }
 
-/// Look at every paired machine every `machine::look::look_every()` (SKEIN-1741): tell each this
-/// machine's status and hear its own. Whether or not this machine answers other machines itself: a
-/// machine that only ever joined has no machine port and still looks at the ones it joined. Its
-/// own thread, since a look is blocking network, and a stalled peer must not hold a runtime worker.
-pub(super) fn start_machine_look(home: std::path::PathBuf) {
-    let every = skein::machine::look::look_every();
-    let started = std::thread::Builder::new()
-        .name("machine-look".into())
-        .spawn(move || loop {
-            if !skein::machine::pair::peers(&home).is_empty() {
-                match our_hello() {
-                    Ok(ours) => {
-                        skein::machine::look::look_once(&home, &ours, unix_now);
-                        peers_moved();
-                    }
-                    Err(e) => eprintln!(
-                        "skein-server: paired machines were not looked at: this machine cannot say \
-                         who it is ({e})"
-                    ),
+/// **Look at every paired machine every `machine::look::look_every()`** (SKEIN-1741): tell each
+/// this machine's status and hear its own. Whether or not this machine answers other machines
+/// itself: a machine that only ever joined has no machine port and still looks at the ones it
+/// joined. On the reconciler registry (SKEIN-1523), whose passes run on the blocking pool, so a
+/// stalled peer holds no runtime worker.
+pub(super) struct MachineLook(pub std::path::PathBuf);
+
+impl skein::reconcile::Reconciler for MachineLook {
+    fn name(&self) -> &'static str {
+        "paired-machines"
+    }
+    fn keeps(&self) -> &'static str {
+        "each paired machine told this one's status, and its own heard"
+    }
+    fn every(&self) -> Duration {
+        skein::machine::look::look_every()
+    }
+    fn first(&self) -> Duration {
+        Duration::ZERO
+    }
+    fn pass(&self) -> Result<Vec<String>, String> {
+        let home = &self.0;
+        let mut failed = None;
+        if !skein::machine::pair::peers(home).is_empty() {
+            match our_hello() {
+                Ok(ours) => {
+                    skein::machine::look::look_once(home, &ours, unix_now);
+                    peers_moved();
+                }
+                Err(e) => {
+                    failed = Some(format!(
+                        "paired machines were not looked at: this machine cannot say who it is \
+                         ({e})"
+                    ))
                 }
             }
-            // What each box's waiting jobs may offer (SKEIN-1744): the machines just heard from.
-            let machines = skein::remotejob::offerable(&home, unix_now());
-            skein::remotejob::write_offers(
-                &skein::jobs::Places::live(),
-                &machines,
-                chrono::Utc::now(),
-            );
-            std::thread::sleep(every);
-        });
-    if let Err(e) = started {
-        eprintln!(
-            "skein-server: paired machines will not be looked at ({e}); their rows read not heard \
-             from"
-        );
+        }
+        // What each box's waiting jobs may offer (SKEIN-1744): the machines just heard from.
+        let machines = skein::remotejob::offerable(home, unix_now());
+        skein::remotejob::write_offers(&skein::jobs::Places::live(), &machines, chrono::Utc::now());
+        failed.map_or(Ok(Vec::new()), Err)
     }
 }
 

@@ -111,7 +111,7 @@ pub fn copy_box(box_name: &Name) -> Result<usize, String> {
 
 /// One pass over the outboxes (SKEIN-1517): copy every box's new envelopes ([`copy_box`]), and
 /// tell each box that had any at once rather than at this module's own next pass. Returns what
-/// could not be done.
+/// could not be done. skein-server runs it on the reconciler registry every `outbox::COPY_EVERY`.
 pub fn read_outboxes() -> Vec<String> {
     let mut failed = Vec::new();
     for name in crate::outbox::filing_boxes() {
@@ -127,24 +127,6 @@ pub fn read_outboxes() -> Vec<String> {
         }
     }
     failed
-}
-
-/// The outbox loop skein-server runs, on `outbox::COPY_EVERY`. Never returns.
-pub async fn watch_outboxes() {
-    let mut tick = tokio::time::interval(crate::outbox::COPY_EVERY);
-    loop {
-        tick.tick().await;
-        match tokio::task::spawn_blocking(read_outboxes).await {
-            Ok(failed) if !failed.is_empty() => {
-                eprintln!(
-                    "skein: the boxes' outboxes were not all read: {}",
-                    failed.join("; ")
-                )
-            }
-            Err(e) => eprintln!("skein: the boxes' outboxes were not read: {e}"),
-            Ok(_) => {}
-        }
-    }
 }
 
 /// One pass over one box: write each recorded answer its inbox lacks. Returns how many were
@@ -206,9 +188,10 @@ pub(crate) static AFTER_READ: std::sync::Mutex<Option<Box<dyn Fn() + Send>>> =
     std::sync::Mutex::new(None);
 
 /// One pass over every box with a state directory. Returns how many answers were written.
+/// skein-server runs it on the reconciler registry every [`KEEP_EVERY`].
 pub fn keep_every_box() -> Result<usize, String> {
-    let root = crate::fleet::box_state_root();
-    let entries = std::fs::read_dir(&root).map_err(|e| format!("{root}: {e}"))?;
+    let root = crate::state::boxes::root(&crate::config::skein_home());
+    let entries = std::fs::read_dir(&root).map_err(|e| format!("{}: {e}", root.display()))?;
     let mut wrote = 0;
     let mut failed = Vec::new();
     for entry in entries.flatten() {
@@ -225,19 +208,6 @@ pub fn keep_every_box() -> Result<usize, String> {
     match failed.is_empty() {
         true => Ok(wrote),
         false => Err(failed.join("; ")),
-    }
-}
-
-/// The loop skein-server runs. Never returns.
-pub async fn watch_inboxes() {
-    let mut tick = tokio::time::interval(KEEP_EVERY);
-    loop {
-        tick.tick().await;
-        match tokio::task::spawn_blocking(keep_every_box).await {
-            Ok(Err(e)) => eprintln!("skein: answers not put back in the boxes' inboxes: {e}"),
-            Err(e) => eprintln!("skein: the boxes' inboxes were not checked: {e}"),
-            Ok(Ok(_)) => {}
-        }
     }
 }
 

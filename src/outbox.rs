@@ -74,10 +74,7 @@ pub fn copies_dir(box_name: &str) -> PathBuf {
 /// The lock one box's copying is done under, beside the inbox locks and for their reason: where no
 /// box can reach it.
 fn copy_lock(box_name: &Name) -> PathBuf {
-    crate::config::skein_home()
-        .join("locks")
-        .join("outbox")
-        .join(format!("{}.lock", box_name.as_str()))
+    crate::state::home::outbox_lock(&crate::config::skein_home(), box_name.as_str())
 }
 
 /// A request id: a file name and a path component, the shape every queue's ids have

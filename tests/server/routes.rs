@@ -1684,13 +1684,16 @@ fn the_roll_back_route_refuses_a_server_no_doorway_started_and_moves_nothing() {
     );
 }
 
-/// **The server lists every reconciler it runs, with its last run and result** (SKEIN-1516,
+/// **The server lists every unattended loop it runs, with its last run and result** (SKEIN-1516,
 /// SKEIN-1523): `/api/reconcilers` names every loop the server runs on its registry, each with what
 /// it keeps and its period, and `logins` and `fleet-disk`, a loop moved onto it later, whose first
-/// passes run at start, each come to show a pass that ended, `ok` or `failed` with its reason.
+/// passes run at start, each come to show a pass that ended, `ok` or `failed` with its reason. The
+/// three loops on clocks of their own are listed too, each with why, and the docker watchdog's,
+/// whose first look is at start, with a pass that ended.
 ///
 /// What would make it fail: the route not registered; a loop started outside the registry, so the
-/// list lacks it; or a pass not recorded (no `last` ever).
+/// list lacks it; a loop on its own clock not listed, or listed without its reason; or a pass not
+/// recorded (no `last` ever).
 #[test]
 fn the_server_lists_each_reconciler_with_its_last_run() {
     let home = token_home("reconcilers");
@@ -1710,15 +1713,27 @@ fn the_server_lists_each_reconciler_with_its_last_run() {
                 .and_then(|r| r.iter().find(|r| r["name"] == name))
                 .is_some_and(|l| l["last"].is_string())
         };
-        if ran("logins") && ran("fleet-disk") {
+        if ran("logins") && ran("fleet-disk") && ran("docker") {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
-    let names: Vec<&str> = listed["reconcilers"]
+    let rows = listed["reconcilers"]
         .as_array()
-        .map(|r| r.iter().filter_map(|r| r["name"].as_str()).collect())
+        .cloned()
         .unwrap_or_default();
+    let names: Vec<&str> = rows
+        .iter()
+        .filter(|r| r["why"].is_null())
+        .filter_map(|r| r["name"].as_str())
+        .collect();
+    let mut own_clock: Vec<&str> = rows
+        .iter()
+        .filter(|r| r["why"].as_str().is_some_and(|w| !w.is_empty()))
+        .filter_map(|r| r["name"].as_str())
+        .collect();
+    own_clock.sort_unstable();
+    assert_eq!(own_clock, ["docker", "fleet-owner", "heavy-jobs"], "{body}");
     assert_eq!(
         names,
         [
@@ -1740,11 +1755,15 @@ fn the_server_lists_each_reconciler_with_its_last_run() {
             "unowned",
             "tokens",
             "disk-asks",
+            "inboxes",
+            "outboxes",
+            "paired-machines",
         ],
         "{body}"
     );
-    for (i, every) in [(0, 60), (6, 300)] {
-        let row = &listed["reconcilers"][i];
+    let row_of = |name: &str| rows.iter().find(|r| r["name"] == name).unwrap();
+    for (name, every) in [("logins", 60), ("fleet-disk", 300), ("docker", 5)] {
+        let row = row_of(name);
         assert!(
             row["keeps"].as_str().is_some_and(|k| !k.is_empty())
                 && row["every_secs"] == every

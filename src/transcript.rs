@@ -350,11 +350,11 @@ fn empty_view(note: &str) -> TranscriptView {
 ///
 /// Claude Code writes each subagent's record a level deeper, at
 /// `<slug>/<session>/subagents/agent-*.jsonl` (the layout `crate::usage` documents, which counts
-/// them, as spend must). This walk used to take every `*.jsonl` at any depth, and a subagent that
-/// is running, or has just finished, writes the newest file in the tree: the Transcript tab, "what
-/// led up to this" and search, each picking the newest record by mtime, opened the subagent's
-/// turn in place of the box's own conversation. Measured on this box: one session record under the
-/// slug and 841 subagent records below it. Search's `all` reads every session the same way, and so
+/// them, as spend must). This walk stops at the slug, because a subagent that is running, or has
+/// just finished, writes the newest file in the tree: the Transcript tab, "what led up to this" and
+/// search each pick the newest record by mtime, and would open the subagent's turn in place of the
+/// box's own conversation. Measured on this box: one session record under the slug and 841
+/// subagent records below it. Search's `all` reads every session the same way, and so
 /// no subagent's record: what a subagent said reaches the conversation as its result.
 ///
 /// `DirEntry::metadata` does not follow a link, and `Path::is_dir` did: a slug a box linked to its
@@ -406,9 +406,8 @@ pub fn read_transcript_at(
         )));
     }
     // A fleet box keeps its record on the HOST (box-session.sh binds it in), so read it from there.
-    // Not an optimisation — a correctness fix: this path used to shell into the box, so a STOPPED
-    // box reported "no conversation record" when it had one all along, and the cockpit could not
-    // show you what a box had been doing right when you most wanted to know.
+    // Not an optimisation: shelling into the box would report a STOPPED box as having "no
+    // conversation record", right when what it had been doing matters most.
     if shared_record(name).is_some() {
         return read_host_transcript(name, bytes, session, at);
     }
@@ -1057,19 +1056,6 @@ fn snippet_after(text: &str) -> String {
 }
 
 // ---------- history: the verification that briefly lived here ----------
-// This section once documented a `Verify` feature added the day before by the commit that
-// extracted this file (`refactor(core): extract tracking, diff, files, transcript and verify`):
-// a click-triggered `cargo test` run inside the box through `sbx_guest_output`, whose result the
-// board would show beside a box's other per-box signals. There was no `run_verify` for a tick,
-// hook or schedule to call — the trigger was the click itself.
-//
-// The feature is gone, not merely uncalled: the very next commit,
-// `feat: remove Verify, and tell a box who it commits as`, deleted it entire — "the module, the
-// chip, the dockbar button, the output modal, the per-repo check command and its global default,
-// the routes and the docs" — and this file's own section header outlived that deletion. Nothing
-// below implements or calls any of it; the `exec` at the top of this file is unrelated (it reads
-// a box's conversation transcript, not a check's output).
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1078,10 +1064,9 @@ mod tests {
     #[allow(unused_imports)]
     use std::{env, fs};
 
-    // The record used to be read by shelling into the box, so a box that was stopped — or whose
-    // sandbox was gone entirely — reported "no conversation record" when it had one all along.
-    // That is precisely when you most want to see what it had been doing. A fleet box binds its
-    // record in from the host, so it is readable with nothing running at all.
+    // A box that is stopped, or whose sandbox is gone, still has its record, and that is precisely
+    // when you most want to see what it had been doing. A fleet box binds its record in from the
+    // host, so it is readable with nothing running at all.
     #[test]
     fn a_stopped_boxs_conversation_is_still_readable() {
         let _g = env_lock();
@@ -1103,10 +1088,8 @@ mod tests {
             },
         )
         .unwrap();
-        let slug = std::path::PathBuf::from(crate::fleet::box_state(
-            &crate::util::Name::new("web-main").unwrap(),
-        ))
-        .join("claude-projects/-boxes-web-main-tree");
+        let slug = crate::state::boxes::of_box(&crate::config::skein_home(), "web-main")
+            .join("claude-projects/-boxes-web-main-tree");
         fs::create_dir_all(&slug).unwrap();
         fs::write(
             slug.join("s.jsonl"),
@@ -1247,10 +1230,8 @@ mod tests {
             },
         )
         .unwrap();
-        let projects = std::path::PathBuf::from(crate::fleet::box_state(
-            &crate::util::Name::new("web-main").unwrap(),
-        ))
-        .join("claude-projects");
+        let projects = crate::state::boxes::of_box(&crate::config::skein_home(), "web-main")
+            .join("claude-projects");
         let slug = projects.join("-boxes-web-main-tree");
         fs::create_dir_all(&slug).unwrap();
         fs::write(
@@ -1315,10 +1296,8 @@ mod tests {
         )
         .unwrap();
         let _ = home;
-        let slug = std::path::PathBuf::from(crate::fleet::box_state(
-            &crate::util::Name::new("web-main").unwrap(),
-        ))
-        .join("claude-projects/-boxes-web-main-tree");
+        let slug = crate::state::boxes::of_box(&crate::config::skein_home(), "web-main")
+            .join("claude-projects/-boxes-web-main-tree");
         fs::create_dir_all(&slug).unwrap();
         slug
     }

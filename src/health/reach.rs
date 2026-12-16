@@ -428,9 +428,8 @@ mod tests {
         // guess about the box's load, not a fact this test controls.
         wait_until_accepting(ready_rx);
         let reachable = probe_github_reach_at(&format!("http://127.0.0.1:{port}/"));
-        // SKEIN-1027: this used to `.join()` a plain blocking `accept()` with no deadline of its
-        // own at all, so a probe that never reached this listener for any reason would hang the
-        // test forever. `finish_responder` unblocks it the same way `fake_proxy` now does.
+        // `finish_responder` rather than a bare `.join()`: the responder blocks in `accept()`, so a
+        // probe that never reached it would hang the test forever (SKEIN-1027).
         finish_responder(port, handle);
         assert_eq!(
             reachable,
@@ -640,18 +639,13 @@ mod tests {
 
     /// Ends a single-shot responder thread with **no wall clock at all**.
     ///
-    /// **SKEIN-1024, second round:** a fixed deadline counted from when the responder thread
-    /// STARTS races the very probe it exists to protect, because the probe can be slow to even
-    /// *begin* — a `curl` slow to fork under load, a wait on `env_lock` — for reasons that have
-    /// nothing to do with whether the responder is listening. Planting an 11s delay between the
-    /// readiness signal and the probe starting, with the old 10s-from-thread-start watchdog still
-    /// in place, reproduced the ticket's exact failure again: the watchdog fired first, the
-    /// responder accepted the watchdog's own empty connection and returned, and the real probe's
-    /// connection — arriving after the listener was already dropped — was refused. Worse, that
-    /// watchdog thread was detached (`drop` does not stop a thread), so on an ordinary run it
-    /// still fired 10s after thread-start regardless of whether the real connection had already
-    /// been served; by then the ephemeral port can belong to a LATER test's fake server, and the
-    /// watchdog steals that server's one accept.
+    /// **No timer, on purpose (SKEIN-1024).** A deadline counted from when the responder thread
+    /// starts races the probe it protects, because the probe can be slow to even *begin* — a `curl`
+    /// slow to fork under load, a wait on `env_lock` — for reasons unrelated to whether the
+    /// responder is listening: the timer fires first, the responder accepts the timer's empty
+    /// connection, and the real probe is refused. A timer on a detached thread is worse, since
+    /// `drop` does not stop a thread: it fires after the test is over, when the ephemeral port can
+    /// belong to a later test's fake server, and steals that server's one accept.
     ///
     /// There is nothing to guess at here: a production probe already bounds itself (`curl -m`), so
     /// by the time it returns to its caller it has either gotten an answer or given up for good.

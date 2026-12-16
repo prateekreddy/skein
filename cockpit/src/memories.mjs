@@ -1,4 +1,4 @@
-// A repo's memory files at /next (SKEIN-1648): what the list shows, what each step of a file's
+// A repo's memory files (SKEIN-1648): what the list shows, what each step of a file's
 // history says, what a delete would cost, and whether an answer is still about what is on screen.
 // Pure: the page (src/web/next/memories.js) asks the routes and draws what these say. skein does
 // not own the format of a memory, so nothing here reads inside a file; the one name it knows is the

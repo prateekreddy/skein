@@ -837,7 +837,7 @@ impl Places {
     pub fn live() -> Places {
         Places {
             requests: PathBuf::from(requests_dir()),
-            states: PathBuf::from(crate::fleet::box_state_root()),
+            states: crate::state::boxes::root(&crate::config::skein_home()),
             queue: queue_path(),
             // The cgroup root's guard, which a test must pin (SKEIN-1840): the tick writes job
             // cgroups and weights under this.
@@ -2052,9 +2052,15 @@ pub fn running_by_box(queue: &Queue) -> BTreeMap<String, Running> {
 ///
 /// `moved` is called when a tick leaves the jobs list different from the last ([`list_moved`]): the server names
 /// `/api/fleet/jobs` on the cockpit's event stream with it (SKEIN-1523).
+///
+/// `began` is called as each tick starts and `ended` as it ends, with why it failed when it did: the
+/// server records each tick with them on the reconciler registry, where the loop is listed beside why
+/// it runs by itself (SKEIN-1523).
 pub async fn watch_jobs(
     send: impl Fn(Vec<remote::ToSend>) + Send + Sync + 'static,
     moved: impl Fn() + Send + Sync + 'static,
+    began: impl Fn() + Send + Sync + 'static,
+    ended: impl Fn(Result<(), String>) + Send + Sync + 'static,
 ) {
     let mut tick_every = tokio::time::interval(LOOK_EVERY);
     tick_every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -2072,6 +2078,7 @@ pub async fn watch_jobs(
     let mut say = |line: String| eprintln!("{line}");
     loop {
         tick_every.tick().await;
+        began();
         // Bounded, and marked on `pulse::PULSE`, so a look the sandbox does not answer, and a gap
         // in which the sandbox did not run, are both seen (SKEIN-1613).
         let look = tokio::task::spawn_blocking(move || {
@@ -2114,6 +2121,10 @@ pub async fn watch_jobs(
                 format!("skein: the heavy-work queue did not run: {e}")
             }
         };
+        ended(match said.is_empty() {
+            true => Ok(()),
+            false => Err(said.trim_start_matches("skein: ").to_string()),
+        });
         if said != last && !said.is_empty() {
             eprintln!("{said}");
         }

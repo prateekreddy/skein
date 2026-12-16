@@ -755,7 +755,7 @@ mod tests {
         let home = crate::testutil::tempdir();
         std::env::set_var("SKEIN_HOME", home.as_ref() as &std::path::Path);
         std::fs::write(
-            home.join("config.json"),
+            crate::state::home::config(&home),
             r#"{"fleet_sandbox":"skein-fleet"}"#,
         )
         .unwrap();

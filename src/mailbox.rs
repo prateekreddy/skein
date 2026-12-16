@@ -304,7 +304,7 @@ pub fn load_mailbox() -> Vec<Message> {
     // Walked from the state root rather than from the registry: an inbox exists only where skein
     // put one, so the directories ARE the list — and a box whose registry entry is stale or missing
     // would otherwise have the owner's messages silently vanish from this view.
-    if let Ok(boxes) = fs::read_dir(crate::fleet::box_state_root()) {
+    if let Ok(boxes) = fs::read_dir(crate::state::boxes::root(&crate::config::skein_home())) {
         for b in boxes.flatten() {
             read_into(&b.path().join("inbox"), "you", &mut out);
         }
@@ -348,7 +348,7 @@ pub fn mark() -> u64 {
     for store in all_stores() {
         look(&store.join("mailbox"));
     }
-    if let Ok(boxes) = fs::read_dir(crate::fleet::box_state_root()) {
+    if let Ok(boxes) = fs::read_dir(crate::state::boxes::root(&crate::config::skein_home())) {
         for b in boxes.flatten() {
             look(&b.path().join("inbox"));
         }
@@ -903,10 +903,7 @@ pub fn with_inbox_lock<T>(
 /// `a_box_on_a_mounted_volume_cannot_read_the_fleets_credentials` lists this path among the ones
 /// a box must not see.
 pub fn inbox_lock_path(name: &Name) -> PathBuf {
-    crate::config::skein_home()
-        .join("locks")
-        .join("inbox")
-        .join(format!("{}.lock", name.as_str()))
+    crate::state::home::inbox_lock(&crate::config::skein_home(), name.as_str())
 }
 
 /// Whether an answer already in an inbox, `had`, says what `a` says, so it is kept rather than
@@ -1214,9 +1211,11 @@ mod tests {
         pins.set("SKEIN_FLEET_ROOT", home.join("fleet"));
         // Where the climbing name would have put its inbox had it been joined unchecked: beside
         // the state directory rather than in it.
-        let escaped =
-            std::path::Path::new(&format!("{}/../escaped", crate::fleet::box_state_root()))
-                .join("inbox");
+        let escaped = std::path::Path::new(&format!(
+            "{}/../escaped",
+            crate::state::boxes::root(&crate::config::skein_home()).display()
+        ))
+        .join("inbox");
         let said = send_message("../escaped", "note", "out of bounds");
         assert_eq!(
             said,

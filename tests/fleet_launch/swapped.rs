@@ -14,6 +14,9 @@ use std::process::Output;
 /// What a planted link leads to: a file whose bytes and mode must come through a start unchanged.
 const DECOY: &str = "skein-test-decoy: nothing may write here\n";
 
+/// The tools area every box this fixture starts is given (`SKEIN_BOX_TOOLS`).
+const TOOLS_ID: &str = "skein-test";
+
 /// A fixture fleet with one box root in it, and the launcher run directly against it.
 struct Swap {
     dir: Scratch,
@@ -92,11 +95,14 @@ impl Swap {
             .expect("bash to run the launcher")
     }
 
-    /// The launcher's command line for this box, with `pane` as the box's pane command.
+    /// The start's command line for this box, with `pane` as the box's pane command: the launcher
+    /// run as `BoxSpec::render` runs it, behind `skein box-start --launch`, which makes, checks
+    /// and holds the box's own directories and its tools area first (SKEIN-1518, slice 9).
     fn launcher(&self, pane: &str) -> Command {
         let launcher = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/box-session.sh");
-        let mut cmd = Command::new("bash");
-        cmd.arg(&launcher)
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_skein"));
+        cmd.args([skein::fleet::boxstart::VERB, "--launch"])
+            .arg(&launcher)
             .arg(&self.name)
             .arg(self.root())
             .arg(self.dir.join("pid").join(&self.name))
@@ -118,9 +124,9 @@ impl Swap {
             // The walls skein hands every box that is not the workshop box (SKEIN-1518, slice 8),
             // from this fixture's paths; no manifest, as `session_script` passed none here before.
             .env("SKEIN_BOX_WALLS", self.walls())
-            // The skein that makes and checks the box's own directories (SKEIN-1518, slice 9): the
-            // one under test, as `BoxSpec::render` names it for a fixture fleet.
-            .env("SKEIN_BOX_START", env!("CARGO_BIN_EXE_skein"));
+            // The repo's tools area, `<fleet>/.repo-tools/skein-test`, as `fleet::tools_area_id`
+            // names one for a managed store.
+            .env("SKEIN_BOX_TOOLS", TOOLS_ID);
         cmd
     }
 
@@ -535,16 +541,22 @@ fn a_shared_paths_list_left_in_a_store_binds_nothing_into_the_checkout() {
 /// leads to a decoy directory outside the root, standing for another box's home or the fleet's
 /// state, and every decoy must come through untouched.
 ///
-/// Two starts. In the first `home`, `tmp` and `~/.local/state` are swapped and the box must still
-/// start on the directories it was checked with: the pane writes a marker into `$HOME`, `/tmp` and
-/// `~/.local/state`, and they land in the moved-aside originals. In the second `bin` is swapped,
+/// Since SKEIN-1518 slice 9 the check is `skein box-start`'s, which execs the launcher with the
+/// descriptors it opened: the start id is written after that exec, so every swap below happens
+/// after `box-start` checked the directory and before bwrap binds it.
+///
+/// Two starts. In the first `home`, `tmp`, `~/.local/state` and the repo's tools area are swapped
+/// and the box must still start on the directories it was checked with: the pane writes a marker
+/// into `$HOME`, `/tmp`, `~/.local/state` and `~/.repo-tools`, and they land in the moved-aside
+/// originals. In the second `bin` is swapped,
 /// and the shims must land in the moved-aside `bin`. That start need not succeed — the shims' mount
 /// points are under `bin` inside the box's own namespace too, and a box that breaks its own start
 /// is refused nothing it was owed.
 ///
 /// What makes it fail, named before it was written and then done: binding `home` by name again
 /// (`--bind "$home" "$HOME"` in place of `--bind-fd`) mounts the decoy as HOME, so the pane's
-/// marker lands in it; writing the shims into `$root/bin` rather than `$bin_at` puts them in the
+/// marker lands in it; binding the tools area by its path rather than the descriptor `box-start`
+/// handed over puts the tools marker in its decoy; writing the shims into `$root/bin` rather than `$bin_at` puts them in the
 /// bin decoy.
 #[test]
 fn a_directory_swapped_after_it_was_checked_is_not_what_the_box_gets() {
@@ -554,15 +566,22 @@ fn a_directory_swapped_after_it_was_checked_is_not_what_the_box_gets() {
         );
     }
     let pane = "touch \"$HOME/skein-test-was-home\" /tmp/skein-test-was-tmp \
-                \"$HOME/.local/state/skein-test-was-state\"; exec sleep 300";
+                \"$HOME/.local/state/skein-test-was-state\" \"$HOME/.repo-tools/skein-test-was-tools\"; \
+                exec sleep 300";
     for (i, (swaps, must_start, landed)) in [
         (
-            &["home", "tmp", "home.moved/.local/state"][..],
+            &[
+                "home",
+                "tmp",
+                "home.moved/.local/state",
+                "../.repo-tools/skein-test",
+            ][..],
             true,
             &[
                 "home.moved/skein-test-was-home",
                 "tmp.moved/skein-test-was-tmp",
                 "home.moved/.local/state.moved/skein-test-was-state",
+                "../.repo-tools/skein-test.moved/skein-test-was-tools",
             ][..],
         ),
         (

@@ -1,9 +1,8 @@
 // Why a running box has not moved onto a new version yet, in a sentence (SKEIN-1680).
 //
-// A box behind a rollout is restarted onto it only while it is truly idle, and Settings → Update
-// used to say of every such box that it "moves when next idle" and nothing more: a box that was
-// mid-turn, one with a dev server left running, and one that will never move by itself all read
-// the same. `w` is the server's reading of one box, the same one that decides the restart
+// A box behind a rollout is restarted onto it only while it is truly idle, and "moves when next
+// idle" alone would say the same of a box that is mid-turn, one with a dev server left running, and
+// one that will never move by itself. `w` is the server's reading of one box, the same one that decides the restart
 // (`fleet::versions::waiting`): `name`, `why`, and `what` the reason is about.
 //
 // A `why` this page does not know is a server newer than the page: it is said as not known, never

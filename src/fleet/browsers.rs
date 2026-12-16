@@ -238,7 +238,7 @@ pub fn store_dir() -> String {
 /// skein's record of which entries each fill brought in, so a request for a version the fleet
 /// already has is answered without fetching. skein's own, never in a box's reach.
 fn fills_path() -> PathBuf {
-    crate::config::skein_home().join("browsers.json")
+    crate::state::home::browsers(&crate::config::skein_home())
 }
 
 /// `<browser>@<version>`, split, when both halves are the shape of a real one.

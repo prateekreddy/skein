@@ -6,8 +6,7 @@
 //
 // Every field the environment can hold is a switch, and a switch can only be held OFF, because an
 // environment variable may only turn things off (`config::env_holds_off`). The one left is
-// `box_plugin`: AI enrichment, review summaries and the review model went with the old page
-// (SKEIN-1735).
+// `box_plugin`, the only such switch the environment can hold (SKEIN-1735).
 
 export function heldNote(field, held) {
   const name = held && held[field];

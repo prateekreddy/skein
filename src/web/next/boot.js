@@ -95,10 +95,6 @@ function takeReconcilers(list) {
   NX.reconcilers = list;
   renderFleet();
 }
-// The loops kept outside the registry, which do not change while the server runs: asked once.
-async function loadOutside() {
-  try { NX.outside = (await readJson("/api/reconcilers/outside")).outside; renderFleet(); } catch { /* the list is left out */ }
-}
 async function loadReconcilers() {
   try { takeReconcilers((await readJson("/api/reconcilers")).reconcilers); } catch { /* the last list stays up */ }
 }
@@ -264,5 +260,4 @@ document.getElementById("addrepobtn").addEventListener("click", () => openAddRep
 // they move.
 loadRepos();
 loadJobs();
-loadOutside();
 follow();

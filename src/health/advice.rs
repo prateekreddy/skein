@@ -8,29 +8,6 @@
 
 use crate::health::check::{HealthCheck, Level};
 
-/// Every verb the CLI's dispatch answers to (`src/bin/skein.rs`), read the way
-/// `tests/fix_lines.rs` reads them: a quoted lowercase word before a `=>`. Read rather than
-/// listed, so a verb added to the CLI is one this test looks for without anyone adding it here.
-fn cli_verbs() -> Vec<String> {
-    let cli = include_str!("../bin/skein.rs");
-    let mut found: Vec<String> = Vec::new();
-    for line in cli.lines().filter(|l| l.contains("=>")) {
-        let mut rest = line.split("=>").next().unwrap_or("");
-        while let Some(open) = rest.find('"') {
-            let after = &rest[open + 1..];
-            let Some(close) = after.find('"') else { break };
-            let word = &after[..close];
-            if word.len() > 1 && word.chars().all(|c| c.is_ascii_lowercase() || c == '-') {
-                found.push(word.to_string());
-            }
-            rest = &after[close + 1..];
-        }
-    }
-    found.sort();
-    found.dedup();
-    found
-}
-
 /// **No health fault tells the person to run a `skein` command** (SKEIN-1939). There is no
 /// `skein` on the host or in a box's shell: the CLI lives inside the fleet sandbox, where
 /// nobody reading the Inbox, a box's row or a box's agent is. So a fault's fix, and what
@@ -49,12 +26,13 @@ fn no_health_fault_tells_the_person_to_run_a_skein_command() {
     use crate::health::sandbox::{
         cover_health, signals_health, signals_of, starts_health, unfinished_of,
     };
-    let verbs = cli_verbs();
+    // Every verb `skein help` prints, the CLI's own list of what it answers to.
+    let verbs = crate::help::verbs();
     assert!(
         ["restart", "start", "login", "add", "stop", "save", "doctor"]
             .iter()
-            .all(|v| verbs.iter().any(|f| f == v)),
-        "the CLI's dispatch was not read, so this would pass on anything: {verbs:?}"
+            .all(|v| verbs.contains(v)),
+        "`skein help` was read as listing none of these, so this would pass on anything: {verbs:?}"
     );
     let row = |name: &str| crate::board::BoxView {
         name: name.into(),

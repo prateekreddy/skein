@@ -293,7 +293,7 @@ pub fn receive_repo_file(file: &str, from: &PassphraseFrom) -> Result<String, St
     if let Some(why) = crate::config::holds_refusal() {
         return Err(why);
     }
-    let dir = skein_home().join(".skein-unsealed");
+    let dir = crate::state::home::unsealed(&crate::config::skein_home());
     fs::create_dir_all(&dir).map_err(|e| format!("creating {}: {e}", dir.display()))?;
     let plain = dir.join(format!("{}.bundle", std::process::id()));
     let _ = fs::remove_file(&plain);
@@ -386,7 +386,7 @@ mod tests {
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home)
             .set("SKEIN_FLEET_ROOT", dir.join("fleet"));
-        let moves = home.join("moves");
+        let moves = crate::state::home::moves(&home);
         let file = |name: &str| moves.join(name).to_string_lossy().into_owned();
         let moving = |id: &str, to: MoveTo, arrived: bool| Repo {
             id: id.into(),

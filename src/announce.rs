@@ -362,7 +362,7 @@ fn asked_of_you(ask: &Ask) -> String {
 /// It is a *recorded* fact about what skein has already said, in [`crate::stream`]'s sense: nothing
 /// reconciles against it and losing it costs one repeated warning, not a wrong fleet.
 fn said_path() -> PathBuf {
-    crate::config::skein_home().join("disk-announced.json")
+    crate::state::home::disk_announced(&crate::config::skein_home())
 }
 
 /// What skein last said. **An unreadable record reads as "never said"**, and that is the safe
@@ -794,10 +794,8 @@ mod tests {
         let policy = Policy::default();
 
         // Only the LEVEL is read here, never the words, so this stands in for whatever
-        // `disk_health` could not measure rather than quoting one of its sentences. It quoted "no
-        // fleet sandbox is configured" until SKEIN-772 — a sentence SKEIN-756 deleted from the
-        // tree, left alive in a fixture inside `#[cfg(test)]` where nothing can print it, and
-        // carried by `docs/recovery-survey.md` as if it were a message a person could reach.
+        // `disk_health` could not measure rather than quoting one of its sentences: a fixture that
+        // quotes one keeps the sentence alive after the code stops saying it (SKEIN-772).
         let unknown = HealthCheck::unknown("the disk could not be measured");
         let first = announce_disk(&unknown, &policy, demand).expect("a quiet tick cannot fail");
         assert_eq!(first.step, Step::Quiet(Quiet::NotMeasured));

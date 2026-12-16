@@ -1,4 +1,4 @@
-// Settings → Fleet at /next (SKEIN-1729): what this sandbox has, what the next one is made with and
+// Settings → Fleet (SKEIN-1729): what this sandbox has, what the next one is made with and
 // the host line that makes it, and the settings every box shares, which the owner kept (the swap's
 // Q3, 2026-12-11): per-box memory ceilings and applying them to running boxes, the default disk
 // share, the two day counts, the browser store budget, skein in every agent's session, and Claude

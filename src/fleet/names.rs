@@ -62,21 +62,15 @@ pub fn short_name_of<'a>(key: &'a str, repo_id: &str) -> Option<&'a str> {
 const REPO_FLAG: &str = "repo";
 
 // The copy of the same answer in the box's state directory, which outlives a destroy, is
-// `state::boxes::repo_id`, `repo-id`.
-//
-// **A different file name from [`REPO_FLAG`], and that is load-bearing**: [`declared_read`] warns,
-// once per box, about a flag it finds at the OLD path in the state directory, because four
-// security-deciding answers used to live there. This copy is not one of those — it is read only
-// by the cost reader, for boxes that no longer exist — and under the same name, any
-// `declared_read` of the repo flag would report it as an abandoned setting. [`recorded_repo`]
-// reads the declared copy directly today, so the separate name is what keeps that true if it
-// ever goes back through `declared_read`.
+// `state::boxes::repo_id`, `repo-id`: read only by the cost reader, for boxes that no longer
+// exist, and under a different name from [`REPO_FLAG`] so it is never mistaken for one of the
+// security-deciding answers that used to live in that directory.
 
 /// Record the repo a box was made in.
 ///
 /// Twice, for two readers. In [`box_declared`], which is host-only and swept at destroy, so a box
 /// later made under the same key inherits nothing (SKEIN-736) — this is what
-/// [`crate::repos::repo_for_box`] reads. And in [`box_state`], which is read-only inside the box and
+/// [`crate::repos::repo_for_box`] reads. And in [`crate::state::boxes::of_box`], which is read-only inside the box and
 /// survives the destroy, so the cost reader can still say which repo a destroyed box's spend
 /// belonged to. The second is best-effort: a box whose cost cannot be attributed later is a smaller
 /// failure than a box that cannot be made.
@@ -88,7 +82,7 @@ pub fn record_repo(key: &str, repo_id: &str) -> Result<(), String> {
         return Err(format!("unusable box name {key:?}"));
     };
     declared_write(&name, REPO_FLAG, repo_id.as_bytes())?;
-    let state = std::path::PathBuf::from(box_state(&name));
+    let state = crate::state::boxes::of_box(&crate::config::skein_home(), name.as_str());
     if let Err(why) = std::fs::create_dir_all(&state)
         .map_err(|e| e.to_string())
         .and_then(|()| {
@@ -110,11 +104,8 @@ pub fn record_repo(key: &str, repo_id: &str) -> Result<(), String> {
 /// The repo recorded for a live box, or `None` for a box made and never started since before the
 /// record existed.
 ///
-/// Read straight from [`box_declared`], not through [`declared_read`]: that one also looks for the
-/// flag at its pre-split path in [`box_state`] to warn about it, and this flag never lived there.
-/// The difference matters because [`crate::repos::repo_for_box`] asks this first, for every box,
-/// and `box_state` is under the fleet root — a stat nobody needs, and one a test that pinned only
-/// `$SKEIN_HOME` would be refused (`util::fleet_root`).
+/// Read straight from [`box_declared`]; [`crate::repos::repo_for_box`] asks this first, for every
+/// box.
 pub fn recorded_repo(key: &str) -> Option<String> {
     let name = Name::new(key)?;
     std::fs::read_to_string(box_declared(&name).join(REPO_FLAG))
@@ -487,14 +478,18 @@ mod tests {
         env.set("SKEIN_HOME", &home);
         env.set("SKEIN_FLEET_ROOT", &fleet);
         crate::repos::save_repos(&[repo("web", &home)]).unwrap();
-        std::fs::write(home.join("config.json"), r#"{"holds_repos":false}"#).unwrap();
+        std::fs::write(
+            crate::state::home::config(&home),
+            r#"{"holds_repos":false}"#,
+        )
+        .unwrap();
         let said = crate::config::holds_refusal().expect("the switch is off");
         match admit_new_box("web-swift-otter", "web") {
             Err(Refused::Bad(why)) => assert_eq!(why, said),
             other => panic!("a box was admitted with Holds off: {other:?}"),
         }
         assert_eq!(recorded_repo("web-swift-otter"), None);
-        std::fs::write(home.join("config.json"), r#"{"holds_repos":true}"#).unwrap();
+        std::fs::write(crate::state::home::config(&home), r#"{"holds_repos":true}"#).unwrap();
         admit_new_box("web-swift-otter", "web").expect("admitted with Holds on");
     }
 

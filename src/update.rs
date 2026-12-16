@@ -482,11 +482,11 @@ fn ask_github(token: &crate::secret::Secret) -> Result<String, String> {
 /// after the server that wrote it has been replaced, and a person looking for "what did that
 /// update do" wants it in the same place as everything else skein keeps.
 pub fn log_path() -> std::path::PathBuf {
-    skein_home().join("update.log")
+    crate::state::home::update_log(&crate::config::skein_home())
 }
 
 fn done_path() -> std::path::PathBuf {
-    skein_home().join("update.done")
+    crate::state::home::update_done(&crate::config::skein_home())
 }
 
 /// The detached session the run lives in.
@@ -751,7 +751,7 @@ fn launch(sandbox: &str, log: &std::path::Path, done: &std::path::Path) -> Resul
 /// have started another, which lives in the same session name. A press carrying the name of the run
 /// it was offered for can only ever stop that run.
 fn run_path() -> std::path::PathBuf {
-    skein_home().join("update.run")
+    crate::state::home::update_run(&crate::config::skein_home())
 }
 
 /// The run the log belongs to, or empty when none has been started since this was introduced.
@@ -1099,8 +1099,8 @@ mod tests {
     #[test]
     fn the_run_records_how_bootstrap_ended_last_and_swaps_nothing_itself() {
         let dir = crate::testutil::tempdir();
-        let log = dir.join("update.log");
-        let done = dir.join("update.done");
+        let log = crate::state::home::update_log(&dir);
+        let done = crate::state::home::update_done(&dir);
 
         // (what the build does, the status the run should record)
         let rows: [(&str, u32); 4] = [
@@ -1335,7 +1335,11 @@ mod tests {
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &*home);
         env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
-        std::fs::write(home.join("config.json"), r#"{"fleet_sandbox":"example"}"#).unwrap();
+        std::fs::write(
+            crate::state::home::config(&home),
+            r#"{"fleet_sandbox":"example"}"#,
+        )
+        .unwrap();
         let sock_dir = home.join("t");
         std::fs::create_dir_all(&sock_dir).unwrap();
         // The fixture's sessions go where `fleet::detach_named` puts a real run: on the detached
