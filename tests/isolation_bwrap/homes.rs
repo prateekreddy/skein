@@ -6,93 +6,43 @@ use super::*;
 
 // --- The home binds: what one box can decide about another box's PATH (SKEIN-963, SKEIN-968) -----
 
-/// The launcher's `$HOME`-relative path list the binds are built from, lifted as written. The seed
-/// list is skein's own now (`fleet::boxstart::SEED_PATHS`), and no bind reads it.
+/// The start of a box's mount list, as `skein box-start --bwrap` builds it
+/// (`skein::fleet::binds::own_binds`, SKEIN-1518 slice 9 step 4): the home and the `~/.local`
+/// overlay, the state, the npm prefix, the project history and `/var/tmp`. The production function,
+/// not a copy, so a change to it is a change to what these tests run: the whole point of this file
+/// is that skein's own idea of its argv is not the authority on what those mounts mean.
 ///
-/// `overlay_paths` — exactly one assignment at column 0,
-/// and it **refuses to run** rather than returning a short list: a landmark that moved and a
-/// launcher that stopped classifying a path are indistinguishable by a missing line alone.
-fn path_lists_block() -> String {
+/// **And nothing after it binds either path again.** The launcher goes on adding to the list for
+/// another eight hundred lines, and bwrap applies mounts in order, so a later `binds+=` naming the
+/// npm prefix or `$HOME/.local` would win over this one while every assertion built on it went on
+/// passing. Caught, not assumed: this was written because a rehearsal that added
+/// `binds+=(--bind /usr/local/share/npm-global …)` to the launcher left all three of these tests
+/// green. So the harness refuses rather than testing a mount list a box does not get.
+fn own_binds(
+    own: &skein::fleet::binds::Own,
+    can_overlay: &dyn Fn(&str) -> bool,
+) -> (Vec<String>, String) {
     let src = fs::read_to_string(script("box-session.sh")).unwrap();
-    let lines: Vec<&str> = src.lines().collect();
-    let want = "overlay_paths=(";
-    let found: Vec<&str> = lines
-        .iter()
-        .filter(|l| l.starts_with(want))
-        .copied()
-        .collect();
-    assert_eq!(
-        found.len(),
-        1,
-        "box-session.sh has {} assignments beginning `{want}` at column 0 and this harness \
-         needs exactly one: none means the launcher no longer classifies those paths here, \
-         and two would make the second silently win. Found: {found:?}",
-        found.len()
-    );
-    found[0].to_string()
-}
-
-/// The launcher's `$HOME` bind construction, lifted out of the script it lives in.
-///
-/// From `binds=(--bind-fd "${home_at##*/}" "$HOME")` — the first thing in the box's mount list — down to the
-/// read-only bind of the npm prefix, which is the last of the binds decided from the path lists
-/// above. Everything after it needs `$state` and `$root`, which belong to other tests.
-///
-/// Read rather than copied, so a change to the launcher is a change to what these tests run: the
-/// whole point of this file is that skein's own idea of its argv is not the authority on what
-/// those mounts mean.
-fn home_binds_block() -> String {
-    let src = fs::read_to_string(script("box-session.sh")).unwrap();
-    let lines: Vec<&str> = src.lines().collect();
-    let from = lines
-        .iter()
-        .position(|l| *l == r#"binds=(--bind-fd "${home_at##*/}" "$HOME")"#)
-        .expect("the launcher's `$HOME` bind construction moved");
-    let to = lines[from..]
-        .iter()
-        .position(|l| l.contains("--ro-bind /usr/local/share/npm-global"))
-        .map(|i| from + i)
-        .expect(
-            "box-session.sh no longer read-only-binds /usr/local/share/npm-global, which is the \
-             npm prefix `box_path` puts second on every box's PATH (SKEIN-968)",
-        );
-    let block = lines[from..=to].join("\n");
-    for landmark in [
-        r#"for rel in "${overlay_paths[@]}"; do"#,
-        "--tmp-overlay",
-        r#"binds+=(--bind-fd "${state_at##*/}" "$HOME/.local/state")"#,
-    ] {
-        assert!(
-            block.contains(landmark),
-            "the lifted bind block no longer holds `{landmark}`, so this harness is running \
-             something other than the thing that decides what a box shares"
-        );
-    }
-    // **A range lift can only see what is inside the range**, and the launcher goes on adding to
-    // `binds` for another eight hundred lines. A second `binds+=` naming either of these two paths,
-    // anywhere after this block, would win over what is in it — bwrap applies mounts in order —
-    // and every assertion built on this lift would go on passing while a box got the path back
-    // read-write. Caught, not assumed: this was written because a rehearsal that added
-    // `binds+=(--bind /usr/local/share/npm-global …)` one line below the block left all three of
-    // these tests green.
-    //
-    // So the harness refuses rather than testing a mount list the launcher does not have. It is a
-    // check on the LIFT, not on the subject: what the mounts mean is still decided by running them.
-    for path in ["/usr/local/share/npm-global", "$HOME/.local"] {
-        let outside: Vec<&str> = lines
-            .iter()
-            .enumerate()
-            .filter(|(i, l)| (*i < from || *i > to) && l.contains("binds+=(") && l.contains(path))
-            .map(|(_, l)| l.trim())
+    for path in [skein::fleet::binds::NPM_PREFIX, "$HOME/.local"] {
+        let later: Vec<&str> = src
+            .lines()
+            .filter(|l| l.contains("binds+=(") && l.contains(path))
+            .map(str::trim)
             .collect();
         assert!(
-            outside.is_empty(),
-            "box-session.sh binds {path} into a box from outside the block this harness lifts, so \
-             what it runs is not the mount list a box gets — bwrap applies these in order and a \
-             later bind wins. Move it inside the block or widen the lift. Found: {outside:?}"
+            later.is_empty(),
+            "box-session.sh binds {path} into a box after the start of the list built in Rust, so \
+             what this runs is not the mount list a box gets: bwrap applies these in order and a \
+             later bind wins. Found: {later:?}"
         );
     }
-    block
+    let mut said = String::new();
+    let words = skein::fleet::binds::own_binds(own, can_overlay, &mut |line| {
+        said.push_str(line);
+        said.push('\n');
+    })
+    .unwrap_or_else(|why| panic!("the box did not start: {why}"));
+    (words, said)
 }
 
 /// A sandbox home with a shared toolchain in it, and two boxes that get their own homes over it.
@@ -132,39 +82,76 @@ impl Homes {
     /// Start one box over this sandbox home and run `probe` inside it, with `$HOME` bound to
     /// `box`'s own private home exactly as the launcher does it.
     ///
-    /// `rewrite` is applied to the lifted bind block before it runs — the seam the
+    /// `rewrite` is applied to the start of the mount list before it runs — the seam the
     /// presence-before-absence halves use, and nothing else.
-    fn inside(&self, box_name: &str, probe: &str, rewrite: &dyn Fn(String) -> String) -> String {
+    fn inside(
+        &self,
+        box_name: &str,
+        probe: &str,
+        rewrite: &dyn Fn(Vec<String>) -> Vec<String>,
+    ) -> String {
         self.start(box_name, probe, rewrite).stdout
     }
 
-    /// [`Homes::inside`], also returning what the launcher said — which is how a test learns which
-    /// of the launcher's two `~/.local` branches this host took, from the sentence a person
-    /// starting a box here would read.
-    fn start(&self, box_name: &str, probe: &str, rewrite: &dyn Fn(String) -> String) -> Launched {
-        // `box=` because the launcher names the box in the sentence it prints when this bwrap
-        // cannot make an overlay, and `set -u` is on in the lifted block exactly as it is in
-        // production. A harness that left it undefined would fail every box start on that path and
-        // report the subject as broken.
+    /// [`Homes::inside`], also returning what the start said — which is how a test learns which
+    /// of the two `~/.local` branches this host took, from the sentence a person starting a box
+    /// here would read.
+    fn start(
+        &self,
+        box_name: &str,
+        probe: &str,
+        rewrite: &dyn Fn(Vec<String>) -> Vec<String>,
+    ) -> Launched {
+        self.start_probed(
+            box_name,
+            probe,
+            rewrite,
+            &skein::fleet::binds::overlay_probe,
+        )
+    }
+
+    /// [`Homes::start`] with the overlay probe's answer given rather than asked.
+    fn start_probed(
+        &self,
+        box_name: &str,
+        probe: &str,
+        rewrite: &dyn Fn(Vec<String>) -> Vec<String>,
+        can_overlay: &dyn Fn(&str) -> bool,
+    ) -> Launched {
+        let box_home = self.dir.join(box_name);
+        fs::create_dir_all(box_home.join(".local/state")).unwrap();
+        let state = self.dir.join(format!("{box_name}-state"));
+        let (home, root, state_s) = (
+            self.shared.to_string_lossy().into_owned(),
+            self.dir.to_string_lossy().into_owned(),
+            state.to_string_lossy().into_owned(),
+        );
+        // The descriptors are the runner's own, opened before bwrap, as `skein box-start` holds
+        // them; the root is under `/var/tmp`, so the box keeps the sandbox's.
+        let own = skein::fleet::binds::Own {
+            box_name,
+            home: &home,
+            root: &root,
+            state: &state_s,
+            home_fd: 7,
+            state_fd: 8,
+            vartmp_fd: None,
+        };
+        let (words, said) = own_binds(&own, can_overlay);
+        let words: Vec<String> = rewrite(words)
+            .iter()
+            .map(|w| skein::util::sh_quote(w))
+            .collect();
         let runner = format!(
             "set -uo pipefail\n\
              export HOME={home}\n\
-             home={boxhome}\n\
-             box={boxname}\n\
-             root=\"$home\"\n\
-             {helpers}\n\
-             mkdir -p \"$home/.local/state\"\n\
-             pin_dir home_at \"$home\"\n\
-             pin_dir state_at \"$home/.local/state\"\n\
-             {lists}\n\
-             {block}\n\
-             exec bwrap --dev-bind / / \"${{binds[@]}}\" -- /bin/sh -c {probe} skein-probe\n",
-            home = skein::util::sh_quote(self.shared.to_string_lossy().as_ref()),
-            boxhome = skein::util::sh_quote(self.dir.join(box_name).to_string_lossy().as_ref()),
-            boxname = skein::util::sh_quote(box_name),
-            helpers = launcher_helpers(),
-            lists = path_lists_block(),
-            block = rewrite(home_binds_block()),
+             exec 7<{boxhome} 8<{boxstate}\n\
+             exec bwrap --dev-bind / / {words} -- /bin/sh -c {probe} skein-probe\n",
+            home = skein::util::sh_quote(&home),
+            boxhome = skein::util::sh_quote(box_home.to_string_lossy().as_ref()),
+            boxstate =
+                skein::util::sh_quote(box_home.join(".local/state").to_string_lossy().as_ref()),
+            words = words.join(" "),
             probe = skein::util::sh_quote(probe),
         );
         let out = box_runner("bash")
@@ -172,7 +159,7 @@ impl Homes {
             .arg(&runner)
             .output()
             .expect("bash");
-        let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+        let stderr = format!("{said}{}", String::from_utf8_lossy(&out.stderr));
         assert!(
             out.status.success(),
             "the box did not start: {stderr}\n--- script ---\n{runner}"
@@ -198,24 +185,27 @@ impl Launched {
     }
 }
 
-/// The bind block with the sandbox's `~/.cargo`, `~/.rustup` and `~/.npm` bound read-write into the
+/// The start of the mount list with the sandbox's `~/.cargo`, `~/.rustup` and `~/.npm` bound read-write into the
 /// box again, exactly as the `share_paths` loop did before SKEIN-1350: each one the sandbox has,
 /// right after the box's private home. The presence half of
 /// [`the_sandboxs_cargo_and_npm_reach_no_box`].
-fn caches_shared_again(block: String) -> String {
-    let home = r#"binds=(--bind-fd "${home_at##*/}" "$HOME")"#;
-    assert!(
-        block.contains(home),
-        "the box's private home bind moved, so the old share cannot be put back after it"
+fn caches_shared_again(words: Vec<String>) -> Vec<String> {
+    assert_eq!(
+        words.first().map(String::as_str),
+        Some("--bind-fd"),
+        "the box's private home is no longer the first bind, so the old share cannot be put back \
+         after it"
     );
-    block.replacen(
-        home,
-        &format!(
-            "{home}\nfor rel in .cargo .rustup .npm; do\n  [ -e \"$HOME/$rel\" ] && \
-             binds+=(--bind \"$HOME/$rel\" \"$HOME/$rel\")\ndone"
-        ),
-        1,
-    )
+    let home = words[2].clone();
+    let mut out = words[..3].to_vec();
+    for rel in [".cargo", ".rustup", ".npm"] {
+        let p = format!("{home}/{rel}");
+        if Path::new(&p).exists() {
+            out.extend(["--bind".to_string(), p.clone(), p]);
+        }
+    }
+    out.extend_from_slice(&words[3..]);
+    out
 }
 
 /// **A sandbox home with `~/.cargo`, `~/.rustup` and `~/.npm` reaches no box read-write**
@@ -297,26 +287,47 @@ fn the_sandboxs_cargo_and_npm_reach_no_box() {
     }
 }
 
-/// The bind block with the overlay turned back into the plain read-write share it used to be.
+/// The start of the mount list with the overlay turned back into the plain read-write share it used to be.
 ///
-/// **Derived from the real block rather than written out**, for the reason
+/// **Derived from the real list rather than written out**, for the reason
 /// `a_planted_nsenter_is_not_what_a_crossing_runs` gives: if the fix is ever removed, this
 /// substitution finds nothing to do, the two halves become the same command, and it is the
 /// ABSENCE assertion that fires — naming the binary one box planted in another — rather than a
 /// harness complaining that a shape it expected is missing.
-/// **Both branches**, because the launcher has two: the overlay when this bwrap can make one, and a
+/// **Both branches**, because there are two: the overlay when this bwrap can make one, and a
 /// read-only bind when it cannot. Substituting only the first left the `else` in place, so the
 /// "before" half ran a READ-ONLY share and reported that the first box could not plant at all —
 /// green, for a reason with nothing to do with the fix. Caught by that assertion, which is what it
 /// is for.
-fn shared_read_write_again(block: String) -> String {
-    let plain = r#"binds+=(--bind "$HOME/$rel" "$HOME/$rel")"#;
-    block
-        .replace(
-            r#"binds+=(--overlay-src "$HOME/$rel" --tmp-overlay "$HOME/$rel")"#,
-            plain,
-        )
-        .replace(r#"binds+=(--ro-bind "$HOME/$rel" "$HOME/$rel")"#, plain)
+fn shared_read_write_again(words: Vec<String>) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < words.len() {
+        let local = words.get(i + 1).is_some_and(|w| w.ends_with("/.local"));
+        match words[i].as_str() {
+            "--overlay-src" if local => {
+                out.extend([
+                    "--bind".to_string(),
+                    words[i + 1].clone(),
+                    words[i + 1].clone(),
+                ]);
+                i += 4;
+            }
+            "--ro-bind" if local => {
+                out.extend([
+                    "--bind".to_string(),
+                    words[i + 1].clone(),
+                    words[i + 1].clone(),
+                ]);
+                i += 3;
+            }
+            _ => {
+                out.push(words[i].clone());
+                i += 1;
+            }
+        }
+    }
+    out
 }
 
 /// **A binary one box writes onto another box's PATH is not what that box runs** (SKEIN-963).
@@ -558,13 +569,12 @@ fn the_npm_prefix_a_box_runs_the_agent_from_is_read_only_inside_it() {
         "printf 'prefix %s\\n' \"$([ -w {PREFIX} ] && echo writable || echo read-only)\"\n"
     );
 
-    let uncovered = f.inside("box-a", &probe, &|b| {
-        b.lines()
-            .filter(|l| !l.contains("--ro-bind /usr/local/share/npm-global"))
-            .collect::<Vec<&str>>()
-            .join("\n")
-            // The `&&` continuation the removed line completed would otherwise dangle.
-            .replace("[ -d /usr/local/share/npm-global ] \\", ":")
+    let uncovered = f.inside("box-a", &probe, &|words| {
+        let at = words
+            .windows(2)
+            .position(|w| w[0] == "--ro-bind" && w[1] == PREFIX)
+            .expect("the start of the list no longer binds the npm prefix read-only");
+        [&words[..at], &words[at + 3..]].concat()
     });
     assert_eq!(
         answer(&uncovered, "prefix"),
@@ -606,8 +616,8 @@ fn the_npm_prefix_a_box_runs_the_agent_from_is_read_only_inside_it() {
 /// right after the sentence promising a read-only `~/.local`; this test missed it for as long as
 /// its fixture made that directory for it.
 ///
-/// The forced-fallback rewrite is derived: it replaces the probe's own command with `false`. Delete
-/// the probe and the substitution finds nothing, the real overlay runs, and it is the READ-ONLY
+/// The fallback is forced by giving `own_binds` a probe that answers no, which is the one input
+/// the sandbox decides. Ignore the probe and the real overlay runs, and it is the READ-ONLY
 /// assertion that fires rather than a harness complaining about a shape it expected.
 #[test]
 fn a_bwrap_with_no_overlay_falls_back_to_read_only_rather_than_to_empty_or_to_shared() {
@@ -619,12 +629,7 @@ fn a_bwrap_with_no_overlay_falls_back_to_read_only_rather_than_to_empty_or_to_sh
     // The sandbox as a fresh fleet has it and `fleet_launch` builds it: a `~/.local` with no
     // `state` in it, which is the case the fallback could not start (SKEIN-1216).
     fs::remove_dir_all(f.shared.join(".local/state")).unwrap();
-    let no_overlay = |b: String| {
-        b.replace(
-            r#"if bwrap --dev-bind / / --overlay-src "$HOME/$rel" --tmp-overlay "$HOME/$rel" -- /bin/true >/dev/null 2>&1; then"#,
-            "if false; then",
-        )
-    };
+
     let probe = format!(
         "printf 'ran %s\\n' \"$(\"$HOME/.local/bin/{SHARED_BIN}\" 2>/dev/null || echo none)\"\n\
          printf 'wrote %s\\n' \"$(echo x > \"$HOME/.local/bin/{SHARED_BIN}\" 2>/dev/null \
@@ -632,7 +637,7 @@ fn a_bwrap_with_no_overlay_falls_back_to_read_only_rather_than_to_empty_or_to_sh
          printf 'state %s\\n' \"$(echo mine > \"$HOME/.local/state/skein-test-stamp\" 2>/dev/null \
            && echo wrote || echo no)\"\n"
     );
-    let seen = f.inside("box-a", &probe, &no_overlay);
+    let seen = f.start_probed("box-a", &probe, &|w| w, &|_| false).stdout;
     assert_eq!(
         answer(&seen, "ran"),
         "shared",

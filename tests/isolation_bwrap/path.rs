@@ -368,7 +368,8 @@ fn launcher_fixed_path() -> String {
     value.to_string()
 }
 
-/// The launcher's final `exec bwrap` — the whole of it, to end of file.
+/// The launcher's final exec — of `skein box-start --bwrap`, which execs bwrap with the start of the
+/// mount list in front of the launcher's — the whole of it, to end of file.
 ///
 /// This is the one block in `box-session.sh` that *starts a box*: the namespace, the shell
 /// inside it, the tmux server that anchors it, and the pane the agent runs in. Lifted rather than
@@ -378,8 +379,8 @@ fn session_block() -> String {
     let lines: Vec<&str> = src.lines().collect();
     let from = lines
         .iter()
-        .position(|l| *l == "exec bwrap \\")
-        .expect("the launcher's final `exec bwrap` moved");
+        .position(|l| l.starts_with(r#"exec "$skein_exec" box-start --bwrap"#))
+        .expect("the launcher's final exec of `skein box-start --bwrap` moved");
     let block = lines[from..].join("\n");
     for landmark in [
         "bash --noprofile --norc -c",
@@ -542,9 +543,10 @@ impl Started {
              mv /tmp/session-path.part /tmp/session-path.report\n\
              exec sleep 20\n"
         );
+        // The box's own home comes from `home_at`, through `skein box-start --bwrap`, as a real
+        // start binds it; only the decoys are this runner's.
         let mut binds = format!(
-            "--bind {} \"$HOME\" --bind {} /usr/local/sbin",
-            skein::util::sh_quote(self.box_home.to_string_lossy().as_ref()),
+            "--bind {} /usr/local/sbin",
             skein::util::sh_quote(self.substrate_decoy.to_string_lossy().as_ref()),
         );
         if with_profile {
@@ -560,6 +562,10 @@ impl Started {
              {paths}\n\
              tmp={tmp}\n\
              exec {{tmp_fd}}<\"$tmp/.\"; tmp_at=\"/proc/$$/fd/$tmp_fd\"; bin_at=''; claude_at=''\n\
+             box=skein-test-sesspath root={root} state={state} skein_exec={skein}\n\
+             mkdir -p \"$state\"\n\
+             exec {{home_fd}}<{box_home}/.; home_at=\"/proc/$$/fd/$home_fd\"\n\
+             exec {{state_fd}}<\"$state/.\"; state_at=\"/proc/$$/fd/$state_fd\"; vartmp_at=''\n\
              tree={tree}\n\
              sock={sock}\n\
              pidfile={pidfile}\n\
@@ -576,6 +582,10 @@ impl Started {
                 skein::util::sh_quote(self.dir.join("fleet-root").to_string_lossy().as_ref()),
             paths = launcher_path_statements(),
             tmp = skein::util::sh_quote(root.join("tmp").to_string_lossy().as_ref()),
+            root = skein::util::sh_quote(root.to_string_lossy().as_ref()),
+            state = skein::util::sh_quote(self.dir.join("box-state").to_string_lossy().as_ref()),
+            skein = skein::util::sh_quote(env!("CARGO_BIN_EXE_skein")),
+            box_home = skein::util::sh_quote(self.box_home.to_string_lossy().as_ref()),
             tree = skein::util::sh_quote(root.join("tree").to_string_lossy().as_ref()),
             sock = skein::util::sh_quote(root.join("session.sock").to_string_lossy().as_ref()),
             pidfile = skein::util::sh_quote(root.join("session.pid").to_string_lossy().as_ref()),

@@ -23,6 +23,8 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
+use super::binds;
+
 /// The verb a start runs: `skein box-start --launch <launcher> <the launcher's arguments>` ([`run`]).
 pub const VERB: &str = "box-start";
 
@@ -1032,6 +1034,101 @@ fn refuse_launch(box_name: &str, paths: &[&str], home: &Path) -> Option<(i32, St
     None
 }
 
+/// [`run`], over the arguments as the OS gave them: one that is not UTF-8 is refused with a
+/// sentence, because every one of them is a box name, a path bwrap is given, or a word of its
+/// argument list, and those are `String`s from here on.
+pub fn run_os(args: &[std::ffi::OsString]) -> ! {
+    let mut words = Vec::with_capacity(args.len());
+    for a in args {
+        match a.to_str() {
+            Some(w) => words.push(w.to_string()),
+            None => {
+                eprintln!(
+                    "skein: {VERB} was given {}, which is not UTF-8, so the box does not start: \
+                     a box's name, paths and mounts must be text",
+                    a.to_string_lossy()
+                );
+                std::process::exit(2)
+            }
+        }
+    }
+    run(&words)
+}
+
+/// `skein box-start --bwrap <box> <root> <state> <tmp-fd> <home-fd> <state-fd> <vartmp-fd> <rest…>`,
+/// as the launcher runs it last (SKEIN-1518, slice 9 step 4): bwrap exec'd with the start of the
+/// mount list built here ([`binds::own_binds`]) and the rest, `rest`, as the launcher built it —
+/// its binds, `--`, and the session. The descriptors are the ones [`run`] held and the launcher
+/// kept; `<vartmp-fd>` is empty when none was held.
+///
+/// The same process throughout, so the descriptors are still open and the pid skein started is
+/// bwrap's. Nothing is written to stdout, which is the channel the anchor comes back on.
+fn exec_bwrap(args: &[String]) -> ! {
+    let fail = |code: i32, why: &str| -> ! {
+        eprintln!("{why}");
+        std::process::exit(code)
+    };
+    let [box_name, root, state, tmp_fd, home_fd, state_fd, vartmp_fd, rest @ ..] = args else {
+        fail(
+            2,
+            &format!(
+                "skein: {VERB} --bwrap takes a box, its root and state, the descriptors of its \
+                 /tmp, home, state and /var/tmp, and the rest of bwrap's arguments"
+            ),
+        );
+    };
+    let held = |what: &str, n: &str| -> i32 {
+        match n.parse::<i32>() {
+            Ok(fd) if Path::new(&format!("/proc/self/fd/{fd}")).is_dir() => fd,
+            _ => fail(
+                1,
+                &format!(
+                    "skein: {box_name} cannot start: its {what} was not held by skein box-start \
+                     (descriptor {n:?})"
+                ),
+            ),
+        }
+    };
+    let tmp = held("/tmp", tmp_fd);
+    let home = std::env::var("HOME").unwrap_or_else(|_| {
+        fail(
+            1,
+            &format!("skein: {box_name} cannot start: there is no HOME, or it is not text"),
+        )
+    });
+    let own = binds::Own {
+        box_name,
+        home: &home,
+        root,
+        state,
+        home_fd: held("home", home_fd),
+        state_fd: held("state", state_fd),
+        vartmp_fd: (!vartmp_fd.is_empty()).then(|| held("/var/tmp", vartmp_fd)),
+    };
+    let mut tell = |line: &str| eprintln!("{line}");
+    let words = match binds::own_binds(&own, &binds::overlay_probe, &mut tell) {
+        Ok(w) => w,
+        Err(why) => fail(1, &why),
+    };
+    use std::os::unix::process::CommandExt;
+    let err = std::process::Command::new("bwrap")
+        .args([
+            "--dev-bind",
+            "/",
+            "/",
+            "--bind-fd",
+            &tmp.to_string(),
+            "/tmp",
+        ])
+        .args(&words)
+        .args(rest)
+        .exec();
+    fail(
+        127,
+        &format!("skein: {box_name} cannot start: bwrap did not run ({err})"),
+    )
+}
+
 /// `skein box-start --launch <launcher> <box> <root> <pidfile> <session> <state> <limits> <cmd…>`,
 /// as `BoxSpec::render` runs it (SKEIN-1518, slice 9 steps 1 and 2).
 ///
@@ -1051,6 +1148,9 @@ pub fn run(args: &[String]) -> ! {
         eprintln!("{why}");
         std::process::exit(code)
     };
+    if args.first().map(String::as_str) == Some("--bwrap") {
+        exec_bwrap(&args[1..]);
+    }
     let [flag, launcher, box_name, root, pidfile, _session, state, _limits, cmd @ ..] = args else {
         fail(
             2,
@@ -1123,6 +1223,12 @@ pub fn run(args: &[String]) -> ! {
     let err = std::process::Command::new(launcher)
         .args(&args[2..])
         .env("SKEIN_BOX_HELD", hand_over(&held))
+        // What the launcher runs last, to exec bwrap with the start of the list built here: this
+        // binary, as the kernel names it, so it is the one that held the descriptors.
+        .env(
+            "SKEIN_BOX_EXEC",
+            std::env::current_exe().unwrap_or_default(),
+        )
         .exec();
     fail(
         1,
