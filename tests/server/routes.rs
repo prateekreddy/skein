@@ -206,21 +206,21 @@ fn server_serves_ui_vendor_and_guards_routes() {
     // ---- creating a box is something a surface that is not a terminal can ask for ----
     // Before the route, creation was `?launch=` on the terminal WebSocket, so porting the REST API
     // alone would have lost it. Since short box names (SKEIN-1584) the route admits the box first:
-    // `thing-a` belongs to no registered repo, so it is refused there, before any act starts, and
+    // `thing` is no registered repo, so `thing-a` is refused there, before any act starts, and
     // the refusal names what to do. That an act's outcome stays readable after its stream closes
     // is `act`'s own tests (`what_it_said_is_all_there_the_moment_it_says_it_ended`).
     let (st, body) = http_post(
         &addr,
         "/api/boxes/thing-a/create",
         "Content-Type: application/json\r\n",
-        br#"{"branch":"feat/x"}"#,
+        br#"{"repo":"thing","branch":"feat/x"}"#,
     );
     assert_eq!(
         st, 400,
         "a box of no registered repo is refused up front: {body}"
     );
     assert!(
-        body.contains("belongs to no registered repo") && body.contains("Add a repo"),
+        body.contains("no registered repo") && body.contains("the rail lists"),
         "the refusal says why and what to do: {body}"
     );
     let (st, _) = http_get(&addr, "/api/acts/create-thing-a");
@@ -361,16 +361,38 @@ fn a_stalled_fleet_read_does_not_hold_up_other_requests() {
     // Made after the server is serving, so its start is not the read that stalls.
     let queue = home.to_path_buf().join("jobs/queue.json");
     std::fs::create_dir_all(queue.parent().unwrap()).unwrap();
-    let _ = std::fs::remove_file(&queue);
-    let c = std::ffi::CString::new(queue.as_os_str().as_encoded_bytes()).unwrap();
-    // SAFETY: a NUL-terminated path this function owns, for the length of the call.
-    assert_eq!(
-        unsafe { libc::mkfifo(c.as_ptr(), 0o600) },
-        0,
-        "a FIFO at {}: {}",
-        queue.display(),
-        std::io::Error::last_os_error()
-    );
+    let is_fifo = |path: &std::path::Path| {
+        use std::os::unix::fs::FileTypeExt;
+        std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_fifo())
+    };
+    // **The jobs tick writes this file too** (`jobs::watch_jobs`, every `jobs::LOOK_EVERY`): it
+    // reads the queue, then puts the new one in its place by a rename. Its first look runs as the
+    // server starts serving, so one that read before the FIFO was made renamed a plain file over it
+    // after, and the snapshot below read that and answered at once: 3 runs in 20 on CI
+    // (SKEIN-1969). A look that starts once the FIFO is there parks on it like the snapshot, and
+    // writes nothing until this test lets it go. So the FIFO is made, and made again, until it has
+    // outlasted a whole tick: by then a look that read before it has written, and every later one
+    // is parked.
+    let mut made = 0;
+    while !(made > 0 && is_fifo(&queue)) {
+        assert!(
+            made < 4,
+            "the jobs queue was replaced under the FIFO {made} times running, so something other \
+             than one in-flight jobs tick keeps writing it, and the snapshot cannot be stalled on it"
+        );
+        let _ = std::fs::remove_file(&queue);
+        let c = std::ffi::CString::new(queue.as_os_str().as_encoded_bytes()).unwrap();
+        // SAFETY: a NUL-terminated path this function owns, for the length of the call.
+        assert_eq!(
+            unsafe { libc::mkfifo(c.as_ptr(), 0o600) },
+            0,
+            "a FIFO at {}: {}",
+            queue.display(),
+            std::io::Error::last_os_error()
+        );
+        made += 1;
+        std::thread::sleep(skein::jobs::LOOK_EVERY + Duration::from_millis(500));
+    }
     // Lets every read parked on the FIFO go however this test ends, a failed assertion included:
     // opened read-write, which never waits, it is the writer they wait for, and the path is gone
     // before it closes, so no read after it can park again.

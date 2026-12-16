@@ -79,6 +79,8 @@ HOME_USERS = {
     "src/bin/skein-server/reconcilers.rs": (1, "the machine look, which is given the home"),
     "src/bin/skein-server/pairing.rs": (8, "pairing is given the home; its paths are "
                                            "`state::home::machine`"),
+    "src/bin/skein-server/reconcilers.rs": (1, "the paired-machine look is a reconciler given the "
+                                               "home; its paths are `state::home::machine`"),
     "src/bin/skein-server/remotejob.rs": (4, "a remote job is given the home; its paths are "
                                              "`state::home::machine`"),
     "src/bin/skein-server/repomove.rs": (2, "the peer a repo moves to is read from the home"),

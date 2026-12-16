@@ -212,24 +212,24 @@ line = "skein::util::box_name_refusal(&name),"
 window = "StatusCode::BAD_REQUEST,\u000bskein::util::box_name_refusal(&name),\u000b)"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/boxes.rs:126"]
+["src/bin/skein-server/boxes.rs:124"]
 line = "// is a conflict rather than a bad request, and the message says which act to watch."
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/boxes.rs:128"]
+["src/bin/skein-server/boxes.rs:126"]
 line = "StatusCode::CONFLICT,"
 window = "Err(why) => (\u000bStatusCode::CONFLICT,\u000bJson(serde_json::json!({ \"error\": why })),"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/boxes.rs:236"]
+["src/bin/skein-server/boxes.rs:234"]
 line = "Err(e) => ("
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/boxes.rs:252"]
+["src/bin/skein-server/boxes.rs:250"]
 line = "\"error\": \"no such act — it may have finished longer ago than the warden keeps them\""
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/boxes.rs:269"]
+["src/bin/skein-server/boxes.rs:267"]
 line = "return refuse_origin(ws, &headers);"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1196,7 +1196,7 @@ cited_by = ["docs/recovery-survey.md"]
 line = "return Err(format!(\"unusable repo id {repo_id:?}\"));"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/names.rs:170"]
+["src/fleet/names.rs:169"]
 line = "return Err(Refused::Bad(format!(\"{key:?} is not a usable box name\")));"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1615,11 +1615,11 @@ cited_by = ["docs/designs/jobs-on-another-machine.md"]
 line = "pub fn view_path(state: &Path) -> PathBuf {"
 cited_by = ["docs/designs/jobs-on-another-machine.md"]
 
-["src/jobs.rs:1271"]
+["src/jobs.rs:1264"]
 line = "pub fn schedule("
 cited_by = ["docs/designs/jobs-on-another-machine.md"]
 
-["src/jobs.rs:2507"]
+["src/jobs.rs:2500"]
 line = "pub fn stop_from_cockpit(box_name: &str, id: &str) -> Result<bool, String> {"
 cited_by = ["docs/designs/move-a-repo.md"]
 
@@ -2044,10 +2044,6 @@ cited_by = ["docs/recovery-survey.md"]
 line = "pub fn schema_of(home: &Path) -> Option<u32> {"
 cited_by = ["docs/architecture.md"]
 
-["src/volume.rs:201"]
-line = "if let Some(target) = moved_to() {"
-cited_by = ["docs/recovery-survey.md"]
-
 ["src/volume.rs:202"]
 line = "return Err(format!("
 window = "if let Some(target) = moved_to() {\u000breturn Err(format!(\u000b\"this installation was moved to {target}, and $SKEIN_HOME still points at {}.\\n\\"
@@ -2060,6 +2056,10 @@ cited_by = ["docs/recovery-survey.md"]
 
 ["src/volume.rs:227"]
 line = "Some(found) if found > newest => Err(format!("
+cited_by = ["docs/recovery-survey.md"]
+
+["src/volume.rs:201"]
+line = "if let Some(target) = moved_to() {"
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/volume.rs:235"]
@@ -2240,15 +2240,15 @@ cited_by = ["docs/recovery-survey.md"]
 line = "try { d = await boxAsk(`/api/boxes/${encodeURIComponent(name)}/files?scope=box&path=${encodeURIComponent(dir)}`); }"
 cited_by = ["docs/recovery-survey.md"]
 
-["tests/common/mod.rs:1119"]
+["tests/common/mod.rs:1125"]
 line = "pub fn env_pins() -> EnvPins {"
 cited_by = ["docs/env-lock.toml"]
 
-["tests/common/mod.rs:1159"]
+["tests/common/mod.rs:1165"]
 line = "/// Set `name` to `value`, or remove it when there is no value."
 cited_by = ["docs/env-lock.toml"]
 
-["tests/common/mod.rs:1173"]
+["tests/common/mod.rs:1179"]
 line = "fn put(name: &std::ffi::OsStr, value: Option<&std::ffi::OsStr>) {"
 cited_by = ["docs/env-lock.toml"]
 
