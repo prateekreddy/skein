@@ -1099,7 +1099,7 @@ mod tests {
     /// **A move ends when its command does**, not when the last process holding its error stream
     /// lets go (SKEIN-1806): a command that left something running with its pipes, as a stop or a
     /// git it ran can, does not hold Cancel up. Broken by: reading the error stream to its end
-    /// before waiting for the command, as the first version did, which waits out the `sleep`.
+    /// before waiting for the command, which waits out the `sleep`.
     #[test]
     fn a_move_ends_when_its_command_does() {
         let id = "ends-with-its-command";

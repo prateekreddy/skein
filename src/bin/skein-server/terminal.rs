@@ -122,9 +122,9 @@ async fn terminal_session(
             return;
         }
         // What the relaunch says on the way up comes back rather than being printed: printed, it
-        // went to this server's own stderr, which nobody reads, so a box relaunched here as the
-        // developer box or UNCOVERED said so to no one (SKEIN-862), and neither did "had no live
-        // session, so it was restarted" or the provisioning line (SKEIN-1837). Written into this
+        // would go to this server's own stderr, which nobody reads, so a box relaunched here as the
+        // developer box or UNCOVERED would say so to no one (SKEIN-862), and so would "had no live
+        // session, so it was restarted" and the provisioning line (SKEIN-1837). Written into this
         // socket, as `skein attach` writes it to its own stderr, ahead of anything the attach
         // prints — and as each is said rather than all at the end, because "provisioning … up to 5
         // minutes" is only worth reading before those minutes.
@@ -274,10 +274,9 @@ fn browser_terminal_env(cmd: &mut CommandBuilder) {
 /// What a person sees when every terminal slot is taken, in both places it can happen.
 ///
 /// **It quotes [`PTY_MAX`] and it promises the pane comes back on its own**, and both halves are the
-/// point (SKEIN-702). The old sentence — "too many terminals open — close one and retry" — named
-/// neither the rule that had been hit nor who was retrying, so somebody who closed a pane was left
-/// to work out that they now had to find and press something. They do not: the release publishes
-/// `Tick::PtyFreed` and the pane reconnects itself. Saying so is what stops them waiting for nothing
+/// point (SKEIN-702): a sentence naming neither the rule that was hit nor who retries would leave
+/// somebody who closed a pane looking for something to press. There is nothing: the release
+/// publishes `Tick::PtyFreed` and the pane reconnects itself. Saying so is what stops them waiting for nothing
 /// or clicking for no reason.
 fn pty_limit_reached() -> String {
     format!(
@@ -370,7 +369,7 @@ fn skeins_own_fault(what: &str, error: &str, likely: &str, after: &str) -> Strin
 /// with RST rather than FIN — which discards whatever the PEER had queued and not yet read. So the
 /// close code is destroyed by the same reset that ends the connection, and the browser reports 1006:
 /// a launch that ran to completion, read as a connection that went away, with the reconnect panel
-/// back over the one line saying what happened (SKEIN-746, the defect SKEIN-672 removed).
+/// back over the one line saying what happened (SKEIN-746, SKEIN-672).
 ///
 /// The cockpit supplies both halves by itself. It writes on that socket without being asked —
 /// `sendResize` fires off `requestAnimationFrame` and off xterm's own `onResize`, neither of which
@@ -406,14 +405,11 @@ pub(super) async fn hang_up(socket: &mut WebSocket) {
 /// SKEIN-672. `ws.onclose` cannot draw the distinction on its own: a child that exited and a
 /// connection that dropped arrive at the browser identically. So the side that knows says which.
 ///
-/// **It was `CLOSE_CHILD_ENDED`, and the rename is the point rather than tidying** (SKEIN-702). The
-/// same panel went up over every *refusal* too — "too many terminals open", "box … does not exist"
-/// — because those closed with no code at all and the browser read 1006. Sending them this code is
-/// what uncovers their sentences, and the moment a refusal carries it "the child ended" is false:
-/// a refusal has no child, and nothing ended. The page's question is not *what happened* but
-/// **whether to offer a reconnect**, and a finished child and a refused start are the same answer to
-/// it. One code, saying that one thing. Leaving the old name while widening what it covers is
-/// SKEIN-748's defect exactly: a sentence true when it was written and quietly false afterwards.
+/// **Named for what the page decides, not for what happened** (SKEIN-702). Refusals carry it too —
+/// "too many terminals open", "box … does not exist" — since a close with no code reads as 1006 and
+/// the panel would cover their sentences; and a refusal has no child, so "the child ended" would be
+/// false. The page's question is **whether to offer a reconnect**, and a finished child and a
+/// refused start are the same answer to it. One code, saying that one thing.
 ///
 /// **4000-4999 is the only range an application may define**, per RFC 6455 §7.4.2: 0-999 is unused,
 /// 1000-2999 belongs to the protocol and to IANA, and 3000-3999 is for libraries registered with
@@ -441,7 +437,7 @@ const CLOSE_NOTHING_TO_RECONNECT: u16 = 4001;
 /// keep following it — `child-ended the command exited 127`. The page splits on the first space; a
 /// close reason is capped at 123 bytes, which none of these approaches.
 ///
-/// This is not "branching on free text", which the old doc comment rightly refused. The token is
+/// This is not "branching on free text", which is rightly refused. The token is
 /// written here, read in `ws.onclose`, and is as much of the contract as the number above it — the
 /// alternative was one close code per condition, which is three numbers agreeing about the thing the
 /// number was deliberately not made to carry.
@@ -471,9 +467,9 @@ const AFTER_RETRY: &str = "retry";
 /// Close a terminal socket the way [`CLOSE_NOTHING_TO_RECONNECT`] describes, and wait to be told the
 /// close was read.
 ///
-/// One helper rather than the same four lines at nine sites, because the four lines are the part
-/// that was missing: **every one of these paths used to write its sentence and return**, and
-/// returning drops the socket, which destroys both the sentence and the code (see [`hang_up`]).
+/// One helper rather than the same four lines at nine sites, because the four lines are the part a
+/// path is likely to miss: **writing a sentence and returning** drops the socket, which destroys
+/// both the sentence and the code (see [`hang_up`]).
 async fn close_saying(socket: &mut WebSocket, after: &str, trace: &str) {
     let reason = match trace.is_empty() {
         true => after.to_string(),
@@ -646,13 +642,13 @@ async fn pump_pty(socket: &mut WebSocket, cmd: CommandBuilder, own_fault: &str) 
     // an agent mid-turn, a full-screen TUI, or a paste into a `sleep`. (Canonical mode with no
     // newline never blocks at all: the discipline discards past its buffer instead. The probe those
     // three readings came from is in `tests/ui/ptystall.mjs`, which drives the reachable one through
-    // this pump.) A blocked write stops `in_rx` draining, a bounded channel then fills, and the forward
-    // below used to be `in_tx.send(b).await` *inside* a `tokio::select!` branch. A `select!` polls
-    // nothing while a branch's handler is awaiting, so PTY output stopped reaching the browser, the
-    // keepalive stopped and resize frames stopped being honoured — all three at once, for as long as
-    // the child ignored its stdin, and nothing on screen could say why.
+    // this pump.) A blocked write stops `in_rx` draining and a bounded channel then fills, so the
+    // forward below is not an `in_tx.send(b).await` *inside* a `tokio::select!` branch: a `select!`
+    // polls nothing while a branch's handler is awaiting, so PTY output would stop reaching the
+    // browser, the keepalive would stop and resize frames go unhonoured — all three at once, for as
+    // long as the child ignored its stdin, and nothing on screen could say why.
     //
-    // The other repair was `try_send` and a sentence when the queue is full, and dropping is worse
+    // Nor is it `try_send` and a sentence when the queue is full: dropping is worse
     // here than dropping usually is: this is a **byte stream into a shell**, so half of
     // `rm -rf /tmp/scratch` is still a command that runs, and a notice afterwards does not unrun it.
     // Order and completeness are the contract; the pane going quiet is the symptom, not the trade.
@@ -794,11 +790,8 @@ async fn login_session(mut socket: WebSocket, runtime: String) {
             return;
         }
     };
-    // Infallible, and it used to be a `match` with a refusal arm (SKEIN-774). The only `Err`
-    // `login_spawn_argv` could ever return was "no fleet sandbox configured", and `load_config`
-    // repairs a blank `fleet_sandbox` before anybody reads it, so no value could reach that arm —
-    // its sentence, its close code and its "press log in again" line were work spent on a pane
-    // nobody can be shown. `docs/recovery-survey.md` §5 records it as GONE rather than fixed.
+    // Infallible (SKEIN-774): `load_config` repairs a blank `fleet_sandbox` before anybody reads it,
+    // so there is no refusal for a login pane to show.
     let (program, argv) = skein::fleet::login_spawn_argv(&runtime);
     if runtime == "claude" {
         // The same coaching `skein login` prints: claude has no login subcommand, so the flow is
@@ -858,9 +851,8 @@ mod tests {
     /// **A session that could not be brought back says how it is tried again** (SKEIN-752,
     /// SKEIN-1821).
     ///
-    /// It was `skein: {e}` and nothing else, and then it named a page reload, the only retry while
-    /// the failed attach closed as `child-ended`. The pane now retries by itself. **What would make
-    /// this fail:** the line going back to the bare error or to the reload, or losing the retry.
+    /// The pane retries by itself, so the line says that, beside the error. **What would make this
+    /// fail:** the line saying only the bare error, or naming a page reload, or losing the retry.
     #[test]
     fn a_session_that_could_not_be_restarted_says_how_to_try_again() {
         let said = session_not_restored("acme-fox", "acme-fox has no checkout");

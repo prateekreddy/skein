@@ -6,14 +6,12 @@ use super::*;
 /// **The fleet root a spawned server was given is the one it writes into — and given none, it
 /// refuses to start at all.**
 ///
-/// This is SKEIN-685 as a test, and it needs both halves. `skein-server`'s `main` runs
-/// `fleet::heal_fleet()` before it binds a port, and that writes: measured against a fixture root,
-/// five files land under `<root>/.skein/` — `box-session.sh`, `server-doorway.py`,
-/// `git-credential-skein`, `skein-startup.sh`, and `private/server.tmux`, which was directly in
-/// `.skein` until SKEIN-529. Every spawn in this file passed `$SKEIN_HOME` and
-/// not `$SKEIN_FLEET_ROOT`, so `util::fleet_root()` fell through to `/boxes` and those five went
-/// to the LIVE fleet's own `.skein` — the launcher every real box starts through — rewritten from
-/// whatever was in the tree, on every `cargo test --all`.
+/// SKEIN-685, and it needs both halves. `skein-server`'s `main` runs `fleet::heal_fleet()` before
+/// it binds a port, and that writes: measured against a fixture root, five files land under
+/// `<root>/.skein/` — `box-session.sh`, `server-doorway.py`, `git-credential-skein`,
+/// `skein-startup.sh`, and `private/server.tmux`. A spawn given `$SKEIN_HOME` and not
+/// `$SKEIN_FLEET_ROOT` would fall through to `/boxes` and rewrite the LIVE fleet's own `.skein` —
+/// the launcher every real box starts through — from whatever is in the tree.
 ///
 /// The second half is a *process*, not a thread, and that is the point: the guard keys on
 /// `$SKEIN_TEST`, which reaches an integration binary from `.cargo/config.toml`'s `[env]` table
@@ -339,16 +337,10 @@ fn anchor_start(pid: u32) -> u64 {
 /// is that process's own `/proc/<pid>/cmdline`, read by the process itself, not an argv this test
 /// built and then asserted about.
 ///
-/// # Nothing stands in any more, and that is what changed (SKEIN-832)
+/// # Nothing stands in (SKEIN-832)
 ///
-/// This used to reach its capture through a **planted `nsenter`** on the `$PATH` of the server it
-/// spawns. That worked because `Place::enter` left the hop unqualified and resolved it from
-/// whatever environment `skein-server` had been started in — and the comment here said that if the
-/// hole were ever closed, the stand-in would stop being reached and this would fail loudly on
-/// `"ok":true` rather than pass about nothing. It was closed, this did fail exactly there, and the
-/// capture had to stop depending on a PATH lookup that no longer exists.
-///
-/// So the hop is **real** now. A box is a bwrap namespace and this test makes one: the anchor the
+/// `Place::enter` pins the hop rather than looking it up on `$PATH`, so no planted `nsenter` could
+/// stand in for it, and the hop is **real**. A box is a bwrap namespace and this test makes one: the anchor the
 /// placement record names is a `bwrap --dev-bind / /` process, so the crossing's own
 /// `nsenter --user=… --mount=… --preserve-credentials` genuinely joins it, and the write lands
 /// inside it. `place::tests::a_crossing_in_the_fleet_enters_the_box_without_sbx` crosses into a
@@ -369,9 +361,8 @@ fn anchor_start(pid: u32) -> u64 {
 /// wrapped script>`, the tail `write_argv` built, **and the only element a body could appear in**.
 /// The `env PATH=… bash -c <guard> bash` in front and the `nsenter <flags>` after it are lost to
 /// the two execs; both are built from the placement record alone, and neither has a parameter a
-/// body could arrive through. That is one exec further along than the planted-`nsenter` capture
-/// reached, and the element given up — `nsenter`'s flags, which are `ns_pid` and nothing else — is
-/// not one a regression could put a body in: anything appended to the argv `write_argv` builds
+/// body could arrive through. The element given up — `nsenter`'s flags, which are `ns_pid` and
+/// nothing else — is not one a regression could put a body in: anything appended to the argv `write_argv` builds
 /// rides through the `-- "$@"` into exactly the element this does capture.
 ///
 /// # The evidence that the crossing ran
@@ -383,14 +374,13 @@ fn anchor_start(pid: u32) -> u64 {
 /// shell — and the file at `path` holding the body byte for byte, written **inside the namespace**
 /// by a `cat` whose stdin was the upload.
 ///
-/// The `done` file the old stand-in touched as its last act went with the stand-in, and is not
-/// missed: it existed to prove the capture was a whole argv rather than a fragment, and
-/// `/proc/<pid>/cmdline` read in one shot from the kernel cannot be a fragment. The assertion that
-/// the capture holds the `cat >` the script ends in says the same thing, about the content.
+/// The capture is a whole argv rather than a fragment: `/proc/<pid>/cmdline` is read in one shot
+/// from the kernel, and the assertion that it holds the `cat >` the script ends in says the same
+/// about the content.
 ///
 /// # What makes it fail
 ///
-/// Named before it was written and then done: buffer the body in `stream_upload` and append it to
+/// Buffer the body in `stream_upload` and append it to
 /// the argv before spawning — the convenience above. The `/proc/<pid>/cmdline` assertion fires.
 /// And with the capture hook sabotaged to write an empty file, the "exactly one crossing carried
 /// the write" guard fires instead of the assertion passing about nothing.
@@ -511,7 +501,7 @@ fn an_uploaded_body_is_on_the_crossings_stdin_and_not_in_its_cmdline() {
     let batch = format!("uploadargv-{}", std::process::id());
     let drop_dir = format!("/tmp/skein-drop-{batch}");
 
-    // `$HOME`, where the old fixture set `$PATH`. The server's environment is what `nsenter` hands
+    // `$HOME`, not `$PATH`. The server's environment is what `nsenter` hands
     // the crossing, so this is how the capture hook above gets in front of it — and, unlike a PATH
     // entry, it is not something `Place::enter`'s pin can take away.
     let (child, addr) = serving(

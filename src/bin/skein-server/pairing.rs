@@ -272,7 +272,7 @@ pub(super) async fn api_machine_peers() -> Json<serde_json::Value> {
 /// Called where that answer is written: a look at the paired machines (each records what it heard,
 /// with its time, so a row's "seen 12 s ago" moves at every look), a machine asking this one, a
 /// pairing made from either side, and a pairing forgotten from either side. The Fleet page asks the
-/// route again on it, where it used to ask every ten seconds.
+/// route again on it, rather than on a timer.
 fn peers_moved() {
     skein::stream::stale("/api/machine/peers");
 }

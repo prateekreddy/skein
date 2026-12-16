@@ -184,20 +184,18 @@ fn a_printed_cockpit_url_carries_a_token_that_opens_the_api() {
 /// **`store` is refused over HTTP and from the CLI, and neither writes it** (SKEIN-535,
 /// SKEIN-1607).
 ///
-/// `add_repo` once took `store` as an arbitrary host path and used it as one: `ensure_store`
-/// (`src/kit.rs`) scaffolds a whole `.claude` tree — `README.md`, `mailbox/`, `skein/bin/`,
-/// `telemetry/`, a dozen more — wherever it points, and its only guard is that the path is
-/// absolute. Over HTTP that wrote that tree anywhere on the host for anyone holding the API token,
-/// which is printed into every cockpit URL. The CLI kept it as `skein add --store` until the
-/// owner's product review dropped it, and `add_repo` takes no store now.
+/// `ensure_store` (`src/kit.rs`) scaffolds a whole `.claude` tree — `README.md`, `mailbox/`,
+/// `skein/bin/`, `telemetry/`, a dozen more — wherever it points, and its only guard is that the
+/// path is absolute. Taken from a caller, that would write the tree anywhere on the host for anyone
+/// holding the API token, which is printed into every cockpit URL. `add_repo` takes no store.
 ///
 /// **Both front doors, because a caller who names a store must be refused rather than quietly
 /// given skein's own**: the route reads `store` only to refuse it, and the CLI refuses `--store`
 /// like `--agent`. Each half goes through its own real front door — the wire for the route, the
 /// actual `skein` binary for the CLI.
 ///
-/// **Asserted on the scaffold as well as on the refusal.** The original bug is a directory tree
-/// appearing on disk, so that is what is measured on both sides.
+/// **Asserted on the scaffold as well as on the refusal.** The harm is a directory tree appearing
+/// on disk, so that is what is measured on both sides.
 ///
 /// What fails it: the route's `store` check deleted (the add goes on, to the clone, and answers
 /// with its error rather than this refusal's words), or `cmd_add`'s `--store` check deleted (the

@@ -15,13 +15,13 @@ use skein::reconcile::Reconciler;
 
 /// **One login anywhere, everywhere.**
 ///
-/// Claude invalidates sessions often, and every invalidation used to cost one interactive login
-/// PER BOX — reported as six or seven a day on a fleet of a dozen. The launcher's rule only lets a
-/// box's login heal the fleet's when the fleet "holds no login at all", and an invalidated
-/// credential still counted as holding one, so nothing could ever heal anything.
+/// Claude invalidates sessions often, and without this every invalidation would cost one
+/// interactive login PER BOX — six or seven a day on a fleet of a dozen. The launcher lets a box's
+/// login heal the fleet's only when the fleet "holds no login at all", and an invalidated
+/// credential still counts as holding one.
 ///
-/// It also only ran at box session start, which is why this is a reconciler rather than a hook: a
-/// login typed inside a running box has to reach the others without restarting them.
+/// A reconciler rather than a hook at box session start: a login typed inside a running box has to
+/// reach the others without restarting them.
 ///
 /// A minute: it is a repair, not a probe. The common case is a single script in the sandbox that
 /// reads a dozen small files and writes none. The first pass runs at start.

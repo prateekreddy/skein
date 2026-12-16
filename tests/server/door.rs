@@ -61,13 +61,10 @@ fn a_flood_that_never_authenticates_cannot_hold_the_door() {
     let flood: Vec<TcpStream> = (0..room + 16)
         .map(|_| {
             let s = TcpStream::connect(&addr).expect("the port accepts");
-            // A ceiling on liveness, not the assertion. This used to be 700ms, picked to sit under
-            // the grace so that a patient read could not let the deadline masquerade as an
-            // eviction — which quietly made the answer depend on whether the box got round to
-            // accepting eighty connections inside 700ms, and it did not when five other things
-            // were building on it (SKEIN-601). What tells an eviction from the deadline now is
+            // A ceiling on liveness, not the assertion: what tells an eviction from the deadline is
             // `turned_away` and `knocking`, both read from the server below, so this number only
-            // has to outlast a scheduler hiccup.
+            // has to outlast a scheduler hiccup. One tight enough to sit under the grace would make
+            // the answer depend on how busy the box is (SKEIN-601).
             s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
             s
         })
@@ -171,10 +168,8 @@ fn a_flood_that_never_authenticates_cannot_hold_the_door() {
         "the evictions are not reachable from outside the process: {door}"
     );
     assert_eq!(door["room"].as_u64(), Some(skein::knock::ROOM as u64));
-    // The grace the server is really using, asserted rather than assumed. The five-second read
-    // below used to stand in for this — badly, since five seconds is under the ten-second default
-    // as well, so a server that ignored `SKEIN_DOORSTEP_GRACE` failed it for a reason the message
-    // never named. Asserted here, the read below is free to be patient.
+    // The grace the server is really using, asserted rather than assumed, so a server that ignored
+    // `SKEIN_DOORSTEP_GRACE` fails here, saying so, and the read below is free to be patient.
     assert_eq!(
         door["grace_secs"].as_u64(),
         Some(2),
@@ -210,11 +205,9 @@ fn a_flood_that_never_authenticates_cannot_hold_the_door() {
     last.set_read_timeout(Some(Duration::from_secs(30)))
         .unwrap();
     //
-    // **What the read returned, not only whether it was `Ok(0)`** (SKEIN-1106, SKEIN-1119). This
-    // was `matches!(read, Ok(0))` with a message that printed only the elapsed time, so the two
-    // failures seen under load — "still open after 230ms" and "after 449ms" — were a read that had
-    // come back early against a thirty-second ceiling, and the one fact that would have said how
-    // (a reset, or bytes) was thrown away. A reset is the server closing the connection as surely
+    // **What the read returned, not only whether it was `Ok(0)`** (SKEIN-1106, SKEIN-1119): a read
+    // that comes back early says how — a reset, or bytes — and the message keeps it. A reset is the
+    // server closing the connection as surely
     // as an end-of-stream is; only running out the ceiling means "still open".
     let mut byte = [0u8; 1];
     let reading = Instant::now();
@@ -364,20 +357,16 @@ os.execv(sys.argv[2], sys.argv[2:])
 
 /// **The port a server in this file serves on is never free — not even while it is still starting.**
 ///
-/// This is the property SKEIN-526 did not have. `free_port` bound `127.0.0.1:0`, read the number
-/// back and dropped the listener, so the number was unbound from the moment it was returned until
-/// the child reached `bind` — which is after `ensure_probe_all`, `ensure_fleet_kit` and
-/// `heal_fleet`, hundreds of milliseconds later. Thirteen spawns in this file raced for ephemeral
-/// ports inside that window; when one lost it, the child died in `bind` and
-/// `while TcpStream::connect(&addr).is_err()` was answered by the *sibling's* server, so the wait
-/// loop was satisfied and the requests after it failed with `Connection refused` once the sibling
-/// finished.
+/// SKEIN-526. A port picked by binding `127.0.0.1:0` and dropping the listener is unbound from then
+/// until the child reaches `bind` — after `ensure_probe_all`, `ensure_fleet_kit` and `heal_fleet`,
+/// hundreds of milliseconds later — and a sibling spawn can take it in that window, so a wait for
+/// the port is answered by the *sibling's* server.
 ///
-/// So this asks the question that window existed to answer, at the worst instant for it: it tries
+/// So this asks at the worst instant: it tries
 /// to take the port for itself while the server is still booting and has served nothing. A `bind`
 /// that **succeeds** is the defect — it says the number is lying there for anyone to take.
 ///
-/// **What makes it fail**, run rather than reasoned about: put `free_port` back. Spawning with
+/// **What makes it fail**, run rather than reasoned about: spawning with
 /// `SKEIN_ADDR` from a dropped listener instead of [`handed`] makes the `bind` below return `Ok`,
 /// and the assertion fails with the port it was able to take.
 #[test]
@@ -560,16 +549,14 @@ fn told_the_socket_comes_from_outside_and_given_none_the_server_refuses_to_bind(
 }
 
 /// **`$SKEIN_NO_API_AUTH` is refused where the cockpit is the fleet's, and honoured where it is
-/// not** (SKEIN-962; docs/decisions/the-cockpit-port-is-never-free.md said the first half from the day it was written, and until
-/// this test nothing made it true — `apiauth::disabled` returned a bool and the server printed a
-/// warning and served the whole API to every box in the namespace).
+/// not** (SKEIN-962, docs/decisions/the-cockpit-port-is-never-free.md): honoured where the cockpit
+/// is the fleet's, the switch would serve the whole API to every box in the namespace.
 ///
 /// Two spawns, identical but for the one variable the fleet's doorway sets on its child
 /// ([`TheDoorwaysPin`]). Both are handed the same kind of socket by this process, so neither races
 /// for a port and the descriptor is not what differs.
 ///
-/// **What would make each half fail**, named before it was written and then planted (see the commit
-/// message):
+/// **What would make each half fail**:
 ///
 ///   * the first half — make `apiauth::off_switch_refused` return `false`, which is what the code
 ///     did before this item, and `/api/boxes` answers 200 with `thing-a` in it to a request
