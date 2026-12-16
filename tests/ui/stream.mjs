@@ -33,19 +33,24 @@
 // # How each check is made to fail
 //
 // - the `changed` listener put back to `loadBoxes`: "a change is drawn from what it carries".
-// - the `queue` listener calling `loadQueue()`: "the Inbox is drawn from the event, with no read".
+// - the `queue` listener calling `loadQueue()`: "the Inbox is drawn from the event, with no read,
+//   and says the standing it carries".
 // - `ibHeadline` counting `NX.queue`: "the headline is calm when the standing is, over a quiet box's
 //   row"; `palCommands` counting it: "the palette's Inbox says the standing, not the rows".
 // - the `gauges` listener left out of `follow`: "the gauges are drawn from the event".
-// - the `reconcilers` listener left out: "the loops skein runs are drawn from the event".
+// - the `reconcilers` listener left out: "the loops skein runs are drawn from the event, each with
+//   how its last pass went in its own words".
 // - the `/api/mailbox` entry gone from `NX_STALE`: "a stale mailbox is read again while its reader
 //   is open"; reading whether or not it is open: "… and not while it is closed".
 // - `boardAfter` not ageing a held row: "a row the change did not carry keeps ageing".
 // - `loadMachine` left out of `behind`: "ticks missed: everything the stream carries or names is
 //   asked again".
 // - `onopen` not resetting `nxFollowTries`: "an open stream starts the backoff over".
-// - `onerror` not setting `nxStreamLost`: "a stream opened again asks each route it names once".
-// - the routes asked in `onerror` rather than at the open: "a retry that fails asks none of them".
+// - `onerror` not setting `nxStreamLost`: "an error says reconnecting, and the stream is opened
+//   again after a second, asking each route it names once", and "a retry that fails asks none of
+//   them, and a second failure in a row waits longer".
+// - the routes asked in `onerror` rather than at the open: "a retry that fails asks none of them, and
+//   a second failure in a row waits longer".
 //
 //   node tests/ui/stream.mjs
 import { chromium } from "playwright";
