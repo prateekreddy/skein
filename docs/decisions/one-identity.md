@@ -215,7 +215,7 @@ since 2026-10-15, SKEIN-1241).
   `a_github_repo_with_no_identity_is_asked_about_and_a_local_one_is_not`,
   `gitgate::credentials::tests::a_box_whose_repository_has_no_identity_is_given_nothing`,
   `isolation_bwrap::sshagent::no_box_can_reach_the_forwarded_ssh_agent`,
-  `git_write_request::every_box_routes_github_direct_whatever_scope_an_old_host_passes`,
+  `fleet_launch::boxshims::a_push_or_a_sudo_inside_a_started_box_files_or_refuses_through_its_own_shims`,
   `fleet_launch::environment::gh_chooses_its_token_by_the_git_helpers_lookup_for_the_repo_it_is_about`,
   and
   `repos::add::tests::a_repo_added_without_a_token_is_given_the_identity_that_reaches_it_or_the_owner_is_asked`.

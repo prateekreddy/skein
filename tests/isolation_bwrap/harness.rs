@@ -244,6 +244,9 @@ pub(super) struct Fleet {
     /// The volume the fleet's own state lives on, when this fleet is the 4c shape: a mount that
     /// CONTAINS what a box owns, rather than sitting beside it. `None` is the 4a shape.
     pub(super) volume: Option<PathBuf>,
+    /// Further paths the host hands the launcher as mounts, after the ones above: the sandbox
+    /// naming skein's own directories, or an ancestor of them, as a mount (SKEIN-219).
+    pub(super) also_mounted: Vec<PathBuf>,
 }
 
 impl Fleet {
@@ -283,6 +286,7 @@ impl Fleet {
             repos: dir.join("repos"),
             elsewhere: dir.join("home-code-thing"),
             volume,
+            also_mounted: Vec::new(),
             dir,
         };
         for p in [
@@ -304,6 +308,9 @@ impl Fleet {
             // Each repo's shared working files, beside its store (SKEIN-1324): the
             // host makes them (`kit::ensure_store`) and a box never does.
             f.repos.join("web/store/shared-home"),
+            // The tree the person works in, beside its store: a box clones from the mirror and has
+            // no use for it, so it is covered with the rest of the workspace.
+            f.repos.join("web/work"),
             f.repos.join("other/store/shared-home"),
             f.elsewhere.join("store/.claude"),
         ] {
@@ -350,6 +357,7 @@ impl Fleet {
             }
         }
         fs::write(f.repos.join("web/store/data/memory/mine.md"), "mine\n").unwrap();
+        fs::write(f.repos.join("web/work/README"), "the person's checkout\n").unwrap();
         fs::write(
             f.repos.join("other/store/data/memory/theirs.md"),
             "theirs\n",
@@ -418,6 +426,9 @@ impl Fleet {
         let mut out = format!("{}\n{}\n", self.repos.display(), self.elsewhere.display());
         if let Some(volume) = &self.volume {
             out.push_str(&format!("{}\n", volume.display()));
+        }
+        for m in &self.also_mounted {
+            out.push_str(&format!("{}\n", m.display()));
         }
         out
     }
@@ -672,6 +683,7 @@ done
             self.store(),
             self.repos.join("other/store/data"),
             self.elsewhere.join("store/.claude"),
+            self.repos.join("web/work"),
             self.fleet_root.join("web-main"),
             self.fleet_root.join("other-main"),
             self.fleet_root.join(".skein"),
