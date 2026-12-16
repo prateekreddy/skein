@@ -1165,58 +1165,9 @@ chmod 700 "$home_at" "$tmp_at" 2>/dev/null || true
 # step 4). Their reasons moved with them. What is bound here is bound after them.
 binds=()
 
-# `sudo` cannot work in here, and the way it fails is worse than it not existing: the real one says
-# "/etc/sudo.conf is owned by uid 65534, should be 0", which is true, unfixable, and explains
-# nothing. An agent that reads that tries to chown it, retries, and eventually abandons the task.
-#
-# Unfixable because only this box's uid is mapped into its user namespace, so every root-owned file
-# reads as `nobody` — and even with the ownership check satisfied, setuid cannot grant uid 0 inside
-# a namespace you created yourself. There is no configuration that makes it work.
-#
-# It is also the right behaviour, which is the part the message has to convey: the boxes share one
-# filesystem, so an `apt-get install` in here would change the toolchain under every other box in
-# the fleet. System packages belong to the substrate, installed once for all of them.
-#
-# Bound only inside this namespace. The sandbox's own sudo is untouched and must be — `ensure_substrate`
-# uses it to install the substrate this message tells people to ask for, and `ensure_container_cgroup`
-# above runs it on every box start.
-#
-# Bound over the RESOLVED binary, never over `sudo` as PATH spells it. On Debian that name is a
-# symlink chain (/usr/bin/sudo → /etc/alternatives/sudo → /usr/bin/sudo.ws), and bwrap cannot mount
-# a file onto a symlink: it tries to create the destination instead, fails on a /usr/bin no
-# unprivileged user can write, and takes the whole box start down with
-# `bwrap: Can't create file at /usr/bin/sudo`. Found by `a_box_lives_and_dies_inside_the_fleet_sandbox`,
-# which is exactly the trade this shim must never make — a worse error message is a nuisance, a box
-# that will not start is not.
-#
-# So every step is a reason to skip rather than to fail: no sudo, a chain that does not resolve, a
-# target that is not a regular file. Skipping costs the old cryptic message; failing costs the box.
-sudo_real=$(command -v sudo 2>/dev/null || true)
-[ -n "$sudo_real" ] && sudo_real=$(readlink -e "$sudo_real" 2>/dev/null || true)
-if [ -n "$sudo_real" ] && [ -f "$sudo_real" ]; then
-  # The box name and the launcher's own path are baked in rather than read from the environment,
-  # because this shim runs in whatever shell an agent happens to have: an attach shell enters the
-  # namespace fresh, without $SKEIN_BOX, and a request filed under an empty box name is a request
-  # nobody can answer. `%q` because a name is not guaranteed to be a bare word.
-  skein_launcher="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
-  # `$0` is right when this was started as the launcher, and wrong the moment it is not — sourced,
-  # piped, or run through a wrapper, where it resolves to `bash` in whatever the current directory
-  # happens to be. The failure would be silent: the shim would find no launcher, fall back to the
-  # old refusal, and asking would quietly stop working. So an unusable `$0` falls back to where the
-  # launcher is actually installed, which is the same path `fleet::box_session_path` builds.
-  [ -f "$skein_launcher" ] || skein_launcher="${SKEIN_FLEET_ROOT:-/boxes}/.skein/box-session.sh"
-  # Written beside the target and renamed over it, as every write under `$root` is (SKEIN-1255).
-  # The shim's body is static, `sudo-shim.sh` beside this file; only the values that are this box's
-  # own are written in front of it here.
-  open_new "$bin_at" sudo || exit 1
-  {
-    printf '#!/bin/sh\n'
-    printf 'skein_box=%q\n' "$box"
-    printf 'skein_launcher=%q\n' "$skein_launcher"
-    cat -- "$launcher_dir/sudo-shim.sh"
-  } >&"$new_fd" && land_new 755 keep || { drop_new; exit 1; }
-  binds+=(--ro-bind-fd "$new_fd" "$sudo_real")
-fi
+# The `sudo` shim comes next in the mount list, and is written and bound by `skein box-start
+# --bwrap` (`fleet::boxstart::sudo_binds`, SKEIN-1518 slice 9 step 4), after the box's own binds:
+# its reasons moved with it, to `fleet::binds`.
 
 # Starting a box is not the same as adding a session to one. This creates the namespace, so running
 # it twice would build a SECOND namespace and server for the same box: the new server takes over the
@@ -1395,145 +1346,15 @@ open_new "$state" limits.state && printf '%s\n' "$limits_state" >&"$new_fd" && l
 # reads the key back from the pane, a new window, an agent session and a crossing.
 [ "${ANTHROPIC_API_KEY-}" = proxy-managed ] && unset ANTHROPIC_API_KEY
 
-# --- Every box's drop-boxes, the workshop box's too (SKEIN-1463) -------------------------------
+# --- The walls: the spec's covers and binds, applied (SKEIN-1518, slices 8 and 9) ---------------
 #
-# A box files what it asks for into `<fleet root>/.skein/<queue>/requests/<box>/`: a job slot, a
-# port it serves on (`skein-port`, SKEIN-1880), a shared file it is editing (`skein-claim`,
-# SKEIN-1873). Its questions, permission prompts, rule asks, packages, disk asks, restart and
-# measure asks and git writes go into its outbox below instead (SKEIN-1517), so `asks`, `substrate`
-# and `gitgate` are not made or bound for a box started now. skein reads those from the outbox
-# alone, and a box with no outbox of its own is refused, with the way out, rather than filing where
-# nobody reads (`no_outbox`, above). The directory is made HERE, at fleet scope
-# and before `exec bwrap`, for every box. It used to be made inside the cover below, which the
-# workshop box skips, so the workshop box never had one: its `skein-job` always ran unqueued, and
-# its questions and requests had nowhere to land.
-#
-# Only the making is for every box. The workshop box needs nothing more, because it sees the fleet
-# root as the sandbox does, read-write, and none of the binds it does get is under `requests/`.
-# A covered box sees `.skein` read-only, so the cover below binds each of these back read-write,
-# and that bind, the half that decides who a request is from, is the cover's and unchanged.
-for asking in jobs ports claims; do
-  drop="${SKEIN_FLEET_ROOT:-/boxes}/.skein/$asking/requests/$box"
-  mkdir -p "$drop" 2>/dev/null || true
-done
-unset asking drop
+# skein decides the cover (`fleet::walls::cover`) and hands it over in `SKEIN_BOX_WALLS`, and
+# `skein box-start --bwrap` applies it, after the sudo shim and before what this file binds: the
+# box's drop-boxes, outbox and reports made, each wall's checks asked of the sandbox, and a box
+# with no walls, or walls it cannot read, refused (`fleet::binds::wall_binds`). The reasons for
+# every wall are beside it in `fleet::walls`; the reasons for the drop-boxes, in `fleet::binds`, with why a box is walled
+# off by a mount and not by a uid of its own.
 
-# --- This box's outbox (SKEIN-1517, docs/designs/one-outbox.md §2.3) ---------------------------
-#
-# `<fleet root>/.skein/outbox/<box>/` is where the box files what it asks of skein, one envelope per
-# request: every kind skein reads from a box, git writes too (SKEIN-1517, slice 8). Made here, for every box, for the
-# drop-boxes' reasons: bwrap needs a source that exists, and the workshop box, which skips the
-# cover, still needs somewhere to ask. The cover below hides every other box's outbox and binds
-# this one back writable.
-outbox="${SKEIN_FLEET_ROOT:-/boxes}/.skein/outbox/$box"
-mkdir -p "$outbox" 2>/dev/null || true
-
-# --- This box's reports (SKEIN-1896) -------------------------------------------------------------
-#
-# `<fleet root>/.skein/reports/<box>/` is where the box writes what it says about itself: its turn
-# state, its engine's word, what became of its agent's process, its last words and its task
-# (`src/reports.rs`). They were in the repo's store, which every box of the repo can write, so any
-# box could set another's row on the board. Made here, for every box, for the outbox's reasons, and
-# covered and bound back below the same way.
-reports="${SKEIN_FLEET_ROOT:-/boxes}/.skein/reports/$box"
-mkdir -p "$reports" 2>/dev/null || true
-
-# --- One box cannot see another's files ----------------------------------------------------------
-#
-# Measured on this fleet, from inside a box, before any of this existed:
-#
-#   ls /Users/you/.skein/boxes/example-master/claude-projects/   → readable
-#
-# Another box's conversation history, its checkout, and — once git scoping is on — its write tokens.
-# Every box is uid 1000 and `--dev-bind / /` shows it the whole sandbox, so the files were simply
-# there for the reading.
-#
-# **Why a mount and not a uid per box.** Separate uids were the obvious answer and are the wrong one
-# here, measured rather than assumed. What one box can already reach of another through `/proc` is:
-#
-#   root/  cwd  environ  maps   → denied   (each box is its own user namespace)
-#   cmdline  fd/           → readable (paths, no contents)
-#
-# So the process boundary already holds; only the filesystem was open. A mount namespace closes
-# exactly that gap, needs no root at box start, no ownership migration, and no change to how skein
-# attaches — the tmux socket is 0700 uid 1000, and a box running as its own uid would leave the
-# cockpit unable to attach to any box in the fleet. A uid split would have cost all of that to close
-# a hole a bind closes for free.
-#
-# **How.** `--tmpfs` over the two directories that hold every box, then bind back this box's own and
-# the fleet root. It reads oddly and it is the reliable spelling: bwrap resolves every source against
-# the ORIGINAL filesystem, so the binds below still name the real directories even though their
-# parents are now empty — the same property `--bind "$home" "$HOME"` already relies on. Covering the
-# parents rather than listing siblings also covers boxes created *after* this one starts, which an
-# enumeration could not.
-#
-# A box keeps: its own root, its own host state, and the fleet root's scripts (read-only — the
-# launcher, the credential helper and the substrate queue all live there).
-# --- The walls: the spec's covers and binds, applied (SKEIN-1518, slice 8) ------------------------
-#
-# skein decides the cover (`fleet::walls::cover`, rendered by `BoxSpec::render`) and hands it over in
-# `SKEIN_BOX_WALLS`: one bwrap mount per line, in the order bwrap must apply them, with what must
-# hold in this sandbox for each. The reasons for every wall are beside it there. What is left here
-# is what only the sandbox can answer at the start: whether each source is there, a directory, and
-# not a link, or a socket. A wall whose checks fail is left out; `made:` makes the directory it
-# names first, readable by this uid alone, as `private/` was made here before it was covered, and
-# `mkdir:` makes one as it is (the peer network's two halves). `empty` is an empty read-only file,
-# bound from a descriptor of /dev/null so bwrap keeps it and no box can reach a source for it.
-#
-# Fields are tab-separated, and every one is non-empty, so `read -a` keeps them in place. A line
-# this launcher cannot read stops the start, as does `refuse` (a cover skein could not write as a
-# line): a cover left out is a path left uncovered. And a box that is not the workshop box is given
-# walls or does not start, because no walls at all is the widest box there is.
-if [ "${SKEIN_BOX_PRIVILEGED-}" != "1" ] && [ -z "${SKEIN_BOX_WALLS-}" ]; then
-  echo "skein: $box was handed no walls, so it does not start: a box that is not the workshop box is always covered by something" >&2
-  exit 1
-fi
-while IFS=$'\t' read -r -a wall; do
-  [ "${#wall[@]}" -gt 0 ] || continue
-  if [ "${#wall[@]}" -lt 3 ] || [ "${wall[0]}" = refuse ]; then
-    echo "skein: $box's walls could not be applied (${wall[*]}), so it does not start" >&2
-    exit 1
-  fi
-  wall_ok=1
-  for wall_check in "${wall[@]:3}"; do
-    wall_at="${wall_check#*:}"
-    case "$wall_check" in
-      dir:?*) [ -d "$wall_at" ] || wall_ok= ;;
-      own:?*) [ -d "$wall_at" ] && [ ! -L "$wall_at" ] || wall_ok= ;;
-      file:?*) [ -f "$wall_at" ] && [ ! -L "$wall_at" ] || wall_ok= ;;
-      socket:?*) [ -S "$wall_at" ] || wall_ok= ;;
-      mkdir:?*) mkdir -p "$wall_at" 2>/dev/null && [ -d "$wall_at" ] || wall_ok= ;;
-      made:?*)
-        mkdir -p "$wall_at" 2>/dev/null || true
-        chmod 700 "$wall_at" 2>/dev/null || true
-        [ -d "$wall_at" ] || wall_ok=
-        ;;
-      *)
-        echo "skein: $box's walls ask a check this launcher does not know ($wall_check), so it does not start" >&2
-        exit 1
-        ;;
-    esac
-  done
-  [ -n "$wall_ok" ] || continue
-  case "${wall[0]}" in
-    tmpfs) binds+=(--tmpfs "${wall[1]}") ;;
-    remount-ro) binds+=(--remount-ro "${wall[1]}") ;;
-    bind) binds+=(--bind "${wall[1]}" "${wall[2]}") ;;
-    ro-bind) binds+=(--ro-bind "${wall[1]}" "${wall[2]}") ;;
-    empty)
-      exec {wall_fd}</dev/null
-      binds+=(--ro-bind-data "$wall_fd" "${wall[1]}")
-      ;;
-    *)
-      echo "skein: $box's walls name a mount this launcher does not know (${wall[0]}), so it does not start" >&2
-      exit 1
-      ;;
-  esac
-done <<SKEIN_WALLS
-${SKEIN_BOX_WALLS-}
-SKEIN_WALLS
-unset wall wall_ok wall_check wall_at wall_fd outbox reports
-unset SKEIN_BOX_WALLS
 # Which store is this box's, recorded where every script skein ships into the box looks first
 # (`skein_box_store` in box-self.sh, SKEIN-1174): the checkout's git directory, beside the kit's
 # own markers there. Every one of them used to work it out from `.claude/skein` instead, and a repo
@@ -2458,20 +2279,11 @@ if [ -n "$announce" ]; then
   pane_cmd=(sh -c 'printf "\n%s\n\n" "$0"; exec "$@"' "$announce" "$@")
 fi
 
-# The directories held open only for the launcher's own writes are closed rather than inherited by
-# the box; the ones bound by descriptor bwrap closes itself once it has bound them.
-for held in "$bin_at"; do
-  [ -n "$held" ] || continue
-  held="${held##*/}"
-  exec {held}<&-
-done
-unset held
-
 # bwrap is exec'd by `skein box-start --bwrap`, which puts `/`, the box's `/tmp` and the start of the
 # mount list in front of `binds` (`fleet::boxstart::exec_bwrap`). The same process: the descriptors
 # are still open, and the pid skein started is bwrap's.
 exec "$skein_exec" box-start --bwrap "$box" "$root" "$state" \
-  "${tmp_at##*/}" "${home_at##*/}" "${state_at##*/}" "${vartmp_at##*/}" \
+  "${tmp_at##*/}" "${home_at##*/}" "${state_at##*/}" "${vartmp_at##*/}" "${bin_at##*/}" "$0" \
   ${binds[@]+"${binds[@]}"} \
   -- \
   ${scope_cmd[@]+"${scope_cmd[@]}"} \

@@ -1,13 +1,15 @@
 //! **A box's own binds, as bwrap's words** (SKEIN-1518, slice 9 step 4): its home, the
-//! `~/.local` overlay, its state, the npm prefix, its project history, its `/var/tmp`, and the sudo
-//! shim, each built by a pure function from what was checked or held before it, in the order the
-//! launcher binds them.
+//! `~/.local` overlay, its state, the npm prefix, its project history, its `/var/tmp`, the sudo
+//! shim, its walls and what the launcher binds after them, each built from what was checked or
+//! held before it, in the order bwrap is given them.
 //!
-//! **The start of the list is built and bound from here** (step 4, first part): [`own_binds`],
-//! which `skein box-start --bwrap` runs when the launcher hands it the rest of the list and bwrap
-//! is exec'd. The others are built and proved, not yet run: the launcher still builds the same
-//! words from the sudo shim on, and the tests here lift each of those blocks from
-//! `box-session.sh`, run it, and hold the two equal word for word, until the verb builds them too.
+//! **The start of the list is built and bound from here** (step 4): [`own_binds`], the sudo shim
+//! (`fleet::boxstart::sudo_binds`, over [`sudo`] and [`sudo_shim`]) and the walls
+//! ([`wall_binds`]), which `skein box-start --bwrap` runs when the launcher hands it the rest of the
+//! list and bwrap is exec'd. The others are built and proved, not yet run: the launcher still
+//! builds the same words from the repo's tools area on, and the tests here lift each of those
+//! blocks from `box-session.sh`, run it, and hold the two equal word for word, until the verb
+//! builds them too.
 //!
 //! **What the sandbox answers stays an input.** Whether `~/.local` is there, whether bwrap here can
 //! put a writable layer over it (a probe that runs bwrap), whether the npm prefix is a directory
@@ -422,6 +424,197 @@ pub fn own_binds(
         tmp,
     ]
     .concat())
+}
+
+// `sudo` cannot work in here, and the way it fails is worse than it not existing: the real one says
+// "/etc/sudo.conf is owned by uid 65534, should be 0", which is true, unfixable, and explains
+// nothing. An agent that reads that tries to chown it, retries, and eventually abandons the task.
+//
+// Unfixable because only this box's uid is mapped into its user namespace, so every root-owned file
+// reads as `nobody` — and even with the ownership check satisfied, setuid cannot grant uid 0 inside
+// a namespace you created yourself. There is no configuration that makes it work.
+//
+// It is also the right behaviour, which is the part the message has to convey: the boxes share one
+// filesystem, so an `apt-get install` in here would change the toolchain under every other box in
+// the fleet. System packages belong to the substrate, installed once for all of them.
+//
+// Bound only inside this namespace. The sandbox's own sudo is untouched and must be —
+// `ensure_substrate` uses it to install the substrate this message tells people to ask for, and
+// `ensure_container_cgroup` runs it on every box start.
+//
+// Bound over the RESOLVED binary, never over `sudo` as PATH spells it. On Debian that name is a
+// symlink chain (/usr/bin/sudo → /etc/alternatives/sudo → /usr/bin/sudo.ws), and bwrap cannot mount
+// a file onto a symlink: it tries to create the destination instead, fails on a /usr/bin no
+// unprivileged user can write, and takes the whole box start down with
+// `bwrap: Can't create file at /usr/bin/sudo`. Found by `a_box_lives_and_dies_inside_the_fleet_sandbox`,
+// which is exactly the trade this shim must never make — a worse error message is a nuisance, a box
+// that will not start is not.
+//
+// So every step is a reason to skip rather than to fail: no sudo, a chain that does not resolve, a
+// target that is not a regular file. Skipping costs the old cryptic message; failing costs the box.
+
+/// The sandbox's `sudo`, as `command -v sudo` finds it on `path` and resolved through its links,
+/// when that is a regular file: what the shim is bound over. `None` skips the shim.
+pub fn sudo_on_path(path: &str) -> Option<String> {
+    use std::os::unix::fs::PermissionsExt;
+    // As bash's `command -v` finds it: the first executable `sudo` on the path, else the first
+    // `sudo` there at all.
+    let files: Vec<(std::path::PathBuf, bool)> = path
+        .split(':')
+        .filter_map(|dir| {
+            let at = std::path::Path::new(if dir.is_empty() { "." } else { dir }).join("sudo");
+            let m = std::fs::metadata(&at).ok().filter(|m| m.is_file())?;
+            Some((at, m.permissions().mode() & 0o111 != 0))
+        })
+        .collect();
+    let found = files
+        .iter()
+        .find(|(_, exec)| *exec)
+        .or(files.first())
+        .map(|(at, _)| at.clone())?;
+    let real = std::fs::canonicalize(found).ok()?;
+    real.is_file().then(|| real.to_str().map(str::to_string))?
+}
+
+/// The launcher the shim files a package request through: `launcher`, the path it was started
+/// as, resolved, when that is a file; else where the launcher is installed, the path
+/// `fleet::box_session_path` builds. A launcher started some other way (sourced, piped, through a
+/// wrapper) would otherwise leave the shim no launcher, and asking would quietly stop working.
+pub fn shim_launcher(launcher: &str, fleet_root: &str) -> String {
+    std::fs::canonicalize(launcher)
+        .ok()
+        .filter(|p| p.is_file())
+        .and_then(|p| p.to_str().map(str::to_string))
+        .unwrap_or_else(|| format!("{fleet_root}/.skein/box-session.sh"))
+}
+
+// --- Every box's drop-boxes, the workshop box's too (SKEIN-1463) -------------------------------
+//
+// A box files what it asks for into `<fleet root>/.skein/<queue>/requests/<box>/`: a job slot, a
+// port it serves on (`skein-port`, SKEIN-1880), a shared file it is editing (`skein-claim`,
+// SKEIN-1873). Its questions, permission prompts, rule asks, packages, disk asks, restart and
+// measure asks and git writes go into its outbox instead (SKEIN-1517), so `asks`, `substrate` and
+// `gitgate` are not made or bound for a box started now. skein reads those from the outbox alone,
+// and a box with no outbox of its own is refused, with the way out, rather than filing where
+// nobody reads (`no_outbox` in the launcher). The directories are made HERE, at fleet scope and
+// before bwrap, for every box. They used to be made inside the cover, which the workshop box
+// skips, so the workshop box never had one: its `skein-job` always ran unqueued, and its
+// questions and requests had nowhere to land.
+//
+// Only the making is for every box. The workshop box needs nothing more, because it sees the fleet
+// root as the sandbox does, read-write, and none of the binds it does get is under `requests/`.
+// A covered box sees `.skein` read-only, so the walls bind each of these back read-write, and that
+// bind, the half that decides who a request is from, is the walls'.
+//
+// `<fleet root>/.skein/outbox/<box>/` is where the box files what it asks of skein, one envelope per
+// request: every kind skein reads from a box, git writes too (SKEIN-1517, docs/designs/one-outbox.md
+// §2.3). `<fleet root>/.skein/reports/<box>/` is where the box writes what it says about itself:
+// its turn state, its engine's word, what became of its agent's process, its last words and its
+// task (`src/reports.rs`, SKEIN-1896). They were in the repo's store, which every box of the repo
+// can write, so any box could set another's row on the board. Both are made here for the
+// drop-boxes' reasons: bwrap needs a source that exists, and the workshop box, which skips the
+// cover, still needs somewhere to ask. The walls hide every other box's and bind this one's back.
+
+/// The queues a box files into by directory, each `<fleet root>/.skein/<queue>/requests/<box>/`.
+pub const DROP_BOXES: [&str; 3] = ["jobs", "ports", "claims"];
+
+/// Make the box's drop-boxes, its outbox and its reports directory under `fleet_root`, for every
+/// box. What cannot be made is left for the walls' checks to leave out.
+pub fn make_drop_boxes(fleet_root: &str, box_name: &str) {
+    let skein = format!("{fleet_root}/.skein");
+    let dirs = DROP_BOXES
+        .iter()
+        .map(|q| format!("{skein}/{q}/requests/{box_name}"))
+        .chain(["outbox", "reports"].map(|d| format!("{skein}/{d}/{box_name}")));
+    for dir in dirs {
+        let _ = std::fs::create_dir_all(dir);
+    }
+}
+
+// --- One box cannot see another's files ----------------------------------------------------------
+//
+// Measured on this fleet, from inside a box, before any of this existed:
+//
+//   ls /Users/you/.skein/boxes/example-master/claude-projects/   → readable
+//
+// Another box's conversation history, its checkout, and — once git scoping is on — its write tokens.
+// Every box is uid 1000 and `--dev-bind / /` shows it the whole sandbox, so the files were simply
+// there for the reading.
+//
+// **Why a mount and not a uid per box.** Separate uids were the obvious answer and are the wrong one
+// here, measured rather than assumed. What one box can already reach of another through `/proc` is:
+//
+//   root/  cwd  environ  maps   → denied   (each box is its own user namespace)
+//   cmdline  fd/           → readable (paths, no contents)
+//
+// So the process boundary already holds; only the filesystem was open. A mount namespace closes
+// exactly that gap, needs no root at box start, no ownership migration, and no change to how skein
+// attaches — the tmux socket is 0700 uid 1000, and a box running as its own uid would leave the
+// cockpit unable to attach to any box in the fleet. A uid split would have cost all of that to close
+// a hole a bind closes for free.
+//
+// **How.** `--tmpfs` over the two directories that hold every box, then bind back this box's own and
+// the fleet root. It reads oddly and it is the reliable spelling: bwrap resolves every source against
+// the ORIGINAL filesystem, so the bind-backs still name the real directories even though their
+// parents are now empty — the same property the home's bind already relies on. Covering the
+// parents rather than listing siblings also covers boxes created *after* this one starts, which an
+// enumeration could not.
+//
+// A box keeps: its own root, its own host state, and the fleet root's scripts (read-only — the
+// launcher, the credential helper and the substrate queue all live there).
+//
+// --- The walls: the spec's covers and binds, applied (SKEIN-1518, slices 8 and 9) ----------------
+//
+// skein decides the cover (`fleet::walls::cover`, rendered by `BoxSpec::render`) and hands it over in
+// `SKEIN_BOX_WALLS`: one bwrap mount per line, in the order bwrap must apply them, with what must
+// hold in this sandbox for each. The reasons for every wall are beside it there. What is left for
+// the start is what only the sandbox can answer: whether each source is there, a directory, and
+// not a link, or a socket (`fleet::walls::apply`). A wall whose checks fail is left out; `made:`
+// makes the directory it names first, readable by this uid alone, and `mkdir:` makes one as it is
+// (the peer network's two halves). `empty` is an empty read-only file, bound from a descriptor of
+// /dev/null so bwrap keeps it and no box can reach a source for it.
+//
+// A line that cannot be read stops the start, as does `refuse` (a cover skein could not write as a
+// line): a cover left out is a path left uncovered. And a box that is not the workshop box is given
+// walls or does not start, because no walls at all is the widest box there is.
+
+/// What [`wall_binds`] applies: the box, the fleet root its drop-boxes are under, whether it is the
+/// workshop box, and its walls as skein handed them over (`SKEIN_BOX_WALLS`).
+#[derive(Debug, Clone)]
+pub struct WallsOf<'a> {
+    pub box_name: &'a str,
+    pub fleet_root: &'a str,
+    pub privileged: bool,
+    pub walls: &'a str,
+}
+
+/// **The walls, as bwrap's words** (SKEIN-1518, slice 9 step 4): the box's drop-boxes made, then
+/// its walls read ([`super::walls::read_walls`]) and applied ([`super::walls::apply`]), in order.
+/// `empty_fd` gives the descriptor of an empty file for each `empty` wall. Each refusal is the
+/// sentence the box's start fails with.
+pub fn wall_binds(
+    of: &WallsOf,
+    empty_fd: &mut dyn FnMut() -> Result<i32, String>,
+) -> Result<Vec<String>, String> {
+    let b = of.box_name;
+    make_drop_boxes(of.fleet_root, b);
+    if !of.privileged && of.walls.is_empty() {
+        return Err(format!(
+            "skein: {b} was handed no walls, so it does not start: a box that is not the workshop \
+             box is always covered by something"
+        ));
+    }
+    let walls = super::walls::read_walls(b, of.walls)?;
+    let mut words = Vec::new();
+    for mount in super::walls::apply(&walls) {
+        match mount {
+            super::walls::Mount::EmptyFile(at) => {
+                words.extend(["--ro-bind-data".to_string(), empty_fd()?.to_string(), at]);
+            }
+            other => words.extend(other.args().into_iter().map(str::to_string)),
+        }
+    }
+    Ok(words)
 }
 
 /// A shim's text: `shebang`, then one line of `name=value` assignments per entry of `lines`, the
@@ -982,118 +1175,6 @@ mod tests {
                 why,
                 "skein: web-main cannot start: its /var/tmp was not held by skein box-start"
             );
-        }
-    }
-
-    /// **The sudo shim is the launcher's, its bind and its text** (SKEIN-1518, slice 9 step 4
-    /// groundwork).
-    ///
-    /// The launcher's sudo block is lifted and run with a `PATH` that has a stand-in `sudo` (behind a
-    /// link, which it must resolve) or none, its write helpers replaced by one that opens a fixture
-    /// file on a known descriptor, and `$0` a launcher path with a space and a quote in it. The bind
-    /// must be [`sudo`]'s, and what a shell reads back from the shim's first lines must be the box
-    /// and the launcher [`sudo_shim`] was given, with `sudo-shim.sh` after them unchanged.
-    ///
-    /// What makes it fail: the shim bound when there is no `sudo`, bound over the link rather than
-    /// what it resolves to, or a name the shell reads back differently.
-    #[test]
-    fn the_sudo_shim_is_the_launchers_bind_and_text() {
-        let block = lift(r#"sudo_real=$(command -v sudo 2>/dev/null || true)"#, "fi");
-        assert!(block.contains("open_new \"$bin_at\" sudo"), "{block}");
-        let dir = crate::testutil::tempdir();
-        let base = std::fs::canonicalize::<&Path>(dir.as_ref()).unwrap();
-        let launcher_dir = base.join("kit");
-        std::fs::create_dir_all(&launcher_dir).unwrap();
-        std::fs::write(
-            launcher_dir.join("sudo-shim.sh"),
-            super::super::kit::SUDO_SHIM_SH,
-        )
-        .unwrap();
-        let launcher = base.join("a box's launcher.sh");
-        std::fs::write(&launcher, "").unwrap();
-        let launcher = launcher.to_string_lossy().into_owned();
-        // Found here, because the block runs with a `PATH` of the stand-ins alone.
-        let bash = ["/usr/bin/bash", "/bin/bash"]
-            .into_iter()
-            .find(|p| Path::new(p).exists())
-            .expect("bash is installed");
-
-        for has_sudo in [true, false] {
-            let bin = base.join(format!("bin-{has_sudo}"));
-            let real = base.join(format!("real-{has_sudo}"));
-            std::fs::create_dir_all(&bin).unwrap();
-            std::fs::create_dir_all(&real).unwrap();
-            for tool in ["readlink", "cat"] {
-                let found = ["/usr/bin", "/bin"]
-                    .iter()
-                    .map(|d| Path::new(d).join(tool))
-                    .find(|p| p.exists())
-                    .expect("readlink and cat are installed");
-                std::os::unix::fs::symlink(found, bin.join(tool)).unwrap();
-            }
-            let resolved = real.join("sudo");
-            if has_sudo {
-                std::fs::write(&resolved, "#!/bin/sh\n").unwrap();
-                std::os::unix::fs::symlink(&resolved, bin.join("sudo")).unwrap();
-            }
-            let shim = base.join(format!("shim-{has_sudo}"));
-            let script = format!(
-                "open_new() {{ new_fd=9; exec 9>{shim}; }}\nland_new() {{ :; }}\ndrop_new() {{ :; }}\n{block}",
-                shim = shim.display()
-            );
-            let out = std::process::Command::new(bash)
-                .arg("-c")
-                .arg(format!(
-                    "set -u\nbinds=()\n{script}\nprintf '%s\\0' \"${{binds[@]}}\""
-                ))
-                .arg(&launcher)
-                .env("PATH", &bin)
-                .env("box", "web-main")
-                .env("bin_at", "/proc/self/fd/14")
-                .env("launcher_dir", &launcher_dir)
-                .output()
-                .expect("bash runs the launcher's sudo block");
-            assert!(
-                out.status.success(),
-                "{}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-            let words: Vec<String> = out
-                .stdout
-                .split(|b| *b == 0)
-                .filter(|w| !w.is_empty())
-                .map(|w| String::from_utf8_lossy(w).into_owned())
-                .collect();
-            let real_sudo = resolved.to_string_lossy().into_owned();
-            assert_eq!(
-                words,
-                sudo(9, has_sudo.then_some(real_sudo.as_str())),
-                "with a sudo: {has_sudo}"
-            );
-            if !has_sudo {
-                assert!(!shim.exists(), "a shim was written with no sudo to cover");
-                continue;
-            }
-
-            let written = std::fs::read_to_string(&shim).unwrap();
-            let built = sudo_shim("web-main", &launcher, super::super::kit::SUDO_SHIM_SH);
-            let read_back = |text: &str| {
-                let head: String = text.lines().take(3).collect::<Vec<_>>().join("\n");
-                let out = std::process::Command::new("sh")
-                    .arg("-c")
-                    .arg(format!(
-                        "{head}\nprintf '%s\\0%s' \"$skein_box\" \"$skein_launcher\""
-                    ))
-                    .output()
-                    .unwrap();
-                assert!(out.status.success());
-                String::from_utf8(out.stdout).unwrap()
-            };
-            assert_eq!(read_back(&built), read_back(&written));
-            assert_eq!(read_back(&built), format!("web-main\0{launcher}"));
-            let body = |text: &str| text.splitn(4, '\n').nth(3).unwrap().to_string();
-            assert_eq!(body(&built), body(&written));
-            assert_eq!(body(&built), super::super::kit::SUDO_SHIM_SH);
         }
     }
 
