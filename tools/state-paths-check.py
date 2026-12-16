@@ -82,31 +82,19 @@ HOME_USERS = {
     "src/bin/skein-server/repomove.rs": (2, "the peer a repo moves to is read from the home"),
     "src/bin/skein-server/update.rs": (2, "sealing an update seals the whole home"),
     "src/bin/skein.rs": (3, "`skein fence` and a move's hold, which act on the whole home"),
-    "src/fleet/create.rs": (4, "the home is one of the sandbox's mounts, by its whole path"),
+    "src/fleet/create.rs": (3, "the home is one of the sandbox's mounts, by its whole path"),
     "src/fleet/server.rs": (3, "the server is started with `SKEIN_HOME` set to the home"),
     "src/fleet/start.rs": (1, "the fence's may-start check, given the home"),
     "src/fleet/visiting.rs": (1, "the fence's may-start check, given the home"),
-    "src/gitgate/appsetup.rs": (1, "the home's path is part of what the App setup asks to tell "
-                                   "two homes apart"),
-    "src/health/repair.rs": (1, "the start record's atomic write is made in the home itself"),
     "src/health/volume.rs": (1, "how full the disk the home is on is"),
     "src/machine/pair.rs": (1, "a pairing carries the home it was made in"),
-    "src/memories.rs": (1, "`Memory::at` is given the home and asks `state::home` for the history"),
     "src/remotejob.rs": (3, "a remote job is given the home; its paths are `state::home::machine`"),
-    "src/repos/add.rs": (2, "a new repo's store is made under the home, and a refusal names the "
-                            "home by its path"),
-    "src/repos/list.rs": (1, "`repos.json`'s atomic write is made in the home itself"),
-    "src/repos/moved.rs": (1, "a moved repo's leftovers are each asked of `state::home`"),
     "src/repos/visiting.rs": (1, "the visiting list is given the home"),
-    "src/testutil.rs": (1, "a fixture writes `versions.json` into a home it makes first"),
-    "src/tracking.rs": (1, "`connections.json`'s atomic write is made in the home itself"),
-    "src/update.rs": (1, "an update makes sure the home exists before it logs into it"),
-    "src/volume.rs": (8, "the volume move, which carries the whole home"),
-    "src/volume/carry.rs": (1, "the volume move, which carries the whole home"),
-    "src/volume/plan.rs": (1, "the free space of the disk the home is on"),
-    "src/volume/repo.rs": (10, "a repo's move between volumes, which reads the home whole"),
+    "src/volume.rs": (4, "the volume's owner and usability checks, and the move and repoint, which act on "
+                       "the home as the volume it is; its files are `state::home`'s"),
+    "src/volume/repo.rs": (6, "a repo's move between volumes reads the home whole and spells it in its manifest"),
     "src/volume/rollback.rs": (1, "the volume move's rollback, which restores the whole home"),
-    "src/volume/send.rs": (9, "the volume move, which carries the whole home"),
+    "src/volume/send.rs": (4, "a backup reads the home whole and refuses a destination inside it"),
 }
 # Files whose joins of an owned name are not this lane's to convert, and why.
 NAMES_ELSEWHERE = {
