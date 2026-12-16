@@ -130,10 +130,9 @@ pub fn move_plan(id: &str) -> Result<MovePlan, String> {
         .into_iter()
         .find(|r| r.id == id)
         .ok_or_else(|| format!("There is no repo called {id} here."))?;
-    let home = skein_home();
     let fleet = PathBuf::from(fleet_root());
 
-    let repo_dir = crate::state::home::repo(&home, id);
+    let repo_dir = crate::state::home::repo(&skein_home(), id);
     let mut repo_cache = HashSet::new();
     if let Some(cache) = crate::kit::repo_cache_dir(Path::new(&repo.store)) {
         if cache.starts_with(&repo_dir) && real_dir(&cache) {
@@ -145,11 +144,13 @@ pub fn move_plan(id: &str) -> Result<MovePlan, String> {
         .iter()
         .map(|c| bytes_under(c, &HashSet::new()))
         .sum();
-    let memories = bytes_under(&crate::state::home::repo_rules(&home, id), &HashSet::new())
-        + bytes_under(
-            &crate::state::home::repo_memory_history(&home, id),
-            &HashSet::new(),
-        );
+    let memories = bytes_under(
+        &crate::state::home::repo_rules(&skein_home(), id),
+        &HashSet::new(),
+    ) + bytes_under(
+        &crate::state::home::repo_memory_history(&skein_home(), id),
+        &HashSet::new(),
+    );
 
     let mut boxes = Vec::new();
     for key in repo_boxes(id) {
@@ -159,13 +160,13 @@ pub fn move_plan(id: &str) -> Result<MovePlan, String> {
             .iter()
             .map(|c| bytes_under(c, &HashSet::new()))
             .sum::<u64>();
-        let state = crate::state::boxes::of_box(&home, &key);
+        let state = crate::state::boxes::of_box(&skein_home(), &key);
         let held: u64 = ["claude-projects", "rules.jsonl", "repo-id"]
             .iter()
             .map(|part| bytes_under(&state.join(part), &HashSet::new()))
             .sum::<u64>()
             + bytes_under(
-                &crate::state::declared::of_box(&home, &key),
+                &crate::state::declared::of_box(&skein_home(), &key),
                 &HashSet::new(),
             );
         let bytes = bytes_under(&root, &box_cache) + held;
@@ -204,7 +205,8 @@ pub fn move_plan(id: &str) -> Result<MovePlan, String> {
         caches: Part::of(caches),
         total: Part::of(total),
         total_with_caches: Part::of(total + caches),
-        free: available_kb(&home).map(|kb| Part::of(kb.saturating_mul(1024))),
+        free: available_kb(&crate::config::canonical_home())
+            .map(|kb| Part::of(kb.saturating_mul(1024))),
         never_sent: "Never sent: tokens and logins. On the other machine the repo uses the \
                      identity you choose there."
             .into(),

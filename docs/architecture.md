@@ -43,7 +43,7 @@ tools rather than a pipeline that polices it
 
 **The volume is the only thing that persists**; everything else can be rebuilt. It is `$SKEIN_HOME`,
 and it carries a `VERSION`. A volume that a newer skein wrote is refused, and an older one is
-adopted (`volume::schema_of`, `src/volume.rs:182`).
+adopted (`volume::schema_of`, `src/volume.rs:155`).
 
 State comes in four kinds, and each has its own rule:
 
