@@ -63,7 +63,7 @@ scripts default to `/boxes` on their own (`src/plugin/bin/skein-mcp`, `src/plugi
 
 - `src/util.rs:104-125` — `fleet_root` refuses, in a test, an unset `$SKEIN_FLEET_ROOT` and one
   pinned at the default (`names_the_fleet_root`).
-- `src/config.rs:24-29` — `skein_home` refuses an unset `$SKEIN_HOME` in a test.
+- `src/config.rs:25-30` — `skein_home` refuses an unset `$SKEIN_HOME` in a test.
 - `src/fleet/containers.rs:110-128` — `docker_program` refuses a test that names no docker
   (`$SKEIN_TEST_DOCKER`). The live daemon is reached through its socket, not under the fleet root
   (SKEIN-1408).

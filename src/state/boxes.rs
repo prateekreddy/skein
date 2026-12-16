@@ -115,6 +115,29 @@ pub fn signal_in(state: &Path) -> PathBuf {
     state.join("signals").join("resources.json")
 }
 
+/// Whether the resource signal in state directory `state` asks the box to free memory: an ask of
+/// kind `memory` in it. A signal not there, or not one, asks nothing.
+///
+/// The signal's whole type, and its writer, are `resource_signal`'s; this is the one field read
+/// outside it (`jobs`, which holds a box's queued jobs while it is asked), read through the part of
+/// the type it needs so that the reader does not depend on the writer and through it on `fleet`.
+pub fn asked_to_free_memory(state: &Path) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Asks {
+        #[serde(default)]
+        asks: Vec<Kind>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Kind {
+        #[serde(default)]
+        kind: String,
+    }
+    std::fs::read_to_string(signal_in(state))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Asks>(&t).ok())
+        .is_some_and(|s| s.asks.iter().any(|a| a.kind == "memory"))
+}
+
 /// The box's own spend, beside its resource signal: `boxes/<name>/signals/usage.json`.
 pub fn usage_in(state: &Path) -> PathBuf {
     signal_in(state).with_file_name("usage.json")
@@ -123,6 +146,40 @@ pub fn usage_in(state: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **A memory ask in a box's resource signal is read as one, and nothing else is.** `jobs`
+    /// holds the box's queued work while it is asked; the signal is written by `resource_signal`
+    /// in the shape below, its `asks` beside fields this reader never needs.
+    ///
+    /// What would make it fail: the reader looking at another file, another field, or another
+    /// kind, or a signal it cannot read answering yes.
+    #[test]
+    fn a_memory_ask_in_the_resource_signal_is_read_as_one() {
+        let state = crate::testutil::tempdir();
+        assert!(!asked_to_free_memory(&state), "no signal asks nothing");
+        let signal = signal_in(&state);
+        std::fs::create_dir_all(signal.parent().unwrap()).unwrap();
+        let write = |asks: &str| {
+            let text = format!(
+                r#"{{"at":"2026-12-16T09:00:00Z","disk":{{"used_pct":40}},"asks":{asks}}}"#
+            );
+            std::fs::write(&signal, text).unwrap();
+        };
+        write(r#"[{"kind":"disk","why":"","amount":10,"since":"x"}]"#);
+        assert!(
+            !asked_to_free_memory(&state),
+            "a disk ask is not a memory ask"
+        );
+        write(
+            r#"[{"kind":"disk","amount":10,"since":"x"},{"kind":"memory","why":"w","amount":90,"since":"x"}]"#,
+        );
+        assert!(asked_to_free_memory(&state));
+        std::fs::write(&signal, "{not json").unwrap();
+        assert!(
+            !asked_to_free_memory(&state),
+            "a signal that is not one asks nothing"
+        );
+    }
 
     /// **Every part of a box's state is under that box's directory, at the name its readers
     /// expect.** The plugin and the kit read these names from inside the box (`$SKEIN_STATE/inbox`,

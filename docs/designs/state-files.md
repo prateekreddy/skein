@@ -1,0 +1,112 @@
+# The files under skein's home, and who reads each
+
+SKEIN-1516: one state module owns every path, lock and file format. This is the inventory the
+item asks for. It lists each file skein keeps under its home (`$SKEIN_HOME`, `~/.skein`), the type
+its contents are read as, and the module that reads and writes it. Written on `rebuild/state16`
+on 2026-12-16.
+
+The paths are done. Every name below is a function of `src/state/` given the home:
+`state::home` for the files at the top, `state::boxes` for a box's own directory,
+`state::access` for the grants files and a box's token files, and `state::places`,
+`state::starts` and `state::declared` for their directories. `tools/state-paths-check.py` refuses
+a join of any of these names elsewhere. Formats are not done yet: most files are still read and
+written by the module that uses them, through a type kept beside that module.
+
+## 1. What `src/state/` reads and writes
+
+Each of these files has its type, its one read and its one write in `src/state/`. Code anywhere
+else asks for the value and not the path. `state-paths-check` refuses a call of the file's path
+function outside `src/state/`, except in a test module. A caller that needs the path and not the
+contents says so with a `state-paths:` comment: to say whether the file is there, to remove it, or
+to lock beside it.
+
+| File | Type | Read and written by | Used by |
+|---|---|---|---|
+| `config.json` | `state::settings::Config` | `state::settings::read`, `write`, and `written_field` for a key someone actually wrote | `config`, which holds the settings lock and repairs an empty fleet name; through it, most of skein |
+| `connections.json` | `state::connections::SyncConnection` | `state::connections::read`, `write` | `tracking`, which holds the lock around a change and refuses to write over a file it cannot read; `repos::add`, skein-server's settings |
+| `launch/<name>.json` | `state::launch::LaunchSpec` | `state::launch::read`, `write` | `repos::boxes`, and through it the board, `fleet::start` and `sandbox` |
+| `places/<name>.json` | `state::places::PlaceRecord` | `state::places` | `place::record`, `fleet` |
+| `starts/<name>.*` | `state::starts::Starting`, plain text for `.step` and `.err` | `state::starts` | `fleet::start` |
+| `declared/<name>/<flag>` | plain text, one value a file | `state::declared::read`, `write`, `write_once`, `clear` | `fleet::declared` |
+| `git-grants.json`, `git-pair-grants.json` | `state::access::Grant` | `state::access::read_grants`, `update_grants` | `gitgate` |
+
+Before this change, `config::configured_field` read `config.json` as an untyped
+`serde_json::Value`, the launch spec was written with `json!` and read as a `Value` in
+`repos::boxes`, and `jobs` read a box's resource signal as a `Value` for its one memory ask. The
+first two are now `state::settings::written_field` and `state::launch`. The memory ask is
+`state::boxes::asked_to_free_memory`, which reads the part of the signal's type it needs. The
+signal's full type and its writer are still `resource_signal`'s (§3).
+
+## 2. What the module that uses it reads and writes
+
+These files have one reader and one writer, and both are in the module named. The path is
+`state::home`'s and the format is that module's. Most are written under `util::update_json`'s
+lock. Moving them would mean moving a lock call, so they wait for SKEIN-966, which changes every
+lock call.
+
+| File | Type | Owner |
+|---|---|---|
+| `tracking-revocations` | lines of text, one token to revoke each | `tracking` |
+| `versions.json` | `Rollouts` | `fleet::versions` |
+| `ci.json` | `Watches` | `ci` |
+| `browsers.json` | a map of browser to version | `fleet::browsers` |
+| `substrate.json` | `Manifest` | `substrate` |
+| `queue-refs.json` | `Refs` | `reply` |
+| `github-app-reads.json` | a map of repo to the paths the App read | `gitgate::mint` |
+| `disk-announced.json` | `Said` | `announce` |
+| `usage.json`, `usage-digests.json` | `Stored`, `Cache` | `usage` |
+| `update.log`, `update.done`, `update.run` | text | `update` |
+| `first-tasks/<name>` | text | `sandbox` |
+| `server.log` | text | skein-server; `fleet::server` and the health page read it |
+| the start record | untyped: written with `json!`, read as a `Value` | `health::repair` |
+| `gitconfig` | git's own configuration | `gitgate::mint`, `repos`, `fleet::declared`, skein-server's settings |
+| `VERSION`, `migrating`, `moved-to`, `written-at` | text | `volume` |
+| `moves/` | each repo's sealed file for a move, and the bundle a move to a paired machine streams | `repos::moved`, which skein-server's repository move and `volume::carry` also use |
+| `.skein-unsealed/` | the parts of a move being carried | `volume::carry` |
+| `.skein-import-files/` | files being imported | skein-server's repository move |
+| `fleet-kit/` | the kit's files | `fleet::kit` |
+| `repo-folders/` | the files of a folder being handed over, as they arrive | `repos::staging` |
+| `rules/<repo>.jsonl` | `box_rules::Record` | `box_rules` |
+| `memory-history/<repo>/` | earlier copies of the repo's memory files | `memories`, `volume::carry`, `repos::moved` |
+| `asks/<name>/<id>.json` | the owner's answer to one question | `asks` |
+| `gitgate/<name>/<id>.json` | the owner's decision on one write request | `gitgate::decide` |
+| `substrate/<name>/<id>.json` | the owner's decision on one package request | `substrate` |
+| `outbox/` | each box's envelopes, as copied | `outbox`, which the queue reads |
+| `private/machine/` | the pairing records (`Peer`, `OfferRecord`), and `visiting.json` as `Vec<Visiting>` | `machine::pair`, `repos::visiting`, `remotejob` |
+| `private/tokens/<id>` | a connection's token, a secret | `tracking` |
+| `warden/secret` | the secret skein and the warden share | `warden_client` |
+| `repos/<id>/moved-back.json` | `MovedBack` | `repos::backwards` |
+| `repos/<id>/ci-builds.json` | `CiBuilds` | `fleet::cibuild` |
+| `repos/<id>/mirror/`, `master/`, `store/` | git repositories | `repos`, `volume` |
+
+The locks are `state::home`'s paths too: `.config.lock`, `.repos.lock`, `rules/.lock`, `locks/`
+with each box's inbox and outbox lock and each install lease, and `repos/<id>/.mirror-fetch.lock`.
+
+A box's own directory, `boxes/<name>/`, is `state::boxes`'s path. Skein writes its `inbox/`
+(`mailbox`), its `rules.jsonl` (`box_rules`), its `permission/` answers (`permask`), its
+`tracking` and `tracking-minted` (`tracking`), its `repo-id` (`fleet::names`), its `git-tokens/`
+(`state::access` names the files, `gitgate::decide` writes them), and its `signals/resources.json`
+and `signals/usage.json` (`resource_signal`). The launcher writes `signals.state` and
+`limits.state`, and the box keeps its conversations in `claude-projects/`.
+
+## 3. Read in more than one module, and not moved yet
+
+These are the next to move. Each is read outside the module that owns its type. Each stays where
+it is for a reason another lane or item holds:
+
+- **`jobs/queue.json`**, `jobs::Queue` of `jobs::Job`. The board, `resource_signal`,
+  `fleet::clean` and `remotejob` read it through `jobs::read_queue`. `Job` carries `jobs`' own
+  `Usage` and `remote::Sent`, so moving the type moves them too. Only `jobs` writes it.
+- **`identities.json`**, `gitgate::identities::Identities`. `gitgate` and `repos::fleetgit` read
+  it. It is in `gitgate`, which legacy12 is changing.
+- **`repos.json`**, `Vec<repos::Repo>`. Most of skein reads it through `repos::load_repos`, and it
+  is written under `.repos.lock`. It is in `repos`, which legacy12 is changing, and its write is a
+  lock call (SKEIN-966).
+- **The start record**, untyped. `health::repair` writes it with `json!` and reads it back as a
+  `Value`, and skein-server's start calls the writer. It is in `health`, which legacy12 is
+  changing.
+- **`boxes/<name>/signals/resources.json`**, `resource_signal::Signals`. `jobs` reads the memory
+  ask through `state::boxes::asked_to_free_memory`. The full type depends on `jobs::pulse` and on
+  the disk and clean lists, so moving it into `state` would make `state` depend on most of skein.
+- **`versions.json`**, `fleet::versions::Rollouts`. `testutil` reads it too, and `testutil` is
+  truecomments17's.

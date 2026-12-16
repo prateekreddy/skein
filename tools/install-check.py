@@ -45,7 +45,7 @@ WHAT FAILS, and where the right answer comes from. Nothing here is a literal of 
     sandbox everything is the command run inside it.
   * **Names that must agree with the code.** The sandbox `--name` and every sandbox operand must
     be the fleet name skein assumes when nobody configured one (`default_fleet_sandbox` in
-    `src/config.rs`); `create`'s agent must be the one `create_argv` passes; and `--kit` must
+    `src/state/settings.rs`); `create`'s agent must be the one `create_argv` passes; and `--kit` must
     end in the directory both writers of the fleet kit use — `state::home::fleet_kit` and the bootstrap's
     `fleet_kit=` line.
   * **The ledger itself.** An entry no command uses fails, as `docs/links.toml`'s do, so the list
@@ -65,7 +65,7 @@ import tomllib
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LEDGER = "docs/sbx-flags.toml"
 INSTALL_RS = "src/fleet/install.rs"
-CONFIG_RS = "src/config.rs"
+CONFIG_RS = "src/state/settings.rs"
 KIT_RS = "src/state/home.rs"
 RAW = "raw.githubusercontent.com"
 ASSIGN = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
