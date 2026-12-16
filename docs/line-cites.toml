@@ -847,24 +847,24 @@ cited_by = ["docs/designs/move-a-repo.md"]
 line = "pub fn skein_home() -> PathBuf {"
 cited_by = ["docs/decisions/tests-never-reach-a-live-fleet.md"]
 
-["src/config.rs:238"]
+["src/config.rs:239"]
 line = "if cfg.fleet_sandbox.trim().is_empty() {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/config.rs:307"]
+["src/config.rs:308"]
 line = "let mut current = read_config()"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/config.rs:310"]
+["src/config.rs:311"]
 line = "\"not saving over settings skein cannot read ({why}). Saving now would replace \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/config.rs:329"]
+["src/config.rs:330"]
 line = "if current.fleet_sandbox.trim().is_empty() {"
 window = "// closure has already answered.\u000bif current.fleet_sandbox.trim().is_empty() {\u000bcurrent.fleet_sandbox = default_fleet_sandbox();"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/config.rs:344"]
+["src/config.rs:345"]
 line = "if current.fleet_sandbox.trim().is_empty() {"
 window = "// an empty fleet name, and it is that nobody chose it.\u000bif current.fleet_sandbox.trim().is_empty() {\u000bcurrent.fleet_sandbox = default_fleet_sandbox();"
 cited_by = ["docs/recovery-survey.md"]
@@ -2069,37 +2069,37 @@ cited_by = ["docs/recovery-survey.md"]
 line = "// on the commonest refusal (the fleet is up, which is now always) it left one on every attempt."
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume.rs:570"]
+["src/volume.rs:571"]
 line = "\"{} already holds a skein installation ({marker} is there). Move onto an empty \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume.rs:590"]
+["src/volume.rs:591"]
 line = "return Err(format!("
 window = "// they are told to type cannot drift from what the warden would run.\u000breturn Err(format!(\u000b\"the fleet sandbox {sandbox} is up, and its boxes are reading the volume you are \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume.rs:591"]
+["src/volume.rs:592"]
 line = "\"the fleet sandbox {sandbox} is up, and its boxes are reading the volume you are \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume.rs:658"]
+["src/volume.rs:659"]
 line = "return Err(format!("
 window = "if have < want {\u000breturn Err(format!(\u000b\"{} has {} free and this needs about {} ({} plus a tenth). Free some room or choose \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume.rs:687"]
+["src/volume.rs:688"]
 line = "\"copying to {} failed, and the half-copy is left in place with its MIGRATING marker so \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume.rs:779"]
+["src/volume.rs:780"]
 line = "pub const INSTANCE_SCOPED: &[&str] = &[\"fleet-agent.token\", \"fleet-agent.port\", \"warden/secret\"];"
 cited_by = ["docs/designs/jobs-on-another-machine.md"]
 
-["src/volume.rs:791"]
+["src/volume.rs:792"]
 line = "pub const CARRIED: &[&str] = &["
 cited_by = ["docs/designs/jobs-on-another-machine.md"]
 
-["src/volume.rs:835"]
+["src/volume.rs:836"]
 line = "fn repoint(source: &Path, target: &Path, apply: bool) -> Result<usize, String> {"
 cited_by = ["docs/designs/move-a-repo.md"]
 
