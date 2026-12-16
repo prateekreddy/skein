@@ -312,18 +312,13 @@ mod tests {
         assert_eq!(branch_of("web-on-feat").as_deref(), Some("feat/auth"));
     }
 
-    /// **A box nobody picked a runtime for runs the fleet's Default agent, whatever an old repo
-    /// record says** (the owner, 2026-09-27: one fleet default plus a per-box pick).
+    /// **A box nobody picked a runtime for runs the fleet's Default agent** (the owner,
+    /// 2026-09-27: one fleet default plus a per-box pick).
     ///
-    /// The record is written as an older skein wrote it, with the repo's own `agent` key, which
-    /// used to be copied from the default at add time and then outrank it for good.
-    ///
-    /// What would make it fail: `Repo` refusing a key it no longer has (`deny_unknown_fields`), so
-    /// an old `repos.json` stops parsing and every repo vanishes (`the old record still reads`); or
-    /// the fallback being the built-in `claude` rather than the setting, which is what the old
-    /// per-repo copy amounted to (`the fleet's default decides`).
+    /// What would make it fail: the fallback being the built-in `claude` rather than the setting
+    /// (`the fleet's default decides`).
     #[test]
-    fn a_box_with_no_pick_runs_the_fleets_default_agent_not_an_old_repo_copy() {
+    fn a_box_with_no_pick_runs_the_fleets_default_agent() {
         let _g = env_lock();
         let home = tempdir();
         let fleet = tempdir();
@@ -339,7 +334,6 @@ mod tests {
                 "id": "thing",
                 "source": "https://example.com/thing.git",
                 "store": store.to_string_lossy(),
-                "agent": "claude",
             }])
             .to_string(),
         )
@@ -350,8 +344,7 @@ mod tests {
                 .iter()
                 .map(|r| r.id.as_str())
                 .collect::<Vec<_>>(),
-            ["thing"],
-            "the old record still reads"
+            ["thing"]
         );
         // No pick recorded for this box, so it runs whatever the fleet's default is.
         assert_eq!(

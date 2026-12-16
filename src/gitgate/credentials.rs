@@ -50,9 +50,7 @@ pub struct WriteCredential {
     /// The read-only token (`github-read-token`): placed for reading, never handed out to push.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reads_only: bool,
-    /// More than one repository is ticked. Derived, never written: in `github-pats.json` it was
-    /// the mark of a token shared on purpose, the one way to more than one repository then, and
-    /// it is read from there by the migration only.
+    /// More than one repository is ticked. Derived, never written.
     #[serde(default, skip_serializing)]
     pub shared: bool,
     /// Saved while GitHub could not be asked whether this token can push (SKEIN-1239), and why not

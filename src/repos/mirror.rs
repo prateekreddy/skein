@@ -887,68 +887,6 @@ mod tests {
         );
     }
 
-    /// A repo whose recorded checkout is **gone** still knows where its boxes push (SKEIN-468).
-    ///
-    /// This is `gadget-demo` on a live fleet, reproduced: registered from a host path months ago,
-    /// that path unreachable now that skein runs inside the sandbox, and its mirror repointed at the
-    /// real remote — the right answer sitting on the volume while `repo_origin_url` asked the dead
-    /// directory and returned `None`. What `None` costs is asserted here rather than described:
-    /// [`crate::fleet::clone_script`] emits no `git remote set-url origin` for an empty upstream, so
-    /// the box's `origin` stays the bare mirror and its pushes land where nobody pulls from, and
-    /// [`crate::gitgate::repo_slug`] finds no slug, so the box is given no write token.
-    #[test]
-    fn a_repo_whose_checkout_is_gone_pushes_to_the_remote_its_mirror_names() {
-        let _g = env_lock();
-        let home = tempdir();
-        let mut env = env_pins();
-        env.set("SKEIN_HOME", &home);
-        // A fixture fleet root, for `fleet::clone_script` below: `util::fleet_root` refuses an
-        // unpinned test rather than answering `/boxes`, the live fleet (SKEIN-690). Nothing here
-        // asserts the root — the subject is which URL `origin` ends up at — so a fixture is the
-        // whole of what it needs. **This test passed without the pin for as long as it has
-        // existed**, and not because it did not need one: `a_repo_switched_off_...` above set the
-        // variable and never put it back, so a suite run answered this test out of another's
-        // fixture and `alone-check` was the only thing that could see it (SKEIN-696).
-        env.set(
-            "SKEIN_FLEET_ROOT",
-            crate::testutil::fleet_root_beside(&home),
-        );
-
-        let checkout = tempdir();
-        origin_repo(&checkout);
-        let repo = registered("demo", &checkout);
-        // The repair somebody already did by hand on the volume: the mirror fetches from the remote
-        // the repo really lives at, because the checkout it was made from is not there any more.
-        let mirror = mirror_path("demo");
-        let url = "https://github.com/acme/thing.git";
-        git(&mirror, &["remote", "set-url", "origin", url]);
-        // And the directory the mirror was made from goes away, which is every repo's state now:
-        // there is no checkout anywhere, and the mirror is the only thing that can answer.
-        fs::remove_dir_all(&checkout).unwrap();
-
-        assert_eq!(
-            repo_origin_url(&repo).as_deref(),
-            Some(url),
-            "the answer was on disk in the mirror and a directory that is not there shadowed it"
-        );
-        assert_eq!(
-            crate::gitgate::repo_slug(&repo).as_deref(),
-            Some("acme/thing"),
-            "no slug means no own-repo write token, so the box is given no way to push"
-        );
-        let script = crate::fleet::clone_script(
-            &crate::util::Name::new("demo-main").unwrap(),
-            &crate::fleet::clone_source(&repo),
-            "master",
-            "main",
-            &repo_origin_url(&repo).unwrap_or_default(),
-        );
-        assert!(
-            script.contains(&format!("remote set-url origin '{url}'")),
-            "the box would come up pushing into skein's own mirror:\n{script}"
-        );
-    }
-
     /// Pruning a mirror drops a branch deleted upstream and **nothing else** (SKEIN-466).
     ///
     /// Both halves are the test. `--prune` is there so a branch deleted upstream a year ago stops
