@@ -168,7 +168,7 @@ export function shortcutFor(event, where) {
 // browser delivers, and ⌘N stays bound for where it does arrive. A plain letter is behind the
 // guard like every fleet key: typed into a terminal or a field it is the terminal's or the field's.
 //
-// Kept out of FLEET, which `shortcutFor` and `keySheet` read: `n` is the page's alone.
+// Kept out of FLEET, which `shortcutFor` reads: `n` is the page's alone.
 const NEXT_PLAIN = {
   n: "new-box",
 };
@@ -197,122 +197,6 @@ export const ACTIONS = [
   ]),
 ];
 
-// ---- the key sheet: Settings → Shortcuts and `?` (SKEIN-1187) --------------------------------
-//
-// **Rendered from the tables above, not written beside them.** The page kept a second table for the
-// sheet, which nothing bound from, and it had drifted: the fleet's `o`, `[`, `}` and the arrow keys
-// were bound here and missing there, under a comment saying the two "can't drift". So the sheet is
-// built from FLEET, REVIEW, REVIEW_CHORD and TABS, and all a key needs to appear on it is the words
-// in SAYS; `keys.test.mjs` holds the sheet equal to what those tables bind.
-
-// What each action does, in the words the sheet prints. Actions that share words share a row, so
-// `j`/`↓` and `k`/`↑` are one line and not four.
-const SAYS = {
-  palette: "command palette",
-  "new-box": "new box",
-  "tx-search": "search the transcript of the open box",
-  "close-dialog": "close a dialog",
-  keys: "this list",
-  deselect: "leave the terminal, back to the board",
-  next: "move the selection",
-  previous: "move the selection",
-  open: "open the selected box's terminal",
-  diff: "open its diff",
-  filter: "filter the board by name, branch, repo or headline",
-  "next-needs-you": "jump to the next box that needs you",
-  load: "load by box — which one is using the CPU",
-  "previous-session": "previous open session",
-  "next-session": "next open session",
-  "rev-next": "move the selection (inside an open stack, along its steps)",
-  "rev-previous": "move the selection (inside an open stack, along its steps)",
-  "rev-next-undecided": "next / previous row you have not decided this session",
-  "rev-previous-undecided": "next / previous row you have not decided this session",
-  "rev-into": "enter the selected stack",
-  "rev-back": "fold the open row, or leave the stack, back at its head",
-  "rev-open": "open the selected row — o opens things here; GitHub is g h",
-  "rev-aside": "set aside — the row greys in place, u takes it back within 8s",
-  "rev-undo": "undo the held act",
-  "rev-search": "find a pull request",
-  "rev-last": "last row",
-  "rev-first": "first row",
-  "rev-repo-menu": "the repo picker",
-  "rev-github": "open it on GitHub",
-  "rev-approve": "refused here, deliberately — you cannot approve from a surface that is not showing you the change; ↵ opens the row, and approve is a chip in it",
-  "rev-comment": "says where comment went — a chip on the row",
-  "rev-request": "says where request changes went — a chip on the row",
-  "rev-next-file": "say where the diff went — g h opens the change on GitHub",
-  "rev-previous-file": "say where the diff went — g h opens the change on GitHub",
-  "tab-previous": "previous tab",
-  "tab-next": "next tab",
-  "tab-move-left": "move the current tab left / right",
-  "tab-move-right": "move the current tab left / right",
-};
-
-// How a key's name prints. Anything not here prints as itself.
-const SHOWN = { Escape: "esc", Enter: "↵", ArrowDown: "↓", ArrowUp: "↑", ArrowLeft: "←", ArrowRight: "→" };
-
-// Rows for one table: its keys grouped by the words their actions share, in the table's order.
-function rowsOf(table, prefix = []) {
-  const rows = new Map();
-  for (const [key, action] of Object.entries(table)) {
-    const says = SAYS[action];
-    if (!says) continue;
-    if (!rows.has(says)) rows.set(says, []);
-    rows.get(says).push(...prefix, SHOWN[key] || key);
-  }
-  return [...rows].map(([says, keys]) => [keys, says]);
-}
-
-// **The key sheet**, as sections of `[keys, words]` rows. Four sections are the binding tables
-// themselves; the last two are said here because they are not skein's to bind — the terminal's own
-// keys and a drag — and a sheet that dropped them would leave people guessing at ⌘C.
-//
-// Written with the Mac's ⌘/⌥/⇧/⌃; `platformKeys` turns them into what another keyboard has on it.
-// `mac` decides the one row family whose chord is not a modifier swap: off a Mac a terminal copies
-// and pastes on Ctrl+Shift, because a bare Ctrl+C is the interrupt (`copy`/`paste` in settings.js).
-export function keySheet(mac = true) {
-  return [
-    { sec: "Anywhere", items: [
-      [["⌘K"], SAYS.palette],
-      [["⌘N"], SAYS["new-box"]],
-      [["⌘F"], SAYS["tx-search"]],
-      [["?"], SAYS.keys],
-      [["esc"], SAYS["close-dialog"]],
-    ] },
-    { sec: "Fleet", items: rowsOf(FLEET).filter(([keys]) => keys[0] !== "?") },
-    { sec: "Review — the queue", items: [
-      ...rowsOf(REVIEW).filter(([keys]) => keys[0] !== "?"),
-      [["g", "1", "…", "g", "9"], "the nth repo in the picker's order"],
-      ...rowsOf(REVIEW_CHORD, ["g"]),
-      // The one deliberate absence, LISTED rather than omitted: a sheet that silently lacks `m`
-      // reads as a sheet that forgot it. `shortcutFor` returns nothing for it, and a test says so.
-      [["m"], "unbound, deliberately — merging cannot be undone from this pane, so one letter must never land a commit on a base branch; the merge chip asks first"],
-    ] },
-    { sec: "Tabs", items: [
-      [["⌥1", "…", "⌥9"], "switch to the nth open tab (⌥9 is always the last)"],
-      ...rowsOf(TABS),
-      [["drag"], "reorder tabs by dragging one — esc cancels, and the order is remembered"],
-    ] },
-    { sec: "In a terminal", items: [
-      [[mac ? "⌘C" : "⌃⇧C"], "copy the selection"],
-      [[mac ? "⌘V" : "⌃⇧V"], "paste"],
-      [["⌃C"], "interrupt — goes through to the agent, never intercepted"],
-      [[mac ? "⌘V" : "⌃⇧V", "file"], "paste a file, or drag one in, to hand it to the agent"],
-    ] },
-  ];
-}
-
-// Every key the tables bind, by table — what `keys.test.mjs` holds the sheet to, so a key added to
-// a table and not to the sheet fails there rather than going undocumented.
-export function boundKeys() {
-  return {
-    fleet: Object.keys(FLEET),
-    review: Object.keys(REVIEW),
-    chord: Object.keys(REVIEW_CHORD),
-    tabs: Object.keys(TABS),
-  };
-}
-
 // ⌘/⌥/⇧/⌃ are Mac glyphs; away from a Mac the same bindings are Ctrl/Alt/Shift (the handlers
 // accept either), so print what that keyboard actually has on it. Every place the cockpit names a
 // modifier goes through this — the sheet, the footer, the buttons' hints — so a Linux user is not
@@ -325,11 +209,11 @@ export function platformKeys(text, mac) {
 
 // ---- the page's key sheet (SKEIN-1727) ------------------------------------------------------
 //
-// **Only what the page acts on.** `keySheet` above lists every key the tables bind, and most of
-// them — the board's j/k, `d`, the review queue — the page does not act on. A sheet that lists a key the
-// page ignores teaches a reflex that does nothing, so this one takes `acts`, the actions the
-// page's dispatcher actually handles (the keys of `NX_KEY_ACTS` in src/web/next/boot.js), and a
-// row appears only when its action is among them. The keys come from the same tables, so a key
+// **Only what the page acts on.** The tables above bind keys the page does not act on — the
+// board's j/k, `d`, the review queue — and a sheet that lists a key the page ignores teaches a
+// reflex that does nothing, so this one takes `acts`, the actions the page's dispatcher handles
+// (the keys of `NX_KEY_ACTS` in src/web/next/boot.js), and a row appears only when its action is
+// among them. The keys come from the same tables, so a key
 // that moves moves here too.
 //
 // The Inbox's keys are `inboxKeyFor` (cockpit/src/inbox.mjs), which this module cannot import, so
@@ -368,7 +252,7 @@ export function nextKeySheet(mac = true, acts = []) {
     ["keys", ["?"]],
     ["close-dialog", ["esc"]],
   ].filter(([action]) => has.has(action)).map(([action, keys, says]) => [keys, NEXT_SAYS[says || action]]);
-  // The tab keys from TABS itself, grouped by their words as `rowsOf` does.
+  // The tab keys from TABS itself, a row per form of words.
   const tabs = [];
   if (has.has("tab-1")) tabs.push([["⌥1", "…", "⌥9"], "switch to the nth open tab (⌥9 is always the last)"]);
   const tabRows = new Map();
