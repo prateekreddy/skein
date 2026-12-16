@@ -28,7 +28,7 @@
 //   outcome, not the instruction".
 // - `onclose`'s `if (LG.open !== st) return` dropped: "the caller is told once".
 // - `closeLogin` not calling `onclose` itself: "Close takes the terminal down without the socket's
-//   word".
+//   word", and the check after it, which the terminal left up covers.
 //
 //   node tests/ui/loginban.mjs
 import { chromium } from "playwright";
