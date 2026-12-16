@@ -77,8 +77,7 @@ use std::time::{Duration, Instant};
 
 /// Needs only node. `lift.mjs` is absent on purpose — it is the shared helper the others import,
 /// not a suite, and running it asserts nothing.
-const NODE_SUITES: [&str; 10] = [
-    "attach",
+const NODE_SUITES: [&str; 8] = [
     // Where `serverBinary()` builds when a suite is run by hand: in a linked worktree, the main
     // checkout's shared `.target` as `tools/gates.sh --build-env` says, never `<worktree>/target`
     // (SKEIN-1810).
@@ -104,12 +103,16 @@ const NODE_SUITES: [&str; 10] = [
     // by-hand loop had, since this suite's own `env!("CARGO_BIN_EXE_skein-server")` is always fresh
     // (SKEIN-887).
     "stalebin",
-    "stream",
     "substrate",
 ];
 
 /// Needs Playwright's chromium as well.
-const BROWSER_SUITES: [&str; 36] = [
+const BROWSER_SUITES: [&str; 38] = [
+    // A file attached from a box's page reaching the agent's PTY through a real upload into a real
+    // namespace: the path as a paste with no Enter, a dropped terminal never told "attached" until
+    // its reconnection takes it, and a box that stops confirming refused in the budget with the page
+    // saying it is still going meanwhile (SKEIN-267, SKEIN-269, SKEIN-319).
+    "attach",
     // Adding a private repository from /next's add dialog with the token an identity holds, reused
     // by id after GitHub's push check and cloned through it from a private host; the identities
     // page asking GitHub before it stores a token; and no response, page or log carrying a token
@@ -262,6 +265,11 @@ const BROWSER_SUITES: [&str; 36] = [
     // The harness's stubbed event stream: a read of a stub held across a change of it sends the
     // new queue rather than the one it was answered first, and a read overtaken every time is left
     // out (SKEIN-1973). Against a page served by `page.route`, with no server.
+    // The page drawing from a real event stream into its real EventSource: board, Inbox, gauges and
+    // loops from what the events carry, a stale route asked once and nothing on a timer, `behind`,
+    // the pip and the backoff, and each route asked once on an open after a drop (SKEIN-1523,
+    // SKEIN-1945, SKEIN-1938).
+    "stream",
     "streamfresh",
     // The tab strip across reloads: kept in order, reopened on the box you were on, kept whole
     // while the fleet lists no box, nothing taken from storage that is not a tab or a place, and a

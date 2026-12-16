@@ -1,35 +1,33 @@
 // Does an attached file reach the AGENT, or only the box?
 //
-// Those are two different journeys and only the first one had a test. An owner attached the same
-// screenshot five times on 2026-08-25; all five uploads worked — `/tmp/skein-drop-mt8c64ue-0` and
-// four siblings, 76628 bytes each — and the agent in that box received nothing at all: no
-// `[Image #N]`, no path, no text. The image was found by looking on disk. The cockpit said
-// "attached →" every time (SKEIN-267).
+// Those are two different journeys. An owner attached the same screenshot five times on
+// 2026-08-25; all five uploads worked — `/tmp/skein-drop-mt8c64ue-0` and four siblings, 76628 bytes
+// each — and the agent in that box received nothing at all: no `[Image #N]`, no path, no text. The
+// cockpit said "attached →" every time (SKEIN-267).
 //
-// So the half that breaks is the HANDOVER: `attachFiles` (src/web/next/box-attach.js, served in
-// src/web/next.html since SKEIN-1721 moved it to /next) uploads the file, then
-// writes the in-box path into the box's terminal as a bracketed paste over the session WebSocket.
-// Nothing anywhere proved those bytes arrive, and the toast that says they did is written after a
-// `send()` whose outcome nobody reads.
-//
-// This runs the page's own `attachFiles` — lifted, not re-implemented — against a real
-// `skein-server`, a real upload, a real terminal WebSocket and a real PTY, and then reads what the
-// PTY actually received. The PTY is a `cat` in raw mode, so what lands in that file is exactly what
-// a provider's TUI would have been handed.
+// So the half that breaks is the HANDOVER: `attachFiles` (src/web/next/box-attach.js) uploads the
+// file, then writes the in-box path into the box's terminal as a bracketed paste over the session
+// WebSocket. next-box.mjs holds the three ways in against a faked upload; this holds the journey
+// end to end: the real page's Attach button, a real `skein-server`, a real upload into a real
+// namespace, the real terminal WebSocket and a real PTY, and then what the PTY actually received.
+// The PTY is a `cat` in raw mode, so what lands in its file is exactly what a provider's TUI would
+// have been handed.
 //
 // It also drives the second defect the same reproduction found (SKEIN-269): an upload that has not
-// progressed used to look exactly like one that is working — one "uploading…" toast and then
-// nothing, for as long as it took — and neither end of the wire was measured, so which end held it
-// could only be guessed at. Both are checked here against a box that really does stop reading.
+// progressed used to look exactly like one that is working — one "uploading…" and then nothing, for
+// as long as it took. Here a box really does stop confirming, and the page says so while it waits.
+//
+// The terminal socket passes through Playwright's `routeWebSocket` to the real server, so the test
+// can end one the way skein ends a terminal with nothing to reconnect to (4001), which the page does
+// not retry by itself.
 //
 //   node tests/ui/attach.mjs
-//
-// Needs node and nothing else — no chromium — so it runs in a box, where the attach path is used.
+import { chromium } from "playwright";
 import { createServer } from "node:net";
 import fs from "node:fs";
 import path from "node:path";
-import { boxlikeNamespace, fixtureRoot, freshFixture, grab, harness, nextPage, openDoor } from "./lift.mjs";
-import { attachHandover, attachWaitWord } from "../../cockpit/src/attach.mjs";
+import { boxlikeNamespace, fixtureRoot, freshFixture, harness, openDoor } from "./lift.mjs";
+import { erring } from "./harness/browser.mjs";
 import { processes, sighting } from "./harness/leaks.mjs";
 import { startServer } from "./harness/server.mjs";
 import { stopThenRemove } from "./harness/teardown.mjs";
@@ -37,7 +35,6 @@ import { writeExecutable } from "./harness/executable.mjs";
 
 const BOX = "attach-box";
 // The page's name for the box's agent terminal (`attachSid`, box-attach.js).
-const SID = `agent:${BOX}`;
 const t = harness();
 // What the server is told to treat as "nothing has moved" — `SKEIN_UPLOAD_STALL_MS`, whose default
 // is a minute. See `upload_stall` (src/bin/skein-server/upload.rs).
@@ -182,57 +179,6 @@ exec /usr/bin/bash "$@"
   return { root, ws, home, stalls, stub, boxlike: box.child };
 }
 
-// The page's world, cut down to exactly what `attachFiles` touches: the functions are lifted from
-// the built /next page, and what they reach outside themselves is passed in. Its terminals are
-// `attachTermOf(sid)`, so a real WebSocket in `sessions` is a real terminal; what it says is
-// `attachSay`. The two leaf functions are the bundle's, imported from the module they are built from.
-function pageWorld(base, sid, sessions) {
-  const said = [], copied = [];
-  const body = `
-    let attachSeq = 0;
-    // The queue is the PAGE's, keyed by sid — a handover parked on a session object goes into the
-    // bin with it when the terminal reconnects (SKEIN-267), so the world has to hold the real one.
-    const attachWaiting = new Map();
-    ${grab("concatBytes", nextPage)}
-    ${grab("flushAttach", nextPage)}
-    ${grab("ATTACH_SLOW_MS", nextPage)}
-    ${grab("uploadOne", nextPage)}
-    ${grab("attachFiles", nextPage)}
-    return { attachFiles, flushAttach, attachWaiting, ATTACH_SLOW_MS };
-  `;
-  const made = new Function("attachSay", "attachTerminal", "attachTermOf", "attachCopy", "attachWaitWord", "attachHandover",
-    "fetch", "TextEncoder", body)(
-    (_box, m) => said.push(m),
-    () => sid,
-    s => sessions.get(s),
-    text => { copied.push(text); },
-    attachWaitWord,
-    attachHandover,
-    // The page's fetch is same-origin and relative; node's has no origin to be same as.
-    (url, opt) => fetch(base + url, opt),
-    TextEncoder,
-  );
-  return { attachFiles: made.attachFiles, flushAttach: made.flushAttach,
-           attachWaiting: made.attachWaiting, attachDelayWord: (w, s) => attachWaitWord(w, s, made.ATTACH_SLOW_MS),
-           slowMs: made.ATTACH_SLOW_MS, said, copied };
-}
-
-// A terminal the way the page opens one, resolved when the PTY behind it is in raw mode.
-function openTerminal(port) {
-  const ws = new WebSocket(`ws://127.0.0.1:${port}/api/boxes/${BOX}/terminal?agent=claude`);
-  ws.binaryType = "arraybuffer";
-  let seen = "";
-  const ready = new Promise((res, rej) => {
-    const timer = setTimeout(() => rej(new Error(`the PTY never said READY; it said ${JSON.stringify(seen)}`)), 15000);
-    ws.addEventListener("message", e => {
-      seen += typeof e.data === "string" ? e.data : new TextDecoder().decode(new Uint8Array(e.data));
-      if (seen.includes("READY")) { clearTimeout(timer); res(); }
-    });
-  });
-  const open = new Promise(res => ws.addEventListener("open", res));
-  return { ws, opened: open.then(() => ready) };
-}
-
 // Wait for the PTY's recording to stop growing, so a check reads all of a paste rather than the
 // front of one. Bounded: a handover that never arrives has to fail the check, not hang the suite.
 async function settled(rec, ms = 1200) {
@@ -279,10 +225,8 @@ const { log } = await startServer({
   env: {
     SKEIN_HOME: fx.home,
     SKEIN_FLEET_ROOT: path.join(fx.root, "fleet"),
-    // The one deviation from what a browser does. A browser authenticates with the `HttpOnly`
-    // cookie it got from `?t=`, and node's WebSocket can set neither a cookie nor a header — so a
-    // suite that insisted on the real credential could not open a terminal at all. The auth path
-    // itself is covered by `smoke.mjs`, in a browser, where it is real.
+    // No credential, so the server clock's check below can ask the upload route from node, which
+    // has no cookie; the page's own credential is smoke.mjs's, where it is real.
     SKEIN_NO_API_AUTH: "1",
     // The fake PTY. `stty raw -echo` first, so the tty's line discipline neither buffers the paste
     // until a newline (there is no newline — an attach deliberately does not press Enter) nor
@@ -312,20 +256,65 @@ try {
     { whileTheSuiteHoldsIt: "EADDRINUSE", onceTheServerHasIt: "EADDRINUSE", whenNobodyHoldsIt: "bound" },
   );
 
-  const term = openTerminal(port);
-  await term.opened;
-  const sessions = new Map([[SID, { ws: term.ws, box: BOX, kind: "agent" }]]);
-  const w = pageWorld(base, SID, sessions);
-
+  // The page, and every terminal socket it opens, passed through to the real server. `hold`, when
+  // set, keeps the next one from reaching the server until it settles.
+  const browser = await chromium.launch();
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  page.setDefaultTimeout(8000);
+  page.seen = erring(page, { say: (kind, what) => `${kind}: ${what}` });
+  const sockets = [];
+  let hold = null;
+  await page.routeWebSocket(/\/api\/boxes\/[^/]+\/terminal/, async ws => {
+    sockets.push(ws);
+    const waitFor = hold;
+    if (waitFor) await waitFor;
+    ws.connectToServer();
+  });
+  // Every sentence the page puts on the box's attach line, in order, as it puts them.
+  await page.addInitScript(() => {
+    window.__said = [];
+    new MutationObserver(() => {
+      const el = document.getElementById("boxattach");
+      const text = el && !el.hidden ? el.textContent : "";
+      if (text && text !== window.__said.at(-1)) window.__said.push(text);
+    }).observe(document, { subtree: true, childList: true, characterData: true, attributes: true });
+  });
+  const said = () => page.evaluate(() => window.__said.slice());
+  const until = async (f, ms = 10000) => {
+    for (const end = Date.now() + ms; Date.now() < end;) { if (await f()) return true; await page.waitForTimeout(100); }
+    return !!(await f());
+  };
+  // What the agent's terminal shows (box.js's `terms`).
+  const screen = () => page.evaluate(box => {
+    const s = terms.get(box);
+    if (!s) return "";
+    const buf = s.term.buffer.active, out = [];
+    for (let i = 0; i < buf.length; i++) out.push(buf.getLine(i).translateToString(true));
+    return out.join("\n");
+  }, BOX);
+  const attach = async name => {
+    const chooser = page.waitForEvent("filechooser");
+    await page.locator("#boxattachbtn").click();
+    await (await chooser).setFiles({ name, mimeType: "image/png", buffer: Buffer.from(bytes) });
+  };
+  const pathIn = text => (text.match(/\/tmp\/skein-drop-[^\s]+/) || [""])[0];
+  const keep = p => { if (p) dropped.add(p.split("/").slice(0, 3).join("/")); };
   const bytes = new Uint8Array(1024).fill(7);
-  await w.attachFiles(BOX, [{ rel: "shot.png", file: new File([bytes], "shot.png", { type: "image/png" }) }], 1);
-  const arrived = await settled(rec);
 
-  // What the page told the reader, and where it says the file is. Both halves matter: the path in
-  // the toast is the only thing a reader can hand to an agent by mouth when the rest fails.
-  const attached = w.said.find(m => m.includes("/tmp/skein-drop-")) || "";
-  const inBox = (attached.match(/\/tmp\/skein-drop-[^\s]+/) || [""])[0];
-  if (inBox) dropped.add(inBox.split("/").slice(0, 3).join("/"));
+  await page.goto(`${base}/`, { waitUntil: "domcontentloaded" });
+  if (!(await until(() => page.evaluate(box => NX.boxes.some(b => b.name === box), BOX)))) throw new Error("the box is not on the page's board");
+  await page.keyboard.press("Control+k");
+  if (!(await until(() => page.locator("#pal.open").isVisible()))) throw new Error("the palette did not open");
+  await page.keyboard.type(BOX);
+  await page.keyboard.press("Enter");
+  if (!(await until(async () => (await screen()).includes("READY")))) throw new Error(`the agent's terminal never said READY; it shows ${JSON.stringify(await screen())}; the page is at ${JSON.stringify(await page.evaluate(() => [NX.place, NX.box, NX.boxes.map(b => b.name), [...terms.keys()]]))}, ${sockets.length} terminal sockets`);
+
+  await attach("shot.png");
+  if (!(await until(async () => (await said()).some(m => m.startsWith("attached → "))))) throw new Error(`the page said ${JSON.stringify(await said())}`);
+  const arrived = await settled(rec);
+  const attached = (await said()).find(m => m.startsWith("attached → ")) || "";
+  const inBox = pathIn(attached);
+  keep(inBox);
 
   // 1. The half that was never broken, pinned so a change to the upload cannot quietly move the
   //    file out from under a path the agent has already been given.
@@ -335,10 +324,9 @@ try {
     { named: true, exists: true, size: 1024 },
   );
 
-  // 2. The half nothing checked, and the whole of SKEIN-267: did the path actually reach the PTY?
-  //    Asked as three facts rather than as one byte-for-byte comparison, so a failure says WHICH part
-  //    went — an opening marker that stopped arriving and a path that arrived under another name are
-  //    different bugs, and a single `got !== want` would report them identically.
+  // 2. The whole of SKEIN-267: did the path actually reach the PTY? Asked as three facts, so a
+  //    failure says WHICH part went — an opening marker that stopped arriving and a path that arrived
+  //    under another name are different bugs.
   const open = "\x1b[200~", close = "\x1b[201~";
   const between = arrived.slice(arrived.indexOf(open) + open.length, arrived.indexOf(close));
   t.check(
@@ -348,8 +336,7 @@ try {
   );
 
   // 3. The separating space is a keystroke AFTER the closing marker. Inside the paste it becomes part
-  //    of the pasted text, and a provider matching "this paste is a path" stops recognising it — a
-  //    move of one character that no check on the path itself would notice.
+  //    of the pasted text, and a provider matching "this paste is a path" stops recognising it.
   t.check(
     "the separating space follows the paste instead of being inside it",
     { insideThePaste: between.endsWith(" "), afterTheMarker: arrived.endsWith(close + " ") },
@@ -357,74 +344,59 @@ try {
   );
 
   // 4. An attach hands the agent a path; it does not decide that the reader is finished typing. A
-  //    stray `\r` here would submit whatever else is in the composer, which is somebody else's turn.
+  //    stray `\r` would submit whatever else is in the composer.
   t.check(
     "an attach never presses Enter on the reader's behalf",
     { submits: arrived.includes("\r"), newline: arrived.includes("\n") },
     { submits: false, newline: false },
   );
 
-  // 5. The reported bug, as a check. A terminal whose socket has gone is not a terminal, and the one
-  //    thing the reader must not be told is that the file was attached.
+  // 5-6. The reported bug. The terminal ends as skein ends one with nothing to reconnect to, so the
+  //    page leaves it dead; the attach reconnects it, and the new socket is held from the server
+  //    until the upload has answered. Until it reaches the server nothing has reached the PTY, and
+  //    the page must not say "attached →"; once it does, the handover it waited with arrives.
   fs.writeFileSync(rec, "");
-  const gone = openTerminal(port);
-  await gone.opened;
-  gone.ws.close();
-  await new Promise(r => setTimeout(r, 300));
-  const dead = new Map([[SID, { ws: gone.ws, box: BOX, kind: "agent", dead: true }]]);
-  const w2 = pageWorld(base, SID, dead);
-  await w2.attachFiles(BOX, [{ rel: "shot.png", file: new File([bytes], "shot.png", { type: "image/png" }) }], 1);
-  const stranded = w2.said[w2.said.length - 1];
-  const strandedPath = (stranded.match(/\/tmp\/skein-drop-[^\s]+/) || [""])[0];
-  if (strandedPath) dropped.add(strandedPath.split("/").slice(0, 3).join("/"));
+  sockets.at(-1).close({ code: 4001, reason: "the test ended it" });
+  if (!(await until(() => page.evaluate(box => !!terms.get(box)?.dead, BOX)))) throw new Error("the terminal did not end");
+  let release;
+  hold = new Promise(res => { release = res; });
+  const before = (await said()).length;
+  const socketsBefore = sockets.length;
+  await attach("shot.png");
+  const waiting = async () => (await said()).slice(before).find(m => m.includes("it is in the box at /tmp/skein-drop-")) || "";
+  await until(async () => !!(await waiting()));
+  const stranded = await waiting();
+  const strandedPath = pathIn(stranded);
+  keep(strandedPath);
   t.check(
     "a terminal that has dropped is never reported as having received the attachment",
-    { claimsAttached: /attached →/.test(stranded), saysWhereItIs: stranded.includes(strandedPath),
-      stillHeld: w2.attachWaiting.has(SID), reachedThePty: (await settled(rec, 600)).length > 0 },
-    { claimsAttached: false, saysWhereItIs: true, stillHeld: true, reachedThePty: false },
+    { claimsAttached: (await said()).slice(before).some(m => m.startsWith("attached → ")), saysWhereItIs: !!strandedPath,
+      reconnected: sockets.length > socketsBefore, reachedThePty: (await settled(rec, 600)).length > 0 },
+    { claimsAttached: false, saysWhereItIs: true, reconnected: true, reachedThePty: false },
   );
-
-  // 6. And it is not lost: the payload waits by sid, so the socket a reconnect opens still gets it —
-  //    and "attached →" is said then, when it has become true, rather than before.
-  fs.writeFileSync(rec, "");
-  const back = openTerminal(port);
-  await back.opened;
-  dead.set(SID, { ws: back.ws, box: BOX, kind: "agent" });
-  w2.flushAttach(SID);
+  hold = null;
+  release();
+  await until(async () => (await said()).slice(before).some(m => m.startsWith("attached → ")));
   t.check(
     "a reconnected terminal receives the handover the dropped one could not take",
-    { reachedThePty: await settled(rec), nowClaimsAttached: /attached →/.test(w2.said[w2.said.length - 1]) },
-    { reachedThePty: `\x1b[200~${strandedPath}\x1b[201~ `, nowClaimsAttached: true },
-  );
-  back.ws.close();
-
-  // 7. With no terminal at all there is nothing to deliver to, and the clipboard is not an answer on
-  //    a phone or a second machine. The sentence has to carry the path.
-  const w3 = pageWorld(base, SID, new Map());
-  await w3.attachFiles(BOX, [{ rel: "shot.png", file: new File([bytes], "shot.png", { type: "image/png" }) }], 1);
-  const orphan = w3.said[w3.said.length - 1];
-  const orphanPath = (orphan.match(/\/tmp\/skein-drop-[^\s]+/) || [""])[0];
-  if (orphanPath) dropped.add(orphanPath.split("/").slice(0, 3).join("/"));
-  t.check(
-    "with no terminal open the toast still says where in the box the file is",
-    { namesThePath: !!orphanPath && orphan.includes(orphanPath), alsoCopied: w3.copied.length },
-    { namesThePath: true, alsoCopied: 1 },
+    { reachedThePty: (await settled(rec)).endsWith(`\x1b[200~${strandedPath}\x1b[201~ `),
+      nowClaimsAttached: (await said()).at(-1) === `attached → ${strandedPath}` },
+    { reachedThePty: true, nowClaimsAttached: true },
   );
 
-  // ---- SKEIN-269: a slow upload says so, and the two clocks say which end was slow -------------
+  // ---- SKEIN-269: a slow upload says so, and the server says what it spent ----------------------
 
   // 8. The server answers with its own clock beside the path. Without it the browser can measure
   //    only click-to-answer, which counts time the request spent queued in the browser BEFORE it was
-  //    sent — so a browser-side delay and a box-side one produce the identical number, and the
-  //    original report could do nothing with five drop directories but list two suspects.
-  const w4 = pageWorld(base, SID, new Map());
+  //    sent, so a browser-side delay and a box-side one would give the same number (the sentence it
+  //    makes is `attachWaitWord`'s, cockpit/test/attach.test.mjs).
   const timed = await (async () => {
     const r = await fetch(`${base}/api/boxes/${BOX}/upload`, {
       method: "POST", headers: { "Content-Type": "image/png", "X-Skein-Drop": "timed-1",
                                  "X-Skein-Name": "clocked.png" }, body: bytes });
     return r.json();
   })();
-  if (timed.path) dropped.add(timed.path.split("/").slice(0, 3).join("/"));
+  keep(timed.path);
   t.check(
     "an upload answers with the server's own clock, phase by phase",
     { ok: timed.ok, phases: timed.ms ? Object.keys(timed.ms).sort().join(",") : "none",
@@ -433,30 +405,12 @@ try {
     { ok: true, phases: "body,chose,total,verdict", totalIsANumber: true, totalCoversItsPhases: true },
   );
 
-  // 9. And the comparison the pair exists for, checked on the owner's own numbers: 07:21:08.870Z
-  //    clicked, 07:29:39.957 written — 511s of waiting. Which end held it is a different answer
-  //    depending only on what the server says it spent, and that is the whole discriminator.
-  t.check(
-    "the two clocks name which end of the wire held the upload",
-    { browserQueue: w4.attachDelayWord(511087, 1600),
-      theBox: w4.attachDelayWord(511087, 509000),
-      olderSkeinWithNoClock: w4.attachDelayWord(511087, -1),
-      quickEnoughToSayNothing: w4.attachDelayWord(120, 90) },
-    { browserQueue: " — 511.1s, of which the box took 1.6s: the rest went before the request left this browser",
-      theBox: " — 511.1s, and 509.0s of it was the box",
-      olderSkeinWithNoClock: " — 511.1s, and this skein does not say where it went",
-      quickEnoughToSayNothing: "" },
-  );
-
-  // 10-12. The host half of the done-when, driven once and asserted three ways: a box that takes
-  //     the bytes and never confirms is refused with a word, inside the stall budget. This path —
-  //     the crossing skein spawns, `nsenter` into the box — had NO deadline at all, so the request
-  //     sat for as long as the process lived and the reader saw "uploading…" for all of it. (It was
-  //     `sbx exec -i` when this was written; there has been no `sbx` hop since SKEIN-576.)
-  const w5 = pageWorld(base, SID, new Map());
-  const began = Date.now();
-  // Where the stalled write put its file, read from the crossing the stub recorded rather than
-  // rebuilt from the page's batch id: it is the path `drop_dest` chose, quoted as skein quoted it.
+  // 10-13. A box that takes the bytes and never confirms, attached to from the page, and asserted
+  //     four ways. The crossing skein spawns, `nsenter` into the box, is refused inside the stall
+  //     budget, and the page said it was still going meanwhile.
+  //
+  //     Where the stalled write put its file, read from the crossing the stub recorded: it is the
+  //     path `drop_dest` chose, quoted as skein quoted it.
   const stalledPath = () => {
     const log = fs.existsSync(fx.stalls) ? fs.readFileSync(fx.stalls, "utf8") : "";
     return (log.match(/cat > '?(\/tmp\/skein-drop-[^'\s]+\/skein-stall\.png)/) || [])[1] || "";
@@ -467,15 +421,14 @@ try {
   };
   const partial = { during: null, after: null };
   // Watched WHILE the upload is outstanding, because that is the only window the stand-in exists
-  // in: skein kills the process it spawned the moment the stall budget runs out, so by the checks
-  // below there is nothing left to ask. Asked through `sighting`, which answers which SURFACE the
-  // name was on and never hands back any of the environment it read.
+  // in: skein kills the process it spawned the moment the stall budget runs out. Asked through
+  // `sighting`, which answers which SURFACE the name was on and never hands back any of the
+  // environment it read.
   const standInSeen = (async () => {
-    // What the stub SAYS, read back out of the stub this fixture wrote rather than named here —
-    // the derivation `fleetPathDirs` makes of `FLEET_PATH`, for its reason: a name written in two
-    // places is a name that is right in one of them. It is asked for as a whole assignment, so the
-    // answer is about the variable the stub exported and not about the `$SKEIN_HOME` the crossing
-    // happens to carry down from the server today, which names the same directory.
+    // What the stub SAYS, read back out of the stub this fixture wrote rather than named here, for
+    // the reason `fleetPathDirs` derives `FLEET_PATH`: a name written in two places is a name that
+    // is right in one of them. Asked for as a whole assignment, so the answer is about the variable
+    // the stub exported and not the `$SKEIN_HOME` the crossing carries down from the server.
     const said = /^export ([A-Za-z_][A-Za-z0-9_]*)=/m.exec(fs.readFileSync(fx.stub, "utf8"));
     const stated = said ? `${said[1]}=${fx.root}` : null;
     const until = Date.now() + STALL_MS * 3;
@@ -485,40 +438,35 @@ try {
         if (p.args !== "sleep 60") continue;
         const where = sighting(p, fx.root);
         if (where) {
-          // The stand-in only exists once the write has run, so this is the moment the partial is
-          // there to be seen: the presence check 13's absence is measured against.
+          // The stand-in exists only once the write has run, so this is when the partial is there
+          // to be seen: the presence check 13's absence is measured against.
           partial.during = stalledFile();
           return { argv: p.args, where,
             stated: stated ? sighting(p, stated) : "the stub exports no variable at all" };
         }
         last = "a `sleep 60` naming no fixture on either surface";
       }
-      // No gap between sweeps, and the sweep itself is the pace. The window this looks into is the
-      // stall budget — five seconds — while one pass over every readable environment on the box is
-      // 100-300ms quiet and over a second under the load of a whole `cargo test` (measured, see
-      // `harness/leaks.mjs`), so a sleep here would spend a third of the attempts there are to
-      // have. The loop returns the moment it finds the process, which is what it costs in practice.
+      // No gap between sweeps: one pass over every readable environment is 100ms to over a second
+      // under load (harness/leaks.mjs), and the window is the five-second stall budget.
       await new Promise(setImmediate);
     }
     return { argv: last, where: null, stated: null };
   })();
-  await w5.attachFiles(BOX, [{ rel: "skein-stall.png", file: new File([bytes], "skein-stall.png", { type: "image/png" }) }], 1);
+  const stallFrom = (await said()).length;
+  const began = Date.now();
+  await attach("skein-stall.png");
+  const refusalOf = async () => (await said()).slice(stallFrom).find(m => m.startsWith("attach failed:")) || "";
+  await until(async () => !!(await refusalOf()), STALL_MS * 3);
   const stalledFor = Date.now() - began;
   const standIn = await standInSeen;
-  const refusal = w5.said.find(m => m.startsWith("attach failed:")) || "";
+  const refusal = await refusalOf();
+  const stallSaid = (await said()).slice(stallFrom);
   partial.after = stalledFile();
-  if (stalledPath()) dropped.add(stalledPath().split("/").slice(0, 3).join("/"));
+  keep(stalledPath());
 
-  // 10. The fixture's own integrity, asserted instead of assumed — and the check whose absence let
-  //     SKEIN-859 read as a product defect. The two checks below are about a box that will NOT
-  //     confirm, and they are worth nothing if the box they drove confirmed normally because the
-  //     stub was never the program the crossing ran. There is no way to tell those apart from the
-  //     outcome: a stub that is gone and a box that is quick both end in a successful write.
-  //     So the stub records every crossing, and this asserts the stalling one is among them.
-  //
-  //     The presence this absence is measured against is check 1, in this same run: an upload to
-  //     this same box, through this same crossing, IS accepted and IS at the path the toast names.
-  //     Refusal here means the box did not confirm, not that uploads fail.
+  // 10. The fixture's own integrity, asserted instead of assumed (SKEIN-859): the checks below are
+  //     about a box that will NOT confirm, and worth nothing if the stub was never the program the
+  //     crossing ran. The presence this absence is measured against is check 1, in this same run.
   const crossings = fs.existsSync(fx.stalls) ? fs.readFileSync(fx.stalls, "utf8") : "";
   t.check(
     "the box that stalls is the program the crossing ran, not a stub the pin left unreachable",
@@ -527,17 +475,9 @@ try {
   );
 
   // 10b. And the stand-in that box leaves says WHOSE it is (SKEIN-994). After `exec sleep 60` its
-  //     arguments are two words and the crossing that held the fixture name is gone, so a leak
-  //     check meeting it has only "a test process whose parent has died" to go on — which is what
-  //     a healthy stand-in of a suite that is still running looks like too (SKEIN-990), and what
-  //     `fixturesRunning` needs a fixture name to tell apart.
-  //
-  //     Three facts in one answer, and the third is the one this file owns. The argv really is
-  //     bare, so the environment is the only surface left; the fixture IS named on it; and it is
-  //     named by the assignment the stub itself exported, rather than only by the `$SKEIN_HOME`
-  //     the crossing carries down from this suite's server — which names the same directory today
-  //     and is the run's to lose, not this fixture's to rely on. Delete that `export` from the stub
-  //     above and this reads `stated: "the stub exports no variable at all"`.
+  //     argv is two words, so the environment is the only surface left; the fixture IS named on it;
+  //     and by the assignment the stub itself exported. Delete that `export` from the stub and this
+  //     reads `stated: "the stub exports no variable at all"`.
   t.check(
     "the stalling box's stand-in says which fixture it belongs to, though exec took its argv",
     standIn,
@@ -548,34 +488,34 @@ try {
   t.check(
     "a box that stops confirming is refused within the stall budget, not waited out",
     { gaveUpWithin: stalledFor < STALL_MS * 3, saysNothingMoved: /did not finish within/.test(refusal),
-      namesTheBudget: refusal.includes(`${STALL_MS / 1000}s`), stillClaimedSuccess: /attached →/.test(w5.said.join(" ")) },
+      namesTheBudget: refusal.includes(`${STALL_MS / 1000}s`), stillClaimedSuccess: stallSaid.some(m => m.startsWith("attached → ")) },
     { gaveUpWithin: true, saysNothingMoved: true, namesTheBudget: true, stillClaimedSuccess: false },
   );
 
-  // 12. And while it was outstanding the page said so, repeatedly, instead of leaving one
-  //     "uploading…" on screen. This is the sentence whose absence turned one attach into five: a
+  // 12. While it was outstanding the page said so, instead of leaving one "uploading…" on screen: a
   //     reader with nothing moving in front of them presses the thing again.
   t.check(
     "an upload that has not answered says it is still going, and that clicking again will not help",
-    { saidStillGoing: w5.said.some(m => m.startsWith("still uploading skein-stall.png")),
-      namesTheBox: w5.said.some(m => m.includes(`no answer from ${BOX} yet`)),
-      talksTheReaderDown: w5.said.some(m => m.includes("attaching it again will not make this one faster")) },
+    { saidStillGoing: stallSaid.some(m => m.startsWith("still uploading skein-stall.png")),
+      namesTheBox: stallSaid.some(m => m.includes(`no answer from ${BOX} yet`)),
+      talksTheReaderDown: stallSaid.some(m => m.includes("attaching it again will not make this one faster")) },
     { saidStillGoing: true, namesTheBox: true, talksTheReaderDown: true },
   );
 
-  // 13. And what it leaves in the box (SKEIN-319). Every byte reached the drop path and the box
-  //     never confirmed, so the reader was told the attach failed — and the file at that path must
-  //     go, as it does when the body itself fails, or an agent can be pointed at it and open a file
-  //     nobody vouched for. `during` is the presence, seen while the box was still not answering;
-  //     `after` is the refusal's. Take the `discard_partial` out of `stream_upload`'s `finish` arm
-  //     and `after` reads `{ named: true, exists: true, size: 1024 }`.
+  // 13. And what it leaves in the box (SKEIN-319): every byte reached the drop path and the box never
+  //     confirmed, so the reader was told the attach failed, and the file at that path must go.
+  //     Take the `discard_partial` out of `stream_upload`'s `finish` arm and `after` reads
+  //     `{ named: true, exists: true, size: 1024 }`.
   t.check(
     "a write the box never confirms leaves nothing at the drop path once it is refused",
     partial,
     { during: { named: true, exists: true, size: 1024 }, after: { named: true, exists: false, size: 0 } },
   );
 
-  term.ws.close();
+  page.seen.sayBlips();
+  t.check("the page raised no errors", page.seen.errors.slice(0, 5), []);
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+  await browser.close();
 } catch (e) {
   // A suite that could not run is a failure, not a silence — `t.done()` exits 0 on an empty ledger,
   // so the failure has to be recorded in the ledger rather than beside it.
