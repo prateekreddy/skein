@@ -2025,9 +2025,10 @@ unset browsers
 # **Every box, with no opt-out** (SKEIN-1643, the owner's decision of 2026-12-10). There was one:
 # `SKEIN_GIT_SCOPE=fleet` skipped this block, so the box kept the proxy, the account-wide `GH_TOKEN`
 # and the forwarded ssh-agent. Now a box whose repository has no GitHub identity is given no token
-# at all, and nothing here hands it the account's instead. One group, not a condition, so the tests
-# that run this block lift it whole from its first line to its last
-# (`tests/git_write_request.rs`, `tests/isolation_bwrap/sshagent.rs`).
+# at all, and nothing here hands it the account's instead. One group, not a condition, so the test
+# that runs this block lifts it whole from its first line to its last
+# (`tests/isolation_bwrap/sshagent.rs`); the shims it writes are proved on a real box
+# (`tests/fleet_launch/boxshims.rs`).
 { # the GitHub block
   export SKEIN_GIT_TOKENS="$state/git-tokens"
   mkdir -p "$SKEIN_GIT_TOKENS" 2>/dev/null || true

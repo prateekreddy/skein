@@ -271,9 +271,8 @@ export function usageHtml(u, nowMs, esc, note) {
 
   // The insight, on screen rather than in a `title`.
   //
-  // Put in the open deliberately, and SKEIN-486's incident is the reason: every detail of the health
-  // report used to live in a `title` attribute — uncopyable, invisible on a phone, gone on scroll —
-  // and moving it into the pane is what made it readable. A panel that shows only dollars invites
+  // Put in the open deliberately (SKEIN-486): a `title` attribute is uncopyable, invisible on a
+  // phone and gone on scroll, so a detail kept in one is a detail nobody reads. A panel that shows only dollars invites
   // exactly one conclusion, "write shorter prompts", and this line is the evidence that the
   // conclusion is wrong: almost the whole bill is context replayed on every turn.
   const insight = `<div class="ug-insight">
@@ -367,10 +366,10 @@ export function usageHtml(u, nowMs, esc, note) {
     + section("By day", dayStrip, "no daily series in this reading");
 }
 
-// ── the cost page at /next: one chosen period drives every figure (SKEIN-1623) ───────────────────
+// ── the cost page: one chosen period drives every figure (SKEIN-1623) ───────────────────────────
 //
-// `usageHtml` above is the current cockpit's panel and stays as it is until the swap. What follows
-// is the new page's logic (src/web/next/cost.js draws it): a period is a day, a calendar week, a
+// `usageHtml` above is a whole panel no page draws. What follows is the cost page's logic
+// (src/web/next/cost.js draws it): a period is a day, a calendar week, a
 // month or all time; the page asks `/api/usage?from=&to=` for it and every figure on the page is
 // that answer's. Two figures are not the period's own and say so: the chart of periods around it
 // and the comparison with the period before, both summed from the all-time answer's `daily`.

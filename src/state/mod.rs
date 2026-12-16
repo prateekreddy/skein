@@ -15,6 +15,7 @@ pub mod box_status;
 pub mod boxes;
 pub mod declared;
 pub mod disk;
+pub mod home;
 pub mod login;
 pub mod places;
 pub mod release;

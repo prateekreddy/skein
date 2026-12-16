@@ -5,9 +5,9 @@
 //! mechanism as the owner's inbox (`mailbox::owner_inbox`): nothing in either file says who it is
 //! from, because a field the writer fills is a field the writer chooses.
 //!
-//! - **The owner's record**, `box_state(name)/rules.jsonl`. The host writes it, from the cockpit's
+//! - **The owner's record**, `state::boxes::rules`. The host writes it, from the cockpit's
 //!   Rules tab; the launcher binds the state directory read-only into the box
-//!   (`fleet::box_state`), so the box reads it as `$SKEIN_STATE/rules.jsonl` and cannot write it.
+//!   (`state::boxes::of_box`), so the box reads it as `$SKEIN_STATE/rules.jsonl` and cannot write it.
 //!   Every record here is the owner's, or a box's ask the owner accepted (it carries `proposal`).
 //! - **The box's own record**, `~/.local/state/skein/rules.jsonl` in the box's private HOME. The
 //!   keeper (`src/plugin/hooks/keeper.ts`) writes it, for the agent's `remember_rule` and
@@ -415,7 +415,8 @@ fn repo_of(name: &str) -> Option<String> {
 
 /// Every box skein keeps state for that belongs to `repo`.
 fn boxes_of(repo: &str) -> Vec<Name> {
-    let Ok(dirs) = std::fs::read_dir(crate::fleet::box_state_root()) else {
+    let Ok(dirs) = std::fs::read_dir(crate::state::boxes::root(&crate::config::skein_home()))
+    else {
         return Vec::new();
     };
     dirs.flatten()
@@ -542,7 +543,7 @@ fn read_own(name: &Name) -> Result<(Vec<Record>, String, bool), String> {
 }
 
 fn known_box(name: &Name) -> Result<(), String> {
-    if !Path::new(&crate::fleet::box_state(name)).is_dir() {
+    if !crate::state::boxes::of_box(&crate::config::skein_home(), name.as_str()).is_dir() {
         return Err(format!("skein keeps no box called {name}"));
     }
     Ok(())
@@ -1545,12 +1546,14 @@ mod tests {
             store: home.join("store").to_string_lossy().into_owned(),
             ..Default::default()
         }]);
-        std::fs::create_dir_all(crate::fleet::box_state(
-            &crate::util::Name::new("web-main").unwrap(),
+        std::fs::create_dir_all(crate::state::boxes::of_box(
+            &crate::config::skein_home(),
+            "web-main",
         ))
         .unwrap();
-        std::fs::create_dir_all(crate::fleet::box_state(
-            &crate::util::Name::new("web-two").unwrap(),
+        std::fs::create_dir_all(crate::state::boxes::of_box(
+            &crate::config::skein_home(),
+            "web-two",
         ))
         .unwrap();
         change_box_rules(
@@ -1653,7 +1656,11 @@ mod tests {
         env.set("SKEIN_HOME", &*home);
         env.set("SKEIN_FLEET_ROOT", &*fleet);
         let name = crate::util::Name::new("web-two").unwrap();
-        std::fs::create_dir_all(crate::fleet::box_state(&name)).unwrap();
+        std::fs::create_dir_all(crate::state::boxes::of_box(
+            &crate::config::skein_home(),
+            name.as_str(),
+        ))
+        .unwrap();
         let dir = std::path::PathBuf::from(crate::outbox::box_outbox_dir("web-two"));
         std::fs::create_dir_all(&dir).unwrap();
         let body = serde_json::json!({
@@ -1718,7 +1725,7 @@ mod tests {
             ..Default::default()
         }]);
         for b in ["web-main", "web-two", "other-main"] {
-            std::fs::create_dir_all(crate::fleet::box_state(&crate::util::Name::new(b).unwrap()))
+            std::fs::create_dir_all(crate::state::boxes::of_box(&crate::config::skein_home(), b))
                 .unwrap();
         }
         let add = |scope: &str, text: &str| Change {
@@ -1756,8 +1763,9 @@ mod tests {
                 .rules
                 .is_empty()
         );
-        std::fs::create_dir_all(crate::fleet::box_state(
-            &crate::util::Name::new("web-late").unwrap(),
+        std::fs::create_dir_all(crate::state::boxes::of_box(
+            &crate::config::skein_home(),
+            "web-late",
         ))
         .unwrap();
         assert!(!owner_record(&crate::util::Name::new("web-late").unwrap()).exists());

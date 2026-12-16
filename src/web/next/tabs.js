@@ -1,7 +1,7 @@
 // ---------- the tab strip of open boxes ----------
 //
-// The boxes in hand, above every place (the owner kept the current cockpit's tabs for this). The
-// keys are the current cockpit's (`tabShortcutFor`, cockpit/src/keys.mjs): ⌥[ and ⌥] step, ⌥1…⌥9
+// The boxes in hand, above every place. The keys are `tabShortcutFor`'s (cockpit/src/keys.mjs):
+// ⌥[ and ⌥] step, ⌥1…⌥9
 // jump, and they work from inside a terminal too.
 const tabsEl = document.getElementById("tabs");
 function renderTabs() {

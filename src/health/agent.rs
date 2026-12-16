@@ -3,8 +3,8 @@
 //! A box runs the depot entry `versions.json` rolls out, bound over the npm prefix in its own
 //! namespace (SKEIN-1372), and a box gets one no other way (SKEIN-1382). So the question is about
 //! that entry and the boxes' records of what they bound, not about the sandbox's own npm prefix,
-//! whose copy no box runs. This line used to read that prefix, and could pass on a CLI no box ran
-//! or fail on one nobody needed.
+//! whose copy no box runs: reading that prefix would pass on a CLI no box runs, or fail on one
+//! nobody needs.
 
 use super::*;
 use crate::fleet::versions::{self, Rollouts};

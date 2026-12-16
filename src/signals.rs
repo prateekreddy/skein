@@ -44,12 +44,12 @@ pub(crate) fn probe_is_stale(name: &str) -> bool {
 
 /// **Is this signal the box's own?** — the filename says so, and this is what checks it.
 ///
-/// Every per-box signal lives at `<store>/<kind>/<box>.json`, and until the probes wrote the name
-/// *inside* the file the path was the only thing asserting whose signal it was. A file misfiled
+/// Every per-box signal lives at `<store>/<kind>/<box>.json`, and the probes write the name
+/// *inside* the file too, so the path is not the only thing asserting whose signal it is. A file misfiled
 /// under another box's name is the worst possible shape for that: well-formed, fresh, and rendering
-/// as that box's own state with nothing on the row to mark it. The probes cannot write the wrong
-/// name any more ("The BOX, not the VM" in each of them); this is for the files a probe that could
-/// already left on disk, and for a store that was copied or restored.
+/// as that box's own state with nothing on the row to mark it. The probes write the box's own name
+/// ("The BOX, not the VM" in each of them); this is for a store that was copied or restored, and
+/// any file written some other way.
 ///
 /// A signal that names nobody passes — it came from a probe that could not say, which is
 /// `health::Level::Unknown`: not checked, not a fault. Refusing those would take the signal away
@@ -673,8 +673,7 @@ pub fn engine_session(name: &str) -> Option<(String, bool)> {
 /// a session that ended and stopped the heartbeat on purpose, so the session is over. Anything else
 /// is a session that stopped reporting without saying so — killed, hung, or its mod unloaded — and
 /// the row says exactly that, `not-reporting`, rather than the hooks' or the registry's guess:
-/// a stale engine on a live box used to fall back to the inference, and with nothing written
-/// recently that read as `idle` while the box might be at work.
+/// with nothing written recently, the inference reads `idle` while the box might be at work.
 fn engine_decides(engine: &EngineRead) -> Option<(&'static str, &'static str)> {
     let sig = match engine {
         EngineRead::Absent => return None,
@@ -961,7 +960,7 @@ impl Blocked {
 
 /// Where a box's turn state came from. Every value is something written about the agent by
 /// skein's plugin or the shell that ran it; none of them is the box's screen, which nothing reads
-/// any more (SKEIN-1523).
+/// (SKEIN-1523).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StatusFrom {
     /// The plugin's command hooks alone (`box-status.sh`, the box's `turn.json` report): a session
@@ -1126,6 +1125,59 @@ mod tests {
     use crate::testutil::*;
     #[allow(unused_imports)]
     use std::{env, fs};
+
+    /// **Each state the engine is given reads on the board as it did before `done` went**
+    /// (SKEIN-1523): [`engine_decides`] called with each state the mod writes, fresh and gone
+    /// quiet, and its word put through the board's own status (`state::box_status::derive`) on a
+    /// running box. A state from a newer mod is left to the hooks, as it was.
+    ///
+    /// What would make it fail: a state the mod writes mapped to another word, or a word the board
+    /// reads at another tier (the `blocked` arm dropped with `needs-decision`, `working` with
+    /// `running`), or a stale engine's silence said as anything but `ended` or `not-reporting`.
+    #[test]
+    fn each_state_the_engine_is_given_reads_on_the_board_as_it_did() {
+        use crate::state::box_status::{derive, Live, Observed};
+        let board = |word: &str| {
+            let shown = derive(&Observed {
+                turn: word.into(),
+                live: Live::Running,
+                last_seen_secs: None,
+                starting: false,
+                start_failure: None,
+                failed_after_up: false,
+            });
+            (shown.state, shown.tier)
+        };
+        let sig = |state: &str| EngineSignal {
+            state: state.into(),
+            ..Default::default()
+        };
+        let read = |engine: EngineRead| engine_decides(&engine).map(|(word, _)| board(word));
+        let as_was = |word: &str, tier: u8| Some((word.to_string(), tier));
+        for (state, want) in [
+            ("working", as_was("working", 3)),
+            ("compacting", as_was("compacting", 3)),
+            ("permission", as_was("needs-input", 0)),
+            ("question", as_was("needs-input", 0)),
+            ("waiting", as_was("waiting", 1)),
+            ("interrupted", as_was("waiting", 1)),
+            ("refused", as_was("waiting", 1)),
+            ("loaded", as_was("waiting", 1)),
+            ("error", as_was("error", 0)),
+            ("ended", as_was("ended", 4)),
+            ("a-state-from-a-newer-mod", None),
+        ] {
+            assert_eq!(read(EngineRead::Fresh(sig(state))), want, "fresh {state}");
+        }
+        for (state, want) in [
+            ("ended", as_was("ended", 4)),
+            ("working", as_was(NOT_REPORTING, 4)),
+            ("waiting", as_was(NOT_REPORTING, 4)),
+        ] {
+            assert_eq!(read(EngineRead::Stale(sig(state))), want, "stale {state}");
+        }
+        assert_eq!(read(EngineRead::Absent), None, "no engine");
+    }
 
     #[test]
     fn classify_message_routes_pauses() {

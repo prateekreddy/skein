@@ -1063,7 +1063,7 @@ mod tests {
         env.set("SKEIN_HOME", &volume)
             .set("SKEIN_FLEET_ROOT", volume.join("fleet"));
         std::fs::write(
-            volume.join("config.json"),
+            crate::state::home::config(&volume),
             r#"{"fleet_sandbox":"skein-fleet"}"#,
         )
         .unwrap();
@@ -1123,7 +1123,7 @@ mod tests {
             .set("SKEIN_FLEET_ROOT", volume.join("fleet"));
         std::fs::create_dir_all(volume.join("fleet")).unwrap();
         std::fs::write(
-            volume.join("config.json"),
+            crate::state::home::config(&volume),
             r#"{"fleet_sandbox":"skein-fleet"}"#,
         )
         .unwrap();

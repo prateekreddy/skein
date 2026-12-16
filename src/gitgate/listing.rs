@@ -477,7 +477,7 @@ mod tests {
             })
             .collect();
         std::fs::write(
-            home.join("identities.json"),
+            crate::state::home::identities(home),
             serde_json::json!({ "identities": [{
                 "id": "work", "name": "Work", "login": "wk", "credentials": credentials,
             }] })
@@ -638,7 +638,7 @@ mod tests {
             .unwrap();
         assert!(made.status.success(), "{made:?}");
         std::fs::write(
-            (home.as_ref() as &std::path::Path).join("config.json"),
+            crate::state::home::config(home.as_ref() as &std::path::Path),
             serde_json::json!({ "github_app_id": "123", "github_app_key": key }).to_string(),
         )
         .unwrap();

@@ -912,7 +912,7 @@ mod tests {
         // spawns for real — an unpinned one is it operating the live fleet (SKEIN-685).
         env.set("SKEIN_FLEET_ROOT", home);
         fs::write(
-            home.join("config.json"),
+            crate::state::home::config(home),
             r#"{"fleet_sandbox":"skein-fleet"}"#,
         )
         .unwrap();
@@ -998,7 +998,7 @@ mod tests {
         env.set("SKEIN_HOME", home);
         env.set("SKEIN_FLEET_ROOT", home);
         fs::write(
-            home.join("config.json"),
+            crate::state::home::config(home),
             r#"{"fleet_sandbox":"skein-fleet"}"#,
         )
         .unwrap();

@@ -1,12 +1,10 @@
-// A box's terminal on /next after its socket closes: what it does next by itself, and what it says
+// A box's terminal after its socket closes: what it does next by itself, and what it says
 // meanwhile (SKEIN-1730). Leaf functions only; box.js keeps the timers and the sockets.
 //
-// Carried from the old page (its `board.js`, `RECOVERY`, `scheduleRetry`,
-// `showRecovery`), with one change the owner made (docs/designs/cockpit-swap.md Q2): **a terminal
-// that simply dropped now reconnects by itself** on the same backoff `retry` uses, where the old
-// page put up "click to reconnect" and waited. What did not come across is the strip under a pane
-// waiting for a slot or for its box: the server's own sentence in the terminal already says it
-// reopens on its own, and the pane then does.
+// **A terminal that simply dropped reconnects by itself** on the same backoff `retry` uses
+// (docs/designs/cockpit-swap.md Q2, the owner's call), rather than waiting for a click. A pane
+// waiting for a slot or for its box has no strip of its own: the server's own sentence in the
+// terminal already says it reopens on its own, and the pane then does.
 //
 // The server's half is `src/bin/skein-server/terminal.rs`: `CLOSE_NOTHING_TO_RECONNECT` (4001) on
 // every close skein writes on purpose, and the first word of its reason (`AFTER_*`) saying what the
