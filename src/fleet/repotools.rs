@@ -791,7 +791,7 @@ mod tests {
     /// only while no box of the repo has a file in it open).
     ///
     /// The process table here spells the area by its own path, as a process outside every box
-    /// does; `tests/isolation_bwrap/repocache.rs` holds a file open from inside a real box, which
+    /// does; `tests/fleet_launch/repotools.rs` holds a file open from inside a started box, which
     /// spells it `~/.repo-tools`.
     ///
     /// What would make it fail: not reading descriptors (nothing is open); not reading `cwd` (the

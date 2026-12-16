@@ -72,7 +72,7 @@ fn a_repos_boxes_share_its_tools_area_and_another_repos_box_sees_none_of_it() {
     if !can_host() {
         return;
     }
-    let f = RealFleet::make("repotools-share");
+    let f = RealFleet::realbox("repotools-share");
     let web = f.store("web");
     let other = f.store("other");
     let web_area = f.area(&web);
@@ -151,7 +151,7 @@ fn a_tool_installed_into_the_area_survives_a_box_restart() {
     if !can_host() {
         return;
     }
-    let f = RealFleet::make("repotools-restart");
+    let f = RealFleet::realbox("repotools-restart");
     let web = f.store("web");
     let install = "mkdir -p \"$CARGO_INSTALL_ROOT/bin\" && \
                    printf '#!/bin/sh\\necho kept\\n' > \"$CARGO_INSTALL_ROOT/bin/skein-test-kept\" && \
@@ -199,7 +199,7 @@ fn the_caches_are_on_the_trees_file_system_and_pnpm_hard_links_into_a_worktree()
     if !can_host() {
         return;
     }
-    let f = RealFleet::make("repotools-fs");
+    let f = RealFleet::realbox("repotools-fs");
     let web = f.store("web");
     fs::create_dir_all(web.parent().unwrap().join("cache")).unwrap();
     // Made by the probe, not here: a checkout skein can read before the start has its kinds
@@ -277,7 +277,7 @@ fn a_link_where_the_area_should_be_is_refused() {
     if !can_host() {
         return;
     }
-    let f = RealFleet::make("repotools-link");
+    let f = RealFleet::realbox("repotools-link");
     let web = f.store("web");
     let other_area = f.area(&f.store("other"));
     fs::create_dir_all(&other_area).unwrap();
@@ -315,7 +315,7 @@ fn a_file_a_box_holds_open_marks_the_version_open_in_its_repos_area_only() {
     if !can_host() {
         return;
     }
-    let f = RealFleet::make("repotools-open");
+    let f = RealFleet::realbox("repotools-open");
     let web = f.store("web");
     let tc = "rustup/toolchains/1.80.0-x86_64-unknown-linux-gnu";
     let web_area = f.area(&web);
@@ -374,7 +374,7 @@ fn every_agent_in_a_box_has_skein_lock_and_skein_port_and_cannot_change_them() {
     if !can_host() {
         return;
     }
-    let f = RealFleet::make("repotools-skeinbin");
+    let f = RealFleet::realbox("repotools-skeinbin");
     let fleet_root = f.fleet_root().to_string_lossy().into_owned();
     for (path, body) in skein::probes::plugin_install_under(&fleet_root) {
         let p = Path::new(&path);
@@ -448,7 +448,7 @@ fn a_repos_kinds_decide_its_caches_and_no_box_gets_a_compiler_wrapper() {
     if !can_host() {
         return;
     }
-    let f = RealFleet::make("repotools-kinds");
+    let f = RealFleet::realbox("repotools-kinds");
     let (rs, js, old) = (f.store("rs"), f.store("js"), f.store("old"));
     stub(&f.area(&rs).join("tools/bin/sccache"), "stub-sccache");
     stub(&f.area(&js).join("tools/bin/skein-test-tool"), "tool-ran");

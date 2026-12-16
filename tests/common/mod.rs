@@ -386,6 +386,8 @@ pub const REQUIREMENTS: &[(&str, &[Tool])] = &[
     // `sudo` because the launcher gives a box its sudo shim only where there is a sudo to bind it
     // over, and `curl` because the git shim's reachability probe IS a curl call: the started box
     // that pushes and sudos (`boxshims.rs`, SKEIN-1529) skips without either.
+    // `npm-prefix` because the cover over the agent's npm prefix is only provable where a write
+    // lands there without it (`homes.rs`, SKEIN-968).
     (
         "fleet_launch",
         &[
@@ -402,6 +404,7 @@ pub const REQUIREMENTS: &[(&str, &[Tool])] = &[
             DOCKER,
             SUDO,
             CURL,
+            NPM_PREFIX,
         ],
     ),
     ("fleet_move", &[TMUX, PYTHON3, RUSTUP]),
@@ -416,14 +419,11 @@ pub const REQUIREMENTS: &[(&str, &[Tool])] = &[
     // list did not say so; it skips on `have("tmux")` now (SKEIN-866), the same gap SKEIN-765
     // closed for `server`.
     //
-    // `npm-prefix` because the cover over the agent's npm prefix is only provable where a write
-    // lands there without it (SKEIN-968, SKEIN-898).
-    //
     // `landlock-scope` because the signal wall's shape is measured only where the kernel can scope
     // signals (`pids.rs`, SKEIN-1898).
     (
         "isolation_bwrap",
-        &[BWRAP, GIT, JQ, PYTHON3, TMUX, NPM_PREFIX, LANDLOCK_SCOPE],
+        &[BWRAP, GIT, JQ, PYTHON3, TMUX, LANDLOCK_SCOPE],
     ),
     // `mode-bits` in both: an unreadable file or directory is the fixture of three tests.
     ("migrate_backup", &[BWRAP, GIT, MODE_BITS]),

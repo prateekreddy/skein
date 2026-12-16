@@ -17,10 +17,11 @@ pub(super) struct RealFleet {
 pub(super) struct Running {
     name: String,
     anchor: u32,
+    launched: String,
 }
 
 impl RealFleet {
-    pub(super) fn make(tag: &str) -> RealFleet {
+    pub(super) fn realbox(tag: &str) -> RealFleet {
         let root = scratch_named(tag);
         let sandbox_home = sandbox_home_with_agent(&root);
         let mut pins = env_pins();
@@ -114,6 +115,7 @@ impl RealFleet {
         Running {
             name: name.to_string(),
             anchor: anchor_from_launch(&launched).expect("the launcher reports its anchor pid"),
+            launched,
         }
     }
 
@@ -144,9 +146,40 @@ impl RealFleet {
 }
 
 impl Running {
-    /// The pid of the box's tmux server, which is the box.
-    pub(super) fn anchor(&self) -> u32 {
-        self.anchor
+    /// What the launch printed on its stdout: the channel skein reads the box's anchor from.
+    pub(super) fn launched(&self) -> &str {
+        &self.launched
+    }
+
+    /// Record where the box is, as skein records it when it starts one, and return the place a
+    /// crossing into it goes through. `home` is the sandbox's `$HOME`.
+    pub(super) fn place(&self, home: &Path) -> skein::place::Place {
+        let ns_start = fs::read_to_string(format!("/proc/{}/stat", self.anchor))
+            .ok()
+            .and_then(|s| {
+                let after = s.rsplit_once(") ")?.1.to_string();
+                after.split(' ').nth(19)?.parse::<u64>().ok()
+            })
+            .expect("the anchor's start time");
+        let name = skein::util::Name::new(&self.name).unwrap();
+        record_place(
+            &self.name,
+            &PlaceRecord {
+                sandbox: FLEET.into(),
+                ns_pid: self.anchor,
+                home: home.display().to_string(),
+                tree: "/".into(),
+                sock: box_sock(&name),
+                generation: fs::read_to_string("/proc/sys/kernel/random/boot_id")
+                    .expect("a boot id")
+                    .trim()
+                    .to_string(),
+                ns_start,
+                ..Default::default()
+            },
+        )
+        .expect("place the box");
+        place_of(&name).expect("placed")
     }
 
     /// End the box and wait for its namespace to go.
