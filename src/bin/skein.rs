@@ -24,8 +24,11 @@ fn main() {
     // scope while a box starts, before anything below, for the reason the signal wall is.
     // Read as the OS gave them: a path that is not UTF-8 is refused in a sentence by the verb, not
     // a panic here.
-    if std::env::args_os().nth(1).as_deref()
-        == Some(std::ffi::OsStr::new(skein::fleet::boxstart::VERB))
+    if std::env::args_os()
+        .nth(1)
+        .as_deref()
+        .and_then(std::ffi::OsStr::to_str)
+        == Some(skein::fleet::boxstart::VERB)
     {
         let rest: Vec<std::ffi::OsString> = std::env::args_os().skip(2).collect();
         skein::fleet::boxstart::run_os(&rest);
