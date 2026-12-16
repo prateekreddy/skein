@@ -512,8 +512,14 @@ impl Place {
             // box (SKEIN-329), for hooks that still read it, and a crossing has to mean what the
             // session means. `keep_only_listed` has already dropped skein-server's, which is the
             // sandbox's, because the launcher's list does not carry it.
+            //
+            // The system's profile, `/etc/profile`, and none of the box's own (SKEIN-1981): see
+            // [`Self::shell`]. Sourced after `HOME` is the box's, as a login shell would have, with
+            // its output thrown away, and before PATH, which is the box's whatever it set.
             Where::Shared { home, tree, .. } => format!(
-                "export HOME={} SKEIN_BOX={} SANDBOX_VM_ID={} PATH={} && cd {} && {script}",
+                "export HOME={} SKEIN_BOX={} SANDBOX_VM_ID={} && \
+                 {{ ! [ -r {SYSTEM_PROFILE} ] || . {SYSTEM_PROFILE}; }} >/dev/null 2>&1; \
+                 export PATH={} && cd {} && {script}",
                 sh_quote(home),
                 sh_quote(&self.name),
                 sh_quote(&self.name),
@@ -540,9 +546,16 @@ impl Place {
     /// rather than going with it — which is the whole of what "delete the transport, keep what it
     /// was carrying" has to mean.
     ///
-    /// **A crossing into a box still ends in `-lc`**, and that is not an oversight: `enter()` has
-    /// already put it inside the box's namespace, where a box's own profile is the box's own
-    /// business.
+    /// **A crossing into a box is not a login shell either** (SKEIN-1981). It was `-lc`, on the
+    /// grounds that inside the box's namespace a box's own profile is the box's own business. It
+    /// is not, because skein reads what a crossing prints: a login shell sources the box's
+    /// `~/.bash_profile` (or `~/.bash_login`, or `~/.profile`) before the script, so text the box
+    /// chose came ahead of every answer, and a profile could define a function named for any
+    /// command the script runs. So a crossing is `bash --noprofile --norc -c`, and [`Self::wrap`]
+    /// sources the one profile that is the system's, [`SYSTEM_PROFILE`], with its output
+    /// discarded: that is where the sandbox's environment for tools comes from
+    /// (`NODE_EXTRA_CA_CERTS`, which node needs behind the sandbox's TLS proxy), and a box cannot
+    /// write it. The box's tools lose nothing: the PATH was never the profile's to give, as below.
     ///
     /// **What `-lc` is NOT is a way to get a PATH.** It was read as one, and the reading was never
     /// measured: on this substrate a box has no `~/.profile` — nor does the sandbox's home — and
@@ -569,8 +582,13 @@ impl Place {
             // this for the arm that runs anything at fleet scope, and a second one would be saying
             // something about a machine the first has already left. Past the hop the PATH is the
             // box's own — set by [`Self::wrap`] in the script this shell runs, because nothing else
-            // out here sets it and `-l` does not.
-            Where::Shared { .. } => vec!["bash".into(), "-lc".into()],
+            // out here sets it.
+            Where::Shared { .. } => vec![
+                "bash".into(),
+                "--noprofile".into(),
+                "--norc".into(),
+                "-c".into(),
+            ],
         }
     }
 
@@ -943,8 +961,9 @@ mod tests {
         assert_eq!(
             argv.last().unwrap(),
             &format!(
-                "export HOME='{box_home}' SKEIN_BOX='web-main' SANDBOX_VM_ID='web-main' \
-                 PATH='{box_home}/.local/bin:\
+                "export HOME='{box_home}' SKEIN_BOX='web-main' SANDBOX_VM_ID='web-main' && \
+                 {{ ! [ -r /etc/profile ] || . /etc/profile; }} >/dev/null 2>&1; \
+                 export PATH='{box_home}/.local/bin:\
                  /usr/local/share/npm-global/bin:{box_home}/.repo-tools/tools/bin:\
                  {box_home}/.cargo/bin:{box_home}/.skein-bin:/usr/local/sbin:\
                  /usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin' && cd '/boxes/web-main/tree' && \
@@ -969,7 +988,12 @@ mod tests {
             path.ends_with(FLEET_PATH),
             "and the root-owned directories are still behind it: {path}"
         );
-        assert_eq!(&argv[9..12], ["bash", "bash", "-lc"]);
+        assert_eq!(
+            &argv[9..14],
+            ["bash", "bash", "--noprofile", "--norc", "-c"],
+            "a crossing into a box is not a login shell, so no profile of the box's runs ahead of \
+             the script (SKEIN-1981)"
+        );
 
         let crossing = &argv[8];
         // The order is the property: refuse, THEN cross. Reversed, the check is a log line.

@@ -56,25 +56,39 @@ pub(crate) fn write_executable(path: impl AsRef<std::path::Path>, body: impl AsR
 /// `/proc/<this pid>/exe`, which is the inode this process was started from whatever has since
 /// happened to its name, and written by a child shell for the reason [`write_executable`] gives.
 pub(crate) fn private_copy_of_this_test(path: impl AsRef<std::path::Path>) -> std::path::PathBuf {
-    let path = path.as_ref();
+    private_copy(format!("/proc/{}/exe", std::process::id()), path)
+}
+
+/// A private copy, at `to`, of the executable `from`, for a test that runs a binary of the shared
+/// build folder over and over: `env!("CARGO_BIN_EXE_skein")` names a file every lane's build
+/// rewrites, so a long test that runs it at each step can find it gone, or another lane's, half
+/// way through. Taken once, at the start, every step runs the same binary. Written by a child
+/// shell for the reason [`write_executable`] gives.
+pub(crate) fn private_copy(
+    from: impl AsRef<std::path::Path>,
+    to: impl AsRef<std::path::Path>,
+) -> std::path::PathBuf {
+    let (from, to) = (from.as_ref(), to.as_ref());
     let status = std::process::Command::new("/bin/sh")
         .arg("-c")
-        .arg(r#"cat "/proc/$2/exe" > "$1" && chmod 755 "$1""#)
+        .arg(r#"cat "$2" > "$1" && chmod 755 "$1""#)
         .arg("sh")
-        .arg(path)
-        .arg(std::process::id().to_string())
+        .arg(to)
+        .arg(from)
         .env("PATH", "/usr/bin:/bin")
         .status()
         .unwrap_or_else(|e| {
             panic!(
-                "starting a shell to copy this test to {}: {e}",
-                path.display()
+                "starting a shell to copy {} to {}: {e}",
+                from.display(),
+                to.display()
             )
         });
     assert!(
         status.success(),
-        "copying this test's own executable to {} failed ({status})",
-        path.display()
+        "copying the executable {} to {} failed ({status})",
+        from.display(),
+        to.display()
     );
-    path.to_path_buf()
+    to.to_path_buf()
 }

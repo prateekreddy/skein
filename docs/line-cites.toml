@@ -1666,11 +1666,11 @@ cited_by = ["docs/architecture.md"]
 line = "\"{}{}{}{}{}exec env \\\"${{skein_odd[@]}}\\\" SKEIN_IN_BOX=1 {} -- \\"
 cited_by = ["docs/threat-model.md"]
 
-["src/place/argv.rs:516"]
-line = "\"export HOME={} SKEIN_BOX={} SANDBOX_VM_ID={} PATH={} && cd {} && {script}\","
+["src/place/argv.rs:520"]
+line = "\"export HOME={} SKEIN_BOX={} SANDBOX_VM_ID={} && \\"
 cited_by = ["docs/threat-model.md"]
 
-["src/place/argv.rs:588"]
+["src/place/argv.rs:606"]
 line = "/// would quietly operate on skein's."
 cited_by = ["docs/recovery-survey.md"]
 

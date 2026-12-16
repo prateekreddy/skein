@@ -896,7 +896,7 @@ mod tests {
         );
         // It runs the file, and it is the same file `detach_named` wrote. Quoted TWICE, which is
         // not a mistake and is worth pinning: the inner quoting is for the `/bin/sh -c` tmux runs
-        // the command under, and the outer is for the `bash -lc` that `Place::exec` wraps the whole
+        // the command under, and the outer is for the `bash -c` that `Place::exec` wraps the whole
         // thing in. One layer short and a fleet root containing a space runs `sh /boxes/my` and
         // reports an update that opened nothing.
         assert!(

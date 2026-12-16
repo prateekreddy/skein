@@ -514,6 +514,10 @@ mod linux {
         bin: PathBuf,
         state: PathBuf,
         phrase: PathBuf,
+        /// skein, copied out of the shared build folder when the rig is made, so every step of a
+        /// rehearsal runs the same binary (SKEIN-1979): another lane's build rewrites
+        /// `CARGO_BIN_EXE_skein` in place, and a rehearsal runs it dozens of times over a minute.
+        skein: PathBuf,
     }
 
     impl Drop for Rig {
@@ -554,6 +558,7 @@ mod linux {
             bin: base.join("bin"),
             state: base.join(SANDBOXES),
             phrase: base.join("keys/phrase"),
+            skein: crate::common::private_copy(env!("CARGO_BIN_EXE_skein"), base.join("skein")),
             scratch,
         };
         for dir in [
@@ -718,7 +723,7 @@ mod linux {
 
         /// `skein ...` as `sandbox`'s skein runs it.
         fn skein(&self, sandbox: &str, args: &[&str]) -> Output {
-            Command::new(env!("CARGO_BIN_EXE_skein"))
+            Command::new(&self.skein)
                 .args(args)
                 .current_dir(&self.base)
                 .env_clear()
@@ -744,7 +749,7 @@ mod linux {
 
         /// The same crossing, under the tracer, killed at the `kill_at`th change if it gets there.
         fn attempt(&self, sandbox: &str, args: &[&str], kill_at: Option<u64>) -> Traced {
-            let mut argv = vec![env!("CARGO_BIN_EXE_skein").to_string()];
+            let mut argv = vec![self.skein.display().to_string()];
             argv.extend(args.iter().map(|a| a.to_string()));
             let env: Vec<String> = self
                 .environment(sandbox)

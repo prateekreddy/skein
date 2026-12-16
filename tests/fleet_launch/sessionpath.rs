@@ -91,11 +91,10 @@ fn a_box_session_and_a_crossing_into_it_agree_on_the_boxs_path() {
         "a started box's agent session does not run on the box's PATH as `place::box_path` \
          builds it, {expected}:\n{said}"
     );
-    // The last line: a crossing is a login shell in the box too, so the box's own profile has
-    // already printed its line ahead of the probe's.
-    let crossed = crossed.expect("cross into the started box");
+    // The whole answer: a crossing reads no profile of the box's, so the line the box's own
+    // `.bash_profile` prints is not ahead of it (SKEIN-1981, `crossprofile.rs`).
     assert_eq!(
-        crossed.lines().last().unwrap_or(""),
+        crossed.expect("cross into the started box"),
         expected,
         "box-session.sh starts a box's session on one PATH and a crossing into that same box lands \
          on another, so which agent a box runs depends on how it was reached"
