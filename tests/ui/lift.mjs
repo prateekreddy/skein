@@ -562,7 +562,6 @@ export function dismissing({ storage = "memory" } = {}) {
     grab("banForget"), grab("banDismiss"), "function banMenuClose() {}"].join("\n");
 }
 
-// The tiny assert harness both suites share.
 // **A suite that stubs `/api/boxes`, `/api/queue` or the gauges' routes stubs the event stream too**
 // (SKEIN-1523).
 //
@@ -571,27 +570,62 @@ export function dismissing({ storage = "memory" } = {}) {
 // the real board over the stub. This answers the stream with the stubbed routes' current answers,
 // asked through the page so every `page.route` the suite installed applies: a `snapshot` of
 // `/api/boxes`, a `queue` of `/api/queue`, and a `gauges` of `/api/fleet/resources` and
-// `/api/fleet/claude-limits` (204, nothing answered, is null in it, as the producer sends it). The answer ends, as a fulfilled response must, and the page opens the stream again
-// after its backoff (`streamRetryIn`, a second after an open), so a stub whose answer changes is
-// drawn a second later, as a change from the real producer is drawn at its next turn.
+// `/api/fleet/claude-limits` (204, nothing answered, is null in it, as the producer sends it). The
+// answer ends, as a fulfilled response must, and the page opens the stream again after its backoff
+// (`streamRetryIn`, a second after an open), so a stub whose answer changes is drawn a second
+// later, as a change from the real producer is drawn at its next turn.
+//
+// **An answer is sent only if no read of its route by the page itself began while it was being
+// read** (SKEIN-1973). The page takes a stream's queue as newer than any read of its own, as it is
+// from the real producer, which sends what is true when it sends it. A stub's answer is read before
+// it is sent, and a suite can change the stub in between: then the page's own read, sent after the
+// change, draws the new queue and the stream's lands after it with the old one, for a second, until
+// the stream opens again. Every read the page sends of a streamed route is counted here, in the
+// order Playwright reports it, which is before any route handler answers it. So a read that one of
+// the page's own began during is asked again, up to `tries` times, and then left out of the answer:
+// the page's own read has the newer one. The check and the send are one step, with nothing awaited
+// between them, so a read that begins after the check is answered after the stream.
 //
 // Call it after the suite's own `page.route`s and before the page is opened.
-export async function streamFromRoutes(page) {
+export const STREAMED = ["/api/boxes", "/api/queue", "/api/fleet/resources", "/api/fleet/claude-limits"];
+// The stream's own reads carry this header, so the count is of the page's alone.
+const STREAM_READ = "x-skein-stream-read";
+export async function streamFromRoutes(page, { tries = 3 } = {}) {
+  const asked = Object.fromEntries(STREAMED.map(p => [p, 0]));
+  page.on("request", r => {
+    if (r.method() !== "GET" || r.headers()[STREAM_READ]) return;
+    const p = new URL(r.url()).pathname;
+    if (p in asked) asked[p]++;
+  });
+  const read = paths => page.evaluate(async ([paths, mark]) => {
+    const one = async url => {
+      try { const r = await fetch(url, { headers: { [mark]: "1" } }); return r.status === 200 ? await r.json() : null; } catch { return null; }
+    };
+    return Promise.all(paths.map(one));
+  }, [paths, STREAM_READ]);
   await page.route("**/api/events", async route => {
-    let body = "";
+    const got = {};
     try {
-      const [boxes, queue, resources, limits] = await page.evaluate(async () => {
-        const read = async url => { try { const r = await fetch(url); return r.status === 200 ? await r.json() : null; } catch { return null; } };
-        return Promise.all([read("/api/boxes"), read("/api/queue"), read("/api/fleet/resources"), read("/api/fleet/claude-limits")]);
-      });
-      if (Array.isArray(boxes)) body += `event: snapshot\ndata: ${JSON.stringify({ event: "snapshot", boxes })}\n\n`;
-      if (queue && Array.isArray(queue.waiting)) body += `event: queue\ndata: ${JSON.stringify({ event: "queue", ...queue })}\n\n`;
+      let left = [...STREAMED];
+      for (let n = 0; n < tries && left.length; n++) {
+        const before = left.map(p => asked[p]);
+        const answers = await read(left);
+        left = left.filter((p, k) => (asked[p] === before[k] ? ((got[p] = answers[k]), false) : true));
+      }
+    } catch { /* the page went away mid-read: what was read, opened again */ }
+    let body = "";
+    const boxes = got["/api/boxes"], queue = got["/api/queue"];
+    if (Array.isArray(boxes)) body += `event: snapshot\ndata: ${JSON.stringify({ event: "snapshot", boxes })}\n\n`;
+    if (queue && Array.isArray(queue.waiting)) body += `event: queue\ndata: ${JSON.stringify({ event: "queue", ...queue })}\n\n`;
+    if ("/api/fleet/resources" in got && "/api/fleet/claude-limits" in got) {
+      const resources = got["/api/fleet/resources"], limits = got["/api/fleet/claude-limits"];
       body += `event: gauges\ndata: ${JSON.stringify({ event: "gauges", resources, limits })}\n\n`;
-    } catch { /* the page went away mid-read: an empty stream, opened again */ }
+    }
     await route.fulfill({ status: 200, headers: { "content-type": "text/event-stream", "cache-control": "no-cache" }, body }).catch(() => {});
   });
 }
 
+// The tiny assert harness both suites share.
 export function harness() {
   let failures = 0;
   return {

@@ -1,4 +1,4 @@
-// Adding a repo at /next is a dialog over the app (SKEIN-1603, screen 5): pick a repo an identity
+// Adding a repo is a dialog over the app (SKEIN-1603, screen 5): pick a repo an identity
 // can reach on GitHub, or make a new one there, or paste a URL, or make one that lives only on
 // this machine (SKEIN-1660); then the repo is added and its first box made, each step said as it
 // happens. Pure: the page (src/web/next/repo-add.js) asks the

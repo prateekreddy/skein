@@ -293,16 +293,50 @@ drift with every edit; the landmark in the third column is what to search for.
       The switch waits for step 4: the walls are bound among the launcher's other binds, in an
       order bwrap obeys, so the verb can apply them only once it builds the whole argument list.
       Switched alone, one list would be split across two programs;
-   4. bwrap exec'd by the verb with the rendered argv (*not started*; what it needs, in the
-      launcher's order: the home bind and the `~/.local` overlay, whose overlay-or-read-only choice
-      is a bwrap probe at the start; the state, npm-prefix, project-history and `/var/tmp` binds;
-      the sudo shim; the walls (step 3, ready); the tools area and `~/.skein-bin`; the depot's
-      agent CLI, Rust toolchain and browser entries; the `gh`, `git` and `docker` shims and the
-      ssh-agent cover, each a file the launcher writes and binds by descriptor. Each section can
-      be built in Rust and proved equal the way step 3 was, by lifting its block, before the
-      verb execs bwrap with the whole list), the anchor pid read from its own child, so
-      `SKEIN_LAUNCHER`, `SKEIN_ANCHOR` and `box-session.sh` go. Then `PlaceRecord` stores the
-      spec, and "restart to apply" becomes the one comparison described next.
+   4. bwrap exec'd by the verb with the rendered argv, the anchor pid read from its own child, so
+      `SKEIN_LAUNCHER`, `SKEIN_ANCHOR` and `box-session.sh` go. *Every section built and proved,
+      not switched*; the assembly is the plan below. Each section is a pure function in
+      `fleet::binds` (the walls are `fleet::walls::apply`), taking what the sandbox answered as
+      input — a probe's answer, a directory listing in the launcher's glob order, where a command
+      resolves — and each has a test that lifts the launcher's block, runs it with stand-in
+      writes and commands, and requires the same words; a shim's text is compared by what the
+      shell reads back from it, because bash's `%q` quotes differently from `shell_word`, and its
+      static script byte for byte. Then `PlaceRecord` stores the spec, and "restart to apply"
+      becomes the one comparison described next.
+
+### Step 4's assembly, in the launcher's order
+
+bwrap's argument list is `--dev-bind / /`, `--bind-fd <tmp> /tmp`, then these, then `--` and the
+start. The order matters to bwrap — a later mount covers an earlier one — so it is the launcher's,
+and so are the acts between the sections, which the verb has to do at the same points.
+
+| # | Section | Builder | Acts at that point in the launcher |
+|---|---|---|---|
+| 1 | home, `--bind-fd` | `binds::home` | the overlay probe: `bwrap --dev-bind / / --overlay-src … --tmp-overlay … -- /bin/true` per path that is there |
+| 2 | `~/.local` overlay, or read-only | `binds::home` (`Overlay`) | a warning per read-only path (`binds::read_only`); with `.local` read-only, `mkdir -p ~/.local/state` in the sandbox, or refuse |
+| 3 | state at `~/.local/state` | `binds::state` | |
+| 4 | npm prefix, read-only | `binds::npm_prefix` | |
+| 5 | project history | `binds::project_history` | `mkdir -p $state/claude-projects`, or refuse; `chmod 700` it |
+| 6 | `/var/tmp` | `binds::var_tmp` | refuse when it was not held (`NoVarTmp`) |
+| 7 | sudo shim | `binds::sudo`, `binds::sudo_shim` | resolve `sudo`; write the shim into `~/.skein-bin` by descriptor, mode 755 |
+| — | | | between 7 and 8: refuse a box already running (its tmux socket answers); make the cgroup and record the limits; make the box's drop, outbox and reports directories |
+| 8 | walls | `walls::apply` | the checks and `made:`/`mkdir:` acts, inside `apply` |
+| 9 | tools area | `binds::tools_area` | parse `SKEIN_BOX_KINDS`, for the start |
+| 10 | `~/.skein-bin` | `binds::skein_bin` | remove `$root/no-fleet-token`; print `SKEIN_BOX_NOTICE` |
+| 11 | depot, read-only | `binds::shared_dir` | `mkdir -p` the depot, or leave it out |
+| 12 | agent CLI over the npm prefix | `binds::cli_rows`, `binds::agent_cli` | read each CLI entry's command link in the depot; list the prefix |
+| 13 | Rust toolchain | `binds::rust` (`RustIn`) | `mkdir -p ~/.cargo/bin` in the held home, or leave the section out; write the `rustup` shim (755) and, for a `.rustup` of the box's own, make it and write `settings.toml` (644), both by descriptor |
+| 14 | browsers, read-only | `binds::shared_dir` | `mkdir -p` it, or leave it out |
+| 15 | `gh` shim | `binds::gh_runs`, `binds::wrapped`, `binds::gh_shim` | before it: make `$state/git-tokens` (700), export `SKEIN_GIT_TOKENS`, put the GitHub hosts in `no_proxy` and `NO_PROXY`, unset `GH_TOKEN`; write the shim (755) and an empty `gh.real` |
+| 16 | ssh-agent cover | `binds::ssh_agent` | write an empty `no-ssh-agent` in the root, kept open; unset `SSH_AUTH_SOCK` |
+| 17 | `git` shim | `binds::wrapped`, `binds::git_shim` | before it: edit the box's `~/.gitconfig` (the credential helper, `useHttpPath`, the GitHub `insteadOf`s), through a pinned directory when it is a link into the box's own home, and warn when it leads out; write the shim (755) and an empty `git.real` |
+| 18 | `docker` shim | `binds::wrapped`, `binds::docker_shim` | write the shim (755) and an empty `docker.real` |
+| — | | | after 18: record the store in the tree's `.git/skein-store`; find tmux, or refuse; decide signal scoping and write `signals.state`; print `SKEIN_LAUNCHER`; close the held `bin` descriptor |
+
+Two things the builders take as given that the verb has to decide the same way the launcher did:
+the glob order of a listing is the launcher's locale's, and the tests pin `LC_ALL=C`, which is
+the order to use (the order of symlinks into an empty prefix does not change what a box sees); and
+every path is a `String`, as the walls' are, so a path that is not UTF-8 is the verb's to refuse.
 
 ## "Restart to apply" once every slice lands
 

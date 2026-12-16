@@ -3,10 +3,8 @@
 //! skein repairs two things without being asked (DECISIONS A10, A11): at every server start it
 //! brings the fleet sandbox's box launcher and shared ceilings up to date with this build
 //! ([`crate::fleet::heal_fleet`]), and while it runs it restarts the Docker daemon when that dies
-//! ([`crate::dockerd`]). The move of SSH-registered repos to HTTPS that was a third (SKEIN-1671)
-//! went once no repo had one (SKEIN-1513). Each used to say it had failed only on the server's stderr, which nobody
-//! reads, so a repair that did not happen looked exactly like one that did. This check is where
-//! each says so instead, in one sentence of what it tried and what happened, with what clears it —
+//! ([`crate::dockerd`]). The server's stderr is read by nobody, so a repair that failed only there
+//! would look exactly like one that worked. This check is where each says so instead, in one sentence of what it tried and what happened, with what clears it —
 //! and, being a check, it reaches the Inbox as a failed-check item (`queue::who_needs_you`).
 //!
 //! **Read where the repairs keep their outcome, never re-run.** The fleet repair runs once per
@@ -374,8 +372,8 @@ mod tests {
     }
 
     /// **`skein doctor` reports the last server start's repair from its record: when, what it came
-    /// to, and whether that server is the one running now** (SKEIN-1905). It used to say `unknown`
-    /// for a repair the server had recorded.
+    /// to, and whether that server is the one running now** (SKEIN-1905), never `unknown` for a
+    /// repair the server recorded.
     ///
     /// The "server" is a shell script named `skein-server` that waits on its stdin, so its process
     /// name is the one a real server has; it ends when its stdin closes or it is killed, and the

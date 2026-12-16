@@ -1,4 +1,4 @@
-// Searching a box's transcript on /next (SKEIN-1722): what the search asks, and what its answer
+// Searching a box's transcript (SKEIN-1722): what the search asks, and what its answer
 // says, as functions the page draws from.
 //
 // The search itself is the server's (`transcript::search_transcript`, GET

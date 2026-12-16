@@ -57,19 +57,16 @@ impl CheckLabel {
 
 /// **The one name each check has, wherever it is shown** (SKEIN-1186).
 ///
-/// There used to be three: the banner headlined with the wire key (`cover: …`), the diagnostics
-/// pane kept its own table in the page (`box isolation`), and `skein doctor` and the work queue
-/// used a third set written into [`HealthReport::checks_with_banner`] (`isolation`). The banner
-/// sends a reader to the diagnostics pane, so the same fault arrived under two names one click
-/// apart. The report now serves this table as `labels`, the page renders from it, and the CLI
-/// asks [`label`] — so a label is changed here or nowhere.
+/// The banner sends a reader to the diagnostics pane, so a check with a name per surface arrives
+/// under two names one click apart. The report serves this table as `labels`, the page renders
+/// from it, and the CLI asks [`label`] — so a label is changed here or nowhere.
 ///
 /// In [`HealthReport::checks_with_banner`]'s order, which is the order the page lists them in;
 /// `every_check_has_one_label_and_every_surface_reads_it` holds the two level.
 pub const CHECK_LABELS: [CheckLabel; HealthReport::CHECK_COUNT] = [
     CheckLabel::named("git", "git"),
-    // Not about the `gh` CLI any more: "curl is installed" and "GitHub can be connected to at
-    // all" (SKEIN-548, SKEIN-926) — so it is named for the second.
+    // Keyed `gh`, but about "curl is installed" and "GitHub can be connected to at all"
+    // (SKEIN-548, SKEIN-926) — so it is named for the second.
     CheckLabel::named("gh", "github reach"),
     CheckLabel::named("probes", "box probes"),
     CheckLabel::named("mailbox", "mailbox"),
@@ -131,11 +128,9 @@ impl HealthReport {
     /// costs one line each and is what makes the next addition — of any type — stop the build until
     /// somebody decides which half it belongs in.
     ///
-    /// **And the last element is the same argument one step on** (SKEIN-1003). `ok` used to be a
-    /// separate array of eleven `&field` references, so a new check was silently *excluded* from
-    /// the verdict exactly as `token_expiry` had been silently excluded from this list — same
-    /// hole, one function down. `ok` is derived from this array now
-    /// ([`HealthReport::first_counted_fault`]), so a check cannot reach the report without
+    /// **And the last element is the same argument one step on** (SKEIN-1003). `ok` is derived
+    /// from this array ([`HealthReport::first_counted_fault`]) rather than kept as a list of its
+    /// own, which a new check could be silently left out of; so a check cannot reach the report without
     /// somebody having written down whether it belongs on the banner and, if not, why not.
     ///
     /// **The first column is the check's name on the wire** (SKEIN-1013): the field serde writes
@@ -181,25 +176,20 @@ impl HealthReport {
         } = self;
         [
             ("git", git, Counted),
-            // **Counted since SKEIN-1003, and it is the item's whole point.** This check is not
-            // about the `gh` CLI any more: it is "curl is installed" and `github_reach_health` —
+            // **Counted** (SKEIN-1003): this is "curl is installed" and `github_reach_health` —
             // whether GitHub can be connected to AT ALL, which a deny-by-default egress policy
             // refuses rather than answers (SKEIN-548, SKEIN-926). Both arms produce `unsatisfied`
-            // with a fix, and while `ok` was a separate list that did not name this field, a fleet
-            // with no route to GitHub had `ok == true`, no banner, and therefore nothing sending
-            // anybody to the diagnostics pane that would have shown it.
+            // with a fix, and uncounted, a fleet with no route to GitHub would show no banner and
+            // nothing would send anybody to the diagnostics pane that shows it.
             ("gh", gh, Counted),
             ("probes", probes, Counted),
             ("mailbox", mailbox, Counted),
-            // **Counted since SKEIN-1003, and this one overturns a stated exclusion, so the
-            // argument is here rather than in the commit.** The comment that excluded it read
-            // "being at the ceiling is the fleet working as configured" — and that is true of the
-            // *throttling* arm, which returns `satisfied` and so could never have raised the
-            // banner anyway. The two arms that do return `unsatisfied` are not covered by it: the
-            // kernel having killed something for memory, whose own comment reads "a fault, not a
-            // note: whatever it was did not finish", and no memory ceiling anywhere, where one
-            // build can reach the VM's memory and the kernel picks a victim by badness rather than
-            // by blame. Both are faults the check's own author named as faults.
+            // **Counted** (SKEIN-1003). Being at the ceiling is the fleet working as configured,
+            // and that *throttling* arm returns `satisfied`, so it never raises the banner. The
+            // two arms that return `unsatisfied` are faults: the kernel having killed something
+            // for memory ("whatever it was did not finish"), and no memory ceiling anywhere, where
+            // one build can reach the VM's memory and the kernel picks a victim by badness rather
+            // than by blame.
             ("memory", memory, Counted),
             // A filesystem past its threshold is not a ceiling being used, it is a wall being
             // approached, and the only warning anyone gets before a build dies somewhere in the
@@ -210,17 +200,14 @@ impl HealthReport {
             ("gitgate", gitgate, Counted),
             ("token_expiry", token_expiry, Counted),
             ("proxy_injection", proxy_injection, Counted),
-            // **Not counted since SKEIN-1184**, and this overturns a stated inclusion, so the
-            // argument is here. It was counted on the reasoning that fleet create and destroy go
-            // only through the warden, so a missing one was skein unable to do something it
-            // offers. The owner's decision says otherwise (warden-audits-and-observes): with no warden,
-            // skein shows the person the line, so nothing is unavailable — and a first run that
-            // followed the README met a red banner whose fix was compiling Rust on the host.
+            // **Not counted** (SKEIN-1184, warden-audits-and-observes): with no warden, skein shows
+            // the person the line, so nothing is unavailable, and the only fix a banner could
+            // offer a first run that followed the README is compiling Rust on the host.
             ("warden", warden, NotCounted(WARDEN_IS_OPTIONAL)),
             ("cover", cover, Counted),
             // **Counted**: a repair skein makes by itself and could not is a fleet that is not as
             // skein believes it is — boxes starting with an old launcher, or no container running
-            // anywhere — and before this check the only place it said so was stderr (SKEIN-1591).
+            // anywhere — and otherwise the only place it says so is stderr (SKEIN-1591).
             // `unknown` (a process that runs no repair) is not a fault and `is_fault` declines it.
             ("repairs", repairs, Counted),
             // **Counted**: a box at either prompt does nothing at all until a person answers it,
@@ -328,9 +315,8 @@ pub struct HealthReport {
     /// Never `ok: false` for nothing being set up yet — that is "not yet", not "broken". It reports
     /// `false` only when something was configured and cannot issue a token: an App ID that
     /// GitHub rejects, a key for a different App, an App installed on none of the repos in use.
-    /// Those failures were previously invisible — `refresh_tokens` produced exact, useful errors
-    /// and the server printed them to a detached process's stderr, so the first place anyone
-    /// learned of one was a 403 inside a box some minutes later.
+    /// Said here because `refresh_tokens`'s exact errors otherwise reach only a detached process's
+    /// stderr, and the first place anyone would learn of one is a 403 inside a box minutes later.
     pub gitgate: HealthCheck,
     /// **How long the GitHub credentials skein holds have left** (SKEIN-928).
     ///
@@ -376,7 +362,7 @@ pub struct HealthReport {
     /// **Whether the repairs skein makes by itself worked** (SKEIN-1591): the fleet sandbox's
     /// launcher and ceilings brought up to date at start, and the Docker daemon restarted when it
     /// dies. A failure is one sentence of what was tried and what happened ([`repairs_from`]),
-    /// where it used to be a line on the server's stderr only.
+    /// rather than a line on the server's stderr only.
     pub repairs: HealthCheck,
     /// **The boxes whose Claude Code will ask "Do you trust the files in this folder?"**
     /// before it starts (SKEIN-1628): [`trust_health`], from each box's boot record.
@@ -387,9 +373,9 @@ pub struct HealthReport {
     /// Which agent runtimes have a login every new box will inherit **and can still use**. Empty
     /// means `skein login` has not been run — the single most common way a first run goes quiet,
     /// since each box then comes up sitting at a sign-in prompt doing nothing. A credential whose
-    /// refresh token has died is deliberately not in this list: it used to be, and on a fleet-wide
-    /// logout every surface then said "signed in", so the symptom read as "each box needs a login"
-    /// instead of "the fleet's credential is dead".
+    /// refresh token has died is deliberately not in this list: on a fleet-wide logout every surface
+    /// would say "signed in", and the symptom would read as "each box needs a login" instead of
+    /// "the fleet's credential is dead".
     pub logins: Vec<String>,
     /// Runtimes holding a credential whose refresh token has already died, and when it died.
     /// Beside `logins` rather than folded into it because the two states need different sentences:
@@ -425,10 +411,8 @@ pub struct HealthReport {
     pub runtimes: Vec<RuntimeInfo>,
     /// How boxes get GitHub credentials, named — or empty when nobody has chosen.
     ///
-    /// Empty is a real state now, not a theoretical one. All three paths are opt-in, so a fresh fleet
-    /// has no way to push until someone picks one, and the first-run checklist asks on the strength of
-    /// this field. It used to be unaskable: the account token was seeded by default, so the answer was
-    /// always "the account token" and the question would have been noise.
+    /// Empty is a real state: all three paths are opt-in, so a fresh fleet has no way to push until
+    /// someone picks one, and the first-run checklist asks on the strength of this field.
     pub git_credential: String,
 }
 
@@ -488,11 +472,8 @@ pub fn health_report() -> HealthReport {
     // Named in GiB rather than MiB: these are numbers a person compares against how much memory the
     // Mac has, and 15975 does not read as "about sixteen gigabytes" at a glance.
     let gib = |mib: u64| format!("{:.1}G", mib as f64 / 1024.0);
-    // Every box shares one sandbox, so there is always a division to report. This used to have a
-    // "one sandbox per box — nothing to divide" arm for a fleet whose name was cleared; that model is
-    // gone, and with it the only way to reach it.
-    // How the memory is divided, and — the part that used to be missing — whether the division is
-    // actually being *hit*. A plan is a claim about what should happen; the kernel's counters are
+    // Every box shares one sandbox, so there is always a division to report.
+    // How the memory is divided, and whether the division is actually being *hit*. A plan is a claim about what should happen; the kernel's counters are
     // what did. The fleet had been throttling ninety thousand times an hour and the only place that
     // showed was a file nobody read.
     let squeeze = crate::fleet::pressure();
@@ -545,10 +526,9 @@ pub fn health_report() -> HealthReport {
         (false, false) => HealthCheck::satisfied("not found (optional)"),
     };
     let git = tool("git", true);
-    // What actually reads GitHub. It used to be `gh`, which made a third-party CLI a hard
-    // requirement of a default-on feature and dragged its keyring in with it; the queue now talks to
-    // the API with a token skein already has. curl is what carries that, and gitgate has always
-    // needed it to mint App tokens.
+    // What actually reads GitHub: the queue talks to the API with a token skein already has, rather
+    // than through `gh`, which would make a third-party CLI and its keyring a requirement of a
+    // default-on feature. curl carries that, and gitgate needs it to mint App tokens.
     //
     // And — since the scoped path reaches GitHub DIRECT (SKEIN-548) — whether GitHub is reachable at
     // all. A deny-by-default egress policy (SKEIN-926) that blocks GitHub does not answer a request;
@@ -703,15 +683,11 @@ pub fn health_report() -> HealthReport {
     // The shared-login half of `agent_login`: whether a restart can hand a box a working login.
     let logins = crate::fleet::signed_in_runtimes();
 
-    // **`ok` is derived from the one list and no longer written out beside it** (SKEIN-1003).
-    // What stood here was a second array — eleven `&field` references with nothing tying them to
-    // the struct — and it had exactly the hole SKEIN-1000 closed in `checks_with_banner` above: a
-    // check could be added to the report and never reach the verdict, with nothing anywhere saying
-    // whether that was a decision. Three had. `gh` was the one that cost something: it is
-    // "curl is installed" and "GitHub can be reached at all", so a fleet with no route to GitHub
-    // had `ok == true` and showed no banner whatever.
+    // **`ok` is derived from the one list, not written out beside it** (SKEIN-1003): a second list
+    // is one a check can be added to the report without, never reaching the verdict, with nothing
+    // saying whether that was a decision.
     //
-    // The report is built first and its verdict written onto it, because the verdict is now a
+    // The report is built first and its verdict written onto it, because the verdict is a
     // function of the report. `ok: false` here is not a default that could survive — the next
     // statement overwrites it unconditionally.
     let mut report = HealthReport {
@@ -1158,20 +1134,15 @@ mod tests {
     /// must not make anything downstream of it look broken too.
     ///
     /// It reads the machine's own PATH rather than blanking it, and that is not laziness. `PATH` is
-    /// process-global and the suite runs in parallel: an earlier version set it to a directory that
-    /// does not exist, and a sibling test that shells out failed while it held it. A test that makes
-    /// other tests fail is worse than one that is only sharp on some machines — and it is sharp
+    /// process-global and the suite runs in parallel: set to a directory that does not exist, it
+    /// fails a sibling test that shells out while it is held. A test that makes other tests fail is worse than one that is only sharp on some machines — and it is sharp
     /// wherever a tool is genuinely absent.
     ///
-    /// It used to force the host deployment before reading the report, because `sbx` was the
-    /// missing tool it counted on, and running the suite from inside the fleet flipped its subject
-    /// out from under it (SKEIN-471). With one deployment left (SKEIN-576) `sbx` stopped being a
-    /// tool that can be missing, and its row went with the `sbx ls` listing (SKEIN-1513), so `git`
-    /// carries the "is it sharp at all" half.
+    /// `git` carries the "is it sharp at all" half: it is the one listed tool that can be missing.
     ///
-    /// The same thing happened a second time and from the other side: with `$SKEIN_FLEET_ROOT`
-    /// unset the report measured the disk of the fleet this suite runs on, so the verdict became a
-    /// reading of somebody's free space (SKEIN-690). What the fixture has to be, and why an
+    /// The fleet root is pinned too: with `$SKEIN_FLEET_ROOT` unset the report would measure the
+    /// disk of the fleet this suite runs on, and the verdict would be a reading of somebody's free
+    /// space (SKEIN-690). What the fixture has to be, and why an
     /// ordinary temp directory is not enough, is in the test.
     #[test]
     fn a_missing_tool_is_one_fault_and_not_five() {
@@ -1202,13 +1173,11 @@ mod tests {
         // machine with no fleet", and the state the tri-state exists to have. It is asserted below
         // rather than left as a happy accident.
         //
-        // **By which route was wrong here until SKEIN-770 measured it.** This said `df` prints no
-        // row and the sandbox answers without disk figures — `disk_verdict`'s `disk_total == 0`
-        // arm. It never gets that far: `seam::doing_nothing` above substitutes `sh -c :`, so the
-        // measuring command succeeds with EMPTY output, `parse_resources` finds no `mem_total` and
-        // `fleet_resources` answers `None`, which is `disk_health`'s own arm. The assertion below
-        // holds either way, which is exactly why the wrong route went unnoticed; the pin on
-        // `SKEIN_FLEET_ROOT` is still load-bearing for every other check in the report.
+        // **By which route** (SKEIN-770): not `disk_verdict`'s `disk_total == 0` arm.
+        // `seam::doing_nothing` above substitutes `sh -c :`, so the measuring command succeeds
+        // with EMPTY output, `parse_resources` finds no `mem_total` and `fleet_resources` answers
+        // `None`, which is `disk_health`'s own arm. The assertion below holds by either route; the
+        // pin on `SKEIN_FLEET_ROOT` is load-bearing for every other check in the report.
         std::env::set_var("SKEIN_FLEET_ROOT", home.join("no-fleet-here"));
         // And the cgroup root where nothing is: the report reads the fleet's resources, whose
         // script names it, and `util::cgroup_root` refuses an unpinned test (SKEIN-1840).
@@ -1260,13 +1229,11 @@ mod tests {
     /// A recipe written by hand per check is right where somebody thought of it, and absent where
     /// they did not — and the check that nobody thought about is the one somebody is staring at.
     /// This walks the whole report, so a check added later with no fix fails here rather than in
-    /// front of a person who is stuck. "The whole report" and "this machine's report" used to be
-    /// the same sentence, and they are not: the property is about every check having a recipe, and
-    /// it holds for any home and any fleet. What the second reading cost was real — unpinned, this
-    /// resolved the owner's live `~/.skein`, recursively stat'd every box tree under `/boxes`, and
-    /// opened a session socket per running box, all to assert something about strings (SKEIN-530,
-    /// SKEIN-646). It passed only because a neighbour in this process had left `$SKEIN_HOME` set;
-    /// alone, the guard from SKEIN-626 refuses it.
+    /// front of a person who is stuck. "The whole report" is not "this machine's report": the
+    /// property is about every check having a recipe, and it holds for any home and any fleet, so
+    /// the test pins both. Unpinned, it would resolve the owner's live `~/.skein`, stat every box
+    /// tree under `/boxes` and open a session socket per running box, all to assert something about
+    /// strings (SKEIN-530, SKEIN-646); the guard from SKEIN-626 refuses that.
     #[test]
     fn every_fault_says_what_would_fix_it() {
         let _g = crate::testutil::env_lock();
@@ -1372,9 +1339,8 @@ mod tests {
 
     /// **Every check has one label, and it goes out with the report** (SKEIN-1186).
     ///
-    /// The same check used to have up to three names one click apart: the banner headlined with
-    /// the wire key, the diagnostics pane kept a table of its own in the page, and the CLI and the
-    /// work queue used a third. There is one table now, [`CHECK_LABELS`]: the page reads it from
+    /// One check under several names one click apart reads as several faults. There is one table,
+    /// [`CHECK_LABELS`]: the page reads it from
     /// the report's `labels`, and the CLI through [`label`]. This asserts the table is complete and
     /// in the report's order, and that it goes out on the wire; `tests/ui/healthban.mjs` drives the
     /// banner and the pane from the served labels.
@@ -1433,13 +1399,12 @@ mod tests {
 
     /// **A fleet with no warden is not a fault and cannot turn the banner red** (SKEIN-1184).
     ///
-    /// The owner's decision (`docs/decisions/warden-audits-and-observes.md`) makes the warden optional, and
-    /// the first screen used to disagree twice: the checklist waited on it and the banner went red
-    /// over it, with a fix that compiled Rust on the host. This is the banner half; the checklist
+    /// The owner's decision (`docs/decisions/warden-audits-and-observes.md`) makes the warden
+    /// optional, so the first screen neither waits on it nor goes red over it. This is the banner
+    /// half; the checklist
     /// half is `tests/ui/onboarding.mjs`, against the real page.
     ///
-    /// **The concrete change that makes it fail, named before it was written:** marking `warden`
-    /// `Counted` again fails `even a warden that answers wrongly does not raise the banner`.
+    /// **The concrete change that makes it fail:** marking `warden` `Counted` fails `even a warden that answers wrongly does not raise the banner`.
     /// Planted.
     #[test]
     fn a_missing_warden_does_not_turn_the_banner_red() {
@@ -1854,14 +1819,13 @@ mod tests {
     ///
     /// Each fault is built by the function that builds it in production ([`every_fault`]) and its
     /// three sentences are read as a person is shown them. A fix that tells somebody to run
-    /// `` `skein restart <box>` `` while `skein restart` was not a verb read as skein being broken
-    /// twice over; a cost that says nothing ("the fault stays") leaves no choice to make; and
+    /// a verb skein does not have reads as skein being broken twice over; a cost that says nothing ("the fault stays") leaves no choice to make; and
     /// "per-repo token" is a name the cockpit does not show anywhere, so a person following it
     /// looks for a thing that is not there.
     ///
     /// **What would make it fail:** a fix naming a verb `skein help` does not list; a cost under 40
     /// characters, or one that is the fix or the diagnosis said again; any of the three sentences
-    /// saying "per-repo token"; one of the inputs no longer building a fault.
+    /// saying "per-repo token"; one of the inputs not building a fault.
     #[test]
     fn every_fault_names_only_listed_commands_and_says_what_leaving_it_costs() {
         let _g = crate::testutil::env_lock();

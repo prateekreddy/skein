@@ -74,8 +74,9 @@ HOME_USERS = {
                           "the hostfloor branch, which owns this file now"),
     "src/fleet/client.rs": (1, "reads the API token through `apiauth::token_path_in`, as above"),
     "src/bin/skein-server/fenced.rs": (3, "the fence's standing, which reads the whole home"),
-    "src/bin/skein-server/main.rs": (3, "the fence check before serving, and the machine port and "
-                                        "look, which are given the home"),
+    "src/bin/skein-server/main.rs": (2, "the fence check before serving, and the machine port, "
+                                        "which is given the home"),
+    "src/bin/skein-server/reconcilers.rs": (1, "the machine look, which is given the home"),
     "src/bin/skein-server/pairing.rs": (8, "pairing is given the home; its paths are "
                                            "`state::home::machine`"),
     "src/bin/skein-server/remotejob.rs": (4, "a remote job is given the home; its paths are "

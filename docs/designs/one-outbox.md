@@ -487,7 +487,7 @@ the request is read as answered, and one whose body has the old shape but no fie
 **Slice 2. One answer per request, kept equal to the records** (required). Inbox answers are named
 by request and state, `answer.<kind>.<id>.<state>.json`, so a box's hooks, which remember what they
 told by file name, tell `granted` and then `installed` once each; a request has one file at a
-time. The projection operation of §2.5 runs on its own ten-second tick (`inbox::watch_inboxes`,
+time. The projection operation of §2.5 runs on its own ten-second tick (`inbox::keep_every_box`,
 out of the job tick, which is outside this lane) and after every decision, which writes the same
 file with the record's own time. Built: `inbox.rs`, and each kind's `recorded_answers`.
 *Test*: answer a question, delete its inbox file, run one pass, and the file is back, the same.
