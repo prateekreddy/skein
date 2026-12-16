@@ -304,6 +304,19 @@ drift with every edit; the landmark in the third column is what to search for.
       static script byte for byte. Then `PlaceRecord` stores the spec, and "restart to apply"
       becomes the one comparison described next.
 
+      *Switched so far: the verb execs bwrap, and builds rows 1–6.* The launcher's last act is
+      `skein box-start --bwrap` (`exec_bwrap`) in place of `exec bwrap`, handing it the box, its
+      root and state, the held descriptors and the rest of the list; the verb puts `/`, the box's
+      `/tmp` and `own_binds` (rows 1–6, with the probe, the warning, the `~/.local/state` mkdir and
+      the `/var/tmp` refusal) in front of it and execs bwrap in the same process. The project
+      history's directory is made by `skein box-start --launch` before the launcher runs, because
+      making it also made the state directory, which the launcher writes `limits.state` into and
+      the walls check before they cover it — moved to the exec, it left a fresh box's state
+      uncovered (`fleet_launch`'s `anchor` and `lifecycle` caught it). Row 7 onward is the
+      launcher's still. Row 7 (the sudo shim) is next only after `tests/substrate_request.rs`,
+      which lifts its block, becomes a real-box test; the walls need the isolation harness, which
+      lifts the launcher's walls block into every test it runs, to take the Rust list instead.
+
 ### Step 4's assembly, in the launcher's order
 
 bwrap's argument list is `--dev-bind / /`, `--bind-fd <tmp> /tmp`, then these, then `--` and the
@@ -312,11 +325,11 @@ and so are the acts between the sections, which the verb has to do at the same p
 
 | # | Section | Builder | Acts at that point in the launcher |
 |---|---|---|---|
-| 1 | home, `--bind-fd` | `binds::home` | the overlay probe: `bwrap --dev-bind / / --overlay-src … --tmp-overlay … -- /bin/true` per path that is there |
-| 2 | `~/.local` overlay, or read-only | `binds::home` (`Overlay`) | a warning per read-only path (`binds::read_only`); with `.local` read-only, `mkdir -p ~/.local/state` in the sandbox, or refuse |
+| 1 | home, `--bind-fd` | `binds::home_binds` | the overlay probe: `bwrap --dev-bind / / --overlay-src … --tmp-overlay … -- /bin/true` per path that is there |
+| 2 | `~/.local` overlay, or read-only | `binds::home_binds` (`Overlay`) | a warning per read-only path (`binds::read_only`); with `.local` read-only, `mkdir -p ~/.local/state` in the sandbox, or refuse |
 | 3 | state at `~/.local/state` | `binds::state` | |
 | 4 | npm prefix, read-only | `binds::npm_prefix` | |
-| 5 | project history | `binds::project_history` | `mkdir -p $state/claude-projects`, or refuse; `chmod 700` it |
+| 5 | project history | `binds::project_history` | `mkdir -p $state/claude-projects`, or refuse; `chmod 700` it — done first, by `--launch` (`binds::make_project_history`) |
 | 6 | `/var/tmp` | `binds::var_tmp` | refuse when it was not held (`NoVarTmp`) |
 | 7 | sudo shim | `binds::sudo`, `binds::sudo_shim` | resolve `sudo`; write the shim into `~/.skein-bin` by descriptor, mode 755 |
 | — | | | between 7 and 8: refuse a box already running (its tmux socket answers); make the cgroup and record the limits; make the box's drop, outbox and reports directories |

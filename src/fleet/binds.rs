@@ -1,12 +1,13 @@
-//! **A box's own binds, as bwrap's words** (SKEIN-1518, slice 9 step 4 groundwork): its home, the
+//! **A box's own binds, as bwrap's words** (SKEIN-1518, slice 9 step 4): its home, the
 //! `~/.local` overlay, its state, the npm prefix, its project history, its `/var/tmp`, and the sudo
 //! shim, each built by a pure function from what was checked or held before it, in the order the
 //! launcher binds them.
 //!
-//! **Nothing runs these yet.** The launcher still builds the same words itself, after
-//! [`super::boxstart`] has held the directories and handed it their descriptors. Step 4 assembles
-//! these with [`super::walls::apply`] into one argument list in Rust; until then the tests here
-//! lift each block from `box-session.sh`, run it, and hold the two equal word for word.
+//! **The start of the list is built and bound from here** (step 4, first part): [`own_binds`],
+//! which `skein box-start --bwrap` runs when the launcher hands it the rest of the list and bwrap
+//! is exec'd. The others are built and proved, not yet run: the launcher still builds the same
+//! words from the sudo shim on, and the tests here lift each of those blocks from
+//! `box-session.sh`, run it, and hold the two equal word for word, until the verb builds them too.
 //!
 //! **What the sandbox answers stays an input.** Whether `~/.local` is there, whether bwrap here can
 //! put a writable layer over it (a probe that runs bwrap), whether the npm prefix is a directory
@@ -14,7 +15,7 @@
 //! each answer can be tested both ways without a sandbox that gives it.
 
 /// The home directories a box sees through a writable layer of its own: the sandbox's tools stay
-/// visible and what a box installs over them is the box's alone. The launcher's `overlay_paths`.
+/// visible and what a box installs over them is the box's alone. Was the launcher's `overlay_paths`.
 pub const OVERLAY_PATHS: [&str; 1] = [".local"];
 
 /// A directory under the home a box keeps on the host, in its state, rather than in the home it

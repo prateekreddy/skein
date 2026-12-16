@@ -112,7 +112,7 @@ directory back on purpose, which is a different thing from never having reached 
 
 Named because §9.1's cover makes the *file* axis safe and it is easy to stop there.
 
-**1 — Shared writable toolchains.** `overlay_paths` (`grep -n 'overlay_paths=' src/box-session.sh`)
+**1 — Shared writable toolchains.** `OVERLAY_PATHS` (`grep -n 'OVERLAY_PATHS' src/fleet/binds.rs`)
 is laid from the sandbox's real `$HOME` over every box's own, so boxes read one toolchain. Until
 SKEIN-1350 a second list, `share_paths`, bound `~/.cargo`, `~/.rustup` and `~/.npm` from there
 read-write into every box as well.
