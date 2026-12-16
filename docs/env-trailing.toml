@@ -199,7 +199,7 @@ vars = ["SKEIN_HOME"]
 [leaks."src/place/argv::another_sandbox_is_not_silently_run_in_the_one_skein_stands_in"]
 vars = ["SKEIN_HOME"]
 
-[leaks."src/place/argv::dropping_the_sbx_hop_does_not_drop_the_anchor_check"]
+[leaks."src/place/argv::an_unprovable_address_reaches_no_nsenter"]
 vars = ["SKEIN_HOME"]
 
 [leaks."src/place/argv::in_fleet_runs_in_the_sandbox_it_stands_in_and_refuses_every_other"]
