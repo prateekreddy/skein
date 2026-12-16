@@ -117,13 +117,12 @@ pub(crate) fn is_ssh_url(s: &str) -> bool {
 /// telling a box to push into a path on the host — which is the whole distinction this function
 /// exists to keep.
 ///
-/// **`None` is not a quiet degradation, which is why the order matters** (SKEIN-468). It used to
-/// ask the checkout *first*, which was right on a host and wrong in the fleet, where the checkout
-/// is the one thing that is never there: `git -C <missing dir>` exits 128 and this returned `None`.
-/// [`crate::fleet::clone_script`] emits no `git remote set-url origin` for an empty upstream, so
-/// the box's `origin` stayed the bare mirror — which does not even refuse a push, it accepts it
-/// into a repository nobody pulls from — and [`crate::gitgate::repo_slug`] found no slug, so that
-/// box got no write token either. Four of nine repos on a live fleet were in exactly that state.
+/// **`None` is not a quiet degradation, which is why the order matters** (SKEIN-468). In the fleet
+/// a checkout is the one thing that is never there, so it is not asked: `git -C <missing dir>`
+/// exits 128 and would make this `None`. [`crate::fleet::clone_script`] emits no `git remote
+/// set-url origin` for an empty upstream, so the box's `origin` would stay the bare mirror — which
+/// does not even refuse a push, it accepts it into a repository nobody pulls from — and
+/// [`crate::gitgate::repo_slug`] would find no slug, so that box would get no write token either.
 pub fn repo_origin_url(repo: &Repo) -> Option<String> {
     // A repo that lives only on this machine pushes to its master copy, and that is answered from
     // skein's record and never from a repository's config: every box of the repo can write the
@@ -188,10 +187,9 @@ pub fn remote_warning(repo: &Repo) -> Option<String> {
     // Where the advice is typed matters, so it names the place a person can actually change: the
     // mirror, which is on the volume and reachable from wherever skein runs.
     //
-    // It used to name a repo's recorded checkout instead, and a checkout that is not *there* was
-    // neither case (SKEIN-472): it read as "no origin" and told the reader to run
-    // `git remote add origin` in a directory the fleet cannot open — advice that cannot be
-    // followed, and which hid the one place that can be.
+    // Not a recorded checkout (SKEIN-472): one that is not *there* would read as "no origin" and
+    // tell the reader to run `git remote add origin` in a directory the fleet cannot open — advice
+    // that cannot be followed, and which hides the one place that can be.
     // Nothing to warn about for a repo that lives only on this machine: it has no remote on
     // purpose, and its boxes push to its master copy.
     if repo.machine_only {

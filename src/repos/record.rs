@@ -18,12 +18,12 @@ pub struct Repo {
     /// so the field and its machinery are gone rather than left as a thing that only ever
     /// apologised.
     pub source: String,
-    pub store: String, // host shared store, `repos/<id>/store/data` unless the old `--store` chose one
+    pub store: String, // host shared store, `repos/<id>/store/data` unless registered with another
     /// The branch a new box of this repo starts from. Empty ⇒ whatever the remote calls its own
     /// default.
     ///
-    /// **Per repo** (the owner, 2026-09-27): it used to be one fleet-wide value, honoured only by
-    /// the repos whose remote had that branch. It is still not trusted on its own —
+    /// **Per repo** (the owner, 2026-09-27): one fleet-wide value could only be honoured by the repos
+    /// whose remote had that branch. It is not trusted on its own —
     /// [`crate::fleet::base_branch`] asks the remote with `ls-remote --symref` and takes this only
     /// if the remote has it.
     /// What reads the resolver is the clone a box comes up on (`fleet::clone_script`). A merge never reads it: it reads the pull request's own base.

@@ -10,10 +10,10 @@ use super::*;
 /// bytes. A write puts its own list in it ([`write_repos`]), so a mutation is visible immediately.
 ///
 /// **A miss reads the file with this lock held, and a write writes with it held** (SKEIN-1774).
-/// When the write emptied the cache before writing and a miss stored what it read after reading,
-/// a reader between the two, a cockpit's tick, read the old file and cached it for a second, and
-/// a page that read the list once after its own write drew the state from before it. The repo
-/// page's moved repo stayed "moved to" after Bring it back here, in 3 of 7 browser runs.
+/// Without it, a reader between a write's emptying the cache and its writing — a cockpit's tick —
+/// would read the file before the write and cache it for a second, and a page that read the list
+/// once after its own write would draw the state from before it (the repo page's moved repo
+/// staying "moved to" after Bring it back here).
 pub(crate) static REPOS_CACHE: std::sync::Mutex<Option<(std::time::Instant, Vec<Repo>)>> =
     std::sync::Mutex::new(None);
 
@@ -87,7 +87,7 @@ fn read_repos_uncached() -> Vec<Repo> {
 ///
 /// So a missing file is `Ok(no repos)`, which is what a fresh install genuinely is, and anything
 /// else — a read error, a parse error, the zero-length file a crash between
-/// [`crate::util::write_atomic`]'s write and its rename used to leave behind — is `Err`.
+/// a write and its rename can leave behind — is `Err`.
 fn read_repos_or_why() -> Result<Vec<Repo>, String> {
     let path = repos_json();
     let text = match crate::util::read_settled(&path) {
@@ -787,7 +787,7 @@ mod tests {
     }
 
     /// **Removing a repo deletes its boxes before its registration, and a box that will not go
-    /// leaves the repo registered** (SKEIN-1659: `skein remove` used to unregister alone).
+    /// leaves the repo registered** (SKEIN-1659).
     ///
     /// What fails it: the confirmation checked after a destroy (the unconfirmed call deletes
     /// something); the registration removed when a box stayed (the boxes left lose their repo);
@@ -1211,10 +1211,10 @@ mod tests {
     /// **An unreadable `repos.json` is not an empty one, and a write must not turn it into one.**
     ///
     /// SKEIN-347. `add_repo` pushes one repo onto whatever the read handed it and writes the whole
-    /// list back (`repos.push(repo.clone())`). The read answered `T::default()` for a file that was
-    /// missing *and* for one that merely would not parse, so a single `skein add` against a fleet
-    /// whose repo list had been corrupted replaced every other repo in it — store paths, review
-    /// queue settings, tracker connections — with the one being added, and returned Ok.
+    /// list back (`repos.push(repo.clone())`). A read that answered `T::default()` for a file that
+    /// merely would not parse would have a single `skein add` against a corrupted list replace
+    /// every other repo in it — store paths, tracker connections — with the one being added, and
+    /// return Ok.
     ///
     /// The corruption is not invented for the test: a zero-length file is what a crash between
     /// `write_atomic`'s write and its rename leaves on ext4, and zero bytes are unparseable JSON.

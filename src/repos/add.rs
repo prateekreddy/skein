@@ -34,10 +34,9 @@ pub enum AddToken<'a> {
 /// SKEIN-1599): one they pasted, or one already stored.
 ///
 /// **The token chosen is the one the clone uses, and it is saved only once that clone has worked.**
-/// A pasted token used to be stored by the cockpit after the add returned, which meant the clone of
-/// a private repository went out with no credential at all — a repository being added has none
-/// stored — and was refused, and the token went with the failed add. So an add of a private
-/// repository could never succeed. Now it reaches git through [`fleet_git_at_add`], and a token
+/// A repository being added has no credential stored, so a token saved only after the add would
+/// leave the clone of a private repository with none, refused, and the token lost with the failed
+/// add. So it reaches git through [`fleet_git_at_add`], and a token
 /// GitHub turns down is never written anywhere: not `github-pats/`, not `github-pats.json`, not
 /// `repos.json`.
 ///
@@ -115,9 +114,8 @@ fn add_repo_with_token_with(
     let home = skein_home();
     // The repo's shared-data folder (its store), shared live across all the repo's boxes —
     // cross-box memory/mailbox/skills/statusline. Always skein's own, under its home, named `data`
-    // and never `.claude` (SKEIN-1330, `docs/decisions/store-is-not-dot-claude.md`). There used to
-    // be a `--store` that pointed a new repo at a store kept elsewhere; it went with the owner's
-    // product review (SKEIN-1607), and a repo already registered that way keeps its store, because
+    // and never `.claude` (SKEIN-1330, `docs/decisions/store-is-not-dot-claude.md`). An add takes
+    // no store of its own (SKEIN-1607); a repo registered with one elsewhere keeps it, because
     // everything that mounts one reads `Repo::store`. `ensure_store` is idempotent (adds the probe,
     // seeds only what's absent), so a store left by an earlier add of this id is adopted, not
     // clobbered.
@@ -210,7 +208,7 @@ fn add_repo_with_token_with(
     };
     // Before registering it: a repo whose boxes cannot clone is a repo that looks added and does
     // not work, and the failure would surface later as a box that never starts. This is the one
-    // clone that happens, where there used to be two.
+    // clone that happens.
     //
     // With a pasted token, this clone is the check that it reaches the repository. A mirror already
     // on disk — a repo removed and added again keeps its files — means no clone runs, so the remote
