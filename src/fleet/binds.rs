@@ -345,6 +345,23 @@ pub fn overlay_probe(at: &str) -> bool {
 // box root is not itself under it, or this would hide the box's own tree and socket from inside.
 // (Caught exactly that while testing from /var/tmp; the real layout is /boxes.)
 
+/// Each of [`PROJECT_HISTORY`]'s directories under the box's host `state`, made with the state
+/// directory itself, mode 700. `skein box-start` makes them before the launcher runs, because the
+/// launcher writes into the state directory and its walls check it is there.
+pub fn make_project_history(box_name: &str, state: &str) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    for (_, kept) in PROJECT_HISTORY {
+        let host = format!("{state}/{kept}");
+        if let Err(e) = std::fs::create_dir_all(&host) {
+            return Err(format!(
+                "skein: {box_name} cannot start: {host} cannot be made ({e})"
+            ));
+        }
+        let _ = std::fs::set_permissions(&host, std::fs::Permissions::from_mode(0o700));
+    }
+    Ok(())
+}
+
 /// The start of a box's mount list, after `/` and its `/tmp`: the home and the `~/.local` overlay,
 /// the state, the npm prefix, the project history and `/var/tmp`, with what the launcher did in
 /// between: the overlay probe (`can_overlay`, [`overlay_probe`] in production), a sentence through
@@ -389,16 +406,7 @@ pub fn own_binds(
              ~/.local/state in the sandbox, then start the box again."
         ));
     }
-    for (_, kept) in PROJECT_HISTORY {
-        let host = format!("{}/{kept}", o.state);
-        if let Err(e) = std::fs::create_dir_all(&host) {
-            return Err(format!(
-                "skein: {b} cannot start: {host} cannot be made ({e})"
-            ));
-        }
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&host, std::fs::Permissions::from_mode(0o700));
-    }
+    make_project_history(b, o.state)?;
     let npm = std::path::Path::new(NPM_PREFIX)
         .is_dir()
         .then_some(NPM_PREFIX);
