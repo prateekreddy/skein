@@ -113,8 +113,8 @@ pub(super) fn is_write_token(c: &WriteCredential) -> bool {
 
 /// Fields that are derived rather than stored, put right on everything read.
 fn settle(c: &mut WriteCredential) {
-    // `shared` was the one way to more than one repository; with ticks it says only that there
-    // are several, which the cockpit's sentences about a token used by several repos still read.
+    // `shared` says only that a token is ticked for several repositories, which the cockpit's
+    // sentences about a token used by several repos still read.
     c.shared = c.repos.len() > 1;
     if c.reaches_all && c.kind == CredentialKind::FineGrained {
         c.kind = CredentialKind::Classic;
@@ -422,8 +422,8 @@ pub struct BoxReads {
 }
 
 /// [`BoxReads`] for `box_name`, read fresh. A box whose repository is in no identity, or in one
-/// skein no longer has, gets neither: the owner removed the fleet-wide reads such a box used to keep
-/// on 2026-12-10 (SKEIN-1643), and the Inbox asks which identity it belongs to
+/// skein no longer has, gets neither (the owner's decision of 2026-12-10, SKEIN-1643): no read is
+/// fleet-wide, and the Inbox asks which identity it belongs to
 /// ([`identity_questions`]).
 pub fn box_reads(box_name: &str) -> BoxReads {
     match box_own_identity(box_name) {
@@ -820,9 +820,9 @@ pub fn set_repo_identity(repo_id: &str, identity: &str) -> Result<crate::repos::
 ///
 /// Refused for a repo with a remote, whose identity is the one that reaches it
 /// ([`set_repo_identity`]) and is never for reading only, and for an identity that does not exist.
-/// None clears reading only with it. What follows is the caller's, as for [`set_repo_identity`]: the repo's
-/// boxes' tokens are re-placed at the next refresh, and a running box commits as before until it
-/// restarts.
+/// None clears reading only with it. What follows is the caller's, as for [`set_repo_identity`]:
+/// the repo's boxes' tokens are re-placed at the next refresh, and a running box keeps the
+/// committer it started with until it restarts.
 pub fn set_local_identity(
     repo_id: &str,
     identity: Option<&str>,
@@ -952,8 +952,8 @@ pub fn create_identity(edit: &IdentityEdit) -> Result<Identity, String> {
 /// identity is tied to its id or to a credential's: a repository records the identity's id, a
 /// token is a file named for its credential, and what is placed in a box is named for the
 /// repository. So a rename orphans none of them, and a running box does not see it at all. A
-/// changed committer is read when a box starts (`fleet::box_identity`), so a running box commits
-/// as before until it restarts.
+/// changed committer is read when a box starts (`fleet::box_identity`), so a running box keeps the
+/// committer it started with until it restarts.
 pub fn edit_identity(id: &str, edit: &IdentityEdit) -> Result<Identity, String> {
     update_identities(|ids| {
         let name = match &edit.name {
@@ -1139,7 +1139,7 @@ mod tests {
     }
 
     /// **What each of a machine-only repo's three identity choices gives its box** (SKEIN-1605):
-    /// none, nothing (as before); in full, the identity's read token, its committer and the write
+    /// none, nothing; in full, the identity's read token, its committer and the write
     /// token of a repo of that identity it was granted, so it can push and open pull requests
     /// there; for reading only, the read token and the committer, the grant's token taken back and
     /// every write refused with the reason, which is what the Inbox shows beside the request.

@@ -838,10 +838,10 @@ mod tests {
     /// reads it after the answer. The prompt's own answer is what stands. `mailbox.sh` is run as the
     /// box's hooks run it, against the inbox skein wrote.
     ///
-    /// What would make it fail: the refusal told in the `withdraw` queue, as slice 5 first told it
-    /// (`inbox` and `stop-check` hand it over, and `wake.ts`'s `toldRefusal` wakes the agent with
-    /// "skein refused your withdrawal"); `mailbox.sh`'s owner filter letting a `permission` answer
-    /// through (the prompt's own `granted` is mail).
+    /// What would make it fail: the refusal told in the `withdraw` queue (`inbox` and `stop-check`
+    /// hand it over, and `wake.ts`'s `toldRefusal` wakes the agent with "skein refused your
+    /// withdrawal"); `mailbox.sh`'s owner filter letting a `permission` answer through (the
+    /// prompt's own `granted` is mail).
     #[test]
     fn a_withdrawal_the_owners_answer_made_moot_wakes_nobody_and_is_no_mail() {
         let (_g, _env, dir) = fleet();

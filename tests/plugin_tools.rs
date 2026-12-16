@@ -524,10 +524,10 @@ fn a_box_written_granted_is_never_an_answer() {
 /// the owner's wording for a person, and rewording it must change nothing a box decides on.
 ///
 /// Two package requests. The first has an answer whose fields say `granted` and whose sentence is
-/// nothing skein ever wrote; the second has an answer in the old sentence alone, with no fields,
-/// as every inbox held before them (the server moves those to fields once, at its start).
+/// nothing skein ever wrote; the second has an answer that is a sentence alone, with no fields
+/// (the server moves any such answer to fields once, at its start).
 ///
-/// What would make it fail: `answer_for` matching the sentence again. The second request then reads
+/// What would make it fail: `answer_for` matching the sentence. The second request then reads
 /// `granted`, and the first, whose sentence matches no shape, reads `waiting`.
 #[test]
 fn an_answer_is_read_from_its_fields_and_never_from_its_sentence() {
@@ -1112,59 +1112,153 @@ fn it_speaks_mcp_over_stdio() {
     assert!(replies[3]["result"].is_object());
 }
 
-/// **It holds no token and makes no network call**: everything it imports is in this list, and
-/// none of it is a network module.
+/// **It makes no network call, and runs nothing but `du`, the launcher and a git that reaches no
+/// remote**, whichever tool is called.
 ///
-/// What would make it fail: an `import socket`, `urllib`, `http` or any other module added to the
-/// server; and it names each one it found, so a new harmless import is a one-word change here.
+/// The server runs under a Python audit hook (`sys.addaudithook`) that records every socket the
+/// process makes or uses and every program it starts. Every tool it lists is called once with no
+/// arguments and once with arguments that reach its work: a question, a package and a write
+/// request, a disk ask, a withdrawal, a restart, a measure, the listings, a clean, a lane. The log
+/// is read back: no socket event at all, and every program started is `du`, `bash` running the
+/// launcher, or `git` with a subcommand that stays in the box.
+///
+/// What would make it fail: any network module used by any tool (`socket`, `urllib`, `http`,
+/// whatever imports them); a subprocess other than those three; a `git fetch`, `push`, `pull`,
+/// `clone` or `ls-remote`. A tool added later is called by name from `tools/list`, so it is covered
+/// without a line here.
 #[test]
-fn it_imports_nothing_that_reaches_the_network() {
-    let allowed = [
-        "datetime",
-        "json",
-        "os",
-        "re",
-        "stat",
-        "subprocess",
-        "sys",
-        "time",
-    ];
-    let mut found = Vec::new();
-    for line in SERVER.lines() {
-        let t = line.trim_start();
-        let module = t
-            .strip_prefix("import ")
-            .or_else(|| t.strip_prefix("from "))
-            .map(|rest| rest.split([' ', ',', '.']).next().unwrap_or(""));
-        if let Some(m) = module {
-            found.push(m.to_string());
+fn it_makes_no_network_call_and_runs_only_du_the_launcher_and_local_git() {
+    let b = Box_::new("skein-tools-audit");
+    let log = b.at("audit.log");
+    // The harness runs whatever is at `skein-mcp`: the shipped bytes move beside it, and a wrapper
+    // that installs the hook and then runs them takes their place.
+    let shipped = b.at("skein-mcp.py");
+    fs::rename(b.at("skein-mcp"), &shipped).unwrap();
+    fs::write(
+        b.at("skein-mcp"),
+        format!(
+            r#"import json, runpy, sys
+_log = open({log:?}, "a")
+def _hook(event, args):
+    if event.startswith("socket.") or event in ("subprocess.Popen", "os.system", "os.exec", "os.posix_spawn", "os.spawn", "os.fork"):
+        _log.write(json.dumps([event, list(args)], default=repr) + "\n")
+        _log.flush()
+sys.addaudithook(_hook)
+sys.argv = [{shipped:?}]
+runpy.run_path({shipped:?}, run_name="__main__")
+"#,
+            log = log.to_string_lossy(),
+            shipped = shipped.to_string_lossy(),
+        ),
+    )
+    .unwrap();
+    b.put("checkout/target/debug/x", "built\n");
+
+    let listed = b.talk(
+        "web-main",
+        &[json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})],
+    );
+    let names: Vec<String> = listed[0]["result"]["tools"]
+        .as_array()
+        .expect("tools/list answered")
+        .iter()
+        .map(|t| t["name"].as_str().unwrap().to_string())
+        .collect();
+    assert!(
+        names.len() > 5,
+        "listed too few tools to say anything: {names:?}"
+    );
+    let mut calls: Vec<(String, Value)> = names.iter().map(|n| (n.clone(), json!({}))).collect();
+    calls.extend([
+        (
+            "skein_ask_person".into(),
+            json!({"question": "keep it?", "options": ["Keep it"]}),
+        ),
+        (
+            "skein_request_package".into(),
+            json!({"manager": "apt", "packages": ["jq"], "why": "tests"}),
+        ),
+        (
+            "skein_request_write".into(),
+            json!({"repo": "acme/docs", "reason": "publish"}),
+        ),
+        (
+            "skein_request_disk".into(),
+            json!({"size": "20g", "why": "the index"}),
+        ),
+        ("skein_withdraw".into(), json!({"id": "q-00000000"})),
+        ("skein_resources".into(), json!({"by": "disk"})),
+        ("skein_resources".into(), json!({"restart": "when-idle"})),
+        ("skein_resources".into(), json!({"measure": "disk"})),
+        ("skein_requests".into(), json!({})),
+        ("skein_clean".into(), json!({"paths": ["target"]})),
+        ("skein_lane".into(), json!({"action": "list"})),
+    ]);
+    let messages: Vec<Value> = calls
+        .iter()
+        .enumerate()
+        .map(|(i, (name, args))| {
+            json!({"jsonrpc":"2.0","id":i + 2,"method":"tools/call",
+                   "params":{"name":name,"arguments":args}})
+        })
+        .collect();
+    let replies = b.talk("web-main", &messages);
+    assert_eq!(
+        replies.len(),
+        calls.len(),
+        "a call went unanswered: {replies:?}"
+    );
+
+    let events: Vec<Value> = fs::read_to_string(&log)
+        .unwrap_or_default()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let started: Vec<Vec<String>> = events
+        .iter()
+        .filter(|e| e[0] == "subprocess.Popen")
+        .map(|e| {
+            e[1][1]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .map(|x| x.as_str().unwrap_or("").to_string())
+                        .collect()
+                })
+                .unwrap_or_default()
+        })
+        .collect();
+    assert!(
+        started
+            .iter()
+            .any(|argv| argv.first().map(String::as_str) == Some("du")),
+        "the disk listing ran no du, so the hook saw nothing and this proves nothing: {events:?}"
+    );
+    for e in &events {
+        let event = e[0].as_str().unwrap_or_default();
+        assert!(
+            !event.starts_with("socket."),
+            "a tool used the network: {e}"
+        );
+        assert_eq!(
+            event, "subprocess.Popen",
+            "a tool started a program another way: {e}"
+        );
+    }
+    for argv in &started {
+        match argv.first().map(String::as_str) {
+            Some("du") | Some("bash") => {}
+            Some("git") => {
+                for remote in ["fetch", "push", "pull", "clone", "ls-remote"] {
+                    assert!(
+                        !argv.iter().any(|a| a == remote),
+                        "a tool ran git {remote}: {argv:?}"
+                    );
+                }
+            }
+            other => panic!("a tool started {other:?}: {argv:?}"),
         }
     }
-    assert!(
-        !found.is_empty(),
-        "read no imports at all, so this proves nothing"
-    );
-    for m in &found {
-        assert!(allowed.contains(&m.as_str()), "the server imports {m}");
-    }
-    // The four subprocesses are `du`, over the box's own checkout, the launcher's own filing
-    // entry points, which write into the box's own drop-boxes, the launcher's `--live-session`,
-    // which reads the box's engine signal in its own store (SKEIN-1951), and `git`, for the box's
-    // own lanes (SKEIN-1374), which runs no command that reaches a remote.
-    assert_eq!(SERVER.matches("subprocess.run(").count(), 4);
-    assert!(SERVER.contains(r#"subprocess.run(["bash", launcher(), "--live-session"]"#));
-    assert!(SERVER.contains(r#"subprocess.run(["git"] + argv"#));
-    for remote in [
-        "\"fetch\"",
-        "\"push\"",
-        "\"pull\"",
-        "\"clone\"",
-        "\"ls-remote\"",
-    ] {
-        assert!(!SERVER.contains(remote), "the server runs git {remote}");
-    }
-    assert!(SERVER.contains(r#"["du", "-x", "-k", "--max-depth=1", where]"#));
-    assert!(SERVER.contains(r#"["bash", launcher()] + argv[:1] + [box] + argv[1:]"#));
 }
 
 /// **The sixth waiting question is refused, with the approved words and the five it is waiting
@@ -3038,7 +3132,7 @@ fn two_processes(b: &Box_, c: &Cleanable) {
 /// the box may not look into: it may hold the cache or the target, so neither is offered, and a
 /// removal of the cache is refused with the same words.
 ///
-/// What would make it fail: `holders` skipping a refused read as before, which offers both
+/// What would make it fail: `holders` skipping a refused read, which offers both
 /// items. Watched: with `refused` in skein-mcp made `False`, the first assertion failed on
 /// `safe_now: true`.
 #[test]
@@ -3270,8 +3364,8 @@ fn a_lock_with_the_targets_inode_on_another_device_does_not_refuse_it() {
 
 /// **The repo's shared cache is refused while another box of the repo runs, while skein cannot
 /// tell, and when skein's word that none runs is stale or missing; and removed when it is fresh**
-/// (SKEIN-1356). The rule the host's own clean of the cache had until it went with the old page
-/// (SKEIN-1735), applied by a box that cannot see its siblings.
+/// (SKEIN-1356): the rule for the cache, applied by a box that cannot see its siblings
+/// (SKEIN-1735).
 ///
 /// What would make it fail: ignoring `others_running` or `others_unknown`, or dropping the
 /// freshness check on `none_running_at` (the cache is then removed on a word ten minutes old).

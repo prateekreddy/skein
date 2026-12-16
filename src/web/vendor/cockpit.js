@@ -1215,7 +1215,7 @@ function fleetSummary(boxes, res) {
 
 // Which order the groups go in when the page is sorted by state: what needs you first, then work,
 // then what is quiet, then stopped.
-const FLEET_STATE_ORDER = ["error", "attn", "waiting", "working", "done", "ended", "idle", "stale"];
+const FLEET_STATE_ORDER = ["error", "attn", "waiting", "working", "ended", "idle", "stale"];
 
 // The colour each group's state word is drawn in.
 const FLEET_TONES = { attn: "wait", error: "attn", waiting: "wait", working: "work", stale: "stop" };
@@ -2086,7 +2086,6 @@ const GROUPS = [
   { key: "error", label: "error", match: s => s === "error" },
   { key: "attn", label: "needs you", match: s => ["needs-input", "needs-decision", "blocked"].includes(s) },
   { key: "waiting", label: "waiting", match: s => s === "waiting" },
-  { key: "done", label: "done", match: s => s === "done" },
   { key: "working", label: "working", match: s => ["working", "running", "live", "compacting"].includes(s) },
   { key: "ended", label: "ended", match: s => s === "ended" },
   { key: "idle", label: "idle", match: s => s === "idle" },
@@ -4432,7 +4431,7 @@ function railNote(box, groupOf) {
   if (g === "error") return "error";
   if (g === "stale") return "stopped";
   if (g === "working") return "";
-  if (g === "done" || g === "waiting") return box.age ? `done ${box.age}` : "done";
+  if (g === "waiting") return box.age ? `done ${box.age}` : "done";
   return g;
 }
 
