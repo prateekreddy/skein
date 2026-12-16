@@ -126,7 +126,7 @@ cited_by = ["docs/designs/jobs-on-another-machine.md"]
 line = "std::env::var(\"SKEIN_NO_API_AUTH\").ok().as_deref(),"
 cited_by = ["docs/threat-model.md"]
 
-["src/asks.rs:808"]
+["src/asks.rs:803"]
 line = "/// The record is written first and the inbox line second, so a lost line leaves the box reading"
 cited_by = ["docs/designs/one-outbox.md"]
 
@@ -282,35 +282,35 @@ line = "eprintln!(\"skein-server: {e}\");"
 window = "if let Err(e) = skein::volume::ensure_volume() {\u000beprintln!(\"skein-server: {e}\");\u000bstd::process::exit(1);"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:312"]
+["src/bin/skein-server/main.rs:326"]
 line = "eprintln!(\"skein: {}\", skein::health::warden_report().detail);"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:614"]
+["src/bin/skein-server/main.rs:628"]
 line = "eprintln!(\"{}\", skein::doorway::missing());"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:724"]
+["src/bin/skein-server/main.rs:738"]
 line = "\"skein-server: cannot accept connections ({e}) — {refused} in a row. The \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:730"]
+["src/bin/skein-server/main.rs:744"]
 line = "\"skein-server: {refused} consecutive accept failures ({e}) and not one \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:928"]
+["src/bin/skein-server/main.rs:942"]
 line = "\"skein: turn-state probe not installed ({e}); boxes will show live/stale only. Fix what \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:936"]
+["src/bin/skein-server/main.rs:950"]
 line = "\"skein: could not write the fleet kit ({e}); the fleet sandbox reads it as it starts, so \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:946"]
+["src/bin/skein-server/main.rs:960"]
 line = "\"skein: could not heal the fleet sandbox ({e}); boxes may start with a stale launcher or \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:956"]
+["src/bin/skein-server/main.rs:970"]
 line = "\"skein: the docker watchdog could not be started ({e}); a dockerd that dies will stay \\"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1108,7 +1108,7 @@ line = "\"skein can see no boxes at all — neither a directory in {root} nor a 
 window = "return Err(format!(\u000b\"skein can see no boxes at all — neither a directory in {root} nor a placement record \\\u000bin {places} — so every directory under {dir} would read as belonging to nobody. \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/disk.rs:565"]
+["src/fleet/disk.rs:566"]
 line = "return Err(format!(\"unusable box name {name:?}\"));"
 cited_by = ["docs/recovery-survey.md"]
 
