@@ -118,10 +118,10 @@ pub fn sudo(shim_fd: i32, sudo: Option<&str>) -> Vec<String> {
 /// Baked in because the shim runs in whatever shell an agent has, and an attach shell enters the
 /// namespace without `$SKEIN_BOX`.
 pub fn sudo_shim(box_name: &str, launcher: &str, body: &str) -> String {
-    format!(
-        "#!/bin/sh\nskein_box={}\nskein_launcher={}\n{body}",
-        shell_word(box_name),
-        shell_word(launcher)
+    shim_text(
+        "#!/bin/sh",
+        &[&[("skein_box", box_name)], &[("skein_launcher", launcher)]],
+        body,
     )
 }
 
@@ -136,6 +136,457 @@ fn shell_word(s: &str) -> String {
     }
 }
 
+/// A shim's text: `shebang`, then one line of `name=value` assignments per entry of `lines`, the
+/// values written as shell words, then `body`, the shim's static script.
+fn shim_text(shebang: &str, lines: &[&[(&str, &str)]], body: &str) -> String {
+    let mut text = format!("{shebang}\n");
+    for line in lines {
+        let words: Vec<String> = line
+            .iter()
+            .map(|(name, value)| format!("{name}={}", shell_word(value)))
+            .collect();
+        text += &words.join(" ");
+        text.push('\n');
+    }
+    text + body
+}
+
+/// The repo's tools area, held by box-start, at `~/.repo-tools`, when there is one.
+pub fn tools_area(home: &str, tools_fd: Option<i32>) -> Vec<String> {
+    tools_fd
+        .map(|fd| {
+            vec![
+                "--bind-fd".into(),
+                fd.to_string(),
+                format!("{home}/.repo-tools"),
+            ]
+        })
+        .unwrap_or_default()
+}
+
+/// skein's own commands for a box, held by box-start, read-only at `~/.skein-bin`.
+pub fn skein_bin(home: &str, skeinbin_fd: Option<i32>) -> Vec<String> {
+    skeinbin_fd
+        .map(|fd| {
+            vec![
+                "--ro-bind-fd".into(),
+                fd.to_string(),
+                format!("{home}/.skein-bin"),
+            ]
+        })
+        .unwrap_or_default()
+}
+
+/// A fleet directory every box reads at its own path — the depot, the browsers — when it is there
+/// or could be made.
+pub fn shared_dir(dir: Option<&str>) -> Vec<String> {
+    dir.map(|d| vec!["--ro-bind".into(), d.to_string(), d.to_string()])
+        .unwrap_or_default()
+}
+
+/// A value of `$SKEIN_BOX_VERSIONS`, `key=value` words, as the launcher's `box_version` reads it:
+/// the first word whose part before `=` is `key`, and what follows the `=` (the whole word when it
+/// has none).
+pub fn version<'a>(versions: &'a str, key: &str) -> Option<&'a str> {
+    versions.split_whitespace().find_map(|kv| {
+        let (k, v) = kv.split_once('=').unwrap_or((kv, kv));
+        (k == key).then_some(v)
+    })
+}
+
+/// The agent CLIs the depot can give a box: `(the version key, the npm package, the command)`.
+/// The launcher's `skein_clis`.
+pub const AGENT_CLIS: [(&str, &str, &str); 1] = [("claude", "@anthropic-ai/claude-code", "claude")];
+
+/// One agent CLI a box runs from the depot: the depot entry its version names, and where the
+/// entry's command links to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CliRow {
+    pub entry: String,
+    pub pkg: String,
+    pub cmd: String,
+    pub link: String,
+}
+
+/// The agent CLIs of [`AGENT_CLIS`] this box has a version for, whose depot entry has the command,
+/// `read_link` answering for a path what it links to.
+pub fn cli_rows(
+    versions: &str,
+    depot: &str,
+    read_link: impl Fn(&str) -> Option<String>,
+) -> Vec<CliRow> {
+    AGENT_CLIS
+        .iter()
+        .filter_map(|(key, pkg, cmd)| {
+            let entry = version(versions, key)?;
+            let link = read_link(&format!("{depot}/agent-cli/{entry}/bin/{cmd}"))?;
+            Some(CliRow {
+                entry: entry.into(),
+                pkg: (*pkg).into(),
+                cmd: (*cmd).into(),
+                link,
+            })
+        })
+        .collect()
+}
+
+/// The npm prefix with the box's agent CLIs from the depot in place of the sandbox's: an empty
+/// prefix, everything else of the sandbox's linked into it from beside it, the CLIs bound in, the
+/// whole made read-only. With no CLI from the depot, a prefix not bound already is bound as it is.
+///
+/// `ls` lists a directory's names in the launcher's glob order: `*` sorted, then `.[!.]*`.
+/// `bound_already` is the prefix being the one [`npm_prefix`] bound.
+pub fn agent_cli(
+    prefix: &str,
+    prefix_is_dir: bool,
+    bound_already: bool,
+    depot: &str,
+    rows: &[CliRow],
+    ls: impl Fn(&str) -> Vec<String>,
+) -> Vec<String> {
+    let w = |s: &str| s.to_string();
+    if !prefix_is_dir {
+        return Vec::new();
+    }
+    if rows.is_empty() {
+        return if bound_already {
+            Vec::new()
+        } else {
+            vec![w("--ro-bind"), w(prefix), w(prefix)]
+        };
+    }
+    let managed_pkg = |p: &str| rows.iter().any(|r| r.pkg == p);
+    let managed_cmd = |c: &str| rows.iter().any(|r| r.cmd == c);
+    let live = format!("{prefix}/.skein-sandbox");
+    let mut words = vec![
+        w("--tmpfs"),
+        w(prefix),
+        w("--dir"),
+        format!("{prefix}/bin"),
+        w("--dir"),
+        format!("{prefix}/lib/node_modules"),
+        w("--ro-bind"),
+        w(prefix),
+        live.clone(),
+    ];
+    let mut share = |path: &str| {
+        words.extend([
+            w("--symlink"),
+            format!("{live}{}", &path[prefix.len()..]),
+            w(path),
+        ]);
+    };
+    for item in ls(prefix) {
+        let path = format!("{prefix}/{item}");
+        match item.as_str() {
+            ".skein-sandbox" => {}
+            "bin" => {
+                for one in ls(&path).into_iter().filter(|c| !managed_cmd(c)) {
+                    share(&format!("{path}/{one}"));
+                }
+            }
+            "lib" => {
+                for one in ls(&path) {
+                    let at = format!("{path}/{one}");
+                    if one != "node_modules" {
+                        share(&at);
+                        continue;
+                    }
+                    for module in ls(&at) {
+                        let mat = format!("{at}/{module}");
+                        if module.starts_with('@') {
+                            for scoped in ls(&mat).into_iter().filter(|s| !s.starts_with('.')) {
+                                if !managed_pkg(&format!("{module}/{scoped}")) {
+                                    share(&format!("{mat}/{scoped}"));
+                                }
+                            }
+                        } else if !managed_pkg(&module) {
+                            share(&mat);
+                        }
+                    }
+                }
+            }
+            _ => share(&path),
+        }
+    }
+    for r in rows {
+        words.extend([
+            w("--ro-bind"),
+            format!("{depot}/agent-cli/{}/lib/node_modules/{}", r.entry, r.pkg),
+            format!("{prefix}/lib/node_modules/{}", r.pkg),
+            w("--symlink"),
+            r.link.clone(),
+            format!("{prefix}/bin/{}", r.cmd),
+        ]);
+    }
+    words.extend([w("--remount-ro"), w(prefix)]);
+    words
+}
+
+/// What the Rust toolchain section is built from: the paths, the box's versions, and what the
+/// sandbox answered.
+#[derive(Debug, Clone)]
+pub struct RustIn<'a> {
+    pub home: &'a str,
+    /// The fleet's shared toolchain, `<fleet>/.skein/toolchain`.
+    pub toolchain: &'a str,
+    pub depot: &'a str,
+    /// The tools area at `~/.repo-tools`, when it is bound ([`tools_area`]).
+    pub repo_tools: Option<&'a str>,
+    pub versions: &'a str,
+    pub tree: &'a str,
+    /// The toolchain's `cargo/bin` is a directory and the home's `.cargo/bin` could be made.
+    pub cargo_bin: bool,
+    /// The toolchain's `cargo/bin/rustup` is a file.
+    pub rustup: bool,
+    /// The real directories (not links) under the toolchain's `rustup/toolchains`, in glob order.
+    pub toolchains: &'a [String],
+    /// The home's `.rustup` is, or was made, a real directory, and its settings file was opened.
+    pub rustup_home: bool,
+    pub rustup_fd: i32,
+    pub settings_fd: i32,
+}
+
+/// The Rust toolchain section's words, and the two files it writes and binds.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RustOut {
+    pub words: Vec<String>,
+    /// The `rustup` shim's text, bound at `~/.cargo/bin/rustup` from `rustup_fd`.
+    pub rustup_shim: Option<String>,
+    /// `~/.rustup/settings.toml`, bound from `settings_fd`.
+    pub settings: Option<String>,
+}
+
+/// A toolchain name without its `+…` or `@…` suffix, as the launcher's `${x%%[+@]*}`.
+fn toolchain_at(name: &str) -> &str {
+    name.split(['+', '@']).next().unwrap_or("")
+}
+
+/// The shared toolchain's binaries at `~/.cargo/bin` with a `rustup` shim over them, and a
+/// `~/.rustup` holding exactly the toolchains this box's versions name, from the depot.
+pub fn rust(i: &RustIn, rustup_body: &str) -> RustOut {
+    let w = |s: &str| s.to_string();
+    let default = version(i.versions, "rust").unwrap_or("");
+    let pinned = version(i.versions, "rust-repo").unwrap_or("");
+    let stable = i.toolchains.iter().find(|t| t.starts_with("stable-"));
+    let area_tc = match i.repo_tools {
+        Some(_) if pinned.is_empty() && !default.is_empty() => {
+            format!("{}/rust-toolchain/{default}", i.depot)
+        }
+        Some(_) if pinned.is_empty() => stable
+            .map(|s| format!("{}/rustup/toolchains/{s}", i.toolchain))
+            .unwrap_or_default(),
+        _ => String::new(),
+    };
+    let missing = version(i.versions, "rust-repo-missing").unwrap_or("");
+    let channel = if missing.is_empty() {
+        String::new()
+    } else {
+        let c = toolchain_at(missing);
+        if c.starts_with("nightly-") {
+            c.chars().take(18).collect()
+        } else if c.starts_with("beta-") {
+            c.chars().take(15).collect()
+        } else {
+            c.split('-').next().unwrap_or("").to_string()
+        }
+    };
+    let mut out = RustOut::default();
+    if !i.cargo_bin {
+        return out;
+    }
+    out.words = vec![
+        w("--ro-bind"),
+        w(i.toolchain),
+        w(i.toolchain),
+        w("--ro-bind"),
+        format!("{}/cargo/bin", i.toolchain),
+        format!("{}/.cargo/bin", i.home),
+    ];
+    if i.rustup {
+        let rustup = format!("{}/cargo/bin/rustup", i.toolchain);
+        out.rustup_shim = Some(shim_text(
+            "#!/bin/bash",
+            &[
+                &[("skein_rustup", &rustup)],
+                &[
+                    ("skein_missing", missing),
+                    ("skein_missing_at", toolchain_at(missing)),
+                    ("skein_channel", &channel),
+                    ("skein_tree", i.tree),
+                ],
+                &[("skein_area_tc", &area_tc)],
+            ],
+            rustup_body,
+        ));
+        out.words.extend([
+            w("--ro-bind-fd"),
+            i.rustup_fd.to_string(),
+            format!("{}/.cargo/bin/rustup", i.home),
+        ]);
+    }
+    let repo = if pinned == default { "" } else { pinned };
+    let repo_at = toolchain_at(repo);
+    let mut default_at = toolchain_at(default).to_string();
+    if default.is_empty() && !repo.is_empty() {
+        default_at = stable.cloned().unwrap_or_else(|| repo_at.to_string());
+    }
+    if !area_tc.is_empty() || (default.is_empty() && repo.is_empty()) || !i.rustup_home {
+        return out;
+    }
+    out.settings = Some(format!(
+        "version = \"12\"\ndefault_toolchain = \"{default_at}\"\nprofile = \"minimal\"\n\n[overrides]\n"
+    ));
+    let rh = format!("{}/.rustup", i.home);
+    let tcs = format!("{rh}/toolchains");
+    out.words.extend([
+        w("--tmpfs"),
+        rh.clone(),
+        w("--dir"),
+        format!("{rh}/update-hashes"),
+        w("--dir"),
+        tcs.clone(),
+    ]);
+    let from_depot = |name: &str| format!("{}/rust-toolchain/{name}", i.depot);
+    if !default.is_empty() {
+        if default_at != repo_at {
+            out.words.extend([
+                w("--ro-bind"),
+                from_depot(default),
+                format!("{tcs}/{default_at}"),
+            ]);
+        }
+        if default_at.starts_with("1.") {
+            let triple = default_at
+                .split_once('-')
+                .map_or(default_at.as_str(), |(_, t)| t);
+            out.words.extend([
+                w("--ro-bind"),
+                from_depot(default),
+                format!("{tcs}/stable-{triple}"),
+            ]);
+        }
+    } else {
+        let fit = |c: char| c.is_ascii_alphanumeric() || "._-".contains(c);
+        for tc in i.toolchains {
+            if tc == repo_at || tc.starts_with('.') || !tc.chars().all(fit) {
+                continue;
+            }
+            out.words.extend([
+                w("--ro-bind"),
+                format!("{}/rustup/toolchains/{tc}", i.toolchain),
+                format!("{tcs}/{tc}"),
+            ]);
+        }
+    }
+    if !repo.is_empty() {
+        out.words
+            .extend([w("--ro-bind"), from_depot(repo), format!("{tcs}/{repo_at}")]);
+    }
+    out.words.extend([
+        w("--ro-bind-fd"),
+        i.settings_fd.to_string(),
+        format!("{rh}/settings.toml"),
+        w("--remount-ro"),
+        rh,
+    ]);
+    out
+}
+
+/// What a wrapped command's shim is put over: `real`, where the sandbox's command resolves, and
+/// `runs`, what the shim runs in its place, kept at `<root>/bin/<name>.real`. Both bound: the
+/// shim from `shim_fd` over `real`.
+pub fn wrapped(root: &str, name: &str, real: Option<(&str, &str)>, shim_fd: i32) -> Vec<String> {
+    real.map(|(real, runs)| {
+        vec![
+            "--ro-bind".into(),
+            runs.to_string(),
+            format!("{root}/bin/{name}.real"),
+            "--ro-bind-fd".into(),
+            shim_fd.to_string(),
+            real.to_string(),
+        ]
+    })
+    .unwrap_or_default()
+}
+
+/// What `gh` runs behind its shim: the sandbox's, or, when that is already a skein shim (a box
+/// started inside a box), the command its `skein_gh=` line names, if that is a file. `head` is
+/// the first two lines of `real`.
+pub fn gh_runs(real: &str, head: &str, is_file: impl Fn(&str) -> bool) -> String {
+    let inner: Vec<String> = head
+        .lines()
+        .take(2)
+        .filter_map(|l| {
+            l.replace('\0', "")
+                .strip_prefix("skein_gh=")
+                .map(str::to_string)
+        })
+        .collect();
+    let inner = inner.join("\n");
+    if !inner.is_empty() && is_file(&inner) {
+        inner
+    } else {
+        real.to_string()
+    }
+}
+
+/// The `gh` shim's text.
+pub fn gh_shim(root: &str, fleet_root: &str, own_repo: &str, body: &str) -> String {
+    shim_text(
+        "#!/bin/sh",
+        &[
+            &[("skein_gh", &format!("{root}/bin/gh.real"))],
+            &[(
+                "skein_gh_helper",
+                &format!("{fleet_root}/.skein/git-credential-skein"),
+            )],
+            &[("skein_gh_own", own_repo)],
+        ],
+        body,
+    )
+}
+
+/// The `git` shim's text.
+pub fn git_shim(
+    box_name: &str,
+    launcher: &str,
+    root: &str,
+    fleet_name: &str,
+    body: &str,
+) -> String {
+    shim_text(
+        "#!/bin/sh",
+        &[
+            &[("skein_box", box_name)],
+            &[("skein_launcher", launcher)],
+            &[("skein_git", &format!("{root}/bin/git.real"))],
+            &[("skein_fleet", fleet_name)],
+        ],
+        body,
+    )
+}
+
+/// The `docker` shim's text.
+pub fn docker_shim(box_name: &str, root: &str, fleet_root: &str, body: &str) -> String {
+    shim_text(
+        "#!/bin/sh",
+        &[
+            &[("skein_box", box_name)],
+            &[("skein_docker", &format!("{root}/bin/docker.real"))],
+            &[("skein_fleet", fleet_root)],
+        ],
+        body,
+    )
+}
+
+/// The ssh-agent cover: an empty file of the box's own, from `fd`, over the sandbox's agent socket,
+/// when there is one (`sock` set and a socket), so a box has no agent to ask.
+pub fn ssh_agent(sock: Option<&str>, fd: i32) -> Vec<String> {
+    sock.map(|s| vec!["--ro-bind-fd".into(), fd.to_string(), s.to_string()])
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -146,12 +597,12 @@ mod tests {
         let lines: Vec<&str> = super::super::kit::BOX_SESSION_SH.lines().collect();
         let from = lines
             .iter()
-            .position(|l| *l == first)
+            .position(|l| l.trim() == first.trim())
             .unwrap_or_else(|| panic!("the launcher has no line {first:?}"));
         let to = from
             + lines[from..]
                 .iter()
-                .position(|l| *l == last)
+                .position(|l| l.trim() == last.trim())
                 .unwrap_or_else(|| panic!("the launcher's block from {first:?} has no {last:?}"));
         lines[from..=to].join("\n")
     }
@@ -432,6 +883,553 @@ mod tests {
             let body = |text: &str| text.splitn(4, '\n').nth(3).unwrap().to_string();
             assert_eq!(body(&built), body(&written));
             assert_eq!(body(&built), super::super::kit::SUDO_SHIM_SH);
+        }
+    }
+
+    /// The launcher's `open_new`, `land_new` and `drop_new` replaced: each file a block writes
+    /// opened at `$OUT/<name>` on a descriptor fixed by its name, so its words can be compared.
+    const STUB_WRITES: &str = r#"open_new() {
+  case "$2" in
+    rustup) new_fd=20 ;; rustup-settings.toml) new_fd=21 ;; gh) new_fd=22 ;; git) new_fd=23 ;;
+    docker) new_fd=24 ;; no-ssh-agent) new_fd=25 ;; *) new_fd=26 ;;
+  esac
+  eval "exec $new_fd>\"\$OUT/\$2\""
+}
+land_new() { :; }
+drop_new() { :; }"#;
+
+    /// A directory's names in the launcher's glob order under `LC_ALL=C`: `*` sorted, then
+    /// `.[!.]*` sorted.
+    fn glob_ls(dir: &str) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .map(|d| {
+                d.map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        names.sort();
+        let (dot, plain): (Vec<String>, Vec<String>) =
+            names.into_iter().partition(|n| n.starts_with('.'));
+        let dot = dot
+            .into_iter()
+            .filter(|n| n.len() >= 2 && !n[1..].starts_with('.'));
+        plain.into_iter().chain(dot).collect()
+    }
+
+    /// What `bash` reads back for `names` from a shim's first `lines` lines.
+    fn read_back(text: &str, lines: usize, names: &[&str]) -> Vec<String> {
+        let head: Vec<&str> = text.lines().take(lines).collect();
+        let print: Vec<String> = names.iter().map(|n| format!("\"${n}\"")).collect();
+        let out = std::process::Command::new("bash")
+            .arg("-c")
+            .arg(format!(
+                "{}\nprintf '%s\\0' {}",
+                head.join("\n"),
+                print.join(" ")
+            ))
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        out.stdout
+            .split(|b| *b == 0)
+            .take(names.len())
+            .map(|w| String::from_utf8_lossy(w).into_owned())
+            .collect()
+    }
+
+    /// A shim's text after its first `lines` lines.
+    fn body_of(text: &str, lines: usize) -> String {
+        text.splitn(lines + 1, '\n')
+            .nth(lines)
+            .unwrap_or("")
+            .to_string()
+    }
+
+    fn symlink(to: impl AsRef<Path>, at: impl AsRef<Path>) {
+        std::fs::create_dir_all(at.as_ref().parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(to, at).unwrap();
+    }
+
+    fn touch(at: impl AsRef<Path>) {
+        std::fs::create_dir_all(at.as_ref().parent().unwrap()).unwrap();
+        std::fs::write(at, "").unwrap();
+    }
+
+    /// **The tools area, `~/.skein-bin`, the depot and the agent CLI's npm prefix are the
+    /// launcher's binds, word for word** (SKEIN-1518, slice 9 step 4 groundwork).
+    ///
+    /// The launcher's block from `repo_tools=""` to `unset SKEIN_NPM_PREFIX` is run over a fixture
+    /// npm prefix that has every kind of entry the block sorts — the managed command and package,
+    /// others beside them, a scoped package, dot files, a `..` name the glob skips, a dangling
+    /// link — and a depot whose CLI entry links its command, under `LC_ALL=C` so its globs sort as
+    /// [`glob_ls`] does. Four cases: everything held and a CLI from the depot; nothing held, no
+    /// depot, no CLI; a version with no depot entry for it, on the prefix bound already; a prefix
+    /// that is not there.
+    ///
+    /// What makes it fail: a managed command or package shared from the sandbox as well as bound
+    /// from the depot, a dot file or a scoped package missed, the prefix not made read-only, or a
+    /// prefix bound twice.
+    #[test]
+    fn the_tools_depot_and_agent_cli_binds_are_the_launchers_word_for_word() {
+        let block = lift(r#"repo_tools="""#, "unset SKEIN_NPM_PREFIX");
+        assert!(block.contains(r#"skein_clis=("claude @anthropic-ai/claude-code claude")"#));
+        let dir = crate::testutil::tempdir();
+        let base: &Path = dir.as_ref();
+        let entry = "2.1.0-abc";
+        for n in 0..4 {
+            let at = |rel: &str| {
+                base.join(format!("{n}/{rel}"))
+                    .to_string_lossy()
+                    .into_owned()
+            };
+            let (home, root, prefix) = (at("home"), at("boxes/web-main"), at("npm-global"));
+            std::fs::create_dir_all(&root).unwrap();
+            let fleet = if n == 1 {
+                touch(at("fleet-is-a-file"));
+                at("fleet-is-a-file")
+            } else {
+                at("fleet")
+            };
+            let depot = format!("{fleet}/.skein/depot");
+            if n != 3 {
+                for rel in [
+                    "bin/claude",
+                    "bin/npm",
+                    "bin/.hidden",
+                    "bin/..odd",
+                    "lib/node_modules/@anthropic-ai/claude-code/cli.js",
+                    "lib/node_modules/@anthropic-ai/sdk/index.js",
+                    "lib/node_modules/@anthropic-ai/.dot",
+                    "lib/node_modules/npm/index.js",
+                    "lib/node_modules/.package-lock.json",
+                    "lib/libfoo.so",
+                    "etc/npmrc",
+                    ".npmrc",
+                    ".skein-sandbox/x",
+                ] {
+                    touch(format!("{prefix}/{rel}"));
+                }
+                symlink("nowhere", format!("{prefix}/dangling"));
+            }
+            if n == 0 {
+                symlink(
+                    "../lib/node_modules/@anthropic-ai/claude-code/cli.js",
+                    format!("{depot}/agent-cli/{entry}/bin/claude"),
+                );
+            }
+            let versions = if n == 1 {
+                String::new()
+            } else {
+                format!("rust=1.85.0 claude={entry}")
+            };
+            let default = if n == 2 {
+                prefix.clone()
+            } else {
+                at("not-the-prefix")
+            };
+            let script = format!(
+                "{}\n{}",
+                lift("box_version() {", "}"),
+                block.replace("/usr/local/share/npm-global", &default)
+            );
+            let launcher = run(
+                &script,
+                &[
+                    ("LC_ALL", "C"),
+                    ("HOME", &home),
+                    ("root", &root),
+                    ("tools_at", if n == 0 { "/proc/self/fd/15" } else { "" }),
+                    ("skeinbin_at", if n == 0 { "/proc/self/fd/16" } else { "" }),
+                    ("SKEIN_FLEET_ROOT", &fleet),
+                    ("SKEIN_NPM_PREFIX", &prefix),
+                    ("SKEIN_BOX_VERSIONS", &versions),
+                ],
+            )
+            .unwrap();
+
+            let made = Path::new(&depot).is_dir().then_some(depot.as_str());
+            let rows = cli_rows(&versions, &depot, |p| {
+                std::fs::read_link(p)
+                    .ok()
+                    .map(|l| l.to_string_lossy().into_owned())
+            });
+            assert_eq!(rows.is_empty(), n != 0, "case {n}: {rows:?}");
+            let built = [
+                tools_area(&home, (n == 0).then_some(15)),
+                skein_bin(&home, (n == 0).then_some(16)),
+                shared_dir(made),
+                agent_cli(
+                    &prefix,
+                    Path::new(&prefix).is_dir(),
+                    prefix == default,
+                    &depot,
+                    &rows,
+                    glob_ls,
+                ),
+            ]
+            .concat();
+            assert_eq!(
+                built, launcher,
+                "case {n}: the binds built are not the launcher's"
+            );
+            if n == 0 {
+                assert!(
+                    launcher.len() > 40,
+                    "case 0 shared too little to prove much: {launcher:?}"
+                );
+            }
+        }
+    }
+
+    /// **The Rust toolchain section and the browsers are the launcher's, its binds and the two
+    /// files it writes** (SKEIN-1518, slice 9 step 4 groundwork).
+    ///
+    /// The launcher's block from `toolchain=` to `unset browsers` (with its `box_version`) is run
+    /// over a fixture fleet toolchain — a `stable-` and a `1.` toolchain, a nightly, a name the
+    /// launcher will not bind, a link it must not follow — for six cases of a box's versions: a
+    /// default alone; a default, a pinned repo toolchain and a missing one; a pinned one alone; a
+    /// tools area with a default and with none; no toolchain at all. The words must be equal with
+    /// the descriptors fixed by name, the `rustup` shim must read back the same values and carry
+    /// `rustup-shim.sh` unchanged, and `settings.toml` must be the same bytes.
+    ///
+    /// What makes it fail: a toolchain bound twice or under the wrong name, the `stable-` alias of
+    /// a `1.` default missed, a link followed, the missing channel cut at the wrong length, or a
+    /// `.rustup` built where the tools area holds the toolchain.
+    #[test]
+    fn the_rust_toolchain_and_browser_binds_are_the_launchers() {
+        let block = lift(
+            r#"toolchain="${SKEIN_FLEET_ROOT:-/boxes}/.skein/toolchain""#,
+            "unset browsers",
+        );
+        let funcs = format!("{STUB_WRITES}\n{}", lift("box_version() {", "}"));
+        let dir = crate::testutil::tempdir();
+        let base: &Path = dir.as_ref();
+        let kit = base.join("kit");
+        std::fs::create_dir_all(&kit).unwrap();
+        std::fs::write(
+            kit.join("rustup-shim.sh"),
+            super::super::kit::RUSTUP_SHIM_SH,
+        )
+        .unwrap();
+        let triple = "x86_64-unknown-linux-gnu";
+        let cases = [
+            (format!("rust=1.85.0-{triple}"), false, true),
+            (
+                format!(
+                    "rust=1.85.0-{triple} rust-repo=nightly-2026-01-01-{triple} \
+                     rust-repo-missing=nightly-2026-02-03-{triple}+abc"
+                ),
+                false,
+                true,
+            ),
+            (
+                format!("rust-repo=1.80.0-{triple}@x rust-repo-missing=beta-2026-01-02-{triple}"),
+                false,
+                true,
+            ),
+            (
+                format!("rust=1.85.0-{triple} rust-repo-missing=1.70.0-{triple}"),
+                true,
+                true,
+            ),
+            (String::new(), true, true),
+            (format!("rust=1.85.0-{triple}"), false, false),
+        ];
+        for (n, (versions, tools, toolchain_there)) in cases.iter().enumerate() {
+            let at = |rel: &str| {
+                base.join(format!("{n}/{rel}"))
+                    .to_string_lossy()
+                    .into_owned()
+            };
+            let (home, home_at, out, fleet) = (at("home"), at("home-held"), at("out"), at("fleet"));
+            for d in [&home_at, &out] {
+                std::fs::create_dir_all(d).unwrap();
+            }
+            let toolchain = format!("{fleet}/.skein/toolchain");
+            let tcs = format!("{toolchain}/rustup/toolchains");
+            if *toolchain_there {
+                touch(format!("{toolchain}/cargo/bin/cargo"));
+                touch(format!("{toolchain}/cargo/bin/rustup"));
+                for tc in [
+                    format!("1.80.0-{triple}"),
+                    format!("nightly-2026-01-01-{triple}"),
+                    format!("stable-{triple}"),
+                    "we ird".into(),
+                    ".hidden".into(),
+                ] {
+                    std::fs::create_dir_all(format!("{tcs}/{tc}")).unwrap();
+                }
+                symlink(format!("{tcs}/stable-{triple}"), format!("{tcs}/linked"));
+            }
+            let repo_tools = if *tools {
+                format!("{home}/.repo-tools")
+            } else {
+                String::new()
+            };
+            let tree = at("boxes/web-main/tree");
+            let launcher = run(
+                &format!("{funcs}\n{block}"),
+                &[
+                    ("LC_ALL", "C"),
+                    ("HOME", &home),
+                    ("home_at", &home_at),
+                    ("repo_tools", &repo_tools),
+                    ("depot", &format!("{fleet}/.skein/depot")),
+                    ("tree", &tree),
+                    ("bin_at", &at("bin")),
+                    ("launcher_dir", &kit.to_string_lossy()),
+                    ("OUT", &out),
+                    ("SKEIN_FLEET_ROOT", &fleet),
+                    ("SKEIN_BOX_VERSIONS", versions),
+                ],
+            )
+            .unwrap();
+
+            let mut toolchains: Vec<String> = glob_ls(&tcs)
+                .into_iter()
+                .filter(|t| !t.starts_with('.'))
+                .filter(|t| {
+                    std::fs::symlink_metadata(format!("{tcs}/{t}")).is_ok_and(|m| m.is_dir())
+                })
+                .collect();
+            toolchains.sort();
+            let input = RustIn {
+                home: &home,
+                toolchain: &toolchain,
+                depot: &format!("{fleet}/.skein/depot"),
+                repo_tools: tools.then_some(repo_tools.as_str()),
+                versions,
+                tree: &tree,
+                cargo_bin: Path::new(&format!("{toolchain}/cargo/bin")).is_dir(),
+                rustup: Path::new(&format!("{toolchain}/cargo/bin/rustup")).is_file(),
+                toolchains: &toolchains,
+                rustup_home: std::fs::symlink_metadata(format!("{home_at}/.rustup"))
+                    .is_ok_and(|m| m.is_dir()),
+                rustup_fd: 20,
+                settings_fd: 21,
+            };
+            let built = rust(&input, super::super::kit::RUSTUP_SHIM_SH);
+            let browsers = format!("{fleet}/.skein/browsers");
+            let words = [built.words.clone(), shared_dir(Some(&browsers))].concat();
+            assert_eq!(
+                words, launcher,
+                "case {n} {versions:?}: the binds built are not the launcher's"
+            );
+
+            let written = |name: &str| std::fs::read_to_string(format!("{out}/{name}")).ok();
+            assert_eq!(built.settings, written("rustup-settings.toml"), "case {n}");
+            match (&built.rustup_shim, written("rustup")) {
+                (Some(ours), Some(theirs)) => {
+                    let names = [
+                        "skein_rustup",
+                        "skein_missing",
+                        "skein_missing_at",
+                        "skein_channel",
+                        "skein_tree",
+                        "skein_area_tc",
+                    ];
+                    assert_eq!(
+                        read_back(ours, 4, &names),
+                        read_back(&theirs, 4, &names),
+                        "case {n}"
+                    );
+                    assert_eq!(body_of(ours, 4), body_of(&theirs, 4));
+                    assert_eq!(body_of(ours, 4), super::super::kit::RUSTUP_SHIM_SH);
+                }
+                (None, None) => {}
+                (ours, theirs) => panic!("case {n}: built {ours:?}, the launcher wrote {theirs:?}"),
+            }
+        }
+    }
+
+    /// **The `gh`, `git` and `docker` shims and the ssh-agent cover are the launcher's, their binds
+    /// and their text** (SKEIN-1518, slice 9 step 4 groundwork).
+    ///
+    /// The four blocks are lifted from the launcher and run with a `PATH` of stand-ins: each
+    /// command behind a link it must resolve, `gh` itself a skein shim whose `skein_gh=` names the
+    /// command to run, an agent socket that is there, and `$0` a launcher path with a space and a
+    /// quote. Then again with none of them. The words must be equal with the descriptors fixed by
+    /// name, and each shim must read back the same values and carry its static script unchanged.
+    ///
+    /// What makes it fail: a shim bound over the link rather than what it resolves to, `gh` kept
+    /// at the shim rather than what it runs, the agent socket bound when there is none, or a value
+    /// the shell reads back differently.
+    #[test]
+    fn the_command_shims_and_the_agent_cover_are_the_launchers() {
+        let block = [
+            lift(
+                r#"gh_real=$(command -v gh 2>/dev/null || true)"#,
+                "unset gh_real gh_exec",
+            ),
+            lift(
+                r#"if open_new "$root" no-ssh-agent && land_new =rw keep 2>/dev/null; then"#,
+                "unset SSH_AUTH_SOCK",
+            ),
+            lift(r#"if [ -z "${skein_launcher-}" ]; then"#, "unset git_real"),
+            lift(
+                r#"docker_real=$(command -v docker 2>/dev/null || true)"#,
+                "unset docker_real",
+            ),
+        ]
+        .join("\n");
+        let dir = crate::testutil::tempdir();
+        let base = std::fs::canonicalize::<&Path>(dir.as_ref()).unwrap();
+        let kit = base.join("kit");
+        std::fs::create_dir_all(&kit).unwrap();
+        for (name, body) in [
+            ("gh-shim.sh", super::super::kit::GH_SHIM_SH),
+            ("git-shim.sh", super::super::kit::GIT_SHIM_SH),
+            ("docker-shim.sh", super::super::kit::DOCKER_SHIM_SH),
+        ] {
+            std::fs::write(kit.join(name), body).unwrap();
+        }
+        let launcher = base.join("a box's launcher.sh");
+        touch(&launcher);
+        let launcher = launcher.to_string_lossy().into_owned();
+        let bash = ["/usr/bin/bash", "/bin/bash"]
+            .into_iter()
+            .find(|p| Path::new(p).exists())
+            .expect("bash is installed");
+        let mut _listener = None;
+
+        for there in [true, false] {
+            let at = |rel: &str| {
+                base.join(format!("{there}/{rel}"))
+                    .to_string_lossy()
+                    .into_owned()
+            };
+            let (bin, real, out, root) = (at("path"), at("real"), at("out"), at("boxes/web-main"));
+            std::fs::create_dir_all(&out).unwrap();
+            std::fs::create_dir_all(&bin).unwrap();
+            for tool in ["readlink", "head", "tr", "sed", "cat"] {
+                let found = ["/usr/bin", "/bin"]
+                    .iter()
+                    .map(|d| Path::new(d).join(tool))
+                    .find(|p| p.exists())
+                    .expect("the coreutils are installed");
+                symlink(found, format!("{bin}/{tool}"));
+            }
+            let mut env: Vec<(&str, String)> = vec![
+                ("PATH", bin.clone()),
+                ("OUT", out.clone()),
+                ("box", "web-main".into()),
+                ("root", root.clone()),
+                ("bin_at", at("held-bin")),
+                ("launcher_dir", kit.to_string_lossy().into_owned()),
+                ("SKEIN_FLEET_ROOT", at("fleet")),
+                ("SKEIN_BOX_REPO", "acme/web app".into()),
+                ("SKEIN_FLEET_NAME", "o'fleet".into()),
+            ];
+            let sock = at("agent.sock");
+            if there {
+                std::fs::write(format!("{real}-inner-gh"), "#!/bin/sh\n").ok();
+                touch(format!("{real}/gh-inner"));
+                std::fs::write(
+                    format!("{real}/gh"),
+                    format!("#!/bin/sh\nskein_gh={real}/gh-inner\n"),
+                )
+                .unwrap();
+                touch(format!("{real}/git"));
+                touch(format!("{real}/docker"));
+                for tool in ["gh", "git", "docker"] {
+                    symlink(format!("{real}/{tool}"), format!("{bin}/{tool}"));
+                }
+                _listener = Some(std::os::unix::net::UnixListener::bind(&sock).unwrap());
+                env.push(("SSH_AUTH_SOCK", sock.clone()));
+            }
+            let script = format!(
+                "set -u\nbinds=()\n{STUB_WRITES}\n{block}\nprintf '%s\\0' \"${{binds[@]}}\""
+            );
+            let ran = std::process::Command::new(bash)
+                .arg("-c")
+                .arg(&script)
+                .arg(&launcher)
+                .env_clear()
+                .envs(env.iter().map(|(k, v)| (*k, v.as_str())))
+                .output()
+                .unwrap();
+            assert!(
+                ran.status.success(),
+                "{}",
+                String::from_utf8_lossy(&ran.stderr)
+            );
+            let words: Vec<String> = ran
+                .stdout
+                .split(|b| *b == 0)
+                .filter(|w| !w.is_empty())
+                .map(|w| String::from_utf8_lossy(w).into_owned())
+                .collect();
+
+            let resolved = |tool: &str| there.then(|| format!("{real}/{tool}"));
+            let gh_real = resolved("gh");
+            let gh = gh_real.as_deref().map(|r| {
+                let head = std::fs::read_to_string(r).unwrap();
+                (r, gh_runs(r, &head, |p| Path::new(p).is_file()))
+            });
+            let (git_real, docker_real) = (resolved("git"), resolved("docker"));
+            let built = [
+                wrapped(
+                    &root,
+                    "gh",
+                    gh.as_ref().map(|(r, runs)| (*r, runs.as_str())),
+                    22,
+                ),
+                ssh_agent(there.then_some(sock.as_str()), 25),
+                wrapped(&root, "git", git_real.as_deref().map(|r| (r, r)), 23),
+                wrapped(&root, "docker", docker_real.as_deref().map(|r| (r, r)), 24),
+            ]
+            .concat();
+            assert_eq!(built, words, "with the commands there: {there}");
+            if there {
+                assert_eq!(gh.as_ref().unwrap().1, format!("{real}/gh-inner"));
+            }
+
+            let written = |name: &str| std::fs::read_to_string(format!("{out}/{name}")).ok();
+            let fleet = at("fleet");
+            let shims = [
+                (
+                    "gh",
+                    gh_shim(&root, &fleet, "acme/web app", super::super::kit::GH_SHIM_SH),
+                    vec!["skein_gh", "skein_gh_helper", "skein_gh_own"],
+                    super::super::kit::GH_SHIM_SH,
+                ),
+                (
+                    "git",
+                    git_shim(
+                        "web-main",
+                        &launcher,
+                        &root,
+                        "o'fleet",
+                        super::super::kit::GIT_SHIM_SH,
+                    ),
+                    vec!["skein_box", "skein_launcher", "skein_git", "skein_fleet"],
+                    super::super::kit::GIT_SHIM_SH,
+                ),
+                (
+                    "docker",
+                    docker_shim("web-main", &root, &fleet, super::super::kit::DOCKER_SHIM_SH),
+                    vec!["skein_box", "skein_docker", "skein_fleet"],
+                    super::super::kit::DOCKER_SHIM_SH,
+                ),
+            ];
+            for (name, ours, names, body) in shims {
+                let Some(theirs) = written(name) else {
+                    assert!(!there, "the launcher wrote no {name} shim");
+                    continue;
+                };
+                let lines = names.len() + 1;
+                assert_eq!(
+                    read_back(&ours, lines, &names),
+                    read_back(&theirs, lines, &names),
+                    "{name}"
+                );
+                assert_eq!(body_of(&ours, lines), body_of(&theirs, lines), "{name}");
+                assert_eq!(body_of(&ours, lines), body, "{name}");
+            }
         }
     }
 }
