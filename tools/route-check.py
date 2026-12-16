@@ -63,12 +63,6 @@ VERBS = ["get", "post", "put", "delete", "patch"]
 # and a line the pages now call is deleted.
 DECLARED = [
     (
-        "/api/reconcilers",
-        "GET",
-        "each reconciler's last pass, result and error (SKEIN-1523, checkpoint 6.6); read through "
-        "the API until the Fleet page lists the unattended jobs, which lane turnstate2 builds",
-    ),
-    (
         "/api/repos/:id/ci-builds",
         "GET",
         "a repo's declared CI build output and its cap (SKEIN-1476), set by the owner through the "

@@ -2,8 +2,7 @@
 
 use super::*;
 
-/// Micro-cache over the fleet's liveness sweep, for the same reason [`crate::sbx::fleet_boxes`] has one:
-/// the board asks per box, and a refresh must not become one `sbx exec` per box per tick. A
+/// Micro-cache over the fleet's liveness sweep: the board asks per box, and a refresh must not become one `sbx exec` per box per tick. A
 /// [`crate::util::Gate`] for the same reason too — see the note there — since this is the `sbx exec` skein
 /// runs most often, and the one that kept a slow daemon slow.
 pub(super) static LIVENESS_GATE: crate::util::Gate<std::collections::HashMap<String, bool>> =

@@ -931,7 +931,6 @@ mod tests {
         let mut env = super::super::env_pins();
         env.set("SKEIN_HOME", &home)
             .set("SKEIN_FLEET_ROOT", &home)
-            .set("SKEIN_LS_CMD", "printf '[]'")
             // Where nothing listens: a route that let a press through reaches the warden's report.
             .set("SKEIN_WARDEN", "127.0.0.1:1");
         skein::place::record_place(
@@ -1003,10 +1002,7 @@ mod tests {
         let _env = super::super::env_lock();
         let home = super::super::scratch_dir("1326");
         let mut env = super::super::env_pins();
-        env.set("SKEIN_HOME", &home)
-            .set("SKEIN_FLEET_ROOT", &home)
-            .set("SKEIN_LS_CMD", "printf '[]'");
-        skein::sbx::forget_fleet_boxes();
+        env.set("SKEIN_HOME", &home).set("SKEIN_FLEET_ROOT", &home);
         let run = |name: &str| {
             tokio::runtime::Builder::new_current_thread()
                 .build()
@@ -1066,7 +1062,6 @@ mod tests {
         let mut env = super::super::env_pins();
         env.set("SKEIN_HOME", home.join("home"))
             .set("SKEIN_FLEET_ROOT", home.join("fleet"))
-            .set("SKEIN_LS_CMD", "printf '[]'")
             // Where nothing listens, so a route that got past its mint could not report anywhere.
             .set("SKEIN_WARDEN", "127.0.0.1:1");
         // A box beside the climb's target, so the fixture has state that a stray write could land

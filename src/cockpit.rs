@@ -367,7 +367,6 @@ mod tests {
         };
         let quiet = vec![
             boxed("ended-its-turn", Need::YourAttention),
-            boxed("done", Need::Done),
             boxed("working", Need::Machine),
             boxed("over", Need::Quiet),
             boxed("gone", Need::Gone),

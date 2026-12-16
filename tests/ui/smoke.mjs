@@ -47,10 +47,9 @@ import { boxlikeNamespace, fixtureRoot, freshFixture, openDoor } from "./lift.mj
 import { erring, ledger, seeing, settler, texter } from "./harness/browser.mjs";
 import { startServer } from "./harness/server.mjs";
 import { stopThenRemove } from "./harness/teardown.mjs";
-import { writeExecutable } from "./harness/executable.mjs";
 
 const BOX = "smoke-box";
-// A box the registry knows and `sbx ls` does not report, so: not running.
+// A box the registry knows and the fleet never placed, so: not running.
 const STOPPED = "bare-box";
 
 // ---------- fixture: a tiny workspace with the shapes that have actually broken ----------
@@ -73,17 +72,6 @@ async function makeFixture() {
     fs.mkdirSync(reports, { recursive: true });
     fs.writeFileSync(path.join(reports, "registry.json"), JSON.stringify({ ...entry, lastSeen: new Date().toISOString() }));
   }
-  // Stand-in for sbx: the cockpit asks it for the fleet, and must never reach the real one.
-  const bin = path.join(root, "bin");
-  fs.mkdirSync(bin);
-  const sbx = path.join(bin, "sbx");
-  writeExecutable(sbx, `#!/usr/bin/env bash
-case "$1" in
-  ls)   echo '[{"name":"${BOX}","status":"running","agent":"claude","workspace":"${ws}"}]'; exit 0 ;;
-  exec) exec bash -c "\${@: -1}" ;;
-esac
-exit 0
-`);
   // the box's own conversation record — what the Transcript tab reads instead of the screen
   // Under the box's host state dir, because that is where a placed box's record lives: box-session.sh
   // binds `~/.claude/projects` in from the host, so skein reads it there rather than shelling into the
@@ -136,7 +124,7 @@ exit 0
     { id: "smoke", source: "/src/smoke", work: ws, store: path.join(root, "store"), agent: "claude",
       check: "", plane_project: "", sync_connection: "" },
   ]));
-  return { root, ws, sbx, bin, boxlike: box.child };
+  return { root, ws, boxlike: box.child };
 }
 
 // The fleet's API token. Written by the fixture rather than read back after startup: the server
@@ -165,13 +153,11 @@ const { log } = await startServer({
   door,
   token: apiToken(),
   env: {
-    SKEIN_LS_CMD: `${fx.sbx} ls --json`,   // verbatim through `sh -c` — the args matter
     SKEIN_HOME: path.join(fx.root, "home"),   // keep probe/kit installs out of the real store
     // The fixture's own fleet root. `fleet_liveness` scans `<root>/<box>/session.sock` and asks
     // tmux, so this is what makes the box read as Running — pointed at the real /boxes it would
     // answer for whatever boxes this machine happens to be running.
     SKEIN_FLEET_ROOT: path.join(fx.root, "fleet"),
-    PATH: `${fx.bin}:${process.env.PATH}`,    // `sbx` resolves to the stub, never the real CLI
   },
 });
 const browser = await chromium.launch();

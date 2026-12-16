@@ -45,7 +45,7 @@ checkout's `.claude`. The ones that name or derive the store's location are:
 | `src/box-session.sh` (bind-back) | binds `store/shared-home` back into a covered box by the store's shape |
 | `src/kit/skein-startup.sh` | finds a store by `*/store/.claude` globs, last-resort sibling, and links its entries into the checkout's `.claude` |
 | `src/store/sandbox-bootstrap.sh` | memory bridge, surfaced files, the `.codex/memory` exception |
-| `src/sbx.rs` `repo_workspace` | tells a per-VM box's store from its workspace by a `/.claude` suffix |
+| `src/sbx.rs` (the `sbx ls` parser, deleted by SKEIN-1513) | told a per-VM box's store from its workspace by a `/.claude` suffix |
 | `src/health/report.rs` | a fix line spelling `repos/*/store/.claude/...` |
 | `src/store/agent-guide.sh` | points the agent at `.claude/skein/SHARED-HOME.md` |
 | the old cockpit page's `shell.html` (deleted at the swap, SKEIN-1734), `src/repos/record.rs`, `src/registry.rs`, store `README.md` | words |

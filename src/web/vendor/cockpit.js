@@ -1066,7 +1066,7 @@ function firstRunSteps(state) {
   const identity = firstRunIdentity(s.grants);
   const access = firstRunAccess(s.grants, s.listing, s.skipped);
   const repos = (s.repos || []).filter(r => r && !r.archived);
-  const boxes = (s.boxes || []).filter(b => b && !b.foreign);
+  const boxes = (s.boxes || []).filter(Boolean);
   const named = identity ? ((identity.name || "").trim() || identity.id) : "";
   const machine = String((s.machine && s.machine.name) || "");
   const done = {
@@ -1125,7 +1125,7 @@ function firstRunPolls(walk) {
 // Whether a page just loaded should open on the walk rather than the Inbox: the fleet has been
 // read and skein has made no box in it.
 function firstRunOpens(boxes, boxesRead) {
-  return !!boxesRead && !(boxes || []).some(b => b && !b.foreign);
+  return !!boxesRead && !(boxes || []).some(Boolean);
 }
 
 // The identity form's body for `POST /api/fleet/identities`, and what is wrong with it first.
@@ -1216,7 +1216,7 @@ function fleetSummary(boxes, res) {
 
 // Which order the groups go in when the page is sorted by state: what needs you first, then work,
 // then what is quiet, then stopped.
-const FLEET_STATE_ORDER = ["error", "attn", "waiting", "working", "done", "ended", "idle", "stale"];
+const FLEET_STATE_ORDER = ["error", "attn", "waiting", "working", "ended", "idle", "stale"];
 
 // The colour each group's state word is drawn in.
 const FLEET_TONES = { attn: "wait", error: "attn", waiting: "wait", working: "work", stale: "stop" };
@@ -1352,6 +1352,41 @@ function fleetRows(boxes, loads, res, { groupOf, labelOf, engineState, now = 0, 
     ? (a, b) => (a.repo < b.repo ? -1 : a.repo > b.repo ? 1 : 0) || name(a, b)
     : (a, b) => rank(a.group) - rank(b.group) || name(a, b));
   return rows;
+}
+
+// The loops skein runs by itself, from the stream's `reconcilers` (or `/api/reconcilers`, each a
+// `reconcile::Status`; SKEIN-1523): one line each, `{ name, keeps, said, tone, ago }`. `said` is
+// "ok", or the failure in the reconciler's own words with how many passes in a row failed; `ago`
+// is how long since its last pass ended, at `now` (ms). A reconciler that has not finished a pass
+// says so rather than look like one that passed.
+function fleetReconcilers(list, now) {
+  if (!Array.isArray(list)) return [];
+  return list.filter(r => r && typeof r.name === "string").map(r => {
+    const ended = Date.parse(r.last_ended || "");
+    const ago = Number.isFinite(ended) ? `${fleetSpan(Math.max(0, now - ended) / 1000)} ago` : "";
+    let said, tone;
+    if (r.last === "failed") {
+      const times = r.failures > 1 ? ` (${r.failures} times in a row)` : "";
+      said = `failed${times}: ${r.error || "it gave no reason"}`;
+      tone = "fail";
+    } else if (r.last === "ok") {
+      said = "ok";
+      tone = "pass";
+    } else {
+      said = r.running ? "running its first pass" : "not run yet";
+      tone = "";
+    }
+    return { name: r.name, keeps: String(r.keeps || ""), said, tone, ago };
+  });
+}
+
+// The loops skein runs by itself that are not on its registry (SKEIN-1523), as
+// `/api/reconcilers/outside` lists them: what each keeps and why it is kept outside, said as is.
+// They have no last pass to say.
+function fleetOutside(list) {
+  if (!Array.isArray(list)) return [];
+  return list.filter(o => o && typeof o.name === "string" && o.name)
+    .map(o => ({ name: o.name, keeps: String(o.keeps || ""), why: String(o.why || "") }));
 }
 
 // A span of seconds, short: `40s`, `3 min`, `2 h 5 min`.
@@ -1711,15 +1746,13 @@ const FLEETSET_HOST_SIZE = "This line creates the sandbox at the size in Setting
 // The host line, from `GET /api/fleet/plan`: `lifecycle_refusal` is the rebuild route's refusal,
 // which carries the `sbx` lines to run on the host, shown as it is so what somebody is told to type
 // and what skein would have run cannot drift; `size` is what that line is sized by, said only when
-// there is a line; `why` is why sbx could not be asked about the sandbox. Each is "" when the plan
-// has none.
+// there is a line. Each is "" when the plan has none.
 function fleetHostLine(plan) {
   const p = plan || {};
   const line = typeof p.lifecycle_refusal === "string" ? p.lifecycle_refusal : "";
   return {
     line,
     size: line ? FLEETSET_HOST_SIZE : "",
-    why: typeof p.why === "string" ? p.why : "",
   };
 }
 
@@ -2053,7 +2086,6 @@ const GROUPS = [
   { key: "error", label: "error", match: s => s === "error" },
   { key: "attn", label: "needs you", match: s => ["needs-input", "needs-decision", "blocked"].includes(s) },
   { key: "waiting", label: "waiting", match: s => s === "waiting" },
-  { key: "done", label: "done", match: s => s === "done" },
   { key: "working", label: "working", match: s => ["working", "running", "live", "compacting"].includes(s) },
   { key: "ended", label: "ended", match: s => s === "ended" },
   { key: "idle", label: "idle", match: s => s === "idle" },
@@ -4394,7 +4426,7 @@ function railNote(box, groupOf) {
   if (g === "error") return "error";
   if (g === "stale") return "stopped";
   if (g === "working") return "";
-  if (g === "done" || g === "waiting") return box.age ? `done ${box.age}` : "done";
+  if (g === "waiting") return box.age ? `done ${box.age}` : "done";
   return g;
 }
 

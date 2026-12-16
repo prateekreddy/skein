@@ -266,7 +266,7 @@ fn state_is_known(queue: &str, state: &str) -> bool {
 /// Takes a [`Name`] because the name becomes a path component (SKEIN-537): the check is at
 /// [`send_message`], where every caller's name enters, and this cannot be reached without it.
 pub fn owner_inbox(box_name: &Name) -> PathBuf {
-    PathBuf::from(crate::fleet::box_state(box_name)).join("inbox")
+    crate::state::boxes::inbox(&crate::config::skein_home(), box_name.as_str())
 }
 
 /// What a message says it is from, as a surface should show it.
@@ -304,13 +304,69 @@ pub fn load_mailbox() -> Vec<Message> {
     // Walked from the state root rather than from the registry: an inbox exists only where skein
     // put one, so the directories ARE the list — and a box whose registry entry is stale or missing
     // would otherwise have the owner's messages silently vanish from this view.
-    if let Ok(boxes) = fs::read_dir(crate::fleet::box_state_root()) {
+    if let Ok(boxes) = fs::read_dir(crate::state::boxes::root(&crate::config::skein_home())) {
         for b in boxes.flatten() {
             read_into(&b.path().join("inbox"), "you", &mut out);
         }
     }
     out.sort_by(|a, b| b.ts.cmp(&a.ts));
     out
+}
+
+/// A fingerprint of everything [`load_mailbox`] reads — each message file's name, size and
+/// modification time, in every repo's shared mailbox and every box's inbox — taken without reading
+/// a message (SKEIN-1523). It moves when a message arrives, goes, or is written again (a box's
+/// "seen by" mark), so the event stream can tell a page with the mailbox open to read it again,
+/// in place of the page reading every message every five seconds. And the boxes the registry has,
+/// by name: a box that goes marks the messages to it as to a box that no longer exists, with no
+/// message file changing ([`Message::recipient_gone`]).
+///
+/// `symlink_metadata`, so a link a box planted is fingerprinted as the link and never followed.
+pub fn mark() -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut seen: Vec<(PathBuf, u64, i128)> = Vec::new();
+    let mut look = |dir: &Path| {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.extension().and_then(|s| s.to_str()) != Some("json") {
+                continue;
+            }
+            let Ok(meta) = fs::symlink_metadata(&p) else {
+                continue;
+            };
+            let at = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(-1, |d| d.as_nanos() as i128);
+            seen.push((p, meta.len(), at));
+        }
+    };
+    for store in all_stores() {
+        look(&store.join("mailbox"));
+    }
+    if let Ok(boxes) = fs::read_dir(crate::state::boxes::root(&crate::config::skein_home())) {
+        for b in boxes.flatten() {
+            look(&b.path().join("inbox"));
+        }
+    }
+    seen.sort();
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    seen.hash(&mut h);
+    // The boxes `registry::all_sandboxes` lists, by their reports directories' names, without
+    // reading the entry each holds.
+    let mut boxes: Vec<std::ffi::OsString> = fs::read_dir(crate::reports::reports_dir())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.file_name())
+        .collect();
+    boxes.sort();
+    boxes.hash(&mut h);
+    h.finish()
 }
 
 /// Flag each message addressed to one box the registry no longer has ([`Message::recipient_gone`]):
@@ -847,15 +903,12 @@ pub fn with_inbox_lock<T>(
 /// `a_box_on_a_mounted_volume_cannot_read_the_fleets_credentials` lists this path among the ones
 /// a box must not see.
 pub fn inbox_lock_path(name: &Name) -> PathBuf {
-    crate::config::skein_home()
-        .join("locks")
-        .join("inbox")
-        .join(format!("{}.lock", name.as_str()))
+    crate::state::home::inbox_lock(&crate::config::skein_home(), name.as_str())
 }
 
 /// Whether an answer already in an inbox, `had`, says what `a` says, so it is kept rather than
 /// written again (a file written again is an answer told again). Its sentence is not compared: an
-/// answer moved from before the fields (`type_old_answers`) keeps the sentence it was told in. Nor
+/// answer given its fields after it was told (SKEIN-1517) keeps the sentence it was told in. Nor
 /// is the question it quotes when it has none, which the oldest answers did not quote.
 fn same_answer(had: &Answers, a: &Answers) -> bool {
     let question_agrees = had.question.is_none() || had.question == a.question;
@@ -964,152 +1017,6 @@ pub fn quoted_question(question: &str) -> String {
     serde_json::to_string(&one_line_cut(question)).unwrap_or_else(|_| "\"\"".into())
 }
 
-/// **The one-time move of every inbox's answers to fields** (SKEIN-1517), run at each server
-/// start and a no-op once nothing is left to move.
-///
-/// Before [`Answers`] an answer was only its sentence, and the box's tools matched the sentence.
-/// Those tools now read fields alone, so an answer written before them would read as no answer at
-/// all and its request as waiting for ever. Each one is read here, the last reader of the old
-/// shapes, and written back in place with its fields. An answer whose sentence is none of the
-/// shapes skein ever wrote is left as it is and counted, so the caller can say so once.
-///
-/// Returns how many answers were moved and how many could not be read.
-pub fn type_old_answers() -> (usize, usize) {
-    let (mut moved, mut unread) = (0, 0);
-    let Ok(boxes) = fs::read_dir(crate::fleet::box_state_root()) else {
-        return (0, 0);
-    };
-    for b in boxes.flatten() {
-        let dir = b.path().join("inbox");
-        let Ok(entries) = fs::read_dir(&dir) else {
-            continue;
-        };
-        for e in entries.flatten() {
-            let path = e.path();
-            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-                continue;
-            };
-            if !name.ends_with(".json") {
-                continue;
-            }
-            let Ok(Some(mut m)) = read_message(&path) else {
-                continue;
-            };
-            if m.from != "skein" || m.kind != "answer" || m.answers.is_some() {
-                continue;
-            }
-            m.answers = old_answers(&m.body);
-            if m.answers.is_none() {
-                unread += 1;
-                continue;
-            }
-            let written = serde_json::to_vec(&m)
-                .map_err(|e| e.to_string())
-                .and_then(|json| write_fresh(&dir, name, &json));
-            match written {
-                Ok(()) => moved += 1,
-                Err(e) => {
-                    eprintln!(
-                        "skein: an answer in {} was not moved to fields: {e}",
-                        dir.display()
-                    );
-                    unread += 1;
-                }
-            }
-        }
-    }
-    (moved, unread)
-}
-
-/// The fields of an answer written as a sentence before [`Answers`], in every shape skein wrote:
-/// `<queue> request <id>, <outcome>` for the three request queues, and a question's answer with
-/// its question quoted (SKEIN-1634) or without. `None` for anything else.
-fn old_answers(body: &str) -> Option<Answers> {
-    let answer = |queue: &str, id: &str, state: &str| Answers {
-        schema: ANSWERS_SCHEMA,
-        request: id.to_string(),
-        queue: queue.to_string(),
-        state: state.to_string(),
-        why: None,
-        said: None,
-        question: None,
-        late: false,
-        by: None,
-    };
-    let id_ok = |id: &str| {
-        !id.is_empty()
-            && id.len() <= 64
-            && id
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
-    };
-    let quote = |s: &str, prefix: &str| -> Option<String> {
-        s.strip_prefix(prefix)?
-            .strip_suffix('"')
-            .map(str::to_string)
-    };
-    if let Some(rest) = body.strip_prefix("question ") {
-        let (id, rest) = rest.split_at(rest.find([' ', ','])?);
-        if !id_ok(id) {
-            return None;
-        }
-        let dismissed = || Some(answer("question", id, "dismissed"));
-        let said = |said: String, question: Option<String>, late: bool| {
-            Some(Answers {
-                said: Some(said),
-                question,
-                late,
-                ..answer("question", id, "answered")
-            })
-        };
-        if rest == " was dismissed without an answer" {
-            return dismissed();
-        }
-        if let Some(s) = quote(rest, ", \"") {
-            return said(s, None, false);
-        }
-        let quoted = rest.strip_prefix(' ')?;
-        let mut stream = serde_json::Deserializer::from_str(quoted).into_iter::<String>();
-        let question = stream.next()?.ok()?;
-        let tail = &quoted[stream.byte_offset()..];
-        if tail == " was dismissed without an answer" {
-            return Some(Answers {
-                question: Some(question),
-                ..answer("question", id, "dismissed")
-            });
-        }
-        if let Some(s) = quote(tail, ", answered late, after you had moved on: \"") {
-            return said(s, Some(question), true);
-        }
-        if let Some(s) = quote(tail, ", answered \"") {
-            return said(s, Some(question), false);
-        }
-        return None;
-    }
-    for queue in ["package", "write", "disk"] {
-        let Some(rest) = body.strip_prefix(&format!("{queue} request ")) else {
-            continue;
-        };
-        let (id, outcome) = rest.split_once(", ")?;
-        if !id_ok(id) {
-            return None;
-        }
-        let (state, why) = match outcome.split_once(": ") {
-            Some(("not installed", why)) => ("not-installed", Some(why)),
-            Some((state, why)) => (state, Some(why)),
-            None => (outcome, None),
-        };
-        if !state_is_known(queue, state) {
-            return None;
-        }
-        return Some(Answers {
-            why: why.map(str::to_string),
-            ..answer(queue, id, state)
-        });
-    }
-    None
-}
-
 /// Post a message (from `skein`) in the shape mailbox.sh writes so each box's `inbox` picks it up.
 /// `to` is a box's name, or `broadcast` for every registered box of every repo: one copy in each
 /// box's own inbox. This fan-out is skein's and the owner's alone. A box has no such address
@@ -1202,20 +1109,91 @@ mod tests {
         crate::testutil::register_store(&store, &["web", "other"]);
         // The control: a broadcast here does reach both boxes.
         super::send_message("broadcast", "note", "control").unwrap();
-        assert!(home.join("boxes/other-box/inbox").exists());
-        std::fs::remove_dir_all(home.join("boxes")).unwrap();
+        assert!(crate::state::boxes::inbox(&home, "other-box").exists());
+        std::fs::remove_dir_all(crate::state::boxes::root(&home)).unwrap();
         for to in ["broadcast", "", "../other"] {
             assert!(
                 super::send_answer(to, "write", "20260924-1-1", "granted", None, "").is_err(),
                 "an answer to {to:?} was accepted"
             );
         }
-        assert!(!home.join("boxes").exists(), "an inbox was written");
+        assert!(
+            !crate::state::boxes::root(&home).exists(),
+            "an inbox was written"
+        );
     }
     use super::*;
     #[allow(unused_imports)]
     use crate::kit::ensure_store;
     use crate::repos::{save_repos, Repo};
+
+    /// **The mailbox's mark moves with what the reader would show, and only then** (SKEIN-1523).
+    /// The event stream tells a page with the mailbox open to read it again when this moves, so a
+    /// mark that misses a change is a message the open reader never shows.
+    ///
+    /// Made to fail by: the shared mailbox left out (a box's message arrives unseen), the box
+    /// inboxes left out (skein's own message arrives unseen), the size or the time left out of
+    /// the fingerprint (a "seen by" mark rewritten at the same name is unseen), the registry's
+    /// boxes left out (a recipient going is unseen), and a mark that moves on every look (the same
+    /// mailbox twice is news).
+    #[test]
+    fn the_mailbox_mark_moves_when_a_message_arrives_changes_or_goes() {
+        let _g = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
+        let store = home.join("store");
+        std::fs::create_dir_all(store.join("mailbox")).unwrap();
+        std::fs::write(store.join("sandboxes.json"), r#"{"web-main":{"at":"x"}}"#).unwrap();
+        crate::testutil::register_store(&store, &["web"]);
+
+        let empty = mark();
+        assert_eq!(mark(), empty, "nothing changed, and the mark moved");
+        let msg = store.join("mailbox/one.json");
+        std::fs::write(
+            &msg,
+            r#"{"from":"web-other","to":"web-main","kind":"note","body":"hi","ts":"2026-01-01T00:00:00Z"}"#,
+        )
+        .unwrap();
+        let one = mark();
+        assert_ne!(
+            one, empty,
+            "a box's message arrived and the mark did not move"
+        );
+        // A box marks it seen: the same name, written again, longer.
+        std::fs::write(
+            &msg,
+            r#"{"from":"web-other","to":"web-main","kind":"note","body":"hi","ts":"2026-01-01T00:00:00Z","seen_by":["web-main"]}"#,
+        )
+        .unwrap();
+        let seen = mark();
+        assert_ne!(seen, one, "a message written again did not move the mark");
+        send_message("web-main", "note", "from you").expect("delivered");
+        let yours = mark();
+        assert_ne!(
+            yours, seen,
+            "skein's own message arrived and the mark did not move"
+        );
+        std::fs::remove_file(&msg).unwrap();
+        let gone = mark();
+        assert_ne!(gone, yours, "a message went and the mark did not move");
+        // A box the registry has comes and goes: the messages to it are marked as to a box that
+        // no longer exists, or no longer so, with no message file changing.
+        let reports = std::path::PathBuf::from(crate::reports::reports_dir()).join("web-other");
+        std::fs::create_dir_all(&reports).unwrap();
+        let there = mark();
+        assert_ne!(
+            there, gone,
+            "a box arrived in the registry and the mark did not move"
+        );
+        std::fs::remove_dir_all(&reports).unwrap();
+        assert_eq!(
+            mark(),
+            gone,
+            "a box went from the registry and the mark did not move back"
+        );
+    }
 
     /// **A name that would climb out of the state directory is refused where it enters**
     /// (SKEIN-537). [`owner_inbox`] joins the name onto a path and takes a checked [`Name`], so
@@ -1233,9 +1211,11 @@ mod tests {
         pins.set("SKEIN_FLEET_ROOT", home.join("fleet"));
         // Where the climbing name would have put its inbox had it been joined unchecked: beside
         // the state directory rather than in it.
-        let escaped =
-            std::path::Path::new(&format!("{}/../escaped", crate::fleet::box_state_root()))
-                .join("inbox");
+        let escaped = std::path::Path::new(&format!(
+            "{}/../escaped",
+            crate::state::boxes::root(&crate::config::skein_home()).display()
+        ))
+        .join("inbox");
         let said = send_message("../escaped", "note", "out of bounds");
         assert_eq!(
             said,
@@ -2523,30 +2503,22 @@ mod tests {
             format!("\"{}\"", "é".repeat(QUOTE_MAX))
         );
     }
-    /// **Every answer skein wrote as a sentence is moved to fields once, and nothing else is
-    /// touched** (SKEIN-1517). The box's tools read fields alone, so an answer the move missed
-    /// would leave its request waiting for ever.
+    /// **An answer told in an older sentence, or quoting no question, is kept and not told
+    /// again** (SKEIN-1517). Inboxes hold answers whose fields were added under the sentence they
+    /// were first told in, and the oldest question answers quoted no question; [`write_answer`]
+    /// compares fields alone, and a question only when the kept answer has one.
     ///
-    /// Each shape skein ever wrote is planted in an inbox, with what each must become. So are an
-    /// answer that already has fields (left as it is), a sentence in no shape (counted as unread
-    /// and left), and a box's note (not an answer). A second run finds nothing to move.
-    ///
-    /// What would make it fail: [`type_old_answers`] skipping the write-back or a shape (that
-    /// answer has no fields), reading a question's quote wrong (the `"` inside it, or the late
-    /// form), or rewriting an answer that already had fields.
+    /// What would make it fail: [`same_answer`] comparing the sentence, or the question an answer
+    /// never quoted (each kept answer is written again, `Ok(true)`), or comparing nothing at all
+    /// (a changed state is not written, `Ok(false)`).
     #[test]
-    fn every_old_answer_is_moved_to_its_fields_once() {
+    fn an_answer_in_an_older_sentence_or_with_no_question_is_kept() {
         let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
-        let inbox = home.join("boxes/web-main/inbox");
+        let inbox = crate::state::boxes::inbox(&home, "web-main");
         std::fs::create_dir_all(&inbox).unwrap();
-        let plant = |name: &str, kind: &str, body: &str| {
-            let m = serde_json::json!({"from": "skein", "to": "web-main", "kind": kind,
-                                       "body": body, "ts": "2026-12-01T10:00:00Z"});
-            std::fs::write(inbox.join(name), m.to_string()).unwrap();
-        };
         let a = |queue: &str, id: &str, state: &str| Answers {
             schema: ANSWERS_SCHEMA,
             request: id.into(),
@@ -2558,94 +2530,60 @@ mod tests {
             late: false,
             by: None,
         };
-        let cases: Vec<(&str, Answers)> = vec![
-            ("package request p1, granted", a("package", "p1", "granted")),
-            (
-                "package request p2, denied: not a browser",
-                Answers {
-                    why: Some("not a browser".into()),
-                    ..a("package", "p2", "denied")
-                },
-            ),
-            (
-                "package request p3, installed",
-                a("package", "p3", "installed"),
-            ),
-            (
-                "package request p4, not installed: E: no such package",
-                Answers {
-                    why: Some("E: no such package".into()),
-                    ..a("package", "p4", "not-installed")
-                },
-            ),
-            ("write request w1, revoked", a("write", "w1", "revoked")),
-            ("disk request d-1, approved", a("disk", "d-1", "approved")),
-            (
-                r#"question q-1 "keep the \"old\" table?", answered "Keep it""#,
-                Answers {
-                    said: Some("Keep it".into()),
-                    question: Some("keep the \"old\" table?".into()),
-                    ..a("question", "q-1", "answered")
-                },
-            ),
-            (
-                r#"question q-2 "which port?", answered late, after you had moved on: "7979""#,
-                Answers {
-                    said: Some("7979".into()),
-                    question: Some("which port?".into()),
-                    late: true,
-                    ..a("question", "q-2", "answered")
-                },
-            ),
-            (
-                r#"question q-3 "still wanted?" was dismissed without an answer"#,
-                Answers {
-                    question: Some("still wanted?".into()),
-                    ..a("question", "q-3", "dismissed")
-                },
-            ),
-            (
-                r#"question q-4, "use the new table""#,
-                Answers {
-                    said: Some("use the new table".into()),
-                    ..a("question", "q-4", "answered")
-                },
-            ),
-            (
-                "question q-5 was dismissed without an answer",
-                a("question", "q-5", "dismissed"),
-            ),
-        ];
-        for (n, (body, _)) in cases.iter().enumerate() {
-            plant(&format!("{n:02}-skein.json"), "answer", body);
-        }
-        plant("50-skein.json", "answer", "package request p9, revoked");
-        plant("51-skein.json", "fleet-disk", "package request p1, granted");
-        let mut typed: Message = serde_json::from_value(serde_json::json!({
-            "from": "skein", "kind": "answer", "body": "write request w2, granted",
-            "ts": "2026-12-01T10:00:00Z"}))
-        .unwrap();
-        typed.answers = Some(a("write", "w2", "denied"));
-        std::fs::write(
-            inbox.join("52-skein.json"),
-            serde_json::to_string(&typed).unwrap(),
-        )
-        .unwrap();
-
-        assert_eq!(type_old_answers(), (cases.len(), 1));
-        let read = |name: &str| read_message(&inbox.join(name)).unwrap().unwrap();
-        for (n, (body, want)) in cases.iter().enumerate() {
-            let m = read(&format!("{n:02}-skein.json"));
-            assert_eq!(m.answers.as_ref(), Some(want), "{body}");
-            assert_eq!(m.body, *body, "the sentence itself was changed");
-        }
-        assert_eq!(read("50-skein.json").answers, None, "a state no queue has");
-        assert_eq!(read("51-skein.json").answers, None, "a note is no answer");
-        assert_eq!(
-            read("52-skein.json").answers,
-            Some(a("write", "w2", "denied")),
-            "an answer that had its fields was rewritten from its sentence"
+        let kept = |file: &str, body: &str, answers: Answers| {
+            let mut m: Message = serde_json::from_value(serde_json::json!({
+                "from": "skein", "to": "web-main", "kind": "answer", "body": body,
+                "ts": "2026-12-01T10:00:00Z"}))
+            .unwrap();
+            m.answers = Some(answers);
+            std::fs::write(inbox.join(file), serde_json::to_string(&m).unwrap()).unwrap();
+        };
+        let q4 = Answers {
+            said: Some("use the new table".into()),
+            ..a("question", "q-4", "answered")
+        };
+        kept(
+            "01-skein.json",
+            r#"question q-4, "use the new table""#,
+            q4.clone(),
         );
-        assert_eq!(type_old_answers(), (0, 1), "the move ran twice");
+        kept(
+            "02-skein.json",
+            "write request w1, granted",
+            a("write", "w1", "granted"),
+        );
+        let before = |f: &str| std::fs::read(inbox.join(f)).unwrap();
+        let (one, two) = (before("01-skein.json"), before("02-skein.json"));
+
+        let asked = Answers {
+            question: Some("which table?".into()),
+            ..q4
+        };
+        assert_eq!(
+            write_answer("web-main", &asked, "2026-12-02T10:00:00Z"),
+            Ok(false),
+            "an answer that quoted no question was told again"
+        );
+        assert_eq!(
+            write_answer(
+                "web-main",
+                &a("write", "w1", "granted"),
+                "2026-12-02T10:00:00Z"
+            ),
+            Ok(false),
+            "an answer in an older sentence was told again"
+        );
+        assert_eq!(before("01-skein.json"), one);
+        assert_eq!(before("02-skein.json"), two);
+
+        assert_eq!(
+            write_answer(
+                "web-main",
+                &a("write", "w1", "denied"),
+                "2026-12-02T10:00:00Z"
+            ),
+            Ok(true),
+            "a changed answer was not told"
+        );
     }
 }

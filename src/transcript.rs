@@ -311,7 +311,7 @@ fn read_host_transcript(
 
 /// Where a fleet box's records are on the host: its bound-in `~/.claude/projects`.
 fn box_records(name: &Name) -> std::path::PathBuf {
-    std::path::PathBuf::from(crate::fleet::box_state(name)).join("claude-projects")
+    crate::state::boxes::projects(&crate::config::skein_home(), name.as_str())
 }
 
 /// A record's session id: its file name without `.jsonl`.
@@ -1103,10 +1103,8 @@ mod tests {
             },
         )
         .unwrap();
-        let slug = std::path::PathBuf::from(crate::fleet::box_state(
-            &crate::util::Name::new("web-main").unwrap(),
-        ))
-        .join("claude-projects/-boxes-web-main-tree");
+        let slug = crate::state::boxes::of_box(&crate::config::skein_home(), "web-main")
+            .join("claude-projects/-boxes-web-main-tree");
         fs::create_dir_all(&slug).unwrap();
         fs::write(
             slug.join("s.jsonl"),
@@ -1247,10 +1245,8 @@ mod tests {
             },
         )
         .unwrap();
-        let projects = std::path::PathBuf::from(crate::fleet::box_state(
-            &crate::util::Name::new("web-main").unwrap(),
-        ))
-        .join("claude-projects");
+        let projects = crate::state::boxes::of_box(&crate::config::skein_home(), "web-main")
+            .join("claude-projects");
         let slug = projects.join("-boxes-web-main-tree");
         fs::create_dir_all(&slug).unwrap();
         fs::write(
@@ -1315,10 +1311,8 @@ mod tests {
         )
         .unwrap();
         let _ = home;
-        let slug = std::path::PathBuf::from(crate::fleet::box_state(
-            &crate::util::Name::new("web-main").unwrap(),
-        ))
-        .join("claude-projects/-boxes-web-main-tree");
+        let slug = crate::state::boxes::of_box(&crate::config::skein_home(), "web-main")
+            .join("claude-projects/-boxes-web-main-tree");
         fs::create_dir_all(&slug).unwrap();
         slug
     }

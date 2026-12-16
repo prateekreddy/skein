@@ -8,12 +8,14 @@
 //! start on; [`box_status`] the one word a board row shows for a box, derived from what is
 //! observed about it. [`places`], [`starts`] and [`declared`] own the paths, file formats and
 //! write discipline of a box's placement record, its start records and what skein decided about
-//! it.
+//! it; [`boxes`] the paths of each box's own state directory.
 
 pub mod access;
 pub mod box_status;
+pub mod boxes;
 pub mod declared;
 pub mod disk;
+pub mod home;
 pub mod login;
 pub mod places;
 pub mod release;

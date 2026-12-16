@@ -29,7 +29,6 @@ mod bundle;
 mod carry;
 pub mod jobfiles;
 mod plan;
-pub mod private;
 mod receive;
 mod repo;
 mod rollback;
@@ -849,7 +848,7 @@ fn below(value: &str, base: &str) -> Option<String> {
 /// volume that does is one it refuses. Two walks would be two things to keep in step, and the one
 /// that only counted would be the one nobody exercised.
 fn repoint(source: &Path, target: &Path, apply: bool) -> Result<usize, String> {
-    let file = target.join("repos.json");
+    let file = crate::state::home::repos(target);
     let Ok(raw) = fs::read_to_string(&file) else {
         return Ok(0);
     };
@@ -969,12 +968,16 @@ mod tests {
 
     /// A populated volume: enough shapes that a copy which skipped one would be caught.
     fn populate(home: &Path) {
-        fs::create_dir_all(home.join("boxes/web-main")).unwrap();
+        fs::create_dir_all(crate::state::boxes::of_box(home, "web-main")).unwrap();
         fs::create_dir_all(crate::state::declared::of_box(home, "web-main")).unwrap();
         fs::create_dir_all(home.join("repos/web/mirror")).unwrap();
-        fs::write(home.join("config.json"), "{}").unwrap();
-        fs::write(home.join("repos.json"), "[]").unwrap();
-        fs::write(home.join("boxes/web-main/conversation.jsonl"), "{}").unwrap();
+        fs::write(crate::state::home::config(home), "{}").unwrap();
+        fs::write(crate::state::home::repos(home), "[]").unwrap();
+        fs::write(
+            crate::state::boxes::of_box(home, "web-main").join("conversation.jsonl"),
+            "{}",
+        )
+        .unwrap();
         fs::write(
             crate::state::declared::of_box(home, "web-main").join("privileged"),
             "1",
@@ -984,8 +987,11 @@ mod tests {
         // linked rather than copied — and a copy that turned links into duplicates would look
         // perfectly correct until something followed one out of the volume.
         #[cfg(unix)]
-        std::os::unix::fs::symlink("../repos/web/mirror", home.join("boxes/web-main/mirror"))
-            .unwrap();
+        std::os::unix::fs::symlink(
+            "../repos/web/mirror",
+            crate::state::boxes::of_box(home, "web-main").join("mirror"),
+        )
+        .unwrap();
         fs::create_dir_all(home.join("private")).unwrap();
         let token = home.join("private/api-token");
         fs::write(&token, "secret").unwrap();
@@ -1035,7 +1041,7 @@ mod tests {
         }
         #[cfg(unix)]
         {
-            let link = target.join("boxes/web-main/mirror");
+            let link = crate::state::boxes::of_box(&target, "web-main").join("mirror");
             assert!(
                 link.is_symlink(),
                 "a symlink arrived as a copy of what it pointed at"
@@ -1053,7 +1059,10 @@ mod tests {
         );
 
         // Nothing deleted, and the original says where it went.
-        assert!(home.join("config.json").exists(), "the source was emptied");
+        assert!(
+            crate::state::home::config(&home).exists(),
+            "the source was emptied"
+        );
         // The PLACE, not the spelling. A move records where the volume now is with its symlinks
         // resolved, because that is the form every later comparison is made against — and under a
         // symlinked `$TMPDIR`, which is every macOS run, the raw string and the resolved one are two
@@ -1123,7 +1132,7 @@ mod tests {
         // Two repos: one whose store is under the volume, one deliberately elsewhere.
         let outside = tempdir().join("shared-store");
         fs::write(
-            home.join("repos.json"),
+            crate::state::home::repos(&home),
             serde_json::to_vec_pretty(&serde_json::json!([
                 {
                     "id": "inside",
@@ -1176,7 +1185,8 @@ mod tests {
         );
 
         let moved: Vec<serde_json::Value> =
-            serde_json::from_str(&fs::read_to_string(target.join("repos.json")).unwrap()).unwrap();
+            serde_json::from_str(&fs::read_to_string(crate::state::home::repos(&target)).unwrap())
+                .unwrap();
         let store = |id: &str| -> String {
             moved.iter().find(|r| r["id"] == id).unwrap()["store"]
                 .as_str()
@@ -1293,7 +1303,7 @@ mod tests {
         // versioning, which has no VERSION to recognise it by.
         let occupied = elsewhere.join("occupied");
         fs::create_dir_all(&occupied).unwrap();
-        fs::write(occupied.join("repos.json"), "[]").unwrap();
+        fs::write(crate::state::home::repos(&occupied), "[]").unwrap();
         let why = migrate(&occupied.to_string_lossy()).unwrap_err();
         assert!(why.contains("already holds a skein installation"), "{why}");
 
@@ -1581,7 +1591,7 @@ mod tests {
         // `skein add` records. The marker will be written canonically, and those two strings share
         // no prefix at all.
         fs::write(
-            home.join("repos.json"),
+            crate::state::home::repos(&home),
             serde_json::to_vec(&serde_json::json!([{
                 "id": "inside",
                 "source": "https://example.invalid/x.git",
@@ -1624,7 +1634,8 @@ mod tests {
             "the store under the volume was not repointed: {said}"
         );
         let after: Vec<serde_json::Value> =
-            serde_json::from_str(&fs::read_to_string(copy.join("repos.json")).unwrap()).unwrap();
+            serde_json::from_str(&fs::read_to_string(crate::state::home::repos(&copy)).unwrap())
+                .unwrap();
         let store = after[0]["store"].as_str().unwrap();
         assert!(
             crate::util::resolved(store)
@@ -1663,7 +1674,7 @@ mod tests {
         let store = old.join("repos/demo/store");
         fs::create_dir_all(&store).unwrap();
         fs::write(
-            old.join("repos.json"),
+            crate::state::home::repos(&old),
             format!(
                 r#"[{{"id":"demo","store":"{}","work":"{}/repos/demo/work"}}]"#,
                 store.display(),
@@ -1714,7 +1725,7 @@ mod tests {
         let report = repoint_here().expect("repoint the copy");
         assert!(report.contains("2 path(s) repointed"), "{report}");
         ensure_volume().expect("a repointed volume opens");
-        let repos = fs::read_to_string(there.join("repos.json")).unwrap();
+        let repos = fs::read_to_string(crate::state::home::repos(&there)).unwrap();
         assert!(
             repos.contains(&there.canonicalize().unwrap().display().to_string()),
             "the copy still does not name itself: {repos}"
@@ -1731,7 +1742,8 @@ mod tests {
         // raw JSON was really asking "is it written in the canonical form", which the original has
         // no reason to be — it was never rewritten, so it holds whatever `skein add` recorded.
         let source: Vec<serde_json::Value> =
-            serde_json::from_str(&fs::read_to_string(old.join("repos.json")).unwrap()).unwrap();
+            serde_json::from_str(&fs::read_to_string(crate::state::home::repos(&old)).unwrap())
+                .unwrap();
         for repo in &source {
             for key in ["store", "work"] {
                 let Some(path) = repo.get(key).and_then(|v| v.as_str()) else {
@@ -1778,7 +1790,7 @@ mod tests {
         let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         fs::write(home.join("VERSION"), "1\n").unwrap();
-        fs::write(home.join("config.json"), "{}").unwrap();
+        fs::write(crate::state::home::config(&home), "{}").unwrap();
         assert!(written_at(&home).is_none(), "the fixture is not old enough");
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", home.as_ref() as &Path);

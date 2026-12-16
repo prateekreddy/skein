@@ -271,7 +271,7 @@ pub fn copy_left_behind(id: &str, boxes: &[String]) -> Result<Vec<(PathBuf, u64)
     ];
     for key in boxes {
         paths.push(fleet.join(key));
-        paths.push(home.join("boxes").join(key));
+        paths.push(crate::state::boxes::of_box(&home, key));
         paths.push(crate::state::declared::of_box(&home, key));
         paths.push(crate::state::places::record(&home, key));
     }
@@ -371,7 +371,7 @@ pub fn delete_copy(
 /// Where the cockpit writes a repo's sealed file for a move by file, for the person to download:
 /// under skein's own home, where no box reads, and outside every repo's directory.
 pub fn moves_dir() -> PathBuf {
-    crate::config::skein_home().join("moves")
+    crate::state::home::moves(&crate::config::skein_home())
 }
 
 /// The bundle a move to a paired machine packs for repo `id` before it is streamed, in
@@ -683,7 +683,10 @@ mod tests {
         };
         write(home.join("repos/acme/mirror/HEAD"), 2048);
         write(home.join("rules/acme.jsonl"), 10);
-        write(home.join("boxes/acme-one/rules.jsonl"), 10);
+        write(
+            crate::state::boxes::of_box(&home, "acme-one").join("rules.jsonl"),
+            10,
+        );
         write(fleet.join("acme-one/tree/f"), 10);
         write(home.join("repos/acme-api/mirror/HEAD"), 10);
         let boxes = vec!["acme-one".to_string()];
@@ -709,7 +712,7 @@ mod tests {
         for gone in [
             home.join("repos/acme"),
             home.join("rules/acme.jsonl"),
-            home.join("boxes/acme-one"),
+            crate::state::boxes::of_box(&home, "acme-one"),
             fleet.join("acme-one"),
         ] {
             assert!(!gone.exists(), "{} stayed", gone.display());

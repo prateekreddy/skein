@@ -35,10 +35,10 @@ pub fn heal_fleet() -> Result<(), String> {
     // branch. They are not the same thing to say. Leaving a sleeping fleet asleep is the intent
     // above; a fleet skein could not *see* is a repair that quietly did not happen — and this gate
     // stands in front of the launcher, the agent and the docker config alike, so a daemon too busy
-    // to answer within `fleet_boxes`'s budget skips all three and reports nothing. That is the same
+    // to answer within the listing's budget skips all three and reports nothing. That is the same
     // stall the in-sandbox agent exists to survive, deciding whether the agent gets installed.
     // **In-fleet the question does not arise, and asking it skipped every repair.** `sbx ls` asks
-    // about the HOST's machine, which an in-fleet process cannot reach, so `fleet_boxes` returns
+    // about the HOST's machine, which an in-fleet process cannot reach, so the listing returned
     // `None` with a reason — and the arm below reads that as "could not see the
     // fleet" and returns. On every server start (`serve`, in `skein-server`) that skipped the
     // launcher, the in-sandbox agent and the docker config, and said so to a terminal nobody reads.

@@ -1,8 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { fleetCpuGauge, fleetEnd, fleetGb, fleetJobs, fleetRows, fleetSandbox, fleetSpan, fleetSummary } from "../src/fleet.mjs";
+import { fleetCpuGauge, fleetEnd, fleetGb, fleetJobs, fleetOutside, fleetReconcilers, fleetRows, fleetSandbox, fleetSpan, fleetSummary } from "../src/fleet.mjs";
 import { boxEngineState } from "../src/boxview.mjs";
 import { groupOf, labelOf } from "../src/groups.mjs";
+import { railDot } from "../src/rail.mjs";
 
 const GIB = 1073741824;
 
@@ -22,6 +23,46 @@ test("the rail's CPU gauge is the cores in use now, and says so when there is no
   assert.equal(fleetCpuGauge({ cpus: 4, cpu_busy: 9 }).pct, 100, "a bar never runs past its end");
 });
 
+// The loops skein runs by itself (SKEIN-1523), as `reconcile::Status` sends them. Fails on: a
+// failure said without its own words, or without how many in a row; one that never finished a pass
+// read as ok; the time since the last pass taken from its start rather than its end.
+test("each loop skein runs by itself says how its last pass went, in its own words, and when", () => {
+  const now = Date.parse("2026-12-15T12:00:00Z");
+  const got = fleetReconcilers([
+    { name: "logins", keeps: "a working agent login in every place that has none", last: "ok", failures: 0,
+      last_started: "2026-12-15T11:50:00Z", last_ended: "2026-12-15T11:59:20Z" },
+    { name: "browsers", keeps: "each box's browser request fetched or refused", last: "failed", failures: 3,
+      error: "the fleet sandbox did not answer", last_ended: "2026-12-15T11:58:00Z" },
+    { name: "pairs", keeps: "granted", last: "failed", failures: 1, error: "no token" , last_ended: "2026-12-15T11:59:59Z" },
+    { name: "fresh", keeps: "x", last: null, running: true },
+    { name: "idle", keeps: "y", last: null, running: false },
+  ], now);
+  assert.deepEqual(got.map(r => [r.name, r.said, r.tone, r.ago]), [
+    ["logins", "ok", "pass", "40s ago"],
+    ["browsers", "failed (3 times in a row): the fleet sandbox did not answer", "fail", "2 min ago"],
+    ["pairs", "failed: no token", "fail", "1s ago"],
+    ["fresh", "running its first pass", "", ""],
+    ["idle", "not run yet", "", ""],
+  ]);
+  assert.equal(got[0].keeps, "a working agent login in every place that has none");
+  assert.deepEqual(fleetReconcilers(null, now), []);
+});
+
+// The loops kept outside the registry (SKEIN-1523). Fails on: an entry without a name drawn; what
+// it keeps or why it is outside dropped; a missing why drawn as "undefined".
+test("each loop kept outside the registry says what it keeps and why it is outside", () => {
+  assert.deepEqual(fleetOutside([
+    { name: "fleet owner", keeps: "this machine the owner", why: "it stops this server" },
+    { name: "", keeps: "x", why: "y" },
+    { keeps: "nameless" },
+    { name: "docker", keeps: "dockerd running" },
+  ]), [
+    { name: "fleet owner", keeps: "this machine the owner", why: "it stops this server" },
+    { name: "docker", keeps: "dockerd running", why: "" },
+  ]);
+  assert.deepEqual(fleetOutside(null), []);
+});
+
 test("sizes and spans read as a person would say them", () => {
   assert.deepEqual([1024, 1536, 12 * 1024, 204800].map(fleetGb), ["1", "1.5", "12", "200"]);
   assert.deepEqual([40, 125, 3600, 3725].map(fleetSpan), ["40s", "2 min", "1 h", "1 h 2 min"]);
@@ -36,7 +77,7 @@ test("the subtitle counts boxes and repos and says what the sandbox has", () => 
 });
 
 const boxes = [
-  { name: "quiet", repo: "web", branch: "docs", state: "done", task: "", headline: "Opened PR 412", age: "25m" },
+  { name: "quiet", repo: "web", branch: "docs", state: "ended", task: "", headline: "Opened PR 412", age: "25m" },
   { name: "busy", repo: "web", branch: "main", state: "working", task: "Running the suite", age: "2h" },
   { name: "asks", repo: "api", branch: "fix", state: "needs-input", headline: "staging or the stub?", age: "4m" },
   { name: "gone", repo: "api", branch: "old", state: "stale", age: "6d" },
@@ -47,6 +88,31 @@ const loads = [
   { name: "quiet", cores: 0, mem_anon: GIB / 2, mem_cache: 0, pids: 9, disk_mb: 0, disk_limit_mb: null },
 ];
 const res = { cpus: 12, mem_total: 32768, workload_max: 24576, disk_total: 100 * 1024 };
+
+// The words the server sends for what a box's turn-state writers say, and for its liveness, each
+// grouped, coloured and sorted as before `done` went (SKEIN-1523): needs-you first, then work, then
+// what is quiet, then stopped. Each box is named by its word, so the order within a group is the
+// word's. Fails on: a group's place in FLEET_STATE_ORDER moved or dropped with `done`, a word's group
+// or tone changed, or a word's rail dot changed.
+test("the words a box's writers say group, colour and sort as they did", () => {
+  const words = ["stale", "idle", "ended", "live", "compacting", "working", "waiting", "needs-input", "error"];
+  const rows = fleetRows(words.map(w => ({ name: w, state: w })), [], null, { groupOf, labelOf });
+  assert.deepEqual(rows.map(r => [r.name, r.group, r.tone]), [
+    ["error", "error", "attn"],
+    ["needs-input", "attn", "wait"],
+    ["waiting", "waiting", "wait"],
+    ["compacting", "working", "work"],
+    ["live", "working", "work"],
+    ["working", "working", "work"],
+    ["ended", "ended", ""],
+    ["idle", "idle", ""],
+    ["stale", "stale", "stop"],
+  ]);
+  assert.deepEqual([...words, "not-reporting"].map(w => [w, railDot(w, groupOf)]), [
+    ["stale", "stop"], ["idle", "done"], ["ended", "done"], ["live", "work"], ["compacting", "work"],
+    ["working", "work"], ["waiting", "done"], ["needs-input", "wait"], ["error", "attn"], ["not-reporting", "quiet"],
+  ]);
+});
 
 // What would make it fail: the load joined to the wrong box, memory drawn from the cache, the disk
 // bar not against the box's share when it has one, a stopped or unmeasured box drawn at zero rather

@@ -15,10 +15,10 @@ use super::*;
 /// repository is a fair answer (SKEIN-953 is that same fallback reaching calls that DO name a
 /// repository, which now ask [`credential_for_repo`] instead).
 ///
-/// **Nothing but the `gh` answer is remembered** (SKEIN-1177). This used to keep the first
-/// credential it found for the life of the process, and nothing in production ever cleared it, so a
-/// token replaced or forgotten in Settings went on being used until a restart — the same dead end
-/// SKEIN-1172's "replace it under Settings" sentence pointed people into.
+/// **Nothing but the `gh` answer is remembered** (SKEIN-1177). Every other credential is looked up
+/// again on each call, because nothing in production would clear a remembered one: a token replaced
+/// or forgotten in Settings would go on being used until a restart, and the "replace it under
+/// Settings" advice (SKEIN-1172) would do nothing.
 ///
 /// An App is deliberately absent from this list. An installation token authenticates an
 /// installation, not a person, so it is not the host's login.
@@ -416,7 +416,7 @@ mod tests {
             String::new(),
         )]);
         env.set("SKEIN_GITHUB_API", &api.url)
-            .set("SKEIN_FLEET_ROOT", root.join("boxes"));
+            .set("SKEIN_FLEET_ROOT", crate::testutil::fleet_root_beside(root));
         store_token_for("a/one", "skein-test-pat-one");
         let repo = |id: &str, slug: &str| crate::repos::Repo {
             id: id.into(),

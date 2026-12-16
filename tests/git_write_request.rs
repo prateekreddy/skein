@@ -1,19 +1,16 @@
 //! Which GitHub credential a box actually gets, run through the real scripts.
 //!
-//! Every box in this fleet used to hold one user token — `repo`, `admin:public_key`, `gist` — that
-//! reached 460 repositories read and write, plus a forwarded ssh-agent signing for any of them. What
-//! replaces it is a per-repository write token, a read-only one for the repos the App is installed
-//! on, and nothing at all for anything else — chosen between by `git-credential-skein`.
+//! A box holds a per-repository write token, a read-only one for the repos the App is installed on,
+//! and nothing at all for anything else, chosen between by `git-credential-skein`. No box holds an
+//! account-wide user token.
 //!
 //! **Most assertions here are about the credential the helper hands over; one is about what a box
-//! reaches.** The comments used to slide from the first to the second and then disown the slide:
-//! "git falls through to unauthenticated access" was true of the DIRECT path but false through the
-//! sandbox's credential-injecting proxy, which answers a request carrying no credential as the
-//! account (SKEIN-548). That is now closed for the git path — the launcher puts the GitHub hosts in
-//! `NO_PROXY` for a scoped box, so silence really does fall through to an unauthenticated DIRECT
-//! request, and `every_box_routes_github_direct_whatever_scope_an_old_host_passes` asserts the routing.
-//! The credential assertions are unaffected either way — silence is still the right answer, and the
-//! wrong token is still a 403 where silence is not.
+//! reaches.** The two differ through the sandbox's credential-injecting proxy, which answers a
+//! request carrying no credential as the account (SKEIN-548). The launcher puts the GitHub hosts in
+//! `NO_PROXY`, so a box reaches GitHub DIRECT and silence falls through to an unauthenticated
+//! request; `every_box_routes_github_direct_whatever_scope_an_old_host_passes` asserts the routing.
+//! The credential assertions hold either way: silence is the right answer, and the wrong token is a
+//! 403 where silence is not.
 //!
 //! Two shell scripts carry that, and both sit on paths every box takes constantly, so both are
 //! driven here as the real thing drives them rather than as a Rust re-implementation of what they
@@ -50,11 +47,10 @@ fn script(name: &str) -> PathBuf {
 /// A throwaway token directory, so the real box state is never touched.
 ///
 /// The scratch directory is held rather than derived, because holding it is what removes it: every
-/// one of the fifteen tests here copied `/usr/bin/git` into `bin/git.real` and left the tree behind
-/// (1,082 directories, 1.6 GB in `/var/tmp` on the box this was found on). `Scratch` keeps it when
-/// the test fails, which is when somebody wants to look inside. The copy itself is gone as well —
-/// `build_git_shim` links the real git rather than copying it — so what is left behind now is a
-/// tree of small files rather than gigabytes of them.
+/// test here builds a git tree under `/var/tmp`, and one left behind per test adds up fast.
+/// `Scratch` keeps it when the test fails, which is when somebody wants to look inside.
+/// `build_git_shim` links the real git rather than copying it, so a tree kept is small files rather
+/// than gigabytes.
 struct Box_ {
     root: Scratch,
     tokens: PathBuf,
@@ -153,9 +149,9 @@ impl Box_ {
     /// into argument 1, and **no `SKEIN_BOX` in the environment at all**.
     ///
     /// Removed rather than left alone, because this test process runs inside a box and would
-    /// otherwise hand the launcher that box's name. Not *set* either, which is what it used to do:
-    /// setting it to the same name that was passed made every assertion here blind to which of the
-    /// two the launcher read — and which it reads was the property the doc comment claimed to pin.
+    /// otherwise hand the launcher that box's name. Not *set* either: set to the same name that was
+    /// passed, it would make every assertion here blind to which of the two the launcher read,
+    /// which is the property these tests pin.
     fn ask(&self, box_name: &str, argv: &[&str]) -> (i32, String) {
         self.ask_as(box_name, None, argv)
     }
@@ -223,7 +219,7 @@ impl Box_ {
         (out.status.code().unwrap_or(-1), text)
     }
 
-    /// The old queue root, which nothing files into any more (SKEIN-1517). Made writable by the
+    /// The old queue root, which nothing files into (SKEIN-1517). Made writable by the
     /// tests that prove nothing falls back to it.
     fn queue(&self) -> PathBuf {
         self.fleet.join(".skein/gitgate/requests")
@@ -942,8 +938,8 @@ fn github_block() -> String {
 /// **Making the per-repo boundary real is a routing choice, and this is where it is decided
 /// (SKEIN-548).** Every box reaches GitHub DIRECT — the launcher adds the injected GitHub hosts to
 /// `NO_PROXY`, so git and gh present the box's own token instead of the proxy answering as the
-/// account. There is no opt-out any more (SKEIN-1643): `SKEIN_GIT_SCOPE=fleet`, which an older host
-/// still passes, used to skip the block and keep the proxy and the account-wide token.
+/// account. There is no opt-out (SKEIN-1643): `SKEIN_GIT_SCOPE=fleet`, which an older host still
+/// passes, changes nothing, and the box gets no proxy route and no account-wide token.
 ///
 /// Counterfactuals that make this fail: the `fleet` opt-out put back (its run then carries no
 /// GitHub host); the host list dropping `github.com`/`api.github.com` (every run). The control is
@@ -1117,9 +1113,9 @@ fn the_gh_a_box_gets_is_the_launchers_shim_and_hands_it_the_boxs_own_token() {
 /// The environment every `git` in this file runs under — the shim's own `git.real` included, since
 /// it inherits whatever the shim was started with.
 ///
-/// **`cargo test` may not reach a network or present a credential**, and until this existed the
-/// three push tests below ran a real `git push` at `github.com` and `gitlab.com` with whatever ssh
-/// key and credential helper the person running them happened to have. Two halves to closing that:
+/// **`cargo test` may not reach a network or present a credential**, and the push tests below would
+/// otherwise run a real `git push` at `github.com` and `gitlab.com` with whatever ssh key and
+/// credential helper the person running them has. Two halves to closing that:
 /// the push is pointed at a bare repo on disk (`Repo::new`), and the machine's own git
 /// configuration is taken out of the picture here, so no `insteadOf`, no `credential.helper` and no
 /// `user.email` from `~/.gitconfig` can change what these tests exercise or what they reach.
@@ -1522,11 +1518,11 @@ fn a_push_whose_ask_could_not_be_filed_says_to_ask_the_owner_with_the_tool_that_
 
 /// **One push files one request when a shim wraps another shim** (SKEIN-956). A box finds its
 /// "real" git with `command -v git`, and inside a box that is the box's own shim — so a box started
-/// from a box, or skein's own tests run in one, put a shim in front of a shim. Each used to file an
-/// ask under its own box name, and the person approving saw two cockpit rows for one push.
+/// from a box, or skein's own tests run in one, puts a shim in front of a shim. Only one of them
+/// files the ask, so the person approving sees one cockpit row for one push.
 ///
-/// Built here on purpose, with two names, so it is caught on any machine: before this test the
-/// nesting existed only by accident, when `cargo test` happened to run inside a scoped box.
+/// Built here on purpose, with two names, so the nesting is exercised on any machine rather than
+/// only when `cargo test` happens to run inside a scoped box.
 #[test]
 fn a_shim_wrapping_another_shim_files_one_request_for_one_push() {
     if !have("jq") {
@@ -1772,12 +1768,11 @@ fn a_box_cannot_ask_for_write_access_in_another_boxs_name() {
     }
 }
 
-/// The environment does not decide which box asked for write access, and it used to.
+/// The environment does not decide which box asked for write access.
 ///
-/// `request_write` preferred `$SKEIN_BOX`, pointing at `request_package`'s comment saying it
-/// "cannot be argued with". It is an environment variable of a process the box owns. The git shim's
-/// baked-in argument is the better hint — written at generation time, outside the namespace — and
-/// the directory is what actually decides.
+/// `$SKEIN_BOX` is an environment variable of a process the box owns, so the box can set it to any
+/// name. The git shim's baked-in argument is the better hint, written at generation time outside
+/// the namespace, and the directory the request lands in is what actually decides.
 #[test]
 fn the_environment_does_not_decide_which_box_asked_for_write_access() {
     if !have("jq") {
@@ -1831,22 +1826,9 @@ fn a_missing_argument_says_so_instead_of_aborting_the_shell_it_ran_in() {
     );
 }
 
-// **`a_box_cannot_read_the_fleet_agents_token` lived here and has moved**, to
-// `tests/isolation_bwrap/private.rs::a_box_cannot_read_what_skein_keeps_under_private`.
-//
-// It drove the launcher's `no-fleet-token` block — an empty file bound over one name — and that
-// mechanism is gone: `box-session.sh` now puts a single `--tmpfs` over `.skein/private/`, which is
-// where the fleet agent's token and the review credential both live (ISO-2). The replacement
-// asserts strictly more, and asserts it against a real namespace rather than against a bind list:
-// that the token reads back `gone` from an ordinary box, that the directory is `empty` rather than
-// missing (a tmpfs, not a deletion), that the rest of `.skein` is still `see` so the launcher and
-// the toolchain survive the cover, and — the half a bind-list test cannot reach — that a
-// privileged box reads the same file back as `see`, so the absence was first shown to be a
-// presence.
-//
-// Nothing the old test asserted is unasserted now. Its "the cover file is empty" had no subject
-// left; its "the fleet's own copy is untouched" is the workshop leg reading the file back after
-// the ordinary box's run over the same fixture.
+// That a box cannot read the fleet agent's token, or anything else under `.skein/private/`, is
+// asserted against a real namespace in
+// `tests/isolation_bwrap/private.rs::a_box_cannot_read_what_skein_keeps_under_private` (ISO-2).
 
 /// Build the isolation block from the launcher and return the bind list it produces.
 fn isolation_binds(
@@ -1920,8 +1902,8 @@ fn isolation_binds_with(
 
 /// One box cannot see another's files.
 ///
-/// Measured before this existed, from inside a box on this fleet: another box's `claude-projects`
-/// was readable, because every box is uid 1000 and `--dev-bind / /` shows it the whole sandbox.
+/// Every box is uid 1000 and `--dev-bind / /` shows it the whole sandbox, so without a cover
+/// another box's `claude-projects` is readable.
 ///
 /// A tmpfs over the two directories that hold every box, and this box's own bound back through it —
 /// which works only because bwrap resolves sources against the original filesystem, the same
@@ -2020,14 +2002,14 @@ fn a_box_sees_its_own_directories_and_no_other_boxs() {
 /// The other half of the cover, and the half no rule could be written for. `fleet_mounts()` also
 /// binds in every repo's store and every repo's *work tree*, and for a repo added by path those are
 /// wherever the person keeps their code — `/home/you/code/thing`, which no pattern over `~/.skein`
-/// reaches. Until this, a box could read every other repo's memory and mailbox, and write every
+/// reaches. Uncovered, a box could read every other repo's memory and mailbox, and write every
 /// repo's checkout on the host.
 ///
-/// The last of those was the sharpest: skein runs `git -C <repo.source_tree>` on the HOST, so a box that
-/// could write `.git/config` there had `core.fsmonitor` executed as the host user. Its own checkout
-/// does not come back at all now, in any form: a box cloned from the checkout and read its
-/// gitignored files, and it does neither — it clones from the repo's mirror, and skein copies those
-/// files into the store on the host. Nothing left in a box has a use for the tree its user works in.
+/// The last of those is the sharpest: skein runs `git -C <repo.source_tree>` on the HOST, so a box
+/// that could write `.git/config` there would have `core.fsmonitor` executed as the host user. Its
+/// own checkout is not bound back either, in any form: a box clones from the repo's mirror, and
+/// skein copies the checkout's gitignored files into the store on the host, so nothing in a box has
+/// a use for the tree its user works in.
 #[test]
 fn a_box_sees_its_own_repo_and_no_one_elses() {
     let dir = Scratch::temp("skein-iso-mounts");
@@ -2110,10 +2092,10 @@ fn a_box_sees_its_own_repo_and_no_one_elses() {
 ///
 /// A tmpfs lands in the argument list in order, so one written over `$fleet_root` or over the box
 /// state parent after their binds throws those binds away — and the box comes up with no root of
-/// its own and no state, which is worse than the exposure the loop exists to close. That is why an
-/// ancestor mount used to be skipped altogether; skipping is not covering, and the volume a fleet
-/// serves from is exactly such an ancestor, so every box could read `credentials/` off it. Order is
-/// what makes both true at once: the ancestor first, the entitlements bound back through it (bwrap
+/// its own and no state, which is worse than the exposure the loop exists to close. Skipping an
+/// ancestor mount is not covering it either: the volume a fleet serves from is exactly such an
+/// ancestor, and left uncovered every box could read `credentials/` off it. Order is what makes
+/// both true at once: the ancestor first, the entitlements bound back through it (bwrap
 /// resolves a bind source against the original filesystem). What a box can actually reach after
 /// that is asserted against a real namespace in `tests/isolation_bwrap/`; this one is about the
 /// argument list.

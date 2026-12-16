@@ -268,8 +268,8 @@ holds one more that CI deliberately does not run. Both numbers below are checked
 `gate-list-check`, so neither can go stale the way the pair here did before SKEIN-741:
 
 ```sh
-grep -c '^      - run:' .github/workflows/ci.yml     # → 47
-tools/gates.sh --list | wc -l                        # → 37
+grep -c '^      - run:' .github/workflows/ci.yml     # → 48
+tools/gates.sh --list | wc -l                        # → 38
 ```
 
 | gate | what it enforces | where the exceptions are declared |
@@ -295,8 +295,9 @@ tools/gates.sh --list | wc -l                        # → 37
 | `pointer-check` | every "Settings → X" a person can read in `src/`, `cockpit/src` or `bootstrap.sh` names a page /next's Settings has, and a capitalised place after it is one that page draws; no string names a place only the old cockpit had | `ELSEWHERE` in `tools/pointer-check.py`, for pointers into other products' settings |
 | `door-check` | `bootstrap.sh` carries one copy of `src/door.sh`, byte for byte; nothing outside it runs the doorway with `python3`, carries the supervisor loop's back-off or sends `kill -USR1`; and no line runs `pkill` or `pgrep` | `PATTERN_KILL_ALLOWED` in `tools/door-check.py`, for the line that ends an `ssh` the person started |
 | `sudo-check` | every `sudo` `src/box-session.sh` runs passes `-n` | — |
-| `state-paths-check` | `places/`, `starts/` and `declared/` under the skein home are joined only in `src/state/`, which owns each path, its file format and its writes; it runs its own sabotage in memory first (SKEIN-1974) | — |
+| `state-paths-check` | every name `src/state/` owns under the skein home (`places/`, `starts/`, `declared/`, `boxes/`, `config.json`, `repos.json`, `identities.json`, the grants files, the single-owner files and `locks/`) is joined only there; a join that is not the home's says so with a `state-paths:` comment; it runs its own sabotage in memory first (SKEIN-1974, SKEIN-1975) | — |
 | `body-check` | `place::seam` consults nothing a box can set (no environment variable, file or config key) and a release build's seam holds nothing; `util::write_atomic` flushes its bytes before the rename | `RULES` in `tools/body-check.py`, the items and what each may contain |
+| `poll-check` | no `setInterval` in `src/web/next/*.js` asks an `/api/` route, directly or through a function it names, four calls deep: the page is told on the event stream instead (SKEIN-1523) | a `poll-check:` line in the comment above the timer or its function, with why no event can carry it — and a marker on a timer that asks no route is refused |
 | `route-check` | every `/api/` request the page and `src/web/vendor/` bundle make names a path `src/bin/skein-server`'s router registers, with a method that path registers; every registered handler no page asks for is declared with why | `DECLARED` in `tools/route-check.py`, for handlers reached by an EventSource, a WebSocket, the host or nobody |
 | `spawn-check` | the `skein-server` binary's path is named on one code line under `tests/`, in `tests/common/mod.rs`, whose helpers pin `$SKEIN_WARDEN`; and `tests/ui/harness/server.mjs` pins the server it starts to the same `NO_WARDEN` | — |
 | `plugin-script-check` | no code line of a script skein's read-only plugin installs (`probes::plugin_probe_scripts`, `probes::start_helpers`) or of the kit names the store's `skein/bin` or runs `bash "$store…`; every `$here/<name>.sh` one runs is installed beside it; the kit names its helpers' directory once, as its own directory's turn-state plugin `probe/`, and every one of them as `$skein_probe/<name>` | — |

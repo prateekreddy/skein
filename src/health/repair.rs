@@ -1,10 +1,10 @@
 //! Did skein's own repairs work? The `repairs` check (SKEIN-1591).
 //!
-//! skein repairs three things without being asked (DECISIONS A10, A11): at every server start it
+//! skein repairs two things without being asked (DECISIONS A10, A11): at every server start it
 //! brings the fleet sandbox's box launcher and shared ceilings up to date with this build
-//! ([`crate::fleet::heal_fleet`]) and moves every repo registered by an SSH address to HTTPS
-//! ([`crate::repos::migrate_ssh_sources`], SKEIN-1671), and while it runs it restarts the Docker
-//! daemon when that dies ([`crate::dockerd`]). Each used to say it had failed only on the server's stderr, which nobody
+//! ([`crate::fleet::heal_fleet`]), and while it runs it restarts the Docker daemon when that dies
+//! ([`crate::dockerd`]). The move of SSH-registered repos to HTTPS that was a third (SKEIN-1671)
+//! went once no repo had one (SKEIN-1513). Each used to say it had failed only on the server's stderr, which nobody
 //! reads, so a repair that did not happen looked exactly like one that did. This check is where
 //! each says so instead, in one sentence of what it tried and what happened, with what clears it —
 //! and, being a check, it reaches the Inbox as a failed-check item (`queue::who_needs_you`).
@@ -69,46 +69,13 @@ pub fn record_start(addr: &str) -> Result<(), String> {
     )
 }
 
-/// What the last move to HTTPS this process ran came to: the repos it could not move, or why it
-/// stopped.
-static SSH_MOVE: Mutex<Option<Result<Vec<crate::repos::SshLeft>, String>>> = Mutex::new(None);
-
-/// Record what [`crate::repos::migrate_ssh_sources`] returned, for [`repairs_health`] to report.
-/// Called by the server beside the call, once per start.
-pub fn record_ssh_move(outcome: &Result<crate::repos::SshMove, String>) {
-    if let Ok(mut held) = SSH_MOVE.lock() {
-        *held = Some(outcome.clone().map(|done| done.left));
-    }
-}
-
 /// The check, from what this process's repairs recorded.
-///
-/// A repo the move to HTTPS could not carry is said only while `repos.json` still holds it as it
-/// was: adding it again by its https address changes its `source`, and the line goes then, not at
-/// the next restart.
 pub fn repairs_health() -> HealthCheck {
     let heal = FLEET_HEAL.lock().ok().and_then(|held| held.clone());
-    let ssh = SSH_MOVE
-        .lock()
-        .ok()
-        .and_then(|held| held.clone())
-        .map(|moved| {
-            moved.map(|left| {
-                let repos = load_repos();
-                left.into_iter()
-                    .filter(|l| repos.iter().any(|r| r.id == l.id && r.source == l.source))
-                    .collect::<Vec<_>>()
-            })
-        });
     // Only a process that ran no repair of its own reads the record: the server's own report is
     // about the repair it ran, which is the one the record says too.
     let last = heal.is_none().then(last_start);
-    repairs_from(
-        heal.as_ref(),
-        last.as_ref(),
-        ssh.as_ref(),
-        &crate::dockerd::snapshot(),
-    )
+    repairs_from(heal.as_ref(), last.as_ref(), &crate::dockerd::snapshot())
 }
 
 /// The last server start's fleet repair, as [`record_start`] wrote it: for a process that ran none
@@ -201,9 +168,8 @@ fn a_server_runs_as(pid: u32) -> Option<bool> {
 }
 
 /// The check, from the fleet repair's outcome (`None`: not run in this process), the last server
-/// start's record of it (read only when this process ran none; `Err` says why there is none), the move to
-/// HTTPS's (`None` likewise; `Ok` holds the repos it could not move that are still registered so),
-/// and the docker watchdog's snapshot (`null`: not running in this process).
+/// start's record of it (read only when this process ran none; `Err` says why there is none), and
+/// the docker watchdog's snapshot (`null`: not running in this process).
 ///
 /// Each failure is one sentence that says what skein tried and what happened, in that order,
 /// followed by what it costs; the fix says what clears it. Both can fail at once, and then both
@@ -211,7 +177,6 @@ fn a_server_runs_as(pid: u32) -> Option<bool> {
 pub(crate) fn repairs_from(
     heal: Option<&Result<(), String>>,
     last: Option<&Result<LastStart, String>>,
-    ssh: Option<&Result<Vec<crate::repos::SshLeft>, String>>,
     docker: &serde_json::Value,
 ) -> HealthCheck {
     // The repair this process ran, or else the one the last server start recorded, with when and
@@ -253,44 +218,6 @@ pub(crate) fn repairs_from(
              memory ceilings, until the server's next start repairs it"
                 .to_string(),
         ));
-    }
-    match ssh {
-        Some(Err(e)) => faults.push((
-            format!(
-                "When skein started, it tried to move the repos registered by an SSH address to \
-                 their https address, because skein speaks only HTTPS to git hosts, and that \
-                 failed: {}. A repo still on an SSH address is not fetched until it works.",
-                e.trim().trim_end_matches('.')
-            ),
-            "restart skein's server, which tries the move again as it starts".to_string(),
-            "no repo still on an SSH address is fetched, so its boxes start from whatever was \
-             last fetched and see nothing new from the host, until the move succeeds"
-                .to_string(),
-        )),
-        Some(Ok(left)) => {
-            for l in left {
-                faults.push((
-                    format!(
-                        "The repo {} is registered by an SSH address on a host that is not \
-                         GitHub ({}). skein speaks only HTTPS to git hosts, so when it started it \
-                         could not move this one, and it no longer fetches it.",
-                        l.id, l.url
-                    ),
-                    format!(
-                        "add {} again by its https:// address, pasted as the Git URL in Add a \
-                         repo; its store and boxes are kept",
-                        l.id
-                    ),
-                    format!(
-                        "{} is not fetched while it is registered this way, so its boxes work \
-                         from whatever was last fetched and nothing new from the host reaches \
-                         them",
-                        l.id
-                    ),
-                ));
-            }
-        }
-        None => {}
     }
     if let Some(e) = docker_failed {
         faults.push((
@@ -337,7 +264,6 @@ pub(crate) fn repairs_from(
                 l.said()
             ),
         }),
-        ssh.map(|_| "every repo is reached over HTTPS".to_string()),
         docker_watched.then(|| match restarts {
             0 => "the Docker daemon is watched and has not needed restarting".to_string(),
             1 => "the Docker daemon is watched, and skein has restarted it once".to_string(),
@@ -379,7 +305,7 @@ mod tests {
     #[test]
     fn a_failed_repair_says_what_it_tried_and_what_happened() {
         let heal = Err("reapplying the shared ceilings in fleet: exit 1".to_string());
-        let check = repairs_from(Some(&heal), None, None, &watched("", 0));
+        let check = repairs_from(Some(&heal), None, &watched("", 0));
         assert!(
             check.is_fault(),
             "a failed fleet repair is not a fault: {check:?}"
@@ -403,7 +329,6 @@ mod tests {
         let check = repairs_from(
             Some(&Ok(())),
             None,
-            None,
             &watched("sudo: a password is required", 2),
         );
         assert!(
@@ -422,63 +347,12 @@ mod tests {
         assert!(!check.fix.is_empty());
 
         // Both at once: both said, each with its own way out.
-        let check = repairs_from(Some(&heal), None, None, &watched("no such file", 0));
+        let check = repairs_from(Some(&heal), None, &watched("no such file", 0));
         assert!(check.detail.contains("exit 1.") && check.detail.contains("no such file."));
         assert!(
             check.fix.contains("restart skein's server")
                 && check.fix.contains("tries again by itself")
         );
-    }
-
-    /// **A repo the move to HTTPS could not carry is a fault that names it and the way out, and it
-    /// goes once the repo is added again by https** (SKEIN-1671).
-    ///
-    /// Read through [`repairs_health`] from a real `repos.json`, so the filter that clears the line
-    /// is exercised too. What would make this fail: the left repo not reaching the check (only the
-    /// server log had it), the sentence losing the repo or its address, no fix, or the line staying
-    /// after the repo's `source` changed.
-    #[test]
-    fn a_repo_left_on_ssh_is_said_until_it_is_added_again() {
-        let _g = crate::testutil::env_lock();
-        let home = crate::testutil::tempdir();
-        let mut env = crate::testutil::env_pins();
-        env.set("SKEIN_HOME", &home);
-        let ssh = "ssh://git@gitlab.example.com/acme/tools";
-        let write = |source: &str| {
-            std::fs::write(
-                home.join("repos.json"),
-                serde_json::to_string(&json!([{ "id": "tools", "source": source, "store": "s" }]))
-                    .unwrap(),
-            )
-            .unwrap();
-        };
-        write(ssh);
-        record_ssh_move(&crate::repos::migrate_ssh_sources());
-        let check = repairs_health();
-        assert!(check.is_fault(), "{check:?}");
-        assert!(
-            check
-                .detail
-                .contains("The repo tools is registered by an SSH address")
-                && check.detail.contains(ssh),
-            "{}",
-            check.detail
-        );
-        assert!(
-            check.fix.contains("pasted as the Git URL in Add a repo"),
-            "{}",
-            check.fix
-        );
-
-        write("https://gitlab.example.com/acme/tools.git");
-        let check = repairs_health();
-        assert!(
-            !check.is_fault(),
-            "still said after it was added again: {check:?}"
-        );
-        if let Ok(mut held) = SSH_MOVE.lock() {
-            *held = None;
-        }
     }
 
     /// **A repair that worked, or that nobody ran here, is not a fault.**
@@ -488,7 +362,7 @@ mod tests {
     /// reporting `satisfied` for something it never looked at.
     #[test]
     fn a_repair_that_worked_or_never_ran_here_is_not_a_fault() {
-        let check = repairs_from(Some(&Ok(())), None, None, &watched("", 3));
+        let check = repairs_from(Some(&Ok(())), None, &watched("", 3));
         assert_eq!(check.level, Level::Satisfied, "{check:?}");
         assert!(
             check.detail.contains("restarted it 3 times"),
@@ -497,7 +371,7 @@ mod tests {
         );
         assert!(check.fix.is_empty());
 
-        let check = repairs_from(None, None, None, &serde_json::Value::Null);
+        let check = repairs_from(None, None, &serde_json::Value::Null);
         assert_eq!(check.level, Level::Unknown, "{check:?}");
     }
 
@@ -645,14 +519,14 @@ mod tests {
         watch.look();
         alive.store(false, Ordering::SeqCst);
         watch.look();
-        let check = repairs_from(None, None, None, &watch.snapshot());
+        let check = repairs_from(None, None, &watch.snapshot());
         assert!(
             check.is_fault() && check.detail.contains("sudo: a password is required"),
             "{check:?}"
         );
         spawn_ok.store(true, Ordering::SeqCst);
         watch.look();
-        let check = repairs_from(None, None, None, &watch.snapshot());
+        let check = repairs_from(None, None, &watch.snapshot());
         assert!(
             !check.is_fault(),
             "a daemon brought back still reads as failed: {check:?}"

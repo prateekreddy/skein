@@ -34,6 +34,7 @@
 use crate::board::BoxView;
 use crate::fleet::{ClaudeLimits, FleetResources};
 use crate::queue::{Row, Standing};
+use crate::reconcile::Status;
 use serde::Serialize;
 use std::sync::{Mutex, OnceLock};
 
@@ -56,20 +57,23 @@ use std::sync::{Mutex, OnceLock};
 /// - one `stale /api/fleet/jobs`, from `jobs::watch_jobs`, on its own two-second tick, when a job
 ///   started, ended, moved up or was granted (never for a reading);
 /// - one `gauges` every fifth turn ([`GAUGES_EVERY`]), when the machine's figures or the Claude
-///   limits changed, which the cores in use nearly always have.
+///   limits changed, which the cores in use nearly always have;
+/// - one `reconcilers` on the same turns, when a pass ended since the last look;
+/// - one `stale /api/mailbox` every second turn ([`MAILBOX_EVERY`]), when a box wrote mail.
 ///
 /// And less often: `stale /api/machine/peers` once per look at the paired machines (ten seconds)
 /// and once per hello from a peer this machine has no address for (each on its own ten seconds);
 /// `stale /api/acts/<id>` when a box create ends and `pty-freed` when a terminal closes, each a
 /// person's doing; `stale /api/update` at most every ten minutes; `alive` only on a quiet turn,
-/// never one with a board event. So a busy minute is at most 30 + 30 + 30 + 6 + 6 + 6 + a person's
-/// few ≈ 111 events, a busy-but-ordinary one (the board every turn, the Inbox and the jobs every
-/// third, one paired machine, the gauges) about 30 + 10 + 10 + 6 + 6 = 62; eight turns of the first
-/// is 24 + 2 + 2 + 2 + 2 = 32.
+/// never one with a board event. So a busy minute is at most 30 + 30 + 30 + 6 + 6 + 6 + 6 + 15 + a
+/// person's few ≈ 132 events, a busy-but-ordinary one (the board every turn, the Inbox and the jobs
+/// every third, one paired machine, the gauges, a reconciler's pass every ten seconds, mail every
+/// twenty) about 30 + 10 + 10 + 6 + 6 + 6 + 3 = 71; eight turns of the first is
+/// 24 + 2 + 2 + 2 + 2 + 2 + 4 = 38, and forty leaves a person's two acts room.
 /// `a_busy_fleet_s_sixteen_seconds_fit_in_what_a_client_may_fall_behind` drives the emitters through
-/// that minute and holds the figure to it. The cost is memory: thirty-two held events, at most
-/// thirty-two copies of the board for a reader that is not reading.
-pub const BEHIND: usize = 32;
+/// that minute and holds the figure to it. The cost is memory: forty held events, at most forty
+/// copies of the board for a reader that is not reading.
+pub const BEHIND: usize = 40;
 
 /// Send the whole picture every this many ticks, whatever changed.
 ///
@@ -134,6 +138,9 @@ pub enum Tick {
     /// The rail's gauges, whole: the machine's figures and the Claude limits, sent when they
     /// changed and on connect ([`publish_gauges`]).
     Gauges(Gauges),
+    /// Every reconciler's last run and result, whole: what `/api/reconcilers` answers, sent when a
+    /// pass ended or a reconciler was added, and on connect ([`publish_reconcilers`]).
+    Reconcilers { reconcilers: Vec<Status> },
     /// This route's answer changed, and the stream does not carry it: ask the route again.
     ///
     /// For state the producer does not read — the jobs list, the update check — and whose loop
@@ -208,7 +215,7 @@ pub fn transition(before: &[BoxView], after: &[BoxView]) -> Tick {
 
 struct Producer {
     say: tokio::sync::broadcast::Sender<Tick>,
-    /// How many ticks have been published, for [`FULL_EVERY`].
+    /// How many ticks have been published, for [`FULL_EVERY`], counted from [`FIRST_TICK`].
     ticks: std::sync::atomic::AtomicU64,
     /// The last full picture, so a client arriving mid-stream gets one without waiting a tick and
     /// without computing its own. `None` until the first publish: an empty board sent before the
@@ -218,16 +225,25 @@ struct Producer {
     queue: Mutex<Option<Vec<Row>>>,
     /// The last gauges sent, for the same reason; `None` until the producer has read them.
     gauges: Mutex<Option<Gauges>>,
+    /// The last reconcilers sent, for the same reason; `None` until the producer has read them.
+    reconcilers: Mutex<Option<Vec<Status>>>,
+    /// Each route's last mark, for [`stale_when_moved`].
+    marks: Mutex<std::collections::HashMap<&'static str, u64>>,
 }
+
+/// What the producer's tick count reads on its first turn, before its first [`publish`].
+const FIRST_TICK: u64 = 1;
 
 fn producer() -> &'static Producer {
     static IT: OnceLock<Producer> = OnceLock::new();
     IT.get_or_init(|| Producer {
         say: tokio::sync::broadcast::channel(BEHIND).0,
-        ticks: std::sync::atomic::AtomicU64::new(1),
+        ticks: std::sync::atomic::AtomicU64::new(FIRST_TICK),
         latest: Mutex::new(None),
         queue: Mutex::new(None),
         gauges: Mutex::new(None),
+        reconcilers: Mutex::new(None),
+        marks: Mutex::new(std::collections::HashMap::new()),
     })
 }
 
@@ -284,10 +300,7 @@ fn queue_substance(rows: &[Row]) -> String {
 pub fn publish_queue(rows: Vec<Row>) -> bool {
     let producer = producer();
     let mut held = producer.queue.lock().unwrap_or_else(|e| e.into_inner());
-    if held
-        .as_deref()
-        .is_some_and(|was| queue_substance(was) == queue_substance(&rows))
-    {
+    if !queue_differs(held.as_deref(), &rows) {
         return false;
     }
     let tick = Tick::Queue {
@@ -297,6 +310,54 @@ pub fn publish_queue(rows: Vec<Row>) -> bool {
     *held = Some(rows);
     let _ = producer.say.send(tick);
     true
+}
+
+/// Whether `rows` would be sent: nothing held yet, or rows that differ in substance.
+fn queue_differs(held: Option<&[Row]>, rows: &[Row]) -> bool {
+    held.is_none_or(|was| queue_substance(was) != queue_substance(rows))
+}
+
+/// **The rest of one producer turn once the board is read, in the order a page must hear it**
+/// (SKEIN-1523): the board first, then the Inbox, and only then what can be slow, the mailbox look
+/// and the reconcilers' read. A page that has just subscribed is waiting for the picture, and
+/// nothing slow is allowed ahead of it: with the board published last, a cold producer's first turn
+/// spent the mailbox's walk of every box's files before the page heard anything, and
+/// `routes::server_serves_ui_vendor_and_guards_routes` saw no snapshot in its six seconds under
+/// coverage.
+///
+/// `mailbox` and `reconcilers` are `None` on a turn they are not due. The caller decides that
+/// before this publishes, because [`publish`] moves the count [`mailbox_due`] and
+/// [`reconcilers_due`] read: decided after, the first turn would never look at the mailbox.
+///
+/// The mailbox look is before the reconcilers, so a page that has heard this turn's reconcilers
+/// has its baseline too (`tests/ui/next-mailbox.mjs` waits on them before a box writes).
+pub async fn finish_turn<M, R>(
+    views: Vec<BoxView>,
+    rows: Option<Vec<Row>>,
+    mailbox: Option<M>,
+    reconcilers: Option<R>,
+) where
+    M: FnOnce() -> u64 + Send + 'static,
+    R: FnOnce() -> Vec<Status> + Send + 'static,
+{
+    let queue_moves = rows.as_deref().is_some_and(|rows| {
+        let held = producer().queue.lock().unwrap_or_else(|e| e.into_inner());
+        queue_differs(held.as_deref(), rows)
+    });
+    publish(views, queue_moves);
+    if let Some(rows) = rows {
+        publish_queue(rows);
+    }
+    if let Some(mark) = mailbox {
+        if let Ok(mark) = tokio::task::spawn_blocking(mark).await {
+            stale_when_moved("/api/mailbox", mark);
+        }
+    }
+    if let Some(read) = reconcilers {
+        if let Ok(view) = tokio::task::spawn_blocking(read).await {
+            publish_reconcilers(view);
+        }
+    }
 }
 
 /// What the rail draws beside the board (SKEIN-1523): the fleet sandbox's memory, disk and cores
@@ -349,6 +410,96 @@ pub fn publish_gauges(gauges: Gauges) -> bool {
     *held = Some(gauges.clone());
     let _ = producer.say.send(Tick::Gauges(gauges));
     true
+}
+
+/// Look at the boxes' mailbox every this many ticks — four seconds at [`TICK`], about the five the
+/// mailbox reader asked on before it went (SKEIN-1523). A look is a `stat` of each message file,
+/// no read; the read is the page's, and only when the look says something moved.
+pub const MAILBOX_EVERY: u64 = 2;
+
+/// Whether the producer should look at the mailbox this turn: its first turn, and every
+/// [`MAILBOX_EVERY`] after. **The first**, because the first look is the baseline the next is
+/// compared with ([`stale_when_moved`]), and one taken a turn late takes in whatever a box wrote
+/// meanwhile as already seen: found by `tests/ui/next-mailbox.mjs`, whose box wrote while a cold
+/// producer was on its first, slow turn.
+pub fn mailbox_due() -> bool {
+    mailbox_due_at(producer().ticks.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// [`mailbox_due`] on the turn whose tick count is `ticks`.
+fn mailbox_due_at(ticks: u64) -> bool {
+    ticks
+        .saturating_sub(FIRST_TICK)
+        .is_multiple_of(MAILBOX_EVERY)
+}
+
+/// Whether the producer should read the reconcilers this turn: none read yet, or the gauges'
+/// cadence ([`GAUGES_EVERY`]) came round. A reconciler passes every thirty seconds at the most
+/// often, so ten seconds is soon enough to say one ended, and one event carries all of them.
+pub fn reconcilers_due() -> bool {
+    let producer = producer();
+    let never = producer
+        .reconcilers
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_none();
+    never
+        || producer
+            .ticks
+            .load(std::sync::atomic::Ordering::Relaxed)
+            .is_multiple_of(GAUGES_EVERY)
+}
+
+/// The reconcilers as the stream compares them: without what moves while a pass runs and says
+/// nothing of how it went — its count, its start, that it is running — so a pass that starts is
+/// not news and one that ends is ([`Status::last_ended`] moves).
+fn reconcilers_substance(view: &[Status]) -> Vec<Status> {
+    view.iter()
+        .map(|s| Status {
+            runs: 0,
+            running: false,
+            last_started: None,
+            ..s.clone()
+        })
+        .collect()
+}
+
+/// Publish the reconcilers when a pass ended since they were last sent (SKEIN-1523), so the Fleet
+/// page lists each unattended job's last run and result without asking. `view` is
+/// [`crate::reconcile::Registry::view`]. Returns whether anything was sent.
+pub fn publish_reconcilers(view: Vec<Status>) -> bool {
+    let producer = producer();
+    let mut held = producer
+        .reconcilers
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if held
+        .as_deref()
+        .is_some_and(|was| reconcilers_substance(was) == reconcilers_substance(&view))
+    {
+        return false;
+    }
+    *held = Some(view.clone());
+    let _ = producer.say.send(Tick::Reconcilers { reconcilers: view });
+    true
+}
+
+/// Say `route` is stale when `mark` differs from the last one given for it, and nothing the first
+/// time: a page that opens asks the route anyway. Returns whether it was said.
+///
+/// **For state that nothing of skein's writes**, where no write site exists to call [`stale`] from:
+/// the boxes' mailbox, which each box's `mailbox.sh` writes into the store itself. `mark` is a
+/// cheap fingerprint the producer takes while a page is watching (`mailbox::mark`), so the one
+/// look replaces every open reader's own read of every message on a clock.
+pub fn stale_when_moved(route: &'static str, mark: u64) -> bool {
+    let moved = {
+        let mut marks = producer().marks.lock().unwrap_or_else(|e| e.into_inner());
+        marks.insert(route, mark).is_some_and(|was| was != mark)
+    };
+    if moved {
+        stale(route);
+    }
+    moved
 }
 
 /// Say that `route`'s answer changed, to every page watching. Off the producer's clock, like
@@ -421,8 +572,8 @@ pub fn latest() -> Vec<BoxView> {
         .unwrap_or_default()
 }
 
-/// Subscribe: what to start from — the board, the Inbox and the gauges, each once the producer has
-/// one — and the ticks after it.
+/// Subscribe: what to start from — the board, the Inbox, the gauges and the reconcilers, each once
+/// the producer has one — and the ticks after it.
 ///
 /// Taken under the board's lock, because taking them separately drops whatever changed in between
 /// — and the row that changed in that window is exactly the one somebody was waiting for. Before
@@ -433,6 +584,10 @@ pub fn subscribe() -> (Vec<Tick>, tokio::sync::broadcast::Receiver<Tick>) {
     let latest = producer.latest.lock().unwrap_or_else(|e| e.into_inner());
     let queue = producer.queue.lock().unwrap_or_else(|e| e.into_inner());
     let gauges = producer.gauges.lock().unwrap_or_else(|e| e.into_inner());
+    let reconcilers = producer
+        .reconcilers
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let rest = producer.say.subscribe();
     let mut opening = Vec::new();
     if let Some(boxes) = latest.as_ref() {
@@ -448,6 +603,11 @@ pub fn subscribe() -> (Vec<Tick>, tokio::sync::broadcast::Receiver<Tick>) {
     }
     if let Some(gauges) = gauges.as_ref() {
         opening.push(Tick::Gauges(gauges.clone()));
+    }
+    if let Some(view) = reconcilers.as_ref() {
+        opening.push(Tick::Reconcilers {
+            reconcilers: view.clone(),
+        });
     }
     (opening, rest)
 }
@@ -481,7 +641,7 @@ mod tests {
     #[test]
     fn only_what_changed_is_sent() {
         let before = vec![view("a", "live"), view("b", "waiting")];
-        let after = vec![view("a", "live"), view("b", "done")];
+        let after = vec![view("a", "live"), view("b", "ended")];
         match transition(&before, &after) {
             Tick::Changed { boxes, gone } => {
                 assert_eq!(boxes.len(), 1, "an unchanged row was re-sent");
@@ -589,6 +749,98 @@ mod tests {
         );
     }
 
+    /// **A turn's board is the first thing a page hears from it, however slow the mailbox look and
+    /// the reconcilers' read are** (SKEIN-1523). Held as a cold producer's is, with no board yet,
+    /// so the board goes as a snapshot; the two slow parts are fakes that do not return until the
+    /// test lets them, and the snapshot must arrive while they are still held. Only this turn's own
+    /// events are counted (its box, its Inbox row, its loop, the mailbox route), because tests that
+    /// send on the shared channel without [`board_lock`] can be heard in between.
+    ///
+    /// What would make it fail: [`finish_turn`] publishing the board after the mailbox look or the
+    /// reconcilers' read (no snapshot while they are held), or after the Inbox (the queue heard
+    /// first).
+    #[test]
+    fn a_turn_says_its_board_first_however_slow_the_mailbox_and_the_reconcilers_are() {
+        let _board = board_lock();
+        *producer().latest.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        let (_opening, mut rest) = subscribe();
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let (let_mailbox, mailbox_held) = std::sync::mpsc::channel::<()>();
+        let (let_loops, loops_held) = std::sync::mpsc::channel::<()>();
+        let row = crate::queue::box_row(&view("first-turn-inbox", "waiting"));
+        let turn = rt.spawn(finish_turn(
+            vec![view("first-turn", "working")],
+            Some(vec![row]),
+            Some(move || {
+                let _ = mailbox_held.recv();
+                7
+            }),
+            Some(move || {
+                let _ = loops_held.recv();
+                vec![loop_status("first-turn-loop", 1)]
+            }),
+        ));
+        let ours = |tick: &Tick| match tick {
+            Tick::Snapshot { boxes } | Tick::Changed { boxes, .. } => {
+                boxes.iter().any(|b| b.name == "first-turn")
+            }
+            Tick::Queue { waiting, .. } => waiting.iter().any(|r| r.name == "first-turn-inbox"),
+            Tick::Reconcilers { reconcilers } => {
+                reconcilers.iter().any(|r| r.name == "first-turn-loop")
+            }
+            Tick::Stale { route } => route == "/api/mailbox",
+            _ => false,
+        };
+        let first = rt.block_on(async {
+            loop {
+                match tokio::time::timeout(std::time::Duration::from_secs(5), rest.recv()).await {
+                    Ok(Ok(tick)) if ours(&tick) => return Some(tick),
+                    Ok(Ok(_)) => continue,
+                    _ => return None,
+                }
+            }
+        });
+        let _ = let_mailbox.send(());
+        let _ = let_loops.send(());
+        rt.block_on(turn).unwrap();
+        assert!(
+            matches!(&first, Some(Tick::Snapshot { boxes }) if boxes.iter().any(|b| b.name == "first-turn")),
+            "the first thing this turn said, with the mailbox look and the reconcilers' read held, \
+             was not its board's snapshot: {first:?}"
+        );
+    }
+
+    /// **The producer looks at the mailbox on its first turn, then every [`MAILBOX_EVERY`]
+    /// turns** (SKEIN-1523). The first look is the baseline ([`stale_when_moved`] is silent on it),
+    /// so a look taken a turn late counts whatever a box wrote in between as already seen, and the
+    /// page never asks for it: `tests/ui/next-mailbox.mjs` found that, with a box that wrote while
+    /// a cold producer was on its first, slow turn. The turns are counted from [`FIRST_TICK`], the
+    /// count the producer starts at.
+    ///
+    /// What would make it fail: the look gated on `ticks.is_multiple_of(MAILBOX_EVERY)`, as it
+    /// first was (the first turn, tick 1, is skipped), or a cadence other than [`MAILBOX_EVERY`].
+    #[test]
+    fn the_mailbox_is_looked_at_on_the_producer_s_first_turn_and_every_second_after() {
+        let turns: Vec<bool> = (0..3 * MAILBOX_EVERY)
+            .map(|turn| mailbox_due_at(FIRST_TICK + turn))
+            .collect();
+        let want: Vec<bool> = (0..3 * MAILBOX_EVERY)
+            .map(|turn| turn % MAILBOX_EVERY == 0)
+            .collect();
+        assert_eq!(
+            turns, want,
+            "the producer's turns from its first, and whether each looks at the mailbox"
+        );
+        assert!(
+            turns[0],
+            "the first turn takes no look, so its baseline is late"
+        );
+    }
+
     /// A fleet where nothing happens still tells the board the producer is turning.
     ///
     /// The board had no way to tell a calm fleet from a dead server: `lastTickAt` advanced only on
@@ -691,13 +943,13 @@ mod tests {
     /// The minute in [`BEHIND`]'s comment, driven through the real emitters: forty boxes, one of
     /// which says something new every turn; an Inbox row that changes every turn; the jobs list
     /// moving every turn; a look at the paired machines every fifth turn and a hello from one with
-    /// no address every fifth, offset; the gauges changing at every reading; and two box creates
-    /// ending. Every eight turns of that must
+    /// no address every fifth, offset; the gauges changing at every reading, a reconciler's pass
+    /// ending at every look and mail at every look; and two box creates ending. Every eight turns of that must
     /// fit, or a reader that paused for sixteen seconds is told it fell behind on an ordinary
     /// afternoon. Only this test's events are counted, by their box and route names, since the
     /// channel is the process's and the tests beside this one publish on it too.
     ///
-    /// Made to fail by: `BEHIND` back at 8 (the busiest window is thirty-two); `publish` sending a
+    /// Made to fail by: `BEHIND` back at 32 (the busiest window is thirty-eight); `publish` sending a
     /// whole snapshot per box rather than one change for all of them (forty a turn).
     #[test]
     fn a_busy_fleet_s_sixteen_seconds_fit_in_what_a_client_may_fall_behind() {
@@ -710,6 +962,7 @@ mod tests {
             Tick::Queue { waiting, .. } => waiting.iter().any(|r| r.name.starts_with("busy-")),
             Tick::Stale { route } => {
                 route == "/api/fleet/jobs"
+                    || route == "/api/busy-mailbox"
                     || route == "/api/machine/peers"
                     || route.starts_with("/api/acts/create-busy-")
             }
@@ -717,6 +970,7 @@ mod tests {
                 .limits
                 .as_ref()
                 .is_some_and(|l| l.from_box == "busy-gauges"),
+            Tick::Reconcilers { reconcilers } => reconcilers.iter().any(|r| r.name == "busy-loop"),
             _ => false,
         };
         let mut board: Vec<BoxView> = (0..40)
@@ -740,6 +994,10 @@ mod tests {
             }
             if turn % GAUGES_EVERY as usize == 0 {
                 publish_gauges(gauges_reading("busy-gauges", turn as i64));
+                publish_reconcilers(vec![loop_status("busy-loop", turn)]);
+            }
+            if turn % MAILBOX_EVERY as usize == 0 {
+                stale_when_moved("/api/busy-mailbox", turn as u64);
             }
             let mut heard = 0;
             loop {
@@ -818,6 +1076,106 @@ mod tests {
             opening.contains(&Tick::Gauges(moved)),
             "a page that opens is handed the gauges last sent: {opening:?}"
         );
+    }
+
+    /// A reconciler whose last pass ended at `turn`.
+    fn loop_status(name: &'static str, turn: usize) -> Status {
+        Status {
+            name,
+            keeps: "a test's loop",
+            every_secs: 30,
+            runs: turn as u64 + 1,
+            last_started: Some(format!("start {turn}")),
+            last_ended: Some(format!("end {turn}")),
+            last: Some("ok"),
+            ..Default::default()
+        }
+    }
+
+    /// **Each unattended job's last run reaches the Fleet page when a pass ends, and a page that
+    /// opens is handed them** (SKEIN-1523), so the page lists them without asking
+    /// `/api/reconcilers`; a pass that has only started is not news.
+    ///
+    /// Made to fail by: `publish_reconcilers` returning before it sends (none heard); comparing
+    /// the whole status, so a pass starting is sent (three heard); comparing nothing, so a look
+    /// that found nothing new is sent (three heard); `subscribe` leaving them out of the opening.
+    #[test]
+    fn a_reconciler_s_ended_pass_is_sent_and_one_only_started_is_not() {
+        let _board = board_lock();
+        let (_opening, mut rest) = subscribe();
+        let ours = |rest: &mut tokio::sync::broadcast::Receiver<Tick>| {
+            let mut heard = Vec::new();
+            loop {
+                match rest.try_recv() {
+                    Ok(Tick::Reconcilers { reconcilers })
+                        if reconcilers.iter().any(|r| r.name == "stream-loop") =>
+                    {
+                        heard.push(reconcilers)
+                    }
+                    Ok(_) | Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => continue,
+                    Err(_) => return heard,
+                }
+            }
+        };
+        let ended = loop_status("stream-loop", 1);
+        publish_reconcilers(vec![ended.clone()]);
+        // The next pass starts: counted, stamped and running, and nothing of how it went is new.
+        let started = Status {
+            runs: 3,
+            running: true,
+            last_started: Some("start 2".into()),
+            ..ended.clone()
+        };
+        publish_reconcilers(vec![started.clone()]);
+        publish_reconcilers(vec![started]);
+        let failed = Status {
+            last_ended: Some("end 2".into()),
+            last: Some("failed"),
+            error: Some("the fleet did not answer".into()),
+            failures: 1,
+            ..ended.clone()
+        };
+        publish_reconcilers(vec![failed.clone()]);
+        let heard = ours(&mut rest);
+        assert_eq!(
+            heard,
+            vec![vec![ended], vec![failed.clone()]],
+            "a pass that ended is sent, and one that only started is not"
+        );
+        let (opening, _later) = subscribe();
+        assert!(
+            opening.contains(&Tick::Reconcilers {
+                reconcilers: vec![failed]
+            }),
+            "a page that opens is handed the reconcilers last sent: {opening:?}"
+        );
+    }
+
+    /// **A route nothing of skein's writes is named on the stream when its mark moves, and only
+    /// then** (SKEIN-1523): the mailbox reader's five-second read is gone, so this is how an open
+    /// reader learns a box wrote. Made to fail by: the first mark said (a page that just opened is
+    /// told to read again what it is reading); a mark compared with nothing (every look said); a
+    /// moved mark not said.
+    #[test]
+    fn a_route_is_named_when_its_mark_moves_and_not_the_first_time_or_when_it_did_not() {
+        let (_opening, mut rest) = subscribe();
+        let route = "/api/test-marked";
+        let said = [
+            stale_when_moved(route, 7),
+            stale_when_moved(route, 7),
+            stale_when_moved(route, 8),
+            stale_when_moved(route, 8),
+        ];
+        let mut heard = 0;
+        loop {
+            match rest.try_recv() {
+                Ok(Tick::Stale { route: r }) if r == route => heard += 1,
+                Ok(_) | Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => continue,
+                Err(_) => break,
+            }
+        }
+        assert_eq!(said, [false, false, true, false]);
+        assert_eq!(heard, 1, "the one move is named once");
     }
 
     /// A field added to `BoxView` is noticed without anyone remembering to compare it.

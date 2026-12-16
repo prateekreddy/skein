@@ -45,6 +45,8 @@ function wallUnauthorised() {
     + ` whole of the access.</div>`
     + `</div>`;
   document.body.append(el);
+  // poll-check: a page with no token has no event stream to be told on; asking is how it learns
+  // the token arrived.
   NOAUTH.timer = setInterval(askAgain, 2000);
   window.addEventListener("focus", askAgain);
   document.addEventListener("visibilitychange", () => { if (!document.hidden) askAgain(); });

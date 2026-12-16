@@ -102,14 +102,12 @@ function makeFixture() {
   // The stand-in for sbx, so nothing the page asks reaches whatever `sbx` this machine has.
   const bin = path.join(root, "bin");
   fs.mkdirSync(bin);
-  const sbx = path.join(bin, "sbx");
-  writeExecutable(sbx, "#!/usr/bin/env bash\ncase \"$1\" in\n  ls) echo '[]'; exit 0 ;;\nesac\nexit 0\n");
   // A `gh` with no login, so this machine's own cannot answer for a token.
   writeExecutable(path.join(bin, "gh"), "#!/bin/sh\nexit 1\n");
   // A `git` that refuses to clone and writes down that it was asked (SKEIN-1855); the `clones` check
   // at the end says none was.
   const clones = refuseClones(bin, root);
-  return { root, home, bin, sbx, clones };
+  return { root, home, bin, clones };
 }
 
 const { check, report } = ledger();
@@ -123,7 +121,6 @@ const { log } = await startServer({
   env: {
     SKEIN_HOME: fx.home,
     SKEIN_FLEET_ROOT: path.join(fx.root, "fleet"),
-    SKEIN_LS_CMD: `${fx.sbx} ls --json`,
     PATH: `${fx.bin}:${process.env.PATH}`,
     GH_TOKEN: "",
     // Nowhere: nothing in this suite may ask GitHub anything.
@@ -490,12 +487,13 @@ await check("with no popup open, \"/\" focuses the rail filter", async () => {
 });
 
 // Closing goes through the popup's own close, not a bare hide: the mailbox's close is the one with
-// a visible side, the poll it stops. Fails if the backdrop click hides it without `closeMailboxReader`.
-await check("a click outside the mailbox closes it the way its × does, stopping its poll", async () => {
+// a visible side, the reader no longer open, so the event stream's `stale /api/mailbox` reads
+// nothing for it (SKEIN-1523). Fails if the backdrop click hides it without `closeMailboxReader`.
+await check("a click outside the mailbox closes it the way its × does, so nothing reads it after", async () => {
   await openPopup("mailbox", () => openMailboxReader());
   await page.mouse.click(BACKDROP.x, BACKDROP.y);
-  const poll = await page.evaluate(() => mbPoll);
-  if (poll !== null) throw new Error(`the poll is still ${poll}`);
+  const open = await page.evaluate(() => MB.open);
+  if (open !== false) throw new Error(`the reader still says it is open: ${open}`);
 });
 
 // The exception. Fails if the sign-in is given a backdrop close like the others.

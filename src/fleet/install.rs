@@ -1187,6 +1187,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let locked = scratch.join("locked");
         std::fs::create_dir_all(&locked).unwrap();
+        // state-paths: a fleet root under a directory nobody may write
         let root = locked.join("boxes");
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
         assert_eq!(
@@ -1849,8 +1850,10 @@ mod tests {
             "fleet_kit_spec no longer writes the fleet root at all, so the swap below is vacuous"
         );
         let from_skein = rendered.replace(&root, crate::util::DEFAULT_FLEET_ROOT);
-        let from_bootstrap = std::fs::read_to_string(installed.volume.join("fleet-kit/spec.yaml"))
-            .expect("the install wrote no fleet kit, so a first install has none");
+        let from_bootstrap = std::fs::read_to_string(
+            crate::state::home::fleet_kit(&installed.volume).join("spec.yaml"),
+        )
+        .expect("the install wrote no fleet kit, so a first install has none");
         assert_eq!(
             from_bootstrap, from_skein,
             "the installer and skein write different fleet kits, so one of them is installing a \

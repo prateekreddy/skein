@@ -46,7 +46,7 @@ pub struct SyncConnection {
 }
 
 pub(crate) fn connections_json() -> PathBuf {
-    skein_home().join("connections.json")
+    crate::state::home::connections(&crate::config::skein_home())
 }
 
 /// A connection's personal token, in its own 0600 file rather than `connections.json`.
@@ -406,12 +406,7 @@ fn inherited_connection(name: &str) -> Option<SyncConnection> {
 /// a connection the box no longer uses could never be revoked: destroy sent its DELETE to the new
 /// gateway, and a box set to "not tracked" kept a token that still claimed work.
 fn box_minted_path(name: &str) -> Option<PathBuf> {
-    valid_name(name).then(|| {
-        skein_home()
-            .join("boxes")
-            .join(name)
-            .join("tracking-minted")
-    })
+    valid_name(name).then(|| crate::state::boxes::tracking_minted(&skein_home(), name))
 }
 
 /// The id of the connection that minted the token this box holds, when skein minted one.
@@ -438,7 +433,7 @@ fn forget_minted(name: &str) {
 /// Every box holding a token minted at `connection`, by name and sorted — what a connection must
 /// not be forgotten under, because its Plane token is the only thing that can revoke theirs.
 pub fn boxes_holding_tokens_from(connection: &str) -> Vec<String> {
-    let Ok(entries) = fs::read_dir(skein_home().join("boxes")) else {
+    let Ok(entries) = fs::read_dir(crate::state::boxes::root(&skein_home())) else {
         return Vec::new();
     };
     let mut names: Vec<String> = entries
@@ -481,7 +476,7 @@ pub fn forget_connection_token(id: &str) -> Result<Option<String>, String> {
 /// not under `boxes/<name>/`, so a box destroyed meanwhile does not take its pending revocation
 /// with it.
 fn pending_revocations_path() -> PathBuf {
-    skein_home().join("tracking-revocations")
+    crate::state::home::tracking_revocations(&crate::config::skein_home())
 }
 
 /// Every revocation still waiting, as `(box, connection)`, in the order they were queued.
@@ -638,7 +633,7 @@ pub struct TokensRetired {
 /// ([`retire_minted`]) and named in a warning. `Err` only when one could not even be queued.
 pub fn retire_tokens_for_repo_change(repo: &str, after: &str) -> Result<TokensRetired, String> {
     let after = after.trim();
-    let mut boxes: Vec<(String, String)> = fs::read_dir(skein_home().join("boxes"))
+    let mut boxes: Vec<(String, String)> = fs::read_dir(crate::state::boxes::root(&skein_home()))
         .map(|entries| {
             entries
                 .flatten()
@@ -698,10 +693,7 @@ pub fn retire_tokens_for_repo_change(repo: &str, after: &str) -> Result<TokensRe
 /// It cannot be an "is this a real box" check instead: the choice is recorded *before* the box is
 /// launched, so at write time there is nothing to look up.
 fn box_tracking_path(name: &Name) -> PathBuf {
-    skein_home()
-        .join("boxes")
-        .join(name.as_str())
-        .join("tracking")
+    crate::state::boxes::tracking(&skein_home(), name.as_str())
 }
 
 /// The box's own choice: `Some(id)` to claim through that connection, `Some("")` to claim through
@@ -1385,9 +1377,9 @@ mod tests {
         // Bound after `dir`, and from `Drop` rather than the last line: the `remove_var` that
         // used to sit at the end of this test was unwound past whenever an assertion above it
         // failed — which is the case its own comment described as recreating the tree as a leak
-        // nobody owns. `$SKEIN_LS_CMD` was never put back at all.
+        // nobody owns.
         let mut env = env_pins();
-        env.set("SKEIN_HOME", &dir).set("SKEIN_LS_CMD", "false");
+        env.set("SKEIN_HOME", &dir);
         upsert_connection(
             Some("team"),
             "team",
@@ -1479,7 +1471,6 @@ mod tests {
         let dir = tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &dir);
-        env.set("SKEIN_LS_CMD", "false");
         upsert_connection(
             Some("shared"),
             "shared",
@@ -1540,7 +1531,6 @@ mod tests {
         let dir = tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &dir);
-        env.set("SKEIN_LS_CMD", "false");
         assert!(
             connection_for_box("stray-main").is_none(),
             "none configured"
@@ -1581,7 +1571,7 @@ mod tests {
         env.set("SKEIN_HOME", &dir);
         assert!(load_connections().is_empty());
         assert!(
-            !dir.join("connections.json").exists(),
+            !crate::state::home::connections(&dir).exists(),
             "reading no connections invents no file"
         );
     }
@@ -1594,7 +1584,6 @@ mod tests {
         let dir = tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &dir);
-        env.set("SKEIN_LS_CMD", "false");
         upsert_connection(
             Some("shared"),
             "shared",
@@ -1681,7 +1670,6 @@ mod tests {
         let dir = tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &dir);
-        env.set("SKEIN_LS_CMD", "false");
         assert!(!sync_status().ready, "nothing configured ⇒ not ready");
 
         upsert_connection(Some("shared"), "shared", "https://plane.example.com", None).unwrap();
@@ -1696,7 +1684,7 @@ mod tests {
         );
 
         // Not in connections.json — the object the settings screen GETs.
-        let listed = fs::read_to_string(dir.join("connections.json")).unwrap();
+        let listed = fs::read_to_string(crate::state::home::connections(&dir)).unwrap();
         assert!(
             !listed.contains("skein-test-plane-secret"),
             "the token must never be written where the settings form can read it: {listed}"
@@ -1958,7 +1946,6 @@ mod tests {
         let dir = tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &dir);
-        env.set("SKEIN_LS_CMD", "false");
         // Nothing configured: the error has to name which half is missing, because "not configured"
         // sends someone to re-check the field they already filled in.
         let e = sync_provision_box(&crate::util::Name::new("web-main").unwrap()).unwrap_err();
@@ -2045,7 +2032,6 @@ mod tests {
         let dir = tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &dir);
-        env.set("SKEIN_LS_CMD", "false");
         // Not configured at all ⇒ a silent no-op, so a destroy stays quiet for anyone not tracking.
         assert!(sync_revoke_token("web-main").is_ok(), "nothing to revoke");
         upsert_connection(Some("shared"), "shared", "https://plane.example.com", None).unwrap();
@@ -3666,7 +3652,9 @@ exit 0
         set_box_tracking(&crate::util::Name::new("web-main").unwrap(), Some("solo"))
             .expect("an ordinary name records a choice");
         assert!(
-            dir.join("boxes/web-main/tracking").exists(),
+            crate::state::boxes::of_box(&dir, "web-main")
+                .join("tracking")
+                .exists(),
             "the ordinary write left no file, which would make every refusal below vacuous"
         );
         assert_eq!(
@@ -3909,7 +3897,6 @@ exit 0
         let dir = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &dir);
-        env.set("SKEIN_LS_CMD", "false");
         let (a_port, at_a) = one_revocation();
         upsert_connection(
             Some("a"),

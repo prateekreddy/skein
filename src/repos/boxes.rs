@@ -172,24 +172,11 @@ pub fn branch_of(name: &str) -> Option<String> {
     git_branch_for(&lookup_dir(name)?)
 }
 
-/// Runtime configured for a box. Prefer sbx's live record, then the per-box launch spec (which
-/// records the New-box pick), then the fleet's default ([`crate::runtime::fleet_default_runtime`]).
+/// Runtime configured for a box: the per-box launch spec (which records the New-box pick), then
+/// the fleet's default ([`crate::runtime::fleet_default_runtime`]).
 pub fn agent_for_box(name: &str) -> String {
-    // Not for a box in the fleet. Migration leaves the old sandbox stopped but still listed under
-    // the box's name, so `sbx ls` answers with a record from before the move — which would outrank
-    // the launch spec written since. A placed box's spec is the live answer.
-    if crate::place::shared_record(name).is_none() {
-        if let Some(agent) = fleet_boxes()
-            .and_then(|boxes| boxes.into_iter().find(|b| b.name == name))
-            .map(|b| b.agent)
-            .filter(|a| valid_runtime(a))
-        {
-            return agent;
-        }
-    }
-    // Filtered like the live record above: a spec can name a runtime this build no longer has (a
-    // box created as Codex, SKEIN-1511). Such a box still starts, on the fleet's default, and its
-    // spec is left as written.
+    // Filtered: a spec can name a runtime this build no longer has (a box created as Codex,
+    // SKEIN-1511). Such a box still starts, on the fleet's default, and its spec is left as written.
     launch_spec_agent(name)
         .filter(|a| valid_runtime(a))
         .unwrap_or_else(crate::runtime::fleet_default_runtime)
@@ -342,15 +329,13 @@ mod tests {
         let home = tempdir();
         let fleet = tempdir();
         let mut env = env_pins();
-        // Both pinned before anything resolves a path (SKEIN-1213), and no `sbx ls` override, so
-        // the live-record branch reads nothing and the repo record is what answers.
+        // Both pinned before anything resolves a path (SKEIN-1213).
         env.set("SKEIN_HOME", &home);
         env.set("SKEIN_FLEET_ROOT", &fleet);
-        env.unset("SKEIN_LS_CMD");
         let store = home.join("st").join(".claude");
         fs::create_dir_all(&store).unwrap();
         fs::write(
-            home.join("repos.json"),
+            crate::state::home::repos(&home),
             serde_json::json!([{
                 "id": "thing",
                 "source": "https://example.com/thing.git",
@@ -392,11 +377,9 @@ mod tests {
         let home = tempdir();
         let fleet = tempdir();
         let mut env = env_pins();
-        // Both pinned before anything resolves a path (SKEIN-1213), and no `sbx ls` override, so
-        // the live-record branch reads nothing and the launch spec is what answers.
+        // Both pinned before anything resolves a path (SKEIN-1213).
         env.set("SKEIN_HOME", &home);
         env.set("SKEIN_FLEET_ROOT", &fleet);
-        env.unset("SKEIN_LS_CMD");
         let store = home.join("st").join(".claude");
         fs::create_dir_all(&store).unwrap();
         save_repos(&[Repo {
@@ -442,7 +425,6 @@ mod tests {
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
         env.set("SKEIN_FLEET_ROOT", &fleet);
-        env.unset("SKEIN_LS_CMD");
         let web = repo_with_store("web", &home);
         save_repos(std::slice::from_ref(&web)).unwrap();
         let store = PathBuf::from(&web.store);

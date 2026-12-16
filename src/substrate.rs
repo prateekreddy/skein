@@ -29,8 +29,8 @@
 //! on ([`decide`]), so a box that rewrites its file after skein read it changes nothing.
 //!
 //! **The same ask from several boxes is one card** ([`merged_cards`]), naming every box that asked,
-//! and one press answers each of them. That merge used to be the shim's, reading every other box's
-//! drop-box, which is the read the outbox takes away. A box takes a waiting request back with a
+//! and one press answers each of them. The merge is the host's, because no box can read another
+//! box's outbox. A box takes a waiting request back with a
 //! `withdraw` envelope, or replaces it with one that names it in `supersedes`; one the owner already
 //! answered cannot be taken back, and the withdrawal is refused saying so ([`judge`]).
 //!
@@ -149,16 +149,14 @@ fn package_is_nameable(kind: &str, p: &str) -> bool {
 
 /// Every request id skein is willing to act on.
 ///
-/// An id is two things and used to be checked as neither. It is a **filename in the outbox** —
-/// `<box>/<id>.json`, inside the sandbox — and a **filename on the host**, which [`decision_path`]
-/// files under `$SKEIN_HOME`. It used to be a shell word too, in the courtesy scripts that wrote a
-/// decision back into the box's file, which slice 7 of `docs/designs/one-outbox.md` removed. The
+/// An id is two things. It is a **filename in the outbox** — `<box>/<id>.json`, inside the
+/// sandbox — and a **filename on the host**, which [`decision_path`] files under `$SKEIN_HOME`. The
 /// box name beside it is a directory in both places, and is checked at [`Request::problem`] by
-/// [`crate::util::valid_name`], which is what [`crate::gitgate`] already asked of it.
+/// [`crate::util::valid_name`], as [`crate::gitgate`] checks it.
 ///
-/// The old check — not empty, no slash, no `..` — is a path check, and it left `;`, `$`, a
-/// backtick, a pipe, an ampersand, a space and a newline all legal in the one field on a request
-/// that a box writes and nothing else constrains.
+/// A path check alone (not empty, no slash, no `..`) is not enough: it leaves `;`, `$`, a backtick,
+/// a pipe, an ampersand, a space and a newline legal in the one field on a request that a box
+/// writes and nothing else constrains.
 ///
 /// A whitelist of shapes, like [`package_is_nameable`] above it and for the same stated reason: a
 /// blacklist is a list of the attacks somebody thought of. Every id this fleet files is
@@ -246,7 +244,7 @@ pub(crate) fn box_requests_dir(box_name: &str) -> String {
 /// had already said yes to, and every box would start asking again. The queue stays in the sandbox
 /// because boxes must be able to write it; the record does not, because only the host reads it.
 fn manifest_path() -> std::path::PathBuf {
-    crate::config::skein_home().join("substrate.json")
+    crate::state::home::substrate(&crate::config::skein_home())
 }
 
 // ───────────────────────────── the outbox ─────────────────────────────
@@ -512,12 +510,10 @@ pub fn merged_cards(all: Vec<Request>) -> Vec<Request> {
 
 /// A request the host has not answered, as it is allowed to describe itself (SKEIN-931).
 ///
-/// **The fallback used to be the box's own request, unchanged**, and that made `state` the one
-/// field on a request that skein believed. It is written inside the sandbox like every other one:
-/// a box that put `"state": "approved"` in its own file was shown as approved, and `subqCard`
-/// draws its buttons from `state === "pending"` — so the row said *"installing… apt can take a few
-/// minutes"* with nothing to press, for an install that would never run, forever. A silent veto
-/// over the fleet owner's own screen.
+/// **`state` is never the box's word.** The box writes its request inside the sandbox, so a box
+/// could put `"state": "approved"` in it; shown as it is, the row would read as an install under
+/// way with nothing to press, for an install that never runs, which is a veto over the owner's
+/// screen.
 ///
 /// So the three fields a *decision* writes are taken back here. What survives is the question —
 /// who asked, for what — because the ask is the part only the box can know, and a request whose
@@ -633,7 +629,7 @@ pub fn file_old_decisions() -> Vec<String> {
 /// The generic form is [`crate::util::read_json_or_why`], and the distinction it keeps is the one
 /// [`decide`]'s guard turns on: `Ok(None)` is an id nobody has answered, `Ok(Some(_))` is the
 /// answer, and `Err` is a decision file that is *there* and will not parse — the zero-length file a
-/// crash between [`crate::util::write_atomic`]'s write and its rename used to leave, or a hand
+/// crash between [`crate::util::write_atomic`]'s write and its rename can leave, or a hand
 /// edit. A guard that reads the third as the first has no way to know it is looking at a request
 /// that was already answered.
 ///
@@ -1044,13 +1040,8 @@ impl From<String> for NotRun {
 /// still expire under a slow install that was alive. What an flock does not give is a record of
 /// who holds it and since when; nothing reads that today.
 fn install_lease_path(box_name: &str, id: &str) -> Option<std::path::PathBuf> {
-    (crate::util::valid_name(box_name) && id_is_nameable(id)).then(|| {
-        crate::config::skein_home()
-            .join("locks")
-            .join("install")
-            .join(box_name)
-            .join(format!("{id}.lock"))
-    })
+    (crate::util::valid_name(box_name) && id_is_nameable(id))
+        .then(|| crate::state::home::install_lease(&crate::config::skein_home(), box_name, id))
 }
 
 /// `f` under the request's install lease, or `Ok(None)` without running it when the lease is held.
@@ -1358,7 +1349,7 @@ mod tests {
     /// Every message file in each box's owner inbox under `home`, as `(box, message)`.
     fn inbox_messages(home: &std::path::Path) -> Vec<(String, serde_json::Value)> {
         let mut out: Vec<(String, String, serde_json::Value)> = Vec::new();
-        let Ok(boxes) = std::fs::read_dir(home.join("boxes")) else {
+        let Ok(boxes) = std::fs::read_dir(crate::state::boxes::root(home)) else {
             return Vec::new();
         };
         for b in boxes.flatten() {
@@ -1408,11 +1399,11 @@ mod tests {
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
         env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
-        std::fs::create_dir_all(home.join("boxes/other-box/inbox")).unwrap();
+        std::fs::create_dir_all(crate::state::boxes::inbox(&home, "other-box")).unwrap();
         // The sandbox this skein stands in, so the crossing needs no hop and the seam's stand-in is
         // what runs.
         std::fs::write(
-            home.join("config.json"),
+            crate::state::home::config(&home),
             r#"{"fleet_sandbox":"skein-fleet"}"#,
         )
         .unwrap();
@@ -1490,7 +1481,7 @@ mod tests {
         env.set("SKEIN_HOME", &home);
         env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
         std::fs::write(
-            home.join("config.json"),
+            crate::state::home::config(&home),
             r#"{"fleet_sandbox":"skein-fleet"}"#,
         )
         .unwrap();
@@ -1862,7 +1853,7 @@ mod tests {
         env.set("SKEIN_HOME", &home);
         env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
         std::fs::write(
-            home.join("config.json"),
+            crate::state::home::config(&home),
             r#"{"fleet_sandbox":"skein-fleet"}"#,
         )
         .unwrap();
@@ -1954,8 +1945,8 @@ mod tests {
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
         env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
-        std::fs::create_dir_all(home.join("boxes/other-box/inbox")).unwrap();
-        std::fs::create_dir_all(home.join("boxes/web-main/inbox")).unwrap();
+        std::fs::create_dir_all(crate::state::boxes::inbox(&home, "other-box")).unwrap();
+        std::fs::create_dir_all(crate::state::boxes::inbox(&home, "web-main")).unwrap();
 
         for (id, approve, word) in [
             ("20260924-100000-1", true, "granted"),
@@ -2237,7 +2228,7 @@ mod tests {
     /// than lost, because it looks answered.
     ///
     /// **What would make this fail**: [`decided_over`] falling back to the box's own request
-    /// unchanged — `decision(…).unwrap_or(asked)`, which is what it used to be. Then `state` comes
+    /// unchanged, `decision(…).unwrap_or(asked)`. Then `state` comes
     /// back `approved`, the button is not drawn, and `decided` and `log` carry whatever the box
     /// made up.
     #[test]
@@ -2384,10 +2375,10 @@ mod tests {
 
     /// **A decision skein cannot read is not the same answer as no decision** (SKEIN-418).
     ///
-    /// "A decision is made once" was a guard over a read that answered `None` to both, so a
-    /// decision file that was present and unparseable — the zero-length file a crash between
-    /// `write_atomic`'s write and its rename used to leave behind — let the same request be
-    /// answered a second time. What is on the other end of that second yes is an `apt`/`npm`
+    /// "A decision is made once" guards a read that must tell the two apart: read as `None`, a
+    /// decision file that is present and unparseable (the zero-length file a crash between
+    /// `write_atomic`'s write and its rename can leave behind) lets the same request be answered
+    /// a second time. What is on the other end of that second yes is an `apt`/`npm`
     /// install running as root in every box in the fleet, and the write that follows replaces the
     /// record of the decision that was actually made. So the first decision here is a **denial**:
     /// what the guard is protecting is not "do not install twice" but "the answer that was given
@@ -2466,7 +2457,7 @@ mod tests {
 
     /// A slash is a path, except in the one place npm makes it a scope.
     ///
-    /// The filter used to admit `/` for every kind, which is not a near miss: `apt-get install
+    /// Admitting `/` for every kind is not a near miss: `apt-get install
     /// ./x.deb` installs a file out of the box's own tree and `npm install -g /path` runs that
     /// path's lifecycle scripts — both as root, for the whole fleet, and then written into the
     /// manifest and replayed at every launch. Neither is an exploit of a bug; both are apt and npm
@@ -2617,11 +2608,11 @@ mod tests {
         );
     }
 
-    /// An id is a filename and a shell word, so it is checked as both.
+    /// An id is a filename in the outbox and on the host, so it is checked as a plain name.
     ///
-    /// It used to be checked as neither, quite: "not empty, no slash, no `..`" is a path check, and
-    /// it leaves `;`, `$`, a backtick, a pipe, a space and a newline legal in a value that reaches
-    /// `sh -c` in the sandbox and names a file in `$SKEIN_HOME` on the host.
+    /// "Not empty, no slash, no `..`" is only a path check: it leaves `;`, `$`, a backtick, a pipe,
+    /// a space and a newline legal in a value the box chooses and that names a file in
+    /// `$SKEIN_HOME` on the host.
     #[test]
     fn an_id_that_is_not_a_plain_name_is_refused() {
         let ok = req("apt", &["tmux"]);
@@ -2695,11 +2686,11 @@ mod tests {
 
     /// **One approval is not how a fleet forgets the packages it already approved** (SKEIN-359).
     ///
-    /// `record` merges one request into the whole manifest and writes it back. Read through
-    /// `update_json`, whose read used to answer `Manifest::default()` for a file it could not
-    /// parse, approving one `apt install` replaced every package the fleet's owner had ever said
-    /// yes to with that one — and nothing asks again, so the loss shows up as a rebuilt box coming
-    /// back without half its tools, weeks later.
+    /// `record` merges one request into the whole manifest and writes it back. A read that answers
+    /// `Manifest::default()` for a file it cannot parse would make approving one `apt install`
+    /// replace every package the fleet's owner ever said yes to with that one, and nothing asks
+    /// again, so the loss would show up as a rebuilt box coming back without half its tools, weeks
+    /// later.
     ///
     /// The read on the launch path stays soft on purpose and is asserted here too: the argument for
     /// `manifest()` answering empty is that it costs a reinstall, and that argument never reached

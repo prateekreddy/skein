@@ -40,10 +40,9 @@ impl Fleet {
     /// baked into argument 1, and **no `SKEIN_BOX` in the environment at all**.
     ///
     /// It is removed rather than left alone, because this test process is itself running inside a
-    /// box and would otherwise hand the launcher that box's name. It is not *set* either, which is
-    /// what it used to do: setting it to the same name that was passed made every assertion below
-    /// blind to which of the two the launcher read, and the one property they claimed to pin — that
-    /// a box cannot file under another box's name — was the property that made the difference.
+    /// box and would otherwise hand the launcher that box's name. It is not *set* either: set to
+    /// the same name that was passed, it would make every assertion below blind to which of the two
+    /// the launcher read, and that is what decides whether a box can file under another box's name.
     fn ask(&self, box_name: &str, argv: &[&str]) -> (i32, String) {
         self.ask_as(box_name, None, argv)
     }
@@ -75,7 +74,7 @@ impl Fleet {
         self.root.join(".skein/outbox")
     }
 
-    /// The old package drop-boxes, which nothing files into any more (SKEIN-1517). Made writable
+    /// The old package drop-boxes, which nothing files into (SKEIN-1517). Made writable
     /// by the tests that prove nothing falls back to them.
     fn queue(&self) -> PathBuf {
         self.root.join(".skein/substrate/requests")
@@ -212,10 +211,10 @@ fn the_install_an_agent_typed_becomes_a_request() {
 /// **A request is filed in its own box's outbox, and that is what says whose it is.**
 ///
 /// docs/decisions/the-approving-side-keeps-the-bytes.md §8.4 puts three steps in order — bind the artifact, make the request path per box,
-/// *then* unmask the queue — and the middle one was skipped. One shared read-write directory meant
-/// every box could delete, rewrite or flip the state of every other box's pending request, and
-/// could file one in a neighbour's name. Nothing is written into the old drop-box of a box that
-/// has an outbox (SKEIN-1517, slice 7).
+/// *then* unmask the queue. With one shared read-write directory every box could delete, rewrite or
+/// flip the state of every other box's pending request, and could file one in a neighbour's name;
+/// per box, the directory is who asked. Nothing is written into the old drop-box of a box that has
+/// an outbox (SKEIN-1517, slice 7).
 #[test]
 fn a_request_is_filed_in_its_own_boxs_drop_box() {
     if !have("jq") {
@@ -296,12 +295,11 @@ fn a_box_cannot_file_a_request_in_another_boxs_name() {
     }
 }
 
-/// The environment does not decide which box filed a request, and it used to.
+/// The environment does not decide which box filed a request.
 ///
-/// `request_package` preferred `$SKEIN_BOX` and said in a comment that it "cannot be argued with".
-/// It is an environment variable of a process the box owns. The launcher's own argument is the
-/// better hint of the two — the sudo shim bakes it in at generation time, outside the namespace —
-/// so that is what is read, and the directory is what decides.
+/// `$SKEIN_BOX` is an environment variable of a process the box owns. The launcher's own argument
+/// is the better hint of the two, since the sudo shim bakes it in at generation time outside the
+/// namespace, so that is what is read, and the directory is what decides.
 #[test]
 fn the_environment_does_not_decide_which_box_filed_a_request() {
     if !have("jq") {
@@ -347,8 +345,8 @@ fn a_box_name_that_is_not_a_name_never_becomes_a_directory() {
 
 /// **Asking twice for the same thing from one box is one request; the same ask from another box
 /// is that box's own.** An agent that retries in a loop must not turn one decision into a hundred,
-/// and the arguments the other way round are the same ask. Another box's ask is no longer read at
-/// all (SKEIN-1517, slice 7): the host draws the two as one card (`substrate::merged_cards`).
+/// and the arguments the other way round are the same ask. Another box's ask is not read at all
+/// (SKEIN-1517, slice 7): the host draws the two as one card (`substrate::merged_cards`).
 ///
 /// What would make it fail: the launcher's own-outbox scan dropped (web-main files twice), or a
 /// scan reaching another box's outbox (api is told web-main already asked).
@@ -380,12 +378,11 @@ fn asking_twice_for_the_same_thing_is_one_request() {
 /// **A box's open ask stays one request until skein closes it, and skein's word is the inbox's**
 /// (SKEIN-1517, slice 7).
 ///
-/// skein used to write `state` back into the box's own request as a courtesy, and the launcher
-/// collapsed a repeat against that field, so a box that lost the write-back was told "already
-/// asked … pending" for ever. The answer is now only the file skein writes in the box's read-only
-/// inbox, `answer.package.<id>.<state>.json`: no answer, `received` or `granted` keep the ask
-/// open, and `installed`, `not-installed`, `denied`, `withdrawn`, `superseded` or `refused` close
-/// it, so the same ask files again.
+/// skein's answer is only the file it writes in the box's read-only inbox,
+/// `answer.package.<id>.<state>.json`, never a field of the box's own request: no answer,
+/// `received` or `granted` keep the ask open, and `installed`, `not-installed`, `denied`,
+/// `withdrawn`, `superseded` or `refused` close it, so the same ask files again. A box that never
+/// gets an answer is therefore never told "already asked" for ever on a state it wrote itself.
 ///
 /// What would make it fail: `package_answer` treating every answer as open (`installed` files
 /// nothing), or reading the request file's own state (a box that writes `installed` into its
@@ -638,11 +635,11 @@ fn generated_shim(f: &Fleet) -> PathBuf {
 /// The shim a box actually gets, generated and then run.
 ///
 /// Everything above drives `--request-package` directly, which proves the parsing and proves
-/// nothing about whether a box can reach it. That gap is this repo's most-repeated bug — a thing
-/// built correctly and then never wired up — and here it would be invisible: the shim falls back to
-/// the old refusal when it cannot find the launcher, so a broken wire looks exactly like the
-/// behaviour that existed before this feature. It was also real, not hypothetical: the launcher path
-/// came from `$0`, which resolves to `bash` when the script is not started as the launcher.
+/// nothing about whether a box can reach it. A thing built correctly and never wired up is this
+/// repo's most-repeated bug, and here it would be invisible: the shim falls back to the plain sudo
+/// refusal when it cannot find the launcher, so a broken wire looks like a box that cannot ask at
+/// all. The launcher path must not come from `$0`, which resolves to `bash` when the script is not
+/// started as the launcher.
 #[test]
 fn the_shim_a_box_gets_can_actually_reach_the_queue() {
     if !have("jq") {
@@ -826,19 +823,17 @@ fn what_a_box_writes_is_what_the_host_reads() {
     );
 }
 
-/// **The live defect**: a queue a box cannot write said a request had been filed.
+/// **A queue a box cannot write does not say a request was filed.**
 ///
-/// `/boxes/.skein` is `--ro-bind` in every unprivileged box, and the substrate queue lives under it.
-/// So the write fails with EROFS, `request_package` returns 4 — and the shim's advice for "that was
-/// not an install command" then told the agent to ask for the package **by running the install it
-/// wanted**, which is the command that had just failed to file anything. An agent following that
-/// advice loops for as long as it is willing to try, and the person who could actually approve it
-/// never hears.
+/// `/boxes/.skein` is `--ro-bind` in every unprivileged box, so a box whose outbox bind is missing
+/// meets EROFS and `request_package` returns 4. The shim must not answer that with its advice for
+/// "not an install command", which tells the agent to ask **by running the install it wanted**,
+/// the command that has just failed to file anything: an agent following it loops for as long as
+/// it is willing to try, and the person who could approve it never hears.
 ///
-/// The existing tests in this file cannot catch it: they point the fleet root at a writable temp
-/// directory with no bwrap namespace, which is exactly the condition under which the bug does not
-/// happen. So this one makes the box's outbox read-only, which is what a box sees when its bind is
-/// missing, and the launcher must not file anywhere past it.
+/// The other tests in this file point the fleet root at a writable temp directory with no bwrap
+/// namespace, where this cannot happen. So this one makes the box's outbox read-only, which is what
+/// a box sees when its bind is missing, and the launcher must not file anywhere past it.
 #[test]
 fn a_queue_a_box_cannot_write_does_not_claim_a_request_was_filed() {
     if !have("jq") {
@@ -895,29 +890,21 @@ fn a_queue_a_box_cannot_write_does_not_claim_a_request_was_filed() {
 
 /// **The box files a package name only when the host would accept it** (SKEIN-1285).
 ///
-/// Both sides check the shape of a name: the launcher's `valid_package` before filing, the host's
-/// `Request::problem` before installing. When the two disagree, a name the launcher accepts and the
-/// host refuses is filed and then sits pending for ever, a request nobody can approve. So this runs
-/// the launcher's check, lifted out of it, over names on both sides of the host's rule and compares.
+/// Both sides check the shape of a name: the launcher before filing, the host's `Request::problem`
+/// before installing. When the two disagree, a name the launcher files and the host refuses sits
+/// pending for ever, a request nobody can approve, and a name the host would take that the
+/// launcher refuses cannot be asked for at all. So each name is asked for through the launcher's
+/// `--request-package`, as the sudo shim asks, and whatever it files is judged by the host.
 ///
-/// What makes it fail, named before it was written and then done: the old single rule
-/// (`*[!A-Za-z0-9._+@/-]*` for every kind) back in `valid_package` — it accepts `a/b`, `./x.deb` and
-/// `@scope` for apt, which the host refuses.
+/// What would make it fail: a looser rule in the launcher's name check, such as one shape for every
+/// kind (`*[!A-Za-z0-9._+@/-]*`), which files `a/b`, `./x.deb` and `@scope` for apt, all of which
+/// the host refuses; a stricter one that refuses `g++` or a scoped npm package the host takes; the
+/// launcher filing a name other than the one it was given.
 #[test]
 fn the_box_and_the_host_agree_on_what_a_package_name_is() {
-    let src =
-        fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/box-session.sh"))
-            .unwrap();
-    let lines: Vec<&str> = src.lines().collect();
-    let lift = |name: &str| -> String {
-        let at = lines
-            .iter()
-            .position(|l| l.starts_with(&format!("{name}() {{")))
-            .unwrap_or_else(|| panic!("the launcher has no `{name}` any more"));
-        let end = at + lines[at..].iter().position(|l| *l == "}").unwrap();
-        lines[at..=end].join("\n")
-    };
-    let functions = format!("{}\n{}", lift("valid_package"), lift("package_body"));
+    if !have("jq") {
+        return skip("jq is not installed");
+    }
     let names = [
         "jq",
         "libatk1.0-0",
@@ -939,16 +926,25 @@ fn the_box_and_the_host_agree_on_what_a_package_name_is() {
         "x y",
         "",
     ];
-    for kind in ["apt", "npm"] {
+    for (kind, tool) in [("apt", "apt-get"), ("npm", "npm")] {
         for name in names {
-            let out = Command::new("bash")
-                .arg("-c")
-                .arg(format!("{functions}\nvalid_package \"$1\" \"$2\""))
-                .arg("skein-test")
-                .arg(kind)
-                .arg(name)
-                .output()
-                .expect("bash runs the launcher's package check");
+            let f = Fleet::new("package-names");
+            let (code, said) = f.ask("web-main", &[tool, "install", name]);
+            let filed = f.queued();
+            assert!(
+                filed.len() <= 1,
+                "one name filed more than one request: {filed:?}"
+            );
+            // What the launcher filed, judged as the host judges it, with the packages the
+            // envelope names rather than the name this test meant.
+            let box_files = code == 0 && filed.len() == 1;
+            if box_files {
+                assert_eq!(
+                    filed[0]["body"]["packages"],
+                    serde_json::json!([name]),
+                    "for {kind} {name:?} the launcher filed another name"
+                );
+            }
             let host = skein::substrate::Request {
                 id: "20260812-101010-1".into(),
                 box_name: "web-main".into(),
@@ -960,10 +956,9 @@ fn the_box_and_the_host_agree_on_what_a_package_name_is() {
             .problem()
             .is_none();
             assert_eq!(
-                out.status.success(),
-                host,
-                "for {kind} {name:?} the box says {} and the host says {host}",
-                out.status.success()
+                box_files, host,
+                "for {kind} {name:?} the launcher files it: {box_files}, the host takes it: {host} \
+                 (exit {code}: {said})"
             );
         }
     }

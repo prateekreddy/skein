@@ -113,7 +113,7 @@ export function firstRunSteps(state) {
   const identity = firstRunIdentity(s.grants);
   const access = firstRunAccess(s.grants, s.listing, s.skipped);
   const repos = (s.repos || []).filter(r => r && !r.archived);
-  const boxes = (s.boxes || []).filter(b => b && !b.foreign);
+  const boxes = (s.boxes || []).filter(Boolean);
   const named = identity ? ((identity.name || "").trim() || identity.id) : "";
   const machine = String((s.machine && s.machine.name) || "");
   const done = {
@@ -172,7 +172,7 @@ export function firstRunPolls(walk) {
 // Whether a page just loaded should open on the walk rather than the Inbox: the fleet has been
 // read and skein has made no box in it.
 export function firstRunOpens(boxes, boxesRead) {
-  return !!boxesRead && !(boxes || []).some(b => b && !b.foreign);
+  return !!boxesRead && !(boxes || []).some(Boolean);
 }
 
 // The identity form's body for `POST /api/fleet/identities`, and what is wrong with it first.

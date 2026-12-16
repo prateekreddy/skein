@@ -984,8 +984,8 @@ mod tests {
 
     /// **A kind no judge reads is refused with a reason, never taken as a question** (SKEIN-1517).
     ///
-    /// `inbox::copy_box` hands this judge every envelope no other kind reads. Since slice 8 every
-    /// kind in `outbox::KINDS` has its own judge, so no envelope a box writes reaches here as
+    /// `inbox::copy_box` hands this judge every envelope no other kind reads. Every kind in
+    /// `outbox::KINDS` has its own judge, so no envelope a box writes reaches here as
     /// anything but a question or a withdrawal; a kind added to `KINDS` before its judge would, and
     /// this is the line that keeps it from being asked of the owner. The envelope is made by hand,
     /// since `outbox::read_envelope` refuses a kind outside `KINDS` before any judge sees it.
@@ -1142,7 +1142,7 @@ mod tests {
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
         env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
-        std::fs::create_dir_all(home.join("boxes/web-main/inbox")).unwrap();
+        std::fs::create_dir_all(crate::state::boxes::inbox(&home, "web-main")).unwrap();
 
         let a = ask("web-main", "q-7f3a0000", "2026-09-24T10:00:00Z");
         answer(&a, &Reply::Answer("Keep it".into())).expect("answered");
@@ -1151,16 +1151,17 @@ mod tests {
         let b = ask("web-main", "q-81c20000", "2026-09-24T10:00:00Z");
         answer(&b, &Reply::Dismiss).expect("dismissed");
 
-        let mut bodies: Vec<String> = std::fs::read_dir(home.join("boxes/web-main/inbox"))
-            .unwrap()
-            .flatten()
-            .map(|e| {
-                let m: serde_json::Value =
-                    serde_json::from_str(&std::fs::read_to_string(e.path()).unwrap()).unwrap();
-                assert_eq!(m["kind"], "answer");
-                crate::mailbox::told(&m)
-            })
-            .collect();
+        let mut bodies: Vec<String> =
+            std::fs::read_dir(crate::state::boxes::inbox(&home, "web-main"))
+                .unwrap()
+                .flatten()
+                .map(|e| {
+                    let m: serde_json::Value =
+                        serde_json::from_str(&std::fs::read_to_string(e.path()).unwrap()).unwrap();
+                    assert_eq!(m["kind"], "answer");
+                    crate::mailbox::told(&m)
+                })
+                .collect();
         bodies.sort();
         assert_eq!(
             bodies,
@@ -1190,7 +1191,7 @@ mod tests {
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
         env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
-        std::fs::create_dir_all(home.join("boxes/web-main/inbox")).unwrap();
+        std::fs::create_dir_all(crate::state::boxes::inbox(&home, "web-main")).unwrap();
 
         let there = Arc::new((Mutex::new(0usize), Condvar::new()));
         let held = there.clone();
@@ -1236,7 +1237,7 @@ mod tests {
             decision("web-main", "q-3ace0000").map(|d| d.answer),
             Some(first.to_string())
         );
-        let sent_to_box = std::fs::read_dir(home.join("boxes/web-main/inbox"))
+        let sent_to_box = std::fs::read_dir(crate::state::boxes::inbox(&home, "web-main"))
             .unwrap()
             .count();
         assert_eq!(sent_to_box, 1, "the box was sent {sent_to_box} answers");
@@ -1245,8 +1246,8 @@ mod tests {
     /// **The owner's own words answer a question that offered options**, and an answer is still
     /// one line of at most [`MAX_BYTES`] (SKEIN-1466).
     ///
-    /// What would make it fail: `answer` refusing a label the question did not offer again, which
-    /// it did until SKEIN-1466; or the one-line, empty or [`MAX_BYTES`] checks dropped, so that a
+    /// What would make it fail: `answer` refusing a label the question did not offer; or the
+    /// one-line, empty or [`MAX_BYTES`] checks dropped, so that a
     /// refused reply below is recorded and the second answer is refused as already given.
     #[test]
     fn the_owners_own_words_answer_a_question_that_offered_options() {
@@ -1255,7 +1256,7 @@ mod tests {
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
         env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
-        std::fs::create_dir_all(home.join("boxes/web-main/inbox")).unwrap();
+        std::fs::create_dir_all(crate::state::boxes::inbox(&home, "web-main")).unwrap();
 
         let a = ask("web-main", "q-5e110000", "2026-09-24T10:00:00Z");
         for refused in [
@@ -1278,7 +1279,7 @@ mod tests {
             ("answered", "Archive it instead")
         );
 
-        let bodies: Vec<String> = std::fs::read_dir(home.join("boxes/web-main/inbox"))
+        let bodies: Vec<String> = std::fs::read_dir(crate::state::boxes::inbox(&home, "web-main"))
             .unwrap()
             .flatten()
             .map(|e| {
@@ -1316,9 +1317,10 @@ mod tests {
             },
         )
         .unwrap();
-        let inbox = home.join("boxes/web-main/inbox");
+        let inbox = crate::state::boxes::inbox(&home, "web-main");
         std::fs::create_dir_all(&inbox).unwrap();
-        let slug = home.join("boxes/web-main/claude-projects/-boxes-web-main-tree");
+        let slug = crate::state::boxes::of_box(&home, "web-main")
+            .join("claude-projects/-boxes-web-main-tree");
         std::fs::create_dir_all(&slug).unwrap();
         let line = |ts: &str, prompt: &str| {
             serde_json::json!({"type": "user", "timestamp": ts, "promptId": prompt,
