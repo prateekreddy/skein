@@ -1178,6 +1178,78 @@ mod tests {
         }
     }
 
+    /// **The walls make the box's drop-boxes, refuse a covered box handed none, and bind each
+    /// empty file from the descriptor they are given** (SKEIN-1518, slice 9 step 4).
+    ///
+    /// The drop-boxes, outbox and reports are made for every box, the workshop box's too, before
+    /// anything is refused. A box that is not the workshop box with no walls is refused in the
+    /// sentence the launcher used; the workshop box with none gets no words. A wall whose check
+    /// fails is left out, and an `empty` wall is bound from `empty_fd`'s descriptor.
+    ///
+    /// What makes it fail: the drop-boxes made only for a covered box, or only after the refusal;
+    /// a covered box let start with no walls; an `empty` wall bound from anything but the
+    /// descriptor it was given.
+    #[test]
+    fn the_walls_make_the_drop_boxes_refuse_none_and_bind_each_empty_file_from_its_descriptor() {
+        let dir = crate::testutil::tempdir();
+        let base: &Path = dir.as_ref();
+        let fleet = base.join("boxes").to_string_lossy().into_owned();
+        let made = |b: &str| {
+            DROP_BOXES
+                .iter()
+                .map(|q| format!("{fleet}/.skein/{q}/requests/{b}"))
+                .chain(["outbox", "reports"].map(|d| format!("{fleet}/.skein/{d}/{b}")))
+                .all(|d| Path::new(&d).is_dir())
+        };
+        let of = |box_name, privileged, walls| WallsOf {
+            box_name,
+            fleet_root: &fleet,
+            privileged,
+            walls,
+        };
+        let mut no_fd = || -> Result<i32, String> { panic!("no empty wall here") };
+        assert_eq!(
+            wall_binds(&of("web-main", false, ""), &mut no_fd),
+            Err(
+                "skein: web-main was handed no walls, so it does not start: a box that is not \
+                 the workshop box is always covered by something"
+                    .to_string()
+            )
+        );
+        assert!(
+            made("web-main"),
+            "the drop-boxes were not made before the refusal"
+        );
+        assert_eq!(
+            wall_binds(&of("workshop", true, ""), &mut no_fd),
+            Ok(vec![])
+        );
+        assert!(made("workshop"), "the workshop box was given no drop-boxes");
+
+        let there = base.join("there").to_string_lossy().into_owned();
+        std::fs::create_dir_all(&there).unwrap();
+        let gone = base.join("gone").to_string_lossy().into_owned();
+        let walls = format!(
+            "tmpfs\t{there}\t{there}\tdir:{there}\ntmpfs\t{gone}\t{gone}\tdir:{gone}\n\
+             empty\t/etc/secret\t/etc/secret\n"
+        );
+        let mut handed = 0;
+        let mut fd = || -> Result<i32, String> {
+            handed += 1;
+            Ok(40 + handed)
+        };
+        assert_eq!(
+            wall_binds(&of("web-main", false, &walls), &mut fd),
+            Ok(vec![
+                "--tmpfs".to_string(),
+                there.clone(),
+                "--ro-bind-data".into(),
+                "41".into(),
+                "/etc/secret".into(),
+            ])
+        );
+    }
+
     /// The launcher's `open_new`, `land_new` and `drop_new` replaced: each file a block writes
     /// opened at `$OUT/<name>` on a descriptor fixed by its name, so its words can be compared.
     const STUB_WRITES: &str = r#"open_new() {
