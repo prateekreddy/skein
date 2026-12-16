@@ -1,10 +1,7 @@
-// Lift a top-level declaration out of the cockpit page (src/web/next.html) by name, so the page's
-// pure logic can be tested in plain node — which works inside a box, where `smoke.mjs` cannot run at
-// all (it needs chromium's system libraries and a box has no working sudo to install them).
-//
-// Shared by the suites that lift (`attach.mjs`, `stream.mjs`). It lives here rather than being
-// copied into each because it is a brace matcher, and two copies of a subtle brace matcher is one
-// that quietly drifts.
+// What the suites under tests/ui/ share: the marker that makes a hand-run suite a test process,
+// where a fixture lives, the door a server is started behind, which server binary, the event stream
+// a suite that stubs routes answers, and the assert harness. One copy each, because a second
+// spelling of any of them is a second thing to drift.
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { createServer } from "node:net";
@@ -56,72 +53,6 @@ process.env[testMarker(root)] ??= "1";
 // shell happened to export and is not the run's to depend on. SKEIN-861's seven orphans were from
 // hand runs, so the hand-run case is exactly the one that has to work.
 process.env.SKEIN_TEST_WORKTREE ??= root;
-// The cockpit page, served at `/`. It was served at `/next` beside the old page until the swap
-// (SKEIN-1734), which is where the name comes from; `grab` reads it whether or not it is passed.
-export const nextPage = readFileSync(join(root, "src", "web", "next.html"), "utf8");
-const PAGE = nextPage;
-
-// Brace-matched rather than regex-to-end-of-line, because these span lines; a wrong slice throws
-// here rather than silently testing a truncated function.
-export function grab(name, from) {
-  // `.map(grab)` passes the index as the second argument, so only a string is a page.
-  const page = typeof from === "string" ? from : PAGE;
-  // `async function` is listed before `function` on purpose: `indexOf("\nfunction attachFiles(")`
-  // simply misses an async declaration, and the miss reads as "did it get renamed?" — which is a
-  // confusing thing to be told about a function that is right there.
-  for (const start of [`async function ${name}(`, `function ${name}(`, `const ${name} =`, `let ${name} =`]) {
-    const at = page.indexOf(`\n${start}`);
-    if (at < 0) continue;
-    const from = at + 1;
-    const isFn = start.endsWith("(");
-    let depth = 0, opened = false;
-    for (let i = from; i < page.length; i++) {
-      const c = page[i];
-      if (isFn) {
-        // Braces only. Counting the parameter list's parens too would end the function at `)` on
-        // its very first line, which is a slice that parses and tests nothing.
-        if (c === "{") { depth++; opened = true; }
-        else if (c === "}" && --depth === 0 && opened) return page.slice(from, i + 1);
-        continue;
-      }
-      if (c === "{" || c === "[" || c === "(") depth++;
-      else if (c === "}" || c === "]" || c === ")") depth--;
-      // A declaration ends at the first line break outside any bracket — which is also the right
-      // answer for `let a = 0, b = null;`, where there are no brackets to have opened at all.
-      else if (c === "\n" && depth === 0) return page.slice(from, i);
-    }
-  }
-  throw new Error(`could not lift \`${name}\` out of next.html — did it get renamed?`);
-}
-
-// The page's own `esc`, as a callable — for a world built with `new Function("esc", …)` rather than
-// from a template literal that can splice `${grab("esc")}` in directly.
-//
-// It exists because the alternative was `String`. Eight suites passed `String` for `esc`, which
-// returns its argument unchanged, so every assertion those suites made about rendered HTML was an
-// assertion about *unescaped* output — and an `esc` that stopped escaping would have left all of
-// them green (SKEIN-531). That is not a weak test, it is a test asserting the wrong thing: the
-// expectations downstream were written to match the stub.
-//
-// One definition rather than one per suite for the same reason `grab` is not copied: the whole
-// point is that the suites and the browser run the SAME function, and a second spelling of it is a
-// second thing to drift.
-export const esc = new Function(`${grab("esc")}; return esc;`)();
-
-// A cockpit module, as source a lifted world can evaluate.
-//
-// `grab` lifts a declaration out of the page; this lifts a whole module out of `cockpit/src`, which
-// is where the page's PURE functions live. A world whose lifted functions call one — the login
-// suite's lifts call `cockpit/src/login.mjs`'s — would otherwise have to stub it, and a
-// stub of a rule is the rule written twice: exactly what putting it in `cockpit/src` was for.
-//
-// The transform is `export ` removed and nothing else, byte for byte what `cockpit/build.mjs` does
-// to produce the bundle the browser loads, so a node world and a real page run the same code.
-export function pure(name) {
-  const text = readFileSync(join(root, "cockpit", "src", `${name}.mjs`), "utf8");
-  return text.replace(/^export\s+/gm, "");
-}
-
 // The cargo settings a build of `repo` uses, asked of `tools/gates.sh --build-env` rather than
 // derived a third time (SKEIN-1810). `build_env` there is the one derivation (SKEIN-1808), and
 // `tools/buildenv.py` asks it the same way for the python tools: an explicit `$CARGO_TARGET_DIR`
@@ -493,7 +424,7 @@ export function openDoor(port = 0) {
 // between them, so a read that begins after the check is answered after the stream.
 //
 // Call it after the suite's own `page.route`s and before the page is opened.
-export const STREAMED = ["/api/boxes", "/api/queue", "/api/fleet/resources", "/api/fleet/claude-limits"];
+const STREAMED = ["/api/boxes", "/api/queue", "/api/fleet/resources", "/api/fleet/claude-limits"];
 // The stream's own reads carry this header, so the count is of the page's alone.
 const STREAM_READ = "x-skein-stream-read";
 export async function streamFromRoutes(page, { tries = 3 } = {}) {

@@ -216,16 +216,14 @@ impl Place {
     /// How skein gets to the **sandbox**, before [`Self::enter`] gets it to the box: **it is
     /// already there, so this is nothing at all.**
     ///
-    /// A crossing used to have two hops, and the first was `sbx exec [flags] <sandbox>` — a host
-    /// reaching into a guest. Skein runs inside the fleet sandbox now (SKEIN-576), so the machine
-    /// an address names is the machine this process is on, and `sbx` is host-only: not merely
-    /// unnecessary here but absent.
+    /// Skein runs inside the fleet sandbox (SKEIN-576), so the machine an address names is the
+    /// machine this process is on, and `sbx`, which could reach into a sandbox, is host-only: not
+    /// merely unnecessary here but absent.
     ///
-    /// **Kept as a named empty rather than deleted at the four call sites.** "Which hops does a
-    /// crossing have" is exactly the sort of question that gets answered differently in one builder
-    /// after somebody changes the other three, and the answer wants somewhere to live. It took a
-    /// `flags` argument while there was a hop to give flags to; passing `-i` to nothing was the
-    /// kind of argument that reads as load-bearing and is not, so it went with the hop.
+    /// **A named empty rather than nothing at the four call sites.** "Which hops does a crossing
+    /// have" is the sort of question that gets answered differently in one builder after somebody
+    /// changes the other three, and the answer wants somewhere to live. It takes no arguments,
+    /// because there is no hop to hand any to.
     pub(super) fn reach(&self) -> Vec<String> {
         Vec::new()
     }
@@ -234,13 +232,11 @@ impl Place {
     /// an address for one is refused rather than aimed.
     ///
     /// That is the whole invariant, and it is about *which sandbox*, not about what kind of box
-    /// once lived in it. Found by writing [`Self::reach`] rather than by planning. A crossing used
-    /// to have two hops: `sbx exec` to the sandbox, then `nsenter` to the box inside it. The first
-    /// is gone, correctly — skein is already in the sandbox, and `sbx` is host-only, so it is
-    /// not merely unnecessary but unavailable. [`Where::SandboxItself`] has no second hop either:
+    /// lives in it. A crossing has no hop to its sandbox — skein is already in it, and `sbx` is
+    /// host-only ([`Self::reach`]) — and [`Where::SandboxItself`] has no hop into a box either:
     /// `enter()` is empty, because the address is the sandbox and there is no box in it to enter.
-    /// Drop both and the command does not fail — it *runs*, in whatever sandbox skein happens to be
-    /// standing in, with the same paths on it and other people's files at them.
+    /// With neither, an address for some other sandbox would not fail — it would *run*, in whatever
+    /// sandbox skein is standing in, with the same paths on it and other people's files at them.
     ///
     /// So it refuses, in-band, the way [`crate::sandbox::refusal_argv`] does — the caller is
     /// usually a terminal, and an argv that prints why is read where an `Err` several layers up is
@@ -807,14 +803,12 @@ mod tests {
     // through, and pinning all three spellings here is what makes a change to the crossing
     // reviewable in one place rather than as a diff across a dozen files.
     //
-    // It used to open with `sbx exec skein-fleet` — the host's hop into the guest — and every
-    // spelling below carried it. Skein runs inside that sandbox now (SKEIN-576), so there is no
-    // hop and the argv starts at the shell. What is pinned is what was always the interesting
-    // half: **`env PATH=… bash -c`, never `bash -lc`**. This address is fleet scope, outside every
+    // Skein runs inside that sandbox (SKEIN-576), so the argv starts at the shell. What is pinned
+    // is **`env PATH=… bash -c`, never `bash -lc`**: this address is fleet scope, outside every
     // box's mount namespace, and a login shell would source a profile that puts the box-writable
     // `~/.local/bin` at the head of PATH (ISO-1 — see `Place::shell`, and `tests/isolation_bwrap/`,
-    // which runs a planted binary against it). That property did not depend on the hop, and it is
-    // the one somebody could lose without noticing.
+    // which runs a planted binary against it). It is the property somebody could lose without
+    // noticing.
     #[test]
     fn a_whole_sandbox_is_addressed_by_the_shell_alone() {
         // `exec_argv` reads the config (via `unreachable_from_fleet`, which asks which sandbox this
@@ -846,7 +840,7 @@ mod tests {
             "no hop, no nsenter, no wrapper — and no login shell"
         );
         // A write is the same argv: the body arrives on the stdin of the process `Place::write`
-        // spawns, rather than through an `-i` on a hop that no longer exists.
+        // spawns.
         assert_eq!(
             p.write_argv("cat > f"),
             [
@@ -899,10 +893,9 @@ mod tests {
         std::env::set_var("SKEIN_HOME", &skein_home);
         let p = shared("boot-a", 900);
         let argv = p.exec_argv("git status");
-        // **The crossing starts at the namespace, with nothing in front of it.** This used to open
-        // with `sbx exec skein-fleet`, the host's hop into the guest; skein is inside that guest
-        // now (SKEIN-576). Asserted as an absence rather than by index alone, because an index
-        // that shifted back would still pass a length check while the hop was back.
+        // **The crossing starts at the namespace, with nothing in front of it**: skein is inside the
+        // sandbox (SKEIN-576), and there is no `sbx` here to hop with. Asserted as an absence rather
+        // than by index alone, because an argv with a hop in front would still pass a length check.
         assert!(
             !argv.iter().any(|a| a == "sbx"),
             "a hop into the sandbox came back, and there is no sbx here to run it: {argv:?}"
@@ -1003,9 +996,8 @@ mod tests {
             "both namespaces together, credentials preserved: {crossing}"
         );
 
-        // The stdin path crosses the same way. It used to carry an `-i` in front of the sandbox so
-        // `sbx exec` would wire a pipe; the pipe is `Place::write`'s own now, and what still has to
-        // be true is that the body lands inside the box's namespace rather than the sandbox's.
+        // The stdin path crosses the same way. The pipe is `Place::write`'s own, and what has to be
+        // true is that the body lands inside the box's namespace rather than the sandbox's.
         let w = p.write_argv("cat > f");
         assert_eq!(
             &w[..8],
@@ -1295,10 +1287,7 @@ mod tests {
             .unwrap_or_default();
         assert_ne!(mine, theirs, "the fixture is not in a namespace of its own");
 
-        // **No first hop at all**, and the crossing still lands inside the box. The half that
-        // used to sit above this asserted the `sbx exec` prefix, calling it "the fallback that
-        // makes 4c revertible" — 4c is not revertible now (SKEIN-576), so that assertion was
-        // about a decision rather than a behaviour, and it went with the decision.
+        // **No hop to the sandbox**, and the crossing still lands inside the box.
         let argv = place.exec_argv("readlink /proc/self/ns/mnt");
         assert!(
             !argv.iter().any(|a| a == "sbx"),
@@ -1317,25 +1306,21 @@ mod tests {
         );
         assert_ne!(said, mine, "the command ran here rather than in the box");
 
-        // **No teardown here, and that is the point.** SKEIN-1005 put the kill at the bottom of
-        // this body — anchor first and bwrap second, which is the right order and was the whole of
-        // its finding — but four assertions and an `expect` stand between it and the spawn, so the
-        // run that failed was exactly the run that leaked. It is `crate::testutil::BoxlikeNamespace`
-        // now, and `boxlike` is dropped by every way out of this function (SKEIN-1008).
+        // **No teardown here, and that is the point.** A kill at the bottom of this body would sit
+        // behind four assertions and an `expect`, so the run that failed would be the run that
+        // leaked. `boxlike` is a `crate::testutil::BoxlikeNamespace`, dropped by every way out of
+        // this function, anchor first and bwrap second (SKEIN-1005, SKEIN-1008).
         std::env::remove_var("SKEIN_HOME");
     }
 
-    /// The guard still spends the anchor, and dropping the `sbx` hop did not drop it with it.
+    /// The guard spends the anchor, with no hop in front of the crossing.
     ///
-    /// `reach` only ever decided what ran *before* the crossing, so the shell is the same one it
-    /// always was — but that is a claim worth a test rather than a reading, because the whole of
-    /// the refusal lives in an argv that a change to argv-building can quietly stop producing.
-    ///
-    /// It used to run the loop below twice, once per deployment. There is one (SKEIN-576), and the
-    /// property was never about the hop: an address that cannot be proved must not reach `nsenter`,
-    /// whatever is or is not in front of it.
+    /// `reach` decides only what runs *before* the crossing, so the guard is not its to keep — but
+    /// that is a claim worth a test rather than a reading, because the whole of the refusal lives
+    /// in an argv that a change to argv-building can quietly stop producing. An address that cannot
+    /// be proved must not reach `nsenter`, whatever is or is not in front of it.
     #[test]
-    fn dropping_the_sbx_hop_does_not_drop_the_anchor_check() {
+    fn an_unprovable_address_reaches_no_nsenter() {
         let _g = crate::testutil::env_lock();
         // Pinned, because what this exercises resolves `config::skein_home`, which refuses an
         // unpinned test rather than answering with the real `~/.skein` (SKEIN-626).
@@ -1370,16 +1355,12 @@ mod tests {
     /// A sandbox other than the one skein is standing in is refused, by EVERY argv builder, and
     /// says so.
     ///
-    /// Found while writing `reach` rather than planned: dropping the `sbx exec` hop is right when a
-    /// second hop enters a namespace, and `SandboxItself` has no second hop. Drop both and the
-    /// command runs in the sandbox skein is standing in — a different machine with the same paths
-    /// on it. All four builders are checked because the refusal has to be in the one place they
-    /// share; three of four would be a hole with no symptom until somebody used the fourth.
-    ///
-    /// This used to open by asserting the *other* deployment still aimed such an address, at
-    /// `sbx exec another-fleet`. That was the escape hatch — drive the other sandbox from a host —
-    /// and it went with the host (SKEIN-576). What is left is the refusal, which is now the only
-    /// answer rather than one of two.
+    /// A crossing has no hop to its sandbox, and `SandboxItself` has no hop into a box, so without
+    /// the refusal the command would run in the sandbox skein is standing in — a different machine
+    /// with the same paths on it. Nothing here can drive another sandbox (that needs a host, and
+    /// `sbx`), so the refusal is the only answer. All four builders are checked because the refusal
+    /// has to be in the one place they share; three of four would be a hole with no symptom until
+    /// somebody used the fourth.
     ///
     /// **What would make this fail**: dropping the `!the_one_we_are_in` guard's companion, so
     /// `unreachable_from_fleet` returns `None` for a foreign sandbox. Every builder would then
