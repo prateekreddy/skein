@@ -96,7 +96,7 @@ anything, so no box can start in between; every start refuses an archived repo's
 `fleet::ensure_box_session`); and every box of the repo gives back its GitHub tokens
 (`src/repos/list.rs:606`).
 
-A move adds one field beside the flag (`src/repos/record.rs:115`): where the repo went and when,
+A move adds one field beside the flag (`src/repos/record.rs:110`): where the repo went and when,
 written in the same update. While it reads "moving", the page shows the move's progress. Once
 the target confirms, it reads "moved to mac-studio", and **Unarchive** gives way to **Bring it back
 here**. That replaces the per-repo "moved-out" mark the pool design proposed

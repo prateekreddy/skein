@@ -36,7 +36,7 @@ Two options were put to the owner:
 
 **How it works.**
 
-- `fetch_mirror` hands a machine-only repo to `fetch_machine_only` (`src/repos/mirror.rs:278`). That
+- `fetch_mirror` hands a machine-only repo to `fetch_machine_only` (`src/repos/mirror.rs:276`). That
   fetches with `refs/heads/*:refs/heads/*` and `refs/tags/*:refs/tags/*`, no `+`, and `--no-prune`
   (`src/repos/backwards.rs:151`). git refuses each ref that would not fast-forward, and the mirror
   keeps its old tip.

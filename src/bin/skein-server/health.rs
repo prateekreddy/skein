@@ -186,8 +186,8 @@ impl skein::reconcile::Reconciler for Usage {
 ///
 /// `report` returns `Err` when a scan could not be completed or its cache could not be written. If
 /// a previous reading is stored, that is served instead of a 500, and [`skein::usage::cached`]
-/// stamps it `fresh: false` — which the panel renders as "read 3 hours ago — and skein has marked
-/// it out of date". An old reading that says how old it is beats an empty pane, and this is the
+/// stamps it `fresh: false` — which the page renders (`usageRead`) as "read 3 hours ago — and
+/// skein has marked it out of date". An old reading that says how old it is beats an empty pane, and this is the
 /// field that says so. Only a failure with nothing stored behind it is a 500, which the page shows
 /// as "skein could not read the fleet's usage".
 ///

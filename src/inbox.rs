@@ -282,7 +282,6 @@ mod tests {
     /// the lock is held); a held lock failing the whole pass rather than the one box.
     #[test]
     fn a_held_inbox_lock_skips_its_box_and_the_others_are_served() {
-        use fs2::FileExt;
         let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
@@ -306,7 +305,7 @@ mod tests {
         let held = crate::mailbox::inbox_lock_path(&Name::new("web-main").unwrap());
         std::fs::create_dir_all(held.parent().unwrap()).unwrap();
         let holder = std::fs::File::create(&held).unwrap();
-        holder.lock_exclusive().unwrap();
+        holder.lock().unwrap();
 
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -315,7 +314,7 @@ mod tests {
         let got = rx
             .recv_timeout(LOCK_WAIT + std::time::Duration::from_secs(3))
             .expect("one box's held lock stalled the pass for every box");
-        let _ = FileExt::unlock(&holder);
+        let _ = holder.unlock();
         let why = got.expect_err("the skipped box was not said");
         assert!(
             why.contains("web-main: its inbox lock was held for 2s, so this pass skipped it"),

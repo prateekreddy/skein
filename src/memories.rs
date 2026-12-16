@@ -259,7 +259,6 @@ impl Memory {
 
     /// Held across every look and every change, so two requests do not commit into each other.
     fn lock(&self) -> Result<std::fs::File, String> {
-        use fs2::FileExt;
         let parent = self.history.parent().unwrap_or(Path::new("."));
         std::fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
         let path = parent.join(".lock");
@@ -269,7 +268,7 @@ impl Memory {
             .write(true)
             .open(&path)
             .map_err(|e| format!("opening {}: {e}", path.display()))?;
-        f.lock_exclusive()
+        f.lock()
             .map_err(|e| format!("locking {}: {e}", path.display()))?;
         Ok(f)
     }

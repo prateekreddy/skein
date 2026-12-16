@@ -248,6 +248,7 @@ fn the_volume_mount_is_the_volume_root_plus_the_strays_outside_it() {
     // After `root`, so the pin goes back before the directory it names is removed.
     let mut pins = env_pins();
     pins.set("SKEIN_HOME", &home);
+    pins.set("SKEIN_FLEET_ROOT", root.join("boxes"));
 
     let mounts = fleet_serve_mounts();
     assert_eq!(

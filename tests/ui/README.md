@@ -249,13 +249,13 @@ deep enough to blow the 108-byte unix-socket limit on the box's tmux socket path
 ## `tabs.mjs` — do your open tabs survive a reload
 
 ```sh
-node tests/ui/tabs.mjs            # no setup, no chromium, runs inside a box
+node tests/ui/tabs.mjs            # chromium, and a server it starts itself
 ```
 
-The restore path is a pure function of (what was saved, what the fleet reports), so it runs without
-a page. It pins the case that lost tabs for good: a reload landing while `sbx ls` is slow got an
-empty first snapshot, read it as "those boxes are gone", and then persisted an empty list over the
-saved one. An empty snapshot is not evidence; a populated one is.
+The real page, its tabs opened from the rail and the page reloaded. It pins the case that would
+lose tabs for good: a reload landing while `sbx ls` is slow gets an empty fleet list, reads it as
+"those boxes are gone", and saves an empty list over the saved one. An empty list is not evidence;
+one that names boxes is (`goneTabs`, cockpit/src/gonetabs.mjs).
 
 ## `substrate.mjs` — what an approval actually sends, and how often it nags
 
