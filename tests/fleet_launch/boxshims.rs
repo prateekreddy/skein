@@ -189,13 +189,11 @@ fn a_push_or_a_sudo_inside_a_started_box_files_or_refuses_through_its_own_shims(
              box with git in it",
         );
     }
-    for tool in ["jq", "sudo", "curl", "python3"] {
-        if !have(tool) {
-            return skip(&format!(
-                "this machine has no `{tool}`, which the shims or this test's probe run, so what \
-                 a box's git and sudo file was NOT checked"
-            ));
-        }
+    if !have("jq") || !have("sudo") || !have("curl") || !have("python3") {
+        return skip(
+            "this machine lacks jq, sudo, curl or python3, which the shims or this test's probe \
+             run, so what a box's git and sudo file was NOT checked",
+        );
     }
     let name = "shims-main";
     let root = scratch_named("boxshims");
