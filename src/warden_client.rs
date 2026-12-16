@@ -278,7 +278,7 @@ fn secret_under(host_home: Option<std::ffi::OsString>) -> String {
         .filter(|s| !s.is_empty())
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| std::path::PathBuf::from(&host_home).join(".skein"));
-    read(&volume.join("warden")).unwrap_or_else(|| {
+    read(&crate::state::home::warden(&volume)).unwrap_or_else(|| {
         // The skew courtesy: nothing at the derived home yet, so answer a warden that read the
         // old default at ITS start. On a default install the two paths are the same file.
         read(&std::path::PathBuf::from(&host_home).join(".skein/warden")).unwrap_or_default()
@@ -939,8 +939,12 @@ mod tests {
         // Bound after `volume`, so the pins go back before the directory they name is removed.
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &*volume).unset("SKEIN_WARDEN_HOME");
-        std::fs::create_dir_all(volume.join("warden")).unwrap();
-        std::fs::write(volume.join("warden/secret"), "under-the-cover\n").unwrap();
+        std::fs::create_dir_all(crate::state::home::warden(&volume)).unwrap();
+        std::fs::write(
+            crate::state::home::warden_secret(&volume),
+            "under-the-cover\n",
+        )
+        .unwrap();
         assert_eq!(secret(), "under-the-cover");
 
         // The explicit override wins over the volume — the operator leaving the covered world.
@@ -978,8 +982,8 @@ mod tests {
             "the reader moved the file — writing is the warden's alone"
         );
 
-        std::fs::create_dir_all(volume.join("warden")).unwrap();
-        std::fs::write(volume.join("warden/secret"), "moved-in\n").unwrap();
+        std::fs::create_dir_all(crate::state::home::warden(&volume)).unwrap();
+        std::fs::write(crate::state::home::warden_secret(&volume), "moved-in\n").unwrap();
         assert_eq!(
             secret(),
             "moved-in",

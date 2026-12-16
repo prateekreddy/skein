@@ -288,12 +288,8 @@ pub(super) async fn api_claude_limits() -> Response {
 /// skein would take of it, why sbx could not be asked, and the lines to run on the host in place of
 /// a rebuild.
 ///
-/// **It no longer says whether the sandbox is there, and there is no longer a question to ask**
-/// (SKEIN-627). `exists` was a tri-state here, and the create-fleet dialog was its only reader:
-/// `exists === false` was the one state that meant "there is none", and it opened the dialog. From
-/// inside the sandbox `fleet::fleet_exists` answers `Some(true)` for the fleet this process is
-/// standing in and `None` for every other name — `Some(false)` cannot arise — so the field carried
-/// one value, nothing branched on it, and the dialog it existed for is deleted.
+/// **It does not say whether the sandbox is there** (SKEIN-627): this process is standing in it,
+/// so the answer is always yes and nothing would branch on it.
 pub(super) async fn api_fleet_plan() -> Json<serde_json::Value> {
     let (host, sandbox, refusal) = tokio::task::spawn_blocking(|| {
         let sandbox = skein::place::fleet_sandbox();

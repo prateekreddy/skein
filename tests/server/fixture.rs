@@ -42,16 +42,12 @@ fn on_the_first_descriptor(fd: RawFd) -> std::io::Result<()> {
 ///
 /// It is also the shape the fleet actually starts a server in — `spawn` in `src/server-doorway.py` sets
 /// the same `LISTEN_FDS=1` on the same descriptor — so every server this file spawns through here
-/// or through [`serving`] now exercises the production start, the way only the doorway's own spawn
-/// used to. It is `spawn`'s assignment that is meant, because `spawn` is the one that starts a
+/// or through [`serving`] exercises the production start. It is `spawn`'s assignment that is meant, because `spawn` is the one that starts a
 /// *server*; `reexec` makes the same assignment where the doorway replaces its own image.
 ///
-/// **No count of spawns here, on purpose** (SKEIN-993). An earlier version of this paragraph said
-/// "the thirteen spawns in this file now exercise the production start"; the file grew and the
-/// number did not move with it, so it went on saying thirteen once there were eighteen and nothing
-/// noticed — nothing read it. The property the paragraph needs is that `handed_with`, below, sets
-/// `LISTEN_FDS` unconditionally on whatever it is given, which does not get truer or falser as
-/// tests are added or removed, so there is nothing here for a number to protect.
+/// **No count of spawns here, on purpose** (SKEIN-993): a count goes stale as tests are added, and
+/// nothing reads it. The property is that `handed_with`, below, sets `LISTEN_FDS` unconditionally
+/// on whatever it is given, which does not get truer or falser as tests are added or removed.
 ///
 /// `LISTEN_PID` is removed rather than set: it is the half of the convention that names the process
 /// the descriptors are for, and this side of the fork there is no pid to name. `descriptor` accepts
@@ -113,11 +109,8 @@ fn handed_with(cmd: &mut Command, pin: TheDoorwaysPin) -> (Child, String) {
     //     descriptor 3 whenever 3 is free) this call's closure then duplicates the stale object
     //     instead, and the server refuses a descriptor that is not a listening socket and exits 1.
     //
-    // Both were reproduced against the unfixed file: 6 failures in 40 executed whole-binary runs
-    // under 16 busy loops on 11 CPUs, split between `EBADF` out of `spawn` and "the server exited
-    // (exit status: 1) without serving the socket it was handed". And it passed 25 of 25 alone,
-    // because alone the freed number is taken straight back — both listeners landed on descriptor 3
-    // every time, so the stale closure duplicated the right socket by coincidence.
+    // Both show only under load: alone, the freed number is taken straight back — both listeners
+    // land on descriptor 3 — so the stale closure duplicates the right socket by coincidence.
     //
     // `LISTEN_FDS` is the marker because it is already the fact: the line below is the only place
     // in this file that sets it on a `Command`, so finding it on one that arrives here means this
@@ -185,8 +178,8 @@ pub(super) const BOOT: Duration = Duration::from_secs(20);
 ///
 /// **Not `while TcpStream::connect(&addr).is_err()`**, which is what this replaces at every spawn
 /// below, and which cannot tell our server from anybody else's: with a handed socket it is answered
-/// by the kernel before the child has even exec'd, and with a bound one it was answered by the
-/// sibling that had taken the port (SKEIN-526). Three things make this one fail faster and for the
+/// by the kernel before the child has even exec'd, and with a bound one it can be answered by a
+/// sibling that took the port (SKEIN-526). Three things make this one fail faster and for the
 /// right reason:
 ///
 /// * it waits for a **response**, not a connection — the accept loop has run and the server is
@@ -388,8 +381,7 @@ const SWEEP_WINDOW: Duration = Duration::from_secs(1);
 ///
 /// Two fields, because one of them is what makes the other mean anything. `left` is empty on a kill
 /// that worked — and also on a kill that did nothing at all, if the loop's exit condition was taken
-/// away first. See [`stop_doorway`]: that is not a hypothesis, it is the measurement that made
-/// SKEIN-920 an item rather than a one-liner.
+/// away first. See [`stop_doorway`] (SKEIN-920).
 pub(super) struct Killed {
     /// The doorway script — the loop's own `while [ -f … ]` exit condition — was still on disk when
     /// the wait that produced `left` finished, so for the whole of that wait nothing but the kill
@@ -423,36 +415,30 @@ fn until_none_names(root: &Path, within: Duration) -> Vec<String> {
 
 /// Stop the supervisor under `root`, leaving the directory alone, and report what the kill did.
 ///
-/// **The kill comes first and the script removal last, which is the reverse of what this used to
-/// do** (SKEIN-920). The loop is `while [ -f <root>/.skein/server-doorway.py ]; do … sleep 2; done`
+/// **The kill comes first and the script removal last** (SKEIN-920). The loop is `while [ -f <root>/.skein/server-doorway.py ]; do … sleep 2; done`
 /// — `skein_door_pane` in `src/door.sh`, started by `fleet::start_server` — so the
-/// script is the loop's own exit condition. Remove it first, as this did, and the loop ends itself
-/// within seconds whether or not anything kills tmux: harmless for a teardown, fatal for
-/// the test that justifies one, because every count taken afterwards is then empty for a
-/// `kill-server` that does nothing. That was measured and not argued: a bounded poll written over
-/// the old order passed with the kill sabotaged into `list-sessions`, in 10.13s.
+/// script is the loop's own exit condition. Removed first, the loop would end itself within seconds
+/// whether or not anything killed tmux: harmless for a teardown, fatal for the test that justifies
+/// one, because every count taken afterwards would be empty for a `kill-server` that does nothing
+/// (measured: with the kill sabotaged into `list-sessions`, a poll over that order passed).
 ///
 /// So the kill is measured while the exit condition is still TRUE, and [`Killed::script_was_there`]
-/// reports that in the same breath as the count — a count nobody can date is exactly what went
-/// wrong. The removal then happens unconditionally, so the end state is the one the old order left:
-/// the only difference is that the window in which tmux is dead while the script is still on disk
-/// is now a wait that returns in milliseconds, instead of being the whole of the teardown.
+/// reports that in the same breath as the count, since a count nobody can date means nothing. The
+/// removal then happens unconditionally, and the window in which tmux is dead while the script is
+/// still on disk is a wait that returns in milliseconds.
 ///
-/// **No fixed beat.** The `sleep(250ms)` this replaces is what made the test load-dependent — 3/3
-/// alone, one failure inside the 40-binary parallel suite. [`until_none_names`] is bounded on the
-/// condition instead, so the passing path is faster than the sleep was.
+/// **No fixed beat**: a sleep is load-dependent. [`until_none_names`] is bounded on the condition
+/// instead, so the passing path returns as soon as it can.
 ///
 /// Not `tmux has-session` to decide whether to bother, and not as an assertion anywhere: the socket
 /// lives *inside* `root`, so a missing socket answers "No such file or directory", which reads as
 /// "already stopped" whether it is true or not — the exact hole
 /// `a_supervisor_whose_fleet_is_gone_stops_rather_than_restarting_for_ever` fell into.
 ///
-/// **The socket path is derived and not spelled** (SKEIN-529). It was `skein.join("server.tmux")`,
-/// and the `sock.exists()` below is what makes that dangerous: when the socket moved under
-/// `private/`, a literal here would not have failed — it would have skipped the kill, every time,
-/// leaving every spawned server's tmux, supervisor shell and python alive. That is the leak
-/// SKEIN-765 put this function here to stop, reintroduced by a rename, and green. It is not silent
-/// any more: the wait runs whether or not there was a socket to kill, so a kill that was skipped
+/// **The socket path is derived and not spelled** (SKEIN-529): with the `sock.exists()` below, a
+/// literal left behind by a move would not fail — it would skip the kill every time, leaving every
+/// spawned server's tmux, supervisor shell and python alive (the leak of SKEIN-765). And the wait
+/// runs whether or not there was a socket to kill, so a kill that was skipped
 /// leaves its processes in `left` rather than being shrugged off by an early return.
 pub(super) fn stop_doorway(root: &Path) -> Killed {
     let script = root.join(".skein").join("server-doorway.py");

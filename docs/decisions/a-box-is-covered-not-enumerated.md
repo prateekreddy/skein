@@ -84,7 +84,7 @@ path in it (`src/fleet/walls.rs:505`) and binds back only the one store this box
 - **the box → host code-execution path has lost both of its named instances, and its shape
   survives.** The two host-side git calls this section cited ran against a repo's *working checkout*
   — module notes and a repo pull. Neither exists: the diff reads the mirror through `repos::Tree`
-  (`src/repos/mirror.rs:319`), as the module notes and CODEOWNERS did until they went, and the
+  (`src/repos/mirror.rs:317`), as the module notes and CODEOWNERS did until they went, and the
   repo pull that once fetched the mirror is gone. What has not changed is that skein still runs git **on the
   host** against a tree inside `~/.skein/repos` — the mirror, via `fetch_mirror` — so a box that
   could write that mirror's `config` would still get execution as the host user at the next fetch.

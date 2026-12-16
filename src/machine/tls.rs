@@ -324,7 +324,7 @@ mod tests {
         let root = tempdir();
         // Where the machine's key is in production, `$SKEIN_HOME/private/machine`: the writer
         // refuses anywhere that is not under `private/`.
-        let dir = root.join("private/machine");
+        let dir = crate::state::home::machine(&root);
         std::fs::create_dir_all(&dir).unwrap();
         let first = identity_in(&dir).unwrap();
         assert_eq!(first.fingerprint.len(), 64);
@@ -416,7 +416,7 @@ mod tests {
         let _g = env_lock();
         let (a, b, c) = (tempdir(), tempdir(), tempdir());
         let private = |root: &Path| {
-            let dir = root.join("private/machine");
+            let dir = crate::state::home::machine(root);
             std::fs::create_dir_all(&dir).unwrap();
             dir
         };

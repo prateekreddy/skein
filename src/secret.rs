@@ -737,6 +737,7 @@ mod tests {
             home.join("private-notes").join("api-token"),
             home.join("privately").join("token"),
             // `private` as the FILE's own name covers nothing: it is not a directory around it.
+            // state-paths: `private` as a file's name, which is the case this row tests
             home.join("private"),
         ] {
             if let Some(dir) = outside.parent() {

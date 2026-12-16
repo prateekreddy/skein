@@ -161,10 +161,13 @@ fn read_connections() -> Result<Option<Vec<SyncConnection>>, String> {
 /// connection in it — leaving the tokens on disk pointing at nothing anybody can name.
 pub fn save_connections(list: &[SyncConnection]) -> Result<(), String> {
     read_connections().map_err(unreadable_refusal)?;
-    let home = skein_home();
-    fs::create_dir_all(&home).map_err(|e| format!("mkdir {}: {e}", home.display()))?;
+    let at = connections_json();
+    let home = at
+        .parent()
+        .ok_or_else(|| format!("{} has no folder", at.display()))?;
+    fs::create_dir_all(home).map_err(|e| format!("mkdir {}: {e}", home.display()))?;
     let bytes = serde_json::to_vec_pretty(list).map_err(|e| e.to_string())?;
-    write_atomic(&connections_json(), &home, &bytes)
+    write_atomic(&at, home, &bytes)
 }
 
 /// Read, change, write the connection list — with the lock held across all three, and **refusing
@@ -1701,10 +1704,14 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = fs::metadata(dir.join("private/tokens").join("shared"))
-                .unwrap()
-                .permissions()
-                .mode();
+            let mode = fs::metadata(
+                crate::state::home::private(&dir)
+                    .join("tokens")
+                    .join("shared"),
+            )
+            .unwrap()
+            .permissions()
+            .mode();
             assert_eq!(mode & 0o777, 0o600, "the token file must be owner-only");
         }
 

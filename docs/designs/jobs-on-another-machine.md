@@ -103,8 +103,8 @@ Pairing leaves each machine with a record per peer: its fleet id (the identity `
 already gives a fleet), the name you gave it, its address, its certificate's fingerprint, and a
 pair secret. The record is declared state on the volume under the mount cover, as `api-token` is
 (`src/apiauth.rs:48`), and never in a box. A whole-skein move must not carry it, any more than it
-carries the warden's pairing secret (`src/volume.rs:794`): under `private/`, only what
-`src/volume.rs:806` names travels (SKEIN-1152). The peer pairs again.
+carries the warden's pairing secret (`src/volume.rs:778`): under `private/`, only what
+`src/volume.rs:790` names travels (SKEIN-1152). The peer pairs again.
 
 Each machine that takes jobs answers on a second port, the **machine port**, which serves only the
 machine routes and never the cockpit's. Its own port, because every box shares the sandbox's
@@ -208,8 +208,8 @@ connection leaves it by finishing its handshake with a certificate a peer paired
    not take jobs, or its architecture differs. That is the wrapper's rule today: it never strands
    the caller and runs under the box's lock when the queue cannot (`src/plugin/bin/skein-job:298`).
 3. **Send.** The server reads the listed files straight out of the box's checkout, refusing a path
-   that leaves the tree (`src/volume/plan.rs:405`) and leaving out what never travels in a bundle
-   (`src/volume/plan.rs:123`); the leftovers are named in the job's first line. It sends a list of
+   that leaves the tree (`src/volume/plan.rs:404`) and leaving out what never travels in a bundle
+   (`src/volume/plan.rs:122`); the leftovers are named in the job's first line. It sends a list of
    paths, sizes and modification times; mini-01 answers which it lacks; only those cross, as a tar,
    and files gone since the last job are deleted there. Modification times are kept, so cargo's
    freshness checks hold and a second run is incremental. Ignored files, build output among them,
@@ -224,7 +224,7 @@ connection leaves it by finishing its handshake with a certificate a peer paired
    queue rests on today (`src/jobs.rs:22`): a job is in the box's cgroup by birth, and a crossing
    only joins it where the write is allowed (SKEIN-1902). The wrapper files into mini-01's own queue, which grants cores, gives the job its own
    cgroup and measures it (`src/jobs/cgroup.rs:1`), exactly as for a local box. Nothing in the
-   scheduler (`src/jobs.rs:1271`) changes but one rule: visiting jobs rank after the machine's own
+   scheduler (`src/jobs.rs:1264`) changes but one rule: visiting jobs rank after the machine's own
    (question 3).
 6. **Report.** mini-01 streams the output to m3-max by byte offset, so a dropped link loses nothing.
    m3-max writes it beside the box's job view, which the box reads and cannot write

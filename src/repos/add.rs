@@ -34,10 +34,9 @@ pub enum AddToken<'a> {
 /// SKEIN-1599): one they pasted, or one already stored.
 ///
 /// **The token chosen is the one the clone uses, and it is saved only once that clone has worked.**
-/// A pasted token used to be stored by the cockpit after the add returned, which meant the clone of
-/// a private repository went out with no credential at all — a repository being added has none
-/// stored — and was refused, and the token went with the failed add. So an add of a private
-/// repository could never succeed. Now it reaches git through [`fleet_git_at_add`], and a token
+/// A repository being added has no credential stored, so a token saved only after the add would
+/// leave the clone of a private repository with none, refused, and the token lost with the failed
+/// add. So it reaches git through [`fleet_git_at_add`], and a token
 /// GitHub turns down is never written anywhere: not `github-pats/`, not `github-pats.json`, not
 /// `repos.json`.
 ///
@@ -112,20 +111,14 @@ fn add_repo_with_token_with(
             VISITING_PREFIX
         ));
     }
-    let home = skein_home();
     // The repo's shared-data folder (its store), shared live across all the repo's boxes —
     // cross-box memory/mailbox/skills/statusline. Always skein's own, under its home, named `data`
-    // and never `.claude` (SKEIN-1330, `docs/decisions/store-is-not-dot-claude.md`). There used to
-    // be a `--store` that pointed a new repo at a store kept elsewhere; it went with the owner's
-    // product review (SKEIN-1607), and a repo already registered that way keeps its store, because
+    // and never `.claude` (SKEIN-1330, `docs/decisions/store-is-not-dot-claude.md`). An add takes
+    // no store of its own (SKEIN-1607); a repo registered with one elsewhere keeps it, because
     // everything that mounts one reads `Repo::store`. `ensure_store` is idempotent (adds the probe,
     // seeds only what's absent), so a store left by an earlier add of this id is adopted, not
     // clobbered.
-    let store = home
-        .join("repos")
-        .join(&id)
-        .join("store")
-        .join(crate::kit::STORE_NAME);
+    let store = crate::state::home::repo_store(&skein_home(), &id).join(crate::kit::STORE_NAME);
 
     // **A repo is a remote, and a path is not one.** Adopting a local checkout is no longer
     // supported: skein runs inside the fleet sandbox, where no host checkout is reachable at all, so
@@ -214,7 +207,7 @@ fn add_repo_with_token_with(
     };
     // Before registering it: a repo whose boxes cannot clone is a repo that looks added and does
     // not work, and the failure would surface later as a box that never starts. This is the one
-    // clone that happens, where there used to be two.
+    // clone that happens.
     //
     // With a pasted token, this clone is the check that it reaches the repository. A mirror already
     // on disk — a repo removed and added again keeps its files — means no clone runs, so the remote
@@ -409,8 +402,7 @@ fn same_remote(a: &str, b: &str) -> bool {
 /// would mount it, which skein's own store under `repos/` always is.
 pub(super) fn store_refusal(store: &Path, id: &str) -> Option<String> {
     let path = store.to_string_lossy();
-    let home = skein_home();
-    let home = home.display();
+    let home = skein_home().display().to_string();
     let relation = match crate::fleet::volume_exposure(&path)? {
         crate::fleet::VolumeExposure::Contains => "contains",
         crate::fleet::VolumeExposure::Inside => "is inside",
@@ -483,7 +475,7 @@ mod tests {
             "the registry changed"
         );
         assert!(
-            !home.join("repos/tools").exists(),
+            !crate::state::home::repo(&home, "tools").exists(),
             "the refused add wrote a store or a mirror under the first repo's id"
         );
     }
@@ -516,7 +508,7 @@ mod tests {
                 "the refusal does not say why or how to choose another: {why}"
             );
             assert!(
-                !home.join("repos/visiting-tools").exists(),
+                !crate::state::home::repo(&home, "visiting-tools").exists(),
                 "the refused add wrote a store or a mirror"
             );
         }
@@ -741,89 +733,76 @@ mod tests {
         let why = add_repo(source, Some("thing"))
             .expect_err("nothing answers at that address, so the clone fails");
         assert!(
-            !why.contains("skein's own volume") && home.join("repos/thing/store/data").is_dir(),
+            !why.contains("skein's own volume")
+                && crate::state::home::repo_store(&home, "thing")
+                    .join("data")
+                    .is_dir(),
             "skein's default store was refused, or not scaffolded: {why}"
         );
     }
 
-    /// **Nothing in this tree writes a machine-global secret**, and that is the deletion, not a
-    /// tidy-up.
+    /// **Adding a private repo with a host `gh` login present writes no machine-global secret**
+    /// (SKEIN-521, docs/decisions/five-nouns-replace-the-primitives.md §13a).
     ///
-    /// `ensure_gh_secret` ran `sbx secret set -g github -t <token>` once per *machine*. Two things
-    /// were wrong with it and only one is obvious: the token rode in on argv, readable from the
-    /// host's process table (`github`'s `--config -` document exists to close exactly that), and the
-    /// store it wrote to belonged to the machine rather than to the fleet — so two fleets on one
-    /// host shared one credential, which docs/decisions/five-nouns-replace-the-primitives.md §13a is the decision to stop.
+    /// The fleet's GitHub credential lives on the fleet's volume, per repository. `sbx secret set
+    /// -g` would put one in a store that belongs to the machine — so two fleets on one host would
+    /// share one token — and on argv, readable from the host's process table. So the add runs with
+    /// every ingredient that seeding would need in reach: a host `gh` login that answers a token,
+    /// and an `sbx` first on `$PATH` that records every call. The add works on the token pasted
+    /// for it, `sbx` is asked nothing, and the `gh` login's bytes are nowhere in what it was given.
     ///
-    /// Asserted over the source because the property is an ABSENCE, and an absence has no call to
-    /// observe. Same instrument, and the same reason, as `deployment`'s "decided by one variable and
-    /// nothing else". `#[cfg(test)]` bodies are cut first: a fixture may spell the command it is
-    /// standing in for.
-    ///
-    /// **The scan asserts on itself.** A matcher that read nothing, or that had been pointed at an
-    /// empty directory, would pass by having nothing to compare — so the control is a string this
-    /// module really does still contain: `fn gh_cli_token`, the one read of the host's `gh` login
-    /// left here. It was `gh_secret_seeded` until that reader went with the fleet scope
-    /// (SKEIN-1643), having had no caller since.
+    /// What would make it fail: an add that hands a token to `sbx` — `sbx secret set -g github -t
+    /// <token>` from `add_repo_with_token_with`, with the host login or the pasted token.
     #[test]
-    fn skein_no_longer_writes_a_secret_that_belongs_to_the_machine_rather_than_the_fleet() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut read = 0usize;
-        let mut control = false;
-        let mut offenders: Vec<String> = Vec::new();
-        let mut walk = vec![root.clone()];
-        while let Some(dir) = walk.pop() {
-            for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-                let path = entry.path();
-                if path.is_dir() {
-                    walk.push(path);
-                    continue;
-                }
-                if path.extension().is_none_or(|e| e != "rs") {
-                    continue;
-                }
-                let body = std::fs::read_to_string(&path).unwrap_or_default();
-                // Production only. The test module below is where a fake `sbx` is allowed to spell
-                // the very command this forbids.
-                let production: String = body
-                    .lines()
-                    .take_while(|l| !l.starts_with("#[cfg(test)]"))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                read += 1;
-                if production.contains("fn gh_cli_token") {
-                    control = true;
-                }
-                // Code, not prose. Both halves matter and the second was learned here: the first
-                // run of this matched five files, every one of them a doc comment SAYING the
-                // command is gone — including this one, which had spelled its own needle. That is
-                // `tools/residue-check.py`'s rule ("nothing in this file may spell what it looks
-                // for") one level down, so the needle is built at run time from fragments.
-                let argv_shape = format!("{q}secret{q}, {q}set{q}", q = '"');
-                for line in production.lines() {
-                    if line.trim_start().starts_with("//") {
-                        continue;
-                    }
-                    if line.contains(&argv_shape) {
-                        offenders.push(format!("{}: {}", path.display(), line.trim()));
-                    }
-                }
-            }
-        }
-        assert!(
-            read > 20 && control,
-            "the scan read {read} files and {} find its own control, so it proves nothing",
-            match control {
-                true => "did",
-                false => "did not",
-            }
+    fn adding_a_private_repo_writes_no_secret_that_belongs_to_the_machine() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &home);
+        env.set(
+            "SKEIN_FLEET_ROOT",
+            crate::testutil::fleet_root_beside(&home),
         );
-        assert!(
-            offenders.is_empty(),
-            "the machine-global secret store is back, and with it two fleets on one host sharing \
-             one token (docs/decisions/five-nouns-replace-the-primitives.md §13a): {}",
-            offenders.join("; ")
+        env.unset("GH_TOKEN").unset("GITHUB_TOKEN");
+        let host_login = "skein-test-host-gh-login";
+        let bin = home.join("host-bin");
+        fs::create_dir_all(&bin).unwrap();
+        let asked = home.join("sbx-asked");
+        crate::testutil::write_executable(
+            bin.join("gh"),
+            format!("#!/bin/sh\necho {host_login}\n"),
         );
+        crate::testutil::write_executable(
+            bin.join("sbx"),
+            format!("#!/bin/sh\necho \"$*\" >> '{}'\n", asked.display()),
+        );
+        env.set(
+            "PATH",
+            format!(
+                "{}:{}",
+                bin.display(),
+                std::env::var("PATH").unwrap_or_default()
+            ),
+        );
+        crate::gitgate::forget_gh_login();
+        assert_eq!(
+            gh_cli_token().as_deref(),
+            Some(host_login),
+            "the host `gh` login this test plants is not the one skein reads"
+        );
+        let github = private_github(&home, &mut env);
+
+        let repo = github
+            .add(Some("private"), AddToken::Paste(LET_IN))
+            .unwrap_or_else(|why| panic!("the add did not work: {why}"));
+        assert_eq!(repo.id, "private");
+        let said = fs::read_to_string(&asked).unwrap_or_default();
+        assert!(
+            said.is_empty(),
+            "the add asked `sbx` something, and a token handed to it is the machine's rather than \
+             the fleet's: {said}"
+        );
+        crate::gitgate::forget_gh_login();
     }
 
     /// The token the private host below lets in. `skein-test-` so it is visibly no credential.
@@ -921,7 +900,7 @@ mod tests {
                 }
             }
         });
-        let config = home.join("gitconfig");
+        let config = crate::state::home::gitconfig(home);
         fs::write(
             &config,
             format!("[url \"http://127.0.0.1:{port}/\"]\n\tinsteadOf = https://github.com/\n"),
@@ -969,7 +948,7 @@ mod tests {
 
     /// Every file under `github-pats/`, which is where a token would be if one had been saved.
     fn stored_token_files(home: &Path) -> usize {
-        fs::read_dir(home.join("private/github-pats"))
+        fs::read_dir(crate::state::home::private(home).join("github-pats"))
             .map(|d| d.count())
             .unwrap_or(0)
     }
@@ -1127,7 +1106,7 @@ mod tests {
             "{why}"
         );
         assert!(
-            !home.join("repos/thing").exists() && stored_token_files(&home) == 0,
+            !crate::state::home::repo(&home, "thing").exists() && stored_token_files(&home) == 0,
             "a refused add wrote something"
         );
     }
@@ -1269,14 +1248,16 @@ mod tests {
         no_host_credential(&home, &mut env);
         let github = private_github(&home, &mut env);
         let identities = |which: &[(&str, &str)]| {
-            fs::create_dir_all(home.join("private/github-pats")).unwrap();
+            fs::create_dir_all(crate::state::home::private(&home).join("github-pats")).unwrap();
             let file = crate::gitgate::Identities {
                 identities: which
                     .iter()
                     .map(|(id, name)| {
                         let token = format!("{id}-tok");
                         crate::secret::write(
-                            &home.join("private/github-pats").join(&token),
+                            &crate::state::home::private(&home)
+                                .join("github-pats")
+                                .join(&token),
                             &crate::secret::Secret::new(LET_IN),
                         )
                         .unwrap();

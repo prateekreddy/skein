@@ -21,7 +21,7 @@ use super::*;
 /// absent from a mirror however it is made. Such a file reaches a box through the repo's `~/shared`
 /// instead, where the person or an agent puts it, which is a different thing from this.
 pub fn mirror_path(id: &str) -> PathBuf {
-    skein_home().join("repos").join(id).join("mirror")
+    crate::state::home::repo_mirror(&skein_home(), id)
 }
 
 /// Is there a mirror at `path` — a git repository rather than an empty or half-made directory?
@@ -126,9 +126,7 @@ fn clone_mirror(
     if mirror_is_made(mirror) {
         return Ok(mirror.to_path_buf());
     }
-    // The remote, and only ever the remote. This used to prefer an adopted repo's checkout because
-    // cloning from it was a local copy rather than a trip over the network; there is no checkout to
-    // prefer any more, and `source` is a URL by construction (see [`add_repo`]).
+    // The remote, and only ever the remote: `source` is a URL by construction (see [`add_repo`]).
     //
     // For a repo that lives only on this machine it is the master copy its boxes push to, a path
     // under skein's own home (`master_copy`): cloned over git's transport like any remote, and
@@ -618,10 +616,9 @@ mod tests {
 
     /// Two readers of a repo with no mirror yet get one mirror between them, not neither.
     ///
-    /// Both used to run `git clone --mirror` into the same directory and git refused the second —
-    /// `fatal: cannot copy .../templates/description: File exists` — so **both** failed and the repo
-    /// was left with nothing. That is not a transient, because of what the callers do with `None`:
-    /// the module notes (removed in SKEIN-1607) read it as a repo with no modules.
+    /// Two unlocked `git clone --mirror` runs into the same directory have git refuse the second —
+    /// `fatal: cannot copy .../templates/description: File exists` — so **both** fail and the repo
+    /// is left with nothing, which a caller reads as a repo with nothing in it.
     ///
     /// **What this test can and cannot see.** It asserts the outcome — every caller gets a usable
     /// mirror — because "both failed" IS the bug, and against the unlocked code it fails reliably at
@@ -676,10 +673,8 @@ mod tests {
 
     /// A repo that cannot be read says why, distinguishably from a repo with nothing to say.
     ///
-    /// `Tree::open` folds both into `None`, and every caller used to read that as "nothing there":
-    /// the module notes (removed in SKEIN-1607) answered
-    /// "this repo has no modules" about a repo skein could not look at (SKEIN-117). The telling
-    /// form is the seam those callers now stand on, so what it promises is pinned here: an
+    /// `Tree::open` folds both into `None`, which a caller would read as "nothing there" about a
+    /// repo skein could not look at (SKEIN-117). The telling form is the seam callers stand on, so what it promises is pinned here: an
     /// unreadable repo is `Err` with a reason, and a readable one whose files are then absent is
     /// `Ok` — an absence found *through* the tree, which is the repo's own answer.
     #[test]
@@ -724,9 +719,8 @@ mod tests {
 
     /// The mirror advances when it is fetched, and not before.
     ///
-    /// This is what replaced "every box clones from the host checkout, so the checkout's freshness
-    /// is what a box starts from". The staleness did not disappear — it moved somewhere with a name
-    /// and a command that advances it.
+    /// A box starts from the mirror, so its freshness is the mirror's: staleness has somewhere with
+    /// a name and a command that advances it.
     #[test]
     fn the_mirror_is_as_fresh_as_its_last_fetch() {
         let _g = env_lock();
@@ -761,10 +755,9 @@ mod tests {
 
     /// A repo registered from a URL gets a mirror and no checkout.
     ///
-    /// It used to get both: `git clone <url>` into `repos/<id>/work`, a full working tree on the
-    /// volume that nothing in a box could see and skein only read for host-side conveniences —
-    /// every one of which the mirror answers, and answers about the committed state rather than
-    /// about whatever branch that clone happened to be left on.
+    /// A working tree on the volume would be one nothing in a box can see: every question skein asks
+    /// of the repo the mirror answers, about the committed state rather than about whatever branch
+    /// a clone happened to be left on.
     ///
     /// The URL here is a bare repository on disk, because a path ending in `.git` IS a git URL and
     /// git is content to clone one. That is the same code path a `https://` source takes, without
@@ -798,7 +791,9 @@ mod tests {
         let repo = registered("proj", &upstream);
 
         assert!(
-            !skein_home().join("repos/proj/work").exists(),
+            !crate::state::home::repo(&skein_home(), "proj")
+                .join("work")
+                .exists(),
             "the volume still carries a working tree skein never works in"
         );
         let mirror = mirror_path("proj");
@@ -882,68 +877,6 @@ mod tests {
             repo_origin_url(&repo).unwrap(),
             "git@github.com:acme/skein.git",
             "a box must push to the repository, not into skein's own mirror"
-        );
-    }
-
-    /// A repo whose recorded checkout is **gone** still knows where its boxes push (SKEIN-468).
-    ///
-    /// This is `gadget-demo` on a live fleet, reproduced: registered from a host path months ago,
-    /// that path unreachable now that skein runs inside the sandbox, and its mirror repointed at the
-    /// real remote — the right answer sitting on the volume while `repo_origin_url` asked the dead
-    /// directory and returned `None`. What `None` costs is asserted here rather than described:
-    /// [`crate::fleet::clone_script`] emits no `git remote set-url origin` for an empty upstream, so
-    /// the box's `origin` stays the bare mirror and its pushes land where nobody pulls from, and
-    /// [`crate::gitgate::repo_slug`] finds no slug, so the box is given no write token.
-    #[test]
-    fn a_repo_whose_checkout_is_gone_pushes_to_the_remote_its_mirror_names() {
-        let _g = env_lock();
-        let home = tempdir();
-        let mut env = env_pins();
-        env.set("SKEIN_HOME", &home);
-        // A fixture fleet root, for `fleet::clone_script` below: `util::fleet_root` refuses an
-        // unpinned test rather than answering `/boxes`, the live fleet (SKEIN-690). Nothing here
-        // asserts the root — the subject is which URL `origin` ends up at — so a fixture is the
-        // whole of what it needs. **This test passed without the pin for as long as it has
-        // existed**, and not because it did not need one: `a_repo_switched_off_...` above set the
-        // variable and never put it back, so a suite run answered this test out of another's
-        // fixture and `alone-check` was the only thing that could see it (SKEIN-696).
-        env.set(
-            "SKEIN_FLEET_ROOT",
-            crate::testutil::fleet_root_beside(&home),
-        );
-
-        let checkout = tempdir();
-        origin_repo(&checkout);
-        let repo = registered("demo", &checkout);
-        // The repair somebody already did by hand on the volume: the mirror fetches from the remote
-        // the repo really lives at, because the checkout it was made from is not there any more.
-        let mirror = mirror_path("demo");
-        let url = "https://github.com/acme/thing.git";
-        git(&mirror, &["remote", "set-url", "origin", url]);
-        // And the directory the mirror was made from goes away, which is every repo's state now:
-        // there is no checkout anywhere, and the mirror is the only thing that can answer.
-        fs::remove_dir_all(&checkout).unwrap();
-
-        assert_eq!(
-            repo_origin_url(&repo).as_deref(),
-            Some(url),
-            "the answer was on disk in the mirror and a directory that is not there shadowed it"
-        );
-        assert_eq!(
-            crate::gitgate::repo_slug(&repo).as_deref(),
-            Some("acme/thing"),
-            "no slug means no own-repo write token, so the box is given no way to push"
-        );
-        let script = crate::fleet::clone_script(
-            &crate::util::Name::new("demo-main").unwrap(),
-            &crate::fleet::clone_source(&repo),
-            "master",
-            "main",
-            &repo_origin_url(&repo).unwrap_or_default(),
-        );
-        assert!(
-            script.contains(&format!("remote set-url origin '{url}'")),
-            "the box would come up pushing into skein's own mirror:\n{script}"
         );
     }
 

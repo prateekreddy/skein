@@ -71,9 +71,6 @@ pub(super) struct FleetGit {
     /// Where the token handed to git came from, if one was — a stored file's path, or the name of
     /// the source that is not a file (`$GH_TOKEN`, the host's `gh` login).
     sent: Option<String>,
-    /// The remote git was pointed at, as the repo records it. Named when git refuses an SSH
-    /// address, where the remote is the thing a person has to go and fix and the repo id is not.
-    remote: String,
     /// This git is the clone that adds the repo, so there is no card yet to store a token on: a
     /// refusal points at Settings → GitHub identities, where a token is entered, and back to Add
     /// (SKEIN-1231; the add dialog has no token field, SKEIN-1768).
@@ -153,12 +150,10 @@ fn wire(
     // lives only on this machine, fetched from its master copy.
     command.env("GIT_ALLOW_PROTOCOL", "https:http:file");
     only_https(command, false);
-    let remote = repo.source.trim().to_string();
     let Some(slug) = crate::gitgate::repo_slug(repo) else {
         return FleetGit {
             slug: None,
             sent: None,
-            remote,
             adding,
             given: false,
         };
@@ -169,7 +164,6 @@ fn wire(
         return FleetGit {
             slug: Some(slug),
             sent: Some(named.to_string()),
-            remote,
             adding,
             given: true,
         };
@@ -201,7 +195,6 @@ fn wire(
         return FleetGit {
             slug: Some(slug),
             sent: None,
-            remote,
             adding,
             given: false,
         };
@@ -211,7 +204,6 @@ fn wire(
     FleetGit {
         slug: Some(slug),
         sent: Some(path),
-        remote,
         adding,
         given: false,
     }
@@ -280,17 +272,6 @@ fn refused_for_want_of_a_credential(stderr: &str) -> bool {
 /// so a network outage is still reported as a network outage.
 pub(super) fn git_refusal(doing: &str, stderr: &str, auth: &FleetGit) -> String {
     let stderr = stderr.trim();
-    // An SSH address on a host that is not GitHub: the one kind `only_https` cannot rewrite, left
-    // from before skein spoke only HTTPS (SKEIN-1671). git's words for it name a transport, not
-    // the repo or the way out.
-    if stderr.contains("transport 'ssh' not allowed") {
-        return format!(
-            "{doing}: its remote is an SSH address on a host that is not GitHub ({}), and skein \
-             speaks only HTTPS to git hosts, so it is not fetched. Add the repo again by its \
-             https:// address. git said: {stderr}",
-            auth.remote
-        );
-    }
     if !refused_for_want_of_a_credential(stderr) {
         return format!("{doing}: {stderr}");
     }
@@ -450,7 +431,10 @@ mod tests {
         for wanted in [
             "acme/thing",
             &crate::state::home::identities(&home).display().to_string(),
-            &home.join("private/github-read-token").display().to_string(),
+            &crate::state::home::private(&home)
+                .join("github-read-token")
+                .display()
+                .to_string(),
         ] {
             assert!(
                 why.contains(wanted),
@@ -470,7 +454,6 @@ mod tests {
             &FleetGit {
                 slug: Some("acme/thing".into()),
                 sent: None,
-                remote: "https://github.com/acme/thing.git".into(),
                 adding: false,
                 given: false,
             },
@@ -507,7 +490,7 @@ mod tests {
         );
         no_host_credential(&home, &mut env);
 
-        fs::create_dir_all(home.join("private/github-pats")).unwrap();
+        fs::create_dir_all(crate::state::home::private(&home).join("github-pats")).unwrap();
         fs::write(
             crate::state::home::identities(&home),
             serde_json::json!({"identities": [{"id": "me", "credentials": [
@@ -696,9 +679,8 @@ mod tests {
     /// 1. `git@github.com:acme/thing.git` — git must try `https://github.com/acme/thing.git` and
     ///    never ssh. Dropping the `insteadOf` pair from [`only_https`] makes it fail (git then
     ///    refuses the ssh transport instead of reaching HTTPS).
-    /// 2. `ssh://git@gitlab.example.com/acme/tools` — refused, ssh never spawned, and the refusal
-    ///    names the remote and the way out. Deleting the `GIT_ALLOW_PROTOCOL` line from `wire`
-    ///    makes ssh run; removing the transport branch of [`git_refusal`] loses the sentence.
+    /// 2. `ssh://git@gitlab.example.com/acme/tools` — refused by git, and ssh never spawned.
+    ///    Deleting the `GIT_ALLOW_PROTOCOL` line from `wire` makes ssh run.
     #[test]
     fn fleet_side_git_never_speaks_ssh() {
         let _g = env_lock();
@@ -714,7 +696,7 @@ mod tests {
         // No config of the machine's, so the rewrite to HTTPS can only be skein's own. Handed to
         // the fetch, never set for the process, where every other test's `git` would read it too
         // (SKEIN-1865).
-        let gitconfig = home.join("gitconfig");
+        let gitconfig = crate::state::home::gitconfig(&home);
         fs::write(&gitconfig, "").unwrap();
         let git_env: &[(&str, &Path)] = &[
             ("GIT_CONFIG_GLOBAL", &gitconfig),
@@ -761,16 +743,10 @@ mod tests {
             "a GitHub SSH address was not fetched over HTTPS: {why}"
         );
         let why = fetch("tools", "ssh://git@gitlab.example.com/acme/tools");
-        for wanted in [
-            "ssh://git@gitlab.example.com/acme/tools",
-            "skein speaks only HTTPS to git hosts",
-            "Add the repo again by its https:// address",
-        ] {
-            assert!(
-                why.contains(wanted),
-                "the refusal never says {wanted}: {why}"
-            );
-        }
+        assert!(
+            why.contains("transport 'ssh' not allowed"),
+            "git did not refuse the ssh transport: {why}"
+        );
         let ran = fs::read_to_string(&log).unwrap_or_default();
         assert!(ran.is_empty(), "fleet-side git ran ssh:\n{ran}");
     }

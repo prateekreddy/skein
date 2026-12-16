@@ -1,46 +1,16 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  usd, fmtExact, fmtTok, usagePct, usageAge, usageRead, usageHtml, USAGE_STALE_SECS,
-  isoWeekStart, weekLabel, usageWeeks, readingDay, UG_DAY_ROWS,
+  usd, fmtExact, fmtTok, usagePct, usageAge, usageRead, USAGE_STALE_SECS,
+  isoWeekStart, weekLabel,
   COST_KINDS, costLocalDay, costPeriod, costStep, costQuery, costLabel, costRunning, costBars,
   costCompare, costBoxes, costRepos, costModels, costTokenMix, costDays,
   usageSessions, usageBoxSessions,
 } from "../src/usage.mjs";
 
-// The agreed payload shape, copied field for field rather than invented — the reader lane owns it
-// and may revise it. The numbers are a real fleet reading taken on 2026-09-12.
-const READING = {
-  prices_as_of: "2026-09-12",
-  read_at: "2026-09-12T03:20:00Z",
-  fresh: true,
-  boxes_read: 16,
-  transcripts_read: 1313,
-  totals: { cost: 30477.56, tokens: 44600000000,
-            input: 757000, output: 124000000,
-            cache_read: 43800000000, cache_write: 640000000 },
-  unpriced: [{ model: "some-future-model", tokens: 12345 }],
-  boxes: [{ box: "deep-box", cost: 9117.60, tokens: 13430000000,
-            days: 40, first: "2026-07-25", last: "2026-09-12",
-            models: { "opus-5": 8223.64, "fable-5": 624.42 } }],
-  months: [{ month: "2026-08", cost: 17641.79, tokens: 26000000000,
-             output: 60000000, cache_read: 25500000000 }],
-  daily: [{ day: "2026-09-07", cost: 1647.60, by_box: { "deep-box": 871.25 } }],
-  models: [{ model: "opus-5", cost: 28161.62, tokens: 41000000000 }],
-};
-// Twenty minutes after the reading above, so a test can talk about "read 20 minutes ago" without
-// depending on when it runs.
+// A fixed clock, twenty minutes after the 03:20 reading the freshness test reads, so it can talk
+// about "read 20 minutes ago" without depending on when it runs.
 const NOW = Date.parse("2026-09-12T03:40:00Z");
-const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;" }[c]));
-// Everything outside an HTML attribute — the test for "on screen" rather than "in the markup
-// somewhere", since a fact that lives only in a `title=` is a fact a phone never shows.
-//
-// **What this does NOT catch, established by breaking it rather than assumed.** Wrapping the
-// sentence in `<div hidden>` leaves it outside every attribute, and the first attempt at sabotaging
-// the insight check did exactly that and stayed green. Text in a hidden element, or under a CSS
-// rule, is invisible here — that is the browser tier's question, not node's. What this catches is
-// the specific regression it is aimed at: a fact demoted into a `title`.
-const visible = html => html.replace(/\w+="[^"]*"/g, "");
 
 test("money is grouped and two-placed, the same way in every locale", () => {
   // Fails if the grouping is dropped: $30477.56, which is the number nobody can read at a glance.
@@ -121,161 +91,6 @@ test("the panel reads both freshness fields, because they can disagree", () => {
   assert.equal(USAGE_STALE_SECS, 3600);
 });
 
-test("a fleet nobody has read shows no figure at all, never a zero", () => {
-  // THE ASSERTION THIS BRANCH EXISTS FOR. Render `usd(0)` into the head for an absent payload and
-  // "we have not looked" becomes "it cost nothing" — of the two wrong readings, the believable one.
-  const html = usageHtml(null, NOW, esc);
-  assert.ok(!html.includes("$0.00"), html);
-  assert.match(html, /not read yet/);
-  // And the way out is still on screen: a panel with nothing in it and no Refresh is a dead end.
-  assert.match(html, /id="ug-refresh"/);
-});
-
-test("Refresh is on the panel whether or not there is a reading", () => {
-  // Fails if the button is moved inside the has-a-reading branch.
-  assert.equal((usageHtml(READING, NOW, esc).match(/id="ug-refresh"/g) || []).length, 1);
-  assert.equal((usageHtml(null, NOW, esc).match(/id="ug-refresh"/g) || []).length, 1);
-});
-
-test("an unpriced model is a visible caveat carrying its own token count", () => {
-  const html = usageHtml(READING, NOW, esc);
-  // Fails if the unpriced block is dropped, or if its tokens are compacted away. A model the price
-  // table did not know contributes tokens and no dollars, so the total silently reads as a cheaper
-  // month than it was — and this sentence is the only thing that says so.
-  assert.match(visible(html), /some-future-model/);
-  assert.match(visible(html), /12,345 tokens/);
-  assert.match(visible(html), /1 model had no price/);
-  assert.match(visible(html), /floor rather than the bill/);
-});
-
-test("an empty unpriced list is still drawn, because an absent row says nothing", () => {
-  // Fails if the empty case renders "". "No unpriced models" and "this panel does not check for
-  // unpriced models" are indistinguishable when the row is simply missing, and a reader cannot tell
-  // which of the two silences they are looking at.
-  const html = usageHtml({ ...READING, unpriced: [] }, NOW, esc);
-  assert.match(visible(html), /every model in this reading had a price/);
-  assert.ok(!visible(html).includes("had no price"), html);
-});
-
-test("the cache-read insight is on screen, not hidden in a title attribute", () => {
-  // THE ASSERTION FOR THE DECISION. SKEIN-486's health report lived in a `title` — uncopyable,
-  // invisible on a phone, gone on scroll — and moving it into the pane is what made it readable.
-  // Strip every attribute and the sentence must survive; put it back in a `title=` and this fails.
-  const seen = visible(usageHtml(READING, NOW, esc));
-  assert.match(seen, /98\.21%/);
-  assert.match(seen, /cache reads/);
-  assert.match(seen, /not how much anyone types/);
-});
-
-test("one surface per fact: the fleet total is drawn exactly once", () => {
-  // SKEIN-400. The total used to be repeated inside the unpriced caveat; two copies of a number is
-  // how one of them goes stale. Re-introduce the second and this count goes to 2.
-  const html = usageHtml(READING, NOW, esc);
-  assert.equal((html.match(/\$30,477\.56/g) || []).length, 1);
-});
-
-test("boxes, months and models are ordered by the panel, not by the payload", () => {
-  // Fails if the sorts are dropped: the reader lane is free to send these in any order, and a
-  // ranking that depends on the sender's order is not a ranking.
-  const shuffled = {
-    ...READING,
-    boxes: [
-      { box: "quiet-box", cost: 12.5, tokens: 1000, days: 1, models: {} },
-      { box: "big-box", cost: 4404.48, tokens: 9000000000, days: 30, models: {} },
-    ],
-  };
-  const html = usageHtml(shuffled, NOW, esc);
-  assert.ok(html.indexOf("big-box") < html.indexOf("quiet-box"), html);
-});
-
-test("names from the payload are escaped with the page's own escaper", () => {
-  // Fails if any of these interpolations stops calling `e`. A box name is a git-derived string and
-  // the payload is assembled from sixteen boxes' own readings, so it is not this panel's place to
-  // assume it is inert.
-  const html = usageHtml({ ...READING, boxes: [{ box: "<script>x</script>", cost: 1, tokens: 1, models: {} }] }, NOW, esc);
-  assert.ok(!html.includes("<script>"), html);
-  assert.match(html, /&lt;script&gt;/);
-});
-
-test("every section says so when it is empty rather than vanishing", () => {
-  // Fails if an empty array renders nothing: a panel with no "By month" heading looks like a panel
-  // that does not do months, not like a fleet with no months read.
-  const html = usageHtml({ ...READING, boxes: [], months: [], models: [], daily: [] }, NOW, esc);
-  for (const [heading, empty] of [
-    ["By box", "no box reported a reading"],
-    ["By month", "no month in this reading"],
-    ["By model", "no model in this reading"],
-    ["By week", "no week in this reading"],
-    ["By day", "no daily series in this reading"],
-  ]) {
-    assert.match(visible(html), new RegExp(heading));
-    assert.match(visible(html), new RegExp(empty));
-  }
-});
-
-test("the daily series names its heaviest day and the box that drove it", () => {
-  // Fails if the footer is dropped and the series is left as bars whose only labels are `title`
-  // attributes — the same phone-invisible failure as the insight above.
-  const seen = visible(usageHtml(READING, NOW, esc));
-  assert.match(seen, /heaviest 2026-09-07 at \$1,647\.60/);
-  assert.match(seen, /most of it deep-box, \$871\.25/);
-});
-
-test("a failed request is said in the panel rather than shown as no spend", () => {
-  // Fails if the note parameter is ignored. The panel is reachable while the reader route is not
-  // yet there, and "skein could not ask" must not render as a fleet that cost nothing.
-  const html = usageHtml(null, NOW, esc, "skein could not read the fleet's usage: 404");
-  // Escaped on the way in — the note carries a server's own words, so it goes through `e` like
-  // every other string here rather than being trusted because the page composed the sentence.
-  assert.match(visible(html), /could not read the fleet&#39;s usage: 404/);
-  assert.ok(!html.includes("$0.00"), html);
-});
-
-test("no tracker line of any kind is drawn until skein has a source for it (SKEIN-1139)", () => {
-  // The owner's decision, 2026-09-24: hidden entirely, not explained. Fails if any tracker sentence
-  // renders — the old "not connected" reason, a placeholder, or a per-item figure — including from
-  // a payload that still carries the retired `own` section and its `tracker_connected` field.
-  for (const own of [undefined, { tracker_connected: true }, { tracker_connected: false }]) {
-    const html = visible(usageHtml({ ...READING, own }, NOW, esc));
-    assert.doesNotMatch(html, /tracker|work tracking|per completed tracker item/i);
-  }
-});
-
-test("a payload that still carries skein's retired own calls draws none of them (SKEIN-1802)", () => {
-  // Fails if the old section comes back: skein makes no model calls of its own, so a stored
-  // report from before must not put a site's words or the section's heading on the page.
-  const own = { cost: 41.2, calls: 212, sites: [{ site: "S1", cost: 3.1, tokens: 900000, calls: 150 }], unlabelled_in_boxes: true };
-  const html = visible(usageHtml({ ...READING, own }, NOW, esc));
-  assert.doesNotMatch(html, /skein's own|summarising a pull request|labelled its own/);
-});
-
-// ── weeks, the day table, and the running period (SKEIN-1237) ───────────────────────────────────
-// Four days across three ISO weeks, chosen so each boundary is exercised: 30 Aug is a Sunday and
-// must close the week of 24 Aug, 31 Aug is the Monday that opens the next, and 6 Sep (Sunday) and
-// 7 Sep (Monday) straddle the following boundary. The reading is taken Saturday 12 Sep, inside the
-// week of 7 Sep and inside September.
-const WEEKS = {
-  ...READING,
-  totals: { ...READING.totals, cost: 100 },
-  months: [
-    { month: "2026-09", cost: 70, tokens: 1000 },
-    { month: "2026-08", cost: 30, tokens: 1000 },
-  ],
-  daily: [
-    { day: "2026-09-07", cost: 40, by_box: { "c-box": 40 } },
-    { day: "2026-08-30", cost: 10, by_box: { "a-box": 10 } },
-    { day: "2026-08-31", cost: 20, by_box: { "a-box": 5, "b-box": 15 } },
-    { day: "2026-09-06", cost: 30, by_box: { "b-box": 30 } },
-  ],
-};
-// One section's markup, from its heading to the next heading. Raw, so a test can count rows by
-// class; wrap it in `visible` to ask what is on screen.
-const sectionText = (html, heading) => {
-  const at = html.indexOf(`<div class="ug-h">${heading}</div>`);
-  assert.ok(at >= 0, `no ${heading} section`);
-  const next = html.indexOf(`<div class="ug-h">`, at + 1);
-  return html.slice(at, next < 0 ? undefined : next);
-};
 
 test("an ISO week starts on Monday, so a Sunday closes the week before it", () => {
   // Fails if the week is keyed on getUTCDay() without the Monday shift — a Sunday-start week files
@@ -296,84 +111,6 @@ test("a week is labelled by its date range, with a year only where one is needed
   // Fails if the year is never printed: two Septembers a year apart would read the same.
   assert.equal(weekLabel("2025-09-22", 2026), "22–28 Sep 2025");
   assert.equal(weekLabel("2025-12-29", 2026), "29 Dec 2025–4 Jan 2026");
-});
-
-test("weeks are summed from the days, boxes and all, oldest first", () => {
-  // Fails if a day's cost or its boxes are not added into its week, or the order follows the payload.
-  const weeks = usageWeeks(WEEKS.daily);
-  assert.deepEqual(weeks.map(w => [w.start, w.cost, w.days]),
-    [["2026-08-24", 10, 1], ["2026-08-31", 50, 2], ["2026-09-07", 40, 1]]);
-  assert.deepEqual(weeks[1].by_box, { "a-box": 5, "b-box": 45 });
-  // A day that does not parse is in no week rather than in a wrong one.
-  assert.deepEqual(usageWeeks([{ day: "garbage", cost: 5 }]), []);
-});
-
-test("By week is on screen: range, cost, share of the total and the boxes behind it", () => {
-  // Fails if the section is dropped, if its figures live only in an attribute, or if the share is
-  // taken of anything but the fleet total the head shows.
-  const html = usageHtml(WEEKS, NOW, esc);
-  const week = visible(sectionText(html, "By week"));
-  assert.match(week, /24–30 Aug[\s\S]*?\$10\.00<\/b> · 10\.00% of the total/);
-  assert.match(week, /31 Aug–6 Sep[\s\S]*?\$50\.00<\/b> · 50\.00% of the total[\s\S]*?b-box \$45\.00 · a-box \$5\.00/);
-  assert.match(week, /7–13 Sep/);
-  assert.ok(week.indexOf("24–30 Aug") < week.indexOf("31 Aug–6 Sep") && week.indexOf("31 Aug–6 Sep") < week.indexOf("7–13 Sep"),
-    "weeks are not oldest first");
-  // The zone is said, because it moves a person's Sunday evening into Monday.
-  assert.match(week, /Weeks run Monday to Sunday\. Every day on this pane is a UTC date/);
-  // The time sections sit together, month then week then day.
-  const seen = visible(html);
-  assert.ok(seen.indexOf(">By month<") < seen.indexOf(">By week<") && seen.indexOf(">By week<") < seen.indexOf(">By day<"),
-    "By month, By week and By day are not in that order");
-});
-
-test("the week and the month the reading was taken in are marked as running, and no others", () => {
-  // Fails if "so far" is dropped, or is put on every row, or on the latest row whatever its date.
-  const html = usageHtml(WEEKS, NOW, esc);
-  const week = sectionText(html, "By week");
-  assert.equal((week.match(/so far/g) || []).length, 1, week);
-  assert.match(week, /7–13 Sep <span class="ug-part">· so far<\/span>/);
-  const month = sectionText(html, "By month");
-  assert.equal((month.match(/so far/g) || []).length, 1, month);
-  assert.match(month, /2026-09 <span class="ug-part">· so far<\/span>/);
-  assert.doesNotMatch(month, /2026-08 <span/);
-});
-
-test("which period is running is decided by the reading, not by the clock", () => {
-  // A reading taken on Saturday 12 Sep and looked at a month later: 7–13 Sep is still the week it
-  // could not see the end of. Fails if `readingDay` consults the clock first.
-  const later = Date.parse("2026-10-14T09:00:00Z");
-  assert.equal(readingDay(WEEKS.read_at, later), "2026-09-12");
-  assert.match(sectionText(usageHtml(WEEKS, later, esc), "By week"), /7–13 Sep <span class="ug-part">· so far/);
-  // A week the reading has seen the end of is whole. Fails if a reading taken the Monday after is
-  // still marking the week before as running.
-  const monday = { ...WEEKS, read_at: "2026-09-14T08:00:00Z" };
-  assert.doesNotMatch(sectionText(usageHtml(monday, later, esc), "By week"), /so far/);
-  // No `read_at` to go on, and the clock stands in rather than nothing being marked.
-  assert.equal(readingDay(undefined, NOW), "2026-09-12");
-  assert.match(sectionText(usageHtml({ ...WEEKS, read_at: undefined }, NOW, esc), "By week"), /7–13 Sep <span class="ug-part">· so far/);
-});
-
-test("By day is readable without hovering: the latest days as rows with their cost and boxes", () => {
-  // Fails if the days live only in the strip's `title` attributes — which `visible` strips, the
-  // same phone-invisible failure the footer exists to prevent.
-  const raw = sectionText(usageHtml(WEEKS, NOW, esc), "By day");
-  const day = visible(raw);
-  assert.match(day, /Mon 2026-09-07[\s\S]*?\$40\.00<\/b>[\s\S]*?c-box \$40\.00/);
-  assert.match(day, /Sun 2026-08-30[\s\S]*?\$10\.00<\/b>/);
-  assert.equal((raw.match(/class="ug-row ug-dayrow"/g) || []).length, 4);
-
-  // A long series lists only the latest UG_DAY_ROWS, oldest of them first, and says so. Fails if the
-  // table takes the first days instead of the last, or lists the whole series.
-  const long = Array.from({ length: 20 }, (_, i) => ({
-    day: `2026-08-${String(i + 1).padStart(2, "0")}`, cost: i + 1, by_box: { "x-box": i + 1 },
-  }));
-  const tail = sectionText(usageHtml({ ...WEEKS, daily: long }, NOW, esc), "By day");
-  assert.equal((tail.match(/class="ug-row ug-dayrow"/g) || []).length, UG_DAY_ROWS);
-  // Visible text only: the strip still carries every day in its hover, and that is not the table.
-  assert.doesNotMatch(visible(tail), /2026-08-06/);
-  assert.match(visible(tail), /Fri 2026-08-07[\s\S]*Thu 2026-08-20/);
-  assert.match(tail, /The latest 14 are listed below\./);
-  assert.equal(UG_DAY_ROWS, 14);
 });
 
 // ── the cost page: one chosen period (SKEIN-1623) ───────────────────────────────────────────────
@@ -544,11 +281,8 @@ test("the session distribution is drawn in words: count, median, p90, mean and t
   assert.equal(usageSessions(SESSIONS, "this week"),
     "7 sessions. Half cost $0.03 or less and 9 in 10 cost $4.20 or less; the mean is $61.55. "
     + "The costliest session is 99.20% of the spend.");
-  const html = usageHtml({ ...READING, sessions: SESSIONS,
-    boxes: [{ ...READING.boxes[0], sessions: { count: 3, median: 1.5, mean: 2, p90: 4, top_share: 0.5 } }] }, NOW, esc);
-  assert.match(visible(html), /By session/);
-  assert.match(visible(html), /The costliest session is 99\.20% of the spend\./);
-  assert.match(visible(html), /3 sessions, median \$1\.50, the costliest 50\.00% of it/);
+  assert.equal(usageBoxSessions({ count: 3, median: 1.5, mean: 2, p90: 4, top_share: 0.5 }),
+    "3 sessions, median $1.50, the costliest 50.00% of it");
 });
 
 test("an absent or empty session distribution says so rather than drawing nothing", () => {
@@ -563,9 +297,6 @@ test("an absent or empty session distribution says so rather than drawing nothin
   assert.equal(usageSessions({ count: 1, median: 5, mean: 5, p90: 5, top_share: 1 }), "One session, $5.00: all of the spend.");
   assert.equal(usageBoxSessions(undefined), "no session figures");
   assert.equal(usageBoxSessions({ count: 0 }), "no sessions");
-  // The old panel draws the absent case on screen too.
-  assert.match(visible(usageHtml(READING, NOW, esc)), /By session[\s\S]*no per-session figures/);
-  assert.match(visible(usageHtml(READING, NOW, esc)), /no session figures/);
 });
 
 test("each box on the cost page carries its own session distribution", () => {

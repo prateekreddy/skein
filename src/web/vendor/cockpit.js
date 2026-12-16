@@ -3317,72 +3317,12 @@ const FLEET = {
   "}": "next-session",
 };
 
-// What a key means while the review pane is the surface (SKEIN-151/159).
-// Consulted INSTEAD of `FLEET` when `where.pane === "review"`, and a miss here does NOT fall
-// through to the fleet table: with the pane open, the fleet's `j`/`k`/`↵`/`d`/`]` would move a
-// selection BEHIND the pane and `↵` would navigate out of review entirely — worse than dead keys,
-// and data-loss-shaped with a composer open. The one deliberate pass-through is `?`, which names
-// the fleet's own `keys` action because the key sheet is one surface whichever pane asks for it
-// (and `⌘K`/`⌘N` never reach either table — they are decided before the guard).
-//
-// **One table, and one mode.** `where.pane === "review"` names a single surface, so there is no
-// second mode for a key to mean something else in. Four entries are deliberate and are stated
-// because an odd line is otherwise indistinguishable from a forgotten one:
-//   * `m` (merge) is UNBOUND. It is the one act that cannot be undone from this pane, and on a
-//     surface used thirty times a day one letter must not land a commit on a base branch. The
-//     merge chip, behind its confirm, is the only way.
-//   * `a` maps to `rev-approve` and the page refuses it out loud, unconditionally — you cannot
-//     approve from a surface that is not showing you the change, and with the reading view gone
-//     there is no surface here that does. The refusal lives in the dispatcher, not here, because
-//     "this key exists and is refused" is a message, where a missing key would be a fleet leak.
-//   * `o` opens the thing HERE, matching the fleet's own `o` → open. What it opens is the ROW:
-//     the reading, the verdicts and the composer are all in the expansion. Rebinding it to leave
-//     the product would train the wrong reflex; GitHub is the `g h` chord.
-//   * `c`, `r`, `]` and `[` addressed hunks and files in the reading view and outlived it. They
-//     stay bound, each answering with a sentence, because being in THIS table is what shadows them
-//     from `FLEET` (SKEIN-568) — unbinding them would let a keystroke move a selection behind the
-//     pane, which is the leak the paragraph above exists to stop.
-const REVIEW = {
-  Escape: "rev-back",
-  ArrowLeft: "rev-back",
-  j: "rev-next",
-  ArrowDown: "rev-next",
-  k: "rev-previous",
-  ArrowUp: "rev-previous",
-  n: "rev-next-undecided",
-  N: "rev-previous-undecided",
-  ArrowRight: "rev-into",
-  Enter: "rev-open",
-  o: "rev-open",
-  e: "rev-aside",
-  u: "rev-undo",
-  "/": "rev-search",
-  g: "rev-chord",
-  G: "rev-last",
-  c: "rev-comment",
-  a: "rev-approve",
-  r: "rev-request",
-  "]": "rev-next-file",
-  "[": "rev-previous-file",
-  "?": "keys",
-};
-
-// The second key of a `g` chord (`g` then one more). Its own table so the whole decision stays
-// here, testable in node — the page remembers only THAT a chord is pending, never what keys mean.
-// `g 1`…`g 9` (the nth repo) are matched in code below because nine near-identical lines is where
-// a typo hides.
-const REVIEW_CHORD = {
-  g: "rev-first",
-  r: "rev-repo-menu",
-  h: "rev-github",
-};
-
 // The tab keys, which must work *while you are typing in the agent*, so they are decided apart from
-// the tables above (which yield every key to a focused terminal). ⌥ chords only: the browser
-// reserves ⌘1-9 and ⌃Tab, and the agents' own composers use ⌥←/⌥→ for word movement — brackets are
-// free in all of them. Matched on `code`, since ⌥[ on macOS reports `key` as "“". Keyed by what the
+// FLEET (which yields every key to a focused terminal). ⌥ chords only: the browser reserves ⌘1-9
+// and ⌃Tab, and the agents' own composers use ⌥←/⌥→ for word movement — brackets are free in all of
+// them. Matched on `code`, since ⌥[ on macOS reports `key` as "“". Keyed by what the
 // key sheet prints, so the sheet and the binding are this one table (SKEIN-1187); `⌥1`…`⌥9` are
-// matched in code below for the reason `g 1`…`g 9` are.
+// matched in code below, because nine near-identical lines is where a typo hides.
 const TABS = {
   "⌥[": "tab-previous",
   "⌥]": "tab-next",
@@ -3404,7 +3344,7 @@ function tabShortcutFor(event) {
 // `where` is what the caller knows about focus, which is the part that needs a DOM. Passing it in is
 // what makes this testable at all.
 function shortcutFor(event, where) {
-  const { inTerm = false, inField = false, dialogOpen = false, pane = "", pending = "" } = where || {};
+  const { inTerm = false, inField = false, dialogOpen = false } = where || {};
   const key = (event && event.key) || "";
   const mod = !!(event && (event.metaKey || event.ctrlKey));
 
@@ -3429,17 +3369,6 @@ function shortcutFor(event, where) {
   // The guard. Nothing below this line may fire while somebody is typing.
   if (inTerm || inField) return null;
 
-  if (pane === "review") {
-    // A pending `g` consumes the NEXT key whole: `g 1`…`g 9` is the nth repo in the picker's
-    // order, the rest are in REVIEW_CHORD — and an unknown second key ends the chord as nothing
-    // rather than as a shortcut, so a fumbled chord costs a keystroke, never an act.
-    if (pending === "g") return /^[1-9]$/.test(key) ? `rev-repo-${key}` : REVIEW_CHORD[key] || null;
-    // No fall-through past this table (SKEIN-151): `?` keeps working because REVIEW names the
-    // fleet's `keys` action itself, and every other fleet key is shadowed while the pane is the
-    // surface — a key that reached the fleet map here would move a selection behind the pane.
-    return REVIEW[key] || null;
-  }
-
   return FLEET[key] || null;
 }
 
@@ -3456,7 +3385,7 @@ function shortcutFor(event, where) {
 // browser delivers, and ⌘N stays bound for where it does arrive. A plain letter is behind the
 // guard like every fleet key: typed into a terminal or a field it is the terminal's or the field's.
 //
-// Kept out of FLEET, which `shortcutFor` and `keySheet` read: `n` is the page's alone.
+// Kept out of FLEET, which `shortcutFor` reads: `n` is the page's alone.
 const NEXT_PLAIN = {
   n: "new-box",
 };
@@ -3476,130 +3405,11 @@ const ACTIONS = [
   ...new Set([
     "palette", "new-box", "tx-search", "close-dialog",
     ...Object.values(FLEET),
-    ...Object.values(REVIEW),
-    ...Object.values(REVIEW_CHORD),
     ...Object.values(TABS),
     ...Object.values(NEXT_PLAIN),
     ...Array.from({ length: 9 }, (_, i) => `tab-${i + 1}`),
-    ...Array.from({ length: 9 }, (_, i) => `rev-repo-${i + 1}`),
   ]),
 ];
-
-// ---- the key sheet: Settings → Shortcuts and `?` (SKEIN-1187) --------------------------------
-//
-// **Rendered from the tables above, not written beside them.** The page kept a second table for the
-// sheet, which nothing bound from, and it had drifted: the fleet's `o`, `[`, `}` and the arrow keys
-// were bound here and missing there, under a comment saying the two "can't drift". So the sheet is
-// built from FLEET, REVIEW, REVIEW_CHORD and TABS, and all a key needs to appear on it is the words
-// in SAYS; `keys.test.mjs` holds the sheet equal to what those tables bind.
-
-// What each action does, in the words the sheet prints. Actions that share words share a row, so
-// `j`/`↓` and `k`/`↑` are one line and not four.
-const SAYS = {
-  palette: "command palette",
-  "new-box": "new box",
-  "tx-search": "search the transcript of the open box",
-  "close-dialog": "close a dialog",
-  keys: "this list",
-  deselect: "leave the terminal, back to the board",
-  next: "move the selection",
-  previous: "move the selection",
-  open: "open the selected box's terminal",
-  diff: "open its diff",
-  filter: "filter the board by name, branch, repo or headline",
-  "next-needs-you": "jump to the next box that needs you",
-  load: "load by box — which one is using the CPU",
-  "previous-session": "previous open session",
-  "next-session": "next open session",
-  "rev-next": "move the selection (inside an open stack, along its steps)",
-  "rev-previous": "move the selection (inside an open stack, along its steps)",
-  "rev-next-undecided": "next / previous row you have not decided this session",
-  "rev-previous-undecided": "next / previous row you have not decided this session",
-  "rev-into": "enter the selected stack",
-  "rev-back": "fold the open row, or leave the stack, back at its head",
-  "rev-open": "open the selected row — o opens things here; GitHub is g h",
-  "rev-aside": "set aside — the row greys in place, u takes it back within 8s",
-  "rev-undo": "undo the held act",
-  "rev-search": "find a pull request",
-  "rev-last": "last row",
-  "rev-first": "first row",
-  "rev-repo-menu": "the repo picker",
-  "rev-github": "open it on GitHub",
-  "rev-approve": "refused here, deliberately — you cannot approve from a surface that is not showing you the change; ↵ opens the row, and approve is a chip in it",
-  "rev-comment": "says where comment went — a chip on the row",
-  "rev-request": "says where request changes went — a chip on the row",
-  "rev-next-file": "say where the diff went — g h opens the change on GitHub",
-  "rev-previous-file": "say where the diff went — g h opens the change on GitHub",
-  "tab-previous": "previous tab",
-  "tab-next": "next tab",
-  "tab-move-left": "move the current tab left / right",
-  "tab-move-right": "move the current tab left / right",
-};
-
-// How a key's name prints. Anything not here prints as itself.
-const SHOWN = { Escape: "esc", Enter: "↵", ArrowDown: "↓", ArrowUp: "↑", ArrowLeft: "←", ArrowRight: "→" };
-
-// Rows for one table: its keys grouped by the words their actions share, in the table's order.
-function rowsOf(table, prefix = []) {
-  const rows = new Map();
-  for (const [key, action] of Object.entries(table)) {
-    const says = SAYS[action];
-    if (!says) continue;
-    if (!rows.has(says)) rows.set(says, []);
-    rows.get(says).push(...prefix, SHOWN[key] || key);
-  }
-  return [...rows].map(([says, keys]) => [keys, says]);
-}
-
-// **The key sheet**, as sections of `[keys, words]` rows. Four sections are the binding tables
-// themselves; the last two are said here because they are not skein's to bind — the terminal's own
-// keys and a drag — and a sheet that dropped them would leave people guessing at ⌘C.
-//
-// Written with the Mac's ⌘/⌥/⇧/⌃; `platformKeys` turns them into what another keyboard has on it.
-// `mac` decides the one row family whose chord is not a modifier swap: off a Mac a terminal copies
-// and pastes on Ctrl+Shift, because a bare Ctrl+C is the interrupt (`copy`/`paste` in settings.js).
-function keySheet(mac = true) {
-  return [
-    { sec: "Anywhere", items: [
-      [["⌘K"], SAYS.palette],
-      [["⌘N"], SAYS["new-box"]],
-      [["⌘F"], SAYS["tx-search"]],
-      [["?"], SAYS.keys],
-      [["esc"], SAYS["close-dialog"]],
-    ] },
-    { sec: "Fleet", items: rowsOf(FLEET).filter(([keys]) => keys[0] !== "?") },
-    { sec: "Review — the queue", items: [
-      ...rowsOf(REVIEW).filter(([keys]) => keys[0] !== "?"),
-      [["g", "1", "…", "g", "9"], "the nth repo in the picker's order"],
-      ...rowsOf(REVIEW_CHORD, ["g"]),
-      // The one deliberate absence, LISTED rather than omitted: a sheet that silently lacks `m`
-      // reads as a sheet that forgot it. `shortcutFor` returns nothing for it, and a test says so.
-      [["m"], "unbound, deliberately — merging cannot be undone from this pane, so one letter must never land a commit on a base branch; the merge chip asks first"],
-    ] },
-    { sec: "Tabs", items: [
-      [["⌥1", "…", "⌥9"], "switch to the nth open tab (⌥9 is always the last)"],
-      ...rowsOf(TABS),
-      [["drag"], "reorder tabs by dragging one — esc cancels, and the order is remembered"],
-    ] },
-    { sec: "In a terminal", items: [
-      [[mac ? "⌘C" : "⌃⇧C"], "copy the selection"],
-      [[mac ? "⌘V" : "⌃⇧V"], "paste"],
-      [["⌃C"], "interrupt — goes through to the agent, never intercepted"],
-      [[mac ? "⌘V" : "⌃⇧V", "file"], "paste a file, or drag one in, to hand it to the agent"],
-    ] },
-  ];
-}
-
-// Every key the tables bind, by table — what `keys.test.mjs` holds the sheet to, so a key added to
-// a table and not to the sheet fails there rather than going undocumented.
-function boundKeys() {
-  return {
-    fleet: Object.keys(FLEET),
-    review: Object.keys(REVIEW),
-    chord: Object.keys(REVIEW_CHORD),
-    tabs: Object.keys(TABS),
-  };
-}
 
 // ⌘/⌥/⇧/⌃ are Mac glyphs; away from a Mac the same bindings are Ctrl/Alt/Shift (the handlers
 // accept either), so print what that keyboard actually has on it. Every place the cockpit names a
@@ -3613,11 +3423,11 @@ function platformKeys(text, mac) {
 
 // ---- the page's key sheet (SKEIN-1727) ------------------------------------------------------
 //
-// **Only what the page acts on.** `keySheet` above lists every key the tables bind, and most of
-// them — the board's j/k, `d`, the review queue — the page does not act on. A sheet that lists a key the
-// page ignores teaches a reflex that does nothing, so this one takes `acts`, the actions the
-// page's dispatcher actually handles (the keys of `NX_KEY_ACTS` in src/web/next/boot.js), and a
-// row appears only when its action is among them. The keys come from the same tables, so a key
+// **Only what the page acts on.** The tables above bind keys the page does not act on — the
+// board's j/k and `d` — and a sheet that lists a key the page ignores teaches a
+// reflex that does nothing, so this one takes `acts`, the actions the page's dispatcher handles
+// (the keys of `NX_KEY_ACTS` in src/web/next/boot.js), and a row appears only when its action is
+// among them. The keys come from the same tables, so a key
 // that moves moves here too.
 //
 // The Inbox's keys are `inboxKeyFor` (cockpit/src/inbox.mjs), which this module cannot import, so
@@ -3656,7 +3466,7 @@ function nextKeySheet(mac = true, acts = []) {
     ["keys", ["?"]],
     ["close-dialog", ["esc"]],
   ].filter(([action]) => has.has(action)).map(([action, keys, says]) => [keys, NEXT_SAYS[says || action]]);
-  // The tab keys from TABS itself, grouped by their words as `rowsOf` does.
+  // The tab keys from TABS itself, a row per form of words.
   const tabs = [];
   if (has.has("tab-1")) tabs.push([["⌥1", "…", "⌥9"], "switch to the nth open tab (⌥9 is always the last)"]);
   const tabRows = new Map();
@@ -5471,14 +5281,12 @@ function updVersionView(view) {
 }
 
 // ── usage.mjs ──
-// What the fleet costs, rendered — SKEIN-835's surface half.
+// What the fleet costs, worked out for the cost page (src/web/next/cost.js draws it) — SKEIN-835's
+// surface half.
 //
-// **The whole panel is a pure function of the payload.** `usageHtml` takes the reading, the clock
-// and an escaper, and returns markup; the page's job is to fetch, to call this, and to bind one
-// button. That is docs/decisions/five-nouns-replace-the-primitives.md §13's law rather than a preference: the rendering is where every judgement in
-// this panel lives — which caveat shows, whether a reading is called stale, what an empty list
-// says — and none of it can be tested if it is spelled out inside an `innerHTML` in a 11,700-line
-// page.
+// **Every judgement is a function of the reading.** Which period a figure covers, whether a reading
+// is called stale, what an empty list says: each is here, where it can be called and tested, and the
+// page fetches, calls these, and draws (docs/decisions/five-nouns-replace-the-primitives.md §13).
 //
 // `esc` is an argument because these modules are concatenated into one script and may not import
 // (cockpit/build.mjs refuses one that does). The page's own `esc` (src/web/next/state.js) is the
@@ -5612,41 +5420,9 @@ function weekLabel(start, year) {
   return `${d(a)}–${d(b)}${tail}`;
 }
 
-// The daily series folded into ISO weeks, oldest first: each week's Monday, its cost, and its
-// spend per box summed across the days it has. A day that does not parse is left out of every week
-// rather than filed under one.
-function usageWeeks(daily) {
-  const weeks = new Map();
-  for (const d of Array.isArray(daily) ? daily : []) {
-    const start = isoWeekStart(d && d.day);
-    if (!start) continue;
-    const w = weeks.get(start) || { start, cost: 0, days: 0, by_box: {} };
-    w.cost += Number(d.cost) || 0;
-    w.days += 1;
-    for (const [box, c] of Object.entries(d.by_box || {})) w.by_box[box] = (w.by_box[box] || 0) + (Number(c) || 0);
-    weeks.set(start, w);
-  }
-  return [...weeks.values()].sort((a, b) => a.start.localeCompare(b.start));
-}
-
-// The day the reading was taken, which is what decides that a week or a month is still running:
-// the reading can hold nothing after it, so the period it was taken in is only "so far". The
-// reading's own `read_at` rather than the clock, because a reading taken last Sunday is a whole
-// week however late it is looked at; the clock stands in only when `read_at` does not parse.
-function readingDay(readAt, nowMs) {
-  const t = Date.parse(readAt || "");
-  const ms = Number.isNaN(t) ? Number(nowMs) : t;
-  return Number.isFinite(ms) ? dayOf(ms) : null;
-}
-
-// How many days the By day table lists, newest last, under the strip that shows all of them.
-const UG_DAY_ROWS = 14;
-
 // The top three boxes of a `by_box` map, in words: `deep-box $871.25 · other-box $12.00`.
 const topBoxes = (byBox, e) => Object.entries(byBox || {}).sort((x, y) => y[1] - x[1]).slice(0, 3)
   .map(([b, c]) => `${e(b)} ${usd(c)}`).join(" · ");
-
-const SO_FAR = ` <span class="ug-part">· so far</span>`;
 
 // ── how the spend is spread across sessions (SKEIN-838) ───────────────────────────────────────────
 //
@@ -5684,165 +5460,9 @@ function usageBoxSessions(s) {
   return `${fmtExact(n)} sessions, median ${usd(s.median)}${top}`;
 }
 
-// ── the panel ─────────────────────────────────────────────────────────────────────────────────────
-
-const bar = (v, max) =>
-  `<span class="ug-bar"><i style="width:${max > 0 ? Math.max(1, Math.round((Math.min(1, v / max)) * 100)) : 0}%"></i></span>`;
-
-const section = (title, rows, empty) =>
-  `<div class="ug-h">${title}</div>` + (rows || `<div class="note ug-empty">${empty}</div>`);
-
-/** The whole panel, as markup.
- *
- * `u` is the reading (`null` before there has ever been one). `nowMs` is the clock, passed in so
- * the staleness line is a function of its arguments and can be asserted at a chosen instant.
- * `note` is an optional line the page puts under the head — it is how a failed request is said,
- * and it is a parameter rather than a field on `u` because the payload's shape belongs to the
- * reader lane and this panel does not get to add to it.
- */
-function usageHtml(u, nowMs, esc, note) {
-  const e = esc || (s => String(s));
-  const refresh = `<button type="button" class="kbtn ug-refresh" id="ug-refresh">Refresh</button>`;
-  const hint = note ? `<div class="ug-note">${e(note)}</div>` : "";
-
-  if (!u || !u.totals) {
-    // Never a zero. A fleet that has not been read and a fleet that cost nothing look identical the
-    // moment this renders `$0.00`, and of the two the wrong one is the one a person would believe.
-    return `<div class="ug-head"><span class="ug-cost">not read yet</span>
-      <span class="ug-when">Refresh asks each box for its own transcripts — nothing is read on page load</span>
-      ${refresh}</div>${hint}`;
-  }
-
-  const t = u.totals;
-  const read = usageRead(u.read_at, u.fresh, nowMs);
-
-  const head = `<div class="ug-head">
-    <span class="ug-cost">${usd(t.cost)}</span>
-    <span class="ug-when${read.stale ? " stale" : ""}">${e(read.text)}</span>
-    ${refresh}
-    <span class="ug-sub">${fmtTok(t.tokens)} tokens · ${fmtExact(u.boxes_read)} boxes · ${fmtExact(u.transcripts_read)} transcripts${
-      u.prices_as_of ? ` · prices as of ${e(u.prices_as_of)}` : ""}</span>
-  </div>`;
-
-  // The caveat, always drawn — the empty case included.
-  //
-  // A model the price table did not know contributes tokens and no dollars, so its cost silently
-  // reads as zero and the fleet total reads as a cheaper month than it was. That is a wrong answer
-  // wearing the clothes of a right one, and the only defence is to say so on screen. The empty list
-  // is drawn too, because "no unpriced models" and "this panel does not check" are indistinguishable
-  // when the row is simply absent, and a reader cannot tell which silence they are looking at.
-  const un = Array.isArray(u.unpriced) ? u.unpriced : [];
-  const unpriced = un.length
-    ? `<div class="ug-caveat bad"><span class="ug-mark">!</span><span class="ug-ctext">
-         <b>${fmtExact(un.length)} model${un.length === 1 ? "" : "s"} had no price</b> — the tokens are
-         counted, the dollars are not, so the total above is a floor rather than the bill:
-         ${un.map(m => `${e(m.model)} (${fmtExact(m.tokens)} tokens)`).join(", ")}.
-       </span></div>`
-    : `<div class="ug-caveat ok"><span class="ug-mark">✓</span><span class="ug-ctext">
-         every model in this reading had a price, so no tokens are counted at zero.
-       </span></div>`;
-
-  // The insight, on screen rather than in a `title`.
-  //
-  // Put in the open deliberately (SKEIN-486): a `title` attribute is uncopyable, invisible on a
-  // phone and gone on scroll, so a detail kept in one is a detail nobody reads. A panel that shows only dollars invites
-  // exactly one conclusion, "write shorter prompts", and this line is the evidence that the
-  // conclusion is wrong: almost the whole bill is context replayed on every turn.
-  const insight = `<div class="ug-insight">
-    <b>${usagePct(t.cache_read, t.tokens)}</b> of these tokens are cache reads — the conversation so
-    far, re-sent on every turn — against ${usagePct(t.output, t.tokens)} written by the model and
-    ${usagePct(t.input, t.tokens)} typed as fresh input. The bill follows how much context a turn
-    carries and how many turns there are, not how much anyone types.
-  </div>`;
-
-  const boxes = (Array.isArray(u.boxes) ? u.boxes : []).slice().sort((a, b) => b.cost - a.cost);
-  const topBox = Math.max(...boxes.map(b => b.cost), 0);
-  const boxRows = boxes.map(b => {
-    const mix = Object.entries(b.models || {}).sort((x, y) => y[1] - x[1])
-      .map(([m, c]) => `${e(m)} ${usd(c)}`).join(" · ");
-    return `<div class="ug-row">
-      <span class="ug-nm">${e(b.box)}</span>${bar(b.cost, topBox)}
-      <span class="ug-fig"><b>${usd(b.cost)}</b> · ${fmtTok(b.tokens)}${
-        b.days ? ` · ${fmtExact(b.days)}d` : ""}${
-        b.first && b.last ? ` · ${e(b.first)}→${e(b.last)}` : ""}</span>
-      <span class="ug-mix">${e(usageBoxSessions(b.sessions))}${mix ? ` · ${mix}` : ""}</span>
-    </div>`;
-  }).join("");
-
-  const months = (Array.isArray(u.months) ? u.months : []).slice().sort((a, b) => String(a.month).localeCompare(String(b.month)));
-  const topMonth = Math.max(...months.map(m => m.cost), 0);
-  const today = readingDay(u.read_at, nowMs);
-  const monthRows = months.map(m => `<div class="ug-row">
-      <span class="ug-nm">${e(m.month)}${today && String(m.month) === today.slice(0, 7) ? SO_FAR : ""}</span>${bar(m.cost, topMonth)}
-      <span class="ug-fig"><b>${usd(m.cost)}</b> · ${fmtTok(m.tokens)}${
-        m.cache_read !== undefined && m.tokens ? ` · ${usagePct(m.cache_read, m.tokens)} cache` : ""}</span>
-    </div>`).join("");
-
-  const models = (Array.isArray(u.models) ? u.models : []).slice().sort((a, b) => b.cost - a.cost);
-  const topModel = Math.max(...models.map(m => m.cost), 0);
-  const modelRows = models.map(m => `<div class="ug-row">
-      <span class="ug-nm">${e(m.model)}</span>${bar(m.cost, topModel)}
-      <span class="ug-fig"><b>${usd(m.cost)}</b> · ${fmtTok(m.tokens)}</span>
-    </div>`).join("");
-
-  // Weeks, from the days (see `usageWeeks`). Each shows its cost, its share of the fleet total and
-  // the boxes that drove it; the week the reading was taken in is marked as running.
-  const weeks = usageWeeks(u.daily);
-  const topWeek = Math.max(...weeks.map(w => w.cost), 0);
-  const thisWeek = today ? isoWeekStart(today) : null;
-  const year = today ? Number(today.slice(0, 4)) : undefined;
-  const weekRows = weeks.map(w => {
-    const mix = topBoxes(w.by_box, e);
-    return `<div class="ug-row ug-week">
-      <span class="ug-nm">${e(weekLabel(w.start, year))}${w.start === thisWeek ? SO_FAR : ""}</span>${bar(w.cost, topWeek)}
-      <span class="ug-fig"><b>${usd(w.cost)}</b> · ${usagePct(w.cost, t.cost)} of the total</span>
-      ${mix ? `<span class="ug-mix">${mix}</span>` : ""}
-    </div>`;
-  }).join("");
-  const zone = weekRows
-    ? `<div class="note ug-zone">Weeks run Monday to Sunday. Every day on this pane is a UTC date, so an evening turn west of Greenwich counts toward the next day.</div>`
-    : "";
-
-  // The daily series is the only thing here that shows a direction rather than a position, which is
-  // why it gets a shape as well as a table. The hover carries the exact day; the busiest one is
-  // named in words underneath, and the latest days are rows below that (SKEIN-1237), because a fact
-  // that exists only in a `title` is a fact on a phone nobody has.
-  const daily = (Array.isArray(u.daily) ? u.daily : []).slice().sort((a, b) => String(a.day).localeCompare(String(b.day)));
-  const topDay = Math.max(...daily.map(d => d.cost), 0);
-  const busiest = daily.slice().sort((a, b) => b.cost - a.cost)[0];
-  const busiestBox = busiest && Object.entries(busiest.by_box || {}).sort((x, y) => y[1] - x[1])[0];
-  const dayStrip = daily.length
-    ? `<div class="ug-days">${daily.map(d =>
-        `<span class="ug-day" title="${e(d.day)} · ${usd(d.cost)}"><i style="height:${
-          topDay > 0 ? Math.max(2, Math.round((d.cost / topDay) * 100)) : 0}%"></i></span>`).join("")}</div>`
-      + `<div class="ug-dfoot">${fmtExact(daily.length)} day${daily.length === 1 ? "" : "s"} of spend`
-      + (busiest ? `, the heaviest ${e(busiest.day)} at ${usd(busiest.cost)}` : "")
-      + (busiestBox ? ` — most of it ${e(busiestBox[0])}, ${usd(busiestBox[1])}` : "")
-      + `.${daily.length > UG_DAY_ROWS ? ` The latest ${fmtExact(UG_DAY_ROWS)} are listed below.` : ""}</div>`
-      + daily.slice(-UG_DAY_ROWS).map(d => {
-        const mix = topBoxes(d.by_box, e);
-        const dow = DOW[new Date(dayMs(d.day)).getUTCDay()];
-        return `<div class="ug-row ug-dayrow">
-      <span class="ug-nm">${dow ? `${dow} ` : ""}${e(d.day)}</span>${bar(d.cost, topDay)}
-      <span class="ug-fig"><b>${usd(d.cost)}</b></span>
-      ${mix ? `<span class="ug-mix">${mix}</span>` : ""}
-    </div>`;
-      }).join("")
-    : "";
-
-  return head + hint + unpriced + insight
-    + section("By box", boxRows, "no box reported a reading")
-    + section("By session", `<div class="note ug-sessions">${e(usageSessions(u.sessions, "in this reading"))}</div>`, "")
-    + section("By model", modelRows, "no model in this reading")
-    + section("By month", monthRows, "no month in this reading")
-    + section("By week", weekRows + zone, "no week in this reading")
-    + section("By day", dayStrip, "no daily series in this reading");
-}
-
 // ── the cost page: one chosen period drives every figure (SKEIN-1623) ───────────────────────────
 //
-// `usageHtml` above is a whole panel no page draws. What follows is the cost page's logic
-// (src/web/next/cost.js draws it): a period is a day, a calendar week, a
+// The cost page's logic (src/web/next/cost.js draws it): a period is a day, a calendar week, a
 // month or all time; the page asks `/api/usage?from=&to=` for it and every figure on the page is
 // that answer's. Two figures are not the period's own and say so: the chart of periods around it
 // and the comparison with the period before, both summed from the all-time answer's `daily`.

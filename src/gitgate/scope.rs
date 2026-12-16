@@ -21,32 +21,20 @@ pub(super) fn box_lives_only_here_with_no_identity(box_name: &str) -> bool {
 /// The GitHub repository a managed repo maps to, as `owner/name` — the one answer to that question.
 ///
 /// `repo.source` settles it, because [`crate::repos::add_repo`] refuses anything that is not a
-/// remote. The fallback through [`crate::repos::repo_origin_url`] is for entries that predate that
-/// refusal: a repo registered from a local path has a filesystem path in `source`, which
-/// [`slug_from_url`] rejects on purpose, and its remote survives on its mirror's `origin`.
+/// remote. A repo registered from a local path before that refusal had its remote read off its
+/// mirror's `origin` here; no live `repos.json` has one (SKEIN-1513).
 ///
-/// That fallback is not a nicety. Being registered by path said nothing about whether a repo had a
-/// GitHub remote — skein's own was registered that way and its origin is
-/// `git@github.com:owner/name` — so reading only `source` called a perfectly ordinary GitHub repo
-/// "not GitHub", and since the launcher unsets the account `GH_TOKEN` and covers the ssh-agent for
-/// *every* box, a repo that got no token of its own was left with no way to push at all.
-///
-/// `None` only for a repo with no GitHub identity anywhere — no URL, no origin — which genuinely has
-/// nowhere to push.
+/// `None` for a repo with no GitHub URL — one that lives only on this machine — which has nowhere
+/// on GitHub to push.
 pub fn repo_slug(repo: &crate::repos::Repo) -> Option<String> {
-    slug_from_url(&repo.source).or_else(|| {
-        crate::repos::repo_origin_url(repo)
-            .as_deref()
-            .and_then(slug_from_url)
-    })
+    slug_from_url(&repo.source)
 }
 
 /// The repository a box may write, as `owner/name` — or empty when skein does not know one.
 ///
 /// Empty is not "everything": [`crate::fleet::session_script`] passes it through to the launcher,
 /// which places no own-repo token when it is empty, so an unknown repo is a box with no write
-/// credential of its own. That is the right failure for a repo with no GitHub remote — see
-/// [`repo_slug`] for why an older entry holding a local path is not the same thing.
+/// credential of its own. That is the right failure for a repo with no GitHub remote.
 pub fn box_repo_slug(box_name: &str) -> String {
     crate::repos::repo_for_box(box_name)
         .and_then(|r| repo_slug(&r))

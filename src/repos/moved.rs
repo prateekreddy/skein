@@ -262,18 +262,17 @@ fn size_of(path: &Path) -> u64 {
 /// that has arrived.
 pub fn copy_left_behind(id: &str, boxes: &[String]) -> Result<Vec<(PathBuf, u64)>, String> {
     arrived_move(id)?;
-    let home = skein_home();
     let fleet = PathBuf::from(fleet_root());
     let mut paths = vec![
-        home.join("repos").join(id),
-        home.join("rules").join(format!("{id}.jsonl")),
-        home.join("memory-history").join(id),
+        crate::state::home::repo(&skein_home(), id),
+        crate::state::home::repo_rules(&skein_home(), id),
+        crate::state::home::repo_memory_history(&skein_home(), id),
     ];
     for key in boxes {
         paths.push(fleet.join(key));
-        paths.push(crate::state::boxes::of_box(&home, key));
-        paths.push(crate::state::declared::of_box(&home, key));
-        paths.push(crate::state::places::record(&home, key));
+        paths.push(crate::state::boxes::of_box(&skein_home(), key));
+        paths.push(crate::state::declared::of_box(&skein_home(), key));
+        paths.push(crate::state::places::record(&skein_home(), key));
     }
     Ok(paths
         .into_iter()
@@ -681,43 +680,53 @@ mod tests {
             fs::create_dir_all(p.parent().unwrap()).unwrap();
             fs::write(p, "x".repeat(n)).unwrap();
         };
-        write(home.join("repos/acme/mirror/HEAD"), 2048);
-        write(home.join("rules/acme.jsonl"), 10);
+        write(
+            crate::state::home::repo_mirror(&home, "acme").join("HEAD"),
+            2048,
+        );
+        write(crate::state::home::repo_rules(&home, "acme"), 10);
         write(
             crate::state::boxes::of_box(&home, "acme-one").join("rules.jsonl"),
             10,
         );
         write(fleet.join("acme-one/tree/f"), 10);
-        write(home.join("repos/acme-api/mirror/HEAD"), 10);
+        write(
+            crate::state::home::repo_mirror(&home, "acme-api").join("HEAD"),
+            10,
+        );
         let boxes = vec!["acme-one".to_string()];
 
         let listed = delete_copy("acme", &boxes, None, |_| Ok(None)).unwrap_err();
         assert!(
-            listed.contains(&format!("{} (2 KB)", home.join("repos/acme").display()))
-                && listed.contains(&fleet.join("acme-one").display().to_string())
+            listed.contains(&format!(
+                "{} (2 KB)",
+                crate::state::home::repo(&home, "acme").display()
+            )) && listed.contains(&fleet.join("acme-one").display().to_string())
                 && listed.contains("on mac-studio is not touched"),
             "{listed}"
         );
-        assert!(home.join("repos/acme").exists());
+        assert!(crate::state::home::repo(&home, "acme").exists());
 
         let stayed = delete_copy("acme", &boxes, Some("acme"), |_| Err("busy".into())).unwrap_err();
         assert!(
             stayed.contains("acme-one could not be deleted (busy)"),
             "{stayed}"
         );
-        assert!(home.join("repos/acme").exists() && load_repos().len() == 1);
+        assert!(crate::state::home::repo(&home, "acme").exists() && load_repos().len() == 1);
 
         let done = delete_copy("acme", &boxes, Some("acme"), |_| Ok(None)).expect("deleted");
         assert_eq!(done.removed.len(), 4);
         for gone in [
-            home.join("repos/acme"),
-            home.join("rules/acme.jsonl"),
+            crate::state::home::repo(&home, "acme"),
+            crate::state::home::repo_rules(&home, "acme"),
             crate::state::boxes::of_box(&home, "acme-one"),
             fleet.join("acme-one"),
         ] {
             assert!(!gone.exists(), "{} stayed", gone.display());
         }
-        assert!(home.join("repos/acme-api/mirror/HEAD").exists());
+        assert!(crate::state::home::repo_mirror(&home, "acme-api")
+            .join("HEAD")
+            .exists());
         assert!(load_repos().is_empty());
     }
 }

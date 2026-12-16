@@ -41,6 +41,6 @@ day are the ones who never turned it on (`src/warden_client.rs:1199-1206`).
   been reachable past its refusal (SKEIN-1811), and the fleet create another until its route,
   which nothing posted to, was deleted (SKEIN-1826).
 - `src/warden_client.rs:807` — `Prompt`, whose three fields are the three parts.
-- `src/warden_client.rs:1333` — the test that every act's prompt carries all three, and renders the
+- `src/warden_client.rs:1337` — the test that every act's prompt carries all three, and renders the
   cost of declining where it can be seen.
 - `docs/architecture.md` §6, the warden as the code has it; `docs/decisions/the-warden-is-a-separate-host-service.md:174`, the old §8, the warden's design.

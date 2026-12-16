@@ -50,9 +50,7 @@ pub struct WriteCredential {
     /// The read-only token (`github-read-token`): placed for reading, never handed out to push.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reads_only: bool,
-    /// More than one repository is ticked. Derived, never written: in `github-pats.json` it was
-    /// the mark of a token shared on purpose, the one way to more than one repository then, and
-    /// it is read from there by the migration only.
+    /// More than one repository is ticked. Derived, never written.
     #[serde(default, skip_serializing)]
     pub shared: bool,
     /// Saved while GitHub could not be asked whether this token can push (SKEIN-1239), and why not
@@ -305,11 +303,11 @@ pub fn any_user_pat() -> Option<Secret> {
 /// less the repositories now ticked, which are no longer reach beyond its ticks.
 ///
 /// **Read-modify-write over the whole list, so it is done under the file's own lock and refuses on
-/// a file it could not read** ([`crate::util::update_json`], SKEIN-359). Both halves were missing
-/// once. There was no lock at all, so two credentials stored from two cockpit tabs was
-/// last-write-wins and one of them simply never happened; and the read answered "no credentials"
-/// for a file that was merely unparseable, so storing one credential over a corrupt list deleted
-/// the description of every other one. That is not a cosmetic loss: the tokens live in
+/// a file it could not read** ([`crate::util::update_json`], SKEIN-359). Without the lock, two
+/// credentials stored from two cockpit tabs would be last-write-wins and one of them would simply
+/// never happen; and a read answering "no credentials" for a file that is merely unparseable would
+/// have storing one credential over a corrupt list delete the description of every other one. That
+/// is not a cosmetic loss: the tokens live in
 /// `github-pats/` keyed by id, and an entry that is gone is a token skein can no longer match to a
 /// repository — a live secret on disk that nothing will ever use again or name to the person who
 /// put it there.
@@ -2097,8 +2095,7 @@ mod tests {
     }
 
     /// **A token is handed out for exactly its ticked repositories, hand-edited file included**
-    /// (SKEIN-1599, decision D). What replaced "one repository per token unless shared": a token is
-    /// entered once and ticked for as many repositories as the owner chooses, and the ticks are
+    /// (SKEIN-1599, decision D): a token is entered once and ticked for as many repositories as the owner chooses, and the ticks are
     /// the rule — at the form, and at the point a token is placed, read from whatever the file says.
     ///
     /// What fails it: `covers` reading anything but the ticks — ignoring them hands the token out
@@ -2196,7 +2193,7 @@ mod tests {
             (
                 listed.len(),
                 listed[0].shared,
-                std::fs::read_dir(home.join("private/github-pats"))
+                std::fs::read_dir(crate::state::home::private(&home).join("github-pats"))
                     .unwrap()
                     .count()
             ),
@@ -2229,7 +2226,10 @@ mod tests {
         release_shared_coverage("a/three").unwrap();
         let (c, _) = credential_for("a/one").expect("the last repo on it lost the token");
         assert!(!c.shared, "one repository left is not a share any more");
-        assert!(home.join("private/github-pats").join(&id).exists());
+        assert!(crate::state::home::private(&home)
+            .join("github-pats")
+            .join(&id)
+            .exists());
 
         // And a token a repo holds alone is left alone when it is removed, as it always was.
         release_shared_coverage("a/one").unwrap();

@@ -42,7 +42,7 @@ const FIRST_BRANCH: &str = "main";
 /// execution as the host user"). So skein never runs git in it once it is made: it is fetched
 /// from, over git's own transport, into the mirror, and the mirror is what skein reads.
 pub fn master_path(id: &str) -> PathBuf {
-    skein_home().join("repos").join(id).join("master")
+    crate::state::home::repo_master(&skein_home(), id)
 }
 
 /// The master copy of machine-only repo `repo`, or why it cannot be used: an error when it is not
@@ -145,10 +145,8 @@ pub fn box_master_copy(box_name: &str) -> String {
 /// [`master_path`], mirror that as any repo's remote is mirrored, provision its store,
 /// and record it with [`Repo::machine_only`] set and no `source`.
 ///
-/// **This is not the local-path repo that was removed** (`f9174ae4`). That one registered a
-/// checkout on the person's disk as the repo's upstream, which skein then read at every box start
-/// (to clone from, and to copy gitignored files out of) and which is not reachable from inside
-/// the fleet sandbox. Here nothing outside skein's own home is read after the add returns, and at
+/// **No checkout on the person's disk is the repo's upstream**: one would be read at every box start
+/// and is not reachable from inside the fleet sandbox. Here nothing outside skein's own home is read after the add returns, and at
 /// the add the only things read are the directory skein itself was handed ([`LocalStart::Folder`],
 /// an upload) or a remote, once ([`LocalStart::Copy`]). [`add_repo`] still refuses a path.
 ///
@@ -198,11 +196,7 @@ fn add_machine_only_repo_with(
     if let Some(why) = held_by_another(&load_repos(), &id) {
         return Err(why);
     }
-    let store = skein_home()
-        .join("repos")
-        .join(&id)
-        .join("store")
-        .join(crate::kit::STORE_NAME);
+    let store = crate::state::home::repo_store(&skein_home(), &id).join(crate::kit::STORE_NAME);
     if let Some(why) = store_refusal(&store, &id) {
         return Err(why);
     }
@@ -840,7 +834,7 @@ mod tests {
         );
         let master = master_path("notes");
         let mirror = mirror_path("notes");
-        assert_eq!(master, home.join("repos/notes/master"));
+        assert_eq!(master, crate::state::home::repo_master(&home, "notes"));
         assert_eq!(master_copy(&repo).unwrap(), master);
         assert_eq!(
             in_bare(&master, &["rev-parse", "--is-bare-repository"]),
@@ -913,7 +907,6 @@ mod tests {
         );
         assert_eq!(repo_origin_url(&repo).as_deref(), Some(upstream.as_str()));
         assert_eq!(crate::gitgate::repo_slug(&repo), None);
-        assert_eq!(remote_warning(&repo), None);
     }
 
     /// **A machine-only repo started from a folder has that folder's files as its first commit,
@@ -961,7 +954,7 @@ mod tests {
             !load_repos().iter().any(|r| r.id == "blank"),
             "a refused add was registered"
         );
-        let left: Vec<String> = fs::read_dir(home.join("repos/blank"))
+        let left: Vec<String> = fs::read_dir(crate::state::home::repo(&home, "blank"))
             .map(|d| {
                 d.flatten()
                     .map(|e| e.file_name().to_string_lossy().into_owned())
@@ -991,7 +984,7 @@ mod tests {
         git(&upstream, &["branch", "feature"]);
         git(&upstream, &["tag", "v1"]);
         git(&upstream, &["update-ref", "refs/pull/7/head", "HEAD"]);
-        let config = home.join("gitconfig");
+        let config = crate::state::home::gitconfig(&home);
         fs::write(
             &config,
             format!(

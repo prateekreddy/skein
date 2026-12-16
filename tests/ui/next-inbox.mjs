@@ -41,10 +41,30 @@ const min = 60 * 1000;
 const now = Date.now();
 const iso = ms => new Date(ms).toISOString();
 const ASKED = iso(now - 10 * min);
-// Earlier today, in the reader's own day: an hour ago, or half the day so far when the run is
-// less than two hours after midnight, so "Answered today" does not depend on the clock.
-const midnight = new Date(now); midnight.setHours(0, 0, 0, 0);
-const EARLIER_TODAY = iso(now - Math.min(60 * min, (now - midnight.getTime()) / 2));
+// **The reader's day is pinned for the whole run** (SKEIN-1978). "Answered today" is the reader's
+// day, the page's clock in the page's zone, and every decision in it carries real time: the
+// fixture's, the server's, and the routes' below. A run that straddled the reader's midnight had its
+// fixture's answer on one day and the page's "today" on the next. The page is opened in a whole-hour
+// zone (`Etc/GMT…`) where the run sits at about noon, so no midnight falls within eleven hours of
+// it, and "earlier today" is an hour before the page's start, the same day in that zone.
+//
+// `SKEIN_UI_INBOX_CLOCK` is for proving it: a number of seconds, and the page's clock is started
+// that many seconds before the next whole hour, with Playwright's clock (`page.clock.install`), and
+// runs on from there. Where that hour is the reader's midnight (a `TZ` that makes it so), the run
+// straddles it within its first seconds; the zone chosen here puts it at noon instead. The page's
+// clock stays within the hour of the real one, so the decisions made at real time during the run
+// are the page's day too.
+const clockAt = process.env.SKEIN_UI_INBOX_CLOCK || "";
+const HOUR = 60 * min;
+const pageStart = (() => {
+  if (!clockAt) return now;
+  if (!/^\d+$/.test(clockAt) || +clockAt >= 3600) throw new Error(`SKEIN_UI_INBOX_CLOCK=${clockAt}: give whole seconds before the hour, under 3600`);
+  return (Math.floor(now / HOUR) + 1) * HOUR - +clockAt * 1000;
+})();
+const DAY = 24 * HOUR;
+const noonOffset = Math.round(12 - (((now + pageStart) / 2) % DAY) / (60 * min));   // hours east of UTC
+const ZONE = noonOffset === 0 ? "Etc/GMT" : `Etc/GMT${noonOffset > 0 ? "-" : "+"}${Math.abs(noonOffset)}`;
+const EARLIER_TODAY = iso(pageStart - 60 * min);
 
 const root = freshFixture(fixtureRoot(), "skein-next-inbox");
 const home = path.join(root, "home");
@@ -126,7 +146,8 @@ const { log } = await startServer({
 });
 
 const browser = await chromium.launch();
-const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, timezoneId: ZONE });
+if (clockAt) await page.clock.install({ time: pageStart });
 page.setDefaultTimeout(6000);
 page.seen = erring(page, { say: (kind, what) => `${kind}: ${what}` });
 const base = `http://127.0.0.1:${door.port}`;

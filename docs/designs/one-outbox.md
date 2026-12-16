@@ -36,7 +36,7 @@ package shim depends on this to merge the same package asked for by two boxes.
 | **package**, `substrate/requests/<box>/<id>.json` | `{id, box, kind: apt\|npm\|playwright, packages, why, asked}`. Written by the sudo shim, or by `skein_request_package`, both through the launcher's `--request-package`. The id is `<utc time>-<pid>` | `substrate::list` (3 production callers: `queue::waits_on_owner` and two in `fleet::browsers`) and `substrate::fleet_requests` (2: the cockpit route and the Inbox) | The decision is kept on the host at `substrate/<box>/<id>.json`. The inbox gets the sentence `package request <id>, granted`, and later `installed` or `not installed: <why>`. skein also writes `state` back into the box's own file "as a courtesy" | The box sees the request as waiting for ever. The shim merges against the courtesy `state` (`src/box-session.sh:606`), so if that write-back also failed, every re-ask prints "already asked … pending" and files nothing. Install runs only right after the press (`src/bin/skein-server/fleet.rs:92`), so a server that stops between the two leaves a granted request that is never installed |
 | **write**, `gitgate/requests/<box>/<id>.json` | `{id, box, repo, reason, asked}`. Written by the git shim on a refused push (`src/git-shim.sh:144`, reason `pushing <branch>`), or by `skein_request_write` | `gitgate::list` (1 production caller) and `gitgate::fleet_requests` (2) | The decision is on the host, the grant is in `git-grants.json`, and the token lands in the box's read-only token directory. The inbox gets `write request <id>, granted\|denied\|revoked`, and the courtesy `state` is written back | The token still arrives, so the push works. The dedupe has the same failure as the package shim |
 | **disk**, `disk-allowance` in the package drop-box | One file with no extension, `{id: d-…, size, why, asked}`, written by `skein_request_disk` | `diskask::fleet_asks` (2) and `diskask::for_box` (1, the signal writer) | The decision is in the box's declared state, one per box. The inbox gets `disk request <id>, approved\|denied`, and the signal file carries the same thing as `disk_ask` | The signal file is rewritten every tick, so the answer survives a lost line, but `skein_requests` reads only the inbox |
-| **question**, `asks/requests/<box>/<id>.json` | `{id: q-…, question, options, recommended, item, asked}`, written by `skein_ask_person` | `asks::fleet_asks` (2) and `asks::list` (1) | The decision is kept on the host at `asks/<box>/<id>.json`, written **before** the inbox line (`src/asks.rs:808`). The inbox gets `question <id> "<question>", answered "<answer>"` or `… was dismissed without an answer` | The box reads the question as waiting for ever, and the question keeps one of its five slots. Five lost lines leave the box unable to ask anything |
+| **question**, `asks/requests/<box>/<id>.json` | `{id: q-…, question, options, recommended, item, asked}`, written by `skein_ask_person` | `asks::fleet_asks` (2) and `asks::list` (1) | The decision is kept on the host at `asks/<box>/<id>.json`, written **before** the inbox line (`src/asks.rs:806`). The inbox gets `question <id> "<question>", answered "<answer>"` or `… was dismissed without an answer` | The box reads the question as waiting for ever, and the question keeps one of its five slots. Five lost lines leave the box unable to ask anything |
 | **permission**, `asks/requests/<box>/permission/<id>.json` | `{shape: permask-1, id, session, tool, input, rules, …}`, written by the plugin on the engine's own `PermissionRequest` | `permask::fleet_prompts` (3) | `$SKEIN_STATE/permission/<id>.json`, typed, naming the id. The box polls for it | The engine's own dialog is still open, so nothing is stranded. When the call settles, the box deletes its file, which is today's only withdraw. This row is the path before slice 5 (§3), which moved the prompt into the outbox as a `permission` envelope settled by a `withdraw` |
 | **rule**, `asks/requests/<box>/rule/<id>.json` | `rule-ask-1`, the box's proposal to change a rule the owner set | `box_rules::fleet_rule_asks` (1) | The owner's record `$SKEIN_STATE/rules.jsonl`, read-only in the box | The box folds the log again whenever it reads it. This row is the path before slice 5 (§3), which moved the ask into the outbox as a `rule` envelope |
 | **restart**, `restart-when-idle`, and **measure**, `measure-disk`, both in the package drop-box | A file whose presence is the whole request | `fleet::versions::restart_requested` and the resource signal writer | For a restart, skein deletes the file and leaves a `restarted` note. For a measurement, the signal file updates | A request that is only a file's presence cannot be lost. `skein_resources restart: cancel` deletes the file, which is the other withdraw that exists |
@@ -133,8 +133,9 @@ One file per envelope, `<id>.json`, written to a temporary name and renamed into
   that box's own answer turns on it: an answer that comes once another session is running in the
   box, or the box has started another turn since `at`, is marked `late` (`transcript::answered_late`).
   A value that is not a session id is refused. It is stamped from the session the box's engine
-  signal names, `<store>/status/<box>.mod.json` (`live_session` in `src/box-session.sh`, which the
-  package and write shims call and skein-mcp asks through `--live-session`), because that signal is
+  signal names, `mod.json` in the box's own reports (SKEIN-1896; `live_session` in
+  `src/box-session.sh`, which the package and write shims call and skein-mcp asks through
+  `--live-session`), because that signal is
   what the host judges against, and stamped from anything else the two can disagree (SKEIN-1951).
   `CLAUDE_CODE_SESSION_ID` was the source first, and it is fixed when a process starts: a `/clear`
   or a resume moves the conversation to a new session id in the same process with no
@@ -142,6 +143,12 @@ One file per envelope, `<id>.json`, written to a temporary name and renamed into
   started again, so its asks went on naming the ended session. The plugin's attention module moves
   the signal to the session bound at every event of the session (`keep`), and permask names
   the bound session in a permission ask, since the cockpit offers only the signal's session's asks.
+  A box restarted keeps its session: it starts its agent with `claude --continue`, which goes on
+  writing the conversation's transcript, and `$.session.id()` is that transcript's name (the
+  engine's types), so the signal names the session it named before, and an ask made before the
+  restart is not late once the box beats again (SKEIN-1956). Read off a box restarted with
+  `--continue` across Claude Code 2.1.220 to 2.1.347: one transcript, one `sessionId` in every
+  line, and the live process's `CLAUDE_CODE_SESSION_ID` and scratchpad named the same id.
 
 skein reads each envelope **once**, through the same reader the drop-boxes use today
 (`boxfile::drop_box_objects`: no link, no FIFO, a regular file, at most 64 KB). It then copies the
@@ -276,7 +283,7 @@ the permission answer). This is an Operation in the sense of architecture §2.5:
 * `unknown` drives nothing, as §2.4 requires.
 
 A write that was lost, or a server that stopped between writing the record and writing the inbox
-(`src/asks.rs:808` chose that order so a loss would read as the question still waiting), is
+(`src/asks.rs:806` chose that order so a loss would read as the question still waiting), is
 mended on the next pass. The four copies of `decided_over` become this one projection, one function per kind.
 
 **The box's rule**, the one the plugin tools and the keeper follow:

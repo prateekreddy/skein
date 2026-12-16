@@ -63,7 +63,7 @@ pub fn box_outbox_dir(box_name: &str) -> String {
 /// Where skein keeps its copies of every box's envelopes: on the **host**, under skein's home,
 /// which no box can reach.
 fn copies_root() -> PathBuf {
-    crate::config::skein_home().join("outbox")
+    crate::state::home::outbox_copies(&crate::config::skein_home())
 }
 
 /// Where skein keeps its copy of every envelope one box has filed.

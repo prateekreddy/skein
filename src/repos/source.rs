@@ -105,25 +105,12 @@ pub(crate) fn is_ssh_url(s: &str) -> bool {
     s.starts_with("git@") || s.starts_with("ssh://")
 }
 
-/// Where this repo lives **upstream** — the repository a box pushes to.
+/// Where this repo lives **upstream** — the repository a box pushes to: its `source`, which
+/// [`add_repo`] refuses unless it is a remote, or its master copy for a repo that lives only on
+/// this machine.
 ///
-/// `source` first, because [`add_repo`] refuses anything that is not a remote, so for every repo
-/// registered since that refusal it is the answer.
-///
-/// The mirror's `origin` is the fallback, and it is there for the entries that predate the refusal:
-/// a `repos.json` written when a local path could still be registered has a path in `source`, and
-/// that repo's mirror has since been repointed at the remote it really fetches from. Taken **only
-/// when it is a git URL**, so a mirror still pointing at a checkout answers `None` rather than
-/// telling a box to push into a path on the host — which is the whole distinction this function
-/// exists to keep.
-///
-/// **`None` is not a quiet degradation, which is why the order matters** (SKEIN-468). It used to
-/// ask the checkout *first*, which was right on a host and wrong in the fleet, where the checkout
-/// is the one thing that is never there: `git -C <missing dir>` exits 128 and this returned `None`.
-/// [`crate::fleet::clone_script`] emits no `git remote set-url origin` for an empty upstream, so
-/// the box's `origin` stayed the bare mirror — which does not even refuse a push, it accepts it
-/// into a repository nobody pulls from — and [`crate::gitgate::repo_slug`] found no slug, so that
-/// box got no write token either. Four of nine repos on a live fleet were in exactly that state.
+/// `source` is the answer, because [`add_repo`] refuses anything that is not a remote. `None` is a
+/// source that is not a git URL, which nothing registers.
 pub fn repo_origin_url(repo: &Repo) -> Option<String> {
     // A repo that lives only on this machine pushes to its master copy, and that is answered from
     // skein's record and never from a repository's config: every box of the repo can write the
@@ -132,22 +119,7 @@ pub fn repo_origin_url(repo: &Repo) -> Option<String> {
     if repo.machine_only {
         return Some(master_path(&repo.id).to_string_lossy().into_owned());
     }
-    if is_git_url(&repo.source) {
-        return Some(repo.source.trim().to_string());
-    }
-    let mirror = mirror_path(&repo.id);
-    // Read, never made: this is a question about a repo, and a caller asking it has not asked for a
-    // 300-second clone. A repo with no mirror yet simply has no second answer.
-    if mirror_is_made(&mirror) {
-        if let Some(url) =
-            remote_origin_url(&mirror.to_string_lossy()).filter(|url| is_git_url(url))
-        {
-            return Some(url);
-        }
-    }
-    // There was a third source here — the user's own checkout — and it is gone with local-path
-    // repos. The two above are the whole answer now, and both are things skein owns.
-    None
+    is_git_url(&repo.source).then(|| repo.source.trim().to_string())
 }
 
 /// The `origin` URL of the git directory at `dir`, if any. Works on a bare mirror and on a checkout.
@@ -177,34 +149,6 @@ pub(crate) fn origin_as_configured(dir: &Path) -> Option<String> {
     let out = bounded_output(&mut command, "git config", Duration::from_secs(5)).ok()?;
     let url = String::from_utf8_lossy(&out.stdout).trim().to_string();
     (out.status.success() && !url.is_empty()).then_some(url)
-}
-
-/// A heads-up about a managed repo's push path, surfaced by `skein add` + the cockpit so it's known
-/// up-front (not an error): a repo with **no `origin` remote**, which a box can't push or open a PR
-/// from until one exists. `None` for one with an origin (the no-setup happy path; a URL clone
-/// always lands here). The warning about an SSH origin, which only a repo registered before skein
-/// spoke only HTTPS could have (SKEIN-1708), went once no repo had one (SKEIN-1513).
-pub fn remote_warning(repo: &Repo) -> Option<String> {
-    // Where the advice is typed matters, so it names the place a person can actually change: the
-    // mirror, which is on the volume and reachable from wherever skein runs.
-    //
-    // It used to name a repo's recorded checkout instead, and a checkout that is not *there* was
-    // neither case (SKEIN-472): it read as "no origin" and told the reader to run
-    // `git remote add origin` in a directory the fleet cannot open — advice that cannot be
-    // followed, and which hid the one place that can be.
-    // Nothing to warn about for a repo that lives only on this machine: it has no remote on
-    // purpose, and its boxes push to its master copy.
-    if repo.machine_only {
-        return None;
-    }
-    let where_to_fix = mirror_path(&repo.id).to_string_lossy().into_owned();
-    let work = &where_to_fix;
-    match repo_origin_url(repo) {
-        Some(_) => None,
-        None => Some(format!(
-            "this repo has no `origin` remote — a box can't push or open a PR until one exists. Add it on the host:  git -C {work} remote add origin <url>  (HTTPS needs no setup)."
-        )),
-    }
 }
 
 /// Best-effort `git@github.com:org/repo.git` / `ssh://git@host/org/repo.git` → `https://host/org/repo.git`.
@@ -398,36 +342,6 @@ mod tests {
         assert_eq!(
             github_https_of_ssh("https://github.com/acme/thing.git"),
             None
-        );
-    }
-
-    /// **A repo with no `origin` is told where to add one, and a repo with one is told nothing.**
-    ///
-    /// What would make this fail: the warning said of a repo that has an origin (`skein add` and
-    /// the add dialog then warn on every URL clone), or not said of one without, or naming a
-    /// place other than the mirror, which is the one place a person can change it.
-    #[test]
-    fn only_a_repo_with_no_origin_is_warned() {
-        let _g = crate::testutil::env_lock();
-        let home = crate::testutil::tempdir();
-        let mut env = crate::testutil::env_pins();
-        env.set("SKEIN_HOME", &home);
-        let repo = |id: &str, source: &str| -> Repo {
-            serde_json::from_value(serde_json::json!({
-                "id": id, "source": source, "store": home.join("s").to_string_lossy(),
-            }))
-            .unwrap()
-        };
-        assert_eq!(
-            remote_warning(&repo("web", "https://github.com/acme/web.git")),
-            None
-        );
-        let said = remote_warning(&repo("old", "/somewhere/on/the/host"))
-            .expect("a repo with no origin is warned");
-        assert!(
-            said.contains("no `origin` remote")
-                && said.contains(&*mirror_path("old").to_string_lossy()),
-            "{said}"
         );
     }
 

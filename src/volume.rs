@@ -115,36 +115,20 @@ fn seal_in(home: &Path, pending: &[Migration], to: u32) -> Result<u32, NotSealed
     refuse_schema(home, pending).map_err(NotSealed::Failed)?;
     for m in unsealed_in(home, pending) {
         (m.run)(home).map_err(|e| NotSealed::Failed(format!("{}: {e}", m.what)))?;
-        write_atomic(&version_path(home), home, format!("{}\n", m.to).as_bytes())
-            .map_err(NotSealed::Failed)?;
+        write_atomic(
+            &crate::state::home::version(home),
+            home,
+            format!("{}\n", m.to).as_bytes(),
+        )
+        .map_err(NotSealed::Failed)?;
     }
     Ok(schema_of(home).unwrap_or(SCHEMA))
-}
-
-/// `VERSION` on the volume.
-fn version_path(home: &Path) -> PathBuf {
-    home.join("VERSION")
-}
-
-/// Written into the target before a copy starts and removed when it finishes, so that a move
-/// interrupted halfway is a directory that says so rather than one that looks complete.
-fn migrating_path(home: &Path) -> PathBuf {
-    home.join("MIGRATING")
-}
-
-/// Where a volume records the path it was written at.
-///
-/// A separate marker from `moved-to`, which answers the opposite question — that one is left on the
-/// volume somebody *left*, this one is on the volume somebody is using. A single file could not say
-/// both: an installation that was moved away from and then copied somewhere is two facts.
-fn written_at_path(home: &Path) -> PathBuf {
-    home.join("written-at")
 }
 
 /// The path this volume believes it lives at, canonical, or `None` on a volume from before the
 /// marker existed.
 pub fn written_at(home: &Path) -> Option<String> {
-    fs::read_to_string(written_at_path(home))
+    fs::read_to_string(crate::state::home::written_at(home))
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
@@ -155,23 +139,12 @@ pub fn written_at(home: &Path) -> Option<String> {
 /// Canonical, so `/home/x/.skein`, `/home/x/./.skein` and a symlinked parent are one answer rather
 /// than three ways to be told a volume has moved when it has not.
 pub fn here() -> PathBuf {
-    let home = skein_home();
-    home.canonicalize().unwrap_or(home)
-}
-
-/// Left in the *source* after a successful move.
-///
-/// Not a pointer skein follows — following it would give "where is the volume" two answers, and the
-/// whole point of `$SKEIN_HOME` is that it has one. It exists so that the mistake everybody makes
-/// once, moving the volume and forgetting to set the variable, is a refusal naming the new path
-/// instead of a second empty installation quietly filling up beside the real one.
-fn moved_path(home: &Path) -> PathBuf {
-    home.join("moved-to")
+    crate::config::canonical_home()
 }
 
 /// Where this installation says it moved to, if it did.
 pub fn moved_to() -> Option<String> {
-    fs::read_to_string(moved_path(&skein_home()))
+    fs::read_to_string(crate::state::home::moved_to(&skein_home()))
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
@@ -180,7 +153,7 @@ pub fn moved_to() -> Option<String> {
 /// The volume's schema version. `None` when there is no `VERSION` file — which is every
 /// installation made before this existed, not an error.
 pub fn schema_of(home: &Path) -> Option<u32> {
-    fs::read_to_string(version_path(home))
+    fs::read_to_string(crate::state::home::version(home))
         .ok()?
         .trim()
         .parse()
@@ -231,16 +204,16 @@ pub fn refuse_unusable(home: &Path) -> Result<(), String> {
              Set it and try again:  export SKEIN_HOME={target}\n\
              Or, if you meant to keep using this one:  rm {}",
             home.display(),
-            moved_path(home).display()
+            crate::state::home::moved_to(home).display()
         ));
     }
-    if migrating_path(home).exists() {
+    if crate::state::home::migrating(home).exists() {
         return Err(format!(
             "{} holds a half-finished move: something copied into it and did not finish, so what \
              is there is not a whole installation.\n\
              Delete it and move again, or remove {} if you know the copy completed.",
             home.display(),
-            migrating_path(home).display()
+            crate::state::home::migrating(home).display()
         ));
     }
     refuse_schema(home, PENDING)
@@ -357,7 +330,11 @@ pub fn repoint_here() -> Result<String, String> {
 pub fn stamp(home: &Path) -> Result<(), String> {
     fs::create_dir_all(home).map_err(|e| format!("mkdir {}: {e}", home.display()))?;
     let at = schema_of(home).map_or(SCHEMA, |n| n.max(SCHEMA));
-    write_atomic(&version_path(home), home, format!("{at}\n").as_bytes())?;
+    write_atomic(
+        &crate::state::home::version(home),
+        home,
+        format!("{at}\n").as_bytes(),
+    )?;
     remember_here(home)
 }
 
@@ -369,7 +346,7 @@ pub fn stamp(home: &Path) -> Result<(), String> {
 pub fn remember_here(home: &Path) -> Result<(), String> {
     let canonical = home.canonicalize().unwrap_or_else(|_| home.to_path_buf());
     write_atomic(
-        &written_at_path(home),
+        &crate::state::home::written_at(home),
         home,
         format!("{}\n", canonical.display()).as_bytes(),
     )
@@ -547,8 +524,7 @@ pub fn migrate(target: &str) -> Result<String, String> {
     // Expanded here rather than by the caller: `skein migrate '~/vol'` quoted past the shell is the
     // same request as the unquoted one, and a directory literally named `~` is nobody's intent.
     let target = &PathBuf::from(crate::util::expand_tilde(target));
-    let home = skein_home();
-    let source = home.canonicalize().unwrap_or_else(|_| home.clone());
+    let source = crate::config::canonical_home();
     if !source.is_dir() {
         return Err(format!("there is nothing at {} to move", source.display()));
     }
@@ -572,7 +548,7 @@ pub fn migrate(target: &str) -> Result<String, String> {
             return Err(format!("{} is {how}", target.display()));
         }
     }
-    if migrating_path(&target).exists() {
+    if crate::state::home::migrating(&target).exists() {
         return Err(format!(
             "{} holds a half-finished move. Delete it and start again rather than copying over it.",
             target.display()
@@ -580,8 +556,15 @@ pub fn migrate(target: &str) -> Result<String, String> {
     }
     // Anything that makes the target an installation already — not just VERSION, because an
     // installation that predates versioning has no VERSION and is no less real.
-    for marker in ["VERSION", "config.json", "repos.json", "boxes", "repos"] {
-        if target.join(marker).exists() {
+    for marker in [
+        crate::state::home::version(&target),
+        crate::state::home::config(&target),
+        crate::state::home::repos(&target),
+        crate::state::boxes::root(&target),
+        crate::state::home::repos_dir(&target),
+    ] {
+        if marker.exists() {
+            let marker = marker.file_name().unwrap_or_default().to_string_lossy();
             return Err(format!(
                 "{} already holds a skein installation ({marker} is there). Move onto an empty \
                  directory — merging two volumes is not something this can do safely.",
@@ -685,7 +668,7 @@ fn carry_the_volume_to(source: &Path, target: &Path) -> Result<String, String> {
     // exists at the target until the move is actually going to be attempted.
     fs::create_dir_all(target).map_err(|e| format!("mkdir {}: {e}", target.display()))?;
     fs::write(
-        migrating_path(target),
+        crate::state::home::migrating(target),
         b"a skein volume is being copied here\n",
     )
     .map_err(|e| format!("marking the move: {e}"))?;
@@ -744,9 +727,10 @@ fn carry_the_volume_to(source: &Path, target: &Path) -> Result<String, String> {
     let repointed = repoint(source, target, true)?;
     stamp(target)?;
     // Only now: while this file is there, the target is not an installation.
-    fs::remove_file(migrating_path(target)).map_err(|e| format!("finishing the move: {e}"))?;
+    fs::remove_file(crate::state::home::migrating(target))
+        .map_err(|e| format!("finishing the move: {e}"))?;
     write_atomic(
-        &moved_path(source),
+        &crate::state::home::moved_to(source),
         source,
         format!("{}\n", target.display()).as_bytes(),
     )?;
@@ -901,8 +885,7 @@ mod tests {
     /// machinery the move keeps, for the two reasons `carry_the_volume_to` gives: what a person's
     /// `mv` is measured against, and what a doer would call the day one exists.
     fn carry_to(target: &Path) -> Result<String, String> {
-        let home = skein_home();
-        let source = home.canonicalize().unwrap_or(home);
+        let source = crate::config::canonical_home();
         carry_the_volume_to(&source, &resolved_without_creating(target))
     }
 
@@ -939,7 +922,7 @@ mod tests {
         let _g = env_lock();
         let home = tempdir();
         std::env::set_var("SKEIN_HOME", &home);
-        let store = home.join("repos/demo/store/.claude");
+        let store = crate::state::home::repo_store(&home, "demo").join(".claude");
         let made = crate::kit::ensure_store(&store);
         std::env::remove_var("SKEIN_HOME");
         made.expect("a store is built");
@@ -970,7 +953,7 @@ mod tests {
     fn populate(home: &Path) {
         fs::create_dir_all(crate::state::boxes::of_box(home, "web-main")).unwrap();
         fs::create_dir_all(crate::state::declared::of_box(home, "web-main")).unwrap();
-        fs::create_dir_all(home.join("repos/web/mirror")).unwrap();
+        fs::create_dir_all(crate::state::home::repo_mirror(home, "web")).unwrap();
         fs::write(crate::state::home::config(home), "{}").unwrap();
         fs::write(crate::state::home::repos(home), "[]").unwrap();
         fs::write(
@@ -992,8 +975,8 @@ mod tests {
             crate::state::boxes::of_box(home, "web-main").join("mirror"),
         )
         .unwrap();
-        fs::create_dir_all(home.join("private")).unwrap();
-        let token = home.join("private/api-token");
+        fs::create_dir_all(crate::state::home::private(home)).unwrap();
+        let token = crate::state::home::private(home).join("api-token");
         fs::write(&token, "secret").unwrap();
         #[cfg(unix)]
         {
@@ -1032,7 +1015,7 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = fs::metadata(target.join("private/api-token"))
+            let mode = fs::metadata(crate::state::home::private(&target).join("api-token"))
                 .unwrap()
                 .permissions()
                 .mode()
@@ -1054,7 +1037,7 @@ mod tests {
         }
         assert_eq!(schema_of(&target), Some(SCHEMA), "the copy is unstamped");
         assert!(
-            !migrating_path(&target).exists(),
+            !crate::state::home::migrating(&target).exists(),
             "the marker outlived the move, so nothing will use the volume"
         );
 
@@ -1138,7 +1121,7 @@ mod tests {
                     "id": "inside",
                     "source": "https://example.com/x.git",
                     "source_tree": "",
-                    "store": home.join("repos/inside/store/.claude").to_string_lossy(),
+                    "store": crate::state::home::repo_store(&home, "inside").join(".claude").to_string_lossy(),
                     "agent": "claude",
                     "plane_project": "", "sync_connection": ""
                 },
@@ -1220,16 +1203,16 @@ mod tests {
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
         populate(&home);
-        let pairs = home.join("private/machine/pair");
+        let pairs = crate::state::home::machine(&home).join("pair");
         fs::create_dir_all(&pairs).unwrap();
         fs::write(pairs.join("fleet-bbbb"), b"skein-test-pair-secret").unwrap();
-        fs::write(home.join("private/machine/peers.json"), b"[]").unwrap();
+        fs::write(crate::state::home::machine(&home).join("peers.json"), b"[]").unwrap();
 
         let elsewhere = tempdir();
         let target = elsewhere.join("volume");
         let report = carry_to(&target).unwrap();
         assert!(
-            !target.join("private/machine").exists(),
+            !crate::state::home::machine(&target).exists(),
             "the pairings were copied, so two installations answer as one machine"
         );
         assert!(
@@ -1249,7 +1232,7 @@ mod tests {
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
         populate(&home);
-        let private = home.join("private");
+        let private = crate::state::home::private(&home);
         for name in CARRIED {
             fs::write(private.join(name), format!("skein-test-{name}")).unwrap();
         }
@@ -1261,13 +1244,15 @@ mod tests {
 
         for name in CARRIED {
             assert_eq!(
-                fs::read_to_string(target.join("private").join(name)).ok(),
+                fs::read_to_string(crate::state::home::private(&target).join(name)).ok(),
                 Some(format!("skein-test-{name}")),
                 "{name} did not travel"
             );
         }
         assert!(
-            !target.join("private/some-new-secret").exists(),
+            !crate::state::home::private(&target)
+                .join("some-new-secret")
+                .exists(),
             "a credential nobody listed travelled with the volume"
         );
         assert!(report.contains("private/some-new-secret"), "{report}");
@@ -1310,7 +1295,7 @@ mod tests {
         // Onto a half-finished move.
         let halfway = elsewhere.join("halfway");
         fs::create_dir_all(&halfway).unwrap();
-        fs::write(migrating_path(&halfway), "x").unwrap();
+        fs::write(crate::state::home::migrating(&halfway), "x").unwrap();
         let why = migrate(&halfway.to_string_lossy()).unwrap_err();
         assert!(why.contains("half-finished move"), "{why}");
 
@@ -1415,7 +1400,11 @@ mod tests {
         env.set("SKEIN_HOME", &home);
         populate(&home);
 
-        fs::write(version_path(&home), format!("{}\n", SCHEMA + 1)).unwrap();
+        fs::write(
+            crate::state::home::version(&home),
+            format!("{}\n", SCHEMA + 1),
+        )
+        .unwrap();
         let why = ensure_volume().unwrap_err();
         assert!(why.contains("newer skein"), "{why}");
         assert!(
@@ -1425,7 +1414,7 @@ mod tests {
 
         // And an installation from before versioning is adopted rather than refused: nothing about
         // its layout differs from schema 1, which is what schema 1 was defined to be.
-        fs::remove_file(version_path(&home)).unwrap();
+        fs::remove_file(crate::state::home::version(&home)).unwrap();
         ensure_volume().unwrap();
         assert_eq!(schema_of(&home), Some(SCHEMA));
     }
@@ -1554,7 +1543,7 @@ mod tests {
 
         // And the refusal is undoable by the sentence it prints.
         env.set("SKEIN_HOME", &home);
-        fs::remove_file(moved_path(&home)).unwrap();
+        fs::remove_file(crate::state::home::moved_to(&home)).unwrap();
         ensure_volume().unwrap();
     }
 
@@ -1596,7 +1585,7 @@ mod tests {
                 "id": "inside",
                 "source": "https://example.invalid/x.git",
                 "source_tree": "",
-                "store": home.join("repos/inside/store").to_string_lossy(),
+                "store": crate::state::home::repo_store(&home, "inside").to_string_lossy(),
             }]))
             .unwrap(),
         )
@@ -1655,7 +1644,7 @@ mod tests {
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
         populate(&home);
-        fs::write(migrating_path(&home), "x").unwrap();
+        fs::write(crate::state::home::migrating(&home), "x").unwrap();
         let why = ensure_volume().unwrap_err();
         assert!(why.contains("half-finished move"), "{why}");
     }
@@ -1671,7 +1660,7 @@ mod tests {
         let _g = crate::testutil::env_lock();
         let old = crate::testutil::tempdir();
         let new = crate::testutil::tempdir();
-        let store = old.join("repos/demo/store");
+        let store = crate::state::home::repo_store(&old, "demo");
         fs::create_dir_all(&store).unwrap();
         fs::write(
             crate::state::home::repos(&old),
@@ -1768,8 +1757,12 @@ mod tests {
     fn a_marker_that_is_wrong_about_nothing_is_fixed_rather_than_raised() {
         let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
-        fs::write(home.join("VERSION"), "1\n").unwrap();
-        fs::write(home.join("written-at"), "/somewhere/that/never/was\n").unwrap();
+        fs::write(crate::state::home::version(&home), "1\n").unwrap();
+        fs::write(
+            crate::state::home::written_at(&home),
+            "/somewhere/that/never/was\n",
+        )
+        .unwrap();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", home.as_ref() as &Path);
 
@@ -1789,7 +1782,7 @@ mod tests {
     fn a_volume_from_before_the_marker_is_adopted_rather_than_doubted() {
         let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
-        fs::write(home.join("VERSION"), "1\n").unwrap();
+        fs::write(crate::state::home::version(&home), "1\n").unwrap();
         fs::write(crate::state::home::config(&home), "{}").unwrap();
         assert!(written_at(&home).is_none(), "the fixture is not old enough");
         let mut env = crate::testutil::env_pins();

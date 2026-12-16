@@ -4,7 +4,6 @@
 //! could not be read is a range with an open end, never a zero.
 
 use super::{available_kb, human};
-use crate::config::skein_home;
 use crate::fleet::{checkouts_on_disk, DOWNLOAD_CACHES};
 use crate::place::place_records;
 use crate::util::fleet_root;
@@ -1059,7 +1058,7 @@ pub fn migrate_plan() -> Result<String, String> {
         .to_string();
     let (entries, unopened) = survey(&sandbox)
         .map_err(|why| format!("could not read the fleet: {why}. Nothing was changed."))?;
-    let free = available_kb(&skein_home());
+    let free = available_kb(&crate::config::canonical_home());
     Ok(render(
         &fleet_root(),
         &entries,
@@ -1155,7 +1154,10 @@ mod tests {
         let moves = |name: &str, parent: &Path| !never_moves(OsStr::new(name), parent);
         // Fails if `identities.json` is added to the list: `repos.json` travels naming its ids.
         assert!(moves("identities.json", home));
-        assert!(moves("identities.json", &home.join("repos/proj/store")));
+        assert!(moves(
+            "identities.json",
+            &crate::state::home::repo_store(home, "proj")
+        ));
         assert!(moves("config.json", home));
         // The secrets beside it, so the test is not satisfied by a list that matches nothing.
         assert!(!moves("github-pats", home));

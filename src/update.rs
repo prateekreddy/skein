@@ -46,7 +46,6 @@
 //! that comes back after the swap resumes where it stopped, which is the behaviour the reconnect
 //! needs and the one a socket cannot give.
 
-use crate::config::skein_home;
 use crate::fleet::skein_source_path;
 use crate::util::sh_quote;
 use std::time::{Duration, Instant};
@@ -687,7 +686,9 @@ pub fn start(sandbox: &str) -> Result<(), String> {
     }
     let log = log_path();
     let done = done_path();
-    let _ = std::fs::create_dir_all(skein_home());
+    if let Some(home) = log.parent() {
+        let _ = std::fs::create_dir_all(home);
+    }
 
     // The shutter is held across the whole launch rather than around the `detach_named` alone,
     // because the state `settle` would misread is created by the first line inside.
@@ -812,8 +813,6 @@ pub fn cancel(sandbox: &str, run: &str) -> Result<Cancelled, String> {
     if !believed_running() || LAUNCHING.load(std::sync::atomic::Ordering::SeqCst) {
         return Ok(Cancelled::AlreadyEnded);
     }
-    // Both empty is allowed and is one run: one started by a skein from before runs were named,
-    // which is still the only run there is.
     if run != run_id() {
         return Err(
             "that update has already ended, and a different one is running now".to_string(),

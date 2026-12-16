@@ -14,7 +14,7 @@ use super::plan::{
     stays_inside, tool_caches, FLOOR_KB,
 };
 use super::rollback::{differences, quiesce, take_stock, what_of, Boxes, Stopping};
-use super::{available_kb, human, migrating_path, moved_to, schema_of, SCHEMA};
+use super::{available_kb, human, moved_to, schema_of, SCHEMA};
 use crate::config::skein_home;
 use crate::fence;
 use crate::util::{fleet_root, Sha256};
@@ -190,17 +190,17 @@ fn plan_units(options: &SendOptions, left: &mut LeftOut) -> Result<Vec<Unit>, St
     // transcripts (`box_rules`). They hold no secret, and a restored skein without them comes up
     // with every rule the owner set gone (SKEIN-1716).
     let mut rules = Unit::new("rules".to_string());
-    if real_dir(&home.join("rules")) {
+    if real_dir(&crate::state::home::rules(&home)) {
         rules.roots.push(Root {
-            source: home.join("rules"),
+            source: crate::state::home::rules(&home),
             tar: tar_path("home", OsStr::new("rules")),
         });
     }
     // The history of every repo's memory files, a git directory per repo (`memories`).
     let mut memory_history = Unit::new("memory-history".to_string());
-    if real_dir(&home.join("memory-history")) {
+    if real_dir(&crate::state::home::memory_history(&home)) {
         memory_history.roots.push(Root {
-            source: home.join("memory-history"),
+            source: crate::state::home::memory_history(&home),
             tar: tar_path("home", OsStr::new("memory-history")),
         });
     }
@@ -242,7 +242,7 @@ fn plan_units(options: &SendOptions, left: &mut LeftOut) -> Result<Vec<Unit>, St
     units.push(rules);
     units.push(memory_history);
 
-    let repos = home.join("repos");
+    let repos = crate::state::home::repos_dir(&home);
     for name in sorted_names(&repos)? {
         let source = repos.join(&name);
         if !real_dir(&source) {
@@ -806,7 +806,7 @@ pub(super) fn write_bundle(
 
     let manifest = Manifest {
         format: FORMAT,
-        volume_schema: schema_of(&skein_home()).unwrap_or(SCHEMA),
+        volume_schema: schema_of(&crate::config::canonical_home()).unwrap_or(SCHEMA),
         skein_commit: env!("SKEIN_BUILD_REVISION").to_string(),
         arch: std::env::consts::ARCH.to_string(),
         os: std::env::consts::OS.to_string(),
@@ -962,12 +962,12 @@ fn send(file: &str, options: &SendOptions, stopped: bool) -> Result<(String, Str
              SKEIN_HOME to it and run this again. Nothing was written."
         ));
     }
-    if migrating_path(&skein_home()).exists() {
+    if crate::state::home::migrating(&skein_home()).exists() {
         return Err(format!(
             "{} holds a half-finished move, so it is not a whole installation. Nothing was \
              written. Delete it and move again, or remove {} if you know the copy completed.",
             skein_home().display(),
-            migrating_path(&skein_home()).display()
+            crate::state::home::migrating(&skein_home()).display()
         ));
     }
     let target = check_destination(Path::new(file))?;

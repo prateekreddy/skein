@@ -171,7 +171,7 @@ pub(crate) fn box_requests_dir(box_name: &str) -> String {
 
 /// The queue itself: on the **host**, where no box can write, and written by this module alone.
 pub fn queue_path() -> PathBuf {
-    crate::config::skein_home().join("jobs").join("queue.json")
+    crate::state::home::jobs_queue(&crate::config::skein_home())
 }
 
 /// Where one box's view of its jobs lives, given that box's state directory.
@@ -533,22 +533,15 @@ impl Job {
         (secs >= IDLE_AFTER.as_secs() as i64).then_some(secs)
     }
 
-    /// The cores a granted job holds. One granted by a skein from before cores holds the default
-    /// ask, which is what every job then ran with.
+    /// The cores a granted job holds: what [`schedule`] gave it.
     fn holds(&self) -> u32 {
-        match self.granted_cores {
-            0 => DEFAULT_CORES,
-            n => n,
-        }
+        self.granted_cores
     }
 
-    /// The memory it is expected to need, in MiB: [`Job::memory_need_mib`], or its class's
-    /// default in a queue from before the history.
+    /// The memory it is expected to need, in MiB: [`Job::memory_need_mib`], which the tick sets
+    /// on every waiting job before it schedules any.
     fn memory_need(&self) -> u64 {
-        match self.memory_need_mib {
-            0 => class_memory_mib(&self.class),
-            n => n,
-        }
+        self.memory_need_mib
     }
 
     /// The memory a running job would give back by ending, in MiB: what its cgroup holds, or,
@@ -2675,12 +2668,8 @@ pub fn fleet_view(
             },
             mem_mib: match job.mem_mib.filter(|_| running) {
                 Some(m) => m,
-                // What the tick worked out from its command's history; the class default for a
-                // job from before that.
-                None => match job.memory_need_mib {
-                    0 => class_memory_mib(&job.class),
-                    n => n,
-                },
+                // What the tick worked out from its command's history.
+                None => job.memory_need_mib,
             },
             mem_measured: running && job.mem_mib.is_some(),
             position,
@@ -3246,6 +3235,8 @@ mod tests {
             state: state.into(),
             cores,
             granted_cores: if state == "granted" { cores } else { 0 },
+            // What the tick would have set before scheduling it: a build with no history.
+            memory_need_mib: class_memory_mib("build"),
             ..Job::default()
         }
     }
@@ -3684,6 +3675,7 @@ mod tests {
     fn the_memory_gate_refuses_a_job_that_would_not_fit() {
         let mut ci = job("w-ci", "web", 2, "waiting");
         ci.class = "ci".into();
+        ci.memory_need_mib = class_memory_mib("ci");
         let mut q = Queue {
             schema: 1,
             jobs: vec![
@@ -3727,6 +3719,7 @@ mod tests {
     fn a_job_waiting_for_memory_holds_newer_jobs_back_while_running_jobs_can_free_it() {
         let mut ci = job("w-ci", "web", 2, "waiting");
         ci.class = "ci".into();
+        ci.memory_need_mib = class_memory_mib("ci");
         ci.short = "ci-run.sh".into();
         ci.queued = stamp(at(-600));
         let mut run = job("r-1", "ops", 2, "granted");
@@ -3791,6 +3784,7 @@ mod tests {
     fn a_job_that_cannot_fit_in_memory_holds_nothing_back_and_says_why() {
         let mut ci = job("w-ci", "web", 2, "waiting");
         ci.class = "ci".into();
+        ci.memory_need_mib = class_memory_mib("ci");
         ci.queued = stamp(at(-3600));
         let mut run = job("r-1", "ops", 2, "granted");
         run.mem_mib = Some(512);
@@ -4263,16 +4257,13 @@ mod tests {
         assert_eq!(find(&q, "w2").reason, "waiting for 2 cores (0 free)");
     }
 
-    /// **A request file from before cores is asked for as one naming none, an ask past the cap is
-    /// held to it, and a queue from before cores still reads.** The old file has no `cores`, so it
-    /// asks for the cap, four, and starts with no fewer than the default two ([`ask_unnamed`]); a
-    /// box asking for 64 is held to four; a queue file whose granted job has no core fields reads,
-    /// and the job counts at the default.
+    /// **A request file that names no cores is asked for as one naming none, and an ask past the
+    /// cap is held to it.** The file has no `cores`, so it asks for the cap, four, and starts with
+    /// no fewer than the default two ([`ask_unnamed`]); a box asking for 64 is held to four.
     ///
     /// What would make it fail: [`DEFAULT_CORES`] other than two (the sabotage that was run, before
-    /// SKEIN-1522: three, and the old file is granted three; now its `min` reads three), `cores` on
-    /// [`Job`] without its serde default
-    /// (also run: the old queue no longer reads), or the ask not held to
+    /// SKEIN-1522: three, and the old file is granted three; now its `min` reads three), or the ask
+    /// not held to
     /// [`Limits::max_cores_per_job`]. (`cores` on [`Request`] is an `Option`, which serde reads as
     /// `None` when absent with or without the attribute, so dropping that one fails nothing.)
     #[test]
@@ -4298,13 +4289,6 @@ mod tests {
         );
         let greedy = find(&q, "j-greedy");
         assert_eq!((greedy.cores, greedy.granted_cores), (4, 4), "{greedy:#?}");
-
-        let before: Queue = serde_json::from_str(
-            r#"{"schema":1,"jobs":[{"id":"j-was","box":"web-main","repo":"web","class":"build",
-                "command":"make","cwd":"/w","pid":1,"state":"granted","queued":"2026-10-30T12:00:00Z"}]}"#,
-        )
-        .expect("a queue from before cores no longer reads");
-        assert_eq!(before.jobs[0].holds(), 2);
     }
 
     /// **A job that names no cores is not held to what its command used before: on an idle

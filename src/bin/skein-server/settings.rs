@@ -106,9 +106,9 @@ pub(super) async fn api_box_settings(Path(name): Path<String>) -> Response {
         //
         // `"covered"`, `"workshop"` or `"uncovered"`. The first is the ordinary box. The second is
         // this panel's `privileged` above, said as a cover rather than as a switch. The third is a
-        // box skein cannot match to a repository: uncovered with nobody having chosen it, which
-        // until SKEIN-836 was indistinguishable from `"covered"` from every surface skein had — and
-        // an uncovered box reads and writes every other repository's store and work tree.
+        // box skein cannot match to a repository: uncovered with nobody having chosen it, said as
+        // its own word (SKEIN-836) because an uncovered box reads and writes every other
+        // repository's store and work tree.
         //
         // Derived, so it is the cover this box gets at its NEXT start; that and `privileged` above
         // have the same grammar for the same reason (a namespace is built when a box comes up).
@@ -813,7 +813,7 @@ mod tests {
     fn a_boxs_own_directory_is_not_where_its_settings_are_read_from() {
         let _env = super::env_lock();
         let home = super::scratch_dir("r8");
-        let gitconfig = home.join("gitconfig");
+        let gitconfig = skein::state::home::gitconfig(&home);
         std::fs::write(
             &gitconfig,
             "[user]\n\tname = Fixture Host\n\temail = host@example.invalid\n",
