@@ -48,19 +48,20 @@ const ASKED = iso(now - 10 * min);
 // zone (`Etc/GMT…`) where the run sits at about noon, so no midnight falls within eleven hours of
 // it, and "earlier today" is an hour before the page's start, the same day in that zone.
 //
-// `SKEIN_UI_INBOX_CLOCK` is for proving it: a UTC time of day (`23:59:55`) the page's clock is
-// started at, at its next occurrence, with Playwright's clock (`page.clock.install`), and time runs
-// on from there. The zone is then chosen around the page's start and the real one both, so the
-// decisions made at real time during the run fall on the page's day too.
+// `SKEIN_UI_INBOX_CLOCK` is for proving it: a number of seconds, and the page's clock is started
+// that many seconds before the next whole hour, with Playwright's clock (`page.clock.install`), and
+// runs on from there. Where that hour is the reader's midnight (a `TZ` that makes it so), the run
+// straddles it within its first seconds; the zone chosen here puts it at noon instead. The page's
+// clock stays within the hour of the real one, so the decisions made at real time during the run
+// are the page's day too.
 const clockAt = process.env.SKEIN_UI_INBOX_CLOCK || "";
-const DAY = 24 * 60 * min;
+const HOUR = 60 * min;
 const pageStart = (() => {
   if (!clockAt) return now;
-  const m = /^(\d\d):(\d\d):(\d\d)$/.exec(clockAt);
-  if (!m) throw new Error(`SKEIN_UI_INBOX_CLOCK=${clockAt}: give a UTC time of day, HH:MM:SS`);
-  const at = Math.floor(now / DAY) * DAY + ((+m[1] * 60 + +m[2]) * 60 + +m[3]) * 1000;
-  return at > now ? at : at + DAY;
+  if (!/^\d+$/.test(clockAt) || +clockAt >= 3600) throw new Error(`SKEIN_UI_INBOX_CLOCK=${clockAt}: give whole seconds before the hour, under 3600`);
+  return (Math.floor(now / HOUR) + 1) * HOUR - +clockAt * 1000;
 })();
+const DAY = 24 * HOUR;
 const noonOffset = Math.round(12 - (((now + pageStart) / 2) % DAY) / (60 * min));   // hours east of UTC
 const ZONE = noonOffset === 0 ? "Etc/GMT" : `Etc/GMT${noonOffset > 0 ? "-" : "+"}${Math.abs(noonOffset)}`;
 const EARLIER_TODAY = iso(pageStart - 60 * min);
