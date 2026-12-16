@@ -1569,7 +1569,7 @@ pub fn fixture_port() -> FixturePort {
         else {
             continue;
         };
-        if lock.try_lock().is_err() {
+        if !skein::state::locks::try_take(&lock).unwrap_or(false) {
             continue;
         }
         // Held by nothing of ours; something that is not a test may still be listening there.

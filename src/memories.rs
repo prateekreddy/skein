@@ -258,19 +258,8 @@ impl Memory {
     }
 
     /// Held across every look and every change, so two requests do not commit into each other.
-    fn lock(&self) -> Result<std::fs::File, String> {
-        let parent = self.history.parent().unwrap_or(Path::new("."));
-        std::fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
-        let path = parent.join(".lock");
-        let f = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(&path)
-            .map_err(|e| format!("opening {}: {e}", path.display()))?;
-        f.lock()
-            .map_err(|e| format!("locking {}: {e}", path.display()))?;
-        Ok(f)
+    fn lock(&self) -> Result<crate::state::locks::Held, String> {
+        crate::state::locks::take(&crate::state::locks::memory_history(&self.history))
     }
 
     /// Commit whatever is in the directory and not yet in the history, as `by`. Answers whether

@@ -461,7 +461,7 @@ pub fn ensure_probe_in(store: &Path) -> Result<(), String> {
     }
     // The store's `settings.json` is the one file skein writes that a person also edits by hand,
     // and this line runs over every store at every server start. So the retire goes through
-    // [`crate::util::update_json`]: the read, the merge and the write happen under one lock, and a
+    // [`crate::state::locks::update_json`]: the read, the merge and the write happen under one lock, and a
     // file that is **there and will not parse** is refused rather than read as `{}` and written
     // over. `fs::read_to_string(..).ok().and_then(from_str(..).ok()).unwrap_or_else(json!({}))` is
     // exactly the idiom SKEIN-347/359 turned the rest of the tree around on — see `update_json`'s
@@ -474,7 +474,7 @@ pub fn ensure_probe_in(store: &Path) -> Result<(), String> {
     // `store_settings` already normalises a non-object to `{}` (see its `!out.is_object()`
     // branch). Only "there and unreadable" refuses.
     let settings = store.join("settings.json");
-    crate::util::update_json::<serde_json::Value, ()>(&settings, |current| {
+    crate::state::locks::update_json::<serde_json::Value, ()>(&settings, |current| {
         let merged = store_settings(current);
         *current = merged;
         Ok(())

@@ -49,20 +49,23 @@ pub fn record_start(addr: &str) -> Result<(), String> {
     let Some(heal) = FLEET_HEAL.lock().ok().and_then(|held| held.clone()) else {
         return Ok(());
     };
-    let record = serde_json::json!({
-        "pid": std::process::id(),
-        "addr": addr,
-        "build": BUILD_REVISION,
-        "fleet_repair": match heal {
-            Ok(()) => serde_json::json!({ "ok": true }),
-            Err(e) => serde_json::json!({ "ok": false, "error": e }),
-        },
-    });
-    let at = crate::state::home::start_record(&crate::config::skein_home());
-    let home = at
-        .parent()
-        .ok_or_else(|| format!("{} has no folder", at.display()))?;
-    write_atomic(&at, home, format!("{record}\n").as_bytes())
+    use crate::state::server_start::{Repair, StartRecord};
+    let record = StartRecord {
+        pid: Some(std::process::id()),
+        addr: addr.to_string(),
+        build: BUILD_REVISION.to_string(),
+        fleet_repair: Some(match heal {
+            Ok(()) => Repair {
+                ok: Some(true),
+                error: None,
+            },
+            Err(e) => Repair {
+                ok: Some(false),
+                error: Some(e),
+            },
+        }),
+    };
+    crate::state::server_start::write(&crate::config::skein_home(), &record)
 }
 
 /// The check, from what this process's repairs recorded.
@@ -104,35 +107,35 @@ impl LastStart {
 /// Read [`START_RECORD`] under `$SKEIN_HOME`. `Err` says why there is nothing to report, in words
 /// that finish "…and {err}".
 pub(crate) fn last_start() -> Result<LastStart, String> {
-    let at = crate::state::home::start_record(&crate::config::skein_home());
-    let text = fs::read_to_string(&at).map_err(|e| match e.kind() {
-        std::io::ErrorKind::NotFound => {
-            format!("no server start has recorded one at {}", at.display())
-        }
-        _ => format!(
-            "the record of the last start, {}, could not be read ({e})",
-            at.display()
-        ),
-    })?;
-    let unreadable = |what: &str| {
+    use crate::state::server_start::{read, Unread};
+    let home = crate::config::skein_home();
+    // state-paths: named in what the person reads, and asked for its time
+    let at = crate::state::home::start_record(&home);
+    let unreadable = |what: &str, text: &str| {
         format!(
             "the record of the last start, {}, {what}: {}",
             at.display(),
             text.trim()
         )
     };
-    let record: serde_json::Value =
-        serde_json::from_str(&text).map_err(|e| unreadable(&format!("is not JSON ({e})")))?;
-    let pid = record["pid"]
-        .as_u64()
-        .and_then(|p| u32::try_from(p).ok())
-        .ok_or_else(|| unreadable("names no process"))?;
-    let outcome = match record["fleet_repair"]["ok"].as_bool() {
+    let (record, text) = read(&home).map_err(|why| match why {
+        Unread::Io(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            format!("no server start has recorded one at {}", at.display())
+        }
+        Unread::Io(e) => format!(
+            "the record of the last start, {}, could not be read ({e})",
+            at.display()
+        ),
+        Unread::NotARecord(text, e) => unreadable(&format!("is not JSON ({e})"), &text),
+    })?;
+    let unreadable = |what: &str| unreadable(what, &text);
+    let pid = record.pid.ok_or_else(|| unreadable("names no process"))?;
+    let repair = record.fleet_repair.unwrap_or_default();
+    let outcome = match repair.ok {
         Some(true) => Ok(()),
-        Some(false) => Err(record["fleet_repair"]["error"]
-            .as_str()
-            .unwrap_or("the server recorded no reason")
-            .to_string()),
+        Some(false) => Err(repair
+            .error
+            .unwrap_or_else(|| "the server recorded no reason".to_string())),
         None => return Err(unreadable("says nothing about the fleet repair")),
     };
     let written = fs::metadata(&at)

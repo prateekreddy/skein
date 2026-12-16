@@ -374,8 +374,8 @@ pub fn repo_record(repo: &str) -> PathBuf {
     crate::state::home::repo_rules(&crate::config::skein_home(), repo)
 }
 
-fn lock_path() -> PathBuf {
-    crate::state::home::rules_lock(&crate::config::skein_home())
+fn lock_path() -> crate::state::locks::Lock {
+    crate::state::locks::rules(&crate::config::skein_home())
 }
 
 fn read_lines(path: &Path) -> Vec<String> {
@@ -435,7 +435,7 @@ pub fn catch_up(name: &Name) -> Result<(), String> {
     if wanted.is_empty() {
         return Ok(());
     }
-    crate::util::with_lock(&lock_path(), || {
+    crate::state::locks::hold(&lock_path(), || {
         let have: BTreeSet<String> = read_lines(&owner_record(name)).into_iter().collect();
         let missing: Vec<String> = wanted.into_iter().filter(|l| !have.contains(l)).collect();
         append(&owner_record(name), &missing)
@@ -1085,7 +1085,7 @@ pub fn change_box_rules(name: &Name, c: &Change) -> Result<BoxRules, String> {
     if let Some(hook) = WHILE_ANSWERING.lock().unwrap().clone() {
         hook();
     }
-    crate::util::with_lock(&lock_path(), || {
+    crate::state::locks::hold(&lock_path(), || {
         // **An ask is answered once** (SKEIN-1564). The plan above read the ask as waiting before
         // this lock was taken, so two answers sent together both read it so, and both appended:
         // two accepts added the rule twice. The answer is read again here, under the lock every

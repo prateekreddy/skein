@@ -29,8 +29,9 @@ pub fn sync_gateway_for_box(name: &str) -> String {
 
 pub use crate::state::connections::SyncConnection;
 
+#[cfg(test)]
 pub(crate) fn connections_json() -> PathBuf {
-    // state-paths: for the lock beside it (`update_connections`); `state::connections` reads it
+    // state-paths: for tests that write the file by hand; `state::connections` reads it
     crate::state::home::connections(&crate::config::skein_home())
 }
 
@@ -152,18 +153,8 @@ pub fn save_connections(list: &[SyncConnection]) -> Result<(), String> {
 fn update_connections<T>(
     f: impl FnOnce(&mut Vec<SyncConnection>) -> Result<T, String>,
 ) -> Result<T, String> {
-    let path = connections_json();
-    let dir = path
-        .parent()
-        .ok_or("no directory to write into")?
-        .to_path_buf();
-    let name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or("unusable file name")?;
-    // The same lock file `update_json` would have taken — `.{name}.lock` beside the target — so a
-    // caller still on the generic helper contends with this one rather than writing beside it.
-    crate::util::with_lock(&dir.join(format!(".{name}.lock")), || {
+    // The same lock file `update_json` would take, `.connections.json.lock` beside the file.
+    crate::state::locks::hold(&crate::state::locks::connections(&skein_home()), || {
         let mut current = read_connections()
             .map_err(unreadable_refusal)?
             .unwrap_or_default();
@@ -468,7 +459,8 @@ fn update_pending<T>(f: impl FnOnce(&mut Vec<(String, String)>) -> T) -> Result<
     let path = pending_revocations_path();
     let dir = path.parent().ok_or("no parent directory")?.to_path_buf();
     fs::create_dir_all(&dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
-    crate::util::with_lock(&dir.join(".tracking-revocations.lock"), || {
+    let lock = crate::state::locks::tracking_revocations(&skein_home());
+    crate::state::locks::hold(&lock, || {
         let mut list = pending_revocations();
         let out = f(&mut list);
         let body: String = list.iter().map(|(b, c)| format!("{b} {c}\n")).collect();

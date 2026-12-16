@@ -1,7 +1,8 @@
-//! The files and locks at the top of skein's home: its settings, its repos and identities, the
-//! files a single module owns, and the locks the home's writers take. One function per path, each
-//! given the home, so the layout of the home is written down once (SKEIN-1975). What each file
-//! holds stays with the module that reads it; only where it is lives here.
+//! The files at the top of skein's home: its settings, its repos and identities, and the files a
+//! single module owns. One function per path, each given the home, so the layout of the home is
+//! written down once (SKEIN-1975). What each file holds is the reader's, in `state` for the files
+//! `tools/state-paths-check.py` lists in `FORMATS`; the locks the home's writers take are
+//! [`super::locks`]'.
 //!
 //! Each box's own state directory is [`super::boxes`]'s, the placement and start records are
 //! [`super::places`]' and [`super::starts`]', what skein decided about a box is
@@ -14,19 +15,9 @@ pub fn config(home: &Path) -> PathBuf {
     home.join("config.json")
 }
 
-/// The lock every read-change-write of `config.json` is done under: `.config.lock`.
-pub fn config_lock(home: &Path) -> PathBuf {
-    home.join(".config.lock")
-}
-
 /// The repositories skein knows: `repos.json`.
 pub fn repos(home: &Path) -> PathBuf {
     home.join("repos.json")
-}
-
-/// The lock every change to `repos.json` is done under: `.repos.lock`.
-pub fn repos_lock(home: &Path) -> PathBuf {
-    home.join(".repos.lock")
 }
 
 /// The git identities and their tokens: `identities.json`.
@@ -129,29 +120,6 @@ pub fn import_files(home: &Path) -> PathBuf {
     home.join(".skein-import-files")
 }
 
-/// The locks of the home's per-box writers, where no box can reach them: `locks/`.
-pub fn locks(home: &Path) -> PathBuf {
-    home.join("locks")
-}
-
-/// The lock one box's inbox is written under: `locks/inbox/<name>.lock`.
-pub fn inbox_lock(home: &Path, name: &str) -> PathBuf {
-    locks(home).join("inbox").join(format!("{name}.lock"))
-}
-
-/// The lock one box's outbox is copied under: `locks/outbox/<name>.lock`.
-pub fn outbox_lock(home: &Path, name: &str) -> PathBuf {
-    locks(home).join("outbox").join(format!("{name}.lock"))
-}
-
-/// The lease one install for one box is held under: `locks/install/<name>/<id>.lock`.
-pub fn install_lease(home: &Path, name: &str, id: &str) -> PathBuf {
-    locks(home)
-        .join("install")
-        .join(name)
-        .join(format!("{id}.lock"))
-}
-
 /// What no box may read, the half of the home the cover keeps from every box: `private/`.
 pub fn private(home: &Path) -> PathBuf {
     home.join("private")
@@ -180,11 +148,6 @@ pub fn rules(home: &Path) -> PathBuf {
 /// Repo `repo`'s record of its repo-wide rules: `rules/<repo>.jsonl`.
 pub fn repo_rules(home: &Path, repo: &str) -> PathBuf {
     rules(home).join(format!("{repo}.jsonl"))
-}
-
-/// The lock every change to the rules is done under: `rules/.lock`.
-pub fn rules_lock(home: &Path) -> PathBuf {
-    rules(home).join(".lock")
 }
 
 /// The folders a person handed skein to make repos of, while they are staged: `repo-folders/`.
@@ -256,11 +219,6 @@ pub fn repo(home: &Path, id: &str) -> PathBuf {
 /// Repo `id`'s mirror: `repos/<id>/mirror/`.
 pub fn repo_mirror(home: &Path, id: &str) -> PathBuf {
     repo(home, id).join("mirror")
-}
-
-/// The lock a fetch of repo `id`'s mirror is done under: `repos/<id>/.mirror-fetch.lock`.
-pub fn repo_mirror_fetch_lock(home: &Path, id: &str) -> PathBuf {
-    repo(home, id).join(".mirror-fetch.lock")
 }
 
 /// Repo `id`'s master copy, for a repo that lives on this machine only: `repos/<id>/master/`.
@@ -347,9 +305,9 @@ pub fn written_at(home: &Path) -> PathBuf {
 mod tests {
     use super::*;
 
-    /// **Each file and lock is at the name the home has always had.** An installed skein's home
-    /// already holds these files; a renamed one here is a skein that reads no settings, no repos
-    /// and no identities, and takes a lock nobody else does.
+    /// **Each file is at the name the home has always had.** An installed skein's home already
+    /// holds these files; a renamed one here is a skein that reads no settings, no repos and no
+    /// identities.
     ///
     /// What would make it fail: any name here changed, or a path moved out from under the home.
     #[test]
@@ -358,9 +316,7 @@ mod tests {
         let at = |p: PathBuf| p.strip_prefix("/h").unwrap().display().to_string();
         let names = [
             (at(config(home)), "config.json"),
-            (at(config_lock(home)), ".config.lock"),
             (at(repos(home)), "repos.json"),
-            (at(repos_lock(home)), ".repos.lock"),
             (at(identities(home)), "identities.json"),
             (at(connections(home)), "connections.json"),
             (at(tracking_revocations(home)), "tracking-revocations"),
@@ -381,25 +337,12 @@ mod tests {
             (at(moves(home)), "moves"),
             (at(unsealed(home)), ".skein-unsealed"),
             (at(import_files(home)), ".skein-import-files"),
-            (
-                at(inbox_lock(home, "web-main")),
-                "locks/inbox/web-main.lock",
-            ),
-            (
-                at(outbox_lock(home, "web-main")),
-                "locks/outbox/web-main.lock",
-            ),
-            (
-                at(install_lease(home, "web-main", "7")),
-                "locks/install/web-main/7.lock",
-            ),
             (at(private(home)), "private"),
             (at(machine(home)), "private/machine"),
             (at(warden(home)), "warden"),
             (at(warden_secret(home)), "warden/secret"),
             (at(rules(home)), "rules"),
             (at(repo_rules(home, "web")), "rules/web.jsonl"),
-            (at(rules_lock(home)), "rules/.lock"),
             (at(repo_folders(home)), "repo-folders"),
             (at(memory_history(home)), "memory-history"),
             (at(repo_memory_history(home, "web")), "memory-history/web"),
@@ -414,10 +357,6 @@ mod tests {
             (at(repos_dir(home)), "repos"),
             (at(repo(home, "web")), "repos/web"),
             (at(repo_mirror(home, "web")), "repos/web/mirror"),
-            (
-                at(repo_mirror_fetch_lock(home, "web")),
-                "repos/web/.mirror-fetch.lock",
-            ),
             (at(repo_master(home, "web")), "repos/web/master"),
             (
                 at(repo_moved_back(home, "web")),

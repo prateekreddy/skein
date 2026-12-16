@@ -71,7 +71,7 @@ pub fn update_grants<R>(
     path: &Path,
     change: impl FnOnce(&mut Vec<Grant>) -> Result<R, String>,
 ) -> Result<R, String> {
-    crate::util::update_json(path, change)
+    super::locks::update_json(path, change)
 }
 
 /// A box's token directory, inside its state directory: the one directory a credential skein

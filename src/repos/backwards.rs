@@ -35,8 +35,8 @@ pub fn moved_back_path(id: &str) -> PathBuf {
 
 /// The lock a fetch of a machine-only repo's mirror and an accept of its new history share, so an
 /// accept cannot land between a fetch and the record that fetch writes.
-fn fetch_lock(id: &str) -> PathBuf {
-    crate::state::home::repo_mirror_fetch_lock(&skein_home(), id)
+fn fetch_lock(id: &str) -> crate::state::locks::Lock {
+    crate::state::locks::repo_mirror_fetch(&skein_home(), id)
 }
 
 /// What the last fetch of machine-only repo `id` found moved backwards; empty when nothing did, or
@@ -216,7 +216,7 @@ fn fetch_keeping(repo: &Repo, mirror: &Path) -> Result<(), String> {
 
 /// The fetch of a machine-only repo's mirror, under its lock.
 pub(super) fn fetch_machine_only(repo: &Repo, mirror: &Path) -> Result<(), String> {
-    with_lock(&fetch_lock(&repo.id), || fetch_keeping(repo, mirror))
+    crate::state::locks::hold(&fetch_lock(&repo.id), || fetch_keeping(repo, mirror))
 }
 
 /// **Accept the master copy's new history for `branch`**: the mirror moves to the master copy's
@@ -239,7 +239,7 @@ pub fn accept_new_history(
     }
     master_copy(repo)?;
     let mirror = ensure_mirror(repo)?;
-    with_lock(&fetch_lock(&repo.id), || {
+    crate::state::locks::hold(&fetch_lock(&repo.id), || {
         let Some(m) = moved_back(&repo.id)
             .into_iter()
             .find(|m| m.branch == branch)

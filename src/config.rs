@@ -274,13 +274,13 @@ pub fn save_config(c: &Config) -> Result<(), String> {
              setting in that file with a default. Fix or move the file, then save again."
         ));
     }
-    with_lock(&config_lock(), || write_config(c))
+    crate::state::locks::hold(&config_lock(), || write_config(c))
 }
 
 /// Where the settings lock lives. Beside the file it guards, and hidden, because it is skein's own
 /// bookkeeping rather than anything a person edits.
-fn config_lock() -> std::path::PathBuf {
-    crate::state::home::config_lock(&crate::config::skein_home())
+fn config_lock() -> crate::state::locks::Lock {
+    crate::state::locks::config(&crate::config::skein_home())
 }
 
 /// Write the settings with the lock **already held**. Never call this without it.
@@ -298,7 +298,7 @@ fn write_config(c: &Config) -> Result<(), String> {
 /// `f` sees the current settings and mutates them in place. It returns whatever the caller wants
 /// out of the transaction — usually `()`, sometimes the value it just set.
 pub fn update_config<T>(f: impl FnOnce(&mut Config) -> Result<T, String>) -> Result<T, String> {
-    with_lock(&config_lock(), || {
+    crate::state::locks::hold(&config_lock(), || {
         // The same refusal `save_config` makes, for the same reason: `load_config` hands back
         // defaults for a file it could not parse, and writing those over the file loses every
         // setting in it.

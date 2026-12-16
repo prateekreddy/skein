@@ -25,6 +25,7 @@
 //! the App.
 
 use super::*;
+pub use crate::state::identities::{CredentialKind, Identities, Identity, WriteCredential};
 
 /// The id of the credential that stands for the GitHub App in the identity it belongs to. No
 /// dash, so no repository's own credential id ([`repo_credential_id`]) can be it.
@@ -33,21 +34,6 @@ pub const APP_CREDENTIAL_ID: &str = "app";
 /// The id of the credential that stands for the read-only token (`github-read-token`). No dash,
 /// for the same reason.
 pub const READ_CREDENTIAL_ID: &str = "read";
-
-/// What a credential is. Absent, it reads as a fine-grained token ([`token_kind`] tells the kind
-/// from the token itself).
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CredentialKind {
-    /// The GitHub App this fleet mints installation tokens with.
-    App,
-    /// A fine-grained personal access token: GitHub scopes it to the repositories chosen on
-    /// GitHub, which may be more than are ticked here.
-    #[default]
-    FineGrained,
-    /// A classic token: it reaches every repository the account can push to.
-    Classic,
-}
 
 /// What a token is, from the token itself and what GitHub said about it. A classic token is one
 /// that starts `ghp_` or `gho_`, or one GitHub answered with OAuth scopes ([`Reach::all`]); the
@@ -62,36 +48,6 @@ pub fn token_kind(token: &Secret, reaches_all: bool) -> CredentialKind {
     }
 }
 
-/// One GitHub identity: a person's account as skein acts for it.
-#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Identity {
-    /// Lowercase letters, digits and dashes, like a credential id.
-    pub id: String,
-    /// What the owner calls it, for the cockpit.
-    #[serde(default)]
-    pub name: String,
-    /// The GitHub login its credentials answered as when skein asked ("who am I"), or empty when
-    /// it could not ask. Not a secret, and not enforced: GitHub enforces what each token reaches.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub login: String,
-    /// The commit name and email its boxes commit as. Empty means the fleet's own committer, as
-    /// before identities existed (`fleet::box_identity`).
-    #[serde(default)]
-    pub commit_name: String,
-    #[serde(default)]
-    pub commit_email: String,
-    /// Its credentials, in the order [`credential_for`] tries them.
-    #[serde(default)]
-    pub credentials: Vec<WriteCredential>,
-}
-
-/// The whole of `identities.json`.
-#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Identities {
-    #[serde(default)]
-    pub identities: Vec<Identity>,
-}
-
 impl Identities {
     /// The identity that holds credential `id`, if any does.
     pub fn holding(&self, credential: &str) -> Option<&Identity> {
@@ -99,10 +55,6 @@ impl Identities {
             .iter()
             .find(|i| i.credentials.iter().any(|c| c.id == credential))
     }
-}
-
-pub(super) fn identities_path() -> std::path::PathBuf {
-    crate::state::home::identities(&crate::config::skein_home())
 }
 
 /// Is this credential a token skein hands to boxes for the repositories ticked on it: not the App,
@@ -127,7 +79,7 @@ fn settle(c: &mut WriteCredential) {
 /// in memory only ([`first_identities`]). An unreadable file is an error, never "no identities": the
 /// callers that list credentials say so once and hand out nothing, and the writers refuse.
 pub fn load_identities() -> Result<Identities, String> {
-    match crate::util::read_json_or_why::<Identities>(&identities_path())? {
+    match crate::state::identities::read(&crate::config::skein_home())? {
         Some(found) => Ok(found),
         None => Ok(first_identities()),
     }
@@ -138,13 +90,7 @@ pub fn load_identities() -> Result<Identities, String> {
 pub(super) fn update_identities<R>(
     f: impl FnOnce(&mut Identities) -> Result<R, String>,
 ) -> Result<R, String> {
-    let path = identities_path();
-    crate::util::update_json(&path, |ids: &mut Identities| {
-        if !path.exists() {
-            *ids = first_identities();
-        }
-        f(ids)
-    })
+    crate::state::identities::update(&crate::config::skein_home(), first_identities, f)
 }
 
 /// Every write token across every identity, in order, with the derived fields settled.

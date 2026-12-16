@@ -114,7 +114,7 @@ pub(super) fn record_pair(from: &str, repo: &str) -> Result<(), String> {
         repo: repo.into(),
         granted: chrono::Utc::now().to_rfc3339(),
     };
-    crate::util::update_json(&pairs_path(), |all: &mut Vec<PairGrant>| {
+    crate::state::locks::update_json(&pairs_path(), |all: &mut Vec<PairGrant>| {
         all.retain(|p| !pair_covers(p, from, repo));
         all.push(pair);
         all.sort_by(|a, b| a.from.cmp(&b.from).then(a.repo.cmp(&b.repo)));
@@ -129,7 +129,7 @@ pub(super) fn record_pair(from: &str, repo: &str) -> Result<(), String> {
 /// Refuses when no such pair is on record, so a withdrawal that changed nothing says so rather
 /// than reading as done, and on a file it cannot read, as [`record_pair`] does.
 pub fn withdraw_pair(from: &str, repo: &str) -> Result<(), String> {
-    crate::util::update_json(&pairs_path(), |all: &mut Vec<PairGrant>| {
+    crate::state::locks::update_json(&pairs_path(), |all: &mut Vec<PairGrant>| {
         let before = all.len();
         all.retain(|p| !pair_covers(p, from, repo));
         if all.len() == before {
@@ -170,7 +170,7 @@ pub fn revoke(box_name: &str, repo: &str) -> Result<(), String> {
 pub(crate) fn revoke_as(box_name: &str, repo: &str, by: Option<&str>) -> Result<(), String> {
     let from = box_repo_slug(box_name);
     if !from.is_empty() && pair_grants().iter().any(|p| pair_covers(p, &from, repo)) {
-        crate::util::update_json(&pairs_path(), |all: &mut Vec<PairGrant>| {
+        crate::state::locks::update_json(&pairs_path(), |all: &mut Vec<PairGrant>| {
             all.retain(|p| !pair_covers(p, &from, repo));
             Ok(())
         })?;
