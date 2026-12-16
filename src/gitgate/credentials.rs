@@ -97,7 +97,7 @@ pub fn valid_credential_id(id: &str) -> bool {
 ///
 /// An unreadable file reads as no credentials — the same fail-closed direction as [`grants`], and
 /// said out loud once for the same reason. The writers do not use this: they read under the lock
-/// through [`crate::util::update_json`], which refuses rather than replacing a list it could not
+/// through [`crate::state::locks::update_json`], which refuses rather than replacing a list it could not
 /// read (SKEIN-359).
 pub fn write_credentials() -> Vec<WriteCredential> {
     match load_identities() {
@@ -185,7 +185,7 @@ pub fn any_user_pat() -> Option<Secret> {
 /// less the repositories now ticked, which are no longer reach beyond its ticks.
 ///
 /// **Read-modify-write over the whole list, so it is done under the file's own lock and refuses on
-/// a file it could not read** ([`crate::util::update_json`], SKEIN-359). Without the lock, two
+/// a file it could not read** ([`crate::state::locks::update_json`], SKEIN-359). Without the lock, two
 /// credentials stored from two cockpit tabs would be last-write-wins and one of them would simply
 /// never happen; and a read answering "no credentials" for a file that is merely unparseable would
 /// have storing one credential over a corrupt list delete the description of every other one. That

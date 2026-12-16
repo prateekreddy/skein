@@ -107,10 +107,9 @@ impl LastStart {
 /// Read [`START_RECORD`] under `$SKEIN_HOME`. `Err` says why there is nothing to report, in words
 /// that finish "…and {err}".
 pub(crate) fn last_start() -> Result<LastStart, String> {
-    use crate::state::server_start::{read, Unread};
-    let home = crate::config::skein_home();
+    use crate::state::server_start::Unread;
     // state-paths: named in what the person reads, and asked for its time
-    let at = crate::state::home::start_record(&home);
+    let at = crate::state::home::start_record(&crate::config::skein_home());
     let unreadable = |what: &str, text: &str| {
         format!(
             "the record of the last start, {}, {what}: {}",
@@ -118,16 +117,18 @@ pub(crate) fn last_start() -> Result<LastStart, String> {
             text.trim()
         )
     };
-    let (record, text) = read(&home).map_err(|why| match why {
-        Unread::Io(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            format!("no server start has recorded one at {}", at.display())
-        }
-        Unread::Io(e) => format!(
-            "the record of the last start, {}, could not be read ({e})",
-            at.display()
-        ),
-        Unread::NotARecord(text, e) => unreadable(&format!("is not JSON ({e})"), &text),
-    })?;
+    let (record, text) = crate::state::server_start::read(&crate::config::skein_home()).map_err(
+        |why| match why {
+            Unread::Io(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                format!("no server start has recorded one at {}", at.display())
+            }
+            Unread::Io(e) => format!(
+                "the record of the last start, {}, could not be read ({e})",
+                at.display()
+            ),
+            Unread::NotARecord(text, e) => unreadable(&format!("is not JSON ({e})"), &text),
+        },
+    )?;
     let unreadable = |what: &str| unreadable(what, &text);
     let pid = record.pid.ok_or_else(|| unreadable("names no process"))?;
     let repair = record.fleet_repair.unwrap_or_default();

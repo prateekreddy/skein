@@ -145,7 +145,7 @@ pub fn save_connections(list: &[SyncConnection]) -> Result<(), String> {
 /// Read, change, write the connection list — with the lock held across all three, and **refusing
 /// on a file it cannot read**.
 ///
-/// This was [`crate::util::update_json`], whose read answers `T::default()` for a file that is
+/// This was [`crate::state::locks::update_json`], whose read answers `T::default()` for a file that is
 /// missing *and* for one that is unreadable. That is right for a fresh install and wrong here for
 /// the reason SKEIN-347 gives for `repos.json`: `upsert_connection` pushes one connection onto what
 /// the read handed it, so an unparseable file turns adding a gateway into deleting every other one,

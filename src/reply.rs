@@ -117,7 +117,7 @@ fn same(e: &Entry, key: &Key) -> bool {
 ///
 /// The file is read first without writing, and written only when a row has none yet, so a queue
 /// read on every stream event writes nothing while nothing new arrives. A file skein cannot read is
-/// never written over (`util::update_json`): the counter in it is what keeps refs from being given
+/// never written over (`state::locks::update_json`): the counter in it is what keeps refs from being given
 /// twice. Its rows are then left without a ref, and the queue draws a row saying why
 /// (`queue::give_refs`, SKEIN-1947).
 pub fn give_refs(keys: &[Key]) -> Result<Vec<String>, String> {

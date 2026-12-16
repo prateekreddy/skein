@@ -46,6 +46,7 @@ fn stored_credential_path(id: &str) -> PathBuf {
 /// The file that says which repositories each stored credential is ticked for —
 /// `~/.skein/identities.json` (SKEIN-1599; `github-pats.json` before it).
 fn stored_credentials_path() -> PathBuf {
+    // state-paths: named to the person; `state::identities` reads and writes it
     crate::state::home::identities(&crate::config::skein_home())
 }
 

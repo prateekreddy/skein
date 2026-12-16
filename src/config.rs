@@ -96,6 +96,7 @@ fn volume_marker() -> Option<PathBuf> {
 }
 
 pub(crate) fn repos_json() -> PathBuf {
+    // state-paths: to name the file to the person; `state::repos` reads and writes it
     crate::state::home::repos(&crate::config::skein_home())
 }
 

@@ -48,7 +48,7 @@ adopted (`volume::schema_of`, `src/volume.rs:155`).
 State comes in four kinds, and each has its own rule:
 
 - **declared**: what the person told skein. `config.json` and `repos.json` are written under a lock
-  (`config::update_config`, `repos::update_repos`, both through `util::with_lock`). A box's placement
+  (`config::update_config`, `repos::update_repos`, both through `state::locks::hold`). A box's placement
   record is declared state too (§4).
 - **recorded**: what skein and the boxes write as they work: transcripts, status, the mailbox. Many
   writers, so one file per writer or a lock.

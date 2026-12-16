@@ -36,13 +36,13 @@ pub fn repos(home: &Path) -> Lock {
 }
 
 /// The lock every change to `identities.json` is done under: `.identities.json.lock`, the name
-/// `util::update_json` gave it when that took it.
+/// [`update_json`] gave it when that took it.
 pub fn identities(home: &Path) -> Lock {
     Lock(home.join(".identities.json.lock"))
 }
 
 /// The lock every change to `versions.json` is done under: `.versions.json.lock`, the name
-/// `util::update_json` gave it when that took it.
+/// [`update_json`] gave it when that took it.
 pub fn versions(home: &Path) -> Lock {
     Lock(home.join(".versions.json.lock"))
 }

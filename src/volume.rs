@@ -558,8 +558,9 @@ pub fn migrate(target: &str) -> Result<String, String> {
     // installation that predates versioning has no VERSION and is no less real.
     for marker in [
         crate::state::home::version(&target),
-        // state-paths: whether the file is there, not what it says
+        // state-paths: whether these files are there, not what they say
         crate::state::home::config(&target),
+        // state-paths: as above
         crate::state::home::repos(&target),
         crate::state::boxes::root(&target),
         crate::state::home::repos_dir(&target),
@@ -833,31 +834,21 @@ fn below(value: &str, base: &str) -> Option<String> {
 /// volume that does is one it refuses. Two walks would be two things to keep in step, and the one
 /// that only counted would be the one nobody exercised.
 fn repoint(source: &Path, target: &Path, apply: bool) -> Result<usize, String> {
-    let file = crate::state::home::repos(target);
-    let Ok(raw) = fs::read_to_string(&file) else {
-        return Ok(0);
-    };
+    let mut repos = crate::state::repos::read(target)?;
     let old = source.to_string_lossy().to_string();
     let new = target.to_string_lossy().to_string();
-    let mut repos: Vec<serde_json::Value> =
-        serde_json::from_str(&raw).map_err(|e| format!("reading {}: {e}", file.display()))?;
     let mut moved = 0usize;
     for repo in &mut repos {
-        for key in ["store", "source", "source_tree", "work"] {
-            let Some(value) = repo.get(key).and_then(|v| v.as_str()) else {
-                continue;
-            };
+        for value in [&mut repo.store, &mut repo.source] {
             let Some(rest) = below(value, &old) else {
                 continue;
             };
-            let rewritten = format!("{new}{rest}");
-            repo[key] = serde_json::Value::String(rewritten);
+            *value = format!("{new}{rest}");
             moved += 1;
         }
     }
     if moved > 0 && apply {
-        let bytes = serde_json::to_vec_pretty(&repos).map_err(|e| e.to_string())?;
-        write_atomic(&file, target, &bytes)?;
+        crate::state::repos::write(target, &repos)?;
     }
     Ok(moved)
 }

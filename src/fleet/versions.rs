@@ -374,6 +374,7 @@ pub fn kind_of(component: &str) -> Option<&'static Kind> {
 
 #[cfg(test)]
 fn rollouts_path() -> std::path::PathBuf {
+    // state-paths: for tests that write the file by hand
     crate::state::home::versions(&crate::config::skein_home())
 }
 
