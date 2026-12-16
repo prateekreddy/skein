@@ -63,8 +63,9 @@ fn a_planted_binary_is_not_what_a_fleet_scope_script_runs() {
     // asks the config which sandbox this process stands in, and `config::skein_home` refuses an
     // unpinned test rather than answering with the real one (SKEIN-626).
     let _env = common::env_lock();
-    let was_home = std::env::var_os("SKEIN_HOME");
-    std::env::set_var("SKEIN_HOME", dir.join("skein-home"));
+    let mut pins = common::env_pins();
+    pins.set("SKEIN_HOME", dir.join("skein-home"));
+    pins.set("SKEIN_FLEET_ROOT", dir.join("boxes"));
     let argv_of = |script: &str| -> Vec<String> {
         skein::place::own_sandbox(&skein::place::fleet_sandbox()).exec_argv(script)
     };
@@ -115,11 +116,6 @@ fn a_planted_binary_is_not_what_a_fleet_scope_script_runs() {
         "a fleet-scope command uses a LOGIN shell again, which re-reads the profile and puts the \
          shared directory back at the head of PATH whatever the argv sets: {argv:?}"
     );
-
-    match was_home {
-        Some(v) => std::env::set_var("SKEIN_HOME", v),
-        None => std::env::remove_var("SKEIN_HOME"),
-    }
 }
 
 /// A binary a box plants is not what a crossing **into a box** runs either (ISO-1, SKEIN-832).
@@ -170,10 +166,11 @@ fn a_planted_nsenter_is_not_what_a_crossing_runs() {
     );
 
     let _env = common::env_lock();
-    let was_home = std::env::var_os("SKEIN_HOME");
     let skein_home = dir.join("skein-home");
     fs::create_dir_all(skein_home.join("places")).unwrap();
-    std::env::set_var("SKEIN_HOME", &skein_home);
+    let mut pins = common::env_pins();
+    pins.set("SKEIN_HOME", &skein_home);
+    pins.set("SKEIN_FLEET_ROOT", dir.join("boxes"));
 
     // A record the guard can prove, read back through `place_of` rather than built here: the
     // placement reader is part of what decides the argv, and a `Place` assembled in the test would
@@ -289,11 +286,6 @@ fn a_planted_nsenter_is_not_what_a_crossing_runs() {
         pinned.starts_with("PATH=") && !pinned.contains(&bin.display().to_string()),
         "a crossing's pin is not a PATH, or it carries the box-writable directory itself: {pinned}"
     );
-
-    match was_home {
-        Some(v) => std::env::set_var("SKEIN_HOME", v),
-        None => std::env::remove_var("SKEIN_HOME"),
-    }
 }
 
 // ---------------------------------------------------------------------------------------------
