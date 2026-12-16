@@ -1725,7 +1725,7 @@ mod tests {
             name: "m3-max".into(),
             address: None,
             paired_at: 0,
-            fingerprint: None,
+            fingerprint: "ab".repeat(32),
             ssh: None,
         };
         let ask = |size: u64| OfferAsk {
@@ -1770,7 +1770,7 @@ mod tests {
             name: "m3-max".into(),
             address: None,
             paired_at: 0,
-            fingerprint: None,
+            fingerprint: "ab".repeat(32),
             ssh: None,
         };
         let ask = OfferAsk {

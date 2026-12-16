@@ -112,10 +112,8 @@ pub struct Peer {
     /// Unix seconds.
     pub paired_at: u64,
     /// SHA-256 of the certificate it paired with, hex: the only certificate this machine trusts
-    /// from it (SKEIN-1766). `None` on a record from before certificates were pinned; such a peer
-    /// is refused until it pairs again.
-    #[serde(default)]
-    pub fingerprint: Option<String>,
+    /// from it (SKEIN-1766).
+    pub fingerprint: String,
     /// How it is reached when that is through SSH (SKEIN-1752, [`super::tunnel`]): then
     /// [`Peer::address`] is the route as the person typed it, for the page, and this is what is
     /// used. Absent for a machine reached at its address.
@@ -633,12 +631,7 @@ fn tell_forgotten(home: &Path, peer: &Peer) -> Told {
     }
     // Through its tunnel for a machine reached over SSH, whose `address` is the `ssh://` line.
     let address = peer.address.clone().unwrap_or_default();
-    let Some(pin) = peer.fingerprint.clone() else {
-        return Told::Unreachable(format!(
-            "{} paired before machines pinned each other's certificates, so nothing is sent to it",
-            peer.name
-        ));
-    };
+    let pin = peer.fingerprint.clone();
     let sent = (|| {
         let at = reach_of(peer)?;
         only_loopback_in_a_test(&at)?;
@@ -831,7 +824,7 @@ pub fn answer(
                 name: asked.machine.clone(),
                 address,
                 paired_at: now,
-                fingerprint: Some(seen.joiner.clone()),
+                fingerprint: seen.joiner.clone(),
                 ssh: None,
             },
             &secret,
@@ -909,7 +902,7 @@ pub fn join(here: &Here, address: &str, typed: &str, now: u64) -> Result<Peer, S
         name: answer.machine,
         address: Some(address),
         paired_at: now,
-        fingerprint: Some(seen.offerer),
+        fingerprint: seen.offerer,
         ssh,
     };
     locked(&here.home, |dir| record(dir, peer.clone(), &secret))?;
@@ -1047,7 +1040,7 @@ pub fn identity(home: &Path) -> Result<super::tls::Identity, String> {
 pub fn peer_with_fingerprint(home: &Path, fingerprint: &str) -> Option<Peer> {
     peers(home)
         .into_iter()
-        .find(|p| p.fingerprint.as_deref() == Some(fingerprint))
+        .find(|p| p.fingerprint == fingerprint)
 }
 
 /// Why a look at a paired machine heard nothing from it.
@@ -1078,12 +1071,7 @@ pub fn hello(home: &Path, fleet_id: &str, ours: &Hello) -> Result<Hello, Unheard
         .into_iter()
         .find(|p| p.fleet_id == fleet_id)
         .ok_or_else(|| missed("this machine is not paired with that fleet".to_string()))?;
-    let pin = peer.fingerprint.clone().ok_or_else(|| {
-        missed(format!(
-            "{} paired before machines pinned each other's certificates; pair with it again",
-            peer.name
-        ))
-    })?;
+    let pin = peer.fingerprint.clone();
     let at = reach_of(&peer).map_err(missed)?;
     only_loopback_in_a_test(&at).map_err(missed)?;
     let id = identity(home).map_err(missed)?;
@@ -1477,8 +1465,8 @@ mod tests {
             ("fleet-bbbb", "m3-max")
         );
         assert_eq!(
-            recorded[0].fingerprint.as_deref(),
-            Some(seen().joiner.as_str()),
+            recorded[0].fingerprint,
+            seen().joiner,
             "the offerer did not pin the joiner's certificate"
         );
         // m3-max's side, as `join` checks the answer and derives the secret.
@@ -1581,8 +1569,7 @@ mod tests {
     }
 
     /// **The machine port's pinned routes know a caller only by a certificate a peer paired with.**
-    /// What would make it fail: `peer_with_fingerprint` matching any peer, or a record with no
-    /// fingerprint matching anything.
+    /// What would make it fail: `peer_with_fingerprint` matching any peer.
     #[test]
     fn a_caller_is_known_only_by_a_pinned_certificate() {
         let _g = env_lock();
@@ -1598,12 +1585,6 @@ mod tests {
         );
         assert_eq!(peer_with_fingerprint(&a, &"cc".repeat(32)), None);
         assert_eq!(peer_with_fingerprint(&a, &seen().offerer), None);
-        // A record from before pins: no fingerprint, so no certificate is it.
-        let dir = dir(&a);
-        let mut old = read_peers(&dir);
-        old[0].fingerprint = None;
-        write_json(&dir, &peers_path(&dir), &old).unwrap();
-        assert_eq!(peer_with_fingerprint(&a, &seen().joiner), None);
     }
 
     /// **A machine does not pair with its own fleet.** What would make it fail: the check removed,
@@ -1695,7 +1676,7 @@ mod tests {
             .unwrap();
 
         let stale = Peer {
-            fingerprint: Some("ee".repeat(32)),
+            fingerprint: "ee".repeat(32),
             ..max.clone()
         };
         assert_eq!(was_forgotten_by(&a, &stale, 1_500).unwrap(), None);

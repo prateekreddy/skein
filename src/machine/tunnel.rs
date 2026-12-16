@@ -662,7 +662,7 @@ mod tests {
             name: "mini-01-again".into(),
             address: Some(r.shown()),
             paired_at: 1,
-            fingerprint: None,
+            fingerprint: "ab".repeat(32),
             ssh: Some(r.clone()),
         };
         let dir = home.join("private/machine");
