@@ -1657,7 +1657,7 @@ mod tests {
         fs::write(
             crate::state::home::repos(&old),
             format!(
-                r#"[{{"id":"demo","store":"{}","work":"{}/repos/demo/work"}}]"#,
+                r#"[{{"id":"demo","source":"","store":"{}","work":"{}/repos/demo/work"}}]"#,
                 store.display(),
                 old.display()
             ),
