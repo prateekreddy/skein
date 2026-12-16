@@ -121,11 +121,7 @@ fn add_repo_with_token_with(
     // everything that mounts one reads `Repo::store`. `ensure_store` is idempotent (adds the probe,
     // seeds only what's absent), so a store left by an earlier add of this id is adopted, not
     // clobbered.
-    let store = home
-        .join("repos")
-        .join(&id)
-        .join("store")
-        .join(crate::kit::STORE_NAME);
+    let store = crate::state::home::repo_store(&home, &id).join(crate::kit::STORE_NAME);
 
     // **A repo is a remote, and a path is not one.** Adopting a local checkout is no longer
     // supported: skein runs inside the fleet sandbox, where no host checkout is reachable at all, so
@@ -483,7 +479,7 @@ mod tests {
             "the registry changed"
         );
         assert!(
-            !home.join("repos/tools").exists(),
+            !crate::state::home::repo(&home, "tools").exists(),
             "the refused add wrote a store or a mirror under the first repo's id"
         );
     }
@@ -516,7 +512,7 @@ mod tests {
                 "the refusal does not say why or how to choose another: {why}"
             );
             assert!(
-                !home.join("repos/visiting-tools").exists(),
+                !crate::state::home::repo(&home, "visiting-tools").exists(),
                 "the refused add wrote a store or a mirror"
             );
         }
@@ -741,7 +737,10 @@ mod tests {
         let why = add_repo(source, Some("thing"))
             .expect_err("nothing answers at that address, so the clone fails");
         assert!(
-            !why.contains("skein's own volume") && home.join("repos/thing/store/data").is_dir(),
+            !why.contains("skein's own volume")
+                && crate::state::home::repo_store(&home, "thing")
+                    .join("data")
+                    .is_dir(),
             "skein's default store was refused, or not scaffolded: {why}"
         );
     }
@@ -921,7 +920,7 @@ mod tests {
                 }
             }
         });
-        let config = home.join("gitconfig");
+        let config = crate::state::home::gitconfig(home);
         fs::write(
             &config,
             format!("[url \"http://127.0.0.1:{port}/\"]\n\tinsteadOf = https://github.com/\n"),
@@ -969,7 +968,7 @@ mod tests {
 
     /// Every file under `github-pats/`, which is where a token would be if one had been saved.
     fn stored_token_files(home: &Path) -> usize {
-        fs::read_dir(home.join("private/github-pats"))
+        fs::read_dir(crate::state::home::private(home).join("github-pats"))
             .map(|d| d.count())
             .unwrap_or(0)
     }
@@ -1127,7 +1126,7 @@ mod tests {
             "{why}"
         );
         assert!(
-            !home.join("repos/thing").exists() && stored_token_files(&home) == 0,
+            !crate::state::home::repo(&home, "thing").exists() && stored_token_files(&home) == 0,
             "a refused add wrote something"
         );
     }
@@ -1269,14 +1268,16 @@ mod tests {
         no_host_credential(&home, &mut env);
         let github = private_github(&home, &mut env);
         let identities = |which: &[(&str, &str)]| {
-            fs::create_dir_all(home.join("private/github-pats")).unwrap();
+            fs::create_dir_all(crate::state::home::private(&home).join("github-pats")).unwrap();
             let file = crate::gitgate::Identities {
                 identities: which
                     .iter()
                     .map(|(id, name)| {
                         let token = format!("{id}-tok");
                         crate::secret::write(
-                            &home.join("private/github-pats").join(&token),
+                            &crate::state::home::private(&home)
+                                .join("github-pats")
+                                .join(&token),
                             &crate::secret::Secret::new(LET_IN),
                         )
                         .unwrap();

@@ -1482,8 +1482,8 @@ mod tests {
         save_repos(&[Repo {
             id: "web".into(),
             source: "git@github.com:o/web.git".into(),
-            store: home
-                .join("repos/web/store/.claude")
+            store: crate::state::home::repo_store(&home, "web")
+                .join(".claude")
                 .to_string_lossy()
                 .into(),
             plane_project: String::new(),
@@ -1537,8 +1537,8 @@ mod tests {
         let repo = Repo {
             id: "web".into(),
             source: "git@github.com:o/web.git".into(),
-            store: home
-                .join("repos/web/store/.claude")
+            store: crate::state::home::repo_store(&home, "web")
+                .join(".claude")
                 .to_string_lossy()
                 .into(),
             plane_project: String::new(),
@@ -1850,7 +1850,12 @@ mod tests {
         let store = home.join("repo-store").join(".claude");
         // The screen observer's old pane file is still in the store's `status/`.
         fs::create_dir_all(store.join("status")).unwrap();
-        fs::create_dir_all(home.join("launch")).unwrap();
+        fs::create_dir_all(
+            crate::state::home::launch_spec(&home, "x")
+                .parent()
+                .unwrap(),
+        )
+        .unwrap();
         save_repos(&[Repo {
             id: "demo".into(),
             source: "s".into(),

@@ -2162,7 +2162,7 @@ mod tests {
         };
         write_file(&file);
         // This host's git config, which a box whose identity has no committer falls back to.
-        let gitconfig = crate::config::skein_home().join("gitconfig");
+        let gitconfig = crate::state::home::gitconfig(&crate::config::skein_home());
         std::fs::write(
             &gitconfig,
             "[user]\n\tname = Host\n\temail = host@example.com\n",

@@ -56,7 +56,7 @@ pub fn private_dir() -> PathBuf {
 
 /// [`private_dir`] for a volume that is not this process's `$SKEIN_HOME` — a restore's target.
 pub fn private_dir_in(home: &std::path::Path) -> PathBuf {
-    home.join("private")
+    crate::state::home::private(home)
 }
 
 /// The volume `bootstrap.sh` found, recorded beside the binaries it installed.

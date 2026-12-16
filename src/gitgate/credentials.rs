@@ -2196,7 +2196,7 @@ mod tests {
             (
                 listed.len(),
                 listed[0].shared,
-                std::fs::read_dir(home.join("private/github-pats"))
+                std::fs::read_dir(crate::state::home::private(&home).join("github-pats"))
                     .unwrap()
                     .count()
             ),
@@ -2229,7 +2229,10 @@ mod tests {
         release_shared_coverage("a/three").unwrap();
         let (c, _) = credential_for("a/one").expect("the last repo on it lost the token");
         assert!(!c.shared, "one repository left is not a share any more");
-        assert!(home.join("private/github-pats").join(&id).exists());
+        assert!(crate::state::home::private(&home)
+            .join("github-pats")
+            .join(&id)
+            .exists());
 
         // And a token a repo holds alone is left alone when it is removed, as it always was.
         release_shared_coverage("a/one").unwrap();

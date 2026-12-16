@@ -171,7 +171,7 @@ pub(crate) fn box_requests_dir(box_name: &str) -> String {
 
 /// The queue itself: on the **host**, where no box can write, and written by this module alone.
 pub fn queue_path() -> PathBuf {
-    crate::config::skein_home().join("jobs").join("queue.json")
+    crate::state::home::jobs_queue(&crate::config::skein_home())
 }
 
 /// Where one box's view of its jobs lives, given that box's state directory.

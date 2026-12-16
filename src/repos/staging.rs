@@ -48,7 +48,7 @@ fn tickets() -> MutexGuard<'static, Tickets> {
 }
 
 fn folder_root() -> PathBuf {
-    skein_home().join("repo-folders")
+    crate::state::home::repo_folders(&skein_home())
 }
 
 /// Where a ticket's files are while they are still arriving. A ticket's name never starts with a
@@ -514,7 +514,10 @@ mod tests {
         let _g = env_lock();
         let (home, _env) = home();
         let at = folder_upload_file("t1", "src/deep/main.rs").unwrap();
-        assert_eq!(at, home.join("repo-folders/t1/src/deep/main.rs"));
+        assert_eq!(
+            at,
+            crate::state::home::repo_folders(&home).join("t1/src/deep/main.rs")
+        );
         assert!(at.parent().unwrap().is_dir());
         for bad in [
             "../x",
@@ -549,11 +552,19 @@ mod tests {
         // through it.
         let elsewhere = home.join("elsewhere");
         fs::create_dir_all(&elsewhere).unwrap();
-        std::os::unix::fs::symlink(&elsewhere, home.join("repo-folders/t1/out")).unwrap();
+        std::os::unix::fs::symlink(
+            &elsewhere,
+            crate::state::home::repo_folders(&home).join("t1/out"),
+        )
+        .unwrap();
         let why = take("t1", "out/planted.txt", b"x").expect_err("written through a link");
         assert!(why.contains("not a directory of this upload"), "{why}");
         // And one standing where the ticket's own folder should be.
-        std::os::unix::fs::symlink(&elsewhere, home.join("repo-folders/t2")).unwrap();
+        std::os::unix::fs::symlink(
+            &elsewhere,
+            crate::state::home::repo_folders(&home).join("t2"),
+        )
+        .unwrap();
         take("t2", "planted.txt", b"x").expect_err("a ticket that is a link was written into");
         take("t2", "sub/planted.txt", b"x").expect_err("a ticket that is a link was written into");
         assert_eq!(
@@ -563,7 +574,7 @@ mod tests {
         );
 
         discard_folder_upload("t1");
-        assert!(!home.join("repo-folders/t1").exists());
+        assert!(!crate::state::home::repo_folders(&home).join("t1").exists());
     }
 
     /// **A script handed over in a folder is executable in the repo's first commit, and nothing
@@ -619,7 +630,7 @@ mod tests {
         let _g = env_lock();
         let (home, _env) = home();
         // A file of all but three bytes of the limit, which costs no disk: it has no blocks.
-        let big = home.join("repo-folders/big");
+        let big = crate::state::home::repo_folders(&home).join("big");
         fs::create_dir_all(&big).unwrap();
         fs::File::create(big.join("video.bin"))
             .unwrap()
@@ -633,7 +644,7 @@ mod tests {
         );
         assert_eq!(files_under(&big), ["video.bin"], "a refused file was kept");
         assert_eq!(
-            files_under(&home.join("repo-folders/.parts-big")),
+            files_under(&crate::state::home::repo_folders(&home).join(".parts-big")),
             Vec::<String>::new(),
             "a refused file's bytes were kept"
         );
@@ -663,7 +674,7 @@ mod tests {
         take("big", "more.txt", b"1").expect_err("a full folder took another byte");
         assert_eq!(files_under(&big), ["first.txt", "one.txt", "video.bin"]);
 
-        let many = home.join("repo-folders/many");
+        let many = crate::state::home::repo_folders(&home).join("many");
         fs::create_dir_all(many.join("d")).unwrap();
         for n in 0..FOLDER_MAX_FILES - 1 {
             fs::write(many.join("d").join(n.to_string()), "").unwrap();
@@ -696,13 +707,16 @@ mod tests {
         let mut upload = begin_folder_upload("t1", "src/half.rs").unwrap();
         upload.write(b"fn ma").unwrap();
         assert_eq!(
-            files_under(&home.join("repo-folders/t1")),
+            files_under(&crate::state::home::repo_folders(&home).join("t1")),
             Vec::<String>::new()
         );
-        assert_eq!(files_under(&home.join("repo-folders/.parts-t1")).len(), 1);
+        assert_eq!(
+            files_under(&crate::state::home::repo_folders(&home).join(".parts-t1")).len(),
+            1
+        );
         drop(upload);
         assert_eq!(
-            files_under(&home.join("repo-folders")),
+            files_under(&crate::state::home::repo_folders(&home)),
             Vec::<String>::new(),
             "an upload given up left bytes behind"
         );
@@ -718,7 +732,7 @@ mod tests {
     fn an_unfinished_upload_is_removed_after_a_day_unless_it_is_in_hand() {
         let _g = env_lock();
         let (home, _env) = home();
-        let root = home.join("repo-folders");
+        let root = crate::state::home::repo_folders(&home);
         take("left", "a/b.txt", b"x").unwrap();
         take("reading", "c.txt", b"x").unwrap();
         let arriving = begin_folder_upload("arriving", "d.txt").unwrap();
@@ -757,7 +771,7 @@ mod tests {
     fn a_ticket_given_up_is_removed_at_once_unless_it_is_in_hand() {
         let _g = env_lock();
         let (home, _env) = home();
-        let root = home.join("repo-folders");
+        let root = crate::state::home::repo_folders(&home);
         take("given-up", "src/a.txt", b"x").unwrap();
         take("reading", "b.txt", b"x").unwrap();
         let reading = hold_folder_upload("reading").unwrap();
