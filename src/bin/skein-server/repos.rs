@@ -229,11 +229,9 @@ pub(super) struct AddRepoReq {
 /// Register a repo: clone its remote, provision its store + kit, record it. A path is a 400, from
 /// `add_repo`. `git clone` can take a while, so run the blocking work off the async runtime.
 ///
-/// **`store` is refused** (SKEIN-535). It was once an arbitrary host path that `add_repo` used as
-/// one — `ensure_store` (`src/kit.rs`) scaffolds a whole `.claude` tree wherever it points — and
-/// over HTTP `{"store":"/tmp/outside/evilstore"}` wrote that tree anywhere on the host, reproduced
-/// against a running server on 2026-09-05. The CLI's `--store` went too (SKEIN-1607), so
-/// `add_repo` takes no store at all now and a repo's store is always skein's own.
+/// **`store` is refused** (SKEIN-535, SKEIN-1607): a repo's store is always skein's own, and
+/// `add_repo` takes none. Taken as a path, `{"store":"/tmp/outside/evilstore"}` over HTTP would
+/// have a whole `.claude` tree scaffolded wherever it points.
 ///
 /// **Refused rather than ignored.** Silently substituting skein's managed store for the one the
 /// caller named would be the server telling a caller its instruction was obeyed when it was not.

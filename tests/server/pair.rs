@@ -689,8 +689,7 @@ fn paired_machines_pin_each_others_certificate() {
     let (_max, max) = machine(&max_home, "m3-max", None);
     let port = machine_port(&mini_home);
 
-    // Plain HTTP, as the port spoke before SKEIN-1766: no HTTP answer comes back, only TLS's
-    // refusal or nothing.
+    // Plain HTTP (SKEIN-1766): no HTTP answer comes back, only TLS's refusal or nothing.
     let mut plain = TcpStream::connect(&port).unwrap();
     plain
         .set_read_timeout(Some(Duration::from_secs(20)))

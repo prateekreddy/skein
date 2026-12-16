@@ -54,6 +54,14 @@ pub fn private_dir() -> PathBuf {
     private_dir_in(&skein_home())
 }
 
+/// This installation's home, canonical, so `/home/x/.skein`, `/home/x/./.skein` and a symlinked
+/// parent are one answer rather than three ways to be told a volume has moved when it has not.
+/// The home itself when it cannot be resolved.
+pub fn canonical_home() -> PathBuf {
+    let home = skein_home();
+    home.canonicalize().unwrap_or(home)
+}
+
 /// [`private_dir`] for a volume that is not this process's `$SKEIN_HOME` — a restore's target.
 pub fn private_dir_in(home: &std::path::Path) -> PathBuf {
     crate::state::home::private(home)

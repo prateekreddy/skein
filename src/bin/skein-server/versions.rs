@@ -164,8 +164,8 @@ impl skein::fleet::versions::Boxes for Live {
         // start binds now; then its agent reopened on its conversation with nothing sent to it
         // (SKEIN-1071's reopen), so it is waiting where it was.
         let name = &skein::util::Name::checked(name)?;
-        // Nobody pressed anything, so the log is where a start's warning goes, as it did before
-        // the start handed it back (SKEIN-1937); the Inbox names an uncapped box meanwhile.
+        // Nobody pressed anything, so the log is where a start's warning goes (SKEIN-1937); the
+        // Inbox names an uncapped box meanwhile.
         for warning in skein::sandbox::restart_box(name, None)?.warnings {
             eprintln!("{warning}");
         }

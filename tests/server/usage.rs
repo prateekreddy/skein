@@ -183,8 +183,7 @@ fn usage_json(addr: &str, path: &str) -> serde_json::Value {
 /// figure a person looks at — the dollars are right — while the one line the panel uses to decide
 /// whether to trust them says "read just now" about a reading taken an hour ago.
 ///
-/// Each assertion below, and the change that makes it fail — named before it was written, and each
-/// one then made to fail by hand (see the branch's commit message):
+/// Each assertion below, and the change that makes it fail:
 ///
 /// | assertion | what breaks it |
 /// |---|---|
@@ -384,9 +383,9 @@ fn the_first_usage_load_on_a_host_that_has_never_counted_takes_the_reading() {
 /// **skein makes no model calls of its own, so the report has no `own` and counts boxes only**
 /// (SKEIN-1802).
 ///
-/// A transcript under the fleet login home, where skein's own calls used to be filed, and the old
-/// call ledger `usage-own.jsonl` with every line shape it ever held. Neither is read any more: the
-/// fleet-home transcript is not a box's work, and the ledger is left on disk untouched.
+/// A transcript under the fleet login home and a call ledger `usage-own.jsonl` with every line
+/// shape it can hold are planted, and neither is read: the fleet-home transcript is not a box's
+/// work, and the ledger is left on disk untouched.
 ///
 /// | assertion | what breaks it |
 /// |---|---|

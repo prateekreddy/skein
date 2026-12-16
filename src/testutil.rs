@@ -291,13 +291,9 @@ pub(crate) fn plant_claude_rollout() {
             at: 0,
         },
     );
-    let home = crate::config::skein_home();
-    std::fs::create_dir_all(&home).unwrap();
-    std::fs::write(
-        crate::state::home::versions(&home),
-        serde_json::to_vec(&r).unwrap(),
-    )
-    .unwrap();
+    let at = crate::state::home::versions(&crate::config::skein_home());
+    std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+    std::fs::write(at, serde_json::to_vec(&r).unwrap()).unwrap();
 }
 
 /// **A warden that only listens to the audit log**, for the width of the returned guards: every

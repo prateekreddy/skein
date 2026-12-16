@@ -8,8 +8,8 @@ use super::*;
 fn server_serves_ui_vendor_and_guards_routes() {
     // A placement, because that is what makes a box a box. `fleet_sandbox` defaults to
     // `skein-fleet`, so this host is in the fleet model — where the placement records are the
-    // register and a registry entry alone is a box skein never placed. The board stopped asking
-    // `sbx ls` on every tick, and this is the other side of that: it no longer needs to.
+    // register and a registry entry alone is a box skein never placed. The board does not ask
+    // `sbx ls`.
     let home = token_home("routes");
     let places = home.to_path_buf().join("places");
     std::fs::create_dir_all(&places).unwrap();
@@ -182,8 +182,7 @@ fn server_serves_ui_vendor_and_guards_routes() {
     assert!(body.contains("thing-a"));
 
     // ---- one producer, and the stream opens with a snapshot ----
-    // Every client used to build its own interval and run the whole fleet snapshot itself; five
-    // tabs were five snapshots a tick. The wire proof is the opening event: a client is *given* the
+    // One producer for every client, not a snapshot per tab. The wire proof is the opening event: a client is *given* the
     // picture rather than computing one, which is only possible when a producer already holds it.
     let (st, body) = http_get_for(&addr, "/api/events", Duration::from_secs(6));
     assert_eq!(st, 200);
@@ -535,13 +534,8 @@ fn the_repo_list_names_the_repository_the_host_will_mint_for() {
             git(&["remote", "add", "origin", origin]);
         }
     }
-    // **Each repo names a store of its own, under this test's scratch.** All three carried
-    // `"store": ""` until SKEIN-551: the server scaffolds every store `registry::all_stores`
-    // yields, an empty one resolved against the server's own working directory — which is this
-    // crate's root, since nothing below sets `current_dir` — and this single test put
-    // `settings.json`, `skein/` and fourteen empty directories at the checkout root on every run.
-    // `kit::ensure_store` refuses a path like that now, so the fixture is no longer load-bearing
-    // for the defect; it is realistic instead, which is what a repo record looks like in the field.
+    // **Each repo names a store of its own, under this test's scratch** (SKEIN-551): the server
+    // scaffolds every store `registry::all_stores` yields, and a record is realistic with one.
     let store_of = |id: &str| {
         dir.join("repos")
             .join(id)
@@ -805,9 +799,8 @@ fn the_uncovered_switch_grants_and_revokes_and_a_box_cannot_reach_it() {
 /// **Forgetting a write token answers once the boxes' copies are taken back, and says what could
 /// not be** (SKEIN-1278).
 ///
-/// The route used to answer 204 at once and run the withdrawal behind the reply, throwing away
-/// everything it said — so "Forget" read as done while a box could still hold the token, and
-/// nobody was told. Here one box's token directory is a symbolic link, which `refresh_tokens`
+/// Run behind the reply, the withdrawal would throw away everything it said, and "Forget" would read
+/// as done while a box could still hold the token. Here one box's token directory is a symbolic link, which `refresh_tokens`
 /// refuses to write through or empty and says so; that sentence has to be in the reply, under the
 /// box's name.
 ///
@@ -1688,12 +1681,12 @@ fn the_roll_back_route_refuses_a_server_no_doorway_started_and_moves_nothing() {
 /// SKEIN-1523): `/api/reconcilers` names every loop the server runs on its registry, each with what
 /// it keeps and its period, and `logins` and `fleet-disk`, a loop moved onto it later, whose first
 /// passes run at start, each come to show a pass that ended, `ok` or `failed` with its reason. The
-/// three loops on clocks of their own are listed too, each with why, and the docker watchdog's,
-/// whose first look is at start, with a pass that ended.
+/// three loops on clocks of their own are listed too, each with why, and each — its first pass at
+/// start — with a pass that ended, so a loop listed whose start site is gone shows no run.
 ///
 /// What would make it fail: the route not registered; a loop started outside the registry, so the
-/// list lacks it; a loop on its own clock not listed, or listed without its reason; or a pass not
-/// recorded (no `last` ever).
+/// list lacks it; a loop on its own clock not listed, listed without its reason, or never started
+/// (no `last` ever); or a pass not recorded.
 #[test]
 fn the_server_lists_each_reconciler_with_its_last_run() {
     let home = token_home("reconcilers");
@@ -1713,7 +1706,16 @@ fn the_server_lists_each_reconciler_with_its_last_run() {
                 .and_then(|r| r.iter().find(|r| r["name"] == name))
                 .is_some_and(|l| l["last"].is_string())
         };
-        if ran("logins") && ran("fleet-disk") && ran("docker") {
+        if [
+            "logins",
+            "fleet-disk",
+            "docker",
+            "fleet-owner",
+            "heavy-jobs",
+        ]
+        .iter()
+        .all(|n| ran(n))
+        {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
@@ -1762,7 +1764,13 @@ fn the_server_lists_each_reconciler_with_its_last_run() {
         "{body}"
     );
     let row_of = |name: &str| rows.iter().find(|r| r["name"] == name).unwrap();
-    for (name, every) in [("logins", 60), ("fleet-disk", 300), ("docker", 5)] {
+    for (name, every) in [
+        ("logins", 60),
+        ("fleet-disk", 300),
+        ("docker", 5),
+        ("fleet-owner", skein::fence::BEAT_EVERY.as_secs()),
+        ("heavy-jobs", 2),
+    ] {
         let row = row_of(name);
         assert!(
             row["keeps"].as_str().is_some_and(|k| !k.is_empty())

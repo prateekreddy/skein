@@ -460,8 +460,7 @@ fn human_bytes(bytes: u64) -> String {
 /// `skein remove <repo> [--confirm <repo>]` — the removal `DELETE /api/repos/:id` runs
 /// ([`skein::repos::remove_repo_and_boxes`], SKEIN-1659): a repo with boxes is removed only when
 /// its id is named again, and its boxes are deleted first, each as `sandbox::destroy_box` deletes
-/// one. It used to unregister alone, and every box of the repo was left running with no repo, to
-/// lose its token at the next refresh. The boxes are the ones the cockpit's page would list.
+/// one, so no box is left running with no repo, to lose its token at the next refresh. The boxes are the ones the cockpit's page would list.
 fn cmd_remove(id: &str, confirm: Option<&str>) -> Result<(), String> {
     let removed: skein::repos::RemovedRepo = match skein::fleet::server_for("remove")? {
         Some(server) => server.call(
@@ -1144,7 +1143,7 @@ fn cmd_doctor() -> Result<(), String> {
     // now the one URL that cannot work either way. The fleet's cockpit refuses the switch
     // (`apiauth::off_switch_refused`, architecture §7): a server the doorway started with it set
     // serves nothing but the refusal, and one started without it wants the token. Neither of them
-    // opens on an address alone, so the switch no longer changes what to print — it adds a line
+    // opens on an address alone, so the switch does not change what to print — it adds a line
     // saying it will not do what its name says.
     match skein::apiauth::stored() {
         Some(t) => println!("{OK} cockpit       http://{addr}/?t={t}"),
@@ -1166,8 +1165,8 @@ fn cmd_doctor() -> Result<(), String> {
         );
     }
 
-    // **No host tools on this list** (SKEIN-576). `sbx` used to be here whenever skein was on the
-    // host; in the fleet it is host-only and absent by design, and a doctor that reported it
+    // **No host tools on this list** (SKEIN-576). `sbx`, say, is host-only and absent in the fleet
+    // by design, and a doctor that reported it
     // missing would be handing somebody a fault they cannot clear — which is worse than silence,
     // because the next real fault on the list gets read the same way.
     for (prog, why) in [
@@ -1260,8 +1259,8 @@ fn cmd_doctor() -> Result<(), String> {
     }
 
     // Which agent logins the fleet holds, three-valued per runtime. "Expired" gets its own word
-    // because it used to be reported as signed in: on a fleet-wide logout every surface said so,
-    // and the symptom read as "each box needs a login" instead of "the fleet's credential is dead".
+    // because read as signed in, a fleet-wide logout would make the symptom read as "each box needs
+    // a login" instead of "the fleet's credential is dead".
     {
         use skein::fleet::LoginState;
         let logins = skein::fleet::runtime_logins();
@@ -1313,8 +1312,7 @@ fn cmd_doctor() -> Result<(), String> {
     // Which GitHub credential a box actually gets. Worth a line of its own because when this is
     // wrong there is no symptom until a push comes back 403 inside a box, minutes later — and the
     // reason it is wrong (an App ID GitHub rejects, a key for a different App, an App installed on
-    // none of these repos) is known here and was previously only ever printed to a detached
-    // server's stderr.
+    // none of these repos) is known here, and otherwise reaches only a detached server's stderr.
     {
         let g = skein::health::health_report_gitgate();
         let mark = match g.level {
@@ -1502,8 +1500,8 @@ fn cmd_doctor() -> Result<(), String> {
     // line here is a detail of — and because both credential paths are opt-in, so "none" is a
     // state a fresh fleet really sits in rather than a fault to hunt.
     //
-    // Holds, not reaches: this line used to read "boxes read public repos and cannot push", which
-    // is false — the sandbox proxy answers a request carrying no credential as the account
+    // Holds, not reaches: "boxes read public repos and cannot push" would be false — the sandbox
+    // proxy answers a request carrying no credential as the account
     // (SKEIN-548, open; `gitgate`'s module note has the measurement).
     match skein::gitgate::box_credential() {
         skein::gitgate::BoxCredential::None => {
@@ -1533,9 +1531,7 @@ fn cmd_doctor() -> Result<(), String> {
         );
     } else {
         println!("\n{BOLD}fleet{RESET} {DIM}({fleet}){RESET}");
-        // Two arms, because `fleet_exists` is a `bool` (SKEIN-787). It used to be `Option<bool>`
-        // with no `Some(false)` to give, and the "reported absent, which cannot be true" line that
-        // answered one described a state no value could hold (SKEIN-777).
+        // Two arms, because `fleet_exists` is a `bool` (SKEIN-787, SKEIN-777).
         //
         // `false` is `fleet_exists` asked about a name that is not the one the settings give NOW,
         // so the only way here is the name changing while this ran — `cfg` was read above. It used
@@ -1553,9 +1549,8 @@ fn cmd_doctor() -> Result<(), String> {
         //
         // **Mounts are fixed at create**, and no verb adds one to a sandbox that already exists
         // (`sbx --help`). So a fleet made with a shorter line than this
-        // cannot be repaired, and a repo whose store is outside `~/.skein` — which the old
-        // `skein add --store` could make — is invisible to every box until the sandbox is
-        // destroyed and remade. That failure reads as a broken box rather than a missing mount, which is why the line is
+        // cannot be repaired, and a repo whose store is outside `~/.skein` is invisible to every
+        // box until the sandbox is destroyed and remade. That failure reads as a broken box rather than a missing mount, which is why the line is
         // printed rather than described (SKEIN-462).
         //
         // Rendered by `Act::Create::command`, the same function the warden prompt uses, so what is
@@ -1638,8 +1633,8 @@ fn cmd_doctor() -> Result<(), String> {
 
         // **The Claude Code the boxes run** (SKEIN-1926): the depot entry `versions.json` rolls out,
         // which every box binds since SKEIN-1372 and gets no other way since SKEIN-1382. Read from
-        // the record, the depot and each box's placement record, so it crosses into nothing. It
-        // used to read the sandbox's own npm prefix, whose copy no box runs.
+        // the record, the depot and each box's placement record, so it crosses into nothing; the
+        // sandbox's own npm prefix holds a copy no box runs.
         {
             let placed = match skein::place::placed_boxes(&fleet) {
                 Ok(placed) => placed,
@@ -1692,9 +1687,8 @@ fn cmd_doctor() -> Result<(), String> {
                 "cat {}/memory.max 2>/dev/null",
                 skein::util::sh_quote(&format!("{cgroups}/{cgroup}"))
             ));
-            // The judgement is `fleet`'s, beside the code that WRITES these values. It was here, and
-            // it disagreed with that code: `docker=max/max` is written on purpose and this printed a
-            // red ✗ for it, with no fix under it because there is nothing to fix.
+            // The judgement is `fleet`'s, beside the code that WRITES these values, so the two cannot
+            // disagree: `docker=max/max` is written on purpose and is no ✗.
             match skein::fleet::ceiling_reading(what, *capped_is_the_goal, &live) {
                 skein::fleet::Ceiling::Good(said) => println!("{OK} {cgroup:<13} {said}"),
                 skein::fleet::Ceiling::Bad(said) => println!("{BAD} {cgroup:<13} {said}"),
@@ -1895,13 +1889,10 @@ fn have(prog: &str) -> bool {
 /// It is deliberately not folded into `doctor`. A diagnostic that also interrupts eleven agents is
 /// a diagnostic people stop running, and the two answer different questions to different people.
 ///
-/// **The cadence is not here, and it exists now.** `skein-server` spawns
-/// [`skein::announce::watch_fleet_disk`] at startup (SKEIN-734), and that loop is what drives the
-/// delivery unattended — it keeps turning when no browser tab is open, which is the day this was
-/// built for. This doc said "nothing runs this on a timer yet" for as long as that was false
-/// (SKEIN-748); it was written true and went stale in the commit that made the loop.
+/// **The cadence is not here.** `skein-server` runs [`skein::announce::watch_fleet_disk`] on its
+/// registry (SKEIN-734), and that loop drives the delivery unattended, with no browser tab open.
 ///
-/// So the verb is no longer the only driver, and it is kept for the case the loop cannot serve: a
+/// The verb is kept for the case the loop cannot serve: a
 /// fleet whose server is not running, which is exactly the fleet somebody is debugging. Both call
 /// the same entry point, so neither can drift from the other's behaviour.
 fn cmd_announce() -> Result<(), String> {
@@ -2191,16 +2182,14 @@ fn run_attach(argv: &[String]) -> Result<(), String> {
 
 /// `skein cockpit-stop` — stop serving, and keep the door.
 ///
-/// **It used to be a flag on the verb it undid**, and that verb has gone: the fleet-serve verb was a
-/// skein OUTSIDE the sandbox carrying the server in, which is `bootstrap.sh`'s job now (SKEIN-576).
-/// The stopping is not the installer and did not go with it, so it needed a name of its own. Not a
-/// bare `stop`, which already means "stop a box" — a second top-level stop meaning something else
+/// **A verb of its own**: starting the server is `bootstrap.sh`'s job (SKEIN-576), and stopping it
+/// is not the installer's. Not a bare `stop`, which already means "stop a box" — a second top-level stop meaning something else
 /// is the ambiguity, not the fix.
 ///
 /// The rejected name is described rather than written, and that is not fastidiousness:
 /// `tools/verb-check.py` fails the gates on a backticked `skein <verb>` the dispatch does not have,
-/// wherever it appears. It caught this comment naming the verb it was arguing against — which is
-/// the gate being exactly right, since a reader who types what they see gets an error either way.
+/// wherever it appears, comments included: a reader who types what they see gets an error either
+/// way.
 ///
 /// The two lines it prints are the two things a person is about to get wrong. **The port is still
 /// held** — [`skein::fleet::stop_serving`] leaves the doorway standing on purpose, so this is not
@@ -2291,11 +2280,8 @@ fn save_failed(failed: &[&str], total: usize, sandbox: &str) -> String {
 
 /// `skein resize <memory> [cpus]` — refuse, and say what rebuilding the sandbox would cost.
 ///
-/// **The old justification for this verb was the host-driven one**, and it read: a CLI command and
-/// not only a cockpit button because this is the one operation that destroys the sandbox — `sbx
-/// create` may ask for confirmation, a server has no terminal to answer with, so the riskiest path
-/// needs to be runnable somewhere a person is sitting. There is no host skein now (SKEIN-576). The
-/// only place a person can sit is *inside the sandbox being destroyed*, so the terminal that would
+/// **Why it refuses**: a resize destroys the sandbox, and there is no host skein (SKEIN-576). The
+/// only place a person running this can sit is *inside the sandbox being destroyed*, so the terminal that would
 /// answer the confirmation dies at the destroy, along with the process that was going to run the
 /// create. That is not a place from which to drive the riskiest path; it is the reason there is no
 /// such place (SKEIN-679).
@@ -2416,8 +2402,8 @@ mod tests {
     /// **Every wrapped line of `skein help` starts in the description column** (SKEIN-733), and a
     /// command's arguments that wrap start under its first argument.
     ///
-    /// What would make it fail: one entry written back in the old form, a description line ending
-    /// in a trailing `\` with its padding only in the source, which the literal eats, so the
+    /// What would make it fail: a description line ending in a trailing `\` with its padding only in
+    /// the source, which the literal eats, so the
     /// wrapped line prints two columns in.
     #[test]
     fn help_continuations_start_in_the_description_column() {

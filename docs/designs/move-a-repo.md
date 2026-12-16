@@ -92,9 +92,9 @@ source it lists the repo's boxes, which are running, which are mid-turn, the hea
 
 Archiving exists and does what a move needs first (SKEIN-1657). It writes the flag before stopping
 anything, so no box can start in between; every start refuses an archived repo's box
-(`src/repos/list.rs:569`, called from the create route, the restart, `fleet::start_box` and
+(`src/repos/list.rs:572`, called from the create route, the restart, `fleet::start_box` and
 `fleet::ensure_box_session`); and every box of the repo gives back its GitHub tokens
-(`src/repos/list.rs:603`).
+(`src/repos/list.rs:606`).
 
 A move adds one field beside the flag (`src/repos/record.rs:115`): where the repo went and when,
 written in the same update. While it reads "moving", the page shows the move's progress. Once
@@ -116,14 +116,14 @@ send takes:
   with its checkout and home, and download caches out unless ticked;
 - each box's transcripts, its owner rules (`src/box_rules.rs:8`), and its declared files
   (`src/fleet/declared.rs:81`);
-- the repo's own rules (`src/box_rules.rs:25`) and its memory history (`src/memories.rs:193`);
+- the repo's own rules (`src/box_rules.rs:25`) and its memory history (`src/memories.rs:187`);
 - the repo's one row of `repos.json`, and nothing else of the settings.
 
 The last three bullets name things today's whole-skein send leaves behind: its allow-list has no
 rules and no memory history (`src/volume/send.rs:30`), and only transcripts travel from a box's
 state. That gap is its own item, SKEIN-1716.
 
-What never travels is the list a bundle already keeps out (`src/volume/plan.rs:123`): tokens,
+What never travels is the list a bundle already keeps out (`src/volume/plan.rs:122`): tokens,
 logins, `.credentials*`, SSH keys, the cockpit token. A git config with a password in a remote URL
 refuses the whole send, as today (`src/volume/send.rs:785`). Placement records are not carried
 **[U]**: they describe this sandbox, and a box placed afresh on its first start there needs none.
@@ -159,7 +159,7 @@ where things land:
   link removes the file it was sent however the import ends, so its import keeps nothing
   (SKEIN-1833);
 - the store's absolute path in that row is rewritten, since the Macs can have different home
-  paths. The local volume move rewrites it this way (`src/volume.rs:850`); the whole-skein receive
+  paths. The local volume move rewrites it this way (`src/volume.rs:834`); the whole-skein receive
   does not, which is one more reason an import is not a receive;
 - the identity id and tracker connection id in the row are this machine's question: the identity is
   chosen as adding a repo chooses one (`src/gitgate/identities.rs:561`), asked only when two

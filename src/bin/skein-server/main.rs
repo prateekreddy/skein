@@ -76,15 +76,14 @@ use update::*;
 use upload::*;
 use versions::*;
 // Vendored, not CDN-loaded: the terminal must work in the firewalled sbx network the tool lives in.
-// They are no longer four constants and four handlers — `skein::assets` generates the table from the
-// directory, because a build step emits files whose names carry content hashes and neither the count
-// nor the names are known here. The four URLs are unchanged; only the code behind them is.
+// `skein::assets` generates the table from the directory, because a build step emits files whose
+// names carry content hashes and neither the count nor the names are known here.
 const DEFAULT_ADDR: &str = "127.0.0.1:7878";
 
 /// The server takes no subcommands — it is configured entirely by environment ($SKEIN_ADDR et al).
-/// It used to ignore argv outright, so `skein-server doctor` booted the cockpit and swallowed the
-/// word "doctor": you get a running server and no hint that your command went nowhere. Refuse
-/// instead, and say where the subcommand actually lives.
+/// Ignoring argv would make `skein-server doctor` boot the cockpit and swallow the word "doctor":
+/// a running server and no hint that the command went nowhere. So it refuses, and says where the
+/// subcommand actually lives.
 fn refuse_unknown_args(args: &[String]) -> Option<String> {
     match args.first().map(String::as_str) {
         None => None,
@@ -625,11 +624,10 @@ async fn listen(app: Router, handed: Result<Option<std::os::fd::RawFd>, String>,
             std::process::exit(1);
         }
     };
-    // **architecture §7's "the switch is refused" happens here** (SKEIN-962). The document had
-    // said it since it was written and no code did it: `apiauth::disabled` returned a bool, the
-    // `true` arm below printed a warning, and the server then served the whole API — git grants
-    // included — to every box in the namespace. `apiauth::off_switch_refused` says where the
-    // refusal applies and why a box cannot put the cockpit into it.
+    // **architecture §7's "the switch is refused" happens here** (SKEIN-962): served, the switch
+    // would hand the whole API — git grants included — to every box in the namespace.
+    // `apiauth::off_switch_refused` says where the refusal applies and why a box cannot put the
+    // cockpit into it.
     //
     // **The refusal stays up and answers, rather than exiting.** The doorway restarts whatever it
     // started, two seconds later, for ever (the `main` loop in `src/server-doorway.py`), so a
@@ -906,9 +904,9 @@ impl Drop for EnvPins {
 /// `testutil::sweep_stale_runs` removes once it is over an hour old, so a directory a panicking test
 /// here leaves behind is reaped like one of the library's own.
 ///
-/// The fixed head comes FIRST. `home_for` used to spell its home `skein-{what}-{pid}`, whose
-/// literal cut at the first `{` is the bare stem `skein-` — a derived prefix that would match this
-/// repository's own checkout path on every process that names it.
+/// The fixed head comes FIRST: spelt `skein-{what}-{pid}`, the literal cut at the first `{` would be
+/// the bare stem `skein-` — a derived prefix that would match this repository's own checkout path
+/// on every process that names it.
 ///
 /// Emptied first: the name is pid-unique, not run-unique, and a recycled pid finds a crashed run's
 /// leftovers.
@@ -920,8 +918,8 @@ fn scratch_dir(what: &str) -> std::path::PathBuf {
 }
 
 /// The startup lines below are what the server's log says when one of its own installs or repairs
-/// fails. Each used to name what broke and what it costs and stop (SKEIN-752); each now ends on what
-/// a person does about it. "Restart skein's server" is the step the `repairs` check gives for the
+/// fails. Each names what broke, what it costs, and ends on what a person does about it
+/// (SKEIN-752). "Restart skein's server" is the step the `repairs` check gives for the
 /// same kind of failure, because every one of these runs again as the server starts.
 fn probe_not_installed(e: &str) -> String {
     format!(
@@ -998,8 +996,8 @@ mod tests {
 
     /// **The fleet kit and the fleet repair say what runs them again** (SKEIN-752).
     ///
-    /// **What would make this fail:** the fleet kit's line going back to `ensure_fleet_kit: {e}`,
-    /// or the repair's no longer pointing at the restart and the Inbox's check.
+    /// **What would make this fail:** the fleet kit's line being only `ensure_fleet_kit: {e}`, or the
+    /// repair's not pointing at the restart and the Inbox's check.
     #[test]
     fn the_fleet_kit_and_the_fleet_repair_say_what_runs_them_again() {
         assert!(fleet_kit_not_written("e")
