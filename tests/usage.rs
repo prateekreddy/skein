@@ -28,7 +28,7 @@
 //! whose name they invent, holding transcripts they wrote — so there is no tension with the
 //! paragraph above: what that prohibits is pinning `$SKEIN_HOME` at the owner's fleet, not pinning
 //! it at all. `$SKEIN_FLEET_ROOT` is pinned as well, at an empty directory beside it. Nothing in
-//! `usage` reads it today — `box_roots` goes through `box_state_root`, which is derived from
+//! `usage` reads it today — `box_roots` goes through `state::boxes::root`, which is derived from
 //! `$SKEIN_HOME` — and that is precisely why it is pinned rather than left alone: an unpinned
 //! coupled variable is invisible only until something inside the library moves one read onto it,
 //! and this one defaults to `/boxes`, the live fleet.

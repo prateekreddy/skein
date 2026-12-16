@@ -428,7 +428,7 @@ pub struct Rollouts {
 }
 
 fn rollouts_path() -> PathBuf {
-    crate::config::skein_home().join("versions.json")
+    crate::state::home::versions(&crate::config::skein_home())
 }
 
 /// The record, or an empty one when there is none yet or it does not parse: then nothing is rolled
@@ -2808,7 +2808,7 @@ mod tests {
                 toolchain.as_str(): "rustup said no",
             },
         });
-        std::fs::write(home.join("versions.json"), fixture.to_string()).unwrap();
+        std::fs::write(crate::state::home::versions(&home), fixture.to_string()).unwrap();
         // The stale keys are there before the pass, read through the real record, and nothing is
         // stranded in the depot or `tested`: only the new arms can find them.
         let before = rollouts();

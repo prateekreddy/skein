@@ -498,7 +498,7 @@ pub fn health_report() -> HealthReport {
     let squeeze = crate::fleet::pressure();
     let lost_to_oom =
         crate::resource_signal::oom_sentence(&crate::resource_signal::boxes_lost_to_oom(
-            Path::new(&crate::fleet::box_state_root()),
+            &crate::state::boxes::root(&crate::config::skein_home()),
             chrono::Utc::now(),
         ));
     let mut memory = match crate::fleet::memory_plan() {

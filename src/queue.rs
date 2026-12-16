@@ -1719,7 +1719,11 @@ mod tests {
         };
         for b in ["web-one", "web-two", "web-three"] {
             let name = crate::util::Name::new(b).unwrap();
-            std::fs::create_dir_all(crate::fleet::box_state(&name)).unwrap();
+            std::fs::create_dir_all(crate::state::boxes::of_box(
+                &crate::config::skein_home(),
+                name.as_str(),
+            ))
+            .unwrap();
             file(b, "p-1");
         }
         // web-two: its copies cannot be made.

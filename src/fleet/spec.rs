@@ -167,7 +167,9 @@ impl BoxSpec {
             shell_env_file: shell_env_file(),
             root: box_root(name),
             pidfile: box_pidfile(name),
-            state: box_state(name),
+            state: crate::state::boxes::of_box(&crate::config::skein_home(), name.as_str())
+                .display()
+                .to_string(),
             limits: box_limits(),
             fleet_limits: fleet_limits(),
             guarantees: fleet_guarantees(),

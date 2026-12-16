@@ -77,7 +77,7 @@ pub fn fleet_kit_spec() -> String {
 /// absolute path in both deployments (`config::volume_marker`), so this one string is valid to the
 /// host that runs the create and to the in-fleet skein that composes it.
 pub fn fleet_kit_dir() -> std::path::PathBuf {
-    skein_home().join("fleet-kit")
+    crate::state::home::fleet_kit(&crate::config::skein_home())
 }
 
 /// Write the fleet kit, and answer with the path `--kit` is given.

@@ -46,7 +46,7 @@ WHAT FAILS, and where the right answer comes from. Nothing here is a literal of 
   * **Names that must agree with the code.** The sandbox `--name` and every sandbox operand must
     be the fleet name skein assumes when nobody configured one (`default_fleet_sandbox` in
     `src/config.rs`); `create`'s agent must be the one `create_argv` passes; and `--kit` must
-    end in the directory both writers of the fleet kit use — `fleet_kit_dir` and the bootstrap's
+    end in the directory both writers of the fleet kit use — `state::home::fleet_kit` and the bootstrap's
     `fleet_kit=` line.
   * **The ledger itself.** An entry no command uses fails, as `docs/links.toml`'s do, so the list
     cannot outlive what it excuses. Reading zero install commands in `README.md` refuses rather than
@@ -66,7 +66,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LEDGER = "docs/sbx-flags.toml"
 INSTALL_RS = "src/fleet/install.rs"
 CONFIG_RS = "src/config.rs"
-KIT_RS = "src/fleet/kit.rs"
+KIT_RS = "src/state/home.rs"
 RAW = "raw.githubusercontent.com"
 ASSIGN = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
 
@@ -130,11 +130,12 @@ def world_from_tree():
                boot, "the repository it clones by default (`url=\"${SKEIN_SOURCE_URL:-…}\"`)", path)
     kit_boot = one(r'^fleet_kit="\$skein_home/([^"/]+)"', boot,
                    "where it writes the fleet kit (`fleet_kit=\"$skein_home/…\"`)", path)
-    kit_body = fn_body(read(KIT_RS), "fleet_kit_dir")
+    # `fleet::kit::fleet_kit_dir` asks `state::home::fleet_kit`, which owns the path (SKEIN-1975).
+    kit_body = fn_body(read(KIT_RS), "fleet_kit")
     if kit_body is None:
-        raise Refused(f"{KIT_RS} has no `fn fleet_kit_dir` to read the kit's directory from")
+        raise Refused(f"{KIT_RS} has no `fn fleet_kit` to read the kit's directory from")
     kit_rs = one(r'\.join\("([^"]+)"\)', kit_body, "the kit's directory (`.join(\"…\")`)",
-                 f"{KIT_RS}::fleet_kit_dir")
+                 f"{KIT_RS}::fleet_kit")
     fleet = one(r'fn\s+default_fleet_sandbox\(\)\s*->\s*String\s*\{\s*"([^"]+)"', read(CONFIG_RS),
                 "the default fleet name (`fn default_fleet_sandbox`)", CONFIG_RS)
     try:
@@ -144,7 +145,7 @@ def world_from_tree():
         raise Refused(f"{LEDGER} could not be read ({exc})")
     return {
         "bootstrap": path, "bootstrap_text": boot, "reads": bootstrap_reads(boot), "slug": slug,
-        "kits": {f"{path} (fleet_kit=)": kit_boot, f"{KIT_RS}::fleet_kit_dir": kit_rs},
+        "kits": {f"{path} (fleet_kit=)": kit_boot, f"{KIT_RS}::fleet_kit": kit_rs},
         "fleet": fleet, "ledger": ledger, "source": source_reader(),
     }
 

@@ -35,7 +35,7 @@ pub(super) fn grants_path() -> std::path::PathBuf {
 /// The standing grants for a pair of repositories ([`PairGrant`]), on the host beside
 /// [`grants_path`] and for its reasons.
 pub(super) fn pairs_path() -> std::path::PathBuf {
-    crate::config::skein_home().join("git-pair-grants.json")
+    crate::state::access::pair_grants_path(&crate::config::skein_home())
 }
 
 /// Where the fleet owner's answer to one request is kept: on the **host**, one file per request,
@@ -1289,7 +1289,7 @@ mod tests {
 
     #[test]
     fn a_token_file_is_named_so_a_repo_cannot_address_another_boxs_file() {
-        // `token_file` builds its path under `fleet::box_state_root`, which is `config::skein_home`
+        // `token_file` builds its path under `state::boxes::root`, which is `config::skein_home`
         // — so unpinned this containment test was naming a file inside the owner's live
         // `~/.skein/boxes/web-main`, which is a real box on this machine. It only ever passed
         // because a neighbour had left `$SKEIN_HOME` set (SKEIN-646); the guard added by SKEIN-626
@@ -1945,7 +1945,7 @@ mod tests {
         assert_eq!(status(Some(&grants())), "granted");
 
         // Fails if `shown_access` drops what GitHub said about the stored token.
-        let pats = home.join("identities.json");
+        let pats = crate::state::home::identities(&home);
         let kept = std::fs::read_to_string(&pats).unwrap();
         let mut described: serde_json::Value = serde_json::from_str(&kept).unwrap();
         described["identities"][0]["credentials"][0]["turned_down"] = "401 Bad credentials".into();

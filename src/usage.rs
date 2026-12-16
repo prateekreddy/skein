@@ -16,7 +16,7 @@
 //!
 //! # Where the data is
 //!
-//! `box_state(name)/claude-projects/`, on the host, the same tree [`crate::transcript`] reads.
+//! `state::boxes::projects`, on the host, the same tree [`crate::transcript`] reads.
 //! `skein-server` runs outside any box's mount cover, so one process reads every box and no
 //! per-box collector is needed. Under it:
 //!
@@ -1233,12 +1233,12 @@ const REPORT_VERSION: u32 = 8;
 
 /// The per-transcript digests. Large, and read only by [`refresh`].
 fn digest_path() -> PathBuf {
-    crate::config::skein_home().join("usage-digests.json")
+    crate::state::home::usage_digests(&crate::config::skein_home())
 }
 
 /// The tally itself. Small, and the only thing [`cached`] opens.
 fn report_path() -> PathBuf {
-    crate::config::skein_home().join("usage.json")
+    crate::state::home::usage(&crate::config::skein_home())
 }
 
 fn load_digests() -> Option<Cache> {
@@ -1321,9 +1321,9 @@ pub fn fingerprint(projects: &Path) -> (u64, u64, u64) {
     (files.len() as u64, bytes, (newest / 1_000_000_000) as u64)
 }
 
-/// Where each box's transcripts live: `box_state(name)/claude-projects`.
+/// Where each box's transcripts live: `state::boxes::projects`.
 fn box_roots() -> Vec<(String, PathBuf)> {
-    let root = PathBuf::from(crate::fleet::box_state_root());
+    let root = crate::state::boxes::root(&crate::config::skein_home());
     let mut out = Vec::new();
     let Ok(entries) = std::fs::read_dir(&root) else {
         return out;

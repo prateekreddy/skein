@@ -362,7 +362,7 @@ fn asked_of_you(ask: &Ask) -> String {
 /// It is a *recorded* fact about what skein has already said, in [`crate::stream`]'s sense: nothing
 /// reconciles against it and losing it costs one repeated warning, not a wrong fleet.
 fn said_path() -> PathBuf {
-    crate::config::skein_home().join("disk-announced.json")
+    crate::state::home::disk_announced(&crate::config::skein_home())
 }
 
 /// What skein last said. **An unreadable record reads as "never said"**, and that is the safe

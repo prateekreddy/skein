@@ -1280,7 +1280,11 @@ mod tests {
         let home = tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
-        fs::write(home.join("config.json"), r#"{"holds_repos":false}"#).unwrap();
+        fs::write(
+            crate::state::home::config(&home),
+            r#"{"holds_repos":false}"#,
+        )
+        .unwrap();
         let said = crate::config::holds_refusal().expect("the switch is off");
         let row = Repo {
             id: "web".into(),
@@ -1297,7 +1301,7 @@ mod tests {
             "the row was written over the switch"
         );
 
-        fs::write(home.join("config.json"), r#"{"holds_repos":true}"#).unwrap();
+        fs::write(crate::state::home::config(&home), r#"{"holds_repos":true}"#).unwrap();
         assert!(
             record_row(row, false, Rerun::SameFile).is_ok(),
             "refused with the switch on"

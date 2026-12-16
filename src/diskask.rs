@@ -767,7 +767,7 @@ mod tests {
         env.set("SKEIN_HOME", &home);
         env.set("SKEIN_FLEET_ROOT", &fleet);
         std::fs::write(
-            home.join("config.json"),
+            crate::state::home::config(&home),
             r#"{"fleet_sandbox":"skein-fleet"}"#,
         )
         .unwrap();

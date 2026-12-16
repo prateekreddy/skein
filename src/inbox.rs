@@ -207,8 +207,8 @@ pub(crate) static AFTER_READ: std::sync::Mutex<Option<Box<dyn Fn() + Send>>> =
 
 /// One pass over every box with a state directory. Returns how many answers were written.
 pub fn keep_every_box() -> Result<usize, String> {
-    let root = crate::fleet::box_state_root();
-    let entries = std::fs::read_dir(&root).map_err(|e| format!("{root}: {e}"))?;
+    let root = crate::state::boxes::root(&crate::config::skein_home());
+    let entries = std::fs::read_dir(&root).map_err(|e| format!("{}: {e}", root.display()))?;
     let mut wrote = 0;
     let mut failed = Vec::new();
     for entry in entries.flatten() {

@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""The placement records, the start records, the declared state and each box's state directory are
-reached only through `src/state/` (SKEIN-1974, SKEIN-1975).
+"""The paths under skein's home that `src/state/` owns are reached only through it (SKEIN-1974,
+SKEIN-1975).
 
 `places/`, `starts/`, `declared/` and `boxes/` under the skein home each have one module that owns
 the path, the file format and the write discipline: `state::places`, `state::starts`,
-`state::declared` and `state::boxes`, each a function given the home. Before them the same `join("places")` was spelled in fourteen
+`state::declared` and `state::boxes`, each a function given the home. The files and locks at the
+top of the home (`config.json`, `repos.json`, `identities.json`, the single-owner files, `locks/`)
+are `state::home`'s, and the two grants files `state::access`'s: `OWNED` below is the list. Before them the same `join("places")` was spelled in fourteen
 files, so a rename, a new file beside the records or a change of format had fourteen places to be
 missed in, and nothing said which one was the owner.
 
-WHAT IT REFUSES. A `.join("places")`, `.join("starts")`, `.join("declared")` or `.join("boxes")`,
+WHAT IT REFUSES. A `.join` of any name in `OWNED` (`.join("boxes")`, `.join("config.json")`),
 or a join whose path starts with one of them (`.join("boxes/web-main/inbox")`), in any Rust file under `src/` outside
 `src/state/`, tests in those files included: a test that builds the path by hand is a second copy of
 the layout, which is what this exists to stop. The string may be on the line after `.join(`.
@@ -33,10 +35,29 @@ import re
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-OWNED = ("places", "starts", "declared", "boxes")
+# Each name `src/state/` owns under the home, and the module that owns it.
+OWNED = {
+    "places": "places",
+    "starts": "starts",
+    "declared": "declared",
+    "boxes": "boxes",
+    "git-grants.json": "access",
+    "git-pair-grants.json": "access",
+    **{
+        name: "home"
+        for name in (
+            "config.json", ".config.lock", "repos.json", ".repos.lock", "identities.json",
+            "connections.json", "tracking-revocations", "versions.json", "ci.json",
+            "browsers.json", "substrate.json", "queue-refs.json", "github-app-reads.json",
+            "disk-announced.json", "usage.json", "usage-digests.json", "update.log",
+            "update.done", "update.run", "first-tasks", "fleet-kit", "moves", ".skein-unsealed",
+            ".skein-import-files", "locks",
+        )
+    },
+}
 MARK = re.compile(r"//.*state-paths:\s*\S")
 OWNER = "src/state/"
-JOIN = re.compile(r'\.join\(\s*"(%s)(?:/[^"]*)?"\s*,?\s*\)' % "|".join(OWNED))
+JOIN = re.compile(r'\.join\(\s*"(%s)(?:/[^"]*)?"\s*,?\s*\)' % "|".join(map(re.escape, OWNED)))
 
 
 def findings(path, text):
@@ -75,6 +96,9 @@ def self_test():
         ("src/tracking.rs", 'skein_home().join("boxes").join(name)'),
         ("src/inbox.rs", 'home.join("boxes/web-main/inbox")'),
         ("src/board.rs", 'home.join("boxes") // state-paths:'),
+        ("src/config.rs", 'skein_home().join("config.json")'),
+        ("src/mailbox.rs", 'skein_home()\n        .join("locks")\n        .join("inbox")'),
+        ("src/gitgate/decide.rs", 'skein_home().join("git-pair-grants.json")'),
     ]
     allowed = [
         ("src/state/places.rs", 'home.join("places")'),
@@ -82,6 +106,7 @@ def self_test():
         ("src/fleet/versions.rs", 'dir.join("home/places")'),
         ("src/board.rs", 'let says = "places";'),
         ("src/fleet/disk.rs", 'home.join("placesx")'),
+        ("src/config.rs", 'home.join("configxjson")'),
         ("src/board.rs", 'home.join("boxes") // state-paths: the fleet root, not the home'),
         ("src/board.rs", '// state-paths: the fleet root\nlet root = home.join("boxes");'),
     ]
@@ -109,22 +134,20 @@ def main():
     found = [f for path, text in tree() for f in findings(path, text)]
     for path, line, owned in found:
         print(
-            f"{path}:{line}: `{owned}/` under the skein home is `state::{owned}`'s; call it "
-            f"rather than joining the name here",
+            f"{path}:{line}: `{owned}` under the skein home is `state::{OWNED[owned]}`'s; call "
+            f"it rather than joining the name here",
             file=sys.stderr,
         )
     if found:
         print(
             f"\nstate-paths-check: {len(found)} join(s) of a path `src/state/` owns. The rule: "
-            "places/, starts/, declared/ and boxes/ are reached through `state::places`, "
-            "`state::starts`, `state::declared` and `state::boxes`, each given the home, and a "
-            "join that is not the home's says so with a `state-paths: <why>` comment.",
+            "each name in `OWNED` is reached through the `state::` module it names, given the "
+            "home, and a join that is not the home's says so with a `state-paths: <why>` comment.",
             file=sys.stderr,
         )
         return 1
     print(
-        "state-paths-check: places/, starts/, declared/ and boxes/ are joined only in src/state/ "
-        f"({', '.join(OWNED)})"
+        f"state-paths-check: {len(OWNED)} names under the skein home are joined only in src/state/"
     )
     return 0
 

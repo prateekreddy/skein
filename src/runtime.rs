@@ -613,7 +613,7 @@ mod tests {
         let claude = runtime_adapter("claude").unwrap();
         let starts = [claude.interactive_start, claude.interactive_resume];
         let config = |body: &str| {
-            std::fs::write(home.join("config.json"), body).unwrap();
+            std::fs::write(crate::state::home::config(&home), body).unwrap();
         };
         // (full, turn-state-only) flags in one resolved command.
         let carries = |command: &str| {
