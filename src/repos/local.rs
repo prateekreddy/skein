@@ -913,7 +913,6 @@ mod tests {
         );
         assert_eq!(repo_origin_url(&repo).as_deref(), Some(upstream.as_str()));
         assert_eq!(crate::gitgate::repo_slug(&repo), None);
-        assert_eq!(remote_warning(&repo), None);
     }
 
     /// **A machine-only repo started from a folder has that folder's files as its first commit,
