@@ -558,6 +558,7 @@ pub fn migrate(target: &str) -> Result<String, String> {
     // installation that predates versioning has no VERSION and is no less real.
     for marker in [
         crate::state::home::version(&target),
+        // state-paths: whether the file is there, not what it says
         crate::state::home::config(&target),
         crate::state::home::repos(&target),
         crate::state::boxes::root(&target),

@@ -28,6 +28,15 @@ why; the count is exact both ways, so a new call is refused and a converted one 
 list. `src/apiauth.rs` is in it and in `NAMES_ELSEWHERE` while its token paths are on another
 branch.
 
+A FILE WHOSE FORMAT STATE OWNS. For the files in `FORMATS`, `src/state/` owns the type and the one
+read and the one write as well as the path (SKEIN-1516), so code outside it asks for the value and
+not the path: a call of the path function (`state::home::config(`) outside `src/state/` is refused
+in code that is not a test module. A test may still write a file by hand, a malformed one most of
+all, which only the path reaches. A call that needs the path and not what is in it (to say whether
+the file is there, to remove it, to lock beside it) says so with a `state-paths: <why>` comment.
+Each entry names the `src/state/` module that must hold its `pub fn read` and `pub fn write`, and
+the check fails if it does not, so the list cannot name a reader that is not there.
+
 WHAT IT DOES NOT. `tests/` is not read: an integration test is the outside observer of the volume's
 layout, and building a fixture through the function under test would make the layout untestable. A
 join that only ends in one of the names (`dir.join("home/places")`, a staged volume's own home) is
@@ -115,6 +124,15 @@ FIXTURE_NAMES = {
     ".claude": "a box's or a store's `.claude`, never the home's",
 }
 # Files whose joins of an owned name are not this lane's to convert, and why.
+# The files whose type, read and write are in `src/state/`, by the path function outside code may not
+# call, each with the module that reads and writes it (`docs/designs/state-files.md` is the list of
+# every file under the home and whose each one is).
+FORMATS = {
+    "home::config": "settings",
+    "home::connections": "connections",
+    "home::launch_spec": "launch",
+}
+
 NAMES_ELSEWHERE = {
     "src/apiauth.rs": "the hostfloor branch owns this file's `private/` token paths",
 }
@@ -133,6 +151,46 @@ def fixture_findings(files):
         joined = re.compile(r'\.join\(\s*"' + re.escape(n) + r'(?:/[^"]*)?"')
         if not any(joined.search(text) for _, text in files):
             out.append(f"{n}: `FIXTURE_NAMES` lists it and nothing under src/ joins it; delete it")
+    return out
+
+
+TEST_MODULE = re.compile(r"#\[cfg\(test\)\]\s*\n\s*(?:pub(?:\([^)]*\))?\s+)?mod\s")
+FORMAT_CALL = re.compile(r"state::(%s)\(" % "|".join(map(re.escape, FORMATS)))
+
+
+def format_calls(path, text):
+    """`(path, line, the path function)` for every call outside `src/state/`, in code that is not a
+    test module, of the path of a file whose format `src/state/` owns."""
+    if not path.startswith("src/") or not path.endswith(".rs") or path.startswith(OWNER):
+        return []
+    cut = TEST_MODULE.search(text)
+    code = text[:cut.start()] if cut else text
+    code = STRING.sub(lambda m: '"' + " " * (len(m.group(0)) - 2) + '"', code)
+    lines = code.split("\n")
+    out = []
+    for m in FORMAT_CALL.finditer(code):
+        n = code.count("\n", 0, m.start()) + 1
+        start = code.rfind("\n", 0, m.start()) + 1
+        if "//" in code[start:m.start()]:
+            continue
+        if MARK.search(lines[n - 1]) or (n > 1 and MARK.search(lines[n - 2])):
+            continue
+        out.append((path, n, m.group(1)))
+    return out
+
+
+def format_owner_findings(read):
+    """Each `FORMATS` module that is not there, or holds no `pub fn read` or `pub fn write`."""
+    out = []
+    for fn, module in sorted(FORMATS.items()):
+        text = read(f"{OWNER}{module}.rs")
+        if text is None:
+            out.append(f"{fn}: `FORMATS` names `state::{module}`, and {OWNER}{module}.rs is not there")
+            continue
+        for want in ("read", "write"):
+            if not re.search(r"^pub fn %s\(" % want, text, re.M):
+                out.append(f"{fn}: `state::{module}` holds no `pub fn {want}(`, so the file's "
+                           f"{want} is not in `src/state/`")
     return out
 
 
@@ -251,7 +309,27 @@ def self_test():
         ("src/board.rs", "let h = skein_home(); // state-paths: a reason"),
         ("src/board.rs", 'format!("{} is full", skein_home().display())'),
     ]
+    format_refused = [
+        ("src/fleet/create.rs", "let c = std::fs::read_to_string(crate::state::home::config(&h));"),
+        ("src/board.rs", "skein::state::home::launch_spec(\n    &home, name)"),
+        ("src/tracking.rs", "fn x() {}\n#[cfg(test)]\nfn y() { state::home::connections(&h); }"),
+    ]
+    format_allowed = [
+        ("src/state/settings.rs", "std::fs::read_to_string(super::home::config(home))"),
+        ("src/fleet/create.rs", "fn x() {}\n#[cfg(test)]\nmod tests { state::home::config(&h); }"),
+        ("src/volume.rs", "// state-paths: whether it is there\nstate::home::config(&target),"),
+        ("src/board.rs", "// read through state::home::config(home)"),
+        ("tests/fleet_move.rs", "std::fs::write(skein::state::home::config(&h), x)"),
+    ]
     wrong = []
+    for path, text in format_refused:
+        if not format_calls(path, text):
+            wrong.append(f"format call not refused: {path}: {text!r}")
+    for path, text in format_allowed:
+        if format_calls(path, text):
+            wrong.append(f"format call refused: {path}: {text!r}")
+    if not format_owner_findings(lambda p: "pub fn read(home: &Path) {}" if p.endswith("settings.rs") else None):
+        wrong.append("a `FORMATS` module with no writer, or not there, was not refused")
     for path, text in home_refused:
         if not home_calls(path, text):
             wrong.append(f"home call not refused: {path}: {text!r}")
@@ -273,8 +351,9 @@ def self_test():
     if wrong:
         return 1
     print(
-        f"state-paths-check --self-test: {len(refused) + len(home_refused) + 2} refused, "
-        f"{len(allowed) + len(home_allowed)} left alone, as meant"
+        f"state-paths-check --self-test: "
+        f"{len(refused) + len(home_refused) + len(format_refused) + 3} refused, "
+        f"{len(allowed) + len(home_allowed) + len(format_allowed)} left alone, as meant"
     )
     return 0
 
@@ -289,6 +368,15 @@ def main():
     found = [f for path, text in files for f in findings(path, text)]
     home = home_findings([c for path, text in files for c in home_calls(path, text)])
     home += fixture_findings(files)
+    by_path = dict(files)
+    home += format_owner_findings(by_path.get)
+    home += [
+        f"{path}:{n}: `{fn}` is the path of a file whose type, read and write are "
+        f"`state::{FORMATS[fn]}`'s; ask it for the value, or say why the path with a "
+        "`state-paths: <why>` comment"
+        for path, text in files
+        for path, n, fn in format_calls(path, text)
+    ]
     for line in home:
         print(line, file=sys.stderr)
     for path, line, owned in found:
@@ -299,9 +387,11 @@ def main():
         )
     if home and not found:
         print(
-            f"\nstate-paths-check: {len(home)} finding(s) about `skein_home()`. The rule: outside "
-            "`src/state/` and `src/config.rs` the home is only handed straight to a `state::` "
-            "function, or the file is in `HOME_USERS` with its count and why.",
+            f"\nstate-paths-check: {len(home)} finding(s) about `skein_home()` or a file whose "
+            "format `src/state/` owns. The rule: outside `src/state/` and `src/config.rs` the home "
+            "is only handed straight to a `state::` function, or the file is in `HOME_USERS` with "
+            "its count and why; and a file in `FORMATS` is read and written by the `state::` "
+            "module it names, not opened by its path.",
             file=sys.stderr,
         )
         return 1
@@ -316,7 +406,8 @@ def main():
     print(
         f"state-paths-check: {len(OWNED)} names under the skein home are joined only in "
         f"src/state/, and `skein_home()` is called outside it only as a `state::` argument or by "
-        f"the {len(HOME_USERS)} file(s) in `HOME_USERS`"
+        f"the {len(HOME_USERS)} file(s) in `HOME_USERS`; the {len(FORMATS)} file(s) in `FORMATS` "
+        f"are read and written only by their `state::` module"
     )
     return 0
 

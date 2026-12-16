@@ -938,15 +938,9 @@ pub fn pid_in_box(cgroups: &Path, name: &str, pid: u32) -> bool {
 }
 
 /// Whether skein has asked box `name` to free memory: a `memory` ask in its resource signal,
-/// `signals/resources.json`, which skein-server writes (`resource_signal`). Read as plain JSON, for
-/// the one field it needs, so this module does not depend on that one and through it on the
-/// whole of `fleet`'s cycle.
+/// `signals/resources.json`, which skein-server writes (`resource_signal`), read by `state`.
 fn memory_asked(states: &Path, name: &str) -> bool {
-    std::fs::read_to_string(states.join(name).join("signals").join("resources.json"))
-        .ok()
-        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-        .and_then(|v| v.get("asks").and_then(|a| a.as_array()).cloned())
-        .is_some_and(|asks| asks.iter().any(|a| a.get("kind") == Some(&"memory".into())))
+    crate::state::boxes::asked_to_free_memory(&states.join(name))
 }
 
 /// Bring the queue up to date with what the boxes wrote and which wrappers are still alive.

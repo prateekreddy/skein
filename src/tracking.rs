@@ -13,7 +13,7 @@ use crate::place::located;
 use crate::repos::{load_repos, repo_for_box, Repo};
 use crate::sbx::{box_liveness, Liveness};
 use crate::util::*;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
@@ -27,25 +27,10 @@ pub fn sync_gateway_for_box(name: &str) -> String {
         .unwrap_or_default()
 }
 
-/// One work-tracking connection: a backlog, and the personal token that mints per-box agent tokens
-/// at it.
-///
-/// The pair is the primitive. A token minted with PAT `A` is only valid at the gateway `A`
-/// authenticates to, so a per-repo gateway URL paired with one host-wide PAT — which is what this
-/// replaced — is a setting that can only be right when every repo happens to share one Plane. A
-/// repo now *selects* a connection instead of describing half of one.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SyncConnection {
-    /// The stable key repos reference. Never renamed once repos point at it — that would untrack
-    /// them silently — which is exactly why there is a separate, freely editable `label`.
-    pub id: String,
-    pub label: String,
-    /// Base URL, no trailing slash. May be empty only for a connection migrated from a host that
-    /// had stored a token but never a URL; the cockpit shows that as the gap it is.
-    pub gateway_url: String,
-}
+pub use crate::state::connections::SyncConnection;
 
 pub(crate) fn connections_json() -> PathBuf {
+    // state-paths: for the lock beside it (`update_connections`); `state::connections` reads it
     crate::state::home::connections(&crate::config::skein_home())
 }
 
@@ -143,15 +128,7 @@ pub fn load_connections() -> Vec<SyncConnection> {
 /// The three used to be two, and the missing distinction is the one that costs a credential: a
 /// connection carries the gateway a repo claims work through, and its token is minted against it.
 fn read_connections() -> Result<Option<Vec<SyncConnection>>, String> {
-    let path = connections_json();
-    let text = match fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("reading {}: {e}", path.display())),
-    };
-    serde_json::from_str::<Vec<SyncConnection>>(&text)
-        .map(Some)
-        .map_err(|e| format!("parsing {}: {e}", path.display()))
+    crate::state::connections::read(&skein_home())
 }
 
 /// Persist the connection list (pretty, atomic).
@@ -161,13 +138,7 @@ fn read_connections() -> Result<Option<Vec<SyncConnection>>, String> {
 /// connection in it — leaving the tokens on disk pointing at nothing anybody can name.
 pub fn save_connections(list: &[SyncConnection]) -> Result<(), String> {
     read_connections().map_err(unreadable_refusal)?;
-    let at = connections_json();
-    let home = at
-        .parent()
-        .ok_or_else(|| format!("{} has no folder", at.display()))?;
-    fs::create_dir_all(home).map_err(|e| format!("mkdir {}: {e}", home.display()))?;
-    let bytes = serde_json::to_vec_pretty(list).map_err(|e| e.to_string())?;
-    write_atomic(&at, home, &bytes)
+    crate::state::connections::write(&skein_home(), list)
 }
 
 /// Read, change, write the connection list — with the lock held across all three, and **refusing
@@ -197,9 +168,7 @@ fn update_connections<T>(
             .map_err(unreadable_refusal)?
             .unwrap_or_default();
         let out = f(&mut current)?;
-        let bytes = serde_json::to_vec_pretty(&current).map_err(|e| e.to_string())?;
-        fs::create_dir_all(&dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
-        write_atomic(&path, &dir, &bytes)?;
+        crate::state::connections::write(&skein_home(), &current)?;
         Ok(out)
     })
 }

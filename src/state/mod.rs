@@ -13,11 +13,14 @@
 pub mod access;
 pub mod box_status;
 pub mod boxes;
+pub mod connections;
 pub mod declared;
 pub mod disk;
 pub mod home;
+pub mod launch;
 pub mod login;
 pub mod places;
 pub mod release;
+pub mod settings;
 pub mod starts;
 pub mod versions;

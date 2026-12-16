@@ -35,11 +35,7 @@ pub fn repo_for_box(name: &str) -> Option<Repo> {
 /// clone-mode box (whose private clone isn't on the host), so the board can show the box's real
 /// branch — including a slashed one the name slug would have flattened.
 pub(crate) fn launch_spec_branch(name: &str) -> Option<String> {
-    launch_spec(name)?
-        .get("branch")
-        .and_then(|b| b.as_str())
-        .map(str::to_string)
-        .filter(|s| !s.is_empty())
+    Some(launch_spec(name)?.branch).filter(|s| !s.is_empty())
 }
 
 /// Where skein keeps a box's launch spec: `<skein home>/launch/<name>.json`, beside its placement
@@ -49,22 +45,16 @@ pub(crate) fn launch_spec_branch(name: &str) -> Option<String> {
 /// the branch its kit checks out. The kit is handed the two it needs by provisioning
 /// (`fleet::provision_script`), so no box reads this file either.
 pub fn launch_spec_path(name: &str) -> PathBuf {
+    // state-paths: to remove it with the box, and to carry an old copy in; `state::launch` reads it
     crate::state::home::launch_spec(&crate::config::skein_home(), name)
 }
 
-pub(crate) fn launch_spec(name: &str) -> Option<serde_json::Value> {
-    if !crate::util::valid_name(name) {
-        return None;
-    }
-    serde_json::from_str(&fs::read_to_string(launch_spec_path(name)).ok()?).ok()
+pub(crate) fn launch_spec(name: &str) -> Option<crate::state::launch::LaunchSpec> {
+    crate::state::launch::read(&crate::config::skein_home(), name)
 }
 
 pub(crate) fn launch_spec_agent(name: &str) -> Option<String> {
-    launch_spec(name)?
-        .get("agent")
-        .and_then(|a| a.as_str())
-        .map(str::to_string)
-        .filter(|s| !s.is_empty())
+    Some(launch_spec(name)?.agent).filter(|s| !s.is_empty())
 }
 
 /// **Once, at start: each launch spec a store still holds, into skein's own** (SKEIN-1954): a
@@ -131,18 +121,11 @@ pub fn box_name(repo_id: &str, branch: &str) -> String {
 /// Record, for box `name`, what its kit startup needs (branch + agent) at [`launch_spec_path`].
 /// Provisioning hands both to the kit (`fleet::provision_script`).
 pub fn write_launch_spec_for_agent(name: &str, branch: &str, agent: &str) -> Result<(), String> {
-    if !crate::util::valid_name(name) {
-        return Err(crate::util::box_name_refusal(name));
-    }
-    let path = launch_spec_path(name);
-    let dir = path.parent().expect("a launch spec has a directory");
-    fs::create_dir_all(dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
-    let body = serde_json::json!({
-        "branch": branch,
-        "agent": agent,
-    });
-    let bytes = serde_json::to_vec_pretty(&body).map_err(|e| e.to_string())?;
-    write_atomic(&path, dir, &bytes)
+    let spec = crate::state::launch::LaunchSpec {
+        branch: branch.to_string(),
+        agent: agent.to_string(),
+    };
+    crate::state::launch::write(&crate::config::skein_home(), name, &spec)
 }
 
 /// The box's current branch from its project registry, with launch branch only as a fallback.
