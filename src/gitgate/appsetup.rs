@@ -385,10 +385,16 @@ mod tests {
         let right_pem = std::fs::read_to_string(&right).unwrap();
         let wrong_pem = std::fs::read_to_string(&wrong).unwrap();
         let body_of = |pem: &str| pem.lines().nth(2).unwrap().to_string();
-        let kept = || home.join("private/github-app.pem").exists();
+        let kept = || {
+            crate::state::home::private(&home)
+                .join("github-app.pem")
+                .exists()
+        };
         let nothing_left = || {
             assert!(!kept(), "a key was kept");
-            assert!(!home.join("private/.github-app.pem.checking").exists());
+            assert!(!crate::state::home::private(&home)
+                .join(".github-app.pem.checking")
+                .exists());
             assert_eq!(crate::config::load_config().github_app_id, "");
         };
 
@@ -442,12 +448,14 @@ mod tests {
             ),
             ("123", "", "skein-test-app")
         );
-        let file = home.join("private/github-app.pem");
+        let file = crate::state::home::private(&home).join("github-app.pem");
         assert_eq!(
             std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
             0o600
         );
-        assert!(!home.join("private/.github-app.pem.checking").exists());
+        assert!(!crate::state::home::private(&home)
+            .join(".github-app.pem.checking")
+            .exists());
         // The key kept is one openssl signs with, as GitHub accepts: minting reads it from here.
         assert_eq!(app_credentials().unwrap().1, file.to_string_lossy());
         assert_eq!(
@@ -480,9 +488,9 @@ mod tests {
         assert_eq!(app_slug(), "", "a name with no App set up");
 
         // The machine as it was set up by hand: the id typed in, a key that is not the App's.
-        std::fs::create_dir_all(home.join("private")).unwrap();
+        std::fs::create_dir_all(crate::state::home::private(&home)).unwrap();
         std::fs::write(
-            home.join("private/github-app.pem"),
+            crate::state::home::private(&home).join("github-app.pem"),
             std::fs::read(&wrong).unwrap(),
         )
         .unwrap();
@@ -501,7 +509,7 @@ mod tests {
 
         // The key put right: GitHub would answer now, and is not asked until the wait is over.
         std::fs::write(
-            home.join("private/github-app.pem"),
+            crate::state::home::private(&home).join("github-app.pem"),
             std::fs::read(&right).unwrap(),
         )
         .unwrap();

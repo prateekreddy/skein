@@ -813,7 +813,7 @@ mod tests {
     fn a_boxs_own_directory_is_not_where_its_settings_are_read_from() {
         let _env = super::env_lock();
         let home = super::scratch_dir("r8");
-        let gitconfig = home.join("gitconfig");
+        let gitconfig = skein::state::home::gitconfig(&home);
         std::fs::write(
             &gitconfig,
             "[user]\n\tname = Fixture Host\n\temail = host@example.invalid\n",

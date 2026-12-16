@@ -1,11 +1,11 @@
-// A box's view at /next (SKEIN-1593): its header line, its tabs, the paths its Files tab walks, and
+// A box's view (SKEIN-1593): its header line, its tabs, the paths its Files tab walks, and
 // its settings with when each one takes effect.
 //
 // Plan 1.7 and the agreed screens 2 (a box) and 12 (a box's settings). Leaf functions only, like
 // every module here: `groupOf`, `labelOf` and `railDot` are the caller's to pass, so the header and
 // the rail read a state with one definition of it.
 
-// The tabs, in the drawn order. Session and Diff from the current cockpit are not carried over.
+// The tabs, in the drawn order.
 export const BOX_PANES = [
   { key: "agent", label: "Agent" },
   { key: "shell", label: "Shell" },
@@ -280,7 +280,7 @@ export function boxSettingRows(cur, connections = []) {
     key: "privileged", label: "skein developer box", when: BOX_SETTING_WHEN.privileged, kind: "switch",
     value: !!c.privileged,
     hint: c.privileged
-      // Every grant, named where the switch is (SKEIN-1763), as the old page's switch named them.
+      // Every grant, named where the switch is (SKEIN-1763).
       // The mount cover is the one a person cannot discover by using the box: it is what keeps
       // other boxes' folders and the fleet agent's token out of an ordinary box.
       ? "For developing and debugging skein itself: it reads every other box's credentials and conversations, "
@@ -454,7 +454,7 @@ export function destroyNotice(name, answer) {
 
 // ---------- Restart (SKEIN-1720) ----------
 //
-// **One Restart, and skein chooses** (SKEIN-1326, the owner's call), as on the old page. Restarting
+// **One Restart, and skein chooses** (SKEIN-1326, the owner's call). Restarting
 // the agent alone leaves the box in the namespace it was born with (its mounts, its isolation, where
 // `~/shared` points), and those are built only when the whole box starts. So a box whose row reads
 // `cover: "older"` (started before a decision skein would now make differently; `stale` says which,

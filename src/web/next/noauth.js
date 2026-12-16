@@ -1,11 +1,11 @@
 // ---------- the wall a visitor without the fleet's token gets (SKEIN-1762) ----------
 //
 // Every /api route asks for the fleet's token, so a browser that has none gets a 401 from all of
-// them. Left to `readJson` (boot.js) each 401 is a `null`, and the page drew exactly what the old
-// cockpit's comment calls worse than no note: an empty rail and an empty Inbox, insisting there is
-// nothing here. That is what a teammate handed the bare `127.0.0.1:7878/next` lands on.
+// them. Left to `readJson` (boot.js) each 401 is a `null`, and the page would draw what is worse
+// than no note: an empty rail and an empty Inbox, insisting there is nothing here. That is what a
+// teammate handed the bare `127.0.0.1:7878/` would land on.
 //
-// Caught once, at `fetch`, as the old page did (its board.js): a refusal is a property of
+// Caught once, at `fetch`: a refusal is a property of
 // the page's credentials, not of whichever request noticed first, and every caller's own error
 // path stays as it was. A wall, not a notice: nothing behind it is real without the token.
 //

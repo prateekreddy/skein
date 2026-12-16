@@ -422,7 +422,7 @@ mod tests {
         let home = tempdir();
         env::set_var("SKEIN_HOME", &home);
         env::set_var("SKEIN_FLEET_ROOT", home.join("fleet"));
-        let store = home.join("repos/demo/store/data");
+        let store = crate::state::home::repo_store(&home, "demo").join("data");
         let first = store_freshly_created(&store);
         let second = store_freshly_created(&store);
         env::remove_var("SKEIN_HOME");
@@ -445,7 +445,10 @@ mod tests {
         let _g = env_lock();
         let home = tempdir();
         env::set_var("SKEIN_HOME", &home);
-        let store = home.join("repos").join("x").join("store").join("data");
+        let store = crate::state::home::repos_dir(&home)
+            .join("x")
+            .join("store")
+            .join("data");
         // A store an older skein provisioned holds the runtime manifest any box of the repo could
         // rewrite; provisioning takes it out (SKEIN-1962).
         fs::create_dir_all(store.join("skein")).unwrap();
@@ -548,12 +551,18 @@ mod tests {
 
     /// A store skein manages, under a pinned `$SKEIN_HOME`, with nothing in it yet.
     fn managed_store(home: &Path) -> PathBuf {
-        home.join("repos").join("x").join("store").join("data")
+        crate::state::home::repos_dir(home)
+            .join("x")
+            .join("store")
+            .join("data")
     }
 
     /// The same store at the name it had before SKEIN-1330.
     fn old_managed_store(home: &Path) -> PathBuf {
-        home.join("repos").join("x").join("store").join(".claude")
+        crate::state::home::repos_dir(home)
+            .join("x")
+            .join("store")
+            .join(".claude")
     }
 
     /// **A record from before the rename does not make the old store again.**
@@ -619,8 +628,8 @@ mod tests {
                 String::from_utf8_lossy(&out.stdout).trim().to_string(),
             )
         };
-        let old = dir.join("repos/web/store/.claude");
-        let new = dir.join("repos/web/store/data");
+        let old = crate::state::home::repo_store(&dir, "web").join(".claude");
+        let new = crate::state::home::repo_store(&dir, "web").join("data");
         fs::create_dir_all(new.join("skein/bin")).unwrap();
 
         // The record the launcher wrote before the move.
@@ -1210,7 +1219,7 @@ mod tests {
         fn new(agent: &str, ships: Option<&str>) -> KitBox {
             let dir = tempdir();
             let root = dir.join("fleet");
-            let store = dir.join("repos/web/store/data");
+            let store = crate::state::home::repo_store(&dir, "web").join("data");
             let tree = root.join("web-main/tree");
             let home = dir.join("home");
             let mut install = crate::probes::plugin_install_under(&root.to_string_lossy());

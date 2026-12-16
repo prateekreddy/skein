@@ -190,7 +190,7 @@ impl Memory {
         Memory {
             repo: repo.to_string(),
             dir: store.join("memory"),
-            history: home.join("memory-history").join(repo),
+            history: crate::state::home::repo_memory_history(home, repo),
         }
     }
 

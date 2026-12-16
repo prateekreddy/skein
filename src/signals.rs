@@ -231,11 +231,11 @@ pub struct AgentLaunch {
     pub at: i64,
     /// Whether the two variables that decide Claude Code's folder-trust dialog were set in the
     /// agent's environment, as a `started` record says them (SKEIN-1705). `None` for any other
-    /// event and for a record from before the field.
+    /// event, and for a value `box-launch.sh` would not write.
     pub trust_env: Option<TrustEnv>,
     /// The status `claude --continue` exited with, when a `started` record says the agent now
     /// running is the new conversation `interactive_resume` fell back to (SKEIN-1892). `None` for
-    /// any other event, for a resume that worked, and for a record from before the field. A
+    /// any other event, and for a start whose resume worked or that resumed nothing. A
     /// status only, 1 to 255: the words the row says of it are skein's, so a box that writes it
     /// can make its row say no more than that its conversation started new.
     pub resume_failed: Option<i64>,
@@ -1125,6 +1125,59 @@ mod tests {
     use crate::testutil::*;
     #[allow(unused_imports)]
     use std::{env, fs};
+
+    /// **Each state the engine is given reads on the board as it did before `done` went**
+    /// (SKEIN-1523): [`engine_decides`] called with each state the mod writes, fresh and gone
+    /// quiet, and its word put through the board's own status (`state::box_status::derive`) on a
+    /// running box. A state from a newer mod is left to the hooks, as it was.
+    ///
+    /// What would make it fail: a state the mod writes mapped to another word, or a word the board
+    /// reads at another tier (the `blocked` arm dropped with `needs-decision`, `working` with
+    /// `running`), or a stale engine's silence said as anything but `ended` or `not-reporting`.
+    #[test]
+    fn each_state_the_engine_is_given_reads_on_the_board_as_it_did() {
+        use crate::state::box_status::{derive, Live, Observed};
+        let board = |word: &str| {
+            let shown = derive(&Observed {
+                turn: word.into(),
+                live: Live::Running,
+                last_seen_secs: None,
+                starting: false,
+                start_failure: None,
+                failed_after_up: false,
+            });
+            (shown.state, shown.tier)
+        };
+        let sig = |state: &str| EngineSignal {
+            state: state.into(),
+            ..Default::default()
+        };
+        let read = |engine: EngineRead| engine_decides(&engine).map(|(word, _)| board(word));
+        let as_was = |word: &str, tier: u8| Some((word.to_string(), tier));
+        for (state, want) in [
+            ("working", as_was("working", 3)),
+            ("compacting", as_was("compacting", 3)),
+            ("permission", as_was("needs-input", 0)),
+            ("question", as_was("needs-input", 0)),
+            ("waiting", as_was("waiting", 1)),
+            ("interrupted", as_was("waiting", 1)),
+            ("refused", as_was("waiting", 1)),
+            ("loaded", as_was("waiting", 1)),
+            ("error", as_was("error", 0)),
+            ("ended", as_was("ended", 4)),
+            ("a-state-from-a-newer-mod", None),
+        ] {
+            assert_eq!(read(EngineRead::Fresh(sig(state))), want, "fresh {state}");
+        }
+        for (state, want) in [
+            ("ended", as_was("ended", 4)),
+            ("working", as_was(NOT_REPORTING, 4)),
+            ("waiting", as_was(NOT_REPORTING, 4)),
+        ] {
+            assert_eq!(read(EngineRead::Stale(sig(state))), want, "stale {state}");
+        }
+        assert_eq!(read(EngineRead::Absent), None, "no engine");
+    }
 
     #[test]
     fn classify_message_routes_pauses() {

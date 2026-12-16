@@ -57,6 +57,9 @@ pub struct Status {
     pub closed: Vec<String>,
     /// Passes failed in a row; 0 after one that did not.
     pub failures: u64,
+    /// Why this loop runs by itself rather than on the registry's clock, for one that does
+    /// ([`Registry::outside`]); `None` for a reconciler [`start`] runs.
+    pub why: Option<&'static str>,
 }
 
 /// One registered reconciler and its status.
@@ -99,6 +102,22 @@ impl Registry {
         Ok(entry)
     }
 
+    /// List a loop that runs by itself, on a clock or thread of its own, so that its passes are
+    /// recorded here as a reconciler's are: it calls [`begin`] and [`end`] around each one. `why`
+    /// is the reason it is not run by [`start`], said beside its row. A name already registered is
+    /// refused, as [`Registry::add`] refuses one.
+    pub fn outside(
+        &self,
+        name: &'static str,
+        keeps: &'static str,
+        every: Duration,
+        why: &'static str,
+    ) -> Result<Arc<Entry>, String> {
+        let entry = self.add(RunsItself { name, keeps, every })?;
+        entry.status().why = Some(why);
+        Ok(entry)
+    }
+
     /// Every reconciler's status, in the order they were registered.
     pub fn view(&self) -> Vec<Status> {
         let entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
@@ -116,28 +135,45 @@ fn now() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
 
-/// Run one pass of `entry` and record it. A panic in the pass is caught and recorded as a failure,
-/// so the caller's loop goes on. Returns what the pass returned.
-pub fn tick(entry: &Entry) -> Result<Vec<String>, String> {
-    {
-        let mut s = entry.status();
-        s.runs += 1;
-        s.running = true;
-        s.last_started = Some(now());
+/// The reconciler of a loop listed with [`Registry::outside`]: its name, what it keeps and how
+/// often, and no pass, since the loop runs its own.
+struct RunsItself {
+    name: &'static str,
+    keeps: &'static str,
+    every: Duration,
+}
+
+impl Reconciler for RunsItself {
+    fn name(&self) -> &'static str {
+        self.name
     }
-    let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| entry.reconciler.pass()))
-        .unwrap_or_else(|panic| {
-            let why = panic
-                .downcast_ref::<&str>()
-                .map(|s| s.to_string())
-                .or_else(|| panic.downcast_ref::<String>().cloned())
-                .unwrap_or_else(|| "no message".into());
-            Err(format!("the pass panicked: {why}"))
-        });
+    fn keeps(&self) -> &'static str {
+        self.keeps
+    }
+    fn every(&self) -> Duration {
+        self.every
+    }
+    fn pass(&self) -> Result<Vec<String>, String> {
+        Err(format!("{} runs its own passes", self.name))
+    }
+}
+
+/// A pass of `entry` has started: what [`tick`] records first, and what a loop that runs by itself
+/// calls before each pass.
+pub fn begin(entry: &Entry) {
+    let mut s = entry.status();
+    s.runs += 1;
+    s.running = true;
+    s.last_started = Some(now());
+}
+
+/// The pass [`begin`] started has ended with `got`: what [`tick`] records after it, and what a loop
+/// that runs by itself calls after each pass.
+pub fn end(entry: &Entry, got: &Result<Vec<String>, String>) {
     let mut s = entry.status();
     s.running = false;
     s.last_ended = Some(now());
-    match &got {
+    match got {
         Ok(closed) => {
             s.last = Some("ok");
             s.error = None;
@@ -151,6 +187,22 @@ pub fn tick(entry: &Entry) -> Result<Vec<String>, String> {
             s.closed = Vec::new();
         }
     }
+}
+
+/// Run one pass of `entry` and record it. A panic in the pass is caught and recorded as a failure,
+/// so the caller's loop goes on. Returns what the pass returned.
+pub fn tick(entry: &Entry) -> Result<Vec<String>, String> {
+    begin(entry);
+    let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| entry.reconciler.pass()))
+        .unwrap_or_else(|panic| {
+            let why = panic
+                .downcast_ref::<&str>()
+                .map(|s| s.to_string())
+                .or_else(|| panic.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "no message".into());
+            Err(format!("the pass panicked: {why}"))
+        });
+    end(entry, &got);
     got
 }
 
@@ -218,6 +270,71 @@ mod tests {
                 n => Ok(vec![format!("closed gap {n}")]),
             }
         }
+    }
+
+    /// **A loop that runs by itself is listed with its last run and result, and why it runs by
+    /// itself** (SKEIN-1523): registered with [`Registry::outside`], a pass recorded with [`begin`]
+    /// and [`end`] reads in [`Registry::view`] as a reconciler's does, beside its reason.
+    ///
+    /// What would make it fail: the reason not kept (`why` empty), a pass under way not said
+    /// (`running` after [`begin`]), a failure not recorded with its words or its count, a success not
+    /// clearing them, or a second loop of the same name let in.
+    #[test]
+    fn a_loop_that_runs_by_itself_is_listed_with_its_last_run_and_why() {
+        let registry: &'static Registry = Box::leak(Box::default());
+        let entry = registry
+            .outside(
+                "beat",
+                "the owner",
+                Duration::from_secs(5),
+                "it stops the server",
+            )
+            .unwrap();
+        let row = || registry.view().remove(0);
+        assert_eq!(
+            (row().name, row().why, row().last, row().runs),
+            ("beat", Some("it stops the server"), None, 0)
+        );
+        begin(&entry);
+        assert!(row().running, "a pass under way is not said");
+        end(&entry, &Err("the volume did not answer".into()));
+        let failed = row();
+        assert_eq!(
+            (
+                failed.running,
+                failed.last,
+                failed.error.as_deref(),
+                failed.failures,
+                failed.runs
+            ),
+            (
+                false,
+                Some("failed"),
+                Some("the volume did not answer"),
+                1,
+                1
+            )
+        );
+        assert!(failed.last_ended.is_some());
+        begin(&entry);
+        end(&entry, &Ok(vec!["dockerd started again".into()]));
+        let ok = row();
+        assert_eq!(
+            (ok.last, ok.error, ok.failures, ok.runs, ok.closed),
+            (
+                Some("ok"),
+                None,
+                0,
+                2,
+                vec!["dockerd started again".to_string()]
+            )
+        );
+        assert!(
+            registry
+                .outside("beat", "again", Duration::from_secs(1), "twice")
+                .is_err(),
+            "two loops on one row"
+        );
     }
 
     /// **A failing pass is recorded, and the next pass runs** (SKEIN-1516). The loop is started on

@@ -662,10 +662,10 @@ mod tests {
             name: "mini-01-again".into(),
             address: Some(r.shown()),
             paired_at: 1,
-            fingerprint: None,
+            fingerprint: "ab".repeat(32),
             ssh: Some(r.clone()),
         };
-        let dir = home.join("private/machine");
+        let dir = crate::state::home::machine(&home);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             dir.join("peers.json"),

@@ -1,4 +1,4 @@
-// Attaching files to a box's agent at /next (SKEIN-1721): the words and the handover, as leaf
+// Attaching files to a box's agent (SKEIN-1721): the words and the handover, as leaf
 // functions. The uploading and the terminal are src/web/next/box-attach.js.
 
 // Where a slow attach's time actually went, as a clause to hang off what the page says. Empty when

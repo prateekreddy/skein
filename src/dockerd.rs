@@ -274,26 +274,23 @@ pub fn snapshot() -> serde_json::Value {
     }
 }
 
-/// Watch for as long as this process runs. Started once, by `skein-server`.
+/// One look at the daemon, as a pass: what `skein-server`'s watchdog thread runs every [`POLL`]
+/// and records on the reconciler registry beside its reason for running by itself (SKEIN-1523).
+/// Gone and brought back, or back by itself, is a gap closed; gone with the restart failed is a
+/// failure. Gone with no command line ever seen is nothing to keep, as on a fleet with no Docker.
 ///
-/// A stumble is reported and the loop continues: a watchdog that dies of one bad pass is no
+/// A stumble is reported and the next look runs: a watchdog that dies of one bad pass is no
 /// watchdog, which is the same reasoning the daemon's own restart is built on.
-pub fn watch_forever() {
-    if let Ok(mut held) = WATCH.lock() {
-        if held.is_none() {
-            *held = Some(Watch::real());
-        }
-    }
-    loop {
-        match WATCH.lock() {
-            Ok(mut held) => {
-                if let Some(watch) = held.as_mut() {
-                    watch.look();
-                }
-            }
-            Err(_) => eprintln!("skein: the docker watchdog's state is poisoned"),
-        }
-        std::thread::sleep(POLL);
+pub fn look_once() -> Result<Vec<String>, String> {
+    let mut held = WATCH
+        .lock()
+        .map_err(|_| "the docker watchdog's state is poisoned".to_string())?;
+    let watch = held.get_or_insert_with(Watch::real);
+    match watch.look() {
+        Verdict::Alive | Verdict::Unknown => Ok(Vec::new()),
+        Verdict::Restarted => Ok(vec!["dockerd was gone, and was started again".into()]),
+        Verdict::Recovered => Ok(vec!["dockerd was gone, and came back by itself".into()]),
+        Verdict::Failed => Err("dockerd is gone, and starting it again failed".into()),
     }
 }
 

@@ -45,9 +45,8 @@ pub(super) async fn api_create_box(
     // **A box is not a branch** (rebuild 0.3, SKEIN-1584). `name` is the box's key, `<repo>-<short
     // name>`; `repo` says which repo it is made in, so a key the prefix rule would hand to another
     // repo is still made where the person asked; `branch` is optional and empty means the repo's
-    // base. A page from before short names sends only `branch`, and is still served: its key is a
-    // branch slug, its repo the prefix's answer. Admitting records the repo and refuses a key a box
-    // already has — which is what replaces one box per branch.
+    // base. Admitting records the repo and refuses a key a box already has — which is what replaces
+    // one box per branch.
     let branch = body.branch.trim().to_string();
     // Refused before the box is admitted, so a task that cannot be given makes no box.
     if let Err(why) = skein::sandbox::first_task_fits(&body.task) {
@@ -59,8 +58,7 @@ pub(super) async fn api_create_box(
     }
     let admitted = {
         let (name, repo) = (name.clone(), body.repo.clone());
-        tokio::task::spawn_blocking(move || skein::fleet::admit_new_box(&name, repo.as_deref()))
-            .await
+        tokio::task::spawn_blocking(move || skein::fleet::admit_new_box(&name, &repo)).await
     };
     match admitted {
         Ok(Ok(_)) => {}
@@ -192,9 +190,9 @@ fn keep_a_launch_that_never_ran(id: String, name: String) {
 
 #[derive(serde::Deserialize)]
 pub(super) struct CreateBox {
-    /// The repo id the box is made in. Absent only from a page older than short names.
+    /// The repo id the box is made in. Required: empty is refused by `fleet::admit_new_box`.
     #[serde(default)]
-    repo: Option<String>,
+    repo: String,
     /// A branch to start on; absent or empty is the repo's base branch.
     #[serde(default)]
     branch: String,

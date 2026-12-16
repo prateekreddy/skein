@@ -7,8 +7,8 @@
 // into the store themselves, so no write of skein's names it: the stream's producer looks at the
 // mailbox's files every four seconds while a page is open, a `stat` of each and no read
 // (`mailbox::mark`, SKEIN-1523), and this reads them only when that look says something moved.
-// Nothing is sent from here — the current cockpit's send and broadcast are not carried over
-// (docs/designs/cockpit-swap.md, step 1 item 7).
+// Nothing is sent from here: the page has no send or broadcast (docs/designs/cockpit-swap.md, step 1
+// item 7).
 //
 // What each row says is cockpit/src/mailbox.mjs's; this draws it. `sender` is the server's: "you"
 // for what skein delivered, and a box's own claim, said to be unchecked, for the rest.

@@ -171,7 +171,21 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         let started = std::thread::Builder::new()
             .name("fleet-owner".into())
             .spawn(move || loop {
-                if let skein::fence::Beat::Lost(owner) = skein::fence::beat(&home) {
+                // Each beat recorded on the registry, where the loop is listed beside why it runs
+                // by itself (`reconcilers::OUTSIDE`, SKEIN-1523).
+                let mut lost = None;
+                let _ = reconcilers::record("fleet-owner", || match skein::fence::beat(&home) {
+                    skein::fence::Beat::Lost(owner) => {
+                        let said = format!(
+                            "fleet {} on {} took this volume over",
+                            owner.fleet_id, owner.machine
+                        );
+                        lost = Some(owner);
+                        Err(said)
+                    }
+                    _ => Ok(Vec::new()),
+                });
+                if let Some(owner) = lost {
                     skein::fence::hold_log();
                     eprintln!(
                         "skein-server: fleet {} on {} took this volume over, so this server stops \
@@ -188,9 +202,6 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
                 }
                 std::thread::sleep(skein::fence::BEAT_EVERY);
             });
-        if started.is_ok() {
-            reconcilers::started("fleet owner");
-        }
         if let Err(e) = started {
             eprintln!(
                 "skein-server: the ownership check could not be started ({e}); if another machine \
@@ -279,15 +290,19 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
     //
     // Its own OS thread rather than a tokio task, because a pass BLOCKS for the grace period — up
     // to five minutes once the backoff has opened — and that is a worker the async runtime would
-    // rather have back. The loop owns its own sleeping.
+    // rather have back. The loop owns its own sleeping, and records each look on the registry
+    // (`reconcilers::OUTSIDE`, SKEIN-1523).
     std::thread::Builder::new()
         .name("docker-watchdog".into())
-        .spawn(skein::dockerd::watch_forever)
-        .map(|_| reconcilers::started("docker"))
+        .spawn(|| loop {
+            let _ = reconcilers::record("docker", skein::dockerd::look_once);
+            std::thread::sleep(skein::dockerd::POLL);
+        })
+        .map(|_| ())
         .unwrap_or_else(|e| eprintln!("{}", watchdog_not_started(&e)));
     // The loops on `skein::reconcile`'s registry, each listed by `/api/reconcilers` with its last
-    // run and result (SKEIN-1516): every unattended loop but the six `reconcilers::OUTSIDE`
-    // names, which are started here, each saying so to `reconcilers::started`.
+    // run and result (SKEIN-1516). The three `reconcilers::OUTSIDE` names run on clocks of their
+    // own, started here, and record each pass on it too (SKEIN-1523).
     start_reconcilers();
     // **The warden, said at boot.** Optional (SKEIN-1184, `docs/decisions/warden-audits-and-observes.md`):
     // without one skein shows the person the command instead, so this is one line saying which
@@ -295,27 +310,27 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
     if skein::warden_client::sighting().is_none() {
         eprintln!("skein: {}", skein::health::warden_report().detail);
     }
-    // Each box's inbox, given back any answer skein's records hold and it lacks (SKEIN-1517).
-    tokio::spawn(skein::inbox::watch_inboxes());
-    reconcilers::started("inboxes");
-    // Each box's outbox, copied as it is filed, and each new request answered `received` or
-    // `refused` (SKEIN-1517).
-    tokio::spawn(skein::inbox::watch_outboxes());
-    reconcilers::started("outboxes");
     // The fleet's heavy-work queue (SKEIN-1388): every 2 s. Not a reconciler: its look is timed
     // while it runs (`jobs::pulse::timed`), so a sandbox that stops answering is said mid-pass.
     tokio::spawn(skein::jobs::watch_jobs(
         skein::remotejob::dispatcher(),
         // The cockpit asks the jobs list again when the queue moved, rather than every 30 s.
         || skein::stream::stale("/api/fleet/jobs"),
+        // Each tick recorded on the registry, beside why it runs by itself (SKEIN-1523).
+        || {
+            if let Some(entry) = reconcilers::outside("heavy-jobs") {
+                skein::reconcile::begin(&entry);
+            }
+        },
+        |ran| {
+            if let Some(entry) = reconcilers::outside("heavy-jobs") {
+                skein::reconcile::end(&entry, &ran.map(|()| Vec::new()));
+            }
+        },
     ));
-    reconcilers::started("heavy jobs");
     // The machine port, when `$SKEIN_MACHINE_ADDR` asks for one (SKEIN-1740): pairing with another
     // machine, on a listener of its own that serves none of the cockpit's routes.
     start_machine_port(skein::config::skein_home());
-    // Each paired machine's status, every ten seconds (SKEIN-1741), with or without a machine port
-    // of this machine's own: a machine that only joined still looks at the ones it joined.
-    start_machine_look(skein::config::skein_home());
     // Bind is loopback-only by default; $SKEIN_ADDR overrides it — e.g. `SKEIN_ADDR=0.0.0.0:7878`
     // to listen on every interface (reachable at the box's tailnet IP/hostname), or a specific host
     // like `SKEIN_ADDR=<tailnet-ip>:7878`. The terminal's origin guard already trusts `*.ts.net` and
@@ -437,7 +452,6 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         .route("/api/fleet/versions", get(api_versions))
         // Every unattended loop on the reconciler registry, with its last run and result.
         .route("/api/reconcilers", get(api_reconcilers))
-        .route("/api/reconcilers/outside", get(api_reconcilers_outside))
         .route("/api/fleet/versions/rollout", post(api_versions_rollout))
         .route("/api/fleet/versions/clean", post(api_versions_clean))
         // A box's questions for its owner (SKEIN-1061); each is answered by its ref, as every row

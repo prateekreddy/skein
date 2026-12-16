@@ -452,9 +452,11 @@ await page.evaluate(() => loadQueue());
 // terminal-only row for the same ask kept beside the prompt's, or the identity question drawn as
 // a failed check in red under its wire name.
 await check("a permission prompt is one item, and the identity question reads as a question", async () => {
-  if (!(await until(async () => (await rows()).length === 3))) throw new Error(`rows: ${JSON.stringify(await rows())}`);
-  const tags = await page.locator("#inboxlist .qrow .tag").allInnerTexts();
-  if (JSON.stringify(tags.map(t => t.toLowerCase())) !== JSON.stringify(["permission", "permission", "choose an identity"])) throw new Error(`tags: ${JSON.stringify(tags)}`);
+  const tags = async () => (await page.locator("#inboxlist .qrow .tag").allInnerTexts()).map(t => t.toLowerCase());
+  const want = ["permission", "permission", "choose an identity"];
+  if (!(await until(async () => JSON.stringify(await tags()) === JSON.stringify(want)))) {
+    throw new Error(`tags: got ${JSON.stringify(await tags())}, want ${JSON.stringify(want)}; rows: ${JSON.stringify(await rows())}`);
+  }
   const q = page.locator("#inboxlist .qrow").nth(2);
   if (await q.locator(".tag.bad").count()) throw new Error("the identity question is drawn as a fault");
   if (await q.locator(".from").innerText() !== "GitHub identity") throw new Error(`it is from ${JSON.stringify(await q.locator(".from").innerText())}`);
@@ -782,9 +784,10 @@ const headline = async () => [await page.locator("#inboxsub").innerText(), await
 // from health (which says nothing of it here), the moment printed as the server wrote it, the
 // rail or the headline not counting it, or no answer to press.
 await check("a dead fleet login is an Inbox item that says when and how, and offers its login", async () => {
-  if (!(await until(async () => (await rows()).length === 1))) throw new Error(`rows: ${JSON.stringify(await rows())}`);
-  const [text] = await rows();
-  if (!/^The fleet's claude login expired \d{4}-\d\d-\d\d \d\d:\d\d\.$/.test(text)) throw new Error(`row: ${text}`);
+  const expired = /^The fleet's claude login expired \d{4}-\d\d-\d\d \d\d:\d\d\.$/;
+  if (!(await until(async () => { const r = await rows(); return r.length === 1 && expired.test(r[0]); }))) {
+    throw new Error(`rows: got ${JSON.stringify(await rows())}, want the one login row, matching ${expired}`);
+  }
   const tag = await page.locator("#inboxlist .qrow .tag").innerText();
   if (tag.toLowerCase() !== "sign in") throw new Error(`tag: ${tag}`);
   if ((await page.locator("#inboxcount").innerText()) !== "1") throw new Error(`count: ${await page.locator("#inboxcount").innerText()}`);
@@ -853,7 +856,8 @@ await check("a box at the sign-in screen offers the login only while the fleet h
     headline: "alpha-main has no Claude login, so Claude Code will ask to sign in before starting",
     fix: "Restart, on alpha-main's page or on this row of the Inbox — the fleet holds a working login, and a start hands it to the box" }];
   await page.evaluate(() => loadQueue());
-  if (!(await until(async () => (await rows()).length === 1))) throw new Error(`rows: ${JSON.stringify(await rows())}`);
+  const atSignIn = async () => { const r = await rows(); return r.length === 1 && r[0].startsWith("alpha-main has no Claude login"); };
+  if (!(await until(atSignIn))) throw new Error(`rows: got ${JSON.stringify(await rows())}, want the one row of alpha-main at the sign-in screen`);
   await page.locator("#inboxlist .qrow").first().click();
   if ((await detail.locator(".opt").count()) !== 0) throw new Error("a login is offered while the fleet holds one");
   signIn.live = false;

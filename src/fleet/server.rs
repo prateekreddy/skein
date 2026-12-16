@@ -10,8 +10,7 @@ pub(super) const SERVER_LOG_MAX: u64 = 10 << 20;
 /// read after the fact (SKEIN-1286). Until this, that output went only to a detached tmux pane,
 /// whose scrollback is all there was.
 pub fn server_log_path() -> String {
-    skein_home()
-        .join("server.log")
+    crate::state::home::server_log(&skein_home())
         .to_string_lossy()
         .into_owned()
 }
@@ -496,7 +495,7 @@ mod tests {
     #[test]
     fn the_servers_output_is_kept_in_a_log_that_is_moved_aside_when_full() {
         let dir = crate::testutil::tempdir();
-        let log = dir.join("server.log");
+        let log = crate::state::home::server_log(&dir);
         let run = |command: &str| {
             let out = std::process::Command::new("sh")
                 .args([
@@ -659,7 +658,7 @@ mod tests {
                 st = sh_quote(&dir.join("stamp").to_string_lossy()),
                 h = sh_quote(&dir.to_string_lossy()),
                 hold = sh_quote(&dir.join("held").to_string_lossy()),
-                log = sh_quote(&dir.join("server.log").to_string_lossy()),
+                log = sh_quote(&crate::state::home::server_log(&dir).to_string_lossy()),
             );
             std::process::Command::new("timeout")
                 .args(["5", "bash", "-c", &pane])
@@ -800,7 +799,7 @@ mod tests {
                     st = sh_quote(&dir.join("stamp").to_string_lossy()),
                     h = sh_quote(&dir.to_string_lossy()),
                     hold = sh_quote(&dir.join("held").to_string_lossy()),
-                    log = sh_quote(&dir.join("server.log").to_string_lossy()),
+                    log = sh_quote(&crate::state::home::server_log(&dir).to_string_lossy()),
                 ),
             ])
             .env(
