@@ -303,10 +303,10 @@ fn a_planted_nsenter_is_not_what_a_crossing_runs() {
 /// The three statements the launcher decides PATH with, lifted out of the script.
 ///
 /// Read rather than copied: a copy keeps passing against the version the test was written from.
-/// Each is taken by the prefix of its assignment at column 0 — `export PATH=` (the fixed, root-owned six every fleet-scope command resolves against),
-/// `box_path=` (the box's own, which is the subject of these two tests) and `tmux_bin=` (resolved
-/// against the first of those, by absolute path, so no box can choose the binary whose pid skein
-/// then addresses it by).
+/// Each is taken by the prefix of its assignment at column 0 — `export PATH=` (the fixed,
+/// root-owned six every fleet-scope command resolves against), `box_path=` (the box's own, which
+/// is the subject of these two tests) and `tmux_bin=` (resolved against the first of those, by
+/// absolute path, so no box can choose the binary whose pid skein then addresses it by).
 ///
 /// **Exactly one of each, and `box_path=` after `export PATH=`**, because `box_path` is written as
 /// `…:$PATH` — it derives its tail from the line above it rather than repeating the six, so the
