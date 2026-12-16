@@ -229,11 +229,9 @@ pub(super) struct AddRepoReq {
 /// Register a repo: clone its remote, provision its store + kit, record it. A path is a 400, from
 /// `add_repo`. `git clone` can take a while, so run the blocking work off the async runtime.
 ///
-/// **`store` is refused** (SKEIN-535). It was once an arbitrary host path that `add_repo` used as
-/// one — `ensure_store` (`src/kit.rs`) scaffolds a whole `.claude` tree wherever it points — and
-/// over HTTP `{"store":"/tmp/outside/evilstore"}` wrote that tree anywhere on the host, reproduced
-/// against a running server on 2026-09-05. The CLI's `--store` went too (SKEIN-1607), so
-/// `add_repo` takes no store at all now and a repo's store is always skein's own.
+/// **`store` is refused** (SKEIN-535, SKEIN-1607): a repo's store is always skein's own, and
+/// `add_repo` takes none. Taken as a path, `{"store":"/tmp/outside/evilstore"}` over HTTP would
+/// have a whole `.claude` tree scaffolded wherever it points.
 ///
 /// **Refused rather than ignored.** Silently substituting skein's managed store for the one the
 /// caller named would be the server telling a caller its instruction was obeyed when it was not.
@@ -286,14 +284,12 @@ pub(super) async fn api_add_repo(Json(mut r): Json<AddRepoReq>) -> Response {
     .await;
     match res {
         Ok(Ok(repo)) => {
-            // Warn up-front if the push path is shaky (no origin, or an SSH origin kept from before).
-            let warning = skein::repos::remote_warning(&repo);
             // The repository this maps to, answered once the repo is registered rather than left to
             // the browser to parse out of what was typed — the host and the page agreeing on one
             // slug is what lets a write token offered in the dialog be stored against the right repo.
             let slug = skein::gitgate::repo_slug(&repo).unwrap_or_default();
             Json(serde_json::json!({
-                "repo": repo, "warning": warning, "slug": slug, "token_note": token_note,
+                "repo": repo, "slug": slug, "token_note": token_note,
             }))
             .into_response()
         }

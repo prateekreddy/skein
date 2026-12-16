@@ -4,11 +4,8 @@ use super::*;
 
 /// What is true of this machine right now.
 ///
-/// **Where skein is running used to ride here too** (SKEIN-467), beside the report rather than on
-/// `/api/settings`, because it was not a setting: it was declared in the environment, nothing could
-/// write it, and `/api/settings` is a document the page reads back and POSTs. There is one
-/// deployment now (SKEIN-576) and nothing to report — see the note at the merge site below, which
-/// also says what a person stops being told.
+/// There is one deployment (SKEIN-576), so where skein runs is not reported (the note at the merge
+/// site below).
 ///
 /// Boxes cannot see this either way — the route is behind the same token as the rest.
 pub(super) async fn api_health() -> Json<serde_json::Value> {
@@ -31,9 +28,8 @@ pub(super) async fn api_health() -> Json<serde_json::Value> {
 ///
 /// The health task falling over says nothing about whether sbx is installed or whether scoping is
 /// configured — a red line for each would blame seven subsystems for one panic somewhere else
-/// entirely, which is what this used to do with `ok: false`. `ok: false` on the report itself
-/// stays, so the cockpit still says something is wrong; it is now the report that is broken rather
-/// than everything it was asked about.
+/// entirely. `ok: false` on the report itself says something is wrong: the report is broken, not
+/// everything it was asked about.
 ///
 /// **Each row says where the panic is and that nothing needs doing to clear it** (SKEIN-752). The
 /// panic hook prints to the server's stderr, which `skein_logged` keeps in the server's log, and
@@ -177,25 +173,21 @@ impl skein::reconcile::Reconciler for Usage {
 ///
 /// # The first request on a host with no cache blocks, and that is a choice
 ///
-/// There is no reading to serve before the first scan, so the 5.2 s has to happen somewhere. The
-/// alternative was to answer "nothing read yet" at once and scan in the background. It was rejected
-/// because of what the page then does with that answer: `loadUsage` in `src/web/index.html` fetches
-/// **once** when the pane is first opened and never polls, so a person opening Settings → Usage for
-/// the first time would be told there is no reading, and left looking at it — the background scan
-/// would finish into a page with no way to hear about it, and the only way forward would be to
-/// press Refresh, which on a scan already in flight either queues behind it or starts a second one.
+/// There is no reading to serve before the first scan, so the 5.2 s has to happen somewhere.
+/// Answering "nothing read yet" at once and scanning in the background would not do: the page asks
+/// when it is opened (`loadCost` in `src/web/next/cost.js`) and does not poll, so a person opening
+/// it for the first time would be told there is no reading and left looking at it, the background
+/// scan finishing into a page with no way to hear about it.
 ///
-/// Blocking instead costs that person one wait, once per host, and the pane says what it is doing
-/// while it waits: `usageHtml` renders "not read yet" with **no figure** — never a zero — and the
-/// page disables the Refresh button and relabels it "reading…" for exactly as long as this request
-/// is outstanding. Every load after it is the 20 kB read.
+/// Blocking instead costs that person one wait, once per host, and the page says it is reading
+/// for as long as this request is outstanding. Every load after it is the 20 kB read.
 ///
 /// # A scan that fails still answers with the reading there is
 ///
 /// `report` returns `Err` when a scan could not be completed or its cache could not be written. If
 /// a previous reading is stored, that is served instead of a 500, and [`skein::usage::cached`]
-/// stamps it `fresh: false` — which the panel renders as "read 3 hours ago — and skein has marked
-/// it out of date". An old reading that says how old it is beats an empty pane, and this is the
+/// stamps it `fresh: false` — which the page renders (`usageRead`) as "read 3 hours ago — and
+/// skein has marked it out of date". An old reading that says how old it is beats an empty pane, and this is the
 /// field that says so. Only a failure with nothing stored behind it is a 500, which the page shows
 /// as "skein could not read the fleet's usage".
 ///
@@ -232,11 +224,10 @@ pub(super) async fn api_usage(Query(q): Query<HashMap<String, String>>) -> Respo
     // **`refresh` directly rather than `report(Duration::ZERO)`**, which since SKEIN-847 would do
     // the same thing: the window is strict, so one of zero admits nothing and zero rescans. It
     // stays `refresh` because that is what this branch means — a reading of the fleet, not a stored
-    // one no older than no time at all. The distinction was load-bearing when this route was
-    // written: `age_secs <= max_age` served a reading taken inside the same whole second back to a
-    // caller who had asked for a fresh one, so the second press of Refresh did nothing on exactly
-    // the occasion it was doubted. `no_window_admits_a_reading_as_old_as_itself` holds the boundary
-    // now, and `tests/ui/next-cost.mjs` watches the press after the press from outside the
+    // one no older than no time at all. A window that admitted its own age would serve a reading
+    // taken inside the same whole second to a caller who asked for a fresh one, and the second
+    // press of Refresh would do nothing; `no_window_admits_a_reading_as_old_as_itself` holds the
+    // boundary, and `tests/ui/next-cost.mjs` watches the press after the press from outside the
     // process.
     let taken = if asked {
         tokio::task::spawn_blocking(|| told(skein::usage::refresh())).await
@@ -270,9 +261,9 @@ mod tests {
     use super::*;
 
     /// **A health task that panicked says where the panic is and that it clears itself**
-    /// (SKEIN-752). It used to be "the health check itself failed" on every row and nothing else.
+    /// (SKEIN-752), not only "the health check itself failed".
     ///
-    /// What would make it fail: any row going back to the bare sentence, the log's path dropped or
+    /// What would make it fail: any row saying only the bare sentence, the log's path dropped or
     /// taken from somewhere other than `server_log_path`, or a row made a fault.
     #[test]
     fn a_crashed_health_task_names_the_log_and_that_nothing_needs_restarting() {

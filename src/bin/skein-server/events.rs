@@ -11,8 +11,7 @@ static EVENT_LIMIT: std::sync::LazyLock<std::sync::Arc<tokio::sync::Semaphore>> 
 /// Live fleet stream: an opening snapshot, then only what moved.
 ///
 /// One producer feeds every client — see `start_producing` — and the transitions come from
-/// `skein::stream`. The roadmap note that used to sit here ("replace polling with a subscription")
-/// is done, and left as a stale comment it would describe the shape this no longer has.
+/// `skein::stream`.
 pub(super) async fn api_events() -> Response {
     // Post-accept and post-auth, like the PTY cap beside it. **Not the whole story**: the auth gate
     // runs after accept, so a cap here bounds authenticated clients and leaves connection exhaustion
@@ -73,10 +72,9 @@ fn sse(tick: &skein::stream::Tick) -> Result<Event, Infallible> {
 
 /// The one producer. Started by the first client, stopped when the last one leaves.
 ///
-/// **Every client used to run this itself** — five tabs were five fleet snapshots a tick, each
-/// shelling out. A gate cannot fix that: the work was per client by construction. And stopping when
-/// nobody is listening is a property the old shape could not have at all, because there was nobody
-/// to notice.
+/// **One for every client**: run per client, five tabs would be five fleet snapshots a tick, and a
+/// gate cannot fix work that is per client by construction. And one producer can notice when
+/// nobody is listening, and stop.
 fn start_producing() {
     static GAUGING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     static RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);

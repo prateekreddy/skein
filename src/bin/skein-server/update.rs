@@ -16,9 +16,9 @@ pub(super) async fn api_update() -> Json<serde_json::Value> {
         // check that refused without a login would be a check nobody on a fresh fleet ever gets.
         //
         // **The credential for skein's own repository**, by the one resolver every repository-scoped
-        // call uses (SKEIN-953). This check is where that bug was seen: the host token was the
-        // first repository token in the file, scoped to some other repository, so GitHub answered
-        // 401 while the token that covers skein's repository sat one line further down. A read, so
+        // call uses (SKEIN-953): the first repository token in the file may be scoped to some other
+        // repository, and GitHub would answer 401 while the one that covers skein's sits one line
+        // further down. A read, so
         // the read token may answer it. Where the token came from travels with the answer, because
         // the sentence for a refused one names where to replace it, and that differs by source.
         let (source, token) = match skein::update::slug_of(&skein::fleet::skein_source_url()) {

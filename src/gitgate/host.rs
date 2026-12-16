@@ -199,7 +199,7 @@ pub fn credential_lives(now: chrono::DateTime<chrono::Utc>) -> Vec<CredentialLif
             });
         }
     }
-    // The stored per-repo tokens — `~/.skein/private/github-pats/<id>`, described by `github-pats.json`.
+    // The stored per-repo tokens — `~/.skein/private/github-pats/<id>`, described by `identities.json`.
     // Reached through `credential_for` because that is the accessor `gitgate` publishes and the
     // same one that decides which token a box is handed; deduplicated by the id it answers with, so
     // one token filed against two repositories is one row rather than two.

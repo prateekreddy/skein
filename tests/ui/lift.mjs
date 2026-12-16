@@ -2,8 +2,9 @@
 // pure logic can be tested in plain node — which works inside a box, where `smoke.mjs` cannot run at
 // all (it needs chromium's system libraries and a box has no working sudo to install them).
 //
-// Shared by the node suites that lift (`tabs.mjs`, `loginban.mjs` and others). It lives here rather than being copied into each because it
-// is a brace matcher, and two copies of a subtle brace matcher is one that quietly drifts.
+// Shared by the suites that lift (`attach.mjs`, `stream.mjs`). It lives here rather than being
+// copied into each because it is a brace matcher, and two copies of a subtle brace matcher is one
+// that quietly drifts.
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { createServer } from "node:net";
@@ -465,101 +466,6 @@ export function openDoor(port = 0) {
       });
     });
   });
-}
-
-// **`draftRules()` is gone, and nothing replaced it.**
-//
-// It lifted a CLUSTER — `revDraftHeld`, `revDraftPosted`, `revDraftEchoes`, `revSentSince`,
-// `revDraftAtHead`, `revDraftIsOlder`, `revDraftedPostedOf`, `revDraftVintageHtml` — because half
-// the suites drew a row that pulled the whole lot in transitively, and "listing them by hand in
-// each suite is how five of them broke at once the first time a function was added".
-//
-// Every one of them is gone, and so is the one that outlived them by an hour (`revViewerOf`, whose
-// last caller went with the cluster). skein no longer keeps a drafted review for a reader to vet
-// and post — the session posts its own to GitHub — so nothing on this page draws one.
-
-// The page's DOM, stubbed down to what a banner touches — shared by `loginban.mjs` and
-// `healthban.mjs`, which drive the SAME lifted function (`loadHealth`) and disagree only about
-// which of the two rows it draws they then read back out.
-//
-// The registry is the whole contract, and it is why this is worth having once rather than twice:
-// `document.body.prepend` files an element under its own id and `element.remove()` takes it away
-// again, so "the row is up" and "the row is gone" are BOTH observable. The second is the half that
-// matters here — `loadHealth`'s `banner?.remove()` had never been reached by anything (SKEIN-1009)
-// — and a stub that only recorded creations could not tell a banner that went away from one that
-// was never drawn. A second spelling of that registry is a second thing to drift, which is the
-// argument `grab` and `esc` above are already made from.
-//
-// Two things the copy in `loginban.mjs` did not carry, because that suite had no use for them and
-// this one does. `tag` remembers what `createElement` was asked for: `#healthban` is a `<button>`
-// on purpose — it is the thing a reader clicks to get to the diagnostics pane — and an element
-// filed under its id looks identical whatever tag it was made from. `where` records `prepend`
-// against `append` for the same reason: the page's comment on that row claims a POSITION, "a row
-// above the app, never a pill over it", because floating it covered the dock's tab bar and blocked
-// exactly the work the warning was interrupting. Neither claim is checkable from the registry
-// alone.
-//
-// And since SKEIN-1244 a row has PARTS — what it says, and the ✕ that hides it — so an element keeps
-// the children it is given and finds one by class (`.name` and nothing richer, which is all the
-// page asks of it). `className` and `classList` are one set of classes, as they are in a browser,
-// because the page writes the first and reads the second.
-export function stubDom(ids = []) {
-  const reg = new Map();
-  const where = [];
-  const make = (id, tag = "") => {
-    const classes = new Set();
-    const children = [];
-    const e = {
-      id, tag, innerHTML: "", textContent: "", title: "", onclick: null, type: "", children,
-      dataset: {}, attrs: {},
-      get className() { return [...classes].join(" "); },
-      set className(v) { classes.clear(); for (const c of String(v).split(/\s+/).filter(Boolean)) classes.add(c); },
-      classList: {
-        add: c => classes.add(c), remove: c => classes.delete(c),
-        contains: c => classes.has(c), toggle: (c, on) => (on ? classes.add(c) : classes.delete(c)),
-      },
-      setAttribute: (k, v) => { e.attrs[k] = String(v); },
-      append: (...kids) => { children.push(...kids); },
-      querySelector: sel => {
-        const want = sel.replace(/^\./, "");
-        for (const k of children) {
-          if (k.classList?.contains(want)) return k;
-          const deeper = k.querySelector?.(sel);
-          if (deeper) return deeper;
-        }
-        return null;
-      },
-    };
-    // `e.id` is read when remove() is CALLED, not now: the page makes an element with no id and
-    // names it on the next statement, so binding the id here would file it under "" and never
-    // find it again.
-    e.remove = () => reg.delete(e.id);
-    return e;
-  };
-  for (const id of ids) reg.set(id, make(id));
-  const file = (how, e) => { where.push([how, e.id]); if (e.id) reg.set(e.id, e); };
-  const document = {
-    getElementById: id => reg.get(id) || null,
-    createElement: tag => make("", tag),
-    body: { prepend: e => file("prepend", e), append: e => file("append", e) },
-  };
-  return { reg, document, where };
-}
-
-// The page's half of hiding a row (SKEIN-1244), for a world that draws one: the rule itself, from
-// the module the bundle is built from (`pure`, below), and the page functions that store and apply
-// it, lifted.
-//
-// `storage` is what the world's `localStorage` is: a working one by default, a `"throws"` one whose
-// every call throws — a browser that refuses storage — or `false` to leave the name to the world.
-export function dismissing({ storage = "memory" } = {}) {
-  const store = storage === "throws"
-    ? `const localStorage = { getItem() { throw new Error("storage refused"); }, setItem() { throw new Error("storage refused"); }, removeItem() { throw new Error("storage refused"); } };`
-    : storage
-      ? `const localStorage = (() => { const m = new Map(); return { getItem: k => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)), removeItem: k => m.delete(k) }; })();`
-      : "";
-  return [pure("dismiss"), store, grab("BAN_SHOWN"), grab("BAN_HIDDEN"), grab("banDismissal"), grab("banDismissable"),
-    grab("banForget"), grab("banDismiss"), "function banMenuClose() {}"].join("\n");
 }
 
 // **A suite that stubs `/api/boxes`, `/api/queue` or the gauges' routes stubs the event stream too**

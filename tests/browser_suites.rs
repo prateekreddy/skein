@@ -77,7 +77,7 @@ use std::time::{Duration, Instant};
 
 /// Needs only node. `lift.mjs` is absent on purpose — it is the shared helper the others import,
 /// not a suite, and running it asserts nothing.
-const NODE_SUITES: [&str; 12] = [
+const NODE_SUITES: [&str; 10] = [
     "attach",
     // Where `serverBinary()` builds when a suite is run by hand: in a linked worktree, the main
     // checkout's shared `.target` as `tools/gates.sh --build-env` says, never `<worktree>/target`
@@ -96,7 +96,6 @@ const NODE_SUITES: [&str; 12] = [
     // The leak check reading `/proc`, which needs no page either — and which starts a process that
     // looks exactly like a leaked one for as long as it takes to ask about it (SKEIN-687).
     "leakcheck",
-    "loginban",
     // The same hand-driven terminal socket as `closecode`, for the opposite half of the same loop:
     // a client that reads everything and writes more input than the child is consuming, proving the
     // pane keeps saying what its command says (SKEIN-750).
@@ -107,11 +106,10 @@ const NODE_SUITES: [&str; 12] = [
     "stalebin",
     "stream",
     "substrate",
-    "tabs",
 ];
 
 /// Needs Playwright's chromium as well.
-const BROWSER_SUITES: [&str; 34] = [
+const BROWSER_SUITES: [&str; 36] = [
     // Adding a private repository from /next's add dialog with the token an identity holds, reused
     // by id after GitHub's push check and cloned through it from a private host; the identities
     // page asking GitHub before it stores a token; and no response, page or log carrying a token
@@ -139,6 +137,10 @@ const BROWSER_SUITES: [&str; 34] = [
     // of the real queue and a running one killed, each wrapper saying the owner stopped it
     // (SKEIN-1422). Here because the claim is a click and what the agent's wrapper then says.
     "jobs",
+    // The login terminal an Inbox login item opens: one socket onto the login route per press, the
+    // server's frames written to it, the close that ends it telling the page once with the server's
+    // last sentence, and Close ending it when the socket never says so (SKEIN-212, SKEIN-1725).
+    "loginban",
     // The new cockpit at /next: the rail with the fixture's boxes under their repos, quiet repos
     // and the stopped box folded, a box opened in a tab with a terminal that works both ways over
     // the real terminal route, the tab keys from inside it, the palette, and a reload that keeps
@@ -261,6 +263,10 @@ const BROWSER_SUITES: [&str; 34] = [
     // new queue rather than the one it was answered first, and a read overtaken every time is left
     // out (SKEIN-1973). Against a page served by `page.route`, with no server.
     "streamfresh",
+    // The tab strip across reloads: kept in order, reopened on the box you were on, kept whole
+    // while the fleet lists no box, nothing taken from storage that is not a tab or a place, and a
+    // page when storage is refused.
+    "tabs",
     // Shift+Enter in a box's terminal at /next: a newline for the Agent tab, Enter still
     // submitting, and the Shell tab unchanged (SKEIN-1765) — read off the socket for a real
     // keypress, because xterm asks a key handler about keypress as well as keydown (SKEIN-1243).

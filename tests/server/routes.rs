@@ -8,8 +8,8 @@ use super::*;
 fn server_serves_ui_vendor_and_guards_routes() {
     // A placement, because that is what makes a box a box. `fleet_sandbox` defaults to
     // `skein-fleet`, so this host is in the fleet model — where the placement records are the
-    // register and a registry entry alone is a box skein never placed. The board stopped asking
-    // `sbx ls` on every tick, and this is the other side of that: it no longer needs to.
+    // register and a registry entry alone is a box skein never placed. The board does not ask
+    // `sbx ls`.
     let home = token_home("routes");
     let places = home.to_path_buf().join("places");
     std::fs::create_dir_all(&places).unwrap();
@@ -182,8 +182,7 @@ fn server_serves_ui_vendor_and_guards_routes() {
     assert!(body.contains("thing-a"));
 
     // ---- one producer, and the stream opens with a snapshot ----
-    // Every client used to build its own interval and run the whole fleet snapshot itself; five
-    // tabs were five snapshots a tick. The wire proof is the opening event: a client is *given* the
+    // One producer for every client, not a snapshot per tab. The wire proof is the opening event: a client is *given* the
     // picture rather than computing one, which is only possible when a producer already holds it.
     let (st, body) = http_get_for(&addr, "/api/events", Duration::from_secs(6));
     assert_eq!(st, 200);
@@ -498,50 +497,18 @@ fn saving_settings_leaves_untouched_fields_alone() {
     assert_eq!(saved["box_disk_max"], "9g", "and so must every other one");
 }
 
-/// The repo list must name the GitHub repository the host will mint a token for — including for a
-/// repo whose `source` is not a URL, where the answer is on the MIRROR and the browser has no way
-/// to look. Parsing `source` in the page instead left such a repo reading "not a GitHub remote"
-/// while its boxes needed a token to push at all.
-///
-/// `source` is a URL for every repo registered now, but a `repos.json` written before that still
-/// carries a path — seen live on 2026-08-30, where a repo's `source` was a dead local path while
-/// its mirror fetched from GitHub perfectly well. The mirror is the answer in that case.
+/// The repo list must name the GitHub repository the host will mint a token for, answered by the
+/// host from the repo's `source` rather than left to the page to parse; a repo whose `source` names
+/// no GitHub repository has none, and no token field to offer.
 #[test]
 fn the_repo_list_names_the_repository_the_host_will_mint_for() {
     let dir = doorway_stopped(Scratch::temp("skein-repos-it"));
     std::fs::create_dir_all(dir.join("private")).unwrap();
     std::fs::write(dir.join("private/api-token"), API_TOKEN).unwrap();
 
-    // `source` is a path, and only the MIRROR knows it is a GitHub repo.
-    let adopted = dir.join("code/adopted");
     let plain = dir.join("code/plain");
-    for (id, origin) in [
-        ("adopted", "git@github.com:acme/adopted.git"),
-        ("plain", ""),
-    ] {
-        let mirror = dir.join("repos").join(id).join("mirror");
-        std::fs::create_dir_all(&mirror).unwrap();
-        let git = |args: &[&str]| {
-            Command::new("git")
-                .args(args)
-                .current_dir(&mirror)
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .unwrap()
-        };
-        git(&["init", "-q", "--bare"]);
-        if !origin.is_empty() {
-            git(&["remote", "add", "origin", origin]);
-        }
-    }
-    // **Each repo names a store of its own, under this test's scratch.** All three carried
-    // `"store": ""` until SKEIN-551: the server scaffolds every store `registry::all_stores`
-    // yields, an empty one resolved against the server's own working directory — which is this
-    // crate's root, since nothing below sets `current_dir` — and this single test put
-    // `settings.json`, `skein/` and fourteen empty directories at the checkout root on every run.
-    // `kit::ensure_store` refuses a path like that now, so the fixture is no longer load-bearing
-    // for the defect; it is realistic instead, which is what a repo record looks like in the field.
+    // **Each repo names a store of its own, under this test's scratch** (SKEIN-551): the server
+    // scaffolds every store `registry::all_stores` yields, and a record is realistic with one.
     let store_of = |id: &str| {
         dir.join("repos")
             .join(id)
@@ -552,7 +519,6 @@ fn the_repo_list_names_the_repository_the_host_will_mint_for() {
     std::fs::write(
         dir.join("repos.json"),
         serde_json::json!([
-            { "id": "adopted", "source": adopted.to_string_lossy(), "store": store_of("adopted") },
             { "id": "plain", "source": plain.to_string_lossy(), "store": store_of("plain") },
             { "id": "cloned", "source": "https://github.com/acme/cloned.git", "store": store_of("cloned") },
         ])
@@ -585,11 +551,6 @@ fn the_repo_list_names_the_repository_the_host_will_mint_for() {
             .to_string()
     };
     assert_eq!(
-        slug_of("adopted"),
-        "acme/adopted",
-        "the mirror's origin is what names it"
-    );
-    assert_eq!(
         slug_of("cloned"),
         "acme/cloned",
         "and a URL-added repo is named by the URL"
@@ -597,7 +558,7 @@ fn the_repo_list_names_the_repository_the_host_will_mint_for() {
     assert_eq!(
         slug_of("plain"),
         "",
-        "a repo with no remote anywhere has nothing to name — and no token field to offer"
+        "a repo with no GitHub source has nothing to name — and no token field to offer"
     );
 }
 
@@ -805,9 +766,8 @@ fn the_uncovered_switch_grants_and_revokes_and_a_box_cannot_reach_it() {
 /// **Forgetting a write token answers once the boxes' copies are taken back, and says what could
 /// not be** (SKEIN-1278).
 ///
-/// The route used to answer 204 at once and run the withdrawal behind the reply, throwing away
-/// everything it said — so "Forget" read as done while a box could still hold the token, and
-/// nobody was told. Here one box's token directory is a symbolic link, which `refresh_tokens`
+/// Run behind the reply, the withdrawal would throw away everything it said, and "Forget" would read
+/// as done while a box could still hold the token. Here one box's token directory is a symbolic link, which `refresh_tokens`
 /// refuses to write through or empty and says so; that sentence has to be in the reply, under the
 /// box's name.
 ///
@@ -1688,12 +1648,12 @@ fn the_roll_back_route_refuses_a_server_no_doorway_started_and_moves_nothing() {
 /// SKEIN-1523): `/api/reconcilers` names every loop the server runs on its registry, each with what
 /// it keeps and its period, and `logins` and `fleet-disk`, a loop moved onto it later, whose first
 /// passes run at start, each come to show a pass that ended, `ok` or `failed` with its reason. The
-/// three loops on clocks of their own are listed too, each with why, and the docker watchdog's,
-/// whose first look is at start, with a pass that ended.
+/// three loops on clocks of their own are listed too, each with why, and each — its first pass at
+/// start — with a pass that ended, so a loop listed whose start site is gone shows no run.
 ///
 /// What would make it fail: the route not registered; a loop started outside the registry, so the
-/// list lacks it; a loop on its own clock not listed, or listed without its reason; or a pass not
-/// recorded (no `last` ever).
+/// list lacks it; a loop on its own clock not listed, listed without its reason, or never started
+/// (no `last` ever); or a pass not recorded.
 #[test]
 fn the_server_lists_each_reconciler_with_its_last_run() {
     let home = token_home("reconcilers");
@@ -1713,7 +1673,16 @@ fn the_server_lists_each_reconciler_with_its_last_run() {
                 .and_then(|r| r.iter().find(|r| r["name"] == name))
                 .is_some_and(|l| l["last"].is_string())
         };
-        if ran("logins") && ran("fleet-disk") && ran("docker") {
+        if [
+            "logins",
+            "fleet-disk",
+            "docker",
+            "fleet-owner",
+            "heavy-jobs",
+        ]
+        .iter()
+        .all(|n| ran(n))
+        {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
@@ -1762,7 +1731,13 @@ fn the_server_lists_each_reconciler_with_its_last_run() {
         "{body}"
     );
     let row_of = |name: &str| rows.iter().find(|r| r["name"] == name).unwrap();
-    for (name, every) in [("logins", 60), ("fleet-disk", 300), ("docker", 5)] {
+    for (name, every) in [
+        ("logins", 60),
+        ("fleet-disk", 300),
+        ("docker", 5),
+        ("fleet-owner", skein::fence::BEAT_EVERY.as_secs()),
+        ("heavy-jobs", 2),
+    ] {
         let row = row_of(name);
         assert!(
             row["keeps"].as_str().is_some_and(|k| !k.is_empty())

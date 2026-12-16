@@ -262,18 +262,17 @@ fn size_of(path: &Path) -> u64 {
 /// that has arrived.
 pub fn copy_left_behind(id: &str, boxes: &[String]) -> Result<Vec<(PathBuf, u64)>, String> {
     arrived_move(id)?;
-    let home = skein_home();
     let fleet = PathBuf::from(fleet_root());
     let mut paths = vec![
-        crate::state::home::repo(&home, id),
-        crate::state::home::repo_rules(&home, id),
-        crate::state::home::repo_memory_history(&home, id),
+        crate::state::home::repo(&skein_home(), id),
+        crate::state::home::repo_rules(&skein_home(), id),
+        crate::state::home::repo_memory_history(&skein_home(), id),
     ];
     for key in boxes {
         paths.push(fleet.join(key));
-        paths.push(crate::state::boxes::of_box(&home, key));
-        paths.push(crate::state::declared::of_box(&home, key));
-        paths.push(crate::state::places::record(&home, key));
+        paths.push(crate::state::boxes::of_box(&skein_home(), key));
+        paths.push(crate::state::declared::of_box(&skein_home(), key));
+        paths.push(crate::state::places::record(&skein_home(), key));
     }
     Ok(paths
         .into_iter()

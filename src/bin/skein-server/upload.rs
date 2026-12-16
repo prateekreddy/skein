@@ -17,8 +17,7 @@ use super::*;
 /// click-to-answer, which counts the time a request spent queued in the browser's own connection
 /// pool *before* it was ever sent; `ms.total` counts from this handler starting. A big wait with a
 /// small `total` happened before the request reached skein; a `total` that fills the wait is the
-/// box. Guessing between those two, from five drop directories and no numbers, is exactly what this
-/// endpoint left the reader to do.
+/// box, so nobody has to guess between those two from drop directories and no numbers.
 ///
 /// The phases are named rather than summed because they fail differently: `chose` is the round trip
 /// that picks the channel, `body` is the transfer, `verdict` is waiting for the box to say the file
@@ -170,12 +169,9 @@ fn say_stall(d: Duration) -> String {
 /// How long any one step of an upload may make **no progress** before it is a stall and says so.
 ///
 /// It bounds **silence**, not the transfer: a `cat` that has stopped consuming, or a child that
-/// will not exit. There used to be a whole-transfer budget beside it — an hour, because a 900 MB
-/// video over a slow link legitimately takes most of one — and it went with the agent, which was
-/// the only path that could be waiting on a socket rather than on a pipe. The two were one number
-/// once, and under one number those are the same picture:
-/// SKEIN-269's five uploads sat for minutes and the reader was told nothing, because nothing on
-/// either side of the wire distinguished "still coming" from "never coming".
+/// will not exit. A whole-transfer budget would have to be an hour, because a 900 MB video over a
+/// slow link legitimately takes most of one, and would leave a stalled upload unsaid for that long:
+/// "still coming" and "never coming" look the same from either side of the wire (SKEIN-269).
 ///
 /// A minute rather than seconds, because the thing on the other end may be legitimately busy, and
 /// waiting is only wrong when nothing is moving.
@@ -194,11 +190,9 @@ fn upload_stall() -> Duration {
 
 /// Where an upload's bytes go: a streamed write into the box.
 ///
-/// **One channel, where there used to be two.** The other was the in-sandbox agent's connection,
-/// chosen for a declared length under a cap; it existed because the spawned path crossed a
-/// host-to-guest hop that could stall, and the agent was the thing built to survive that. The hop
-/// and the agent are gone (SKEIN-521), and this is the path that never had a ceiling: it streams
-/// from a pipe, so neither this process nor the box holds the whole file.
+/// **One channel** (SKEIN-521): skein runs in the sandbox, so there is no host-to-guest hop to
+/// survive. It streams from a pipe, so neither this process nor the box holds the whole file, and
+/// it has no ceiling.
 struct Sink {
     child: tokio::process::Child,
     stdin: tokio::process::ChildStdin,
@@ -228,8 +222,8 @@ impl Sink {
             // argv is a crossing into the box, and the shell it lands in is `dash`, which FORKS a
             // `-c` command rather than exec'ing it — so the `cat` taking the upload is already a
             // grandchild. `kill_on_drop` and `Child::kill` both reach the pid and only the pid, so
-            // an abandoned upload used to leave that `cat` holding the box's end of a half-written
-            // file, with `ppid` 1 and nothing that would reap it (SKEIN-912, SKEIN-916).
+            // alone they would leave an abandoned upload's `cat` holding the box's end of a
+            // half-written file, with `ppid` 1 and nothing that would reap it (SKEIN-912, SKEIN-916).
             //
             // **The trade-off `skein::util::run_bounded` states does not arrive here**, and that
             // is a property of this process rather than a claim about groups: a `skein-server` is
@@ -245,10 +239,8 @@ impl Sink {
 
     async fn push(&mut self, chunk: &[u8]) -> Result<(), String> {
         use tokio::io::AsyncWriteExt as _;
-        // Bounded, where it used to be unbounded: stdin is a pipe into a process that may have
-        // stopped reading, and an `await` on that with no deadline parks this request for as long
-        // as the process lives. The agent path had an hour; this one had nothing at all, which is
-        // the worse half of SKEIN-269's host side.
+        // Bounded: stdin is a pipe into a process that may have stopped reading, and an `await` on
+        // that with no deadline parks this request for as long as the process lives (SKEIN-269).
         match tokio::time::timeout(upload_stall(), self.stdin.write_all(chunk)).await {
             Ok(r) => r.map_err(|e| format!("writing file to box: {e}")),
             Err(_) => Err(format!(
@@ -265,22 +257,21 @@ impl Sink {
     /// [`Self::finish`] with the deadline passed in, so a test can wait for one without writing
     /// `$SKEIN_UPLOAD_STALL_MS` into a process every other test shares.
     ///
-    /// **It keeps the child until the deadline has been answered** (SKEIN-924). It used to hand the
-    /// child to `wait_with_output`, which consumes it: when `timeout` then dropped that future the
-    /// `Child` went with it and `kill_on_drop` reached the crossing alone, leaving the `cat` under
-    /// it holding the box's end of a file the reader had just been told never arrived. Signalling
+    /// **It keeps the child until the deadline has been answered** (SKEIN-924). `wait_with_output`
+    /// would consume it: when `timeout` dropped that future the `Child` would go with it and
+    /// `kill_on_drop` reach the crossing alone, leaving the `cat` under it holding the box's end of
+    /// a file the reader had just been told never arrived. Signalling
     /// the group from the `Err` arm was not possible either, because by then the child was already
     /// being reaped in tokio's orphan queue and its pid could be anybody's. So the wait borrows the
     /// child instead, and the elapsed arm ends the group through [`Self::end_group`] while the
     /// leader is still unreaped — the same order [`Self::abandon`] keeps.
     ///
     /// **No return can skip that** (SKEIN-1824). The child is held by a [`Writing`] for the whole
-    /// wait, and dropping one ends the group of a write nobody saw exit. Only the deadline used to
-    /// end it: a `wait` that itself failed returned through `?` with the leader still unreaped,
-    /// `kill_on_drop` reached the crossing alone, and the `cat` under it outlived the upload while
-    /// [`stream_upload`] removed the file it was writing.
+    /// wait, and dropping one ends the group of a write nobody saw exit: a `wait` that itself fails
+    /// and returns through `?` with the leader unreaped would otherwise leave the `cat` under the
+    /// crossing outliving the upload while [`stream_upload`] removes the file it was writing.
     ///
-    /// `stderr` is drained on a task of its own because that is what `wait_with_output` was buying:
+    /// `stderr` is drained on a task of its own, as `wait_with_output` would:
     /// a crossing that writes more than a pipe holds (~64KB) and is never read would block, and a
     /// blocked child never exits. It is only the verdict's wording, so it is read under a deadline
     /// of its own and never decides the verdict: a descendant still holding the pipe after the
@@ -288,9 +279,8 @@ impl Sink {
     async fn finish_within(self, stall: Duration) -> Result<(), String> {
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
         // The verdict below is a moment away or is never coming: the body is already through and
-        // `cat` exits on EOF. So it waits the stall budget rather than a whole-transfer one — a
-        // write that will not exit used to hold the request with no deadline at all, and the reader
-        // saw "uploading…" for as long as that lasted (SKEIN-269).
+        // `cat` exits on EOF. So it waits the stall budget rather than a whole-transfer one: a write
+        // that will not exit must not leave the reader seeing "uploading…" with no end (SKEIN-269).
         let Sink { child, stdin } = self;
         let mut writing = Writing(child);
         let mut stdin = stdin;
@@ -388,8 +378,8 @@ fn signal_group(child: &tokio::process::Child) {
 ///
 /// `None` means the exit could not be watched this way — no pidfd (a kernel before 5.3, or no fd
 /// to spare), or a runtime without an IO driver — and the caller falls back to tokio's own wait,
-/// which reaps. That fallback is the behaviour before SKEIN-1829: a failed write's group is then
-/// left alone rather than signalled after its leader's pid is given back.
+/// which reaps: a failed write's group is then left alone rather than signalled after its
+/// leader's pid is given back.
 ///
 /// **Why this exists** (SKEIN-1829). A write that exits non-zero can leave descendants in its
 /// group, still holding the box's end of a file [`stream_upload`] is about to remove. Ending them
@@ -459,8 +449,8 @@ async fn exited_unreaped(_child: &tokio::process::Child) -> Option<bool> {
 
 /// The write [`Sink::finish_within`] is waiting on, whose group is ended when this is dropped.
 ///
-/// A guard rather than a call in each error arm, because the arm that lacked one was the bug
-/// (SKEIN-1824): a return added later cannot leave the group running either. A write seen to exit
+/// A guard rather than a call in each error arm, so that no arm, including a return added later,
+/// can leave the group running (SKEIN-1824). A write seen to exit
 /// has been reaped, so `id()` is `None` and the drop signals nothing — the group is not named
 /// after its leader's pid has been given back. A write that exited non-zero is not this guard's to
 /// cover: [`Sink::finish_within`] ends its group before reaping it (SKEIN-1829).
@@ -503,12 +493,7 @@ async fn stream_upload(
     }
     let (dir, path) = skein::sandbox::drop_dest(&batch, &rel)?;
 
-    // There is no channel to choose any more: one write, streamed. The choice used to be made here
-    // — before a single byte was read, on the DECLARED length rather than the real one, because an
-    // upload is read off a network socket exactly once and by the time the truth is known there is
-    // no second copy to fall back with. With one channel that ordering has nothing left to decide.
-    //
-    // The argv carries its own program: where the box lives decides that too.
+    // One write, streamed. The argv carries its own program: where the box lives decides that too.
     let argv = skein::sandbox::box_write_argv(name, &dir, &path)?;
     let mut sink = Sink::open(&argv)?;
     // The channel is chosen; everything above is `chose`. It is its own phase because it is the one
@@ -773,8 +758,8 @@ mod upload_deadline {
     /// `sleep` in the group, and that grandchild is asserted THERE before the wait and GONE after
     /// it. The group outlives its leader, so its id cannot have been handed to anybody else.
     ///
-    /// **What makes it fail:** emptying [`Writing`]'s `drop`, which puts back what the `?` on that
-    /// arm used to do — return with the child dropped, `kill_on_drop` signalling a pid already
+    /// **What makes it fail:** emptying [`Writing`]'s `drop`, so the `?` on that arm returns with
+    /// the child dropped, `kill_on_drop` signalling a pid already
     /// reaped, and the `sleep` left running for `gone` to name.
     #[test]
     fn an_upload_whose_wait_fails_takes_its_grandchildren_with_it() {
@@ -825,7 +810,7 @@ mod upload_deadline {
     /// **A write that exits non-zero ends its group before its leader is reaped** (SKEIN-1829).
     ///
     /// The script backgrounds its `sleep` and exits 1 at once, so the wait sees a failed exit — the
-    /// path where tokio's reaping wait used to leave the group alone, because once the leader is
+    /// path where tokio's reaping wait would leave the group alone, because once the leader is
     /// reaped its pid no longer safely names the group. The grandchild is asserted THERE before the
     /// wait and GONE after it.
     ///

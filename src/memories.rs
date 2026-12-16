@@ -181,16 +181,30 @@ pub struct Memory {
 impl Memory {
     /// The memory of the repo `repo`, whose store is at `store`.
     pub fn of(repo: &str, store: &str) -> Memory {
-        Memory::at(repo, Path::new(store), &crate::config::skein_home())
+        Memory::kept(
+            repo,
+            Path::new(store),
+            crate::state::home::repo_memory_history(&crate::config::skein_home(), repo),
+        )
     }
 
     /// The same, with skein's home named: the files under the store, the history under the home
     /// and never under the store, which a box can write.
+    #[cfg(test)]
     fn at(repo: &str, store: &Path, home: &Path) -> Memory {
+        Memory::kept(
+            repo,
+            store,
+            crate::state::home::repo_memory_history(home, repo),
+        )
+    }
+
+    /// The memory whose files are under `store` and whose history is at `history`.
+    fn kept(repo: &str, store: &Path, history: PathBuf) -> Memory {
         Memory {
             repo: repo.to_string(),
             dir: store.join("memory"),
-            history: crate::state::home::repo_memory_history(home, repo),
+            history,
         }
     }
 
