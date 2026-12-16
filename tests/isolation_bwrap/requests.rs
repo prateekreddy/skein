@@ -228,7 +228,7 @@ printf '[{"box":"web-main","repo":"acme/thing","granted":"2026-09-22T12:00:01Z",
 /// twice, once as itself and once claiming to be `other-main`, and reads both drop-boxes back from
 /// outside.
 ///
-/// **What would make it fail**: `jobs` dropped from the launcher's `for asking in …` loop (the box
+/// **What would make it fail**: `jobs` dropped from `fleet::binds::DROP_BOXES` (the box
 /// cannot file its own job), or the bind widened to `.skein/$asking/requests`, the parent (the
 /// sabotage that was run: the neighbour's job lands, and the queue root reads `write`).
 #[test]
@@ -331,7 +331,7 @@ done"#,
 /// a box cannot write into a neighbour's directory. `$SKEIN_BOX` is the box's own variable; the
 /// mount is what stops it.
 ///
-/// **What would make it fail**: `ports` dropped from the launcher's `for asking in …` loop (the box
+/// **What would make it fail**: `ports` dropped from `fleet::binds::DROP_BOXES` (the box
 /// cannot claim at all: *"the box cannot write its own port queue"*), or the bind widened to
 /// `.skein/$asking/requests` (*"the port queue root is writable"*, and the neighbour's claim lands).
 #[test]

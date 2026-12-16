@@ -294,9 +294,8 @@ fn a_planted_nsenter_is_not_what_a_crossing_runs() {
 
 /// The three statements the launcher decides PATH with, lifted out of the script.
 ///
-/// Read rather than copied, for the reason [`isolation_block`] is: a copy keeps passing against the
-/// version the test was written from. Each is taken by the prefix of its assignment at column 0 —
-/// `export PATH=` (the fixed, root-owned six every fleet-scope command resolves against),
+/// Read rather than copied: a copy keeps passing against the version the test was written from.
+/// Each is taken by the prefix of its assignment at column 0 — `export PATH=` (the fixed, root-owned six every fleet-scope command resolves against),
 /// `box_path=` (the box's own, which is the subject of these two tests) and `tmux_bin=` (resolved
 /// against the first of those, by absolute path, so no box can choose the binary whose pid skein
 /// then addresses it by).
@@ -550,11 +549,12 @@ impl Started {
         let runner = format!(
             "set -uo pipefail\n\
              export HOME={home}\n\
-             export SKEIN_HOME={skein_home} SKEIN_FLEET_ROOT={fleet_root}\n\
+             export SKEIN_HOME={skein_home} SKEIN_FLEET_ROOT={fleet_root} SKEIN_BOX_PRIVILEGED=1\n\
              {paths}\n\
              tmp={tmp}\n\
-             exec {{tmp_fd}}<\"$tmp/.\"; tmp_at=\"/proc/$$/fd/$tmp_fd\"; bin_at=''; claude_at=''\n\
+             exec {{tmp_fd}}<\"$tmp/.\"; tmp_at=\"/proc/$$/fd/$tmp_fd\"; claude_at=''\n\
              box=skein-test-sesspath root={root} state={state} skein_exec={skein}\n\
+             mkdir -p \"$root/bin\"; exec {{bin_fd}}<\"$root/bin/.\"; bin_at=\"/proc/$$/fd/$bin_fd\"\n\
              mkdir -p \"$state\"\n\
              exec {{home_fd}}<{box_home}/.; home_at=\"/proc/$$/fd/$home_fd\"\n\
              exec {{state_fd}}<\"$state/.\"; state_at=\"/proc/$$/fd/$state_fd\"; vartmp_at=''\n\
@@ -567,7 +567,8 @@ impl Started {
              {block}\n",
             home = skein::util::sh_quote(self.fixture_home.to_string_lossy().as_ref()),
             // Both pinned, in the one place a box start could otherwise reach the live fleet:
-            // `$SKEIN_FLEET_ROOT` defaults to `/boxes`, and this runner is a real box start.
+            // `$SKEIN_FLEET_ROOT` defaults to `/boxes`, and this runner is a real box start. It is
+            // started as the workshop box, which is handed no walls: what is asked is its PATH.
             skein_home =
                 skein::util::sh_quote(self.dir.join("skein-home").to_string_lossy().as_ref()),
             fleet_root =

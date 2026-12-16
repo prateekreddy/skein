@@ -1,4 +1,5 @@
-//! The fleet this suite runs bwrap over: the launcher's blocks lifted out of `box-session.sh`,
+//! The fleet this suite runs bwrap over: the launcher's blocks lifted out of `box-session.sh` and
+//! the walls `skein box-start` applies,
 //! the fleet-shaped directory tree, a box born inside it, and what the process in there saw.
 
 use super::*;
@@ -66,51 +67,27 @@ pub(super) fn box_locks_left_in_tmp(since: std::time::SystemTime, own_tmp: &Path
     left
 }
 
-/// The launcher's isolation block, lifted out of the script it lives in.
+/// **The walls, as `skein box-start` applies them** (SKEIN-1518, slice 9 step 4), for a runner
+/// that builds a box's namespace from parts: shell that has the real binary make the box's
+/// drop-boxes, outbox and reports, read `SKEIN_BOX_WALLS`, ask each wall's checks and print the
+/// words (`box-start --walls`, the walls half of `--bwrap`), then adds them to `binds`. `$box`,
+/// `SKEIN_FLEET_ROOT`, `SKEIN_BOX_PRIVILEGED` and `SKEIN_BOX_WALLS` must be set before it.
 ///
-/// Read from `box-session.sh` rather than copied, so a change to the launcher is a change to what
-/// this test runs — a copy would keep passing against the version it was written from.
-///
-/// **From the drop-box loop, which runs before the cover and for every box** (SKEIN-1463), to the
-/// end of the walls the launcher applies (SKEIN-1518, slice 8). The loop makes each box's
-/// `requests/<box>/` and the walls bind what it made, so a lift starting at the walls would bind
-/// over directories nothing made, and could not see whether the workshop box gets its drop-boxes
-/// at all. The walls themselves are skein's, handed over in `SKEIN_BOX_WALLS`: [`Fleet::walls`].
-pub(super) fn isolation_block() -> String {
-    let src = fs::read_to_string(script("box-session.sh")).unwrap();
-    let lines: Vec<&str> = src.lines().collect();
-    let from = lines
-        .iter()
-        .position(|l| *l == "for asking in jobs ports claims; do")
-        .expect("the drop-box loop moved");
-    let to = from
-        + lines[from..]
-            .iter()
-            .position(|l| *l == "unset SKEIN_BOX_WALLS")
-            .expect("the walls the launcher applies moved");
-    lines[from..=to].join("\n")
-}
-
-/// The walls the launcher applies and nothing before them: from its refusal of a box with no walls
-/// to the line that unsets them (SKEIN-1518, slice 8). For a test that hands the launcher only
-/// some walls of its own, rendered with `skein::fleet::render_walls`.
-pub(super) fn walls_applier() -> String {
-    let src = fs::read_to_string(script("box-session.sh")).unwrap();
-    let lines: Vec<&str> = src.lines().collect();
-    let from = lines
-        .iter()
-        .position(|l| {
-            l.starts_with(
-                r#"if [ "${SKEIN_BOX_PRIVILEGED-}" != "1" ] && [ -z "${SKEIN_BOX_WALLS-}" ]"#,
-            )
-        })
-        .expect("the walls the launcher applies moved");
-    let to = from
-        + lines[from..]
-            .iter()
-            .position(|l| *l == "unset SKEIN_BOX_WALLS")
-            .expect("the walls the launcher applies have no end");
-    lines[from..=to].join("\n")
+/// Asked where the runner runs, so a runner inside a namespace of its own (the `/run/secrets`
+/// one in `network.rs`) has the checks asked there, as a start asks them in its sandbox. A start
+/// the walls refuse fails the runner with the sentence. The walls themselves are skein's, handed
+/// over in `SKEIN_BOX_WALLS`: [`Fleet::walls`].
+pub(super) fn applied_walls() -> String {
+    format!(
+        ": \"${{SKEIN_FLEET_ROOT:?a runner names its own fleet root}}\"\n\
+         exec {{walls_empty}}</dev/null\n\
+         walls_words=$({skein} box-start --walls \"$box\" \"$walls_empty\") || exit 1\n\
+         walls_list=()\n\
+         [ -z \"$walls_words\" ] || mapfile -t walls_list <<<\"$walls_words\"\n\
+         binds+=(${{walls_list[@]+\"${{walls_list[@]}}\"}})\n\
+         unset walls_words walls_list",
+        skein = skein::util::sh_quote(env!("CARGO_BIN_EXE_skein")),
+    )
 }
 
 /// The launcher's write helpers, lifted the same way: `pin_dir`, which holds a directory of the
@@ -585,7 +562,7 @@ impl Fleet {
     /// The script [`Fleet::in_box_mounting`] and [`Fleet::spawn_in_box`] run: the launcher's own
     /// blocks, then `exec bwrap` over the probe.
     fn runner(&self, born: Born, mounts: &[PathBuf], probe: &str, args: &[String]) -> String {
-        let block = isolation_block();
+        let block = applied_walls();
         let store_record = store_record_block();
         let scope = scope_block();
         let quoted: Vec<String> = args.iter().map(|a| skein::util::sh_quote(a)).collect();
@@ -656,7 +633,7 @@ impl Fleet {
     ///
     /// One line per path: `see`, `write`, `blind` (there, unreadable) or `gone`.
     pub(super) fn seen_by_box(&self, born: Born) -> String {
-        let block = isolation_block();
+        let block = applied_walls();
         let spec = self.spec(born);
         // The probe runs INSIDE the namespace. `see` means the contents came back, not that the
         // name resolved: a tmpfs leaves an empty directory where a full one was, and "it exists"

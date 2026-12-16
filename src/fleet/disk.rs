@@ -499,13 +499,12 @@ pub fn substrate_strays() -> Result<Vec<Stray>, String> {
 ///   box's name read `privileged` and came up as the workshop box — every isolation bind skipped
 ///   and the fleet agent's token readable — because a file four directories away still said `1`.
 ///   It goes first so a drop-box that will not delete cannot leave it behind.
-/// * the jobs, ports and claims **drop-boxes**, `requests/<box>/`, made by the launcher outside the
-///   box's mount namespace at every start (`src/box-session.sh`, the `for asking in jobs ports
-///   claims` loop) and bound read-write into that box alone, and the substrate and gitgate
-///   drop-boxes a box started before its outbox was given. The asks drop-box is not here: skein
-///   reads none, and the server's start removes every departed box's
-///   ([`sweep_departed_ask_drop_boxes`]). Addressed through [`crate::substrate::box_requests_dir`],
-///   [`crate::gitgate::box_requests_dir`],
+/// * the jobs, ports and claims **drop-boxes**, `requests/<box>/`, made by `skein box-start` outside
+///   the box's mount namespace at every start (`fleet::binds::make_drop_boxes`) and bound
+///   read-write into that box alone, and the substrate and gitgate drop-boxes a box started before
+///   its outbox was given. The asks drop-box is not here: skein reads none, and the server's start
+///   removes every departed box's ([`sweep_departed_ask_drop_boxes`]). Addressed through
+///   [`crate::substrate::box_requests_dir`], [`crate::gitgate::box_requests_dir`],
 ///   [`crate::jobs::box_requests_dir`], [`crate::ports::box_requests_dir`] and
 ///   [`crate::claims::box_requests_dir`] rather than spelled again here, so there is one path per
 ///   queue and not two.

@@ -308,38 +308,71 @@ mod tests {
             let _ = std::fs::remove_file(path.join("sudo"));
             let _ = std::fs::remove_file(bin.join("sudo"));
             sudo_is(&path);
-            sudo_binds("web-main", &launcher, &held, "/boxes", &path.to_string_lossy())
-                .expect("a sudo shim that could be written was refused")
+            sudo_binds(
+                "web-main",
+                &launcher,
+                &held,
+                "/boxes",
+                &path.to_string_lossy(),
+            )
+            .expect("a sudo shim that could be written was refused")
         };
 
         // The shape that broke it: a name that resolves to nothing.
         let dangling = run(&|p| {
             std::os::unix::fs::symlink("/nonexistent/sudo.ws", p.join("sudo")).unwrap();
         });
-        assert_eq!(dangling, Vec::<String>::new(), "a dangling sudo was bound anyway");
+        assert_eq!(
+            dangling,
+            Vec::<String>::new(),
+            "a dangling sudo was bound anyway"
+        );
         // A name that resolves to something that is not a file.
         let a_dir = run(&|p| std::os::unix::fs::symlink(p, p.join("sudo")).unwrap());
-        assert_eq!(a_dir, Vec::<String>::new(), "a sudo that is a directory was bound");
+        assert_eq!(
+            a_dir,
+            Vec::<String>::new(),
+            "a sudo that is a directory was bound"
+        );
         // No sudo at all: nothing to shim, and nothing written.
-        assert_eq!(run(&|_| {}), Vec::<String>::new(), "bound a sudo that is not there");
-        assert!(!bin.join("sudo").exists(), "a shim was written with no sudo to cover");
+        assert_eq!(
+            run(&|_| {}),
+            Vec::<String>::new(),
+            "bound a sudo that is not there"
+        );
+        assert!(
+            !bin.join("sudo").exists(),
+            "a shim was written with no sudo to cover"
+        );
 
         // And the case it is actually for — bound, at the RESOLVED binary rather than at the link.
         let real = path.join("sudo.ws");
         std::fs::write(&real, "#!/bin/sh\nexit 0\n").unwrap();
         std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let present = run(&|p| std::os::unix::fs::symlink(p.join("sudo.ws"), p.join("sudo")).unwrap());
+        let present =
+            run(&|p| std::os::unix::fs::symlink(p.join("sudo.ws"), p.join("sudo")).unwrap());
         assert_eq!(present.len(), 3, "{present:?}");
         assert_eq!(present[0], "--ro-bind-fd");
-        assert_eq!(present[2], real.to_string_lossy(), "bound at the link, not at the binary");
+        assert_eq!(
+            present[2],
+            real.to_string_lossy(),
+            "bound at the link, not at the binary"
+        );
         let fd: i32 = present[1].parse().unwrap();
         let bound = std::fs::read_to_string(format!("/proc/self/fd/{fd}")).unwrap();
         // SAFETY: the descriptor sudo_binds left open for bwrap, owned by nothing else here.
         unsafe { libc::close(fd) };
         let written = std::fs::read_to_string(bin.join("sudo")).unwrap();
-        assert_eq!(bound, written, "the file bound is not the shim written into the box's bin");
         assert_eq!(
-            std::fs::metadata(bin.join("sudo")).unwrap().permissions().mode() & 0o777,
+            bound, written,
+            "the file bound is not the shim written into the box's bin"
+        );
+        assert_eq!(
+            std::fs::metadata(bin.join("sudo"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
             0o755
         );
         let out = std::process::Command::new("sh")

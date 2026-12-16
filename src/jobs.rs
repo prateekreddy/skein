@@ -9,10 +9,11 @@
 //! **The shape**, as the primitives of architecture §2 name it:
 //!
 //! * a box asks with `skein-job run -- <argv>` (`src/plugin/bin/skein-job`), which writes one file
-//!   into the box's own drop-box, `<fleet root>/.skein/jobs/requests/<box>/<id>.json`. The launcher
-//!   binds that directory alone read-write into that box (the `for asking in …` loop in
-//!   `src/box-session.sh`), so, as for [`crate::asks`], **the directory is the identity** and every
-//!   field in the file is the box's own word. That is *requested* state: never authoritative.
+//!   into the box's own drop-box, `<fleet root>/.skein/jobs/requests/<box>/<id>.json`. The box's
+//!   start makes that directory and binds it alone read-write into that box
+//!   (`fleet::binds::DROP_BOXES`, and the walls), so, as for [`crate::asks`], **the directory is
+//!   the identity** and every field in the file is the box's own word. That is *requested* state:
+//!   never authoritative.
 //! * skein-server is the **only writer of the queue**, [`queue_path`], on the host under
 //!   `~/.skein`, where no box can write. It is *declared* state with one owner: this loop.
 //! * each box is shown its own jobs in `<box_state>/signals/jobs.json` ([`view_path`]), which the

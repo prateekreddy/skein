@@ -49,7 +49,7 @@ fn clean_in_box_with(
         fleet = q(&f.fleet_root),
         walls = f.walls("web-main", Born::Covered, &f.store().to_string_lossy(), ""),
         store = q(&f.store()),
-        iso = isolation_block(),
+        iso = applied_walls(),
         home_from = q(home_from),
         boxhome = q(&boxhome),
         server = q(server),
