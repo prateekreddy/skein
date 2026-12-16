@@ -100,7 +100,7 @@ set -uo pipefail
 #     placement record's `home`, which `fleet::sandbox_home` reads out of this same sandbox's
 #     `$HOME`. Two producers, one value — so a box would resolve one agent when skein enters it and
 #     another when it starts itself if they ever disagreed.
-#     `tests/isolation_bwrap/path.rs::a_box_session_and_a_crossing_into_it_agree_on_the_boxs_path`
+#     `tests/fleet_launch/sessionpath.rs::a_box_session_and_a_crossing_into_it_agree_on_the_boxs_path`
 #     measures both and fails on the difference.
 #   * It is exported INSIDE the block `bwrap` runs, not here and not through `--setenv`. That block
 #     sources no profile (SKEIN-1492, at the foot of this file), so nothing a box writes runs
@@ -1846,9 +1846,9 @@ unset browsers
 # **Every box, with no opt-out** (SKEIN-1643, the owner's decision of 2026-12-10). There was one:
 # `SKEIN_GIT_SCOPE=fleet` skipped this block, so the box kept the proxy, the account-wide `GH_TOKEN`
 # and the forwarded ssh-agent. Now a box whose repository has no GitHub identity is given no token
-# at all, and nothing here hands it the account's instead. One group, not a condition, so the tests
-# that run this block lift it whole from its first line to its last
-# (`tests/git_write_request.rs`, `tests/isolation_bwrap/sshagent.rs`).
+# at all, and nothing here hands it the account's instead. One group, not a condition. What it
+# does to the ssh-agent and the shims it writes are proved on a real box
+# (`tests/fleet_launch/sshagent.rs`, `tests/fleet_launch/boxshims.rs`).
 { # the GitHub block
   export SKEIN_GIT_TOKENS="$state/git-tokens"
   mkdir -p "$SKEIN_GIT_TOKENS" 2>/dev/null || true
