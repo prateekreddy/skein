@@ -69,6 +69,14 @@ cited_by = ["docs/recovery-survey.md"]
 line = "return { ...none, choices: [{ label: \"Open its terminal\", note: \"Only its terminal can take this answer\", open: item.box }] };"
 cited_by = ["docs/recovery-survey.md"]
 
+["cockpit/src/reconnect.mjs:52"]
+line = "export function termNext(after, tries) {"
+cited_by = ["docs/recovery-survey.md"]
+
+["cockpit/src/reconnect.mjs:113"]
+line = "return { title: \"skein does not serve this page's address\","
+cited_by = ["docs/recovery-survey.md"]
+
 ["docs/decisions/a-box-is-covered-not-enumerated.md:465"]
 line = "everything above it.** `fleet::install_docker_config` points the sandbox's dockerd at the workload"
 cited_by = ["docs/threat-model.md"]
@@ -2218,6 +2226,10 @@ cited_by = ["docs/recovery-survey.md"]
 
 ["src/web/next/boot.js:194"]
 line = "events.addEventListener(\"pty-freed\", () => termsWaiting(\"wait-pty\"));"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/web/next/box-files.js:59"]
+line = "try { d = await boxAsk(`/api/boxes/${encodeURIComponent(name)}/files?scope=box&path=${encodeURIComponent(dir)}`); }"
 cited_by = ["docs/recovery-survey.md"]
 
 ["tests/common/mod.rs:1119"]
