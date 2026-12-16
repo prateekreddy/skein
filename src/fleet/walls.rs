@@ -906,7 +906,7 @@ fn holds(check: &Check) -> bool {
 pub fn apply(walls: &[Wall]) -> Vec<Mount> {
     walls
         .iter()
-        .filter(|w| w.when.iter().map(holds).fold(true, |all, held| all && held))
+        .filter(|w| w.when.iter().map(holds).filter(|held| !held).count() == 0)
         .map(|w| w.mount.clone())
         .collect()
 }
