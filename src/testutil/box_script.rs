@@ -102,6 +102,8 @@ pub struct PointedWorktree {
     pub home: PathBuf,
     /// A box's `$SKEIN_STATE`, holding one unread message from the owner.
     pub state: PathBuf,
+    /// This test binary, copied while the test started: what [`PointedWorktree::rerun`] runs.
+    me: PathBuf,
 }
 
 impl PointedWorktree {
@@ -162,6 +164,7 @@ impl PointedWorktree {
             store,
             home,
             state,
+            me: super::executable::private_copy_of_this_test(dir.join("this-test")),
         }
     }
 
@@ -187,9 +190,11 @@ impl PointedWorktree {
     /// Run `tests` — exact names in this test binary — from the worktree, with a box's `$HOME`,
     /// `$SKEIN_STATE`, `$CLAUDE_PROJECT_DIR` and `$SKEIN_BOX` all pointing at the stand-ins: the
     /// environment a lane inherits. One at a time, so a failure reads in order.
+    ///
+    /// The binary run is the copy [`PointedWorktree::new`] took, not the file in the shared build
+    /// folder, which another lane's build can replace or delete in the meantime (SKEIN-1979).
     pub fn rerun(&self, tests: &[&str]) -> Output {
-        let me = std::env::current_exe().expect("this test binary");
-        Command::new(me)
+        Command::new(&self.me)
             .arg("--exact")
             .args(tests)
             .arg("--test-threads=1")
