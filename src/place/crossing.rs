@@ -39,6 +39,10 @@ pub(crate) const FLEET_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/u
 /// mount rather than a path edit.
 const BOX_PATH_HEAD: &str = "/usr/local/share/npm-global/bin";
 
+/// The one profile a crossing into a box sources (SKEIN-1981): the system's, which a box cannot
+/// write. A crossing sources none of the box's own, `Place::shell` says why.
+pub const SYSTEM_PROFILE: &str = "/etc/profile";
+
 /// The PATH a box runs on, built from the `home` in its placement — `Place::wrap` exports exactly
 /// this, and exports it from here so there is only one of it.
 ///

@@ -104,6 +104,7 @@ mod anchor;
 mod boxshims;
 mod browsers;
 mod crosscg;
+mod crossprofile;
 mod dockershim;
 mod environment;
 mod fixture;
