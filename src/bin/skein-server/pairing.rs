@@ -460,6 +460,9 @@ pub(super) fn start_machine_look(home: std::path::PathBuf) {
             );
             std::thread::sleep(every);
         });
+    if started.is_ok() {
+        super::reconcilers::started("paired machines");
+    }
     if let Err(e) = started {
         eprintln!(
             "skein-server: paired machines will not be looked at ({e}); their rows read not heard \

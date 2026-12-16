@@ -1734,6 +1734,57 @@ fn the_server_lists_each_reconciler_with_its_last_run() {
     }
 }
 
+/// **Every loop the server starts outside the registry is one `/api/reconcilers/outside` lists, and
+/// each it lists was started once** (SKEIN-1523), so what runs with nobody watching is all on the
+/// Fleet page: the registry's loops with their last run, these with why they have none.
+///
+/// What would make it fail: a listed loop's start site not reached, or not saying so (its
+/// `started` is 0); a loop started twice (2); a loop started under a name the list lacks (it is in
+/// `unlisted`).
+#[test]
+fn every_loop_the_server_starts_outside_the_registry_is_listed_and_started_once() {
+    let home = token_home("outside");
+    let (child, addr) = serving_alone(&home);
+    let _kid = Kid(child);
+    let (st, got) = http_get(&addr, "/api/reconcilers/outside");
+    assert_eq!(st, 200, "/api/reconcilers/outside is not a route: {got}");
+    let listed: serde_json::Value =
+        serde_json::from_str(got.split("\r\n\r\n").nth(1).unwrap_or("{}")).unwrap_or_default();
+    let rows: Vec<(String, u64)> = listed["outside"]
+        .as_array()
+        .map(|r| {
+            r.iter()
+                .map(|o| {
+                    (
+                        o["name"].as_str().unwrap_or("").to_string(),
+                        o["started"].as_u64().unwrap_or(0),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    assert_eq!(
+        rows.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(),
+        [
+            "fleet owner",
+            "docker",
+            "heavy jobs",
+            "inboxes",
+            "outboxes",
+            "paired machines"
+        ],
+        "{got}"
+    );
+    for (name, started) in &rows {
+        assert_eq!(*started, 1, "{name} was started {started} times: {got}");
+    }
+    assert_eq!(
+        listed["unlisted"],
+        serde_json::json!([]),
+        "a loop was started under a name the list lacks: {got}"
+    );
+}
+
 /// **There is one way to change which Claude Code a box runs, and the in-place one is gone from
 /// both doors** (SKEIN-1655, SKEIN-1382). `POST /api/update-agents` npm-installed the agent CLI into
 /// the prefix every box runs from; it answers as a route that never existed did, while the same

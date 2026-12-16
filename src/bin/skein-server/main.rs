@@ -189,6 +189,9 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
                 }
                 std::thread::sleep(skein::fence::BEAT_EVERY);
             });
+        if started.is_ok() {
+            reconcilers::started("fleet owner");
+        }
         if let Err(e) = started {
             eprintln!(
                 "skein-server: the ownership check could not be started ({e}); if another machine \
@@ -281,11 +284,11 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
     std::thread::Builder::new()
         .name("docker-watchdog".into())
         .spawn(skein::dockerd::watch_forever)
-        .map(|_| ())
+        .map(|_| reconcilers::started("docker"))
         .unwrap_or_else(|e| eprintln!("{}", watchdog_not_started(&e)));
     // The loops on `skein::reconcile`'s registry, each listed by `/api/reconcilers` with its last
     // run and result (SKEIN-1516): every unattended loop but the six `reconcilers::OUTSIDE`
-    // names, which are started here.
+    // names, which are started here, each saying so to `reconcilers::started`.
     start_reconcilers();
     // **The warden, said at boot.** Optional (SKEIN-1184, `docs/decisions/warden-audits-and-observes.md`):
     // without one skein shows the person the command instead, so this is one line saying which
@@ -295,9 +298,11 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
     }
     // Each box's inbox, given back any answer skein's records hold and it lacks (SKEIN-1517).
     tokio::spawn(skein::inbox::watch_inboxes());
+    reconcilers::started("inboxes");
     // Each box's outbox, copied as it is filed, and each new request answered `received` or
     // `refused` (SKEIN-1517).
     tokio::spawn(skein::inbox::watch_outboxes());
+    reconcilers::started("outboxes");
     // The fleet's heavy-work queue (SKEIN-1388): every 2 s. Not a reconciler: its look is timed
     // while it runs (`jobs::pulse::timed`), so a sandbox that stops answering is said mid-pass.
     tokio::spawn(skein::jobs::watch_jobs(
@@ -305,6 +310,7 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         // The cockpit asks the jobs list again when the queue moved, rather than every 30 s.
         || skein::stream::stale("/api/fleet/jobs"),
     ));
+    reconcilers::started("heavy jobs");
     // The machine port, when `$SKEIN_MACHINE_ADDR` asks for one (SKEIN-1740): pairing with another
     // machine, on a listener of its own that serves none of the cockpit's routes.
     start_machine_port(skein::config::skein_home());
