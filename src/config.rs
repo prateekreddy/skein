@@ -126,9 +126,6 @@ pub fn holds_refusal() -> Option<String> {
     })
 }
 
-/// The sandbox a fleet lives in unless told otherwise. One name, because a host with two fleets has
-/// deliberately configured the second one.
-
 pub(crate) fn config_json() -> PathBuf {
     // state-paths: to name the file and say whether it is there; `state::settings` reads it
     crate::state::home::config(&crate::config::skein_home())

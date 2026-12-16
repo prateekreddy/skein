@@ -244,6 +244,8 @@ pub struct Config {
     pub takes_jobs: bool,
 }
 
+/// The sandbox a fleet lives in unless told otherwise. One name, because a host with two fleets has
+/// deliberately configured the second one.
 pub(crate) fn default_fleet_sandbox() -> String {
     "skein-fleet".to_string()
 }
