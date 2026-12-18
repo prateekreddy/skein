@@ -1032,6 +1032,34 @@ fn refuse_launch(box_name: &str, paths: &[&str], home: &Path) -> Option<(i32, St
     None
 }
 
+/// `skein box-start --onboard <box root>…`: the onboarding flag written into each box's home that
+/// holds a login, as a start writes it ([`say_onboarding`]), for the login tick that gave a running
+/// box its login (SKEIN-958). Claude Code shows its login screen on `hasCompletedOnboarding` and not
+/// on the credential, so without this a box healed mid-run asked to log in until it restarted.
+///
+/// The same rule as a start's, run by the same code: the home and its `.claude` are held from the
+/// root as a start holds them, without following a link, and nothing is made. A root that cannot be
+/// held is passed over: the tick is not a start, and the box's next start says what is wrong with it.
+pub fn onboard_healed(roots: &[String], tell: &mut dyn FnMut(&str)) {
+    for root in roots {
+        let root = Path::new(root);
+        let box_name = root
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let Ok(root_held) = Held::open_path(root) else {
+            continue;
+        };
+        let Ok(home) = hold(&root_held, "home", None, &box_name) else {
+            continue;
+        };
+        let Ok(claude) = hold(&home, ".claude", None, &box_name) else {
+            continue;
+        };
+        say_onboarding(&box_name, &home, &claude, tell);
+    }
+}
+
 /// `skein box-start --launch <launcher> <box> <root> <pidfile> <session> <state> <limits> <cmd…>`,
 /// as `BoxSpec::render` runs it (SKEIN-1518, slice 9 steps 1 and 2).
 ///
@@ -1051,6 +1079,12 @@ pub fn run(args: &[String]) -> ! {
         eprintln!("{why}");
         std::process::exit(code)
     };
+    if let Some((flag, roots)) = args.split_first() {
+        if flag == "--onboard" {
+            onboard_healed(roots, &mut |line: &str| eprintln!("{line}"));
+            std::process::exit(0);
+        }
+    }
     let [flag, launcher, box_name, root, pidfile, _session, state, _limits, cmd @ ..] = args else {
         fail(
             2,

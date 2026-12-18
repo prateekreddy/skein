@@ -1175,15 +1175,15 @@ cited_by = ["docs/decisions/login-is-judged-by-its-last-refresh.md"]
 line = "/// One runtime's login as the host reports it. Reporting only — nothing that seeds or heals reads"
 cited_by = ["docs/decisions/propagation-is-not-reporting.md"]
 
-["src/fleet/login.rs:303"]
+["src/fleet/login.rs:304"]
 line = "# WHICH COPY IS THE FLEET'S LOGIN, and which of the others have to be given it."
 cited_by = ["docs/decisions/login-is-judged-by-its-last-refresh.md"]
 
-["src/fleet/login.rs:311"]
+["src/fleet/login.rs:312"]
 line = "# `expiresAt` decides WHICH CANDIDATE WINS, and that half was missing. It is the only evidence IN"
 cited_by = ["docs/decisions/login-is-judged-by-its-last-refresh.md"]
 
-["src/fleet/login.rs:1337"]
+["src/fleet/login.rs:1358"]
 line = "fn the_two_elections_agree_on_which_login_is_best() {"
 cited_by = ["docs/decisions/login-is-judged-by-its-last-refresh.md"]
 

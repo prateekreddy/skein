@@ -288,6 +288,7 @@ pub struct ExpiredLogin {
 pub(super) fn heal_logins_script() -> String {
     let merge = LOGIN_MERGE_PY;
     let root = sh_quote(&fleet_root());
+    let start = sh_quote(&super::boxstart::box_start_bin());
     let files = LOGIN_FILES
         .iter()
         .map(|rel| sh_quote(rel))
@@ -297,7 +298,7 @@ pub(super) fn heal_logins_script() -> String {
         r#"set -u
 command -v python3 >/dev/null 2>&1 || exit 0
 for rel in {files}; do
-  SKEIN_LOGIN_ROOT={root} python3 - "$HOME/$rel" {root}/*/home/"$rel" <<'SKEIN_HEAL'
+  SKEIN_LOGIN_ROOT={root} SKEIN_BOX_START={start} python3 - "$HOME/$rel" {root}/*/home/"$rel" <<'SKEIN_HEAL'
 import json, os, sys, tempfile, time
 
 # WHICH COPY IS THE FLEET'S LOGIN, and which of the others have to be given it.
@@ -370,6 +371,9 @@ def rank(path):
 # and is the one path here that must be created.
 paths = [p for p in sys.argv[1:] if "*" not in p]
 home_path = sys.argv[1]
+# What a box's copy of the login ends in, under its root; and the roots of the boxes given one.
+BOX_TAIL = "/home/.claude/.credentials.json"
+healed = []
 
 ranked = [(rank(p), p) for p in paths]
 best = max(((k, p) for k, p in ranked if k is not None), default=None)
@@ -416,10 +420,27 @@ for key, path in ranked:
     # two trade places every tick, and the mtime tiebreak above means nothing.
     if place(source, path, (stamp.st_atime_ns, stamp.st_mtime_ns)):
         print(path)
+        # A box given a login is onboarded with it, below (SKEIN-958). The fleet's own `$HOME` is
+        # not a box's, and a start does not write it either.
+        if path != home_path and path.endswith(BOX_TAIL):
+            healed.append(path[: -len(BOX_TAIL)])
         # The fleet's own copy was just replaced by a box's — the one direction ISO-5 guards, and
         # so a line of its own naming where it came from, which `heal_told` reports (SKEIN-516).
         if path == home_path:
             print("promoted\t" + source)
+
+# **Onboarded by the start's own code, not a copy of it** (SKEIN-958). Claude Code shows its login
+# screen on `hasCompletedOnboarding` and not on the credential, so a box given a login here asked to
+# log in until it restarted. `skein box-start --onboard` is the rule a start applies, run by the
+# same function; its stdout is kept out of what this prints, which is read as the paths placed.
+start = os.environ.get("SKEIN_BOX_START", "")
+if healed and start and os.access(start, os.X_OK):
+    import subprocess
+    try:
+        subprocess.run([start, "box-start", "--onboard"] + healed, stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, timeout=30)
+    except Exception:
+        pass
 SKEIN_HEAL
 done
 "#
@@ -1651,6 +1672,169 @@ for a in sys.argv[2:]:
                 .collect();
             assert!(strays.is_empty(), "{name} left behind: {strays:?}");
         }
+    }
+
+    /// **A box healed mid-run is onboarded where its login was placed** (SKEIN-958).
+    ///
+    /// Claude Code shows its login screen on `hasCompletedOnboarding` and not on the credential, so
+    /// the tick that gave a running box a login left it asking to log in until it restarted. The real
+    /// script runs against a fixture of box roots: one live login in the fleet's `$HOME`, and boxes
+    /// with dead logins whose `~/.claude.json` is absent, empty, carrying other keys at its own mode,
+    /// or `false`, and one whose `~/.claude.json` is a link the box left. The heal reaches the
+    /// start's rule through `skein box-start --onboard`, played here by this test binary
+    /// ([`box_start_stand_in`]), so the code that writes the flag is the start's own.
+    ///
+    /// **What would make it fail:** the heal not handing the boxes it gave a login to
+    /// `box-start --onboard` (*"healed but not onboarded"*); the verb not writing the flag; or the
+    /// write following the box's link (*"the link's target was written"*).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_box_healed_mid_run_is_onboarded_where_its_login_was_placed() {
+        use std::os::unix::fs::PermissionsExt;
+        let _g = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let home = home.as_ref() as &std::path::Path;
+        let root = crate::testutil::tempdir();
+        let root = root.as_ref() as &std::path::Path;
+        let outside = crate::testutil::tempdir();
+        let outside = outside.as_ref() as &std::path::Path;
+
+        let future = 32_503_680_000_000i64; // year 3000
+        let cred = |refresh: i64| {
+            format!(
+                r#"{{"claudeAiOauth":{{"accessToken":"a","refreshToken":"r","expiresAt":1,"refreshTokenExpiresAt":{refresh}}}}}"#
+            )
+        };
+        let put = |at: &std::path::Path, body: &str| {
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, body).unwrap();
+        };
+        put(&home.join(".claude/.credentials.json"), &cred(future));
+        std::fs::write(outside.join("theirs.json"), r#"{"x":1}"#).unwrap();
+        // `(box, ~/.claude.json, mode)`; `None` is no file.
+        let cases: [(&str, Option<&str>, u32); 5] = [
+            ("absent", None, 0o600),
+            ("empty", Some(""), 0o600),
+            (
+                "kept",
+                Some(r#"{"projects":{"/t":{"x":1}},"userID":"u"}"#),
+                0o644,
+            ),
+            (
+                "false",
+                Some(r#"{"hasCompletedOnboarding":false,"userID":"u"}"#),
+                0o600,
+            ),
+            ("linked", None, 0o600),
+        ];
+        for (name, config, mode) in cases {
+            let box_home = root.join(name).join("home");
+            put(&box_home.join(".claude/.credentials.json"), &cred(1));
+            if let Some(body) = config {
+                std::fs::write(box_home.join(".claude.json"), body).unwrap();
+                std::fs::set_permissions(
+                    box_home.join(".claude.json"),
+                    std::fs::Permissions::from_mode(mode),
+                )
+                .unwrap();
+            }
+        }
+        std::os::unix::fs::symlink(
+            outside.join("theirs.json"),
+            root.join("linked").join("home").join(".claude.json"),
+        )
+        .unwrap();
+
+        // `skein box-start …`, as this binary re-run as the one ignored test that is the verb.
+        let me = std::env::current_exe().expect("this test binary");
+        let stand_in = outside.join("skein");
+        std::fs::write(
+            &stand_in,
+            format!(
+                "#!/bin/sh\nSKEIN_TEST_BOX_START_ARGS=\"$(printf '%s\\n' \"$@\")\" exec {} --exact \
+                 fleet::login::tests::box_start_stand_in --ignored --test-threads=1 --nocapture\n",
+                sh_quote(&me.to_string_lossy())
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&stand_in, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        std::env::set_var("SKEIN_FLEET_ROOT", root);
+        std::env::set_var("SKEIN_BOX_START_BIN", &stand_in);
+        let script = heal_logins_script();
+        std::env::remove_var("SKEIN_FLEET_ROOT");
+        std::env::remove_var("SKEIN_BOX_START_BIN");
+        let out = std::process::Command::new("bash")
+            .arg("-c")
+            .arg(&script)
+            .env("HOME", home)
+            .output()
+            .expect("bash");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let placed: Vec<String> = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(str::to_string)
+            .collect();
+        assert_eq!(placed.len(), cases.len(), "every box is healed: {placed:?}");
+
+        let onboarded = |at: &std::path::Path| {
+            std::fs::read_to_string(at)
+                .ok()
+                .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+                .and_then(|v| v.get("hasCompletedOnboarding").cloned())
+                == Some(serde_json::Value::Bool(true))
+        };
+        for (name, _, mode) in &cases[..4] {
+            let at = root.join(name).join("home").join(".claude.json");
+            assert!(onboarded(&at), "{name}: healed but not onboarded");
+            assert_eq!(
+                std::fs::metadata(&at).unwrap().permissions().mode() & 0o777,
+                *mode,
+                "{name}: the file's mode was not kept"
+            );
+        }
+        let kept: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(root.join("kept").join("home").join(".claude.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            (&kept["projects"]["/t"]["x"], &kept["userID"]),
+            (&serde_json::json!(1), &serde_json::json!("u")),
+            "the box's other keys were lost: {kept}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(outside.join("theirs.json")).unwrap(),
+            r#"{"x":1}"#,
+            "the link's target was written"
+        );
+        assert!(
+            std::fs::symlink_metadata(root.join("linked").join("home").join(".claude.json"))
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "the box's link was replaced"
+        );
+    }
+
+    /// `skein box-start` for [`a_box_healed_mid_run_is_onboarded_where_its_login_was_placed`]: that
+    /// test re-runs this binary as this one test, with the verb's arguments one per line, and this
+    /// runs the verb as `skein` would and exits. Run any other way it has nothing to do.
+    #[test]
+    #[ignore = "the heal test's stand-in for skein box-start; it runs only when that test runs it"]
+    fn box_start_stand_in() {
+        let Ok(args) = std::env::var("SKEIN_TEST_BOX_START_ARGS") else {
+            return;
+        };
+        let args: Vec<String> = args.lines().map(str::to_string).collect();
+        assert_eq!(
+            args.first().map(String::as_str),
+            Some(crate::fleet::boxstart::VERB)
+        );
+        crate::fleet::boxstart::run(&args[1..]);
     }
 
     /// One live login reaches every box whose own is dead — and nothing else is touched.
