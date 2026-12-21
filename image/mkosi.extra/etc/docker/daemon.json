@@ -1,0 +1,6 @@
+{
+  "cgroup-parent": "/skein/containers",
+  "exec-opts": [
+    "native.cgroupdriver=cgroupfs"
+  ]
+}

@@ -1,3 +1,42 @@
-# The fleet's one user. bootstrap.sh runs every escalation as `sudo -n`, where nobody can type a
-# password, so it has none to type.
-agent ALL=(ALL:ALL) NOPASSWD: ALL
+# What `agent`, the fleet's one user, may run as root: the commands skein-server, the launcher
+# (src/box-session.sh) and bootstrap.sh run through `sudo -n`, each with its arguments held to the
+# shape skein gives them, and nothing else (SKEIN-2015). `setquota` is in ./skein-quota.
+# image/sudoers-check.sh proves each rule admits what skein runs and refuses its neighbours, and
+# image/README.md ("sudo") lists the uses this was read from and the ones left out.
+#
+# An argument list between ^ and $ is a regular expression over the whole argument string, the
+# arguments joined by single spaces; a literal $ in it is written \$. Every path is under
+# /sys/fs/cgroup/skein, as words that cannot start with a dot, so none of them can climb out with
+# `..`, and cgroupfs holds no links or plain files to be written through. Values are words without
+# spaces, except a job's cpu.max ("200000 100000"), which a caller could split in two to make the
+# second half a relative path. CWD=/sys/fs/cgroup makes that path one inside cgroupfs, where no
+# file can be created; CWD=/ does the same for apt-get, which reads a local .deb by its path.
+
+# skein's cgroups, written by the launcher, `fleet::apply_box_limits`, `fleet::box_cgroup_kill`,
+# the destroy script in src/sandbox.rs, `jobs::cgroup` and `skein doctor`.
+Cmnd_Alias SKEIN_CGROUPS = \
+    /usr/bin/mkdir ^(-p|--) /sys/fs/cgroup/skein(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$, \
+    /usr/bin/rmdir ^(-- )?/sys/fs/cgroup/skein(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$, \
+    /usr/bin/tee ^/sys/fs/cgroup/skein(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$, \
+    /usr/bin/sh ^-c echo "\$1" > "\$2" _ [A-Za-z0-9]+ /sys/fs/cgroup/skein(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$, \
+    /usr/bin/sh ^-c echo \$1 > "\$2" _ [0-9]+ /sys/fs/cgroup/skein(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$, \
+    /usr/bin/sh ^-c echo 1 > "\$1" _ /sys/fs/cgroup/skein(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$, \
+    /usr/bin/sh ^-c echo "[+]memory [+]pids [+]cpu" > "\$1/cgroup[.]subtree_control" _ /sys/fs/cgroup/skein(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$, \
+    /usr/bin/sh ^-c echo "[+]memory [+]pids" > /sys/fs/cgroup/skein(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$, \
+    /usr/bin/sh ^-c echo "[+]\$1" > "\$2/cgroup[.]subtree_control" _ [a-z]+ /sys/fs/cgroup/skein(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$, \
+    /usr/bin/sh ^-c echo "\$1" > "\$2/(cpu[.]weight|memory[.]min)" _ [A-Za-z0-9]+ /sys/fs/cgroup/skein(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$, \
+    /usr/bin/sh ^-c for c in "\$1"/[*]/; do [[] -d "\$c" []] && rmdir "\$c"; done; rmdir "\$1" _ /sys/fs/cgroup/skein(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$, \
+    /usr/bin/sh ^-c printf '%s\\n' "\$1" > "\$2" _ ([0-9]+|max)( [0-9]+)? /sys/fs/cgroup/skein(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$
+
+# The package install every caller runs (src/package-install.sh, and its copy in bootstrap.sh):
+# the lock it waits on, the index, and packages by name, which cannot start with `-` (an option)
+# or hold a `/` (a path, or a release).
+Cmnd_Alias SKEIN_APT = \
+    /usr/bin/fuser /var/lib/dpkg/lock-frontend /var/lib/apt/lists/lock, \
+    /usr/bin/apt-get update -qq, \
+    /usr/bin/apt-get ^install -y -qq [A-Za-z0-9_+][A-Za-z0-9_.+-]*( [A-Za-z0-9_+][A-Za-z0-9_.+-]*)*$
+
+agent ALL=(root) CWD=/sys/fs/cgroup NOPASSWD: SKEIN_CGROUPS
+agent ALL=(root) CWD=/ NOPASSWD: SKEIN_APT
+# A job's process that skein may not signal itself (`jobs::kill_pid`): one pid, SIGKILL.
+agent ALL=(root) NOPASSWD: /usr/bin/kill ^-KILL -- [0-9]+$
