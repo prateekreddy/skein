@@ -184,20 +184,20 @@ since 2026-10-15, SKEIN-1241).
 **Enforced at.**
 
 - `src/gitgate/mint.rs:554` — `mint_token_from`, which chooses a box's write token by the
-  repository's identity, the App first when the identity owns it; `src/gitgate/credentials.rs:255`
+  repository's identity, the App first when the identity owns it; `src/gitgate/credentials.rs:137`
   — `credential_for`, which answers only with a token of the repository's own identity;
   `src/gitgate/mint.rs:138` — `token_blocker`, which refuses a grant the same choice could not
   serve; and `src/gitgate/mint.rs:249` — `grant_identity`, which keeps a grant, and the token the
   refresher places for it, within the box's own identity.
-- `src/gitgate/identities.rs:561` — `choose_identity`, which gives a repository added with no token
+- `src/gitgate/identities.rs:507` — `choose_identity`, which gives a repository added with no token
   the one identity that reaches it, and leaves it to the owner when several do.
-- `src/gitgate/identities.rs:428` — `box_reads`, which gives a box only the read credentials its
+- `src/gitgate/identities.rs:374` — `box_reads`, which gives a box only the read credentials its
   own repository's identity holds, and none when it has no identity; `refresh_tokens` places and
   prunes by it. `src/gitgate/mint.rs:249` — `grant_identity`, which refuses every token to a box
-  whose own repository has no identity. `src/gitgate/identities.rs:726` — `identity_questions`,
+  whose own repository has no identity. `src/gitgate/identities.rs:672` — `identity_questions`,
   which puts every GitHub repository with no identity to the owner.
 - `src/box-session.sh:1852` — the launcher's GitHub block, a group every box runs.
-- `src/gitgate/credentials.rs:1856` — `credential_for_repo`, the one per-repository resolver. The
+- `src/gitgate/credentials.rs:1738` — `credential_for_repo`, the one per-repository resolver. The
   read token is reached only for `Need::Read`.
 - `src/gitgate/host.rs` — `host_token_source`, the host's own login, the one credential that
   names no repository. A GitHub App is not in it, because an installation token is not a person.

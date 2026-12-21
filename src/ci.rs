@@ -331,7 +331,7 @@ pub fn watch_pass() -> Vec<String> {
         })
         .collect();
     let now = chrono::Utc::now().to_rfc3339();
-    let said = crate::util::update_json_lossy(&watch_path(), |kept: &mut Watches| {
+    let said = crate::state::locks::update_json_lossy(&watch_path(), |kept: &mut Watches| {
         kept.retain(|slug, _| readings.iter().any(|(_, s, ..)| s == slug));
         let mut said = Vec::new();
         for (repo, slug, branch, reading, with) in readings.iter().cloned() {

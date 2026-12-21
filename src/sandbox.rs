@@ -490,15 +490,7 @@ fn delist_from_registry(store: &Path, name: &str) -> Result<(), String> {
     // Share the box hooks' flock discipline (sandbox-bootstrap.sh): an exclusive advisory lock on
     // <store>/.sandboxes.lock held across the whole read-modify-write, then an atomic temp+rename
     // so a concurrent heartbeat can't be lost mid-write and a reader can't see a truncated file.
-    let lock = fs::OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(false)
-        .open(store.join(".sandboxes.lock"))
-        .map_err(|e| format!("lock open: {e}"))?;
-    lock.lock().map_err(|e| format!("lock: {e}"))?;
-
-    let result = (|| {
+    crate::state::locks::hold(&crate::state::locks::store_registry(store), || {
         let data = fs::read_to_string(&path).map_err(|e| format!("reading registry: {e}"))?;
         let mut v = parse_registry(&data).map_err(|e| format!("parsing registry: {e}"))?;
         let obj = v.as_object_mut().ok_or("registry is not a JSON object")?;
@@ -518,9 +510,7 @@ fn delist_from_registry(store: &Path, name: &str) -> Result<(), String> {
         }
         let pretty = serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?;
         write_atomic(&path, store, pretty.as_bytes())
-    })();
-    let _ = lock.unlock();
-    result
+    })
 }
 
 /// What destroying a box would take with it (SKEIN-1596), read before the person is asked to type

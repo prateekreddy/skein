@@ -891,7 +891,7 @@ pub fn with_inbox_lock<T>(
     f: impl FnOnce() -> Result<T, String>,
 ) -> Result<T, String> {
     let name = Name::new(box_name).ok_or_else(|| format!("unusable box name {box_name:?}"))?;
-    crate::util::with_lock(&inbox_lock_path(&name), f)
+    crate::state::locks::hold(&inbox_lock_path(&name), f)
 }
 
 /// Where a box's inbox lock is: `locks/inbox/<box>.lock` under skein's home, **where no box can
@@ -901,8 +901,8 @@ pub fn with_inbox_lock<T>(
 /// (`gitgate::decision_path` rests on the same cover), and the bwrap test
 /// `a_box_on_a_mounted_volume_cannot_read_the_fleets_credentials` lists this path among the ones
 /// a box must not see.
-pub fn inbox_lock_path(name: &Name) -> PathBuf {
-    crate::state::home::inbox_lock(&crate::config::skein_home(), name.as_str())
+pub fn inbox_lock_path(name: &Name) -> crate::state::locks::Lock {
+    crate::state::locks::inbox(&crate::config::skein_home(), name.as_str())
 }
 
 /// Whether an answer already in an inbox, `had`, says what `a` says, so it is kept rather than

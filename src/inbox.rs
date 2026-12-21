@@ -139,7 +139,7 @@ pub fn read_outboxes() -> Vec<String> {
 /// Waits at most [`LOCK_WAIT`] for the lock, and skips the box for this pass when it is still held
 /// then, so one box whose lock is stuck never stalls the pass for every other box.
 pub fn keep(box_name: &Name) -> (usize, Vec<String>) {
-    match crate::util::with_lock_within(
+    match crate::state::locks::hold_within(
         &crate::mailbox::inbox_lock_path(box_name),
         LOCK_WAIT,
         || Ok(keep_locked(box_name)),
@@ -303,9 +303,7 @@ mod tests {
             std::fs::remove_file(e.path()).unwrap();
         }
         let held = crate::mailbox::inbox_lock_path(&Name::new("web-main").unwrap());
-        std::fs::create_dir_all(held.parent().unwrap()).unwrap();
-        let holder = std::fs::File::create(&held).unwrap();
-        holder.lock().unwrap();
+        let holder = crate::state::locks::take(&held).unwrap();
 
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -314,7 +312,7 @@ mod tests {
         let got = rx
             .recv_timeout(LOCK_WAIT + std::time::Duration::from_secs(3))
             .expect("one box's held lock stalled the pass for every box");
-        let _ = holder.unlock();
+        drop(holder);
         let why = got.expect_err("the skipped box was not said");
         assert!(
             why.contains("web-main: its inbox lock was held for 2s, so this pass skipped it"),

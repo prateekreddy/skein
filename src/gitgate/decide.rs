@@ -1136,7 +1136,7 @@ mod tests {
         // The grant runs out: its expiry moved to an hour ago in the record itself, which is what
         // 24 hours passing leaves behind, and the refresher takes the token away. Not through
         // `record`, so that `record` replacing the ended grant is asserted below, not assumed here.
-        crate::util::update_json(&grants_path(), |all: &mut Vec<Grant>| {
+        crate::state::locks::update_json(&grants_path(), |all: &mut Vec<Grant>| {
             for g in all.iter_mut() {
                 g.expires = (chrono::Utc::now() - chrono::Duration::hours(1)).to_rfc3339();
             }

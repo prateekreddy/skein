@@ -1,0 +1,10 @@
+# Every lock skein takes on a file goes through `state::locks` (SKEIN-1516): it names each lock's
+# path and is the one place a lock is taken, so these are refused everywhere else.
+# `tools/state-paths-check.py` checks that this list is here.
+disallowed-methods = [
+    { path = "std::fs::File::lock", reason = "take a lock through `state::locks`, which names every lock skein takes" },
+    { path = "std::fs::File::try_lock", reason = "take a lock through `state::locks`, which names every lock skein takes" },
+    { path = "std::fs::File::lock_shared", reason = "take a lock through `state::locks`, which names every lock skein takes" },
+    { path = "std::fs::File::try_lock_shared", reason = "take a lock through `state::locks`, which names every lock skein takes" },
+    { path = "std::fs::File::unlock", reason = "a lock is let go by `state::locks`, which took it" },
+]

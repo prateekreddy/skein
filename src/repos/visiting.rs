@@ -93,7 +93,7 @@ fn locked<T>(home: &Path, f: impl FnOnce() -> Result<T, String>) -> Result<T, St
         .mode(0o700)
         .create(&dir)
         .map_err(|e| format!("making {}: {e}", dir.display()))?;
-    with_lock(&dir.join(".visiting.lock"), f)
+    crate::state::locks::hold(&crate::state::locks::visiting(home), f)
 }
 
 /// The first eight letters and digits of a fleet id, lower case: enough to keep two machines'

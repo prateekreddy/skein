@@ -24,6 +24,10 @@ to lock beside it.
 |---|---|---|---|
 | `config.json` | `state::settings::Config` | `state::settings::read`, `write`, and `written_field` for a key someone actually wrote | `config`, which holds the settings lock and repairs an empty fleet name; through it, most of skein |
 | `connections.json` | `state::connections::SyncConnection` | `state::connections::read`, `write` | `tracking`, which holds the lock around a change and refuses to write over a file it cannot read; `repos::add`, skein-server's settings |
+| `repos.json` | `Vec<state::repos::Repo>` | `state::repos::read`, `write` | `repos`, which holds `.repos.lock` around a change and keeps a one-second cache; `volume`, which rewrites the store paths of a moved installation |
+| `identities.json` | `state::identities::Identities` | `state::identities::read`, `write`, and `update` under its lock | `gitgate`, `repos::fleetgit` |
+| `versions.json` | `state::versions::Rollouts` | `state::versions::read`, `write`, and `update` under its lock | `fleet::versions` |
+| `server-started.json`, the start record | `state::server_start::StartRecord` | `state::server_start::read`, `write` | `health::repair`, which a server start calls and `skein doctor` reads through |
 | `launch/<name>.json` | `state::launch::LaunchSpec` | `state::launch::read`, `write` | `repos::boxes`, and through it the board, `fleet::start` and `sandbox` |
 | `places/<name>.json` | `state::places::PlaceRecord` | `state::places` | `place::record`, `fleet` |
 | `starts/<name>.*` | `state::starts::Starting`, plain text for `.step` and `.err` | `state::starts` | `fleet::start` |
@@ -40,14 +44,12 @@ signal's full type and its writer are still `resource_signal`'s (§3).
 ## 2. What the module that uses it reads and writes
 
 These files have one reader and one writer, and both are in the module named. The path is
-`state::home`'s and the format is that module's. Most are written under `util::update_json`'s
-lock. Moving them would mean moving a lock call, so they wait for SKEIN-966, which changes every
-lock call.
+`state::home`'s and the format is that module's. Most are written under `state::locks::update_json`,
+which takes the lock beside the file.
 
 | File | Type | Owner |
 |---|---|---|
 | `tracking-revocations` | lines of text, one token to revoke each | `tracking` |
-| `versions.json` | `Rollouts` | `fleet::versions` |
 | `ci.json` | `Watches` | `ci` |
 | `browsers.json` | a map of browser to version | `fleet::browsers` |
 | `substrate.json` | `Manifest` | `substrate` |
@@ -58,7 +60,6 @@ lock call.
 | `update.log`, `update.done`, `update.run` | text | `update` |
 | `first-tasks/<name>` | text | `sandbox` |
 | `server.log` | text | skein-server; `fleet::server` and the health page read it |
-| the start record | untyped: written with `json!`, read as a `Value` | `health::repair` |
 | `gitconfig` | git's own configuration | `gitgate::mint`, `repos`, `fleet::declared`, skein-server's settings |
 | `VERSION`, `migrating`, `moved-to`, `written-at` | text | `volume` |
 | `moves/` | each repo's sealed file for a move, and the bundle a move to a paired machine streams | `repos::moved`, which skein-server's repository move and `volume::carry` also use |
@@ -79,8 +80,15 @@ lock call.
 | `repos/<id>/ci-builds.json` | `CiBuilds` | `fleet::cibuild` |
 | `repos/<id>/mirror/`, `master/`, `store/` | git repositories | `repos`, `volume` |
 
-The locks are `state::home`'s paths too: `.config.lock`, `.repos.lock`, `rules/.lock`, `locks/`
-with each box's inbox and outbox lock and each install lease, and `repos/<id>/.mirror-fetch.lock`.
+Every lock skein takes on a file is `state::locks`': it names each lock's path (`.config.lock`,
+`.repos.lock`, `rules/.lock`, `locks/` with each box's inbox and outbox lock and each install
+lease, the locks beside `identities.json`, `connections.json`, `versions.json` and
+`tracking-revocations`, `repos/<id>/` with its mirror, mirror-fetch and master locks,
+`private/machine/` with the pairing and visiting locks, `memory-history/.lock`, and a store's
+`.sandboxes.lock`), and `hold`, `hold_within`, `take` and `update_json` are the only ways to take
+one. `try_take` tests the lock on a file already open, for `volume::seal`'s partial files.
+`clippy.toml` refuses `File`'s lock methods anywhere else, and `state-paths-check` fails if it
+stops refusing them.
 
 A box's own directory, `boxes/<name>/`, is `state::boxes`'s path. Skein writes its `inbox/`
 (`mailbox`), its `rules.jsonl` (`box_rules`), its `permission/` answers (`permask`), its
@@ -97,16 +105,6 @@ it is for a reason another lane or item holds:
 - **`jobs/queue.json`**, `jobs::Queue` of `jobs::Job`. The board, `resource_signal`,
   `fleet::clean` and `remotejob` read it through `jobs::read_queue`. `Job` carries `jobs`' own
   `Usage` and `remote::Sent`, so moving the type moves them too. Only `jobs` writes it.
-- **`identities.json`**, `gitgate::identities::Identities`. `gitgate` and `repos::fleetgit` read
-  it. It is in `gitgate`, which legacy12 is changing.
-- **`repos.json`**, `Vec<repos::Repo>`. Most of skein reads it through `repos::load_repos`, and it
-  is written under `.repos.lock`. It is in `repos`, which legacy12 is changing, and its write is a
-  lock call (SKEIN-966).
-- **The start record**, untyped. `health::repair` writes it with `json!` and reads it back as a
-  `Value`, and skein-server's start calls the writer. It is in `health`, which legacy12 is
-  changing.
 - **`boxes/<name>/signals/resources.json`**, `resource_signal::Signals`. `jobs` reads the memory
   ask through `state::boxes::asked_to_free_memory`. The full type depends on `jobs::pulse` and on
   the disk and clean lists, so moving it into `state` would make `state` depend on most of skein.
-- **`versions.json`**, `fleet::versions::Rollouts`. `testutil` reads it too, and `testutil` is
-  truecomments17's.

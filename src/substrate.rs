@@ -1037,9 +1037,9 @@ impl From<String> for NotRun {
 /// outlast apt's own fifteen minutes before a stopped install could be taken over, and could
 /// still expire under a slow install that was alive. What an flock does not give is a record of
 /// who holds it and since when; nothing reads that today.
-fn install_lease_path(box_name: &str, id: &str) -> Option<std::path::PathBuf> {
+fn install_lease_path(box_name: &str, id: &str) -> Option<crate::state::locks::Lock> {
     (crate::util::valid_name(box_name) && id_is_nameable(id))
-        .then(|| crate::state::home::install_lease(&crate::config::skein_home(), box_name, id))
+        .then(|| crate::state::locks::install_lease(&crate::config::skein_home(), box_name, id))
 }
 
 /// `f` under the request's install lease, or `Ok(None)` without running it when the lease is held.
@@ -1050,7 +1050,7 @@ fn under_install_lease<T>(
 ) -> Result<Option<T>, String> {
     let lease =
         install_lease_path(box_name, id).ok_or_else(|| format!("unusable request id {id:?}"))?;
-    crate::util::with_lock_within(&lease, Duration::ZERO, f)
+    crate::state::locks::hold_within(&lease, Duration::ZERO, f)
 }
 
 /// **Every granted package that has no install outcome, installed** (SKEIN-1894).
@@ -1319,7 +1319,7 @@ fn record(req: &Request) -> Result<(), String> {
     // a lost update means a package its owner approved is missing from every future launch. The
     // same is true of a manifest that will not parse, only all at once: `update_json` refuses
     // rather than writing this one approval over every earlier one.
-    crate::util::update_json(&manifest_path(), |m: &mut Manifest| {
+    crate::state::locks::update_json(&manifest_path(), |m: &mut Manifest| {
         *m = merged(std::mem::take(m), req);
         Ok(())
     })

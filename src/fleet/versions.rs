@@ -40,8 +40,11 @@
 
 use super::depot::{self, Kind, Links};
 use super::*;
+pub use crate::state::versions::{CheckResult, Rolled, Rollouts, Tested};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(test)]
+use std::path::PathBuf;
 
 // ------------------------------------------------------------------------------------------------
 // The two kinds
@@ -369,72 +372,16 @@ pub fn kind_of(component: &str) -> Option<&'static Kind> {
 // What is rolled out, and what was tested
 // ------------------------------------------------------------------------------------------------
 
-/// One component's rollout: the entry new starts bind, and the one before it, kept for rollback.
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct Rolled {
-    pub entry: String,
-    #[serde(default)]
-    pub previous: Option<String>,
-    /// Epoch seconds.
-    #[serde(default)]
-    pub at: i64,
-}
-
-/// One check run against a CLI entry.
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct CheckResult {
-    pub name: String,
-    pub ok: bool,
-    /// What it printed, at most a few lines, for the cockpit.
-    pub said: String,
-}
-
-/// The outcome of [`test_cli`] for one entry.
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct Tested {
-    pub ok: bool,
-    pub at: i64,
-    pub checks: Vec<CheckResult>,
-    /// The TypeScript entry the mod's check ran with, for a claude-code entry. A record that names
-    /// another, or none, is from before the pin it would be tested with now, and is tested again.
-    #[serde(default)]
-    pub typescript: Option<String>,
-    /// The skein plugin the mod's check ran against, as [`plugin_build`] names it, for a
-    /// claude-code entry. A pass against another plugin says nothing about the one boxes are given
-    /// now, so the entry is tested again and is not rolled out until it passes (SKEIN-1617).
-    #[serde(default)]
-    pub plugin: Option<String>,
-}
-
-/// skein's record of rollouts and tests: on the host, with skein's other declared state, never in a
-/// box's reach. Owner decisions (a rollout) are in it, so it survives a fleet rebuild.
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct Rollouts {
-    #[serde(default)]
-    pub current: BTreeMap<String, Rolled>,
-    /// Keyed by entry name.
-    #[serde(default)]
-    pub tested: BTreeMap<String, Tested>,
-    /// The newest version the registry reported per CLI, and when it was asked.
-    #[serde(default)]
-    pub upstream: BTreeMap<String, String>,
-    /// The entry the bootstrap's toolchain was adopted as, by [`adopt_default_toolchain`], which
-    /// adopts it once and never again (SKEIN-1417).
-    #[serde(default)]
-    pub adopted: Option<String>,
-    /// What the last fill of each entry said when it failed, so the cockpit can show it.
-    #[serde(default)]
-    pub failed: BTreeMap<String, String>,
-}
-
-fn rollouts_path() -> PathBuf {
+#[cfg(test)]
+fn rollouts_path() -> std::path::PathBuf {
+    // state-paths: for tests that write the file by hand
     crate::state::home::versions(&crate::config::skein_home())
 }
 
 /// The record, or an empty one when there is none yet or it does not parse: then nothing is rolled
 /// out, and every box binds what it bound before this existed.
 pub fn rollouts() -> Rollouts {
-    crate::util::read_json_or_why(&rollouts_path())
+    crate::state::versions::read(&crate::config::skein_home())
         .ok()
         .flatten()
         .unwrap_or_default()
@@ -443,7 +390,7 @@ pub fn rollouts() -> Rollouts {
 pub(super) fn update_rollouts<R>(
     f: impl FnOnce(&mut Rollouts) -> Result<R, String>,
 ) -> Result<R, String> {
-    crate::util::update_json(&rollouts_path(), f)
+    crate::state::versions::update(&crate::config::skein_home(), f)
 }
 
 /// Make `entry` the version every box of `component` starts on from now: the owner's press for a
@@ -1809,7 +1756,7 @@ fn kept_by_the_watch(r: &Rollouts) -> BTreeSet<String> {
 /// record of rollouts is read strictly here: read as empty, a record that does not parse would name
 /// no current and no previous.
 fn claude_keep() -> Result<Option<BTreeSet<String>>, String> {
-    let r: Rollouts = crate::util::read_json_or_why(&rollouts_path())
+    let r: Rollouts = crate::state::versions::read(&crate::config::skein_home())
         .map_err(|e| format!("skein cannot read its record of rollouts: {e}"))?
         .unwrap_or_default();
     if !r.current.contains_key("claude") {

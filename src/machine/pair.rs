@@ -434,7 +434,7 @@ fn ensure_dir(home: &Path) -> Result<PathBuf, String> {
 
 fn locked<T>(home: &Path, f: impl FnOnce(&Path) -> Result<T, String>) -> Result<T, String> {
     let dir = ensure_dir(home)?;
-    crate::util::with_lock(&dir.join(".lock"), || f(&dir))
+    crate::state::locks::hold(&crate::state::locks::machine(home), || f(&dir))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

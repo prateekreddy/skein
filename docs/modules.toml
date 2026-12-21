@@ -249,9 +249,10 @@ depends_on = []
 [current.ci]
 # CI on each registered repo's default branch (SKEIN-1554). `repos` for the repos and `gitgate` for
 # each one's GitHub slug and the credential that reads it as the person (`credential_for_repo`);
-# `github` to ask; `config` and `util` for the file it keeps what it read in.
-# `state` for `ci.json`'s path, `state::home::ci` (SKEIN-1975).
-depends_on = ["config", "gitgate", "github", "repos", "state", "util"]
+# `github` to ask; `config` for the file it keeps what it read in.
+# `state` for `ci.json`'s path, `state::home::ci` (SKEIN-1975), and the lock it is changed under
+# (`state::locks::update_json`, SKEIN-1516).
+depends_on = ["config", "gitgate", "github", "repos", "state"]
 
 [current.claims]
 # Where a box's claims on shared files are kept (SKEIN-1873). `util` alone, for the fleet root, as
@@ -599,7 +600,7 @@ depends_on = ["asks", "box_rules", "config", "diskask", "fleet", "gitgate", "mai
 # (`asks`, `permask`, `box_rules`, `diskask`, `substrate`, `fleet::self_asks`; `inbox::copy_box`
 # dispatches to them all), so a kind
 # depends on this module and never the other way.
-# `state` for the path of one box's copy lock, `state::home::outbox_lock` (SKEIN-1975); the
+# `state` for one box's copy lock, `state::locks::outbox`, and the one way to take it (SKEIN-1516); the
 # outbox's own paths are under the fleet root, not the home.
 depends_on = ["boxfile", "config", "state", "util"]
 
@@ -627,8 +628,9 @@ depends_on = ["util"]
 
 [current.probes]
 # `reports` for the one move of each box's reports out of every store (SKEIN-1896): `probes` holds
-# the list of stores and the scripts that wrote them there.
-depends_on = ["kit", "registry", "reports", "repos", "runtime", "tracking", "util"]
+# the list of stores and the scripts that wrote them there. `state` for `state::locks::update_json`,
+# the lock beside a box's Claude settings file that it changes (SKEIN-1516).
+depends_on = ["kit", "registry", "reports", "repos", "runtime", "state", "tracking", "util"]
 
 [current.queue]
 # `board` because its boxes are the queue's first rows. The merge is here rather than in `board`:
