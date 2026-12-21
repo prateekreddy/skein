@@ -619,6 +619,59 @@ fn doctor_names_its_health_checks_by_the_reports_labels() {
     }
 }
 
+/// **A host with no GitHub token of its own is stated, not warned about** (owner, 2026-12-21).
+/// That token feeds reports only — the token-expiry check the identities page shows — and boxes
+/// push with their identity's App or tokens either way, so doctor's `github token` line carries the
+/// informational `·`, says what the token is for, and sends nobody to `gh auth login`. The fleet
+/// here has no token anywhere: none exported, none stored, and a `gh` with no login.
+///
+/// Fails if the line goes back on the `!` or the `✓` mark, or its advice to log `gh` in comes back.
+#[test]
+fn doctor_states_a_host_with_no_github_token_as_information() {
+    let v = volume("doctor-no-token");
+    let a = v.fleet("fleet-a");
+    assert!(passes(&v, &a));
+    let bin = v.base.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    common::write_executable(bin.join("gh"), "#!/bin/sh\nexit 1\n");
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let out = Command::new(env!("CARGO_BIN_EXE_skein"))
+        .arg("doctor")
+        .env("PATH", path)
+        .env("SKEIN_HOME", &v.home)
+        .env("SKEIN_FLEET_ROOT", &a)
+        .env("SKEIN_WARDEN", common::NO_WARDEN)
+        .env("SKEIN_GITHUB_API", common::NO_GITHUB)
+        .env("SKEIN_TEST_DOCKER", common::NO_DOCKER)
+        .env("SKEIN_TEST_CGROUP_ROOT", common::NO_CGROUP)
+        .env_remove("SKEIN_BOX")
+        .env_remove("GH_TOKEN")
+        .env_remove("GITHUB_TOKEN")
+        .current_dir(&v.base)
+        .output()
+        .unwrap();
+    let plain = said(&out)
+        .split('\x1b')
+        .enumerate()
+        .map(|(i, part)| match i {
+            0 => part,
+            _ => part.split_once('m').map_or(part, |(_, rest)| rest),
+        })
+        .collect::<String>();
+    let line = plain
+        .lines()
+        .find(|l| l.split_whitespace().nth(1) == Some("github") && l.contains("github token"))
+        .unwrap_or_else(|| panic!("doctor printed no github token line: {plain}"));
+    assert!(line.starts_with("· github token  none"), "{line}");
+    assert!(line.contains("only feeds reports"), "{line}");
+    assert!(line.contains("token-expiry check"), "{line}");
+    assert!(!plain.contains("gh auth login"), "{plain}");
+}
+
 /// Fails if a lost id strands the owner, or if the claim is not checked against the real owner.
 #[test]
 fn a_fleet_that_lost_its_id_recovers_with_the_line_it_is_given() {

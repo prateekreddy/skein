@@ -103,8 +103,6 @@ fn store_freshly_created(store: &Path) -> Result<bool, String> {
         "tasks",
         "journals",
         "telemetry",
-        // one-shot briefs left by the removed takeover (SKEIN-1511), for a box yet to start
-        "handoffs",
         // narrative signal per box (box-session.sh): the headline / fork-detector / digest source
         "sessions",
         "skein/bin",
@@ -460,7 +458,6 @@ mod tests {
             "status",
             "tasks",
             "journals",
-            "handoffs",
             "skein/bin",
             "memory",
             "skills",
@@ -476,7 +473,6 @@ mod tests {
             "skein/bin/box-status.sh",
             "skein/bin/box-journal.sh",
             "skein/bin/box-token-usage.sh",
-            "skein/bin/box-handoff.sh",
             "skein/bin/sandbox-bootstrap.sh",
             "skein/bin/shared-home.sh",
             "skein/bin/agent-guide.sh",
@@ -1012,17 +1008,6 @@ mod tests {
             fs::read_to_string(home.join(".claude/CLAUDE.override.md")).unwrap(),
             "# My temporary override\n"
         );
-
-        // Without a real takeover, the turn-scoped handoff hook must emit no context at all.
-        let handoff = box_shell(&work_tmp)
-            .arg(store.join("skein/bin/box-handoff.sh"))
-            .arg("claude")
-            .env("CLAUDE_PROJECT_DIR", &work)
-            .env("SANDBOX_VM_ID", "box-a")
-            .output()
-            .unwrap();
-        assert!(handoff.status.success());
-        assert!(handoff.stdout.is_empty());
     }
 
     /// **A session whose hooks module will not load finds the box guide in its `CLAUDE.md`, one

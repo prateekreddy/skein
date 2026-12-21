@@ -22,28 +22,25 @@ URL; **a repo is a remote**, and a local path is refused, because skein runs ins
 sandbox and cannot reach a checkout on your machine:
 
 ```
-skein add https://github.com/org/app.git      # mirrors it into ~/.skein/repos/app/mirror
-skein repos                                    # list managed repos
+sbx exec skein-fleet skein add https://github.com/org/app.git   # mirrors it into ~/.skein/repos/app/mirror
+sbx exec skein-fleet skein repos                                 # list managed repos
 ```
 
 …or in the cockpit: **⌘K → "Add a repo…"**. Adding a repo provisions a shared store at
 `~/.skein/repos/<id>/store/data` from scratch (memory, mailbox, skills and skein's turn-state probe); how its boxes
-push is the credential you pick under Settings → GitHub identities (below). Boxes are then named `<repo>-<branch>`; create
-one from the **New box** dialog (which gains a repo selector once you manage more than one).
+push is the GitHub identity it uses, set up under Settings → GitHub identities (below). Create a box
+with **New box** on the repo's page, or ⌘K → "New box…" and the repo; it is named
+`<repo>-<two words>`, such as `app-quiet-otter`.
 
 The registry lives at `~/.skein/repos.json` (override the home with `$SKEIN_HOME`). The kit that
 provisions a box is embedded in the binary and installed under the fleet root — no repo-side kit
 needed. The agent runs inside a `skein-agent` tmux session, so reconnecting (attach) re-joins the **same** live
 terminal instead of spawning a parallel `claude --continue`.
 
-**Branch names with slashes just work.** Type `feat/auth` in the New box dialog: the sbx box is
-named with a slug (`<repo>-feat-auth`, since sbx names can't contain `/`) while the box actually
-checks out the real `feat/auth` branch.
-
-**Settings** (⌘K → "Settings…", stored in `~/.skein/config.json`): the default agent, among
-others. Where the table below lists a matching `$SKEIN_*` variable, that variable
-can hold the matching switch off, and never on. The branch a new box starts from is per repo, on its
-card (`base_branch` in `repos.json`), and `fleet::base_branch` checks it against what the remote
+**Settings** (⌘K → "Settings", stored in `~/.skein/config.json`): Cost, GitHub identities, Update,
+Fleet, Work tracking, Import a repo and Keyboard shortcuts. Where the table below lists a matching
+`$SKEIN_*` variable, that variable can hold the matching switch off, and never on. The branch a new
+box starts from is per repo, on its page (`base_branch` in `repos.json`), and `fleet::base_branch` checks it against what the remote
 actually has (`git ls-remote --symref`) before using it.
 
 **Git auth inside boxes.** HTTPS remotes push with no setup. Every box reaches GitHub **direct**
@@ -75,14 +72,13 @@ It reads Claude's transcript format, the only one skein runs.
 
 ## Per-repo settings
 
-Settings → Repositories is one card per repo: open it and every per-repo setting is there with a
-label — the **Plane project** its boxes' tracker tokens bind to, and which **work-tracking
-connection** its boxes claim from, picked from the connections you set up under Work tracking. The
-connection is a picker, not a URL, because a gateway and the token that mints at it are one thing
-(see below).
-The card's tags say at a glance what each repo is actually configured to do. These save as you leave
-a field — they live in `repos.json`, not in the settings form, so that pane has no Save button to
-mislead you.
+Each repo has its own page (click it in the rail, or ⌘K and its name), and every per-repo setting
+is there with a label and a line saying when it takes effect: its **GitHub identity**, the branch
+**new boxes branch from**, the **shared caches** its boxes get, whether **heavy jobs may run on
+other machines**, which **work-tracking connection** its boxes claim from (picked from the
+connections you set up under Settings → Work tracking), and the **Plane project** its boxes' tracker
+tokens bind to. The connection is a picker, not a URL, because a gateway and the token that mints at
+it are one thing (see below). Each setting saves as you change it; they live in `repos.json`.
 
 ## Work tracking — a backlog the fleet claims from
 
@@ -105,12 +101,12 @@ The two halves are one thing because a token minted with PAT *A* is only valid a
 authenticates to. So a repo **picks a whole connection** rather than naming a URL: add as many as
 you have backlogs (a self-hosted Plane alongside the shared one, a second product in its own
 instance), then choose one per repo. **Not tracked** is a first-class choice, not a blank field, and
-◇ Track work only appears on a box whose own repo has a usable connection — a button that can only
-fail is worse than no button. Removing a connection is refused while a repo still selects it, by
+a box's **Wire up** is pressable only once it has a usable connection and is running — a button that
+can only fail is worse than no button. Removing a connection is refused while a repo still selects it, by
 name, because silently untracking three repos is a bigger edit than the click asked for.
 
-Give a repo its Plane project on its row in Settings → Repositories (paste the project URL; skein
-reads the uuid out of it), then open a box and press **◇ Track work**. The host mints that box its
+Give a repo its Plane project on its page (paste the project URL; skein reads the uuid out of it),
+then open a box's settings and press **Wire up** under Work tracking. The host mints that box its
 own token, writes it into the box over stdin at `~/.config/sync/env`, and registers the `sync` MCP
 server there for whichever runtime the box runs. Nothing triggers it: it spends a network round
 trip and creates a real credential, so it is always your click.
@@ -125,17 +121,6 @@ it stamps itself and stops — the box owns all of it from that point, including
 doesn't want, and a later start will not put them back. The single exception is the box's own `sync`
 MCP registration, which a re-apply deliberately replaces: that is how a rotated token gets in.
 
-**⟳ Update rules delivers a correction without taking the box's config back.** Installing once and
-handing off is what makes the config the box's — but it left no way to fix a rule that turned out to
-be wrong, and one did: upstream moved decomposition from `capture` per child to `decompose`, and
-every box already wired kept the superseded version. The button appears on a box only when this
-repo's store actually holds something newer, which the host answers from two file reads without
-waking a single box. One rule governs what it does: **skein never overwrites an edit it can see.**
-A document still byte-identical to what skein installed is replaced; one the box changed is reported
-and kept. Boxes wired up before skein recorded what it wrote are a genuine third case — stale and
-edited are indistinguishable there — so they are named rather than guessed at, and shift-click takes
-them once you say so.
-
 **Every box writes to Plane as you.** The gateway keeps your PAT against each agent it mints, so
 Plane's activity log shows your name, not a per-box user — `<you>/<box>` is the gateway's *holder*
 string, not a Plane account. What one token per box buys is the lease: a distinct holder, so two
@@ -144,7 +129,7 @@ revocation that retires one box without disarming the fleet. Destroying a box re
 first; if the gateway can't be reached, the destroy still completes and says so on stderr, so you
 know to retire that one by hand.
 
-The box then gets `capture` / `claim` / `heartbeat` / `complete` plus Plane's own tools — cycles,
+The box then gets `capture` / `claim` / `complete` / `release` plus Plane's own tools — cycles,
 modules, labels, comments, worklogs — and the installer lays down the discipline that goes with them:
 the rules in `CLAUDE.md`, a memory so they survive a fresh session, and a `work-tracking` skill for
 the full surface. Those three documents are derived from the `sync` repo rather than invented here;
@@ -169,7 +154,8 @@ agent's next start. A key with any other value is somebody's own and is left as 
 
 **The cost, accepted by the owner on 2026-12-14:** a fleet that runs only on the proxy's real
 Anthropic key, with no Claude login, no longer gets that key in its boxes. Sign the fleet in once
-with `skein login claude` instead.
+from the cockpit instead: the first-run walk's sign-in step, or the Inbox item for a dead login,
+opens the sign-in terminal.
 
 **Starting an agent reaches for nothing over the network** (SKEIN-403). It used to run the
 runtime's native updater first, on every session start — 1.9–3.2 s, and it failed every time,
@@ -221,7 +207,7 @@ and a second mounted at `/var/lib/docker` (`DOCKER_SANDBOXES_DOCKER_SIZE`). Both
 sandbox is created — sbx has no resize — so changing either destroys and recreates the VM.
 
 Two ceilings means guessing the split in advance and rebuilding when the guess is wrong. **Docker
-shares the fleet disk** (Settings) removes the guess: dockerd's data root moves to `<fleet-root>/.docker`,
+shares the fleet disk** (Settings → Fleet) removes the guess: dockerd's data root moves to `<fleet-root>/.docker`,
 on the boxes' own filesystem, and the next create's disk (Settings → Fleet) sizes the lot. One generous number instead of two exact
 ones.
 
@@ -251,10 +237,10 @@ skein: it installs for every box once approved in the cockpit; nothing is instal
 ```
 
 Nothing is installed, and the command still fails. The ask lands in a queue in the fleet root
-(`$SKEIN_FLEET_ROOT/.skein/substrate/requests`), the cockpit's package panel badges it, and the
-fleet's owner approves or denies it there. Approving installs it once, for every box, and by default
-records it in `~/.skein/substrate.json` on the **host** so a rebuilt sandbox reinstalls it — untick
-"remember" at approval time to install it now without recording it. Identical asks collapse into one
+(`$SKEIN_FLEET_ROOT/.skein/substrate/requests`), the cockpit's Inbox lists it, and the fleet's
+owner approves or denies it there. **Approve** installs it once, for every box, and records it in
+`~/.skein/substrate.json` on the **host** so a rebuilt sandbox reinstalls it; **Approve once**
+installs it now without recording it. Identical asks collapse into one
 decision however many boxes make them, or however often an agent retries.
 
 This is a chokepoint and an audit trail, not a security boundary: any box can already reach the
@@ -282,9 +268,9 @@ a box whose repository has a GitHub identity gets:
   (the retraction below).
 
 A box whose repository has **no** identity gets none of these: no token, no read credential, and
-no fleet-wide token in their place, until you choose one. The Inbox asks, and the repository's card
-under Settings → Repositories is where it is answered, by giving it a token of the identity it
-belongs to ([`one-identity.md`](decisions/one-identity.md)).
+no fleet-wide token in their place, until you choose one. The Inbox asks, and the repository's page
+is where it is answered, by choosing the identity it belongs to
+([`one-identity.md`](decisions/one-identity.md)).
 
 `gh` holds the write token, so `gh pr create` and `gh pr comment` work against the box's own repo.
 Remotes are rewritten to HTTPS with `insteadOf`, so existing `git@github.com:…` remotes keep working
@@ -316,68 +302,66 @@ setting's (SKEIN-548, closed for the git/gh path; the residual is SKEIN-926/SKEI
 when a local path could still be registered — the `origin` on that repo's mirror. Such an entry is
 not unscopable: skein's own repo was registered that way, and a mirror with a GitHub origin gets a
 token like any other. A repo with no origin at all is the one case with nowhere to push: no token is
-placed, and its card says so rather than offering a field that could not work.
+placed, and its page says so rather than offering a field that could not work.
 
 #### Setting it up
 
 Create a GitHub App — no domain, no webhook, no hosting; it is a credential-minting primitive, and
 the traffic is outbound only. Untick **Webhook → Active**, leave the callback blank, set permissions
 to **Contents: write**, **Pull requests: write**, **Issues: write**, **Checks: read** and
-**Actions: read**, choose *Only on this account*, generate a private key to
-`~/.skein/private/github-app.pem`, and install it on the repos you want reachable. Put the App ID in
-Settings.
+**Actions: read**, choose *Only on this account*, and generate a private key. Then, under Settings →
+GitHub identities, open the identity it is to act as, press **Set up a GitHub App** and give the App
+ID and the key: skein asks GitHub whether they belong together before keeping either, and then
+offers the App's install link. Install it on the repos you want reachable.
 
 The two reads are required (SKEIN-1344): they are how an agent sees whether CI passed. An App
 without them still mints tokens that push, because skein asks again without them when GitHub
-refuses, and the repo card and the GitHub & keys status say **App misconfigured**, naming the
-permission to grant under the App's *Permissions & events → Repository permissions*. A
+refuses; grant them under the App's *Permissions & events → Repository permissions*. A
 permission added to an App only applies once the installation accepts it, on GitHub's page for
 the installation.
 
 The installation list is then the only control: a repo the App is installed on is readable, and one
 it is not is not. Adding one takes effect at the next refresh with nothing to re-mint.
 
-Until an App (or a stored token, below) exists, **nothing is scoped** — the setting has no effect and
-every box keeps whatever fleet-wide credential you chose. That is deliberate: scoping with no way to
-issue a write token would not narrow a box's reach, it would take pushing away from every box at once.
+Until an identity holds an App or a token (below), boxes hold no GitHub credential at all: there is
+no fleet-wide credential to fall back to.
 
-#### The three paths, all opt-in
+#### Two paths, both opt-in
 
-There are exactly three ways a box gets GitHub credentials, and **none of them is a default**:
+Both live under an identity on Settings → GitHub identities, and **neither is a default**:
 
 | Path | What a box holds | What it costs you |
 |---|---|---|
 | **GitHub App** | a write token for its own repo, an hour at a time, plus read over your installs | one App, installed where you want it readable |
-| **Per-repo PAT** | a write token for that one repo — or, if you shared it, for every repo sharing it | one token per repo, rotated by hand |
-| **This account's `gh` token** | your whole account, in every box | nothing to set up — and no narrowing either |
+| **Write token** | the token ticked for its repo — and so write access to every repo ticked on that token | one token per identity, rotated by hand, with its expiry shown on the page |
 
-The third used to be on by default, which made the broadest of the three the one nobody chose. It also
-announced itself: `gh` keeps its token in the system keyring on a modern Linux, so startup asked to
-unlock your keyring — every launch — before you had said which path you wanted. It is now off until
-picked, seeded once and remembered, and the first-run checklist asks for a choice rather than making
-one. Turning it off changes nothing for a fleet already running on it: the secret lives in sbx's own
-store, so it stays seeded and boxes keep pushing.
+Prefer not to run an App? Add a **write token** — a fine-grained GitHub token — to an identity with
+**Add a token**, and tick the repos it is for. The App asks for one key and derives every token from
+it; a token is a credential of its own for every set of repos. Cross-repo reads of private repos
+then need an optional read-only token, kept on the same page (**Add a read-only token**), which
+nothing prompts for.
 
-**A per-repo PAT is asked about before it is saved.** Storing one on a repo's card or under GitHub &
-keys first asks GitHub whether it can push to every repository it is to cover (SKEIN-1239). If
-GitHub rejects it or says it cannot push, nothing is saved, the token stored before keeps working,
-and the refusal names each repository and what GitHub said. If GitHub cannot be reached it is saved
-and its card says it has not been checked yet; the server's twenty-minute tick asks again and
-either clears that or shows what GitHub answered.
+**A token is asked about before it is saved.** Adding one, replacing one, or ticking another repo on
+one first asks GitHub whether it can push to every repository it is to cover (SKEIN-1239,
+SKEIN-1670). If GitHub rejects it or says it cannot push, nothing is saved, the token stored before
+keeps working, and the refusal names each repository and what GitHub said. If GitHub cannot be
+reached it is saved and the page says it has not been checked yet; the server's twenty-minute tick
+asks again and either clears that or shows what GitHub answered.
 
-**A per-repo PAT can be shared, and sharing widens every box that holds it.** When you add a repo,
-the dialog offers "paste a new token" or "use the token another repo has", and an existing repo's
-card offers the second too (SKEIN-1241). It ticks the repo on that token in
-`identities.json` — one token, one file, so replacing it on any of their cards reaches them all —
-after GitHub has said the token can push to that repo; from a card, the token the repo had of its
-own is forgotten. The cost, which the dialog and the card state before you confirm: a box is
-handed its repo's token, and a box can read anything it holds, so the boxes of every repo sharing a
-token can push to all of them. That is the
-owner's decision of 2026-09-29 (SKEIN-1231: "Allow sharing, with a warning"); before it a stored
-token covered exactly one repository and nothing else was accepted. A pasted token still covers
-one, a list naming several that was not written by a share is refused where tokens are handed out
-(`src/gitgate/credentials.rs`, `WriteCredential::problem`), and a repo removed from skein, or given
-a token of its own from its card, leaves the share without taking the token from the others.
+**Ticking a token for several repos widens every box that holds it.** A box is handed the token its
+repo is ticked on, and a box can read anything it holds, because the credential helper runs inside
+the box as the agent's own uid and can route but never contain — so the boxes of every repo ticked
+on one token can push to all of them. That is the owner's decision of 2026-09-29 (SKEIN-1231:
+"Allow sharing, with a warning"); since 2026-12-09 several ticks are not refused where tokens are
+handed out (`src/gitgate/credentials.rs`, `WriteCredential::problem`). Removing a repo from skein
+takes its tick off without taking the token from the others.
+
+**What a write token needs**, chosen per repository when it is made on GitHub: **Contents: read and
+write** to push, **Pull requests: read and write** and **Issues: read and write** to open a PR and
+comment on it, and **Checks: read** and **Actions: read** so agents can see whether CI passed.
+skein asks GitHub before saving: a token that cannot push is not saved, and one that pushes but
+cannot read check runs or Actions is saved and shown as **Working, cannot read CI**, naming the
+permissions to add (SKEIN-1338).
 
 `skein doctor` names which path you are on, and says so plainly when you are on none — boxes then
 hold no GitHub credential of their own. For every box that means what it says: with nothing placed
@@ -386,21 +370,6 @@ public repos and is refused everything else. There is no exception since SKEIN-1
 the proxy for GitHub, so none reaches it as the account. `skein doctor` also carries a reachability
 line: if the sandbox's egress policy blocks GitHub, the direct path cannot connect, and it prints the
 one `sbx policy allow network` command that clears it rather than silently falling back to the proxy.
-
-Prefer not to run an App? Store a **write token** — a fine-grained GitHub token — on each repository's
-own card under **Settings → Repositories**; **Settings → GitHub & keys → Without a GitHub App** lists
-every stored one and takes one for a repository with no card. It is folded away because it
-is the path that asks for more than one credential — the App asks for one key and derives every token
-from it. One repository per token, enforced when stored *and* when used — a token covering three
-repos is write access to three repos for whichever box receives it, because the credential helper
-runs inside the box as the agent's own uid and can route but never contain. Cross-repo reads of
-private repos then need an optional read-only PAT, which nothing prompts for.
-
-**What a write token needs**, chosen per repository when it is made on GitHub: **Contents: read and
-write** to push, **Pull requests: read and write** and **Issues: read and write** to open a PR and
-comment on it, and **Checks: read** and **Actions: read** so agents can see whether CI passed.
-skein asks GitHub before saving: a token that cannot push is not saved, and one that pushes but
-cannot read check runs or Actions is saved with its card naming the permissions to add (SKEIN-1338).
 
 #### Asking to write another repo
 
@@ -430,14 +399,13 @@ $ /boxes/.skein/box-session.sh --request-write "$SKEIN_BOX" acme/thing "fix the 
 skein: asked to write acme/thing. Request 20260815-101122-4711 is pending approval in the cockpit.
 ```
 
-The ask lands in `$SKEIN_FLEET_ROOT/.skein/gitgate/requests`, the cockpit's **Repo write access**
-panel badges it, and approving mints a token for that repo within a tick. Grants expire after 24
-hours unless the approver ticks *keep indefinitely* — unlike an approved package, which should
-survive a rebuild, write access to someone else's repository usually wants to lapse. Grants are
-listed with their expiry and can be revoked, which takes effect on the next refresh.
-
-Per-box, the switch lives in **box settings**; per-launch, in the launch dialog. Both take effect at
-the box's **next start**, because a credential is placed as the box comes up.
+The ask lands in `$SKEIN_FLEET_ROOT/.skein/gitgate/requests`, the cockpit's Inbox lists it, and
+approving mints a token for that repo within a tick. The approver picks how long: **For 1 hour**,
+**For a day**, **With no expiry**, or **Always for this pair of repos**, which lets in any box of this
+repo that asks to push there — unlike an approved package, which should survive a rebuild, write
+access to someone else's repository usually wants to lapse. Grants are listed with what is left of
+them under Settings → GitHub identities, and **End now** revokes one, which takes effect on the next
+refresh.
 
 ## Shared working files
 
@@ -463,8 +431,8 @@ To rescue durable files from an older box, inventory first (read-only), review, 
 top-level entry explicitly:
 
 ```sh
-skein shared import gadget-demo-feat-topic-research
-skein shared import gadget-demo-feat-topic-research \
+sbx exec skein-fleet skein shared import gadget-demo-feat-topic-research
+sbx exec skein-fleet skein shared import gadget-demo-feat-topic-research \
   --include CASE_PREP.md --include reference-documents --apply
 ```
 
@@ -502,7 +470,7 @@ surfaced file asked. It is `store/data` now (SKEIN-1330, `docs/decisions/store-i
 
 ## Configuration
 
-`skein doctor` reports the resolved registry, the bind address, the cockpit URL, whether `git` and
+`sbx exec skein-fleet skein doctor` reports the resolved registry, the bind address, the cockpit URL, whether `git` and
 `curl` are on `PATH`, and the warden (`cmd_doctor`, `src/bin/skein.rs`) — run it first if something
 looks off. Most settings live in the cockpit, under Settings, and are saved to
 `~/.skein/config.json`; the variables below are the rest, plus the few that override a setting for
@@ -536,25 +504,20 @@ bash < bootstrap.sh` line, as [Getting started](../README.md#getting-started) do
 > point them at trusted commands.
 
 **One credential, doing every job it can.** skein needs GitHub in two places: inside a box (push,
-open a PR) and on the host (the review queue, PR diffs, merges). The box side is a choice of
-two — a GitHub App or a per-repo PAT; the account token was a third until no box could hold it
-(SKEIN-1643). The host side used to be a
-fourth: it went through the `gh` CLI, which only knows its own login, so choosing a PAT still meant
-running `gh auth login` as well — and on Linux `gh` keeps that token in the system keyring, so a
-queue polling every three minutes asked for a password every three minutes.
+open a PR) and on the host (fetching mirrors, reading CI results, the update check). The box side is
+a choice of two — a GitHub App or a write token, both under an identity; the account token was a
+third until no box could hold it (SKEIN-1643). The host side needs no `gh` CLI: it talks to the API
+itself, with `curl`.
 
-The host now talks to the API itself, and every call about a repository resolves its credential
-the same way (`credential_for_repo`, `src/gitgate/credentials.rs`): the token you stored for that
-repository — the one its boxes push with — then an exported `GH_TOKEN`/`GITHUB_TOKEN`, then the
-read token in Settings for reads only, and only then a `gh` login if the host has one. The queue,
-a verdict, a merge and the mirror of one repository therefore use the same token. Everything but
-`gh` is read again on each call, so a token replaced in Settings is used at once, without a
-restart; `gh` is asked once per run, because asking it can unlock a keyring. `skein doctor` says,
-per repository, which one reads and which one writes.
-
-A GitHub App is the one credential that cannot cover the host side: an installation token
-authenticates an installation, not a person, so it cannot say whose review a PR is waiting on. The
-queue reports that rather than listing nothing.
+Every host call about a repository resolves its credential the same way (`credential_for_repo`,
+`src/gitgate/credentials.rs`): the token stored for that repository — the one its boxes push with —
+then an exported `GH_TOKEN`/`GITHUB_TOKEN`, then the read-only token under Settings → GitHub
+identities, for reads only, and only then a `gh` login if the host has one. The mirror, the CI
+check and the update check of one repository therefore use the same token. Everything but `gh` is
+read again on each call, so a token replaced in Settings is used at once, without a restart; `gh`
+is asked once per run, because asking it can unlock a keyring. `skein doctor` says, per repository,
+which one reads and which one writes. Host calls never use the App: an installation token
+authenticates an installation, not a person.
 
 **Sizing the fleet.** Every box runs inside one sbx sandbox, and its memory, CPUs and disk are
 fixed when that sandbox is created — sbx has no resize, so changing any of them means making a new

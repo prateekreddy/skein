@@ -92,7 +92,7 @@ If you leave the declaration off, the install refuses and tells you what the san
 actually has — so you can approve those numbers by re-running with them, or destroy it and create it
 again. It cannot tell you what your *host* has; from inside the sandbox that is not visible. Once
 stated, the numbers are recorded and an upgrade does not ask again — but it does re-check, so a
-fleet rebuilt at a different size is caught rather than carried forward. `skein doctor` reports
+fleet rebuilt at a different size is caught rather than carried forward. `sbx exec skein-fleet skein doctor` reports
 whether anybody ever chose them.
 
 **Pick those three numbers for your machine before you paste that.** Memory, CPUs and disk are
@@ -114,8 +114,10 @@ create fails on a host that does not have it. `sysctl -n hw.memsize hw.ncpu` on 
 **Nothing is built or run on the host.** You download one file and hand it to `sbx`; the sandbox
 clones skein, builds it with a toolchain of its own, and starts the cockpit. There is no binary to
 install, no service to keep running, and no Rust on your machine — `bootstrap.sh` is the whole
-install, it is ordinary shell, and it is worth reading before you run it. The first build takes
-minutes, and that cost is the point: what runs is what was published.
+install, it is ordinary shell, and it is worth reading before you run it. It installs the latest
+`master`, not a release, and so does every update (`SKEIN_SOURCE_REF` in the
+[`bootstrap.sh` table](docs/operating.md#configuration) names another branch, tag or sha). The first
+build takes minutes, and that cost is the point: what runs is what was published.
 
 **The `-p` is the cockpit's port**, and it is on the `create` because that is the one thing a
 sandbox cannot do for itself and `sbx create` takes the flag. It used to be a fourth line run by
@@ -132,7 +134,7 @@ elsewhere (by the old `skein add <git-url> --store …`) lives wherever you keep
 or its boxes come up with no store, which reads as a broken box rather than a missing mount.
 
 The line above is right for a first install, where every repo will live under `~/.skein/repos`. For
-any other case, do not assemble it by hand — **`skein doctor` prints the exact one** for what you
+any other case, do not assemble it by hand — **`sbx exec skein-fleet skein doctor` prints the exact one** for what you
 have registered, under `create line`. It is the same text the cockpit would put in front of you
 before running, so the two cannot disagree:
 
@@ -145,7 +147,9 @@ DOCKER_SANDBOXES_ROOT_SIZE=60g \
 **If the sandbox dies**, re-run the install lines. `sbx create` on a name that exists is refused
 rather than destructive, and the bootstrap is idempotent — it fetches instead of cloning and reloads
 the cockpit across its own socket rather than restarting it. There is deliberately no `skein` on the
-host to repair a fleet with, so these lines are also the repair.
+host to repair a fleet with, so these lines are also the repair. `skein` lives inside the sandbox,
+on its `PATH`: the install, every update and every sandbox start link it there, so
+`sbx exec skein-fleet skein <command>` runs it from the host.
 
 Then three things, in this order: open the cockpit, sign an agent in, and add a repo.
 
@@ -160,12 +164,13 @@ opened without it says so and shows this same line; see [Opening the cockpit](#o
 
 **Sign an agent in, and don't skip it.** It authenticates the agent runtime once inside the shared
 sandbox, and every box inherits that session. Without it each box comes up sitting at a login
-prompt, does nothing, and shows `sign in` on the board — the single most common way a first run goes
-quiet. The checklist's sign-in step and that `sign in` chip both open a login terminal in the
-cockpit.
+prompt, does nothing, and the Inbox lists the login as needing you — the single most common way a
+first run goes quiet. The first-run walk's sign-in step and that Inbox item both open a login
+terminal in the cockpit.
 
-**Then add a repo, press + box**, name a branch, and an agent starts working on it. The board's
-first-run walk (`src/web/next/firstrun.js`) says what is left, and `skein doctor` diagnoses the environment if anything looks wrong.
+**Then add a repo** (**+ Repo** in the rail, or ⌘K → "Add a repo…"), press **New box** on its page,
+and an agent starts working on it. The board's
+first-run walk (`src/web/next/firstrun.js`) says what is left, and `sbx exec skein-fleet skein doctor` diagnoses the environment if anything looks wrong.
 
 **Creating and destroying the sandbox stays yours.** It is the most privileged thing in skein, and
 skein inside the fleet cannot do it at all — there is no skein until the fleet exists. So the create
@@ -188,60 +193,34 @@ at every sandbox start, so the cockpit is up before you type anything. The raw c
 route, against a checkout you have [built](#build) yourself.)*
 
 
-A self-contained dark page (no build step) that live-updates over SSE. The fleet is an **attention
-inbox**: boxes sort "who needs you first" (a decision-blocked box, then a turn that ended on a
-question, then work in flight), and each row carries a one-line **headline** — the prompt it's
-blocked on, or the gist of its last message — with a chip from the **fork-detector**
-(`decision` / `asks`) so a real fork stands out from a rote "shall I proceed?". Click any
-box to open its **embedded terminal** (xterm.js ↔ a persistent per-runtime tmux session in the box),
-its **diff**, or a **Session** digest — "what happened here" assembled for free from the branch's
-commits, the agent's `.skein/journal.md`, and its last message, so you can catch up without reading the
-scrollback. No model tokens are spent building any of this. Each box also gets a second **Shell** tab
-(its own `skein-shell` tmux session) for running commands yourself, and **attachments** — paste, drag-and-drop,
-or the 📎 button — hand the agent any file or folder: a screenshot, a PDF, a spreadsheet, a video, a whole
-sample corpus. The agent can't see your clipboard or your disk (it runs in the sandbox), so skein streams
-each one into the box under `/tmp/skein-drop-<batch>/` (one directory per drop, so a dropped folder keeps
-its structure) and pastes the in-box path — the folder's path for a folder — into the prompt for the agent
-to open. Streamed, not buffered, so a large video costs the host no memory. Open sessions stay live as
-**tabs** in the dock: drag them into the order you want (it survives a reload), or move between them with
-`⌥1`–`⌥9` / `⌥[` `⌥]` — chords that work while you are typing in the agent, since the browser reserves
+A self-contained dark page (no build step) that live-updates over SSE. The rail lists every box by
+repo, with a dot and a short note for what it is doing; the **Inbox** gathers what needs you (a box
+waiting on a decision or a question, a package or write access it asked for, a failed check, a dead
+login), and **Fleet** shows every box with what it is doing right now — the in-progress TodoWrite
+item its agent reports (`box-task.sh`), or its last message. Click a box to open its **Agent** tab,
+an embedded terminal (xterm.js ↔ a persistent tmux session in the box). Each box also gets a
+**Shell** tab (its own `skein-shell` tmux session) for running commands yourself, a **Transcript**
+tab, a **Rules** tab, and **attachments** — paste, drag-and-drop, or the **Attach** button — hand the
+agent any file or folder: a screenshot, a PDF, a spreadsheet, a video, a whole sample corpus. The
+agent can't see your clipboard or your disk (it runs in the sandbox), so skein streams each one into
+the box under `/tmp/skein-drop-<batch>/` (one directory per drop, so a dropped folder keeps its
+structure) and pastes the in-box path — the folder's path for a folder — into the prompt for the
+agent to open. Streamed, not buffered, so a large video costs the host no memory. Open boxes stay
+live as **tabs** above every page: move between them with `⌥1`–`⌥9` / `⌥[` `⌥]`, and reorder them
+with `⌥⇧[` `⌥⇧]` — chords that work while you are typing in the agent, since the browser reserves
 `⌘1`–`⌘9` and the agents use `⌥←`/`⌥→` for word movement. Press `?` for the full key list, under
 **Settings → Keyboard shortcuts**.
 
-Turn state has two halves. **Edges** are the runtime's lifecycle hooks — fast, but no runtime fires
-anything when you answer a permission prompt, dismiss a dialog, interrupt a turn, or when the agent
-dies, so a state nobody clears used to be shown forever. **Level** is what the box's screen says right
-now: a `nice`d in-box observer samples the agent's tmux pane (0.11% of one core) and the host reads it
-back, so a chip clears itself within a second or two of you answering — and states no hook can report
-(a trust prompt before any session exists, an expired login, a crashed agent, a dialog dismissed with
-esc) become visible at all. A blocking dialog says *which* kind it is: `decision` (a tool wants
-approval), `asks` (a question), `trust?`, `sign in`. The screen is read from live captures. With no observation present, or a screen the grammar does
-not recognise, turn state is exactly the edge signal it always was, so nothing regresses — and because
-that fallback is otherwise invisible, a box running on hook edges alone says so: a half-filled dot on
-its state pill and its tab, and `hooks only` / `screen lost` / `screen unread` in the tab's header,
-each explaining what's missing and whether reattaching fixes it.
+A box's turn state is read from three places, in order (`turn_state`, `src/signals.rs`): the launch
+record, which knows whether the agent is running at all; the engine, skein's mod inside Claude Code,
+which sees a permission prompt, a question or a usage limit as it happens; and the hooks' edges as
+written. A row that rests on a hook edge alone says so. What the box's screen used to add, and what
+says it now, is [`docs/inventory.md`](docs/inventory.md) §9.1.
 
 Signals come through Claude's `Notification`, `TodoWrite`, and turn lifecycle hooks, written as status,
-task, session, diff, telemetry and mailbox files that skein reads and ranks.
+task, session, telemetry and mailbox files that skein reads and ranks.
 
-More attention helpers, all free unless noted:
-- **Peripheral preview** — every row shows what its box is *doing right now* — the in-progress TodoWrite
-  item the agent reports (`box-task.sh`), or its journal's `next …` line as a free fallback — so you can
-  see what the other tabs are working on without switching to them. The same signal upgrades a tier-0
-  `needs-input` row, whose raw notification text is just a generic "waiting for your input", to say what
-  the box was actually working on.
-- **Away digest** — step away and come back and skein shows "while you were away": who now needs you, who
-  finished, who made progress.
-
-The **diff** is computed **inside the box**, against the remote base branch — `origin/<your base
-branch>`, then `origin/main`/`origin/master` — from the merge-base to the working tree, so it shows
-committed branch work and uncommitted edits together. The pane names the base it used. It has to run
-in the box for the same reason Files does: host-side git answered from `~/.skein/repos/<id>/work`,
-which for a clone-mode box is a different checkout on a different branch, and empty for a repo whose
-host clone never got a working tree. When the box is down, the patch it wrote at its last turn end is
-shown and labelled as such, so a stale diff never reads as the live tree.
-
-Each box also gets a **Files** tab — browse its workspace and read files without leaving skein:
+Each box's **Files** tab browses its workspace and reads files without leaving skein:
 markdown renders (README auto-opens at the root, relative links navigate), images display inline,
 everything else shows as text. It reads **the box's own tree** (path-resolved and escape-guarded
 inside the box), because a clone-mode box works on its own copy: the host-side clone
@@ -250,35 +229,19 @@ tree it is empty — which is how the tab could show nothing while the agent had
 box is down it falls back to that host clone and labels the listing `host clone` rather than
 substituting one tree for the other silently.
 
-API, the part you would reach for: `GET /api/{boxes,health,runtimes}`, `GET /api/events` (SSE),
-`GET /api/boxes/:name/{diff,session,narrate}`, `GET /api/boxes/:name/files?path=` +
-`GET /api/boxes/:name/file?path=` (the Files tab), `GET /api/{repos,settings,mailbox}`,
-`POST /api/boxes/:name/{resume,stop,destroy,upload}`,
-`POST /api/{repos,settings,mailbox}`, `GET /api/boxes/:name/terminal` (WebSocket).
+API, the part you would reach for: `GET /api/{boxes,health}`, `GET /api/events` (SSE),
+`GET /api/boxes/:name/files?path=` + `GET /api/boxes/:name/file?path=` (the Files tab),
+`GET /api/{repos,settings,mailbox}`, `POST /api/boxes/:name/{stop,destroy,upload}`,
+`POST /api/{repos,settings}`, `GET /api/boxes/:name/terminal` (WebSocket).
 That is a selection and not the set. Every route is declared in one `Router` in
 `src/bin/skein-server/main.rs`, so `.route(` in that file is the list, and it is the only version of it
-that cannot go stale — this paragraph used to name four routes (`ship`, `pr`, `merge`, `pick-path`)
-that went with the box-level PR tools and the path picker, and nothing noticed.
+that cannot go stale.
 xterm.js and marked.js are vendored into the binary (served from `/vendor/`), so everything works
 with no CDN — important in the firewalled sbx network.
 
 > Loopback-only by default (`127.0.0.1:7878`), and the terminal WebSocket rejects unexpected
 > `Origin`s (drive-by / DNS-rebinding guard). Reaching it from another device is [Remote
 > access](#remote-access-tailscale), below.
-
-### Sandboxes skein did not create
-
-The board's list of boxes comes from `sbx ls`, which reports every sandbox on the machine and cannot
-say which of them are skein's. So an `sbx` box you made yourself — or a box from a skein old enough to
-give each one its own microVM — appears with no branch, no signals and nothing that works.
-
-Those are **hidden by default** and shown by typing `foreign:` in the board filter. skein cannot
-attach to one, read its work, or manage it: there is no placement record, no store it provisioned, and
-no tmux session it owns. Reach one directly with `sbx exec -it <name> bash -l`, or hand it to skein by
-registering its repo with `skein add` and creating the box from the cockpit.
-
-The per-VM model itself is gone: every box lives in one shared sandbox, because a microVM reserves
-its memory whether the box is working or idle and those reservations sum.
 
 ### What one box can see of another
 
@@ -353,10 +316,12 @@ still preferred where you can use it — it keeps the bind on loopback and gives
 
 ## CLI (terminal client, same core)
 
+The CLI runs inside the fleet sandbox, so from the host each command goes through `sbx exec`. A
+box's live terminal is its **Agent** tab in the cockpit.
+
 ```sh
-skein                 # = skein ls — the fleet, the boxes that need you first
-skein attach <box>    # reattach to the live provider tmux session
-skein version · help
+sbx exec skein-fleet skein          # = skein ls — the fleet, the boxes that need you first
+sbx exec skein-fleet skein version  # or help
 ```
 
 Example:

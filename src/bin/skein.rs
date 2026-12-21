@@ -1167,10 +1167,11 @@ fn cmd_doctor() -> Result<(), String> {
     // missing would be handing somebody a fault they cannot clear — which is worse than silence,
     // because the next real fault on the list gets read the same way.
     for (prog, why) in [
-        ("git", "host-side diffs"),
-        // curl, not gh: skein reads GitHub over the API with a token it already holds. `gh` was a
-        // hard requirement of the review queue and is now not used at all.
-        ("curl", "reading GitHub (PRs, diffs, merges)"),
+        ("git", "mirroring repos"),
+        // curl, not gh: skein asks GitHub's API itself, with a token it already holds. The `gh` CLI
+        // is never needed; a host `gh` login is only the last credential tried
+        // (`gitgate::credential_for_repo`), read with `gh auth token`.
+        ("curl", "asking GitHub (CI results, tokens, updates)"),
     ] {
         if have(prog) {
             println!("{OK} {prog:<13} on PATH  {DIM}{why}{RESET}");
@@ -1198,38 +1199,18 @@ fn cmd_doctor() -> Result<(), String> {
     }
 
     {
-        // Which credential answers "who are you" — the one GitHub call that names no repository.
-        // It matters because only one of the sources can reach the system keyring, and that is the
-        // one people were being pushed onto.
+        // The host's own GitHub token, the one no repository's call runs on. It feeds reports only
+        // (the token-expiry check, which the identities page shows), so having none is a fact to
+        // state, not a fault: boxes push with their identity's App or tokens either way.
         use skein::gitgate::GhToken;
-        match skein::gitgate::host_token_source() {
-            GhToken::Environment => {
-                println!(
-                    "{OK} github token  {DIM}$GH_TOKEN — nothing is read, nothing prompts{RESET}"
-                )
-            }
-            GhToken::WritePat => println!(
-                "{OK} github token  {DIM}a repository token you stored says who you are; each \
-                 repository below uses its own token first{RESET}"
-            ),
-            GhToken::ReadToken => {
-                println!("{OK} github token  {DIM}the read token in Settings{RESET}")
-            }
-            GhToken::GhCli => println!(
-                "{OK} github token  {DIM}the host's `gh` login — asked once when skein starts, so \
-                 a new login needs a restart{RESET}"
-            ),
-            GhToken::None => println!(
-                "{WARN} github token  none — nothing here names a user.\n              \
-                 {DIM}Tick a repository on a token under Settings → GitHub identities, add a \
-                 read-only token under Settings → GitHub identities → Read-only token, export \
-                 GH_TOKEN, or run `gh auth login` on this host. A GitHub App cannot do this one: \
-                 an installation token is not a person{RESET}"
-            ),
-        }
-        // Per repository, which credential it reads with and its verdicts, merges and
-        // workflows act with (SKEIN-953) — the same answer Settings → GitHub identities shows, from
-        // the same resolver.
+        let (mark, line) = host_token_line(skein::gitgate::host_token_source());
+        let mark = match mark {
+            DoctorMark::Ok => OK,
+            DoctorMark::Info => INFO,
+        };
+        println!("{mark} github token  {line}");
+        // Per repository, which credential skein's own calls about it read with — its CI and update
+        // checks and its mirror (SKEIN-953) — and which a write would run on, from the one resolver.
         for repo in skein::repos::load_repos() {
             let Some(slug) = skein::gitgate::repo_slug(&repo) else {
                 continue;
@@ -1243,7 +1224,7 @@ fn cmd_doctor() -> Result<(), String> {
             };
             let mark = if writes == GhToken::None { WARN } else { OK };
             println!(
-                "{mark}   {slug}  {DIM}reads with {}, posts and merges with {}{RESET}",
+                "{mark}   {slug}  {DIM}reads with {}, writes with {}{RESET}",
                 named(reads),
                 named(writes),
             );
@@ -1814,6 +1795,46 @@ fn not_on_path(prog: &str, why: &str) -> String {
         "not on PATH — {why} unavailable. Install {prog}, or run skein from a shell whose PATH has \
          it"
     )
+}
+
+/// The informational mark: a fact `skein doctor` states that asks nothing of anybody.
+const INFO: &str = "\x1b[2m·\x1b[0m";
+
+/// Which mark one of `skein doctor`'s lines carries, where the line is built outside `cmd_doctor`.
+#[derive(Debug, PartialEq)]
+enum DoctorMark {
+    Ok,
+    Info,
+}
+
+/// `skein doctor`'s `github token` line, after its label: which credential the host's own,
+/// repository-less calls run on. None is informational (owner, 2026-12-21): that token only feeds
+/// reports, the token-expiry check the identities page shows, and boxes push with their identity's
+/// App or tokens whether it exists or not.
+fn host_token_line(source: skein::gitgate::GhToken) -> (DoctorMark, String) {
+    use skein::gitgate::GhToken;
+    let line = match source {
+        GhToken::Environment => "$GH_TOKEN — nothing is read, nothing prompts",
+        GhToken::WritePat => {
+            "a repository token you stored says who you are; each repository below uses its own \
+             token first"
+        }
+        GhToken::ReadToken => "the read-only token under Settings → GitHub identities",
+        GhToken::GhCli => {
+            "the host's `gh` login — asked once when skein starts, so a new login needs a restart"
+        }
+        GhToken::None => {
+            return (
+                DoctorMark::Info,
+                format!(
+                    "none on this host {DIM}— it only feeds reports (the token-expiry check the \
+                     identities page shows); boxes push with their identity's App or tokens \
+                     either way{RESET}"
+                ),
+            )
+        }
+    };
+    (DoctorMark::Ok, format!("{DIM}{line}{RESET}"))
 }
 
 /// Under `skein doctor`'s unreadable-settings line. "Fix or move the file" is what a save already
@@ -2575,8 +2596,8 @@ mod tests {
     #[test]
     fn the_doctors_own_lines_each_say_what_to_do_next() {
         assert_eq!(
-            super::not_on_path("curl", "reading GitHub (PRs, diffs, merges)"),
-            "not on PATH — reading GitHub (PRs, diffs, merges) unavailable. Install curl, or run \
+            super::not_on_path("curl", "asking GitHub (CI results, tokens, updates)"),
+            "not on PATH — asking GitHub (CI results, tokens, updates) unavailable. Install curl, or run \
              skein from a shell whose PATH has it"
         );
         assert_eq!(

@@ -1045,6 +1045,22 @@ if [ -z "$skein_home" ]; then
   exit 1
 fi
 
+# `skein` on the sandbox's PATH, so `sbx exec <sandbox> skein doctor` finds it (SKEIN-1989). A link
+# to `.skein/skein`, which is itself a link through `current`, so an update that swaps releases
+# moves it too. Here because this file runs at every sandbox start (the fleet kit) and at the end of
+# every install and update (bootstrap.sh), so a link lost with the root filesystem comes back at
+# the next start. `/usr/local/bin` is on the PATH `sbx exec` gives a command and is root's, hence
+# `sudo -n`, which the sandbox's user has. Only for the fleet at `/boxes`: a fleet anywhere else is a
+# test's, and a test must not write outside its scratch root. `$SKEIN_CLI_LINK_DIR` names another
+# directory, which is how a test checks this. Not fatal: the door matters more than the link.
+cli_dir="${SKEIN_CLI_LINK_DIR:-}"
+if [ -z "$cli_dir" ] && [ "$fleet_root" = /boxes ]; then cli_dir=/usr/local/bin; fi
+if [ -n "$cli_dir" ] && [ "$(readlink "$cli_dir/skein" 2>/dev/null || true)" != "$skein_dir/skein" ]; then
+  ln -sfn "$skein_dir/skein" "$cli_dir/skein" 2>/dev/null \
+    || sudo -n ln -sfn "$skein_dir/skein" "$cli_dir/skein" 2>/dev/null \
+    || say "could not link $cli_dir/skein to $skein_dir/skein, so a command that names \`skein\` will not find it; run $skein_dir/skein by its path"
+fi
+
 # The supervisor is door.sh's `skein_door_start`, the same function `fleet::start_server` calls, so
 # the loop that keeps the door has one source (SKEIN-1202): its stopping condition, its back-off and
 # the reader that keeps what the doorway and the server print in `$skein_home/server.log`, moved

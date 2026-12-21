@@ -209,9 +209,9 @@ pub fn unless_holding<T>(
 /// Record that a repository was renamed on GitHub, rewriting the name wherever skein spells it.
 ///
 /// A repository NAME is not an identifier, and skein stored one as if it were. Everything downstream
-/// is keyed on it — the review queue's searches, `gitgate`'s per-repo write credentials, what a box
-/// is allowed to push to — so following the rename in one place and not the others would trade a
-/// silent empty queue for a silent credential scoped to a repository nobody can name any more.
+/// is keyed on it — `gitgate`'s per-repo write credentials, what a box is allowed to push to, the CI
+/// and update checks that ask GitHub about it — so following the rename in one place and not the
+/// others would leave a credential scoped to a repository nobody can name any more.
 ///
 /// **The id is untouched, deliberately.** `Repo::id` is what box names, box roots, store paths and
 /// placement records are built from; renaming it would rename running boxes and orphan their state,
