@@ -199,18 +199,27 @@ pub(super) fn carries_login(bytes: &[u8]) -> bool {
     has(v.get("claudeAiOauth"))
 }
 
-/// What the host holds for one runtime — three-valued, because two of the states used to be one.
+/// What the host holds for one runtime, as reporting judges it.
 ///
 /// [`carries_login`] answers "is there a login here" and nothing else; it never looks at expiry.
-/// That was the right question for propagation (a dead token still seeds boxes — a heal can replace
+/// That is the right question for propagation (a dead token still seeds boxes — a heal can replace
 /// it, where nothing can replace a void) and the wrong one for reporting: on a fleet-wide logout
-/// every surface said "signed in", so the symptom read as "each box needs a login" instead of "the
-/// fleet's credential is dead". This type is the reporting answer; propagation keeps asking
-/// [`carries_login`].
+/// every surface would say "signed in", so the symptom would read as "each box needs a login"
+/// instead of "the fleet's credential is dead". This type is the reporting answer; propagation
+/// keeps asking [`carries_login`], and the one guard there that consults expiry counts `Stale` as
+/// usable, exactly as it counts `Live` (`login_move`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoginState {
     /// A credential a box can use, or refresh into one.
     Live,
+    /// Tokens whose refresh token has not expired, but whose last successful refresh is older than
+    /// a working login goes without ([`STALE_AFTER_MS`]). Claude Code supersedes the previous
+    /// refresh token on every refresh and nothing in the superseded file says so, so this is the
+    /// one sign in the file that another copy may have taken its place
+    /// (docs/decisions/login-is-judged-by-its-last-refresh.md). `refreshed_at_ms` is its
+    /// `expiresAt`: the access token it last got worked until then. Of one file; the fleet's
+    /// answer is its freshest copy's (`fleet::freshest_state`).
+    Stale { refreshed_at_ms: i64 },
     /// Tokens are present but the refresh token died then — every box holds the same dead one,
     /// and the fix is one `skein login`, not one per box.
     Expired { at_ms: i64 },
@@ -218,16 +227,41 @@ pub enum LoginState {
     Absent,
 }
 
+/// **How long past its `expiresAt` a login goes before reporting calls it [`LoginState::Stale`]:
+/// 12 hours.**
+///
+/// The access token Claude Code holds lives about 8 hours (measured on a live fleet), and a working
+/// login renews it the next time it is used after that, so `expiresAt` falls into the past every
+/// few hours as an ordinary matter. [`heal_logins`] runs every 60 seconds and carries the freshest
+/// box copy to the others, so a copy 12 hours past its `expiresAt` has gone 20 hours without a
+/// refresh, two and a half token lives. The 4 hours beyond one token life are the margin for a box
+/// that sits idle past its token's end before its next turn.
+pub const STALE_AFTER_MS: i64 = 12 * 60 * 60 * 1000;
+
+/// How long ago `then_ms` was, in whole hours.
+pub fn hours_ago(then_ms: i64, now_ms: i64) -> i64 {
+    (now_ms - then_ms).max(0) / (60 * 60 * 1000)
+}
+
+/// How long ago `then_ms` was, in the words a sentence about a login uses
+/// ([`crate::state::login::hours_words`]).
+pub fn login_ago(then_ms: i64, now_ms: i64) -> String {
+    crate::state::login::hours_words(hours_ago(then_ms, now_ms))
+}
+
 /// Judge one credentials file, against `now_ms`.
 ///
-/// **`refreshTokenExpiresAt`, not `expiresAt`** — the same eyes as the launcher's heal script
-/// (`rank()` in [`heal_logins_script`]): the access token expires
-/// in hours and is renewed without being asked, so a past `expiresAt` is the ordinary state of a
-/// healthy login. Like the heal script, only a positive number counts as a recorded expiry, and a
-/// shape that records none is `Live` — the honest reading of "it did not say" is not "it is dead".
-/// The `claudeAiOauth` block's expiry is the one believed, which is the heal script's walk
-/// exactly; `the_host_and_the_launcher_agree_on_what_a_login_is` holds
-/// the two implementations together.
+/// **`refreshTokenExpiresAt` decides whether it is dead** — the same eyes as the launcher's heal
+/// script (`rank()` in [`heal_logins_script`]), which keeps a copy as a candidate on that field
+/// alone. Like the heal script, only a positive number counts as a recorded expiry, and a shape that
+/// records none is not dead: the honest reading of "it did not say" is not "it is dead".
+///
+/// **`expiresAt` decides whether a copy that is not dead is [`LoginState::Stale`]**: its last
+/// successful refresh, more than [`STALE_AFTER_MS`] ago. A past `expiresAt` inside that window is
+/// the ordinary state of a healthy login, and a shape that records none is `Live`. The
+/// `claudeAiOauth` block's fields are the ones believed, which is the heal script's walk exactly;
+/// `the_host_and_the_launcher_agree_on_what_a_login_is` holds the two implementations together on
+/// what is dead.
 pub fn login_state(bytes: &[u8], now_ms: i64) -> LoginState {
     if !carries_login(bytes) {
         return LoginState::Absent;
@@ -253,8 +287,17 @@ pub fn login_state(bytes: &[u8], now_ms: i64) -> LoginState {
             .get("refreshTokenExpiresAt")
             .and_then(|d| d.as_i64())
             .filter(|d| *d > 0);
-        return match dies {
-            Some(at_ms) if at_ms <= now_ms => LoginState::Expired { at_ms },
+        if let Some(at_ms) = dies.filter(|at_ms| *at_ms <= now_ms) {
+            return LoginState::Expired { at_ms };
+        }
+        let refreshed = block
+            .get("expiresAt")
+            .and_then(|d| d.as_i64())
+            .filter(|d| *d > 0);
+        return match refreshed {
+            Some(refreshed_at_ms) if now_ms - refreshed_at_ms > STALE_AFTER_MS => {
+                LoginState::Stale { refreshed_at_ms }
+            }
             _ => LoginState::Live,
         };
     }
@@ -278,6 +321,26 @@ pub struct ExpiredLogin {
     pub runtime: String,
     /// RFC3339, UTC.
     pub expired_at: String,
+}
+
+/// A runtime whose kept credential is [`LoginState::Stale`], and when it last worked — the
+/// `expiresAt` of the access token it last got. Serialized into `/api/health`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct StaleLogin {
+    pub runtime: String,
+    /// RFC3339, UTC.
+    pub worked_until: String,
+    /// What it is, in one sentence ([`stale_login_says`]): the Inbox's headline for it.
+    pub says: String,
+}
+
+/// What a stale fleet login is, in one sentence — the Inbox's headline for it and `skein doctor`'s
+/// line, so the two say the same thing. `ago` is [`login_ago`]'s words, of the freshest copy.
+pub fn stale_login_says(runtime: &str, ago: &str) -> String {
+    format!(
+        "No copy of the fleet's {runtime} sign-in has worked for {ago}, so it may have been \
+         replaced by a sign-in made somewhere else."
+    )
 }
 
 /// The script that spreads one live login across the fleet — down and sideways freely, **up only
@@ -683,7 +746,16 @@ const CONFIG_CAP: u64 = 64 << 20;
 /// [`crate::boxfile::read`], which refuses a link, a FIFO and anything past its cap. A file that is
 /// missing or empty is no login, or not onboarded, as Claude Code takes it; one that is a link, not
 /// JSON or too large cannot be judged, which is no claim.
-pub fn box_login(home: &std::path::Path, now_ms: i64) -> Option<crate::state::login::LoginPrompt> {
+///
+/// `fleet` is the state of the fleet's freshest copy anywhere ([`runtime_logins`]). A box whose own
+/// copy is stale is said to be only when no fresher copy exists anywhere the heal could give it:
+/// when one does, the heal hands it to the box ([`heal_logins_script`] replaces any copy strictly
+/// worse than its best), and the box is judged as if it held a live one.
+pub fn box_login(
+    home: &std::path::Path,
+    now_ms: i64,
+    fleet: LoginState,
+) -> Option<crate::state::login::LoginPrompt> {
     use crate::boxfile::{read, Dir};
     use crate::state::login::{Credential, Observed};
     use std::io::ErrorKind::NotFound;
@@ -698,25 +770,48 @@ pub fn box_login(home: &std::path::Path, now_ms: i64) -> Option<crate::state::lo
             .ok()
             .map(|_| match login_state(&bytes, now_ms) {
                 LoginState::Live => Credential::Live,
+                LoginState::Stale { refreshed_at_ms }
+                    if !fresher_elsewhere(fleet, refreshed_at_ms) =>
+                {
+                    Credential::Stale {
+                        hours_ago: hours_ago(refreshed_at_ms, now_ms),
+                    }
+                }
+                LoginState::Stale { .. } => Credential::Live,
                 LoginState::Expired { .. } => Credential::Expired,
                 LoginState::Absent => Credential::Absent,
             }),
     };
     let onboarded = match credential {
-        Some(Credential::Live) => match read(&home.path(".claude.json"), CONFIG_CAP) {
-            Err(e) if e.kind() == NotFound => Some(false),
-            Err(_) => None,
-            Ok(bytes) if bytes.iter().all(u8::is_ascii_whitespace) => Some(false),
-            Ok(bytes) => serde_json::from_slice::<serde_json::Value>(&bytes)
-                .ok()
-                .map(|v| v.get("hasCompletedOnboarding") == Some(&serde_json::Value::Bool(true))),
-        },
+        Some(Credential::Live | Credential::Stale { .. }) => {
+            match read(&home.path(".claude.json"), CONFIG_CAP) {
+                Err(e) if e.kind() == NotFound => Some(false),
+                Err(_) => None,
+                Ok(bytes) if bytes.iter().all(u8::is_ascii_whitespace) => Some(false),
+                Ok(bytes) => serde_json::from_slice::<serde_json::Value>(&bytes)
+                    .ok()
+                    .map(|v| {
+                        v.get("hasCompletedOnboarding") == Some(&serde_json::Value::Bool(true))
+                    }),
+            }
+        }
         _ => None,
     };
     crate::state::login::derive(&Observed {
         credential,
         onboarded,
     })
+}
+
+/// Whether the fleet holds a copy fresher than one that worked until `own_ms`, which the heal
+/// would hand the box holding it. `Live` is fresher than any stale copy; a stale fleet is fresher
+/// only when its freshest copy worked later.
+fn fresher_elsewhere(fleet: LoginState, own_ms: i64) -> bool {
+    match fleet {
+        LoginState::Live => true,
+        LoginState::Stale { refreshed_at_ms } => refreshed_at_ms > own_ms,
+        LoginState::Expired { .. } | LoginState::Absent => false,
+    }
 }
 
 #[cfg(test)]
@@ -1318,11 +1413,14 @@ mod tests {
                 LoginState::Live,
                 "alive",
             ),
-            // The doctrine case: a past `expiresAt` is the ordinary state of a healthy login —
-            // the ACCESS token dies in hours and is renewed unasked. Only the refresh expiry rules.
+            // A past `expiresAt` never makes a copy dead: the refresh expiry alone rules that, on
+            // both sides. Long past, reporting doubts it (`Stale`) and the heal script still
+            // keeps it as a candidate, which is the same answer to the question they share.
             (
                 r#"{"claudeAiOauth":{"accessToken":"sk","refreshToken":"r","expiresAt":1000000000000,"refreshTokenExpiresAt":253402300799000}}"#,
-                LoginState::Live,
+                LoginState::Stale {
+                    refreshed_at_ms: PAST,
+                },
                 "alive",
             ),
             // A husk outranks nothing, whatever expiry it claims: blanked tokens are not a login.
@@ -1363,13 +1461,74 @@ mod tests {
             let host = login_state(body.as_bytes(), now_ms);
             assert_eq!(host, host_wants, "the host disagrees about `{body}`");
             assert_eq!(
-                matches!(host, LoginState::Live),
+                matches!(host, LoginState::Live | LoginState::Stale { .. }),
                 said == "alive",
                 "host and launcher disagree on whether `{body}` still works — the fleet would \
                  heal in one direction and report in the other"
             );
         }
         std::env::remove_var("SKEIN_FLEET_ROOT");
+    }
+
+    /// **A login is `Stale` once its last refresh is more than 12 hours past, and not a
+    /// millisecond sooner; a dead refresh token is `Expired` however recent its last refresh.**
+    ///
+    /// The hours are written out here rather than read from [`STALE_AFTER_MS`], so the threshold
+    /// moving is a failure to argue with. What would make it fail: the threshold moved off 12
+    /// hours, or compared with `>=`; `expiresAt` not read (every case `Live`); `Stale` judged
+    /// before `Expired`; a copy that records no `expiresAt` read as `Stale`.
+    #[test]
+    fn a_login_is_stale_only_once_its_last_refresh_is_past_twelve_hours() {
+        const HOUR: i64 = 60 * 60 * 1000;
+        let now = 1_700_000_000_000i64;
+        let judge = |expires: Option<i64>, dies: i64| {
+            let expires = expires
+                .map(|e| format!(r#","expiresAt":{e}"#))
+                .unwrap_or_default();
+            let body = format!(
+                r#"{{"claudeAiOauth":{{"accessToken":"sk","refreshToken":"r","refreshTokenExpiresAt":{dies}{expires}}}}}"#
+            );
+            login_state(body.as_bytes(), now)
+        };
+        let alive = now + 24 * HOUR;
+        use LoginState::*;
+        assert_eq!(judge(Some(now + HOUR), alive), Live, "a fresh access token");
+        assert_eq!(
+            judge(Some(now - 8 * HOUR), alive),
+            Live,
+            "an access token run out is the ordinary state of a healthy login"
+        );
+        assert_eq!(judge(Some(now - 12 * HOUR), alive), Live, "at the edge");
+        assert_eq!(
+            judge(Some(now - 12 * HOUR - 1), alive),
+            Stale {
+                refreshed_at_ms: now - 12 * HOUR - 1
+            },
+            "one millisecond past the edge"
+        );
+        assert_eq!(judge(None, alive), Live, "it did not say when it refreshed");
+        assert_eq!(
+            judge(Some(now - 30 * HOUR), now - 1),
+            Expired { at_ms: now - 1 },
+            "a dead refresh token is dead, however long ago its last refresh"
+        );
+        assert_eq!(
+            judge(Some(now + HOUR), now - 1),
+            Expired { at_ms: now - 1 },
+            "and however recent"
+        );
+    }
+
+    /// What would make it fail: hours counted wrongly, or days shown below two days.
+    #[test]
+    fn how_long_ago_a_login_worked_reads_in_hours_then_days() {
+        const HOUR: i64 = 60 * 60 * 1000;
+        let now = 1_700_000_000_000i64;
+        assert_eq!(login_ago(now - HOUR / 2, now), "less than an hour");
+        assert_eq!(login_ago(now - HOUR, now), "1 hour");
+        assert_eq!(login_ago(now - 14 * HOUR - 1, now), "14 hours");
+        assert_eq!(login_ago(now - 47 * HOUR, now), "47 hours");
+        assert_eq!(login_ago(now - 50 * HOUR, now), "2 days");
     }
 
     /// Everything the heal script's python says about ONE credential, with the driver that writes

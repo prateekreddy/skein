@@ -83,8 +83,9 @@ pub enum Source {
     /// own row because an unread queue is not an empty one: anything waiting in it is missing from
     /// the list, or cannot be answered, and the board must not read as calm while it is.
     Unread,
-    /// The fleet's login for a runtime, found dead (`fleet::expired_logins`): every box is handed
-    /// that login when it starts, so until it is renewed a box that starts or restarts has none.
+    /// The fleet's login for a runtime, found dead (`fleet::expired_logins`, state `expired`) or
+    /// stale (`fleet::stale_logins`, state `stale`): every box is handed that login when it starts,
+    /// so until it is renewed a box that starts or restarts may have none that works.
     /// Not a check, so it was no row, and [`standing`] said calm over the Inbox's "Sign in" item
     /// (SKEIN-1961). The page draws its "Sign in" item from this row (`loginItems`), the same read
     /// the headline counts, so the two agree while a login dies and comes back (SKEIN-1964).
@@ -338,6 +339,12 @@ pub fn who_needs_you_from(views: &[BoxView]) -> Vec<Row> {
             .expired_logins
             .iter()
             .map(|dead| login_row(&dead.runtime, &dead.expired_at)),
+    );
+    rows.extend(
+        report
+            .stale_logins
+            .iter()
+            .map(|stale| stale_login_row(&stale.runtime, &stale.says, &stale.worked_until)),
     );
 
     let repo_of: HashMap<String, String> = views
@@ -850,7 +857,8 @@ pub(crate) fn ci_rows(alerts: Vec<crate::ci::Alert>) -> Vec<Row> {
         .collect()
 }
 
-/// A dead fleet login as a row ([`Source::Login`]), named by its runtime.
+/// A dead fleet login as a row ([`Source::Login`]), named by its runtime, with when it died in
+/// `asked`.
 pub(crate) fn login_row(runtime: &str, expired_at: &str) -> Row {
     Row {
         source: Source::Login,
@@ -873,6 +881,19 @@ pub(crate) fn login_row(runtime: &str, expired_at: &str) -> Row {
         why: String::new(),
         id: String::new(),
         asked: expired_at.to_string(),
+    }
+}
+
+/// The fleet's login for a runtime that skein cannot vouch for (`fleet::StaleLogin`): its refresh
+/// token has not died, but it last worked until `worked_until`, long enough ago that a box may have
+/// refreshed since and replaced it. A [`Source::Login`] row like a dead one, with the state `stale`
+/// and `says` as its headline, because the person's way out is the same sign-in and the sentence is
+/// not.
+pub(crate) fn stale_login_row(runtime: &str, says: &str, worked_until: &str) -> Row {
+    Row {
+        headline: says.to_string(),
+        state: "stale".into(),
+        ..login_row(runtime, worked_until)
     }
 }
 

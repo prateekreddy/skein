@@ -387,6 +387,11 @@ mod tests {
         let mut check = decision_row(Source::Setup, "sbx", "sbx is not installed.");
         check.need = Need::You;
         let login = crate::queue::login_row("claude", "2026-12-15T10:00:00Z");
+        let stale = crate::queue::stale_login_row(
+            "claude",
+            "The fleet's claude sign-in last worked …",
+            "2026-12-15T10:00:00Z",
+        );
         let with = |more: &[&crate::queue::Row]| {
             let mut rows = quiet.clone();
             rows.extend(more.iter().map(|r| (*r).clone()));
@@ -402,6 +407,9 @@ mod tests {
             with(&[&login]),
             with(&[&login, &question]),
             with(&[&question]),
+            // A stale login is an item the headline counts, as a dead one is.
+            with(&[&stale]),
+            with(&[&stale, &question]),
         ];
         for rows in cases {
             let said = standing(&rows);
