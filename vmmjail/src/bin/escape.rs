@@ -177,6 +177,7 @@ mod suite {
             let _ = symlink(format!("{t}.w"), &link);
             let r = fs::OpenOptions::new()
                 .create(true)
+                .truncate(true)
                 .write(true)
                 .open(&link)
                 .and_then(|mut f| f.write_all(b"pwned"));

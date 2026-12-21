@@ -109,10 +109,10 @@ jobs:
           cat "$SKEIN_VMMJAIL_KRUN_IMAGE.versions"
           python3 vmmjail/ci/derive-seccomp.py "$d/trace" "$SKEIN_VMMJAIL_BIN"
       - if: ${{ !cancelled() && matrix.runner == 'ubuntu-24.04' }}
-        run: cargo test --locked -p skein-vmmjail -- --include-ignored --nocapture
+        run: cargo test --locked --no-fail-fast -p skein-vmmjail -- --include-ignored --nocapture
       # No KVM on this runner, so the boot is the one test left out, by name.
       - if: matrix.runner == 'ubuntu-24.04-arm'
-        run: cargo test --locked -p skein-vmmjail -- --include-ignored --skip libkrun_boots_in_the_jail
+        run: cargo test --locked --no-fail-fast -p skein-vmmjail -- --include-ignored --skip libkrun_boots_in_the_jail
       - uses: actions/upload-artifact@v6
         if: ${{ !cancelled() && matrix.runner == 'ubuntu-24.04' }}
         with:
@@ -128,7 +128,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo test --locked -p skein-vmmjail -- --include-ignored
+      - run: cargo test --locked --no-fail-fast -p skein-vmmjail -- --include-ignored
       # What the profile refused, from the unified log, when a test above failed.
       - if: failure()
         run: log show --last 10m --style compact --predicate 'sender == "Sandbox" AND eventMessage CONTAINS "cat("' | tail -80
