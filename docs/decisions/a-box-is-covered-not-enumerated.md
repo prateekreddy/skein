@@ -381,9 +381,8 @@ leaving them to be discovered.
    deliberate in-fleet escape hatch.
 
    **Done, and the terms are three rather than two.** The switch and the launcher's per-start banner
-   both name them: it sees every box's files, it acts at fleet scope, and **it holds the fleet agent
-   token** — every ordinary box gets an empty file bound over that path and a privileged one does
-   not. Beside them, the line a person cannot discover by using the box: **the mount cover is off
+   both name them: it sees every box's files, it acts at fleet scope, and **it sees nothing under
+   `private/`**, like every box (SKEIN-2002; until then it held the fleet agent token). Beside them, the line a person cannot discover by using the box: **the mount cover is off
    for it**, which is not only its own business — the guards on the git-token directory (R8) and the
    resize archive both hold *because an ordinary box cannot plant a link where the host writes*, and
    this is the switch that turns that off.
