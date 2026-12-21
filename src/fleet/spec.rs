@@ -107,7 +107,7 @@ pub struct BornAs {
 
 /// **Which repo's tools area a box with this store gets** (SKEIN-1431; decided here since
 /// SKEIN-1518, slice 9, where the launcher used to read it back out of `SKEIN_BOX_STORE`): the
-/// `<id>` of a managed store, `<anything>/repos/<id>/store/data` (or `store/.claude`), the shape
+/// `<id>` of a managed store, `<anything>/repos/<id>/store/data`, the shape
 /// `store/shared-home` is read from too. Empty for any other store, which is one kept elsewhere by
 /// the old `skein add --store`: it names no repo id any box shares, so its boxes get no area and keep
 /// their own tools and caches. A path with an empty, `.` or `..` component names nothing.
@@ -123,9 +123,7 @@ pub fn tools_area_id(store: &str) -> String {
         return String::new();
     }
     match parts.as_slice() {
-        [above @ .., "repos", id, "store", "data" | ".claude"] if !above.is_empty() => {
-            id.to_string()
-        }
+        [above @ .., "repos", id, "store", "data"] if !above.is_empty() => id.to_string(),
         _ => String::new(),
     }
 }
@@ -400,7 +398,7 @@ mod tests {
     fn a_box_gets_its_repos_tools_area_only_from_a_managed_store() {
         for (store, want) in [
             ("/host/.skein/repos/web/store/data", "web"),
-            ("/host/.skein/repos/web/store/.claude", "web"),
+            ("/host/.skein/repos/web/store/.claude", ""),
             ("/a/b/repos/api.v2/store/data", "api.v2"),
             ("/host/elsewhere/store/data", ""),
             ("/repos/web/store/data", ""),

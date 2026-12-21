@@ -365,9 +365,8 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -f "$own" >/dev/null || break; sleep 1; 
 /// in the covered box is an absence something could have filled.
 ///
 /// Both layouts (SKEIN-1053): a repo that ships `.claude/`, and one that tracks nothing there,
-/// whose box B still has `.claude` as the store's own link — the layout every box had before —
-/// and converts it as it starts, under the cover. After that, `.claude` is a directory of B's own
-/// with the store's entries linked in and its settings files left out.
+/// where B's start makes `.claude` a directory of B's own, under the cover, with the store's
+/// entries linked in and its settings files left out.
 ///
 /// **What would make this fail**:
 /// - `--bind` in place of `--ro-bind` for `.skein`: A's write to the plugin lands (the first
@@ -376,7 +375,7 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -f "$own" >/dev/null || break; sleep 1; 
 ///   B runs A's status line (a marker appears);
 /// - the kit as it was at bd85fd5, merging the store's `settings.json` into the repo's: B's
 ///   `settings.json` carries A's hook, which runs (a marker appears), and B's tree is dirty;
-/// - the kit leaving `.claude` as the store's link where the repo ships none: B's
+/// - the kit linking the store's `settings.json` into `.claude` where the repo ships none: B's
 ///   `.claude/settings.json` is the store's, and A's plant in it runs (a marker appears).
 #[test]
 fn a_box_cannot_plant_a_hook_or_status_line_its_siblings_claude_runs() {
@@ -458,8 +457,7 @@ echo "status [$(git status --porcelain | tr '\n' ' ')]"
         let store = fleet.store();
         fs::create_dir_all(store.join("skein")).unwrap();
         // B's checkout. Either its repo tracks a `.claude/settings.json` of its own, or it tracks
-        // nothing under `.claude` and B still has the layout every box had before SKEIN-1053:
-        // `.claude` is the store's own link, which B's start converts under the cover.
+        // nothing under `.claude` and B's start makes the directory.
         let tree = fleet.fleet_root.join("web-main/tree");
         let tracked = "{ \"model\": \"example-model\" }\n";
         let (file, message) = match ships {
@@ -488,11 +486,6 @@ echo "status [$(git status --porcelain | tr '\n' ' ')]"
                 .unwrap();
             assert!(out.status.success(), "git {args:?}: {out:?}");
         }
-        if !ships {
-            std::os::unix::fs::symlink(&store, tree.join(".claude")).unwrap();
-            fs::write(tree.join(".git/info/exclude"), "/.claude\n").unwrap();
-        }
-
         let said: Vec<String> = String::from_utf8_lossy(&fleet.in_box(
             born,
             attack,

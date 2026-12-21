@@ -374,8 +374,7 @@ done
 #      as written as well as where it leads, so a box's memory reached as `.claude/memory` prompted
 #      whatever the store was called. Memory is `autoMemoryDirectory` below, pointing at the store
 #      itself; the mailbox is `mailbox.sh`'s; the rest is skein's runtime. A link an earlier start
-#      made for any other entry, to the store under its new name or its old one, is removed — the
-#      link, never what it points at — and one it made for a kept entry to the old name is redone;
+#      made to the store for any other entry is removed — the link, never what it points at;
 #   2. the repo tracks files under .claude/ (committed settings, commands, skills) → link only the
 #      store's skein/ into it (the probes resolve the true store through that link). A link an
 #      earlier start made for layout 1 goes, the link and never what it points at.
@@ -395,12 +394,7 @@ done
 # `settings-defaults.json` and never from the store. Each default
 # goes in only where neither file sets one.
 #
-# A clone whose `.claude` is still the store's own link — every box skein made before SKEIN-1053 —
-# is converted: the link is removed, never the store it points at, and the layout above is built in
-# its place. What the box reached through the link that Claude Code reads it still reaches, through
-# the entries linked one by one, and its memory through `autoMemoryDirectory`. In layout 2, an untracked
-# `settings.json` a past merge created is moved aside to `settings.json.skein-old`, once, which
-# Claude does not load; nothing is deleted.
+# A `.claude` that is a link is somebody's own choice, and is left as it is.
 skein_step "linking the repo's settings and hooks"
 link_state="failed"
 claude_note=""
@@ -409,65 +403,28 @@ if [ ! -d "$store" ]; then
   link_state="no-store"
   echo "[skein-kit] no store found — probes will not report; check the store provisioning names" >&2
 else
-  store_real="$(cd "$store" 2>/dev/null && pwd -P)"
-  converted="false"
-  if [ -L "$rc" ] && [ "$(cd "$rc" 2>/dev/null && pwd -P)" = "$store_real" ]; then
-    rm -f "$rc" && converted="true"
-  fi
-  # The same link to the store's name before SKEIN-1330, which a volume-wide box finds gone.
-  case "$store" in
-    /*/repos/*/store/data)
-      [ -L "$rc" ] && [ "$(readlink "$rc")" = "$(dirname "$store")/.claude" ] && rm -f "$rc" && converted="true"
-      ;;
-  esac
   if [ -L "$rc" ]; then
-    # A link to somewhere other than this repo's store is somebody's own choice, and stays.
     link_state="linked"
   else
     tracked="$(git -C "$clone_root" ls-files -- .claude 2>/dev/null | head -n 1)"
     mkdir -p "$rc" 2>/dev/null || true
-    if [ "$converted" = "true" ]; then
-      claude_note="converted .claude from the store's link to a directory of this box's own; the store's skein/ and what Claude Code reads from .claude are linked into it, and settings.json and settings.local.json are now this box's own"
-      # The files the repo tracks there, which the link stood in the way of.
-      git -C "$clone_root" ls-files -z --deleted -- .claude 2>/dev/null \
-        | xargs -0 -r git -C "$clone_root" checkout -- 2>/dev/null || true
-    fi
     # The entries this checkout's `.claude` links from the store: `skein` alone where the repo tracks
     # its own `.claude`, and with the entries Claude Code reads from a project's `.claude` where it
     # does not (SKEIN-1330, docs/decisions/store-is-not-dot-claude.md).
     if [ -n "$tracked" ]; then keep="skein"; else keep="skein skills commands agents output-styles rules"; fi
-    # The store's name before SKEIN-1330, which links an earlier start made still name.
-    old_store=""
-    case "$store" in /*/repos/*/store/data) old_store="$(dirname "$store")/.claude" ;; esac
     unlinked=""
     for entry in "$rc"/*; do
       [ -L "$entry" ] || continue
       name="$(basename "$entry")"
-      target="$(readlink "$entry")"
-      if [ "$target" = "$store/$name" ]; then
-        case " $keep " in *" $name "*) continue ;; esac
-      elif [ -z "$old_store" ] || [ "$target" != "$old_store/$name" ]; then
-        continue
-      fi
+      [ "$(readlink "$entry")" = "$store/$name" ] || continue
+      case " $keep " in *" $name "*) continue ;; esac
       rm -f "$entry" || continue
-      case " $keep " in
-        *" $name "*) ;;
-        *) if [ -n "$unlinked" ]; then unlinked="$unlinked, $name"; else unlinked="$name"; fi ;;
-      esac
+      if [ -n "$unlinked" ]; then unlinked="$unlinked, $name"; else unlinked="$name"; fi
     done
     if [ -n "$unlinked" ]; then
-      moved="removed the .claude links to the store's $unlinked, where every write asked for permission; memory is the store's memory/ through autoMemoryDirectory, and nothing was deleted"
-      if [ -n "$claude_note" ]; then claude_note="$claude_note; $moved"; else claude_note="$moved"; fi
+      claude_note="removed the .claude links to the store's $unlinked, where every write asked for permission; memory is the store's memory/ through autoMemoryDirectory, and nothing was deleted"
     fi
     if [ -n "$tracked" ]; then
-      if [ -f "$rc/settings.json" ] && [ ! -L "$rc/settings.json" ] \
-        && [ ! -e "$rc/settings.json.skein-old" ] \
-        && ! git -C "$clone_root" ls-files --error-unmatch -- .claude/settings.json >/dev/null 2>&1; then
-        if mv "$rc/settings.json" "$rc/settings.json.skein-old" 2>/dev/null; then
-          moved="moved an untracked .claude/settings.json aside to .claude/settings.json.skein-old, which Claude does not load; nothing was deleted"
-          if [ -n "$claude_note" ]; then claude_note="$claude_note; $moved"; else claude_note="$moved"; fi
-        fi
-      fi
       [ -e "$rc/skein" ] || [ -L "$rc/skein" ] || ln -s "$store/skein" "$rc/skein" 2>/dev/null || true
     else
       for name in $keep; do
@@ -493,7 +450,7 @@ else
            then .subagentPromptCacheTtl = $d.settings.subagentPromptCacheTtl else . end)
         | (if .statusLine == null and $s.statusLine == null then .statusLine = $line else . end)
         | (if .autoMemoryDirectory == null
-              or ((.autoMemoryDirectory | tostring) | test("/repos/[^/]+/store/(\\.claude|data)/memory/?$"))
+              or ((.autoMemoryDirectory | tostring) | test("/repos/[^/]+/store/data/memory/?$"))
            then .autoMemoryDirectory = $mem else . end)
         | (if (.permissions | type) == "object" or .permissions == null
            then .permissions = ((.permissions // {})
@@ -530,8 +487,8 @@ fi
 # waiting for SessionStart is too late when a runtime blocks on first-run trust.
 #
 # What is excluded is what skein put there, and only that (SKEIN-1049). Where the repo tracks
-# nothing under `.claude`, that is the whole of it. Where it does, it is the `skein` link, this box's
-# `settings.local.json` and a `settings.json.skein-old` moved aside: excluding the directory would
+# nothing under `.claude`, that is the whole of it. Where it does, it is the `skein` link and this
+# box's `settings.local.json`: excluding the directory would
 # hide a file a contributor adds there, such as a new skill, from `git status` and `git add`. A clone
 # that was the first shape and is now the second loses the old `/.claude` line.
 git_dir="$(git -C "$clone_root" rev-parse --git-dir 2>/dev/null || true)"
@@ -544,7 +501,7 @@ if [ -n "$git_dir" ]; then
       { grep -vxF '/.claude' "$exclude" || true; } > "$exclude.skein" \
         && mv "$exclude.skein" "$exclude"
     fi
-    for own in /.claude/skein /.claude/settings.local.json /.claude/settings.json.skein-old; do
+    for own in /.claude/skein /.claude/settings.local.json; do
       grep -qxF "$own" "$exclude" 2>/dev/null || printf '%s\n' "$own" >> "$exclude"
     done
   else

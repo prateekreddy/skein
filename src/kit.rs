@@ -75,24 +75,6 @@ fn store_freshly_created(store: &Path) -> Result<bool, String> {
             store.display().to_string()
         ));
     }
-    // A caller can hold a record naming `.claude` after the store moved to `data`. Making the old
-    // one again would leave the repo two stores, and a box whose own record still names `.claude`
-    // finds `data` only while `.claude` is gone (`skein_box_store`, SKEIN-1330). For a store the person put elsewhere, `data` beside it
-    // counts only when it is a store, since it may be a folder of theirs (SKEIN-1345).
-    let moved_to = store.with_file_name(STORE_NAME);
-    let moved = if custom_store_on_dot_claude(store) {
-        is_a_store(&moved_to)
-    } else {
-        moved_to.is_dir()
-    };
-    if store_has_old_name(store) && !store.exists() && moved {
-        return Err(format!(
-            "{} moved to {}; this caller read the repo list before the move, so nothing was made \
-             at the old name. Try again.",
-            store.display(),
-            store.with_file_name(STORE_NAME).display()
-        ));
-    }
     let fresh = !store.exists();
     fs::create_dir_all(store).map_err(|e| format!("mkdir {}: {e}", store.display()))?;
     // skein-owned runtime (skein/, mailbox/, status/, tasks/) + the user-filled content homes
@@ -131,11 +113,10 @@ fn store_freshly_created(store: &Path) -> Result<bool, String> {
 ///
 /// For a store skein manages, `$SKEIN_HOME/repos/<id>/store/data`, that is
 /// `$SKEIN_HOME/repos/<id>/store/shared-home`: **beside the store, not inside it**. Decided by the
-/// path's shape, `/<…>/repos/<id>/store/data` ([`shared_home_beside`]), or `store/.claude`, the
-/// name the store had until SKEIN-1330 and still has in a box started before it moved. Claude Code
-/// guards every path under a `.claude` directory as its own configuration and judges the resolved
-/// path, so while the files lived at `store/.claude/shared-home` every write to `~/shared` asked for
-/// permission (SKEIN-1324, `docs/decisions/shared-home-outside-claude.md`).
+/// path's shape, `/<…>/repos/<id>/store/data` ([`shared_home_beside`]). Claude Code guards every
+/// path under a `.claude` directory as its own configuration and judges the resolved path, so while
+/// the files lived at `store/.claude/shared-home` every write to `~/shared` asked for permission
+/// (SKEIN-1324, `docs/decisions/shared-home-outside-claude.md`).
 ///
 /// Any other store keeps `<store>/shared-home`. A store put elsewhere with the old `skein add --store` is
 /// mounted into the fleet on its own (`fleet::fleet_mounts`), so nothing beside it reaches a box,
@@ -146,14 +127,14 @@ pub(crate) fn shared_home_dir(store: &Path) -> PathBuf {
 }
 
 /// [`shared_home_dir`] when it is the sibling: `Some` only for a store of the shape skein gives
-/// the stores it manages ([`managed_store_name`]).
+/// the stores it manages ([`is_managed_store`]).
 ///
 /// **The shape, and not "under `$SKEIN_HOME`"**, because the box decides from the path alone
 /// (`skein_shared_home` in `src/probe/box-self.sh` cannot know `$SKEIN_HOME`), and a host that
 /// answered differently for the same path would leave the box asking for a directory the host
 /// never made.
 fn shared_home_beside(store: &Path) -> Option<PathBuf> {
-    managed_store_name(store)?;
+    is_managed_store(store).then_some(())?;
     Some(store.parent()?.join("shared-home"))
 }
 
@@ -167,7 +148,7 @@ fn shared_home_beside(store: &Path) -> Option<PathBuf> {
 /// so nothing beside it reaches a box, and a folder of the person's is no place for caches; its
 /// boxes keep their own (`docs/decisions/repos-are-the-trust-boundary.md`).
 pub fn repo_cache_dir(store: &Path) -> Option<PathBuf> {
-    managed_store_name(store)?;
+    is_managed_store(store).then_some(())?;
     Some(store.parent()?.join("cache"))
 }
 
@@ -211,65 +192,26 @@ fn ensure_repo_cache(store: &Path) -> Result<(), String> {
 /// allowed (`docs/decisions/store-is-not-dot-claude.md`).
 pub(crate) const STORE_NAME: &str = "data";
 
-/// The name the store had before [`STORE_NAME`].
-const OLD_STORE_NAME: &str = ".claude";
-
-/// Which of the two names a store of the managed shape has: `Some` only for
-/// `/<…>/repos/<id>/store/data` or `/<…>/repos/<id>/store/.claude`, with no `.` or `..` and no
+/// Whether a store has the managed shape, `/<…>/repos/<id>/store/data`, with no `.` or `..` and no
 /// doubled `/`. The box's copy of this rule is `skein_shared_home` in `src/probe/box-self.sh`, and
 /// the launcher's is its bind of `store/shared-home` in `src/box-session.sh`.
-pub(crate) fn managed_store_name(store: &Path) -> Option<&'static str> {
+pub(crate) fn is_managed_store(store: &Path) -> bool {
     use std::path::Component;
     if store.to_string_lossy().contains("//") {
-        return None;
+        return false;
     }
     let parts = store.components().collect::<Vec<_>>();
-    let (Component::RootDir, rest) = parts.split_first()? else {
-        return None;
+    let Some((Component::RootDir, rest)) = parts.split_first() else {
+        return false;
     };
     if !rest.iter().all(|c| matches!(c, Component::Normal(_))) {
-        return None;
+        return false;
     }
-    match rest {
+    matches!(
+        rest,
         [_, .., Component::Normal(r), Component::Normal(_), Component::Normal(s), Component::Normal(c)]
-            if *r == "repos" && *s == "store" =>
-        {
-            [STORE_NAME, OLD_STORE_NAME].into_iter().find(|n| c == n)
-        }
-        _ => None,
-    }
-}
-
-/// Whether `store` is at a `.claude` name: a managed
-/// store at `/<…>/repos/<id>/store/.claude`, or a store put elsewhere with the old `skein add --store` at a
-/// path ending in `.claude` ([`custom_store_on_dot_claude`]). Asks nothing of the filesystem.
-pub(crate) fn store_has_old_name(store: &Path) -> bool {
-    managed_store_name(store) == Some(OLD_STORE_NAME) || custom_store_on_dot_claude(store)
-}
-
-/// A store of the person's own, put with the old `skein add --store` at a path ending in `.claude` (the
-/// documented `skein-shared/.claude`; SKEIN-1345). Absolute, with no `.` or `..` and no doubled `/`, at least two
-/// components deep, and not of the managed shape, whose rules are the managed move's own.
-fn custom_store_on_dot_claude(store: &Path) -> bool {
-    use std::path::Component;
-    if store.to_string_lossy().contains("//") || managed_store_name(store).is_some() {
-        return false;
-    }
-    let parts = store.components().collect::<Vec<_>>();
-    let (Some(Component::RootDir), Some(Component::Normal(last))) = (parts.first(), parts.last())
-    else {
-        return false;
-    };
-    parts.len() > 2
-        && *last == OLD_STORE_NAME
-        && parts[1..].iter().all(|c| matches!(c, Component::Normal(_)))
-}
-
-/// Whether `dir` is a real directory holding skein's own `skein/` directory: a store, and not a
-/// directory of the person's that happens to have the name a store moves to. Follows no link.
-fn is_a_store(dir: &Path) -> bool {
-    let real = |p: &Path| fs::symlink_metadata(p).is_ok_and(|m| m.is_dir());
-    real(dir) && real(&dir.join("skein"))
+            if *r == "repos" && *s == "store" && *c == STORE_NAME
+    )
 }
 
 /// Make the store's shared home: for a store skein manages, the sibling [`shared_home_dir`] names.
@@ -549,59 +491,15 @@ mod tests {
             .join("data")
     }
 
-    /// The same store at the name it had before SKEIN-1330.
-    fn old_managed_store(home: &Path) -> PathBuf {
-        crate::state::home::repos_dir(home)
-            .join("x")
-            .join("store")
-            .join(".claude")
-    }
-
-    /// **A record from before the rename does not make the old store again.**
+    /// **A box finds its store from its checkout's record or the kit's `.claude/skein` link, and
+    /// nothing else, and its shared home from the store's shape** — `box-self.sh`'s two answers.
     ///
-    /// A box's own `.git/skein-store` can still name `store/.claude`, and that box finds `data` only
-    /// while `.claude` is gone (`skein_box_store`). What would make this fail: the guard in
-    /// [`store_freshly_created`] removed (the old directory is made), or a folder of the person's
-    /// called `data` taken for a store (the last case is refused).
+    /// What would make this fail: the record or the link not read (no store found); a `.claude`
+    /// that is itself a link taken for the store (the kit makes a directory, so a link there is
+    /// somebody's own choice); a record naming a store under its old `.claude` name followed to
+    /// `data`; or `skein_shared_home` taking the sibling for anything but `repos/<id>/store/data`.
     #[test]
-    fn a_record_from_before_the_rename_does_not_make_the_old_store_again() {
-        let _g = env_lock();
-        let home = tempdir();
-        let mut pins = env_pins();
-        pins.set("SKEIN_HOME", &home);
-
-        let old = old_managed_store(&home);
-        fs::create_dir_all(managed_store(&home)).unwrap();
-        assert!(ensure_store(&old).unwrap_err().contains("moved to"));
-        assert!(!old.exists(), "ensure_store made the old store again");
-
-        let custom = home.join("project");
-        fs::create_dir_all(custom.join("data/skein")).unwrap();
-        let old = custom.join(".claude");
-        assert!(ensure_store(&old).unwrap_err().contains("moved to"));
-        assert!(!old.exists(), "ensure_store made the old store again");
-
-        let theirs = home.join("theirs");
-        fs::create_dir_all(theirs.join("data")).unwrap();
-        let old = theirs.join(".claude");
-        ensure_store(&old).unwrap();
-        assert!(
-            old.join("skein").is_dir(),
-            "a folder of theirs read as a store"
-        );
-    }
-
-    /// **A box whose store moved under it follows it to `store/data`, and the shared home is
-    /// beside the store under either name** — `box-self.sh`'s half of SKEIN-1330.
-    ///
-    /// An uncovered box sees the volume itself, so after the host's rename its checkout's record
-    /// and `.claude/skein` link name a store that is gone. What would make this fail:
-    /// `_skein_moved_store` gone or not consulted (the box finds no store at all and its hooks go
-    /// quiet until a restart), following a name that is still there (an old `store/.claude` that is
-    /// not a store would be passed over for `data`), not following an old `--store` store at
-    /// `<dir>/.claude` (SKEIN-1345), or `skein_shared_home` knowing only one of the two names.
-    #[test]
-    fn a_box_follows_its_store_to_its_new_name() {
+    fn a_box_finds_its_store_from_its_record_or_link_and_its_shared_home_from_the_shape() {
         use std::os::unix::fs::symlink;
         let dir = tempdir();
         let lib = dir.join("box-self.sh");
@@ -620,11 +518,9 @@ mod tests {
                 String::from_utf8_lossy(&out.stdout).trim().to_string(),
             )
         };
-        let old = crate::state::home::repo_store(&dir, "web").join(".claude");
-        let new = crate::state::home::repo_store(&dir, "web").join("data");
-        fs::create_dir_all(new.join("skein/bin")).unwrap();
+        let store = crate::state::home::repo_store(&dir, "web").join("data");
+        fs::create_dir_all(store.join("skein/bin")).unwrap();
 
-        // The record the launcher wrote before the move.
         let clone = dir.join("clone");
         fs::create_dir_all(&clone).unwrap();
         let init = Command::new("git")
@@ -634,54 +530,48 @@ mod tests {
             .output()
             .unwrap();
         assert!(init.status.success(), "{init:?}");
+
+        // The record the launcher writes.
+        fs::write(
+            clone.join(".git/skein-store"),
+            format!("{}\n", store.display()),
+        )
+        .unwrap();
+        assert_eq!(
+            ask("skein_box_store", &clone),
+            (true, store.display().to_string())
+        );
+
+        // A record naming the old `.claude` name is not followed to `data`.
+        let old = crate::state::home::repo_store(&dir, "web").join(".claude");
         fs::write(
             clone.join(".git/skein-store"),
             format!("{}\n", old.display()),
         )
         .unwrap();
-        assert_eq!(
-            ask("skein_box_store", &clone),
-            (true, new.display().to_string())
-        );
+        assert_eq!(ask("skein_box_store", &clone), (false, String::new()));
 
-        // The `.claude/skein` link the kit made before the move, with no record.
+        // The `.claude/skein` link the kit makes, with no record.
         fs::remove_file(clone.join(".git/skein-store")).unwrap();
         fs::create_dir_all(clone.join(".claude")).unwrap();
-        symlink(old.join("skein"), clone.join(".claude/skein")).unwrap();
+        symlink(store.join("skein"), clone.join(".claude/skein")).unwrap();
         assert_eq!(
             ask("skein_box_store", &clone),
-            (true, new.display().to_string())
+            (true, store.display().to_string())
         );
 
-        // The old name still there and not a store: not passed over for the new one.
-        fs::create_dir_all(&old).unwrap();
+        // A `.claude` that is itself a link to the store is not read as one.
+        fs::remove_dir_all(clone.join(".claude")).unwrap();
+        symlink(&store, clone.join(".claude")).unwrap();
         assert_eq!(ask("skein_box_store", &clone), (false, String::new()));
-        fs::remove_dir(&old).unwrap();
-
-        // A store the person put at `<dir>/.claude` follows it to `<dir>/data` too (SKEIN-1345),
-        // but only when that is a store.
-        let theirs = dir.join("thing-shared/.claude");
-        fs::create_dir_all(dir.join("thing-shared/data")).unwrap();
-        fs::remove_file(clone.join(".claude/skein")).unwrap();
-        symlink(theirs.join("skein"), clone.join(".claude/skein")).unwrap();
-        assert_eq!(ask("skein_box_store", &clone), (false, String::new()));
-        fs::create_dir_all(dir.join("thing-shared/data/skein")).unwrap();
-        assert_eq!(
-            ask("skein_box_store", &clone),
-            (true, dir.join("thing-shared/data").display().to_string())
-        );
 
         for (store, home) in [
             ("/v/repos/web/store/data", "/v/repos/web/store/shared-home"),
+            ("/v/repos/web/store/data/", "/v/repos/web/store/shared-home"),
             (
-                "/v/repos/web/store/.claude/",
-                "/v/repos/web/store/shared-home",
+                "/v/repos/web/store/.claude",
+                "/v/repos/web/store/.claude/shared-home",
             ),
-            (
-                "/v/thing-shared/.claude",
-                "/v/thing-shared/.claude/shared-home",
-            ),
-            // Inside the store under its new name as under its old one: it moves with the store.
             ("/v/thing-shared/data", "/v/thing-shared/data/shared-home"),
             (
                 "/v/repos/web/store/other",
@@ -1490,8 +1380,8 @@ mod tests {
     }
 
     /// **A file a contributor adds under a tracked `.claude/` shows in `git status`, and what skein
-    /// puts there does not** (SKEIN-1049). The clone starts with the `/.claude` line an earlier
-    /// start wrote when `.claude` was the store's link, which has to go too.
+    /// puts there does not** (SKEIN-1049). The clone starts with the `/.claude` line a start writes
+    /// while the repo tracks nothing there, which has to go once it does.
     ///
     /// What would make it fail: the kit excluding `/.claude` in case 2 (the new skill is hidden);
     /// the stale line left in place (hidden the same way); either of the two exclusions missing
@@ -1531,7 +1421,6 @@ mod tests {
                 "*.example",
                 "/.claude/skein",
                 "/.claude/settings.local.json",
-                "/.claude/settings.json.skein-old"
             ],
             "the clone's exclude is not what skein put in .claude"
         );
@@ -1752,16 +1641,11 @@ mod tests {
         assert!(guide.contains("under `.worktrees/<name>`"), "{guide}");
     }
 
-    /// The layout every box skein made before SKEIN-1053: `.claude` is the store's own link, the
-    /// clone excludes it, and the bootstrap has bridged memory through it. With a memory and a
-    /// skill of the person's in the store, so there is something to lose.
-    fn old_layout(kit: &KitBox) {
+    /// A memory and a skill of the person's in the store, so there is something to lose.
+    fn their_files(kit: &KitBox) {
         fs::write(kit.store.join("memory/a-note.md"), "remember this\n").unwrap();
         fs::create_dir_all(kit.store.join("skills/theirs")).unwrap();
         fs::write(kit.store.join("skills/theirs/SKILL.md"), "a skill\n").unwrap();
-        std::os::unix::fs::symlink(&kit.store, kit.tree.join(".claude")).unwrap();
-        fs::write(kit.tree.join(".git/info/exclude"), "/.claude\n").unwrap();
-        bootstrap(kit);
     }
 
     /// **A box whose repo tracks nothing under `.claude` gets a directory of its own, with the
@@ -1857,23 +1741,13 @@ mod tests {
         );
     }
 
-    /// **A box whose `.claude` is the store's link is converted, and keeps everything it reached
-    /// through it but the store's two settings files** (SKEIN-1053).
+    /// **A `.claude` that is a link is left as it is, and nothing is made or removed through it.**
+    /// The kit makes `.claude` a directory of the box's own; a link there is somebody's choice.
     ///
-    /// What a converted box keeps, each asserted below: the store's `skein/` and what Claude Code
-    /// reads from `.claude`, linked one by one (SKEIN-1330); every byte of the store's
-    /// memory and skills and its settings file, since the conversion removes a link and never
-    /// what it points at; the memory Claude's memory tool writes, whose bridge resolves into the
-    /// store both before the next session's bootstrap and after it; a clean tree. What it no
-    /// longer loads: the store's `settings.json` and `settings.local.json`.
-    ///
-    /// The boot report says so on the start that converted, and not on the next.
-    ///
-    /// What would make it fail: the kit leaving the link in place (the first assertion of
-    /// `assert_store_linked_in`); a conversion that removed through the link rather than the link
-    /// (the store's files change); the note missing, or repeated on the second start.
+    /// What would make it fail: the kit removing the link or building its layout through it (the
+    /// link changes, or the store gains a `settings.local.json`); anything of the store's changed.
     #[test]
-    fn a_box_whose_claude_is_the_store_link_is_converted_and_keeps_everything() {
+    fn a_claude_that_is_a_link_is_left_as_it_is() {
         if !have_jq() {
             return skip("no jq here, and the kit's merge is jq");
         }
@@ -1883,58 +1757,26 @@ mod tests {
         env.set("SKEIN_HOME", &*skein_home);
         env.set("SKEIN_FLEET_ROOT", skein_home.join("fleet"));
         let kit = KitBox::new("claude", None);
-        old_layout(&kit);
+        their_files(&kit);
+        std::os::unix::fs::symlink(&kit.store, kit.tree.join(".claude")).unwrap();
         let before = store_digest(&kit);
-        let bridge = memory_bridge(&kit);
-        assert_eq!(
-            fs::canonicalize(&bridge).unwrap(),
-            fs::canonicalize(kit.store.join("memory")).unwrap(),
-            "the fixture's old layout did not bridge memory into the store"
-        );
 
         kit.start();
-        assert_store_linked_in(&kit);
         assert_eq!(
-            store_digest(&kit),
-            before,
-            "the conversion changed the store"
+            fs::read_link(kit.tree.join(".claude")).ok(),
+            Some(kit.store.clone()),
+            "the kit replaced the link"
         );
-        assert_eq!(
-            fs::read_to_string(bridge.join("a-note.md")).unwrap(),
-            "remember this\n",
-            "the converted box's memory is not the store's"
+        assert!(
+            !kit.store.join("settings.local.json").exists(),
+            "the kit wrote its settings through the link into the store"
         );
-        assert_eq!(
-            fs::read_to_string(kit.claude("skills/theirs/SKILL.md")).unwrap(),
-            "a skill\n"
-        );
-        assert_eq!(kit.git(&["status", "--porcelain"]), "", "the tree is dirty");
-        assert_eq!(
-            kit.boot()["claude_note"],
-            "converted .claude from the store's link to a directory of this box's own; the \
-             store's skein/ and what Claude Code reads from .claude are linked into it, and \
-             settings.json and settings.local.json are now this box's own",
-            "{}",
-            kit.boot()
-        );
-
-        bootstrap(&kit);
-        assert_eq!(
-            fs::canonicalize(memory_bridge(&kit)).unwrap(),
-            fs::canonicalize(kit.store.join("memory")).unwrap(),
-            "the next session's bootstrap bridged memory somewhere other than the store"
-        );
-        kit.start();
-        assert_eq!(
-            kit.boot()["claude_note"],
-            "",
-            "the conversion was reported twice"
-        );
-        assert_eq!(store_digest(&kit), before);
+        assert_eq!(store_digest(&kit), before, "the start changed the store");
+        assert_eq!(kit.boot()["claude_link"], "linked", "{}", kit.boot());
     }
 
-    /// **A converted box that then pulls a commit tracking `.claude/` ends up with the repo's files
-    /// and the store's skein link, and nothing of the store's is touched** (SKEIN-1053's landmine).
+    /// **A box whose repo then starts tracking `.claude/` ends up with the repo's files and the
+    /// store's skein link, and nothing of the store's is touched** (SKEIN-1053's landmine).
     ///
     /// The pull replaces the links the repo's paths need: git overwrites an ignored path, and
     /// `/.claude` is excluded. The next start takes the rest of the layout-1 links out, links
@@ -1944,7 +1786,7 @@ mod tests {
     /// What would make it fail: the layout-1 links left in place (they are listed by `git status`
     /// once the exclude narrows); a pull or start that wrote into the store (its files change).
     #[test]
-    fn a_converted_box_pulls_a_tracked_claude_and_the_store_is_untouched() {
+    fn a_box_that_pulls_a_tracked_claude_keeps_the_repos_files_and_the_store_is_untouched() {
         if !have_jq() {
             return skip("no jq here, and the kit's merge is jq");
         }
@@ -1954,9 +1796,10 @@ mod tests {
         env.set("SKEIN_HOME", &*skein_home);
         env.set("SKEIN_FLEET_ROOT", skein_home.join("fleet"));
         let kit = KitBox::new("claude", None);
-        old_layout(&kit);
+        their_files(&kit);
         let before = store_digest(&kit);
         kit.start();
+        bootstrap(&kit);
 
         // Upstream starts tracking `.claude/`, from a checkout of its own.
         let origin = kit.dir.join("origin.git");
@@ -2032,77 +1875,16 @@ mod tests {
         );
     }
 
-    /// **An untracked `.claude/settings.json` in a repo that ships `.claude/` is moved aside once,
-    /// and nothing is deleted** (the owner's answer to SKEIN-1049's behaviour question). An older
-    /// kit created that file where the repo tracked other files under `.claude/` but not that one;
-    /// with the exclude narrowed it would be listed, and Claude would keep loading what an older
-    /// merge copied into it from the store.
-    ///
-    /// What would make it fail: the file left in place (`git status` lists it); the file moved and
-    /// changed, or deleted; the move reported on a start that did not move anything; a second
-    /// file of that name moved over the first.
-    #[test]
-    fn an_untracked_settings_file_under_a_shipped_claude_is_moved_aside_once() {
-        if !have_jq() {
-            return skip("no jq here, and the kit's merge is jq");
-        }
-        let _lock = env_lock();
-        let skein_home = tempdir();
-        let mut env = env_pins();
-        env.set("SKEIN_HOME", &*skein_home);
-        env.set("SKEIN_FLEET_ROOT", skein_home.join("fleet"));
-        let kit = KitBox::new("claude", None);
-        fs::create_dir_all(kit.claude("commands")).unwrap();
-        fs::write(kit.claude("commands/go.md"), "go\n").unwrap();
-        kit.git(&["add", ".claude/commands/go.md"]);
-        kit.git(&["commit", "-qm", "a tracked command"]);
-        let old = "{\"statusLine\":{\"type\":\"command\",\"command\":\"an old copy\"}}\n";
-        fs::write(kit.claude("settings.json"), old).unwrap();
-
-        kit.start();
-        assert_eq!(
-            kit.git(&["status", "--porcelain"]),
-            "",
-            "the old file is listed"
-        );
-        assert!(
-            !kit.claude("settings.json").exists(),
-            "the old file is still loaded"
-        );
-        assert_eq!(
-            fs::read_to_string(kit.claude("settings.json.skein-old")).unwrap(),
-            old,
-            "the old file was not kept as it was"
-        );
-        assert_eq!(
-            kit.boot()["claude_note"],
-            "moved an untracked .claude/settings.json aside to .claude/settings.json.skein-old, \
-             which Claude does not load; nothing was deleted",
-            "{}",
-            kit.boot()
-        );
-
-        fs::write(kit.claude("settings.json"), "{\"a\":\"second\"}\n").unwrap();
-        kit.start();
-        assert_eq!(
-            fs::read_to_string(kit.claude("settings.json.skein-old")).unwrap(),
-            old,
-            "a second file was moved over the first"
-        );
-        assert_eq!(kit.boot()["claude_note"], "", "{}", kit.boot());
-    }
-
     /// **The checkout's `.claude` links the store's `skein/` and what Claude Code reads from a
-    /// project's `.claude`, and nothing else; a link an earlier start made to anything else goes,
-    /// and one to the store's old name is redone** (SKEIN-1330).
+    /// project's `.claude`, and nothing else; a link an earlier start made to the store for anything
+    /// else goes** (SKEIN-1330).
     ///
     /// Claude Code judges a path as written as well as where it leads, so `.claude/memory` asked
     /// before every write even once the store was not called `.claude`.
     ///
     /// What would make it fail: the kit linking every store entry again (`memory` and `mailbox` are
-    /// back), the prune keyed on the new name only (the old-name `memory` link survives), the
-    /// prune touching a link skein did not make (`notes` goes), or a kept entry's old-name link left
-    /// dangling (`skills` and, in a repo that ships `.claude`, `skein` point at a store that is gone).
+    /// back), the prune touching a link skein did not make (`notes` goes), or a kept entry's link
+    /// removed (`skein`, and `skills` where the repo ships no `.claude`).
     #[test]
     fn the_checkout_links_only_what_claude_code_reads_from_the_store() {
         if !have_jq() {
@@ -2116,14 +1898,12 @@ mod tests {
         env.set("SKEIN_FLEET_ROOT", skein_home.join("fleet"));
         for ships in [None, Some("{}\n")] {
             let kit = KitBox::new("claude", ships);
-            let old = kit.store.with_file_name(".claude");
             let rc = kit.tree.join(".claude");
             fs::create_dir_all(&rc).unwrap();
             fs::create_dir_all(kit.store.join("commands")).unwrap();
-            // What a start before SKEIN-1330 left: every entry linked, to the store's old name.
-            symlink(old.join("memory"), rc.join("memory")).unwrap();
-            symlink(old.join("skills"), rc.join("skills")).unwrap();
-            symlink(old.join("skein"), rc.join("skein")).unwrap();
+            // What a start before SKEIN-1330 left: every entry linked.
+            symlink(kit.store.join("memory"), rc.join("memory")).unwrap();
+            symlink(kit.store.join("skein"), rc.join("skein")).unwrap();
             symlink(kit.store.join("mailbox"), rc.join("mailbox")).unwrap();
             symlink(kit.dir.join("elsewhere"), rc.join("notes")).unwrap();
 
@@ -2158,7 +1938,7 @@ mod tests {
                 let name = entry.unwrap().file_name().to_string_lossy().into_owned();
                 if let Some(to) = link(&name) {
                     assert!(
-                        !to.starts_with(&kit.store) && !to.starts_with(&old)
+                        !to.starts_with(&kit.store)
                             || ["skein", "skills", "commands"].contains(&name.as_str()),
                         "{ships:?}: .claude/{name} links into the store"
                     );
@@ -2185,7 +1965,7 @@ mod tests {
     /// store was called; `autoMemoryDirectory` set to the store's `memory/` asked nothing.
     ///
     /// What would make it fail: the merge not writing `autoMemoryDirectory` (absent), writing it
-    /// over the person's own (`/mine`), not replacing skein's old value (the `.claude` path stays),
+    /// over the person's own (`/mine`), not replacing skein's value naming another repo's store,
     /// or adding `$HOME/shared` again on every start (it appears twice).
     #[test]
     fn the_box_settings_point_memory_at_the_store_and_allow_the_shared_home() {
@@ -2202,11 +1982,11 @@ mod tests {
             let shared = kit.home.join("shared").to_string_lossy().into_owned();
             let mem = kit.store.join("memory").to_string_lossy().into_owned();
             fs::create_dir_all(kit.claude("")).unwrap();
-            // Skein's value from before the move, and a directory the person added themselves.
+            // Skein's value for another repo's store, and a directory the person added themselves.
             fs::write(
                 kit.claude("settings.local.json"),
                 serde_json::json!({
-                    "autoMemoryDirectory": kit.store.with_file_name(".claude").join("memory"),
+                    "autoMemoryDirectory": "/v/repos/elsewhere/store/data/memory",
                     "permissions": { "additionalDirectories": ["/theirs"], "allow": ["Bash(ls)"] },
                 })
                 .to_string(),
