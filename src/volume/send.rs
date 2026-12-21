@@ -815,6 +815,20 @@ pub(super) fn write_bundle(
         units: lines,
         docker,
         repo,
+        source_home: crate::config::canonical_home()
+            .to_string_lossy()
+            .into_owned(),
+        // Only a name that is safe to print inside a command the person copies.
+        source_sandbox: std::env::var("SANDBOX_NAME")
+            .ok()
+            .map(|name| name.trim().to_string())
+            .filter(|name| {
+                !name.is_empty()
+                    && name.len() <= 64
+                    && name
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+            }),
     };
 
     let created = fs::OpenOptions::new()

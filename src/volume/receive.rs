@@ -49,6 +49,11 @@ pub(super) trait Landing {
     }
     /// Write the receipt where the next run finds it.
     fn save(&self, receipt: &Receipt) -> Result<(), String>;
+    /// Whether what this bundle holds under `top` is checked and then dropped rather than placed:
+    /// a move onto the very volume the bundle was written from takes only the fleet's half.
+    fn discards(&self, _top: &str) -> bool {
+        false
+    }
 }
 
 /// The whole skein's receive: everything lands in the one directory it was given.
@@ -201,6 +206,9 @@ fn apply_dirs(landing: &dyn Landing, mut dirs: Vec<DirMeta>) -> Result<(), Strin
         let top = parts
             .next()
             .map(|c| c.as_os_str().to_string_lossy().into_owned());
+        if top.as_deref().is_some_and(|top| landing.discards(top)) {
+            continue;
+        }
         let Some(root) = top.as_deref().and_then(|top| landing.root(top)) else {
             return Err(format!(
                 "{} lands nowhere this restore writes",
@@ -263,6 +271,9 @@ fn take_unit<R: Read + Seek>(
     landing.save(receipt).map_err(Stop::Bad)?;
     for top in ["fleet", "home"] {
         let staged = stage.join(top);
+        if landing.discards(top) {
+            continue;
+        }
         if fs::symlink_metadata(&staged).is_ok() {
             let root = landing.root(top).ok_or_else(|| {
                 Stop::Bad(format!("{what} holds {top}/, which nothing here takes"))
@@ -359,16 +370,34 @@ fn prepare_for_take_over(home: &Path) -> Result<(), String> {
     crate::apiauth::mint_at(home)
 }
 
-/// Restore the backup at `file` into `into`, which must be empty or hold this backup's own
-/// unfinished restore.
-pub fn migrate_receive(file: &str, into: &str) -> Result<String, String> {
+/// Record on a restored volume the path the volume it came from was at, as that skein's own
+/// `written-at` said it, so the fleet that takes it over can point what it records about itself
+/// where it is (`volume::settle_here`). `only_if_absent` on a volume shared with the fleet the
+/// bundle came from, whose own record is already the truth when it has one.
+fn record_written_at(home: &Path, source_home: &str, only_if_absent: bool) -> Result<(), String> {
+    let path = crate::state::home::written_at(home);
+    if source_home.is_empty() || (only_if_absent && fs::symlink_metadata(&path).is_ok()) {
+        return Ok(());
+    }
+    crate::util::write_atomic(&path, home, format!("{source_home}\n").as_bytes())
+}
+
+/// A whole skein's bundle, opened and its manifest read and checked.
+struct Opened {
+    reader: BundleReader<BufReader<fs::File>>,
+    manifest: Manifest,
+    /// The opening manifest's hash, which names this bundle in a receipt.
+    id: String,
+    size: u64,
+}
+
+fn open_bundle(file: &str) -> Result<Opened, String> {
     if super::seal::is_sealed(Path::new(file)) {
         return Err(format!(
             "{file} is sealed, so nothing was restored: run `skein migrate unseal <sealed-file> \
              <bundle>` and receive the bundle it writes."
         ));
     }
-    let into = Path::new(into);
     let bundle = fs::File::open(file).map_err(|e| format!("opening {file}: {e}"))?;
     let size = bundle.metadata().map_or(0, |m| m.len());
     let flatten = |stop: Stop| match stop {
@@ -394,31 +423,48 @@ pub fn migrate_receive(file: &str, into: &str) -> Result<String, String> {
             manifest.format
         ));
     }
-    let id = hex(&digest);
+    Ok(Opened {
+        reader,
+        manifest,
+        id: hex(&digest),
+        size,
+    })
+}
+
+/// Refuse a restore that would not fit at `probe`, before its first unit.
+fn check_room(probe: &Path, size: u64) -> Result<(), String> {
+    let need_kb = size.div_ceil(1024);
+    match available_kb(probe) {
+        Some(free) if free < need_kb => Err(format!(
+            "restoring needs about {need_kb} KB and {} has {free} KB free. Nothing was restored.",
+            probe.display()
+        )),
+        Some(_) => Ok(()),
+        None => Err(format!(
+            "the free space at {} could not be read. Nothing was restored.",
+            probe.display()
+        )),
+    }
+}
+
+/// Restore the backup at `file` into `into`, which must be empty or hold this backup's own
+/// unfinished restore.
+pub fn migrate_receive(file: &str, into: &str) -> Result<String, String> {
+    let into = Path::new(into);
+    let Opened {
+        mut reader,
+        manifest,
+        id,
+        size,
+    } = open_bundle(file)?;
     let parent = into
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     let probe = if into.exists() { into } else { parent };
     let mut receipt = open_target(into, &id)?;
-    let need_kb = size.div_ceil(1024);
     if receipt.done.is_empty() {
-        match available_kb(probe) {
-            Some(free) if free < need_kb => {
-                return Err(format!(
-                    "restoring needs about {need_kb} KB and {} has {free} KB free. Nothing was \
-                     restored.",
-                    probe.display()
-                ))
-            }
-            Some(_) => {}
-            None => {
-                return Err(format!(
-                    "the free space at {} could not be read. Nothing was restored.",
-                    probe.display()
-                ))
-            }
-        }
+        check_room(probe, size)?;
     }
 
     // Before the first unit lands, so a restore killed partway is never a volume a fleet adopts.
@@ -434,8 +480,14 @@ pub fn migrate_receive(file: &str, into: &str) -> Result<String, String> {
         &mut finished,
     ) {
         Ok(outcome) => {
+            record_written_at(&into.join("home"), &manifest.source_home, false)?;
             // What arrived, for a rollback to tell the work done after it from the work that came.
-            super::rollback::record_arrival(into, &manifest.created)?;
+            super::rollback::record_arrival(
+                &into.join("fleet"),
+                &into.join("home"),
+                &manifest.created,
+                manifest.source_sandbox.as_deref(),
+            )?;
             receipt.complete = true;
             save_receipt(into, &receipt)?;
             Ok(format!(
@@ -466,6 +518,230 @@ pub fn migrate_receive(file: &str, into: &str) -> Result<String, String> {
             "refused: {why}. {finished} of {total} unit(s) before it are verified and in place in \
              {}. The damaged unit was discarded.",
             into.display()
+        )),
+    }
+}
+
+/// What may stand in a fleet root before a move lands in it: this fleet's own install, which
+/// bootstrap makes in receive mode before there is a skein to receive with; this restore's own
+/// work; and the directory ext4 makes on the disk skein's own VM mounts there.
+const FLEET_BEFORE_A_MOVE: &[&str] = &[".skein", WORK_DIR, "lost+found"];
+
+/// `skein migrate receive <file> --here`: a move landing on this fleet, whatever it runs on.
+///
+/// The fleet's half lands in this fleet's root, beside the install bootstrap left there, which
+/// must hold no box. skein's half lands in this fleet's volume, which is one of two things:
+///
+/// - **the volume the bundle was written from**, seen by both fleets, as on one Mac when sbx gives
+///   way to skein's own VM: it holds the record its source wrote when it stopped for this move
+///   (`fence::record_move_backup`) naming this very bundle. Then skein's half is checked and
+///   dropped, because the volume already holds it, and so keeps every login and token it held;
+/// - **an empty volume**, as on another machine: skein's half lands there, waiting for a take-over
+///   like any restore, and credentials, which a bundle never holds, are signed in again.
+///
+/// Each half is staged on its own disk, so neither rename crosses a file system.
+struct Here {
+    fleet: PathBuf,
+    home: PathBuf,
+    shared: bool,
+}
+
+impl Here {
+    fn work(&self) -> PathBuf {
+        self.fleet.join(WORK_DIR)
+    }
+    fn lands_in_home(name: &str) -> bool {
+        !(name.starts_with("box:") || name == "fleet-state" || name == "fleet-files")
+    }
+}
+
+impl Landing for Here {
+    fn stage(&self, name: &str) -> PathBuf {
+        if Here::lands_in_home(name) && !self.shared {
+            self.home.join(WORK_DIR).join("stage")
+        } else {
+            self.work().join("stage")
+        }
+    }
+    fn root(&self, top: &str) -> Option<PathBuf> {
+        match top {
+            "fleet" => Some(self.fleet.clone()),
+            "home" => Some(self.home.clone()),
+            _ => None,
+        }
+    }
+    fn save(&self, receipt: &Receipt) -> Result<(), String> {
+        write_receipt(&self.work().join("receipt.json"), receipt)
+    }
+    fn discards(&self, top: &str) -> bool {
+        self.shared && top == "home"
+    }
+}
+
+/// Names in `dir` other than `allowed`, sorted; none for a directory that is not there.
+fn other_names(dir: &Path, allowed: &[&str]) -> Result<Vec<String>, String> {
+    let listing = match fs::read_dir(dir) {
+        Ok(listing) => listing,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("listing {}: {e}", dir.display())),
+    };
+    let mut names: Vec<String> = listing
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| !allowed.contains(&name.as_str()))
+        .map(|name| plain(&name))
+        .collect();
+    names.sort();
+    Ok(names)
+}
+
+/// Whether `home` is the volume `created`'s bundle was written from for a move.
+fn written_from_here(home: &Path, created: &str) -> bool {
+    fs::read(crate::fence::moving_out_path(home))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<crate::fence::MovingOut>(&bytes).ok())
+        .is_some_and(|out| out.backup.as_deref() == Some(created))
+}
+
+/// Restore the backup at `file` onto this fleet: its root and its volume ([`Here`]).
+pub fn migrate_receive_here(file: &str) -> Result<String, String> {
+    let fleet = PathBuf::from(crate::util::fleet_root());
+    let home = crate::config::skein_home();
+    let Opened {
+        mut reader,
+        manifest,
+        id,
+        size,
+    } = open_bundle(file)?;
+    let shared = written_from_here(&home, &manifest.created);
+    let landing = Here {
+        fleet: fleet.clone(),
+        home: home.clone(),
+        shared,
+    };
+    let receipt_file = landing.work().join("receipt.json");
+    let mut receipt = match fs::read(&receipt_file) {
+        Ok(text) => {
+            let receipt: Receipt = serde_json::from_slice(&text).map_err(|_| {
+                format!(
+                    "{} cannot be read, so nothing was restored. Remove {} and run this again.",
+                    receipt_file.display(),
+                    landing.work().display()
+                )
+            })?;
+            if receipt.bundle != id {
+                return Err(format!(
+                    "{} holds part of a different backup, so nothing was restored. Restore that \
+                     one, or remove {} and what it placed.",
+                    fleet.display(),
+                    landing.work().display()
+                ));
+            }
+            receipt
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let boxes = other_names(&fleet, FLEET_BEFORE_A_MOVE)?;
+            if !boxes.is_empty() {
+                return Err(format!(
+                    "{} already holds {}, so nothing was restored. A move lands only on a fleet \
+                     with no boxes yet.",
+                    fleet.display(),
+                    super::send::listed(&boxes)
+                ));
+            }
+            if !shared {
+                let held = other_names(&home, &[WORK_DIR])?;
+                if !held.is_empty() {
+                    return Err(format!(
+                        "{} already holds a skein ({}), and not the one this backup was written \
+                         from for a move, so nothing was restored. On one machine, write the \
+                         backup with `skein migrate send <file> --stop` on the fleet that owns \
+                         this volume; on another, give this fleet an empty volume.",
+                        home.display(),
+                        super::send::listed(&held)
+                    ));
+                }
+            }
+            check_room(&fleet, size)?;
+            fs::create_dir_all(landing.work())
+                .map_err(|e| format!("creating {}: {e}", landing.work().display()))?;
+            let receipt = Receipt {
+                bundle: id.clone(),
+                ..Receipt::default()
+            };
+            landing.save(&receipt)?;
+            receipt
+        }
+        Err(e) => return Err(format!("reading {}: {e}", receipt_file.display())),
+    };
+    if !shared {
+        // As for a restore into a directory: a volume killed partway is never one a fleet adopts.
+        prepare_for_take_over(&home)?;
+    }
+
+    let total = manifest.units.len();
+    let mut finished = 0;
+    match walk_units(
+        &mut reader,
+        &manifest,
+        &landing,
+        &mut receipt,
+        &mut finished,
+    ) {
+        Ok(outcome) => {
+            record_written_at(&home, &manifest.source_home, shared)?;
+            super::rollback::record_arrival(
+                &fleet,
+                &home,
+                &manifest.created,
+                manifest.source_sandbox.as_deref(),
+            )?;
+            clear_stage(&home.join(WORK_DIR))?;
+            receipt.complete = true;
+            landing.save(&receipt)?;
+            let volume = if shared {
+                format!(
+                    "skein's settings, repos, conversations, rules, logins and tokens stayed where \
+                     they are: {} is the volume this backup was written from, which both fleets \
+                     share, so its copy in the backup was checked and not placed.",
+                    home.display()
+                )
+            } else {
+                format!(
+                    "skein's settings, repos, conversations and rules are in {}. Credentials were \
+                     never in the backup: sign in to Claude again and paste each identity's \
+                     GitHub token back once this fleet has taken over.\n\nNOT in this \
+                     backup:\n  {}\n{}",
+                    home.display(),
+                    docker_text(&manifest.docker),
+                    left_out_text(&outcome.closing.left_out)
+                )
+            };
+            // The owner the volume names now: the fleet it came from on a shared volume, and the
+            // restore's placeholder on a new one.
+            let claim = crate::fence::read_owner(&home)
+                .ok()
+                .flatten()
+                .map_or_else(|| "<owner-id>".to_string(), |owner| owner.fleet_id);
+            Ok(format!(
+                "Moved onto this fleet: {total} of {total} unit(s) verified by SHA-256 ({} placed \
+                 now, {} already done).\nEvery box is in {} at the path it had, with its branch, \
+                 uncommitted work and worktrees. Nothing was started, and nothing of the fleet it \
+                 came from was changed.\n{volume}\n\nTo finish the move, take the volume over: \
+                 skein fleet-owner claim {claim}",
+                outcome.taken,
+                outcome.skipped,
+                fleet.display(),
+            ))
+        }
+        Err(Stop::Cut(why)) => Err(format!(
+            "{file} is incomplete: {why}. {finished} of {total} unit(s) are verified and in \
+             place. Run this again with a complete copy of the same backup and it continues from \
+             there."
+        )),
+        Err(Stop::Bad(why)) => Err(format!(
+            "refused: {why}. {finished} of {total} unit(s) before it are verified and in place. \
+             The damaged unit was discarded."
         )),
     }
 }

@@ -147,11 +147,15 @@ pub(super) fn take_stock(fleet: &Path, home: &Path) -> Stock {
 ///
 /// Dated by the backup it describes rather than by the clock, so a restore resumed later writes
 /// the same file a restore run once does.
-pub(super) fn record_arrival(into: &Path, created: &str) -> Result<(), String> {
-    let (fleet, home) = (into.join("fleet"), into.join("home"));
+pub(super) fn record_arrival(
+    fleet: &Path,
+    home: &Path,
+    created: &str,
+    sandbox: Option<&str>,
+) -> Result<(), String> {
     let dot = fleet.join(".skein");
     fs::create_dir_all(&dot).map_err(|e| format!("creating {}: {e}", dot.display()))?;
-    let stock = take_stock(&fleet, &home);
+    let stock = take_stock(fleet, home);
     let json = serde_json::to_vec(&stock).map_err(|e| e.to_string())?;
     let path = dot.join(ARRIVED);
     write_atomic(&path, &dot, &json)?;
@@ -167,6 +171,17 @@ pub(super) fn record_arrival(into: &Path, created: &str) -> Result<(), String> {
         .map_or(0, |t| u64::try_from(t.timestamp()).unwrap_or(0));
     for path in [&path, &from] {
         set_mtime(path, when).map_err(|e| format!("dating {}: {e}", path.display()))?;
+    }
+    // The sbx sandbox the backup came from, which the cutover offers to remove once it has taken
+    // the volume (`fence::claim`). Absent when the source was not in sbx.
+    let sandbox_file = dot.join(fence::ARRIVED_SANDBOX);
+    match sandbox {
+        Some(name) => write_atomic(&sandbox_file, &dot, name.as_bytes())?,
+        None => match fs::remove_file(&sandbox_file) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("clearing {}: {e}", sandbox_file.display())),
+        },
     }
     Ok(())
 }

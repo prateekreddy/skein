@@ -1078,7 +1078,7 @@ fn moved_url(value: &str, olds: &[String], here: &str) -> Option<String> {
 
 /// `text`, a git config, with every `url` or `pushurl` that names the old home's mirror or master
 /// copy of the repo rewritten for this home, and how many were.
-fn rewrite_urls(text: &str, olds: &[String], here: &str) -> (String, usize) {
+pub(super) fn rewrite_urls(text: &str, olds: &[String], here: &str) -> (String, usize) {
     let mut count = 0;
     let out = text
         .split_inclusive('\n')

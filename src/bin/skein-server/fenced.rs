@@ -111,9 +111,23 @@ pub(super) struct TakeOver {
 /// Take the volume, then let the doorway start the server again as its owner.
 pub(super) async fn api_take_over(Json(asked): Json<TakeOver>) -> Response {
     let home = skein::config::skein_home();
-    let out =
-        tokio::task::spawn_blocking(move || fence::take_over(&home, &asked.fleet_id, asked.epoch))
-            .await;
+    let out = tokio::task::spawn_blocking(move || {
+        let took = fence::take_over(&home, &asked.fleet_id, asked.epoch);
+        // Once this fleet owns the volume, what it records about its own path is pointed where
+        // this fleet sees it (SKEIN-2003). Before the restart, whose start would otherwise refuse
+        // a volume last used at another path. A failure is said; that refusal then names the fix.
+        if took.is_ok() {
+            match skein::volume::settle_here() {
+                Ok(Some(settled)) => eprintln!("skein: {settled}"),
+                Ok(None) => {}
+                Err(why) => {
+                    eprintln!("skein: the volume's recorded paths were not pointed here: {why}")
+                }
+            }
+        }
+        took
+    })
+    .await;
     match out {
         Ok(Ok(Took::Already(owner))) => {
             Json(serde_json::json!({ "ok": true, "owner": owner, "restarting": false }))

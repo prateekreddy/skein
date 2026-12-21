@@ -484,8 +484,21 @@ fn adopt_volume(home: &Path, dot: &Path) -> Result<(), String> {
 /// On a fleet in receive mode this is a move's cutover, and the fleet named must have stopped its
 /// boxes and written the backup this fleet was restored from ([`ensure_moved_out`]), unless
 /// `source_gone`: the person says that fleet will never run again.
-pub fn claim(home: &Path, from: &str, source_gone: bool) -> Result<String, String> {
+///
+/// Answers what changed, and for a cutover from an sbx sandbox the offer to remove it
+/// ([`removal_offer`]), which the caller shows last.
+pub fn claim(
+    home: &Path,
+    from: &str,
+    source_gone: bool,
+) -> Result<(String, Option<String>), String> {
     let dot = fleet_dir().ok_or("no fleet root is set")?;
+    // Read before the claim removes the marker: only a move's cutover offers anything.
+    let offer = dot
+        .join(RECEIVE_MARKER)
+        .exists()
+        .then(|| removal_offer(&dot))
+        .flatten();
     let owner = read_owner(home)
         .map_err(|why| unreadable(home, &why))?
         .ok_or_else(|| {
@@ -500,11 +513,14 @@ pub fn claim(home: &Path, from: &str, source_gone: bool) -> Result<String, Strin
     if fleet_id_in(&dot).as_deref() == Some(owner.fleet_id.as_str()) {
         heal_record(home, &owner);
         let _ = fs::remove_file(dot.join(RECEIVE_MARKER));
-        return Ok(format!(
-            "this fleet ({}) already owns {} at epoch {}, so nothing changed.",
-            owner.fleet_id,
-            home.display(),
-            owner.epoch
+        return Ok((
+            format!(
+                "this fleet ({}) already owns {} at epoch {}, so nothing changed.",
+                owner.fleet_id,
+                home.display(),
+                owner.epoch
+            ),
+            offer,
         ));
     }
     if owner.fleet_id != from {
@@ -529,11 +545,41 @@ pub fn claim(home: &Path, from: &str, source_gone: bool) -> Result<String, Strin
         FlipError::Failed(why) => why,
     })?;
     let _ = fs::remove_file(dot.join(RECEIVE_MARKER));
-    Ok(format!(
-        "this fleet ({}) now owns {} at epoch {}. Fleet {from} is refused from here on.",
-        now.fleet_id,
-        home.display(),
-        now.epoch
+    Ok((
+        format!(
+            "this fleet ({}) now owns {} at epoch {}. Fleet {from} is refused from here on.",
+            now.fleet_id,
+            home.display(),
+            now.epoch
+        ),
+        offer,
+    ))
+}
+
+/// VM-local, in a restored fleet's `.skein`: the sbx sandbox the backup it was restored from was
+/// written in, by sbx's name for it (the bundle's manifest carries `$SANDBOX_NAME`). Absent when
+/// that fleet was not in sbx.
+pub const ARRIVED_SANDBOX: &str = "arrived-from-sandbox";
+
+/// **The old sbx sandbox, offered for removal and never removed** (SKEIN-2003, "inform and offer,
+/// never perform"). Once a move's cutover has taken the volume, the sandbox the fleet came from
+/// holds nothing this fleet needs, but it still holds its host's disk, memory and CPUs, and it is
+/// the way back while it exists. So the cost is said, the safe step (stop it, which frees memory
+/// and CPUs and keeps it) is given, and the removal is a command for the person to copy and run on
+/// the host, where sbx is. `None` when this fleet did not arrive from an sbx sandbox.
+fn removal_offer(dot: &Path) -> Option<String> {
+    let name = fs::read_to_string(dot.join(ARRIVED_SANDBOX)).ok()?;
+    let name = name.trim();
+    if !token_ok(name) {
+        return None;
+    }
+    Some(format!(
+        "The fleet this moved from ran in the sbx sandbox {name}. Its boxes are stopped and nothing \
+         of it was deleted; everything it held is here, checked against the backup it wrote once \
+         they stopped. Keeping it costs the disk, memory and CPUs it holds on its host, and while \
+         it exists it is the way back.\n  \
+         To free its memory and CPUs and keep it, run on that host:  sbx stop {name}\n  \
+         To free its disk as well, which cannot be undone:            sbx rm {name}"
     ))
 }
 

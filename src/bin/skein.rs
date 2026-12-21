@@ -869,11 +869,16 @@ fn cmd_receive_repo(args: &[String]) -> Result<(), String> {
 }
 
 fn cmd_migrate_receive(args: &[String]) -> Result<(), String> {
-    const USAGE: &str = "usage: skein migrate receive <file> --into <empty-dir>   (to move the \
-                         volume into a directory named receive, write ./receive)";
+    const USAGE: &str = "usage: skein migrate receive <file> (--into <empty-dir> | --here)   \
+                         (to move the volume into a directory named receive, write ./receive)";
     match args {
         [file, flag, into] if flag == "--into" && !file.starts_with("--") => {
             skein::volume::migrate_receive(file, into).map(|report| println!("{report}"))
+        }
+        // A move landing on this fleet: its root, and its volume unless that is the one the
+        // backup was written from (SKEIN-2003).
+        [file, flag] if flag == "--here" && !file.starts_with("--") => {
+            skein::volume::migrate_receive_here(file).map(|report| println!("{report}"))
         }
         _ => Err(USAGE.into()),
     }
@@ -1961,11 +1966,31 @@ fn cmd_fleet_owner(rest: &[String]) -> Result<(), String> {
                 std::process::exit(fence::FENCED_EXIT);
             }
         }
-        ["claim", from] => println!("{}", fence::claim(&home, from, false)?),
-        ["claim", from, "--source-gone"] => println!("{}", fence::claim(&home, from, true)?),
+        ["claim", from] => println!("{}", claimed(fence::claim(&home, from, false)?)?),
+        ["claim", from, "--source-gone"] => {
+            println!("{}", claimed(fence::claim(&home, from, true)?)?)
+        }
         _ => return Err("usage: skein fleet-owner [claim <owner-id> [--source-gone]]".into()),
     }
     Ok(())
+}
+
+/// A claim's report, after the volume's recorded paths are pointed where this fleet sees it
+/// (`volume::settle_here`). The claim stands either way: a path that could not be pointed is said,
+/// with the command that points it.
+fn claimed((report, offer): (String, Option<String>)) -> Result<String, String> {
+    let mut said = match skein::volume::settle_here() {
+        Ok(None) => report,
+        Ok(Some(settled)) => format!("{report}\n{settled}"),
+        Err(why) => format!(
+            "{report}\nThe volume's recorded paths could not be pointed at this fleet ({why}). Run \
+             `skein repoint` once that is fixed."
+        ),
+    };
+    if let Some(offer) = offer {
+        said.push_str(&format!("\n\n{offer}"));
+    }
+    Ok(said)
 }
 
 fn cmd_stop(name: &skein::util::Name) -> Result<(), String> {
