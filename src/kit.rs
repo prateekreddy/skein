@@ -1774,7 +1774,7 @@ mod tests {
     /// (SKEIN-1628), read off the box's own `~/.claude.json`, the file Claude Code decides its trust
     /// dialog from, so the cockpit reports it without reading the screen; and it says nothing of
     /// the sign-in screen, which skein reads from the box's home when it asks
-    /// (`health::box_login`, SKEIN-1516). What would make it fail: trust read from anything but
+    /// (`fleet::box_login`, SKEIN-1516). What would make it fail: trust read from anything but
     /// `projects[<tree or a folder above it>].hasTrustDialogAccepted` (the first two starts); a
     /// `~/.claude.json` the kit cannot read taken as a prompt; an `agent_login` written again,
     /// a verdict that goes stale the moment the fleet shares a login in.

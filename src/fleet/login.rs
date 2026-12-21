@@ -683,7 +683,7 @@ const CONFIG_CAP: u64 = 64 << 20;
 /// [`crate::boxfile::read`], which refuses a link, a FIFO and anything past its cap. A file that is
 /// missing or empty is no login, or not onboarded, as Claude Code takes it; one that is a link, not
 /// JSON or too large cannot be judged, which is no claim.
-pub fn box_login(home: &std::path::Path, now_ms: i64) -> Option<LoginPrompt> {
+pub fn box_login(home: &std::path::Path, now_ms: i64) -> Option<crate::state::login::LoginPrompt> {
     use crate::boxfile::{read, Dir};
     use crate::state::login::{Credential, Observed};
     use std::io::ErrorKind::NotFound;

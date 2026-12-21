@@ -3,11 +3,14 @@
 //!
 //! Both are skein's own setup faults, not agent states. The launcher marks the box's tree trusted
 //! and hands the box the fleet's login (`box-session.sh`), so a box that asks either one is a box
-//! where one of those steps did not land, and the person needs the line that clears it, not a
-//! state on a row. Both come before Claude Code loads skein's mod, so the engine cannot say them;
-//! until this they were known only from the screen (the grammar's `Blocked::Trust` and
-//! `Blocked::Auth`), which SKEIN-1523 stopped reading, so these checks are now the only place
-//! either is said.
+//! where one of those steps did not land, and the person needs the line that clears it. Both come
+//! before Claude Code loads skein's mod, so the engine cannot say them; until this they were known
+//! only from the screen (the grammar's `Blocked::Trust` and `Blocked::Auth`), which SKEIN-1523
+//! stopped reading. The board makes the same two readings for a box whose agent started and has
+//! said nothing since, and its row says which one it waits on (`board::not_started_line`,
+//! SKEIN-2005); the readings live beside what they read, the trust half in `signals`
+//! ([`trust_prompt_of`]) and the login half in `fleet` ([`box_login`]), so the board need not
+//! depend on this module.
 //!
 //! What is read instead is what Claude Code itself decides these from. The trust half is the boot
 //! record the kit writes at every start (`skein-startup.sh`): `agent_trust`, read inside the box,
@@ -173,7 +176,7 @@ pub fn login_health(asking: &[(String, LoginPrompt)], fleet_live: bool) -> Healt
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::signals::{EngineRead, EngineSignal, LaunchEvent, TrustEnv};
+    use crate::signals::{AgentLaunch, EngineRead, EngineSignal, LaunchEvent, TrustEnv};
 
     fn boot(trust: &str) -> serde_json::Value {
         serde_json::json!({
