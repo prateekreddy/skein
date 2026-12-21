@@ -1,17 +1,21 @@
 // The rail's two Claude gauges, the 5-hour and the weekly limit (SKEIN-1631), as data: what each
 // says, worked out here so node can test it, and drawn by `src/web/next/rail.js`.
 //
-// **The reading is the event stream's `gauges` `limits`, or `/api/fleet/claude-limits`**: the
-// newest of the boxes' status-line files (`src/fleet/claude_limits.rs`), in Claude Code's own
-// names — `five_hour` and `seven_day`, each a `used_percentage` and a `resets_at` in epoch seconds
-// — with `read_at` and `from_box`. Null (204 from the route) means no box has been shown them yet.
+// **The reading is the event stream's `gauges` `limits`, or `/api/fleet/claude-limits`**: each
+// window's figure for the window now running, the highest any box's status-line file holds
+// (`src/fleet/claude_limits.rs`, SKEIN-1984), in Claude Code's own names — `five_hour` and
+// `seven_day`, each a `used_percentage` and a `resets_at` in epoch seconds — and with the
+// `from_box` and `read_at` of that window's own reading, since the two can come from different
+// boxes. A window is null when no box holds a figure for it that has not reset; the whole reading
+// is null (204 from the route) when neither window has one.
 //
 // The drawn rail is ~/shared/skein-notes/product-review/ux/sketch-source/lib.mjs: "42% · 17:20"
 // for the 5-hour window, which resets today, and "61% · Fri" for the week, which resets on a day.
 //
 // **A figure nobody read is "not read", never zero**, and a window that has reset since the
-// reading says "reset" rather than the old percentage: the old figure is the one thing it is
-// certainly not any more.
+// reading (the server drops it at its next read, but the page's clock can pass the reset first)
+// says "reset" rather than the old percentage: the old figure is the one thing it is certainly not
+// any more.
 //
 // Leaf functions only (cockpit/build.mjs concatenates this file into the page's one script), and
 // every name starts with `lim`, because the bundle is one global scope.
@@ -48,17 +52,14 @@ export function limAgo(secs) {
 // One gauge: `which` is "five_hour" or "seven_day", `r` the route's answer or null.
 export function limGauge(r, which, nowSecs) {
   const w = LIM_WINDOWS[which];
-  if (!r) {
+  const win = r ? r[which] : null;
+  if (!win || typeof win.used_percentage !== "number" || typeof win.resets_at !== "number") {
     return {
       key: w.key, pct: 0, value: "not read", none: true,
-      hint: `No box has shown Claude's ${w.name} limit yet. It is read from a box's status line while its agent runs.`,
+      hint: `No box has shown Claude's ${w.name} limit for the window now running. It is read from a box's status line while its agent runs.`,
     };
   }
-  const from = `read from ${r.from_box}'s status line ${limAgo(nowSecs - r.read_at)}`;
-  const win = r[which];
-  if (!win || typeof win.used_percentage !== "number" || typeof win.resets_at !== "number") {
-    return { key: w.key, pct: 0, value: "not read", none: true, hint: `The newest reading carries no ${w.name} figure (${from}).` };
-  }
+  const from = `read from ${win.from_box}'s status line ${limAgo(nowSecs - win.read_at)}`;
   if (win.resets_at <= nowSecs) {
     return {
       key: w.key, pct: 0, value: "reset", none: true,

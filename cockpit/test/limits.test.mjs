@@ -7,15 +7,15 @@ import { limAgo, limGauge, limWhen } from "../src/limits.mjs";
 
 // Thursday 2026-12-10 06:00:00 UTC.
 const NOW = Date.UTC(2026, 11, 10, 6, 0, 0) / 1000;
+// The two windows from different boxes, as the server may send them (SKEIN-1984).
 const reading = {
-  read_at: NOW - 120, from_box: "web-main",
-  five_hour: { used_percentage: 42.4, resets_at: NOW + 3 * 3600 + 20 * 60 },
-  seven_day: { used_percentage: 61, resets_at: NOW + 86400 + 3600 },
+  five_hour: { used_percentage: 42.4, resets_at: NOW + 3 * 3600 + 20 * 60, from_box: "web-main", read_at: NOW - 120 },
+  seven_day: { used_percentage: 61, resets_at: NOW + 86400 + 3600, from_box: "docs-main", read_at: NOW - 3 * 3600 },
 };
 
 // What would make it fail: the reset drawn as a weekday within the day (or a time after it), the
-// percentage not rounded, the bar not the share used, the hint not naming the box and age, or the
-// two windows read from each other's fields.
+// percentage not rounded, the bar not the share used, the hint not naming the window's own box and
+// age, or the two windows read from each other's fields.
 test("each gauge says the share used and when it resets, as the rail sketch draws it", () => {
   const five = limGauge(reading, "five_hour", NOW);
   assert.equal(five.key, "5 h");
@@ -26,8 +26,8 @@ test("each gauge says the share used and when it resets, as the rail sketch draw
   const week = limGauge(reading, "seven_day", NOW);
   assert.equal(week.key, "Week");
   assert.equal(week.value, "61% · Fri");
-  assert.match(week.hint, /resets at 07:00 on Fri/);
-  assert.equal(limGauge({ ...reading, five_hour: { used_percentage: 130, resets_at: NOW + 60 } }, "five_hour", NOW).pct, 100,
+  assert.match(week.hint, /resets at 07:00 on Fri \(read from docs-main's status line 3 h ago\)\./);
+  assert.equal(limGauge({ ...reading, five_hour: { ...reading.five_hour, used_percentage: 130, resets_at: NOW + 60 } }, "five_hour", NOW).pct, 100,
     "a bar never runs past its end");
 });
 
@@ -37,11 +37,12 @@ test("a figure nobody read says so, and a window that reset since says reset", (
   const none = limGauge(null, "seven_day", NOW);
   assert.equal(none.value, "not read");
   assert.equal(none.none, true);
-  assert.match(none.hint, /No box has shown Claude's weekly limit yet/);
+  assert.match(none.hint, /No box has shown Claude's weekly limit for the window now running/);
   const noFive = limGauge({ ...reading, five_hour: null }, "five_hour", NOW);
   assert.equal(noFive.value, "not read");
-  assert.match(noFive.hint, /carries no 5-hour figure \(read from web-main/);
-  const old = limGauge({ ...reading, read_at: NOW - 6 * 3600, five_hour: { used_percentage: 97, resets_at: NOW - 600 } }, "five_hour", NOW);
+  assert.match(noFive.hint, /No box has shown Claude's 5-hour limit for the window now running/);
+  assert.equal(limGauge({ ...reading, five_hour: null }, "seven_day", NOW).value, "61% · Fri", "one window missing hides the other");
+  const old = limGauge({ ...reading, five_hour: { used_percentage: 97, resets_at: NOW - 600, from_box: "web-main", read_at: NOW - 6 * 3600 } }, "five_hour", NOW);
   assert.equal(old.value, "reset");
   assert.equal(old.none, true);
   assert.doesNotMatch(old.value + old.hint, /97/);
