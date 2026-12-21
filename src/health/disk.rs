@@ -391,8 +391,8 @@ mod tests {
         // And the cgroup root where nothing is: `fleet_resources`' script names it (SKEIN-1840).
         env.set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
         // And the volume's disk, which `disk_health` reads with `df` on `$SKEIN_HOME`: that temp
-        // directory is on the real disk, and past 85% its reading turned this Unknown into a fault
-        // on a machine that was merely full (SKEIN-1632).
+        // directory is on the real disk, and a nearly full disk turned this Unknown into a fault on
+        // a machine that was merely full (SKEIN-1632).
         env.set(crate::util::TEST_DISK, "1000000 500000 480000");
         // Succeeds having done nothing, which is what drives `fleet_resources` to `None`.
         let _crossing = crate::place::seam::doing_nothing();

@@ -45,6 +45,8 @@
 "cli.github.com" = "the `gh` install page, linked from the README's prerequisites"
 "copilot.github.com" = "GitHub's own, and here for the same reason as gist.github.com above — measured to be intercepted by the proxy, so a scoped box must route it direct or its own credential is replaced. api.githubcopilot.com is deliberately NOT in that set: it was measured presenting a real certificate, so it is not one of the intercepted hosts"
 "docs.docker.com" = "Docker's docs, cited where the sandbox's daemon configuration is explained"
+"docs.kernel.org" = "the Linux kernel's virtiofs page, cited in `health::volume` for why `df` on skein's volume is the host's own statfs (SKEIN-2007). Not reached"
+"eclecticlight.co" = "Howard Oakley's macOS articles, cited in `health::volume` for what APFS's free-space count leaves out (purgeable space) and Finder counts (SKEIN-2007). Not reached"
 "e.com" = "the shortest URL that still has a host, used by the link-sanitiser tests"
 "elsewhere" = "the off-origin script src in the comment explaining the page's CSP"
 "evil.com" = "the plain refusal case in that test"
