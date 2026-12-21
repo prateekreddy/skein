@@ -98,7 +98,7 @@ line = "|---|---|"
 window = "| architecture said | code says |\u000b|---|---|\u000b| no displayed state from an edge alone | …without saying so (§5) |"
 cited_by = ["docs/prose-symbols.toml"]
 
-["docs/modules.toml:547"]
+["docs/modules.toml:549"]
 line = "# (`seed_shared_paths`, `record_repo_source`) and for `write_atomic` to record where that checkout"
 cited_by = ["docs/prose-symbols.toml"]
 
@@ -791,27 +791,27 @@ cited_by = ["docs/threat-model.md"]
 line = "{ # the GitHub block"
 cited_by = ["docs/decisions/one-identity.md", "docs/threat-model.md"]
 
-["src/box-session.sh:2029"]
+["src/box-session.sh:2037"]
 line = "binds+=(--ro-bind-fd \"$new_fd\" \"$SSH_AUTH_SOCK\")"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:2243"]
+["src/box-session.sh:2251"]
 line = "# No --unshare-pid: the pid recorded below has to be the pid skein sees from outside, or nsenter has"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:2395"]
+["src/box-session.sh:2403"]
 line = "export DISABLE_AUTOUPDATER=1 DISABLE_UPDATES=1"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:2405"]
+["src/box-session.sh:2413"]
 line = "export SKEIN_GIT_TOKENS NO_PROXY no_proxy"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:2442"]
+["src/box-session.sh:2450"]
 line = "export SKEIN_STATE CLAUDE_CODE_TMPDIR"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:2512"]
+["src/box-session.sh:2520"]
 line = "export SKEIN_REPO_TOOLS=\"$repo_tools\" CARGO_INSTALL_ROOT=\"$repo_tools/tools\" \\"
 cited_by = ["docs/decisions/repos-are-the-trust-boundary.md", "docs/threat-model.md"]
 
@@ -857,15 +857,15 @@ cited_by = ["docs/prose-symbols.toml"]
 line = "/// for. `SD_LISTEN_FDS_START` in systemd's headers; a number here, since importing a crate for one"
 cited_by = ["docs/prose-symbols.toml"]
 
-["src/doorway.rs:64"]
+["src/doorway.rs:104"]
 line = "pub const INHERITED_ONLY: &str = \"SKEIN_LISTEN_INHERITED_ONLY\";"
 cited_by = ["docs/decisions/the-cockpit-port-is-never-free.md"]
 
-["src/doorway.rs:80"]
+["src/doorway.rs:120"]
 line = "pub fn descriptor(fds: Option<&str>, pid: Option<&str>, me: u32) -> Result<Option<RawFd>, String> {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/doorway.rs:262"]
+["src/doorway.rs:316"]
 line = "\"skein-server: {why}. Whatever starts skein-server must pass the cockpit's listening \\"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1533,44 +1533,44 @@ cited_by = ["docs/recovery-survey.md"]
 historical = "the survey records the health report's registry line as it read it. SKEIN-1950 cut that line with the single-repo registry it reported on, so there is no line left to re-point it at."
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/report.rs:725"]
+["src/health/report.rs:731"]
 line = "report.ok = report.first_counted_fault().is_none() && report.stale_boxes.is_empty();"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/report.rs:733"]
+["src/health/report.rs:739"]
 line = "format!(\"`{name}` is not on PATH, and skein needs it\"),"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/report.rs:743"]
+["src/health/report.rs:749"]
 line = "fn no_curl() -> HealthCheck {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/report.rs:754"]
+["src/health/report.rs:760"]
 line = "fn probes_line(repos: usize, errors: &[String]) -> HealthCheck {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/report.rs:772"]
+["src/health/report.rs:778"]
 line = "fn mailbox_line(errors: &[String]) -> HealthCheck {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/report.rs:855"]
+["src/health/report.rs:861"]
 line = "\"{} running outside that ceiling entirely: {}\","
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/report.rs:888"]
+["src/health/report.rs:894"]
 line = "\"this sandbox does not delegate cgroups, so skein cannot bound a box in it — \\"
 distant = "the sentence for the other two causes, which the row contrasts with `no-limit-computed`; that cause is handled twenty lines above (SKEIN-1131)"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/report.rs:905"]
+["src/health/report.rs:911"]
 line = "&format!(\"no signals from running boxes: {}\", dark_boxes.join(\", \")),"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/report.rs:944"]
+["src/health/report.rs:950"]
 line = "\"hook signals filed under the wrong box's name, so they are refused: {}\","
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/report.rs:967"]
+["src/health/report.rs:973"]
 line = "format!(\"install {name} in a directory on the server's PATH: {path}\")"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1896,7 +1896,7 @@ cited_by = ["docs/recovery-survey.md"]
 line = "pub fn shell_argv(name: &Name) -> Vec<String> {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/server-doorway.py:244"]
+["src/server-doorway.py:306"]
 line = "env[\"SKEIN_LISTEN_INHERITED_ONLY\"] = \"1\""
 cited_by = ["docs/decisions/the-cockpit-port-is-never-free.md"]
 

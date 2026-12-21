@@ -16,7 +16,7 @@
 //! spec says the cover is and the walls the start applies are one value's.
 
 use super::*;
-use crate::place::{INHERITED_ENV, VISITING_REMOVES};
+use crate::place::{BROKERED_REMOVES, INHERITED_ENV, VISITING_REMOVES};
 
 /// Everything one box's start is given, decided before the launcher runs.
 ///
@@ -82,17 +82,17 @@ pub struct BoxSpec {
     /// nothing.
     pub inherits: Vec<&'static str>,
     /// The GitHub broker this box goes through (SKEIN-2002), as `<port> <broker dir>`, or empty
-    /// when none answers ([`gh_broker`]). The launcher reads the box's key and the CA from the
+    /// when the fleet has started none ([`gh_broker`]). The launcher reads the box's key and the CA from the
     /// directory, outside the box, so neither is on this command line.
     pub gh_broker: String,
 }
 
-/// [`BoxSpec::gh_broker`] for `name`: the broker answering now, with the box's key made if it had
-/// none. Empty when no broker answers or the key cannot be made, and the box then holds its tokens
-/// as it did before the broker.
+/// [`BoxSpec::gh_broker`] for `name`: the broker the fleet started (`ghbroker::configured`, whether
+/// or not it answers this second), with the box's key made if it had none. Empty when none was
+/// started or the key cannot be made, and the box then holds its tokens as it did before the broker.
 pub fn gh_broker(name: &Name) -> String {
     let home = crate::config::skein_home();
-    match crate::ghbroker::live(&home) {
+    match crate::ghbroker::configured(&home) {
         Some(at) if crate::ghbroker::book::box_key(&home, name).is_ok() => format!(
             "{} {}",
             at.port,
@@ -102,12 +102,14 @@ pub fn gh_broker(name: &Name) -> String {
     }
 }
 
-/// The names a box inherits: [`INHERITED_ENV`], less [`VISITING_REMOVES`] for a visiting box.
-pub fn inherits(visiting: bool) -> Vec<&'static str> {
+/// The names a box inherits: [`INHERITED_ENV`], less [`VISITING_REMOVES`] for a visiting box, and
+/// less [`BROKERED_REMOVES`] for a box that goes through the GitHub broker.
+pub fn inherits(visiting: bool, brokered: bool) -> Vec<&'static str> {
     INHERITED_ENV
         .iter()
         .copied()
         .filter(|n| !(visiting && VISITING_REMOVES.contains(n)))
+        .filter(|n| !(brokered && BROKERED_REMOVES.contains(n)))
         .collect()
 }
 
@@ -154,7 +156,8 @@ impl BoxSpec {
     /// box's cover goes to `tell`.
     pub fn for_box(name: &Name, tell: &mut dyn FnMut(&str)) -> BoxSpec {
         let visiting = crate::repos::visiting::for_box(name);
-        let inherits = inherits(visiting.is_some());
+        let gh_broker = gh_broker(name);
+        let inherits = inherits(visiting.is_some(), !gh_broker.is_empty());
         // A per-box size that does not parse is never handed over (`box_limits`); the start says
         // so rather than starting the box on a ceiling nobody chose without a word (SKEIN-1942).
         if let Some(why) = super::limits::box_limits_problem() {
@@ -195,7 +198,7 @@ impl BoxSpec {
             cgroup_root: crate::util::cgroup_root(),
             model_scratch: scratch_under(std::env::var("HOME").ok().as_deref()),
             inherits,
-            gh_broker: gh_broker(name),
+            gh_broker,
         }
     }
 
@@ -582,8 +585,14 @@ mod tests {
     /// or its list cut so far that it loses its network (the proxy) or its home.
     #[test]
     fn a_visiting_box_inherits_the_list_less_its_removals() {
-        assert_eq!(inherits(false), INHERITED_ENV);
-        let visiting = inherits(true);
+        assert_eq!(inherits(false, false), INHERITED_ENV);
+        let brokered = inherits(false, true);
+        for gone in BROKERED_REMOVES {
+            assert!(!brokered.contains(gone), "a brokered box inherits {gone}");
+        }
+        assert_eq!(BROKERED_REMOVES, ["GH_TOKEN", "SSH_AUTH_SOCK_GATEWAY"]);
+        assert!(brokered.contains(&"HTTPS_PROXY") && brokered.contains(&"SSL_CERT_FILE"));
+        let visiting = inherits(true, false);
         for gone in VISITING_REMOVES {
             assert!(
                 INHERITED_ENV.contains(gone),
@@ -613,8 +622,10 @@ mod tests {
     /// What would make it fail: dropping the filter from `render` (the canary arrives); a filter
     /// that keeps the identity names from the caller (its forged `SKEIN_BOX` and its
     /// `CLAUDE_CODE_TMPDIR` arrive); dropping `env "${skein_odd[@]}"` (the name bash cannot unset
-    /// arrives); the visiting removals not applied (`GH_TOKEN` reaches a visiting launcher); or
-    /// a filter that removes what is on the list (`SANDBOX_NAME` is gone).
+    /// arrives); the visiting removals not applied (`GH_TOKEN` reaches a visiting launcher); the
+    /// brokered removals not applied (`GH_TOKEN` or the ssh-agent gateway reaches the launcher of a
+    /// box that goes through the GitHub broker); or a filter that removes what is on the list
+    /// (`SANDBOX_NAME` is gone).
     #[test]
     fn the_rendered_start_hands_the_launcher_only_the_specs_environment() {
         let _g = env_lock();
@@ -645,12 +656,12 @@ mod tests {
         std::fs::set_permissions(&start, std::os::unix::fs::PermissionsExt::from_mode(0o755))
             .unwrap();
         let name = Name::new("web-main").unwrap();
-        let run = |visiting: bool| -> Vec<(String, String)> {
+        let run_as = |visiting: bool, brokered: bool| -> Vec<(String, String)> {
             let spec = BoxSpec {
                 start_bin: start.to_string_lossy().into_owned(),
                 visiting,
                 state: "/boxes/.skein/state/web-main".into(),
-                inherits: inherits(visiting),
+                inherits: inherits(visiting, brokered),
                 ..BoxSpec::default()
             };
             let _ = std::fs::remove_file(&seen);
@@ -662,6 +673,7 @@ mod tests {
                 .env("HOME", "/home/agent")
                 .env("SANDBOX_NAME", "skein-test-allowed")
                 .env("GH_TOKEN", "skein-test-token")
+                .env("SSH_AUTH_SOCK_GATEWAY", "skein-test-gateway.invalid:3129")
                 .env("SKEIN_TEST_LEAK_CANARY", "1")
                 .env("SKEIN_BOX", "forged")
                 .env("CLAUDE_CODE_TMPDIR", "skein-test-server-scratch")
@@ -681,6 +693,7 @@ mod tests {
                 })
                 .collect()
         };
+        let run = |visiting: bool| run_as(visiting, false);
         let value = |env: &[(String, String)], key: &str| {
             env.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())
         };
@@ -704,6 +717,20 @@ mod tests {
                 "{gone} reached the launcher: {own:?}"
             );
         }
+        // A box that goes through the GitHub broker (SKEIN-2002): its launcher, the one process in
+        // the box ever started with the caller's environment, is handed neither GitHub route.
+        let brokered = run_as(false, true);
+        for gone in BROKERED_REMOVES {
+            assert_eq!(
+                value(&brokered, gone),
+                None,
+                "{gone} reached a brokered launcher"
+            );
+        }
+        assert_eq!(
+            value(&own, "SSH_AUTH_SOCK_GATEWAY").as_deref(),
+            Some("skein-test-gateway.invalid:3129")
+        );
         let visiting = run(true);
         assert_eq!(value(&visiting, "GH_TOKEN"), None, "{visiting:?}");
         assert_eq!(

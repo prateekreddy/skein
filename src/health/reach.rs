@@ -693,3 +693,69 @@ mod tests {
         (port, handle)
     }
 }
+
+// ---------- the GitHub broker (SKEIN-2002) ----------
+
+/// **The GitHub broker the fleet started, when it does not answer**, for the `github reach` line.
+///
+/// `None` when the fleet started no broker, or the one it started answers. Once one has started,
+/// every box holds placeholders and goes to GitHub through it (`ghbroker::configured`), so a broker
+/// that does not answer is every box's git and `gh` failing at once, and this is where that is said.
+/// Asked of the broker's port the way a box asks it, so a doorway holding the port with no server
+/// behind it reads as not answering ([`crate::ghbroker::answers`]).
+pub(crate) fn gh_broker_line(home: &Path) -> Option<HealthCheck> {
+    let at = crate::ghbroker::configured(home)?;
+    if crate::ghbroker::answers(at, std::time::Duration::from_secs(2)) {
+        return None;
+    }
+    Some(HealthCheck::unsatisfied(
+        format!("the GitHub broker is not answering on port {}", at.port),
+        "skein-server starts it, so its log (server.log in skein's home) says why it stopped or did \
+         not start; restarting the fleet's server starts it again on the same port",
+        "every box's git and gh calls to GitHub fail, because a box holds only placeholders and the \
+         broker is what swaps in its token",
+    ))
+}
+
+#[cfg(test)]
+mod gh_broker_tests {
+    use super::*;
+
+    /// **A broker the fleet started and that does not answer is a fault on the `github reach`
+    /// line; one that answers, or none started, is nothing.** The not-answering port is held open
+    /// and never served, as the doorway holds it while no server is behind it, so a check that only
+    /// connected would call it answering. Fails if [`gh_broker_line`] goes by the connection, or by
+    /// the listen file alone.
+    #[test]
+    fn a_started_broker_that_does_not_answer_is_said_and_one_that_answers_is_not() {
+        let home = crate::testutil::tempdir();
+        assert!(gh_broker_line(&home).is_none(), "no broker was started");
+
+        let listen = crate::ghbroker::listen_path(&home);
+        std::fs::create_dir_all(listen.parent().unwrap()).unwrap();
+        let held = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = held.local_addr().unwrap().port();
+        std::fs::write(&listen, format!("{port} 1\n")).unwrap();
+        let line =
+            gh_broker_line(&home).expect("a held port with nobody serving it answers nothing");
+        assert!(line.is_fault(), "{line:?}");
+        assert!(line.detail.contains(&port.to_string()), "{}", line.detail);
+
+        let serving = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = serving.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            if let Ok((mut c, _)) = serving.accept() {
+                let mut buf = [0u8; 256];
+                let _ = c.read(&mut buf);
+                let _ = c.write_all(b"HTTP/1.1 407 Proxy Authentication Required\r\n\r\n");
+            }
+        });
+        std::fs::write(&listen, format!("{port} 1\n")).unwrap();
+        assert!(
+            gh_broker_line(&home).is_none(),
+            "a broker that answers was said to be down"
+        );
+        drop(held);
+    }
+}

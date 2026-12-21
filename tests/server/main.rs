@@ -29,6 +29,7 @@ mod door;
 mod fixture;
 mod fleet;
 mod floors;
+mod ghbroker;
 mod limits;
 mod memories;
 mod movestream;

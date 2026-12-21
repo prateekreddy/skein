@@ -1878,27 +1878,35 @@ unset browsers
   # and git and gh honour NO_PROXY through libcurl and Go respectively. `localhost`/`127.0.0.1`
   # stay direct too, so the `$SKEIN_GITHUB_API` stub the tests point at loopback keeps working.
   #
-  # **Unless the fleet's GitHub broker answers** (SKEIN-2002, `src/ghbroker/`): skein then names it
+  # **Unless the fleet has started its GitHub broker** (SKEIN-2002, `src/ghbroker/`): skein then names it
   # on this launcher's command line (`BoxSpec::gh_broker`), the box's token files hold placeholders
   # rather than tokens, and every HTTPS connection goes through the broker, which swaps a
   # placeholder back for its token on GitHub's hosts and logs each destination. GitHub must then
   # NOT be direct: a placeholder sent straight to GitHub is refused. The box is known to the broker
   # by its key in `HTTPS_PROXY`, read here from the broker's directory, which no box sees, and it
-  # trusts the broker's CA through a bundle in its own state directory: the system's roots plus
-  # that CA, for git (`GIT_SSL_CAINFO`), curl (`CURL_CA_BUNDLE`), OpenSSL, Go and python's `ssl`
-  # (`SSL_CERT_FILE`), python's requests (`REQUESTS_CA_BUNDLE`) and node (`NODE_EXTRA_CA_CERTS`, the
-  # CA alone, since node adds it to its own roots). The system's trust store is left alone, so
-  # skein-server and everything else outside a box never trusts the broker's CA.
+  # trusts the broker's CA through two files in its own state directory: a bundle of the roots it
+  # was already given (the `SSL_CERT_FILE` it inherited, else the system's) plus that CA, for git
+  # (`GIT_SSL_CAINFO`), curl (`CURL_CA_BUNDLE`), OpenSSL, Go and python's `ssl` (`SSL_CERT_FILE`)
+  # and python's requests (`REQUESTS_CA_BUNDLE`); and for node, which adds `NODE_EXTRA_CA_CERTS`
+  # to its own roots, the extra CA it inherited (the sandbox proxy's) plus the broker's. Kept,
+  # because every other host is a tunnel the broker chains through the sandbox proxy, and what
+  # that proxy signs must still verify. Node reads `HTTPS_PROXY` only with `NODE_USE_ENV_PROXY=1`,
+  # so that is set too. Measured 2026-12-21 on node 22.22, python 3, curl and gh: each sends the
+  # key in `HTTPS_PROXY`'s user part as `Proxy-Authorization: Basic`, the form the broker reads.
+  # The system's trust store is left alone, so skein-server and everything else outside a box
+  # never trusts the broker's CA.
   gh_brokered=''
   if [ -n "${SKEIN_GH_BROKER_AT-}" ] && [ -n "${SKEIN_GH_BROKER_DIR-}" ]; then
     gh_key="$(cat -- "$SKEIN_GH_BROKER_DIR/boxes/$box/key" 2>/dev/null || true)"
     gh_bundle_from=''
-    for gh_try in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt /etc/ssl/cert.pem; do
-      [ -s "$gh_try" ] && { gh_bundle_from="$gh_try"; break; }
+    for gh_try in "${SSL_CERT_FILE-}" /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt /etc/ssl/cert.pem; do
+      [ -n "$gh_try" ] && [ -s "$gh_try" ] && { gh_bundle_from="$gh_try"; break; }
     done
+    gh_node_from=''
+    [ -n "${NODE_EXTRA_CA_CERTS-}" ] && [ -s "$NODE_EXTRA_CA_CERTS" ] && gh_node_from="$NODE_EXTRA_CA_CERTS"
     if [ -n "$gh_key" ] && [ -s "$SKEIN_GH_BROKER_DIR/ca.pem" ] \
       && open_new "$state" ghbroker-ca.pem \
-      && { cat -- "$SKEIN_GH_BROKER_DIR/ca.pem" >&"$new_fd" && land_new 644; } \
+      && { { [ -z "$gh_node_from" ] || cat -- "$gh_node_from"; cat -- "$SKEIN_GH_BROKER_DIR/ca.pem"; } >&"$new_fd" && land_new 644; } \
       && open_new "$state" ghbroker-bundle.pem \
       && { { [ -z "$gh_bundle_from" ] || cat -- "$gh_bundle_from"; cat -- "$SKEIN_GH_BROKER_DIR/ca.pem"; } >&"$new_fd" && land_new 644; }; then
       gh_brokered=1
@@ -1909,7 +1917,8 @@ unset browsers
       CURL_CA_BUNDLE="$GIT_SSL_CAINFO"
       REQUESTS_CA_BUNDLE="$GIT_SSL_CAINFO"
       NODE_EXTRA_CA_CERTS="$state/ghbroker-ca.pem"
-      export HTTPS_PROXY https_proxy GIT_SSL_CAINFO SSL_CERT_FILE CURL_CA_BUNDLE REQUESTS_CA_BUNDLE NODE_EXTRA_CA_CERTS
+      NODE_USE_ENV_PROXY=1
+      export HTTPS_PROXY https_proxy GIT_SSL_CAINFO SSL_CERT_FILE CURL_CA_BUNDLE REQUESTS_CA_BUNDLE NODE_EXTRA_CA_CERTS NODE_USE_ENV_PROXY
       # And no GitHub host left direct by whatever started the box: one would skip the broker and
       # present its placeholder to GitHub, which refuses it.
       for gh_var in no_proxy NO_PROXY; do
@@ -1928,9 +1937,9 @@ unset browsers
       unset gh_var gh_kept gh_hosts gh_host
     else
       drop_new
-      echo "skein: $box goes to GitHub directly with its tokens: the GitHub broker answered, but its key or CA could not be given to this box" >&2
+      echo "skein: $box goes to GitHub directly, where its placeholders are refused: the fleet started a GitHub broker, but its key or CA could not be given to this box" >&2
     fi
-    unset gh_key gh_bundle_from gh_try
+    unset gh_key gh_bundle_from gh_node_from gh_try
   fi
   unset SKEIN_GH_BROKER_AT SKEIN_GH_BROKER_DIR
   if [ -z "$gh_brokered" ]; then
@@ -1981,11 +1990,10 @@ unset browsers
   # (SKEIN-1737). With no answer it unsets `GH_TOKEN`, so `gh` has no credential: the sandbox-wide token dropped above is gone
   # from this namespace and nothing here brings it back.
   #
-  # **A `GH_TOKEN` somebody set on purpose still wins.** A review crossing exports the owner's own
-  # token for one call (`fleet::credentials`) so that `gh` acts as the reviewer, and a person may
-  # export one by hand; overriding either would be skein quietly replacing a credential somebody
-  # chose. Nothing in this box is given a `GH_TOKEN` by skein any more, so any value present was
-  # set on purpose.
+  # **A `GH_TOKEN` somebody set on purpose still wins.** A person may export one by hand, and
+  # overriding it would be skein quietly replacing a credential somebody chose. Nothing in this box
+  # is given a `GH_TOKEN` by skein any more (the review crossing that exported the owner's own for
+  # one call went with the review engine), so any value present was set on purpose.
   gh_real=$(command -v gh 2>/dev/null || true)
   [ -n "$gh_real" ] && gh_real=$(readlink -e "$gh_real" 2>/dev/null || true)
   # A box started from inside another box (a test run on a fleet box) finds that box's own shim
@@ -2407,7 +2415,7 @@ exec "$skein_exec" box-start --bwrap "$box" "$root" "$state" \
     # that goes through the broker goes through it too, known by the same key and trusting the same
     # CA bundle, rather than taking the proxy and roots of skein-server. Set in the GitHub block
     # only for such a box; for any other box these are what it inherited, as before.
-    export HTTPS_PROXY https_proxy GIT_SSL_CAINFO SSL_CERT_FILE CURL_CA_BUNDLE REQUESTS_CA_BUNDLE NODE_EXTRA_CA_CERTS
+    export HTTPS_PROXY https_proxy GIT_SSL_CAINFO SSL_CERT_FILE CURL_CA_BUNDLE REQUESTS_CA_BUNDLE NODE_EXTRA_CA_CERTS NODE_USE_ENV_PROXY
     # Where the host writes for this box, and where its agent keeps model scratch, named again for
     # the same reason (SKEIN-1663). Both reach the launcher from skein, outside this block, so a
     # crossing had neither. Without SKEIN_STATE, skein-job in a crossing could not read the answer
