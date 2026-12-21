@@ -83,9 +83,9 @@ const STATUSLINE_SH: &str = include_str!("store/statusline-command.sh");
 /// file in a box: the shared-home import pastes it in front of its own script.
 pub(crate) const BOX_SELF_SH: &str = include_str!("probe/box-self.sh");
 // Box-side path of the store's copies of the scripts (the store is linked at `<clone>/.claude`).
-// **No hook runs these** (SKEIN-1144): they are the commands a store's settings carry from before
-// the plugin, kept as the source [`turn_state_entries`] is derived from and recognised in them. The hooks run the plugin's copies instead —
-// see [`PLUGIN_PROBE`].
+// **No hook runs these** (SKEIN-1144): they are the commands a store's settings carried before the
+// plugin, kept as the source [`turn_state_entries`] is derived from. The hooks run the plugin's
+// copies instead — see [`PLUGIN_PROBE`].
 const PROBE_STATUS_CMD: &str = "$CLAUDE_PROJECT_DIR/.claude/skein/bin/box-status.sh";
 const PROBE_TASK_CMD: &str = "$CLAUDE_PROJECT_DIR/.claude/skein/bin/box-task.sh";
 const PROBE_DIFF_CMD: &str = "$CLAUDE_PROJECT_DIR/.claude/skein/bin/box-diff.sh";
@@ -93,11 +93,6 @@ const PROBE_JOURNAL_CMD: &str = "$CLAUDE_PROJECT_DIR/.claude/skein/bin/box-journ
 const PROBE_TOKEN_USAGE_CMD: &str = "$CLAUDE_PROJECT_DIR/.claude/skein/bin/box-token-usage.sh";
 const PROBE_SESSION_CMD: &str = "$CLAUDE_PROJECT_DIR/.claude/skein/bin/box-session.sh";
 const BOOTSTRAP_CMD: &str = "$CLAUDE_PROJECT_DIR/.claude/skein/bin/sandbox-bootstrap.sh";
-/// The status line a past skein set as the store's default, running the store's copy of the
-/// renderer. Kept only so [`store_settings`] can move exactly this string to [`statusline_cmd`]
-/// (SKEIN-1149); a status line a person set is any other string, and stays as it is.
-const STORE_ERA_STATUSLINE_CMD: &str =
-    "bash $CLAUDE_PROJECT_DIR/.claude/skein/bin/statusline-command.sh";
 // mailbox.sh hook entries — turn-boundary delivery so mail is re-checked every turn, not just at
 // SessionStart. `inbox` (UserPromptSubmit) surfaces unread mail as additional context at the start
 // of a turn; `stop-check` (Stop) blocks the stop with exit 2 + stderr if mail arrived mid-turn, so a
@@ -323,12 +318,10 @@ pub(crate) fn probe_revision() -> String {
 
 /// **Once, at start: each box's reports out of every store skein reads** (SKEIN-1896): what these
 /// scripts and the plugin wrote into a store's `status/`, `sessions/` and `tasks/` before each box
-/// had a directory of its own ([`crate::reports::carry_old_reports_from`]); and each launch spec a
-/// store still holds, into skein's own home (SKEIN-1954, [`crate::repos::carry_launch_specs_from`]).
-/// How many moved.
-pub fn carry_old_reports() -> usize {
-    let stores = all_stores();
-    crate::reports::carry_old_reports_from(&stores) + crate::repos::carry_launch_specs_from(&stores)
+/// had a directory of its own ([`crate::reports::carry_old_reports_from`]). `placed` says which
+/// boxes have a placement record: only theirs are carried. How many moved.
+pub fn carry_old_reports(placed: impl Fn(&str) -> bool) -> usize {
+    crate::reports::carry_old_reports_from(&all_stores(), placed)
 }
 
 /// Install skein's turn-state probe into the shared store: write the hook scripts to
@@ -354,57 +347,6 @@ pub fn ensure_probe_all() -> Result<(), String> {
     } else {
         Err(errs.join("; "))
     }
-}
-
-/// **Token-usage counts from before they were kept per transcript, dropped** (SKEIN-1513): a
-/// one-time sweep at server start, a no-op once none is left.
-///
-/// `box-token-usage.sh` keeps how far it has read each transcript in
-/// `telemetry/.offsets/<box>.<key>`, the key a `cksum` of the transcript's path (SKEIN-1282).
-/// Before that it kept one count per box, at `.offsets/<box>`. That count cannot be carried to
-/// today's name: the name needs the transcript's path, and the old file never recorded it. So it
-/// is dropped. The cost is bounded and was already paid by every box that took a turn since: the
-/// script's first turn after the change took the old count and removed it, so a file still here
-/// belongs to a box that has not taken one since October, and at worst its next turn logs a
-/// resumed transcript from its first line.
-///
-/// A file is today's when its name ends in `.` and digits, which a `cksum` always is; anything
-/// else in `.offsets` is a per-box count.
-pub fn drop_old_usage_offsets() -> Vec<String> {
-    let keyed = |name: &str| {
-        name.rsplit_once('.')
-            .is_some_and(|(_, key)| !key.is_empty() && key.bytes().all(|b| b.is_ascii_digit()))
-    };
-    let mut said = Vec::new();
-    for store in all_stores() {
-        let dir = store.join("telemetry").join(".offsets");
-        let Ok(entries) = fs::read_dir(&dir) else {
-            continue;
-        };
-        let mut dropped = 0;
-        for entry in entries.flatten() {
-            let old = entry.path();
-            if !old.is_file() || entry.file_name().to_str().is_none_or(keyed) {
-                continue;
-            }
-            match fs::remove_file(&old) {
-                Ok(()) => dropped += 1,
-                Err(e) => said.push(format!(
-                    "the old token-usage count {} was not removed ({e}); it is tried again at the \
-                     next start",
-                    old.display()
-                )),
-            }
-        }
-        if dropped > 0 {
-            said.push(format!(
-                "{dropped} token-usage count(s) from before they were kept per transcript were \
-                 dropped from {}",
-                dir.display()
-            ));
-        }
-    }
-    said
 }
 
 /// Install/refresh the probe in one specific store dir (called per-store by `ensure_probe_all`, and
@@ -788,64 +730,18 @@ fn with_turn_state(own: &str, turn_state: &serde_json::Value) -> serde_json::Val
     merged
 }
 
-/// The store's `settings.json`, with **no skein hooks in it**: every hook command a past skein
-/// wired there is retired, the person's own hooks are kept exactly, and skein's `tui`,
-/// `subagentPromptCacheTtl` and `statusLine` defaults are added where the store sets none. Idempotent. Pure — the testable core
-/// of `ensure_probe_in`.
+/// The store's `settings.json`, with skein's `tui`, `subagentPromptCacheTtl` and `statusLine`
+/// defaults added where the store sets none, and everything else in it, the repo's own hooks
+/// included, kept exactly. Idempotent. Pure — the testable core of `ensure_probe_in`.
 ///
-/// The hooks it retires now load from skein's plugin ([`turn_state_hooks`]). Before SKEIN-1062
-/// this function *added* them; it keeps the retire half it always had and loses the add half. The
-/// retire half is the migration of a store a past skein wrote hooks into: it runs at every server
-/// start ([`ensure_probe_all`]) and changes nothing once they are gone.
+/// It adds no hooks: skein's load from its plugin ([`turn_state_hooks`], SKEIN-1062).
 fn store_settings(existing: &serde_json::Value) -> serde_json::Value {
-    use serde_json::{json, Value};
-    // Every hook a past skein wired here ran a script from the store's `skein/bin/`, and nothing
-    // wires one there now, so that is the whole test: every spelling a past skein wrote is caught,
-    // the bare path, `bash "<script>"` and the ones older than the table, such as `box-status.sh
-    // needs-input` from before Notification was split by matcher (SKEIN-1513). Taking a hook the
-    // person pointed at that directory costs nothing: this file is no box's settings, so no hook
-    // in it runs (SKEIN-1153), and the scripts there are skein's, rewritten at every start.
-    let skeins = |cmd: &str| {
-        let cmd = cmd.strip_prefix("bash ").unwrap_or(cmd);
-        cmd.strip_prefix('"')
-            .unwrap_or(cmd)
-            .starts_with(STORE_PROBE)
-    };
+    use serde_json::json;
     let mut out = existing.clone();
     if !out.is_object() {
         out = json!({});
     }
     let root = out.as_object_mut().unwrap();
-    // Retire, and never add: a store with no `hooks` key is not given one.
-    if let Some(hooks) = root.get_mut("hooks").and_then(Value::as_object_mut) {
-        let had_any = !hooks.is_empty();
-        let mut emptied = Vec::new();
-        for (event, arr) in hooks.iter_mut() {
-            if let Some(arr) = arr.as_array_mut() {
-                let before = arr.len();
-                arr.retain(|e| {
-                    !e.get("hooks").and_then(|h| h.as_array()).is_some_and(|hs| {
-                        hs.iter().any(|h| {
-                            h.get("command")
-                                .and_then(|c| c.as_str())
-                                .is_some_and(skeins)
-                        })
-                    })
-                });
-                if arr.is_empty() && before > 0 {
-                    emptied.push(event.clone());
-                }
-            }
-        }
-        // An event this retired down to nothing goes with its last entry, so an upgraded store
-        // reads like a fresh one. An event the person left empty themselves is theirs, and stays.
-        for event in emptied {
-            hooks.remove(&event);
-        }
-        if had_any && hooks.is_empty() {
-            root.remove("hooks");
-        }
-    }
     // Default boxes to Claude Code's fullscreen (alternate-screen) renderer — it draws far better in
     // the browser PTY than the inline renderer, and equals `CLAUDE_CODE_NO_FLICKER=1` without needing
     // an env var (sbx has no --env). Additive: never clobber a `tui` already set in the store.
@@ -867,23 +763,9 @@ fn store_settings(existing: &serde_json::Value) -> serde_json::Value {
     // makes the box findable in the first place.
     // A default status line so a box shows context/usage out of the box. `or_insert` — a store that
     // already sets its own `statusLine` keeps it.
-    let status_line = root.entry("statusLine").or_insert_with(
+    root.entry("statusLine").or_insert_with(
         || json!({ "type": "command", "command": statusline_cmd(), "refreshIntervalMs": 30_000 }),
     );
-    // skein's past default ran the store's copy of the renderer, which a sibling box can rewrite.
-    // Exactly that string moves to the plugin's copy (SKEIN-1149); the rest of the object, and any
-    // status line a person set, stays exactly as it is.
-    if status_line.get("command").and_then(Value::as_str) == Some(STORE_ERA_STATUSLINE_CMD) {
-        status_line["command"] = json!(statusline_cmd());
-    }
-    // Upgrade only Skein's generated default. A user-owned status-line object remains untouched.
-    if status_line.get("command").and_then(Value::as_str) == Some(statusline_cmd().as_str()) {
-        status_line
-            .as_object_mut()
-            .expect("generated statusLine is an object")
-            .entry("refreshIntervalMs")
-            .or_insert_with(|| json!(30_000));
-    }
     out
 }
 
@@ -1009,51 +891,34 @@ mod tests {
             .collect()
     }
 
-    /// **A store provisioned before SKEIN-1062 loses every skein hook and keeps every one of its
-    /// own**, and a second pass changes nothing.
+    /// **A store's own hooks and status line are kept exactly, and no hook is added**, and a second
+    /// pass changes nothing.
     ///
-    /// The store carries all 22 entries exactly as the old merge wrote them — built from
-    /// [`store_era_entries`], so this is the real set and not a sample — beside the person's own
-    /// hooks and status line. What would make it fail: the retire missing the current
-    /// `bash`-wrapped spelling (every upgraded store would keep all 22 and each box would fire each
-    /// hook twice, once from the plugin and once from here); the add half coming back; or the
-    /// retire matching anything wider than the store's `skein/bin/` (the person's hooks would go).
+    /// What would make it fail: the add half coming back (skein's hooks appear beside the repo's,
+    /// and each box fires each one twice, once from the plugin and once from here); a hook or the
+    /// status line the repo set rewritten or dropped.
     #[test]
-    fn an_upgraded_store_loses_skeins_hooks_and_keeps_its_own() {
-        let mut existing = hooks_json(store_era_entries());
-        existing["statusLine"] =
-            serde_json::json!({ "type": "command", "command": "statusline.sh" });
+    fn a_stores_own_hooks_and_status_line_are_kept_exactly() {
+        let mut existing = serde_json::json!({
+            "statusLine": { "type": "command", "command": "statusline.sh" },
+            "hooks": {}
+        });
         let theirs = [
             ("UserPromptSubmit", "slice-gate.sh"),
             ("PreToolUse", "commit-guard.sh"),
             ("Stop", "my-own-stop-hook.sh"),
         ];
         for (event, command) in theirs {
-            existing["hooks"][event].as_array_mut().unwrap().push(
-                serde_json::json!({ "hooks": [ { "type": "command", "command": command } ] }),
-            );
+            existing["hooks"][event] =
+                serde_json::json!([{ "hooks": [ { "type": "command", "command": command } ] }]);
         }
-        let skeins = commands(&hooks_json(store_era_entries()));
-        assert_eq!(skeins.len(), 22, "the fixture is not the real set");
-        assert_eq!(commands(&existing).len(), 25, "the fixture did not build");
 
         let merged = store_settings(&existing);
-        let left = commands(&merged);
+        assert_eq!(merged["hooks"], existing["hooks"], "{merged}");
         assert_eq!(
-            left,
-            vec![
-                ("PreToolUse".to_string(), "commit-guard.sh".to_string()),
-                ("Stop".to_string(), "my-own-stop-hook.sh".to_string()),
-                ("UserPromptSubmit".to_string(), "slice-gate.sh".to_string()),
-            ],
-            "the store should keep exactly the person's own hooks: {merged}"
+            merged["statusLine"], existing["statusLine"],
+            "a store's own status line was changed: {merged}"
         );
-        // Their status line is theirs.
-        assert_eq!(merged["statusLine"]["command"], "statusline.sh");
-        assert!(merged["statusLine"]["refreshIntervalMs"].is_null());
-        // An event skein alone used goes with its last entry.
-        assert!(merged["hooks"].get("SessionEnd").is_none(), "{merged}");
-
         assert_eq!(
             store_settings(&merged),
             merged,
@@ -1281,63 +1146,6 @@ mod tests {
         );
 
         std::env::remove_var("SKEIN_HOME");
-    }
-
-    /// **A store a past skein wired hooks into loses every one of them at start, in every spelling
-    /// it wrote, and keeps the person's** (SKEIN-1513).
-    ///
-    /// The `settings.json` planted is the shape a live store still has: a `box-status.sh
-    /// needs-input` entry from before Notification was split by matcher, which is in no table,
-    /// beside the person's own hooks. Also the bare-path form from before the exec-bit hardening
-    /// and the unconditional `notify` entry. It goes through [`ensure_probe_in`], which [`ensure_probe_all`] runs over
-    /// every store at server start, and is read back from disk.
-    ///
-    /// **What would make this fail**: the retire matching a list of spellings again (the
-    /// needs-input entry stays), matching anything wider than the store's `skein/bin/` (the
-    /// person's `.claude/hooks/` scripts go), or an event it emptied being kept.
-    #[test]
-    fn a_store_loses_every_hook_a_past_skein_wired_at_start() {
-        let _g = env_lock();
-        let home = tempdir();
-        let mut env = env_pins();
-        env.set("SKEIN_HOME", &home);
-        let store = home.join("store");
-        fs::create_dir_all(&store).unwrap();
-        let hook =
-            |c: &str| serde_json::json!({ "hooks": [ { "type": "command", "command": c } ] });
-        let theirs = "$CLAUDE_PROJECT_DIR/.claude/hooks/wf-observe.sh";
-        let planted = serde_json::json!({
-            "enabledPlugins": { "hookify@claude-plugins-official": true },
-            "hooks": {
-                "Notification": [
-                    hook(&format!("{PROBE_STATUS_CMD} needs-input")),
-                    hook(&format!("{PROBE_STATUS_CMD} notify")),
-                ],
-                "Stop": [hook(PROBE_DIFF_CMD), hook(&wire(PROBE_JOURNAL_CMD))],
-                "PostToolUse": [hook(theirs)],
-            }
-        });
-        fs::write(
-            store.join("settings.json"),
-            serde_json::to_vec_pretty(&planted).unwrap(),
-        )
-        .unwrap();
-
-        ensure_probe_in(&store).unwrap();
-        let read = || -> serde_json::Value {
-            serde_json::from_str(&fs::read_to_string(store.join("settings.json")).unwrap()).unwrap()
-        };
-        let after = read();
-        assert_eq!(
-            commands(&after),
-            vec![("PostToolUse".to_string(), theirs.to_string())],
-            "the store should keep exactly the person's own hook: {after}"
-        );
-        assert!(after["hooks"].get("Notification").is_none(), "{after}");
-        assert_eq!(after["enabledPlugins"], planted["enabledPlugins"]);
-
-        ensure_probe_in(&store).unwrap();
-        assert_eq!(read(), after, "a second start changed the store");
     }
 
     /// A box that failed to install its plugins tries again; a box that succeeded does not.
@@ -2282,48 +2090,6 @@ mod tests {
         std::env::remove_var("SKEIN_HOME");
     }
 
-    /// **Token-usage counts from before they were kept per transcript are dropped at start, and
-    /// today's are kept** (SKEIN-1513).
-    ///
-    /// Planted in a store's `telemetry/.offsets/`: two per-box counts, as a past
-    /// `box-token-usage.sh` wrote them, one under a box whose name has a dot in it, beside two of
-    /// today's `<box>.<cksum>` counts.
-    ///
-    /// **What would make this fail**: the sweep not running over the stores skein reads (both old
-    /// counts stay), or telling the two shapes apart by anything but the digits after the last dot
-    /// (a dotted box's old count stays, or a count of today's goes).
-    #[test]
-    fn old_per_box_usage_counts_are_dropped_and_per_transcript_ones_kept() {
-        let _g = env_lock();
-        let home = tempdir();
-        let mut env = env_pins();
-        env.set("SKEIN_HOME", &home);
-        register_store(&home.join("store"), &["web"]);
-        let offsets = home.join("store").join("telemetry").join(".offsets");
-        fs::create_dir_all(&offsets).unwrap();
-        let old = ["web-main", "lattice.feat-design"];
-        let today = ["web-main.340561256", "lattice.feat-design.41697884"];
-        for name in old.iter().chain(&today) {
-            fs::write(offsets.join(name), "1725").unwrap();
-        }
-
-        let said = drop_old_usage_offsets();
-        let left: std::collections::BTreeSet<String> = fs::read_dir(&offsets)
-            .unwrap()
-            .map(|e| e.unwrap().file_name().into_string().unwrap())
-            .collect();
-        assert_eq!(
-            left,
-            today.iter().map(|n| n.to_string()).collect(),
-            "{said:?}"
-        );
-        assert_eq!(said.len(), 1, "{said:?}");
-        assert!(
-            drop_old_usage_offsets().is_empty(),
-            "a second start found something"
-        );
-    }
-
     /// Linux only: drives `box-token-usage.sh` as a script, in the userland it is installed into.
     #[cfg(target_os = "linux")]
     #[test]
@@ -2856,8 +2622,7 @@ mod tests {
     ///
     /// What would make it fail: any caller put back on `$store/skein/bin/…` or on the checkout's
     /// `.claude/skein/bin/…` (the path does not resolve under `.skein`); a helper dropped from
-    /// [`start_helpers`] (the resolved path is not installed); the status line's upgrade removed
-    /// (the store-era command still runs the store's copy); or a helper nothing calls any more
+    /// [`start_helpers`] (the resolved path is not installed); or a helper nothing calls any more
     /// (the last assertion, so the list cannot outlive its callers).
     #[test]
     fn every_start_helper_runs_from_the_read_only_plugin() {
@@ -2896,12 +2661,6 @@ mod tests {
             (
                 "a fresh store's status line",
                 status_line(serde_json::json!({})),
-            ),
-            (
-                "an upgraded store's status line",
-                status_line(serde_json::json!({
-                    "statusLine": { "type": "command", "command": STORE_ERA_STATUSLINE_CMD }
-                })),
             ),
         ]);
 
@@ -3017,52 +2776,6 @@ mod tests {
         assert_eq!(
             refreshed["subagentPromptCacheTtl"], "5m",
             "a store's own subagent cache TTL was overwritten: {refreshed}"
-        );
-    }
-
-    /// **skein's past default status line moves to the plugin's copy of the renderer, and a
-    /// status line a person set is kept exactly** (SKEIN-1149).
-    ///
-    /// What would make it fail: the upgrade removed (the store-era command survives, so every box
-    /// keeps running the store's copy, which a sibling can rewrite); the upgrade matching anything
-    /// looser than skein's exact old string (the person's own command below also names
-    /// `statusline-command.sh`, and it would be taken); or the upgrade replacing the object rather
-    /// than its command (the person-chosen interval on the old default would go).
-    #[test]
-    fn a_store_era_status_line_moves_to_the_plugin_and_a_persons_own_stays() {
-        let upgraded = store_settings(&serde_json::json!({
-            "statusLine": {
-                "type": "command",
-                "command": STORE_ERA_STATUSLINE_CMD,
-                "refreshIntervalMs": 5_000,
-                "padding": 1
-            }
-        }));
-        assert_eq!(
-            upgraded["statusLine"],
-            serde_json::json!({
-                "type": "command",
-                "command": statusline_cmd(),
-                "refreshIntervalMs": 5_000,
-                "padding": 1
-            }),
-            "skein's old default was not moved to the plugin's copy, or lost what was beside it"
-        );
-        assert_eq!(
-            store_settings(&upgraded),
-            upgraded,
-            "a second pass changed it"
-        );
-
-        let theirs = serde_json::json!({
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/tools/statusline-command.sh",
-            "padding": 2
-        });
-        let kept = store_settings(&serde_json::json!({ "statusLine": theirs.clone() }));
-        assert_eq!(
-            kept["statusLine"], theirs,
-            "a person's own status line was changed"
         );
     }
 

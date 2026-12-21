@@ -332,8 +332,7 @@ pub fn provision_script(name: &Name, store: &str) -> String {
 /// once; the apt pass fires only for a missing `jq` or `tmux`; the store entries are linked only
 /// where nothing is there yet; the settings merge adds a default only where
 /// neither file sets one and rewrites the file only when the result differs; the exclude lines are
-/// added only when absent. What a re-run does do is convert a `.claude` that is still the store's
-/// own link — once, and exactly as SKEIN-1053 says a box is converted "at its next start".
+/// added only when absent.
 ///
 /// Through the placement, so it lands in the box's private HOME rather than the sandbox's. What it
 /// says on the way goes to `tell`, which is stderr for `skein start` and the cockpit's terminal for
