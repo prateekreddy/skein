@@ -499,7 +499,10 @@ pub(super) async fn api_archive_repo(
                 .cloned()
                 .collect();
             skein::repos::archive_repo(&id, &boxes, &running, |name: &str| {
-                skein::sandbox::stop_box(&skein::util::Name::checked(name)?)
+                skein::sandbox::stop_box(
+                    &skein::util::Name::checked(name)?,
+                    skein::reports::StopReason::Archive,
+                )
             })
         }
         false => skein::repos::set_archived(&id, false).map(|repo| skein::repos::ArchivedRepo {

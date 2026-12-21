@@ -545,7 +545,10 @@ fn archive_here(id: &str) -> Result<skein::repos::ArchivedRepo, String> {
         .collect();
     skein::repos::archive_repo(id, &boxes, &running, |name| {
         eprintln!("{DIM}skein:{RESET} stopping {name}…");
-        skein::sandbox::stop_box(&skein::util::Name::checked(name)?)
+        skein::sandbox::stop_box(
+            &skein::util::Name::checked(name)?,
+            skein::reports::StopReason::Archive,
+        )
     })
 }
 
@@ -757,7 +760,10 @@ impl skein::volume::RollbackBoxes for FleetBoxes {
     }
     fn stop(&self, name: &str) -> Result<(), String> {
         eprintln!("{DIM}skein:{RESET} stopping {name}…");
-        skein::sandbox::stop_box(&skein::util::Name::checked(name)?)
+        skein::sandbox::stop_box(
+            &skein::util::Name::checked(name)?,
+            skein::reports::StopReason::Move,
+        )
     }
     fn hold_starts(&self, to: &str) -> Result<(), String> {
         if self.for_move {
@@ -819,7 +825,10 @@ fn cmd_send_repo(args: &[String]) -> Result<(), String> {
     };
     let archived = skein::repos::archive_for_move(id, to, &boxes, &running, |name| {
         eprintln!("{DIM}skein:{RESET} stopping {name}…");
-        skein::sandbox::stop_box(&skein::util::Name::checked(name)?)
+        skein::sandbox::stop_box(
+            &skein::util::Name::checked(name)?,
+            skein::reports::StopReason::Move,
+        )
     })?;
     for warning in &archived.warnings {
         eprintln!("{DIM}skein:{RESET} {warning}");
@@ -1984,10 +1993,11 @@ fn cmd_stop(name: &skein::util::Name) -> Result<(), String> {
             server.call::<serde_json::Value>(
                 "POST",
                 &format!("/api/boxes/{}/stop", skein::fleet::path_segment(name)),
-                serde_json::json!({}),
+                // Who asked, for the box's row (SKEIN-2008).
+                serde_json::json!({ "by": "command" }),
             )?;
         }
-        None => skein::sandbox::stop_box(name)?,
+        None => skein::sandbox::stop_box(name, skein::reports::StopReason::Command)?,
     }
     eprintln!(
         "{DIM}skein:{RESET} {name} is stopped — its checkout, branch and conversation are untouched"
@@ -2048,7 +2058,11 @@ fn cmd_restart(name: &skein::util::Name, opts: &[String]) -> Result<(), String> 
                 skein::fleet::allow_uncovered(name, true)?;
             }
             eprintln!("{DIM}skein:{RESET} starting {name} in the shared sandbox…");
-            skein::sandbox::restart_box(name, branch.as_deref())?
+            skein::sandbox::restart_box(
+                name,
+                branch.as_deref(),
+                skein::reports::StopReason::Restart,
+            )?
         }
     };
     say_up(name, &restarted.branch);

@@ -189,7 +189,8 @@ export function fleetRows(boxes, loads, res, { groupOf, labelOf, engineState, no
       group: g,
       label: e ? e.word : g === "stale" ? "stopped" : labelOf(b.state),
       tone: e ? ({ dim: "stop" }[e.tone] || e.tone) : FLEET_TONES[g] || "",
-      doing: (e && e.doing) || b.task || b.headline || "",
+      // A stopped box says who stopped it (SKEIN-2008), ahead of the task it was on before.
+      doing: (e && e.doing) || (stopped && b.stopped) || b.task || b.headline || "",
       hint: [
         e ? [e.step, e.todo].filter(Boolean).join(". ") : b.engine_health === "absent" ? FLEET_MOD_NOT_LOADED : "",
         fleetStartUnfinished(b),

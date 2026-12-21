@@ -319,10 +319,17 @@ fn box_write_script(dir: &str, path: &str) -> String {
 /// that went it survived only as the seam this crate's tests stopped a box through. That made stop
 /// two mechanisms, the real one untested; the tests now place the box and stand in for the
 /// crossing with `place::seam`, so they run the path a person's Stop runs (SKEIN-1200).
-pub fn stop_box(name: &Name) -> Result<(), String> {
+///
+/// **`why` is said in the box's launch record once the stop has run** (SKEIN-2008,
+/// `reports::write_stopped`), so the row says who stopped it. A stop that did not run says
+/// nothing, and a record that could not be written does not make the stop fail: the box is
+/// stopped either way, and the log says the record is missing.
+pub fn stop_box(name: &Name, why: crate::reports::StopReason) -> Result<(), String> {
     crate::fleet::performing(crate::operation::BoxLifecycle::Stop, || {
         stop_box_inner(name)
-    })
+    })?;
+    crate::fleet::say_stopped(name, why);
+    Ok(())
 }
 
 fn stop_box_inner(name: &Name) -> Result<(), String> {
@@ -1206,14 +1213,21 @@ pub fn start_target(name: &str, branch: Option<&str>) -> Result<(Repo, String), 
 ///
 /// Answers the branch the box was started on and what the start handed back for the person
 /// ([`Restarted`]).
-pub fn restart_box(name: &Name, branch: Option<&str>) -> Result<Restarted, String> {
+///
+/// `why` is what the stop says stopped the box ([`stop_box`]): the person's restart, or skein's
+/// rollout.
+pub fn restart_box(
+    name: &Name,
+    branch: Option<&str>,
+    why: crate::reports::StopReason,
+) -> Result<Restarted, String> {
     let purpose = shared_record(name)
         .map(|record| record.purpose)
         .unwrap_or_default();
     let (repo, branch) = start_target(name, branch).inspect_err(|why| {
         crate::fleet::remember_start_failure(name, why);
     })?;
-    let stopped = match stop_box(name) {
+    let stopped = match stop_box(name, why) {
         Ok(()) => true,
         Err(why) => {
             eprintln!("skein: {name} did not stop cleanly ({why}); starting it anyway");
@@ -1982,8 +1996,12 @@ mod tests {
         .unwrap();
         placed("thing-x");
         let (_crossing, seen) = crossing_answering(":");
-        let why = restart_box(&crate::util::Name::new("thing-x").unwrap(), None)
-            .expect_err("an archived repo's box was restarted");
+        let why = restart_box(
+            &crate::util::Name::new("thing-x").unwrap(),
+            None,
+            crate::reports::StopReason::Restart,
+        )
+        .expect_err("an archived repo's box was restarted");
         assert!(why.contains("thing, which is archived"), "{why}");
         assert_eq!(
             seen.lock().unwrap().clone(),
@@ -2074,8 +2092,12 @@ mod tests {
         env.set("SKEIN_HOME", &dir).set("SKEIN_FLEET_ROOT", &fleet);
         placed("thing-x");
         let (_crossing, seen) = crossing_answering(":");
-        let why = restart_box(&crate::util::Name::new("thing-x").unwrap(), None)
-            .expect_err("no repository, so no restart");
+        let why = restart_box(
+            &crate::util::Name::new("thing-x").unwrap(),
+            None,
+            crate::reports::StopReason::Restart,
+        )
+        .expect_err("no repository, so no restart");
         assert!(
             why.starts_with("no registered repo for box thing-x"),
             "the refusal is not the one every start gives: {why}"
@@ -2210,8 +2232,12 @@ mod tests {
         .unwrap();
         placed("thing-x");
         let (_crossing, seen) = crossing_answering(":");
-        let why = restart_box(&crate::util::Name::new("thing-x").unwrap(), Some("feat/x"))
-            .expect_err("the launcher said nothing");
+        let why = restart_box(
+            &crate::util::Name::new("thing-x").unwrap(),
+            Some("feat/x"),
+            crate::reports::StopReason::Restart,
+        )
+        .expect_err("the launcher said nothing");
         assert!(
             why.starts_with("thing-x was stopped, and starting it again failed: "),
             "a failed start after a stop does not say the box is now stopped: {why}"
@@ -2252,13 +2278,21 @@ mod tests {
         // a failed stop surfaces an error and changes nothing.
         {
             let (_crossing, _) = crossing_answering("false");
-            assert!(stop_box(&crate::util::Name::new("thing-x").unwrap()).is_err());
+            assert!(stop_box(
+                &crate::util::Name::new("thing-x").unwrap(),
+                crate::reports::StopReason::Cockpit
+            )
+            .is_err());
         }
 
         // a successful stop runs the box's stop script but leaves the box listed (stop ≠ delist).
         let (_crossing, seen) =
             crossing_answering(&format!("touch {}", sh_quote(marker.to_str().unwrap())));
-        stop_box(&crate::util::Name::new("thing-x").unwrap()).unwrap();
+        stop_box(
+            &crate::util::Name::new("thing-x").unwrap(),
+            crate::reports::StopReason::Cockpit,
+        )
+        .unwrap();
         assert!(marker.exists());
         assert!(
             seen.lock()
@@ -2280,6 +2314,69 @@ mod tests {
         assert!(crate::util::Name::new("../escape").is_none());
     }
 
+    /// **A stop says who stopped the box, in the box's launch record, and only once it has run**
+    /// (SKEIN-2008). The row then reads it: the launch record decides the box's turn, and its line
+    /// is skein's words for the reason.
+    ///
+    /// What would make it fail: `stop_box` not writing the record (the record still says
+    /// `started` after the stop, which is what the owner's stopped boxes said); writing it before
+    /// the stop has run (the failed stop below would then leave `stopped` on a running box); the
+    /// reason not carried (`Command` read back as another); the reader not parsing `stopped`, or
+    /// taking a `by` skein does not write.
+    #[test]
+    fn a_stop_says_who_stopped_the_box_once_it_has_run() {
+        use crate::reports::StopReason;
+        use crate::signals::{agent_launch, launch_line, LaunchEvent, StatusFrom};
+        let _g = env_lock();
+        let dir = tempdir();
+        let fleet = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &dir).set("SKEIN_FLEET_ROOT", &fleet);
+        env.set("SKEIN_TEST_DOCKER", "/dev/null/docker");
+        env.set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
+        register_store(&dir, &["thing"]);
+        placed("thing-x");
+        let record = crate::reports::report("thing-x", crate::reports::LAUNCH);
+        fs::create_dir_all(record.parent().unwrap()).unwrap();
+        // What `probe/box-launch.sh` wrote when the box's agent started.
+        let started = format!(
+            r#"{{"box":"thing-x","from":"launch","agent":"{}","event":"started","code":null,"pid":7,"ts":"2026-12-21T11:16:11Z"}}"#,
+            crate::repos::agent_for_box("thing-x")
+        );
+        fs::write(&record, &started).unwrap();
+        let name = crate::util::Name::new("thing-x").unwrap();
+
+        {
+            let (_crossing, _) = crossing_answering("false");
+            assert!(stop_box(&name, StopReason::Command).is_err());
+        }
+        assert_eq!(
+            agent_launch("thing-x").map(|l| l.event),
+            Some(LaunchEvent::Started),
+            "a stop that did not run said the box was stopped"
+        );
+
+        let (_crossing, _) = crossing_answering(":");
+        stop_box(&name, StopReason::Command).unwrap();
+        let launch = agent_launch("thing-x").expect("the record reads after the stop");
+        assert_eq!(launch.event, LaunchEvent::Stopped(StopReason::Command));
+        assert_eq!(
+            launch_line(StatusFrom::Launcher, Some(&launch)).as_deref(),
+            Some("Stopped with skein stop. Open the box's terminal to start it again.")
+        );
+
+        // A `by` skein never writes is no record at all, so a box cannot make its row say words
+        // that are not skein's.
+        fs::write(
+            &record,
+            fs::read_to_string(&record)
+                .unwrap()
+                .replace(r#""by":"command""#, r#""by":"the owner, honest""#),
+        )
+        .unwrap();
+        assert_eq!(agent_launch("thing-x"), None);
+    }
+
     /// With nothing placed and no override, stopping or destroying a box REFUSES — it does not
     /// reach for `sbx`.
     ///
@@ -2299,7 +2396,11 @@ mod tests {
         let home = tempdir();
         env::set_var("SKEIN_HOME", &home);
         for why in [
-            stop_box(&crate::util::Name::new("web-main").unwrap()).unwrap_err(),
+            stop_box(
+                &crate::util::Name::new("web-main").unwrap(),
+                crate::reports::StopReason::Cockpit,
+            )
+            .unwrap_err(),
             destroy_box(&crate::util::Name::new("web-main").unwrap()).unwrap_err(),
         ] {
             assert!(

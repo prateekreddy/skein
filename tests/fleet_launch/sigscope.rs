@@ -303,7 +303,7 @@ fn a_scoped_box_keeps_its_signals_in_and_its_tmux_working() {
     );
 
     // ---- teardown through skein's own lifecycle ----
-    stop_box(&name).expect("stop the box");
+    stop_box(&name, skein::reports::StopReason::Cockpit).expect("stop the box");
     anchor_gone(anchor);
     forget_place(BOX);
     if start_time(skein_pid).as_deref() == Some(skein_started.as_str()) {

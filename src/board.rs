@@ -364,6 +364,12 @@ pub fn load_views() -> Vec<BoxView> {
                     .and(Name::new(&name).and_then(|name| box_disk_limit(&name))),
                 unattended_job: unattended,
                 resume_failed,
+                // Not while a start is under way: the row says the start's step then, and the
+                // record is the stop before it.
+                stopped: match (running || starting, crate::signals::stopped_by(&name)) {
+                    (false, Some(why)) => crate::signals::stopped_words(why).to_string(),
+                    _ => String::new(),
+                },
             }
         })
         .collect();
@@ -631,6 +637,11 @@ pub struct BoxView {
     /// says it on the row's hint line.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resume_failed: Option<i64>,
+    /// Who or what stopped this box, in the owner's words (`signals::stopped_words`), when its
+    /// launch record says skein stopped it and it has not run since (SKEIN-2008). Empty for a box
+    /// that is running, or that skein has no word about.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub stopped: String,
     /// This box's heavy jobs, while any runs and no turn of its agent does (SKEIN-1523, "unattended
     /// jobs are visible"): one the agent started in the background and stopped watching, or one
     /// still running after its turn ended. [`unattended_job`] says when. `None` while the agent is
