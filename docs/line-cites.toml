@@ -53,15 +53,15 @@ cited_by = ["docs/recovery-survey.md"]
 line = "export const BOX_BLOCKED = {"
 cited_by = ["docs/recovery-survey.md"]
 
-["cockpit/src/boxview.mjs:145"]
-line = "lines.push(\"It is not running. Opening its Agent or Shell tab starts it again, as it was left.\");"
-cited_by = ["docs/recovery-survey.md"]
-
 ["cockpit/src/boxview.mjs:162"]
 line = "lines.push(`It started before ${reasons.join(\" and before \")}, which only a restart of the whole box `"
 cited_by = ["docs/recovery-survey.md"]
 
-["cockpit/src/boxview.mjs:512"]
+["cockpit/src/boxview.mjs:410"]
+line = "if (state === \"stale\") return `It is not running, so there is nothing to ${verb}. Opening its Agent or Shell tab starts it again, as it was left.`;"
+cited_by = ["docs/recovery-survey.md"]
+
+["cockpit/src/boxview.mjs:539"]
 line = "exposure: \"its repository was added or removed\","
 cited_by = ["docs/recovery-survey.md"]
 
@@ -2207,7 +2207,7 @@ cited_by = ["docs/decisions/warden-audits-and-observes.md", "docs/decisions/ward
 line = "termsWaiting(\"wait-box\"); // a terminal refused for a box that was not there (box.js)"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/web/next/boot.js:191"]
+["src/web/next/boot.js:192"]
 line = "events.addEventListener(\"pty-freed\", () => termsWaiting(\"wait-pty\"));"
 cited_by = ["docs/recovery-survey.md"]
 
