@@ -112,7 +112,12 @@ installed anyway as dependencies of the listed ones (WebKit links `libflite` and
 `libcairo-gobject` itself, so the check below would fail without them), and `xfonts-cyrillic` is a
 font no library check can ask for.
 
-SIZE_PLACEHOLDER
+They are most of the image. On arm64, apt installs 479 packages and 1557 MB where it installed 179
+and 800 MB without them, and the root tarball is 490 MB where it was 259 MB (x86-64: 482 packages,
+533 MB against 292 MB). The largest are what the listed packages depend on rather than the list
+itself: LLVM and Mesa's gallium drivers (for `libgbm1` and `libegl1`), ICU, GTK's data, and the
+fonts. Leaving out `gstreamer1.0-libav` and `xvfb` saved 49 packages and 86 MB installed (33 MB of
+tarball), because Mesa stays for `libgbm1` and `libegl1`.
 
 `webkit-check.sh`, which CI runs after the first build of each architecture, is the proof: in the
 built root, under `systemd-nspawn` as `agent`, it installs that Playwright and its WebKit build the
