@@ -472,10 +472,22 @@ pub fn stop_serving(sandbox: &str) -> Result<String, String> {
 /// thrown away (SKEIN-219, `src/box-session.sh`), and `tests/isolation_bwrap/` proves it by
 /// running bwrap on a volume-shaped fleet and reading those paths back. So the grant is gone and
 /// the mount is ordinary: nothing here is taken knowingly any more, because nothing is given away.
+///
+/// **And it is the set a box's cover is derived from** (SKEIN-2012), not only the set the sandbox
+/// is created with: `mount_manifest` hands the launcher this, so the volume root is covered first
+/// and only what a box is entitled to is bound back. Until then the manifest was [`fleet_mounts`],
+/// the directories under the volume a box is given, while the sandbox mounted the volume whole; the
+/// cover SKEIN-219 built for the volume root fired only in its own test, whose manifest named the
+/// volume, and every covered box read and wrote the top of skein's home.
 pub fn fleet_serve_mounts() -> Vec<String> {
+    fleet_serve_mounts_telling(&mut |said| eprintln!("skein: {said}"))
+}
+
+/// [`fleet_serve_mounts`], handing what [`fleet_mounts_telling`] has to say to `tell`.
+pub fn fleet_serve_mounts_telling(tell: &mut dyn FnMut(&str)) -> Vec<String> {
     let home = skein_home().to_string_lossy().into_owned();
     let mut mounts = vec![home.clone()];
-    for mount in fleet_mounts() {
+    for mount in fleet_mounts_telling(tell) {
         if under(&mount, &home) || mounts.iter().any(|m| under(&mount, m)) {
             continue; // already visible through the volume root
         }
