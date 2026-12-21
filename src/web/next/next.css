@@ -423,6 +423,35 @@
   .pal-item .meta { font-family:var(--mono); font-size:11px; color:var(--faint); }
   .pal-foot { display:flex; gap:14px; padding:8px 14px; border-top:1px solid var(--border); font-size:11px; color:var(--dim); }
 
+  /* ---------- the rail folded to a 52px strip, between 721px and 900px wide (screen 16) ---------- */
+  #railstrip { display:none; flex:0 0 52px; flex-direction:column; align-items:center; gap:4px; padding:8px 0; min-height:0;
+               background:var(--panel); border-right:1px solid var(--line); overflow-y:auto; }
+  #railstrip .sword { font-weight:700; font-size:13px; height:28px; display:flex; align-items:center; flex:none; }
+  #railstrip .sicon { position:relative; flex:none; display:flex; align-items:center; justify-content:center; width:36px; height:32px;
+                      border:0; border-radius:6px; background:transparent; color:var(--text-2); font-size:11px; font-weight:600; cursor:pointer; }
+  #railstrip .sicon:hover, #railstrip .sbox:hover { background:var(--elevated); }
+  #railstrip .sicon.on { background:var(--overlay); color:var(--text); }
+  #railstrip .scount { position:absolute; top:2px; right:1px; font-family:var(--mono); font-size:9px; color:#0a0c0f;
+                       background:var(--waiting); border-radius:6px; padding:0 4px; }
+  #railstrip .ssep { flex:none; width:28px; height:1px; background:var(--line); margin:4px 0; }
+  #railstrip .sbox { flex:none; display:flex; align-items:center; justify-content:center; width:36px; height:24px; border:0;
+                     border-radius:6px; background:transparent; cursor:pointer; }
+  #railstrip .sbox.on { background:var(--accent-bg); }
+  #railstrip .sgrow { flex:1 1 auto; }
+  #railstrip .sgauge { flex:none; font-family:var(--mono); font-size:10px; color:var(--dim); }
+  #railstrip .sgauge.hot { color:var(--waiting); }
+  .tabmore { display:flex; align-items:center; min-height:34px; padding:0 10px; border:0; border-right:1px solid var(--line);
+             background:transparent; color:var(--dim); font-size:11px; cursor:pointer; flex:none; }
+  .tabmore:hover { color:var(--text); }
+  .tab[hidden] { display:none; }
+  @media (min-width: 721px) and (max-width: 900px) {
+    #rail { display:none; }
+    #railstrip { display:flex; }
+    #tabs { flex-wrap:nowrap; overflow:hidden; }
+    #tabs .tab, #tabs .tabadd { flex:none; }
+    #tabs .tabkeys { display:none; }
+  }
+
   /* A narrow window: the rail goes above the work area rather than squeezing it. */
   @media (max-width: 720px) {
     #app { flex-direction:column; height:auto; min-height:100vh; overflow:visible; }

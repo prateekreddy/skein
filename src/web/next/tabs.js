@@ -17,13 +17,39 @@ function renderTabs() {
     + `<button type="button" class="tabadd" id="tabadd" aria-label="Open a box" title="Open a box (${glyph("⌘K")})">+</button>`
     + `<span class="tabgrow"></span>`
     + `<span class="tabkeys"><kbd>${esc(glyph("⌥["))}</kbd> <kbd>${esc(glyph("⌥]"))}</kbd> switch box <kbd>${esc(glyph("⌥1"))}</kbd>…<kbd>${esc(glyph("⌥9"))}</kbd> jump</span>`;
+  fitTabs();
 }
+// In a window between 721px and 900px wide the strip keeps to one row (screen 16): the tabs that fit,
+// the open one always among them, and "+N" for the rest, which opens the palette to reach them.
+// Which ones fit is `tabsThatFit` (cockpit/src/narrow.mjs), from the widths drawn here.
+const TABS_NARROW = window.matchMedia("(min-width: 721px) and (max-width: 900px)");
+function fitTabs() {
+  if (!TABS_NARROW.matches || !NX.tabs.length) return;
+  const tabs = [...tabsEl.querySelectorAll(".tab")];
+  const add = document.getElementById("tabadd");
+  const more = document.createElement("button");
+  more.type = "button";
+  more.className = "tabmore";
+  more.id = "tabmore";
+  more.textContent = `+${tabs.length}`;
+  add.before(more);
+  const room = tabsEl.clientWidth - add.offsetWidth;
+  const fit = tabsThatFit(tabs.map(t => t.offsetWidth), room, more.offsetWidth, NX.place === "box" ? NX.tabs.indexOf(NX.box) : -1);
+  tabs.forEach((t, i) => { t.hidden = !fit.shown.includes(i); });
+  if (!fit.more) { more.remove(); return; }
+  more.textContent = `+${fit.more}`;
+  const hidden = NX.tabs.filter((_, i) => !fit.shown.includes(i));
+  more.title = `${hidden.join(", ")}: open the palette to reach them`;
+  more.setAttribute("aria-label", `${fit.more} more open box${fit.more === 1 ? "" : "es"}: ${hidden.join(", ")}`);
+}
+TABS_NARROW.addEventListener("change", () => renderTabs());
+window.addEventListener("resize", () => { if (TABS_NARROW.matches) renderTabs(); });
 tabsEl.addEventListener("click", e => {
   const x = e.target.closest("[data-close]");
   if (x) { e.stopPropagation(); closeBox(x.dataset.close); return; }
   const t = e.target.closest("[data-tab]");
   if (t) { go("box", t.dataset.tab); return; }
-  if (e.target.closest("#tabadd")) openPalette();
+  if (e.target.closest("#tabadd") || e.target.closest("#tabmore")) openPalette();
 });
 // Step through the tabs, or jump to the nth (past the end is the last, so ⌥9 is always the last).
 function stepTab(d) {

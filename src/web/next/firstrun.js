@@ -175,14 +175,29 @@ function frChecks() {
   // Information, never a step and never a question (docs/decisions/warden-audits-and-observes.md).
   return h.warden && h.warden.detail ? `<span class="frcheck frinfo"><span>·</span> Host warden, optional: ${esc(h.warden.detail)}</span>` : "";
 }
+// Screen 15: the two ways to a first repo, once the rest of set-up is done (`firstRunNoRepos`).
+function frNoReposHtml(none) {
+  const choice = (title, note, act, button, primary) => `<div class="frrepochoice${primary ? " primary" : ""}" data-repo-choice="${act}">`
+    + `<b>${esc(title)}</b><span class="dim">${esc(note)}</span>`
+    + `<div class="fract"><button type="button" class="btn${primary ? " primary" : ""}" data-fr="${act}">${esc(button)}</button></div></div>`;
+  return `<div class="phead"><h1>Add your first repo</h1><span class="pgrow"></span><span class="dim" id="frhead">${esc(none.head)}</span></div>`
+    + (FR.error ? `<div class="frsaid bad">${esc(FR.error)}</div>` : "")
+    + `<div class="frnorepo"><span class="dim">A repo is where boxes work. Each box is a separate agent with its own checkout, and the repo keeps what they share.</span>`
+    + `<div class="frrepochoices">`
+    + choice("A GitHub repo", none.github.note, `repo-${none.github.mode}`, none.github.button, true)
+    + choice("Only on this machine", "Git still tracks every change, and nothing leaves this machine. Start empty, from a folder, or as a one-time copy of a GitHub repo.", "repo-local", "Make a local repo", false)
+    + `</div><div class="frmoreid"><span class="dim">Another GitHub account for some repos?</span>`
+    + `<button type="button" class="btn quiet" data-fr="addidentity">Add an identity</button></div></div>`;
+}
 function drawFirstRun() {
   if (!frEl) return;
   const walk = frWalk();
+  const none = firstRunNoRepos(walk);
   const rows = walk.steps.map(s => `<div class="frstep ${s.state}" data-step="${s.key}">`
     + `<div class="frline"><span class="frn">${s.state === "done" ? "✓" : s.n}</span><span class="frt">${esc(s.title)}</span><span class="frnote">${esc(s.note)}</span></div>`
     + (s.state === "now" ? `<div class="frbody">${frBody(s, walk)}</div>` : "") + `</div>`).join("");
   const box = NX.boxes[0];
-  const html = `<div class="phead"><h1>Set up skein</h1><span class="dim" id="frhead">${esc(walk.head)}</span></div>`
+  const html = none ? frNoReposHtml(none) : `<div class="phead"><h1>Set up skein</h1><span class="dim" id="frhead">${esc(walk.head)}</span></div>`
     + (FR.error ? `<div class="frsaid bad">${esc(FR.error)}</div>` : "")
     + `<div class="frpage"><div class="frmain">${rows}`
     + (!walk.left && box ? `<div class="frdone"><button type="button" class="btn primary" data-fr="open" data-box="${esc(box.name)}">Open ${esc(box.name)}</button></div>` : "")
@@ -251,6 +266,8 @@ frEl && frEl.addEventListener("click", e => {
     try { localStorage.setItem(FR_SKIP, "1"); } catch { /* a convenience */ }
     drawFirstRun();
   } else if (what === "repo") openAddRepo();
+  else if (what.startsWith("repo-")) openAddRepo(what.slice(5));
+  else if (what === "addidentity") { go("settings"); showSetting("identities"); }
   else if (what === "box") frDo("box", () => frStartBox(b.dataset.repo));
   else if (what === "open") openBox(b.dataset.box);
 });

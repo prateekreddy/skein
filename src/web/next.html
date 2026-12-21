@@ -453,6 +453,35 @@
   .pal-item .meta { font-family:var(--mono); font-size:11px; color:var(--faint); }
   .pal-foot { display:flex; gap:14px; padding:8px 14px; border-top:1px solid var(--border); font-size:11px; color:var(--dim); }
 
+  /* ---------- the rail folded to a 52px strip, between 721px and 900px wide (screen 16) ---------- */
+  #railstrip { display:none; flex:0 0 52px; flex-direction:column; align-items:center; gap:4px; padding:8px 0; min-height:0;
+               background:var(--panel); border-right:1px solid var(--line); overflow-y:auto; }
+  #railstrip .sword { font-weight:700; font-size:13px; height:28px; display:flex; align-items:center; flex:none; }
+  #railstrip .sicon { position:relative; flex:none; display:flex; align-items:center; justify-content:center; width:36px; height:32px;
+                      border:0; border-radius:6px; background:transparent; color:var(--text-2); font-size:11px; font-weight:600; cursor:pointer; }
+  #railstrip .sicon:hover, #railstrip .sbox:hover { background:var(--elevated); }
+  #railstrip .sicon.on { background:var(--overlay); color:var(--text); }
+  #railstrip .scount { position:absolute; top:2px; right:1px; font-family:var(--mono); font-size:9px; color:#0a0c0f;
+                       background:var(--waiting); border-radius:6px; padding:0 4px; }
+  #railstrip .ssep { flex:none; width:28px; height:1px; background:var(--line); margin:4px 0; }
+  #railstrip .sbox { flex:none; display:flex; align-items:center; justify-content:center; width:36px; height:24px; border:0;
+                     border-radius:6px; background:transparent; cursor:pointer; }
+  #railstrip .sbox.on { background:var(--accent-bg); }
+  #railstrip .sgrow { flex:1 1 auto; }
+  #railstrip .sgauge { flex:none; font-family:var(--mono); font-size:10px; color:var(--dim); }
+  #railstrip .sgauge.hot { color:var(--waiting); }
+  .tabmore { display:flex; align-items:center; min-height:34px; padding:0 10px; border:0; border-right:1px solid var(--line);
+             background:transparent; color:var(--dim); font-size:11px; cursor:pointer; flex:none; }
+  .tabmore:hover { color:var(--text); }
+  .tab[hidden] { display:none; }
+  @media (min-width: 721px) and (max-width: 900px) {
+    #rail { display:none; }
+    #railstrip { display:flex; }
+    #tabs { flex-wrap:nowrap; overflow:hidden; }
+    #tabs .tab, #tabs .tabadd { flex:none; }
+    #tabs .tabkeys { display:none; }
+  }
+
   /* A narrow window: the rail goes above the work area rather than squeezing it. */
   @media (max-width: 720px) {
     #app { flex-direction:column; height:auto; min-height:100vh; overflow:visible; }
@@ -803,6 +832,16 @@
   .frinfo { color:var(--dim); }
   .frlogcard { flex-basis:900px; }
   .frloghost { height:420px; padding:8px; background:#06080a; border-radius:0 0 10px 10px; }
+  /* Screen 15: no repo yet, once the rest of set-up is done. */
+  .frnorepo { flex:1 1 auto; min-height:0; overflow:auto; display:flex; flex-direction:column; gap:20px; padding:28px 24px; max-width:980px; }
+  .frnorepo > .dim { font-size:13px; }
+  .frrepochoices { display:flex; flex-wrap:wrap; gap:14px; }
+  .frrepochoice { flex:1 1 240px; min-width:0; display:flex; flex-direction:column; gap:10px; padding:16px; border:1px solid var(--border-2);
+    border-radius:8px; background:var(--panel); }
+  .frrepochoice.primary { border-color:var(--accent); }
+  .frrepochoice .dim { font-size:12px; line-height:1.5; }
+  .frrepochoice .fract { margin-top:auto; }
+  .frmoreid { display:flex; flex-wrap:wrap; align-items:center; gap:10px; }
 /* Settings → Update (SKEIN-1724): skein's build, its log, and the versions boxes start on. */
   .updbody { display:flex; flex-direction:column; gap:8px; padding:4px 16px 14px; max-width:900px; }
   .updnote { display:flex; flex-direction:column; gap:4px; font-size:12px; color:var(--text-2); overflow-wrap:anywhere; }
@@ -874,6 +913,8 @@
       <span class="live" id="live" title="the live connection to skein"><span class="pip"></span><span id="livetext">connecting</span></span>
     </div>
   </aside>
+  <!-- The rail folded to a strip, in a window between 721px and 900px wide (screen 16): rail.js draws it. -->
+  <aside id="railstrip" aria-label="Boxes and places, folded"></aside>
   <main id="main">
     <div id="tabs" role="tablist" aria-label="Open boxes"></div>
     <div id="view">
@@ -949,6 +990,7 @@ const NX = {
   boxes: [],          // /api/boxes
   repos: [],          // /api/repos ids, so a repo with no box still has its line
   archived: [],       // the archived ones among them, which the rail leaves out (SKEIN-1657)
+  reposAt: 0,         // when /api/repos last answered, so "no repos yet" is said only once it has
   archivedNotes: {},  // what the rail says after each archived one's name: moved, moving, archived (SKEIN-1778)
   queue: [],          // /api/queue's `waiting` rows
   standing: null,     // and its `standing`, which the Inbox's headline and the tab title say
@@ -1232,7 +1274,10 @@ function renderRail() {
     if (!shut) html += tree.archived.map(id => `<button type="button" class="rbox" data-arepo="${esc(id)}">`
       + `<span class="dot stop"></span><span class="bn">${esc(id)}</span><span class="bnote">${esc(NX.archivedNotes[id] || "archived")}</span></button>`).join("");
   }
-  if (!html) html = `<div class="rempty">${NX.filter ? "No box matches." : NX.boxesAt ? "No boxes yet." : "Reading the fleet…"}</div>`;
+  // With no repo yet (screen 15) the rail says where repos will be listed, above any archived ones.
+  const empty = railEmpty({ filter: NX.filter, boxesRead: !!NX.boxesAt, reposRead: !!NX.reposAt, repos: NX.repos,
+    archived: NX.archived, boxes: NX.boxes, listed: !!html });
+  if (empty) html = `<div class="rempty" id="railempty">${esc(empty)}</div>` + html;
   railBody.innerHTML = html;
   // What the Inbox lists, not every row of the queue: a working box is a row there too.
   const n = ibItems().length;   // inbox.js: the queue's items and the fleet's dead logins
@@ -1241,7 +1286,35 @@ function renderRail() {
   count.hidden = !n;
   const running = NX.jobs && Array.isArray(NX.jobs.jobs) ? NX.jobs.jobs.length : 0;
   document.getElementById("fleetnote").textContent = running ? `${running} job${running === 1 ? "" : "s"}` : "";
+  renderStrip();
 }
+
+// ---------- the rail folded to a strip (screen 16) ----------
+//
+// What it shows is `railStrip` (cockpit/src/narrow.mjs); next.css shows it in place of the rail
+// between 721px and 900px wide. Drawn with the rail and the gauges, whatever the width, so a window
+// made narrower has it ready.
+const stripEl = document.getElementById("railstrip");
+function renderStrip() {
+  const s = railStrip({ count: ibItems().length, tabs: NX.tabs, boxes: NX.boxes, res: NX.res, cpu: fleetCpuGauge(NX.res),
+    dotOf: st => railDot(st, groupOf) });
+  const place = (key, text, label, badge = "") => `<button type="button" class="sicon${NX.place === key ? " on" : ""}" data-strip-place="${key}" title="${esc(label)}" aria-label="${esc(label)}">`
+    + `${esc(text)}${badge}</button>`;
+  stripEl.innerHTML = `<span class="sword" aria-hidden="true">sk</span>`
+    + place("inbox", "In", s.count ? `Inbox, ${s.count} waiting` : "Inbox", s.count ? `<span class="scount">${s.count}</span>` : "")
+    + place("fleet", "Fl", "Fleet")
+    + (s.dots.length ? `<span class="ssep"></span>` : "")
+    + s.dots.map(d => `<button type="button" class="sbox${NX.place === "box" && NX.box === d.name ? " on" : ""}" data-strip-box="${esc(d.name)}" title="${esc(d.name)}" aria-label="${esc(d.name)}"><span class="dot ${d.dot}"></span></button>`).join("")
+    + `<span class="sgrow"></span>`
+    + s.gauges.map(g => `<span class="sgauge${g.hot ? " hot" : ""}" title="${esc(g.hint)}">${esc(g.text)}</span>`).join("")
+    + place("settings", "⚙", "Settings");
+}
+stripEl.addEventListener("click", e => {
+  const box = e.target.closest("[data-strip-box]");
+  if (box) { openBox(box.dataset.stripBox); return; }
+  const p = e.target.closest("[data-strip-place]");
+  if (p) go(p.dataset.stripPlace);
+});
 railBody.addEventListener("click", e => {
   const box = e.target.closest("[data-box]");
   if (box) { openBox(box.dataset.box); return; }
@@ -1308,6 +1381,7 @@ function renderGauges() {
     rows.push(gaugeLine(g.key, g.pct, g.value, g.hint, g.none ? "none" : "limit"));
   }
   document.getElementById("gauges").innerHTML = rows.join("");
+  renderStrip();
 }
 // Asked with the machine (`loadMachine`, when the stream says the page fell behind). 204 is "no box
 // has seen them", which is null here; a failed ask keeps the last reading up.
@@ -1337,13 +1411,39 @@ function renderTabs() {
     + `<button type="button" class="tabadd" id="tabadd" aria-label="Open a box" title="Open a box (${glyph("⌘K")})">+</button>`
     + `<span class="tabgrow"></span>`
     + `<span class="tabkeys"><kbd>${esc(glyph("⌥["))}</kbd> <kbd>${esc(glyph("⌥]"))}</kbd> switch box <kbd>${esc(glyph("⌥1"))}</kbd>…<kbd>${esc(glyph("⌥9"))}</kbd> jump</span>`;
+  fitTabs();
 }
+// In a window between 721px and 900px wide the strip keeps to one row (screen 16): the tabs that fit,
+// the open one always among them, and "+N" for the rest, which opens the palette to reach them.
+// Which ones fit is `tabsThatFit` (cockpit/src/narrow.mjs), from the widths drawn here.
+const TABS_NARROW = window.matchMedia("(min-width: 721px) and (max-width: 900px)");
+function fitTabs() {
+  if (!TABS_NARROW.matches || !NX.tabs.length) return;
+  const tabs = [...tabsEl.querySelectorAll(".tab")];
+  const add = document.getElementById("tabadd");
+  const more = document.createElement("button");
+  more.type = "button";
+  more.className = "tabmore";
+  more.id = "tabmore";
+  more.textContent = `+${tabs.length}`;
+  add.before(more);
+  const room = tabsEl.clientWidth - add.offsetWidth;
+  const fit = tabsThatFit(tabs.map(t => t.offsetWidth), room, more.offsetWidth, NX.place === "box" ? NX.tabs.indexOf(NX.box) : -1);
+  tabs.forEach((t, i) => { t.hidden = !fit.shown.includes(i); });
+  if (!fit.more) { more.remove(); return; }
+  more.textContent = `+${fit.more}`;
+  const hidden = NX.tabs.filter((_, i) => !fit.shown.includes(i));
+  more.title = `${hidden.join(", ")}: open the palette to reach them`;
+  more.setAttribute("aria-label", `${fit.more} more open box${fit.more === 1 ? "" : "es"}: ${hidden.join(", ")}`);
+}
+TABS_NARROW.addEventListener("change", () => renderTabs());
+window.addEventListener("resize", () => { if (TABS_NARROW.matches) renderTabs(); });
 tabsEl.addEventListener("click", e => {
   const x = e.target.closest("[data-close]");
   if (x) { e.stopPropagation(); closeBox(x.dataset.close); return; }
   const t = e.target.closest("[data-tab]");
   if (t) { go("box", t.dataset.tab); return; }
-  if (e.target.closest("#tabadd")) openPalette();
+  if (e.target.closest("#tabadd") || e.target.closest("#tabmore")) openPalette();
 });
 // Step through the tabs, or jump to the nth (past the end is the last, so ⌥9 is always the last).
 function stepTab(d) {
@@ -1494,14 +1594,14 @@ const ibChangedOf = i => i.source === "question" && (inboxRecord(i, IB.lists) ||
 
 // Screen 14: nothing waiting is said, then what is working and what was decided today.
 function ibCalmHtml() {
-  const working = NX.boxes.filter(b => railDot(b.state, groupOf) === "work");
+  const working = inboxWorkingNow(NX.boxes, s => railDot(s, groupOf), labelOf);
   return `<div class="icalm"><div class="big">Nothing needs you right now.</div>`
     + `<div class="dim">New questions, requests and failed checks appear here as they arrive, and the tab title shows the count.</div></div>`
-    + (working.length ? `<div class="iblock"><div class="ibhead"><span class="lab">Working now</span><span class="dim">${working.length} box${working.length === 1 ? "" : "es"}</span></div>`
-      + working.map(b => `<button type="button" class="irow" data-open="${esc(b.name)}"><span class="dot work"></span>`
-        + `<span class="mono ib-box">${esc(b.name)}</span><span class="dim ib-repo">${esc(b.repo || "")}</span>`
-        + `<span class="ib-what">${esc(b.headline || labelOf(b.state))}</span>`
-        + (b.age_secs === undefined || b.age_secs === null ? `<span class="dim"></span>` : agedSpan(b.age_secs, NX.boxesAt, "dim")) + `</button>`).join("")
+    + (working.length ? `<div class="iblock" id="inboxworking"><div class="ibhead"><span class="lab">Working now</span><span class="dim">${working.length} box${working.length === 1 ? "" : "es"}</span></div>`
+      + working.map(w => `<button type="button" class="irow" data-open="${esc(w.box)}"><span class="dot work"></span>`
+        + `<span class="mono ib-box">${esc(w.box)}</span><span class="dim ib-repo">${esc(w.repo)}</span>`
+        + `<span class="ib-what">${esc(w.what)}</span>`
+        + (w.secs === null ? `<span class="dim"></span>` : agedSpan(w.secs, NX.boxesAt, "dim")) + `</button>`).join("")
       + `</div>` : "")
     + ibYourTurnHtml(true)
     + ibTodayHtml(true);
@@ -7673,14 +7773,29 @@ function frChecks() {
   // Information, never a step and never a question (docs/decisions/warden-audits-and-observes.md).
   return h.warden && h.warden.detail ? `<span class="frcheck frinfo"><span>·</span> Host warden, optional: ${esc(h.warden.detail)}</span>` : "";
 }
+// Screen 15: the two ways to a first repo, once the rest of set-up is done (`firstRunNoRepos`).
+function frNoReposHtml(none) {
+  const choice = (title, note, act, button, primary) => `<div class="frrepochoice${primary ? " primary" : ""}" data-repo-choice="${act}">`
+    + `<b>${esc(title)}</b><span class="dim">${esc(note)}</span>`
+    + `<div class="fract"><button type="button" class="btn${primary ? " primary" : ""}" data-fr="${act}">${esc(button)}</button></div></div>`;
+  return `<div class="phead"><h1>Add your first repo</h1><span class="pgrow"></span><span class="dim" id="frhead">${esc(none.head)}</span></div>`
+    + (FR.error ? `<div class="frsaid bad">${esc(FR.error)}</div>` : "")
+    + `<div class="frnorepo"><span class="dim">A repo is where boxes work. Each box is a separate agent with its own checkout, and the repo keeps what they share.</span>`
+    + `<div class="frrepochoices">`
+    + choice("A GitHub repo", none.github.note, `repo-${none.github.mode}`, none.github.button, true)
+    + choice("Only on this machine", "Git still tracks every change, and nothing leaves this machine. Start empty, from a folder, or as a one-time copy of a GitHub repo.", "repo-local", "Make a local repo", false)
+    + `</div><div class="frmoreid"><span class="dim">Another GitHub account for some repos?</span>`
+    + `<button type="button" class="btn quiet" data-fr="addidentity">Add an identity</button></div></div>`;
+}
 function drawFirstRun() {
   if (!frEl) return;
   const walk = frWalk();
+  const none = firstRunNoRepos(walk);
   const rows = walk.steps.map(s => `<div class="frstep ${s.state}" data-step="${s.key}">`
     + `<div class="frline"><span class="frn">${s.state === "done" ? "✓" : s.n}</span><span class="frt">${esc(s.title)}</span><span class="frnote">${esc(s.note)}</span></div>`
     + (s.state === "now" ? `<div class="frbody">${frBody(s, walk)}</div>` : "") + `</div>`).join("");
   const box = NX.boxes[0];
-  const html = `<div class="phead"><h1>Set up skein</h1><span class="dim" id="frhead">${esc(walk.head)}</span></div>`
+  const html = none ? frNoReposHtml(none) : `<div class="phead"><h1>Set up skein</h1><span class="dim" id="frhead">${esc(walk.head)}</span></div>`
     + (FR.error ? `<div class="frsaid bad">${esc(FR.error)}</div>` : "")
     + `<div class="frpage"><div class="frmain">${rows}`
     + (!walk.left && box ? `<div class="frdone"><button type="button" class="btn primary" data-fr="open" data-box="${esc(box.name)}">Open ${esc(box.name)}</button></div>` : "")
@@ -7749,6 +7864,8 @@ frEl && frEl.addEventListener("click", e => {
     try { localStorage.setItem(FR_SKIP, "1"); } catch { /* a convenience */ }
     drawFirstRun();
   } else if (what === "repo") openAddRepo();
+  else if (what.startsWith("repo-")) openAddRepo(what.slice(5));
+  else if (what === "addidentity") { go("settings"); showSetting("identities"); }
   else if (what === "box") frDo("box", () => frStartBox(b.dataset.repo));
   else if (what === "open") openBox(b.dataset.box);
 });
@@ -8129,6 +8246,7 @@ async function loadRepos() {
       NX.archived = repos.filter(r => r.archived).map(r => r.id);
       NX.archivedNotes = Object.fromEntries(repos.filter(r => r.archived).map(r => [r.id, repoRailNote(r)]));
       NX.repoSlugs = repos.map(r => r.slug).filter(Boolean);
+      NX.reposAt = Date.now();
       renderRail();
       // The walk's repo step reads these, so an add from the dialog ticks it (firstrun.js).
       if (NX.place === "setup") drawFirstRun();

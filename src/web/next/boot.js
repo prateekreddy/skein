@@ -73,6 +73,7 @@ async function loadRepos() {
       NX.archived = repos.filter(r => r.archived).map(r => r.id);
       NX.archivedNotes = Object.fromEntries(repos.filter(r => r.archived).map(r => [r.id, repoRailNote(r)]));
       NX.repoSlugs = repos.map(r => r.slug).filter(Boolean);
+      NX.reposAt = Date.now();
       renderRail();
       // The walk's repo step reads these, so an add from the dialog ticks it (firstrun.js).
       if (NX.place === "setup") drawFirstRun();

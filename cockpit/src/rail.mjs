@@ -42,6 +42,18 @@ export function personsBoxes(boxes) {
 // is its own dim dot and never the hollow stopped one (a stopped box is filed under "Stopped boxes").
 const RAIL_ENGINE_DOTS = { starting: "work", failed: "attn", "not-reporting": "quiet" };
 
+// What the rail says when it has no box to list, or "" when it says nothing: `listed` is whether
+// anything else is drawn (an archived repos' line, say). With no repo but archived ones and no box,
+// it says where repos will be listed whether or not anything else is drawn (screen 15), and only
+// once both the boxes and the repos have been read, so a page still reading does not say it.
+export function railEmpty({ filter = "", boxesRead = false, reposRead = false, repos = [], archived = [], boxes = [], listed = false } = {}) {
+  if (filter) return listed ? "" : "No box matches.";
+  if (!boxesRead) return listed ? "" : "Reading the fleet…";
+  const live = (repos || []).filter(r => !(archived || []).includes(r));
+  if (reposRead && !live.length && !(boxes || []).length) return "No repos yet. Each repo you add is listed here with its boxes.";
+  return listed ? "" : "No boxes yet.";
+}
+
 // Which coloured dot a state is drawn with, in the sketch's four colours plus the hollow stopped one
 // and the dim quiet one.
 export function railDot(state, groupOf) {

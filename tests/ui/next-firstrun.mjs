@@ -26,6 +26,8 @@
 //   offered, and put under the identity".
 // - `frSchedule` asking from any other place: "nothing asks GitHub while the walk is not on screen".
 // - the walk not derived from the server: "a reload carries on from where it was".
+// - `firstRunNoRepos` or its drawing (screen 15): "with set-up done and no repo, the page offers a
+//   GitHub repo or one only on this machine", and the two checks after it.
 //
 //   node tests/ui/next-firstrun.mjs
 import { chromium } from "playwright";
@@ -265,9 +267,12 @@ await check("a reload carries on from where it was", async () => {
 
 await check("the GitHub step moves on by itself when the App is installed", async () => {
   gh.installed = true;
-  if (!(await until(() => stepIs("access", "done"), 15000))) throw new Error(`the GitHub step is ${await stepState("access")} 15 s after the App was installed`);
-  if (!(await note("access")).includes("installed on octo")) throw new Error(`it says ${await note("access")}`);
-  if (!(await stepIs("repo", "now"))) throw new Error(`the repo step is ${await stepState("repo")}`);
+  // With every step before the repo done the walk gives way to screen 15, so the steps are read from
+  // the walk the page holds rather than from its rows.
+  const walkStep = key => page.evaluate(k => frWalk().steps.find(s => s.key === k), key);
+  if (!(await until(async () => (await walkStep("access")).state === "done", 15000))) throw new Error(`the GitHub step is ${(await walkStep("access")).state} 15 s after the App was installed`);
+  if (!(await walkStep("access")).note.includes("installed on octo")) throw new Error(`it says ${(await walkStep("access")).note}`);
+  if ((await walkStep("repo")).state !== "now") throw new Error(`the repo step is ${(await walkStep("repo")).state}`);
   // And it stops asking once it has its answer.
   await page.waitForTimeout(500);
   const before = installAsks();
@@ -275,10 +280,42 @@ await check("the GitHub step moves on by itself when the App is installed", asyn
   if (installAsks() !== before) throw new Error(`GitHub was asked ${installAsks() - before} more times after the step was done`);
 });
 
-await check("the repo step opens the add dialog", async () => {
-  await page.locator('#setup [data-fr="repo"]').click();
-  if (!(await until(() => visible(".arcard")))) throw new Error("no add dialog");
-  await page.evaluate(() => closeAddRepo());
+// Screen 15 (SKEIN-1985). What would make these fail: the walk drawn rather than the two choices once
+// every step before the repo is done, the rail not saying where repos go, a tab strip with tabs, a
+// choice opening the add dialog on the wrong way to add, or Add an identity going anywhere but the
+// identities page.
+await check("with set-up done and no repo, the page offers a GitHub repo or one only on this machine", async () => {
+  if (!(await until(async () => (await page.locator("#setup h1").innerText()) === "Add your first repo"))) {
+    throw new Error(`the page is headed ${await page.locator("#setup h1").innerText()}`);
+  }
+  const choices = await page.locator("#setup .frrepochoice b").allInnerTexts();
+  if (JSON.stringify(choices) !== JSON.stringify(["A GitHub repo", "Only on this machine"])) throw new Error(`the choices: ${JSON.stringify(choices)}`);
+  if (!(await page.locator("#frhead").innerText()).includes('"personal"')) throw new Error(`the head reads ${await page.locator("#frhead").innerText()}`);
+  const rail = await page.locator("#railempty").innerText().catch(() => "");
+  if (rail !== "No repos yet. Each repo you add is listed here with its boxes.") throw new Error(`the rail says ${JSON.stringify(rail)}`);
+  if (await page.locator("#tabs .tab").count()) throw new Error("the tab strip has tabs");
+});
+
+await check("each choice opens the add dialog on its own way to add a repo", async () => {
+  for (const [act, mode] of [["repo-github", "github"], ["repo-local", "local"]]) {
+    await page.locator(`#setup [data-fr="${act}"]`).click();
+    if (!(await until(() => visible(".arcard")))) throw new Error(`${act}: no add dialog`);
+    const on = await page.evaluate(() => AR.mode);
+    await page.evaluate(() => closeAddRepo());
+    if (on !== mode) throw new Error(`${act} opened the dialog on ${on}`);
+  }
+});
+
+await check("Add an identity opens the GitHub identities page", async () => {
+  await page.locator('#setup [data-fr="addidentity"]').click();
+  if (!(await until(() => page.evaluate(() => NX.place === "settings" && NX.setting === "identities")))) {
+    throw new Error(`it went to ${await page.evaluate(() => `${NX.place}/${NX.setting}`)}`);
+  }
+  await page.evaluate(() => go("setup"));
+  await page.locator('#setup [data-fr="repo-github"]').waitFor();
+});
+
+await check("once a repo is added, the walk carries on at the first box", async () => {
   // A repo added: the walk reads it from the server, like every other step.
   fs.writeFileSync(path.join(home, "repos.json"), JSON.stringify([{ id: "hello", source: "https://github.com/octo/hello.git",
     identity: "personal", work: path.join(root, "work", "hello"), store: path.join(root, "store", "hello"),
@@ -287,6 +324,7 @@ await check("the repo step opens the add dialog", async () => {
   if (!(await until(async () => { await page.evaluate(() => loadRepos()); return stepIs("repo", "done"); })))
     throw new Error(`the repo step is ${await stepState("repo")}`);
   if (!(await stepIs("box", "now"))) throw new Error(`the box step is ${await stepState("box")}`);
+  if (await page.locator("#railempty").count()) throw new Error("the rail still says there are no repos");
 });
 
 await check("the box step starts a box on the repo, and the walk ends", async () => {

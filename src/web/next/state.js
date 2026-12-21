@@ -9,6 +9,7 @@ const NX = {
   boxes: [],          // /api/boxes
   repos: [],          // /api/repos ids, so a repo with no box still has its line
   archived: [],       // the archived ones among them, which the rail leaves out (SKEIN-1657)
+  reposAt: 0,         // when /api/repos last answered, so "no repos yet" is said only once it has
   archivedNotes: {},  // what the rail says after each archived one's name: moved, moving, archived (SKEIN-1778)
   queue: [],          // /api/queue's `waiting` rows
   standing: null,     // and its `standing`, which the Inbox's headline and the tab title say

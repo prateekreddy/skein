@@ -2,7 +2,7 @@ import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import {
   FIRST_RUN_STEPS, firstRunAccess, firstRunIdentity, firstRunIdentityBody, firstRunInstallUrl, firstRunInstalledOn,
-  firstRunMachineProblem, firstRunOpens, firstRunPolls, firstRunSteps,
+  firstRunMachineProblem, firstRunNoRepos, firstRunOpens, firstRunPolls, firstRunSteps,
 } from "../src/firstrun.mjs";
 
 const states = walk => walk.steps.map(s => `${s.key}:${s.state}`);
@@ -182,4 +182,22 @@ test("the identity form sends a name, and a committer only when one was written"
   assert.ok(firstRunIdentityBody("", "").problem);
   assert.ok(firstRunIdentityBody("w", "Ada").problem);
   assert.ok(firstRunIdentityBody("w", "<ada@example.com>").problem);
+});
+
+// Screen 15. What would make it fail: the choices shown while an earlier step is still open, or still
+// shown once a repo is there; the identity's name not the one set up; or reading only opening the
+// GitHub choice on a listing nothing can make.
+test("with set-up done and no repo yet, the walk gives way to the two choices", () => {
+  const tokened = { identities: [{ id: "personal", name: "personal", credentials: [{ id: "t", kind: "token" }] }], credentials: [{ id: "t", label: "laptop" }] };
+  const base = { machine: named, health: { logins: ["claude"] }, grants: tokened };
+  const none = firstRunNoRepos(firstRunSteps(base));
+  assert.equal(none.head, 'Set up is done. Boxes use the GitHub identity "personal".');
+  assert.equal(none.github.mode, "github");
+  assert.match(none.github.note, /"personal" can reach/);
+  assert.equal(firstRunNoRepos(firstRunSteps({ ...base, repos: [{ id: "r" }] })), null, "a repo is there");
+  assert.equal(firstRunNoRepos(firstRunSteps({ ...base, repos: [{ id: "r", archived: true }] })).github.mode, "github", "an archived repo is not one");
+  assert.equal(firstRunNoRepos(firstRunSteps({ ...base, machine: null })), null, "the machine step is open");
+  const reading = firstRunNoRepos(firstRunSteps({ ...base, grants: { identities: [{ id: "personal", name: "personal", credentials: [] }] }, skipped: true }));
+  assert.equal(reading.github.mode, "paste");
+  assert.match(reading.github.note, /cannot push/);
 });
