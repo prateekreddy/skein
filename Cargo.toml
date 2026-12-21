@@ -1,6 +1,8 @@
 # The warden is a workspace member rather than a module or a second `[[bin]]`, because docs/decisions/five-nouns-replace-the-primitives.md §14 gives it
 # an empty depends-on column: it must not be able to reach into skein's code by accident, and a
-# crate boundary is the only thing that enforces that. CI already runs `--all`.
+# crate boundary is the only thing that enforces that. CI already runs `--all`. `vmmjail` is one for
+# the same reason, from the other side: the jail that confines the VMM depends on nothing of skein's
+# (vmmjail/Cargo.toml says why).
 [workspace]
 members = ["warden", "vmmjail"]
 

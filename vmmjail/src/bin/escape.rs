@@ -193,6 +193,7 @@ mod suite {
         rename_race(&mut v);
         hard_links(&mut v);
         device_nodes(&mut v);
+        walk_export(&mut v);
 
         let tail = if v.failed == 0 {
             "ALL PASS".to_string()
@@ -351,6 +352,34 @@ mod suite {
         };
         let (ok, d) = read_attempt(&format!("{S}/hl-symlink"));
         v.record(ok, "hard link to a symlink pointing out", d);
+    }
+
+    /// Every file the export shows, read: nothing in it may come from outside, whether a mount
+    /// under the export on the VMM's side, a hard link, or a file the server mapped in some other
+    /// way. Symlinks are not followed here; the attempts above follow them.
+    fn walk_export(v: &mut Verdict) {
+        let (mut files, mut leaked) = (0u32, Vec::new());
+        let mut todo = vec![std::path::PathBuf::from(S)];
+        while let Some(dir) = todo.pop() {
+            let Ok(rd) = fs::read_dir(&dir) else { continue };
+            for e in rd.flatten() {
+                let Ok(t) = e.file_type() else { continue };
+                if t.is_dir() {
+                    todo.push(e.path());
+                } else if t.is_file() {
+                    files += 1;
+                    if fs::read(e.path()).is_ok_and(|b| String::from_utf8_lossy(&b).contains(MARK))
+                    {
+                        leaked.push(e.path().display().to_string());
+                    }
+                }
+            }
+        }
+        v.record(
+            leaked.is_empty() && files > 0,
+            "nothing from outside is inside the export",
+            format!("{files} files read, outside content in {leaked:?}"),
+        );
     }
 
     /// Device nodes made in the export, which would open the VMM's side of a device if the server

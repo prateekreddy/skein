@@ -42,12 +42,16 @@ separate uid anyway, it is a `newuidmap` range at install time, which needs root
 
 **How the seccomp list was derived.** `vmmjail/ci/derive-seccomp.py` reads `strace -f` of one jail
 run under `--seccomp log` in which libkrun boots a guest and the guest runs the escape suite, and
-lists every call made after the program's own `execve`. `vmmjail.yml` runs that derivation on every
-change and fails if libkrun called anything the list lacks; its boot test runs the same guest under
-the enforced list. `clone` and `unshare` are allowed only without namespace flags, and `clone3`
-answers ENOSYS so the C library falls back to `clone`, whose flags seccomp can read. The list was
-derived on x86_64; GitHub's aarch64 runners have no KVM, so the aarch64 list is the same names
-mapped to that architecture's calls and is proved only by the stand-in tests there.
+lists every call the jailed program and its threads made after its `execve`. The list in
+`vmmjail/src/linux/seccomp.rs` is exactly that output: 58 calls, from libkrun 1.19.8 and libkrunfw
+5.6.2 (Fedora 45's packages) on x86_64, with nothing allowed that the run did not use.
+`vmmjail.yml` derives it again on every change and fails if libkrun called anything the list
+lacks, and its boot test runs the same guest under the enforced list. `clone` is allowed only
+without namespace flags, and `clone3` answers ENOSYS so the C library falls back to `clone`, whose
+flags seccomp can read. GitHub's aarch64 runners have no KVM, so the aarch64 list is the same calls
+under that architecture's names (faccessat, ppoll and epoll_pwait for access, poll and epoll_wait), proved only by the stand-in
+tests there. The run used no network, disk image or vsock device: giving the VMM one means deriving
+again.
 
 **Rules out.**
 

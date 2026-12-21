@@ -321,6 +321,10 @@ fn the_open_files_limit_holds() {
     let l = layout("nofile");
     let (c, word, rest) = attempt(&l, &["--nofile", "64", "--seccomp", "log"], &["files"]);
     assert_eq!((c, word.as_str()), (0, "EMFILE"), "{rest}");
+    // EMFILE alone would also come from whatever limit the launcher inherited; the count says it
+    // was this one.
+    let n: u32 = rest.split_whitespace().nth(1).unwrap().parse().unwrap();
+    assert!(n < 64, "{n} descriptors opened under a limit of 64");
 }
 
 #[test]
