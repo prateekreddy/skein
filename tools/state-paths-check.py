@@ -96,6 +96,10 @@ HOME_USERS = {
                                "the home"),
     "src/fleet/spec.rs": (1, "the GitHub broker a box goes through: its listen file and the box's "
                              "key, which the broker is given the home for"),
+    "src/health/report.rs": (1, "whether the GitHub broker the fleet started answers, from its "
+                                "listen file, which the broker is given the home for"),
+    "src/place/crossing.rs": (1, "whether the fleet has started its GitHub broker, from its listen "
+                                 "file, so a crossing carries no GH_TOKEN; given the home as above"),
     "src/bin/skein-server/pairing.rs": (8, "pairing is given the home; its paths are "
                                            "`state::home::machine`"),
     "src/bin/skein-server/reconcilers.rs": (1, "the paired-machine look is a reconciler given the "
@@ -113,9 +117,10 @@ HOME_USERS = {
     "src/machine/pair.rs": (1, "a pairing carries the home it was made in"),
     "src/remotejob.rs": (3, "a remote job is given the home; its paths are `state::home::machine`"),
     "src/repos/visiting.rs": (1, "the visiting list is given the home"),
-    "src/volume.rs": (4, "the volume's owner and usability checks, and the move and repoint, which act on "
-                       "the home as the volume it is; its files are `state::home`'s"),
+    "src/volume.rs": (5, "the volume's owner and usability checks, and the move, repoint and settle, which "
+                       "act on the home as the volume it is; its files are `state::home`'s"),
     "src/volume/repo.rs": (6, "a repo's move between volumes reads the home whole and spells it in its manifest"),
+    "src/volume/receive.rs": (1, "a move received onto this fleet lands skein's half in the home whole"),
     "src/volume/rollback.rs": (1, "the volume move's rollback, which restores the whole home"),
     "src/volume/send.rs": (4, "a backup reads the home whole and refuses a destination inside it"),
 }

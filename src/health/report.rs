@@ -536,12 +536,18 @@ pub fn health_report() -> HealthReport {
     // than falling back to the proxy. So this line reports the block and the one command that clears
     // it, and clears ITSELF the next time the probe connects — a 401/403 is an answer, so only a
     // failure to connect at all counts as blocked.
-    let gh = match crate::github::have_curl() {
-        false => no_curl(),
+    //
+    // And, once the fleet has started its GitHub broker (SKEIN-2002), whether it answers: every box
+    // then reaches GitHub through it, so one that does not is the same wall from the inside, and
+    // the nearer one: it is said first.
+    let broker_down = gh_broker_line(&crate::config::skein_home());
+    let gh = match (crate::github::have_curl(), broker_down) {
+        (false, _) => no_curl(),
+        (true, Some(down)) => down,
         // Reachable is not the same as working: a credential GitHub refuses overrules the
         // reachability line, naming the repositories left with nothing that works (SKEIN-1277).
         // From the expiry line's hourly reading — no request of its own.
-        true => {
+        (true, None) => {
             let fleet = crate::place::fleet_sandbox();
             let slugs: Vec<String> = load_repos()
                 .iter()
@@ -1185,7 +1191,7 @@ mod tests {
         cgroups.set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
         // **The second time, from a third side** (SKEIN-1632): the disk row also reads the disk
         // skein's volume is on (SKEIN-1286), with `df` on `$SKEIN_HOME` — the temp directory above,
-        // on the real disk — so past 85% a full machine was a fault here again. Pinned to a disk
+        // on the real disk — so a nearly full machine was a fault here again. Pinned to a disk
         // with room; what the row says about a full volume is `health::volume`'s test.
         let mut disk = crate::testutil::env_pins();
         disk.set(crate::util::TEST_DISK, "1000000 500000 480000");

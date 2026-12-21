@@ -418,7 +418,9 @@ pub(super) fn census_placed_boxes(sandbox: &str) -> Result<Vec<(Name, PlaceRecor
 }
 
 /// The name of every directory in the fleet root with a checkout in it, sorted. `.skein` and
-/// anything else without a `tree` is not a box. No fleet root at all is no boxes.
+/// anything else without a `tree` is not a box, nor is a name no box can have (`util::valid_name`),
+/// such as the `lost+found` of a fleet root that is a volume of its own. No fleet root at all is
+/// no boxes.
 pub(crate) fn checkouts_on_disk() -> Result<Vec<String>, String> {
     let root = fleet_root();
     let roots = match std::fs::read_dir(&root) {
@@ -431,10 +433,11 @@ pub(crate) fn checkouts_on_disk() -> Result<Vec<String>, String> {
         let path = entry
             .map_err(|e| format!("reading an entry of {root}: {e}"))?
             .path();
-        if path.join("tree").is_dir() {
-            if let Some(name) = path.file_name() {
-                names.push(name.to_string_lossy().into_owned());
-            }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if crate::util::valid_name(name) && path.join("tree").is_dir() {
+            names.push(name.to_string());
         }
     }
     names.sort();

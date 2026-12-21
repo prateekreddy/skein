@@ -5,7 +5,8 @@ name: image
 #
 # Only when the image could have changed: a push or pull request that touches `image/` or this file.
 # The build is minutes of downloading Debian, and nothing in the Rust or the cockpit can change its
-# bytes.
+# bytes. Two Rust files are named too, because the last step runs them against the built image: the
+# box disk reading (`src/fleet/quota.rs`) and its test (`tests/disk_quota.rs`).
 #
 # Never on `try/**`, for `ci.yml`'s reason: a try branch asks `try.yml` to run one test, and nothing
 # else should spend minutes beside it. Never for a pull request from a fork either (the `if:` on the
@@ -13,9 +14,9 @@ name: image
 on:
   push:
     branches: ["**", "!try/**"]
-    paths: ["image/**", ".github/workflows/image.yml"]
+    paths: ["image/**", ".github/workflows/image.yml", "tests/disk_quota.rs", "src/fleet/quota.rs"]
   pull_request:
-    paths: ["image/**", ".github/workflows/image.yml"]
+    paths: ["image/**", ".github/workflows/image.yml", "tests/disk_quota.rs", "src/fleet/quota.rs"]
   workflow_dispatch:
 
 permissions:
@@ -73,6 +74,23 @@ jobs:
           cd "$RUNNER_TEMP/out1"
           ls -l skein-fleet.* SHA256SUMS | tee -a "$GITHUB_STEP_SUMMARY"
           cat SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
+      # **The built image makes `/boxes` with project quotas, and skein reads a box's use from it**
+      # (SKEIN-1521). The root tree is unpacked, and `tests/disk_quota.rs` makes its volume with
+      # that tree's own `skein-mkfs` (run inside it, so the mkfs is the image's) and mounts it with
+      # that tree's `/etc/fstab` options; the kernel is this runner's, not the image's, so the
+      # image's half of the module is checked by its presence. `quota` on the runner is the
+      # `setquota` the test's own `sudo -n` runs; the image ships its own.
+      - uses: dtolnay/rust-toolchain@stable
+      - name: the built root makes /boxes with project quotas, and skein reads it
+        run: |
+          root="$RUNNER_TEMP/root"
+          sudo mkdir -p "$root"
+          sudo tar --zstd -xf "$RUNNER_TEMP/out1/skein-fleet.tar.zst" -C "$root"
+          sudo chroot "$root" visudo -c
+          sudo chroot "$root" sh -c 'command -v setquota && ls /usr/lib/modules/*/kernel/fs/quota/quota_v2.ko*'
+          grep -qx quota_v2 "$root/etc/modules-load.d/skein-quota.conf"
+          sudo apt-get install -y -qq quota
+          SKEIN_TEST_IMAGE_ROOT="$root" SKEIN_TESTS_NO_SKIP=1 cargo test --locked --test disk_quota
       - uses: actions/upload-artifact@v7
         with:
           name: skein-fleet-${{ matrix.arch }}

@@ -65,11 +65,13 @@ mkdir -p "$(dirname "$plant")" 2>/dev/null
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             crate::common::write_executable(path, body);
         }
-        // The checkout every box of `web` works in links the repo's store at `.claude`, as the
-        // kit links it; the probes find the store from there.
+        // The checkout every box of `web` works in links the repo's store's `skein/` at
+        // `.claude/skein`, as the kit links it; the probes find the store from there.
         let store = fleet.store();
         let tree = fleet.fleet_root.join("web-main/tree");
-        std::os::unix::fs::symlink(&store, tree.join(".claude")).unwrap();
+        fs::create_dir_all(store.join("skein")).unwrap();
+        fs::create_dir_all(tree.join(".claude")).unwrap();
+        std::os::unix::fs::symlink(store.join("skein"), tree.join(".claude/skein")).unwrap();
         // And the store holds its own copies, as `probes::ensure_probe_in` leaves every store.
         let plant = store.join("skein/bin/box-status.sh");
         fs::create_dir_all(plant.parent().unwrap()).unwrap();

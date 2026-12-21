@@ -54,6 +54,46 @@ use std::os::fd::{FromRawFd, RawFd};
 /// constant would be the tail wagging the dog.
 pub const FIRST: RawFd = 3;
 
+/// Where the doorway hands the GitHub broker's listener (SKEIN-2002), when the fleet runs one: the
+/// descriptor after the cockpit's. `GH_BROKER_AT` in `src/server-doorway.py`.
+pub const GH_BROKER_AT: RawFd = 4;
+
+/// The variable that says the broker's listener is at [`GH_BROKER_AT`]. Its own name, beside the
+/// cockpit's `LISTEN_FDS=1` rather than a second count in it: the cockpit's socket is the one this
+/// convention exists for, and every refusal above is about it, so the broker's listener rides
+/// alongside it without changing a word of what the cockpit's start accepts.
+pub const GH_BROKER_FD: &str = "SKEIN_GH_BROKER_FD";
+
+/// Which descriptor holds the broker's listener, from [`GH_BROKER_FD`] and `LISTEN_PID`.
+///
+/// Stricter than [`descriptor`]: `LISTEN_PID` must name this process, since the only thing that
+/// sets [`GH_BROKER_FD`] is the doorway, which always sets both. Anything else is `None`, and the
+/// server binds a port of its own for the broker: a broker on a port the boxes were not started
+/// with is a doctor line, not a server that will not start.
+pub fn gh_broker_descriptor(value: Option<&str>, pid: Option<&str>, me: u32) -> Option<RawFd> {
+    let at = value?.trim().parse::<RawFd>().ok()?;
+    let owner = pid?.trim().parse::<u32>().ok()?;
+    (at == GH_BROKER_AT && owner == me).then_some(at)
+}
+
+/// What [`from_environment`] read for the broker, for [`gh_broker_listener`] to take later.
+static GH_BROKER_HANDED: std::sync::Mutex<Option<RawFd>> = std::sync::Mutex::new(None);
+
+/// The GitHub broker's listener the doorway handed in, adopted, if it handed one in; taken once.
+pub fn gh_broker_listener() -> Option<std::net::TcpListener> {
+    let fd = GH_BROKER_HANDED.lock().ok()?.take()?;
+    // SAFETY: the descriptor came in across `exec` from the doorway, which named it in
+    // `GH_BROKER_FD`; nothing in skein opened, duplicated or closed it, and the `take` above means
+    // nothing adopts it twice.
+    match unsafe { adopt(fd) } {
+        Ok(listener) => Some(listener),
+        Err(why) => {
+            eprintln!("skein-server: the GitHub broker's listener: {why}");
+            None
+        }
+    }
+}
+
 /// When set, a missing descriptor is a startup failure rather than a reason to bind.
 ///
 /// Two modes want opposite answers and the difference must be *said* rather than defaulted.
@@ -153,6 +193,12 @@ pub fn keep_from_children() {
         // An error is `EBADF`: nothing was passed at that number, and `adopt` says so in words.
         let _ = close_on_exec(fd);
     }
+    // The broker's listener, for the same reason: a child holding it would keep the port every box
+    // goes through bound by a process that never accepts.
+    let broker = std::env::var(GH_BROKER_FD).ok();
+    if let Some(fd) = gh_broker_descriptor(broker.as_deref(), pid.as_deref(), std::process::id()) {
+        let _ = close_on_exec(fd);
+    }
 }
 
 /// Adopt `fd` as the listening socket, or say why it cannot be one.
@@ -215,11 +261,19 @@ pub unsafe fn adopt(fd: RawFd) -> Result<std::net::TcpListener, String> {
 ///
 /// Cleared whatever they said, a refusal included: the refusal is carried in the returned value,
 /// which `main` acts on where it serves the port, and the variables have nothing more to tell anyone.
+///
+/// The broker's [`GH_BROKER_FD`] is read and cleared here too, and kept for
+/// [`gh_broker_listener`].
 pub fn from_environment() -> Result<Option<RawFd>, String> {
     let fds = std::env::var("LISTEN_FDS").ok();
     let pid = std::env::var("LISTEN_PID").ok();
+    let broker = std::env::var(GH_BROKER_FD).ok();
     std::env::remove_var("LISTEN_FDS");
     std::env::remove_var("LISTEN_PID");
+    std::env::remove_var(GH_BROKER_FD);
+    if let Ok(mut handed) = GH_BROKER_HANDED.lock() {
+        *handed = gh_broker_descriptor(broker.as_deref(), pid.as_deref(), std::process::id());
+    }
     descriptor(fds.as_deref(), pid.as_deref(), std::process::id())
 }
 
@@ -283,6 +337,22 @@ mod tests {
             )),
             "{said}"
         );
+    }
+
+    /// **The broker's listener is taken only as the doorway hands it: at 4, for this process.**
+    /// Fails if a parent's variables, another number, or no `LISTEN_PID` are read as a handover,
+    /// which would adopt whatever this process happens to hold at that number.
+    #[test]
+    fn the_brokers_listener_is_taken_only_as_the_doorway_hands_it() {
+        assert_eq!(
+            gh_broker_descriptor(Some("4"), Some("42"), 42),
+            Some(GH_BROKER_AT)
+        );
+        assert_eq!(gh_broker_descriptor(Some("4"), Some("41"), 42), None);
+        assert_eq!(gh_broker_descriptor(Some("4"), None, 42), None);
+        assert_eq!(gh_broker_descriptor(Some("3"), Some("42"), 42), None);
+        assert_eq!(gh_broker_descriptor(Some("four"), Some("42"), 42), None);
+        assert_eq!(gh_broker_descriptor(None, Some("42"), 42), None);
     }
 
     #[test]

@@ -1,8 +1,9 @@
 # The image is read-only; these are the volumes that outlive a boot. The launcher attaches each one
-# as a disk of its own, blank the first time, and skein-volumes.service makes the ext4 file system
-# with the label named here (`-E root_owner=1000:1000` for the two that belong to `agent`) before
-# these lines mount it; README.md says why these four. The fifth, `skein-root`, holds the root's
-# own writable layer: the initrd formats it when blank and mounts it (skein-root.service), before
+# as a disk of its own, blank the first time, and skein-volumes.service makes the file system with
+# /usr/lib/skein/skein-mkfs, which holds every volume's mkfs options, before these lines mount it;
+# README.md says why these four. /boxes is mounted with `prjquota` because skein reads each box's
+# use from its project quota there (src/fleet/quota.rs). The fifth, `skein-root`, holds the root's
+# own writable layer: the initrd makes it when blank and mounts it (skein-root.service), before
 # this file is read.
 #
 # `x-systemd.before=local-fs.target`: `nofail` alone drops that ordering, and then
@@ -15,7 +16,7 @@
 #
 # The host's share is not here but in /etc/systemd/system/mnt-host-.skein.mount, because it
 # exists only in the VM and a unit can say so.
-LABEL=skein-boxes   /boxes             ext4  defaults,nofail,x-systemd.device-timeout=10s,x-systemd.before=local-fs.target  0 2
+LABEL=skein-boxes   /boxes             ext4  defaults,prjquota,nofail,x-systemd.device-timeout=10s,x-systemd.before=local-fs.target  0 2
 LABEL=skein-docker  /var/lib/docker    ext4  defaults,nofail,x-systemd.device-timeout=10s,x-systemd.before=local-fs.target  0 2
 LABEL=skein-apt     /var/cache/apt     ext4  defaults,nofail,x-systemd.device-timeout=10s,x-systemd.before=local-fs.target  0 2
 LABEL=skein-local   /home/agent/.local ext4  defaults,nofail,x-systemd.device-timeout=10s,x-systemd.before=local-fs.target  0 2

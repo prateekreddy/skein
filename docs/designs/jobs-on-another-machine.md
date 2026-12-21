@@ -216,7 +216,7 @@ connection leaves it by finishing its handshake with a certificate a peer paired
    are never sent.
 4. **Unpack.** mini-01 unpacks into the checkout of a **visiting box**, one per sending box, kept
    between jobs so its build output stays warm. The bundle's extractor already trusts nothing it
-   reads (`src/volume/bundle.rs:1`): nothing is created through a link (`src/volume/bundle.rs:774`)
+   reads (`src/volume/bundle.rs:1`): nothing is created through a link (`src/volume/bundle.rs:785`)
    and no set-uid bit is restored (`src/volume/bundle.rs:39`).
 5. **Run.** mini-01 starts `skein-job run -- <argv>` in a new window of the visiting box's own
    session, so the wrapper is a child of the box's tmux server and inside the box's cgroup **[U]**:

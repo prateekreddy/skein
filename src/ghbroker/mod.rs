@@ -21,9 +21,17 @@
 //! anything outside it, and `private/`, where the real tokens are, is under the cover.
 //!
 //! **Off unless the fleet asks for it**: skein-server starts the broker only when
-//! `SKEIN_GH_BROKER=1` ([`wanted`]), and both `refresh_tokens` and the launcher place
-//! placeholders only while a broker answers ([`live`]). Without one, a box gets its tokens as it
-//! did before, so an sbx fleet on v0.2.0 is untouched.
+//! `SKEIN_GH_BROKER=1` ([`wanted`]). Once one has started, `refresh_tokens` and the launcher place
+//! placeholders for as long as its listen file stands ([`configured`]), whether or not it answers
+//! at that moment: a broker that is down fails a box's GitHub requests, and is a doctor line
+//! ([`answers`]), rather than being the moment real tokens go back into every box. The file goes
+//! only when a server starts without `SKEIN_GH_BROKER=1`, so an sbx fleet on v0.2.0 is untouched.
+//!
+//! **Its port outlives the server** (SKEIN-2002's second slice). In the fleet, the doorway
+//! (`src/server-doorway.py`) opens the broker's listener beside the cockpit's, before any box
+//! exists, and hands both to every skein-server it starts (`doorway::gh_broker_listener`). A server
+//! that crashes or is updated leaves the listener open: a box's connection waits in its queue
+//! until the next server accepts it, and the port every box was started with stays the broker's.
 
 pub mod book;
 pub mod ca;
@@ -57,26 +65,66 @@ pub struct Listening {
     pub pid: u32,
 }
 
-/// The broker that answers for `home` now, if one does: its listen file names a port, and a
-/// connection to that port on loopback is accepted.
-pub fn live(home: &Path) -> Option<Listening> {
+/// The broker a server started for `home`, as its listen file says, whether or not it answers
+/// now. What decides that boxes are given placeholders ([`crate::gitgate`]) and sent through it
+/// (`fleet::BoxSpec::gh_broker`).
+pub fn configured(home: &Path) -> Option<Listening> {
     let text = std::fs::read_to_string(listen_path(home)).ok()?;
     let mut words = text.split_whitespace();
     let port: u16 = words.next()?.parse().ok()?;
     let pid: u32 = words.next()?.parse().ok()?;
-    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
-    std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(500)).ok()?;
     Some(Listening { port, pid })
 }
 
-/// Start a broker for `config` on a loopback port of its own, record it in the listen file, and
-/// serve on the current runtime. Answers the address it listens on.
-pub async fn start(config: proxy::Config) -> Result<std::net::SocketAddr, String> {
+/// Whether the broker at `at` answers: a request sent to it gets an HTTP status line back within
+/// `patience`. Not a connection alone, since the doorway holds the listener while no server is
+/// accepting on it, and a connect then succeeds with nobody behind it.
+pub fn answers(at: Listening, patience: std::time::Duration) -> bool {
+    use std::io::{Read, Write};
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], at.port));
+    let Ok(mut stream) = std::net::TcpStream::connect_timeout(&addr, patience) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(patience));
+    let _ = stream.set_write_timeout(Some(patience));
+    if stream
+        .write_all(b"OPTIONS * HTTP/1.1\r\nHost: skein-health\r\n\r\n")
+        .is_err()
+    {
+        return false;
+    }
+    let mut head = [0u8; 12];
+    let mut got = 0;
+    while got < head.len() {
+        match stream.read(&mut head[got..]) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => got += n,
+        }
+    }
+    got >= 9 && head.starts_with(b"HTTP/1.")
+}
+
+/// Start a broker for `config`, record it in the listen file, and serve on the current runtime.
+/// On `listener` when the doorway handed one in, so the port is the one every box already holds;
+/// else on a loopback port of its own (a server not started by the doorway). Answers the address.
+pub async fn start(
+    config: proxy::Config,
+    listener: Option<std::net::TcpListener>,
+) -> Result<std::net::SocketAddr, String> {
     let home = config.home.clone();
     let broker = Arc::new(proxy::Broker::new(config)?);
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-        .await
-        .map_err(|e| format!("the GitHub broker could not listen: {e}"))?;
+    let listener = match listener {
+        Some(handed) => {
+            handed
+                .set_nonblocking(true)
+                .map_err(|e| format!("the GitHub broker's listener: {e}"))?;
+            tokio::net::TcpListener::from_std(handed)
+                .map_err(|e| format!("the GitHub broker's listener: {e}"))?
+        }
+        None => tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .map_err(|e| format!("the GitHub broker could not listen: {e}"))?,
+    };
     let addr = listener.local_addr().map_err(|e| e.to_string())?;
     let dir = book::dir(&home);
     crate::secret::make_dir(&dir)?;

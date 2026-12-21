@@ -11,7 +11,7 @@ useradd --uid 1000 --user-group --create-home --shell /bin/bash --groups sudo,do
 install -d -o agent -g agent -m 0755 /boxes /home/agent/.local
 install -d -m 0755 /mnt/host/.skein
 
-chmod 0440 /etc/sudoers.d/agent
+chmod 0440 /etc/sudoers.d/agent /etc/sudoers.d/skein-quota
 
 # Every package the image itself installs, for /usr/lib/skein/record-packages: what a fleet
 # installed is what is installed beyond this list.

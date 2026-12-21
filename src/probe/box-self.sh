@@ -21,8 +21,7 @@
 #      nothing else: a variable would follow every process a box starts, including a test suite run
 #      inside it, whose fixtures would then report into the box's live store;
 #   2. the script's own store, when it is the store's copy: this file at `<store>/skein/bin/`;
-#   3. the `.claude/skein` link the kit makes (its target's parent), or a `.claude` that is itself a
-#      link to the store (a box from before SKEIN-1053, until its kit converts it).
+#   3. the `.claude/skein` link the kit makes (its target's parent).
 #
 # **Never the checkout's own `.claude`.** In a repo that tracks `.claude/`, that is a directory of
 # the repo's files, and treating it as the store is SKEIN-1174: a boot report, `$HOME/shared`, the
@@ -39,8 +38,6 @@ skein_box_store() {
   if [ -n "$gitdir" ] && [ -r "$gitdir/skein-store" ]; then
     cand="$(sed -n '1p' "$gitdir/skein-store" 2>/dev/null)"
     if _skein_is_store "$cand" "$real_root"; then printf '%s\n' "$cand"; return 0; fi
-    cand="$(_skein_moved_store "$cand")" \
-      && _skein_is_store "$cand" "$real_root" && { printf '%s\n' "$cand"; return 0; }
   fi
   # 2. The store's own copy of this file. Physical, so a copy reached through the checkout's
   # `.claude/skein` link still names the store and not the checkout.
@@ -52,41 +49,12 @@ skein_box_store() {
   fi
   # 3. The link the kit made. As the link spells it, not resolved, so every caller names the store
   # by the same path the kit linked (`shared-home.sh` compares its link against that spelling).
-  [ -n "$root" ] || return 1
-  if [ -L "$root/.claude/skein" ]; then
-    cand="$(readlink "$root/.claude/skein")"
-    case "$cand" in /*) ;; *) cand="$root/.claude/$cand" ;; esac
-    cand="$(dirname "$cand")"
-  elif [ -L "$root/.claude" ]; then
-    cand="$(readlink -f "$root/.claude")"
-  else
-    return 1
-  fi
+  [ -n "$root" ] && [ -L "$root/.claude/skein" ] || return 1
+  cand="$(readlink "$root/.claude/skein")"
+  case "$cand" in /*) ;; *) cand="$root/.claude/$cand" ;; esac
+  cand="$(dirname "$cand")"
   if _skein_is_store "$cand" "$real_root"; then printf '%s\n' "$cand"; return 0; fi
-  cand="$(_skein_moved_store "$cand")" \
-    && _skein_is_store "$cand" "$real_root" && { printf '%s\n' "$cand"; return 0; }
   return 1
-}
-
-# Where a store recorded at its old name is now (SKEIN-1330, docs/decisions/store-is-not-dot-claude.md).
-# The host moves a managed store from `<…>/repos/<id>/store/.claude` to `<…>/store/data` while boxes
-# are running. A covered box does not notice: its store is a bind, which follows the directory and
-# not its name. A box that sees the volume itself (the workshop, a privileged box) finds the old
-# name gone, and the record and the `.claude/skein` link still naming it until its next start. So a
-# store named `.claude` of the managed shape that is not there answers its new name, which the
-# caller still checks is a store. A store the person put at any other `<dir>/.claude` with
-# The old `skein add --store` moves the same way, to `<dir>/data` (SKEIN-1345), and the host takes that one
-# for the store only when it is one, which is the caller's check here too. Prints nothing and
-# returns 1 for anything else.
-_skein_moved_store() {
-  case "${1:-}" in
-    */./* | */../* | *//*) return 1 ;;
-    /*/.claude)
-      [ -e "$1" ] || [ -L "$1" ] && return 1
-      printf '%s/data\n' "${1%/.claude}"
-      ;;
-    *) return 1 ;;
-  esac
 }
 
 # A store is a directory holding skein's own `skein/` directory, and not the checkout or anything
@@ -104,12 +72,11 @@ _skein_is_store() {
 # Where this repo's shared working files are, given its store: what `$HOME/shared` links to.
 #
 # For a store skein manages, `<…>/repos/<id>/store/data`, it is `<…>/repos/<id>/store/shared-home`:
-# BESIDE the store, not inside it. The same for `store/.claude`, the store's name until SKEIN-1330,
-# which a box started before the move still has bound. Claude Code guards every path under a
-# `.claude` directory as its own configuration and judges the resolved path, so while the files lived
-# in `store/.claude/shared-home` every write to `~/shared` asked for permission (SKEIN-1324,
-# docs/decisions/shared-home-outside-claude.md). The host moves an old one across
-# (`kit::ensure_store`), and the launcher binds the sibling back into a covered box beside the store.
+# BESIDE the store, not inside it. Claude Code guards every path under a `.claude` directory as its
+# own configuration and judges the resolved path, so while the files lived in
+# `store/.claude/shared-home` every write to `~/shared` asked for permission (SKEIN-1324,
+# docs/decisions/shared-home-outside-claude.md). The launcher binds the sibling back into a covered
+# box beside the store.
 #
 # Any other store keeps `<store>/shared-home`. A store put elsewhere with the old `skein add --store` is
 # mounted into the fleet on its own, so nothing beside it is reachable from a box, and its parent is
@@ -119,7 +86,7 @@ skein_shared_home() {
   while [ "${store%/}" != "$store" ]; do store="${store%/}"; done
   case "$store" in
     */./* | */../* | *//*) ;;
-    /*/repos/*/store/data | /*/repos/*/store/.claude)
+    /*/repos/*/store/data)
       rest="${store%/store/*}"
       id="${rest##*/}"
       if [ "${rest%/*}" != "$rest" ] && [ "$(basename "${rest%/*}")" = repos ] \

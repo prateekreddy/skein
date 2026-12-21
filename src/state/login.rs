@@ -9,7 +9,7 @@
 //! `skein login` runs) went on being reported as having "no Claude login", and a box whose login
 //! died after its start was never reported at all. [`derive`] reads what is in the home now.
 //!
-//! The observing is `health::box_login`, which reads the box's files without following a link
+//! The observing is `fleet::box_login`, which reads the box's files without following a link
 //! below its home.
 
 /// What the box's `~/.claude/.credentials.json` holds, judged as `fleet::login_state` judges a

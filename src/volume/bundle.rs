@@ -88,6 +88,17 @@ pub(super) struct Manifest {
     /// skein's receive refuses such a file and a repo's import refuses one without it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repo: Option<RepoNote>,
+    /// The sbx sandbox the sending fleet ran in, by the name sbx gave it (`$SANDBOX_NAME`), so the
+    /// fleet a move lands on can offer the removal of the right one once it has taken over. `None`
+    /// from a fleet not in sbx.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_sandbox: Option<String>,
+    /// The sending skein's home, resolved: the path every path its volume records was written
+    /// under. A restore records it as where its volume was written (`written-at`), so the fleet
+    /// that takes it over points those paths where it sees the volume (`volume::settle_here`,
+    /// SKEIN-2003). Empty from a bundle that predates it.
+    #[serde(default)]
+    pub source_home: String,
 }
 
 /// What a one-repo bundle says about the repo it holds, beyond its units.

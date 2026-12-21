@@ -182,11 +182,15 @@ reaches = {}
 # own upstream proxy when it has one). It is a reach on a box's behalf, so it is a new row rather
 # than a use of `github`, which reaches GitHub on the fleet's. `live` connects to its own listener
 # to learn whether one answers.
-reaches = { doorway = 1, fleet = 5, ghbroker = 8, github = 1, health = 2, machine = 3, repos = 1, tracking = 3, "warden/serve" = 2, warden_client = 3 }
+# **`health` is 3 from 2** (SKEIN-1998): `answers`, one `connect_timeout` sending nothing, which an
+# Incus fleet's `skein doctor` points at the host's end of `incusbr0` (its DNS port) and at
+# github.com, to say whether the host's bridge accept rules are missing. Only an accepted
+# connection is an answer; it reads no reply and carries no credential.
+reaches = { doorway = 1, fleet = 5, ghbroker = 8, github = 1, health = 3, machine = 3, repos = 1, tracking = 3, "warden/serve" = 2, warden_client = 3 }
 
 [sbx]
-# The warden's one is the read-only listing, `warden/sightings` (`sbx ls --json`), which decides
-# nothing. `warden/doer` spelled `sbx create` and `sbx rm -f` until SKEIN-1515 deleted them: the
+# The warden's one is the read-only listing, `warden/sightings` (`sbx ls --json`, beside
+# `incus list --format json` on a host that has both), which decides nothing. `warden/doer` spelled `sbx create` and `sbx rm -f` until SKEIN-1515 deleted them: the
 # warden runs no `sbx` that changes anything.
 #
 # The three skein units were invisible until the pattern was corrected: skein does not spawn `sbx`
@@ -235,6 +239,15 @@ reaches = { doorway = 1, fleet = 5, ghbroker = 8, github = 1, health = 2, machin
 # those scripts is a line handed to a person to type on the host: `bootstrap.sh`'s `say` lines and
 # the `cat >&2` heredoc that closes the install. The scripts run inside the sandbox, which has no
 # `sbx` to run.
+reaches = { "warden/sightings" = 1 }
+
+[incus]
+# Not a Source, for `[sbx]`'s reason: `incus` is how the host reaches the fleet on a Linux machine
+# with no hypervisor, where the fleet is an Incus system container (README, "Linux without
+# virtualisation"). The warden's one is the read-only listing, `warden/sightings`
+# (`incus list --format json`), asked beside `sbx ls --json` on a host that has both. It decides
+# nothing, and the warden runs no `incus` that changes anything. skein never spawns it: in the
+# fleet there is no `incus`, and a mount it needs added is a line doctor gives the person.
 reaches = { "warden/sightings" = 1 }
 
 [ssh]

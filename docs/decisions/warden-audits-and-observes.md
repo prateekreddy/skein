@@ -27,7 +27,7 @@ tested less than the line the person runs.
 **Rules out.**
 
 - A warden endpoint that creates, destroys, resizes or publishes. `/v1/create`, `/v1/destroy`,
-  `/v1/publish` and `/v1/unpublish` answer 404 (`warden/src/serve.rs:157`).
+  `/v1/publish` and `/v1/unpublish` answer 404 (`warden/src/serve.rs:158`).
 - Taking a reply as proof that something happened. An act is done when skein sees it done. A
   tunnel the warden says it ended is ended only when nothing holds its port
   (`src/machine/tunnel.rs:380`).

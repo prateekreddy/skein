@@ -61,9 +61,9 @@ incus launch skein-fleet <name> -c security.nesting=true
   own links alone.
 - **Packages:** `docker.io` and `docker-cli`; `bubblewrap` (0.12.0 at this snapshot; the
   launcher's `~/.local` overlay needs 0.10 or newer); `tmux`, `git`, `curl`, `jq`, `python3`,
-  `build-essential`; `sudo`, `apparmor`, and the small tools around them; WebKit's system
-  libraries (below). The full list is `Packages=` in `mkosi.conf`, and the resolved set is the
-  manifest.
+  `build-essential`; `quota`, for the `setquota` that limits each box's project on `/boxes`;
+  `sudo`, `apparmor`, and the small tools around them; WebKit's system libraries (below). The full
+  list is `Packages=` in `mkosi.conf`, and the resolved set is the manifest.
 - **AppArmor profile for bwrap** (`mkosi.extra/etc/apparmor.d/bwrap`): grants `userns` to
   `/usr/bin/bwrap` and nothing else. On a host with Ubuntu's
   `kernel.apparmor_restrict_unprivileged_userns=1`, a container's bwrap cannot make a box without
@@ -71,6 +71,9 @@ incus launch skein-fleet <name> -c security.nesting=true
   restriction, so in the VM it changes nothing.
 - **User:** `agent`, uid 1000, in `sudo` and `docker`, with passwordless sudo
   (`mkosi.extra/etc/sudoers.d/agent`). bootstrap.sh runs every escalation as `sudo -n`.
+  `mkosi.extra/etc/sudoers.d/skein-quota` grants `agent` `setquota -P … /boxes` alone, the one
+  thing skein-server needs root for on `/boxes`; while the ALL rule stands it adds nothing, and it
+  is the rule that stays when that one is narrowed.
 - **Layout bootstrap.sh expects:** `/boxes` exists and belongs to `agent` (it is the fleet root,
   and bootstrap.sh builds under `/boxes/.skein`); `/usr/local/bin` is root's, for the `skein` link
   bootstrap.sh makes with `sudo -n`; and the host's skein state is mounted at a path ending in
@@ -199,10 +202,21 @@ a volume on which blkid finds nothing and whose first MiB is all zeros.
 | `skein-apt` | `/var/cache/apt` | Downloaded packages and, through `apt.conf.d/50skein-state`, the package lists. |
 | `skein-local` | `/home/agent/.local` | The agent's own installs, which sbx lost at every restart. |
 
-`skein-boxes` and `skein-local` belong to `agent` (`mkfs.ext4 -E root_owner=1000:1000`). Each is
-optional: a missing `skein-root` makes the upper layer a tmpfs, and a missing one of the other four
-(`nofail`) leaves its directory on the root's layer, so the fleet still boots. With the lists and
-the `.deb` files on `skein-apt`, a re-apply downloads nothing it has fetched before.
+Every volume is made by `/usr/lib/skein/skein-mkfs <label> <device>`
+(`mkosi.extra/usr/lib/skein/skein-mkfs`), the one place each volume's mkfs options are written;
+whatever creates a volume runs it rather than a mkfs of its own: `skein-volumes` in the guest, and
+`root-overlay` in the initrd, which runs the root image's copy from `/sysroot`. `skein-boxes` and `skein-local`
+belong to `agent` (`-E root_owner=1000:1000`). `skein-boxes` has ext4 project quotas
+(`-m 0 -O quota,project -E quotatype=prjquota`) and is mounted with `prjquota`: skein puts each box
+in a project of its own and reads the box's use from it (`src/fleet/quota.rs`,
+`docs/decisions/a-box-has-a-disk-of-its-own.md`). Their quota format is `quota_v2`, a module in
+Debian's cloud kernel (`CONFIG_QFMT_V2=m`), which the kernel asks for at the mount and
+`mkosi.extra/etc/modules-load.d/skein-quota.conf` loads at boot as well. `image.yml` makes a
+volume with the built root's own `skein-mkfs`, mounts it with its `/etc/fstab` options, and runs
+`tests/disk_quota.rs` on it. Each is optional: a missing `skein-root` makes the root's upper layer a tmpfs, and a missing one of
+the other four (`nofail`) leaves its directory on the root's layer, so the fleet still boots. With
+the lists and the `.deb` files on `skein-apt`, a re-apply downloads nothing it has fetched before. In an Incus container systemd ignores these device
+lines, and the same four are Incus volumes attached at the same paths.
 
 In an Incus container there is no initrd and no `skein.image=`: Incus keeps the container's own root
 across restarts, systemd ignores the device lines, and the four `fstab` volumes are Incus volumes

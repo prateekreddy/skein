@@ -47,7 +47,7 @@ import { chromium } from "playwright";
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
-import { fixtureRoot, freshFixture, openDoor } from "./lift.mjs";
+import { boxlikeNamespace, fixtureRoot, freshFixture, openDoor } from "./lift.mjs";
 import { erring, ledger } from "./harness/browser.mjs";
 import { startServer } from "./harness/server.mjs";
 import { stopThenRemove } from "./harness/teardown.mjs";
@@ -70,7 +70,15 @@ fs.writeFileSync(path.join(home, "repos.json"), JSON.stringify(["alpha"].map(id 
   agent: "claude", check: "", plane_project: "", sync_connection: "", review_queue: false,
 }))));
 const listeners = [];
-fs.writeFileSync(path.join(home, "places", `${BOX}.json`), JSON.stringify({ sandbox: FLEET, ns_pid: 0, home: "", tree: "" }));
+// Stamped, with a real namespace behind it, so the box is one skein can prove is its own (SKEIN-2006).
+// Unstamped, every crossing the server makes into it on its own (the tool caches' prune, the probes)
+// was refused at the crossing's guard as "placed before skein checked anchors", which is not what
+// this suite is about, and its Agent tab was a box whose address cannot be proved.
+const anchor = await boxlikeNamespace(root);
+fs.writeFileSync(path.join(home, "places", `${BOX}.json`), JSON.stringify({
+  sandbox: FLEET, ns_pid: anchor.ns_pid, home: "", tree: "",
+  generation: anchor.generation, ns_start: anchor.ns_start,
+}));
 fs.mkdirSync(path.join(fleet, BOX), { recursive: true });
 {
   const srv = net.createServer(c => c.destroy());
@@ -887,6 +895,13 @@ if (process.env.SKEIN_NEXT_SHOT) {
   await page.screenshot({ path: process.env.SKEIN_NEXT_SHOT });
   console.log(`screenshot: ${process.env.SKEIN_NEXT_SHOT}`);
 }
+
+// What would make this fail: the fixture's record unstamped again, so the crossings the server makes
+// into the box by itself are refused at the guard; the prune of its tool caches is one, at start.
+await check("the server never refused the box's address as one it cannot prove", () => {
+  const refused = log().split("\n").filter(l => l.includes("placed before skein checked anchors"));
+  if (refused.length) throw new Error(refused.slice(0, 3).join(" | "));
+});
 
 const failed = report({ log });
 if (failed.length) {

@@ -18,7 +18,7 @@
 # files are checked unchanged at the end. What this does not run is the initrd itself: that needs a
 # hypervisor (README.md, "Not yet here"); it checks the initrd carries the unit and the script.
 #
-# Needs root through sudo, systemd-nspawn, zstd, cpio, mkfs.ext4 and network (apt reaches Debian).
+# Needs root through sudo, systemd-nspawn, zstd, cpio, mkfs.ext4 (run through the image's own skein-mkfs) and network (apt reaches Debian).
 set -eu
 
 out=$(cd "$1" && pwd)
@@ -57,7 +57,7 @@ zstd -dc "$out/skein-fleet.tar.zst" | sudo tar -x -C "$work/a" --numeric-owner -
 before=$(sudo find "$work/a" -xdev -printf '%p %s %m %T@\n' | LC_ALL=C sort | sha256sum)
 
 truncate -s 2G "$work/vol.img"
-mkfs.ext4 -q -L skein-root "$work/vol.img"
+sh "$work/a/usr/lib/skein/skein-mkfs" skein-root "$work/vol.img"
 sudo mount -o loop "$work/vol.img" "$work/vol"
 
 # Image B: image A's tree with a file of its own on top, read-only, as a new image would be.

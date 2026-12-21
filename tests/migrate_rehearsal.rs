@@ -1320,9 +1320,13 @@ mod linux {
         rig.must(NEW, &Rig::receive_args(&bundle, &into));
         rig.assert_restored(&into);
         let home = into.join("home");
+        // Where the restore says its volume was written: the source's path, which the claim
+        // points at this one (`volume::settle_here`), so each rerun starts from it again.
+        let written_at = fs::read(home.join("written-at")).unwrap();
         let args = ["fleet-owner", "claim", RESTORED_FLEET];
         let crossing = |at: Option<u64>| rig.traced("restored", &args, at);
         let reset = || {
+            fs::write(home.join("written-at"), &written_at).unwrap();
             fs::remove_dir_all(home.join("fleet-owner.d")).unwrap();
             fs::remove_file(home.join("fleet-owner")).unwrap();
             for entry in fs::read_dir(&home).unwrap() {
