@@ -230,7 +230,8 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
     // the agent's launch, its last words and its task, each into the box's own directory, which
     // only that box can write. A no-op once no store holds one.
     match tokio::task::spawn_blocking(|| {
-        // A box with a placement record keeps its report directory, even an empty one.
+        // Only a box with a placement record has its reports carried: a reports directory is
+        // what says a box is one.
         skein::probes::carry_old_reports(|name| {
             std::fs::symlink_metadata(skein::state::places::record(
                 &skein::config::skein_home(),
