@@ -1,8 +1,9 @@
 //! The macOS jail: the VMM runs under `vmmjail/macos/vmm.sb`, a deny-default Seatbelt profile that
 //! allows only the image, the share, the socket directory and what dyld loads it with.
 //!
-//! **Untested here.** It was written on Linux and is checked in the Mac trial (own-the-vm.md §10).
-//! It applies the profile through `sandbox-exec`, which is deprecated but still shipped; the host
+//! `tests/seatbelt.rs` checks it with a stand-in on a hosted macOS runner; libkrun under it is not
+//! tested, since those runners have no nested virtualisation, and is the Mac trial's to check
+//! (own-the-vm.md §10). It applies the profile through `sandbox-exec`, which is deprecated but still shipped; the host
 //! program will call `sandbox_init` with the same profile before it boots the guest, once it
 //! exists. Namespaces, Landlock, seccomp and cgroups have no macOS counterpart; Hypervisor.framework
 //! is reached through the binary's `com.apple.security.hypervisor` entitlement.

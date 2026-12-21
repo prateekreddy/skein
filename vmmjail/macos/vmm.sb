@@ -1,8 +1,10 @@
 ;; Seatbelt profile for skein's VMM on macOS: deny everything, then allow only what libkrun needs
 ;; to boot a guest from the image, serve the one share, and answer on the socket directory.
 ;;
-;; UNTESTED: written on Linux and to be checked in the Mac trial (own-the-vm.md §10). Applied by
-;; vmmjail/src/macos.rs through `sandbox-exec -f`, with these parameters:
+;; Checked with a stand-in by vmmjail/tests/seatbelt.rs on a hosted macOS runner. libkrun under it
+;; is NOT tested: those runners have no nested virtualisation, so Hypervisor.framework and the VMM's
+;; real needs are the Mac trial's to check (own-the-vm.md §10). Applied by vmmjail/src/macos.rs
+;; through `sandbox-exec -p`, with these parameters:
 ;;   IMAGE    the image directory: the VMM, its libraries, the guest kernel and disks (read-only)
 ;;   SHARE    the one shared folder (read-write)
 ;;   SOCKETS  the control socket directory, mode 0700 (read-write, unix sockets)

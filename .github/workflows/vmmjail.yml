@@ -21,7 +21,7 @@ name: vmmjail
 # load a profile and a hypervisor. It runs when the jail, the lockfile or this file changes.
 on:
   push:
-    branches: ["**", "!try/**", "try/vmmjail-*"]
+    branches: ["**", "!try/**"]
     paths: ["vmmjail/**", "Cargo.lock", ".github/workflows/vmmjail.yml"]
   pull_request:
     paths: ["vmmjail/**", "Cargo.lock", ".github/workflows/vmmjail.yml"]
