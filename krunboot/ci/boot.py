@@ -17,7 +17,7 @@ guest.sh doing the guest's half through files on the share:
   - runs vmmjail's shared-folder escape suite in the guest with the network on, and checks from
     here that nothing outside the share was read or written;
   - installs a package, stops the VM through the control socket and checks it powers off cleanly;
-  - boots the same state a second time (not with `--quick`) and checks the package, and a file
+  - boots the same state a second time and checks the package, and a file
     written to /etc, are still there: the root's writable layer is on the skein-root volume.
 
 Writes every result to WORK/results.md (and to $GITHUB_STEP_SUMMARY), the numbers to
@@ -237,7 +237,7 @@ def main():
         wrapper = os.path.join(work, "traced-jail")
         with open(wrapper, "w") as f:
             f.write(
-                "#!/bin/sh\nexec strace -f -qq -o %s systemd-run --user --scope --quiet "
+                "#!/bin/sh\nexec strace -f -qq -A -o %s systemd-run --user --scope --quiet "
                 "--collect -p Delegate=yes -- %s \"$@\"\n" % (a.trace, a.jail)
             )
         os.chmod(wrapper, 0o755)
@@ -254,14 +254,14 @@ def main():
         record(False, "the run finished", str(e))
     finally:
         end(vm, sockets)
-    if not a.quick:
-        vm = start(a, jail, state, share, sockets, canary_outside, work, "console-2.log", 2, ci)
-        try:
-            second_boot(vm, share, sockets, m)
-        except Exception as e:  # noqa: BLE001
-            record(False, "the second boot finished", str(e))
-        finally:
-            end(vm, sockets)
+    # The same state again: what boot 1 wrote to / must still be there.
+    vm = start(a, jail, state, share, sockets, canary_outside, work, "console-2.log", 2, ci)
+    try:
+        second_boot(vm, share, sockets, m)
+    except Exception as e:  # noqa: BLE001
+        record(False, "the second boot finished", str(e))
+    finally:
+        end(vm, sockets)
     sampler.stop = True
     srv.shutdown()
 
@@ -274,6 +274,7 @@ def start(a, jail, state, share, sockets, canary_outside, work, log, phase, ci):
     """`skein-krun up` on the same state each time; PHASE tells guest.sh which boot this is."""
     with open(os.path.join(ci, "params"), "a") as f:
         f.write("PHASE=%d\n" % phase)
+    shutil.copy(os.path.join(HERE, "guest.sh"), ci)
     for name in ("guest-done", "guest-ready-2"):
         try:
             os.unlink(os.path.join(ci, "flags", name))
@@ -446,8 +447,7 @@ def after_checks(work, before, sockets, host_canary, share, quick):
     record_file(os.path.join(out, "net.txt"), "network")
     record_file(os.path.join(out, "guest-verify.txt"), "guest verifies")
     record_file(os.path.join(out, "persist.txt"), "boot 1")
-    if not quick:
-        record_file(os.path.join(out, "persist-2.txt"), "boot 2")
+    record_file(os.path.join(out, "persist-2.txt"), "boot 2")
     esc = lines(os.path.join(out, "escape.txt"))
     passes = [l for l in esc if l.startswith("PASS ")]
     record("ALL PASS" in esc and len(passes) >= 25, "the escape suite passed in the guest with the network on",

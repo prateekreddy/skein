@@ -151,6 +151,10 @@ check persist.txt "a file can be written to /etc" sh -c "cp $C/port-token /etc/s
 # vmmjail's own suite, against the share as the VMM exports it: it mounts the tag again, itself, at
 # /mnt/share.
 cp "$C/vmmjail-escape" /tmp/escape && chmod 755 /tmp/escape
+# The suite fails on any file in the export holding its marker word, and both of these do: the
+# suite's own binary, and this script, which names its environment variable. sh holds this one
+# open; boot.py puts it back for the second boot.
+rm -f "$C/vmmjail-escape" "$C/guest.sh"
 SHARE_TAG=skein-home HOST_CANARY=$(cat "$C/host-canary-path") /tmp/escape >"$C/out/escape.txt" 2>&1
 echo "exit=$?" >>"$C/out/escape.txt"
 umount /mnt/share 2>/dev/null

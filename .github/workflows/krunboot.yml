@@ -137,26 +137,30 @@ jobs:
           ls -l /dev/kvm
       # passt on its own first, so a passt that cannot start here says why before the boot does. Its
       # socket under the home: Ubuntu's AppArmor profile for passt refuses /run/user/<uid>.
-      - name: passt starts
+      # passt on its own first, so a passt that cannot serve a guest here says why before the
+      # boot does: it is started as `up` starts it, and passt-probe.py speaks to it as the VMM would.
+      # Its socket under the home: Ubuntu's AppArmor profile for passt refuses /run/user/<uid>.
+      - name: passt answers a guest
+        continue-on-error: true
         run: |
           passt --version | head -n 1
           passt --foreground --one-off --debug --socket "$RUNNER_TEMP/probe.sock" --no-map-gw \
             --udp-ports none --tcp-ports 127.0.0.1/7979 > "$RUNNER_TEMP/passt-probe.log" 2>&1 &
-          sleep 3
-          cat "$RUNNER_TEMP/passt-probe.log"
-          test -S "$RUNNER_TEMP/probe.sock"
-          kill %1
+          for _ in $(seq 50); do test -S "$RUNNER_TEMP/probe.sock" && break; sleep 0.1; done
+          ok=0; python3 krunboot/ci/passt-probe.py "$RUNNER_TEMP/probe.sock" || ok=$?
+          ss -xlp | grep probe.sock || true
+          ps -o pid,stat,wchan:24,comm -C passt.avx2 -C passt || true
+          sleep 1; cat "$RUNNER_TEMP/passt-probe.log"
+          sudo journalctl -b --no-pager -t passt -t passt.avx2 | tail -n 15
+          sudo journalctl -b -k --no-pager | grep DENIED | tail -n 15 || true
+          kill %1 2>/dev/null || true
+          exit "$ok"
       # The seccomp list, derived again from what skein-krun's libkrun calls with a network,
       # disks and vsock: a quick run of the same test under `--seccomp log`, traced. Before the
       # real run, so a short list says what it is short of.
       - name: derive the seccomp list
         run: |
-          # passt from a copy, which Ubuntu's AppArmor profile for /usr/bin/passt does not attach
-          # to: the boot below runs the installed one, so the two runs say whether that profile
-          # is what stands between the VM and its network.
-          cp "$(command -v passt)" "$RUNNER_TEMP/passt-unconfined"
           python3 krunboot/ci/boot.py --quick --seccomp log --trace "$RUNNER_TEMP/trace" \
-            --passt "$RUNNER_TEMP/passt-unconfined" \
             --krun "$PWD/krunboot/target/x86_64-unknown-linux-gnu/release/skein-krun" --release "$RUNNER_TEMP/image" \
             --escape "$PWD/target/x86_64-unknown-linux-musl/release/vmmjail-escape" \
             --work "$RUNNER_TEMP/derive" || echo "(the quick run failed; the list is judged anyway)"
@@ -176,7 +180,7 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/logs"
           for d in derive boot; do
-            for f in console.log results.md measurements.json; do
+            for f in console.log console-2.log results.md measurements.json; do
               cp "$RUNNER_TEMP/$d/$f" "$RUNNER_TEMP/logs/$d-$f" 2>/dev/null || true
             done
             cp -r "$RUNNER_TEMP/$d/share/.skein/ci/out" "$RUNNER_TEMP/logs/$d-out" 2>/dev/null || true
