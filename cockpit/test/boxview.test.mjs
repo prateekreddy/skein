@@ -123,6 +123,10 @@ test("a stopped box, and one under an older cover, say what to do under the word
       + "which only a restart of the whole box picks up: Restart does that.");
   assert.equal(head({ state: "working", cover: "older", stale: [] }).detail,
     "It started before the last update, which only a restart of the whole box picks up: Restart does that.");
+  // SKEIN-2012: a box born with skein's home open says which restart it is waiting for.
+  assert.equal(head({ state: "idle", cover: "older", stale: ["home"] }).detail,
+    "It started before a security fix that keeps skein's own files out of reach, which only a restart "
+      + "of the whole box picks up: Restart does that.");
   assert.equal(head({ state: "idle", cover: "" }).detail, "");
 });
 
