@@ -1140,7 +1140,7 @@ mod tests {
             "an unprovable address must not reach nsenter at all: {crossing}"
         );
         assert!(
-            crossing.contains("stop web-main with Stop, in Settings on its page"),
+            crossing.contains(&crate::place::reopen_or_stop_first("web-main")),
             "and it names the fix: {crossing}"
         );
         std::env::remove_var("SKEIN_HOME");
@@ -1431,7 +1431,7 @@ mod tests {
             "an address that cannot be proved built an nsenter anyway: {joined}"
         );
         assert!(
-            joined.contains("stop demo with Stop, in Settings on its page"),
+            joined.contains(&crate::place::reopen_or_stop_first("demo")),
             "the refusal does not say what would fix it: {joined}"
         );
         std::env::remove_var("SKEIN_HOME");
