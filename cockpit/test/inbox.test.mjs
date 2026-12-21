@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   inboxAnswerSaid, inboxAnswers, inboxAnsweredToday, inboxDecided, inboxIdentityQuestion, inboxItems, inboxKeyFor, inboxPermission, inboxRecord, inboxRule,
-  inboxReply, inboxSentence, inboxStep, inboxSteps, inboxWriteBlocked, inboxYourTurn,
+  inboxReply, inboxSentence, inboxStep, inboxSteps, inboxWorkingNow, inboxWriteBlocked, inboxYourTurn,
   INBOX_STILL_MS, inboxChanged, inboxRefused, inboxStale, inboxSuccessor,
 } from "../src/inbox.mjs";
 
@@ -634,4 +634,21 @@ test("turn-ends are one quiet row per box, never an item and never sent on", () 
     assert.ok(!("ref" in t) && !("says" in t) && !("send" in t), `a turn-end row carries something to send: ${JSON.stringify(t)}`);
   }
   assert.deepEqual(inboxYourTurn(undefined), []);
+});
+
+// Screen 14. What would make it fail: a box waiting on the owner or stopped listed as working, the
+// box's own words replaced by its state, a box with no words left blank, or a missing age made 0.
+test("working now lists each working box with what it is doing in its own words", async () => {
+  const { groupOf, labelOf } = await import("../src/groups.mjs");
+  const { railDot } = await import("../src/rail.mjs");
+  const boxes = [
+    { name: "alpha-main", repo: "alpha", state: "working", headline: "  Running the migration tests  ", age_secs: 720 },
+    { name: "alpha-spike", repo: "alpha", state: "needs-input", headline: "Which port?" },
+    { name: "beta-main", repo: "beta", state: "working" },
+    { name: "beta-old", repo: "beta", state: "stale" },
+  ];
+  assert.deepEqual(inboxWorkingNow(boxes, s => railDot(s, groupOf), labelOf), [
+    { box: "alpha-main", repo: "alpha", what: "Running the migration tests", secs: 720 },
+    { box: "beta-main", repo: "beta", what: labelOf("working"), secs: null },
+  ]);
 });

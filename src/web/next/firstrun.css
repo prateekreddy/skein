@@ -38,3 +38,13 @@
   .frinfo { color:var(--dim); }
   .frlogcard { flex-basis:900px; }
   .frloghost { height:420px; padding:8px; background:#06080a; border-radius:0 0 10px 10px; }
+  /* Screen 15: no repo yet, once the rest of set-up is done. */
+  .frnorepo { flex:1 1 auto; min-height:0; overflow:auto; display:flex; flex-direction:column; gap:20px; padding:28px 24px; max-width:980px; }
+  .frnorepo > .dim { font-size:13px; }
+  .frrepochoices { display:flex; flex-wrap:wrap; gap:14px; }
+  .frrepochoice { flex:1 1 240px; min-width:0; display:flex; flex-direction:column; gap:10px; padding:16px; border:1px solid var(--border-2);
+    border-radius:8px; background:var(--panel); }
+  .frrepochoice.primary { border-color:var(--accent); }
+  .frrepochoice .dim { font-size:12px; line-height:1.5; }
+  .frrepochoice .fract { margin-top:auto; }
+  .frmoreid { display:flex; flex-wrap:wrap; align-items:center; gap:10px; }

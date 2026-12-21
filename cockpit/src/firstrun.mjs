@@ -163,6 +163,26 @@ export function firstRunSteps(state) {
   };
 }
 
+// Screen 15, "Add your first repo": once every step before the repo is done and no repo is yet,
+// the walk gives way to two choices, a GitHub repo or one only on this machine, with a way to add
+// another identity. Null while any earlier step is still open, and once a repo is there (the walk
+// then carries on at the first box). `github` is what the GitHub choice says and which of the add
+// dialog's ways it opens on: with reading only chosen, nothing can list the identity's repos, so
+// it opens on pasting a public repo's address.
+export function firstRunNoRepos(walk) {
+  if (!walk || walk.current !== "repo") return null;
+  const who = walk.identity ? ((walk.identity.name || "").trim() || walk.identity.id) : "";
+  const reading = !!walk.access && walk.access.kind === "skipped";
+  return {
+    head: `Set up is done. Boxes use the GitHub identity "${who}".`,
+    github: reading
+      ? { mode: "paste", button: "Paste an address",
+          note: `Paste a public repo's address. Boxes can read it, and cannot push until you add a token or the App to "${who}".` }
+      : { mode: "github", button: "Choose a repo",
+          note: `Pick one of the repos "${who}" can reach, or make a new one. Boxes push their branches there.` },
+  };
+}
+
 // Whether the open page should be asking about the App now: only while the GitHub step is the one
 // open and waits on an installation.
 export function firstRunPolls(walk) {

@@ -430,6 +430,37 @@ await check("with nothing waiting the Inbox says so, with what was answered toda
   if (await page.title() !== "skein") throw new Error(`the tab is titled ${await page.title()}`);
 });
 
+// Screen 14 (SKEIN-1985). The fixture's box has no agent to be working, so the page is shown the
+// server's own list with that box working and saying what it does; the list is put back after, since
+// what the box's later items offer depends on its state. What would make this fail: the block drawn
+// from anything but the boxes the rail draws working, the box's own words not shown (or shown
+// unescaped), or its row not opening the box.
+await check("with nothing waiting, Working now lists each working box with what it is doing", async () => {
+  const doing = "Running the <b>migration</b> tests";
+  const working = async route => {
+    const res = await route.fetch();
+    const list = await res.json();
+    await route.fulfill({ response: res, json: list.map(b => b.name === BOX ? { ...b, state: "working", headline: doing, age_secs: 120 } : b) });
+  };
+  await page.route("**/api/boxes", working);
+  try {
+    await page.evaluate(() => loadBoxes());
+    const block = page.locator("#inboxworking");
+    if (!(await until(async () => (await block.locator(".irow").count()) === 1))) throw new Error(`working now: ${await block.innerText().catch(() => "not drawn")}`);
+    const t = await block.locator(".irow").innerText();
+    if (!t.includes(BOX) || !t.includes("alpha") || !t.includes(doing)) throw new Error(`the row reads ${JSON.stringify(t)}`);
+    if (!(await block.locator(".ibhead").innerText()).includes("1 box")) throw new Error(`its head reads ${await block.locator(".ibhead").innerText()}`);
+    await block.locator(".irow").click();
+    if (!(await until(() => page.evaluate(b => NX.place === "box" && NX.box === b, BOX)))) throw new Error("the row did not open the box");
+  } finally {
+    await page.unroute("**/api/boxes", working);
+    await page.evaluate(() => { loadBoxes(); go("inbox"); });
+  }
+  if (!(await until(() => page.evaluate(([b, d]) => (NX.boxes.find(x => x.name === b) || {}).headline !== d, [BOX, doing])))) {
+    throw new Error("the box's own state did not come back");
+  }
+});
+
 console.log("\npermission prompts and the identity question");
 // `queue::Row`s as the server spells them, with the box's own terminal-only row for the same ask.
 const RULES = [{ type: "addRules", behavior: "allow", destination: "localSettings", rules: [{ toolName: "Bash", ruleContent: "git push:*" }] }];

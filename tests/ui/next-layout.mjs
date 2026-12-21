@@ -18,6 +18,10 @@
 //   dialog's primary button and Cancel; Fleet's order switch and Name it; Settings' pages, and
 //   Cost's Refresh and period).
 //
+// - at 820, between 721px and 900px wide (screen 16, SKEIN-1985): the rail folded to a 52px strip
+//   with the Inbox's count, Fleet, a dot per open box, three gauges and Settings, each working; and
+//   the tab strip kept to one row of what fits, the open box among it, with "+N" for the rest.
+//
 // Restart asking when the agent is working is `next-box.mjs`'s, and is not repeated here.
 //
 // # The fixture
@@ -65,6 +69,8 @@ import { stopThenRemove } from "./harness/teardown.mjs";
 const API_TOKEN = "y".repeat(64);
 const FLEET = "skein-next-layout";
 const BOXES = ["alpha-main", "alpha-feat-session-token-storage-rework", "alpha-spike"];
+// Two more, opened only in the 820px window, so its one-row tab strip has more than fits.
+const EXTRA = ["alpha-docs-refresh", "alpha-release-notes"];
 
 const root = freshFixture(fixtureRoot(), "skein-next-layout");
 const home = path.join(root, "home");
@@ -78,7 +84,7 @@ fs.writeFileSync(path.join(home, "repos.json"), JSON.stringify([{
   agent: "claude", check: "", plane_project: "", sync_connection: "", review_queue: false,
 }]));
 const listeners = [];
-for (const name of BOXES) {
+for (const name of [...BOXES, ...EXTRA]) {
   fs.writeFileSync(path.join(home, "places", `${name}.json`), JSON.stringify({ sandbox: FLEET, ns_pid: 0, home: "", tree: "" }));
   fs.mkdirSync(path.join(fleet, name), { recursive: true });
   const srv = net.createServer(c => c.destroy());
@@ -128,6 +134,11 @@ const hittable = (page, sel) => page.evaluate(s => {
   const at = document.elementFromPoint(x, y);
   return at && (at === e || e.contains(at)) ? "yes" : `covered by ${at ? at.id || at.className || at.tagName : "nothing"}`;
 }, sel);
+/** True once `f` answers truthily, asked every 100ms for up to `ms`. */
+const until = async (f, ms = 8000) => {
+  for (const end = Date.now() + ms; Date.now() < end;) { if (await f()) return true; await new Promise(r => setTimeout(r, 100)); }
+  return !!(await f());
+};
 /** How far the page itself scrolls sideways: 0 when it does not. */
 const sideways = page => page.evaluate(() => Math.max(document.documentElement.scrollWidth, document.body.scrollWidth) - innerWidth);
 const hitAll = async (page, sels) => {
@@ -206,7 +217,7 @@ async function cockpit(w, h) {
     ? route.fulfill(json({ name: "", hostname: "skein-next-layout-sandbox-0f3a9c" })) : route.continue());
   await page.goto(`${base}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
   await page.waitForFunction(n => document.querySelectorAll("#railbody .rbox").length + document.querySelectorAll("#railbody .rrepo.folded").length >= 1
-    && Array.isArray(NX.boxes) && NX.boxes.length >= n, BOXES.length, { timeout: 15000 });
+    && Array.isArray(NX.boxes) && NX.boxes.length >= n, BOXES.length + EXTRA.length, { timeout: 15000 });
   for (const name of BOXES) await page.evaluate(n => openBox(n), name);
   await page.waitForFunction(n => document.querySelectorAll("#tabs .tab").length === n, BOXES.length);
   return page;
@@ -337,6 +348,68 @@ try {
     });
     await placesAt(page, 390);
     await check("the page raised no errors at 390", () => {
+      page.seen.sayBlips();
+      if (page.seen.errors.length) throw new Error(page.seen.errors.slice(0, 5).join(" | "));
+    });
+    await page.close();
+  }
+
+  // ---------- a narrow window: 820 (screen 16, SKEIN-1985) ----------
+  console.log("\nat 820px");
+  {
+    const page = await cockpit(820, 900);
+    for (const name of EXTRA) await page.evaluate(n => openBox(n), name);
+    const open = [...BOXES, ...EXTRA];
+    await page.waitForFunction(n => document.querySelectorAll("#tabs .tab").length === n, open.length);
+    // What would make it fail: the 721-900px media query not hiding the rail or not showing the
+    // strip, the strip not 52px, or it drawing every box rather than one dot per open box.
+    await check("the rail folds to a 52px strip: the Inbox's count, Fleet, a dot per open box, three gauges and Settings", async () => {
+      if (await page.locator("#rail").isVisible()) throw new Error("the full rail is still drawn");
+      const strip = await rect(page, "#railstrip"), main = await rect(page, "#main");
+      if (strip.width !== 52 || strip.left !== 0 || main.left !== 52 || main.right !== 820) {
+        throw new Error(`strip ${JSON.stringify(strip)}, work area ${JSON.stringify(main)}`);
+      }
+      // The question and the fixture's failed set-up checks: whatever the full rail would count.
+      const counts = () => page.evaluate(() => [document.querySelector('#railstrip [data-strip-place="inbox"] .scount')?.textContent || "",
+        String(ibItems().length)]);
+      if (!(await until(async () => { const [strip, inbox] = await counts(); return strip === inbox && strip !== "0"; }))) {
+        throw new Error(`the strip's count and the Inbox's: ${JSON.stringify(await counts())}`);
+      }
+      const dots = await page.locator("#railstrip [data-strip-box]").evaluateAll(els => els.map(e => e.dataset.stripBox));
+      if (JSON.stringify(dots) !== JSON.stringify(open)) throw new Error(`the dots are ${JSON.stringify(dots)}`);
+      const gauges = await page.locator("#railstrip .sgauge").allInnerTexts();
+      if (gauges.length !== 3 || !gauges.every(g => /^(\d{1,3}%|–)$/.test(g))) throw new Error(`the gauges read ${JSON.stringify(gauges)}`);
+      await hitAll(page, ['#railstrip [data-strip-place="inbox"]', '#railstrip [data-strip-place="fleet"]', '#railstrip [data-strip-place="settings"]',
+        ...open.map(n => `#railstrip [data-strip-box="${n}"]`)]);
+    });
+    // What would make it fail: the strip's buttons not wired to the places and boxes they stand for.
+    await check("the strip's dots open their box, and its Inbox opens the Inbox", async () => {
+      await page.locator(`#railstrip [data-strip-box="${BOXES[0]}"]`).click();
+      if (!(await until(() => page.evaluate(n => NX.place === "box" && NX.box === n, BOXES[0])))) throw new Error("the dot did not open its box");
+      await page.locator('#railstrip [data-strip-place="inbox"]').click();
+      if (!(await until(() => page.evaluate(() => NX.place === "inbox")))) throw new Error("the strip's Inbox did not open the Inbox");
+      await page.evaluate(n => go("box", n), EXTRA[EXTRA.length - 1]);
+    });
+    // What would make it fail: the strip left to wrap, "+N" not added or miscounted, or the open tab
+    // hidden behind it because it came last.
+    await check("the tab strip is one row of what fits, the open box among it, and +N for the rest", async () => {
+      const last = `#tabs .tab[data-tab="${EXTRA[EXTRA.length - 1]}"]`;
+      if (!(await until(async () => (await hittable(page, last)) === "yes"))) throw new Error(`the open box's tab: ${await hittable(page, last)}`);
+      const strip = await rect(page, "#tabs");
+      if (strip.height > 40) throw new Error(`the strip is ${strip.height}px tall: it wrapped`);
+      const shown = await page.locator("#tabs .tab:not([hidden])").evaluateAll(els => els.map(e => e.dataset.tab));
+      const more = await page.locator("#tabmore").innerText().catch(() => "");
+      if (shown.length >= open.length || more !== `+${open.length - shown.length}`) throw new Error(`shown ${JSON.stringify(shown)}, more "${more}"`);
+      await hitAll(page, ["#tabmore", "#tabs .tabadd", ...shown.map(n => `#tabs .tab[data-tab="${n}"]`)]);
+      if ((await sideways(page)) > 0) throw new Error("the page scrolls sideways");
+    });
+    // What would make it fail: "+N" not wired to anything that reaches the hidden boxes.
+    await check("+N opens the palette, which reaches the boxes it stands for", async () => {
+      await page.locator("#tabmore").click();
+      if (!(await until(() => page.locator("#pal.open").isVisible()))) throw new Error("the palette did not open");
+      await page.keyboard.press("Escape");
+    });
+    await check("the page raised no errors at 820", () => {
       page.seen.sayBlips();
       if (page.seen.errors.length) throw new Error(page.seen.errors.slice(0, 5).join(" | "));
     });

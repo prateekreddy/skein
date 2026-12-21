@@ -454,6 +454,21 @@ function inboxRuleLine(r) {
   }
 }
 
+// "Working now" on the calm Inbox (screen 14): each box whose dot is a working one, with what it is
+// doing in its own words (`headline`), or its state's label when it has said nothing, and how long
+// it has been at it. `dotOf` is the rail's `railDot` with its `groupOf` bound, and `labelOf` is
+// groups.mjs's: the caller's to pass, so a working box here is one the rail draws working.
+export function inboxWorkingNow(boxes, dotOf, labelOf) {
+  return (Array.isArray(boxes) ? boxes : [])
+    .filter(b => b && b.name && dotOf(b.state) === "work")
+    .map(b => ({
+      box: b.name,
+      repo: b.repo || "",
+      what: String(b.headline || "").trim() || labelOf(b.state),
+      secs: typeof b.age_secs === "number" && Number.isFinite(b.age_secs) ? b.age_secs : null,
+    }));
+}
+
 // What was decided today, in the reader's own day (`now` is a Date in their zone), newest first.
 export function inboxAnsweredToday(lists, now) {
   const day = d => `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;

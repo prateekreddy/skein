@@ -46,7 +46,10 @@ function renderRail() {
     if (!shut) html += tree.archived.map(id => `<button type="button" class="rbox" data-arepo="${esc(id)}">`
       + `<span class="dot stop"></span><span class="bn">${esc(id)}</span><span class="bnote">${esc(NX.archivedNotes[id] || "archived")}</span></button>`).join("");
   }
-  if (!html) html = `<div class="rempty">${NX.filter ? "No box matches." : NX.boxesAt ? "No boxes yet." : "Reading the fleet…"}</div>`;
+  // With no repo yet (screen 15) the rail says where repos will be listed, above any archived ones.
+  const empty = railEmpty({ filter: NX.filter, boxesRead: !!NX.boxesAt, reposRead: !!NX.reposAt, repos: NX.repos,
+    archived: NX.archived, boxes: NX.boxes, listed: !!html });
+  if (empty) html = `<div class="rempty" id="railempty">${esc(empty)}</div>` + html;
   railBody.innerHTML = html;
   // What the Inbox lists, not every row of the queue: a working box is a row there too.
   const n = ibItems().length;   // inbox.js: the queue's items and the fleet's dead logins
@@ -55,7 +58,35 @@ function renderRail() {
   count.hidden = !n;
   const running = NX.jobs && Array.isArray(NX.jobs.jobs) ? NX.jobs.jobs.length : 0;
   document.getElementById("fleetnote").textContent = running ? `${running} job${running === 1 ? "" : "s"}` : "";
+  renderStrip();
 }
+
+// ---------- the rail folded to a strip (screen 16) ----------
+//
+// What it shows is `railStrip` (cockpit/src/narrow.mjs); next.css shows it in place of the rail
+// between 721px and 900px wide. Drawn with the rail and the gauges, whatever the width, so a window
+// made narrower has it ready.
+const stripEl = document.getElementById("railstrip");
+function renderStrip() {
+  const s = railStrip({ count: ibItems().length, tabs: NX.tabs, boxes: NX.boxes, res: NX.res, cpu: fleetCpuGauge(NX.res),
+    dotOf: st => railDot(st, groupOf) });
+  const place = (key, text, label, badge = "") => `<button type="button" class="sicon${NX.place === key ? " on" : ""}" data-strip-place="${key}" title="${esc(label)}" aria-label="${esc(label)}">`
+    + `${esc(text)}${badge}</button>`;
+  stripEl.innerHTML = `<span class="sword" aria-hidden="true">sk</span>`
+    + place("inbox", "In", s.count ? `Inbox, ${s.count} waiting` : "Inbox", s.count ? `<span class="scount">${s.count}</span>` : "")
+    + place("fleet", "Fl", "Fleet")
+    + (s.dots.length ? `<span class="ssep"></span>` : "")
+    + s.dots.map(d => `<button type="button" class="sbox${NX.place === "box" && NX.box === d.name ? " on" : ""}" data-strip-box="${esc(d.name)}" title="${esc(d.name)}" aria-label="${esc(d.name)}"><span class="dot ${d.dot}"></span></button>`).join("")
+    + `<span class="sgrow"></span>`
+    + s.gauges.map(g => `<span class="sgauge${g.hot ? " hot" : ""}" title="${esc(g.hint)}">${esc(g.text)}</span>`).join("")
+    + place("settings", "⚙", "Settings");
+}
+stripEl.addEventListener("click", e => {
+  const box = e.target.closest("[data-strip-box]");
+  if (box) { openBox(box.dataset.stripBox); return; }
+  const p = e.target.closest("[data-strip-place]");
+  if (p) go(p.dataset.stripPlace);
+});
 railBody.addEventListener("click", e => {
   const box = e.target.closest("[data-box]");
   if (box) { openBox(box.dataset.box); return; }
@@ -122,6 +153,7 @@ function renderGauges() {
     rows.push(gaugeLine(g.key, g.pct, g.value, g.hint, g.none ? "none" : "limit"));
   }
   document.getElementById("gauges").innerHTML = rows.join("");
+  renderStrip();
 }
 // Asked with the machine (`loadMachine`, when the stream says the page fell behind). 204 is "no box
 // has seen them", which is null here; a failed ask keeps the last reading up.
