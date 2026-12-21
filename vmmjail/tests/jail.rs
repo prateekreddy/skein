@@ -9,6 +9,8 @@
 //! `vmmjail/apparmor/`) and a delegated cgroup. The `vmmjail` gate runs them with `--ignored` on a
 //! machine that has both, and nowhere else is a skip possible: a missing requirement fails.
 
+#![cfg(target_os = "linux")]
+
 mod common;
 
 use common::*;

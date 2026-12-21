@@ -7,13 +7,14 @@ name: vmmjail
 # leaves `kernel.apparmor_restrict_unprivileged_userns` at Ubuntu's 1, so the profile is what is
 # proved), a cgroup delegated by a systemd user manager, and, for the boot, `/dev/kvm`.
 #
-# Two runners:
+# Three runners:
 #   ubuntu-24.04      x86_64, and GitHub's hosted x86_64 runners have KVM: `/dev/kvm` is there,
 #                     group kvm, and the udev rule GitHub documents opens it to the runner user. So
 #                     this job also boots a real guest under libkrun inside the jail, runs the
 #                     shared-folder escape suite in it, and re-derives the seccomp list from a trace.
 #   ubuntu-24.04-arm  aarch64, no `/dev/kvm` (KVM_GET_API_VERSION has nothing to open): the jail's
 #                     own tests only, so the aarch64 allowlist and the jail run on that architecture.
+#   macos-15          the Seatbelt profile, with a stand-in; no nested virtualisation, so no boot.
 #
 # A workflow of its own rather than a job in `ci.yml`, because it is not a gate of
 # `tools/gates.sh`: a gate is something any contributor's machine can run, and this needs root to
@@ -113,3 +114,13 @@ jobs:
           name: seccomp-trace
           path: ${{ runner.temp }}/derive/trace
           if-no-files-found: ignore
+
+  # The Seatbelt profile on macOS, with a stand-in: what it lets the VMM read and what it refuses.
+  # Hosted macOS runners have no nested virtualisation, so libkrun itself is the Mac trial's.
+  seatbelt:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --locked -p skein-vmmjail -- --include-ignored

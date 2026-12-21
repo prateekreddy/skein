@@ -24,16 +24,34 @@ CLONE = re.compile(r"^(\d+)\s+(?:<\.\.\. )?(clone3?|fork|vfork)\b.*= (\d+)")
 
 
 def derive(trace):
-    counted, seen = set(), set()
-    for line in open(trace):
+    """Two passes, because with -f strace prints a new thread's first calls before the
+    `<... clone resumed> = PID` line that names it: first the tree, then the calls."""
+    lines = open(trace).read().splitlines()
+    children, roots = {}, set()
+    for line in lines:
         m = EXEC.match(line)
         if m:
-            counted.add(m.group(1))
+            roots.add(m.group(1))
         m = CLONE.match(line)
-        if m and m.group(1) in counted:
-            counted.add(m.group(3))
+        if m:
+            children.setdefault(m.group(1), set()).add(m.group(3))
+    counted, todo = set(), list(roots)
+    while todo:
+        pid = todo.pop()
+        if pid not in counted:
+            counted.add(pid)
+            todo.extend(children.get(pid, ()))
+    # A root's calls count only from its exec of the program on; a thread's, all of them.
+    started, seen = set(), set()
+    for line in lines:
+        m = EXEC.match(line)
+        if m:
+            started.add(m.group(1))
         m = LINE.match(line)
-        if m and m.group(1) in counted:
+        if not m:
+            continue
+        pid = m.group(1)
+        if pid in counted and (pid not in roots or pid in started):
             seen.add(m.group(2) or m.group(3))
     return seen
 

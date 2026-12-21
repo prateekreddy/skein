@@ -6,6 +6,8 @@
 //! `$SKEIN_VMMJAIL_ESCAPE`). The `vmmjail` job in `.github/workflows/vmmjail.yml` provides all
 //! three on a hosted runner with KVM; nowhere else is it run.
 
+#![cfg(target_os = "linux")]
+
 mod common;
 
 use common::*;
