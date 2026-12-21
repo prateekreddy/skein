@@ -200,7 +200,7 @@ test("the privileged switch is called the skein developer box", () => {
   assert.equal(on.label, "skein developer box");
   assert.match(on.hint, /^For developing and debugging skein itself/);
   // SKEIN-1763: and every grant it makes, as the old page's switch named them.
-  for (const grant of ["credentials and conversations", "acts at fleet scope", "holds the fleet agent token", "the mount cover is off for it"]) {
+  for (const grant of ["credentials and conversations", "acts at fleet scope", "the mount cover is off for it"]) {
     assert.ok(on.hint.includes(grant), `the developer box's hint does not name "${grant}": ${on.hint}`);
   }
   for (const r of [on, off]) assert.doesNotMatch(`${r.label} ${r.hint}`, /workshop/i);
@@ -226,6 +226,20 @@ test("Start uncovered is offered only for an uncovered box, or one already allow
   for (const r of [off, stale]) assert.doesNotMatch(`${r.label} ${r.hint}`, /workshop/i);
   assert.deepEqual(boxSettingWrite("uncovered", true), { path: "uncovered", body: { on: true } });
   assert.deepEqual(boxSettingWrite("uncovered", false), { path: "uncovered", body: { on: false } });
+});
+
+// SKEIN-2002: each box's own switch for the GitHub broker, off unless set, from its next start.
+test("GitHub through the broker is a switch of the box's own, saved through its route", () => {
+  const off = boxSettingRows({ repo: "alpha" }, []).find(r => r.key === "gh_broker");
+  const on = boxSettingRows({ repo: "alpha", gh_broker: true }, []).find(r => r.key === "gh_broker");
+  assert.equal(off.label, "GitHub through the broker");
+  assert.equal(off.kind, "switch");
+  assert.equal(off.value, false);
+  assert.equal(on.value, true);
+  assert.equal(on.when, "From this box's next start.");
+  assert.match(on.hint, /placeholders/);
+  assert.deepEqual(boxSettingWrite("gh_broker", true), { path: "gh-broker", body: { on: true } });
+  assert.deepEqual(boxSettingWrite("gh_broker", false), { path: "gh-broker", body: { on: false } });
 });
 
 test("an inherited choice names what inheriting means, and tracking tells none from inherit", () => {

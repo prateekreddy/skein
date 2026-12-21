@@ -268,6 +268,55 @@ pub fn make_dir(dir: &Path) -> Result<(), String> {
         .map_err(|e| format!("making {}: {e}", dir.display()))
 }
 
+/// Move each of [`crate::state::home::STRAY_CREDENTIALS`] from the top of `home` into `private/`,
+/// and say what was done (SKEIN-2002).
+///
+/// A rename, so the file never exists in two places and its bytes are never read. Never over a file
+/// already there: that one is left, and so is the old one, and the line says so. Mode 0600 once
+/// moved. Nothing to do, nothing said, which is every start after the first.
+pub fn move_stray_credentials(home: &Path) -> Vec<String> {
+    use std::os::unix::fs::PermissionsExt;
+    let private = crate::state::home::private(home);
+    let mut said = Vec::new();
+    for name in crate::state::home::STRAY_CREDENTIALS {
+        let from = home.join(name);
+        let Ok(meta) = std::fs::symlink_metadata(&from) else {
+            continue;
+        };
+        let to = private.join(name);
+        if std::fs::symlink_metadata(&to).is_ok() {
+            said.push(format!(
+                "{} is left where it is: {} is there already, and neither is replaced; remove the \
+                 one that is not wanted",
+                from.display(),
+                to.display()
+            ));
+            continue;
+        }
+        if let Err(e) = make_dir(&private) {
+            said.push(format!(
+                "{} could not be moved into private/: {e}",
+                from.display()
+            ));
+            continue;
+        }
+        if let Err(e) = std::fs::rename(&from, &to) {
+            said.push(format!(
+                "{} could not be moved into private/: {e}",
+                from.display()
+            ));
+            continue;
+        }
+        if meta.file_type().is_file() {
+            if let Err(e) = std::fs::set_permissions(&to, std::fs::Permissions::from_mode(0o600)) {
+                said.push(format!("{} could not be made 0600: {e}", to.display()));
+            }
+        }
+        said.push(format!("moved {name} into private/, where no box sees it"));
+    }
+    said
+}
+
 /// The file discipline [`write_bytes`] and [`write_for_box`] share, once their path is allowed.
 fn place(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let dir = path
@@ -369,6 +418,60 @@ pub(crate) fn create_private(path: &Path) -> std::io::Result<std::fs::File> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **A credential an older skein left at the top of the home ends under `private/`, 0600, and
+    /// is gone from where it was; a second start does nothing; one already under `private/` is never
+    /// replaced.** Fails if the move copies rather than renames (the old path stays), if it
+    /// overwrites (the file under `private/` changes), or if the mode is left as it was.
+    #[test]
+    fn a_stray_credential_is_moved_under_private_once_and_never_over_another() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = crate::testutil::tempdir();
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        std::fs::write(home.join("github-pats.json"), "skein-test-list").unwrap();
+        std::fs::set_permissions(
+            home.join("github-pats.json"),
+            std::fs::Permissions::from_mode(0o664),
+        )
+        .unwrap();
+        std::fs::write(home.join("git-credential-pats"), "skein-test-helper").unwrap();
+        std::fs::set_permissions(
+            home.join("git-credential-pats"),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+
+        let said = move_stray_credentials(&home);
+        assert_eq!(said.len(), 2, "{said:?}");
+        for (name, body) in [
+            ("github-pats.json", "skein-test-list"),
+            ("git-credential-pats", "skein-test-helper"),
+        ] {
+            assert!(
+                std::fs::symlink_metadata(home.join(name)).is_err(),
+                "{name} is still at the top of the home"
+            );
+            let moved = crate::state::home::private(&home).join(name);
+            assert_eq!(std::fs::read_to_string(&moved).unwrap(), body);
+            assert_eq!(mode(&moved), 0o600, "{name}");
+        }
+        assert_eq!(mode(&crate::state::home::private(&home)), 0o700);
+        assert!(
+            move_stray_credentials(&home).is_empty(),
+            "a second start did something"
+        );
+
+        // One back at the top while one is under private/: neither is replaced.
+        std::fs::write(home.join("github-pats.json"), "skein-test-other").unwrap();
+        let said = move_stray_credentials(&home);
+        assert!(said[0].contains("is left where it is"), "{said:?}");
+        assert_eq!(
+            std::fs::read_to_string(crate::state::home::private(&home).join("github-pats.json"))
+                .unwrap(),
+            "skein-test-list"
+        );
+        assert!(home.join("github-pats.json").exists());
+    }
     use std::os::unix::fs::PermissionsExt;
 
     fn mode_of(path: &Path) -> u32 {

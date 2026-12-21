@@ -406,7 +406,7 @@ pub fn remove_repo(id: &str) -> Result<Repo, String> {
             if let Err(why) = crate::gitgate::release_shared_coverage(&slug) {
                 eprintln!(
                     "skein: {id} is removed, but {slug} could not be taken off the token it was \
-                     sharing ({why}); that token still names it in github-pats.json"
+                     sharing ({why}); that token still names it"
                 );
             }
         }

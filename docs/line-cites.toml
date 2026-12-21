@@ -61,7 +61,7 @@ cited_by = ["docs/recovery-survey.md"]
 line = "lines.push(`It started before ${reasons.join(\" and before \")}, which only a restart of the whole box `"
 cited_by = ["docs/recovery-survey.md"]
 
-["cockpit/src/boxview.mjs:499"]
+["cockpit/src/boxview.mjs:512"]
 line = "exposure: \"its repository was added or removed\","
 cited_by = ["docs/recovery-survey.md"]
 
@@ -77,7 +77,7 @@ cited_by = ["docs/recovery-survey.md"]
 line = "return { title: \"skein does not serve this page's address\","
 cited_by = ["docs/recovery-survey.md"]
 
-["docs/decisions/a-box-is-covered-not-enumerated.md:466"]
+["docs/decisions/a-box-is-covered-not-enumerated.md:465"]
 line = "everything above it.** `fleet::install_docker_config` points the sandbox's dockerd at the workload"
 cited_by = ["docs/threat-model.md"]
 
@@ -98,7 +98,7 @@ line = "|---|---|"
 window = "| architecture said | code says |\u000b|---|---|\u000b| no displayed state from an edge alone | …without saying so (§5) |"
 cited_by = ["docs/prose-symbols.toml"]
 
-["docs/modules.toml:553"]
+["docs/modules.toml:555"]
 line = "# (`seed_shared_paths`, `record_repo_source`) and for `write_atomic` to record where that checkout"
 cited_by = ["docs/prose-symbols.toml"]
 
@@ -282,35 +282,35 @@ line = "eprintln!(\"skein-server: {e}\");"
 window = "if let Err(e) = skein::volume::ensure_volume() {\u000beprintln!(\"skein-server: {e}\");\u000bstd::process::exit(1);"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:321"]
+["src/bin/skein-server/main.rs:335"]
 line = "eprintln!(\"skein: {}\", skein::health::warden_report().detail);"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:636"]
+["src/bin/skein-server/main.rs:654"]
 line = "eprintln!(\"{}\", skein::doorway::missing());"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:745"]
+["src/bin/skein-server/main.rs:763"]
 line = "\"skein-server: cannot accept connections ({e}) — {refused} in a row. The \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:751"]
+["src/bin/skein-server/main.rs:769"]
 line = "\"skein-server: {refused} consecutive accept failures ({e}) and not one \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:949"]
+["src/bin/skein-server/main.rs:967"]
 line = "\"skein: turn-state probe not installed ({e}); boxes will show live/stale only. Fix what \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:957"]
+["src/bin/skein-server/main.rs:975"]
 line = "\"skein: could not write the fleet kit ({e}); the fleet sandbox reads it as it starts, so \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:967"]
+["src/bin/skein-server/main.rs:985"]
 line = "\"skein: could not heal the fleet sandbox ({e}); boxes may start with a stale launcher or \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:977"]
+["src/bin/skein-server/main.rs:995"]
 line = "\"skein: the docker watchdog could not be started ({e}); a dockerd that dies will stay \\"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -371,7 +371,7 @@ cited_by = ["docs/recovery-survey.md"]
 line = "return (StatusCode::NOT_FOUND, skein::repos::no_such_repo(&id)).into_response();"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/settings.rs:364"]
+["src/bin/skein-server/settings.rs:366"]
 line = "///"
 window = "/// Update skein's app settings — MERGED onto what is stored, never replacing it.\u000b///\u000b/// Every field of `Config` has a serde default, so deserializing a partial body into one silently"
 cited_by = ["docs/recovery-survey.md"]
@@ -1344,47 +1344,43 @@ cited_by = ["docs/recovery-survey.md"]
 line = "(None, None, adopt_anchor(&sandbox, name)?)"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/walls.rs:225"]
-line = "let mut walls = if of.privileged {"
-cited_by = ["docs/threat-model.md"]
-
-["src/fleet/walls.rs:280"]
+["src/fleet/walls.rs:316"]
 line = "walls.push(wall(Mount::Tmpfs(fleet.to_string()), vec![]));"
 cited_by = ["docs/threat-model.md"]
 
-["src/fleet/walls.rs:328"]
+["src/fleet/walls.rs:364"]
 line = "let private = format!(\"{skein}/private\");"
 cited_by = ["docs/threat-model.md"]
 
-["src/fleet/walls.rs:449"]
+["src/fleet/walls.rs:485"]
 line = "if state_parent != fleet {"
 cited_by = ["docs/designs/one-outbox.md", "docs/threat-model.md"]
 
-["src/fleet/walls.rs:450"]
+["src/fleet/walls.rs:486"]
 line = "let there = Check::Dir(state_parent.clone());"
 cited_by = ["docs/threat-model.md"]
 
-["src/fleet/walls.rs:488"]
+["src/fleet/walls.rs:524"]
 line = "// An empty manifest ⇒ none of this, deliberately: it is a box skein could not match to a"
 cited_by = ["docs/decisions/a-box-is-covered-not-enumerated.md"]
 
-["src/fleet/walls.rs:503"]
+["src/fleet/walls.rs:539"]
 line = "if owned.iter().any(|o| o == m || inside(o, m)) {"
 cited_by = ["docs/decisions/a-box-is-covered-not-enumerated.md", "docs/decisions/shared-home-outside-claude.md", "docs/threat-model.md"]
 
-["src/fleet/walls.rs:514"]
+["src/fleet/walls.rs:550"]
 line = "if !of.store.is_empty() {"
 cited_by = ["docs/decisions/a-box-is-covered-not-enumerated.md", "docs/decisions/shared-home-outside-claude.md"]
 
-["src/fleet/walls.rs:528"]
+["src/fleet/walls.rs:564"]
 line = "if let Some(shared) = managed_shared_home(of.store) {"
 cited_by = ["docs/decisions/shared-home-outside-claude.md"]
 
-["src/fleet/walls.rs:633"]
+["src/fleet/walls.rs:669"]
 line = "Mount::Tmpfs(runtime_dir.to_string()),"
 cited_by = ["docs/threat-model.md"]
 
-["src/fleet/walls.rs:638"]
+["src/fleet/walls.rs:674"]
 line = "Mount::Tmpfs(\"/run/secrets\".to_string()),"
 cited_by = ["docs/threat-model.md"]
 
@@ -1888,7 +1884,7 @@ cited_by = ["docs/recovery-survey.md"]
 line = "pub fn shell_argv(name: &Name) -> Vec<String> {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/server-doorway.py:329"]
+["src/server-doorway.py:327"]
 line = "env[\"SKEIN_LISTEN_INHERITED_ONLY\"] = \"1\""
 cited_by = ["docs/decisions/the-cockpit-port-is-never-free.md"]
 

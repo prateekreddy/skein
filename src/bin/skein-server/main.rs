@@ -278,6 +278,20 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         ),
         Err(e) => eprintln!("skein: the removal of old question drop-boxes stopped: {e}"),
     }
+    // Credential files an older skein left at the top of the home, moved under `private/` before
+    // any box starts (SKEIN-2002). A no-op once none is left.
+    match tokio::task::spawn_blocking(|| {
+        skein::secret::move_stray_credentials(&skein::config::skein_home())
+    })
+    .await
+    {
+        Ok(said) => {
+            for line in said {
+                eprintln!("skein: {line}");
+            }
+        }
+        Err(e) => eprintln!("skein: the move of stray credential files stopped: {e}"),
+    }
     // Bring an existing fleet sandbox into line with this binary: it keeps the launcher and the
     // ceilings it was last given, and an upgrade that changes what skein passes the launcher stops
     // every box in that fleet starting until the copy out there is replaced. A restart is the only
@@ -341,8 +355,8 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
     // The machine port, when `$SKEIN_MACHINE_ADDR` asks for one (SKEIN-1740): pairing with another
     // machine, on a listener of its own that serves none of the cockpit's routes.
     start_machine_port(skein::config::skein_home());
-    // The GitHub broker, when the fleet asks for one (SKEIN-2002): boxes then hold placeholders
-    // and this process swaps their tokens in at GitHub's door.
+    // The GitHub broker (SKEIN-2002): a box whose switch is on holds placeholders and this process
+    // swaps its tokens in at GitHub's door.
     start_gh_broker(skein::config::skein_home());
     // Bind is loopback-only by default; $SKEIN_ADDR overrides it — e.g. `SKEIN_ADDR=0.0.0.0:7878`
     // to listen on every interface (reachable at the box's tailnet IP/hostname), or a specific host
@@ -482,6 +496,10 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         .route("/api/boxes/:name/privileged", post(api_set_box_privileged))
         // Starting one box with no mount cover, allowed or not (SKEIN-863).
         .route("/api/boxes/:name/uncovered", post(api_set_box_uncovered))
+        .route(
+            "/api/boxes/:name/gh-broker",
+            post(ghbroker::api_set_box_gh_broker),
+        )
         .route("/api/fleet/git-probe", post(api_git_probe))
         .route("/api/fleet/git-credentials", post(api_git_credential))
         .route("/api/fleet/identities", post(api_identity_create))
