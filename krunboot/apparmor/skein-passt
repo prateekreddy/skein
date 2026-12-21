@@ -1,0 +1,26 @@
+# AppArmor profile for the passt skein-krun runs, for Ubuntu 23.10 and later.
+#
+# Ubuntu's own profile for /usr/bin/passt lets passt bind its socket but not answer: on GitHub's
+# ubuntu-24.04 runner (passt 0.0~git20240220) it never accepted a connection, with every option set
+# tried and no denial logged, while the same binary under this profile answered a DHCP discover at
+# once (krunboot.yml, "passt answers a guest"). Run without a profile, passt cannot sandbox itself,
+# because those releases refuse a user namespace to a program whose profile does not grant one.
+#
+# So skein-krun runs a copy of passt at one root-owned path under this profile, which grants the
+# user namespace and nothing else: passt confines itself (its own namespaces and seccomp), as it
+# does on distributions without a profile for it. The same shape as vmmjail's for the jail.
+#
+# Install, as root:
+#   install -D -m 0755 "$(readlink -f /usr/bin/passt.avx2)" /usr/local/libexec/skein-passt
+#   install -m 0644 krunboot/apparmor/skein-passt /etc/apparmor.d/skein-passt
+#   apparmor_parser -r /etc/apparmor.d/skein-passt
+# and start skein-krun with `--passt /usr/local/libexec/skein-passt`.
+
+abi <abi/4.0>,
+include <tunables/global>
+
+profile skein-passt /usr/local/libexec/skein-passt flags=(unconfined) {
+  userns,
+
+  include if exists <local/skein-passt>
+}

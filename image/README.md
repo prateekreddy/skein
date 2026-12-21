@@ -26,7 +26,7 @@ GitHub's native runners, twice each, and fails if the two builds differ.
 
 | File | What it is |
 |---|---|
-| `skein-fleet.raw` | GPT disk image with one partition: the root file system, ext4, labelled `skein-root`. |
+| `skein-fleet.raw` | GPT disk image with one partition: the root file system, ext4, labelled `skein-image`. |
 | `skein-fleet.vmlinuz` | Debian's `linux-image-cloud-<arch>` kernel, as Debian ships it. |
 | `skein-fleet.initrd` | mkosi's default initrd (systemd-based, from the same snapshot) with the kernel's modules appended. |
 | `skein-fleet.cmdline` | The kernel command line that boots this disk. |

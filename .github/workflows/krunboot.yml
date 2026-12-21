@@ -142,42 +142,21 @@ jobs:
       # passt on its own first, so a passt that cannot serve a guest here says why before the
       # boot does: it is started as `up` starts it, and passt-probe.py speaks to it as the VMM would.
       # Its socket under the home: Ubuntu's AppArmor profile for passt refuses /run/user/<uid>.
+      # passt as skein-krun runs it on Ubuntu: a copy at a root-owned path under
+      # krunboot/apparmor/skein-passt, which says why. Then spoken to as the VMM would, before the
+      # boot, so a passt that cannot serve a guest says so here.
       - name: passt answers a guest
-        continue-on-error: true
         run: |
           dpkg -s passt | grep -E '^Version'
-          try() { # NAME ARGS...: start passt so, and speak to it as the VMM would
-            name=$1; shift
-            sock=$RUNNER_TEMP/p-$name.sock
-            "$@" --foreground --socket "$sock" > "$RUNNER_TEMP/p-$name.log" 2>&1 &
-            pid=$!
-            for _ in $(seq 50); do test -S "$sock" && break; sleep 0.1; done
-            if python3 krunboot/ci/passt-probe.py "$sock" > "$RUNNER_TEMP/p-$name.out" 2>&1; then r=ANSWERS; else r=SILENT; fi
-            echo "== $name: $r ($*)"; cat "$RUNNER_TEMP/p-$name.out"; ss -xl | grep "p-$name.sock" || true
-            kill $pid 2>/dev/null; wait $pid 2>/dev/null || true
-          }
-          try minimal passt
-          try oneoff passt --one-off
-          try nomapgw passt --no-map-gw
-          try udpnone passt --udp-ports none
-          try tcp passt --tcp-ports 127.0.0.1/7979
-          try all passt --one-off --no-map-gw --udp-ports none --tcp-ports 127.0.0.1/7979
-          # The same binary, and passt built from upstream, each at a root-owned path under a
-          # profile shaped like the jail's (userns, nothing else) in place of Ubuntu's for passt:
-          # whether that profile is what keeps it from answering.
-          git clone -q --depth 1 https://passt.top/passt "$RUNNER_TEMP/passt-src"
-          git -C "$RUNNER_TEMP/passt-src" log -1 --format='upstream passt %h %cd'
-          make -s -C "$RUNNER_TEMP/passt-src" passt
-          sudo install -D -m 0755 "$(readlink -f /usr/bin/passt.avx2)" /usr/local/libexec/skein-ci-passt-distro
-          sudo install -D -m 0755 "$RUNNER_TEMP/passt-src/passt" /usr/local/libexec/skein-ci-passt-upstream
-          printf '%s\n' 'abi <abi/4.0>,' 'include <tunables/global>' \
-            'profile skein-ci-passt /usr/local/libexec/skein-ci-passt-* flags=(unconfined) {' '  userns,' '}' \
-            | sudo tee /etc/apparmor.d/skein-ci-passt >/dev/null
-          sudo apparmor_parser -r /etc/apparmor.d/skein-ci-passt
-          try distro-own-profile /usr/local/libexec/skein-ci-passt-distro --one-off --no-map-gw --udp-ports none --tcp-ports 127.0.0.1/7979
-          try upstream-own-profile /usr/local/libexec/skein-ci-passt-upstream --one-off --no-map-gw --udp-ports none --tcp-ports 127.0.0.1/7979
-          tail -n 3 "$RUNNER_TEMP/p-distro-own-profile.log" "$RUNNER_TEMP/p-upstream-own-profile.log"
-          sudo journalctl -b -k --no-pager | grep DENIED | tail -n 15 || true
+          sudo install -D -m 0755 "$(readlink -f /usr/bin/passt.avx2)" /usr/local/libexec/skein-passt
+          sudo install -m 0644 krunboot/apparmor/skein-passt /etc/apparmor.d/skein-passt
+          sudo apparmor_parser -r /etc/apparmor.d/skein-passt
+          sock=$RUNNER_TEMP/probe.sock
+          /usr/local/libexec/skein-passt --foreground --one-off --no-map-gw --udp-ports none \
+            --tcp-ports 127.0.0.1/7979 --socket "$sock" > "$RUNNER_TEMP/passt-probe.log" 2>&1 &
+          for _ in $(seq 50); do test -S "$sock" && break; sleep 0.1; done
+          python3 krunboot/ci/passt-probe.py "$sock" || { cat "$RUNNER_TEMP/passt-probe.log"; exit 1; }
+          kill %1 2>/dev/null || true
       # The seccomp list, derived again from what skein-krun's libkrun calls with a network,
       # disks and vsock: a quick run of the same test under `--seccomp log`, traced. Before the
       # real run, so a short list says what it is short of.
@@ -186,7 +165,7 @@ jobs:
           python3 krunboot/ci/boot.py --quick --seccomp log --trace "$RUNNER_TEMP/trace" \
             --krun "$PWD/krunboot/target/x86_64-unknown-linux-gnu/release/skein-krun" --release "$RUNNER_TEMP/image" \
             --escape "$PWD/target/x86_64-unknown-linux-musl/release/vmmjail-escape" \
-            --work "$RUNNER_TEMP/derive" || echo "(the quick run failed; the list is judged anyway)"
+            --passt /usr/local/libexec/skein-passt --work "$RUNNER_TEMP/derive" || echo "(the quick run failed; the list is judged anyway)"
           for b in 1 2; do echo "boot $b opened:"; grep -ahE 'open(at)?\(.*"/disks/' "$RUNNER_TEMP/trace.$b" | cut -c1-160 | sort -u | head -n 12; done
           python3 vmmjail/ci/derive-seccomp.py "$RUNNER_TEMP/trace.1" "$RUNNER_TEMP/trace.2" "$SKEIN_VMMJAIL_BIN"
       - name: boot, and test inside the guest
@@ -195,7 +174,7 @@ jobs:
           python3 krunboot/ci/boot.py \
             --krun "$PWD/krunboot/target/x86_64-unknown-linux-gnu/release/skein-krun" --release "$RUNNER_TEMP/image" \
             --escape "$PWD/target/x86_64-unknown-linux-musl/release/vmmjail-escape" \
-            --work "$RUNNER_TEMP/boot"
+            --passt /usr/local/libexec/skein-passt --work "$RUNNER_TEMP/boot"
       - if: failure()
         run: |
           sudo journalctl -b -k --no-pager | grep DENIED | tail -n 60 || true
