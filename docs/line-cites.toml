@@ -1912,8 +1912,8 @@ cited_by = ["docs/recovery-survey.md"]
 line = "\"box {name:?} is not running: opening its Agent tab starts it again\""
 cited_by = ["docs/recovery-survey.md"]
 
-["src/sandbox.rs:1358"]
-line = "pub fn shell_argv(name: &Name) -> Vec<String> {"
+["src/sandbox.rs:1341"]
+line = "fn refusal_argv(name: &str) -> Vec<String> {"
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/server-doorway.py:244"]
