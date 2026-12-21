@@ -104,7 +104,8 @@ no runner has, so its guard's panic was filed under "reported, not counted" whil
 said FAILED. The machine a handed-over log comes from is the one the suite is judged on, so nothing
 there is excused: a skip in a binary it cannot host, or one attributed to no binary at all, fails
 the gate beside the ones it has no excuse for. A tier that cannot run on CI has to be made runnable
-there, not reported.
+there, not reported. A full `tools/gates.sh` run, which hands its log over with a receipt, is judged
+by its receipt instead, as the next paragraph says.
 
   python3 tools/noskip-check.py            derive, run, judge — what a local run calls
   SKEIN_NOSKIP_FROM=<log> python3 tools/noskip-check.py
@@ -831,7 +832,9 @@ def main(argv):
         emit(out)
         return 0 if status in refused else 1
 
-    handed_over = bool(given)
+    # A full gate run hands its log over too, and judges a skipped tier against its receipt's
+    # allows (`judge_tiers`); the strict rule is for the run handed over without one, which is CI's.
+    handed_over = bool(given) and not os.environ.get(RECEIPT_ENV)
     refusals = sorted({(f, int(n), why) for f, n, why in REFUSED.findall(log)})
     findings, reported = [], []
     skipped_tiers = {}
