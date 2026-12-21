@@ -154,7 +154,8 @@ agent's next start. A key with any other value is somebody's own and is left as 
 
 **The cost, accepted by the owner on 2026-12-14:** a fleet that runs only on the proxy's real
 Anthropic key, with no Claude login, no longer gets that key in its boxes. Sign the fleet in once
-with `sbx exec -it skein-fleet skein login claude` instead.
+from the cockpit instead: the first-run walk's sign-in step, or the Inbox item for a dead login,
+opens the sign-in terminal.
 
 **Starting an agent reaches for nothing over the network** (SKEIN-403). It used to run the
 runtime's native updater first, on every session start — 1.9–3.2 s, and it failed every time,

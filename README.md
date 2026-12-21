@@ -316,13 +316,12 @@ still preferred where you can use it — it keeps the bind on loopback and gives
 
 ## CLI (terminal client, same core)
 
-The CLI runs inside the fleet sandbox, so from the host each command goes through `sbx exec`
-(`-it` for one that takes over the terminal):
+The CLI runs inside the fleet sandbox, so from the host each command goes through `sbx exec`. A
+box's live terminal is its **Agent** tab in the cockpit.
 
 ```sh
-sbx exec skein-fleet skein                   # = skein ls — the fleet, the boxes that need you first
-sbx exec -it skein-fleet skein attach <box>  # reattach to the live provider tmux session
-sbx exec skein-fleet skein version           # or help
+sbx exec skein-fleet skein          # = skein ls — the fleet, the boxes that need you first
+sbx exec skein-fleet skein version  # or help
 ```
 
 Example:
