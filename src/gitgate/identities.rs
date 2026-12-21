@@ -25,6 +25,7 @@
 //! the App.
 
 use super::*;
+pub use crate::state::identities::{CredentialKind, Identities, Identity, WriteCredential};
 
 /// The id of the credential that stands for the GitHub App in the identity it belongs to. No
 /// dash, so no repository's own credential id ([`repo_credential_id`]) can be it.
@@ -33,21 +34,6 @@ pub const APP_CREDENTIAL_ID: &str = "app";
 /// The id of the credential that stands for the read-only token (`github-read-token`). No dash,
 /// for the same reason.
 pub const READ_CREDENTIAL_ID: &str = "read";
-
-/// What a credential is. Absent, it reads as a fine-grained token ([`token_kind`] tells the kind
-/// from the token itself).
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CredentialKind {
-    /// The GitHub App this fleet mints installation tokens with.
-    App,
-    /// A fine-grained personal access token: GitHub scopes it to the repositories chosen on
-    /// GitHub, which may be more than are ticked here.
-    #[default]
-    FineGrained,
-    /// A classic token: it reaches every repository the account can push to.
-    Classic,
-}
 
 /// What a token is, from the token itself and what GitHub said about it. A classic token is one
 /// that starts `ghp_` or `gho_`, or one GitHub answered with OAuth scopes ([`Reach::all`]); the
@@ -62,36 +48,6 @@ pub fn token_kind(token: &Secret, reaches_all: bool) -> CredentialKind {
     }
 }
 
-/// One GitHub identity: a person's account as skein acts for it.
-#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Identity {
-    /// Lowercase letters, digits and dashes, like a credential id.
-    pub id: String,
-    /// What the owner calls it, for the cockpit.
-    #[serde(default)]
-    pub name: String,
-    /// The GitHub login its credentials answered as when skein asked ("who am I"), or empty when
-    /// it could not ask. Not a secret, and not enforced: GitHub enforces what each token reaches.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub login: String,
-    /// The commit name and email its boxes commit as. Empty means the fleet's own committer, as
-    /// before identities existed (`fleet::box_identity`).
-    #[serde(default)]
-    pub commit_name: String,
-    #[serde(default)]
-    pub commit_email: String,
-    /// Its credentials, in the order [`credential_for`] tries them.
-    #[serde(default)]
-    pub credentials: Vec<WriteCredential>,
-}
-
-/// The whole of `identities.json`.
-#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Identities {
-    #[serde(default)]
-    pub identities: Vec<Identity>,
-}
-
 impl Identities {
     /// The identity that holds credential `id`, if any does.
     pub fn holding(&self, credential: &str) -> Option<&Identity> {
@@ -99,10 +55,6 @@ impl Identities {
             .iter()
             .find(|i| i.credentials.iter().any(|c| c.id == credential))
     }
-}
-
-pub(super) fn identities_path() -> std::path::PathBuf {
-    crate::state::home::identities(&crate::config::skein_home())
 }
 
 /// Is this credential a token skein hands to boxes for the repositories ticked on it: not the App,
@@ -127,7 +79,7 @@ fn settle(c: &mut WriteCredential) {
 /// in memory only ([`first_identities`]). An unreadable file is an error, never "no identities": the
 /// callers that list credentials say so once and hand out nothing, and the writers refuse.
 pub fn load_identities() -> Result<Identities, String> {
-    match crate::util::read_json_or_why::<Identities>(&identities_path())? {
+    match crate::state::identities::read(&crate::config::skein_home())? {
         Some(found) => Ok(found),
         None => Ok(first_identities()),
     }
@@ -138,13 +90,7 @@ pub fn load_identities() -> Result<Identities, String> {
 pub(super) fn update_identities<R>(
     f: impl FnOnce(&mut Identities) -> Result<R, String>,
 ) -> Result<R, String> {
-    let path = identities_path();
-    crate::util::update_json(&path, |ids: &mut Identities| {
-        if !path.exists() {
-            *ids = first_identities();
-        }
-        f(ids)
-    })
+    crate::state::identities::update(&crate::config::skein_home(), first_identities, f)
 }
 
 /// Every write token across every identity, in order, with the derived fields settled.
@@ -463,7 +409,61 @@ pub(super) fn tokens_ticked_for(slug: &str, whose: &RepoIdentity) -> Vec<WriteCr
         }),
         RepoIdentity::Unknown(_) => Vec::new(),
     };
-    pool.into_iter().filter(|c| c.covers(slug)).collect()
+    let mut ticked: Vec<WriteCredential> = pool.into_iter().filter(|c| c.covers(slug)).collect();
+    // The token the owner chose for the repo goes first (`Repo::token`); the rest keep their order.
+    if let Some(chosen) = repo_token(slug) {
+        if let Some(at) = ticked.iter().position(|c| c.id == chosen) {
+            let it = ticked.remove(at);
+            ticked.insert(0, it);
+        }
+    }
+    ticked
+}
+
+/// The token the owner chose for the repository `slug` pushes with (`Repo::token`), if any.
+fn repo_token(slug: &str) -> Option<String> {
+    crate::repos::load_repos()
+        .into_iter()
+        .filter(|r| repo_slug(r).is_some_and(|s| same_repo(&s, slug)))
+        .find_map(|r| r.token)
+        .filter(|t| !t.trim().is_empty())
+}
+
+/// Choose which of its identity's tokens registered repository `repo_id` pushes with
+/// (`Repo::token`, SKEIN-1988): `token` is a credential id, or empty to go back to the first one
+/// ticked. Refused for a token that is not one of the repo's identity's tokens ticked for it,
+/// since choosing allows nothing: ticking is how a token is allowed for a repo. What follows is the
+/// caller's, as for [`set_repo_identity`]: the repo's boxes are given the token at the next refresh.
+pub fn set_repo_token(repo_id: &str, token: &str) -> Result<crate::repos::Repo, String> {
+    let token = token.trim();
+    let repo = crate::repos::load_repos()
+        .into_iter()
+        .find(|r| r.id == repo_id)
+        .ok_or_else(|| crate::repos::no_such_repo(repo_id))?;
+    if !token.is_empty() {
+        let slug = repo_slug(&repo).unwrap_or_default();
+        let whose = recorded_identity(repo.identity.clone());
+        let allowed = match &whose {
+            RepoIdentity::Assigned(i) => flat_write_tokens(&Identities {
+                identities: vec![i.clone()],
+            })
+            .iter()
+            .any(|c| c.id == token && c.covers(&slug)),
+            _ => false,
+        };
+        if !allowed {
+            return Err(format!(
+                "{token} is not a token of {repo_id}'s identity that is allowed for it, so                  {repo_id} keeps the token it had. Tick {repo_id} on it first"
+            ));
+        }
+    }
+    crate::repos::update_repos(|repos| {
+        let Some(r) = repos.iter_mut().find(|r| r.id == repo_id) else {
+            return Err(crate::repos::no_such_repo(repo_id));
+        };
+        r.token = (!token.is_empty()).then(|| token.to_string());
+        Ok(r.clone())
+    })
 }
 
 // ───────────────────────────── choosing one for a repository added with none ─────────────────────────────
@@ -780,13 +780,17 @@ pub(super) fn record_repo_identity(slug: &str, credential: &str) {
 /// repo ([`record_repo_identity`]) and for the owner's own choice on the identities page
 /// ([`set_repo_identity`]).
 fn answer_identity(r: &mut crate::repos::Repo, identity: &str) {
+    // The token chosen was one of the identity it had.
+    if r.identity.as_deref() != Some(identity) {
+        r.token = None;
+    }
     r.identity = Some(identity.to_string());
     r.identity_candidates.clear();
     r.identity_note.clear();
 }
 
-/// Move registered repository `repo_id` to identity `identity`: the owner's "Change" beside a repo
-/// on the identities page (SKEIN-1668). Answers the repository as it is recorded now.
+/// Move registered repository `repo_id` to identity `identity`: the Identity menu beside a repo on
+/// the identities page (SKEIN-1668). Answers the repository as it is recorded now.
 ///
 /// Refused for an identity that does not exist, since a repository recorded under one is given
 /// nothing at all ([`RepoIdentity::Unknown`]). What follows is the caller's: the tokens in the
@@ -1137,6 +1141,78 @@ mod tests {
         let mine = store_repo_token("me/thing", "skein-test-mine").unwrap();
         assert_eq!(identity_of_credential(&work).as_deref(), Some("work"));
         assert_eq!(identity_of_credential(&mine).as_deref(), Some("me"));
+    }
+
+    /// **The token a repo pushes with is the one the owner chose among those allowed for it, and
+    /// choosing unticks nothing** (SKEIN-1988). Two tokens of one identity are ticked for a repo;
+    /// with none chosen the first ticked is handed out, with the second chosen the second is, and
+    /// both stay ticked. Choosing a token not ticked for the repo is refused, and moving the repo
+    /// to another identity forgets the choice.
+    ///
+    /// What fails it: `tokens_ticked_for` ignoring `Repo::token` (the first token is still handed
+    /// out), `set_repo_token` without its allow check (the unticked token is recorded), and
+    /// `answer_identity` keeping the choice across a move.
+    #[test]
+    fn a_repo_pushes_with_the_token_chosen_among_those_allowed_for_it() {
+        let (_lock, home, mut env) = fresh_home();
+        env.set(
+            "SKEIN_FLEET_ROOT",
+            crate::testutil::fleet_root_beside(&home),
+        );
+        std::fs::write(
+            crate::state::home::identities(&home),
+            r#"{"identities":[{"id":"work","name":"work"},{"id":"lab","name":"lab"}]}"#,
+        )
+        .unwrap();
+        crate::repos::save_repos(&[crate::repos::Repo {
+            id: "svc".into(),
+            source: "https://github.com/corp/svc.git".into(),
+            identity: Some("work".into()),
+            ..Default::default()
+        }])
+        .unwrap();
+        let ticks = |list: &[&str]| -> Vec<String> { list.iter().map(|s| s.to_string()).collect() };
+        for (id, token) in [("a-pat", "skein-test-a"), ("b-pat", "skein-test-b")] {
+            crate::gitgate::set_write_credential_under(Some("work"), id, id, &ticks(&["corp/svc"]))
+                .unwrap();
+            crate::gitgate::set_credential_token(id, token).unwrap();
+        }
+        crate::gitgate::set_write_credential_under(
+            Some("work"),
+            "c-pat",
+            "c-pat",
+            &ticks(&["corp/other"]),
+        )
+        .unwrap();
+        let handed = || crate::gitgate::credential_for("corp/svc").map(|(c, _)| c.id);
+        assert_eq!(
+            handed().as_deref(),
+            Some("a-pat"),
+            "none chosen: the first ticked"
+        );
+
+        let repo = set_repo_token("svc", "b-pat").unwrap();
+        assert_eq!(repo.token.as_deref(), Some("b-pat"));
+        assert_eq!(handed().as_deref(), Some("b-pat"), "the one chosen");
+        let a = crate::gitgate::write_credentials()
+            .into_iter()
+            .find(|c| c.id == "a-pat")
+            .unwrap();
+        assert!(a.covers("corp/svc"), "choosing b-pat unticked a-pat");
+
+        let why = set_repo_token("svc", "c-pat").unwrap_err();
+        assert!(why.contains("Tick svc on it first"), "{why}");
+        assert_eq!(
+            handed().as_deref(),
+            Some("b-pat"),
+            "a refused choice changed the token"
+        );
+
+        let moved = set_repo_identity("svc", "lab").unwrap();
+        assert_eq!(
+            moved.token, None,
+            "the choice outlived the identity it was made under"
+        );
     }
 
     /// **What each of a machine-only repo's three identity choices gives its box** (SKEIN-1605):

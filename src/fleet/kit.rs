@@ -241,17 +241,10 @@ mod tests {
             shim.contains("--user") && shim.contains("substrate"),
             "a refusal with no way forward is the error message it replaced: {shim}"
         );
-        assert!(
-            launcher.contains(r#"cat -- "$launcher_dir/sudo-shim.sh""#),
-            "the launcher no longer writes the shim's body into the box's sudo"
-        );
-        assert!(
-            launcher.contains(r#"binds+=(--ro-bind-fd "$new_fd" "$sudo_real")"#),
-            "the shim is written but never bound, so nothing in a box would ever run it"
-        );
-        // Inside the namespace only. `binds` is applied by the box's bwrap and by nothing else, so
-        // being in that array is exactly the scope this needs — and `--dev-bind / /` above it means
-        // a bind added anywhere outside it would reach the whole sandbox.
+        // Written and bound, inside the namespace only, by `skein box-start --bwrap`
+        // (`boxstart::sudo_binds`): `a_sudo_it_cannot_shim_is_left_alone_rather_than_breaking_the_box`
+        // below runs it. The mount list is applied by the box's bwrap and by nothing else, so being
+        // in it is exactly the scope this needs.
         assert!(
             !launcher.contains("chmod 755 /usr/bin/sudo")
                 && !launcher.contains("rm -f /usr/bin/sudo"),
@@ -291,114 +284,111 @@ mod tests {
     ///
     /// That is the trade this shim must never make. A worse error message is a nuisance; a box that
     /// will not start is an outage. So every uncertain step skips, and this proves it skips on the
-    /// shape that actually broke it.
-    /// Linux only: it runs a block lifted out of `box-session.sh`, which uses `readlink -f` —
-    /// GNU-only, and correct, because that script only ever runs inside the sandbox. On BSD the
-    /// block fails and produces no binds at all, so the assertion fires on an empty string and
-    /// says nothing about the shim.
+    /// shape that actually broke it, then that the case it is for is written and bound: the shim
+    /// in the box's `bin`, mode 755, with the box and the launcher a shell reads back and
+    /// `sudo-shim.sh` after them, bound from its own descriptor over the RESOLVED `sudo`
+    /// (`boxstart::sudo_binds`, SKEIN-1518 slice 9 step 4).
+    ///
+    /// What makes it fail: a dangling or absent `sudo` bound, the link bound rather than what it
+    /// resolves to, the shim written but not bound, or a launcher a shell reads back differently.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_sudo_it_cannot_shim_is_left_alone_rather_than_breaking_the_box() {
-        // Ended at the block's last statement rather than at the first bare `fi`: the shim's own
-        // body contains one now (it asks the launcher to file a request before explaining itself),
-        // and stopping there cut the extraction off inside the heredoc — which failed as a syntax
-        // error that looked like the launcher was broken when only this extraction was.
-        let block = BOX_SESSION_SH
-            .lines()
-            .skip_while(|l| !l.starts_with("sudo_real=$(command -v sudo"))
-            .take_while(|l| !l.contains(r#"binds+=(--ro-bind-fd "$new_fd" "$sudo_real")"#))
-            .collect::<Vec<_>>()
-            .join("\n")
-            + "\n  binds+=(--ro-bind-fd \"$new_fd\" \"$sudo_real\")\nfi";
-        // The block writes through `$bin_at`, the box's `bin` as the launcher holds it (SKEIN-1287);
-        // the plain directory stands in for it here.
-        let helpers = launcher_write_helpers();
+        use super::super::boxstart::{sudo_binds, Held};
+        use std::os::unix::fs::PermissionsExt;
         let dir = tempdir();
-        let root = dir.as_ref() as &std::path::Path;
-        let bin = root.join("fakebin");
+        let root = std::fs::canonicalize::<&std::path::Path>(dir.as_ref()).unwrap();
+        let (path, bin) = (root.join("path"), root.join("bin"));
+        std::fs::create_dir_all(&path).unwrap();
         std::fs::create_dir_all(&bin).unwrap();
-
-        // A PATH with no system `sudo` on it at all, so "there is no sudo here" is a state this can
-        // actually reach. Inheriting the real PATH makes every case find /usr/bin/sudo — including
-        // the ones meant to find nothing, which is how a test like this passes while proving
-        // nothing. The block still needs the handful of tools it runs, so they are linked in.
-        let tools = root.join("tools");
-        std::fs::create_dir_all(&tools).unwrap();
-        for tool in ["readlink", "mkdir", "chmod", "cat", "mktemp", "mv", "rm"] {
-            let from = ["/usr/bin", "/bin"]
-                .iter()
-                .map(|d| std::path::Path::new(d).join(tool))
-                .find(|p| p.exists())
-                .unwrap_or_else(|| panic!("{tool} is needed to run the launcher's sudo block"));
-            std::os::unix::fs::symlink(from, tools.join(tool)).unwrap();
-        }
-
-        // `binds` printed at the end is the whole assertion: it is what the box's bwrap is handed,
-        // so an entry here is a mount attempted and an empty array is the shim declining.
-        let run = |sudo_is: &dyn Fn(&std::path::Path)| -> String {
+        let launcher = root.join("a box's launcher.sh");
+        std::fs::write(&launcher, "").unwrap();
+        let launcher = launcher.to_string_lossy().into_owned();
+        let held = Held::open_path(&bin).unwrap();
+        let run = |sudo_is: &dyn Fn(&std::path::Path)| -> Vec<String> {
+            let _ = std::fs::remove_file(path.join("sudo"));
             let _ = std::fs::remove_file(bin.join("sudo"));
-            sudo_is(&bin);
-            let out = std::process::Command::new("bash")
-                .arg("-c")
-                .arg(format!(
-                    // `box` because the shim now bakes the box's name into itself, and under
-                    // `set -u` an unset one would fail the block for a reason that has nothing to
-                    // do with what this test is about.
-                    // `launcher_dir` as the launcher's top sets it: where the shim's body is read
-                    // from (SKEIN-1518, slice 7), the repo's `src` here.
-                    "set -uo pipefail\nbinds=()\nroot={root}\nbox=testbox\nexport PATH={bin}:{tools}\n\
-                     launcher_dir={src}\n\
-                     {helpers}\nmkdir -p \"$root/bin\"; bin_at=\"$root/bin\"\n\
-                     {block}\nprintf '%s\\n' \"${{binds[@]:-}}\"\n",
-                    src = concat!(env!("CARGO_MANIFEST_DIR"), "/src"),
-                    root = root.display(),
-                    bin = bin.display(),
-                    tools = tools.display(),
-                ))
-                .output()
-                .expect("bash to run the launcher's sudo block");
-            assert!(
-                out.status.success(),
-                "the block itself failed, which would abort the box start: {}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-            String::from_utf8_lossy(&out.stdout).into_owned()
+            sudo_is(&path);
+            sudo_binds(
+                "web-main",
+                &launcher,
+                &held,
+                "/boxes",
+                &path.to_string_lossy(),
+            )
+            .expect("a sudo shim that could be written was refused")
         };
 
-        // The shape that broke it: a name that resolves to nothing. `command -v` still finds it —
-        // which is why the original check was not enough.
-        let dangling = run(&|bin| {
-            std::os::unix::fs::symlink("/nonexistent/sudo.ws", bin.join("sudo")).unwrap();
+        // The shape that broke it: a name that resolves to nothing.
+        let dangling = run(&|p| {
+            std::os::unix::fs::symlink("/nonexistent/sudo.ws", p.join("sudo")).unwrap();
         });
+        assert_eq!(
+            dangling,
+            Vec::<String>::new(),
+            "a dangling sudo was bound anyway"
+        );
+        // A name that resolves to something that is not a file.
+        let a_dir = run(&|p| std::os::unix::fs::symlink(p, p.join("sudo")).unwrap());
+        assert_eq!(
+            a_dir,
+            Vec::<String>::new(),
+            "a sudo that is a directory was bound"
+        );
+        // No sudo at all: nothing to shim, and nothing written.
+        assert_eq!(
+            run(&|_| {}),
+            Vec::<String>::new(),
+            "bound a sudo that is not there"
+        );
         assert!(
-            !dangling.contains("--ro-bind"),
-            "a dangling sudo was bound anyway; bwrap would refuse and the box would not start:\n{dangling}"
+            !bin.join("sudo").exists(),
+            "a shim was written with no sudo to cover"
         );
 
-        // No sudo at all: nothing to shim, and nothing to say about it.
-        let absent = run(&|_| {});
-        assert!(
-            !absent.contains("--ro-bind"),
-            "bound a sudo that is not there:\n{absent}"
-        );
-
-        // And the case it is actually for — bound, and bound at the RESOLVED binary rather than at
-        // the symlink, which is the fix itself.
-        let real = bin.join("sudo.ws");
+        // And the case it is actually for — bound, at the RESOLVED binary rather than at the link.
+        let real = path.join("sudo.ws");
         std::fs::write(&real, "#!/bin/sh\nexit 0\n").unwrap();
-        let present = run(&|bin| {
-            std::os::unix::fs::symlink(bin.join("sudo.ws"), bin.join("sudo")).unwrap();
-        });
-        assert!(
-            present.contains("--ro-bind")
-                && present.contains(&crate::util::resolved(&real.to_string_lossy())),
-            "the shim did not reach a sudo that is genuinely there:\n{present}"
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let present =
+            run(&|p| std::os::unix::fs::symlink(p.join("sudo.ws"), p.join("sudo")).unwrap());
+        assert_eq!(present.len(), 3, "{present:?}");
+        assert_eq!(present[0], "--ro-bind-fd");
+        assert_eq!(
+            present[2],
+            real.to_string_lossy(),
+            "bound at the link, not at the binary"
         );
-        assert!(
-            std::fs::read_to_string(root.join("bin/sudo"))
-                .unwrap_or_default()
-                .contains("does not work inside a box"),
-            "the shim was bound but its body was never written"
+        let fd: i32 = present[1].parse().unwrap();
+        let bound = std::fs::read_to_string(format!("/proc/self/fd/{fd}")).unwrap();
+        // SAFETY: the descriptor sudo_binds left open for bwrap, owned by nothing else here.
+        unsafe { libc::close(fd) };
+        let written = std::fs::read_to_string(bin.join("sudo")).unwrap();
+        assert_eq!(
+            bound, written,
+            "the file bound is not the shim written into the box's bin"
         );
+        assert_eq!(
+            std::fs::metadata(bin.join("sudo"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o755
+        );
+        let out = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(format!(
+                "{}\nprintf '%s\\0%s' \"$skein_box\" \"$skein_launcher\"",
+                written.lines().take(3).collect::<Vec<_>>().join("\n")
+            ))
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8(out.stdout).unwrap(),
+            format!("web-main\0{launcher}"),
+            "the shim files through a launcher or a box other than its own"
+        );
+        assert_eq!(written.splitn(4, '\n').nth(3), Some(SUDO_SHIM_SH));
     }
 }

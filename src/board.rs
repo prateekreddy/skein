@@ -25,9 +25,9 @@ use crate::repos::{launch_spec_agent, launch_spec_branch, repo_for_box};
 use crate::runtime::valid_runtime;
 use crate::sbx::{box_liveness, git_branch_for, Liveness};
 use crate::signals::{
-    classify_message, current_status_detail, current_task, engine_health, engine_limit_line,
-    engine_stop_line, engine_task, hook_health, is_generic_wait, launch_line, session_signal,
-    turn_state, EngineRead, Pause, StatusFrom, TurnState,
+    classify_message, current_status_detail, current_task, engine_agents_line, engine_health,
+    engine_limit_line, engine_stop_line, engine_task, hook_health, is_generic_wait, launch_line,
+    session_signal, turn_state, EngineRead, Pause, StatusFrom, TurnState,
 };
 use crate::state::box_status;
 use crate::util::{first_line, shorten, Name};
@@ -216,6 +216,13 @@ pub fn load_views() -> Vec<BoxView> {
             // "API error: rate limit" does not say (SKEIN-1703).
             if status_from == StatusFrom::Engine {
                 if let Some(line) = engine_limit_line(&engine, chrono::Utc::now()) {
+                    headline = Some(line);
+                }
+            }
+            // A turn over with agents still at work reads as working (`turn_state`), and says how
+            // many: the last message is the main loop's, which is not what the box is doing now.
+            if status_from == StatusFrom::Engine && state == "working" {
+                if let Some(line) = engine_agents_line(&engine) {
                     headline = Some(line);
                 }
             }

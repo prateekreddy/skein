@@ -244,7 +244,7 @@ fn refuse_schema(home: &Path, pending: &[Migration]) -> Result<(), String> {
 /// Is this volume being opened at the path it was written at — and if not, does that matter yet?
 ///
 /// **The failure it closes is silent, which is the only reason it is a refusal.** `repos.json` holds
-/// each repo's `store`, `source`, `source_tree` and `work` as absolute paths *under the volume*. Copy
+/// each repo's `store`, and its `source` where that is a path, as absolute paths *under the volume*. Copy
 /// a `.skein` somewhere else and point `$SKEIN_HOME` at the copy and it works perfectly — reading
 /// and writing the **old** one, which the copy is quietly no longer. Everything looks healthy right
 /// up until somebody deletes the original. Verified before this existed: a byte-identical copy
@@ -558,8 +558,9 @@ pub fn migrate(target: &str) -> Result<String, String> {
     // installation that predates versioning has no VERSION and is no less real.
     for marker in [
         crate::state::home::version(&target),
-        // state-paths: whether the file is there, not what it says
+        // state-paths: whether these files are there, not what they say
         crate::state::home::config(&target),
+        // state-paths: as above
         crate::state::home::repos(&target),
         crate::state::boxes::root(&target),
         crate::state::home::repos_dir(&target),
@@ -833,31 +834,21 @@ fn below(value: &str, base: &str) -> Option<String> {
 /// volume that does is one it refuses. Two walks would be two things to keep in step, and the one
 /// that only counted would be the one nobody exercised.
 fn repoint(source: &Path, target: &Path, apply: bool) -> Result<usize, String> {
-    let file = crate::state::home::repos(target);
-    let Ok(raw) = fs::read_to_string(&file) else {
-        return Ok(0);
-    };
+    let mut repos = crate::state::repos::read(target)?;
     let old = source.to_string_lossy().to_string();
     let new = target.to_string_lossy().to_string();
-    let mut repos: Vec<serde_json::Value> =
-        serde_json::from_str(&raw).map_err(|e| format!("reading {}: {e}", file.display()))?;
     let mut moved = 0usize;
     for repo in &mut repos {
-        for key in ["store", "source", "source_tree", "work"] {
-            let Some(value) = repo.get(key).and_then(|v| v.as_str()) else {
-                continue;
-            };
+        for value in [&mut repo.store, &mut repo.source] {
             let Some(rest) = below(value, &old) else {
                 continue;
             };
-            let rewritten = format!("{new}{rest}");
-            repo[key] = serde_json::Value::String(rewritten);
+            *value = format!("{new}{rest}");
             moved += 1;
         }
     }
     if moved > 0 && apply {
-        let bytes = serde_json::to_vec_pretty(&repos).map_err(|e| e.to_string())?;
-        write_atomic(&file, target, &bytes)?;
+        crate::state::repos::write(target, &repos)?;
     }
     Ok(moved)
 }
@@ -1663,12 +1654,15 @@ mod tests {
         let new = crate::testutil::tempdir();
         let store = crate::state::home::repo_store(&old, "demo");
         fs::create_dir_all(&store).unwrap();
+        // The row carries `work`, a key no build reads any more, as a repos.json written before it
+        // went still does: the volume opens with it, and repointing drops it rather than leave it
+        // naming the original (asserted below, where the copy must not name the old volume).
         fs::write(
             crate::state::home::repos(&old),
             format!(
-                r#"[{{"id":"demo","store":"{}","work":"{}/repos/demo/work"}}]"#,
-                store.display(),
-                old.display()
+                r#"[{{"id":"demo","source":"{o}/repos/demo/master","store":"{s}","work":"{o}/repos/demo/work"}}]"#,
+                o = old.display(),
+                s = store.display()
             ),
         )
         .unwrap();
@@ -1735,7 +1729,7 @@ mod tests {
             serde_json::from_str(&fs::read_to_string(crate::state::home::repos(&old)).unwrap())
                 .unwrap();
         for repo in &source {
-            for key in ["store", "work"] {
+            for key in ["store", "source"] {
                 let Some(path) = repo.get(key).and_then(|v| v.as_str()) else {
                     continue;
                 };

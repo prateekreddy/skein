@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { groupOf } from "../src/groups.mjs";
-import { RAIL_STOPPED, foldedNote, personsBoxes, railDot, railMatches, railOrder, railTree } from "../src/rail.mjs";
+import { RAIL_STOPPED, foldedNote, personsBoxes, railDot, railEmpty, railMatches, railOrder, railTree } from "../src/rail.mjs";
 import { boxEngineState } from "../src/boxview.mjs";
 
 // The sketch's own fleet, cut down: the repos it draws open and the ones it draws folded.
@@ -150,4 +150,18 @@ test("a visiting box is not one of the page's boxes", () => {
   ];
   assert.deepEqual(personsBoxes(listed).map(b => b.name), ["synapse-amber", "web-visiting-x"]);
   assert.deepEqual(personsBoxes(null), []);
+});
+
+// Screen 15. What would make it fail: "no repos" said before the repos were read, said while a box or
+// a live repo is there, hidden by an archived repos' line, or a filter's "No box matches." lost.
+test("with no repo the rail says where repos will be listed, once it has read them", () => {
+  const read = { boxesRead: true, reposRead: true };
+  const NONE = "No repos yet. Each repo you add is listed here with its boxes.";
+  assert.equal(railEmpty({ ...read }), NONE);
+  assert.equal(railEmpty({ ...read, repos: ["old"], archived: ["old"], listed: true }), NONE);
+  assert.equal(railEmpty({ boxesRead: true }), "No boxes yet.");
+  assert.equal(railEmpty({}), "Reading the fleet…");
+  assert.equal(railEmpty({ ...read, repos: ["alpha"] }), "No boxes yet.");
+  assert.equal(railEmpty({ ...read, repos: ["alpha"], listed: true }), "");
+  assert.equal(railEmpty({ ...read, filter: "zz" }), "No box matches.");
 });

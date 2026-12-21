@@ -18,9 +18,13 @@ pub(super) struct RepoSettingsReq {
     /// owner's choice, `[]` included
     #[serde(default, deserialize_with = "present")]
     kinds: Option<Option<Vec<String>>>,
-    /// The GitHub identity that acts for it: "Change" on the identities page (SKEIN-1668).
+    /// The GitHub identity that acts for it: its Identity menu on the identities page (SKEIN-1668).
     #[serde(default)]
     identity: Option<String>,
+    /// Which of its identity's tokens allowed for it it pushes with, by id; empty = the first one
+    /// ticked (`gitgate::set_repo_token`, SKEIN-1988). Set after `identity`, so one request can do both.
+    #[serde(default)]
+    token: Option<String>,
     /// For a repo that lives only on this machine: whether its identity is for reading only
     /// (SKEIN-1605). With `identity`, its page's "GitHub identity": an id in full, an id for
     /// reading only, or `""` for none (`gitgate::set_local_identity`). Refused for any other repo.
@@ -89,6 +93,12 @@ pub(super) async fn api_set_repo_settings(
             .into_response();
     } else if let Some(identity) = &req.identity {
         if let Err(error) = skein::gitgate::set_repo_identity(&id, identity) {
+            return (StatusCode::BAD_REQUEST, error).into_response();
+        }
+        refresh_every_box_behind();
+    }
+    if let Some(token) = &req.token {
+        if let Err(error) = skein::gitgate::set_repo_token(&id, token) {
             return (StatusCode::BAD_REQUEST, error).into_response();
         }
         refresh_every_box_behind();
@@ -430,7 +440,7 @@ fn boxes_of_repo(id: &str) -> Vec<String> {
 /// first, each deleted as a box's own Delete deletes it ([`skein::sandbox::destroy_box`]), then its
 /// registration.
 ///
-/// A repo with boxes needs its id typed, `{"name": "<repo>"}`, checked before anything is touched.
+/// It needs its id typed, `{"name": "<repo>"}`, checked before anything is touched (SKEIN-1944).
 /// Answers `{repo, deleted, warnings}`, or the reason with the status: 404 for no such repo, 400
 /// for a name not typed, 409 for a box that could not be deleted.
 pub(super) async fn api_remove_repo(Path(id): Path<String>, body: axum::body::Bytes) -> Response {

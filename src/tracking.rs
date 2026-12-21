@@ -29,8 +29,9 @@ pub fn sync_gateway_for_box(name: &str) -> String {
 
 pub use crate::state::connections::SyncConnection;
 
+#[cfg(test)]
 pub(crate) fn connections_json() -> PathBuf {
-    // state-paths: for the lock beside it (`update_connections`); `state::connections` reads it
+    // state-paths: for tests that write the file by hand; `state::connections` reads it
     crate::state::home::connections(&crate::config::skein_home())
 }
 
@@ -144,7 +145,7 @@ pub fn save_connections(list: &[SyncConnection]) -> Result<(), String> {
 /// Read, change, write the connection list — with the lock held across all three, and **refusing
 /// on a file it cannot read**.
 ///
-/// This was [`crate::util::update_json`], whose read answers `T::default()` for a file that is
+/// This was [`crate::state::locks::update_json`], whose read answers `T::default()` for a file that is
 /// missing *and* for one that is unreadable. That is right for a fresh install and wrong here for
 /// the reason SKEIN-347 gives for `repos.json`: `upsert_connection` pushes one connection onto what
 /// the read handed it, so an unparseable file turns adding a gateway into deleting every other one,
@@ -152,18 +153,8 @@ pub fn save_connections(list: &[SyncConnection]) -> Result<(), String> {
 fn update_connections<T>(
     f: impl FnOnce(&mut Vec<SyncConnection>) -> Result<T, String>,
 ) -> Result<T, String> {
-    let path = connections_json();
-    let dir = path
-        .parent()
-        .ok_or("no directory to write into")?
-        .to_path_buf();
-    let name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or("unusable file name")?;
-    // The same lock file `update_json` would have taken — `.{name}.lock` beside the target — so a
-    // caller still on the generic helper contends with this one rather than writing beside it.
-    crate::util::with_lock(&dir.join(format!(".{name}.lock")), || {
+    // The same lock file `update_json` would take, `.connections.json.lock` beside the file.
+    crate::state::locks::hold(&crate::state::locks::connections(&skein_home()), || {
         let mut current = read_connections()
             .map_err(unreadable_refusal)?
             .unwrap_or_default();
@@ -281,6 +272,20 @@ pub fn upsert_connection(
         Ok(())
     })?;
     Ok(conn)
+}
+
+/// **Why removing connection `id`, or forgetting its token, must not go ahead**, if it must not
+/// (SKEIN-1944): the name the cockpit shows it by, its label or its id when it has none, has to be
+/// typed. Checked by each route before [`remove_connection`] or [`forget_connection_token`], so a
+/// call that did not carry it changes nothing. `act` is what the press does ("remove it").
+pub fn connection_confirm_refused(id: &str, typed: Option<&str>, act: &str) -> Result<(), String> {
+    let name = load_connections()
+        .into_iter()
+        .find(|c| c.id == id)
+        .map(|c| c.label.trim().to_string())
+        .filter(|label| !label.is_empty())
+        .unwrap_or_else(|| id.to_string());
+    crate::util::typed_confirmation(&name, typed, "the connection's name", act)
 }
 
 /// Forget a connection and its token.
@@ -468,7 +473,8 @@ fn update_pending<T>(f: impl FnOnce(&mut Vec<(String, String)>) -> T) -> Result<
     let path = pending_revocations_path();
     let dir = path.parent().ok_or("no parent directory")?.to_path_buf();
     fs::create_dir_all(&dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
-    crate::util::with_lock(&dir.join(".tracking-revocations.lock"), || {
+    let lock = crate::state::locks::tracking_revocations(&skein_home());
+    crate::state::locks::hold(&lock, || {
         let mut list = pending_revocations();
         let out = f(&mut list);
         let body: String = list.iter().map(|(b, c)| format!("{b} {c}\n")).collect();

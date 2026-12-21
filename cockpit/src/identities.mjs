@@ -463,6 +463,20 @@ export function idnAppInstall(grants, listing, failed) {
       : "It is not installed on any repo yet. Install it from its page on GitHub, under Install App; this line says so when it is." };
 }
 
+// The name typed to remove a token: the one its line shows it by, its label, or its id when it has
+// none, as the server reads it (`gitgate::credential_removal_refused`). `c` is the token's line
+// (`idnCredential`).
+export function idnRemoveName(c) {
+  return (c && (String(c.label || "").trim() || c.id)) || "";
+}
+
+// Whether what was typed is the token's name: Remove is armed by that and nothing else. Spaces
+// around it are forgiven, as the server forgives them.
+export function idnRemoveArmed(c, typed) {
+  const name = idnRemoveName(c);
+  return !!name && String(typed || "").trim() === name;
+}
+
 // What removing one token takes away, said before it is removed: every box of every repo ticked
 // on this token and on no other token of its identity. `identity` is the identity's own entry.
 export function idnRemoval(c, identity, repos, boxes) {
@@ -568,8 +582,9 @@ export function idnHere(text) {
 // both read from this, so the two never disagree.
 //
 // `probe` is the last "Check all now" (`POST /api/fleet/git-probe`, `gitgate::ProbeResult`, by repo
-// id), or null. A token is the first of the identity's tokens ticked for the repo, which is the one
-// the server hands its boxes (`gitgate::tokens_ticked_for`).
+// id), or null. A repo's token is the one the owner chose for it (`Repo::token`) while that one is
+// still ticked for it, else the first of its identity's tokens ticked for it: the one the server
+// hands its boxes (`gitgate::tokens_ticked_for`).
 //
 // `status.fix.kind` is what the button does: "pick" an identity in the row, "add" a token for the
 // repo under its identity, "replace" a token, or "switch" the repo to identity `to`.
@@ -609,7 +624,8 @@ export function idnTable(grants, repos, boxes, now, probe) {
     const menu = c => ({ id: c.id, name: idnTokenName(c, details.get(c.id)).name, repos: (c.repos || []).length });
     row.tokens = ticked(i, slug).map(menu);
     row.others = writes(i).filter(c => !(c.repos || []).some(s => idnSame(s, slug))).map(menu);
-    const mine = ticked(i, slug)[0];
+    const allowed = ticked(i, slug);
+    const mine = allowed.find(c => c.id === r.token) || allowed[0];
     // Another identity with a token ticked for it, for a repo whose own has none that works.
     const other = ids.filter(x => x.id !== i.id).map(x => ({ x, c: ticked(x, slug)[0] })).find(o => o.c);
     const otherName = other ? (other.x.name || "").trim() || other.x.id : "";
@@ -739,30 +755,24 @@ export function idnTickEffect(identity, slug, repos, grants) {
   };
 }
 
-// The writes that make repo `slug` push with token `to` of identity `identity`: tick it there, then
-// untick it on the identity's other tokens ticked for it, so `to` is the one the server hands out.
-// `dropped` names the tokens it is no longer allowed on, for the notice.
-// A token ticked for this repo alone cannot be unticked (`idnTickBody`), so that is refused in
-// words before anything is sent.
+// What makes repo `slug` push with token `to` of identity `identity`: tick it there first when it
+// is not yet allowed for the repo (`tick`, a `POST /api/fleet/git-credentials` body), then record it
+// as the repo's token (`POST /api/repos/<id>/settings` with `token`). No other token is unticked:
+// the allow-list shrinks only when the owner unticks (the owner's decision of 2026-12-21). `kept`
+// names the identity's other tokens still allowed for the repo, which it no longer uses.
 export function idnPickToken(grants, identity, slug, to) {
   const i = ((grants && grants.identities) || []).find(x => x.id === identity);
   const details = new Map(((grants && grants.credentials) || []).map(c => [c.id, c]));
   const creds = ((i && i.credentials) || []).filter(c => c.kind !== "app" && !c.reads_only);
   const want = creds.find(c => c.id === to);
   if (!want) return { problem: "That token is not under this repo's identity." };
-  const bodies = [];
-  const dropped = [];
-  if (!(want.repos || []).some(s => idnSame(s, slug))) bodies.push(idnTickBody(want, details.get(want.id), slug, true).body);
-  for (const o of creds.filter(c => c.id !== to && (c.repos || []).some(s => idnSame(s, slug)))) {
-    const made = idnTickBody(o, details.get(o.id), slug, false);
-    if (made.problem) {
-      const n = idnTokenName(o, details.get(o.id));
-      return { problem: `${idnCap(n.ref)} is ticked for ${slug} alone, so it cannot be moved off it. Remove ${n.ref}, and ${slug} uses ${idnTokenName(want, details.get(want.id)).ref}.` };
-    }
-    bodies.push(made.body);
-    dropped.push(idnTokenName(o, details.get(o.id)).ref);
-  }
-  return { bodies, dropped };
+  const on = (want.repos || []).some(s => idnSame(s, slug));
+  return {
+    tick: on ? null : idnTickBody(want, details.get(want.id), slug, true).body,
+    token: to,
+    name: idnTokenName(want, details.get(want.id)).ref,
+    kept: creds.filter(c => c.id !== to && (c.repos || []).some(s => idnSame(s, slug))).map(c => idnTokenName(c, details.get(c.id)).ref),
+  };
 }
 
 // The body that renames a token and changes nothing else, or why it cannot be sent.

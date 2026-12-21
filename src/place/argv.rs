@@ -3,6 +3,14 @@
 
 use super::*;
 
+/// Which shell a script runs under past the hop into a box: a crossing, whose output skein reads,
+/// or the person's terminal.
+#[derive(Clone, Copy)]
+enum Shell {
+    Crossing,
+    Terminal,
+}
+
 impl Place {
     /// The argv that runs `script` in this place.
     ///
@@ -491,6 +499,12 @@ impl Place {
     /// removed (SKEIN-1511), and `FLEET_PATH` resolves what it runs — and resolving skein's own utilities from root-owned directories even inside a box is the
     /// stronger answer, not the weaker one.
     pub(super) fn wrap(&self, script: &str) -> String {
+        self.wrap_for(script, Shell::Crossing)
+    }
+
+    /// [`Self::wrap`] for `shell`: a crossing sources the system's profile itself, with its output
+    /// thrown away, and the person's terminal does not, because its login shell already has.
+    fn wrap_for(&self, script: &str, shell: Shell) -> String {
         match &self.at {
             Where::SandboxItself => script.to_string(),
             // SKEIN_BOX as well as HOME, because entering the namespace is not the same as being
@@ -508,11 +522,23 @@ impl Place {
             // box (SKEIN-329), for hooks that still read it, and a crossing has to mean what the
             // session means. `keep_only_listed` has already dropped skein-server's, which is the
             // sandbox's, because the launcher's list does not carry it.
+            //
+            // A crossing sources the system's profile, `/etc/profile`, and none of the box's own
+            // (SKEIN-1981): see [`Self::shell`]. Sourced after `HOME` is the box's, as a login
+            // shell would have, with its output thrown away, and before PATH, which is the box's
+            // whatever it set. The terminal's login shell has read it already.
             Where::Shared { home, tree, .. } => format!(
-                "export HOME={} SKEIN_BOX={} SANDBOX_VM_ID={} PATH={} && cd {} && {script}",
+                "export HOME={} SKEIN_BOX={} SANDBOX_VM_ID={}{} PATH={} && cd {} && {script}",
                 sh_quote(home),
                 sh_quote(&self.name),
                 sh_quote(&self.name),
+                match shell {
+                    Shell::Crossing => format!(
+                        " && {{ ! [ -r {SYSTEM_PROFILE} ] || . {SYSTEM_PROFILE}; }} \
+                         >/dev/null 2>&1; export"
+                    ),
+                    Shell::Terminal => String::new(),
+                },
                 sh_quote(&box_path(home)),
                 sh_quote(tree)
             ),
@@ -536,9 +562,16 @@ impl Place {
     /// rather than going with it — which is the whole of what "delete the transport, keep what it
     /// was carrying" has to mean.
     ///
-    /// **A crossing into a box still ends in `-lc`**, and that is not an oversight: `enter()` has
-    /// already put it inside the box's namespace, where a box's own profile is the box's own
-    /// business.
+    /// **A crossing into a box is not a login shell either** (SKEIN-1981). It was `-lc`, on the
+    /// grounds that inside the box's namespace a box's own profile is the box's own business. It
+    /// is not, because skein reads what a crossing prints: a login shell sources the box's
+    /// `~/.bash_profile` (or `~/.bash_login`, or `~/.profile`) before the script, so text the box
+    /// chose came ahead of every answer, and a profile could define a function named for any
+    /// command the script runs. So a crossing is `bash --noprofile --norc -c`, and [`Self::wrap`]
+    /// sources the one profile that is the system's, [`SYSTEM_PROFILE`], with its output
+    /// discarded: that is where the sandbox's environment for tools comes from
+    /// (`NODE_EXTRA_CA_CERTS`, which node needs behind the sandbox's TLS proxy), and a box cannot
+    /// write it. The box's tools lose nothing: the PATH was never the profile's to give, as below.
     ///
     /// **What `-lc` is NOT is a way to get a PATH.** It was read as one, and the reading was never
     /// measured: on this substrate a box has no `~/.profile` — nor does the sandbox's home — and
@@ -555,8 +588,16 @@ impl Place {
     /// they need, and the one that builds skein exports its own `CARGO_HOME`/PATH
     /// (`bootstrap.sh`).
     pub(super) fn shell(&self) -> Vec<String> {
-        match &self.at {
-            Where::SandboxItself => {
+        self.shell_for(Shell::Crossing)
+    }
+
+    /// [`Self::shell`] for `shell`. Only the person's terminal into a box is a login shell: it is
+    /// the person's own shell in their box, so it reads the box's `.bash_profile` (and, through it,
+    /// `.bashrc`) as any login does (SKEIN-1981, the owner's answer: crossings only). skein reads
+    /// nothing a terminal prints. At fleet scope the two are the same.
+    fn shell_for(&self, shell: Shell) -> Vec<String> {
+        match (&self.at, shell) {
+            (Where::SandboxItself, _) => {
                 let mut argv = Self::path_pin();
                 argv.extend(["bash".to_string(), "-c".into()]);
                 argv
@@ -565,8 +606,14 @@ impl Place {
             // this for the arm that runs anything at fleet scope, and a second one would be saying
             // something about a machine the first has already left. Past the hop the PATH is the
             // box's own — set by [`Self::wrap`] in the script this shell runs, because nothing else
-            // out here sets it and `-l` does not.
-            Where::Shared { .. } => vec!["bash".into(), "-lc".into()],
+            // out here sets it.
+            (Where::Shared { .. }, Shell::Terminal) => vec!["bash".into(), "-lc".into()],
+            (Where::Shared { .. }, Shell::Crossing) => vec![
+                "bash".into(),
+                "--noprofile".into(),
+                "--norc".into(),
+                "-c".into(),
+            ],
         }
     }
 
@@ -588,8 +635,8 @@ impl Place {
         }
         let mut argv = self.reach();
         argv.extend(self.enter());
-        argv.extend(self.shell());
-        argv.push(self.wrap(script));
+        argv.extend(self.shell_for(Shell::Terminal));
+        argv.push(self.wrap_for(script, Shell::Terminal));
         argv
     }
 
@@ -936,8 +983,9 @@ mod tests {
         assert_eq!(
             argv.last().unwrap(),
             &format!(
-                "export HOME='{box_home}' SKEIN_BOX='web-main' SANDBOX_VM_ID='web-main' \
-                 PATH='{box_home}/.local/bin:\
+                "export HOME='{box_home}' SKEIN_BOX='web-main' SANDBOX_VM_ID='web-main' && \
+                 {{ ! [ -r /etc/profile ] || . /etc/profile; }} >/dev/null 2>&1; \
+                 export PATH='{box_home}/.local/bin:\
                  /usr/local/share/npm-global/bin:{box_home}/.repo-tools/tools/bin:\
                  {box_home}/.cargo/bin:{box_home}/.skein-bin:/usr/local/sbin:\
                  /usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin' && cd '/boxes/web-main/tree' && \
@@ -962,7 +1010,12 @@ mod tests {
             path.ends_with(FLEET_PATH),
             "and the root-owned directories are still behind it: {path}"
         );
-        assert_eq!(&argv[9..12], ["bash", "bash", "-lc"]);
+        assert_eq!(
+            &argv[9..14],
+            ["bash", "bash", "--noprofile", "--norc", "-c"],
+            "a crossing into a box is not a login shell, so no profile of the box's runs ahead of \
+             the script (SKEIN-1981)"
+        );
 
         let crossing = &argv[8];
         // The order is the property: refuse, THEN cross. Reversed, the check is a log line.
@@ -977,7 +1030,7 @@ mod tests {
             "the check must precede the crossing: {crossing}"
         );
         // And the environment is cut to the launcher's list before the hop, not after it: behind
-        // the hop a login shell has sourced the box's own profile, which is the box's business.
+        // the hop the person's terminal is a login shell that sources the box's own profile.
         let cut = crossing
             .find("unset -v")
             .expect("the crossing keeps only the launcher's list (SKEIN-1085)");
@@ -1017,6 +1070,24 @@ mod tests {
         let raw = p.raw_argv(&["cat", "/tmp/artifact"]);
         assert_eq!(&raw[raw.len() - 2..], ["cat", "/tmp/artifact"]);
         assert!(raw.iter().any(|a| a.contains("SKEIN_IN_BOX=1 nsenter")));
+
+        // **The person's terminal is the one login shell** (SKEIN-1981): it enters the same way, and
+        // past the hop it is `bash -lc`, which reads the box's own `.bash_profile`, under the box's
+        // HOME, name and PATH. `tests/fleet_launch/crossprofile.rs` runs it against a real profile.
+        let t = p.interactive_argv("exec tmux attach");
+        assert_eq!(
+            &t[..8],
+            &argv[..8],
+            "the terminal crosses the way a crossing does"
+        );
+        assert_eq!(&t[9..12], ["bash", "bash", "-lc"]);
+        assert_eq!(
+            t.last().unwrap(),
+            &format!(
+                "export HOME='{box_home}' SKEIN_BOX='web-main' SANDBOX_VM_ID='web-main' \
+                 PATH='{path}' && cd '/boxes/web-main/tree' && exec tmux attach"
+            )
+        );
         std::env::remove_var("SKEIN_HOME");
     }
 

@@ -117,7 +117,7 @@ fn same(e: &Entry, key: &Key) -> bool {
 ///
 /// The file is read first without writing, and written only when a row has none yet, so a queue
 /// read on every stream event writes nothing while nothing new arrives. A file skein cannot read is
-/// never written over (`util::update_json`): the counter in it is what keeps refs from being given
+/// never written over (`state::locks::update_json`): the counter in it is what keeps refs from being given
 /// twice. Its rows are then left without a ref, and the queue draws a row saying why
 /// (`queue::give_refs`, SKEIN-1947).
 pub fn give_refs(keys: &[Key]) -> Result<Vec<String>, String> {
@@ -137,7 +137,7 @@ pub fn give_refs(keys: &[Key]) -> Result<Vec<String>, String> {
         known
     } else {
         let now = chrono::Utc::now();
-        let wrote = crate::util::update_json(&path, |refs: &mut Refs| {
+        let wrote = crate::state::locks::update_json(&path, |refs: &mut Refs| {
             // A ref whose row has gone, and that was given long ago, is let go first. Its number
             // is not: what keeps a ref from being given twice is the counter, never this list.
             refs.refs.retain(|_, e| {
@@ -194,7 +194,7 @@ pub fn find(r: &str) -> Result<Option<Entry>, String> {
 /// is logged and changes nothing about the answer, which is already the box's.
 pub fn mark_answered(r: &str) {
     let Some(r) = typed(r) else { return };
-    let done = crate::util::update_json(&refs_path(), |refs: &mut Refs| {
+    let done = crate::state::locks::update_json(&refs_path(), |refs: &mut Refs| {
         if let Some(e) = refs.refs.get_mut(&r) {
             e.answered = chrono::Utc::now().to_rfc3339();
         }

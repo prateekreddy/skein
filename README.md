@@ -206,7 +206,7 @@ to open. Streamed, not buffered, so a large video costs the host no memory. Open
 **tabs** in the dock: drag them into the order you want (it survives a reload), or move between them with
 `⌥1`–`⌥9` / `⌥[` `⌥]` — chords that work while you are typing in the agent, since the browser reserves
 `⌘1`–`⌘9` and the agents use `⌥←`/`⌥→` for word movement. Press `?` for the full key list, under
-**Settings → Shortcuts**.
+**Settings → Keyboard shortcuts**.
 
 Turn state has two halves. **Edges** are the runtime's lifecycle hooks — fast, but no runtime fires
 anything when you answer a permission prompt, dismiss a dialog, interrupt a turn, or when the agent

@@ -22,9 +22,16 @@ fn main() {
     }
     // The launcher's preparation of a box's own directories (SKEIN-1518, slice 9): run at fleet
     // scope while a box starts, before anything below, for the reason the signal wall is.
-    if std::env::args().nth(1).as_deref() == Some(skein::fleet::boxstart::VERB) {
-        let rest: Vec<String> = std::env::args().skip(2).collect();
-        skein::fleet::boxstart::run(&rest);
+    // Read as the OS gave them: a path that is not UTF-8 is refused in a sentence by the verb, not
+    // a panic here.
+    if std::env::args_os()
+        .nth(1)
+        .as_deref()
+        .and_then(std::ffi::OsStr::to_str)
+        == Some(skein::fleet::boxstart::VERB)
+    {
+        let rest: Vec<std::ffi::OsString> = std::env::args_os().skip(2).collect();
+        skein::fleet::boxstart::run_os(&rest);
     }
     // **Ctrl-C has to reach the command, and this is the only `main` where that is true.**
     // `util::run_bounded` puts every child it spawns in a process group of its own so that a
@@ -448,8 +455,8 @@ fn human_bytes(bytes: u64) -> String {
 }
 
 /// `skein remove <repo> [--confirm <repo>]` — the removal `DELETE /api/repos/:id` runs
-/// ([`skein::repos::remove_repo_and_boxes`], SKEIN-1659): a repo with boxes is removed only when
-/// its id is named again, and its boxes are deleted first, each as `sandbox::destroy_box` deletes
+/// ([`skein::repos::remove_repo_and_boxes`], SKEIN-1659): a repo is removed only when its id is
+/// named again (SKEIN-1944), and its boxes are deleted first, each as `sandbox::destroy_box` deletes
 /// one, so no box is left running with no repo, to lose its token at the next refresh. The boxes are the ones the cockpit's page would list.
 fn cmd_remove(id: &str, confirm: Option<&str>) -> Result<(), String> {
     let removed: skein::repos::RemovedRepo = match skein::fleet::server_for("remove")? {
@@ -1213,16 +1220,16 @@ fn cmd_doctor() -> Result<(), String> {
                  a new login needs a restart{RESET}"
             ),
             GhToken::None => println!(
-                "{WARN} github token  none — the review queue reads PRs as you, and nothing here \
-                 names a user.\n              {DIM}Tick a repository on a token under Settings → \
-                 GitHub identities, add a read-only token under Settings → GitHub identities → \
-                 Read-only token, export GH_TOKEN, or run `gh auth login` on this host. A GitHub \
-                 App cannot do this one: an installation token is not a person{RESET}"
+                "{WARN} github token  none — nothing here names a user.\n              \
+                 {DIM}Tick a repository on a token under Settings → GitHub identities, add a \
+                 read-only token under Settings → GitHub identities → Read-only token, export \
+                 GH_TOKEN, or run `gh auth login` on this host. A GitHub App cannot do this one: \
+                 an installation token is not a person{RESET}"
             ),
         }
-        // Per repository, which credential its queue reads with and its verdicts, merges and
-        // workflows act with (SKEIN-953) — the same answer Settings → GitHub & keys → Your GitHub
-        // identity shows, from the same resolver.
+        // Per repository, which credential it reads with and its verdicts, merges and
+        // workflows act with (SKEIN-953) — the same answer Settings → GitHub identities shows, from
+        // the same resolver.
         for repo in skein::repos::load_repos() {
             let Some(slug) = skein::gitgate::repo_slug(&repo) else {
                 continue;

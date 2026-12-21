@@ -28,6 +28,10 @@ why; the count is exact both ways, so a new call is refused and a converted one 
 list. `src/apiauth.rs` is in it and in `NAMES_ELSEWHERE` while its token paths are on another
 branch.
 
+A LOCK. Every lock skein takes on a file is named and taken by `state::locks`; `clippy.toml`
+refuses `File`'s lock methods everywhere else (a lint, so it reads types, which this cannot), and
+this check fails when `clippy.toml` stops refusing any of them.
+
 A FILE WHOSE FORMAT STATE OWNS. For the files in `FORMATS`, `src/state/` owns the type and the one
 read and the one write as well as the path (SKEIN-1516), so code outside it asks for the value and
 not the path: a call of the path function (`state::home::config(`) outside `src/state/` is refused
@@ -130,6 +134,10 @@ FORMATS = {
     "home::config": "settings",
     "home::connections": "connections",
     "home::launch_spec": "launch",
+    "home::repos": "repos",
+    "home::identities": "identities",
+    "home::versions": "versions",
+    "home::start_record": "server_start",
 }
 
 NAMES_ELSEWHERE = {
@@ -191,6 +199,20 @@ def format_owner_findings(read):
                 out.append(f"{fn}: `state::{module}` holds no `pub fn {want}(`, so the file's "
                            f"{want} is not in `src/state/`")
     return out
+
+
+# What `clippy.toml` must refuse outside `state::locks`, so a file lock is taken only through it.
+LOCK_METHODS = ["std::fs::File::lock", "std::fs::File::try_lock", "std::fs::File::lock_shared",
+                "std::fs::File::try_lock_shared", "std::fs::File::unlock"]
+
+
+def lock_findings(clippy_toml):
+    """Each lock method `clippy.toml` does not refuse, given its text (`None`: no file)."""
+    if clippy_toml is None:
+        return ["clippy.toml is not there, so nothing refuses a file lock taken outside "
+                "`state::locks`"]
+    return [f"clippy.toml does not refuse `{m}`, so a lock can be taken outside `state::locks`"
+            for m in LOCK_METHODS if not re.search(r'path\s*=\s*"%s"' % re.escape(m), clippy_toml)]
 
 
 def home_calls(path, text):
@@ -327,6 +349,10 @@ def self_test():
     for path, text in format_allowed:
         if format_calls(path, text):
             wrong.append(f"format call refused: {path}: {text!r}")
+    if not lock_findings('disallowed-methods = [{ path = "std::fs::File::lock" }]'):
+        wrong.append("a `clippy.toml` that lets `File::try_lock` through was not refused")
+    if lock_findings("".join(f'{{ path = "{m}" }}' for m in LOCK_METHODS)):
+        wrong.append("a `clippy.toml` refusing every lock method was refused")
     if not format_owner_findings(lambda p: "pub fn read(home: &Path) {}" if p.endswith("settings.rs") else None):
         wrong.append("a `FORMATS` module with no writer, or not there, was not refused")
     for path, text in home_refused:
@@ -351,8 +377,8 @@ def self_test():
         return 1
     print(
         f"state-paths-check --self-test: "
-        f"{len(refused) + len(home_refused) + len(format_refused) + 3} refused, "
-        f"{len(allowed) + len(home_allowed) + len(format_allowed)} left alone, as meant"
+        f"{len(refused) + len(home_refused) + len(format_refused) + 4} refused, "
+        f"{len(allowed) + len(home_allowed) + len(format_allowed) + 1} left alone, as meant"
     )
     return 0
 
@@ -369,6 +395,8 @@ def main():
     home += fixture_findings(files)
     by_path = dict(files)
     home += format_owner_findings(by_path.get)
+    clippy = os.path.join(ROOT, "clippy.toml")
+    home += lock_findings(open(clippy, encoding="utf-8").read() if os.path.exists(clippy) else None)
     home += [
         f"{path}:{n}: `{fn}` is the path of a file whose type, read and write are "
         f"`state::{FORMATS[fn]}`'s; ask it for the value, or say why the path with a "
@@ -406,7 +434,8 @@ def main():
         f"state-paths-check: {len(OWNED)} names under the skein home are joined only in "
         f"src/state/, and `skein_home()` is called outside it only as a `state::` argument or by "
         f"the {len(HOME_USERS)} file(s) in `HOME_USERS`; the {len(FORMATS)} file(s) in `FORMATS` "
-        f"are read and written only by their `state::` module"
+        f"are read and written only by their `state::` module, and clippy.toml refuses a file "
+        f"lock taken outside `state::locks`"
     )
     return 0
 

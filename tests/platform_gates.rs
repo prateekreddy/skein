@@ -55,7 +55,8 @@ const GATED: &[(&str, &str)] = &[
     ),
     (
         "a_sudo_it_cannot_shim_is_left_alone_rather_than_breaking_the_box",
-        "runs a block of box-session.sh, which uses `readlink -f` (GNU)",
+        "reads the shim back through the descriptor it is bound from, at `/proc/self/fd/<n>`, \
+         which only Linux has",
     ),
     (
         "the_sweep_verifies_the_anchor_and_falls_back_only_when_it_cannot",
@@ -124,6 +125,10 @@ const GATED: &[(&str, &str)] = &[
     (
         "one_live_login_heals_every_box_whose_own_is_dead",
         "runs the reconciler's own script — GNU-shaped, and the fleet it repairs is Linux",
+    ),
+    (
+        "a_box_healed_mid_run_is_onboarded_where_its_login_was_placed",
+        "the same script, with the boxes it healed handed to `skein box-start --onboard`, as on a Linux fleet",
     ),
     (
         "healing_does_nothing_when_there_is_nothing_to_heal",
@@ -1133,9 +1138,14 @@ fn noskip_check_asks_this_machine_what_the_guards_ask() {
 /// `the_library_skip_exemptions_are_still_true`, so an entry that stops being needed fails this file
 /// rather than sitting here describing a tree that has moved on.
 ///
-/// Empty since its one entry, a create test whose `return` was a stub server leaving its accept
-/// loop, went with the fleet-create route it tested (SKEIN-1826).
-const UNREFUSABLE: &[(&str, &str, &str)] = &[];
+/// Its one entry is not a test at all: the heal test re-runs this binary as it to play
+/// `skein box-start`, and run any other way it has nothing to prove.
+const UNREFUSABLE: &[(&str, &str, &str)] = &[(
+    "fleet/login.rs",
+    "box_start_stand_in",
+    "a stand-in for `skein box-start` that the heal test runs; with no arguments handed to it there \
+     is no verb to run, which is not a skip",
+)];
 
 /// One `#[test]` in the library: where it is, and the text of its body.
 struct LibTest {

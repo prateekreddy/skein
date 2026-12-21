@@ -17,8 +17,9 @@ usage:
   skein add --local <name> [--copy <git-url>]
                         add a repo that lives only on this machine, empty or copied once
   skein repos           list registered repos
-  skein remove <id>     remove a repo and delete its boxes; a repo with boxes needs
-                        --confirm <id> (its mirror and store are left on disk)
+  skein remove <id> --confirm <id>
+                        remove a repo and delete its boxes (its mirror and store are
+                        left on disk)
   skein archive <id>    stop a repo's boxes and keep everything; none starts until
                         skein unarchive <id>
   skein start <box>     bring a box up inside the shared sandbox (see fleet_sandbox)

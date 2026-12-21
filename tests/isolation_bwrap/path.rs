@@ -294,12 +294,11 @@ fn a_planted_nsenter_is_not_what_a_crossing_runs() {
 
 /// The three statements the launcher decides PATH with, lifted out of the script.
 ///
-/// Read rather than copied, for the reason [`isolation_block`] is: a copy keeps passing against the
-/// version the test was written from. Each is taken by the prefix of its assignment at column 0 —
-/// `export PATH=` (the fixed, root-owned six every fleet-scope command resolves against),
-/// `box_path=` (the box's own, which is the subject of these two tests) and `tmux_bin=` (resolved
-/// against the first of those, by absolute path, so no box can choose the binary whose pid skein
-/// then addresses it by).
+/// Read rather than copied: a copy keeps passing against the version the test was written from.
+/// Each is taken by the prefix of its assignment at column 0 — `export PATH=` (the fixed,
+/// root-owned six every fleet-scope command resolves against), `box_path=` (the box's own, which
+/// is the subject of these two tests) and `tmux_bin=` (resolved against the first of those, by
+/// absolute path, so no box can choose the binary whose pid skein then addresses it by).
 ///
 /// **Exactly one of each, and `box_path=` after `export PATH=`**, because `box_path` is written as
 /// `…:$PATH` — it derives its tail from the line above it rather than repeating the six, so the
@@ -360,7 +359,8 @@ fn launcher_fixed_path() -> String {
     value.to_string()
 }
 
-/// The launcher's final `exec bwrap` — the whole of it, to end of file.
+/// The launcher's final exec — of `skein box-start --bwrap`, which execs bwrap with the start of the
+/// mount list in front of the launcher's — the whole of it, to end of file.
 ///
 /// This is the one block in `box-session.sh` that *starts a box*: the namespace, the shell
 /// inside it, the tmux server that anchors it, and the pane the agent runs in. Lifted rather than
@@ -370,8 +370,8 @@ fn session_block() -> String {
     let lines: Vec<&str> = src.lines().collect();
     let from = lines
         .iter()
-        .position(|l| *l == "exec bwrap \\")
-        .expect("the launcher's final `exec bwrap` moved");
+        .position(|l| l.starts_with(r#"exec "$skein_exec" box-start --bwrap"#))
+        .expect("the launcher's final exec of `skein box-start --bwrap` moved");
     let block = lines[from..].join("\n");
     for landmark in [
         "bash --noprofile --norc -c",
@@ -534,9 +534,10 @@ impl Started {
              mv /tmp/session-path.part /tmp/session-path.report\n\
              exec sleep 20\n"
         );
+        // The box's own home comes from `home_at`, through `skein box-start --bwrap`, as a real
+        // start binds it; only the decoys are this runner's.
         let mut binds = format!(
-            "--bind {} \"$HOME\" --bind {} /usr/local/sbin",
-            skein::util::sh_quote(self.box_home.to_string_lossy().as_ref()),
+            "--bind {} /usr/local/sbin",
             skein::util::sh_quote(self.substrate_decoy.to_string_lossy().as_ref()),
         );
         if with_profile {
@@ -548,10 +549,15 @@ impl Started {
         let runner = format!(
             "set -uo pipefail\n\
              export HOME={home}\n\
-             export SKEIN_HOME={skein_home} SKEIN_FLEET_ROOT={fleet_root}\n\
+             export SKEIN_HOME={skein_home} SKEIN_FLEET_ROOT={fleet_root} SKEIN_BOX_PRIVILEGED=1\n\
              {paths}\n\
              tmp={tmp}\n\
-             exec {{tmp_fd}}<\"$tmp/.\"; tmp_at=\"/proc/$$/fd/$tmp_fd\"; bin_at=''; claude_at=''\n\
+             exec {{tmp_fd}}<\"$tmp/.\"; tmp_at=\"/proc/$$/fd/$tmp_fd\"; claude_at=''\n\
+             box=skein-test-sesspath root={root} state={state} skein_exec={skein}\n\
+             mkdir -p \"$root/bin\"; exec {{bin_fd}}<\"$root/bin/.\"; bin_at=\"/proc/$$/fd/$bin_fd\"\n\
+             mkdir -p \"$state\"\n\
+             exec {{home_fd}}<{box_home}/.; home_at=\"/proc/$$/fd/$home_fd\"\n\
+             exec {{state_fd}}<\"$state/.\"; state_at=\"/proc/$$/fd/$state_fd\"; vartmp_at=''\n\
              tree={tree}\n\
              sock={sock}\n\
              pidfile={pidfile}\n\
@@ -561,13 +567,18 @@ impl Started {
              {block}\n",
             home = skein::util::sh_quote(self.fixture_home.to_string_lossy().as_ref()),
             // Both pinned, in the one place a box start could otherwise reach the live fleet:
-            // `$SKEIN_FLEET_ROOT` defaults to `/boxes`, and this runner is a real box start.
+            // `$SKEIN_FLEET_ROOT` defaults to `/boxes`, and this runner is a real box start. It is
+            // started as the workshop box, which is handed no walls: what is asked is its PATH.
             skein_home =
                 skein::util::sh_quote(self.dir.join("skein-home").to_string_lossy().as_ref()),
             fleet_root =
                 skein::util::sh_quote(self.dir.join("fleet-root").to_string_lossy().as_ref()),
             paths = launcher_path_statements(),
             tmp = skein::util::sh_quote(root.join("tmp").to_string_lossy().as_ref()),
+            root = skein::util::sh_quote(root.to_string_lossy().as_ref()),
+            state = skein::util::sh_quote(self.dir.join("box-state").to_string_lossy().as_ref()),
+            skein = skein::util::sh_quote(env!("CARGO_BIN_EXE_skein")),
+            box_home = skein::util::sh_quote(self.box_home.to_string_lossy().as_ref()),
             tree = skein::util::sh_quote(root.join("tree").to_string_lossy().as_ref()),
             sock = skein::util::sh_quote(root.join("session.sock").to_string_lossy().as_ref()),
             pidfile = skein::util::sh_quote(root.join("session.pid").to_string_lossy().as_ref()),

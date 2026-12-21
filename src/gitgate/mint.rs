@@ -814,7 +814,7 @@ fn note_app_reads(slug: &str, missing: &[&str]) -> Result<(), String> {
     }
     // Lossy: every entry is learned again at the App's next token for that repository, so a file
     // that will not parse holds nothing anybody would miss.
-    crate::util::update_json_lossy(
+    crate::state::locks::update_json_lossy(
         &app_reads_path(),
         |all: &mut std::collections::BTreeMap<String, Vec<String>>| {
             match now.is_empty() {

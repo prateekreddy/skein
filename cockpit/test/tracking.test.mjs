@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { trkBoxWire, trkCard, trkNote, trkSaveBody } from "../src/tracking.mjs";
+import { trkArmed, trkBoxWire, trkCard, trkName, trkNote, trkSaveBody } from "../src/tracking.mjs";
 
 // Broken by: one sentence for every state (each match below); a usable connection counted among
 // the half-configured ones, or the names not joined.
@@ -31,8 +31,8 @@ test("a connection's card says its state, who uses it, and refuses Remove while 
   const free = trkCard({ id: "p", label: "", ready: false, token_set: false, repos: [] });
   assert.deepEqual([free.state, free.tone, free.canRemove], ["no token", "wait", true]);
   assert.equal(free.used, "No repo uses it yet.");
-  assert.match(free.removeSays, /^Remove p\? skein forgets it and its Plane token/);
-  assert.match(free.forgetSays, /^Forget the Plane token for p\? Boxes already wired keep theirs/);
+  assert.match(free.removeSays, /^Removing p deletes it and its stored Plane token from this machine\.$/);
+  assert.match(free.forgetSays, /^Forgetting deletes p's stored Plane token from this machine\. Boxes already wired keep theirs/);
   assert.equal(free.tokenHint, "plane_api_…");
 });
 
@@ -60,4 +60,21 @@ test("Wire up says what pressing it does, and is offered only for a running box 
   const again = trkBoxWire({ effective_connection: "Plane", wired: true }, true);
   assert.deepEqual([again.disabled, again.label], [false, "Mint a new token at Plane"]);
   assert.equal(trkBoxWire(null, true).disabled, true);
+});
+
+// Broken by: Remove or Forget token armed by anything but the connection's name typed (an empty
+// field, a prefix, the id of a connection that has a label, another case); the label not trimmed
+// as the server trims it; a connection with no label not falling back to its id (SKEIN-1944).
+test("Remove and Forget token stay disabled until the connection's name is typed exactly", () => {
+  const plane = { id: "plane-1", label: " Work Plane " };
+  assert.equal(trkName(plane), "Work Plane");
+  for (const typed of ["", undefined, "Work", "work plane", "plane-1", "Work Plane!"]) {
+    assert.equal(trkArmed(plane, typed), false, `armed by ${JSON.stringify(typed)}`);
+  }
+  assert.equal(trkArmed(plane, "Work Plane"), true);
+  assert.equal(trkArmed(plane, "  Work Plane "), true, "spaces around it are forgiven, as the server forgives them");
+  const bare = { id: "p", label: "" };
+  assert.equal(trkName(bare), "p");
+  assert.equal(trkArmed(bare, "p"), true);
+  assert.equal(trkArmed(null, ""), false, "nothing to name is never armed");
 });

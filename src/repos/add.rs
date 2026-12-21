@@ -190,6 +190,8 @@ fn add_repo_with_token_with(
         // Set below, once the token it is added with is saved: the identity holding that token;
         // or, added with none, the one identity that reaches it (SKEIN-1638).
         identity: None,
+        // The first token ticked for it, until the owner chooses one (SKEIN-1988).
+        token: None,
         identity_candidates: Vec::new(),
         identity_note: String::new(),
         // Only a repo that lives only on this machine has its identity for reading only.

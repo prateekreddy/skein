@@ -76,11 +76,8 @@ pub(super) fn ensure_mirror_at_add(
     // caller `remove_dir_all`s the directory another is mid-clone into.
     //
     // The lock file sits BESIDE the mirror, not in it, because the repair deletes the directory.
-    let guard = mirror
-        .parent()
-        .ok_or_else(|| format!("{} has no parent to lock", mirror.display()))?
-        .join(".mirror.lock");
-    crate::util::with_lock(&guard, || {
+    let guard = crate::state::locks::repo_mirror(&skein_home(), &repo.id);
+    crate::state::locks::hold(&guard, || {
         clone_mirror(repo, &mirror, given, adding, git_env)
     })
 }

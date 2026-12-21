@@ -1116,6 +1116,26 @@ function firstRunSteps(state) {
   };
 }
 
+// Screen 15, "Add your first repo": once every step before the repo is done and no repo is yet,
+// the walk gives way to two choices, a GitHub repo or one only on this machine, with a way to add
+// another identity. Null while any earlier step is still open, and once a repo is there (the walk
+// then carries on at the first box). `github` is what the GitHub choice says and which of the add
+// dialog's ways it opens on: with reading only chosen, nothing can list the identity's repos, so
+// it opens on pasting a public repo's address.
+function firstRunNoRepos(walk) {
+  if (!walk || walk.current !== "repo") return null;
+  const who = walk.identity ? ((walk.identity.name || "").trim() || walk.identity.id) : "";
+  const reading = !!walk.access && walk.access.kind === "skipped";
+  return {
+    head: `Set up is done. Boxes use the GitHub identity "${who}".`,
+    github: reading
+      ? { mode: "paste", button: "Paste an address",
+          note: `Paste a public repo's address. Boxes can read it, and cannot push until you add a token or the App to "${who}".` }
+      : { mode: "github", button: "Choose a repo",
+          note: `Pick one of the repos "${who}" can reach, or make a new one. Boxes push their branches there.` },
+  };
+}
+
 // Whether the open page should be asking about the App now: only while the GitHub step is the one
 // open and waits on an installation.
 function firstRunPolls(walk) {
@@ -2587,6 +2607,20 @@ function idnAppInstall(grants, listing, failed) {
       : "It is not installed on any repo yet. Install it from its page on GitHub, under Install App; this line says so when it is." };
 }
 
+// The name typed to remove a token: the one its line shows it by, its label, or its id when it has
+// none, as the server reads it (`gitgate::credential_removal_refused`). `c` is the token's line
+// (`idnCredential`).
+function idnRemoveName(c) {
+  return (c && (String(c.label || "").trim() || c.id)) || "";
+}
+
+// Whether what was typed is the token's name: Remove is armed by that and nothing else. Spaces
+// around it are forgiven, as the server forgives them.
+function idnRemoveArmed(c, typed) {
+  const name = idnRemoveName(c);
+  return !!name && String(typed || "").trim() === name;
+}
+
 // What removing one token takes away, said before it is removed: every box of every repo ticked
 // on this token and on no other token of its identity. `identity` is the identity's own entry.
 function idnRemoval(c, identity, repos, boxes) {
@@ -2692,8 +2726,9 @@ function idnHere(text) {
 // both read from this, so the two never disagree.
 //
 // `probe` is the last "Check all now" (`POST /api/fleet/git-probe`, `gitgate::ProbeResult`, by repo
-// id), or null. A token is the first of the identity's tokens ticked for the repo, which is the one
-// the server hands its boxes (`gitgate::tokens_ticked_for`).
+// id), or null. A repo's token is the one the owner chose for it (`Repo::token`) while that one is
+// still ticked for it, else the first of its identity's tokens ticked for it: the one the server
+// hands its boxes (`gitgate::tokens_ticked_for`).
 //
 // `status.fix.kind` is what the button does: "pick" an identity in the row, "add" a token for the
 // repo under its identity, "replace" a token, or "switch" the repo to identity `to`.
@@ -2733,7 +2768,8 @@ function idnTable(grants, repos, boxes, now, probe) {
     const menu = c => ({ id: c.id, name: idnTokenName(c, details.get(c.id)).name, repos: (c.repos || []).length });
     row.tokens = ticked(i, slug).map(menu);
     row.others = writes(i).filter(c => !(c.repos || []).some(s => idnSame(s, slug))).map(menu);
-    const mine = ticked(i, slug)[0];
+    const allowed = ticked(i, slug);
+    const mine = allowed.find(c => c.id === r.token) || allowed[0];
     // Another identity with a token ticked for it, for a repo whose own has none that works.
     const other = ids.filter(x => x.id !== i.id).map(x => ({ x, c: ticked(x, slug)[0] })).find(o => o.c);
     const otherName = other ? (other.x.name || "").trim() || other.x.id : "";
@@ -2863,30 +2899,24 @@ function idnTickEffect(identity, slug, repos, grants) {
   };
 }
 
-// The writes that make repo `slug` push with token `to` of identity `identity`: tick it there, then
-// untick it on the identity's other tokens ticked for it, so `to` is the one the server hands out.
-// `dropped` names the tokens it is no longer allowed on, for the notice.
-// A token ticked for this repo alone cannot be unticked (`idnTickBody`), so that is refused in
-// words before anything is sent.
+// What makes repo `slug` push with token `to` of identity `identity`: tick it there first when it
+// is not yet allowed for the repo (`tick`, a `POST /api/fleet/git-credentials` body), then record it
+// as the repo's token (`POST /api/repos/<id>/settings` with `token`). No other token is unticked:
+// the allow-list shrinks only when the owner unticks (the owner's decision of 2026-12-21). `kept`
+// names the identity's other tokens still allowed for the repo, which it no longer uses.
 function idnPickToken(grants, identity, slug, to) {
   const i = ((grants && grants.identities) || []).find(x => x.id === identity);
   const details = new Map(((grants && grants.credentials) || []).map(c => [c.id, c]));
   const creds = ((i && i.credentials) || []).filter(c => c.kind !== "app" && !c.reads_only);
   const want = creds.find(c => c.id === to);
   if (!want) return { problem: "That token is not under this repo's identity." };
-  const bodies = [];
-  const dropped = [];
-  if (!(want.repos || []).some(s => idnSame(s, slug))) bodies.push(idnTickBody(want, details.get(want.id), slug, true).body);
-  for (const o of creds.filter(c => c.id !== to && (c.repos || []).some(s => idnSame(s, slug)))) {
-    const made = idnTickBody(o, details.get(o.id), slug, false);
-    if (made.problem) {
-      const n = idnTokenName(o, details.get(o.id));
-      return { problem: `${idnCap(n.ref)} is ticked for ${slug} alone, so it cannot be moved off it. Remove ${n.ref}, and ${slug} uses ${idnTokenName(want, details.get(want.id)).ref}.` };
-    }
-    bodies.push(made.body);
-    dropped.push(idnTokenName(o, details.get(o.id)).ref);
-  }
-  return { bodies, dropped };
+  const on = (want.repos || []).some(s => idnSame(s, slug));
+  return {
+    tick: on ? null : idnTickBody(want, details.get(want.id), slug, true).body,
+    token: to,
+    name: idnTokenName(want, details.get(want.id)).ref,
+    kept: creds.filter(c => c.id !== to && (c.repos || []).some(s => idnSame(s, slug))).map(c => idnTokenName(c, details.get(c.id)).ref),
+  };
 }
 
 // The body that renames a token and changes nothing else, or why it cannot be sent.
@@ -3372,6 +3402,21 @@ function inboxRuleLine(r) {
   }
 }
 
+// "Working now" on the calm Inbox (screen 14): each box whose dot is a working one, with what it is
+// doing in its own words (`headline`), or its state's label when it has said nothing, and how long
+// it has been at it. `dotOf` is the rail's `railDot` with its `groupOf` bound, and `labelOf` is
+// groups.mjs's: the caller's to pass, so a working box here is one the rail draws working.
+function inboxWorkingNow(boxes, dotOf, labelOf) {
+  return (Array.isArray(boxes) ? boxes : [])
+    .filter(b => b && b.name && dotOf(b.state) === "work")
+    .map(b => ({
+      box: b.name,
+      repo: b.repo || "",
+      what: String(b.headline || "").trim() || labelOf(b.state),
+      secs: typeof b.age_secs === "number" && Number.isFinite(b.age_secs) ? b.age_secs : null,
+    }));
+}
+
 // What was decided today, in the reader's own day (`now` is a Date in their zone), newest first.
 function inboxAnsweredToday(lists, now) {
   const day = d => `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
@@ -3710,17 +3755,21 @@ function nextKeySheet(mac = true, acts = []) {
 // The rail's two Claude gauges, the 5-hour and the weekly limit (SKEIN-1631), as data: what each
 // says, worked out here so node can test it, and drawn by `src/web/next/rail.js`.
 //
-// **The reading is the event stream's `gauges` `limits`, or `/api/fleet/claude-limits`**: the
-// newest of the boxes' status-line files (`src/fleet/claude_limits.rs`), in Claude Code's own
-// names — `five_hour` and `seven_day`, each a `used_percentage` and a `resets_at` in epoch seconds
-// — with `read_at` and `from_box`. Null (204 from the route) means no box has been shown them yet.
+// **The reading is the event stream's `gauges` `limits`, or `/api/fleet/claude-limits`**: each
+// window's figure for the window now running, the highest any box's status-line file holds
+// (`src/fleet/claude_limits.rs`, SKEIN-1984), in Claude Code's own names — `five_hour` and
+// `seven_day`, each a `used_percentage` and a `resets_at` in epoch seconds — and with the
+// `from_box` and `read_at` of that window's own reading, since the two can come from different
+// boxes. A window is null when no box holds a figure for it that has not reset; the whole reading
+// is null (204 from the route) when neither window has one.
 //
 // The drawn rail is ~/shared/skein-notes/product-review/ux/sketch-source/lib.mjs: "42% · 17:20"
 // for the 5-hour window, which resets today, and "61% · Fri" for the week, which resets on a day.
 //
 // **A figure nobody read is "not read", never zero**, and a window that has reset since the
-// reading says "reset" rather than the old percentage: the old figure is the one thing it is
-// certainly not any more.
+// reading (the server drops it at its next read, but the page's clock can pass the reset first)
+// says "reset" rather than the old percentage: the old figure is the one thing it is certainly not
+// any more.
 //
 // Leaf functions only (cockpit/build.mjs concatenates this file into the page's one script), and
 // every name starts with `lim`, because the bundle is one global scope.
@@ -3757,17 +3806,14 @@ function limAgo(secs) {
 // One gauge: `which` is "five_hour" or "seven_day", `r` the route's answer or null.
 function limGauge(r, which, nowSecs) {
   const w = LIM_WINDOWS[which];
-  if (!r) {
+  const win = r ? r[which] : null;
+  if (!win || typeof win.used_percentage !== "number" || typeof win.resets_at !== "number") {
     return {
       key: w.key, pct: 0, value: "not read", none: true,
-      hint: `No box has shown Claude's ${w.name} limit yet. It is read from a box's status line while its agent runs.`,
+      hint: `No box has shown Claude's ${w.name} limit for the window now running. It is read from a box's status line while its agent runs.`,
     };
   }
-  const from = `read from ${r.from_box}'s status line ${limAgo(nowSecs - r.read_at)}`;
-  const win = r[which];
-  if (!win || typeof win.used_percentage !== "number" || typeof win.resets_at !== "number") {
-    return { key: w.key, pct: 0, value: "not read", none: true, hint: `The newest reading carries no ${w.name} figure (${from}).` };
-  }
+  const from = `read from ${win.from_box}'s status line ${limAgo(nowSecs - win.read_at)}`;
   if (win.resets_at <= nowSecs) {
     return {
       key: w.key, pct: 0, value: "reset", none: true,
@@ -4347,6 +4393,74 @@ function slug(s) {
 // `<repo-id>-<branch-slug>`, which is `repos::box_name`.
 const boxNameFor = (repoId, branch) => `${repoId}-${slug(branch)}`;
 
+// ── narrow.mjs ──
+// A narrow window, about 820px (screen 16, SKEIN-1985): the rail folds to a 52px strip and the
+// tab strip keeps to one row. Between 721px and 900px wide only; under that the full rail goes above
+// the work area (next.css), and over it the rail is the full one.
+//
+// Leaf functions, like every module here: what a strip shows and which tabs fit, from numbers the
+// page measures and readings it already has. The CPU gauge is `fleetCpuGauge`'s (fleet.mjs) and the
+// dot is `railDot`'s (rail.mjs), both the caller's to pass, so the strip and the full rail cannot
+// disagree about either.
+
+// The strip, top to bottom: the Inbox's count, Fleet, one dot per open box in the tabs' order, the
+// machine's three gauges as whole percentages, and Settings. `state` is
+// `{ count, tabs, boxes, res, cpu, dotOf }`: `count` is what the Inbox lists, `tabs` the open boxes'
+// names, `res` `/api/fleet/resources`, `cpu` `fleetCpuGauge(res)`. A gauge with no reading says
+// "–" rather than 0%, which would be a reading.
+function railStrip(state) {
+  const s = state || {};
+  const boxes = Array.isArray(s.boxes) ? s.boxes : [];
+  const dots = (Array.isArray(s.tabs) ? s.tabs : []).map(name => {
+    const b = boxes.find(x => x && x.name === name);
+    return { name, dot: b ? s.dotOf(b.state) : "stop" };
+  });
+  const r = s.res || {};
+  const pct = (used, total) => (total > 0 ? Math.max(0, Math.min(100, (used * 100) / total)) : null);
+  const gb = mib => ((Number(mib) || 0) / 1024).toFixed(1).replace(/\.0$/, "");
+  const cpu = s.cpu && !s.cpu.none ? s.cpu.pct : null;
+  const mem = pct(r.mem_used, r.mem_total);
+  const disk = pct(r.disk_used, r.disk_total);
+  const gauge = (key, p, detail) => ({
+    key,
+    text: p === null ? "–" : `${Math.round(p)}%`,
+    hot: p !== null && p >= 85,
+    hint: `${key}: ${p === null ? "no reading" : detail}`,
+  });
+  return {
+    count: Math.max(0, Number(s.count) || 0),
+    dots,
+    gauges: [
+      gauge("CPU", cpu, s.cpu ? s.cpu.value : ""),
+      gauge("Mem", mem, `${gb(r.mem_used)}/${gb(r.mem_total)} GB`),
+      gauge("Disk", disk, `${gb(r.disk_used)}/${gb(r.disk_total)} GB`),
+    ],
+  };
+}
+
+// Which tabs a one-row strip shows: `widths` are the tabs' widths in order, `room` the width they
+// may take, `more` the width of the "+N" that stands for the rest, and `on` the open tab's index or
+// -1. Tabs are kept in order from the first while they fit; the open one is always shown, in place
+// of the last that would otherwise fit. Returns `{ shown, more }`: the indexes shown, in order, and
+// how many are not.
+function tabsThatFit(widths, room, more, on = -1) {
+  const w = (Array.isArray(widths) ? widths : []).map(x => Math.max(0, Number(x) || 0));
+  const sum = xs => xs.reduce((a, i) => a + w[i], 0);
+  const all = w.map((_, i) => i);
+  if (sum(all) <= room) return { shown: all, more: 0 };
+  const limit = room - more;
+  let shown = [];
+  for (const i of all) {
+    if (sum([...shown, i]) > limit) break;
+    shown.push(i);
+  }
+  if (on >= 0 && on < w.length && !shown.includes(on)) {
+    while (shown.length && sum([...shown, on]) > limit) shown.pop();
+    shown = [...shown, on].sort((a, b) => a - b);
+  }
+  return { shown, more: w.length - shown.length };
+}
+
 // ── palette.mjs ──
 // The command palette's matching: which commands a typed query keeps, in what order.
 //
@@ -4423,6 +4537,18 @@ function personsBoxes(boxes) {
 // way is work, a failed start needs you, and a box whose engine went quiet is up but unread, which
 // is its own dim dot and never the hollow stopped one (a stopped box is filed under "Stopped boxes").
 const RAIL_ENGINE_DOTS = { starting: "work", failed: "attn", "not-reporting": "quiet" };
+
+// What the rail says when it has no box to list, or "" when it says nothing: `listed` is whether
+// anything else is drawn (an archived repos' line, say). With no repo but archived ones and no box,
+// it says where repos will be listed whether or not anything else is drawn (screen 15), and only
+// once both the boxes and the repos have been read, so a page still reading does not say it.
+function railEmpty({ filter = "", boxesRead = false, reposRead = false, repos = [], archived = [], boxes = [], listed = false } = {}) {
+  if (filter) return listed ? "" : "No box matches.";
+  if (!boxesRead) return listed ? "" : "Reading the fleet…";
+  const live = (repos || []).filter(r => !(archived || []).includes(r));
+  if (reposRead && !live.length && !(boxes || []).length) return "No repos yet. Each repo you add is listed here with its boxes.";
+  return listed ? "" : "No boxes yet.";
+}
 
 // Which coloured dot a state is drawn with, in the sketch's four colours plus the hollow stopped one
 // and the dim quiet one.
@@ -5077,12 +5203,25 @@ function trkNote(status) {
   };
 }
 
+// The name a connection is shown by, and the one typed to remove it or forget its token: its label,
+// or its id when it has none, as the server reads it (`tracking::connection_confirm_refused`).
+function trkName(c) {
+  return (c && (String(c.label || "").trim() || c.id)) || "";
+}
+
+// Whether what was typed is the connection's name: Remove and Forget token are armed by that and
+// nothing else. Spaces around it are forgiven, as the server forgives them.
+function trkArmed(c, typed) {
+  const name = trkName(c);
+  return !!name && String(typed || "").trim() === name;
+}
+
 // One connection's card: its state, who uses it, and whether Remove can be pressed. The server
 // refuses to remove a connection a repo still chooses (`tracking::remove_connection`), so the card
 // says so before it is pressed rather than after.
 function trkCard(c) {
   const repos = (c && c.repos) || [];
-  const label = (c && (c.label || c.id)) || "";
+  const label = trkName(c);
   return {
     state: c.ready ? "ready" : c.token_set ? "no gateway URL" : "no token",
     tone: c.ready ? "ok" : "wait",
@@ -5090,8 +5229,8 @@ function trkCard(c) {
     canRemove: !repos.length,
     removeSays: repos.length
       ? `${trkList(repos)} ${repos.length === 1 ? "uses" : "use"} it: choose another connection on ${repos.length === 1 ? "that repo's page" : "those repos' pages"} first.`
-      : `Remove ${label}? skein forgets it and its Plane token.`,
-    forgetSays: `Forget the Plane token for ${label}? Boxes already wired keep theirs; a box wired up on it after this gets none until another is pasted.`,
+      : `Removing ${label} deletes it and its stored Plane token from this machine.`,
+    forgetSays: `Forgetting deletes ${label}'s stored Plane token from this machine. Boxes already wired keep theirs; a box wired up on it after this gets none until another is pasted.`,
     tokenHint: c.token_set ? "stored on this machine" : "plane_api_…",
   };
 }

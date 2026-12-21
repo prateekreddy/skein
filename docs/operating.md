@@ -28,7 +28,7 @@ skein repos                                    # list managed repos
 
 …or in the cockpit: **⌘K → "Add a repo…"**. Adding a repo provisions a shared store at
 `~/.skein/repos/<id>/store/data` from scratch (memory, mailbox, skills and skein's turn-state probe); how its boxes
-push is the credential you pick under Settings → GitHub & keys (below). Boxes are then named `<repo>-<branch>`; create
+push is the credential you pick under Settings → GitHub identities (below). Boxes are then named `<repo>-<branch>`; create
 one from the **New box** dialog (which gains a repo selector once you manage more than one).
 
 The registry lives at `~/.skein/repos.json` (override the home with `$SKEIN_HOME`). The kit that

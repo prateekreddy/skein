@@ -39,6 +39,8 @@
 //   into the field's `value` attribute, which is the page's HTML.
 // - Remove's button deleting at once: "Remove first lists the boxes that lose push access, and
 //   removes only when confirmed".
+// - `idnRemoveArmed` answering true whatever was typed: the same check, "Remove can be pressed
+//   before the token's name is typed" (SKEIN-1944).
 // - `idsAdd` sending the label as the id: "a token is added under a name with the repos ticked for it".
 // - `idsAdd` not sending the identity that is open: "a token is added under a name with the repos
 //   ticked for it" and "an identity no repo uses is given a token for a repo that is typed".
@@ -58,6 +60,8 @@
 //   name or a token's" (SKEIN-1988).
 // - `idnTable` giving a repo with no token no fix: "a repo with no token says so and its button
 //   fixes it" (SKEIN-1988).
+// - `idnPickToken` unticking the token in use: "picking another token for a repo records it and
+//   leaves the first one allowed".
 // - `idnTickEffect` answering null for every tick: "ticking a repo on a token of another identity
 //   offers to switch the repo there" (SKEIN-1986).
 // - `idsEndGrant` ending the grant by box alone: "ending a box's access names the box and the repo".
@@ -226,7 +230,24 @@ await page.route("**/api/fleet/identities/**", passThrough(w => {
     i.credentials.unshift({ id: "app", kind: "app", repos: [] });
   } else Object.assign(i, w.body);
 }));
-await page.route("**/api/repos/*/settings", passThrough());
+// A repo's token choice (`token`) is answered here, since the real server holds no token to check
+// it against, and laid over the real `GET /api/repos`; every other setting goes to the real server.
+const repoTokens = {};
+const tokenWrites = [];
+const realSettings = passThrough();
+await page.route("**/api/repos/*/settings", route => {
+  const body = JSON.parse(route.request().postData() || "null");
+  if (!body || !("token" in body)) return realSettings(route);
+  const id = decodeURIComponent(new URL(route.request().url()).pathname.split("/")[3]);
+  tokenWrites.push({ id, body });
+  repoTokens[id] = body.token;
+  route.fulfill(json({ id, token: body.token }));
+});
+await page.route("**/api/repos", async route => {
+  const real = await route.fetch();
+  const list = await real.json();
+  route.fulfill(json(Array.isArray(list) ? list.map(r => (r.id in repoTokens ? { ...r, token: repoTokens[r.id] } : r)) : list));
+});
 // The read-only token goes to the real route, which keeps it in `private/github-read-token` and records it
 // in the real `identities.json`; `held` follows what is on disk afterwards.
 const READ_FILE = path.join(home, "private", "github-read-token");
@@ -241,7 +262,7 @@ const deletes = [];
 await page.route("**/api/fleet/git-credentials/*", async route => {
   const id = decodeURIComponent(new URL(route.request().url()).pathname.split("/").pop());
   const real = await route.fetch();
-  deletes.push({ id, method: route.request().method(), status: real.status(), body: await real.text() });
+  deletes.push({ id, method: route.request().method(), sent: route.request().postData(), status: real.status(), body: await real.text() });
   held.identities[1].credentials = held.identities[1].credentials.filter(c => c.id !== id);
   route.fulfill({ response: real });
 });
@@ -370,6 +391,24 @@ await check("the filter finds identities and repos by a repo's name or a token's
   if (!(await until(async () => JSON.stringify(await page.locator("#identities .idrow").evaluateAll(els => els.map(e => e.dataset.identity))) === JSON.stringify(["work"])))) throw new Error("a token's name did not find its identity");
   await page.locator("#idsfilter").fill("");
   if (!(await until(async () => (await page.locator("#identities .idrow").count()) === 3))) throw new Error("clearing the filter did not bring the rest back");
+});
+
+// The owner's decision of 2026-12-21. What would make this fail: picking a token unticking the one
+// in use (a tick sent for work-pat), the choice not recorded, or the menu not showing it.
+await check("picking another token for a repo records it and leaves the first one allowed", async () => {
+  posts.length = 0;
+  tokenWrites.length = 0;
+  const opts = await page.locator('#idsuses select[data-picktok="beta"] option').evaluateAll(els => els.map(e => e.value));
+  if (JSON.stringify(opts) !== JSON.stringify(["work-pat", "infra-pat", "__add"])) throw new Error(`beta's token menu offers ${JSON.stringify(opts)}`);
+  await page.locator('#idsuses select[data-picktok="beta"]').selectOption("infra-pat");
+  if (!(await until(() => tokenWrites.length === 1))) throw new Error("the choice was not sent");
+  if (JSON.stringify(tokenWrites[0]) !== JSON.stringify({ id: "beta", body: { token: "infra-pat" } })) throw new Error(`it sent ${JSON.stringify(tokenWrites[0])}`);
+  if (!(await until(async () => (await said("top")) === "beta now uses token infra. Token work-pat stays allowed for beta, unused. Its boxes are being given it."))) throw new Error(`it says ${await said("top")}`);
+  if (!(await until(async () => (await page.locator('#idsuses select[data-picktok="beta"]').inputValue()) === "infra-pat"))) throw new Error("the menu does not show the choice");
+  if (posts.length) throw new Error(`a tick was sent: ${JSON.stringify(posts)}`);
+  if (!held.identities[1].credentials.find(c => c.id === "work-pat").repos.includes("acme/beta")) throw new Error("work-pat is no longer allowed for beta");
+  await page.locator('#idsuses select[data-picktok="beta"]').selectOption("work-pat");
+  if (!(await until(async () => (await page.locator('#idsuses select[data-picktok="beta"]').inputValue()) === "work-pat"))) throw new Error("the choice did not go back");
 });
 
 console.log("\nwhen a token expires");
@@ -556,9 +595,20 @@ await check("Remove first lists the boxes that lose push access, and removes onl
   await page.locator('[data-form="remove"] [data-ids="cancel"]').click();
   if (await visible('[data-form="remove"]') || deletes.length) throw new Error("Keep it did not keep it");
   await page.locator('[data-cred="work-pat"] [data-ids="remove"]').click();
+  // Armed by the token's name typed exactly, and by nothing else (SKEIN-1944).
+  const armed = async () => !(await page.locator('[data-ids="remove-go"]').isDisabled());
+  if (await armed()) throw new Error("Remove can be pressed before the token's name is typed");
+  if (!(await text('[data-form="remove"] .rptype')).includes("Type work-pat to confirm")) throw new Error(`it asks ${await text('[data-form="remove"] .rptype')}`);
+  await page.locator("#idsrmtyped").fill("work-pa");
+  if (await armed()) throw new Error("Remove is armed by a name that is not the token's");
+  await page.locator('[data-ids="remove-go"]').click({ force: true });
+  if (deletes.length) throw new Error("a press with the wrong name was sent");
+  await page.locator("#idsrmtyped").fill("work-pat");
+  if (!(await armed())) throw new Error("Remove stays disabled with the token's name typed");
   await page.locator('[data-ids="remove-go"]').click();
   if (!(await until(() => deletes.length === 1))) throw new Error("the removal was not sent");
   if (deletes[0].id !== "work-pat" || deletes[0].method !== "DELETE") throw new Error(`it sent ${JSON.stringify(deletes[0])}`);
+  if (deletes[0].sent !== JSON.stringify({ name: "work-pat" })) throw new Error(`it sent the body ${deletes[0].sent}`);
   if (deletes[0].status !== 200 || !Array.isArray(JSON.parse(deletes[0].body).problems)) throw new Error(`the server answered ${deletes[0].status} ${deletes[0].body}`);
   if (!(await until(async () => (await said("top")) === "Token removed. alpha now has no token. Each is under Needs attention."))) throw new Error(`it says ${await said("top")}`);
   if (!(await until(async () => (await page.locator("#identities .idcred").count()) === 1))) throw new Error("the removed token is still listed");

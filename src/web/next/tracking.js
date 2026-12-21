@@ -2,13 +2,14 @@
 //
 // One card per connection, each its gateway URL and the Plane token skein mints each box its own
 // token with, saved whole as a field changes; Forget takes the stored token back and Remove the
-// connection, each asked in its card first; and Add a connection, a blank card that saves once it
+// connection, each asked in its card first and pressed only once the connection's name is typed
+// (SKEIN-1944); and Add a connection, a blank card that saves once it
 // has a URL. What each says is cockpit/src/tracking.mjs; this asks and draws. A repo chooses its
 // connection on its page (repo.js) and a box is wired up from its settings (box-settings.js).
 //
 // The routes are the existing ones: `GET /api/sync`, `POST /api/sync/connections` (the whole card;
 // a token only when one was typed), `DELETE /api/sync/connections/<id>/token` and
-// `DELETE /api/sync/connections/<id>`, each answering the new `GET /api/sync` with a `warning` when
+// `DELETE /api/sync/connections/<id>`, each with `{"name": <typed>}` and answering the new `GET /api/sync` with a `warning` when
 // there is something left to do.
 //
 // A token is typed into a password field and read from it when the request is made. It is never
@@ -60,13 +61,18 @@ function trkCardHtml(c) {
     + `<div class="idacts"><span class="idsays" data-used>${esc(k.used)}</span><span class="pgrow"></span>`
     + (c.token_set ? `<button type="button" class="btn" data-trk="forget"${busy ? " disabled" : ""}>Forget token</button>` : "")
     + `<button type="button" class="btn danger" data-trk="remove"${busy ? " disabled" : ""}>Remove</button></div>`
-    + (ask === "forget" ? `<div class="idform" data-ask="forget"><span>${esc(k.forgetSays)}</span><div class="idacts">`
-      + `<button type="button" class="btn" data-trk="cancel">Keep it</button><button type="button" class="btn danger" data-trk="forget-go"${busy ? " disabled" : ""}>Forget the token</button></div></div>` : "")
-    + (ask === "remove" ? `<div class="idform" data-ask="remove"><span>${esc(k.removeSays)}</span><div class="idacts">`
+    + (ask === "forget" ? `<div class="idform" data-ask="forget"><span>${esc(k.forgetSays)}</span>${trkTypedHtml(c, busy)}<div class="idacts">`
+      + `<button type="button" class="btn" data-trk="cancel">Keep it</button><button type="button" class="btn danger" data-trk="forget-go"${busy || !trkArmed(c, TRK.ask.typed) ? " disabled" : ""}>Forget the token</button></div></div>` : "")
+    + (ask === "remove" ? `<div class="idform" data-ask="remove"><span>${esc(k.removeSays)}</span>${k.canRemove ? trkTypedHtml(c, busy) : ""}<div class="idacts">`
       + `<button type="button" class="btn" data-trk="cancel">${k.canRemove ? "Keep it" : "Close"}</button>`
-      + (k.canRemove ? `<button type="button" class="btn danger" data-trk="remove-go"${busy ? " disabled" : ""}>Remove ${esc(c.label || id)}</button>` : "") + `</div></div>` : "")
+      + (k.canRemove ? `<button type="button" class="btn danger" data-trk="remove-go"${busy || !trkArmed(c, TRK.ask.typed) ? " disabled" : ""}>Remove ${esc(trkName(c))}</button>` : "") + `</div></div>` : "")
     + `<div class="idsaid${said && said.tone ? ` ${said.tone}` : ""}" data-said aria-live="polite">${esc((said && said.text) || "")}</div></div>`;
 }
+// The field Remove and Forget token are armed by: the connection's name, typed (SKEIN-1944).
+function trkTypedHtml(c, busy) {
+  return `<label class="rptype"><span>Type <span class="mono">${esc(trkName(c))}</span> to confirm</span><input type="text" data-trktyped value="${esc(TRK.ask.typed || "")}" spellcheck="false" autocomplete="off" aria-label="The connection's name"${busy ? " disabled" : ""}></label>`;
+}
+const trkConn = id => ((TRK.status && TRK.status.connections) || []).find(c => c.id === id) || null;
 function trkNewHtml() {
   const said = TRK.said[""];
   return `<div class="idcred" data-conn="">`
@@ -144,12 +150,16 @@ async function trkSave(card) {
   for (const i of trkEl.querySelectorAll(`[data-conn="${CSS.escape(id)}"] input[data-field]`)) i.value = i.defaultValue;
   drawTracking();
 }
+// The connection's name as typed goes with the press, and the server refuses it without
+// (`tracking::connection_confirm_refused`).
 async function trkDrop(id, kind) {
+  const typed = (TRK.ask && TRK.ask.id === id && TRK.ask.typed) || "";
+  if (!trkArmed(trkConn(id), typed) || TRK.busy) return;
   TRK.busy = id;
   drawTracking();
   const url = kind === "forget" ? `/api/sync/connections/${encodeURIComponent(id)}/token` : `/api/sync/connections/${encodeURIComponent(id)}`;
   try {
-    const s = await trkSend(url, { method: "DELETE" });
+    const s = await trkSend(url, { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: typed.trim() }) });
     TRK.status = s; TRK.ask = null;
     const said = kind === "forget" ? "Its token is forgotten." : `${id} is removed.`;
     if (kind === "forget") TRK.said[id] = { text: s.warning ? `${said} ${s.warning}` : said, tone: s.warning ? "bad" : "ok" };
@@ -166,6 +176,18 @@ if (trkEl) {
     const card = e.target.closest("[data-conn]");
     if (card && e.target.dataset.field) trkSave(card);
   });
+  // The typed name arms the press in place: a redraw would take the caret out of the field.
+  trkEl.addEventListener("input", e => {
+    if (!e.target.hasAttribute("data-trktyped") || !TRK.ask) return;
+    TRK.ask.typed = e.target.value;
+    const go = trkEl.querySelector(`[data-conn="${CSS.escape(TRK.ask.id)}"] [data-trk="${TRK.ask.kind}-go"]`);
+    if (go) go.disabled = !trkArmed(trkConn(TRK.ask.id), TRK.ask.typed) || !!TRK.busy;
+  });
+  trkEl.addEventListener("keydown", e => {
+    if (e.key !== "Enter" || !e.target.hasAttribute("data-trktyped") || !TRK.ask) return;
+    e.preventDefault();
+    trkDrop(TRK.ask.id, TRK.ask.kind);
+  });
   trkEl.addEventListener("click", e => {
     const t = e.target;
     if (t.closest("#trkadd")) {
@@ -180,7 +202,10 @@ if (trkEl) {
     const act = b.dataset.trk;
     if (act === "cancel-new") { TRK.adding = false; delete TRK.said[""]; drawTracking(); }
     else if (act === "cancel") { TRK.ask = null; drawTracking(); }
-    else if (act === "forget" || act === "remove") { TRK.ask = { id, kind: act }; delete TRK.said[id]; drawTracking(); }
+    else if (act === "forget" || act === "remove") {
+      TRK.ask = { id, kind: act, typed: "" }; delete TRK.said[id]; drawTracking();
+      trkEl.querySelector(`[data-conn="${CSS.escape(id)}"] [data-trktyped]`)?.focus();
+    }
     else if (act === "forget-go") trkDrop(id, "forget");
     else if (act === "remove-go") trkDrop(id, "remove");
   });

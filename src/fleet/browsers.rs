@@ -388,7 +388,7 @@ pub fn fill_with(sandbox: &str, want: &str, fetch: &[String]) -> Result<String, 
         out: "out".into(),
     };
     let (staged, new) = depot::fill_with(sandbox, &kind_under(limits), &fill)?;
-    crate::util::update_json(
+    crate::state::locks::update_json(
         &fills_path(),
         |m: &mut std::collections::BTreeMap<String, Vec<String>>| {
             m.insert(want.to_string(), staged.entries.clone());

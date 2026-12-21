@@ -136,14 +136,14 @@ const ibChangedOf = i => i.source === "question" && (inboxRecord(i, IB.lists) ||
 
 // Screen 14: nothing waiting is said, then what is working and what was decided today.
 function ibCalmHtml() {
-  const working = NX.boxes.filter(b => railDot(b.state, groupOf) === "work");
+  const working = inboxWorkingNow(NX.boxes, s => railDot(s, groupOf), labelOf);
   return `<div class="icalm"><div class="big">Nothing needs you right now.</div>`
     + `<div class="dim">New questions, requests and failed checks appear here as they arrive, and the tab title shows the count.</div></div>`
-    + (working.length ? `<div class="iblock"><div class="ibhead"><span class="lab">Working now</span><span class="dim">${working.length} box${working.length === 1 ? "" : "es"}</span></div>`
-      + working.map(b => `<button type="button" class="irow" data-open="${esc(b.name)}"><span class="dot work"></span>`
-        + `<span class="mono ib-box">${esc(b.name)}</span><span class="dim ib-repo">${esc(b.repo || "")}</span>`
-        + `<span class="ib-what">${esc(b.headline || labelOf(b.state))}</span>`
-        + (b.age_secs === undefined || b.age_secs === null ? `<span class="dim"></span>` : agedSpan(b.age_secs, NX.boxesAt, "dim")) + `</button>`).join("")
+    + (working.length ? `<div class="iblock" id="inboxworking"><div class="ibhead"><span class="lab">Working now</span><span class="dim">${working.length} box${working.length === 1 ? "" : "es"}</span></div>`
+      + working.map(w => `<button type="button" class="irow" data-open="${esc(w.box)}"><span class="dot work"></span>`
+        + `<span class="mono ib-box">${esc(w.box)}</span><span class="dim ib-repo">${esc(w.repo)}</span>`
+        + `<span class="ib-what">${esc(w.what)}</span>`
+        + (w.secs === null ? `<span class="dim"></span>` : agedSpan(w.secs, NX.boxesAt, "dim")) + `</button>`).join("")
       + `</div>` : "")
     + ibYourTurnHtml(true)
     + ibTodayHtml(true);

@@ -3,12 +3,14 @@
 //! the one answer for the entry new boxes start on, derived from those two.
 //!
 //! "New boxes start on" is never shown from the rollout record alone. The record (`versions.json`,
-//! `fleet::versions::Rollouts`) names an entry once, when it is rolled out, and it does not change
+//! [`Rollouts`]) names an entry once, when it is rolled out, and it does not change
 //! when the store loses that entry: a fleet rebuilt without its depot, or an entry taken away by
 //! hand. The Update pane read the record, so it said "New boxes start on" an entry that no start
 //! could hand a box, because `fleet::versions::wanted_versions` already skipped an entry the store
 //! did not hold. [`derive`] is what both read now, so the page and the
 //! map a box is started with cannot disagree.
+//!
+//! The record itself, its type and its one read and one write, is here too ([`Rollouts`]).
 //!
 //! The wanted half, per box, is `fleet::versions::wanted_versions`, built from this derive; the
 //! per-box "restart to apply" is its diff against the box's placement record.
@@ -67,6 +69,97 @@ pub fn derive(record: &Record) -> Shown {
             missing: None,
         },
     }
+}
+
+// ------------------------------------------------------------------------------------------------
+// The record of rollouts, `versions.json`
+// ------------------------------------------------------------------------------------------------
+
+/// One component's rollout: the entry new starts bind, and the one before it, kept for rollback.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Rolled {
+    pub entry: String,
+    #[serde(default)]
+    pub previous: Option<String>,
+    /// Epoch seconds.
+    #[serde(default)]
+    pub at: i64,
+}
+
+/// One check run against a CLI entry.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CheckResult {
+    pub name: String,
+    pub ok: bool,
+    /// What it printed, at most a few lines, for the cockpit.
+    pub said: String,
+}
+
+/// The outcome of `fleet::versions::test_cli` for one entry.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Tested {
+    pub ok: bool,
+    pub at: i64,
+    pub checks: Vec<CheckResult>,
+    /// The TypeScript entry the mod's check ran with, for a claude-code entry. A record that names
+    /// another, or none, is from before the pin it would be tested with now, and is tested again.
+    #[serde(default)]
+    pub typescript: Option<String>,
+    /// The skein plugin the mod's check ran against, as `fleet::versions::plugin_build` names it, for a
+    /// claude-code entry. A pass against another plugin says nothing about the one boxes are given
+    /// now, so the entry is tested again and is not rolled out until it passes (SKEIN-1617).
+    #[serde(default)]
+    pub plugin: Option<String>,
+}
+
+/// skein's record of rollouts and tests: on the host, with skein's other declared state, never in a
+/// box's reach. Owner decisions (a rollout) are in it, so it survives a fleet rebuild.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Rollouts {
+    #[serde(default)]
+    pub current: std::collections::BTreeMap<String, Rolled>,
+    /// Keyed by entry name.
+    #[serde(default)]
+    pub tested: std::collections::BTreeMap<String, Tested>,
+    /// The newest version the registry reported per CLI, and when it was asked.
+    #[serde(default)]
+    pub upstream: std::collections::BTreeMap<String, String>,
+    /// The entry the bootstrap's toolchain was adopted as, by `fleet::versions::adopt_default_toolchain`, which
+    /// adopts it once and never again (SKEIN-1417).
+    #[serde(default)]
+    pub adopted: Option<String>,
+    /// What the last fill of each entry said when it failed, so the cockpit can show it.
+    #[serde(default)]
+    pub failed: std::collections::BTreeMap<String, String>,
+}
+
+/// `versions.json` under the home, as [`Rollouts`]: `Ok(None)` for a file nobody has written yet,
+/// `Err` for one that is there and will not parse, naming it.
+pub fn read(home: &std::path::Path) -> Result<Option<Rollouts>, String> {
+    crate::util::read_json_or_why(&super::home::versions(home))
+}
+
+/// Write the record whole, pretty and atomically. Takes no lock: [`update`] holds it.
+pub fn write(home: &std::path::Path, rollouts: &Rollouts) -> Result<(), String> {
+    std::fs::create_dir_all(home).map_err(|e| format!("mkdir {}: {e}", home.display()))?;
+    let bytes = serde_json::to_vec_pretty(rollouts).map_err(|e| e.to_string())?;
+    crate::util::write_atomic(&super::home::versions(home), home, &bytes)
+}
+
+/// Read, change and write the record under its lock, refusing over a file that will not parse;
+/// a file nobody has written yet starts empty.
+pub fn update<R>(
+    home: &std::path::Path,
+    f: impl FnOnce(&mut Rollouts) -> Result<R, String>,
+) -> Result<R, String> {
+    super::locks::hold(&super::locks::versions(home), || {
+        let mut current = read(home)
+            .map_err(|why| super::locks::unreadable_refusal(&super::home::versions(home), &why))?
+            .unwrap_or_default();
+        let out = f(&mut current)?;
+        write(home, &current)?;
+        Ok(out)
+    })
 }
 
 #[cfg(test)]

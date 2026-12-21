@@ -38,7 +38,7 @@ pub(crate) use github::{FakeGithub, GithubRoute};
 #[path = "../../src/testutil/executable.rs"]
 mod executable;
 #[allow(unused_imports)]
-pub(crate) use executable::write_executable;
+pub(crate) use executable::{private_copy_of_this_test, write_executable};
 use std::process::Command;
 use std::sync::{Mutex, MutexGuard};
 
@@ -1569,7 +1569,7 @@ pub fn fixture_port() -> FixturePort {
         else {
             continue;
         };
-        if lock.try_lock().is_err() {
+        if !skein::state::locks::try_take(&lock).unwrap_or(false) {
             continue;
         }
         // Held by nothing of ours; something that is not a test may still be listening there.

@@ -39,6 +39,10 @@ pub(crate) const FLEET_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/u
 /// mount rather than a path edit.
 const BOX_PATH_HEAD: &str = "/usr/local/share/npm-global/bin";
 
+/// The one profile a crossing into a box sources (SKEIN-1981): the system's, which a box cannot
+/// write. A crossing sources none of the box's own, `Place::shell` says why.
+pub const SYSTEM_PROFILE: &str = "/etc/profile";
+
 /// The PATH a box runs on, built from the `home` in its placement — `Place::wrap` exports exactly
 /// this, and exports it from here so there is only one of it.
 ///
@@ -113,7 +117,8 @@ pub const INHERITED_ENV: &[&str] = &[
     "SKEIN_FLEET_GUARANTEES",
     "SKEIN_BOX_REPO",
     "SKEIN_BOX_PRIVILEGED",
-    // The box's walls, the spec's mount cover (SKEIN-1518, slice 8), applied by the launcher.
+    // The box's walls, the spec's mount cover (SKEIN-1518), applied by `skein box-start`, which
+    // removes them before the launcher runs ([`BOX_START_REMOVES`]).
     "SKEIN_BOX_WALLS",
     "SKEIN_BOX_STORE",
     "SKEIN_FLEET_NAME",
@@ -195,6 +200,14 @@ pub const INHERITED_ENV: &[&str] = &[
     "NPM_CONFIG_PREFIX",
     "XDG_RUNTIME_DIR",
 ];
+
+/// **What `skein box-start` consumes** of [`INHERITED_ENV`] and removes before it runs bwrap, so
+/// neither the launcher nor the box ever holds it (SKEIN-1518, slice 9): the box's walls, which
+/// `box-start --bwrap` applies itself (`fleet::boxstart`).
+///
+/// A crossing carries none of them either: they are among the names a crossing takes from the
+/// box's session (`place::session_decides`), which does not hold them.
+pub const BOX_START_REMOVES: &[&str] = &["SKEIN_BOX_WALLS"];
 
 /// **What a visiting box does not inherit** of [`INHERITED_ENV`] (SKEIN-1742,
 /// docs/designs/jobs-on-another-machine.md).
@@ -320,7 +333,8 @@ pub fn keep_only(keep: &[&str]) -> String {
 /// scoped. The rest are skein's channels to the launcher (`SKEIN_FLEET_LIMITS` and the like),
 /// which the launcher consumes and no box holds. And what a visiting box does not inherit at all,
 /// [`VISITING_REMOVES`], which the box's spec removes in front of the launcher
-/// rather than the launcher unsetting it (SKEIN-1742, SKEIN-1518).
+/// rather than the launcher unsetting it (SKEIN-1742, SKEIN-1518), and [`BOX_START_REMOVES`],
+/// which `skein box-start` consumes and removes before the launcher runs.
 ///
 /// **Read out of the launcher rather than listed here**: a list in Rust is a second copy that
 /// agrees until somebody adds an `unset` to the launcher. A name
@@ -337,7 +351,7 @@ pub fn session_decides() -> &'static [String] {
     static LIST: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
     LIST.get_or_init(|| {
         let mut names = parse_session_decides(LAUNCHER, inherited_env());
-        for name in VISITING_REMOVES {
+        for name in VISITING_REMOVES.iter().chain(BOX_START_REMOVES) {
             if !names.iter().any(|n| n == name) {
                 names.push(name.to_string());
             }
@@ -934,7 +948,8 @@ mod tests {
                 // the launcher and held by no box.
                 "SKEIN_BOX_VERSIONS",
                 "SKEIN_BOX_VISITING",
-                // SKEIN-1518, slice 8: the box's walls, applied by the launcher.
+                // SKEIN-1518, slice 9: the box's walls, which `skein box-start` applies and
+                // removes before the launcher runs (`BOX_START_REMOVES`).
                 "SKEIN_BOX_WALLS",
                 "SKEIN_FLEET_LIMITS",
                 "SKEIN_NPM_PREFIX",

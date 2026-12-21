@@ -64,7 +64,7 @@ fn in_web_main(f: &Fleet, master: Option<&Path>, probe: &str) -> String {
             Some(m) => format!("export SKEIN_BOX_MASTER={}", q(m)),
             None => "unset SKEIN_BOX_MASTER".to_string(),
         },
-        block = isolation_block(),
+        block = applied_walls(),
         tree = q(&root.join("tree")),
         probe = skein::util::sh_quote(probe),
     );

@@ -9,10 +9,11 @@
 //! **The shape**, as the primitives of architecture §2 name it:
 //!
 //! * a box asks with `skein-job run -- <argv>` (`src/plugin/bin/skein-job`), which writes one file
-//!   into the box's own drop-box, `<fleet root>/.skein/jobs/requests/<box>/<id>.json`. The launcher
-//!   binds that directory alone read-write into that box (the `for asking in …` loop in
-//!   `src/box-session.sh`), so, as for [`crate::asks`], **the directory is the identity** and every
-//!   field in the file is the box's own word. That is *requested* state: never authoritative.
+//!   into the box's own drop-box, `<fleet root>/.skein/jobs/requests/<box>/<id>.json`. The box's
+//!   start makes that directory and binds it alone read-write into that box
+//!   (`fleet::binds::DROP_BOXES`, and the walls), so, as for [`crate::asks`], **the directory is
+//!   the identity** and every field in the file is the box's own word. That is *requested* state:
+//!   never authoritative.
 //! * skein-server is the **only writer of the queue**, [`queue_path`], on the host under
 //!   `~/.skein`, where no box can write. It is *declared* state with one owner: this loop.
 //! * each box is shown its own jobs in `<box_state>/signals/jobs.json` ([`view_path`]), which the
@@ -4992,9 +4993,16 @@ mod tests {
     /// that was run: [`marked`] answering nothing, and web-main's `setsid` child survives); or
     /// matching on the job id without the box, or the box without the job id (api-main's or the
     /// other job's child is killed).
+    ///
+    /// Each wrapper runs in a process group of its own, and the test kills the whole group, so the
+    /// wrapper's own `sleep` dies with it. The `sleep` cannot be exec'd in the wrapper's place,
+    /// because the stop confirms the wrapper by its `skein-job` command line. At the end, no process
+    /// carrying either job id this test made is still running (SKEIN-1983: killing only the wrapper
+    /// left two `sleep 300` behind).
     #[cfg(target_os = "linux")]
     #[test]
     fn without_a_job_cgroup_the_owners_stop_kills_a_child_the_job_sent_away_with_setsid() {
+        use std::os::unix::process::CommandExt;
         let dir = crate::testutil::tempdir();
         let root: &Path = dir.as_ref();
         let script = root.join("skein-job");
@@ -5015,6 +5023,7 @@ mod tests {
                 .arg(job)
                 .env("SKEIN_BOX", box_name)
                 .env_remove("SKEIN_JOB_ID")
+                .process_group(0)
                 .spawn()
                 .unwrap();
             for _ in 0..200 {
@@ -5052,8 +5061,45 @@ mod tests {
             kill_pid(p);
         }
         for w in [&mut ours, &mut theirs, &mut other_job] {
-            let _ = w.kill();
+            // The wrapper's group: the wrapper and the `sleep` it runs. The `setsid` children left
+            // it and were killed above.
+            let group = i32::try_from(w.id()).unwrap();
+            // SAFETY: `kill` has no memory effects; the group is the one this test started.
+            unsafe { libc::kill(-group, libc::SIGKILL) };
             let _ = w.wait();
+        }
+        // Every process still running with one of this test's job ids, which every process it
+        // started inherited. A killed orphan is reaped by whoever adopted it, so this waits a little.
+        let ours_left = || -> Vec<u32> {
+            let (mark, other) = (
+                format!("SKEIN_JOB_ID={id}"),
+                format!("SKEIN_JOB_ID={other_id}"),
+            );
+            std::fs::read_dir("/proc")
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter_map(|e| {
+                    let pid: u32 = e.file_name().to_str()?.parse().ok()?;
+                    let environ = std::fs::read(e.path().join("environ")).ok()?;
+                    environ
+                        .split(|&c| c == 0)
+                        .any(|w| w == mark.as_bytes() || w == other.as_bytes())
+                        .then_some(pid)
+                })
+                .filter(|&p| alive(p))
+                .collect()
+        };
+        let mut left = ours_left();
+        for _ in 0..50 {
+            if left.is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+            left = ours_left();
+        }
+        for p in &left {
+            kill_pid(*p);
         }
         stopped.unwrap();
         assert!(
@@ -5065,5 +5111,6 @@ mod tests {
             [false, true, true],
             "[the stopped job's setsid child, api-main's of the same id, web-main's other job's]"
         );
+        assert_eq!(left, Vec::<u32>::new(), "these outlived the test");
     }
 }

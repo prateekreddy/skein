@@ -2,7 +2,7 @@ import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import {
   IDN_PAGE, idnAddBody, idnAddOffer, idnApp, idnAppInstall, idnAppSetupBody, idnCredential, idnIdentityBody, idnSlugs, idnGrants, idnNewId, idnPairs, idnOrgToAuthorise, idnProbe,
-  idnReadToken, idnRefusal, idnRemoval, idnRows, idnTickBody, idnTicks,
+  idnReadToken, idnRefusal, idnRemoval, idnRemoveArmed, idnRemoveName, idnRows, idnTickBody, idnTicks,
   idnTable, idnTableFilter, idnAttention, idnHealthRow, idnTickEffect, idnPickToken, idnRenameBody, idnTokenName, idnShortDate, idnHere, idnSwitchOffer,
   IDN_ASKS_AGAIN, IDN_WARN_DAYS, idnExpiryAt, idnMore, idnWithMore, idnExpiryOf, idnSsoLink, idnSsoUrl, idnOrgPending, idnTypedClassic,
 } from "../src/identities.mjs";
@@ -465,16 +465,23 @@ test("the menus mark an identity not allowed for a repo, and choosing it asks to
   assert.deepEqual(offer.tokens.map(t => t.id), ["lab-pat"]);
 });
 
-// Broken by: the pick sending only the new tick (the old token, first in order, would still be
-// used); a token left ticked for nothing sent anyway.
-test("picking a token ticks it and moves the repo off the identity's other tokens, or says why not", () => {
-  const p = idnPickToken(GRANTS, "work", "acme/slate", "infra-pat");
-  assert.deepEqual(p, { bodies: [{ id: "work-pat", label: "work-pat", repos: ["acme/synapse"] }], dropped: ["token work-pat"] });
+// The owner's decision of 2026-12-21: picking a token never shrinks the allow-list. Broken by: the
+// pick unticking the token in use (any body for work-pat); the choice not recorded (no `token`);
+// a token not yet allowed picked without its tick; the recorded choice not deciding the table.
+test("picking a token records it as the repo's, ticks it if it is not allowed yet, and unticks nothing", () => {
+  assert.deepEqual(idnPickToken(GRANTS, "work", "acme/slate", "infra-pat"),
+    { tick: null, token: "infra-pat", name: "token infra-pat", kept: ["token work-pat"] });
   const add = idnPickToken(GRANTS, "work", "acme/billing", "infra-pat");
-  assert.deepEqual(add.bodies, [{ id: "infra-pat", label: "", repos: ["acme/slate", "acme/infra", "acme/billing"] }]);
-  const alone = idnPickToken({ identities: [{ id: "w", credentials: [{ id: "a", repos: ["o/x"] }, { id: "b", repos: ["o/y"] }] }], credentials: [] }, "w", "o/x", "b");
-  assert.equal(alone.problem, "Token a is ticked for o/x alone, so it cannot be moved off it. Remove token a, and o/x uses token b.");
+  assert.deepEqual(add.tick, { id: "infra-pat", label: "", repos: ["acme/slate", "acme/infra", "acme/billing"] });
+  assert.deepEqual(add.kept, []);
   assert.ok(idnPickToken(GRANTS, "work", "acme/slate", "nope").problem);
+  const chosen = REPOS.map(r => (r.id === "slate" ? { ...r, token: "infra-pat" } : r));
+  const slate = idnTable(GRANTS, chosen, BOXES, 0, null).find(r => r.repo === "slate");
+  assert.equal(slate.token, "infra-pat");
+  assert.deepEqual(slate.tokens.map(t => t.id), ["work-pat", "infra-pat"]);
+  // A choice no longer ticked is not used.
+  const stale = idnTable(GRANTS, REPOS.map(r => (r.id === "synapse" ? { ...r, token: "infra-pat" } : r)), BOXES, 0, null)[0];
+  assert.equal(stale.token, "work-pat");
 });
 
 // Broken by: a token named after the repo it was added for read as that repo's only one; a rename
@@ -670,4 +677,21 @@ test("the read-only token is said from read_pat_set, names whose boxes read with
   assert.equal(idnReadToken(null).set, false);
   // The read token's own line under its identity sends the owner to where it is changed.
   assert.match(idnCredential({ id: "read", kind: "fine_grained", repos: [], reads_only: true }, null).says, /under Read-only token/);
+});
+
+// Broken by: Remove armed by anything but the token's name typed (an empty field, a prefix, the id
+// of a token that has a label, another case); the name read from somewhere other than the line's
+// label; a token with no label not falling back to its id (SKEIN-1944).
+test("a token's Remove stays disabled until its name is typed exactly", () => {
+  const line = idnCredential({ id: "work-pat", repos: ["a/one"], kind: "fine_grained" }, { label: "work laptop", has_token: true }, 0, "");
+  assert.equal(idnRemoveName(line), "work laptop");
+  for (const typed of ["", undefined, "work", "Work laptop", "work-pat", "work laptop."]) {
+    assert.equal(idnRemoveArmed(line, typed), false, `armed by ${JSON.stringify(typed)}`);
+  }
+  assert.equal(idnRemoveArmed(line, "work laptop"), true);
+  assert.equal(idnRemoveArmed(line, " work laptop "), true, "spaces around it are forgiven, as the server forgives them");
+  const bare = idnCredential({ id: "old-pat", repos: ["a/one"], kind: "classic" }, { has_token: true }, 0, "");
+  assert.equal(idnRemoveName(bare), "old-pat");
+  assert.equal(idnRemoveArmed(bare, "old-pat"), true);
+  assert.equal(idnRemoveArmed(null, ""), false, "nothing to name is never armed");
 });

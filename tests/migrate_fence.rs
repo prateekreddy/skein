@@ -341,7 +341,10 @@ fn flip_child() {
 }
 
 fn killed_flip(home: &Path, at: usize, from_owner: bool) {
-    let mut child = Command::new(std::env::current_exe().unwrap());
+    // A copy, because another lane's build can replace or delete this binary's name in the shared
+    // build folder while the test runs (SKEIN-1979).
+    let me = common::private_copy_of_this_test(home.with_extension("this-test"));
+    let mut child = Command::new(me);
     child
         .args(["--exact", "flip_child", "--nocapture"])
         .env(KILL_AT, at.to_string())

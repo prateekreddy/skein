@@ -123,7 +123,7 @@ Two consequences to state rather than discover:
   and refusing the path removes the asymmetry instead of documenting it.
 - **Three host-side features read the working checkout directly** — `diff`, `moduledocs`,
   `codeowners`. They repoint at the mirror. That is a refactor, not a deletion, and it is budgeted
-  in `docs/delivery.md`. Done, through `repos::Tree` (`src/repos/mirror.rs:317`), and one thing had to be
+  in `docs/delivery.md`. Done, through `repos::Tree` (`src/repos/mirror.rs:314`), and one thing had to be
   separated to do it: the files a repo keeps **out of git** are not in any mirror. A list in the
   store, `shared-paths.txt`, once named them and each box's start put them in its checkout; that is
   gone (SKEIN-1619, `docs/decisions/project-files-go-in-shared.md`). Such a file goes in the repo's

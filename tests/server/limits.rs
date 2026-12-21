@@ -6,7 +6,7 @@ use super::*;
 ///
 /// Claude Code hands the 5-hour and weekly limits to a status line on stdin and writes them nowhere
 /// else. skein's status line (`src/store/statusline-command.sh`) keeps the last ones in the box's
-/// own `~/.claude/rate-limits.json`, and the server serves the newest of those files. So the status
+/// own `~/.claude/rate-limits.json`, and the server serves each window's figure from those files. So the status
 /// line is run as Claude Code runs it, with the limits on stdin and a box's home under the fleet
 /// root as `$HOME`, and the real server is asked for the reading.
 ///
@@ -72,10 +72,10 @@ fn what_a_boxs_status_line_writes_is_what_the_rail_is_served() {
     assert_eq!(
         got,
         serde_json::json!({
-            "read_at": now - 60,
-            "from_box": "limits-it-main",
-            "five_hour": {"used_percentage": 42.5, "resets_at": now + 3600},
-            "seven_day": {"used_percentage": 61.0, "resets_at": now + 86400},
+            "five_hour": {"used_percentage": 42.5, "resets_at": now + 3600,
+                          "from_box": "limits-it-main", "read_at": now - 60},
+            "seven_day": {"used_percentage": 61.0, "resets_at": now + 86400,
+                          "from_box": "limits-it-main", "read_at": now - 60},
         }),
         "the rail is not served what the status line was given"
     );

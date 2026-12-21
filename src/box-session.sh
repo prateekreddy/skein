@@ -63,7 +63,7 @@ set -uo pipefail
 # as. A box that could drop a `sudo`, a `jq`, a `python3` or a `bwrap` into one of them would have
 # it run here, at fleet scope, with the real one still behind it on the path. A box cannot write
 # either today (`.local` is a copy-on-write overlay per box and the npm prefix is read-only in a box,
-# `overlay_paths` below, SKEIN-963/968), and this export holds regardless: a fleet-scope script does
+# `fleet::binds::OVERLAY_PATHS`, SKEIN-963/968), and this export holds regardless: a fleet-scope script does
 # not resolve its commands through anything a box can reach, by construction rather than because of
 # today's mounts. One export covers every `sudo`, `python3`, `bwrap` and `tmux` this script runs,
 # including the ones a later edit adds; resolving one binary at a time against a fixed PATH covers
@@ -100,15 +100,15 @@ set -uo pipefail
 #     placement record's `home`, which `fleet::sandbox_home` reads out of this same sandbox's
 #     `$HOME`. Two producers, one value — so a box would resolve one agent when skein enters it and
 #     another when it starts itself if they ever disagreed.
-#     `tests/isolation_bwrap/path.rs::a_box_session_and_a_crossing_into_it_agree_on_the_boxs_path`
+#     `tests/fleet_launch/sessionpath.rs::a_box_session_and_a_crossing_into_it_agree_on_the_boxs_path`
 #     measures both and fails on the difference.
 #   * It is exported INSIDE the block `bwrap` runs, not here and not through `--setenv`. That block
 #     sources no profile (SKEIN-1492, at the foot of this file), so nothing a box writes runs
 #     before the export or before the box's tmux server starts. Exported here it would put a
 #     box-writable directory in front of `bwrap` itself, which is the whole of ISO-1.
 #
-# The export above keeps skein's own scripts out of what a box can decide. `overlay_paths` and the
-# `--ro-bind` beside it are the other half: neither entry of `box_path` is writable from inside a
+# The export above keeps skein's own scripts out of what a box can decide. The `~/.local` overlay and
+# the npm prefix's `--ro-bind` (`fleet::binds::own_binds`) are the other half: neither entry of `box_path` is writable from inside a
 # box, so the agent one box runs is not a file another box can replace.
 # Boxes remain one trust domain for their STATE — docs/decisions/a-box-is-covered-not-enumerated.md §9.2 says so and it is still true — but the
 # domain's membership is no longer writable from inside it (SKEIN-963, SKEIN-968).
@@ -1056,6 +1056,14 @@ fi
 # `>` after it reopened, by name, a file `mktemp` had just announced, and a box process watching
 # the directory could put a link there in between (SKEIN-1287). Write it with `>&"$new_fd"`, then
 # `land_new`; or `drop_new` to give up.
+# What this file runs last, in place of bwrap: the `skein` that held those descriptors.
+skein_exec="${SKEIN_BOX_EXEC-}"
+unset SKEIN_BOX_EXEC
+if [ ! -x "$skein_exec" ]; then
+  echo "skein: $box cannot start: it was not started through \`skein box-start\`, which builds the \
+start of its mount list and starts bwrap. Starting it from the cockpit or with skein does that." >&2
+  exit 1
+fi
 open_new() {
   new_at="$1/.$2.$$.$RANDOM$RANDOM"; new_name="$1/$2"; new_fd=''
   set -C
@@ -1143,273 +1151,23 @@ chmod 700 "$home_at" "$tmp_at" 2>/dev/null || true
 # **`.local/state` used to be seeded too, and it was removed on purpose** (SKEIN-1234; the owner
 # chose "stop copying it", 2026-09-29). It was added so that the boxes SKEIN-963 moved off a shared
 # `~/.local` kept the work-tracker stamps they already had. That was needed only once: every start
-# since makes the box's own `~/.local/state` (the `mkdir` before the private bind below), so a box
-# that has started once never takes the seed again. After that the copy reached only brand-new boxes,
-# and there it did harm. The sandbox's `~/.local/state` belongs to the privileged box, about 660
+# since makes the box's own `~/.local/state` (made by `skein box-start`, bound by
+# `fleet::binds::own_binds`), so a box that has started once never takes the seed again. After
+# that the copy reached only brand-new boxes, and there it did harm. The sandbox's `~/.local/state` belongs to the privileged box, about 660
 # files, including a `sync-<slug>.done` for every tree path any box has used. A new box that reused
 # an old box's name, and therefore its tree path, arrived "already set up": `sync-install.sh` stopped
 # at that stamp before writing its gateway URL or its CLAUDE.md block. SKEIN-1233 was the same leak
 # through the plugin marker. So a new box's `~/.local/state` now starts empty and holds only what
 # that box writes. Existing boxes keep what they have.
-# **Nothing from the sandbox's home is bound read-write into a box any more** (SKEIN-1350). A list
-# called `share_paths` did that, and every entry it ever had was a way for one box to decide what
-# another runs. `.local` went first (SKEIN-963): `~/.local/bin` is first on every box's PATH, so a
-# binary one box wrote there was what every other box ran next. It is in `overlay_paths` below now.
-# `.cargo`, `.rustup` and `.npm` went last. They were kept on the grounds that nothing on `box_path`
-# points into them, and that was wrong twice: `npx` installs a package under `~/.npm/_npx` and runs
-# it from there on later calls, and cargo compiles whatever is in `~/.cargo/registry/src` without
-# checking it again, build scripts included. Both are code one box could plant for another box of
-# ANY repo.
-#
-# Download caches are a repo's now, not the sandbox's: the owner's decision of 2026-10-29
-# (`docs/decisions/repos-are-the-trust-boundary.md`). The boxes of one repo share one cache beside
-# the repo's store, bound back below with the store and pointed at by the session block, and a box
-# of another repo cannot see it. A box with no such store keeps its own caches in its own home.
-#
-# Not `~/shared` either, though it is the most obviously shared thing here: it is the repo's, not
-# the sandbox's, and each box links its own into the repo's store as it is provisioned
-# (shared-home.sh). The same reasoning now covers the caches.
+# The start of the box's mount list is not built here: its home and the `~/.local` overlay, its
+# state, the npm prefix, its project history and `/var/tmp` are bound by `skein box-start --bwrap`,
+# which this file runs last, in place of bwrap (`fleet::binds::own_binds`, SKEIN-1518 slice 9
+# step 4). Their reasons moved with them. What is bound here is bound after them.
+binds=()
 
-# Shared to READ, private to WRITE. Every box sees the sandbox's copy whole; every box's own writes
-# land in a tmpfs upper layer that no other box has a name for.
-#
-# **What this buys, and it is the only thing it buys**: a box can no longer decide what another box
-# executes. It does not make a box's writes safe FROM itself, and it is not a sandbox — a box still
-# runs whatever the sandbox's `.local/bin` holds, which is what "boxes are one trust domain" has
-# always meant and still does. What changes is that the domain's membership stops being writable
-# from inside it.
-#
-# **The cost, stated rather than discovered**: a box's own `pip install --user` lives in RAM and is
-# gone at the next `skein restart`. That is the right way round — installs that every box should
-# have are made in the SANDBOX, outside any box, where they land in the lower layer and reach every
-# box at once. It is also unbounded: `--size` applies only to `--tmpfs`, so nothing here caps what
-# a box can push into its own upper layer. A box that installs torch inside itself spends 1 GB of
-# the sandbox's memory until it restarts.
-#
-# **`.local/state` is the exception: it is bound back private from the box's own home, below.**
-# `sync-install.sh` gates itself on `$HOME/.local/state/skein/sync-<slug>.done`, and that stamp
-# means "this box owns its CLAUDE.md, its memory and its skill now" — the whole point of the gate
-# is that a later start must not re-assert over them. An ephemeral upper layer loses the stamp at
-# every restart, so the gate would open every time and rewrite a box's own memory on every start.
-# Bound back private, the stamps a box writes are its own and survive its restarts. That also closes
-# a smaller defect nobody had filed — the stamp directory was SHARED, so one box's stamp answered for
-# a box that had never run the install. It is no longer SEEDED as well, because a copy of the
-# sandbox's stamps is that same defect again, one copy at a time (SKEIN-1234, beside the seed above).
-overlay_paths=(".local")
-
-# `.claude/sessions` was a fifth entry here, and the reason it is not is the whole of SKEIN-572.
-#
-# It was added to make a box FINDABLE — Claude Code registers each session in
-# `~/.claude/sessions/<pid>.json` and `ListAgents` reads that directory — over a comment arguing that
-# the other half needed nothing, because "in this fleet the TRANSPORT is already shared and always
-# was — every session's inbox socket lands in `/run/user/1000/cc-socks/`, which belongs to the
-# sandbox, and nine of them were visible from inside one box when this was measured."
-#
-# That was true when it was written and false by the time it was read. The `/run` cover further down
-# tmpfs'd the whole per-user runtime directory, and a mount beats a comment: measured from a live box
-# on 2026-09-07, the shared registry held six sessions, every one advertising a socket, and exactly
-# one resolved — the box's own. `ListAgents` still answered, with twenty peers, labelling every one
-# `Remote Control`: routed out through Anthropic servers on each box's claude.ai login, which is a
-# round trip this fleet should not need to talk to itself and is simply offline for any box whose
-# connection has dropped.
-#
-# Neither comment was careless; they were written months apart, each correct on its own, and never
-# read against each other. So the two halves are no longer decided in two places: see "the peer
-# network" beside the `/run` cover, which binds BOTH the registry and the socket directory, or
-# neither when one cannot be prepared. Discovery without transport is the worst of the three states, because the registry says a
-# box is live, peers address it on that word, and nothing on either end reports the loss.
-
-
-# $HOME first, then the copy-on-write escapes ON TOP of it. bwrap resolves every source against the
-# ORIGINAL filesystem, so these still name the sandbox's real directories even though each
-# destination now sits inside the box's private HOME — a symlink could not do this, because the
-# path it would point at is the one being shadowed.
-# The held descriptors, not the names (SKEIN-1287, `skein box-start`). bwrap closes each one once it
-# has bound it, so none of them reaches the box.
-binds=(--bind-fd "${home_at##*/}" "$HOME")
-# ...and the copy-on-write ones on top of it, lower layer first.
-#
-# `--overlay-src` names the layer to READ and applies to the `--tmp-overlay` that follows it, which
-# is why the two are emitted as one pair per entry and never separated: a stray `--overlay-src`
-# with no overlay after it attaches itself to the next one, and the box would then see a directory
-# it was never meant to.
-#
-# The destination is the same path as the source, for the reason the paragraph above gives —
-# `$HOME` is already the box's private home by the time this is read inside the
-# namespace, while the SOURCE resolves against the original filesystem. So this reads the sandbox's
-# real `~/.local` and shows it at the box's own `~/.local`.
-#
-# **Asked by running it, because a box that cannot start is worse than a box that cannot write.**
-# `--overlay-src` and `--tmp-overlay` arrived in bubblewrap 0.10; this substrate has 0.11.1, and the
-# 0.9.0 that `ubuntu-24.04` ships answers `bwrap: Unknown option --overlay-src` (measured on the CI
-# runner, SKEIN-1216). An unconditional overlay on a sandbox whose image ships an older bwrap is
-# that error, which is every box on that
-# fleet refusing to start with no way in to fix it — the one failure this file must never have. So
-# the capability is probed rather than assumed, and a bwrap without it gets the SAFE half: a
-# read-only bind, which keeps the property that matters (no box decides what another box executes)
-# and loses only a box's ability to write its own `~/.local`. Said out loud, because losing
-# `pip install --user` inside a box with no explanation is the kind of thing people debug for an
-# hour.
-#
-# **The probe is the mount itself, not a stand-in for it**, and the first spelling here was a
-# stand-in: it asked bwrap to overlay `/usr`, which fails on this very substrate — `/usr/bin/docker`,
-# `/usr/bin/git` and `/usr/bin/sudo.ws` are separate mounts, and overlayfs refuses a lowerdir with
-# submounts under it. So the capability probe answered "no overlay here" on a machine whose
-# `~/.local` overlays perfectly, and every box would have quietly taken the read-only fallback. A
-# proxy for the real question is a third thing that can be wrong. This runs the exact source and
-# destination the bind below will use, so whatever it answers is about the mount that will be made.
-#
-# One extra `bwrap` per overlay entry per box start, ~8ms, against a launch that already spends
-# seconds in provisioning.
-read_only_paths=()
-for rel in "${overlay_paths[@]}"; do
-  [ -e "$HOME/$rel" ] || continue
-  if bwrap --dev-bind / / --overlay-src "$HOME/$rel" --tmp-overlay "$HOME/$rel" -- /bin/true >/dev/null 2>&1; then
-    binds+=(--overlay-src "$HOME/$rel" --tmp-overlay "$HOME/$rel")
-  else
-    binds+=(--ro-bind "$HOME/$rel" "$HOME/$rel")
-    read_only_paths+=("$rel")
-    echo "skein: bwrap here cannot overlay ~/$rel, so it is READ-ONLY in $box rather than \
-copy-on-write — every tool is still there, but nothing inside the box can install into it. \
-bubblewrap 0.10 or newer, and a ~/$rel with no mount points under it, is what gets the writable \
-upper layer back." >&2
-  fi
-done
-# ...and the box's own state back through the overlay it just went under (see `overlay_paths`).
-#
-# AFTER the loop, because it has to win: the overlay covers all of `.local`, and this is the one
-# subtree under it that a restart must find again. Created here, because nothing else makes it: it
-# is not seeded from the sandbox (SKEIN-1234, beside the seed above), so a new box has none until this
-# line runs, and `--bind` of a missing source is a hard bwrap failure — no new box could start. On
-# a box's first start this is what gives it an empty `~/.local/state` of its own. (Made, checked
-# and held with the box's other directories, by `skein box-start`.)
-# The DESTINATION has to exist as well as the source, and under the read-only fallback bwrap cannot
-# make it: it creates a missing mount point with mkdir, and inside a read-only bind that is
-# `Can't mkdir …/.local/state: Read-only file system` — every box failing to start right after the
-# sentence above promised it a read-only `~/.local`. That was every box on a stock `ubuntu-24.04`
-# host, whose sandbox `~/.local` need not have a `state` (SKEIN-1216). The overlay needs none of
-# this, because its upper layer is writable, so the mount point is made only when the fallback ran,
-# and in the SANDBOX's `~/.local`, where it is one empty directory the private bind then covers.
-case " ${read_only_paths[*]} " in
-  *" .local "*)
-    [ -d "$HOME/.local/state" ] || mkdir -p "$HOME/.local/state" || {
-      echo "skein: $box cannot start: ~/.local is read-only in it, and skein could not create \
-~/.local/state in the sandbox for the box's own state to be mounted on. Run mkdir -p ~/.local/state \
-in the sandbox, then start the box again." >&2
-      exit 1
-    } ;;
-esac
-binds+=(--bind-fd "${state_at##*/}" "$HOME/.local/state")
-
-# The npm prefix the agent CLIs actually live in — READ-ONLY, and this is the other half of
-# SKEIN-963 (filed separately as SKEIN-968 because a private `~/.local` does not touch it).
-#
-# `box_path` above is `$HOME/.local/bin:/usr/local/share/npm-global/bin:$PATH`. The first entry is
-# handled by the overlay; the second is the one `which -a claude` answers with inside a real box,
-# and it is not under `$HOME`, so nothing above reaches it. Measured on this fleet, from inside a
-# box, 2026-09-19: `/usr/local/share/npm-global` is owned by uid 1000 — the uid every box runs as —
-# `test -w` on its `bin` says writable, and the `claude` symlinked there was 2.1.278 while the
-# root-owned `/usr/local/bin/claude` that skein's own updater installs was 2.1.272. That gap is the
-# proof rather than the theory: Claude Code's background auto-updater had already written, from
-# inside whichever box ran it, the binary every other box then executed.
-#
-# **A read-only bind rather than an overlay, and the difference is what happens to a box that
-# updates itself.** Under an overlay the in-box updater SUCCEEDS — into a tmpfs, ~440 MB of it, lost
-# at the next restart, and until then that box runs an agent build skein neither installed nor can
-# see. Two boxes could run two different agents while the cockpit reports one version. Read-only
-# makes the attempt fail instead, which costs nothing and leaves exactly one answer to "which agent
-# is this fleet running". The attempt is then stood down explicitly rather than left to fail — see
-# the `DISABLE_` exports in the session block at the end of this file.
-#
-# Conditional because it is an absolute path on a substrate that need not have it: a `--ro-bind` of
-# a missing source fails the whole launch.
-[ -d /usr/local/share/npm-global ] \
-  && binds+=(--ro-bind /usr/local/share/npm-global /usr/local/share/npm-global)
-# The conversation lives on the HOST, not in this VM.
-#
-# Everything else here is about isolating boxes from each other; this is about surviving the sandbox
-# itself. A transcript under the box's private HOME is VM-local, so it dies whenever the sandbox
-# does — and a snapshot only rescues it on a *planned* resize. An OOM, a crash, or an `sbx rm` by
-# hand never runs one, and the conversation is simply gone. Bound from a mounted host path it
-# survives all of those, and the cockpit can read it directly instead of shelling into the box —
-# which also means a STOPPED box still has a readable conversation.
-#
-# Only the record, never the credentials: `.credentials.json` and the rest of ~/.claude stay in the
-# box's private HOME, seeded from the sandbox. Naming the two record directories rather than
-# host-mounting ~/.claude wholesale is the same allowlist rule applied to durability instead of
-# privacy — anything unanticipated stays VM-local rather than landing on the host by default.
-#
-# The cost is honest: these paths are virtiofs (~5× slower to write, ~14× to read than VM-local), and
-# a resume reads the whole file. Appends per turn are small; a slower resume is worth a conversation
-# that cannot be lost.
-for pair in ".claude/projects:claude-projects"; do
-  rel="${pair%%:*}"; host="$state/${pair##*:}"
-  mkdir -p "$host" || exit 1
-  chmod 700 "$host" 2>/dev/null || true
-  binds+=(--bind "$host" "$HOME/$rel")
-done
-
-# /var/tmp is world-writable and a plausible scratch path, so it is private too — but only when the
-# box root is not itself under it, or this would hide the box's own tree and socket from inside.
-# (Caught exactly that while testing from /var/tmp; the real layout is /boxes.)
-case "$root" in
-  /var/tmp/*) ;;
-  *) [ -n "$vartmp_at" ] || { echo "skein: $box cannot start: its /var/tmp was not held by skein box-start" >&2; exit 1; }
-     binds+=(--bind-fd "${vartmp_at##*/}" /var/tmp) ;;
-esac
-
-# `sudo` cannot work in here, and the way it fails is worse than it not existing: the real one says
-# "/etc/sudo.conf is owned by uid 65534, should be 0", which is true, unfixable, and explains
-# nothing. An agent that reads that tries to chown it, retries, and eventually abandons the task.
-#
-# Unfixable because only this box's uid is mapped into its user namespace, so every root-owned file
-# reads as `nobody` — and even with the ownership check satisfied, setuid cannot grant uid 0 inside
-# a namespace you created yourself. There is no configuration that makes it work.
-#
-# It is also the right behaviour, which is the part the message has to convey: the boxes share one
-# filesystem, so an `apt-get install` in here would change the toolchain under every other box in
-# the fleet. System packages belong to the substrate, installed once for all of them.
-#
-# Bound only inside this namespace. The sandbox's own sudo is untouched and must be — `ensure_substrate`
-# uses it to install the substrate this message tells people to ask for, and `ensure_container_cgroup`
-# above runs it on every box start.
-#
-# Bound over the RESOLVED binary, never over `sudo` as PATH spells it. On Debian that name is a
-# symlink chain (/usr/bin/sudo → /etc/alternatives/sudo → /usr/bin/sudo.ws), and bwrap cannot mount
-# a file onto a symlink: it tries to create the destination instead, fails on a /usr/bin no
-# unprivileged user can write, and takes the whole box start down with
-# `bwrap: Can't create file at /usr/bin/sudo`. Found by `a_box_lives_and_dies_inside_the_fleet_sandbox`,
-# which is exactly the trade this shim must never make — a worse error message is a nuisance, a box
-# that will not start is not.
-#
-# So every step is a reason to skip rather than to fail: no sudo, a chain that does not resolve, a
-# target that is not a regular file. Skipping costs the old cryptic message; failing costs the box.
-sudo_real=$(command -v sudo 2>/dev/null || true)
-[ -n "$sudo_real" ] && sudo_real=$(readlink -e "$sudo_real" 2>/dev/null || true)
-if [ -n "$sudo_real" ] && [ -f "$sudo_real" ]; then
-  # The box name and the launcher's own path are baked in rather than read from the environment,
-  # because this shim runs in whatever shell an agent happens to have: an attach shell enters the
-  # namespace fresh, without $SKEIN_BOX, and a request filed under an empty box name is a request
-  # nobody can answer. `%q` because a name is not guaranteed to be a bare word.
-  skein_launcher="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
-  # `$0` is right when this was started as the launcher, and wrong the moment it is not — sourced,
-  # piped, or run through a wrapper, where it resolves to `bash` in whatever the current directory
-  # happens to be. The failure would be silent: the shim would find no launcher, fall back to the
-  # old refusal, and asking would quietly stop working. So an unusable `$0` falls back to where the
-  # launcher is actually installed, which is the same path `fleet::box_session_path` builds.
-  [ -f "$skein_launcher" ] || skein_launcher="${SKEIN_FLEET_ROOT:-/boxes}/.skein/box-session.sh"
-  # Written beside the target and renamed over it, as every write under `$root` is (SKEIN-1255).
-  # The shim's body is static, `sudo-shim.sh` beside this file; only the values that are this box's
-  # own are written in front of it here.
-  open_new "$bin_at" sudo || exit 1
-  {
-    printf '#!/bin/sh\n'
-    printf 'skein_box=%q\n' "$box"
-    printf 'skein_launcher=%q\n' "$skein_launcher"
-    cat -- "$launcher_dir/sudo-shim.sh"
-  } >&"$new_fd" && land_new 755 keep || { drop_new; exit 1; }
-  binds+=(--ro-bind-fd "$new_fd" "$sudo_real")
-fi
+# The `sudo` shim comes next in the mount list, and is written and bound by `skein box-start
+# --bwrap` (`fleet::boxstart::sudo_binds`, SKEIN-1518 slice 9 step 4), after the box's own binds:
+# its reasons moved with it, to `fleet::binds`.
 
 # Starting a box is not the same as adding a session to one. This creates the namespace, so running
 # it twice would build a SECOND namespace and server for the same box: the new server takes over the
@@ -1588,145 +1346,15 @@ open_new "$state" limits.state && printf '%s\n' "$limits_state" >&"$new_fd" && l
 # reads the key back from the pane, a new window, an agent session and a crossing.
 [ "${ANTHROPIC_API_KEY-}" = proxy-managed ] && unset ANTHROPIC_API_KEY
 
-# --- Every box's drop-boxes, the workshop box's too (SKEIN-1463) -------------------------------
+# --- The walls: the spec's covers and binds, applied (SKEIN-1518, slices 8 and 9) ---------------
 #
-# A box files what it asks for into `<fleet root>/.skein/<queue>/requests/<box>/`: a job slot, a
-# port it serves on (`skein-port`, SKEIN-1880), a shared file it is editing (`skein-claim`,
-# SKEIN-1873). Its questions, permission prompts, rule asks, packages, disk asks, restart and
-# measure asks and git writes go into its outbox below instead (SKEIN-1517), so `asks`, `substrate`
-# and `gitgate` are not made or bound for a box started now. skein reads those from the outbox
-# alone, and a box with no outbox of its own is refused, with the way out, rather than filing where
-# nobody reads (`no_outbox`, above). The directory is made HERE, at fleet scope
-# and before `exec bwrap`, for every box. It used to be made inside the cover below, which the
-# workshop box skips, so the workshop box never had one: its `skein-job` always ran unqueued, and
-# its questions and requests had nowhere to land.
-#
-# Only the making is for every box. The workshop box needs nothing more, because it sees the fleet
-# root as the sandbox does, read-write, and none of the binds it does get is under `requests/`.
-# A covered box sees `.skein` read-only, so the cover below binds each of these back read-write,
-# and that bind, the half that decides who a request is from, is the cover's and unchanged.
-for asking in jobs ports claims; do
-  drop="${SKEIN_FLEET_ROOT:-/boxes}/.skein/$asking/requests/$box"
-  mkdir -p "$drop" 2>/dev/null || true
-done
-unset asking drop
+# skein decides the cover (`fleet::walls::cover`) and hands it over in `SKEIN_BOX_WALLS`, and
+# `skein box-start --bwrap` applies it, after the sudo shim and before what this file binds: the
+# box's drop-boxes, outbox and reports made, each wall's checks asked of the sandbox, and a box
+# with no walls, or walls it cannot read, refused (`fleet::binds::wall_binds`). The reasons for
+# every wall are beside it in `fleet::walls`; the reasons for the drop-boxes, in `fleet::binds`, with why a box is walled
+# off by a mount and not by a uid of its own.
 
-# --- This box's outbox (SKEIN-1517, docs/designs/one-outbox.md §2.3) ---------------------------
-#
-# `<fleet root>/.skein/outbox/<box>/` is where the box files what it asks of skein, one envelope per
-# request: every kind skein reads from a box, git writes too (SKEIN-1517, slice 8). Made here, for every box, for the
-# drop-boxes' reasons: bwrap needs a source that exists, and the workshop box, which skips the
-# cover, still needs somewhere to ask. The cover below hides every other box's outbox and binds
-# this one back writable.
-outbox="${SKEIN_FLEET_ROOT:-/boxes}/.skein/outbox/$box"
-mkdir -p "$outbox" 2>/dev/null || true
-
-# --- This box's reports (SKEIN-1896) -------------------------------------------------------------
-#
-# `<fleet root>/.skein/reports/<box>/` is where the box writes what it says about itself: its turn
-# state, its engine's word, what became of its agent's process, its last words and its task
-# (`src/reports.rs`). They were in the repo's store, which every box of the repo can write, so any
-# box could set another's row on the board. Made here, for every box, for the outbox's reasons, and
-# covered and bound back below the same way.
-reports="${SKEIN_FLEET_ROOT:-/boxes}/.skein/reports/$box"
-mkdir -p "$reports" 2>/dev/null || true
-
-# --- One box cannot see another's files ----------------------------------------------------------
-#
-# Measured on this fleet, from inside a box, before any of this existed:
-#
-#   ls /Users/you/.skein/boxes/example-master/claude-projects/   → readable
-#
-# Another box's conversation history, its checkout, and — once git scoping is on — its write tokens.
-# Every box is uid 1000 and `--dev-bind / /` shows it the whole sandbox, so the files were simply
-# there for the reading.
-#
-# **Why a mount and not a uid per box.** Separate uids were the obvious answer and are the wrong one
-# here, measured rather than assumed. What one box can already reach of another through `/proc` is:
-#
-#   root/  cwd  environ  maps   → denied   (each box is its own user namespace)
-#   cmdline  fd/           → readable (paths, no contents)
-#
-# So the process boundary already holds; only the filesystem was open. A mount namespace closes
-# exactly that gap, needs no root at box start, no ownership migration, and no change to how skein
-# attaches — the tmux socket is 0700 uid 1000, and a box running as its own uid would leave the
-# cockpit unable to attach to any box in the fleet. A uid split would have cost all of that to close
-# a hole a bind closes for free.
-#
-# **How.** `--tmpfs` over the two directories that hold every box, then bind back this box's own and
-# the fleet root. It reads oddly and it is the reliable spelling: bwrap resolves every source against
-# the ORIGINAL filesystem, so the binds below still name the real directories even though their
-# parents are now empty — the same property `--bind "$home" "$HOME"` already relies on. Covering the
-# parents rather than listing siblings also covers boxes created *after* this one starts, which an
-# enumeration could not.
-#
-# A box keeps: its own root, its own host state, and the fleet root's scripts (read-only — the
-# launcher, the credential helper and the substrate queue all live there).
-# --- The walls: the spec's covers and binds, applied (SKEIN-1518, slice 8) ------------------------
-#
-# skein decides the cover (`fleet::walls::cover`, rendered by `BoxSpec::render`) and hands it over in
-# `SKEIN_BOX_WALLS`: one bwrap mount per line, in the order bwrap must apply them, with what must
-# hold in this sandbox for each. The reasons for every wall are beside it there. What is left here
-# is what only the sandbox can answer at the start: whether each source is there, a directory, and
-# not a link, or a socket. A wall whose checks fail is left out; `made:` makes the directory it
-# names first, readable by this uid alone, as `private/` was made here before it was covered, and
-# `mkdir:` makes one as it is (the peer network's two halves). `empty` is an empty read-only file,
-# bound from a descriptor of /dev/null so bwrap keeps it and no box can reach a source for it.
-#
-# Fields are tab-separated, and every one is non-empty, so `read -a` keeps them in place. A line
-# this launcher cannot read stops the start, as does `refuse` (a cover skein could not write as a
-# line): a cover left out is a path left uncovered. And a box that is not the workshop box is given
-# walls or does not start, because no walls at all is the widest box there is.
-if [ "${SKEIN_BOX_PRIVILEGED-}" != "1" ] && [ -z "${SKEIN_BOX_WALLS-}" ]; then
-  echo "skein: $box was handed no walls, so it does not start: a box that is not the workshop box is always covered by something" >&2
-  exit 1
-fi
-while IFS=$'\t' read -r -a wall; do
-  [ "${#wall[@]}" -gt 0 ] || continue
-  if [ "${#wall[@]}" -lt 3 ] || [ "${wall[0]}" = refuse ]; then
-    echo "skein: $box's walls could not be applied (${wall[*]}), so it does not start" >&2
-    exit 1
-  fi
-  wall_ok=1
-  for wall_check in "${wall[@]:3}"; do
-    wall_at="${wall_check#*:}"
-    case "$wall_check" in
-      dir:?*) [ -d "$wall_at" ] || wall_ok= ;;
-      own:?*) [ -d "$wall_at" ] && [ ! -L "$wall_at" ] || wall_ok= ;;
-      file:?*) [ -f "$wall_at" ] && [ ! -L "$wall_at" ] || wall_ok= ;;
-      socket:?*) [ -S "$wall_at" ] || wall_ok= ;;
-      mkdir:?*) mkdir -p "$wall_at" 2>/dev/null && [ -d "$wall_at" ] || wall_ok= ;;
-      made:?*)
-        mkdir -p "$wall_at" 2>/dev/null || true
-        chmod 700 "$wall_at" 2>/dev/null || true
-        [ -d "$wall_at" ] || wall_ok=
-        ;;
-      *)
-        echo "skein: $box's walls ask a check this launcher does not know ($wall_check), so it does not start" >&2
-        exit 1
-        ;;
-    esac
-  done
-  [ -n "$wall_ok" ] || continue
-  case "${wall[0]}" in
-    tmpfs) binds+=(--tmpfs "${wall[1]}") ;;
-    remount-ro) binds+=(--remount-ro "${wall[1]}") ;;
-    bind) binds+=(--bind "${wall[1]}" "${wall[2]}") ;;
-    ro-bind) binds+=(--ro-bind "${wall[1]}" "${wall[2]}") ;;
-    empty)
-      exec {wall_fd}</dev/null
-      binds+=(--ro-bind-data "$wall_fd" "${wall[1]}")
-      ;;
-    *)
-      echo "skein: $box's walls name a mount this launcher does not know (${wall[0]}), so it does not start" >&2
-      exit 1
-      ;;
-  esac
-done <<SKEIN_WALLS
-${SKEIN_BOX_WALLS-}
-SKEIN_WALLS
-unset wall wall_ok wall_check wall_at wall_fd outbox reports
-unset SKEIN_BOX_WALLS
 # Which store is this box's, recorded where every script skein ships into the box looks first
 # (`skein_box_store` in box-self.sh, SKEIN-1174): the checkout's git directory, beside the kit's
 # own markers there. Every one of them used to work it out from `.claude/skein` instead, and a repo
@@ -2218,9 +1846,9 @@ unset browsers
 # **Every box, with no opt-out** (SKEIN-1643, the owner's decision of 2026-12-10). There was one:
 # `SKEIN_GIT_SCOPE=fleet` skipped this block, so the box kept the proxy, the account-wide `GH_TOKEN`
 # and the forwarded ssh-agent. Now a box whose repository has no GitHub identity is given no token
-# at all, and nothing here hands it the account's instead. One group, not a condition, so the tests
-# that run this block lift it whole from its first line to its last
-# (`tests/git_write_request.rs`, `tests/isolation_bwrap/sshagent.rs`).
+# at all, and nothing here hands it the account's instead. One group, not a condition. What it
+# does to the ssh-agent and the shims it writes are proved on a real box
+# (`tests/fleet_launch/sshagent.rs`, `tests/fleet_launch/boxshims.rs`).
 { # the GitHub block
   export SKEIN_GIT_TOKENS="$state/git-tokens"
   mkdir -p "$SKEIN_GIT_TOKENS" 2>/dev/null || true
@@ -2559,7 +2187,7 @@ unset docker_real
 #
 # The line that reports it runs in the shell inside the box, whose PATH begins with the box's own
 # `~/.local/bin`. That was shared read-write with every box in the fleet when this was written and
-# is a per-box overlay now (see `overlay_paths` above), so an unqualified `tmux` there is no longer
+# is a per-box overlay now (`fleet::binds::OVERLAY_PATHS`), so an unqualified `tmux` there is no longer
 # a binary ANY box can replace — but it is still one THIS box can, into its own upper layer, and
 # the pid skein addresses this box by would be whatever that binary chose to print. The overlay
 # narrows the blast radius and does not remove the reason. Resolved out here instead,
@@ -2650,19 +2278,12 @@ if [ -n "$announce" ]; then
   pane_cmd=(sh -c 'printf "\n%s\n\n" "$0"; exec "$@"' "$announce" "$@")
 fi
 
-# The directories held open only for the launcher's own writes are closed rather than inherited by
-# the box; the ones bound by descriptor bwrap closes itself once it has bound them.
-for held in "$bin_at"; do
-  [ -n "$held" ] || continue
-  held="${held##*/}"
-  exec {held}<&-
-done
-unset held
-
-exec bwrap \
-  --dev-bind / / \
-  --bind-fd "${tmp_at##*/}" /tmp \
-  "${binds[@]}" \
+# bwrap is exec'd by `skein box-start --bwrap`, which puts `/`, the box's `/tmp` and the start of the
+# mount list in front of `binds` (`fleet::boxstart::exec_bwrap`). The same process: the descriptors
+# are still open, and the pid skein started is bwrap's.
+exec "$skein_exec" box-start --bwrap "$box" "$root" "$state" \
+  "${tmp_at##*/}" "${home_at##*/}" "${state_at##*/}" "${vartmp_at##*/}" "${bin_at##*/}" "$0" \
+  ${binds[@]+"${binds[@]}"} \
   -- \
   ${scope_cmd[@]+"${scope_cmd[@]}"} \
   bash --noprofile --norc -c '
@@ -2875,7 +2496,7 @@ exec bwrap \
     # Reported on STDOUT, over the channel skein opened, and written to the pidfile only for the
     # box to read. skein must never read that file: it lives under the box own root, which is bound
     # read-write, so a box can put a SIBLING tmux server pid there — and the next provisioning,
-    # diff, upload or takeover skein runs for this box would run in that sibling namespace instead.
+    # diff or upload skein runs for this box would run in that sibling namespace instead.
     # A confused deputy walking straight through the file cover above.
     #
     # (No apostrophes and no single quotes in here: the whole block is one single-quoted argument

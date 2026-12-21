@@ -7,14 +7,15 @@
 // identities alike. The open identity shows each of its credentials: what state it is in, and for
 // a token the repos it is ticked for, searchable and a page at a time. An identity is made, renamed
 // and given who it commits as here; a token is added to the open one, renamed, replaced (its ticks
-// stay) and removed, and Remove first lists the boxes that would lose push access; the GitHub App
-// this machine is set up with is put under the open one. What each line says is
-// cockpit/src/identities.mjs; this asks and draws. What went well is said once, and fades.
+// stay) and removed, and Remove first lists the boxes that would lose push access and goes only
+// once the token's name is typed (SKEIN-1944); the GitHub App this machine is set up with is put
+// under the open one. What each line says is cockpit/src/identities.mjs; this asks and draws. What
+// went well is said once, and fades.
 //
 // The routes are the existing ones: `GET /api/fleet/git-grants` for the identities, their
 // credentials and the grants; `GET /api/github/repos?identity=` for what an identity reaches on
 // GitHub; `POST /api/fleet/git-credentials` to add a token, to replace one, and to change its ticks;
-// `DELETE /api/fleet/git-credentials/<id>`; `POST /api/fleet/git-probe` for "Check all now";
+// `DELETE /api/fleet/git-credentials/<id>` with `{"name": <typed>}`; `POST /api/fleet/git-probe` for "Check all now";
 // `DELETE /api/fleet/git-grants/<box>/<repo>`; and `GET /api/health` for the expiry reading.
 // Each token's own expiry is in `git-grants` as GitHub spelled it (`expires`, `expiry_asked`), and
 // the days left are counted here against this browser's clock (SKEIN-1669). An address GitHub
@@ -123,6 +124,8 @@ const idsIdentity = id => ((IDS.grants && IDS.grants.identities) || []).find(i =
 // What `idnOrgPending` is told of a token typed under the open identity.
 const idsAsked = token => ({ login: (idsIdentity(IDS.open) || {}).login || "", classic: idnTypedClassic(token) });
 const idsDetail = id => ((IDS.grants && IDS.grants.credentials) || []).find(c => c.id === id) || null;
+// A token's name as its line shows it (`idnCredential`'s `label`, from the detail), for its Remove.
+const idsLine = id => ({ id, label: ((idsDetail(id) || {}).label || "").trim() });
 const idsCred = id => { const i = idsIdentity(IDS.open); return (i && (i.credentials || []).find(c => c.id === id)) || null; };
 
 // What was said about one thing, by its key: a credential's id, "top" and "add", and for the
@@ -169,8 +172,9 @@ function idsForm(c) {
     return `<div class="idform" data-form="remove"><div id="idsrmsays">${esc(r.says)}</div>`
       + (r.lines.length ? `<div class="idlose">${r.lines.map(l => `<div class="idlrow" data-lose="${esc(l.box)}"><span class="mono">${esc(l.box)}</span><span class="mono dim">${esc(l.slug)}</span></div>`).join("")}</div>` : "")
       + r.notes.map(n => `<span class="dim">${esc(n)}</span>`).join("")
+      + `<label class="rptype"><span>Type <span class="mono">${esc(idnRemoveName(c))}</span> to confirm</span><input type="text" id="idsrmtyped" value="${esc(f.typed || "")}" spellcheck="false" autocomplete="off" aria-label="The token's name"${busy ? " disabled" : ""}></label>`
       + `<div class="idacts"><button type="button" class="btn" data-ids="cancel"${busy ? " disabled" : ""}>Keep it</button>`
-      + `<button type="button" class="btn danger" data-ids="remove-go"${busy ? " disabled" : ""}>${busy ? "Taking it back from the boxes…" : esc(r.button)}</button></div></div>`;
+      + `<button type="button" class="btn danger" data-ids="remove-go"${busy || !idnRemoveArmed(c, f.typed) ? " disabled" : ""}>${busy ? "Taking it back from the boxes…" : esc(r.button)}</button></div></div>`;
   }
   return "";
 }
@@ -271,7 +275,7 @@ function idsOfferLine(r) {
       + b(` data-fix="add" data-repo="${esc(r.repo)}" data-ident="${esc(o.to)}" data-slug="${esc(r.slug)}"`, "Add a token")
       + `<button type="button" class="btn quiet" data-ids="switch" data-repo="${esc(r.repo)}" data-to="${esc(o.to)}"${busy}>Switch anyway</button>`;
   } else {
-    body = `<span>Use another of ${esc(r.identityName)}'s tokens for ${esc(r.repo)}. ${r.tokens.length ? "The one it uses now stops being allowed for it." : ""}</span>`
+    body = `<span>Use another of ${esc(r.identityName)}'s tokens for ${esc(r.repo)}. ${r.tokens.length ? "The one it uses now stays allowed for it, unused." : ""}</span>`
       + r.others.map(t => b(` data-ids="usetoken" data-repo="${esc(r.repo)}" data-ident="${esc(r.identity)}" data-slug="${esc(r.slug)}" data-cred="${esc(t.id)}"`, `Use ${t.name}`)).join("");
   }
   return `<div class="idoffer" data-offer="${esc(r.repo)}">${body}<button type="button" class="btn quiet" data-ids="offer-cancel">Cancel</button></div>`;
@@ -473,12 +477,17 @@ async function idsReplace(credId) {
   IDS.busy = "";
   await loadIds();
 }
+// The token's name as typed goes with the press, and the server refuses it without
+// (`gitgate::credential_removal_refused`).
 async function idsRemove(credId) {
+  const line = idsLine(credId);
+  const typed = (IDS.form && IDS.form.typed) || "";
+  if (!idnRemoveArmed(line, typed) || IDS.busy) return;
   IDS.busy = credId;
   drawIds();
   try {
     const bare = idnRemoval(idsCred(credId) || { id: credId, repos: [] }, idsIdentity(IDS.open), IDS.repos, NX.boxes).bare;
-    const d = await idsSend(`/api/fleet/git-credentials/${encodeURIComponent(credId)}`, { method: "DELETE" });
+    const d = await idsSend(`/api/fleet/git-credentials/${encodeURIComponent(credId)}`, { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: typed.trim() }) });
     const problems = [...new Set((d && d.problems) || [])];
     IDS.form = null;
     // The repos left with no token are rows of Needs attention once the identities are read again,
@@ -634,20 +643,21 @@ async function idsMoveRepo(repo, to) {
   IDS.busy = "";
   await loadIds();
 }
-// Make repo `slug` push with token `to` of its identity: tick it there and off the identity's other
-// tokens (`idnPickToken`), one write at a time.
+// Make repo `slug` push with token `to` of its identity: allow it there first if it is not yet
+// (a tick), then record it as the repo's token. Nothing is unticked (`idnPickToken`).
 async function idsPickToken(repo, identity, slug, to) {
   const key = `move:${repo}`;
   const made = idnPickToken(IDS.grants, identity, slug, to);
   if (made.problem) { IDS.said[key] = { text: made.problem, tone: "bad" }; drawIds(); return; }
-  if (!made.bodies.length || IDS.busy) return;
+  if (IDS.busy) return;
   IDS.busy = "move";
   delete IDS.said[key];
   drawIds();
   try {
-    for (const body of made.bodies) await idsSend("/api/fleet/git-credentials", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-    const c = (idsIdentityOf(identity).credentials || []).find(x => x.id === to);
-    idsOk("top", `${repo} now pushes with ${idnTokenName(c || { id: to }, idsDetail(to)).ref}.${made.dropped.length ? ` It is no longer allowed on ${made.dropped.join(", ")}.` : ""} Its boxes are being given it.`);
+    if (made.tick) await idsSend("/api/fleet/git-credentials", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(made.tick) });
+    await idsSend(`/api/repos/${encodeURIComponent(repo)}/settings`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token: made.token }) });
+    const kept = made.kept.length ? ` ${made.kept.map(k => k[0].toUpperCase() + k.slice(1)).join(", ")} ${made.kept.length === 1 ? "stays" : "stay"} allowed for ${repo}, unused.` : "";
+    idsOk("top", `${repo} now uses ${made.name}.${kept} Its boxes are being given it.`);
   } catch (e) {
     IDS.said[key] = idsRefused(e, "Not saved: ");
   }
@@ -814,10 +824,10 @@ if (idsEl) {
     const cred = act.dataset.cred || (IDS.form && IDS.form.cred) || "";
     if (what === "cancel") { IDS.form = null; drawIds(); }
     else if (what === "replace" || what === "remove") {
-      IDS.form = { kind: what, cred, repos: [] };
+      IDS.form = { kind: what, cred, repos: [], typed: "" };
       delete IDS.said[cred];
       drawIds();
-      if (what === "replace") document.getElementById("idstoken")?.focus();
+      document.getElementById(what === "replace" ? "idstoken" : "idsrmtyped")?.focus();
     } else if (what === "add") {
       IDS.form = { kind: "add", cred: "", repos: [] };
       delete IDS.said.add;
@@ -856,6 +866,13 @@ if (idsEl) {
     else if (what === "withdraw") idsWithdrawPair(act.dataset.from, act.dataset.repo);
   });
   idsEl.addEventListener("input", e => {
+    // The typed name arms Remove in place: a redraw would take the caret out of the field.
+    if (e.target.id === "idsrmtyped" && IDS.form && IDS.form.kind === "remove") {
+      IDS.form.typed = e.target.value;
+      const go = idsEl.querySelector('[data-ids="remove-go"]');
+      if (go) go.disabled = !idnRemoveArmed(idsLine(IDS.form.cred), IDS.form.typed) || !!IDS.busy;
+      return;
+    }
     if (e.target.id === "idsfilter") { IDS.filter = e.target.value; drawIds(); }
     else if (e.target.dataset.q) { IDS.q[e.target.dataset.q] = e.target.value; IDS.page[e.target.dataset.q] = 0; drawIds(); }
   });
@@ -899,6 +916,7 @@ if (idsEl) {
     if (["idsappid", "idsappkey"].includes(e.target.id)) { e.preventDefault(); idsSetUpApp(); return; }
     if (e.target.id === "idsreadtoken") { e.preventDefault(); idsStoreRead(); return; }
     if (e.target.id === "idsrename") { e.preventDefault(); idsRename(IDS.form.cred); return; }
+    if (e.target.id === "idsrmtyped") { e.preventDefault(); idsRemove(IDS.form.cred); return; }
     if (e.target.id !== "idstoken" && e.target.id !== "idsmore") return;
     e.preventDefault();
     if (IDS.form.kind === "replace") idsReplace(IDS.form.cred); else if (IDS.form.kind === "add") idsAdd();

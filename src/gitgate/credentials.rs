@@ -5,124 +5,6 @@ use super::*;
 
 // ───────────────────────────── stored fine-grained PATs ─────────────────────────────
 
-/// One credential of a GitHub identity ([`Identity`]): a token its owner minted by hand, or the
-/// GitHub App, and **the repositories it is ticked for** — the ones skein may hand it out for.
-///
-/// The alternative to the App, for someone who would rather not install one across their account at
-/// all, or cannot (a work organisation): a token they created themselves, scoped in GitHub's own UI
-/// to the repositories they chose. The token *is* the scope, whatever skein ticks it for: one made
-/// for "All repositories", or a classic token, can push wherever GitHub lets it — which is why
-/// skein asks ([`reach_beyond`]).
-///
-/// **Ticks, not one repository per token** (the owner, 2026-12-09, decision D). A token is entered
-/// once and ticked for every repository skein may use it for, at any time, so nobody mints a new
-/// token per repository. Why the ticks are kept at all:
-///
-/// * **A token wider than its ticks is never handed out for an unticked repository.** The
-///   credential helper offers it only when git asks about a ticked repository, and [`covers`] is
-///   the check at the last point before a token is placed in a box, read from the file every time,
-///   so a hand-edited file is held to the same rule as the cockpit.
-/// * **Every box that holds it can still push wherever GitHub lets it.** The helper runs *inside*
-///   the box as the agent's uid, so anything it can read the agent can read: a box of `owner/a`
-///   holding a token ticked for `owner/a` and `owner/b` can push to both. The owner accepted that
-///   (decision D: "a token wider than its ticked repos is acceptable"); the cockpit says it.
-///
-/// The ticks are a **claim**, not the enforcement: GitHub enforces what the token can reach. So the
-/// claim is checked against GitHub both ways. A tick added by reusing a stored token is saved only
-/// once GitHub says the token can push to that repository ([`check_token`]). What else it can push
-/// to is asked when it is saved and on the twenty-minute tick ([`reach_beyond`], [`recheck_reach`]),
-/// kept as [`WriteCredential::reaches_more`] and shown on its cards — warned about, not refused.
-///
-/// [`covers`]: WriteCredential::covers
-#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
-pub struct WriteCredential {
-    #[serde(default)]
-    pub id: String,
-    /// What its owner calls it, for the cockpit. Never used as a path.
-    #[serde(default)]
-    pub label: String,
-    /// The repositories it is ticked for, `owner/name` each: the only ones skein hands it out for.
-    #[serde(default)]
-    pub repos: Vec<String>,
-    /// What it is: the App, a fine-grained token or a classic one ([`token_kind`]).
-    #[serde(default)]
-    pub kind: CredentialKind,
-    /// The read-only token (`github-read-token`): placed for reading, never handed out to push.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub reads_only: bool,
-    /// More than one repository is ticked. Derived, never written.
-    #[serde(default, skip_serializing)]
-    pub shared: bool,
-    /// Saved while GitHub could not be asked whether this token can push (SKEIN-1239), and why not
-    /// — the network's words or GitHub's, never the token. Empty once a check has answered: the
-    /// next [`recheck_unchecked`] clears it, or moves what GitHub said to `turned_down`.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub unchecked: String,
-    /// What GitHub said when it was asked later, about a token saved [`unchecked`], and turned it
-    /// down. A token GitHub turns down while it is being saved is never saved, so only the later
-    /// check can set this; storing a new token clears it, and so does GitHub accepting this one
-    /// when the tick asks again ([`recheck_turned_down`]).
-    ///
-    /// [`unchecked`]: WriteCredential::unchecked
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub turned_down: String,
-    /// What a token that can push cannot read, and on which repository — "a/one needs Checks: read
-    /// and Actions: read" — so its boxes cannot see whether CI passed (SKEIN-1338). Not a reason to
-    /// refuse it: pushing works. Empty when it can read both, or when GitHub could not be asked;
-    /// the twenty-minute tick asks again while it is set, so adding them on GitHub clears it.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub cannot_read: String,
-    /// GitHub let this token push to these repositories too, though it is not stored for them —
-    /// what [`reach_beyond`] found when it was saved or last rechecked. Every box that holds the
-    /// token can push to them with it, whatever `repos` says. Not a reason to refuse it: it works
-    /// for its own repos, and boxes push with it today. Cleared by a later check that finds none,
-    /// and a repo comes off it when the person shares the token with that repo on purpose.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub reaches_more: Vec<String>,
-    /// A classic token (`ghp_`, or one GitHub answers with OAuth scopes): it reaches every
-    /// repository the account can push to, so nothing narrower can be said about it.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub reaches_all: bool,
-    /// When GitHub says this token stops working, in GitHub's own spelling
-    /// (`2026-10-15 13:19:49 UTC`, the `github-authentication-token-expiration` header), as of
-    /// [`expiry_asked`]. Empty beside a set `expiry_asked` means GitHub answered and named no
-    /// date: a token made never to expire. Nothing is worked out and stored from it: how many
-    /// days are left is a subtraction the reader does against its own clock (SKEIN-1669).
-    ///
-    /// [`expiry_asked`]: WriteCredential::expiry_asked
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub expires: String,
-    /// When skein last had an answer from GitHub about this token's expiry, RFC 3339. Empty until
-    /// it has one, and emptied when the token is replaced, since the answer was about the one
-    /// before. An ask GitHub refused or did not answer leaves both as they were.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub expiry_asked: String,
-    /// Where GitHub said this token is authorised for an organisation that enforces single
-    /// sign-on, from the refusal that is in `turned_down`: an address on `https://github.com/` and
-    /// nothing else ([`crate::github::is_github_page`]). Shown as a link; skein never opens it.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub sso_url: String,
-    /// When GitHub gave [`sso_url`], RFC 3339: the address carries a request that runs out.
-    ///
-    /// [`sso_url`]: WriteCredential::sso_url
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub sso_asked: String,
-    /// How many times running the tick has asked GitHub again about this token since it was
-    /// turned down, and been refused each time ([`recheck_turned_down`]). The wait before the next
-    /// ask grows with it ([`ask_again_after`]); a new refusal, an acceptance or a replaced token
-    /// starts it again from nothing.
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub refused_asks: u32,
-    /// When GitHub last turned this token down, RFC 3339: on the check that first did, and on each
-    /// ask again that it went on doing so. Empty for a token that is not turned down.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub refused_asked: String,
-}
-
-fn is_zero(n: &u32) -> bool {
-    *n == 0
-}
-
 impl WriteCredential {
     /// What the boxes holding this token can push to beyond what it is stored for, in words, or
     /// `None` when the last check found nothing — for the health line; the cockpit says it from
@@ -215,7 +97,7 @@ pub fn valid_credential_id(id: &str) -> bool {
 ///
 /// An unreadable file reads as no credentials — the same fail-closed direction as [`grants`], and
 /// said out loud once for the same reason. The writers do not use this: they read under the lock
-/// through [`crate::util::update_json`], which refuses rather than replacing a list it could not
+/// through [`crate::state::locks::update_json`], which refuses rather than replacing a list it could not
 /// read (SKEIN-359).
 pub fn write_credentials() -> Vec<WriteCredential> {
     match load_identities() {
@@ -303,7 +185,7 @@ pub fn any_user_pat() -> Option<Secret> {
 /// less the repositories now ticked, which are no longer reach beyond its ticks.
 ///
 /// **Read-modify-write over the whole list, so it is done under the file's own lock and refuses on
-/// a file it could not read** ([`crate::util::update_json`], SKEIN-359). Without the lock, two
+/// a file it could not read** ([`crate::state::locks::update_json`], SKEIN-359). Without the lock, two
 /// credentials stored from two cockpit tabs would be last-write-wins and one of them would simply
 /// never happen; and a read answering "no credentials" for a file that is merely unparseable would
 /// have storing one credential over a corrupt list delete the description of every other one. That
@@ -1524,6 +1406,19 @@ pub fn set_credential_token(id: &str, token: &str) -> Result<(), String> {
             Ok(())
         }),
     }
+}
+
+/// **Why removing credential `id` must not go ahead**, if it must not (SKEIN-1944): the name the
+/// cockpit shows it by, its label or its id when it has none, has to be typed. Checked by the
+/// route before [`remove_write_credential`], so a call that did not carry it removes nothing.
+pub fn credential_removal_refused(id: &str, typed: Option<&str>) -> Result<(), String> {
+    let name = write_credentials()
+        .into_iter()
+        .find(|c| c.id == id)
+        .map(|c| c.label.trim().to_string())
+        .filter(|label| !label.is_empty())
+        .unwrap_or_else(|| id.to_string());
+    crate::util::typed_confirmation(&name, typed, "the token's name", "remove it")
 }
 
 /// Forget a credential entirely — its description and its token.

@@ -89,14 +89,7 @@ fn read_repos_uncached() -> Vec<Repo> {
 /// else — a read error, a parse error, the zero-length file a crash between
 /// a write and its rename can leave behind — is `Err`.
 fn read_repos_or_why() -> Result<Vec<Repo>, String> {
-    let path = repos_json();
-    let text = match crate::util::read_settled(&path) {
-        Ok(text) => text,
-        // Nobody has added a repo yet. The one case where empty is the truth.
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(format!("reading {}: {e}", path.display())),
-    };
-    serde_json::from_str::<Vec<Repo>>(&text).map_err(|e| format!("parsing {}: {e}", path.display()))
+    crate::state::repos::read(&skein_home())
 }
 
 /// Persist the repo list to `~/.skein/repos.json` (pretty, atomic).
@@ -111,7 +104,7 @@ fn read_repos_or_why() -> Result<Vec<Repo>, String> {
 /// save still overwrites whatever another writer put down in between. No production caller is
 /// left: this is for test fixtures.
 pub fn save_repos(repos: &[Repo]) -> Result<(), String> {
-    crate::util::with_lock(&repos_lock(), || {
+    crate::state::locks::hold(&repos_lock(), || {
         read_repos_or_why().map_err(unreadable_refusal)?;
         write_repos(repos)
     })
@@ -131,8 +124,8 @@ fn unreadable_refusal(why: String) -> String {
 }
 
 /// Where the repo-list lock lives. Beside the file it guards.
-fn repos_lock() -> std::path::PathBuf {
-    crate::state::home::repos_lock(&crate::config::skein_home())
+fn repos_lock() -> crate::state::locks::Lock {
+    crate::state::locks::repos(&crate::config::skein_home())
 }
 
 /// Write the repo list with the lock **already held**. Never call this without it.
@@ -142,13 +135,7 @@ fn repos_lock() -> std::path::PathBuf {
 fn write_repos(repos: &[Repo]) -> Result<(), String> {
     let mut cache = REPOS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
     *cache = None;
-    let at = repos_json();
-    let home = at
-        .parent()
-        .ok_or_else(|| format!("{} has no folder", at.display()))?;
-    fs::create_dir_all(home).map_err(|e| format!("mkdir {}: {e}", home.display()))?;
-    let bytes = serde_json::to_vec_pretty(repos).map_err(|e| e.to_string())?;
-    write_atomic(&at, home, &bytes)?;
+    crate::state::repos::write(&skein_home(), repos)?;
     *cache = Some((std::time::Instant::now(), repos.to_vec()));
     Ok(())
 }
@@ -170,7 +157,7 @@ fn write_repos(repos: &[Repo]) -> Result<(), String> {
 /// window is not hypothetical: [`crate::util::write_atomic`] had no fsync, and a crash after its
 /// rename leaves a zero-length file, which is unparseable.
 pub fn update_repos<T>(f: impl FnOnce(&mut Vec<Repo>) -> Result<T, String>) -> Result<T, String> {
-    crate::util::with_lock(&repos_lock(), || {
+    crate::state::locks::hold(&repos_lock(), || {
         // Straight off disk, not through the micro-cache: the cache exists to spare a per-tick read
         // and is exactly the wrong thing here, where the point is to see what another writer just
         // put down. And `_or_why`, not `_uncached`: a writer is the one caller that may not read
@@ -203,7 +190,7 @@ pub fn unless_holding<T>(
     f: impl FnOnce() -> Result<T, String>,
 ) -> Result<Result<T, String>, StillHolding> {
     let mut held: Option<StillHolding> = None;
-    let out = crate::util::with_lock(&repos_lock(), || {
+    let out = crate::state::locks::hold(&repos_lock(), || {
         let repos = read_repos_or_why().map_err(unreadable_refusal)?;
         if !repos.is_empty() {
             let ids: Vec<String> = repos.iter().map(|r| r.id.clone()).collect();
@@ -427,7 +414,7 @@ pub fn remove_repo(id: &str) -> Result<Repo, String> {
     Ok(removed)
 }
 
-/// How a person confirms removing a repo that has boxes: by typing its id into the page, or by
+/// How a person confirms removing a repo: by typing its id into the page, or by
 /// naming it again on the command line. The check is the same; only the instruction differs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Confirm {
@@ -437,10 +424,11 @@ pub enum Confirm {
     Flag,
 }
 
-/// **Why removing repo `id` must not go ahead**, if it must not (SKEIN-1604, SKEIN-1659): a repo
-/// that still has boxes is removed with them, so it takes the repo's id given exactly, as a box's
-/// delete takes the box's name (`sandbox::destroy_typed_name`). A repo with no box has nothing on
-/// this machine that the removal would lose but its registration, and is removed as before.
+/// **Why removing repo `id` must not go ahead**, if it must not (SKEIN-1604, SKEIN-1659,
+/// SKEIN-1944): it takes the repo's id given exactly, as a box's delete takes the box's name
+/// (`sandbox::destroy_typed_name`). A repo that still has boxes is removed with them, so its
+/// refusal names them; one with none loses only its registration, and is asked for its name all
+/// the same, so a stray or replayed call removes nothing.
 ///
 /// *Inform and offer*: the refusal says what would go, and offers archiving, which keeps all of it.
 pub fn removal_refused(
@@ -450,7 +438,15 @@ pub fn removal_refused(
     how: Confirm,
 ) -> Option<String> {
     if boxes.is_empty() {
-        return None;
+        let refused =
+            crate::util::typed_confirmation(id, typed, "the repo's name", "remove it from skein");
+        return match (refused, how) {
+            (Ok(()), _) => None,
+            (Err(why), Confirm::Typed) => Some(why),
+            (Err(_), Confirm::Flag) => Some(format!(
+                "Name the repo again to remove it from skein: `skein remove {id} --confirm {id}`."
+            )),
+        };
     }
     let n = boxes.len();
     let them = match n {
@@ -762,8 +758,9 @@ mod tests {
     /// that would go with it and offers archiving** (SKEIN-1604, SKEIN-1659).
     ///
     /// What fails it: [`removal_refused`] answering `None` whatever was given — the first three
-    /// asserts; a refusal that does not name the boxes; a repo with no box being refused; the
-    /// command line told to type into a page, or the page told to pass a flag; no archive offered.
+    /// asserts; a refusal that does not name the boxes; a repo with no box removed with no name or
+    /// a wrong one (SKEIN-1944); the command line told to type into a page, or the page told to
+    /// pass a flag; no archive offered.
     #[test]
     fn a_repo_with_boxes_is_removed_only_by_its_name_given_again() {
         let boxes = vec!["acme-one".to_string(), "acme-two".to_string()];
@@ -779,7 +776,14 @@ mod tests {
             removal_refused("acme", &boxes, Some(" acme "), Confirm::Typed),
             None
         );
-        assert_eq!(removal_refused("acme", &[], None, Confirm::Flag), None);
+        let bare = removal_refused("acme", &[], None, Confirm::Flag)
+            .expect("a repo with no box removed with no name given");
+        assert!(bare.contains("--confirm"), "{bare}");
+        assert!(removal_refused("acme", &[], Some("acm"), Confirm::Typed).is_some());
+        assert_eq!(
+            removal_refused("acme", &[], Some("acme"), Confirm::Typed),
+            None
+        );
         let one = removal_refused("acme", &boxes[..1], None, Confirm::Flag).unwrap();
         assert!(one.contains("its box acme-one"), "{one}");
         assert!(
@@ -863,7 +867,7 @@ mod tests {
             "still registered after its boxes went"
         );
         assert!(matches!(
-            remove_repo_and_boxes("acme", &[], None, Confirm::Flag, |_| Ok(None)),
+            remove_repo_and_boxes("acme", &[], Some("acme"), Confirm::Flag, |_| Ok(None)),
             Err(RemoveRefused::NotFound(_))
         ));
     }
@@ -1377,7 +1381,7 @@ mod tests {
         };
         save_repos(&[established("alpha")]).unwrap();
 
-        let switch = crate::util::with_lock(&repos_lock(), || {
+        let switch = crate::state::locks::hold(&repos_lock(), || {
             let switch = std::thread::spawn(move || set_base_branch("alpha", "develop"));
             // Long enough that the unlocked shape has certainly taken its snapshot — it reads
             // before asking for any lock — while the locked one is still waiting on this thread.

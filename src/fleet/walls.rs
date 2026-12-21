@@ -8,15 +8,15 @@
 //! master copy must have, and the order the covers and the bind-backs go in were shell over
 //! the manifest; they are [`cover`] now, and the launcher is handed the result.
 //!
-//! **What stays the launcher's is what only the sandbox can answer at the start.** skein builds the
-//! spec where it runs and execs the start into the sandbox, so whether a source is there, is a
-//! directory and is not a link is asked by the launcher, just before bwrap, as each wall's
-//! [`Check`]s. A wall whose checks fail is left out, as the shell's `[ -d ] &&` left it out. The
-//! one act in the list is [`Check::Made`], the `private/` directory the launcher makes before
-//! covering it, because bwrap needs a source that exists.
+//! **What is asked at the start is what only the sandbox can answer.** skein builds the spec where
+//! it runs and execs the start into the sandbox, so whether a source is there, is a directory and
+//! is not a link is asked by `skein box-start --bwrap`, just before bwrap, as each wall's
+//! [`Check`]s ([`apply`]). A wall whose checks fail is left out, as the shell's `[ -d ] &&` left it
+//! out. The one act in the list is [`Check::Made`], the `private/` directory made before it is
+//! covered, because bwrap needs a source that exists.
 //!
-//! **Rendered as lines the launcher reads, not as bwrap's words**, because of the checks: an
-//! argument list would bind a source the launcher could no longer refuse. One wall per line, its
+//! **Rendered as lines, not as bwrap's words**, because of the checks: an argument list would bind
+//! a source the start could no longer refuse. Read back by [`read_walls`]. One wall per line, its
 //! fields separated by tabs ([`render_walls`]). A path that cannot be written so (a tab or a
 //! newline in it) fails closed: a bind-back is left out, which narrows the box, and a cover becomes
 //! `refuse`, which stops the start rather than leave the path uncovered.
@@ -109,8 +109,8 @@ fn wall(mount: Mount, when: Vec<Check>) -> Wall {
     Wall { mount, when }
 }
 
-/// Everything [`cover`] decides from: the inputs the launcher's walls block read, by the names it
-/// read them under.
+/// Everything [`cover`] decides from: the inputs the launcher's walls block once read, by the
+/// names it read them under.
 #[derive(Debug, Clone, Default)]
 pub struct CoverOf<'a> {
     /// The box's name, which its drop-boxes and outbox are named by.
@@ -807,7 +807,67 @@ pub fn render_walls(walls: &[Wall]) -> String {
     out
 }
 
-/// What holds in this sandbox for one check, asked as the launcher's walls block asks it, with the
+/// **The walls as [`render_walls`] wrote them, read back** (SKEIN-1518, slice 9 step 4): what
+/// `skein box-start --bwrap` applies, from `SKEIN_BOX_WALLS`. Fields are split at tabs, and an
+/// empty one is not a field, as the launcher's `read -a` split them; a blank line is not a wall.
+///
+/// A line that is not a wall stops the start, in a sentence naming it: `refuse` (a cover skein
+/// could not write as a line), fewer than three fields, a check or a mount skein does not know. A
+/// cover left out is a path left uncovered.
+pub fn read_walls(box_name: &str, text: &str) -> Result<Vec<Wall>, String> {
+    let mut walls = Vec::new();
+    for line in text.lines() {
+        let fields: Vec<&str> = line.split('\t').filter(|f| !f.is_empty()).collect();
+        if fields.is_empty() {
+            continue;
+        }
+        if fields.len() < 3 || fields[0] == "refuse" {
+            return Err(format!(
+                "skein: {box_name}'s walls could not be applied ({}), so it does not start",
+                fields.join(" ")
+            ));
+        }
+        let mut when = Vec::new();
+        for field in &fields[3..] {
+            let check = match field.split_once(':') {
+                Some((kind, p)) if !p.is_empty() => match kind {
+                    "dir" => Some(Check::Dir(p.into())),
+                    "own" => Some(Check::RealDir(p.into())),
+                    "file" => Some(Check::RealFile(p.into())),
+                    "socket" => Some(Check::Socket(p.into())),
+                    "mkdir" => Some(Check::Ensured(p.into())),
+                    "made" => Some(Check::Made(p.into())),
+                    _ => None,
+                },
+                _ => None,
+            };
+            when.push(check.ok_or_else(|| {
+                format!(
+                    "skein: {box_name}'s walls ask a check skein does not know ({field}), so it \
+                     does not start"
+                )
+            })?);
+        }
+        let (from, to) = (fields[1].to_string(), fields[2].to_string());
+        let mount = match fields[0] {
+            "tmpfs" => Mount::Tmpfs(from),
+            "remount-ro" => Mount::RemountRo(from),
+            "empty" => Mount::EmptyFile(from),
+            "bind" => Mount::Bind { from, to },
+            "ro-bind" => Mount::RoBind { from, to },
+            op => {
+                return Err(format!(
+                    "skein: {box_name}'s walls name a mount skein does not know ({op}), so it \
+                     does not start"
+                ))
+            }
+        };
+        walls.push(Wall { mount, when });
+    }
+    Ok(walls)
+}
+
+/// What holds in this sandbox for one check, asked as the launcher's walls block asked it, with the
 /// two that make a directory making it first (SKEIN-1518, slice 9 step 3).
 fn holds(check: &Check) -> bool {
     use std::os::unix::fs::{FileTypeExt, PermissionsExt};
@@ -835,16 +895,18 @@ fn holds(check: &Check) -> bool {
 
 /// **The walls applied: the mounts bwrap is given, in the order it must apply them** (SKEIN-1518,
 /// slice 9 step 3). Each wall whose checks all hold in this sandbox, in the order [`cover`] decided
-/// them; a wall whose checks fail is left out, exactly as the launcher's walls block leaves it out.
+/// them; a wall whose checks fail is left out, exactly as the launcher's walls block left it out.
 /// Made from the typed walls, so there is no line to fail to render and nothing to `refuse`.
 ///
-/// Not yet what a start runs: the launcher still applies `SKEIN_BOX_WALLS` itself, among its other
-/// binds. This is the half of the switch that can be proved first, and is:
-/// `applied_walls_are_the_launchers_mount_for_mount` runs both over the same sandbox.
+/// Every check of a wall is asked, even after one has failed, as the launcher's loop asked them:
+/// a check can make a directory, and that is made whether or not the wall is applied.
+///
+/// What a start runs (step 4): `skein box-start --bwrap` reads the walls skein handed over
+/// ([`read_walls`]) and applies them here (`fleet::binds::wall_binds`).
 pub fn apply(walls: &[Wall]) -> Vec<Mount> {
     walls
         .iter()
-        .filter(|w| w.when.iter().all(holds))
+        .filter(|w| w.when.iter().map(holds).filter(|held| !held).count() == 0)
         .map(|w| w.mount.clone())
         .collect()
 }
@@ -853,145 +915,97 @@ pub fn apply(walls: &[Wall]) -> Vec<Mount> {
 mod tests {
     use super::*;
 
-    /// **The walls the verb applies are the launcher's, mount for mount and in its order**
-    /// (SKEIN-1518, slice 9 step 3).
+    /// **The walls skein hands over are read back as it wrote them, and a line that is not a wall
+    /// stops the start** (SKEIN-1518, slice 9 step 4).
     ///
-    /// One fixture sandbox, set up so the checks go both ways: walk every check the cover asks and
-    /// make every other one hold (a directory, a file or a listening socket where it names one),
-    /// plant a link where a real directory is wanted once, and leave the rest absent. Then the
-    /// launcher's own walls block, lifted from `box-session.sh`, is run over the rendered walls with
-    /// a `binds` it prints, and [`apply`] over the typed ones. The two argument lists must be equal
-    /// item for item, the empty-file descriptor aside, whose number is the launcher's to choose. Run
-    /// for a covered box and a visiting one, whose walls differ.
+    /// [`cover`] for a covered box and a visiting one, rendered and read back: every wall, in its
+    /// order, with every check. Then the lines a start must refuse, each with the sentence it is
+    /// refused in: `refuse`, a line too short to be a wall, a check and a mount skein does not
+    /// know. A blank line and a tab doubled are not walls and not faults, as `read -a` took them.
     ///
-    /// What makes it fail: [`apply`] reordering two walls, or keeping one whose check failed (or
-    /// dropping one whose check held), or asking a check differently from the launcher (following
-    /// a link where it does not).
+    /// What makes it fail: a field read into the wrong place, a wall or a check dropped or
+    /// reordered, or a line that cannot be applied let through rather than refused.
     #[test]
-    fn applied_walls_are_the_launchers_mount_for_mount() {
-        let dir = crate::testutil::tempdir();
-        let base: &std::path::Path = dir.as_ref();
-        let block = {
-            let lines: Vec<&str> = super::super::kit::BOX_SESSION_SH.lines().collect();
-            let from = lines
-                .iter()
-                .position(|l| l.starts_with(r#"if [ "${SKEIN_BOX_PRIVILEGED-}" != "1" ] && [ -z "${SKEIN_BOX_WALLS-}" ]"#))
-                .expect("the launcher's walls block moved");
-            let to = from
-                + lines[from..]
-                    .iter()
-                    .position(|l| *l == "unset SKEIN_BOX_WALLS")
-                    .expect("the launcher's walls block has no end");
-            lines[from..=to].join("\n")
-        };
-        let mut listeners = Vec::new();
-        for (n, visiting) in [false, true].into_iter().enumerate() {
-            let at = |rel: &str| {
-                base.join(format!("{n}/{rel}"))
-                    .to_string_lossy()
-                    .into_owned()
-            };
-            let (fleet, root, state, home, run) = (
-                at("boxes"),
-                at("boxes/web-main"),
-                at("boxes/.skein/state/web-main"),
-                at("home"),
-                at("run/user/1000"),
-            );
-            let (store, master, env_file) = (
-                at("repos/web/store/data"),
-                at("repos/web/master"),
-                at("etc/sandbox-persistent.sh"),
-            );
-            let mounts = format!("{}\n{}\n", at("host/one"), at("host/two"));
+    fn the_walls_are_read_back_as_written_and_a_line_that_is_not_one_stops_the_start() {
+        for visiting in [false, true] {
             let walls = cover(&CoverOf {
                 name: "web-main",
-                fleet_root: &fleet,
-                root: &root,
-                state: &state,
-                mounts: &mounts,
-                store: &store,
-                master: &master,
-                privileged: false,
+                fleet_root: "/boxes",
+                root: "/boxes/web-main",
+                state: "/host/.skein/boxes/web-main",
+                mounts: MOUNTS,
+                store: STORE,
+                master: MASTER,
                 visiting,
-                home: &home,
-                runtime_dir: &run,
-                shell_env_file: &env_file,
+                home: "/home/agent",
+                runtime_dir: "/run/user/1000",
+                shell_env_file: "/etc/sandbox-persistent.sh",
+                ..Default::default()
             });
-            let mut i = 0;
-            let mut linked = false;
-            for check in walls.iter().flat_map(|w| &w.when) {
-                i += 1;
-                let path = match check {
-                    Check::Made(_) | Check::Ensured(_) => continue,
-                    Check::Dir(p) | Check::RealDir(p) | Check::RealFile(p) | Check::Socket(p) => p,
-                };
-                let path = std::path::Path::new(path);
-                if i % 2 == 0 || path.exists() || std::fs::symlink_metadata(path).is_ok() {
-                    continue;
-                }
-                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-                match check {
-                    Check::RealDir(_) if !linked => {
-                        let real = base.join(format!("{n}/elsewhere"));
-                        std::fs::create_dir_all(&real).unwrap();
-                        std::os::unix::fs::symlink(&real, path).unwrap();
-                        linked = true;
-                    }
-                    Check::Dir(_) | Check::RealDir(_) => std::fs::create_dir_all(path).unwrap(),
-                    Check::RealFile(_) => std::fs::write(path, "").unwrap(),
-                    Check::Socket(_) => {
-                        listeners.push(std::os::unix::net::UnixListener::bind(path).unwrap())
-                    }
-                    _ => {}
-                }
-            }
-
-            let out = std::process::Command::new("bash")
-                .arg("-c")
-                .arg(format!(
-                    "set -uo pipefail\nbox=web-main\nbinds=()\n{block}\nprintf '%s\\0' \"${{binds[@]}}\""
-                ))
-                .env("SKEIN_BOX_PRIVILEGED", "0")
-                .env("SKEIN_BOX_WALLS", render_walls(&walls))
-                .output()
-                .expect("bash runs the launcher's walls block");
-            assert!(
-                out.status.success(),
-                "the launcher's walls block refused: {}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-            let mut launcher: Vec<String> = out
-                .stdout
-                .split(|b| *b == 0)
-                .filter(|w| !w.is_empty())
-                .map(|w| String::from_utf8_lossy(w).into_owned())
-                .collect();
-            for k in 0..launcher.len() {
-                if launcher[k] == "--ro-bind-data" {
-                    launcher[k + 1] = "<empty>".into();
-                }
-            }
-
-            let applied = apply(&walls);
-            let verb: Vec<String> = applied
-                .iter()
-                .flat_map(|m| m.args())
-                .map(str::to_string)
-                .collect();
+            assert!(walls.len() > 5, "{walls:?}");
+            assert!(walls.iter().any(|w| !w.when.is_empty()));
             assert_eq!(
-                verb, launcher,
-                "visiting {visiting}: the walls the verb applies are not the launcher's"
-            );
-            assert!(
-                applied.len() >= 5 && applied.len() < walls.len(),
-                "visiting {visiting}: {} of {} walls applied, so this fixture did not make the \
-                 checks go both ways and the comparison proves little",
-                applied.len(),
-                walls.len()
+                read_walls("web-main", &render_walls(&walls)).as_ref(),
+                Ok(&walls),
+                "visiting {visiting}"
             );
         }
-        drop(listeners);
+        assert_eq!(
+            read_walls("web-main", "\ntmpfs\t/a\t\t/a\tdir:/a\n\n"),
+            Ok(vec![wall(
+                Mount::Tmpfs("/a".into()),
+                vec![Check::Dir("/a".into())]
+            )])
+        );
+        for (line, why) in [
+            (
+                "refuse\ta path it must cover cannot be handed to the launcher\t-",
+                "skein: web-main's walls could not be applied (refuse a path it must cover cannot \
+                 be handed to the launcher -), so it does not start",
+            ),
+            (
+                "tmpfs\t/a",
+                "skein: web-main's walls could not be applied (tmpfs /a), so it does not start",
+            ),
+            (
+                "tmpfs\t/a\t/a\tpipe:/a",
+                "skein: web-main's walls ask a check skein does not know (pipe:/a), so it does not \
+                 start",
+            ),
+            (
+                "tmpfs\t/a\t/a\tdir:",
+                "skein: web-main's walls ask a check skein does not know (dir:), so it does not \
+                 start",
+            ),
+            (
+                "overlay\t/a\t/a",
+                "skein: web-main's walls name a mount skein does not know (overlay), so it does \
+                 not start",
+            ),
+        ] {
+            let text = format!("tmpfs\t/b\t/b\n{line}\n");
+            assert_eq!(read_walls("web-main", &text), Err(why.to_string()), "{line}");
+        }
+    }
+
+    /// **Every check of a wall is asked, even after one has failed** (SKEIN-1518, slice 9 step 4),
+    /// as the launcher's loop asked them: a wall whose source is missing still makes the
+    /// directory its `made:` names, and is left out.
+    ///
+    /// What makes it fail: [`apply`] stopping at the first check that fails.
+    #[test]
+    fn every_check_of_a_wall_is_asked_even_after_one_has_failed() {
+        let dir = crate::testutil::tempdir();
+        let base: &std::path::Path = dir.as_ref();
+        let at = |rel: &str| base.join(rel).to_string_lossy().into_owned();
+        let walls = vec![
+            wall(
+                Mount::Tmpfs(at("gone")),
+                vec![Check::Dir(at("gone")), Check::Made(at("made"))],
+            ),
+            wall(Mount::Tmpfs(at("made")), vec![Check::Dir(at("made"))]),
+        ];
+        assert_eq!(apply(&walls), vec![Mount::Tmpfs(at("made"))]);
     }
 
     /// **The walls' two test seams default to the paths production has** (SKEIN-572,

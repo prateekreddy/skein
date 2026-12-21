@@ -201,11 +201,9 @@ fn add_machine_only_repo_with(
         return Err(why);
     }
     let master = master_path(&id);
-    let guard = master
-        .parent()
-        .ok_or_else(|| format!("{} has no parent to lock", master.display()))?
-        .join(".master.lock");
-    let kept = crate::util::with_lock(&guard, || make_master_copy(&id, &master, start, git_env))?;
+    let guard = crate::state::locks::repo_master(&skein_home(), &id);
+    let kept =
+        crate::state::locks::hold(&guard, || make_master_copy(&id, &master, start, git_env))?;
     let repo = Repo {
         id: id.clone(),
         store: store.to_string_lossy().into_owned(),
