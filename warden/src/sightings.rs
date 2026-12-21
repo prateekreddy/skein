@@ -39,17 +39,19 @@ pub struct Lister {
     pub args: &'static [&'static str],
 }
 
+impl Lister {
+    /// Spelled as a call with the program first, which is how `tools/source-check.py` counts a
+    /// spawn of `sbx` or `incus`: the two constants below are this unit's reaches of each.
+    const fn named(program: &'static str, args: &'static [&'static str]) -> Lister {
+        Lister { program, args }
+    }
+}
+
 /// Docker Sandboxes, the backend on macOS and on Linux with KVM.
-pub const SBX: Lister = Lister {
-    program: "sbx",
-    args: &["ls", "--json"],
-};
+pub const SBX: Lister = Lister::named("sbx", &["ls", "--json"]);
 
 /// Incus, the backend on a Linux host with no hypervisor.
-pub const INCUS: Lister = Lister {
-    program: "incus",
-    args: &["list", "--format", "json"],
-};
+pub const INCUS: Lister = Lister::named("incus", &["list", "--format", "json"]);
 
 /// Which of the two a host whose `PATH` is `path` has, each with where it was found.
 ///

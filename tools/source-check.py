@@ -112,6 +112,10 @@ SPELLINGS = {
     # count silently fell from two to one, and the call it stopped counting was the one that still
     # runs `sbx`. A pattern that depends on formatting is a law that a reformat can repeal.
     "sbx": [r'\(\s*"sbx"'],
+    # Tracked for `sbx`'s reason: `incus` is how the host reaches the fleet on a Linux machine with
+    # no hypervisor, where the fleet is an Incus system container (README, "Linux without
+    # virtualisation"). Spelled the same way, the program name first in a call.
+    "incus": [r'\(\s*"incus"'],
     # Not a Source of its own either, and tracked for the same reason as `sbx`: `ssh` is how the
     # warden carries one machine's port to another's (SKEIN-1752), a road for an `http` reach rather
     # than a reach, and it uses the host's own keys. Its spelling is the literal program, which

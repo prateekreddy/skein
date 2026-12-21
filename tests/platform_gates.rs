@@ -123,6 +123,10 @@ const GATED: &[(&str, &str)] = &[
         "runs the sandbox's resource script, which reads /proc and GNU `df -P` columns",
     ),
     (
+        "an_incus_fleet_with_no_docker_cgroup_still_gets_its_reading",
+        "the same resource script, against a cgroup tree with no `docker` cgroup",
+    ),
+    (
         "one_live_login_heals_every_box_whose_own_is_dead",
         "runs the reconciler's own script — GNU-shaped, and the fleet it repairs is Linux",
     ),
