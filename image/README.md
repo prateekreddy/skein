@@ -91,10 +91,17 @@ Playwright 1.62.0, the version `tests/ui` uses: the union of the `tools` and `we
 present for both architectures at the snapshot. Checked against the 61 that the same command installs
 on Ubuntu 26.04, which an earlier branch requested per box: five of those are not in trixie at all
 (`libicu78`, `libjpeg-turbo8`, `libvpx12`, `libx264-165`, `libxml2-16`; trixie's are `libicu76`,
-`libjpeg62-turbo` and `libxml2`), and the five others Playwright's Debian list leaves out
-(`libcairo-gobject2`, `libpangocairo-1.0-0`, `libgstreamer-plugins-bad1.0-0`, `libflite1`,
-`xfonts-cyrillic`) are left out here too: the first three come in as dependencies, and the check
-below finds no library missing without the last two.
+`libjpeg62-turbo` and `libxml2`), and of the five others Playwright's Debian list leaves out, four
+(`libcairo-gobject2`, `libpangocairo-1.0-0`, `libgstreamer-plugins-bad1.0-0`, `libflite1`) are
+installed anyway as dependencies of the listed ones (WebKit links `libflite` and
+`libcairo-gobject` itself, so the check below would fail without them), and `xfonts-cyrillic` is a
+font no library check can ask for.
+
+They are most of the image: 349 more packages, 843 MB more installed (apt's count, 179 packages and
+800 MB before), and on arm64 the root tarball grew from 259 MB to 523 MB. The largest are what the
+listed packages depend on rather than the list itself: LLVM and Mesa's gallium drivers (for
+`libgbm1`, `libegl1` and `xvfb`), ICU, GTK's data, fonts, and FFmpeg's filters with the ONNX runtime
+and oneDNN behind them (for `gstreamer1.0-libav`).
 
 `webkit-check.sh`, which CI runs after the first build of each architecture, is the proof: in the
 built root, under `systemd-nspawn` as `agent`, it installs that Playwright and its WebKit build the
