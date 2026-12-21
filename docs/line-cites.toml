@@ -41,6 +41,10 @@ cited_by = ["docs/decisions/commit-before-the-gates.md", "docs/decisions/paralle
 line = "**Nothing is built or run on the host.** You download one file and hand it to `sbx`; the sandbox"
 cited_by = ["docs/decisions/install-is-one-sandbox-command.md"]
 
+["README.md:147"]
+line = "**If the sandbox dies**, re-run the install lines. `sbx create` on a name that exists is refused"
+cited_by = ["docs/decisions/install-is-one-sandbox-command.md"]
+
 ["cockpit/src/boxview.mjs:60"]
 line = "if (state === \"failed\") {"
 cited_by = ["docs/recovery-survey.md"]
@@ -636,6 +640,10 @@ cited_by = ["docs/recovery-survey.md"]
 line = "if !check.fix.is_empty() {"
 cited_by = ["docs/recovery-survey.md"]
 
+["src/bin/skein.rs:1819"]
+line = "GhToken::None => {"
+cited_by = ["docs/recovery-survey.md"]
+
 ["src/bin/skein.rs:1864"]
 line = "/// `bwrap`'s package is `bubblewrap`. The README's `shell` image carries all three; a box start"
 cited_by = ["docs/recovery-survey.md"]
@@ -673,13 +681,13 @@ cited_by = ["docs/recovery-survey.md"]
 line = "\"\\n\\nThe size you asked for ({asked}) is not in that create line — it renders the size \\"
 cited_by = ["docs/recovery-survey.md"]
 
+["src/bin/skein.rs:2334"]
+line = "return Err(skein::runtime::runtime_refusal(runtime));"
+cited_by = ["docs/recovery-survey.md"]
+
 ["src/bin/skein.rs:2352"]
 line = "return Err(skein::runtime::runtime_refusal(&agent));"
 window = "if !skein::runtime::valid_runtime(&agent) {\u000breturn Err(skein::runtime::runtime_refusal(&agent));\u000b}"
-cited_by = ["docs/recovery-survey.md"]
-
-["src/bin/skein.rs:2334"]
-line = "return Err(skein::runtime::runtime_refusal(runtime));"
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/bin/skein.rs:2363"]
@@ -1434,6 +1442,10 @@ cited_by = ["docs/recovery-survey.md"]
 line = "return Err(format!(\"not a credential id: {id:?}\"));"
 window = "if !valid_credential_id(id) {\u000breturn Err(format!(\"not a credential id: {id:?}\"));\u000b}"
 cited_by = ["docs/recovery-survey.md"]
+
+["src/gitgate/credentials.rs:1857"]
+line = "pub fn credential_for_repo(slug: &str, need: Need) -> (GhToken, Option<Secret>) {"
+cited_by = ["docs/decisions/one-identity.md"]
 
 ["src/gitgate/identities.rs:189"]
 line = "\"there is no identity {id:?} any more: Settings → GitHub identities lists the ones skein \\"
