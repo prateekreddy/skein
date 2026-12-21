@@ -12,6 +12,10 @@ use super::*;
 /// be changed while a box runs, and why it is worth having at all: the alternative is finding out
 /// when some *other* box's build dies with ENOSPC and no indication of who took the space.
 ///
+/// **Read from each box's project quota where the volume keeps one** (`quota::box_bytes`,
+/// SKEIN-1521): one `statfs` per box, exact at the moment it is read. A box on a volume without
+/// projects, every box on an sbx fleet among them, is walked as below.
+///
 /// `du -sxm`, one process for the lot: measured at 0.2s for a 3.2 GB tree, so a board tick can pay
 /// for it. `-x` keeps it on the sandbox's own filesystem — a box's store is a host mount, and
 /// walking virtiofs to count bytes that are not on this disk would be both slow and wrong.
@@ -150,8 +154,15 @@ fn local_disk_usage(root: &str) -> std::collections::HashMap<String, u64> {
         if name.starts_with('.') {
             continue;
         }
+        // Nor a name no box can have: a volume of its own for `/boxes` holds ext4's `lost+found`
+        // at its root, which `tests/disk_quota.rs` found charged as a box of 1 MiB (SKEIN-1521).
+        if !crate::util::valid_name(&name) {
+            continue;
+        }
         const MIB: u64 = 1024 * 1024;
-        out.insert(name, tree_bytes(&path, on_disk).div_ceil(MIB));
+        // The box's project quota when its filesystem keeps one, the walk otherwise (SKEIN-1521).
+        let bytes = super::quota::box_bytes(&path).unwrap_or_else(|| tree_bytes(&path, on_disk));
+        out.insert(name, bytes.div_ceil(MIB));
     }
     out
 }
@@ -396,13 +407,13 @@ pub(super) fn live_box_names() -> Result<std::collections::BTreeSet<String>, Str
         .into_iter()
         .filter(|entry| entry.path().is_dir())
         .filter_map(|entry| entry.file_name().to_str().map(str::to_string))
-        // `.skein` is the substrate itself, and `util::valid_name` now refuses a name that
-        // begins with a dot — so nothing dropped here can be a box. This comment made that
-        // claim before it was true (SKEIN-742): the rule it cited rejected an all-dots name and
-        // said nothing about a leading one. It is load-bearing here, because `substrate_strays`
-        // subtracts this list to decide what under `.skein` is unattributed, and a live box
-        // missing from it gets its own build output offered to the owner under an `rm -rf`.
-        .filter(|name| !name.starts_with('.'))
+        // Only a name a box can have (`util::valid_name`): `.skein` is the substrate itself,
+        // and a `/boxes` that is a volume of its own holds ext4's `lost+found`, which is root's
+        // and unlistable, so `holds_a_box` below would call it live. Nothing dropped here can be
+        // a box, and that is load-bearing: `substrate_strays` subtracts this list to decide what
+        // under `.skein` is unattributed, and a live box missing from it gets its own build
+        // output offered to the owner under an `rm -rf`.
+        .filter(|name| crate::util::valid_name(name))
         .filter(|name| holds_a_box(&std::path::Path::new(&root).join(name), name))
         .collect();
     let placed = crate::place::placed_boxes(&fleet_sandbox())?;
@@ -1776,6 +1787,45 @@ mod tests {
             (dir.as_ref() as &std::path::Path).join("home"),
         );
         (root, pins)
+    }
+
+    /// **A fleet root that is a volume of its own lists no `lost+found` as a box** (SKEIN-1521).
+    ///
+    /// The v0.3 image mounts `/boxes` from an ext4 volume, and mkfs makes `lost+found` at its top.
+    /// Here it holds a file and a `tree`, so each listing's own test (anything inside, a checkout)
+    /// would take it for a box; only the name rule turns it away.
+    ///
+    /// **What would make this fail**: dropping the `valid_name` filter from [`live_box_names`]
+    /// (*"lost+found reads as a live box"*) or from `resize::checkouts_on_disk` (*"lost+found
+    /// reads as a checkout"*).
+    #[test]
+    fn a_volumes_lost_and_found_is_not_a_box() {
+        let _lock = env_lock();
+        let dir = crate::testutil::tempdir();
+        let (root, _pins) = pinned_fleet(&dir);
+        plant_fleet(&root, &["web-main"], &[]);
+        let lost = root.join("lost+found");
+        std::fs::create_dir_all(lost.join("tree")).unwrap();
+        std::fs::write(lost.join("#12"), b"an orphaned inode").unwrap();
+
+        let live = live_box_names().unwrap();
+        assert!(
+            live.contains("web-main"),
+            "the real box is missing: {live:?}"
+        );
+        assert!(
+            !live.contains("lost+found"),
+            "lost+found reads as a live box: {live:?}"
+        );
+        let checkouts = super::super::checkouts_on_disk().unwrap();
+        assert!(
+            checkouts.contains(&"web-main".to_string()),
+            "the real checkout is missing: {checkouts:?}"
+        );
+        assert!(
+            !checkouts.contains(&"lost+found".to_string()),
+            "lost+found reads as a checkout: {checkouts:?}"
+        );
     }
 
     /// A build directory nobody claims is named, with its size.

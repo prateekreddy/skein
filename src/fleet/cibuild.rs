@@ -400,6 +400,7 @@ mod tests {
             disk_at: None,
             disk_limit_mb: Some(3),
             fleet: crate::resource_signal::FleetDisk::NotAsked { over_by: 0 },
+            fleet_full: None,
             cgroup: None,
             clean: None,
         };
@@ -486,6 +487,7 @@ mod tests {
                 disk_at: None,
                 disk_limit_mb: Some(1),
                 fleet: FleetDisk::NotAsked { over_by: 0 },
+                fleet_full: None,
                 cgroup: None,
                 clean: Some(CleanList {
                     at: chrono::Utc::now().to_rfc3339(),
