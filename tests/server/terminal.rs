@@ -3,8 +3,10 @@
 
 use super::*;
 
-/// Everything a terminal socket at `route` sends as text, and the code and reason of the close
-/// frame the server ends it with (`None` when it ended without one).
+/// Everything a terminal socket at `route` sends, as text: skein's own sentences, which are text
+/// frames, and what the program behind the terminal printed, which arrives in binary frames. Then
+/// the code and reason of the close frame the server ends it with (`None` when it ended without
+/// one).
 fn terminal_says(addr: &str, route: &str) -> (String, Option<(u16, String)>) {
     let mut ws = TcpStream::connect(addr).expect("connect to skein-server");
     ws.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
@@ -48,7 +50,7 @@ fn terminal_says(addr: &str, route: &str) -> (String, Option<(u16, String)>) {
         let mut payload = vec![0u8; len as usize];
         ws.read_exact(&mut payload).unwrap();
         match b[0] & 0x0f {
-            1 => said.push_str(&String::from_utf8_lossy(&payload)),
+            1 | 2 => said.push_str(&String::from_utf8_lossy(&payload)),
             8 => {
                 let code =
                     (payload.len() >= 2).then(|| u16::from_be_bytes([payload[0], payload[1]]));
