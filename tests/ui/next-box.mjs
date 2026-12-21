@@ -332,7 +332,10 @@ await check("Rules lists the box's standing rules, with their count on the tab",
 await check("a long list of rules scrolls to its last rule, at desktop and laptop widths", async () => {
   const many = Array.from({ length: 60 }, (_, i) =>
     `rule ${i + 1}: ${"before touching the shared build folder, read the brief and say what you will change; ".repeat(3)}`);
-  rules = { rules: many, path: "/home/agent/.local/state/skein/standing-rules.md", note: "" };
+  rules = {
+    rules: many, entries: many.map((t, i) => ruleOf(`a-${i + 1}`, t)),
+    proposals: [], path: "/home/agent/.local/state/skein/rules.jsonl", boxRead: true, note: "",
+  };
   try {
     for (const width of [1440, 800]) {
       await page.setViewportSize({ width, height: 900 });
