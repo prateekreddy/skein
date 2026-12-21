@@ -52,10 +52,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
-      # Not passt: the install puts it there, and the uninstall must take it away.
+      # Not passt: the install puts it there, and the uninstall must take it away. The runner
+      # image carries it, so it goes first.
       - run: |
           sudo apt-get update -qq || true
           sudo apt-get install -y -qq debian-archive-keyring shellcheck >/dev/null
+          if dpkg -s passt >/dev/null 2>&1; then sudo apt-get purge -y -qq passt >/dev/null; fi
           ! dpkg -s passt >/dev/null 2>&1
       - name: the scripts pass shellcheck
         run: |
