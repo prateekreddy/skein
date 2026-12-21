@@ -930,8 +930,8 @@ fn repoint_remotes(
 pub fn settle_here() -> Result<Option<String>, String> {
     let home = skein_home();
     let here = home.canonicalize().unwrap_or_else(|_| home.clone());
+    // A volume that never recorded its path has nothing to point; its next open records it.
     let Some(recorded) = written_at(&home) else {
-        remember_here(&home)?;
         return Ok(None);
     };
     if crate::util::resolved(&recorded) == crate::util::resolved(&here.to_string_lossy()) {
@@ -1175,10 +1175,13 @@ mod tests {
     fn a_moved_volume_re_mints_its_own_secrets_and_repoints_its_paths() {
         let _g = env_lock();
         let home = tempdir();
-        // Bound after the directory above, so the pin goes back before the directory it
-        // names is removed — and from `Drop`, so it goes back on the failing path too.
+        // The repoint reads the boxes' git remotes under the fleet root.
+        let fleet = tempdir();
+        // Bound after the directories above, so the pins go back before the directories they
+        // name are removed — and from `Drop`, so they go back on the failing path too.
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_FLEET_ROOT", &fleet);
         populate(&home);
         // `warden/secret` is the one this list gained last: the warden's pairing with this host's
         // skein, which used to be copied as data because nothing named it here.
@@ -1659,8 +1662,11 @@ mod tests {
         let home = scratch.join("link").join("vol");
         fs::create_dir_all(&home).unwrap();
 
+        let fleet = scratch.join("fleet");
+        fs::create_dir_all(&fleet).unwrap();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_FLEET_ROOT", &fleet);
         populate(&home);
         // A store spelled the way somebody reached it — through the link — which is what
         // `skein add` records. The marker will be written canonically, and those two strings share
@@ -1746,6 +1752,8 @@ mod tests {
         let _g = crate::testutil::env_lock();
         let old = crate::testutil::tempdir();
         let new = crate::testutil::tempdir();
+        // The repoint reads the boxes' git remotes under the fleet root.
+        let fleet = crate::testutil::tempdir();
         let store = crate::state::home::repo_store(&old, "demo");
         fs::create_dir_all(&store).unwrap();
         // The row carries `work`, a key no build reads any more, as a repos.json written before it
@@ -1764,6 +1772,7 @@ mod tests {
         // Opened where it was written: adopted, and it records where that is.
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", old.as_ref() as &Path);
+        env.set("SKEIN_FLEET_ROOT", fleet.as_ref() as &Path);
         ensure_volume().expect("a volume opened in place is fine");
         assert_eq!(
             written_at(&old).map(PathBuf::from),
