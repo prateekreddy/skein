@@ -36,6 +36,11 @@ jobs:
     timeout-minutes: 30
     env:
       SKEIN_VMMJAIL_BIN: /usr/local/libexec/skein-vmmjail
+      # Static, so the stand-in probe starts under the VMM's allowlist: x86_64's dynamic loader reads
+      # each library's headers with pread64, which libkrun (loaded by Fedora's loader) never calls,
+      # and the probe would be killed before its first attempt. The jail is static too, which only
+      # means it brings its C library with it.
+      RUSTFLAGS: -C target-feature=+crt-static
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -126,4 +131,4 @@ jobs:
       - run: cargo test --locked -p skein-vmmjail -- --include-ignored
       # What the profile refused, from the unified log, when a test above failed.
       - if: failure()
-        run: log show --last 10m --style compact --predicate 'sender == "Sandbox"' | tail -80
+        run: log show --last 10m --style compact --predicate 'sender == "Sandbox" AND eventMessage CONTAINS "cat("' | tail -80

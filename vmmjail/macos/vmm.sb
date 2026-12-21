@@ -25,6 +25,8 @@
   (literal "/private/var/db/dyld")
   (subpath "/private/var/db/dyld"))
 (allow file-read-metadata (literal "/") (literal "/private") (literal "/private/var") (literal "/System"))
+;; The root directory's own listing, which dyld reads at start: names only, nothing beneath.
+(allow file-read-data (literal "/"))
 (allow file-read* (literal "/dev/urandom") (literal "/dev/random") (literal "/dev/null"))
 (allow file-write-data (literal "/dev/null"))
 (allow sysctl-read)
