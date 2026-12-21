@@ -84,13 +84,9 @@ jobs:
           rustup target add x86_64-unknown-linux-musl
           cargo build --locked -p skein-vmmjail --bin vmmjail-escape --release --target x86_64-unknown-linux-musl
           echo "SKEIN_VMMJAIL_ESCAPE=$PWD/target/x86_64-unknown-linux-musl/release/vmmjail-escape" >> "$GITHUB_ENV"
-      - if: matrix.runner == 'ubuntu-24.04'
-        run: cargo test --locked -p skein-vmmjail -- --include-ignored --nocapture
-      # No KVM on this runner, so the boot is the one test left out, by name.
-      - if: matrix.runner == 'ubuntu-24.04-arm'
-        run: cargo test --locked -p skein-vmmjail -- --include-ignored --skip libkrun_boots_in_the_jail
       # The seccomp list, derived again from what libkrun calls: the same boot under `--seccomp
-      # log`, traced. Fails if libkrun called anything the list lacks.
+      # log`, traced. Fails if libkrun called anything the list lacks. Before the tests, so a list
+      # that is short still prints what it is short of; the tests run whatever this answers.
       - if: matrix.runner == 'ubuntu-24.04'
         run: |
           sudo apt-get install -y strace >/dev/null
@@ -103,8 +99,14 @@ jobs:
           strace -f -qq -o "$d/trace" systemd-run --user --scope --quiet -p Delegate=yes -- \
             "$SKEIN_VMMJAIL_BIN" --image "$d/image" --share "$d/share" --sockets "$d/sockets" \
             --memory-max 1073741824 --seccomp log -- /vmm /guestroot /share /escape || true
+          cat "$d/share/.verdict" || echo "(the guest wrote no verdict)"
           cat "$SKEIN_VMMJAIL_KRUN_IMAGE.versions"
           python3 vmmjail/ci/derive-seccomp.py "$d/trace" "$SKEIN_VMMJAIL_BIN"
+      - if: ${{ !cancelled() && matrix.runner == 'ubuntu-24.04' }}
+        run: cargo test --locked -p skein-vmmjail -- --include-ignored --nocapture
+      # No KVM on this runner, so the boot is the one test left out, by name.
+      - if: matrix.runner == 'ubuntu-24.04-arm'
+        run: cargo test --locked -p skein-vmmjail -- --include-ignored --skip libkrun_boots_in_the_jail
       - uses: actions/upload-artifact@v6
         if: ${{ !cancelled() && matrix.runner == 'ubuntu-24.04' }}
         with:

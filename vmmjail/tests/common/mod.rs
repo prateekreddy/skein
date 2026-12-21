@@ -49,7 +49,7 @@ fn closure(bin: &Path) -> Vec<PathBuf> {
 /// Copy `bin` into `image` at `inside` (an absolute path in the jail), with every library it loads
 /// at the path the loader will look for it.
 pub fn install(image: &Path, bin: &Path, inside: &str) {
-    let mut put = |from: &Path, to: &Path| {
+    let put = |from: &Path, to: &Path| {
         let dest = image.join(to.strip_prefix("/").unwrap());
         fs::create_dir_all(dest.parent().unwrap()).unwrap();
         fs::write(&dest, fs::read(from).unwrap()).unwrap();
