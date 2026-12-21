@@ -32,7 +32,8 @@
 //   to the front lands there" and "dragged to the end".
 // - `putTabs` (tabs.js) not saving: "the dragged order survives a reload".
 // - `markTabDrop` drawing nothing: "while held, a mark shows where it will land".
-// - the click after a drag not swallowed: "and a drag is not a click".
+// - `endTabDrag` not drawing the strip afresh when the order is unchanged, so the release over the
+//   tab the press was on is a click on it: "and a drag is not a click".
 // - `endTabDrag` taking a cancelled drag: "Escape mid-drag moves nothing", "let go off the strip".
 // - `tab-move-left`/`-right` not in boot.js's NX_KEY_ACTS: "⌥⇧] and ⌥⇧[ move the open tab".
 //

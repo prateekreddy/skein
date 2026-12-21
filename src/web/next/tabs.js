@@ -47,7 +47,6 @@ function fitTabs() {
 TABS_NARROW.addEventListener("change", () => renderTabs());
 window.addEventListener("resize", () => { if (TABS_NARROW.matches) renderTabs(); });
 tabsEl.addEventListener("click", e => {
-  if (tabDragJustEnded) { e.stopPropagation(); return; }
   const x = e.target.closest("[data-close]");
   if (x) { e.stopPropagation(); closeBox(x.dataset.close); return; }
   const t = e.target.closest("[data-tab]");
@@ -85,7 +84,6 @@ function putTabs(order) {
 // is let go over the strip, and is the order `tabDropSlot` (cockpit/src/taborder.mjs) gives; let go
 // anywhere else, or press Escape, and nothing moves. The `×` closes and is never a handle.
 let tabDrag = null;          // { name, x0, y0, moving, slot, id }
-let tabDragJustEnded = false;
 function tabDropAt(x, y) {
   const r = tabsEl.getBoundingClientRect();
   if (x < r.left || x > r.right || y < r.top || y > r.bottom) return -1;
@@ -111,13 +109,12 @@ function endTabDrag(commit) {
   document.body.classList.remove("tabdragging");
   // A press that never moved is a click, and the strip is left as it is for the click to land on.
   if (!d || !d.moving) return;
-  tabDragJustEnded = true;
-  setTimeout(() => { tabDragJustEnded = false; }, 0);
-  if (commit && d.slot >= 0) {
-    const order = tabsMoved(NX.tabs, d.name, d.slot);
-    if (order.join("\n") !== NX.tabs.join("\n")) { putTabs(order); return; }
-  }
-  renderTabs();
+  // The strip is drawn afresh here, on the pointerup and before the mouseup after it, moved or not:
+  // the press and the release then land on different elements, so the browser makes no click of
+  // them and a drag is never also a click that opens the tab.
+  const order = commit && d.slot >= 0 ? tabsMoved(NX.tabs, d.name, d.slot) : NX.tabs;
+  if (order.join("\n") !== NX.tabs.join("\n")) putTabs(order);
+  else renderTabs();
 }
 tabsEl.addEventListener("pointerdown", e => {
   if (e.button !== 0 || e.target.closest("[data-close]")) return;
