@@ -1521,10 +1521,6 @@ cited_by = ["docs/recovery-survey.md"]
 line = "let check = HealthCheck::unsatisfied(detail, fix, costs.join(\"; and \"));"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/prompts.rs:303"]
-line = "\"{} last worked {} ago\","
-cited_by = ["docs/recovery-survey.md"]
-
 ["src/health/prompts.rs:323"]
 line = "\"every box holds the same dead token, so each one only LOOKS like it wants its \\"
 cited_by = ["docs/recovery-survey.md"]
@@ -1533,7 +1529,11 @@ cited_by = ["docs/recovery-survey.md"]
 line = "\"`skein login {}` signs the fleet in again, and every box inherits it\","
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/prompts.rs:361"]
+["src/health/prompts.rs:344"]
+line = "..HealthCheck::unknown(crate::fleet::stale_login_says("
+cited_by = ["docs/recovery-survey.md"]
+
+["src/health/prompts.rs:358"]
 line = "..HealthCheck::unknown(\"none (fine if the fleet runs on API keys)\")"
 cited_by = ["docs/recovery-survey.md"]
 

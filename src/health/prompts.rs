@@ -341,12 +341,9 @@ pub fn fleet_login_health(logins: &[crate::fleet::RuntimeLogin], now_ms: i64) ->
                           this one, and if it was replaced, that box waits at its sign-in screen \
                           until someone signs it in"
                 .to_string(),
-            ..HealthCheck::unknown(format!(
-                "{said} — {}",
-                crate::fleet::stale_login_says(
-                    stale.runtime,
-                    &crate::fleet::login_ago(refreshed_at_ms, now_ms)
-                )
+            ..HealthCheck::unknown(crate::fleet::stale_login_says(
+                stale.runtime,
+                &crate::fleet::login_ago(refreshed_at_ms, now_ms),
             ))
         };
     }
@@ -561,8 +558,8 @@ mod tests {
         assert_eq!(stale.level, Level::Unknown, "a stale login is a warning");
         assert_eq!(
             stale.detail,
-            "claude last worked 14 hours ago — The fleet's claude sign-in last worked 14 hours ago \
-             and may have been replaced by a box's newer one."
+            "The fleet's claude sign-in last worked 14 hours ago and may have been replaced by a \
+             box's newer one."
         );
         assert_eq!(
             stale.fix,
