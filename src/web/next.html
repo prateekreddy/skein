@@ -127,6 +127,15 @@
   .tab.on .tn { color:var(--text); font-weight:600; }
   .tab .tx { font-size:12px; color:var(--dim); padding:0 4px; border-radius:4px; }
   .tab .tx:hover { color:var(--text); background:var(--elevated); }
+  /* Dragging a tab (tabs.js): the tab being moved recedes, and a bar marks where it will land. Neither
+     the strip's text nor the page's is selected while the pointer is down and moving. */
+  .tab { user-select:none; -webkit-user-select:none; }
+  .tab.dragging { opacity:.45; }
+  .tab.dropbefore { box-shadow:inset 3px 0 0 var(--accent); }
+  .tab.dropafter { box-shadow:inset -3px 0 0 var(--accent); }
+  .tab.on.dropbefore { box-shadow:inset 0 2px 0 var(--accent), inset 3px 0 0 var(--accent); }
+  .tab.on.dropafter { box-shadow:inset 0 2px 0 var(--accent), inset -3px 0 0 var(--accent); }
+  body.tabdragging, body.tabdragging * { cursor:grabbing !important; user-select:none; -webkit-user-select:none; }
   .tabadd { display:flex; align-items:center; min-height:34px; padding:0 12px; border:0; background:transparent; color:var(--text-2);
             font-size:15px; cursor:pointer; }
   .tabgrow { flex:1 1 0; }
@@ -1423,16 +1432,17 @@ async function loadLimits() {
 }
 // ---------- the tab strip of open boxes ----------
 //
-// The boxes in hand, above every place. The keys are `tabShortcutFor`'s (cockpit/src/keys.mjs):
-// ⌥[ and ⌥] step, ⌥1…⌥9
-// jump, and they work from inside a terminal too.
+// The boxes in hand, above every place, in the order the person put them (SKEIN-1992). The keys are
+// `tabShortcutFor`'s (cockpit/src/keys.mjs): ⌥[ and ⌥] step, ⌥1…⌥9 jump, ⌥⇧[ and ⌥⇧] move the open
+// tab, and they work from inside a terminal too. A tab is dragged to a new place with the pointer.
 const tabsEl = document.getElementById("tabs");
 function renderTabs() {
   const strip = NX.tabs.map((name, i) => {
     const b = boxNamed(name);
     const dot = b ? railDot(b.state, groupOf) : "stop";
     const on = NX.place === "box" && NX.box === name;
-    return `<button type="button" class="tab${on ? " on" : ""}" role="tab" aria-selected="${on}" data-tab="${esc(name)}" title="${esc(name)}${i < 9 ? ` (${glyph(`⌥${i + 1}`)})` : ""}">`
+    const drag = tabDrag && tabDrag.moving && tabDrag.name === name ? " dragging" : "";
+    return `<button type="button" class="tab${on ? " on" : ""}${drag}" role="tab" aria-selected="${on}" data-tab="${esc(name)}" title="${esc(name)}${i < 9 ? ` (${glyph(`⌥${i + 1}`)})` : ""}">`
       + `<span class="dot ${dot}"></span><span class="tn">${esc(name)}</span>`
       + `<span class="tx" data-close="${esc(name)}" aria-label="Close ${esc(name)}" title="Close this tab">×</span></button>`;
   }).join("");
@@ -1441,6 +1451,7 @@ function renderTabs() {
     + `<span class="tabgrow"></span>`
     + `<span class="tabkeys"><kbd>${esc(glyph("⌥["))}</kbd> <kbd>${esc(glyph("⌥]"))}</kbd> switch box <kbd>${esc(glyph("⌥1"))}</kbd>…<kbd>${esc(glyph("⌥9"))}</kbd> jump</span>`;
   fitTabs();
+  markTabDrop();
 }
 // In a window between 721px and 900px wide the strip keeps to one row (screen 16): the tabs that fit,
 // the open one always among them, and "+N" for the rest, which opens the palette to reach them.
@@ -1485,6 +1496,88 @@ function jumpTab(n) {
   if (!NX.tabs.length) return;
   go("box", NX.tabs[Math.min(n, NX.tabs.length) - 1]);
 }
+// Move the open tab one place left or right (⌥⇧[ / ⌥⇧]), without switching to another.
+function nudgeTab(d) {
+  if (NX.place !== "box" || !NX.tabs.includes(NX.box)) return;
+  putTabs(tabsNudged(NX.tabs, NX.box, d));
+}
+function putTabs(order) {
+  if (order.join("\n") === NX.tabs.join("\n")) return;
+  NX.tabs = order;
+  renderTabs(); renderRail(); saveView();
+}
+
+// ---------- dragging a tab to a new place ----------
+//
+// With pointer events rather than HTML drag and drop, because the strip is redrawn on every fleet
+// list and a drag whose source element is replaced mid-way loses its `dragend`; the state here
+// lives outside the elements, and `renderTabs` draws the mark from it. A press on a tab becomes a
+// drag once the pointer has moved 5px; until then it is a click. The drop is taken when the pointer
+// is let go over the strip, and is the order `tabDropSlot` (cockpit/src/taborder.mjs) gives; let go
+// anywhere else, or press Escape, and nothing moves. The `×` closes and is never a handle.
+let tabDrag = null;          // { name, x0, y0, moving, slot, id }
+function tabDropAt(x, y) {
+  const r = tabsEl.getBoundingClientRect();
+  if (x < r.left || x > r.right || y < r.top || y > r.bottom) return -1;
+  const shown = [...tabsEl.querySelectorAll(".tab:not([hidden])")].map(el => {
+    const b = el.getBoundingClientRect();
+    return { index: NX.tabs.indexOf(el.dataset.tab), left: b.left, top: b.top, width: b.width, height: b.height };
+  }).filter(t => t.index >= 0);
+  return tabDropSlot(shown, x, y);
+}
+// The mark: a bar on the left edge of the tab the drop goes before, or on the right edge of the last
+// tab shown when it goes after every one of them.
+function markTabDrop() {
+  for (const el of tabsEl.querySelectorAll(".tab.dropbefore, .tab.dropafter")) el.classList.remove("dropbefore", "dropafter");
+  if (!tabDrag || !tabDrag.moving || tabDrag.slot < 0) return;
+  const shown = [...tabsEl.querySelectorAll(".tab:not([hidden])")];
+  const before = shown.find(el => NX.tabs.indexOf(el.dataset.tab) >= tabDrag.slot);
+  if (before) before.classList.add("dropbefore");
+  else if (shown.length) shown[shown.length - 1].classList.add("dropafter");
+}
+function endTabDrag(commit) {
+  const d = tabDrag;
+  tabDrag = null;
+  document.body.classList.remove("tabdragging");
+  // A press that never moved is a click, and the strip is left as it is for the click to land on.
+  if (!d || !d.moving) return;
+  // The strip is drawn afresh here, on the pointerup and before the mouseup after it, moved or not:
+  // the press and the release then land on different elements, so the browser makes no click of
+  // them and a drag is never also a click that opens the tab.
+  const order = commit && d.slot >= 0 ? tabsMoved(NX.tabs, d.name, d.slot) : NX.tabs;
+  if (order.join("\n") !== NX.tabs.join("\n")) putTabs(order);
+  else renderTabs();
+}
+tabsEl.addEventListener("pointerdown", e => {
+  if (e.button !== 0 || e.target.closest("[data-close]")) return;
+  const t = e.target.closest(".tab[data-tab]");
+  if (!t) return;
+  tabDrag = { name: t.dataset.tab, x0: e.clientX, y0: e.clientY, moving: false, slot: -1, id: e.pointerId };
+});
+window.addEventListener("pointermove", e => {
+  if (!tabDrag || e.pointerId !== tabDrag.id) return;
+  if (!tabDrag.moving) {
+    if (Math.hypot(e.clientX - tabDrag.x0, e.clientY - tabDrag.y0) < 5) return;
+    tabDrag.moving = true;
+    document.body.classList.add("tabdragging");
+    window.getSelection()?.removeAllRanges();
+  }
+  e.preventDefault();
+  tabDrag.slot = tabDropAt(e.clientX, e.clientY);
+  for (const el of tabsEl.querySelectorAll(".tab[data-tab]")) el.classList.toggle("dragging", el.dataset.tab === tabDrag.name);
+  markTabDrop();
+});
+window.addEventListener("pointerup", e => {
+  if (!tabDrag || e.pointerId !== tabDrag.id) return;
+  if (tabDrag.moving) tabDrag.slot = tabDropAt(e.clientX, e.clientY);
+  endTabDrag(true);
+});
+window.addEventListener("pointercancel", e => { if (tabDrag && e.pointerId === tabDrag.id) endTabDrag(false); });
+window.addEventListener("keydown", e => {
+  if (!tabDrag || !tabDrag.moving || e.key !== "Escape") return;
+  e.preventDefault(); e.stopPropagation();
+  endTabDrag(false);
+}, true);
 // ---------- the Inbox (SKEIN-1589) ----------
 //
 // The list of what waits on the owner beside the selected item, its answers and what led up to it.
@@ -8663,6 +8756,8 @@ const NX_KEY_ACTS = {
   "tab-7": () => jumpTab(7), "tab-8": () => jumpTab(8), "tab-9": () => jumpTab(9),
   "tab-next": () => stepTab(1),
   "tab-previous": () => stepTab(-1),
+  "tab-move-left": () => nudgeTab(-1),
+  "tab-move-right": () => nudgeTab(1),
 };
 document.addEventListener("keydown", e => {
   const action = tabShortcutFor(e);

@@ -156,6 +156,8 @@ const NEXT_SAYS = {
   filter: "filter the boxes by name, branch or repo",
   "tab-previous": "previous / next tab",
   "tab-next": "previous / next tab",
+  "tab-move-left": "move the open tab left / right (or drag it)",
+  "tab-move-right": "move the open tab left / right (or drag it)",
 };
 
 export const NEXT_INBOX_KEYS = [

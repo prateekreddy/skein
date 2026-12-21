@@ -227,6 +227,8 @@ const NX_KEY_ACTS = {
   "tab-7": () => jumpTab(7), "tab-8": () => jumpTab(8), "tab-9": () => jumpTab(9),
   "tab-next": () => stepTab(1),
   "tab-previous": () => stepTab(-1),
+  "tab-move-left": () => nudgeTab(-1),
+  "tab-move-right": () => nudgeTab(1),
 };
 document.addEventListener("keydown", e => {
   const action = tabShortcutFor(e);

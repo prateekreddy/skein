@@ -109,23 +109,24 @@ const nextActs = () => {
 };
 const sheetKeys = sheet => sheet.flatMap(s => s.items.flatMap(([keys]) => keys));
 
-// Fails on: a row listed whatever `acts` says (the board's j/k, `d`, or ⌥⇧[ which
-// the page does not bind), or a row for an action the page does act on left out.
+// Fails on: a row listed whatever `acts` says (the board's j/k or `d`, which the page does not
+// bind), or a row for an action the page does act on left out.
 test("the page's sheet lists a key exactly when the page acts on it", () => {
   const acts = nextActs();
-  for (const a of ["palette", "new-box", "filter", "keys", "close-dialog", "tab-1", "tab-next", "tab-previous"]) {
+  for (const a of ["palette", "new-box", "filter", "keys", "close-dialog", "tab-1", "tab-next", "tab-previous", "tab-move-left", "tab-move-right"]) {
     assert.ok(acts.includes(a), `boot.js does not act on ${a}`);
   }
   const listed = sheetKeys(nextKeySheet(true, acts));
-  for (const k of ["⌘K", "⌘N", "n", "/", "?", "esc", "⌥1", "⌥[", "⌥]"]) assert.ok(listed.includes(k), `${k} is not listed`);
+  for (const k of ["⌘K", "⌘N", "n", "/", "?", "esc", "⌥1", "⌥[", "⌥]", "⌥⇧[", "⌥⇧]"]) assert.ok(listed.includes(k), `${k} is not listed`);
   // Bound by the tables, and not acted on by the page.
-  for (const k of ["⌥⇧[", "⌥⇧]", "d", "l", "L", "o", "]", "}", "g"]) assert.ok(!listed.includes(k), `${k} is listed and the page ignores it`);
+  for (const k of ["d", "l", "L", "o", "]", "}", "g"]) assert.ok(!listed.includes(k), `${k} is listed and the page ignores it`);
   if (!acts.includes("tx-search")) assert.ok(!listed.includes("⌘F"), "⌘F is listed and the page does not act on it");
   // And an action the page drops goes from the sheet with it.
-  const without = sheetKeys(nextKeySheet(true, acts.filter(a => a !== "new-box" && a !== "tab-1")));
+  const without = sheetKeys(nextKeySheet(true, acts.filter(a => !["new-box", "tab-1", "tab-move-left", "tab-move-right"].includes(a))));
   assert.ok(!without.includes("⌘N"), "⌘N stays listed when the page no longer acts on it");
   assert.ok(!without.includes("n"), "n stays listed when the page no longer acts on it");
   assert.ok(!without.includes("⌥1"), "⌥1…⌥9 stays listed when the page no longer acts on it");
+  assert.ok(!without.includes("⌥⇧["), "⌥⇧[ stays listed when the page no longer acts on it");
   // Every key the sheet says opens or does something global is one `shortcutFor` returns that action for.
   for (const [k, ev] of [["⌘N", { key: "n", metaKey: true }], ["n", { key: "n" }], ["⌘K", { key: "k", metaKey: true }], ["/", { key: "/" }], ["?", { key: "?" }]]) {
     assert.ok(acts.includes(nextShortcutFor(ev, {})), `${k} does not reach an action the page acts on`);
