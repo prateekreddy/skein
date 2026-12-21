@@ -58,6 +58,7 @@
 "plane.host" = "a placeholder host in a tracking.rs test"
 "proxy.local" = "a host set through SKEIN_ALLOWED_ORIGINS in that test, and accepted"
 "deb.debian.org" = "Debian's live package mirror, which the fleet image's apt sources name so that a package installed in a running fleet is current (image/mkosi.extra/etc/apt/sources.list.d/trixie.sources, SKEIN-1997)"
+"www.apple.com" = "not reached: the DOCTYPE of Apple's property-list format, which krunboot/macos/entitlements.plist (the one entitlement skein-krun is signed with, SKEIN-1999) must carry to be a plist"
 "snapshot.debian.org" = "Debian's archive of every past state of its mirror; the fleet image is built from one pinned snapshot of it, through mkosi's Snapshot= (image/mkosi.conf, SKEIN-1997)"
 "docker.io" = "not reached: Debian's name for the package that carries dockerd, installed into the fleet image (image/mkosi.conf, SKEIN-1997)"
 "raw.githubusercontent.com" = "where bootstrap.sh and the README fetch the installer from"
