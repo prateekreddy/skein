@@ -665,6 +665,60 @@ done
     )
 }
 
+// What a box's own home says of its Claude login, read by the board (a box that has not started
+// says it waits for sign-in) and by the agent-login health check (`health::prompts`).
+
+/// The largest `~/.credentials.json` read: a few hundred bytes in practice.
+const CREDENTIAL_CAP: u64 = 1 << 20;
+/// The largest `~/.claude.json` read. Claude Code keeps every project's history in it, so it grows
+/// with use; past this it is not judged, which is no claim.
+const CONFIG_CAP: u64 = 64 << 20;
+
+/// **What the home at `home` holds of a Claude login, read now** (SKEIN-1516), judged by the login
+/// noun into the sign-in screen Claude Code will open on, if any.
+///
+/// The home is the box's, so this is hostile input read on skein's side, the rule
+/// `fleet::heal_logins` keeps: the home is held open as a [`crate::boxfile::Dir`], `.claude` is
+/// opened through it with `O_NOFOLLOW`, and each file through its held directory by
+/// [`crate::boxfile::read`], which refuses a link, a FIFO and anything past its cap. A file that is
+/// missing or empty is no login, or not onboarded, as Claude Code takes it; one that is a link, not
+/// JSON or too large cannot be judged, which is no claim.
+pub fn box_login(home: &std::path::Path, now_ms: i64) -> Option<LoginPrompt> {
+    use crate::boxfile::{read, Dir};
+    use crate::state::login::{Credential, Observed};
+    use std::io::ErrorKind::NotFound;
+    let home = Dir::open(home).ok()?;
+    let credential = match Dir::open(&home.path(".claude"))
+        .and_then(|claude| read(&claude.path(".credentials.json"), CREDENTIAL_CAP))
+    {
+        Err(e) if e.kind() == NotFound => Some(Credential::Absent),
+        Err(_) => None,
+        Ok(bytes) if bytes.iter().all(u8::is_ascii_whitespace) => Some(Credential::Absent),
+        Ok(bytes) => serde_json::from_slice::<serde_json::Value>(&bytes)
+            .ok()
+            .map(|_| match login_state(&bytes, now_ms) {
+                LoginState::Live => Credential::Live,
+                LoginState::Expired { .. } => Credential::Expired,
+                LoginState::Absent => Credential::Absent,
+            }),
+    };
+    let onboarded = match credential {
+        Some(Credential::Live) => match read(&home.path(".claude.json"), CONFIG_CAP) {
+            Err(e) if e.kind() == NotFound => Some(false),
+            Err(_) => None,
+            Ok(bytes) if bytes.iter().all(u8::is_ascii_whitespace) => Some(false),
+            Ok(bytes) => serde_json::from_slice::<serde_json::Value>(&bytes)
+                .ok()
+                .map(|v| v.get("hasCompletedOnboarding") == Some(&serde_json::Value::Bool(true))),
+        },
+        _ => None,
+    };
+    crate::state::login::derive(&Observed {
+        credential,
+        onboarded,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

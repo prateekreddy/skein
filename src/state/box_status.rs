@@ -61,15 +61,18 @@ pub enum Start {
 pub struct Shown {
     /// The word: `needs-input`, `waiting`, `working`, `starting`, `failed`, `stale` and the rest.
     pub state: String,
-    /// "Who needs me first", lower first: 0 error, needs-input or a failed start; 1 waiting;
-    /// 3 working, compacting, starting or live; 4 ended, not-reporting or idle; 5 stale or
-    /// unknown. Nothing is tier 2: it was `done`, a word no writer of a turn state says.
+    /// "Who needs me first", lower first: 0 error, needs-input, not-started or a failed start;
+    /// 1 waiting; 3 working, compacting, starting or live; 4 ended, not-reporting or idle; 5 stale
+    /// or unknown. Nothing is tier 2: it was `done`, a word no writer of a turn state says.
     pub tier: u8,
     pub start: Start,
 }
 
 /// The turn state of a box whose engine stopped beating without its session saying it ended.
 pub const NOT_REPORTING: &str = "not-reporting";
+
+/// The turn state of a box whose agent started and has said nothing since: no hook, no engine beat.
+pub const NOT_STARTED: &str = "not-started";
 
 /// The word and tier for a turn state alone, or `None` for no turn state.
 ///
@@ -89,6 +92,9 @@ fn of_turn(turn: &str) -> Option<(String, u8)> {
         // The engine stopped beating without the session saying it ended: not a box at work, and
         // not one to read as idle either (`signals::engine_turn_state`).
         NOT_REPORTING => (NOT_REPORTING, 4),
+        // An agent held before its session began, at a screen only its terminal shows: nothing
+        // happens until a person looks.
+        NOT_STARTED => (NOT_STARTED, 0),
         other => (other, 3),
     };
     Some((word.to_string(), tier))
@@ -179,6 +185,8 @@ mod tests {
             ("compiling", Live::Running, None, ("compiling", 3)),
             ("ended", Live::Running, None, ("ended", 4)),
             (NOT_REPORTING, Live::Running, None, (NOT_REPORTING, 4)),
+            (NOT_STARTED, Live::Running, None, (NOT_STARTED, 0)),
+            (NOT_STARTED, Live::Stopped, None, ("stale", 5)),
             ("", Live::Running, Some(99_999), ("live", 3)),
             ("working", Live::Stopped, Some(5), ("stale", 5)),
             ("waiting", Live::Unknown, Some(99_999), ("waiting", 1)),

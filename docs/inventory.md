@@ -314,7 +314,10 @@ and `store_settings` is the retire half described in §8 above.
 the box's own reports, `<fleet root>/.skein/reports/<box>/`, which only that box can write (`src/reports.rs`, SKEIN-1896):
 
 1. the launch record the shell that ran the agent writes, `agent.json`
-   (`agent_launch`, `launch_decides`; below);
+   (`agent_launch`, `launch_decides`; below), which also decides `not-started` when it says the
+   agent started a minute or more ago and no hook has run since (the hook heartbeat,
+   `hook-log.jsonl`, not touched), no engine beat and no edge was written (`agent_not_started`,
+   §9.1);
 2. the engine signal the plugin's mod writes from inside the session,
    `mod.json` (`engine_signal`, `engine_decides`), whose `Blocked` kinds are
    `permission` and `question`;
@@ -336,8 +339,8 @@ box it had a word for (SKEIN-1583); what the screen still decided, and what beca
 | --- | --- |
 | A permission prompt showing (`Blocked::Permission`) | the engine's `permission` (`attention.ts`, on the `permission_prompt` notification). Nothing for a session with no mod: its edge reads `blocked`, with no kind, until the next hook |
 | A question or plan approval showing (`Blocked::Question`) | the engine's `question`. The same for a session with no mod |
-| The folder-trust dialog (`Blocked::Trust`) | the `agent_trust` health check, from the kit's boot record (SKEIN-1628). Lost from the row: it comes before any mod and any hook (measured below), so no plugin signal can say it. The cockpit's line for a `trust` row went with it |
-| The sign-in screen (`Blocked::Auth`) | the `agent_login` health check (SKEIN-1628). Lost from the row, for the same reason; the cockpit's line for an `auth` row went too |
+| The folder-trust dialog (`Blocked::Trust`) | the `agent_trust` health check, from the kit's boot record (SKEIN-1628). It comes before any mod and any hook (measured below), so no plugin signal can say it; the row says it as a prediction instead: a running agent the launch record says started, with no hook, no engine beat and no edge since, is `not-started` (`agent_not_started`, SKEIN-2005), and its headline says it waits for the folder to be trusted when the boot record or the agent's environment predicts the dialog (`board::not_started_line`, from the same `trust_prompt_of` the check reads) |
+| The sign-in screen (`Blocked::Auth`) | the `agent_login` health check (SKEIN-1628), and on the row the same `not-started` state, whose headline says it waits for sign-in when the box's home holds no working login (`fleet::box_login`, which the check reads too). An agent held at any other screen before its session says only that it has not started, and to open its terminal |
 | The quota screen (`usage limit reached`, also `Blocked::Auth`) | the engine: `error` with the row's headline saying when the limit resets (`engine_limit_line`, SKEIN-1703), and the hook edge's `error` with the StopFailure detail. A quota shown before the mod's `session.start` is lost; none was measured (below, the limit reached the mod in every case) |
 | An agent exited to a shell (`Screen::Dead`) | the launch record, for every session made since SKEIN-1678. Lost for an older session, which reads its last hook edge until it is restarted |
 | A box at work, waiting, or in error, for a session with no mod (a fleet whose plugin switch is off, which loads the plugin's narrow variant with no hooks module; the account's `tengu_plugin_hooks_modules` off. Not an older CLI: the depot binds none below the floor that passed `tools/plugin-check.sh`) | the hook edge as written. Lost: the correction the screen gave an edge no hook clears — a dialog dismissed with `Esc`, a turn interrupted — so such a row can hold `blocked` or `working` until the next hook (a busy one past 45 minutes is dropped) |

@@ -31,97 +31,9 @@
 //! session's mod hears it, and the row says it (`signals::engine_limit_line`, SKEIN-1703).
 
 use super::*;
-use crate::signals::AgentLaunch;
+pub use crate::fleet::box_login;
+pub use crate::signals::{trust_prompt_of, TrustPrompt};
 pub use crate::state::login::LoginPrompt;
-use crate::state::login::{Credential, Observed};
-use std::path::Path;
-
-/// Why a box's Claude Code will ask whether to trust its tree.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TrustPrompt {
-    /// `~/.claude.json` does not hold the tree as trusted (the boot record's `agent_trust`).
-    Untrusted,
-    /// The agent's environment sets `CLAUDE_CODE_IGNORE_PERSISTED_TRUST`, so it asks at every
-    /// start whatever `~/.claude.json` says.
-    IgnoresTrust,
-}
-
-/// What one box's boot record predicts Claude Code will ask about trusting its tree. `unknown`
-/// and an absent field are no claim, never a fault.
-///
-/// `launch` is the box's launch record ([`crate::signals::agent_launch`]). A `started` one that
-/// says the agent's environment and is not older than the boot record decides the trust half: a
-/// sandboxed agent is not asked, and one that ignores persisted trust is, whatever the boot record
-/// says. Both set was not measured; sandboxed is taken to win, since it skips the dialog itself.
-pub fn trust_prompt_of(
-    boot: &serde_json::Value,
-    launch: Option<&AgentLaunch>,
-) -> Option<TrustPrompt> {
-    let field = |key: &str| boot.get(key).and_then(|v| v.as_str()).unwrap_or("");
-    let booted = boot
-        .get("ts")
-        .and_then(|v| v.as_str())
-        .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
-        .map(|t| t.timestamp());
-    let env = launch
-        .filter(|l| booted.is_none_or(|booted| l.at >= booted))
-        .and_then(|l| l.trust_env);
-    match env {
-        Some(env) if env.sandboxed => None,
-        Some(env) if env.ignore_persisted_trust => Some(TrustPrompt::IgnoresTrust),
-        _ => (field("agent_trust") == "asks").then_some(TrustPrompt::Untrusted),
-    }
-}
-
-/// The largest `~/.credentials.json` read: a few hundred bytes in practice.
-const CREDENTIAL_CAP: u64 = 1 << 20;
-/// The largest `~/.claude.json` read. Claude Code keeps every project's history in it, so it grows
-/// with use; past this it is not judged, which is no claim.
-const CONFIG_CAP: u64 = 64 << 20;
-
-/// **What the home at `home` holds of a Claude login, read now** (SKEIN-1516), judged by the login
-/// noun into the sign-in screen Claude Code will open on, if any.
-///
-/// The home is the box's, so this is hostile input read on skein's side, the rule
-/// `fleet::heal_logins` keeps: the home is held open as a [`crate::boxfile::Dir`], `.claude` is
-/// opened through it with `O_NOFOLLOW`, and each file through its held directory by
-/// [`crate::boxfile::read`], which refuses a link, a FIFO and anything past its cap. A file that is
-/// missing or empty is no login, or not onboarded, as Claude Code takes it; one that is a link, not
-/// JSON or too large cannot be judged, which is no claim.
-pub fn box_login(home: &Path, now_ms: i64) -> Option<LoginPrompt> {
-    use crate::boxfile::{read, Dir};
-    use std::io::ErrorKind::NotFound;
-    let home = Dir::open(home).ok()?;
-    let credential = match Dir::open(&home.path(".claude"))
-        .and_then(|claude| read(&claude.path(".credentials.json"), CREDENTIAL_CAP))
-    {
-        Err(e) if e.kind() == NotFound => Some(Credential::Absent),
-        Err(_) => None,
-        Ok(bytes) if bytes.iter().all(u8::is_ascii_whitespace) => Some(Credential::Absent),
-        Ok(bytes) => serde_json::from_slice::<serde_json::Value>(&bytes)
-            .ok()
-            .map(|_| match crate::fleet::login_state(&bytes, now_ms) {
-                crate::fleet::LoginState::Live => Credential::Live,
-                crate::fleet::LoginState::Expired { .. } => Credential::Expired,
-                crate::fleet::LoginState::Absent => Credential::Absent,
-            }),
-    };
-    let onboarded = match credential {
-        Some(Credential::Live) => match read(&home.path(".claude.json"), CONFIG_CAP) {
-            Err(e) if e.kind() == NotFound => Some(false),
-            Err(_) => None,
-            Ok(bytes) if bytes.iter().all(u8::is_ascii_whitespace) => Some(false),
-            Ok(bytes) => serde_json::from_slice::<serde_json::Value>(&bytes)
-                .ok()
-                .map(|v| v.get("hasCompletedOnboarding") == Some(&serde_json::Value::Bool(true))),
-        },
-        _ => None,
-    };
-    crate::state::login::derive(&Observed {
-        credential,
-        onboarded,
-    })
-}
 
 /// Whether the box's own mod has reported since its boot record was written: then its session
 /// loaded, which it does only past both prompts, and the record is history. A record with no

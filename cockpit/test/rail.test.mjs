@@ -68,6 +68,20 @@ test("a starting, failed or quiet box stays under its repo, saying what it is", 
   assert.deepEqual(["starting", "failed", "not-reporting"].map(s => railDot(s, groupOf)), ["work", "attn", "quiet"]);
 });
 
+// SKEIN-2005 on the rail: a box whose agent has not started needs you, so it stays under its repo,
+// opens it, and says so. Fails if the groups do not know the state (it is filed under "Stopped
+// boxes" with a hollow dot) or the note is not read from `boxEngineState`.
+test("a box whose agent has not started stays under its repo and opens it", () => {
+  const t = railTree([
+    { name: "held", repo: "r", state: "not-started", headline: "Its agent is waiting for you to sign in: open its terminal and sign in to Claude there." },
+    { name: "off", repo: "r", state: "stale" },
+  ], { groupOf, engineState: boxEngineState, now: 0 });
+  assert.deepEqual(t.stopped.boxes.map(b => b.name), ["off"]);
+  const r = line(t, "r");
+  assert.equal(r.folded, false, "a box that needs you opens its repo");
+  assert.deepEqual(r.boxes.map(b => [b.name, b.dot, b.note]), [["held", "wait", "not started"]]);
+});
+
 test("a registered repo with no box at all still has its line", () => {
   const l = line(tree(), "design-tokens");
   assert.ok(l, "the repo is missing from the rail");

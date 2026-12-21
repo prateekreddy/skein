@@ -6,7 +6,7 @@
 // visibly waiting on screen.
 export const GROUPS = [
   { key: "error", label: "error", match: s => s === "error" },
-  { key: "attn", label: "needs you", match: s => ["needs-input", "needs-decision", "blocked"].includes(s) },
+  { key: "attn", label: "needs you", match: s => ["needs-input", "needs-decision", "blocked", "not-started"].includes(s) },
   { key: "waiting", label: "waiting", match: s => s === "waiting" },
   { key: "working", label: "working", match: s => ["working", "running", "live", "compacting"].includes(s) },
   { key: "ended", label: "ended", match: s => s === "ended" },

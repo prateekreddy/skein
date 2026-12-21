@@ -232,6 +232,11 @@ pub fn load_views() -> Vec<BoxView> {
             if let Some(line) = launch_line(status_from, launch.as_ref()) {
                 headline = Some(line);
             }
+            // An agent that started and has said nothing since: what it waits on, when the box's
+            // files predict a screen, else that it has not started and the step (SKEIN-2005).
+            if state == crate::signals::NOT_STARTED {
+                headline = Some(not_started_line(&name, launch.as_ref()));
+            }
             // A refused turn reads as waiting on you, and says why: the engine's stop reason.
             if let Some(line) = engine_stop_line(&engine) {
                 headline = Some(line.to_string());
@@ -354,6 +359,34 @@ pub fn load_views() -> Vec<BoxView> {
             .then(a.name.cmp(&b.name))
     });
     views
+}
+
+/// What a row in `not-started` says: the box's agent started and nothing has come from it since,
+/// so it is at a screen before its session (docs/inventory.md §9.1). The folder-trust question
+/// when the boot record or the agent's environment predicts it (`signals::trust_prompt_of`), then
+/// the sign-in screen when the box's home holds no working login (`fleet::box_login`), the same
+/// two readings the `agent_trust` and `agent_login` health checks make; otherwise that it has not
+/// started. Each says the one step: its terminal is the only place any of them is answered.
+fn not_started_line(name: &str, launch: Option<&crate::signals::AgentLaunch>) -> String {
+    let trust = crate::signals::boot_record(name)
+        .and_then(|boot| crate::signals::trust_prompt_of(&boot, launch));
+    if trust.is_some() {
+        return "Its agent is waiting for you to trust this folder: open its terminal and answer \
+                Yes to \"Do you trust the files in this folder?\"."
+            .to_string();
+    }
+    let login = Name::new(name).and_then(|name| {
+        let home = std::path::Path::new(&crate::fleet::box_root(&name)).join("home");
+        crate::fleet::box_login(&home, chrono::Utc::now().timestamp_millis())
+    });
+    if login.is_some() {
+        return "Its agent is waiting for you to sign in: open its terminal and sign in to Claude \
+                there."
+            .to_string();
+    }
+    "Its agent has not started: nothing has come from it since its session began. Open its \
+     terminal to see what it is showing."
+        .to_string()
 }
 
 /// What a row in `error` or `ended` says: the probe's reason, when it gave one, and then the step.

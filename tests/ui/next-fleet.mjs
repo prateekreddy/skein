@@ -31,6 +31,9 @@
 // - fleet.js and rail.js not passing `engineState`: "a failed, starting or quiet box is said as what
 //   it is on the Fleet page" and "… and on the rail, not filed with the stopped boxes".
 //
+// - `boxEngineState` not knowing `not-started` (SKEIN-2005): "a box whose agent has not started says
+//   what it waits on, on the Fleet page, the rail and its header".
+//
 // - `flReconcilers` not drawing a row's `why`: "every loop on a clock of its own is listed with its
 //   last pass and why".
 // - `renderFleet` not drawing `fleetSandbox`: "a sandbox that is not answering is said over the
@@ -392,6 +395,24 @@ await check("... and on the rail, not filed with the stopped boxes", async () =>
   if (await note("alpha-main") !== "quiet 6 min") throw new Error(`alpha-main's note: ${JSON.stringify(await note("alpha-main"))}`);
   const stopped = await page.locator("#railbody [data-stopped] .rc").innerText();
   if (stopped !== "1") throw new Error(`${stopped} boxes under "Stopped boxes", want only beta-old`);
+});
+console.log("\nan agent that has not started (SKEIN-2005)");
+const SIGN_IN = "Its agent is waiting for you to sign in: open its terminal and sign in to Claude there.";
+await check("a box whose agent has not started says what it waits on, on the Fleet page, the rail and its header", async () => {
+  rowsOver = { "alpha-main": { state: "not-started", headline: SIGN_IN } };
+  await page.locator("#nav-fleet").click();
+  await page.evaluate(() => loadBoxes());
+  if (!(await until(async () => (await rowText("alpha-main")).includes("not started")))) throw new Error(`alpha-main: ${JSON.stringify(await rowText("alpha-main"))}`);
+  const main = await rowText("alpha-main");
+  if (!main.includes(SIGN_IN)) throw new Error(`alpha-main's row does not say what it waits on: ${JSON.stringify(main)}`);
+  const rail = page.locator('#railbody .rbox[data-box="alpha-main"]');
+  if (!(await until(async () => (await rail.count()) === 1))) throw new Error("alpha-main is not on the rail under its repo");
+  if (await rail.locator(".bnote").innerText() !== "not started") throw new Error(`alpha-main's note: ${JSON.stringify(await rail.locator(".bnote").innerText())}`);
+  await page.locator('#fleetlist .frow[data-row="alpha-main"] .fn').click();
+  if (!(await until(async () => (await page.locator("#boxstate").count()) && (await page.locator("#boxstate").innerText()) === "not started"))) {
+    throw new Error(`the header's state: ${JSON.stringify(await page.locator("#boxhead").innerText())}`);
+  }
+  if (await page.locator("#boxdetail").innerText() !== SIGN_IN) throw new Error(`the header's line: ${JSON.stringify(await page.locator("#boxhead").innerText())}`);
 });
 await check("the page raised no errors", () => {
   page.seen.sayBlips();

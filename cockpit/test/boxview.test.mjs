@@ -69,6 +69,20 @@ test("a starting box names what its step is doing now", () => {
     "Step 6 of 7: Installing the kit, hooks and approved packages");
 });
 
+// SKEIN-2005: a box whose agent started and has said nothing since says what it waits on, in the
+// words the server put on the row, or that its agent has not started. What would make it fail: the
+// state falling to the groups (`stale`, a stopped box with the wire word), the header not saying the
+// row's headline, or the line lost when the row carries none.
+test("the header says a box whose agent has not started, and what it waits on", () => {
+  const trust = "Its agent is waiting for you to trust this folder: open its terminal and answer Yes to \"Do you trust the files in this folder?\".";
+  assert.deepEqual(head({ state: "not-started", headline: trust }),
+    { dot: "wait", word: "not started", tone: "wait", detail: trust, step: "", todo: "" });
+  assert.equal(head({ state: "not-started" }).detail,
+    "Its agent has not started. Open its terminal to see what it is showing.");
+  const e = boxEngineState({ state: "not-started", headline: trust }, NOW);
+  assert.deepEqual([e.note, e.doing, e.group], ["not started", trust, "attn"]);
+});
+
 // The rail's and the Fleet page's words for the same states, from the one definition.
 test("the rail's note and the Fleet page's line for the engine's states", () => {
   const e = box => boxEngineState(box, NOW);
