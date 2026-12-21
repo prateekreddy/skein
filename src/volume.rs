@@ -1654,12 +1654,15 @@ mod tests {
         let new = crate::testutil::tempdir();
         let store = crate::state::home::repo_store(&old, "demo");
         fs::create_dir_all(&store).unwrap();
+        // The row carries `work`, a key no build reads any more, as a repos.json written before it
+        // went still does: the volume opens with it, and repointing drops it rather than leave it
+        // naming the original (asserted below, where the copy must not name the old volume).
         fs::write(
             crate::state::home::repos(&old),
             format!(
-                r#"[{{"id":"demo","source":"{}/repos/demo/master","store":"{}"}}]"#,
-                old.display(),
-                store.display()
+                r#"[{{"id":"demo","source":"{o}/repos/demo/master","store":"{s}","work":"{o}/repos/demo/work"}}]"#,
+                o = old.display(),
+                s = store.display()
             ),
         )
         .unwrap();
