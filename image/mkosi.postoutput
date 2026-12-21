@@ -47,6 +47,12 @@ uuid=$(sfdisk --part-uuid skein-fleet.raw 1 | tr 'A-Z' 'a-z')
 jq -r '.KernelCommandLine | join(" ")' "$MKOSI_CONFIG" |
   sed "s/root=PARTUUID\( \|\$\)/root=PARTUUID=$uuid\1/" > skein-fleet.cmdline
 grep -q "root=PARTUUID=$uuid" skein-fleet.cmdline
+# skein.image= names this image to the initrd's skein-root.service, which keeps the root's writable
+# layer only over the image it was made over. The disk's own sha256: it changes exactly when the
+# root's bytes do.
+disk=$(sha256sum skein-fleet.raw | cut -d' ' -f1)
+printf '%s skein.image=%s\n' "$(cat skein-fleet.cmdline)" "$disk" > skein-fleet.cmdline.new
+mv skein-fleet.cmdline.new skein-fleet.cmdline
 
 sha256sum skein-fleet.raw skein-fleet.vmlinuz skein-fleet.initrd skein-fleet.cmdline \
   skein-fleet.tar.zst skein-fleet.incus.tar.xz > SHA256SUMS

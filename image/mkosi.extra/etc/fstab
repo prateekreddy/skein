@@ -1,9 +1,11 @@
 # The image is read-only; these are the volumes that outlive a boot. The launcher makes each one
 # as an ext4 file system with the label named here (`mkfs.ext4 -L <label>`; `-E root_owner=1000:1000`
 # for the two that belong to `agent`) and attaches it as a disk; README.md says why these four.
+# The fifth, `skein-root`, holds the root's own writable layer and is mounted by the initrd
+# (skein-root.service), before this file is read.
 #
-# `nofail`: a missing volume leaves its directory on the root's tmpfs overlay, so the fleet still
-# boots and says what is missing rather than hanging. In a container, systemd ignores device
+# `nofail`: a missing volume leaves its directory on the root's overlay, so the fleet still boots
+# and says what is missing rather than hanging. In a container, systemd ignores device
 # entries, and Incus attaches the same four as disk devices at the same paths instead.
 #
 # The host's share is not here but in /etc/systemd/system/mnt-host-\x2eskein.mount, because it
