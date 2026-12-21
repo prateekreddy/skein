@@ -26,10 +26,11 @@ if [ "$have" != "$mkosi_commit" ]; then
   exit 1
 fi
 
-# A checkout's file modes follow the umask of whoever cloned it, and mkosi copies mkosi.extra with
+# A checkout's file modes follow the umask of whoever cloned it, and mkosi copies mkosi.extra (and
+# the initrd's, in mkosi.initrd.conf) with
 # the modes it finds. Normalised here so that two checkouts build the same bytes. git keeps only
 # the executable bit, which this leaves alone.
-chmod -R u+rwX,go+rX,go-w "$here/mkosi.extra"
+chmod -R u+rwX,go+rX,go-w "$here/mkosi.extra" "$here/mkosi.initrd.conf"
 
 mkdir -p "$out"
 start=$(date +%s)
