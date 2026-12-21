@@ -579,7 +579,7 @@ fn removal_offer(dot: &Path) -> Option<String> {
          they stopped. Keeping it costs the disk, memory and CPUs it holds on its host, and while \
          it exists it is the way back.\n  \
          To free its memory and CPUs and keep it, run on that host:  sbx stop {name}\n  \
-         To free its disk as well, which cannot be undone:            sbx rm {name}"
+         To free its disk as well, which cannot be undone:  sbx rm {name}"
     ))
 }
 
