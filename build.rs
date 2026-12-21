@@ -17,13 +17,18 @@ use std::fmt::Write as _;
 use std::path::Path;
 use std::process::Command;
 
-/// `git describe --always --dirty`, or `None` when git (or the checkout) is absent.
+/// The abbreviated commit id, with `-dirty` when the tree has edits, or `None` when git (or the
+/// checkout) is absent.
+///
+/// `--exclude=*` keeps every tag out of the answer. Without it, `git describe` names a tagged
+/// commit by its tag, so a release built from `v0.2.0` called itself "v0.2.0", which names no
+/// build and is not what `--version`'s readers and `tests/ui/restart.mjs` compare.
 ///
 /// The `-dirty` marker matters as much as the sha: a binary built from an edited tree is the other
 /// thing that looks like a clean deploy and is not.
 fn git_revision() -> Option<String> {
     let out = Command::new("git")
-        .args(["describe", "--always", "--dirty"])
+        .args(["describe", "--always", "--dirty", "--exclude=*"])
         .output()
         .ok()?;
     if !out.status.success() {
