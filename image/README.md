@@ -109,12 +109,15 @@ lists and the `.deb` files on `skein-apt`, that replay downloads nothing it has 
 
 ## Reproducibility
 
-Four pins, all in `mkosi.conf` and `build.sh`:
+Five pins, all in `mkosi.conf` and `build.sh`:
 
 - `Snapshot=`: every package, in the image, the initrd and the tools tree, comes from
   snapshot.debian.org at that instant, `debian-security` included.
 - `SourceDateEpoch=`: every timestamp in every output, set to the snapshot's own time.
-- `Seed=`: every UUID systemd-repart derives (partition, file system, the ext4 hash seed).
+- `Seed=`: every UUID systemd-repart derives (the disk, the partition, the file system).
+- `Environment=SYSTEMD_REPART_MKFS_OPTIONS_EXT4=-Ehash_seed=…`: the ext4 directory hash seed,
+  which repart does not derive from `Seed=` and mke2fs otherwise draws at random. Without it two
+  builds differed in that superblock field and nowhere else.
 - mkosi's tag and commit, in `build.sh`.
 
 To move to newer packages, change `Snapshot=` and `SourceDateEpoch=` together (the epoch is the
