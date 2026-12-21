@@ -681,13 +681,13 @@ cited_by = ["docs/recovery-survey.md"]
 line = "\"\\n\\nThe size you asked for ({asked}) is not in that create line — it renders the size \\"
 cited_by = ["docs/recovery-survey.md"]
 
+["src/bin/skein.rs:2365"]
+line = "return Err(skein::runtime::runtime_refusal(runtime));"
+cited_by = ["docs/recovery-survey.md"]
+
 ["src/bin/skein.rs:2383"]
 line = "return Err(skein::runtime::runtime_refusal(&agent));"
 window = "if !skein::runtime::valid_runtime(&agent) {\u000breturn Err(skein::runtime::runtime_refusal(&agent));\u000b}"
-cited_by = ["docs/recovery-survey.md"]
-
-["src/bin/skein.rs:2365"]
-line = "return Err(skein::runtime::runtime_refusal(runtime));"
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/bin/skein.rs:2394"]
@@ -2211,15 +2211,15 @@ cited_by = ["docs/recovery-survey.md"]
 line = "try { d = await boxAsk(`/api/boxes/${encodeURIComponent(name)}/files?scope=box&path=${encodeURIComponent(dir)}`); }"
 cited_by = ["docs/recovery-survey.md"]
 
-["tests/common/mod.rs:1125"]
+["tests/common/mod.rs:1126"]
 line = "pub fn env_pins() -> EnvPins {"
 cited_by = ["docs/env-lock.toml"]
 
-["tests/common/mod.rs:1165"]
+["tests/common/mod.rs:1166"]
 line = "/// Set `name` to `value`, or remove it when there is no value."
 cited_by = ["docs/env-lock.toml"]
 
-["tests/common/mod.rs:1179"]
+["tests/common/mod.rs:1180"]
 line = "fn put(name: &std::ffi::OsStr, value: Option<&std::ffi::OsStr>) {"
 cited_by = ["docs/env-lock.toml"]
 
