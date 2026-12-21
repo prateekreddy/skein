@@ -13,3 +13,6 @@ enable mnt-host-.skein.mount
 enable skein-volumes.service
 enable skein-ready.service
 enable skein-reapply.service
+# Volumes grown after a resize, and the cockpit started (installed on the first boot).
+enable skein-grow.service
+enable skein-cockpit.service

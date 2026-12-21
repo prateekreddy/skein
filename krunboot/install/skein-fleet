@@ -1,0 +1,537 @@
+#!/bin/sh
+#
+# skein-fleet: the host side of skein. It installs, starts, stops, resizes, updates, rolls back and
+# uninstalls the fleet VM that skein runs in, and nothing else: skein itself runs inside the VM.
+#
+#   skein-fleet install [--release-url URL]   fetch a release, set the host up, create the fleet
+#   skein-fleet create                        write the service that runs the fleet, and start it
+#   skein-fleet start | stop | status
+#   skein-fleet resize [--cpus N] [--memory MIB] [--disk GIB]
+#   skein-fleet update [--release-url URL]    fetch a newer release and restart on it
+#   skein-fleet rollback                      go back to the release before the last update
+#   skein-fleet uninstall [--delete-data]     take everything away; the data only when asked
+#   skein-fleet run                           what the service runs: boot the VM in the foreground
+#   skein-fleet halt                          what the service runs to stop: power off, and wait
+#   skein-fleet sign FILE                     macOS: sign FILE ad hoc with the hypervisor entitlement
+#
+# Every command prints each command it runs, prefixed with `+`, before running it, so what it does
+# is what it prints, and a person can run the same lines by hand instead. Ordinary POSIX shell,
+# meant to be read; docs/decisions/the-host-runs-skein-fleet.md says why there is a host program.
+#
+# Where things go (Linux; macOS differs only where it says so):
+#
+#   ~/.local/share/skein-fleet/releases/V/   each release fetched: skein-krun, skein-vmmjail, the
+#                                            image (skein-fleet.{vmlinuz,initrd,raw,cmdline}), this
+#   ~/.local/share/skein-fleet/current       link to the release in use; `previous` to the one before
+#   ~/.local/share/skein-fleet/state/        the VM's data volumes, jail image and sockets
+#   ~/.local/share/skein-fleet/installed     what the install did as root, one line each
+#   ~/.config/skein-fleet/settings           the settings below, as the install wrote them
+#   ~/.local/bin/skein-fleet                 link to this file in `current`
+#   ~/.skein                                 skein's state, the VM's one share
+#   ~/.config/systemd/user/skein-fleet.service           Linux: a user service
+#   ~/Library/LaunchAgents/dev.skein.fleet.plist        macOS: a launch agent, started at login
+#   /usr/local/libexec/skein-vmmjail, /etc/apparmor.d/skein-vmmjail   Linux, as root: the VMM jail
+#   /usr/local/libexec/skein-passt, /etc/apparmor.d/skein-passt       Ubuntu, as root: see below
+
+set -eu
+
+# ## The settings
+#
+# Each is one line, read from the environment first, then from the settings file, then from here.
+# The install writes the values it used to the settings file, so changing one later is a change to
+# one line there (and a `skein-fleet stop; skein-fleet start`); changing it here changes what every
+# new install gets.
+settings_defaults() {
+    # vCPUs and memory of the VM. The memory is the VM's ceiling: what the guest frees goes back to
+    # the host (virtio-balloon free-page reporting).
+    : "${SKEIN_FLEET_CPUS:=2}"
+    : "${SKEIN_FLEET_MEMORY_MIB:=4096}"
+    # The size each data volume may grow to, in GiB. A volume is a sparse file, so it takes from the
+    # host only what has been written into it.
+    : "${SKEIN_FLEET_DISK_GIB:=64}"
+    # How the volumes are laid out. `volumes`: five disks, each a sparse file of its own under
+    # state/volumes (docs/decisions/the-vmm-is-booted-by-skein-krun.md, "Five disks, not five
+    # partitions"). It is the one layout skein-krun has.
+    : "${SKEIN_FLEET_DISK_LAYOUT:=volumes}"
+    # Ubuntu only (a kernel that refuses user namespaces to unconfined programs). `install`: install
+    # Ubuntu's passt package if it is missing, and run a copy of it at a root-owned path under
+    # skein's AppArmor profile (krunboot/apparmor/skein-passt says why). `system`: run the `passt`
+    # on the PATH as it is.
+    : "${SKEIN_FLEET_PASST:=install}"
+    # Where releases are fetched from, and what the VM builds skein from on its first boot.
+    : "${SKEIN_FLEET_RELEASE_URL:=https://github.com/prateekreddy/skein/releases/latest/download}"
+    : "${SKEIN_FLEET_SOURCE_URL:=https://github.com/prateekreddy/skein.git}"
+    : "${SKEIN_FLEET_SOURCE_REF:=}"
+}
+SETTINGS="SKEIN_FLEET_CPUS SKEIN_FLEET_MEMORY_MIB SKEIN_FLEET_DISK_GIB SKEIN_FLEET_DISK_LAYOUT
+SKEIN_FLEET_PASST SKEIN_FLEET_RELEASE_URL SKEIN_FLEET_SOURCE_URL SKEIN_FLEET_SOURCE_REF"
+
+data="${XDG_DATA_HOME:-$HOME/.local/share}/skein-fleet"
+config="${XDG_CONFIG_HOME:-$HOME/.config}/skein-fleet"
+settings="$config/settings"
+releases="$data/releases"
+current="$data/current"
+previous="$data/previous"
+state="$data/state"
+manifest="$data/installed"
+link="$HOME/.local/bin/skein-fleet"
+share="$HOME/.skein"
+libexec=/usr/local/libexec
+unit="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/skein-fleet.service"
+plist="$HOME/Library/LaunchAgents/dev.skein.fleet.plist"
+label=dev.skein.fleet
+
+say() { printf 'skein-fleet: %s\n' "$*" >&2; }
+die() { say "$*"; exit 1; }
+# Print a command, then run it.
+run() { printf '+ %s\n' "$*" >&2; "$@"; }
+
+os=$(uname -s)
+case $(uname -m) in
+    x86_64 | amd64) arch=x86_64 ;;
+    aarch64 | arm64) arch=aarch64 ;;
+    *) arch=$(uname -m) ;;
+esac
+
+load_settings() {
+    # The file is lines of `: "${NAME:=value}"`, so a value from the environment still wins.
+    if [ -f "$settings" ]; then . "$settings"; fi
+    settings_defaults
+    [ "$SKEIN_FLEET_DISK_LAYOUT" = volumes ] \
+        || die "SKEIN_FLEET_DISK_LAYOUT is $SKEIN_FLEET_DISK_LAYOUT; skein-krun has one layout, volumes"
+}
+
+write_settings() {
+    mkdirs userdir "$config"
+    {
+        echo "# skein-fleet's settings, one line each; \`skein-fleet\` at the top says what each is."
+        echo "# A value set in the environment wins over the one here."
+        for n in $SETTINGS; do
+            eval "v=\${$n}"
+            printf ': "${%s:=%s}"\n' "$n" "$v"
+        done
+    } > "$settings.new"
+    mv "$settings.new" "$settings"
+    say "settings written to $settings"
+}
+
+# Change one setting in the settings file.
+set_setting() {
+    sed "s|^: \"\${$1:=.*}\"\$|: \"\${$1:=$2}\"|" "$settings" > "$settings.new"
+    mv "$settings.new" "$settings"
+    eval "$1=\$2"
+    say "$1 is now $2 in $settings"
+}
+
+sha256_check() {
+    if command -v sha256sum >/dev/null 2>&1; then sha256sum -c "$@"; else shasum -a 256 -c "$@"; fi
+}
+
+# What the install made outside its own directories, one line each (`file PATH`, `dir PATH`,
+# `apparmor PROFILE`, `package NAME`, `userdir PATH`), so uninstall takes away exactly those and
+# nothing that was there before.
+record() {
+    touch "$manifest"
+    grep -qxF "$*" "$manifest" || printf '%s\n' "$*" >> "$manifest"
+}
+
+# mkdir -p, recording each directory it makes (as KIND: `userdir`, or `dir` with sudo), so a
+# directory the install made is taken away with it and one that was there is left.
+mkdirs() {
+    kind=$1 d=$2 made=''
+    while [ ! -d "$d" ]; do made="$d $made"; d=$(dirname "$d"); done
+    [ -n "$made" ] || return 0
+    for d in $made; do
+        if [ "$kind" = dir ]; then run sudo mkdir "$d"; else run mkdir "$d"; fi
+    done
+    [ -d "$data" ] || return 0
+    for d in $made; do record "$kind $d"; done
+}
+
+# ## The host: what a fleet needs from the machine
+
+check_host() {
+    case "$os-$arch" in
+        Linux-x86_64 | Linux-aarch64 | Darwin-aarch64) ;;
+        *) die "skein's fleet runs on Linux (x86_64, aarch64) and Apple silicon Macs; this is $os $arch" ;;
+    esac
+    if [ "$os" = Linux ] && { ! [ -r /dev/kvm ] || ! [ -w /dev/kvm ]; }; then
+        die "the fleet is a KVM virtual machine, and $(id -un) cannot open /dev/kvm. Add yourself to the
+kvm group, log in again, and run this again:
+
+    sudo usermod -aG kvm $(id -un)"
+    fi
+    if [ "$os" = Linux ]; then
+        command -v systemctl >/dev/null 2>&1 || die "the fleet runs as a systemd user service, and there is no systemctl"
+        systemctl --user show-environment >/dev/null 2>&1 \
+            || die "there is no systemd user manager for $(id -un) (systemctl --user answers nothing)"
+    fi
+}
+
+# Does this kernel refuse user namespaces to unconfined programs (Ubuntu 23.10 and later)? Then the
+# jail and passt each need an AppArmor profile that grants one.
+userns_restricted() {
+    [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null)" = 1 ]
+}
+apparmor() { [ -d /etc/apparmor.d ] && command -v apparmor_parser >/dev/null 2>&1; }
+
+# Root's part on Linux, for the release in $1: the jail at a root-owned path (its AppArmor profile
+# names the path, and no program the person runs can replace it), and on Ubuntu passt. Run again at
+# every update and rollback, because the jail's seccomp list belongs to its release's libkrun.
+host_setup() {
+    rel=$1
+    [ "$os" = Linux ] || return 0
+    say "installing the VMM jail as root"
+    mkdirs dir "$libexec"
+    run sudo install -m 0755 "$rel/skein-vmmjail" "$libexec/skein-vmmjail"
+    record "file $libexec/skein-vmmjail"
+    if apparmor; then
+        run sudo install -m 0644 "$rel/apparmor/skein-vmmjail" /etc/apparmor.d/skein-vmmjail
+        run sudo apparmor_parser -r /etc/apparmor.d/skein-vmmjail
+        record "apparmor /etc/apparmor.d/skein-vmmjail"
+    fi
+    if userns_restricted && [ "$SKEIN_FLEET_PASST" = install ]; then
+        if ! dpkg-query -W -f='${Status}' passt 2>/dev/null | grep -q 'install ok installed'; then
+            say "passt is the VM's network, and it is not installed"
+            run sudo apt-get install -y passt
+            record "package passt"
+        fi
+        # The binary itself, not /usr/bin/passt: on x86_64 that one starts passt.avx2 when the CPU
+        # has AVX2, and the copy must be the program that runs.
+        src=/usr/bin/passt
+        if [ -e /usr/bin/passt.avx2 ] && grep -qw avx2 /proc/cpuinfo; then src=/usr/bin/passt.avx2; fi
+        run sudo install -m 0755 "$(readlink -f "$src")" "$libexec/skein-passt"
+        record "file $libexec/skein-passt"
+        run sudo install -m 0644 "$rel/apparmor/skein-passt" /etc/apparmor.d/skein-passt
+        run sudo apparmor_parser -r /etc/apparmor.d/skein-passt
+        record "apparmor /etc/apparmor.d/skein-passt"
+        say "passt runs as $libexec/skein-passt, under /etc/apparmor.d/skein-passt"
+    else
+        command -v passt >/dev/null 2>&1 \
+            || die "passt is the VM's network, and there is none on the PATH; install it with your package manager"
+    fi
+}
+
+passt_path() {
+    if [ -x "$libexec/skein-passt" ] && userns_restricted && [ "$SKEIN_FLEET_PASST" = install ]; then
+        echo "$libexec/skein-passt"
+    else
+        command -v passt
+    fi
+}
+
+# macOS: a binary curl fetched carries no quarantine attribute, so Gatekeeper never checks it, and
+# Hypervisor.framework needs only the one entitlement. Signed ad hoc: no Apple account.
+sign() {
+    run codesign -s - -f --entitlements "$(dirname "$1")/entitlements.plist" "$1"
+}
+
+# ## Releases
+
+# Fetch the release at $1 for this machine, check it against the release's SHA256SUMS, and unpack
+# it under releases/. Prints the release's directory.
+fetch() {
+    base=$1
+    name="skein-fleet-$(echo "$os" | tr '[:upper:]' '[:lower:]')-$arch.tar.gz"
+    tmp=$(mktemp -d)
+    run curl -fsSL -o "$tmp/SHA256SUMS" "$base/SHA256SUMS"
+    run curl -fSL --progress-bar -o "$tmp/$name" "$base/$name"
+    grep "  $name\$" "$tmp/SHA256SUMS" > "$tmp/want" || die "$base/SHA256SUMS has no line for $name"
+    (cd "$tmp" && run sha256_check want) >&2 || die "$name does not match its checksum in $base/SHA256SUMS"
+    mkdirs userdir "$releases"
+    run mkdir "$tmp/x"
+    run tar -xzf "$tmp/$name" -C "$tmp/x"
+    v=$(cat "$tmp/x/VERSION")
+    case $v in '' | */* | .*) die "the release names itself '$v'" ;; esac
+    if [ -d "$releases/$v" ]; then
+        say "release $v is already here"
+    else
+        if [ "$os" = Darwin ]; then sign "$tmp/x/skein-krun" >&2; fi
+        run mv "$tmp/x" "$releases/$v"
+    fi
+    rm -rf "$tmp"
+    echo "$releases/$v"
+}
+
+# Point `current` at $1, and the command's link at the skein-fleet in it.
+use_release() {
+    run ln -sfn "$1" "$current"
+    mkdirs userdir "$(dirname "$link")"
+    run ln -sfn "$current/skein-fleet" "$link"
+}
+
+# ## The service
+
+write_service() {
+    if [ "$os" = Linux ]; then
+        # The wants directory too: `enable` makes it, and `disable` leaves it behind empty.
+        mkdirs userdir "$(dirname "$unit")/default.target.wants"
+        cat > "$unit" <<EOF
+# skein's fleet VM, written by \`skein-fleet create\`. Started with the person's user manager (at
+# login; at boot too after \`loginctl enable-linger\`).
+[Unit]
+Description=skein's fleet VM
+
+[Service]
+ExecStart=$link run
+ExecStop=$link halt
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=90
+
+[Install]
+WantedBy=default.target
+EOF
+        say "wrote $unit"
+        run systemctl --user daemon-reload
+        run systemctl --user enable skein-fleet.service
+    else
+        mkdirs userdir "$(dirname "$plist")"
+        mkdirs userdir "$HOME/Library/Logs"
+        cat > "$plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- skein's fleet VM, written by skein-fleet create. Started at login; started again if it fails. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>$label</string>
+  <key>ProgramArguments</key><array><string>$link</string><string>run</string></array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+  <key>StandardOutPath</key><string>$HOME/Library/Logs/skein-fleet.log</string>
+  <key>StandardErrorPath</key><string>$HOME/Library/Logs/skein-fleet.log</string>
+</dict>
+</plist>
+EOF
+        say "wrote $plist"
+    fi
+}
+
+cmd_create() {
+    load_settings
+    [ -e "$current" ] || die "no release is installed; run skein-fleet install"
+    if [ ! -d "$share" ]; then
+        run mkdir -p "$share"
+        touch "$data/made-share"
+    fi
+    mkdirs userdir "$state"
+    write_service
+    cmd_start
+}
+
+cmd_start() {
+    if [ "$os" = Linux ]; then
+        run systemctl --user start skein-fleet.service
+    else
+        run launchctl bootstrap "gui/$(id -u)" "$plist" 2>/dev/null \
+            || run launchctl kickstart "gui/$(id -u)/$label"
+    fi
+}
+
+cmd_stop() {
+    if [ "$os" = Linux ]; then
+        run systemctl --user stop skein-fleet.service
+    else
+        cmd_halt || true
+        run launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
+    fi
+}
+
+cmd_status() {
+    if [ "$os" = Linux ]; then
+        run systemctl --user --no-pager status skein-fleet.service || true
+    else
+        run launchctl print "gui/$(id -u)/$label" || true
+    fi
+    run "$current/skein-krun" status --sockets "$state/sockets"
+}
+
+# What the service runs: the VM, in the foreground, with the settings.
+cmd_run() {
+    load_settings
+    if [ "$os" = Linux ]; then
+        set -- --jail "$libexec/skein-vmmjail" --passt "$(passt_path)"
+    else
+        set -- --jail "$current/skein-vmmjail" --gvproxy "$current/gvproxy"
+    fi
+    cmdline="skein.source=$SKEIN_FLEET_SOURCE_URL${SKEIN_FLEET_SOURCE_REF:+ skein.ref=$SKEIN_FLEET_SOURCE_REF}"
+    printf '+ exec %s\n' "$current/skein-krun up ..." >&2
+    exec "$current/skein-krun" up --release "$current" --state "$state" --share "$share" \
+        --cpus "$SKEIN_FLEET_CPUS" --memory "$SKEIN_FLEET_MEMORY_MIB" \
+        --volume-size "$SKEIN_FLEET_DISK_GIB" --cmdline-append "$cmdline" "$@"
+}
+
+# What the service runs to stop the VM: ask the guest to power off, and wait until the VM has gone,
+# so a start after it never finds the volumes still in use.
+cmd_halt() {
+    "$current/skein-krun" status --sockets "$state/sockets" >/dev/null 2>&1 || return 0
+    run "$current/skein-krun" stop --sockets "$state/sockets"
+    n=0
+    while "$current/skein-krun" status --sockets "$state/sockets" >/dev/null 2>&1; do
+        n=$((n + 1))
+        if [ "$n" -ge 60 ]; then
+            say "the VM has not powered off in 60 s; ending it"
+            run "$current/skein-krun" stop --force --sockets "$state/sockets" || true
+            return 0
+        fi
+        sleep 1
+    done
+}
+
+# ## The actions
+
+cmd_install() {
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --release-url) SKEIN_FLEET_RELEASE_URL=$2; shift 2 ;;
+            *) die "unknown argument $1" ;;
+        esac
+    done
+    check_host
+    load_settings
+    mkdirs userdir "$data"
+    rel=$(fetch "$SKEIN_FLEET_RELEASE_URL")
+    host_setup "$rel"
+    [ -f "$settings" ] || write_settings
+    use_release "$rel"
+    cmd_create
+    case ":$PATH:" in
+        *":$(dirname "$link"):"*) ;;
+        *) say "$(dirname "$link") is not on your PATH; run $link, or add it" ;;
+    esac
+    say "installed. The VM builds skein on its first boot, which takes minutes; the cockpit is then at"
+    say "http://127.0.0.1:7878. \`skein-fleet status\` says how the VM is."
+}
+
+cmd_resize() {
+    load_settings
+    cpus=$SKEIN_FLEET_CPUS mem=$SKEIN_FLEET_MEMORY_MIB disk=$SKEIN_FLEET_DISK_GIB
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --cpus) cpus=$2; shift 2 ;;
+            --memory) mem=$2; shift 2 ;;
+            --disk) disk=$2; shift 2 ;;
+            *) die "unknown argument $1" ;;
+        esac
+    done
+    if [ "$disk" -lt "$SKEIN_FLEET_DISK_GIB" ]; then
+        die "a volume only grows: it is $SKEIN_FLEET_DISK_GIB GiB, and shrinking it could cut off what is written"
+    fi
+    cmd_stop
+    set_setting SKEIN_FLEET_CPUS "$cpus"
+    set_setting SKEIN_FLEET_MEMORY_MIB "$mem"
+    set_setting SKEIN_FLEET_DISK_GIB "$disk"
+    # A larger file is a larger disk; the guest grows the file system to it at boot
+    # (image: skein-grow.service).
+    for f in "$state"/volumes/*.img; do
+        [ -f "$f" ] || continue
+        run dd if=/dev/null of="$f" bs=1 count=0 seek="$((disk * 1073741824))" 2>/dev/null
+    done
+    cmd_start
+}
+
+cmd_update() {
+    load_settings
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --release-url) SKEIN_FLEET_RELEASE_URL=$2; shift 2 ;;
+            *) die "unknown argument $1" ;;
+        esac
+    done
+    old=$(readlink "$current")
+    rel=$(fetch "$SKEIN_FLEET_RELEASE_URL")
+    if [ "$rel" = "$old" ]; then say "already on $(basename "$rel")"; return 0; fi
+    cmd_stop
+    host_setup "$rel"
+    run ln -sfn "$old" "$previous"
+    use_release "$rel"
+    cmd_start
+    say "updated from $(basename "$old") to $(basename "$rel"); skein-fleet rollback goes back"
+}
+
+cmd_rollback() {
+    load_settings
+    [ -L "$previous" ] || die "there is no release before this one to go back to"
+    old=$(readlink "$current")
+    back=$(readlink "$previous")
+    cmd_stop
+    host_setup "$back"
+    run ln -sfn "$old" "$previous"
+    use_release "$back"
+    cmd_start
+    say "rolled back from $(basename "$old") to $(basename "$back")"
+}
+
+cmd_uninstall() {
+    delete_data=''
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --delete-data) delete_data=yes; shift ;;
+            *) die "unknown argument $1" ;;
+        esac
+    done
+    load_settings
+    if [ "$os" = Linux ]; then
+        if [ -f "$unit" ]; then
+            run systemctl --user disable --now skein-fleet.service || true
+            run rm -f "$unit"
+            run systemctl --user daemon-reload
+            run systemctl --user reset-failed skein-fleet.service 2>/dev/null || true
+        fi
+    else
+        cmd_halt || true
+        run launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
+        run rm -f "$plist"
+    fi
+    # What the install made, last first: root's part now, the directories once they are empty.
+    made=''
+    if [ -f "$manifest" ]; then made=$(sed -n '1!G;h;$p' "$manifest"); fi
+    printf '%s\n' "$made" | while read -r kind path; do
+        case $kind in
+            apparmor)
+                run sudo apparmor_parser -R "$path" </dev/null 2>/dev/null || true
+                run sudo rm -f "$path" </dev/null ;;
+            file) run sudo rm -f "$path" </dev/null ;;
+            package) run sudo apt-get purge -y -qq "$path" </dev/null ;;
+        esac
+    done
+    run rm -f "$link" "$manifest" "$HOME/Library/Logs/skein-fleet.log"
+    run rm -rf "$releases" "$current" "$previous"
+    if [ -n "$delete_data" ]; then
+        run rm -rf "$state" "$config"
+        if [ -f "$data/made-share" ]; then
+            run rm -rf "$share"
+        else
+            say "left $share: it was here before skein-fleet was installed"
+        fi
+        run rm -f "$data/made-share"
+    else
+        say "kept the fleet's data: $state (its volumes), $share and $config."
+        say "\`skein-fleet uninstall --delete-data\` deletes them too, with every box's work."
+    fi
+    # A directory that still holds something (the data, when it is kept) stays.
+    printf '%s\n' "$made" | while read -r kind path; do
+        case $kind in
+            dir) run sudo rmdir "$path" </dev/null 2>/dev/null || true ;;
+            userdir) run rmdir "$path" 2>/dev/null || true ;;
+        esac
+    done
+}
+
+cmd=${1:-}
+[ $# -eq 0 ] || shift
+case $cmd in
+    install) cmd_install "$@" ;;
+    create) cmd_create ;;
+    start) cmd_start ;;
+    stop) cmd_stop ;;
+    status) cmd_status ;;
+    resize) cmd_resize "$@" ;;
+    update) cmd_update "$@" ;;
+    rollback) cmd_rollback ;;
+    uninstall) cmd_uninstall "$@" ;;
+    run) cmd_run ;;
+    halt) cmd_halt ;;
+    sign) sign "$1" ;;
+    *) sed -n '3,15p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
+esac

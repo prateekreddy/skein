@@ -1,0 +1,156 @@
+name: install
+
+# **The host side of skein installs with one readable curl line, and uninstalls to nothing
+# (SKEIN-2000).** `krunboot/install/` is that side: install.sh fetches `skein-fleet`, which fetches
+# a release (skein-krun, the jail, the image), does root's part, and runs the fleet as a user
+# service; docs/decisions/the-host-runs-skein-fleet.md says why.
+#
+# Two jobs:
+#   linux   ubuntu-24.04, x86_64 with /dev/kvm: builds a release from this commit and serves it on
+#           127.0.0.1, then on that one fresh runner
+#           1. snapshots what an install could touch (krunboot/ci/leftovers.py);
+#           2. runs the curl line, and waits for the cockpit to answer on 127.0.0.1:7878 — the VM's
+#              first boot builds skein from this commit's branch with bootstrap.sh, as any install's
+#              does from its source;
+#           3. resizes the fleet (a stop, a larger disk, a start) and waits for the cockpit again;
+#           4. uninstalls with --delete-data, snapshots again, and fails on any difference: files,
+#              links, unit files, units, AppArmor profiles or packages.
+#   macos   macos-15: skein-krun builds, and `skein-fleet sign` signs it ad hoc with only the
+#           hypervisor entitlement. Not run: hosted macOS runners have no nested virtualisation.
+#
+# Not a gate of `tools/gates.sh`: it needs root and a hypervisor. Runs on `try/install-*` pushes, so
+# a sabotage of the uninstall can be proved there; never for a pull request from a fork.
+on:
+  push:
+    branches: ["**"]
+    paths: ["krunboot/**", "vmmjail/**", "image/**", "bootstrap.sh", ".github/workflows/install.yml"]
+  pull_request:
+    paths: ["krunboot/**", "vmmjail/**", "image/**", "bootstrap.sh", ".github/workflows/install.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: install-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RUST_TOOLCHAIN: "1.98.0"
+
+jobs:
+  linux:
+    if: >-
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+      && (!startsWith(github.ref_name, 'try/') || startsWith(github.ref_name, 'try/install-'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      RELEASE_URL: http://127.0.0.1:8765
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      # Not passt: the install puts it there, and the uninstall must take it away.
+      - run: |
+          sudo apt-get update -qq || true
+          sudo apt-get install -y -qq debian-archive-keyring shellcheck >/dev/null
+          ! dpkg -s passt >/dev/null 2>&1
+      - name: the scripts pass shellcheck
+        run: |
+          shellcheck krunboot/install/install.sh krunboot/install/release.sh krunboot/install/skein-fleet \
+            image/mkosi.extra/usr/lib/skein/skein-cockpit image/mkosi.extra/usr/lib/skein/skein-grow
+      - name: build the image
+        run: |
+          image/build.sh "$RUNNER_TEMP/image"
+          sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/image"
+      - name: build the jail and skein-krun
+        run: |
+          RUSTFLAGS='-C target-feature=+crt-static' cargo build --locked --release -p skein-vmmjail --bin skein-vmmjail
+          (cd krunboot && cargo build --locked --release --target x86_64-unknown-linux-gnu)
+      - name: a release, served on 127.0.0.1
+        run: |
+          krunboot/install/release.sh "$RUNNER_TEMP/release" "$RELEASE_URL" "${GITHUB_SHA::12}" \
+            "$RUNNER_TEMP/image" krunboot/target/x86_64-unknown-linux-gnu/release/skein-krun \
+            target/release/skein-vmmjail
+          rm -rf "$RUNNER_TEMP/image"
+          nohup python3 -m http.server 8765 --bind 127.0.0.1 --directory "$RUNNER_TEMP/release" \
+            > "$RUNNER_TEMP/http.log" 2>&1 &
+          for _ in $(seq 50); do curl -fsS -o /dev/null "$RELEASE_URL/SHA256SUMS" && break; sleep 0.2; done
+      # Room for the release, the VM's volumes and the build inside it: the runner's preinstalled
+      # SDKs go, before the snapshot, so they are not part of what is compared.
+      - run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h / "$HOME"
+      # What a person's machine has before they install: a user manager, and /dev/kvm they can open.
+      - name: the machine, as a person's is
+        run: |
+          sudo loginctl enable-linger "$(id -un)"
+          uid=$(id -u)
+          for _ in $(seq 50); do test -S "/run/user/$uid/bus" && break; sleep 0.2; done
+          echo "XDG_RUNTIME_DIR=/run/user/$uid" >> "$GITHUB_ENV"
+          echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus" >> "$GITHUB_ENV"
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: snapshot before the install
+        run: python3 krunboot/ci/leftovers.py snapshot "$RUNNER_TEMP/before.json"
+      - name: the curl line
+        run: curl -fsSL "$RELEASE_URL/install.sh" | SKEIN_FLEET_SOURCE_REF="$GITHUB_REF_NAME" sh
+      - name: the cockpit answers on 127.0.0.1:7878
+        run: krunboot/ci/cockpit-answers.sh 3600
+      - name: resize, and the cockpit answers again
+        run: |
+          ~/.local/bin/skein-fleet resize --disk 65
+          krunboot/ci/cockpit-answers.sh 600
+          journalctl --user -u skein-fleet --no-pager | grep -E 'skein-grow: grew skein-boxes to 65 GiB'
+      - name: uninstall
+        if: ${{ !cancelled() }}
+        run: ~/.local/bin/skein-fleet uninstall --delete-data
+      - name: nothing is left
+        if: ${{ !cancelled() }}
+        run: |
+          python3 krunboot/ci/leftovers.py snapshot "$RUNNER_TEMP/after.json"
+          python3 krunboot/ci/leftovers.py compare "$RUNNER_TEMP/before.json" "$RUNNER_TEMP/after.json"
+      - if: failure()
+        run: |
+          journalctl --user -u skein-fleet --no-pager | tail -n 300 || true
+          sudo journalctl -b -k --no-pager | grep DENIED | tail -n 40 || true
+      - if: ${{ !cancelled() }}
+        run: journalctl --user -u skein-fleet --no-pager > "$RUNNER_TEMP/skein-fleet.log" 2>&1 || true
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: install-logs
+          path: |
+            ${{ runner.temp }}/skein-fleet.log
+            ${{ runner.temp }}/http.log
+          if-no-files-found: ignore
+
+  macos:
+    if: >-
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+      && (!startsWith(github.ref_name, 'try/') || startsWith(github.ref_name, 'try/install-'))
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - run: sh -n krunboot/install/skein-fleet && sh -n krunboot/install/install.sh
+      - working-directory: krunboot
+        run: cargo build --locked --release
+      # Signed as `skein-fleet install` signs a release: by skein-fleet itself, with the
+      # entitlement that sits beside the binary in the release.
+      - run: |
+          d=$RUNNER_TEMP/rel
+          mkdir -p "$d"
+          cp krunboot/target/release/skein-krun krunboot/macos/entitlements.plist "$d/"
+          sh krunboot/install/skein-fleet sign "$d/skein-krun"
+          codesign --verify --verbose "$d/skein-krun"
+          codesign -d --entitlements - --xml "$d/skein-krun" > "$RUNNER_TEMP/ent"
+          cat "$RUNNER_TEMP/ent"; echo
+          grep -q '<key>com.apple.security.hypervisor</key>' "$RUNNER_TEMP/ent"
+          test "$(grep -o '<key>' "$RUNNER_TEMP/ent" | wc -l)" -eq 1
