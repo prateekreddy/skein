@@ -145,8 +145,40 @@ await page.route(`**/api/boxes/${BOX}/transcript?*`, route => {
     ],
   }));
 });
-let rules = { rules: ["never push to main", "run the gates before every push"], path: "/home/agent/.local/state/skein/standing-rules.md", note: "" };
-await page.route(`**/api/boxes/${BOX}/rules`, route => { seen(route); route.fulfill(json(rules)); });
+const ruleOf = (id, text, scope = "box", setBy = "box", state = "active") => ({ id, text, scope, setBy, setAt: "2026-12-01T10:00:00Z", state, history: [] });
+let rules = {
+  rules: ["never push to main", "run the gates before every push"],
+  entries: [ruleOf("o-1", "never push to main", "box", "owner"), ruleOf("a-1", "run the gates before every push")],
+  proposals: [], path: "/home/agent/.local/state/skein/rules.jsonl", boxRead: true, note: "",
+};
+// The owner's changes (`box_rules::Change`), each body as sent. The answer is the rules after it,
+// made here by a small stand-in for `box_rules::plan` and `fold`, or `ruleRefuse` as a 409.
+const ruleSent = [];
+let ruleRefuse = "";
+const ruleApply = c => {
+  const e = rules.entries;
+  const at = new Date().toISOString();
+  const rule = (id, text, scope, setBy) => ({ id, text, scope, setBy, setAt: at, state: "active", history: [] });
+  if (c.action === "add") e.push(rule(`o-n${e.length}`, c.text, c.scope, "owner"));
+  if (c.action === "edit") Object.assign(e.find(r => r.id === c.id), { text: c.text, setBy: "owner" });
+  if (c.action === "retract") Object.assign(e.find(r => r.id === c.id), { state: "retracted", history: [{ op: "retract", by: "owner", text: "", at }] });
+  if (c.action === "merge") {
+    const id = `o-m${e.length}`;
+    for (const r of e) if (c.ids.includes(r.id)) Object.assign(r, { state: "replaced", replacedBy: id, history: [{ op: "merge", by: "owner", text: "", at }] });
+    e.push(rule(id, c.text, "box", "owner"));
+  }
+  if (c.action === "accept" || c.action === "decline") rules.proposals.find(p => p.id === c.id).state = c.action === "accept" ? "accepted" : "declined";
+  rules.rules = e.filter(r => r.state === "active").map(r => r.text);
+};
+await page.route(`**/api/boxes/${BOX}/rules`, route => {
+  seen(route);
+  if (route.request().method() !== "POST") { route.fulfill(json(rules)); return; }
+  const c = route.request().postDataJSON();
+  ruleSent.push(c);
+  if (ruleRefuse) { route.fulfill({ status: 409, contentType: "text/plain", body: ruleRefuse }); return; }
+  ruleApply(c);
+  route.fulfill(json(rules));
+});
 let settings = {
   name: BOX, repo: "alpha", connection: "", has_tracking_override: false, own_git_name: "", own_git_email: "",
   privileged: false, exposure: "covered",
@@ -289,8 +321,8 @@ await check("Rules lists the box's standing rules, with their count on the tab",
   await tab("rules").click();
   if (!(await until(async () => (await page.locator("#ruleslist .rule").count()) === 2))) throw new Error(`the pane says ${await text("#bp-rules")}`);
   if (!(await text("#ruleslist")).includes("never push to main")) throw new Error(await text("#ruleslist"));
-  if (!(await text("#bp-rules")).includes("standing-rules.md")) throw new Error("the pane does not say where the rules are read from");
-  rules = { rules: [], path: rules.path, note: "No standing rules are recorded for this box." };
+  if (!(await text("#bp-rules")).includes("rules.jsonl")) throw new Error("the pane does not say where the box keeps its rules");
+  rules = { rules: [], entries: [], proposals: [], path: rules.path, boxRead: true, note: "No standing rules are recorded for this box." };
   await tab("agent").click();
   await tab("rules").click();
   if (!(await until(async () => (await page.locator("#rulesnote").count()) && (await text("#rulesnote")).includes("No standing rules")))) throw new Error(`the pane says ${await text("#bp-rules")}`);
@@ -314,6 +346,97 @@ await check("a long list of rules scrolls to its last rule, at desktop and lapto
   } finally {
     await page.setViewportSize({ width: 1440, height: 900 });
   }
+});
+
+// SKEIN-1995: the owner's hand on the rules. What would make each step fail: who set a rule not
+// drawn; the history shown before it is asked for; an edit, retract, merge, add or answer sending
+// another body than its own; a retract sent without its confirmation, or sent by Keep; a merge
+// allowed of one rule or of two scopes; a refusal dropping what was typed; no filter on a long list.
+const ruleRows = () => page.locator("#ruleslist .rule").count();
+const lastSent = () => JSON.stringify(ruleSent.at(-1));
+await check("the owner edits, retracts, merges and adds rules, and answers the box's asks, from the Rules tab", async () => {
+  const rule = ruleOf;
+  rules = {
+    entries: [rule("o-1", "never push to main", "box", "owner"), rule("a-2", "run the gates", "box", "box"),
+      rule("o-3", "one PR per lane", "repo", "owner"), rule("a-4", "an old rule", "box", "box", "retracted")],
+    proposals: [{ id: "p-1", change: "edit", ids: ["o-1"], text: "never push to main or release", scope: "box", reason: "releases too", at: "t", state: "waiting" }],
+    path: "/home/agent/.local/state/skein/rules.jsonl", boxRead: true, note: "",
+  };
+  ruleApply({});
+  await tab("agent").click();
+  await tab("rules").click();
+  if (!(await until(async () => (await ruleRows()) === 3))) throw new Error(`the pane says ${await text("#bp-rules")}`);
+  const who = await page.locator("#ruleslist .rlwho").allInnerTexts();
+  if (JSON.stringify(who) !== JSON.stringify(["you", "the box", "repo-wide"])) throw new Error(`who set them: ${JSON.stringify(who)}`);
+  const ask = await text("#ruleasks");
+  if (!ask.includes("never push to main or release") || !ask.includes("releases too")) throw new Error(`the ask reads ${ask}`);
+  if (await page.locator("#rulespast").count()) throw new Error("the history is shown before it is asked for");
+  await page.locator("#rulepast").click();
+  if (!(await text("#rulespast")).includes("an old rule")) throw new Error(`the history says ${await text("#rulespast")}`);
+
+  await page.locator('[data-edit="a-2"]').click();
+  if ((await page.locator("#ruledraft").inputValue()) !== "run the gates") throw new Error("the edit does not start from the rule's text");
+  await page.locator("#ruledraft").fill("run the gates  before a push");
+  await page.locator("#rulego").click();
+  if (!(await until(() => ruleSent.length === 1))) throw new Error("the edit sent nothing");
+  if (lastSent() !== JSON.stringify({ action: "edit", id: "a-2", text: "run the gates before a push" })) throw new Error(`the edit sent ${lastSent()}`);
+  if (!(await until(async () => (await text("#ruleslist")).includes("run the gates before a push")))) throw new Error(`the list says ${await text("#ruleslist")}`);
+  if (!(await text("#rulessaid")).startsWith("Saved.")) throw new Error(`it says ${await text("#rulessaid")}`);
+
+  await page.locator('[data-retract="o-1"]').click();
+  const sure = await text('#ruleslist [role="alertdialog"]');
+  if (!sure.includes("Retract “never push to main”?")) throw new Error(`the confirmation says ${sure}`);
+  await page.locator("#rulekeep").click();
+  if (ruleSent.length !== 1 || (await ruleRows()) !== 3) throw new Error("Keep it retracted the rule");
+  await page.locator('[data-retract="o-1"]').click();
+  await page.locator("#rulegone").click();
+  if (!(await until(async () => (await ruleRows()) === 2))) throw new Error(`after the retract the list says ${await text("#ruleslist")}`);
+  if (lastSent() !== JSON.stringify({ action: "retract", id: "o-1" })) throw new Error(`the retract sent ${lastSent()}`);
+
+  await page.locator('[data-accept="p-1"]').click();
+  if (!(await until(async () => !(await page.locator("#ruleasks").count())))) throw new Error("the accepted ask is still drawn");
+  if (lastSent() !== JSON.stringify({ action: "accept", id: "p-1" })) throw new Error(`the answer sent ${lastSent()}`);
+
+  await page.locator("#ruleadd").click();
+  if (!(await page.locator("#rulego").isDisabled())) throw new Error("an empty rule can be added");
+  await page.locator("#ruledraft").fill("ask before deleting a branch");
+  await page.locator("#ruledraft").press("Control+Enter");
+  if (!(await until(async () => (await ruleRows()) === 3))) throw new Error(`after the add the list says ${await text("#ruleslist")}`);
+  if (lastSent() !== JSON.stringify({ action: "add", text: "ask before deleting a branch", scope: "box" })) throw new Error(`the add sent ${lastSent()}`);
+
+  await page.locator("#rulemerge").click();
+  await page.locator('[data-pick="a-2"]').check();
+  if (!(await page.locator("#rulego").isDisabled())) throw new Error("one rule can be merged");
+  if (!(await text("#ruleproblem")).includes("two rules or more")) throw new Error(`it says ${await text("#ruleproblem")}`);
+  await page.locator('[data-pick="o-3"]').check();
+  if (!(await page.locator("#rulego").isDisabled())) throw new Error("a repo-wide rule can be merged with a box's");
+  await page.locator('[data-pick="o-3"]').uncheck();
+  const added = rules.entries.find(r => r.text === "ask before deleting a branch").id;
+  await page.locator(`[data-pick="${added}"]`).check();
+  if ((await page.locator("#ruledraft").inputValue()) !== "run the gates before a push ask before deleting a branch") throw new Error(`the merge starts from ${await page.locator("#ruledraft").inputValue()}`);
+  await page.locator("#ruledraft").fill("gates before a push, and ask before deleting a branch");
+  await page.locator("#rulego").click();
+  if (!(await until(async () => (await ruleRows()) === 2))) throw new Error(`after the merge the list says ${await text("#ruleslist")}`);
+  if (lastSent() !== JSON.stringify({ action: "merge", ids: ["a-2", added], text: "gates before a push, and ask before deleting a branch" })) throw new Error(`the merge sent ${lastSent()}`);
+
+  ruleRefuse = "no active rule o-3";
+  await page.locator('[data-edit="o-3"]').click();
+  await page.locator("#ruledraft").fill("one PR per lane, always");
+  await page.locator("#rulego").click();
+  if (!(await until(async () => (await text("#rulessaid")).includes("Not changed: no active rule o-3")))) throw new Error(`it says ${await text("#rulessaid")}`);
+  if ((await page.locator("#ruledraft").inputValue()) !== "one PR per lane, always") throw new Error("the refusal dropped what was typed");
+  ruleRefuse = "";
+  await page.keyboard.press("Escape");
+  if (await page.locator("#ruledraft").count()) throw new Error("Escape left the edit open");
+
+  rules = { entries: Array.from({ length: 14 }, (_, i) => rule(`a-${i}`, `rule number ${i}`, "box", "box")), proposals: [], path: rules.path, boxRead: true, note: "" };
+  ruleApply({});
+  await tab("agent").click();
+  await tab("rules").click();
+  if (!(await until(async () => (await ruleRows()) === 14))) throw new Error(`the long list says ${await text("#bp-rules")}`);
+  await page.locator("#rulefilter").fill("number 12");
+  if (!(await until(async () => (await ruleRows()) === 1))) throw new Error(`the filter left ${await ruleRows()} rows`);
+  if ((await page.locator("#ruleslist .rn").innerText()) !== "13") throw new Error("a filtered rule lost its number");
 });
 
 console.log("\nRestart");

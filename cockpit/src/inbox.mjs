@@ -197,6 +197,16 @@ export function inboxRule(item) {
   };
 }
 
+// What accepting and declining a rule ask does, under each answer: the Inbox's and the box's Rules
+// tab's (src/web/next/box-rules.js) words for the same two answers.
+export function inboxRuleNotes(r) {
+  const accept = !r ? "" : r.repoWide ? "Every box of its repo keeps the rule from now on"
+    : r.change === "retract" ? "The rule is retracted, and no longer kept"
+    : r.change === "add" ? "The box keeps the rule from now on"
+    : "The rule reads as the box asked, from now on";
+  return { accept, decline: "The rules stay as they are" };
+}
+
 // A clause made a sentence: trimmed, and closed with a full stop when it does not end in one. Its
 // first letter is left alone, because a check's diagnosis can start with a box's name or a command,
 // and capitalising either would misname it.
@@ -302,14 +312,10 @@ export function inboxAnswers(item, record) {
     // The ask's id is all either answer sends: an ask is one record in the box's log that nothing
     // rewrites, so the id names exactly what the panel showed.
     const send = action => answer({ action });
-    const r = inboxRule(item);
-    const does = r.repoWide ? "Every box of its repo keeps the rule from now on"
-      : r.change === "retract" ? "The rule is retracted, and no longer kept"
-      : r.change === "add" ? "The box keeps the rule from now on"
-      : "The rule reads as the box asked, from now on";
+    const notes = inboxRuleNotes(inboxRule(item));
     return { ...none, choices: [
-      { label: "Accept", note: does, send: send("accept") },
-      { label: "Decline", note: "The rules stay as they are", send: send("decline") },
+      { label: "Accept", note: notes.accept, send: send("accept") },
+      { label: "Decline", note: notes.decline, send: send("decline") },
     ] };
   }
   if (item.source === "disk") {
