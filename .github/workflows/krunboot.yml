@@ -160,6 +160,21 @@ jobs:
           try udpnone passt --udp-ports none
           try tcp passt --tcp-ports 127.0.0.1/7979
           try all passt --one-off --no-map-gw --udp-ports none --tcp-ports 127.0.0.1/7979
+          # The same binary, and passt built from upstream, each at a root-owned path under a
+          # profile shaped like the jail's (userns, nothing else) in place of Ubuntu's for passt:
+          # whether that profile is what keeps it from answering.
+          git clone -q --depth 1 https://passt.top/passt "$RUNNER_TEMP/passt-src"
+          git -C "$RUNNER_TEMP/passt-src" log -1 --format='upstream passt %h %cd'
+          make -s -C "$RUNNER_TEMP/passt-src" passt
+          sudo install -D -m 0755 "$(readlink -f /usr/bin/passt.avx2)" /usr/local/libexec/skein-ci-passt-distro
+          sudo install -D -m 0755 "$RUNNER_TEMP/passt-src/passt" /usr/local/libexec/skein-ci-passt-upstream
+          printf '%s\n' 'abi <abi/4.0>,' 'include <tunables/global>' \
+            'profile skein-ci-passt /usr/local/libexec/skein-ci-passt-* flags=(unconfined) {' '  userns,' '}' \
+            | sudo tee /etc/apparmor.d/skein-ci-passt >/dev/null
+          sudo apparmor_parser -r /etc/apparmor.d/skein-ci-passt
+          try distro-own-profile /usr/local/libexec/skein-ci-passt-distro --one-off --no-map-gw --udp-ports none --tcp-ports 127.0.0.1/7979
+          try upstream-own-profile /usr/local/libexec/skein-ci-passt-upstream --one-off --no-map-gw --udp-ports none --tcp-ports 127.0.0.1/7979
+          tail -n 3 "$RUNNER_TEMP/p-distro-own-profile.log" "$RUNNER_TEMP/p-upstream-own-profile.log"
           sudo journalctl -b -k --no-pager | grep DENIED | tail -n 15 || true
       # The seccomp list, derived again from what skein-krun's libkrun calls with a network,
       # disks and vsock: a quick run of the same test under `--seccomp log`, traced. Before the
@@ -170,6 +185,7 @@ jobs:
             --krun "$PWD/krunboot/target/x86_64-unknown-linux-gnu/release/skein-krun" --release "$RUNNER_TEMP/image" \
             --escape "$PWD/target/x86_64-unknown-linux-musl/release/vmmjail-escape" \
             --work "$RUNNER_TEMP/derive" || echo "(the quick run failed; the list is judged anyway)"
+          for b in 1 2; do echo "boot $b opened:"; grep -ahE 'open(at)?\(.*"/disks/' "$RUNNER_TEMP/trace.$b" | cut -c1-160 | sort -u | head -n 12; done
           python3 vmmjail/ci/derive-seccomp.py "$RUNNER_TEMP/trace.1" "$RUNNER_TEMP/trace.2" "$SKEIN_VMMJAIL_BIN"
       - name: boot, and test inside the guest
         if: ${{ !cancelled() }}

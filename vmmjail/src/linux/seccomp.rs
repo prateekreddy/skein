@@ -50,11 +50,12 @@ allowlist! {
         SYS_newfstatat, SYS_openat, SYS_prctl, SYS_preadv, SYS_prlimit64, SYS_pwritev, SYS_pwritev2,
         SYS_read, SYS_readlinkat, SYS_recvfrom, SYS_renameat2, SYS_rseq, SYS_rt_sigaction,
         SYS_rt_sigprocmask, SYS_rt_sigreturn, SYS_sched_getaffinity, SYS_sched_yield, SYS_sendto,
-        SYS_set_robust_list, SYS_set_tid_address, SYS_setsockopt, SYS_sigaltstack, SYS_socket,
-        SYS_statx, SYS_symlinkat, SYS_tgkill, SYS_umask, SYS_unlinkat, SYS_utimensat, SYS_write,
+        SYS_set_robust_list, SYS_set_tid_address, SYS_setsockopt, SYS_shutdown, SYS_sigaltstack,
+        SYS_socket, SYS_statx, SYS_symlinkat, SYS_tgkill, SYS_umask, SYS_unlinkat, SYS_utimensat,
+        SYS_write,
     ],
-    // Seen on x86_64 under these names; aarch64 has only the *at and p* forms below.
-    x86_64: [SYS_access, SYS_arch_prctl, SYS_epoll_wait, SYS_poll],
+    // Seen on x86_64 under these names; aarch64 has only the *at and p* forms (unlinkat is common).
+    x86_64: [SYS_access, SYS_arch_prctl, SYS_epoll_wait, SYS_poll, SYS_unlink],
     aarch64: [SYS_faccessat, SYS_epoll_pwait, SYS_ppoll],
 }
 

@@ -33,6 +33,7 @@ layer_checks() { # FILE
   check "$1" "the overlay's upper layer is on ext4 labelled skein-root" \
     sh -c '[ "$(findmnt -no FSTYPE /run/skein-root)" = ext4 ] && [ "$(blkid -o value -s LABEL "$(findmnt -no SOURCE /run/skein-root)")" = skein-root ]'
 }
+lsblk -o NAME,RO,SERIAL,LABEL,FSTYPE,SIZE >"$C/out/lsblk-${PHASE:-1}.txt" 2>&1
 # What the initrd's root-overlay said, whether or not it worked.
 journalctl -b --no-pager -o short-monotonic -u skein-root.service >"$C/out/skein-root-${PHASE:-1}.txt" 2>&1
 if [ "${PHASE:-1}" = 2 ]; then
