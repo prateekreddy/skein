@@ -2875,7 +2875,7 @@ exec bwrap \
     # Reported on STDOUT, over the channel skein opened, and written to the pidfile only for the
     # box to read. skein must never read that file: it lives under the box own root, which is bound
     # read-write, so a box can put a SIBLING tmux server pid there — and the next provisioning,
-    # diff, upload or takeover skein runs for this box would run in that sibling namespace instead.
+    # diff or upload skein runs for this box would run in that sibling namespace instead.
     # A confused deputy walking straight through the file cover above.
     #
     # (No apostrophes and no single quotes in here: the whole block is one single-quoted argument
