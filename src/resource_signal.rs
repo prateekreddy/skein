@@ -3762,8 +3762,9 @@ mod tests {
     /// words say how much is in use** (SKEIN-1391).
     ///
     /// 2G over a 10G share, with a 3G target a build is running in and a 1.5G pip cache: the box
-    /// is asked for 1.5G, held for it (more than a tenth of its share), and told that 3.0G is in use
-    /// now. 0.5G over with a 0.2G pip cache: asked for 0.2G and told so, not held.
+    /// is asked for 1.5G, held for it (the fleet's disk is past its floor), and told that 3.0G is
+    /// in use now. 0.5G over with a 0.2G pip cache on a fleet with room: asked for 0.2G and told
+    /// so, not held.
     ///
     /// What would make it fail: `removable_now` counting a live build as clearable (the 2G case is
     /// asked for 2.0G and the hint names the target). Watched: with `.filter(|i| !i.live)`
@@ -3825,19 +3826,19 @@ mod tests {
 
         let small = disk_ask(&next(
             None,
-            &over_with(
+            &with_room(over_with(
                 0,
                 512,
                 vec![
                     running_target(3072),
                     item("~/.cache/pip", "download cache", 204),
                 ],
-            ),
+            )),
         ));
         assert_eq!(small.amount, 204, "{small:?}");
         assert!(
             small.hold.is_empty(),
-            "0.2G of a 10G share held: {}",
+            "0.2G of a 10G share held on a fleet with room: {}",
             small.hold
         );
         assert!(
@@ -4041,7 +4042,7 @@ mod tests {
         ));
         assert_eq!((listed.amount, listed.live_mb), (1536, 0));
         assert_eq!(
-            listed.hold,
+            body(&listed.hold),
             format!(
                 "skein: clear 1.5G of storage you are not using before you continue. This box \
                  holds 12.0G against its 10.0G share of the fleet's disk. {PIP_HINT} This one \
@@ -4641,12 +4642,12 @@ mod tests {
         }
     }
 
-    /// **A box a little over its share is told once, and never held** (owner, SKEIN-1335;
-    /// SKEIN-1610).
+    /// **A box over its share on a fleet with room is told once, and never held** (owner,
+    /// 2026-12-21; SKEIN-1610).
     ///
     /// What would make each assertion fail:
     /// * *no call is held* — the plugin holds for an ask with no hold words, or skein writes hold
-    ///   words for an overage under a tenth of the share.
+    ///   words while the fleet's disk is above its floor.
     /// * *the second prompt says nothing* — the prompt hook does not record what it told.
     /// * *nothing an hour later* — the hourly reminder of one standing crossing is back.
     /// * *the monitor says nothing* — the monitor does not read the session's record, and says the

@@ -135,7 +135,7 @@ fn a_boxs_use_is_read_from_its_project_and_matches_du() {
             "needs `sudo -n`, mkfs.ext4, setquota and a kernel that mounts ext4 with prjquota",
         );
     }
-    let scratch = Scratch::exec("quota").quiesce_with(take_down);
+    let scratch = Scratch::boxes("quota").quiesce_with(take_down);
     let boxes = volume(&scratch);
     let home = scratch.join("home");
     std::fs::create_dir_all(&home).unwrap();
@@ -173,8 +173,9 @@ fn a_boxs_use_is_read_from_its_project_and_matches_du() {
         "the quota says {quota} bytes and du says {walked}"
     );
     assert!(
-        quota >= 28 * 1024 * 1024,
-        "{quota} bytes for 28 MiB written"
+        quota >= 20 * 1024 * 1024,
+        // 8 + 4 + 6 + 2: the hard link adds a name, not blocks.
+        "{quota} bytes for 20 MiB written"
     );
 
     // Unreadable to the walk, charged by the kernel.
