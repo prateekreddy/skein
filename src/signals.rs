@@ -173,6 +173,12 @@ pub(crate) fn turn_state(name: &str, agent: &str) -> TurnState {
     // The engine's own word first: it is the one source that saw the moment rather than inferring
     // it (SKEIN-1360), and since SKEIN-1580 it decides every state it writes and its own silence.
     if let Some((status, blocked_kind)) = engine_decides(&engine) {
+        // A main loop whose turn is over with its agents still at work is a box at work, not one
+        // waiting on its person (SKEIN-1987): the row says how many beside it (`engine_agents`).
+        let status = match status == "waiting" && engine_agents(&engine).is_some() {
+            true => "working",
+            false => status,
+        };
         return TurnState {
             status: Some(status.to_string()),
             blocked_kind,
@@ -564,6 +570,32 @@ pub fn engine_stop_line(engine: &EngineRead) -> Option<&'static str> {
         }
         _ => None,
     }
+}
+
+/// **How many agents are still at work in a box whose main loop's turn is over** (SKEIN-1987), from
+/// a beating mod's `turn.subagents` (agents and workflows in flight, [`EngineTurn::subagents`]):
+/// `None` when the count is zero or unknown, for a turn still running or blocked on the person, and
+/// for a refusal, whose row has to tell the person to reword it ([`engine_stop_line`]). While it is
+/// `Some`, [`turn_state`] reads the box as `working` rather than `waiting`.
+///
+/// The idle test does not read this: it reads the count itself (`fleet::idle`), beside the
+/// engine's own state.
+pub fn engine_agents(engine: &EngineRead) -> Option<u32> {
+    let EngineRead::Fresh(sig) = engine else {
+        return None;
+    };
+    if !matches!(sig.state.as_str(), "waiting" | "interrupted" | "loaded") {
+        return None;
+    }
+    sig.turn.and_then(|t| t.subagents).filter(|n| *n > 0)
+}
+
+/// The line a row says while [`engine_agents`] counts agents at work: `3 agents working`.
+pub fn engine_agents_line(engine: &EngineRead) -> Option<String> {
+    engine_agents(engine).map(|n| match n {
+        1 => "1 agent working".to_string(),
+        n => format!("{n} agents working"),
+    })
 }
 
 /// The line a row says for a turn the engine says ended on its usage limit (SKEIN-1703): the

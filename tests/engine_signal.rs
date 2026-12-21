@@ -1551,3 +1551,58 @@ fn a_box_stopped_at_its_usage_limit_says_when_it_resets_without_a_screen() {
         ("waiting", false)
     );
 }
+
+/// **A box whose main loop's turn is over while its agents still work is at work, and says how
+/// many** (SKEIN-1987): the engine writes `waiting` when the main loop stops, and `turn.subagents`
+/// counts what still runs. Seven lane agents building read as "waiting" until this.
+#[test]
+fn a_turn_over_with_agents_still_at_work_reads_as_working_with_the_count() {
+    let _env = common::env_lock();
+    let root = Scratch::boxes("skein-agents");
+    let mut pins = env_pins();
+    let _status = fleet_with_the_box(&root, &mut pins);
+    let with_agents = |state: &str, subagents: serde_json::Value| {
+        let mut sig = signal(state, 0);
+        sig["stop"] = "answer".into();
+        sig["turn"] = serde_json::json!({
+            "complete": state == "waiting",
+            "asks": if state == "permission" { 1 } else { 0 },
+            "subagents": subagents,
+        });
+        write_mod(sig);
+        let r = row();
+        (r.state, r.blocked_kind, r.headline)
+    };
+
+    let (state, _, headline) = with_agents("waiting", 3.into());
+    assert_eq!(
+        (state.as_str(), headline.as_deref()),
+        ("working", Some("3 agents working")),
+        "a turn over with three agents at work must read as working, with the count"
+    );
+    let (state, _, headline) = with_agents("waiting", 1.into());
+    assert_eq!(
+        (state.as_str(), headline.as_deref()),
+        ("working", Some("1 agent working"))
+    );
+
+    let (state, _, headline) = with_agents("waiting", 0.into());
+    assert_eq!(state, "waiting", "no agents at work is the person's move");
+    assert_ne!(headline.as_deref(), Some("0 agents working"));
+    let (state, _, _) = with_agents("waiting", serde_json::Value::Null);
+    assert_eq!(
+        state, "waiting",
+        "a count the engine could not take is not knowing"
+    );
+
+    // The person is needed, whatever still runs.
+    let (state, kind, headline) = with_agents("permission", 3.into());
+    assert_eq!(
+        (state.as_str(), kind.as_str()),
+        ("needs-input", "permission"),
+        "a permission prompt must win over agents at work"
+    );
+    assert_ne!(headline.as_deref(), Some("3 agents working"));
+    let (state, kind, _) = with_agents("question", 3.into());
+    assert_eq!((state.as_str(), kind.as_str()), ("needs-input", "question"));
+}
