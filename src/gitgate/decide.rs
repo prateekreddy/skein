@@ -1904,7 +1904,7 @@ mod tests {
         assert_eq!(
             shown.blocked,
             format!(
-                "{says} Choose one with Change beside acme/web, under Settings → GitHub \
+                "{says} Choose one in the Identity column beside acme/web, under Settings → GitHub \
                  identities, then grant this."
             )
         );

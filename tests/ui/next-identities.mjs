@@ -23,8 +23,8 @@
 //
 // - `showSetting` loading the identities whatever page is chosen: "identities are asked for only
 //   when their page is opened".
-// - `idnExpiry` reading a deadline inside the week as a pass: "the expiry reading is said in the
-//   health report's own words".
+// - `idnHealthRow` drawing nothing for a credential the page does not hold: "a credential this page
+//   does not hold that expires soon is one short row, its recipe a button away".
 // - the filter field's typing thrown away: "one identity is open at a time, and the filter narrows
 //   the list".
 // - `drawIds` keeping the caret and not the selection: the same check, "a redraw lost what was
@@ -49,11 +49,17 @@
 //   changed, and its tokens and repos stay".
 // - the App's button posting at once, with nothing said first: "the GitHub App is put under another
 //   identity only after saying which one it leaves".
-// - `idnMove` offering the identity a repo already has, and `idsMoveRepo` sending the identity's
-//   name for its id: "Change moves a repo to another identity through the real route".
+// - `idsMoveRepo` sending the identity's name for its id: "the Identity menu moves a repo to
+//   another identity through the real route, and says so once".
 // - `idnProbe` reading every answer as a pass: "Check all now says which repo cannot be pushed to".
-// - `idnUses` naming an identity's first token whatever it is ticked for: "each repo says which
+// - `idnTable` naming an identity's first token whatever it is ticked for: "each repo says which
 //   identity it uses and with what".
+// - `idnRows` matching identity names alone: "the filter finds identities and repos by a repo's
+//   name or a token's" (SKEIN-1988).
+// - `idnTable` giving a repo with no token no fix: "a repo with no token says so and its button
+//   fixes it" (SKEIN-1988).
+// - `idnTickEffect` answering null for every tick: "ticking a repo on a token of another identity
+//   offers to switch the repo there" (SKEIN-1986).
 // - `idsEndGrant` ending the grant by box alone: "ending a box's access names the box and the repo".
 // - `idnExpiryOf` warning only once the date has passed (`left <= 0` for the week's test): "a
 //   token's own line counts the days to its expiry and warns inside the week".
@@ -268,7 +274,7 @@ await page.route("**/api/fleet/git-probe", route => {
 });
 let healthAsks = 0;      // the Inbox reads the health report too (its login items), so this counts every reader
 await page.route("**/api/health", route => { healthAsks++; route.fulfill(json({
-  token_expiry: { level: "unsatisfied", detail: "work-pat expires in 3 day(s), on 2026-12-13", recipe: "regenerate it" },
+  token_expiry: { level: "unsatisfied", detail: "$GH_TOKEN expires in 3 days, on 2026-12-13 10:00:00 UTC. Nothing inside the fleet can renew it", fix: "regenerate it on github.com, then on your HOST run: sbx secret set github" },
 })); });
 
 // Every request the page makes to GitHub itself. There must be none: an address GitHub gave is a
@@ -315,15 +321,20 @@ await check("identities are asked for only when their page is opened", async () 
   if (await visible("#cost")) throw new Error("Cost is still on screen");
   if (!(await until(async () => grantsAsks > asked.grants && healthAsks > asked.health && (await loaded()).grants && (await loaded()).health, 3000))) throw new Error(`opening it asked for the identities ${grantsAsks - asked.grants} times and the expiry ${healthAsks - asked.health}`);
   const rows = await names("#identities .idrow");
-  if (!rows[0].includes("Me <me@example.org>") || !rows[0].includes("GitHub App") || !rows[0].includes("No repo uses it yet")) throw new Error(`personal reads ${rows[0]}`);
+  if (!rows[0].includes("personal") || rows[0].includes("me@example.org") || !rows[0].includes("GitHub App") || !rows[0].includes("No repo uses it yet")) throw new Error(`personal reads ${rows[0]}`);
   if (!rows[1].includes("2 tokens") || !rows[1].includes("2 repos use it") || !rows[1].includes("Working")) throw new Error(`work reads ${rows[1]}`);
   if (!rows[2].includes("Nothing stored")) throw new Error(`lab reads ${rows[2]}`);
   if (!(await text("#idssub")).startsWith("3 identities.")) throw new Error(`the heading says ${await text("#idssub")}`);
 });
-await check("the expiry reading is said in the health report's own words", async () => {
-  if (!(await until(async () => await visible("#idsexpiry")))) throw new Error("no expiry line");
-  const t = await text("#idsexpiry");
-  if (!t.startsWith("Work-pat expires in 3 day(s), on 2026-12-13.")) throw new Error(`it says ${t}`);
+await check("a credential this page does not hold that expires soon is one short row, its recipe a button away", async () => {
+  const row = '#idsattn [data-attn="health"]';
+  if (!(await until(async () => await visible(row)))) throw new Error("no row for it");
+  const t = await text(`${row} .idattsays`);
+  if (!/^\$GH_TOKEN expires in 3 days \(1[23] Dec\)\. Boxes that use it lose GitHub access then\.$/.test(t)) throw new Error(`it says ${t}`);
+  if (await page.locator(`${row} .idattrecipe`).count()) throw new Error("the recipe shows before it is asked for");
+  await page.locator(`${row} [data-fix="recipe"]`).click();
+  if (!(await until(async () => (await page.locator(`${row} .idattrecipe`).count()) === 1))) throw new Error("How to renew showed nothing");
+  if (!(await text(`${row} .idattrecipe`)).startsWith("Regenerate it on github.com")) throw new Error(`the recipe reads ${await text(`${row} .idattrecipe`)}`);
 });
 await check("one identity is open at a time, and the filter narrows the list", async () => {
   await page.locator('#identities [data-identity="work"]').click();
@@ -345,6 +356,20 @@ await check("one identity is open at a time, and the filter narrows the list", a
   if (!(await until(async () => (await page.locator("#identities .idrow").count()) === 3))) throw new Error(`a redraw lost what was selected, and the filter is left at ${JSON.stringify(await page.locator("#idsfilter").inputValue())}`);
   await page.locator('#identities [data-identity="work"]').click();
   await until(async () => (await page.locator('#identities .idcred').count()) === 2);
+});
+// SKEIN-1988. What would make this fail: the filter reading identity names alone (a repo's name or
+// a token's finds nothing), or the repos table not narrowed with it.
+await check("the filter finds identities and repos by a repo's name or a token's", async () => {
+  const repoRows = () => page.locator("#idsuses [data-use]").evaluateAll(els => els.map(e => e.dataset.use));
+  if (JSON.stringify(await repoRows()) !== JSON.stringify(["alpha", "beta"])) throw new Error(`the table lists ${JSON.stringify(await repoRows())}`);
+  await page.locator("#idsfilter").fill("beta");
+  if (!(await until(async () => JSON.stringify(await repoRows()) === JSON.stringify(["beta"])))) throw new Error(`filtered by a repo, the table lists ${JSON.stringify(await repoRows())}`);
+  const ids = await page.locator("#identities .idrow").evaluateAll(els => els.map(e => e.dataset.identity));
+  if (JSON.stringify(ids) !== JSON.stringify(["work"])) throw new Error(`filtered by a repo, the identities are ${JSON.stringify(ids)}`);
+  await page.locator("#idsfilter").fill("infra");
+  if (!(await until(async () => JSON.stringify(await page.locator("#identities .idrow").evaluateAll(els => els.map(e => e.dataset.identity))) === JSON.stringify(["work"])))) throw new Error("a token's name did not find its identity");
+  await page.locator("#idsfilter").fill("");
+  if (!(await until(async () => (await page.locator("#identities .idrow").count()) === 3))) throw new Error("clearing the filter did not bring the rest back");
 });
 
 console.log("\nwhen a token expires");
@@ -371,9 +396,19 @@ await check("a token's own line counts the days to its expiry and warns inside t
   await readAgain();
   if (!(await until(async () => (await state("infra-pat")) === "Expired"))) throw new Error(`a token past its date reads ${await state("infra-pat")}`);
   if (!(await says("infra-pat")).includes(", 2 days ago, so GitHub refuses it and the boxes of acme/beta cannot push with it.")) throw new Error(`it says ${await says("infra-pat")}`);
+  // The token alpha and beta push with, inside the week: one row of Needs attention for both
+  // repos, and each repo's Status says it, from the same reading.
+  held.more = { "work-pat": { expires: githubTime(Date.now() + 3 * DAY + HOUR), expiry_asked: asked } };
+  await readAgain();
+  const soon = '#idsattn [data-attn="cred:work-pat"]';
+  if (!(await until(async () => await visible(soon)))) throw new Error("no Needs attention row for the token");
+  const soonRow = await text(soon);
+  if (!soonRow.startsWith("alpha, beta · 3 boxes") || !/Token work-pat expires in 3 days \(\d{1,2} [A-Z][a-z]{2}\)\. Boxes using it lose GitHub access then\./.test(soonRow) || !soonRow.includes("Replace token")) throw new Error(`the row reads ${soonRow}`);
+  if (!(await text('#idsuses [data-use="beta"] .idtstat')).startsWith("Expires in 3 days")) throw new Error(`beta's status reads ${await text('#idsuses [data-use="beta"] .idtstat')}`);
   held.more = {};
   await readAgain();
   if (!(await until(async () => (await state("infra-pat")) === "Working"))) throw new Error("the line did not go back to Working");
+  if (!(await until(async () => (await text('#idsuses [data-use="beta"] .idtstat')).trim() === "✓"))) throw new Error(`beta's status reads ${await text('#idsuses [data-use="beta"] .idtstat')}`);
 });
 
 console.log("\na token's repos");
@@ -525,8 +560,13 @@ await check("Remove first lists the boxes that lose push access, and removes onl
   if (!(await until(() => deletes.length === 1))) throw new Error("the removal was not sent");
   if (deletes[0].id !== "work-pat" || deletes[0].method !== "DELETE") throw new Error(`it sent ${JSON.stringify(deletes[0])}`);
   if (deletes[0].status !== 200 || !Array.isArray(JSON.parse(deletes[0].body).problems)) throw new Error(`the server answered ${deletes[0].status} ${deletes[0].body}`);
-  if (!(await until(async () => (await said("top")) === "The token work-pat is removed and taken back from every box."))) throw new Error(`it says ${await said("top")}`);
+  if (!(await until(async () => (await said("top")) === "Token removed. alpha now has no token. Each is under Needs attention."))) throw new Error(`it says ${await said("top")}`);
   if (!(await until(async () => (await page.locator("#identities .idcred").count()) === 1))) throw new Error("the removed token is still listed");
+  // The details are a Needs attention row, whose button allows alpha on work's other token.
+  const bare = '#idsattn [data-attn="repo:alpha"]';
+  if (!(await until(async () => await visible(bare)))) throw new Error("alpha is not under Needs attention");
+  if ((await text(`${bare} .idattsays`)) !== "No token of work is allowed for it, so its boxes cannot push.") throw new Error(`it says ${await text(`${bare} .idattsays`)}`);
+  if ((await text(`${bare} [data-fix="allow"]`)) !== "Allow on infra") throw new Error(`its button reads ${await text(`${bare} [data-fix]`)}`);
 });
 await check("a token is added under a name with the repos ticked for it", async () => {
   posts.length = 0;
@@ -572,16 +612,17 @@ await check("an identity no repo uses is given a token for a repo that is typed"
 console.log("\nbeside the list");
 await check("Check all now says which repo cannot be pushed to", async () => {
   await page.locator("#idscheck").click();
-  if (!(await until(async () => await visible("#idsprobe")))) throw new Error("nothing was said");
+  if (!(await until(async () => (await said("top")) === "1 repo of 2 failed the push check. It is under Needs attention."))) throw new Error(`it says ${await said("top")}`);
   if (probes !== 1) throw new Error(`the probe was asked ${probes} times`);
-  const t = await text("#idsprobe");
-  if (!t.includes("1 repo of 2 cannot be pushed to just now:") || !t.includes("beta: infra cannot write acme/beta")) throw new Error(`it says ${t}`);
+  if (!(await text('#idsuses [data-use="beta"] .idtstat')).startsWith("Push check failed")) throw new Error(`beta's status reads ${await text('#idsuses [data-use="beta"] .idtstat')}`);
+  const row = await text('#idsattn [data-attn="cred:infra-pat"]');
+  if (!row.startsWith("beta") || !row.includes("infra cannot write acme/beta")) throw new Error(`the row reads ${row}`);
 });
+const picked = async (sel, repo) => page.locator(`#idsuses select[data-${sel}="${repo}"]`).evaluate(e => e.options[e.selectedIndex].text);
 await check("each repo says which identity it uses and with what", async () => {
-  const alpha = await text('#idsuses [data-use="alpha"]');
-  if (!alpha.includes("work · work-pat-2") || !alpha.includes("With the token ticked for it.")) throw new Error(`alpha reads ${alpha}`);
-  const beta = await text('#idsuses [data-use="beta"]');
-  if (!beta.includes("work · infra-pat")) throw new Error(`beta reads ${beta}`);
+  if (await picked("pickid", "alpha") !== "work" || !(await picked("picktok", "alpha")).startsWith("Work PAT 2 · 1 repo")) throw new Error(`alpha reads ${await picked("pickid", "alpha")} / ${await picked("picktok", "alpha")}`);
+  if (!(await picked("picktok", "beta")).startsWith("infra · 1 repo")) throw new Error(`beta reads ${await picked("picktok", "beta")}`);
+  if ((await text('#idsuses [data-use="alpha"] .idtstat')).trim() !== "✓") throw new Error(`alpha's status reads ${await text('#idsuses [data-use="alpha"] .idtstat')}`);
 });
 // SKEIN-1702. What would make this fail: `pairs` not drawn, a pair's Withdraw sending another
 // pair or another method, the route removing both pairs or none, or the box's own grant taken with
@@ -668,7 +709,7 @@ await check("Edit renames an identity and sends only what changed, and its token
   if (!(await text('#identities [data-identity="work"]')).includes("W K <wk@example.com>")) throw new Error("the committer it was not sent changed");
   const after = await page.locator('#identities [data-open="work"] .idcred').evaluateAll(els => els.map(e => e.dataset.cred));
   if (JSON.stringify(after) !== JSON.stringify(creds) || !creds.length) throw new Error(`its tokens were ${JSON.stringify(creds)} and are ${JSON.stringify(after)}`);
-  if (!(await text('#idsuses [data-use="alpha"]')).includes("Day job · work-pat-2")) throw new Error(`alpha reads ${await text('#idsuses [data-use="alpha"]')}`);
+  if (await picked("pickid", "alpha") !== "Day job") throw new Error(`alpha reads ${await picked("pickid", "alpha")}`);
 });
 await check("the GitHub App is put under another identity only after saying which one it leaves", async () => {
   writes.length = 0;
@@ -688,26 +729,86 @@ await check("the GitHub App is put under another identity only after saying whic
   if (await page.locator('#identities [data-open="work"] [data-ids="app"]').count()) throw new Error("the identity that holds the App is still offered it");
   if ((await text('#identities [data-identity="personal"]')).includes("GitHub App")) throw new Error("personal still lists the App");
 });
-await check("Change moves a repo to another identity through the real route", async () => {
+await check("the Identity menu moves a repo to another identity through the real route, and says so once", async () => {
   writes.length = 0;
-  if (await page.locator('#idsuses [data-use="alpha"] [data-ids="move"]').count() !== 1) throw new Error("alpha is not offered Change");
-  await page.locator('#idsuses [data-use="alpha"] [data-ids="move"]').click();
-  if (!(await until(async () => await visible("#idsmoveto")))) throw new Error("Change showed nothing");
-  const offered = await page.locator("#idsmoveto option").evaluateAll(els => els.map(e => e.value));
-  if (JSON.stringify(offered) !== JSON.stringify(["personal", "lab", "client-a"])) throw new Error(`it offers ${JSON.stringify(offered)}`);
-  if (!(await text('[data-form="move"]')).includes("A box that is running commits as before until it restarts.")) throw new Error("it does not say what a running box keeps");
-  await page.locator("#idsmoveto").selectOption("client-a");
+  const offered = await page.locator('#idsuses select[data-pickid="alpha"] option').evaluateAll(els => els.map(e => `${e.value}=${e.textContent}`));
+  if (JSON.stringify(offered) !== JSON.stringify(["personal=personal — not allowed for alpha", "work=Day job", "lab=lab — not allowed for alpha", "client-a=Client A — not allowed for alpha"])) throw new Error(`it offers ${JSON.stringify(offered)}`);
+  // An identity with nothing allowed for the repo asks first, and sends nothing until answered.
+  await page.locator('#idsuses select[data-pickid="alpha"]').selectOption("client-a");
+  const offer = '#idsuses [data-offer="alpha"]';
+  if (!(await until(async () => await visible(offer)))) throw new Error("choosing an identity with no token asked nothing");
+  if (!(await text(offer)).startsWith("Client A has no token yet. Add one for alpha, then switch.")) throw new Error(`it asks ${await text(offer)}`);
   await page.waitForTimeout(200);
-  if (writes.length) throw new Error("it moved before Move was pressed");
-  await page.locator('[data-ids="move-go"]').click();
+  if (writes.length) throw new Error("it switched before it was answered");
+  await page.locator(`${offer} [data-ids="switch"]`).click();
   if (!(await until(() => writes.length === 1))) throw new Error("nothing was sent");
   const w = writes[0];
   if (w.method !== "POST" || w.path !== "/api/repos/alpha/settings") throw new Error(`it sent ${w.method} ${w.path}`);
   if (JSON.stringify(w.body) !== JSON.stringify({ identity: "client-a" })) throw new Error(`it sent ${JSON.stringify(w.body)}`);
   if (w.status !== 200 || JSON.parse(w.text).identity !== "client-a") throw new Error(`the server answered ${w.status} ${w.text}`);
-  if (!(await until(async () => (await said("move:alpha")).startsWith("alpha now uses Client A.")))) throw new Error(`it says ${await said("move:alpha")}`);
-  if (!(await until(async () => (await text('#idsuses [data-use="alpha"] .idwhoo')) === "Client A · nothing ticked"))) throw new Error(`alpha reads ${await text('#idsuses [data-use="alpha"]')}`);
-  if (!(await text('#idsuses [data-use="beta"] .idwhoo')).startsWith("Day job")) throw new Error("beta moved too");
+  if (!(await until(async () => (await said("top")) === "alpha now uses Client A. New boxes get it now; running boxes keep committing as before until they restart."))) throw new Error(`it says ${await said("top")}`);
+  if (await page.locator('#idsuses [data-use="alpha"] [data-said]:not(:empty)').count()) throw new Error("something was left on alpha's row");
+  if (!(await until(async () => await picked("pickid", "alpha") === "Client A — not allowed for alpha"))) throw new Error(`alpha reads ${await picked("pickid", "alpha")}`);
+  if (await picked("pickid", "beta") !== "Day job") throw new Error("beta moved too");
+  // The notice fades and is gone.
+  if (!(await until(async () => (await said("top")) === "", 12000))) throw new Error(`the notice stayed: ${await said("top")}`);
+});
+// SKEIN-1988. What would make this fail: the problem row drawn with no button, or its button
+// switching to the identity the repo has, or doing nothing.
+await check("a repo with no token says so and its button fixes it: Switch to the identity that has one", async () => {
+  writes.length = 0;
+  const stat = '#idsuses [data-use="alpha"] .idtstat';
+  if (!(await until(async () => (await text(stat)).startsWith("No token")))) throw new Error(`alpha's status reads ${await text(stat)}`);
+  const attn = '#idsattn [data-attn="repo:alpha"]';
+  if ((await text(`${attn} .idattsays`)) !== "Client A has no token for it. Day job has one.") throw new Error(`it says ${await text(`${attn} .idattsays`)}`);
+  if ((await text(`${stat} [data-fix]`)) !== "Switch to Day job") throw new Error(`the button reads ${await text(`${stat} [data-fix]`)}`);
+  await page.locator(`${stat} [data-fix="switch"]`).click();
+  if (!(await until(() => writes.length === 1))) throw new Error("nothing was sent");
+  if (writes[0].path !== "/api/repos/alpha/settings" || JSON.stringify(writes[0].body) !== JSON.stringify({ identity: "work" })) throw new Error(`it sent ${writes[0].path} ${JSON.stringify(writes[0].body)}`);
+  if (!(await until(async () => (await text(stat)).trim() === "✓"))) throw new Error(`alpha's status reads ${await text(stat)}`);
+  if (await page.locator(attn).count()) throw new Error("alpha is still under Needs attention");
+});
+// SKEIN-1986. What would make this fail: the tick said as taking effect, the offer missing, or its
+// button switching another repo or to another identity.
+await check("ticking a repo on a token of another identity offers to switch the repo there", async () => {
+  writes.length = 0;
+  posts.length = 0;
+  held.more = { lab: { reaches_more: ["acme/beta"] } };
+  await page.locator('#identities [data-identity="lab"]').click();
+  await readAgain();
+  const tick = '[data-ticks="lab"] [data-tick="acme/beta"]';
+  if (!(await until(async () => (await page.locator(tick).count()) === 1))) throw new Error("lab's token does not list acme/beta");
+  const note = await page.locator(tick).locator("xpath=..").locator(".idnote").innerText();
+  if (note !== "beta uses Day job") throw new Error(`its note reads ${note}`);
+  await page.locator(tick).check();
+  if (!(await until(() => posts.length === 1))) throw new Error("the tick was not sent");
+  if (!(await until(async () => (await said("lab")).startsWith("Ticked acme/beta. beta uses Day job, so this tick does nothing until beta switches to lab.")))) throw new Error(`it says ${await said("lab")}`);
+  const offer = '#identities [data-said="lab"] [data-ids="switch"]';
+  if ((await text(offer)) !== "Switch beta to lab") throw new Error(`the offer reads ${await text(offer)}`);
+  await page.locator(offer).click();
+  if (!(await until(() => writes.length === 1))) throw new Error("the switch was not sent");
+  if (writes[0].path !== "/api/repos/beta/settings" || JSON.stringify(writes[0].body) !== JSON.stringify({ identity: "lab" })) throw new Error(`it sent ${writes[0].path} ${JSON.stringify(writes[0].body)}`);
+  if (!(await until(async () => await picked("pickid", "beta") === "lab"))) throw new Error(`beta reads ${await picked("pickid", "beta")}`);
+  if (!(await until(async () => (await said("top")).startsWith("beta now uses lab.")))) throw new Error(`it says ${await said("top")}`);
+  held.more = {};
+});
+// The owner's decision of 2026-12-21: a token's ticks are an allow-list. What would make this fail:
+// choosing an identity with nothing allowed switching at once, or Allow and switch sending the tick
+// without the switch, or to another token or repo.
+await check("choosing an identity not allowed for a repo asks to allow it on that identity's token, then switches", async () => {
+  writes.length = 0;
+  posts.length = 0;
+  await page.locator('#idsuses select[data-pickid="alpha"]').selectOption("lab");
+  const offer = '#idsuses [data-offer="alpha"]';
+  if (!(await until(async () => await visible(offer)))) throw new Error("it asked nothing");
+  if (!(await text(offer)).startsWith("lab has no token allowed for alpha. Allow alpha on lab's token Lab?")) throw new Error(`it asks ${await text(offer)}`);
+  if (posts.length || writes.length) throw new Error("something was sent before it was answered");
+  await page.locator(`${offer} [data-ids="allow"]`).first().click();
+  if (!(await until(() => posts.length === 1 && writes.length === 1))) throw new Error(`sent ${posts.length} ticks and ${writes.length} switches`);
+  if (JSON.stringify(posts[0]) !== JSON.stringify({ id: "lab", label: "Lab", repos: ["lab/one", "lab/two", "acme/beta", "acme/alpha"] })) throw new Error(`it ticked ${JSON.stringify(posts[0])}`);
+  if (writes[0].path !== "/api/repos/alpha/settings" || JSON.stringify(writes[0].body) !== JSON.stringify({ identity: "lab" })) throw new Error(`it sent ${writes[0].path} ${JSON.stringify(writes[0].body)}`);
+  if (!(await until(async () => await picked("pickid", "alpha") === "lab"))) throw new Error(`alpha reads ${await picked("pickid", "alpha")}`);
+  if (!(await picked("picktok", "alpha")).startsWith("Lab · 4 repos")) throw new Error(`alpha's token reads ${await picked("picktok", "alpha")}`);
 });
 console.log("\nthe read-only token");
 const readPosts = () => writes.filter(w => w.path === "/api/fleet/git-read-token");

@@ -339,10 +339,11 @@ mod tests {
                 "{level:?} does not serialise as {name}: {json}"
             );
             // The page compares a check's level with the name, in the page or in the bundle it
-            // calls: the identities page's token checks (SKEIN-1731). Nothing compares with
-            // `satisfied` since the first run's sandbox check went with the `sbx` row
-            // (SKEIN-1513), so only its wire name is held.
-            if level == Level::Satisfied {
+            // calls: the identities page's expiry row (`idnHealthRow`, SKEIN-1988), which reads
+            // only a warning. Nothing compares with `satisfied` since the first run's sandbox check
+            // went with the `sbx` row (SKEIN-1513), nor with `unknown` since that row stopped
+            // saying a reading could not be taken, so only their wire names are held.
+            if level != Level::Unsatisfied {
                 continue;
             }
             let compared = format!("level === \"{name}\"");

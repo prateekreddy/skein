@@ -342,10 +342,10 @@ fn unassigned_reason(box_name: &str, own: &str) -> String {
     )
 }
 
-/// Where a repository's identity is chosen: Change beside it in the GitHub identities page's list
-/// of which identity each repo uses.
+/// Where a repository's identity is chosen: the Identity column beside it in the GitHub identities
+/// page's table of repos.
 fn choose_identity_step(own: &str) -> String {
-    format!("Choose one with Change beside {own}, under Settings → GitHub identities")
+    format!("Choose one in the Identity column beside {own}, under Settings → GitHub identities")
 }
 
 /// What a pending request says beside its Grant control when [`token_blocker`] has an answer, and
@@ -565,7 +565,7 @@ pub(super) fn mint_token_as(slug: &str, whose: &RepoIdentity) -> Result<(Secret,
     match whose {
         RepoIdentity::Unknown(id) => Err(format!(
             "{slug} belongs to identity {id:?}, which skein no longer has — choose its identity \
-             again with Change beside it, under Settings → GitHub identities"
+             again in the Identity column beside it, under Settings → GitHub identities"
         )),
         RepoIdentity::Assigned(_) if whose.owns_app() => match mint_app_token(slug) {
             Ok(token) => {

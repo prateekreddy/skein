@@ -550,9 +550,10 @@ fn identity_reaches(i: &Identity, slug: &str) -> Result<bool, String> {
 }
 
 /// Where a repository's identity is chosen, as the notes [`choose_identity_with`] keeps end: the
-/// GitHub identities page lists which identity each repo uses, with Change beside each. The health
-/// row that asks says it once in its fix, and leaves the sentence holding this out of each question.
-pub const CHOOSE_STEP: &str = "with Change beside it, under Settings → GitHub identities";
+/// GitHub identities page's table of repos has an Identity column beside each. The health row that
+/// asks says it once in its fix, and leaves the sentence holding this out of each question.
+pub const CHOOSE_STEP: &str =
+    "in the Identity column beside it, under Settings → GitHub identities";
 
 /// **Which identity a repository added with none belongs to** (SKEIN-1638): each identity's reach
 /// is tried ([`identity_reaches`]); exactly one that reaches it, with every other asked, is the

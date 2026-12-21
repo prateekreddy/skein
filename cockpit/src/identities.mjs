@@ -173,16 +173,20 @@ export function idnCredential(c, detail, now, login) {
       says: "Boxes of this identity read with it and cannot push with it. It is replaced or forgotten under Read-only token, beside the identities.",
     };
   }
-  const title = `Token ${(d.label || "").trim() || c.id}`;
+  const named = idnTokenName(c, d);
+  const title = named.title;
   const kind = c.kind === "classic" || d.reaches_all ? "Classic" : "Fine-grained";
   const ticked = repos.length;
+  // The ticks are an allow-list skein keeps: what GitHub would let the token reach beyond them is
+  // said, and allowed for nothing here.
+  const more = (d.reaches_more || []).length;
   const reach = c.kind === "classic" || d.reaches_all
-    ? "It reaches every repo the account can push to"
-    : (d.reaches_more || []).length ? `GitHub also lets it push to ${idnPlural(d.reaches_more.length, "repo")} not ticked here` : "";
-  const may = `skein may use it for the ${ticked === 1 ? "one repo" : `${ticked} repos`} ticked`;
+    ? " It can reach every repo the account can push to; it is allowed only for the ones ticked."
+    : more ? ` It can also reach ${more === 1 ? "1 other repo; not allowed for it" : `${more} other repos; not allowed for them`} here.` : "";
+  const may = `Allowed for the ${ticked === 1 ? "one repo" : `${ticked} repos`} ticked.`;
   const exp = idnExpiryOf(d, now, repos);
   const later = ["far", "none", "unread"].includes(exp.level) ? ` ${exp.says}` : "";
-  let state = "Working", tone = "ok", says = `${kind}. ${reach ? `${reach}; ` : ""}${may}.${later}`;
+  let state = "Working", tone = "ok", says = `${kind}. ${may}${reach}${later}`;
   let link = null;
   if (d.problem) {
     state = "Cannot be used"; tone = "bad"; says = `This token ${d.problem}.`;
@@ -206,12 +210,14 @@ export function idnCredential(c, detail, now, login) {
   } else if (d.cannot_read) {
     state = "Working, cannot read CI"; tone = "wait"; says = `${says} It pushes, and its boxes cannot see whether CI passed: ${d.cannot_read}.`;
   }
-  return { id: c.id, title, state, tone, says, link, token: true, ticks: true, kind, label: (d.label || "").trim() };
+  return { id: c.id, title, state, tone, says, link, token: true, ticks: true, kind, label: (d.label || "").trim(),
+    covers: `covers ${idnPlural(ticked, "repo")}` };
 }
 
 // The identities, each as one line: who it commits as, what it holds, how many repos use it, and
-// the worst state among its credentials. `filter` narrows by name, login or committer; `now` is
-// the time each token's expiry is counted from.
+// the worst state among its credentials. `filter` keeps an identity whose name, login or committer
+// holds it, one with a token whose name holds it, and one a repo in skein uses whose name or
+// `owner/name` holds it. `now` is the time each token's expiry is counted from.
 export function idnRows(grants, repos, filter, now) {
   const g = grants || {};
   const details = new Map((g.credentials || []).map(c => [c.id, c]));
@@ -222,7 +228,8 @@ export function idnRows(grants, repos, filter, now) {
     const tokens = creds.filter(c => c.token).length;
     const holds = [creds.some(c => c.id === "app") ? "GitHub App" : "", tokens ? idnPlural(tokens, "token") : "",
       !tokens && creds.some(c => c.id === "read") ? "read-only token" : ""].filter(Boolean);
-    const used = (repos || []).filter(r => r.identity === i.id).length;
+    const mine = (repos || []).filter(r => r.identity === i.id);
+    const used = mine.length;
     const worst = [...creds].sort((a, b) => order[a.tone] - order[b.tone])[0];
     const who = i.commit_name || i.commit_email
       ? `${i.commit_name || "no name"} <${i.commit_email || "no email"}>` : "the fleet's own committer";
@@ -236,15 +243,20 @@ export function idnRows(grants, repos, filter, now) {
       state: !creds.length ? "Nothing stored" : worst.tone === "ok" || worst.tone === "dim" ? "Working" : worst.state,
       tone: !creds.length ? "dim" : worst.tone === "dim" ? "ok" : worst.tone,
       creds,
+      // What else the filter reads: each token's names, and each repo using it.
+      also: [...(i.credentials || []).flatMap(c => [details.get(c.id)?.label || "", c.reads_only || c.kind === "app" ? "" : idnTokenName(c, details.get(c.id)).name]),
+        ...mine.flatMap(r => [r.id, r.slug || ""])].filter(Boolean),
     };
-  }).filter(r => !q || [r.name, r.id, r.login, r.who].some(s => s.toLowerCase().includes(q)));
+  }).filter(r => !q || [r.name, r.id, r.login, r.who, ...r.also].some(s => String(s).toLowerCase().includes(q)));
 }
 
 // The repos one token can be ticked for, a page at a time: the ones ticked now, the ones GitHub
 // listed as reached by this token (every repo the identity can push to, for a classic token, which
 // reaches them all), and the ones its last check found it reaching. Ticked ones first, then by
-// name. Each says how many boxes its repo has here, or that the token can only read it.
-export function idnTicks(c, detail, listing, repos, boxes, query, page) {
+// name. Each says how many boxes its repo has here, or that the token can only read it. `owner`,
+// `{ identity, grants }`, is the identity the token is under: a repo in skein that uses another
+// identity says so, since a box uses only its repo's own identity's tokens (SKEIN-1986).
+export function idnTicks(c, detail, listing, repos, boxes, query, page, owner) {
   const d = detail || {};
   const ticked = c.repos || [];
   const all = c.kind === "classic" || d.reaches_all;
@@ -266,9 +278,12 @@ export function idnTicks(c, detail, listing, repos, boxes, query, page) {
     const on = ticked.some(t => idnSame(t, r.slug));
     const here = (repos || []).find(x => idnSame(x.slug, r.slug));
     const n = here ? (boxes || []).filter(b => b.repo === here.id).length : 0;
+    const elsewhere = owner && here && here.identity !== owner.identity;
     return {
       slug: r.slug, on, can: on || r.push,
-      note: !r.push && !on ? "read only" : n ? idnPlural(n, "box", "boxes") : here ? "no box" : "",
+      note: !r.push && !on ? "read only"
+        : elsewhere ? (here.identity ? `${here.id} uses ${idnIdentityName(owner.grants, here.identity)}` : `${here.id} has no identity`)
+        : n ? idnPlural(n, "box", "boxes") : here ? "no box" : "",
     };
   }).sort((a, b) => (a.on === b.on ? (a.slug.toLowerCase() < b.slug.toLowerCase() ? -1 : 1) : a.on ? -1 : 1));
   const pages = Math.max(1, Math.ceil(rows.length / IDN_PAGE));
@@ -448,15 +463,6 @@ export function idnAppInstall(grants, listing, failed) {
       : "It is not installed on any repo yet. Install it from its page on GitHub, under Install App; this line says so when it is." };
 }
 
-// What "Change" beside repo `r` offers: every identity but the one it has, and what moving does.
-export function idnMove(r, grants) {
-  const ids = ((grants && grants.identities) || []);
-  return {
-    options: ids.filter(i => i.id !== r.identity).map(i => ({ id: i.id, name: (i.name || "").trim() || i.id })),
-    says: "Its boxes are given the new identity's token within moments, if one is ticked for it. A box that is running commits as before until it restarts.",
-  };
-}
-
 // What removing one token takes away, said before it is removed: every box of every repo ticked
 // on this token and on no other token of its identity. `identity` is the identity's own entry.
 export function idnRemoval(c, identity, repos, boxes) {
@@ -481,39 +487,10 @@ export function idnRemoval(c, identity, repos, boxes) {
     app && only.length ? "This identity also holds the GitHub App: a repo the App is installed on keeps pushing through it." : "",
     "The token is deleted from this machine and taken back from every box before this answers. It stays valid on GitHub until you delete it there.",
   ].filter(Boolean);
-  return { says, lines, notes, button: lines.length ? `Remove it, and ${idnPlural(lines.length, "box", "boxes")} stop${lines.length === 1 ? "s" : ""} pushing` : "Remove token" };
-}
-
-// Which identity each repo uses, and with what: the identity's name, then the App when the
-// identity holds it (tried first), then the token ticked for the repo. A repo with no identity
-// says why, in the server's own sentence when it left one.
-export function idnUses(repos, grants) {
-  const ids = (grants && grants.identities) || [];
-  return (repos || []).map(r => {
-    const i = ids.find(x => x.id === r.identity);
-    if (!i) {
-      const asked = (r.identity_candidates || []).length;
-      return {
-        repo: r.id, who: "no identity", tone: "bad", movable: !!r.slug,
-        why: asked ? `${asked} identities reach it and none is chosen yet: it is asked in the Inbox.`
-          : r.identity_note || (r.slug ? "Its boxes get no GitHub access until it has one." : "Not on GitHub, so it needs none."),
-      };
-    }
-    const name = (i.name || "").trim() || i.id;
-    const creds = i.credentials || [];
-    const app = creds.some(c => c.kind === "app");
-    const token = creds.find(c => c.kind !== "app" && !c.reads_only && (c.repos || []).some(s => idnSame(s, r.slug)));
-    const with_ = [app ? "App" : "", token ? token.id : ""].filter(Boolean);
-    return {
-      repo: r.id,
-      movable: true,
-      who: `${name} · ${with_.length ? with_.join(", then ") : "nothing ticked"}`,
-      tone: with_.length ? "" : "bad",
-      why: !with_.length ? `No token of ${name} is ticked for ${r.slug || r.id}, so its boxes cannot push.`
-        : app && token ? "The App is used where it is installed on the repo; the token is the fallback."
-        : app ? "Through the App, so no token is used." : "With the token ticked for it.",
-    };
-  });
+  // The repos in skein that use this identity and would be left with no token: what is said once
+  // it is removed.
+  const bare = app ? [] : (repos || []).filter(r => r.identity === (identity && identity.id) && only.some(s => idnSame(s, r.slug))).map(r => r.id);
+  return { says, lines, notes, bare, button: lines.length ? `Remove it, and ${idnPlural(lines.length, "box", "boxes")} stop${lines.length === 1 ? "s" : ""} pushing` : "Remove token" };
 }
 
 // The write access given to a box for a while, each with how long is left. `expires` is the grant's
@@ -540,35 +517,276 @@ export function idnPairs(grants) {
     .map(p => ({ from: p.from, repo: p.repo, granted: typeof p.granted === "string" ? p.granted : "" }));
 }
 
-// What "Check all now" found (`POST /api/fleet/git-probe`): one sentence when every repo's
-// credential worked, else each repo that failed with the reason given.
+
+// ---------- names, dates and plain sentences ----------
+
+// An identity's name by its id, as every sentence says it: the owner's name for it, else its id.
+export function idnIdentityName(grants, id) {
+  const i = ((grants && grants.identities) || []).find(x => x.id === id);
+  return i ? (i.name || "").trim() || i.id : String(id || "");
+}
+
+// What a token is called. The name its owner gave it; or, for a token whose name is only a repo's
+// (a token added from a repo card was filed under that repo, as `acme/api` or `acme-api`), "for"
+// that repo, so the repo is not mistaken for the token's only one. `title` heads its line, `name`
+// goes in a menu and `ref` in a sentence.
+export function idnTokenName(c, detail) {
+  const label = String((detail || {}).label || "").trim();
+  const id = String((c && c.id) || "");
+  const repos = (c && c.repos) || [];
+  const slugLike = /^[A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9._-]+$/.test(label);
+  const fromId = !label || idnSame(label, id) ? repos.find(s => idnSame(String(s).replace("/", "-"), id)) : "";
+  const slug = slugLike ? label : fromId || "";
+  if (slug) return { title: `Token for ${slug}`, name: `for ${slug}`, ref: `the token for ${slug}` };
+  const n = label || id;
+  return { title: `Token ${n}`, name: n, ref: `token ${n}` };
+}
+
+const IDN_MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+// A moment as a short date in this browser's own time zone: "26 Dec", with the year when it is not
+// `now`'s.
+export function idnShortDate(at, now) {
+  const d = new Date(at);
+  const year = Number.isFinite(now) && new Date(now).getFullYear() !== d.getFullYear() ? ` ${d.getFullYear()}` : "";
+  return `${d.getDate()} ${IDN_MON[d.getMonth()]}${year}`;
+}
+
+const idnCap = s => (s ? s[0].toUpperCase() + s.slice(1) : s);
+// A server's sentence with its pointer to this page taken off ("— tick one under Settings → GitHub
+// identities"): the reader is on it.
+export function idnHere(text) {
+  return String(text || "")
+    .replace(/\s*[—–]\s*[^—–]*?\bunder Settings → GitHub identities\b[^.]*/g, "")
+    .replace(/,?\s*under Settings → GitHub identities/g, "")
+    .trim();
+}
+
+// ---------- the repos table ----------
+
+// One row per repo in skein: the identity it uses, the token it pushes with, and what is wrong, if
+// anything, with the one button that fixes it. The Needs attention list and the Status column are
+// both read from this, so the two never disagree.
+//
+// `probe` is the last "Check all now" (`POST /api/fleet/git-probe`, `gitgate::ProbeResult`, by repo
+// id), or null. A token is the first of the identity's tokens ticked for the repo, which is the one
+// the server hands its boxes (`gitgate::tokens_ticked_for`).
+//
+// `status.fix.kind` is what the button does: "pick" an identity in the row, "add" a token for the
+// repo under its identity, "replace" a token, or "switch" the repo to identity `to`.
+export function idnTable(grants, repos, boxes, now, probe) {
+  const ids = (grants && grants.identities) || [];
+  const details = new Map(((grants && grants.credentials) || []).map(c => [c.id, c]));
+  const failed = new Map((Array.isArray(probe) ? probe : []).filter(p => !p.ok).map(p => [p.repo, p.detail]));
+  const writes = i => (i.credentials || []).filter(c => c.kind !== "app" && !c.reads_only);
+  const ticked = (i, slug) => writes(i).filter(c => (c.repos || []).some(s => idnSame(s, slug)));
+  return (repos || []).map(r => {
+    const slug = r.slug || "";
+    const count = (boxes || []).filter(b => b.repo === r.id).length;
+    const row = { repo: r.id, slug, boxes: count, identity: r.identity || "", identityName: "", app: false, token: "", tokenName: "", tokens: [], others: [], options: [], status: null };
+    // Every identity, each marked when it has nothing allowed for this repo: a token's ticks are an
+    // allow-list skein keeps, whatever GitHub would let the token reach.
+    row.options = ids.map(x => {
+      const name = (x.name || "").trim() || x.id;
+      const allowed = ticked(x, slug).length > 0 || (x.credentials || []).some(c => c.kind === "app");
+      return { id: x.id, name, allowed, label: allowed || !slug ? name : `${name} — not allowed for ${r.id}` };
+    });
+    const ok = { tone: "ok", short: "", says: "", fix: null };
+    if (!slug) { row.status = { tone: "dim", short: "Not on GitHub", says: "", fix: null }; return row; }
+    const i = ids.find(x => x.id === r.identity);
+    const pick = { kind: "pick", label: "Pick identity", repo: r.id };
+    if (!i) {
+      const asked = (r.identity_candidates || []).length;
+      row.identity = "";
+      row.status = { tone: "bad", short: "No identity", fix: pick,
+        says: r.identity ? `Its identity ${r.identity} no longer exists. Pick another.`
+          : asked ? `${asked} identities can reach it. Pick one.` : "Pick an identity, or its boxes have no GitHub access." };
+      return row;
+    }
+    row.identityName = (i.name || "").trim() || i.id;
+    row.app = (i.credentials || []).some(c => c.kind === "app");
+    // The tokens the menu offers: the identity's own that are allowed for it (ticked), and apart
+    // from them the rest of its tokens, which it can be allowed on.
+    const menu = c => ({ id: c.id, name: idnTokenName(c, details.get(c.id)).name, repos: (c.repos || []).length });
+    row.tokens = ticked(i, slug).map(menu);
+    row.others = writes(i).filter(c => !(c.repos || []).some(s => idnSame(s, slug))).map(menu);
+    const mine = ticked(i, slug)[0];
+    // Another identity with a token ticked for it, for a repo whose own has none that works.
+    const other = ids.filter(x => x.id !== i.id).map(x => ({ x, c: ticked(x, slug)[0] })).find(o => o.c);
+    const otherName = other ? (other.x.name || "").trim() || other.x.id : "";
+    if (mine) {
+      const d = details.get(mine.id) || {};
+      const name = idnTokenName(mine, d);
+      row.token = mine.id;
+      row.tokenName = name.name;
+      const cred = idnCredential(mine, d, now, i.login);
+      const exp = idnExpiryOf(d, now, []);
+      const replace = { kind: "replace", label: "Replace token", identity: i.id, cred: mine.id };
+      const at = idnExpiryAt(d.expires);
+      const also = other ? ` Or switch it to ${otherName}, whose ${idnTokenName(other.c, details.get(other.c.id)).ref} is ticked for it.` : "";
+      if (row.app) row.status = ok;
+      else if (cred.tone === "bad") {
+        const why = exp.level === "expired" ? `expired on ${idnShortDate(at, now)}`
+          : d.has_token === false ? "has no token stored"
+          : d.problem ? "cannot be used" : "is refused by GitHub";
+        row.status = { tone: "bad", short: exp.level === "expired" ? "Token expired" : d.has_token === false ? "No token stored" : "Token refused",
+          says: `${idnCap(name.ref)} of ${row.identityName} ${why}.${also}`, fix: replace };
+      } else if (exp.level === "soon") {
+        const days = Math.floor((at - now) / IDN_DAY);
+        row.status = { tone: "wait", short: days ? `Expires in ${idnPlural(days, "day")}` : "Expires today",
+          says: `${idnCap(name.ref)} expires ${days ? `in ${idnPlural(days, "day")}` : "today"} (${idnShortDate(at, now)}). Boxes using it lose GitHub access then.`, fix: replace };
+      } else if (failed.has(r.id)) {
+        row.status = { tone: "bad", short: "Push check failed", says: `${idnHere(idnRefusal(failed.get(r.id))).replace(/\.?$/, ".")}`, fix: replace };
+      } else row.status = ok;
+      return row;
+    }
+    if (row.app) {
+      row.status = failed.has(r.id) ? { tone: "bad", short: "Push check failed", says: `${idnHere(failed.get(r.id)).replace(/\.?$/, ".")}`, fix: null } : ok;
+      return row;
+    }
+    const spare = row.others[0];
+    row.status = spare
+      ? { tone: "bad", short: "No token", says: `No token of ${row.identityName} is allowed for it, so its boxes cannot push.`,
+        fix: { kind: "allow", label: `Allow on ${spare.name}`, repo: r.id, identity: i.id, slug, cred: spare.id } }
+      : other
+      ? { tone: "bad", short: "No token", says: `${row.identityName} has no token for it. ${otherName} has one.`,
+        fix: { kind: "switch", label: `Switch to ${otherName}`, repo: r.id, to: other.x.id } }
+      : { tone: "bad", short: "No token", says: `${row.identityName} has no token for it, so its boxes cannot push.`,
+        fix: { kind: "add", label: "Add token", repo: r.id, identity: i.id, slug } };
+    return row;
+  });
+}
+
+// The rows of `idnTable` the filter keeps: a repo whose name or `owner/name` holds it, or whose
+// identity or token is named so.
+export function idnTableFilter(rows, filter) {
+  const q = String(filter || "").trim().toLowerCase();
+  if (!q) return rows || [];
+  return (rows || []).filter(r => [r.repo, r.slug, r.identity, r.identityName, r.tokenName].some(s => String(s || "").toLowerCase().includes(q)));
+}
+
+// The Needs attention list: one row per thing to fix, from the same table. A problem with a token
+// is one row naming every repo it holds up, and any other problem is one row per repo; `boxes` is
+// how many boxes those repos have. `health` adds the expiry of a credential this page does not
+// hold ($GH_TOKEN, the gh login), which the server's health report reads (`idnHealthRow`).
+export function idnAttention(table, grants, health, now) {
+  const out = [];
+  for (const r of table || []) {
+    const s = r.status;
+    if (!s || s.tone === "ok" || s.tone === "dim") continue;
+    const key = s.fix && s.fix.kind === "replace" ? `cred:${s.fix.cred}` : `repo:${r.repo}`;
+    const had = out.find(o => o.key === key);
+    if (had) { had.repos.push(r.repo); had.boxes += r.boxes; continue; }
+    out.push({ key, repos: [r.repo], boxes: r.boxes, tone: s.tone, says: s.says, fix: s.fix });
+  }
+  const h = idnHealthRow(health, grants, now);
+  if (h) out.push(h);
+  return out;
+}
+
+// The health report's expiry line (`token_expiry`) as one short row, when it warns of a credential
+// this page does not hold: one it does (a stored token, named by its label or its repos) is read
+// from the token's own entry instead, by `idnTable`. Null when there is nothing to say. Its button
+// shows the report's own recipe, since such a credential is renewed outside skein.
+export function idnHealthRow(health, grants, now) {
+  const t = health && health.token_expiry;
+  if (!t || !(t.level === "unsatisfied") || !t.detail) return null;
+  const detail = String(t.detail).trim();
+  const low = detail.toLowerCase();
+  for (const c of (grants && grants.credentials) || []) {
+    const i = ((grants && grants.identities) || []).find(x => (x.credentials || []).some(y => y.id === c.id));
+    const own = i && (i.credentials || []).find(y => y.id === c.id);
+    const names = [String(c.label || "").trim(), ((own && own.repos) || c.repos || []).join(", ")].filter(Boolean);
+    if (names.some(n => low.startsWith(n.toLowerCase()))) return null;
+  }
+  const m = /^(.+?) (?:expired (\d+) days? ago|expires (today|TODAY)|expires in (\d+) days?|expires in (\d+) day\(s\)|expired (\d+) day\(s\) ago), on (\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?: UTC)?)/.exec(detail);
+  const fix = String(t.fix || "").trim();
+  const recipe = fix ? { kind: "recipe", label: "How to renew", text: `${idnCap(fix.replace(/\.$/, ""))}.` } : null;
+  if (!m) return { key: "health", repos: [], boxes: 0, tone: "bad", says: `${idnCap(detail.split(/\. /)[0].replace(/\.$/, ""))}.`, fix: recipe };
+  const at = idnExpiryAt(m[7]);
+  const when = Number.isFinite(at) ? ` (${idnShortDate(at, now)})` : "";
+  const gone = m[2] || m[6];
+  const left = m[4] || m[5];
+  const says = gone ? `${m[1]} expired${when}. Boxes that use it have no GitHub access.`
+    : `${m[1]} expires ${left ? `in ${idnPlural(+left, "day")}` : "today"}${when}. Boxes that use it lose GitHub access then.`;
+  return { key: "health", repos: [], boxes: 0, tone: "bad", says, fix: recipe };
+}
+
+// What "Check all now" found (`POST /api/fleet/git-probe`): a sentence for the notice. Each repo that
+// failed is shown in the table and the Needs attention list (`idnTable`'s `probe`).
 export function idnProbe(list) {
   const all = Array.isArray(list) ? list : [];
   const bad = all.filter(p => !p.ok);
-  if (!all.length) return { tone: "dim", text: "There is no repo on GitHub to check a credential for.", lines: [] };
-  if (!bad.length) return { tone: "ok", text: `GitHub would let a box push to ${all.length === 1 ? "the one repo" : `each of the ${all.length} repos`} just now.`, lines: [] };
+  if (!all.length) return { tone: "dim", text: "There is no repo on GitHub to check." };
+  if (!bad.length) return { tone: "ok", text: all.length === 1 ? "GitHub would let a box push to the one repo." : `GitHub would let a box push to each of the ${all.length} repos.` };
+  return { tone: "bad", text: `${idnPlural(bad.length, "repo")} of ${all.length} failed the push check. ${bad.length === 1 ? "It is" : "They are"} under Needs attention.` };
+}
+
+// ---------- changing which identity or token a repo uses ----------
+
+// What a tick on a token of identity `identity` does for repo `slug` (SKEIN-1986). A box uses only
+// its own repo's identity's tokens, so a tick under another identity changes nothing for a repo in
+// skein until the repo is switched: said, with the switch offered. Null when the tick takes effect,
+// or the repo is not in skein.
+export function idnTickEffect(identity, slug, repos, grants) {
+  const here = (repos || []).find(r => idnSame(r.slug, slug));
+  if (!here || here.identity === identity) return null;
+  const mine = idnIdentityName(grants, identity);
+  const known = ((grants && grants.identities) || []).some(i => i.id === here.identity);
   return {
-    tone: "bad",
-    text: `${idnPlural(bad.length, "repo")} of ${all.length} cannot be pushed to just now:`,
-    lines: bad.map(p => `${p.repo}: ${idnRefusal(p.detail)}`),
+    repo: here.id, to: identity, button: `Switch ${here.id} to ${mine}`,
+    says: known ? `${here.id} uses ${idnIdentityName(grants, here.identity)}, so this tick does nothing until ${here.id} switches to ${mine}.`
+      : `${here.id} has no identity yet, so this tick does nothing until it uses ${mine}.`,
   };
 }
 
-// The expiry sentence, from the health report's own reading (`token_expiry`): a deadline inside
-// the week is a warning, a reading that could not be taken says so, and a pass says the nearest
-// deadline. A warning carries the report's own recipe (`renew_recipe`, the check's `fix`), because
-// where a token is replaced depends on which one it is: a write token on its own line below, the
-// read-only token in its own section, `$GH_TOKEN` and a gh login not on this page at all. One
-// sentence for all of them sent three of the four to a Replace token that does not hold them.
-export function idnExpiry(health) {
-  const t = health && health.token_expiry;
-  if (!t || !t.detail) return { tone: "dim", text: "" };
-  const cap = s => s[0].toUpperCase() + s.slice(1);
-  const detail = cap(t.detail);
-  if (t.level === "unsatisfied") {
-    const fix = String(t.fix || "").trim().replace(/\.$/, "");
-    return { tone: "bad", text: fix ? `${detail}. ${cap(fix)}.` : `${detail}.` };
+// The writes that make repo `slug` push with token `to` of identity `identity`: tick it there, then
+// untick it on the identity's other tokens ticked for it, so `to` is the one the server hands out.
+// `dropped` names the tokens it is no longer allowed on, for the notice.
+// A token ticked for this repo alone cannot be unticked (`idnTickBody`), so that is refused in
+// words before anything is sent.
+export function idnPickToken(grants, identity, slug, to) {
+  const i = ((grants && grants.identities) || []).find(x => x.id === identity);
+  const details = new Map(((grants && grants.credentials) || []).map(c => [c.id, c]));
+  const creds = ((i && i.credentials) || []).filter(c => c.kind !== "app" && !c.reads_only);
+  const want = creds.find(c => c.id === to);
+  if (!want) return { problem: "That token is not under this repo's identity." };
+  const bodies = [];
+  const dropped = [];
+  if (!(want.repos || []).some(s => idnSame(s, slug))) bodies.push(idnTickBody(want, details.get(want.id), slug, true).body);
+  for (const o of creds.filter(c => c.id !== to && (c.repos || []).some(s => idnSame(s, slug)))) {
+    const made = idnTickBody(o, details.get(o.id), slug, false);
+    if (made.problem) {
+      const n = idnTokenName(o, details.get(o.id));
+      return { problem: `${idnCap(n.ref)} is ticked for ${slug} alone, so it cannot be moved off it. Remove ${n.ref}, and ${slug} uses ${idnTokenName(want, details.get(want.id)).ref}.` };
+    }
+    bodies.push(made.body);
+    dropped.push(idnTokenName(o, details.get(o.id)).ref);
   }
-  if (t.level === "unknown") return { tone: "wait", text: `${detail}.` };
-  return { tone: "ok", text: `Expiry: ${t.detail}.` };
+  return { bodies, dropped };
+}
+
+// The body that renames a token and changes nothing else, or why it cannot be sent.
+export function idnRenameBody(c, detail, label) {
+  const now = String(label || "").trim();
+  if (!now) return { problem: "Give it a name." };
+  if (now === String((detail || {}).label || "").trim()) return { problem: "Nothing is changed." };
+  return { body: { id: c.id, label: now, repos: c.repos || [] } };
+}
+
+// What choosing identity `to` in repo `repo`'s Identity menu offers, before anything is sent. An
+// identity with a token allowed for the repo (or the App) is switched to at once (`now`); one with
+// none offers to allow the repo on one of its tokens and switch, or to add a token for it.
+export function idnSwitchOffer(row, to, grants) {
+  const opt = ((row && row.options) || []).find(o => o.id === to);
+  if (!opt) return null;
+  if (opt.allowed) return { now: true };
+  const i = ((grants && grants.identities) || []).find(x => x.id === to);
+  const details = new Map(((grants && grants.credentials) || []).map(c => [c.id, c]));
+  const tokens = ((i && i.credentials) || []).filter(c => c.kind !== "app" && !c.reads_only)
+    .map(c => ({ id: c.id, name: idnTokenName(c, details.get(c.id)).name, ref: idnTokenName(c, details.get(c.id)).ref }));
+  return {
+    now: false, to, tokens,
+    says: tokens.length ? `${opt.name} has no token allowed for ${row.repo}. Allow ${row.repo} on ${opt.name}'s ${tokens[0].ref}?`
+      : `${opt.name} has no token yet. Add one for ${row.repo}, then switch.`,
+  };
 }
