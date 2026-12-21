@@ -1,0 +1,23 @@
+#!/bin/sh
+# Make the ext4 file system of one of the fleet's data volumes: `skein-mkfs <label> <device>`.
+# The one place the options of each volume are written. Whatever creates a volume (the guest's
+# first boot, a launcher, a test) runs this rather than its own mkfs.ext4, so the volume /etc/fstab
+# mounts is the volume skein was tested against.
+#
+# `skein-boxes` has project quotas: skein puts each box in a project of its own and reads the box's
+# use from it (src/fleet/quota.rs). `-m 0` because the fleet's floor, not ext4's reserve, is what
+# keeps space back (docs/decisions/a-box-has-a-disk-of-its-own.md). /etc/fstab mounts it with
+# `prjquota`, and the kernel loads quota_v2 for it (/etc/modules-load.d/skein-quota.conf).
+#
+# Formats what it is given: deciding that a volume is blank is the caller's.
+set -eu
+[ $# = 2 ] || { echo "usage: skein-mkfs <label> <device>" >&2; exit 2; }
+label=$1
+dev=$2
+case $label in
+    skein-boxes) exec mkfs.ext4 -q -L "$label" -m 0 -O quota,project \
+                     -E root_owner=1000:1000,quotatype=prjquota "$dev" ;;
+    skein-local) exec mkfs.ext4 -q -L "$label" -E root_owner=1000:1000 "$dev" ;;
+    skein-docker|skein-apt) exec mkfs.ext4 -q -L "$label" "$dev" ;;
+    *) echo "skein-mkfs: no volume is labelled $label" >&2; exit 2 ;;
+esac

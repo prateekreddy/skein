@@ -1,5 +1,6 @@
 //! A box's disk use read from a real filesystem's project quota (SKEIN-1521), on a loop-mounted
-//! ext4 volume made with project quotas, the way the v0.3 image makes `/boxes`.
+//! ext4 volume made and mounted by the image's own `skein-mkfs` and `/etc/fstab`, the way the
+//! v0.3 image makes `/boxes`. `image.yml` runs it again against the root tree it built.
 //!
 //! Real, not stubbed, because every claim `fleet::quota` makes is the kernel's: that the owner of a
 //! directory may put it in a project without privilege, that new files inherit it, that `statfs`
@@ -30,10 +31,87 @@ fn sudo(argv: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
-/// A sparse ext4 image with project quotas, attached and mounted at `<scratch>/mnt`, owned by this
-/// user. 16 GiB so the fleet floor (4 GiB) leaves a limit far above anything written here; only
-/// the blocks written are allocated.
+/// The image's root tree that the volume is made by, when the workflow that built the image names
+/// one: `$SKEIN_TEST_IMAGE_ROOT`, the built `skein-fleet.tar.zst` unpacked. Otherwise the recipe in
+/// this checkout, `image/mkosi.extra`, which is the same files before mkosi installs them.
+const IMAGE_ROOT_VAR: &str = "SKEIN_TEST_IMAGE_ROOT";
+
+/// The mount options `/etc/fstab` gives `/boxes`, read from the image root or the recipe.
+fn boxes_mount_options(image_root: Option<&Path>) -> String {
+    let fstab = match image_root {
+        Some(root) => root.join("etc/fstab"),
+        None => Path::new(env!("CARGO_MANIFEST_DIR")).join("image/mkosi.extra/etc/fstab"),
+    };
+    let text = std::fs::read_to_string(&fstab).unwrap();
+    text.lines()
+        .map(str::split_whitespace)
+        .find_map(|mut f| match (f.next(), f.next(), f.next(), f.next()) {
+            (Some("LABEL=skein-boxes"), Some("/boxes"), Some("ext4"), Some(opts)) => {
+                Some(opts.to_string())
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("{} mounts no skein-boxes at /boxes", fstab.display()))
+}
+
+/// Make `img` the way the image makes `skein-boxes`: by its `/usr/lib/skein/skein-mkfs`. From a
+/// built image root it runs inside that root, so the mkfs is the image's own; the image file is
+/// reached through the root's `/tmp`.
+fn make_boxes_volume(image_root: Option<&Path>, img: &Path) {
+    match image_root {
+        None => {
+            let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("image/mkosi.extra/usr/lib/skein/skein-mkfs");
+            let ok = Command::new("sh")
+                .arg(&script)
+                .arg("skein-boxes")
+                .arg(img)
+                .status()
+                .unwrap();
+            assert!(ok.success(), "{} skein-boxes", script.display());
+        }
+        Some(root) => {
+            let (tmp, proc_) = (root.join("tmp"), root.join("proc"));
+            let (tmp, proc_) = (tmp.to_str().unwrap(), proc_.to_str().unwrap());
+            sudo(&[
+                "mount",
+                "--bind",
+                img.parent().unwrap().to_str().unwrap(),
+                tmp,
+            ]);
+            sudo(&["mount", "-t", "proc", "proc", proc_]);
+            let name = format!("/tmp/{}", img.file_name().unwrap().to_str().unwrap());
+            let made = Command::new("sudo")
+                .args(["-n", "chroot", root.to_str().unwrap()])
+                .args(["/usr/lib/skein/skein-mkfs", "skein-boxes", &name])
+                .output()
+                .unwrap();
+            sudo(&["umount", proc_]);
+            sudo(&["umount", tmp]);
+            assert!(
+                made.status.success(),
+                "the image's skein-mkfs skein-boxes: {}",
+                String::from_utf8_lossy(&made.stderr)
+            );
+            sudo(&["chown", &me(), img.to_str().unwrap()]);
+        }
+    }
+}
+
+fn me() -> String {
+    format!(
+        "{}:{}",
+        String::from_utf8_lossy(&Command::new("id").arg("-u").output().unwrap().stdout).trim(),
+        String::from_utf8_lossy(&Command::new("id").arg("-g").output().unwrap().stdout).trim()
+    )
+}
+
+/// A sparse 16 GiB `skein-boxes` volume, made and mounted as the image makes and mounts it
+/// (`skein-mkfs`, and `/etc/fstab`'s options), attached at `<scratch>/mnt` and owned by this user.
+/// 16 GiB so the fleet floor (4 GiB) leaves a limit far above anything written here; only the
+/// blocks written are allocated.
 fn volume(scratch: &Path) -> PathBuf {
+    let image_root = std::env::var_os(IMAGE_ROOT_VAR).map(PathBuf::from);
     let img = scratch.join("boxes.img");
     let mnt = scratch.join("mnt");
     std::fs::create_dir_all(&mnt).unwrap();
@@ -43,29 +121,12 @@ fn volume(scratch: &Path) -> PathBuf {
         .status()
         .unwrap();
     assert!(ok.success());
-    let ok = Command::new("mkfs.ext4")
-        .args([
-            "-q",
-            "-m",
-            "0",
-            "-O",
-            "quota,project",
-            "-E",
-            "quotatype=prjquota",
-        ])
-        .arg(&img)
-        .status()
-        .unwrap();
-    assert!(ok.success(), "mkfs.ext4 with project quotas");
+    make_boxes_volume(image_root.as_deref(), &img);
     let dev = sudo(&["losetup", "-f", "--show", img.to_str().unwrap()]);
     std::fs::write(scratch.join("loopdev"), &dev).unwrap();
-    sudo(&["mount", "-o", "prjquota", &dev, mnt.to_str().unwrap()]);
-    let me = format!(
-        "{}:{}",
-        String::from_utf8_lossy(&Command::new("id").arg("-u").output().unwrap().stdout).trim(),
-        String::from_utf8_lossy(&Command::new("id").arg("-g").output().unwrap().stdout).trim()
-    );
-    sudo(&["chown", &me, mnt.to_str().unwrap()]);
+    let options = boxes_mount_options(image_root.as_deref());
+    sudo(&["mount", "-o", &options, &dev, mnt.to_str().unwrap()]);
+    sudo(&["chown", &me(), mnt.to_str().unwrap()]);
     mnt
 }
 
