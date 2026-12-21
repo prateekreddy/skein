@@ -20,12 +20,13 @@
 //! box's session is in a Landlock domain (`skein scope-signals`), which also denies ptrace of
 //! anything outside it, and `private/`, where the real tokens are, is under the cover.
 //!
-//! **Off unless the fleet asks for it**: skein-server starts the broker only when
-//! `SKEIN_GH_BROKER=1` ([`wanted`]). Once one has started, `refresh_tokens` and the launcher place
-//! placeholders for as long as its listen file stands ([`configured`]), whether or not it answers
-//! at that moment: a broker that is down fails a box's GitHub requests, and is a doctor line
-//! ([`answers`]), rather than being the moment real tokens go back into every box. The file goes
-//! only when a server starts without `SKEIN_GH_BROKER=1`, so an sbx fleet on v0.2.0 is untouched.
+//! **Per box, and off unless the box's own setting says so** ([`on_for`]): skein-server always runs
+//! the broker, idle while no box uses it, and a box goes through it once its switch is on, from its
+//! next start ("GitHub through the broker" on the box's settings). For a box with it on,
+//! `refresh_tokens` places placeholders and the launcher removes the sandbox's `GH_TOKEN`, whether
+//! or not the broker answers at that moment: a broker that is down fails that box's GitHub
+//! requests, and is a doctor line ([`answers`]), rather than being the moment real tokens go back
+//! into the box. A box with it off holds its tokens as it did before the broker.
 //!
 //! **Its port outlives the server** (SKEIN-2002's second slice). In the fleet, the doorway
 //! (`src/server-doorway.py`) opens the broker's listener beside the cockpit's, before any box
@@ -48,9 +49,22 @@ fn provider() -> Arc<rustls::crypto::CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }
 
-/// Whether this fleet asked for the broker: `SKEIN_GH_BROKER=1` in skein-server's environment.
-pub fn wanted() -> bool {
-    std::env::var("SKEIN_GH_BROKER").is_ok_and(|v| v.trim() == "1")
+/// The box's switch: a flag in what skein decided about the box (`state::declared`), where the box
+/// cannot write it, as `uncovered` and `privileged` are.
+pub const SWITCH: &str = "gh-broker";
+
+/// Whether `box_name` goes to GitHub through the broker: its [`SWITCH`] is on. Read at each start
+/// and each token refresh, so turning it on applies from the box's next start.
+pub fn on_for(home: &Path, box_name: &str) -> bool {
+    crate::state::declared::read(home, box_name, SWITCH).is_some_and(|v| v.trim() == "1")
+}
+
+/// Turn `name`'s [`SWITCH`] on or off.
+pub fn set_for(home: &Path, name: &crate::util::Name, on: bool) -> Result<(), String> {
+    match on {
+        true => crate::state::declared::write(home, name.as_str(), SWITCH, b"1"),
+        false => crate::state::declared::clear(home, name.as_str(), SWITCH),
+    }
 }
 
 /// Where a running broker says it listens: `private/ghbroker/listen`, holding its port and pid.
@@ -66,8 +80,7 @@ pub struct Listening {
 }
 
 /// The broker a server started for `home`, as its listen file says, whether or not it answers
-/// now. What decides that boxes are given placeholders ([`crate::gitgate`]) and sent through it
-/// (`fleet::BoxSpec::gh_broker`).
+/// now: the port a box with [`on_for`] is sent to (`fleet::BoxSpec::gh_broker`).
 pub fn configured(home: &Path) -> Option<Listening> {
     let text = std::fs::read_to_string(listen_path(home)).ok()?;
     let mut words = text.split_whitespace();

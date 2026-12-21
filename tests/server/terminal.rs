@@ -3,8 +3,10 @@
 
 use super::*;
 
-/// Everything a terminal socket at `route` sends as text, and the code and reason of the close
-/// frame the server ends it with (`None` when it ended without one).
+/// Everything a terminal socket at `route` sends, as text: skein's own sentences, which are text
+/// frames, and what the program behind the terminal printed, which arrives in binary frames. Then
+/// the code and reason of the close frame the server ends it with (`None` when it ended without
+/// one).
 fn terminal_says(addr: &str, route: &str) -> (String, Option<(u16, String)>) {
     let mut ws = TcpStream::connect(addr).expect("connect to skein-server");
     ws.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
@@ -48,7 +50,7 @@ fn terminal_says(addr: &str, route: &str) -> (String, Option<(u16, String)>) {
         let mut payload = vec![0u8; len as usize];
         ws.read_exact(&mut payload).unwrap();
         match b[0] & 0x0f {
-            1 => said.push_str(&String::from_utf8_lossy(&payload)),
+            1 | 2 => said.push_str(&String::from_utf8_lossy(&payload)),
             8 => {
                 let code =
                     (payload.len() >= 2).then(|| u16::from_be_bytes([payload[0], payload[1]]));
@@ -134,4 +136,82 @@ fn a_terminal_whose_program_is_not_on_the_servers_path_says_so_and_what_the_pane
         Some((4001, "retry".to_string())),
         "the box terminal's close: {said}"
     );
+}
+
+/// **A box whose address the crossing's guard refuses, with no checkout and nothing running, says
+/// one thing when its terminal is opened, and does not try the attach** (SKEIN-2006).
+///
+/// Two records, each the shape a fleet moved to a new sandbox keeps, with no `/boxes/<name>` at
+/// all: one written before skein checked anchors (no `generation`, no `ns_start`), and one stamped
+/// in another boot of the sandbox. Each box's name matches no repository, so the start that opening
+/// it makes is refused, as uncovered. No `$SKEIN_ATTACH_CMD`: the attach would be skein's own,
+/// which crosses through the address on record.
+///
+/// **What would make this fail:** the terminal running the attach after the start failed, which
+/// adds the crossing guard's refusal with its other step ("placed before skein checked anchors",
+/// "the sandbox has restarted since"); `ensure_box_session` refusing a box with no checkout as "a
+/// start of it builds one" again rather than starting it; or the close no longer saying
+/// `not-restored`, which is what makes the pane try again, each try being a start.
+#[test]
+fn a_box_the_guard_refuses_with_no_checkout_says_one_thing_and_skips_the_attach() {
+    let home = token_home("terminal-preanchor");
+    std::fs::create_dir_all(home.join("places")).unwrap();
+    std::fs::create_dir_all(fleet_root_in(&home)).unwrap();
+    let place = |name: &str, stamp: serde_json::Value| {
+        let mut record = serde_json::json!({
+            "sandbox": "skein-fleet",
+            "ns_pid": 2984806,
+            "home": "/home/agent",
+            "tree": fleet_root_in(&home).join(name).join("tree").display().to_string(),
+            "sock": fleet_root_in(&home).join(name).join("session.sock").display().to_string(),
+        });
+        record
+            .as_object_mut()
+            .unwrap()
+            .extend(stamp.as_object().unwrap().clone());
+        std::fs::write(
+            home.join("places").join(format!("{name}.json")),
+            record.to_string(),
+        )
+        .unwrap();
+    };
+    place("nomatch-preanchor", serde_json::json!({}));
+    place(
+        "nomatch-otherboot",
+        serde_json::json!({"generation": "a-boot-of-another-sandbox", "ns_start": 13141997}),
+    );
+    let (child, addr) = serving(
+        skein_server()
+            .env("SKEIN_HOME", home.path())
+            .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
+            .env_remove("SKEIN_ATTACH_CMD")
+            .env_remove("SKEIN_SHELL_CMD")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
+    let _kid = Kid(child);
+
+    for name in ["nomatch-preanchor", "nomatch-otherboot"] {
+        let (said, close) = terminal_says(&addr, &format!("/api/boxes/{name}/terminal"));
+        assert!(
+            said.contains(&format!("box {name} would come up UNCOVERED"))
+                && said.contains(&format!("could not start {name}'s session again")),
+            "{name}: the terminal does not say the start it made was refused: {said}"
+        );
+        assert!(
+            !said.contains("placed before skein checked anchors")
+                && !said.contains("the sandbox has restarted since"),
+            "{name}: the attach was tried, and its crossing refused the address as well: {said}"
+        );
+        assert!(
+            !said.contains("a start of it builds one"),
+            "{name}: a box with no checkout was refused rather than started: {said}"
+        );
+        assert!(
+            close
+                .as_ref()
+                .is_some_and(|(code, why)| *code == 4001 && why.starts_with("not-restored ")),
+            "{name}: the close does not tell the pane to try again: {close:?} after {said}"
+        );
+    }
 }

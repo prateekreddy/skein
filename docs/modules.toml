@@ -212,7 +212,9 @@ depends_on = ["announce", "apiauth", "board", "ci", "config", "fence", "fleet", 
 # `inbox::read_outboxes` on the registry now rather than on the inbox module's own loop (SKEIN-1523).
 # `ghbroker` because this is the process that runs the GitHub broker when the fleet asks for it, and
 # serves each box's egress log to the cockpit (SKEIN-2002).
-depends_on = ["act", "announce", "apiauth", "asks", "assets", "board", "box_rules", "ci", "cockpit", "config", "diskask", "dockerd", "doorway", "fence", "files", "fleet", "ghbroker", "gitgate", "health", "inbox", "jobs", "knock", "machine", "mailbox", "memories", "operation", "outbox", "permask", "place", "probes", "queue", "reconcile", "remotejob", "reply", "repos", "resource_signal", "runtime", "sandbox", "sbx", "signals", "state", "stream", "substrate", "tracking", "transcript", "update", "usage", "util", "volume", "warden_client"]
+# `secret` for one call at start (SKEIN-2002): the credential files an older skein left at the top
+# of the home are moved under `private/` by the module that is the one writer of credential files.
+depends_on = ["act", "announce", "apiauth", "asks", "assets", "board", "box_rules", "ci", "cockpit", "config", "diskask", "dockerd", "doorway", "fence", "files", "fleet", "ghbroker", "gitgate", "health", "inbox", "jobs", "knock", "machine", "mailbox", "memories", "operation", "outbox", "permask", "place", "probes", "queue", "reconcile", "remotejob", "reply", "repos", "resource_signal", "runtime", "sandbox", "sbx", "secret", "signals", "state", "stream", "substrate", "tracking", "transcript", "update", "usage", "util", "volume", "warden_client"]
 
 [current.knock]
 # Nothing. The doorstep hands out places and takes them back; it knows nothing about sockets,
@@ -723,9 +725,6 @@ depends_on = ["boxfile", "reports", "repos", "state", "util"]
 # of repo `web` is keyed `web-api-x` and the name alone hands it to a repo `web-api`. The record is
 # written by `fleet::names` at creation, so the reader is beside the writer; no new edge.
 #
-# `boxfile` for `carry_launch_specs_from` (SKEIN-1954): the one read of a launch spec a store still
-# holds, which a box may have written, before it moves into skein's home.
-#
 # `secret` for the type alone, SKEIN-1231. Adding a repo now carries the token the person chose for
 # it — pasted, or shared from another repo — into the clone that adds it, and that token has to be a
 # `Secret` from the moment it is one: it reaches git only through `Command::env`, the sanctioned
@@ -734,7 +733,6 @@ depends_on = ["boxfile", "reports", "repos", "state", "util"]
 # `state` for where a removed repo's boxes keep their declared state and placement records
 # (`state::declared`, `state::places`, SKEIN-1974).
 depends_on = [
-  "boxfile",
   "config",
   "fleet",
   "gitgate",

@@ -156,6 +156,11 @@ fn reported_entry(name: &Name) -> Option<Sandbox> {
 /// noun's own word (`state::box_status`).
 pub use crate::state::box_status::NOT_REPORTING;
 
+/// The turn states of a box whose agent started and has said nothing since
+/// (`signals::turn_state`): starting, then held at a screen before its session, which the row
+/// says. The box status noun's own words (`state::box_status`).
+pub use crate::state::box_status::{AGENT_STARTING, NOT_STARTED};
+
 /// One box's registry entry, its reports' `registry.json`, written by sandbox-bootstrap.sh and
 /// box-status.sh.
 ///

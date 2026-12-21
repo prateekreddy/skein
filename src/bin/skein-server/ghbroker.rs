@@ -1,4 +1,4 @@
-//! The GitHub broker's place in the server (SKEIN-2002): started here when the fleet asks for it,
+//! The GitHub broker's place in the server (SKEIN-2002): started here, each box's switch for it,
 //! and its egress logs served to the cockpit. What it is lives in `skein::ghbroker`.
 
 use axum::extract::{Path, Query};
@@ -6,18 +6,13 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 
-/// Start the broker when `SKEIN_GH_BROKER=1`, on this runtime, beside the cockpit, on the listener
-/// the doorway handed in when it handed one (`doorway::gh_broker_listener`). Otherwise any listen
-/// file an earlier server left is removed, so the fleet stops placing placeholders.
+/// Start the broker, on this runtime, beside the cockpit, on the listener the doorway handed in
+/// when it handed one (`doorway::gh_broker_listener`). Always: it is idle while no box's switch is
+/// on.
 ///
-/// Not a reason to stop the server when it cannot start: the listen file an earlier server wrote
-/// stands, so boxes keep their placeholders and their GitHub requests fail, and the `github reach`
-/// health line says the broker is not answering.
+/// Not a reason to stop the server when it cannot start: a box with its switch on keeps its
+/// placeholders and its GitHub requests fail, and the `github reach` health line says so.
 pub(super) fn start_gh_broker(home: std::path::PathBuf) {
-    if !skein::ghbroker::wanted() {
-        let _ = std::fs::remove_file(skein::ghbroker::listen_path(&home));
-        return;
-    }
     let handed = skein::doorway::gh_broker_listener();
     tokio::spawn(async move {
         let config = skein::ghbroker::proxy::Config::for_fleet(home);
@@ -29,6 +24,31 @@ pub(super) fn start_gh_broker(home: std::path::PathBuf) {
             ),
         }
     });
+}
+
+#[derive(serde::Deserialize)]
+pub(super) struct SwitchReq {
+    on: bool,
+}
+
+/// `POST /api/boxes/:name/gh-broker` `{"on": bool}`: the box's "GitHub through the broker" switch,
+/// from its next start. Behind the router's `gate`, as every box setting is: a box turning its own
+/// off would put its tokens back in it.
+pub(super) async fn api_set_box_gh_broker(
+    Path(name): Path<String>,
+    Json(r): Json<SwitchReq>,
+) -> Response {
+    let Some(name) = skein::util::Name::new(&name) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            skein::util::box_name_refusal(&name),
+        )
+            .into_response();
+    };
+    match skein::ghbroker::set_for(&skein::config::skein_home(), &name, r.on) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
+    }
 }
 
 #[derive(serde::Deserialize)]

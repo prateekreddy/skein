@@ -212,7 +212,8 @@ mod tests {
             .unwrap()
             .success());
         ensure_store(&store).unwrap();
-        symlink(&store, work.join(".claude")).unwrap();
+        fs::create_dir_all(work.join(".claude")).unwrap();
+        symlink(store.join("skein"), work.join(".claude/skein")).unwrap();
         fs::write(box_home.join("CASE_PREP.md"), "questions").unwrap();
         fs::create_dir_all(box_home.join("samples/target")).unwrap();
         fs::write(box_home.join("samples/reference.pdf"), "pdf").unwrap();

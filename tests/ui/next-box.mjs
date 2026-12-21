@@ -47,7 +47,7 @@ import { chromium } from "playwright";
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
-import { fixtureRoot, freshFixture, openDoor } from "./lift.mjs";
+import { boxlikeNamespace, fixtureRoot, freshFixture, openDoor } from "./lift.mjs";
 import { erring, ledger } from "./harness/browser.mjs";
 import { startServer } from "./harness/server.mjs";
 import { stopThenRemove } from "./harness/teardown.mjs";
@@ -70,7 +70,15 @@ fs.writeFileSync(path.join(home, "repos.json"), JSON.stringify(["alpha"].map(id 
   agent: "claude", check: "", plane_project: "", sync_connection: "", review_queue: false,
 }))));
 const listeners = [];
-fs.writeFileSync(path.join(home, "places", `${BOX}.json`), JSON.stringify({ sandbox: FLEET, ns_pid: 0, home: "", tree: "" }));
+// Stamped, with a real namespace behind it, so the box is one skein can prove is its own (SKEIN-2006).
+// Unstamped, every crossing the server makes into it on its own (the tool caches' prune, the probes)
+// was refused at the crossing's guard as "placed before skein checked anchors", which is not what
+// this suite is about, and its Agent tab was a box whose address cannot be proved.
+const anchor = await boxlikeNamespace(root);
+fs.writeFileSync(path.join(home, "places", `${BOX}.json`), JSON.stringify({
+  sandbox: FLEET, ns_pid: anchor.ns_pid, home: "", tree: "",
+  generation: anchor.generation, ns_start: anchor.ns_start,
+}));
 fs.mkdirSync(path.join(fleet, BOX), { recursive: true });
 {
   const srv = net.createServer(c => c.destroy());
@@ -190,7 +198,11 @@ let settings = {
 // `declared/<box>/uncovered` under this fixture's SKEIN_HOME, and the panel is redrawn from that.
 const uncoveredFlag = path.join(home, "declared", BOX, "uncovered");
 const allowedOnDisk = () => fs.existsSync(uncoveredFlag) && fs.readFileSync(uncoveredFlag, "utf8").trim() === "1";
-await page.route(`**/api/boxes/${BOX}/settings`, route => { seen(route); route.fulfill(json({ ...settings, uncovered_allowed: allowedOnDisk() })); });
+// `gh_broker` likewise (SKEIN-2002): its switch POSTs to the real `/api/boxes/<box>/gh-broker`,
+// which writes `declared/<box>/gh-broker`.
+const brokerFlag = path.join(home, "declared", BOX, "gh-broker");
+const brokerOnDisk = () => fs.existsSync(brokerFlag) && fs.readFileSync(brokerFlag, "utf8").trim() === "1";
+await page.route(`**/api/boxes/${BOX}/settings`, route => { seen(route); route.fulfill(json({ ...settings, uncovered_allowed: allowedOnDisk(), gh_broker: brokerOnDisk() })); });
 await page.route("**/api/sync", route => route.fulfill(json({ connections: [{ id: "c1", label: "Plane", ready: true }], ready: true })));
 const posts = [];
 let refuseDisk = false;
@@ -708,6 +720,28 @@ await check("Start uncovered is drawn for an uncovered box only, and flips the b
   settings = { ...settings, exposure: "covered" };
 });
 
+// SKEIN-2002: each box's own switch for the GitHub broker, saved to the real server, which writes
+// the flag the box's next start reads; on and then off again.
+const brokerRow = '#boxset .bsrow[data-row="gh_broker"]';
+const brokerSwitch = `${brokerRow} button.sw[data-set="gh_broker"]`;
+await check("GitHub through the broker shows, says when it applies, and flips the box's flag", async () => {
+  await openFreshSettings();
+  if (!(await until(async () => (await page.locator(brokerSwitch).count()) === 1))) throw new Error(`no GitHub through the broker switch: ${await text("#boxset")}`);
+  const row = await text(brokerRow);
+  if (!row.includes("GitHub through the broker") || !row.includes("From this box's next start.")) throw new Error(`the row says ${row}`);
+  if ((await page.locator(brokerSwitch).getAttribute("aria-checked")) !== "false" || brokerOnDisk()) throw new Error("the switch starts on");
+
+  await page.locator(brokerSwitch).click();
+  if (!(await until(() => brokerOnDisk()))) throw new Error(`the server never wrote the flag; the row says ${await text(brokerRow)}`);
+  if (!(await until(async () => (await page.locator(brokerSwitch).getAttribute("aria-checked")) === "true"))) throw new Error(`the switch is not drawn on: ${await text(brokerRow)}`);
+  if (!(await until(async () => (await text(`${brokerRow} .bssaid`)).includes("Saved")))) throw new Error(`the row says ${await text(brokerRow)}`);
+
+  await page.locator(brokerSwitch).click();
+  if (!(await until(() => !fs.existsSync(brokerFlag)))) throw new Error("turning it off left the flag on disk");
+  if (!(await until(async () => (await page.locator(brokerSwitch).getAttribute("aria-checked")) === "false"))) throw new Error(`the switch is not drawn off: ${await text(brokerRow)}`);
+  await page.locator("#boxsetbtn").click();
+});
+
 console.log("\nStop and Delete");
 // The loss and the destroy are faked here, the loss in each of its three shapes, because the real
 // routes need a box with a checkout (the Rust tests read real ones: `diff::tests`, `sandbox::tests`)
@@ -887,6 +921,13 @@ if (process.env.SKEIN_NEXT_SHOT) {
   await page.screenshot({ path: process.env.SKEIN_NEXT_SHOT });
   console.log(`screenshot: ${process.env.SKEIN_NEXT_SHOT}`);
 }
+
+// What would make this fail: the fixture's record unstamped again, so the crossings the server makes
+// into the box by itself are refused at the guard; the prune of its tool caches is one, at start.
+await check("the server never refused the box's address as one it cannot prove", () => {
+  const refused = log().split("\n").filter(l => l.includes("placed before skein checked anchors"));
+  if (refused.length) throw new Error(refused.slice(0, 3).join(" | "));
+});
 
 const failed = report({ log });
 if (failed.length) {

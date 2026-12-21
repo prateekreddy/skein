@@ -31,15 +31,18 @@ function boxSince(iso, now) {
 }
 
 // What the board says of a box in one of the states the engine gives that the rail's groups do not
-// know (`starting`, `failed`, `compacting`, `not-reporting`, SKEIN-1629), or null for any other
-// state. One definition, read by the box's header, the rail and the Fleet page alike, so the three
-// never disagree, and none of them folds one of these into "stale" (which reads as a stopped box).
+// say enough of (`starting`, `failed`, `compacting`, `not-reporting`, SKEIN-1629, and
+// `agent-starting` and `not-started`, SKEIN-2005), or null for any other state. One definition,
+// read by the box's header, the rail and the Fleet page alike, so the three never disagree, and
+// none of them folds one of these into "stale" (which reads as a stopped box).
 //
 // `box` is an `/api/boxes` row: `state`, and for these states `failure` (why the last start failed),
 // `start` (`{ step, doing, number, of, now?, what_to_do? }`: where a start is, or where a failed one
-// stopped and what to do; null before the first step) and `engine_seen` (when the box's engine last
-// beat). `now` is milliseconds since the epoch. Each answer is
-//   word    the state in words;           tone    its colour ("work" | "attn" | "dim");
+// stopped and what to do; null before the first step), `engine_seen` (when the box's engine last
+// beat), `agent_started` (when an agent that has not reached its first hook started) and
+// `headline` (what a box whose agent has not started waits on). `now` is milliseconds since the
+// epoch. Each answer is
+//   word    the state in words;           tone    its colour ("work" | "wait" | "attn" | "dim");
 //   detail  the line under the header;    step    where the start is or stopped, "" when unknown;
 //   todo    a failed start's what to do;  note    the rail's few words;
 //   doing   the Fleet page's "Doing now"; group   where the Fleet page sorts it.
@@ -74,6 +77,26 @@ export function boxEngineState(box, now) {
       step: "", todo: "", note: "compacting", doing: "", group: "working",
     };
   }
+  if (state === "agent-starting") {
+    // Its agent started under a minute ago and has not reached its first hook yet: a start, said
+    // with how long it has taken so far when the row says when it began (`agent_started`).
+    const took = boxSince(box && box.agent_started, now);
+    const said = took ? `Its agent is starting: ${took} so far.` : "Its agent is starting.";
+    return {
+      word: "starting", tone: "work", detail: said, step: "", todo: "",
+      note: took ? `starting ${took}` : "starting", doing: said, group: "working",
+    };
+  }
+  if (state === "not-started") {
+    // Its agent started and nothing has come from it since: held at a screen before its session.
+    // The row's headline says which, when skein can tell, and the step (`board::not_started_line`).
+    const said = String((box && box.headline) || "").trim()
+      || "Its agent has not started. Open its terminal to see what it is showing.";
+    return {
+      word: "not started", tone: "wait", detail: said, step: "", todo: "",
+      note: "not started", doing: said, group: "attn",
+    };
+  }
   if (state === "not-reporting") {
     const quiet = boxSince(box && box.engine_seen, now);
     return {
@@ -90,11 +113,11 @@ export function boxEngineState(box, now) {
   return null;
 }
 
-// The trust and sign-in prompts come before a box's engine loads, so no row names them: they are
-// the health checks (`health::prompts`, SKEIN-1523). What a box held by a dialog on its own screen
-// is waiting for, by the row's `blocked_kind` (`board::BoxView::blocked_kind`, the engine's word):
-// "needs you" alone does not say that only its terminal can take the answer, which is what the
-// Inbox's "Open its terminal" says of the same row.
+// The trust and sign-in prompts come before a box's engine loads, so no `blocked_kind` names them: a
+// box held at one is `not-started`, which `boxEngineState` says (SKEIN-2005). What a box held by a
+// dialog on its own screen is waiting for, by the row's `blocked_kind` (the engine's word): "needs
+// you" alone does not say that only its terminal can take the answer, which is what the Inbox's
+// "Open its terminal" says of the same row.
 export const BOX_BLOCKED = {
   permission: "It is asking permission on its screen: answer it in its Agent tab.",
   question: "It is asking a question on its screen: answer it in its Agent tab.",
@@ -231,6 +254,9 @@ export const BOX_SETTING_WHEN = {
   exposure: "From this box's next start.",
   // `fleet::refuse_if_uncovered` reads it as a box is started, so it is a start that it changes.
   uncovered: "From this box's next start.",
+  // The launcher reads it as the box comes up (`fleet::BoxSpec::for_box`), and its token files are
+  // placed by the same switch at the refresh that start runs (`gitgate::refresh_tokens`).
+  gh_broker: "From this box's next start.",
   agent: "From the agent's next start.",
 };
 
@@ -284,8 +310,8 @@ export function boxSettingRows(cur, connections = []) {
       // The mount cover is the one a person cannot discover by using the box: it is what keeps
       // other boxes' folders and the fleet agent's token out of an ordinary box.
       ? "For developing and debugging skein itself: it reads every other box's credentials and conversations, "
-        + "acts at fleet scope, holds the fleet agent token, and the mount cover is off for it, so nothing "
-        + "hides the other boxes' files from it. Keep it to the one box you develop skein in."
+        + "acts at fleet scope, and the mount cover is off for it, so nothing hides the other boxes' files "
+        + "from it. Keep it to the one box you develop skein in."
       // What the switch itself controls, and no more: whether the box gets the mount cover is the
       // Mount cover row's to say, and an unmatched box is uncovered with this switch off.
       : "Off: this box is not the skein developer box.",
@@ -313,6 +339,15 @@ export function boxSettingRows(cur, connections = []) {
             + "the box after one. On starts it anyway, reading and writing every repo's files.",
     });
   }
+  // SKEIN-2002: the box's GitHub tokens stay with skein, and the box holds placeholders.
+  rows.push({
+    key: "gh_broker", label: "GitHub through the broker", when: BOX_SETTING_WHEN.gh_broker, kind: "switch",
+    value: !!c.gh_broker,
+    hint: c.gh_broker
+      ? "On: this box holds placeholders, not its GitHub tokens. Its git and gh go through skein, which puts "
+        + "the token in on the way to GitHub. If that stops, its GitHub requests fail; the tokens do not come back."
+      : "Off: this box holds its GitHub tokens itself.",
+  });
   rows.push({ key: "agent", label: "Agent", when: BOX_SETTING_WHEN.agent, kind: "fact", value: c.agent || "claude" });
   return rows;
 }
@@ -335,6 +370,7 @@ export function boxSettingWrite(key, value) {
   }
   if (key === "privileged") return { path: "privileged", body: { on: !!value } };
   if (key === "uncovered") return { path: "uncovered", body: { on: !!value } };
+  if (key === "gh_broker") return { path: "gh-broker", body: { on: !!value } };
   return null;
 }
 

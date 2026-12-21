@@ -37,8 +37,9 @@ GitHub's native runners, twice each, and fails if the two builds differ.
 
 For libkrun's direct boot, hand it the kernel, the initrd, the disk as the first block device, and
 the contents of `skein-fleet.cmdline` as the kernel command line. That is `KernelCommandLine=` from
-`mkosi.conf` with `root=PARTUUID` filled in from the disk; Seed fixes the UUID, so it changes only
-when the recipe does.
+`mkosi.conf` with `root=PARTUUID` filled in from the disk (Seed fixes the UUID, so it changes only
+when the recipe does) and `skein.image=<the disk's sha256>` appended, which the initrd keeps the
+root's writable layer by (below). The volumes go in as further block devices, by label.
 
 For the Incus tier:
 
@@ -61,8 +62,8 @@ incus launch skein-fleet <name> -c security.nesting=true
 - **Packages:** `docker.io` and `docker-cli`; `bubblewrap` (0.12.0 at this snapshot; the
   launcher's `~/.local` overlay needs 0.10 or newer); `tmux`, `git`, `curl`, `jq`, `python3`,
   `build-essential`; `quota`, for the `setquota` that limits each box's project on `/boxes`;
-  `sudo`, `apparmor`, and the small tools around them. The full list is `Packages=` in `mkosi.conf`, and the resolved
-  set is the manifest.
+  `sudo`, `apparmor`, and the small tools around them; WebKit's system libraries (below). The full
+  list is `Packages=` in `mkosi.conf`, and the resolved set is the manifest.
 - **AppArmor profile for bwrap** (`mkosi.extra/etc/apparmor.d/bwrap`): grants `userns` to
   `/usr/bin/bwrap` and nothing else. On a host with Ubuntu's
   `kernel.apparmor_restrict_unprivileged_userns=1`, a container's bwrap cannot make a box without
@@ -82,20 +83,116 @@ incus launch skein-fleet <name> -c security.nesting=true
 - **apt sources:** Debian's live mirror for trixie, trixie-updates and trixie-security
   (`mkosi.extra/etc/apt/sources.list.d/trixie.sources`), not the build's snapshot.
 
-## Read-only root, and the volumes
+## WebKit
 
-The root partition is mounted read-only (`ro` on the kernel command line) and covered by
-`systemd.volatile=overlay`: writes to `/` go to a tmpfs and are gone at the next boot, and the
-image itself is never written. That is what lets dm-verity come later without changing anything
-else: a `Verity=data` line in `mkosi.repart/10-root.conf`, a `root-verity` partition beside it,
-and mkosi puts `roothash=` on the command line in place of `root=`. Nothing here depends on the
-root being writable.
+Every box can run Playwright's WebKit headless, and with it the iPhone and iPad profiles, because
+the libraries WebKit links against are in the image (SKEIN-1389). The browser is not: a box gets
+Playwright's own WebKit build from the fleet's browser store, or downloads it, as it does Chromium.
 
-What must outlive a boot is on separate volumes, which the launcher makes as ext4 file systems
-with these labels and attaches as disks (`mkosi.extra/etc/fstab`):
+The list in `mkosi.conf` is what `playwright install-deps webkit` installs on Debian 13 at
+Playwright 1.62.0, the version `tests/ui` uses: the union of the `tools` and `webkit` lists of the
+`debian13-x64` table in `playwright-core` (the arm64 table is a copy of it), 65 names, every one
+present for both architectures at the snapshot, less two the owner chose to leave out (2026-12-21):
+
+- `gstreamer1.0-libav`, GStreamer's FFmpeg plugin: without it WebKit plays little more than the
+  formats GStreamer's own plugins decode, so most `<video>` and `<audio>` in a page does not play.
+- `xvfb`: without an X server, WebKit runs headless only; a headed run has no display.
+
+Two libraries came in only through `gstreamer1.0-libav`, and WebKit needs them itself, so they are
+named instead: `libjxl0.11`, which WebKit links (the `ldd` check below fails without it), and
+`libx264-164`, which Playwright looks for before it launches WebKit and refuses without (its
+`libx264.so` check). That makes 65 again.
+
+A fleet that needs either asks for it as a package (an `apt` request, approved once with
+"remember"), which the substrate step installs and the root keeps across boots (below).
+
+ Checked against the 61 that the same command installs
+on Ubuntu 26.04, which an earlier branch requested per box: five of those are not in trixie at all
+(`libicu78`, `libjpeg-turbo8`, `libvpx12`, `libx264-165`, `libxml2-16`; trixie's are `libicu76`,
+`libjpeg62-turbo` and `libxml2`), and of the five others Playwright's Debian list leaves out, four
+(`libcairo-gobject2`, `libpangocairo-1.0-0`, `libgstreamer-plugins-bad1.0-0`, `libflite1`) are
+installed anyway as dependencies of the listed ones (WebKit links `libflite` and
+`libcairo-gobject` itself, so the check below would fail without them), and `xfonts-cyrillic` is a
+font no library check can ask for.
+
+They are most of the image. On arm64, apt installs 479 packages and 1557 MB where it installed 179
+and 800 MB without them, and the root tarball is 490 MB where it was 259 MB (x86-64: 482 packages,
+533 MB against 292 MB). The largest are what the listed packages depend on rather than the list
+itself: LLVM and Mesa's gallium drivers (for `libgbm1` and `libegl1`), ICU, GTK's data, and the
+fonts. Leaving out `gstreamer1.0-libav` and `xvfb` saved 49 packages and 86 MB installed (33 MB of
+tarball), because Mesa stays for `libgbm1` and `libegl1`.
+
+`webkit-check.sh`, which CI runs after the first build of each architecture, is the proof: in the
+built root, under `systemd-nspawn` as `agent`, it installs that Playwright and its WebKit build the
+way a box does, fails if `ldd` finds any library of that build missing, and then launches WebKit
+headless and loads one page in Playwright's "iPhone 15" profile (`webkit-check.mjs`). With the list
+above removed from `Packages=` it fails.
+
+```sh
+image/webkit-check.sh image/mkosi.output     # needs sudo, systemd-nspawn, zstd and network
+```
+
+To move to a newer Playwright, read the new `debian13-x64` lists from `playwright-core`, change
+`Packages=` and the version in `webkit-check.sh` together, and let CI run the check.
+
+## Read-only root, and what is kept
+
+The root partition is mounted read-only (`ro` on the kernel command line) and the image itself is
+never written. That is what lets dm-verity come later without changing anything else: a
+`Verity=data` line in `mkosi.repart/10-root.conf`, a `root-verity` partition beside it, and mkosi
+puts `roothash=` on the command line in place of `root=`. Nothing here depends on the root
+partition being writable.
+
+Over it, the initrd lays an overlay whose upper layer is on its own volume, labelled `skein-root`
+(`skein-root.service` and `root-overlay`, in `mkosi.initrd.conf/mkosi.extra`, which mkosi adds to
+its default initrd). Every write to `/` lands there, so **a package installed in a running fleet is
+still installed at the next boot** (the owner's choice, 2026-12-21, over a root reset at every
+boot). Without the volume, or without `skein.image=` on the command line, the upper layer is a
+tmpfs and nothing written to `/` outlives the boot, as with `systemd.volatile=overlay`, which this
+replaces.
+
+**An image update starts a new layer and installs the packages again.** An upper layer records
+changes against one image's files: over another, its copy of dpkg's database would hide the new
+image's, and its copies of changed files would hide the new versions. So the layer belongs to the
+image it was made over. `mkosi.postoutput` appends `skein.image=<the disk's sha256>` to
+`skein-fleet.cmdline`, `root-overlay` keeps that value on the volume, and when the image booted is
+another one it deletes the layer and starts an empty one. What carries across is a list:
+
+1. After every dpkg run, dpkg's `post-invoke` hook (`/usr/lib/skein/record-packages`) writes to the
+   volume the packages installed beyond the image (`/usr/lib/skein/image-packages`, written at
+   build) that were asked for by name, not pulled in as dependencies.
+2. When the layer is replaced and the list is not empty, `root-overlay` leaves a `reapply` marker.
+3. On that first boot, `skein-reapply.service` installs the list's packages that the new image does
+   not already have, and removes the marker. A name the mirror no longer has is dropped and named in
+   the journal; when nothing could be installed (no network), the marker and the list stay, and it
+   tries again a minute later.
+
+So what is re-applied is decided by the list alone, and versions are the mirror's of that day, as
+for any install. Everything else the old layer held (edits to `/etc`, files in `/root`, logs) is
+gone with it. skein's substrate step, which installs every package the owner approved at each fleet
+start (`src/fleet/substrate.rs`), is unchanged: on a kept root it finds them installed and does
+nothing, and after an update it finds what the re-apply has installed.
+
+`persist-check.sh`, which CI runs after the first build, proves this without a hypervisor: it runs
+the initrd's own `root-overlay` over the unpacked root with an ext4 `skein-root` volume, and boots
+it four times under `systemd-nspawn`: a package installed in boot 1 is there in boot 2; boot 3, on
+a changed image, has the new image's files and not the package, and the re-apply installs it again;
+boot 4 still has it, and removing it takes it off the list. The image's own tree is unchanged at the
+end. What it does not run is the initrd itself; it checks the initrd carries the unit, its link and
+the script.
+
+```sh
+image/persist-check.sh image/mkosi.output    # needs sudo, systemd-nspawn, zstd, cpio and network
+```
+
+The volumes:
+
+The launcher makes each as an ext4 file system with its label and attaches it as a disk; the
+initrd mounts `skein-root`, and `mkosi.extra/etc/fstab` the other four:
 
 | Label | Mounted at | Why it persists |
 |---|---|---|
+| `skein-root` | `/run/skein-root` (by the initrd) | The root's upper layer: installed packages, and every other write to `/`, for as long as the image is the same. |
 | `skein-boxes` | `/boxes` | The fleet root: every box, checkout and skein's own build. |
 | `skein-docker` | `/var/lib/docker` | Docker's images, containers and volumes. |
 | `skein-apt` | `/var/cache/apt` | Downloaded packages and, through `apt.conf.d/50skein-state`, the package lists. |
@@ -111,14 +208,15 @@ in a project of its own and reads the box's use from it (`src/fleet/quota.rs`,
 Debian's cloud kernel (`CONFIG_QFMT_V2=m`), which the kernel asks for at the mount and
 `mkosi.extra/etc/modules-load.d/skein-quota.conf` loads at boot as well. `image.yml` makes a
 volume with the built root's own `skein-mkfs`, mounts it with its `/etc/fstab` options, and runs
-`tests/disk_quota.rs` on it. Each is `nofail`, so a missing volume leaves its directory on
-the tmpfs overlay and the fleet still boots. In an Incus container systemd ignores these device
+`tests/disk_quota.rs` on it. Each is optional: a missing `skein-root` makes the root's upper layer a tmpfs, and a missing one of
+the other four (`nofail`) leaves its directory on the root's layer, so the fleet still boots. With
+the lists and the `.deb` files on `skein-apt`, a re-apply downloads nothing it has fetched before. In an Incus container systemd ignores these device
 lines, and the same four are Incus volumes attached at the same paths.
 
-**Installed packages do not persist; the apt volume keeps their downloads.** A package a box asks
-for is installed onto the overlay and is gone at the next boot, and skein's substrate step already
-installs every approved package again at each fleet start (`src/fleet/substrate.rs`). With the
-lists and the `.deb` files on `skein-apt`, that replay downloads nothing it has fetched before.
+In an Incus container there is no initrd and no `skein.image=`: Incus keeps the container's own root
+across restarts, systemd ignores the device lines, and the four `fstab` volumes are Incus volumes
+attached at the same paths. An Incus image update there is Incus's own rebuild of the container,
+after which the substrate step installs the approved packages again.
 
 ## Reproducibility
 
@@ -169,4 +267,5 @@ incus exec <instance> -- sh -s < image/probe.sh
 - The boot test itself, which needs a machine with KVM or Apple's hypervisor (SKEIN-1999). The
   disk has been booted under `systemd-nspawn --volatile=overlay`, which reached multi-user with
   the overlay root and left the image unchanged; nspawn cannot run dockerd, so Docker was checked
-  in Incus instead.
+  in Incus instead. That boot was before `skein-root.service`: the initrd's part of keeping the
+  root (mounting the volume, the overlay over `/sysroot`, the switch to it) has not been booted.

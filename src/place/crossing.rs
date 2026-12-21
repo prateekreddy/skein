@@ -307,16 +307,17 @@ const CROSSING_ALSO: &[&str] = &["TERM", "COLORTERM"];
 /// a login shell has already sourced the box's profile, and what a box sets in its own profile is
 /// the box's business (the owner's decision on SKEIN-972). Filtering there would strip it.
 ///
-/// Less [`BROKERED_REMOVES`] once the fleet has started its GitHub broker (SKEIN-2002): every box
-/// then goes through it, and the sandbox's `GH_TOKEN` in skein-server's environment would otherwise
-/// be the starting environment of the `nsenter` and the shell the crossing runs in the box.
-pub(super) fn keep_only_listed() -> String {
-    keep_only(&crossing_keeps(
-        crate::ghbroker::configured(&crate::config::skein_home()).is_some(),
-    ))
+/// Less [`BROKERED_REMOVES`] for a box whose "GitHub through the broker" switch is on (SKEIN-2002,
+/// `ghbroker::on_for`): the sandbox's `GH_TOKEN` in skein-server's environment would otherwise be
+/// the starting environment of the `nsenter` and the shell the crossing runs in that box.
+pub(super) fn keep_only_listed(box_name: &str) -> String {
+    keep_only(&crossing_keeps(crate::ghbroker::on_for(
+        &crate::config::skein_home(),
+        box_name,
+    )))
 }
 
-/// The names [`keep_only_listed`] keeps, for a fleet with the broker started or without.
+/// The names [`keep_only_listed`] keeps, for a box going through the broker or not.
 fn crossing_keeps(brokered: bool) -> Vec<&'static str> {
     inherited_env()
         .iter()
@@ -782,7 +783,7 @@ mod tests {
     #[test]
     fn the_crossing_list_is_the_boxs_list() {
         assert_eq!(inherited_env(), INHERITED_ENV);
-        let shell = keep_only_listed();
+        let shell = keep_only_listed("web-main");
         for name in INHERITED_ENV.iter().chain(CROSSING_ALSO) {
             assert!(
                 shell.contains(&format!(" {name} ")),

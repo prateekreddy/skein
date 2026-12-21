@@ -1,0 +1,15 @@
+# In the initrd: lay a writable overlay over the read-only root before the switch to it, with its
+# upper layer on the `skein-root` volume so that what a fleet installs is there at the next boot.
+# It takes the place of systemd.volatile=overlay, whose upper layer is a tmpfs; without the volume it
+# falls back to exactly that. /usr/lib/skein/root-overlay says what it does when the image changed.
+[Unit]
+Description=skein: the root's writable layer, on the skein-root volume
+DefaultDependencies=no
+Requires=sysroot.mount
+After=sysroot.mount
+Before=initrd-root-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/skein/root-overlay

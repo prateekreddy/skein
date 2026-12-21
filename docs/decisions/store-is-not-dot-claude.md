@@ -142,17 +142,17 @@ the same calls against the new one, as the kit and launcher now set a box up:
 **Enforced at.**
 
 - The server-side move ran once per store and was removed under SKEIN-1513, when every store on
-  the fleet was at `data`. A store still at a `.claude` name stays there and keeps working. What
-  remains is the guard in `kit::ensure_store`, which will not recreate an old name once `data`
-  exists: test `a_record_from_before_the_rename_does_not_make_the_old_store_again`. New repos get
-  the name from `kit::STORE_NAME` (`src/repos/add.rs`).
+  the fleet was at `data`. Every reader of the old name went in a second SKEIN-1513 cut, once no
+  record, checkout or link on the fleet named it: a store at `repos/<id>/store/.claude` is now a
+  store of no managed shape, with its shared home inside it. New repos get the name from
+  `kit::STORE_NAME` (`src/repos/add.rs`).
 - `skein_box_store` and `skein_shared_home` (`src/probe/box-self.sh`): test
-  `a_box_follows_its_store_to_its_new_name`.
+  `a_box_finds_its_store_from_its_record_or_link_and_its_shared_home_from_the_shape`.
 - The kit (`src/kit/skein-startup.sh`): tests
   `the_checkout_links_only_what_claude_code_reads_from_the_store`,
   `the_box_settings_point_memory_at_the_store_and_allow_the_shared_home` and
   a kit test removed with Codex (SKEIN-1511).
-- The launcher's shared-home bind by either name (`src/box-session.sh`): bwrap test
+- The launcher's shared-home bind (`fleet::walls::managed_shared_home`): bwrap test
   `a_covered_box_writes_its_store_at_data_and_its_shared_home_beside_it`
   (`tests/isolation_bwrap/boxself.rs`). The surfaced-file binds and the bootstrap's half, with
   their tests, were removed under SKEIN-1619.
@@ -186,9 +186,9 @@ link at either name: refused and never followed. A rename, never a copy.
 **The shared home and the box's shape rules need nothing more.** Such a store keeps its shared
 home inside itself (`<store>/shared-home`, `kit::shared_home_dir`, `skein_shared_home`), so it moves
 with the store, and the launcher's bind of `store/shared-home` beside the store is for the managed
-shape only. A covered box's store is a bind, which follows the directory. An uncovered box follows
-the move through `_skein_moved_store`, which answers `<dir>/data` for any `<dir>/.claude` that is
-gone, and its caller takes that only when it is a store.
+shape only. A covered box's store is a bind, which follows the directory. An uncovered box once
+followed the move through a helper in `box-self.sh`; that went under SKEIN-1513, with no store
+left at a `.claude` name.
 
 **What it cannot do from inside the fleet.** `fleet::fleet_mounts` mounts a `--store` store by its
 own path, so in the fleet sandbox, where the server runs, the store is a mount point, and a mount

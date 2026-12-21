@@ -57,19 +57,76 @@ fn a_box_cannot_read_what_skein_keeps_under_private() {
         "covering `private/` took the fleet's own scripts with it:\n{report}"
     );
 
-    // **The "gone" assertions are only worth having if the files were there to hide.** A fixture
-    // that failed to write one would report "gone" for a path that never existed. The workshop box
-    // skips the cover deliberately, so it must read back exactly what the ordinary box could not.
-    let workshop = fleet.seen_by_box(Born::Workshop);
+    // **The "gone" assertions are only worth having if the files were there to hide.**
     for secret in [
         fleet.fleet_root.join(".skein/private/fleet-agent.token"),
         fleet.fleet_root.join(".skein/private/review-github.token"),
     ] {
-        assert_eq!(
-            verdict(&workshop, &secret),
-            "see",
-            "the workshop box cannot see {} either, so the cover is not what hid it from the \
-             ordinary box and the assertions above prove nothing:\n{workshop}",
+        assert!(
+            secret.is_file(),
+            "the fixture wrote no {}",
+            secret.display()
+        );
+    }
+}
+
+/// **No box reads anything under `private/`, the workshop box included** (SKEIN-2002, route 5):
+/// neither the fleet's `.skein/private/` nor `private/` in skein's home, where the API token, the
+/// stored GitHub tokens, the broker's book and the two credential files an older skein left at the
+/// top of the home now are. The workshop box keeps everything else it is given: every other box's
+/// state and checkout, every repo's store.
+///
+/// The home is not in the manifest, as in the fleet, where only `repos/` and `boxes/` under it
+/// are: so before this cover even an ordinary box read the home's `private/`.
+///
+/// **What would make this fail**: deleting the two `private/` covers (`fleet::walls::private_covers`):
+/// each file then reads back as `see` from the workshop box, and the home's from an ordinary one.
+#[test]
+fn no_box_reads_under_private_and_the_workshop_box_keeps_the_rest() {
+    if !bwrap_works() {
+        return skip(
+            "bwrap cannot create a user \
+             namespace here, so the private cover was NOT exercised against a real namespace on \
+             this machine",
+        );
+    }
+    let fleet = Fleet::make("workshop-private");
+    let secrets = [
+        fleet.fleet_root.join(".skein/private/fleet-agent.token"),
+        fleet.fleet_root.join(".skein/private/review-github.token"),
+        fleet.home_private().join("github-pats.json"),
+        fleet.home_private().join("git-credential-pats"),
+    ];
+    for born in [Born::Workshop, Born::Covered] {
+        let report = fleet.seen_by_box(born);
+        for secret in &secrets {
+            assert_eq!(
+                verdict(&report, secret),
+                "gone",
+                "a {born:?} box can read {}:\n{report}",
+                secret.display()
+            );
+        }
+    }
+    let workshop = fleet.seen_by_box(Born::Workshop);
+    for path in [
+        fleet.repos.join("other/store/data"),
+        fleet.fleet_root.join("other-main"),
+        fleet.state_parent.join("other-main"),
+        fleet.fleet_root.join(".skein"),
+    ] {
+        assert_ne!(
+            verdict(&workshop, &path),
+            "gone",
+            "covering private/ took {} from the workshop box:\n{workshop}",
+            path.display()
+        );
+    }
+    // The files are there, so "gone" is the cover's doing and not an empty fixture's.
+    for secret in &secrets {
+        assert!(
+            secret.is_file(),
+            "the fixture wrote no {}",
             secret.display()
         );
     }
@@ -117,20 +174,19 @@ fn a_box_cannot_connect_to_the_fleet_agents_socket() {
     // the failure this test exists to avoid.
     let _listener = std::os::unix::net::UnixListener::bind(&sock).expect("a listener");
 
-    // The workshop box FIRST, so the refusal below is measured against a socket that is provably
-    // accepting. An absence that was never a presence proves nothing.
-    assert_eq!(
-        fleet.connect_from_box(Born::Workshop, &sock),
-        "connected",
-        "the workshop box could not reach a socket that is listening, so the refusal below would \
-         not be the cover's doing"
-    );
-    let ordinary = fleet.connect_from_box(Born::Covered, &sock);
-    assert!(
-        ordinary.starts_with("refused"),
-        "a box reached the fleet agent's socket ({ordinary}) — whoever can speak here is handed \
-         the token that runs commands as the sandbox"
-    );
+    // From outside every box FIRST, so the refusals below are measured against a socket that is
+    // provably accepting. An absence that was never a presence proves nothing.
+    std::os::unix::net::UnixStream::connect(&sock)
+        .expect("the socket is listening, so a refusal below would not be the cover's doing");
+    // The workshop box as well as an ordinary one (SKEIN-2002): no box reaches `private/`.
+    for born in [Born::Covered, Born::Workshop] {
+        let said = fleet.connect_from_box(born, &sock);
+        assert!(
+            said.starts_with("refused"),
+            "a {born:?} box reached the fleet agent's socket ({said}) — whoever can speak here is \
+             handed the token that runs commands as the sandbox"
+        );
+    }
 }
 
 /// A box cannot `connect()` to the socket the **cockpit's own tmux server** listens on (ISO-3,
@@ -149,8 +205,8 @@ fn a_box_cannot_connect_to_the_fleet_agents_socket() {
 /// under `private/`, this probe follows it there and the ordinary box connects.
 ///
 /// **What would make this fail**, run rather than reasoned about: changing `server_tmux_sock_in`
-/// back to `format!("{fleet_root}/.skein/server.tmux")`. The workshop leg still says `connected`
-/// and the ordinary box says `connected` too, where it must say `refused`. Deleting the `private/`
+/// back to `format!("{fleet_root}/.skein/server.tmux")`: both boxes say `connected`, where they
+/// must say `refused`. Deleting the `private/`
 /// tmpfs from the walls (`fleet::walls::cover`) does the same thing by the other route.
 #[test]
 fn a_box_cannot_connect_to_the_fleets_tmux_socket() {
@@ -184,23 +240,19 @@ fn a_box_cannot_connect_to_the_fleets_tmux_socket() {
         )
     });
 
-    // The workshop box FIRST, so the refusal below is measured against a socket that is provably
-    // accepting. An absence that was never a presence proves nothing — and the workshop leg is also
-    // the half a bind-list test cannot reach: the privileged box skips the tmpfs deliberately, so
-    // it must read back exactly what the ordinary box could not.
-    assert_eq!(
-        fleet.connect_from_box(Born::Workshop, &sock),
-        "connected",
-        "the workshop box could not reach a socket that is listening at {}, so the refusal below \
-         would not be the cover's doing",
-        sock.display()
-    );
-    let ordinary = fleet.connect_from_box(Born::Covered, &sock);
-    assert!(
-        ordinary.starts_with("refused"),
-        "a box reached the cockpit's tmux socket at {} ({ordinary}) — tmux honours MSG_SHELL and \
-         MSG_EXEC from the server, so whoever can speak here runs commands at fleet scope, outside \
-         every box's namespace",
-        sock.display()
-    );
+    // From outside every box FIRST, so the refusals below are measured against a socket that is
+    // provably accepting. An absence that was never a presence proves nothing.
+    std::os::unix::net::UnixStream::connect(&sock)
+        .expect("the socket is listening, so a refusal below would not be the cover's doing");
+    // The workshop box as well as an ordinary one (SKEIN-2002): no box reaches `private/`.
+    for born in [Born::Covered, Born::Workshop] {
+        let said = fleet.connect_from_box(born, &sock);
+        assert!(
+            said.starts_with("refused"),
+            "a {born:?} box reached the cockpit's tmux socket at {} ({said}) — tmux honours \
+             MSG_SHELL and MSG_EXEC from the server, so whoever can speak here runs commands at \
+             fleet scope, outside every box's namespace",
+            sock.display()
+        );
+    }
 }
