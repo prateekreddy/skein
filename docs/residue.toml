@@ -38,6 +38,8 @@
 "bitbucket.org" = "same: recognised by the URL parser so the refusal can say which host it is"
 "box.my-tnet.ts.net" = "a made-up tailnet host, in the origin-guard test that must ACCEPT it"
 "box.ts.net.evil.com" = "the look-alike the same test must REFUSE — it only contains ts.net"
+"linuxcontainers.org" = "Incus's home page, linked from the README's install for a Linux host with no hypervisor"
+"pkgs.zabbly.com" = "the Incus maintainers' apt repository; the README's Incus install adds it, because Ubuntu's own Incus 6.0 breaks Docker inside the container"
 "cli.github.com" = "the `gh` install page, linked from the README's prerequisites"
 "copilot.github.com" = "GitHub's own, and here for the same reason as gist.github.com above — measured to be intercepted by the proxy, so a scoped box must route it direct or its own credential is replaced. api.githubcopilot.com is deliberately NOT in that set: it was measured presenting a real certificate, so it is not one of the intercepted hosts"
 "docs.docker.com" = "Docker's docs, cited where the sandbox's daemon configuration is explained"

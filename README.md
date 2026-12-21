@@ -21,7 +21,9 @@ unpinned badge would report their permanent red as this project's state.
 ## Getting started
 
 **You need:** [`sbx`](https://docs.docker.com/ai/sandboxes/) (Docker Sandboxes) on your `PATH` with
-Docker running, and `git`. macOS or Linux. `jq` inside the sandbox is installed for you.
+Docker running, and `git`. macOS or Linux. `jq` inside the sandbox is installed for you. A Linux
+machine with no hypervisor, where sbx cannot run, uses an Incus container instead:
+[Linux without virtualisation](#linux-without-virtualisation-an-incus-container).
 
 skein does **not** need [`gh`](https://cli.github.com). It reads GitHub over the API with a token
 you have already given it — see [One credential](docs/operating.md#configuration) — so there is no CLI to install and
@@ -181,6 +183,122 @@ keeps an SSH tunnel to another of your machines open once you approve it in its 
 creates, destroys and publishes nothing. Without a warden nothing is blocked, so the checklist's
 warden step is information, not a gate
 ([`docs/decisions/warden-audits-and-observes.md`](docs/decisions/warden-audits-and-observes.md)).
+
+### Linux without virtualisation: an Incus container
+
+sbx needs a hypervisor, and many cloud machines have none (`sbx diagnose` reads "no hypervisor
+present"). There the fleet is an [Incus](https://linuxcontainers.org/incus/) system container
+instead of a VM. Boxes inside it are walled from each other exactly as in sbx (bwrap, Landlock,
+cgroups), but **the wall between the fleet and the machine is weaker**: the container shares the
+host's kernel, so a kernel flaw is enough to let a box out onto the host, where it lands as an
+unprivileged user. The install says so when it finishes, and so does `skein doctor`. Put a fleet
+like this on a VM or a machine of its own, not on one that holds anything you would mind a box
+reaching.
+
+Measured on Ubuntu 24.04 (arm64, kernel 6.17) with Incus 7.8. **Incus must be 7.x**: Ubuntu's own
+6.0 package breaks Docker inside the container. On the host, as your own user:
+
+```sh
+# Incus 7.x from Zabbly, the Incus maintainers' own packages.
+sudo mkdir -p /etc/apt/keyrings
+sudo curl -fsSL https://pkgs.zabbly.com/key.asc -o /etc/apt/keyrings/zabbly.asc
+printf 'Enabled: yes\nTypes: deb\nURIs: https://pkgs.zabbly.com/incus/stable\nSuites: %s\nComponents: main\nArchitectures: %s\nSigned-By: /etc/apt/keyrings/zabbly.asc\n' \
+  "$(. /etc/os-release && echo "$VERSION_CODENAME")" "$(dpkg --print-architecture)" \
+  | sudo tee /etc/apt/sources.list.d/zabbly-incus-stable.sources >/dev/null
+sudo apt-get update && sudo apt-get install -y incus
+sudo incus admin init --minimal
+sudo usermod -aG incus-admin "$USER"     # then log in again, or run `newgrp incus-admin`
+```
+
+**If the host also runs Docker**, Docker's firewall drops the container's traffic: its `FORWARD`
+chain rejects what it does not know, and on images with a default `INPUT` reject (Oracle Cloud's,
+for one) the container cannot even get an address. Accept `incusbr0` in both places:
+
+```sh
+sudo iptables -I INPUT -i incusbr0 -j ACCEPT
+sudo iptables -I DOCKER-USER -i incusbr0 -j ACCEPT
+sudo iptables -I DOCKER-USER -o incusbr0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+```
+
+These last until the next reboot; `sudo netfilter-persistent save` keeps them, on a host that has
+`iptables-persistent`.
+
+Create the container. The memory and CPUs play the same part as on the sbx create, and Incus can
+change them later (`incus config set`) without losing anything. `raw.idmap` makes your user and
+the container's `agent` (uid 1000) the same owner of `~/.skein`, which is mounted at the same path
+inside; the proxy device publishes the cockpit's port on the host's loopback.
+
+```sh
+mkdir -p ~/.skein
+incus launch images:debian/13 skein-fleet -c security.nesting=true \
+  -c limits.cpu=7 -c limits.memory=26GiB -c raw.idmap="both $(id -u) 1000"
+incus config device add skein-fleet skein disk source="$HOME/.skein" path="$HOME/.skein"
+incus config device add skein-fleet cockpit proxy listen=tcp:127.0.0.1:7878 connect=tcp:127.0.0.1:7878
+incus exec skein-fleet -- bash
+```
+
+That last line is a root shell inside the container. It gives the stock Debian image what the sbx
+image ships, and the start-at-boot that sbx's kit does there:
+
+```sh
+apt-get update
+apt-get install -y sudo git curl ca-certificates bubblewrap tmux jq python3 build-essential \
+  nodejs npm docker.io apparmor procps psmisc
+useradd -m -u 1000 -s /bin/bash agent
+usermod -aG docker agent
+echo 'agent ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/agent && chmod 440 /etc/sudoers.d/agent
+mkdir -p /usr/local/share/npm-global && chown agent:agent /usr/local/share/npm-global
+echo 'prefix=/usr/local/share/npm-global' > /etc/npmrc
+
+# bwrap needs a user namespace, which the host's AppArmor refuses unless a profile allows it.
+cat > /etc/apparmor.d/bwrap <<'EOF'
+abi <abi/4.0>,
+include <tunables/global>
+
+profile bwrap /usr/bin/bwrap flags=(unconfined) {
+  userns,
+  include if exists <local/bwrap>
+}
+EOF
+apparmor_parser -r /etc/apparmor.d/bwrap
+
+# The cockpit's door at every container start, as sbx's kit does it there.
+cat > /etc/systemd/system/skein-door.service <<'EOF'
+[Unit]
+Description=Put skein's cockpit door back at container start
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User=agent
+ExecStart=/bin/bash -c 'd=/boxes/.skein/start-door.sh; if [ -x "$d" ]; then exec "$d"; fi'
+
+[Install]
+WantedBy=multi-user.target
+EOF
+systemctl enable skein-door.service
+
+# The host by the name skein looks for it under (the warden, an SSH tunnel it keeps).
+echo "$(ip route | awk '/^default/ { print $3; exit }') host.docker.internal" >> /etc/hosts
+exit
+```
+
+Then the same bootstrap as above, run as `agent`. The two numbers are the ones on the `launch`;
+it compares them with what the container got, as it does for sbx:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/prateekreddy/skein/HEAD/bootstrap.sh -o bootstrap.sh
+incus exec skein-fleet --user 1000 --group 1000 --env HOME=/home/agent --cwd /home/agent -- \
+  env SKEIN_FLEET_MEMORY=26g SKEIN_FLEET_CPUS=7 bash < bootstrap.sh
+```
+
+There is no detached start to do afterwards: the container keeps running, and `skein-door.service`
+brings the cockpit back each time it starts. Open the cockpit with `xdg-open` and the line under
+[Getting started](#getting-started), or through `ssh -L 7878:127.0.0.1:7878` from another machine.
+`skein` runs inside the container, so `incus exec skein-fleet --user 1000 --env HOME=/home/agent
+-- skein doctor` is the doctor.
 
 ## Web cockpit (the primary surface)
 

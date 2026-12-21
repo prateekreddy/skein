@@ -525,6 +525,27 @@ pub fn health_report_gitgate() -> HealthCheck {
     git_scope_health()
 }
 
+/// The one-line warning for a fleet whose sandbox shares the host's kernel, or `None` for a VM.
+///
+/// On a Linux host with no hypervisor the fleet is an Incus system container rather than a VM
+/// (README.md, "Linux without virtualisation"). bwrap, Landlock and cgroups still wall the
+/// boxes from each other, but between the fleet and the host there is only the kernel they share,
+/// so the person is told, and told what is stronger.
+///
+/// Read from what an LXC container shows itself, under `root` (`/` outside tests): systemd writes
+/// the container manager's name, `lxc` for Incus and LXC, to `run/systemd/container`, and LXC makes
+/// `dev/.lxc` whether or not systemd runs. An sbx sandbox is a microVM and has neither.
+pub fn shared_kernel_warning(root: &std::path::Path) -> Option<&'static str> {
+    let said_by_systemd = std::fs::read_to_string(root.join("run/systemd/container"))
+        .map(|manager| manager.trim() == "lxc")
+        .unwrap_or(false);
+    let made_by_lxc = root.join("dev/.lxc").is_dir();
+    (said_by_systemd || made_by_lxc).then_some(
+        "this fleet is a system container sharing the host's kernel, a weaker wall than a VM: a \
+         kernel flaw would let a box out onto the host. Run skein on a dedicated VM or machine",
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -999,6 +1020,40 @@ mod tests {
                     && !words.contains("card"),
                 "no write token, or nowhere to put one: {words}"
             );
+        }
+    }
+
+    /// **A fleet in an Incus container is told it shares the host's kernel; a VM is told nothing.**
+    /// What would make it fail: either fact no longer read (the systemd file or LXC's own `/dev`
+    /// directory), another container manager's name read as LXC, or a plain VM root warned about.
+    #[test]
+    fn a_container_fleet_is_warned_that_it_shares_the_kernel_and_a_vm_is_not() {
+        let root = |files: &[(&str, &str)], dirs: &[&str]| {
+            let dir = crate::testutil::tempdir();
+            for (path, body) in files {
+                let at = dir.join(path);
+                std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+                std::fs::write(at, body).unwrap();
+            }
+            for path in dirs {
+                std::fs::create_dir_all(dir.join(path)).unwrap();
+            }
+            dir
+        };
+        let vm = root(&[("proc/meminfo", "MemTotal: 1 kB\n")], &["dev", "run"]);
+        assert_eq!(shared_kernel_warning(&vm), None);
+        let docker = root(&[("run/systemd/container", "docker\n")], &[]);
+        assert_eq!(shared_kernel_warning(&docker), None);
+
+        let incus = root(&[("run/systemd/container", "lxc\n")], &[]);
+        let no_systemd = root(&[], &["dev/.lxc"]);
+        for fleet in [&incus, &no_systemd] {
+            let said = shared_kernel_warning(fleet).expect("an LXC container warned");
+            assert!(
+                said.contains("shares") || said.contains("sharing"),
+                "{said}"
+            );
+            assert!(said.contains("dedicated VM or machine"), "{said}");
         }
     }
 }

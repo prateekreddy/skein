@@ -1726,6 +1726,39 @@ say "built $revision"
 say "the cockpit is listening on :$port inside the sandbox, and answers as $answering — the build just installed"
 # The rest is for a first install, and the Update button's reader already has the cockpit open.
 [ "$from" = update ] && exit 0
+
+# An Incus system container rather than an sbx microVM: the fleet on a Linux host with no
+# hypervisor (README.md, "Linux without virtualisation"). Read from what LXC shows the
+# container itself: systemd's `run/systemd/container` says `lxc`, and LXC makes `dev/.lxc` with or
+# without systemd. There is no detached start to do there; systemd starts the container's services,
+# and the install's `skein-door.service` runs start-door.sh among them. `$SKEIN_LXC_PROBE_ROOT` is
+# the test seam, as `$SKEIN_MOUNTINFO` is above.
+lxc_root="${SKEIN_LXC_PROBE_ROOT:-}"
+if [ "$(cat "$lxc_root/run/systemd/container" 2>/dev/null)" = lxc ] || [ -d "$lxc_root/dev/.lxc" ]; then
+  if [ -f "$lxc_root/etc/systemd/system/skein-door.service" ]; then
+    restarts="skein-door.service puts the cockpit back each time this container starts."
+  else
+    restarts="Nothing puts the cockpit back when this container restarts: install skein-door.service as
+README.md says under \"Linux without virtualisation\", or run $skein_dir/start-door.sh
+after each start."
+  fi
+  cat >&2 <<EOF
+
+skein: the install is done. $restarts
+
+skein: this fleet is a system container sharing the host's kernel, a weaker wall than a VM: a
+kernel flaw would let a box out onto the host. Run skein on a dedicated VM or machine.
+
+Open the cockpit from the host with its token, through the port the container's proxy device
+publishes:
+
+    xdg-open "http://127.0.0.1:$port/?t=\$(cat $skein_home/private/api-token)"
+
+Your browser keeps the token in a cookie, so this is a one-time step.
+EOF
+  exit 0
+fi
+
 cat >&2 <<EOF
 
 skein: the install is done. One step is left, on the host, or the fleet stops within half a

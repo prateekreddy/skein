@@ -1125,6 +1125,10 @@ fn cmd_doctor() -> Result<(), String> {
         false => OK,
     };
     println!("{mark} fleet owner   {DIM}{owner}{RESET}");
+    // Second, because it is about every line below: what stands between this fleet and the host.
+    if let Some(warning) = skein::health::shared_kernel_warning(std::path::Path::new("/")) {
+        println!("{WARN} boundary      {warning}");
+    }
     let addr = env::var("SKEIN_ADDR")
         .ok()
         .filter(|s| !s.is_empty())

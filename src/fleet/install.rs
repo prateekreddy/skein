@@ -1566,6 +1566,14 @@ mod tests {
 
     impl FirstInstall {
         fn run(scratch: &std::path::Path) -> FirstInstall {
+            // Pinned at a directory with nothing in it, so the machine the test runs on is not
+            // what decides which install this is: an sbx sandbox, which shows nothing of LXC.
+            FirstInstall::run_under(scratch, &scratch.join("no-lxc"))
+        }
+
+        /// The same install, with `lxc_root` where bootstrap.sh looks for the signs of an LXC
+        /// container (`$SKEIN_LXC_PROBE_ROOT`).
+        fn run_under(scratch: &std::path::Path, lxc_root: &std::path::Path) -> FirstInstall {
             let root = scratch.join("fleet");
             let bin = root.join("bin");
             std::fs::create_dir_all(&bin).unwrap();
@@ -1636,6 +1644,7 @@ mod tests {
                 .env("SKEIN_FLEET_ROOT", &root)
                 .envs(stated_size(&bin, scratch))
                 .env("SKEIN_HOME", &volume)
+                .env("SKEIN_LXC_PROBE_ROOT", lxc_root)
                 .env_remove("SKEIN_BOOTSTRAP_STOP_AFTER")
                 .env_remove("SKEIN_SOURCE_REF")
                 .output()
@@ -1667,6 +1676,62 @@ mod tests {
         fn ran(&self) -> String {
             std::fs::read_to_string(&self.log).unwrap_or_default()
         }
+    }
+
+    /// **An install in an Incus container ends with that container's facts, not sbx's.**
+    ///
+    /// The sbx ending tells the person to stop the sandbox and start it detached, or it stops; in
+    /// an Incus container there is no such step, and the honest things to say are whether the
+    /// cockpit comes back at the container's next start, and that the wall is weaker than a VM's.
+    /// What would make it fail: the LXC facts no longer read (either of the two), the sbx ending
+    /// printed in a container, the unit's presence not looked at, or the boundary line dropped.
+    #[test]
+    fn an_install_in_an_incus_container_ends_with_the_containers_own_steps() {
+        let sbx_ending = "sbx run -d";
+        let scratch = crate::testutil::tempdir();
+        let plain = FirstInstall::run(&scratch);
+        assert!(
+            plain.said().contains(sbx_ending),
+            "the sbx install no longer ends with its detached start, so nothing below is compared \
+             against it:\n{}",
+            plain.said()
+        );
+        assert!(
+            !plain.said().contains("shares the host's kernel")
+                && !plain.said().contains("sharing the host's kernel")
+        );
+
+        // systemd's word, and the unit in place.
+        let scratch = crate::testutil::tempdir();
+        let lxc = scratch.join("lxc");
+        std::fs::create_dir_all(lxc.join("run/systemd")).unwrap();
+        std::fs::write(lxc.join("run/systemd/container"), "lxc\n").unwrap();
+        std::fs::create_dir_all(lxc.join("etc/systemd/system")).unwrap();
+        std::fs::write(
+            lxc.join("etc/systemd/system/skein-door.service"),
+            "[Unit]\n",
+        )
+        .unwrap();
+        let said = FirstInstall::run_under(&scratch, &lxc).said();
+        assert!(
+            !said.contains(sbx_ending),
+            "an Incus fleet was told sbx's steps:\n{said}"
+        );
+        assert!(said.contains("sharing the host's kernel"), "{said}");
+        assert!(said.contains("dedicated VM or machine"), "{said}");
+        assert!(said.contains("puts the cockpit back each time"), "{said}");
+
+        // LXC's own directory, no systemd unit: told how the door comes back instead.
+        let scratch = crate::testutil::tempdir();
+        let lxc = scratch.join("lxc");
+        std::fs::create_dir_all(lxc.join("dev/.lxc")).unwrap();
+        let said = FirstInstall::run_under(&scratch, &lxc).said();
+        assert!(
+            !said.contains(sbx_ending),
+            "an Incus fleet was told sbx's steps:\n{said}"
+        );
+        assert!(said.contains("Nothing puts the cockpit back"), "{said}");
+        assert!(said.contains("start-door.sh"), "{said}");
     }
 
     /// Opening the door is a **file in the sandbox**, and running that file is all it takes.

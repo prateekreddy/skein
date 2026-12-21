@@ -1,8 +1,8 @@
 //! `skein-warden` — the host service that audits and observes, and keeps SSH tunnels open
 //! (architecture §6, SKEIN-1515).
 //!
-//! Run it on the host, outside the fleet. It listens on loopback and on each Docker bridge, and
-//! never on `0.0.0.0`; see [`skein_warden::serve`] for the measurement that decided that.
+//! Run it on the host, outside the fleet. It listens on loopback and on each Docker or Incus
+//! bridge, and never on `0.0.0.0`; see [`skein_warden::serve`] for the measurement that decided that.
 //!
 //! Its state lives under the volume root — `{$SKEIN_HOME | ~/.skein}/warden/`, the derivation
 //! [`skein_warden::home`] explains, `$SKEIN_WARDEN_HOME` overriding for tests and development —
@@ -35,7 +35,7 @@ fn main() {
     let record = skein_warden::audit_home();
     skein_warden::audit::adopt_left_behind(&home, &record);
 
-    // Loopback and each Docker bridge; `serve::bind` says why, and why never `0.0.0.0`. The error
+    // Loopback and each Docker or Incus bridge; `serve::bind` says why, and why never `0.0.0.0`. The error
     // names the addresses it was going to take rather than one guessed name, because on a Linux
     // host the one that fails is usually the bridge and "could not bind 127.0.0.1" would send the
     // reader to the wrong place entirely.
