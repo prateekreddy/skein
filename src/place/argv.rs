@@ -374,8 +374,9 @@ impl Place {
     /// Does this address carry the two halves that make it checkable?
     ///
     /// False for a record written before the stamp existed. Not "unknown" — unprovable, which is
-    /// treated exactly as a mismatch is.
-    fn provable(&self) -> bool {
+    /// treated exactly as a mismatch is: every crossing into it is refused by [`Self::guard`], so a
+    /// caller deciding whether a crossing could help asks this first (the cockpit's box terminal).
+    pub fn provable(&self) -> bool {
         match &self.at {
             Where::SandboxItself => true,
             Where::Shared {

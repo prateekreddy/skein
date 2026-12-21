@@ -398,64 +398,60 @@ cited_by = ["docs/recovery-survey.md"]
 line = "format!(\"skein: {why}{}\", watching_for_box(&name)),"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:145"]
-line = ".send(Message::Text(session_not_restored(&name, &e)))"
-cited_by = ["docs/recovery-survey.md"]
-
-["src/bin/skein-server/terminal.rs:220"]
+["src/bin/skein-server/terminal.rs:235"]
 line = ".send(Message::Text(format!(\"\\r\\nskein: {why}\\r\\n\")))"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:248"]
+["src/bin/skein-server/terminal.rs:273"]
 line = "fn after_child(restored: bool, code: u32) -> &'static str {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:283"]
+["src/bin/skein-server/terminal.rs:308"]
 line = "\"skein: too many terminals open — {PTY_MAX} at once is the limit. Close another terminal \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:289"]
+["src/bin/skein-server/terminal.rs:314"]
 line = "fn watching_for_box(name: &str) -> String {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:315"]
+["src/bin/skein-server/terminal.rs:341"]
 line = "\"skein: {why}\\r\\nskein could not start {name}'s session again, so this terminal may not \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:329"]
+["src/bin/skein-server/terminal.rs:355"]
 line = "\"logged in, but skein stopped while handing the login to the boxes already running \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:356"]
+["src/bin/skein-server/terminal.rs:382"]
 line = "terminal by itself: start the sign-in again from where you started it.\""
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:454"]
+["src/bin/skein-server/terminal.rs:480"]
 line = "const AFTER_NO_WATCH: &str = \"no-watch\";"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:465"]
+["src/bin/skein-server/terminal.rs:491"]
 line = "const AFTER_RETRY: &str = \"retry\";"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:709"]
+["src/bin/skein-server/terminal.rs:735"]
 line = "}"
 window = "let _ = in_tx.send(b);\u000b}\u000bSome(Ok(Message::Text(t))) => {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:754"]
+["src/bin/skein-server/terminal.rs:780"]
 line = "skein::runtime::runtime_refusal(&runtime),"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:775"]
+["src/bin/skein-server/terminal.rs:801"]
 line = "// the login surface is a modal that closes with its socket, and one that reopened itself over"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:785"]
+["src/bin/skein-server/terminal.rs:811"]
 line = "terminal and press log in again.\\r\\n\""
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:830"]
+["src/bin/skein-server/terminal.rs:856"]
 line = "\"skein: login exited {code} — nothing changed\\r\\n\""
 cited_by = ["docs/recovery-survey.md"]
 
@@ -688,10 +684,6 @@ cited_by = ["docs/recovery-survey.md"]
 ["src/bin/skein.rs:2359"]
 line = "return Err(skein::runtime::runtime_refusal(&agent));"
 window = "if !skein::runtime::valid_runtime(&agent) {\u000breturn Err(skein::runtime::runtime_refusal(&agent));\u000b}"
-cited_by = ["docs/recovery-survey.md"]
-
-["src/bin/skein.rs:2370"]
-line = "skein::fleet::ensure_box_session(name)?;"
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/board.rs:3"]
@@ -1316,19 +1308,19 @@ cited_by = ["docs/recovery-survey.md"]
 line = "Starting it again is what would place it.\\r\\n\","
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:1725"]
+["src/fleet/start.rs:1726"]
 line = "\"{name} has a session nothing can enter — {why} — so it is being ended and \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:1746"]
-line = "\"box {name} has no checkout in {} — a start of it builds one\","
-cited_by = ["docs/recovery-survey.md"]
-
-["src/fleet/start.rs:1824"]
+["src/fleet/start.rs:1822"]
 line = "\"{name} had no live session, so it was restarted (its work is untouched)\""
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:1880"]
+["src/fleet/start.rs:1873"]
+line = "\"box {name} has no checkout in {} and belongs to no registered repository, so there \\"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/fleet/start.rs:1923"]
 line = "\"the fleet sandbox reported no usable HOME ({home:?}); every box command would run with \\"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1646,11 +1638,11 @@ cited_by = ["docs/architecture.md"]
 line = "\"{}{}{}{}{}exec env \\\"${{skein_odd[@]}}\\\" SKEIN_IN_BOX=1 {} -- \\"
 cited_by = ["docs/threat-model.md"]
 
-["src/place/argv.rs:531"]
+["src/place/argv.rs:532"]
 line = "\"export HOME={} SKEIN_BOX={} SANDBOX_VM_ID={}{} PATH={} && cd {} && {script}\","
 cited_by = ["docs/threat-model.md"]
 
-["src/place/argv.rs:631"]
+["src/place/argv.rs:632"]
 line = "/// would quietly operate on skein's."
 cited_by = ["docs/recovery-survey.md"]
 
