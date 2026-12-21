@@ -89,12 +89,16 @@ Playwright's own WebKit build from the fleet's browser store, or downloads it, a
 The list in `mkosi.conf` is what `playwright install-deps webkit` installs on Debian 13 at
 Playwright 1.62.0, the version `tests/ui` uses: the union of the `tools` and `webkit` lists of the
 `debian13-x64` table in `playwright-core` (the arm64 table is a copy of it), 65 names, every one
-present for both architectures at the snapshot, less two the owner chose to leave out (2026-12-21),
-so 63:
+present for both architectures at the snapshot, less two the owner chose to leave out (2026-12-21):
 
 - `gstreamer1.0-libav`, GStreamer's FFmpeg plugin: without it WebKit plays little more than the
   formats GStreamer's own plugins decode, so most `<video>` and `<audio>` in a page does not play.
 - `xvfb`: without an X server, WebKit runs headless only; a headed run has no display.
+
+Two libraries came in only through `gstreamer1.0-libav`, and WebKit needs them itself, so they are
+named instead: `libjxl0.11`, which WebKit links (the `ldd` check below fails without it), and
+`libx264-164`, which Playwright looks for before it launches WebKit and refuses without (its
+`libx264.so` check). That makes 65 again.
 
 A fleet that needs either asks for it as a package (an `apt` request, approved once with
 "remember"), which the substrate step installs and the root keeps across boots (below).
