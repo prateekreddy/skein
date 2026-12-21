@@ -229,7 +229,18 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
     // **Each box's reports out of the repo's store** (SKEIN-1896): turn state, the engine's word,
     // the agent's launch, its last words and its task, each into the box's own directory, which
     // only that box can write. A no-op once no store holds one.
-    match tokio::task::spawn_blocking(skein::probes::carry_old_reports).await {
+    match tokio::task::spawn_blocking(|| {
+        // A box with a placement record keeps its report directory, even an empty one.
+        skein::probes::carry_old_reports(|name| {
+            std::fs::symlink_metadata(skein::state::places::record(
+                &skein::config::skein_home(),
+                name,
+            ))
+            .is_ok()
+        })
+    })
+    .await
+    {
         Ok(0) => {}
         Ok(n) => eprintln!("skein: {n} box report(s) moved out of the repos' stores"),
         Err(e) => eprintln!("skein: the move of the boxes' reports stopped: {e}"),

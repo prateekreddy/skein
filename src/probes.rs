@@ -318,9 +318,10 @@ pub(crate) fn probe_revision() -> String {
 
 /// **Once, at start: each box's reports out of every store skein reads** (SKEIN-1896): what these
 /// scripts and the plugin wrote into a store's `status/`, `sessions/` and `tasks/` before each box
-/// had a directory of its own ([`crate::reports::carry_old_reports_from`]). How many moved.
-pub fn carry_old_reports() -> usize {
-    crate::reports::carry_old_reports_from(&all_stores())
+/// had a directory of its own ([`crate::reports::carry_old_reports_from`]). `placed` says which
+/// boxes have a placement record, whose report directories stay even when empty. How many moved.
+pub fn carry_old_reports(placed: impl Fn(&str) -> bool) -> usize {
+    crate::reports::carry_old_reports_from(&all_stores(), placed)
 }
 
 /// Install skein's turn-state probe into the shared store: write the hook scripts to
