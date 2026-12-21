@@ -1,0 +1,14 @@
+# How skein-krun is built for Linux, by triple, so these reach skein-krun and not the build scripts
+# and proc-macros it builds with: build with `--target <triple>`.
+#
+# - crt-static: the jail's root holds skein-krun and the release files and no library directory,
+#   so the binary brings its C library.
+# - getrandom's `linux_getrandom` backend: its default finds getrandom(2) through the dynamic
+#   linker, which a static binary has not got, and falls back to opening /dev/urandom, which the
+#   jail has not got either (its /dev is /dev/kvm alone). libkrun's vsock muxer panicked on that
+#   ("could not initialize ThreadRng"), and virtio-rng failed every request.
+[target.x86_64-unknown-linux-gnu]
+rustflags = ["-C", "target-feature=+crt-static", "--cfg", 'getrandom_backend="linux_getrandom"']
+
+[target.aarch64-unknown-linux-gnu]
+rustflags = ["-C", "target-feature=+crt-static", "--cfg", 'getrandom_backend="linux_getrandom"']

@@ -247,10 +247,8 @@ pub fn run(cfg: Config) -> Result<u8, String> {
     #[cfg(target_os = "macos")]
     balloon.set_free_page_reporting_mode(krun::FreePageReportingMode::Replace);
     devices.add(balloon);
-    // virtio-rng reads the host's /dev/random, which the Linux jail does not hold (its /dev is
-    // /dev/kvm alone): it failed every request, and logged each one. An x86_64 guest has RDRAND and
-    // the kernel's jitter entropy, so Linux goes without; macOS's sandbox leaves /dev/random.
-    #[cfg(target_os = "macos")]
+    // Through getrandom(2) on Linux, which the jail allows; krunboot/.cargo/config.toml says why
+    // that has to be asked for.
     devices.add(krun::RngDevice::new().map_err(e("the rng"))?);
 
     let mut b = VmmBuilder::new();

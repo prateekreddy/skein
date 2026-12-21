@@ -193,6 +193,7 @@ def main():
     ap.add_argument("--seccomp", default="enforce")
     ap.add_argument("--trace")
     ap.add_argument("--port", type=int, default=7878)
+    ap.add_argument("--passt")
     ap.add_argument("--cpus", type=int, default=2)
     ap.add_argument("--memory", type=int, default=4096)
     a = ap.parse_args()
@@ -287,6 +288,8 @@ def start(a, jail, state, share, sockets, canary_outside, work, log, phase, ci):
     ]
     if a.trace:
         cmd.append("--no-scope")
+    if a.passt:
+        cmd += ["--passt", a.passt]
     console = open(os.path.join(work, log), "wb")
     t0 = time.monotonic()
     env = dict(os.environ)
