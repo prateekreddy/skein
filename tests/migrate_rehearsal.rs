@@ -759,7 +759,10 @@ mod linux {
                 "output": output.display().to_string(),
                 "kill_at": kill_at,
             });
-            let ran = Command::new(std::env::current_exe().unwrap())
+            // A copy, because another lane's build can replace or delete this binary's name in the
+            // shared build folder while the test runs (SKEIN-1979).
+            let me = crate::common::private_copy_of_this_test(self.base.join("this-test"));
+            let ran = Command::new(me)
                 .args(["--exact", "linux::traced_run", "--nocapture"])
                 .env(TRACE, spec.to_string())
                 .output()
