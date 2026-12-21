@@ -482,9 +482,11 @@ fn a_walled_git_push_and_gh_api_succeed_holding_only_a_placeholder() {
     );
 }
 
-/// Fails if the broker opens a host that is not GitHub's (`hosts::brokered` answering yes for
-/// every host): the other host is then presented the broker's certificate, which its name
-/// constraint does not allow, and curl refuses; or, past that, the placeholder would arrive swapped.
+/// Fails if the broker opens a host that is not GitHub's (the `brokered` decision in
+/// `proxy::front` answering yes for every connection): the other host is then presented the
+/// broker's certificate, which curl does not trust for it (and which the CA's name constraint does
+/// not allow), and the request never arrives. The other host listens on a loopback port, not 443,
+/// so `hosts::brokered` alone is not what this exercises; its own unit test is.
 #[test]
 fn a_placeholder_sent_to_another_host_arrives_unchanged() {
     if !ready() {
