@@ -16,11 +16,9 @@ mod common;
 mod tls_github;
 use tls_github::{reply, serve_tls, Body, FakeCa, Seen};
 
-use bytes::Bytes;
-use http_body_util::{BodyExt as _, Full};
+use http_body_util::BodyExt as _;
 use hyper::body::Incoming;
 use hyper::{Request, Response, StatusCode};
-use hyper_util::rt::TokioIo;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
