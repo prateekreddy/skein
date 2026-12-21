@@ -1213,16 +1213,16 @@ fn cmd_doctor() -> Result<(), String> {
                  a new login needs a restart{RESET}"
             ),
             GhToken::None => println!(
-                "{WARN} github token  none — the review queue reads PRs as you, and nothing here \
-                 names a user.\n              {DIM}Tick a repository on a token under Settings → \
-                 GitHub identities, add a read-only token under Settings → GitHub identities → \
-                 Read-only token, export GH_TOKEN, or run `gh auth login` on this host. A GitHub \
-                 App cannot do this one: an installation token is not a person{RESET}"
+                "{WARN} github token  none — nothing here names a user.\n              \
+                 {DIM}Tick a repository on a token under Settings → GitHub identities, add a \
+                 read-only token under Settings → GitHub identities → Read-only token, export \
+                 GH_TOKEN, or run `gh auth login` on this host. A GitHub App cannot do this one: \
+                 an installation token is not a person{RESET}"
             ),
         }
-        // Per repository, which credential its queue reads with and its verdicts, merges and
-        // workflows act with (SKEIN-953) — the same answer Settings → GitHub & keys → Your GitHub
-        // identity shows, from the same resolver.
+        // Per repository, which credential it reads with and its verdicts, merges and
+        // workflows act with (SKEIN-953) — the same answer Settings → GitHub identities shows, from
+        // the same resolver.
         for repo in skein::repos::load_repos() {
             let Some(slug) = skein::gitgate::repo_slug(&repo) else {
                 continue;
