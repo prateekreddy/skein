@@ -145,10 +145,9 @@ impl Move {
         // What bootstrap leaves in receive mode: its install and the marker, nothing on the volume.
         write(&mv.new_fleet.join(".skein/receive-mode"), "");
         common::write_executable(
-            &mv.bin.join("docker"),
+            mv.bin.join("docker"),
             "#!/bin/sh\ncase \"$1 $2\" in\n\"volume ls\") ;;\n\"image ls\") ;;\n\
-             \"system df\") echo '{}' ;;\n\"ps -aq\") ;;\n*) exit 1 ;;\nesac\n"
-                .to_string(),
+             \"system df\") echo '{}' ;;\n\"ps -aq\") ;;\n*) exit 1 ;;\nesac\n",
         );
         mv.plant();
         mv
