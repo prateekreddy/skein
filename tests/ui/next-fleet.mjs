@@ -16,10 +16,10 @@
 //
 // - `renderGauges` drawing `load1` in place of `cpu_busy`: "the rail's CPU gauge is the cores in
 //   use now" and "with no recent reading it says so rather than draw an idle machine".
-// - `renderGauges` drawing the limits from a fixed "not read" (the rail before SKEIN-1631): "the
-//   limits are the newest box status line's, with when each resets"; and `newest` in
-//   src/fleet/claude_limits.rs keeping the first box it lists rather than the newest: the same
-//   check, which then reads 90%.
+// - `renderGauges` drawing the limits from a fixed "not read" (the rail before SKEIN-1631): "each
+//   limit is the highest any box's status line saw this window, with when it resets"; and `keep`
+//   in src/fleet/claude_limits.rs taking the newest file rather than the highest figure
+//   (SKEIN-1984): the same check, which then reads 42%.
 // - Stop posting the box's name where the job's id goes: "Stop asks the queue to stop that job".
 // - The Move to front click handler returning before its fetch: "Move to front asks the queue to
 //   move that job ahead of every other, and it then reads as moved" (SKEIN-1890).
@@ -187,7 +187,7 @@ await check("with no box's status line read, both limits say \"not read\"", asyn
   if (!(await until(async () => (await limitGauges()).every(t => t.includes("not read")))))
     throw new Error(`the limit gauges say ${JSON.stringify(await limitGauges())}`);
 });
-await check("the limits are the newest box status line's, with when each resets", async () => {
+await check("each limit is the highest any box's status line saw this window, with when it resets", async () => {
   // As the status line writes them (src/store/statusline-command.sh), read by the real route.
   const now = Math.floor(Date.now() / 1000);
   const statusLine = (name, at, five, week) => {
@@ -197,6 +197,8 @@ await check("the limits are the newest box status line's, with when each resets"
       written_at: at, five_pct: five, five_reset: now + 3 * 3600, week_pct: week, week_reset: now + 2 * 86400 + 3600, ctx_pct: 20,
     }));
   };
+  // beta-docs saw the higher figures; alpha-main's status line redrew last with older ones, as an
+  // idle box's does.
   statusLine("beta-docs", now - 900, 90, 95);
   statusLine("alpha-main", now - 60, 42, 61);
   await page.evaluate(() => loadMachine());
@@ -205,13 +207,13 @@ await check("the limits are the newest box status line's, with when each resets"
     return [`${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`,
       ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][new Date(week * 1000).getDay()]];
   }, [now + 3 * 3600, now + 2 * 86400 + 3600]);
-  const want = [`5 h\n42% · ${clock}`, `Week\n61% · ${day}`];
+  const want = [`5 h\n90% · ${clock}`, `Week\n95% · ${day}`];
   if (!(await until(async () => {
     const got = await limitGauges();
     return got.length === 2 && got.every((t, i) => t.replace(/\s+/g, " ") === want[i].replace(/\s+/g, " "));
   }))) throw new Error(`the limit gauges say ${JSON.stringify(await limitGauges())}, not ${JSON.stringify(want)}`);
   const hint = await page.locator("#gauges .gauge").nth(3).getAttribute("title");
-  if (!/read from alpha-main's status line/.test(hint)) throw new Error(`its hover says ${JSON.stringify(hint)}`);
+  if (!/read from beta-docs's status line/.test(hint)) throw new Error(`its hover says ${JSON.stringify(hint)}`);
 });
 
 console.log("\nthe Fleet page");

@@ -267,8 +267,8 @@ pub(super) async fn api_fleet_resources() -> Response {
     }
 }
 
-/// The Claude 5-hour and weekly limits the newest box status line saw (`fleet::claude_limits`,
-/// SKEIN-1631), or 204 when none has. The event stream carries the same reading (`gauges`); this is
+/// The Claude 5-hour and weekly limits for the windows now running, each from the box status line
+/// that saw it highest (`fleet::claude_limits`, SKEIN-1631, SKEIN-1984), or 204 when none has. The event stream carries the same reading (`gauges`); this is
 /// what a page that fell behind it asks.
 pub(super) async fn api_claude_limits() -> Response {
     match tokio::task::spawn_blocking(skein::fleet::claude_limits).await {

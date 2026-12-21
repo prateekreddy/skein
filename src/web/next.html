@@ -1279,8 +1279,8 @@ for (const el of document.querySelectorAll(".navi[data-place]")) el.addEventList
 //
 // CPU, memory and disk are the fleet sandbox's (`FleetResources`). CPU is the cores in use now, the
 // reading the heavy-job queue starts jobs on (`fleetCpuGauge`, cockpit/src/fleet.mjs; SKEIN-1588).
-// The two Claude limits are the newest box status line's reading (`limGauge`,
-// cockpit/src/limits.mjs; SKEIN-1631); no reading is "not read". All five arrive on the event
+// The two Claude limits are each window's highest figure across the boxes' status lines (`limGauge`,
+// cockpit/src/limits.mjs; SKEIN-1631, SKEIN-1984); no reading is "not read". All five arrive on the event
 // stream's `gauges` (`takeGauges`, boot.js; SKEIN-1523), which the server reads every ten seconds
 // while a page is open and sends when they changed; nothing here asks on a clock.
 const GIB = mib => mib >= 102400 ? Math.round(mib / 1024) : (mib / 1024).toFixed(1);

@@ -966,10 +966,7 @@ mod tests {
                     || route == "/api/machine/peers"
                     || route.starts_with("/api/acts/create-busy-")
             }
-            Tick::Gauges(g) => g
-                .limits
-                .as_ref()
-                .is_some_and(|l| l.from_box == "busy-gauges"),
+            Tick::Gauges(g) => limits_from(g, "busy-gauges"),
             Tick::Reconcilers { reconcilers } => reconcilers.iter().any(|r| r.name == "busy-loop"),
             _ => false,
         };
@@ -1028,12 +1025,23 @@ mod tests {
                 ..Default::default()
             }),
             limits: Some(crate::fleet::ClaudeLimits {
-                read_at: at,
-                from_box: from_box.into(),
                 five_hour: None,
-                seven_day: None,
+                seven_day: Some(crate::fleet::LimitWindow {
+                    used_percentage: 50.0,
+                    resets_at: at + 86400,
+                    from_box: from_box.into(),
+                    read_at: at,
+                }),
             }),
         }
+    }
+
+    /// Whether these gauges' weekly limit was read from `from_box`.
+    fn limits_from(g: &Gauges, from_box: &str) -> bool {
+        g.limits
+            .as_ref()
+            .and_then(|l| l.seven_day.as_ref())
+            .is_some_and(|w| w.from_box == from_box)
     }
 
     /// **The rail's gauges reach the page when they change, and a page that opens is handed the
@@ -1051,11 +1059,7 @@ mod tests {
             let mut heard = Vec::new();
             loop {
                 match rest.try_recv() {
-                    Ok(Tick::Gauges(g))
-                        if g.limits.as_ref().is_some_and(|l| l.from_box == "gauge-box") =>
-                    {
-                        heard.push(g)
-                    }
+                    Ok(Tick::Gauges(g)) if limits_from(&g, "gauge-box") => heard.push(g),
                     Ok(_) | Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => continue,
                     Err(_) => return heard,
                 }
