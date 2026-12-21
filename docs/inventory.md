@@ -305,7 +305,7 @@ fleet root's `.skein`, which the launcher binds read-only into every box (`turn_
 plugin's own copy of its script (`PLUGIN_PROBE`). What a box runs as it starts, and what the
 status line runs, comes from the same read-only directory (`box_probe_dir`). The store
 keeps copies under `skein/bin/` for an agent that runs one by hand; nothing skein starts runs them,
-and `store_settings` is the retire half described in §8 above.
+and `store_settings` writes no hook into the store's `settings.json`.
 
 ## 9. Turn state has one writer
 
