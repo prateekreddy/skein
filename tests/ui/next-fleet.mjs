@@ -21,8 +21,8 @@
 //   in src/fleet/claude_limits.rs taking the newest file rather than the highest figure
 //   (SKEIN-1984): the same check, which then reads 42%.
 // - Stop posting the box's name where the job's id goes: "Stop asks the queue to stop that job".
-// - The Move to front click handler returning before its fetch: "Move to front asks the queue to
-//   move that job ahead of every other, and it then reads as moved" (SKEIN-1890).
+// - The Start first click handler returning before its fetch: "Start first asks the queue to move
+//   that job ahead of every other, and it then reads as moved" (SKEIN-1890).
 // - `renderFleet` measuring the boxes whatever place is on screen: "the boxes are measured only
 //   while the page is on screen", and the checks after it, which never open the page.
 //
@@ -36,6 +36,22 @@
 // - `renderFleet` not drawing `fleetSandbox`: "a sandbox that is not answering is said over the
 //   boxes"; `fleetSandbox` keeping the stall's "attn" for one that is over: "when it answers again
 //   the notice clears to what happened".
+//
+// The heavy jobs (SKEIN-1996), each broken in the page the server sent, swapped in the browser for
+// one built from the sabotaged source, the suite otherwise as it is:
+//
+// - `fleetCoresBar` sizing a segment by the cores a job uses rather than its grant: "the cores bar
+//   has one segment per running job, as wide as its grant, …".
+// - `flBar` not setting a segment's `--hue`: "a segment is in its box's colour, …".
+// - `fleetQueue` listing the waiting jobs last first: "the queue is numbered in the order the jobs
+//   start, …", and the Start first check after it.
+// - `renderFleet` leaving each row's jobs out: "each box's row carries its own jobs: …", and the
+//   colour and Stop checks, which read a row's jobs.
+// - rail.js counting every job as "N jobs" again: "the rail says how many jobs run and wait, …".
+// - `renderFleet` folding what finished on every reading: "what finished is folded until opened,
+//   …, and stays open", and the endings check after it.
+// - `.fq` not wrapping: "at 800 px and narrower the bar and the queue fit the window and stay
+//   readable".
 //
 // What each row and line says is cockpit/test/fleet.test.mjs's to break: the load joined by name,
 // the rough start and the job whose end it waits for.
@@ -155,6 +171,8 @@ await page.route("**/api/fleet/jobs/*/*/front", route => {
   let at = 2;
   jobs.jobs = jobs.jobs.map(j => j.state !== "waiting" ? j
     : j.box === box && j.id === id ? { ...j, fronted: true, position: 1 } : { ...j, position: at++ });
+  // Running first, then waiting in the order they go, as `jobs::fleet_view` lists them.
+  jobs.jobs.sort((a, b) => (a.position || 0) - (b.position || 0));
   route.fulfill(json({ moved: true }));
 });
 // The board and the gauges are drawn from the event stream, so it answers with the routes above
@@ -281,14 +299,15 @@ await check("a segment is in its box's colour, the one its row's jobs carry", as
 await check("the queue is numbered in the order the jobs start, says why each waits, and offers Start first and Cancel", async () => {
   const order = await page.locator("#fleetlist .fq").evaluateAll(els => els.map(e => e.dataset.job));
   if (JSON.stringify(order) !== JSON.stringify(["alpha-fix/j-wait", "beta-docs/j-next"])) throw new Error(`the queue is ${JSON.stringify(order)}`);
-  const first = flat(await page.locator('#fleetlist .fq[data-job="alpha-fix/j-wait"]').innerText());
-  for (const want of ["1.", "alpha-fix · cargo nextest · wants 6 cores · waiting 2 min",
-    "waiting for 6 cores (2 free) · likely to start in about 12m, when alpha-main's ci-run --full ends"]) {
-    if (!first.includes(want)) throw new Error(`the first in the queue has no ${JSON.stringify(want)}: ${JSON.stringify(first)}`);
-  }
-  const second = flat(await page.locator('#fleetlist .fq[data-job="beta-docs/j-next"]').innerText());
-  if (!second.startsWith("2. beta-docs · cargo test · wants 2 cores · waiting 40s · an earlier job goes first"))
-    throw new Error(`the second reads ${JSON.stringify(second)}`);
+  // Each line as drawn: its number, whose it is and what it wants, then why it waits and when it starts.
+  const lines = await page.locator("#fleetlist .fq").evaluateAll(els => els.map(e => [".fqn", ".fqh", ".fqw"]
+    .map(c => (e.querySelector(c) || { innerText: "" }).innerText.replace(/\s+/g, " ").trim())));
+  const want = [
+    ["1.", "alpha-fix · cargo nextest · wants 6 cores · waiting 2 min",
+      "waiting for 6 cores (2 free) · likely to start in about 12m, when alpha-main's ci-run --full ends"],
+    ["2.", "beta-docs · cargo test · wants 2 cores · waiting 40s", "an earlier job goes first"],
+  ];
+  if (JSON.stringify(lines) !== JSON.stringify(want)) throw new Error(`the queue reads ${JSON.stringify(lines)}, want ${JSON.stringify(want)}`);
   for (const key of order) {
     const buttons = await page.locator(`#fleetlist .fq[data-job="${key}"] button`).allInnerTexts();
     if (JSON.stringify(buttons) !== JSON.stringify(["Start first", "Cancel"])) throw new Error(`${key} offers ${JSON.stringify(buttons)}`);
@@ -323,7 +342,7 @@ await check("what finished is folded until opened, says how each ended and when,
   const fold = page.locator("#fleetlist [data-finished]");
   const lines = page.locator("#fleetlist .ffinlist .fjob");
   if (await fold.getAttribute("aria-expanded") !== "false" || await lines.count()) throw new Error(`folded: ${await fold.getAttribute("aria-expanded")}, ${await lines.count()} lines shown`);
-  if (flat(await fold.innerText()) !== "▸ Finished in the last hour 4") throw new Error(`the toggle reads ${JSON.stringify(flat(await fold.innerText()))}`);
+  if (flat(await fold.textContent()) !== "▸Finished in the last hour4") throw new Error(`the toggle reads ${JSON.stringify(flat(await fold.textContent()))}`);
   await fold.click();
   if (!(await until(async () => (await lines.count()) === 4))) throw new Error(`${await lines.count()} finished lines once opened, want 4`);
   const done = flat(await page.locator('#fleetlist .fjob[data-job="beta-docs/j-done"]').innerText());
@@ -412,28 +431,36 @@ await check("Start first asks the queue to move that job ahead of every other, a
   if (fronts[0] !== "/api/fleet/jobs/beta-docs/j-next/front POST") throw new Error(`sent ${fronts[0]}`);
   const order = () => page.locator("#fleetlist .fq").evaluateAll(els => els.map(e => e.dataset.job));
   if (!(await until(async () => (await order())[0] === "beta-docs/j-next"))) throw new Error(`the queue is ${JSON.stringify(await order())}`);
-  const moved = flat(await later.innerText());
-  if (!moved.startsWith("1. beta-docs · cargo test") || !moved.includes("moved to the front by you")) throw new Error(`it reads ${JSON.stringify(moved)}`);
+  const moved = flat(await later.textContent());
+  if (!moved.startsWith("1.beta-docs · cargo test") || !moved.includes("moved to the front by you · an earlier job goes first")) throw new Error(`it reads ${JSON.stringify(moved)}`);
   if (await later.locator("button[data-front]").count()) throw new Error("Start first is still offered on the job it moved first");
   if (!(await page.locator('#fleetlist .fq[data-job="alpha-fix/j-wait"] button[data-front]').count())) throw new Error("the job it moved past is not offered Start first");
 });
 await check("at 800 px and narrower the bar and the queue fit the window and stay readable", async () => {
-  for (const width of [800, 560]) {
+  for (const width of [800, 560, 420]) {
     await page.setViewportSize({ width, height: 900 });
     await page.evaluate(() => renderFleet());
     const heavy = page.locator("#fleetlist .fheavy");
     const sideways = await heavy.evaluate(e => e.scrollWidth - e.clientWidth);
     if (sideways > 0) throw new Error(`at ${width} px the heavy jobs scroll ${sideways} px sideways`);
-    const view = await page.evaluate(() => document.documentElement.clientWidth);
-    for (const b of await page.locator("#fleetlist .fq button").all()) {
-      const box = await b.boundingBox();
-      if (!box || box.x < 0 || box.x + box.width > view) throw new Error(`at ${width} px a queue button is outside the window: ${JSON.stringify(box)}`);
-    }
-    // Each line's words get most of the width rather than a sliver beside its buttons.
-    for (const t of await page.locator("#fleetlist .fq .fqt").all()) {
-      const w = (await t.boundingBox()).width;
-      if (w < 200) throw new Error(`at ${width} px a queue line's words have ${w} px`);
-    }
+    // Read in one pass, so a redraw between two reads cannot mix two pages.
+    const fit = await page.evaluate(() => {
+      const right = document.getElementById("fleetlist").getBoundingClientRect().right;
+      return {
+        outside: [...document.querySelectorAll("#fleetlist .fq button")].map(b => b.getBoundingClientRect())
+          .filter(r => !r.width || r.left < 0 || r.right > right + 0.5).length,
+        buttons: document.querySelectorAll("#fleetlist .fq button").length,
+        // Each line's words get most of the width rather than a sliver beside its buttons.
+        words: [...document.querySelectorAll("#fleetlist .fq .fqt")].map(t => Math.round(t.getBoundingClientRect().width)),
+        // Whether a line's buttons sit under its words rather than beside them.
+        under: [...document.querySelectorAll("#fleetlist .fq")].map(q =>
+          q.querySelector(".fqb").getBoundingClientRect().top >= q.querySelector(".fqt").getBoundingClientRect().bottom - 0.5),
+      };
+    });
+    // The buttons go under the words, which keep the line's width.
+    if (fit.under.some(u => !u)) throw new Error(`at ${width} px a queue line's buttons are beside its words: ${JSON.stringify(fit.under)}`);
+    if (fit.buttons !== 3 || fit.outside) throw new Error(`at ${width} px ${fit.outside} of ${fit.buttons} queue buttons are outside the page`);
+    if (fit.words.some(w => w < 200)) throw new Error(`at ${width} px the queue's words have ${JSON.stringify(fit.words)} px`);
     const bar = await page.locator("#fleetlist .fbar").boundingBox();
     if (!bar || bar.width < 200) throw new Error(`at ${width} px the bar is ${JSON.stringify(bar)}`);
     // A label that would not fit is hidden, and its segment still says it on hover.
