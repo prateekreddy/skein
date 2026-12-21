@@ -6,7 +6,7 @@ members = ["warden"]
 
 [package]
 name = "skein"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 # Measured, not guessed: the first release with std's file locks, `File::lock`, `try_lock` and
 # `unlock`, which every advisory lock in the tree takes (SKEIN-966; fs2's trait was used before, and

@@ -185,7 +185,7 @@ fn installed_revision() -> String {
     said
 }
 
-/// The revision out of `skein-server 0.1.0 (<rev>)` — the shape `skein-server --version` prints.
+/// The revision out of `skein-server <version> (<rev>)` — the shape `skein-server --version` prints.
 fn stamp_of(version: &str) -> String {
     version
         .trim()

@@ -18,7 +18,7 @@ use super::*;
 /// could name the binary, and "is the fix deployed" settled only by grepping served HTML for marker
 /// strings. `--dirty` is load-bearing — a binary from an edited tree is the other thing that looks
 /// like a clean deploy and is not. "unknown" when git was absent at build time; never the package
-/// version, which is 0.1.0 forever and answers a different question.
+/// version, which changes only at a release and answers a different question.
 pub const BUILD_REVISION: &str = env!("SKEIN_BUILD_REVISION");
 
 /// **`Unknown` may never drive a doer.** It may only be reported. Whatever would act on
@@ -184,8 +184,8 @@ mod tests {
 
     /// A running skein must say which build it is — with a revision, not a version number.
     ///
-    /// The package version is 0.1.0 forever, so a `--version` or health field carrying it answers
-    /// nothing; and "unknown" is the honest fallback for a build outside git, which this repo is
+    /// The package version changes only at a release, so a `--version` or health field carrying it
+    /// cannot tell two builds apart; and "unknown" is the honest fallback for a build outside git, which this repo is
     /// not. Both mis-answers cost real time: a restart mis-diagnosed as a stale fleet agent, and
     /// "is the fix deployed" settled by grepping served HTML for marker strings. This test runs in
     /// a git checkout by construction, so a placeholder here means the stamp in build.rs broke.
@@ -202,8 +202,8 @@ mod tests {
         assert_ne!(
             BUILD_REVISION,
             env!("CARGO_PKG_VERSION"),
-            "the package version masquerading as a revision — it is 0.1.0 forever and identifies \
-             nothing"
+            "the package version masquerading as a revision — it changes only at a release and \
+             identifies no build"
         );
     }
 

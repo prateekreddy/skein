@@ -3,7 +3,7 @@
 Notable changes to skein, in the shape Keep a Changelog describes: grouped under Added, Changed,
 Fixed, Removed and Security, newest first.
 
-**One version has been released: v0.1.0, "Loose Ends", on `2026-09-28`.** `git tag` lists `v0.1.0`
+**Two versions have been released: v0.2.0 on `2026-12-21`, whose section is next, and v0.1.0, "Loose Ends", on `2026-09-28`.** `git tag` lists `v0.1.0`
 beside `archive/in-fleet-final` and `archive/rescue-2026-08-29`, which mark archived branches, not
 versions, and `gh release view v0.1.0` gives its name and date. This file was written before that
 release and has no section for it: it records how skein got here, what the tree held on
@@ -35,6 +35,68 @@ The anchor in that last command is not decoration. Unanchored it returns 1, and 
 *this paragraph*, quoted inside the commit body that added it: a falsifier that can be satisfied by
 the sentence it is checking is not a falsifier. The footer form conventional commits defines is at
 the start of a line, so anchoring it is both stricter and self-immune.
+
+
+## v0.2.0 — 2026-12-21
+
+This release covers the 3,242 commits from `v0.1.0` to `b478b9da`. skein now runs as a whole
+inside one sbx sandbox: a person types the install lines once, and nothing is built on the host.
+From inside the sandbox it runs a fleet of agent boxes, and a new cockpit serves at `/`. Install
+from the README; the install follows the latest `master`.
+
+### Added
+
+- **The new cockpit** at `/` (b440439a): a rail of repos and boxes, a tab strip of open boxes,
+  the command palette, and Inbox, Fleet and Settings pages (df90c426, 01f2f65d). For a new user it
+  shows "Working now", "Add your first repo", and a narrow strip layout (SKEIN-1985). Tabs reorder
+  by dragging or with ⌥⇧[ / ⌥⇧] (SKEIN-1992).
+- **GitHub identities.** A repo acts as one identity, and each token has an allow-list of repos
+  that skein enforces. The page shows a Needs attention list, a table of repos with their identity
+  and token, and token expiry counted down (2e9b8c47, 359695a0, SKEIN-1988).
+- **The Inbox.** A box's questions, package and write-access requests, and disk asks wait here for
+  the person. Answering wakes an idle agent (499ba6fe, a84fadda, 4d01791e).
+- **Heavy jobs.** `skein-job run` waits for a fleet-wide CPU grant and runs in the box's own cgroup
+  (3d6cca15, 39ecb16f).
+- **Claude Code versions** are tested by skein and roll out to each box when it is idle (8f1079f9,
+  5d7f94c0).
+- **Usage.** Spend by week in Settings → Usage, and each box is told its own spend (6ce2dea6,
+  c6068235).
+- **Disk.** Each box has a share; caches can be cleaned while a box runs, and a clean reports what
+  it measured freeing (792521ca, c990616e, 043ed2da).
+- **Machines.** Machines can be paired, a repo can move straight to a paired machine, and a whole
+  skein can be backed up and restored with `skein migrate` (f569cabe, 2797cecc, c9c9b63c).
+- **Updates** install into a release of their own, and fall back to the previous one if the new one
+  does not answer (af3b7e26, 0a6b8588).
+- **Destructive actions** ask for the target's name to be typed: removing a repo, a stored GitHub
+  token or a tracking connection, or forgetting a Plane token (SKEIN-1944).
+- **Boxes** report "N agents working" while subagents run (SKEIN-1987). A box healed mid-run is
+  onboarded where its login was placed (SKEIN-958).
+
+### Changed
+
+- **Crossings** (exec, bytes, write) run without the box's shell profiles; the terminal is still a
+  login shell (SKEIN-1981).
+- **`skein` is on the sandbox's PATH**, so `sbx exec skein-fleet skein doctor` works.
+- **Doctor** reports a missing host GitHub token as information, not a warning (SKEIN-1989).
+
+### Removed
+
+- **Replaced or dropped by the owner:**
+  - the old page, `/v2` and `/next` (b440439a);
+  - the pull-request review queue, the merge train, the workflow engine and the AI review engine
+    (dadccd3d, 3b7a5c4f);
+  - Session, Diff, per-box resume and Update rules (9f302e29);
+  - the single-repo registry and its environment variables (5bebd6cd, 8f02031e);
+  - Pull and `skein add --store` (366f1dad, a382383f).
+- **The unused hand-off brief script** and its hooks (SKEIN-1989).
+
+### Fixed
+
+- **The Week gauge** reads the latest reading of the current window instead of an idle box's stale
+  figure (SKEIN-1984).
+- **The Rules and Files panes** scroll to their end when long (SKEIN-1994).
+- **Repo pages:** a repo with no tracker project says where to choose one (SKEIN-1990).
+
 
 ---
 

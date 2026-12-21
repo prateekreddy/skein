@@ -93,7 +93,7 @@ fn refuse_unknown_args(args: &[String]) -> Option<String> {
              fleet commands live on the other binary: `skein ls`, `skein doctor`, `skein attach <box>`.",
             env!("CARGO_PKG_VERSION")
         )),
-        // The revision beside the package version, because the package version is 0.1.0 forever:
+        // The revision beside the package version, because the package version changes only at a release:
         // "which build is serving" was twice answerable only by grepping served HTML.
         Some("--version" | "-v") => Some(format!(
             "skein-server {} ({})",
