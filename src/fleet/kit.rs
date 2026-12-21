@@ -291,6 +291,7 @@ mod tests {
     ///
     /// What makes it fail: a dangling or absent `sudo` bound, the link bound rather than what it
     /// resolves to, the shim written but not bound, or a launcher a shell reads back differently.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_sudo_it_cannot_shim_is_left_alone_rather_than_breaking_the_box() {
         use super::super::boxstart::{sudo_binds, Held};

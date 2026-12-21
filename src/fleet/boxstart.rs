@@ -1159,7 +1159,8 @@ fn exec_bwrap(args: &[String]) -> ! {
         Err(why) => fail(1, &why),
     };
     use std::os::unix::process::CommandExt;
-    let err = std::process::Command::new("bwrap")
+    let mut bwrap = std::process::Command::new("bwrap");
+    bwrap
         .args([
             "--dev-bind",
             "/",
@@ -1171,9 +1172,11 @@ fn exec_bwrap(args: &[String]) -> ! {
         .args(&words)
         .args(&sudo)
         .args(&walls)
-        .args(rest)
-        .env_remove("SKEIN_BOX_WALLS")
-        .exec();
+        .args(rest);
+    for consumed in crate::place::BOX_START_REMOVES {
+        bwrap.env_remove(consumed);
+    }
+    let err = bwrap.exec();
     fail(
         127,
         &format!("skein: {box_name} cannot start: bwrap did not run ({err})"),
