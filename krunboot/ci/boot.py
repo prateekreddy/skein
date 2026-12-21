@@ -147,9 +147,12 @@ def credential_unit():
     unit = (
         "[Unit]\n"
         "Description=skein boot test, guest half\n"
-        "After=multi-user.target docker.service mnt-host-\\x2eskein.mount\n"
+        "After=multi-user.target docker.service\n"
+        "RequiresMountsFor=/mnt/host/.skein\n"
         "[Service]\n"
         "Type=oneshot\n"
+        # What the network came up as, on the console before anything can fail.
+        "ExecStartPre=-/bin/sh -c 'ip -br addr; ip route; networkctl --no-pager'\n"
         "ExecStart=/bin/sh /mnt/host/.skein/ci/guest.sh\n"
         "StandardOutput=journal+console\n"
         "StandardError=journal+console\n"

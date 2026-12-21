@@ -73,7 +73,7 @@ incus launch skein-fleet <name> -c security.nesting=true
   and bootstrap.sh builds under `/boxes/.skein`); `/usr/local/bin` is root's, for the `skein` link
   bootstrap.sh makes with `sudo -n`; and the host's skein state is mounted at a path ending in
   `/.skein`, which is how bootstrap.sh finds the fleet volume. In the VM that is
-  `/mnt/host/.skein`, the virtio-fs tag `skein-home` (`mnt-host-\x2eskein.mount`, which runs
+  `/mnt/host/.skein`, the virtio-fs tag `skein-home` (`mnt-host-.skein.mount`, which runs
   only under a hypervisor); in a container, Incus attaches the directory there instead.
 - **apt sources:** Debian's live mirror for trixie, trixie-updates and trixie-security
   (`mkosi.extra/etc/apt/sources.list.d/trixie.sources`), not the build's snapshot.

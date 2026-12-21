@@ -7,7 +7,7 @@
 # boots and says what is missing rather than hanging. In a container, systemd ignores device
 # entries, and Incus attaches the same four as disk devices at the same paths instead.
 #
-# The host's share is not here but in /etc/systemd/system/mnt-host-\x2eskein.mount, because it
+# The host's share is not here but in /etc/systemd/system/mnt-host-.skein.mount, because it
 # exists only in the VM and a unit can say so.
 LABEL=skein-boxes   /boxes             ext4  defaults,nofail,x-systemd.device-timeout=10s  0 2
 LABEL=skein-docker  /var/lib/docker    ext4  defaults,nofail,x-systemd.device-timeout=10s  0 2
