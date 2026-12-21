@@ -57,7 +57,7 @@
 //   sideways scroll: `scrollIntoView` had scrolled the clipped row to show them.
 //
 // - `#rail`'s `min-width:0` taken out (SKEIN-2010): "the rail keeps its 236px, …" at 1280 and 1600
-//   (355px), and "the rail is beside the work area, and the tab strip is one row …" at 1280 (52px).
+//   (340px), and "the rail is beside the work area, and the tab strip is one row …" at 1280 (52px).
 //
 //   node tests/ui/next-layout.mjs
 import { chromium } from "playwright";
@@ -71,22 +71,25 @@ import { stopThenRemove } from "./harness/teardown.mjs";
 
 const API_TOKEN = "y".repeat(64);
 const FLEET = "skein-next-layout";
-const BOXES = ["alpha-main", "alpha-feat-session-token-storage-rework", "alpha-spike"];
+const BOXES = ["alpha-main", "alpha-feat-session-token-store-rework", "alpha-spike"];
 // Two more, opened only in the 820px window, so its one-row tab strip has more than fits.
 const EXTRA = ["alpha-docs-refresh", "alpha-release-notes"];
 
 const root = freshFixture(fixtureRoot(), "skein-next-layout");
 const home = path.join(root, "home");
-// The fleet root is reached through a short link beside the fixture, so the longest-named box's
-// socket path fits in the 108 bytes a unix socket's address holds and that box reads as running, as
-// the other two do (SKEIN-2010). Under the fixture itself the path is past them: node bound it cut
-// short, the box read as stopped, and a terminal opened on it would start it (SKEIN-2006). The
-// link's name is the fixture's prefix and this run's pid, so `freshFixture` sweeps one a dead run
-// left, and it is removed on the way out.
-const fleet = `${path.dirname(root)}/skein-next-layout-${process.pid}-f`;
-fs.mkdirSync(path.join(root, "fleet"), { recursive: true });
-fs.rmSync(fleet, { force: true });
-fs.symlinkSync(path.join(root, "fleet"), fleet);
+// The fleet root is `f`, and the longest name is as long as fits, so that box's socket path is
+// inside the 107 bytes a unix socket's address holds and it reads as running, as the other two do
+// (SKEIN-2010). Past them, node bound it cut short, the box read as stopped, and a terminal opened
+// on it would start it (SKEIN-2006). A link to a shorter root is not the way out: the harness puts
+// the server's HOME at the deepest directory SKEIN_HOME and the fleet root share, which for a link
+// beside the fixture is the fixture root every suite shares, and tearing that down ended the other
+// suites' servers in CI. So the length is checked here, and the suite refuses rather than drawing
+// the long box stopped.
+const fleet = path.join(root, "f");
+for (const name of [...BOXES, ...EXTRA]) {
+  const sock = path.join(fleet, name, "session.sock");
+  if (Buffer.byteLength(sock) > 107) throw new Error(`${sock} is ${Buffer.byteLength(sock)} bytes, past what a unix socket's address holds: shorten the fixture root or the name`);
+}
 fs.mkdirSync(path.join(home, "places"), { recursive: true });
 fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({ fleet_sandbox: FLEET }));
 fs.mkdirSync(path.join(home, "private"), { recursive: true, mode: 0o700 });
@@ -496,6 +499,5 @@ const failed = report({ log });
 if (failed.length) console.log(`fixture kept for inspection: ${root}`);
 await browser.close();
 for (const srv of listeners) srv.close();
-fs.rmSync(fleet, { force: true });
 const leftRunning = stopThenRemove([root], { keep: failed.length > 0 || !!process.env.SKEIN_KEEP });
 process.exit(failed.length || leftRunning.length ? 1 : 0);
