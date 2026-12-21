@@ -71,7 +71,7 @@ impl Config {
     }
 }
 
-/// `host:port` from a proxy URL such as `http://proxy:3128` or `http://user:pw@proxy:3128/`. A
+/// `host:port` from a proxy URL such as `http://proxy.example:3128` or `http://user:pw@proxy.example:3128/`. A
 /// proxy with credentials of its own is not one the broker can chain through, so it is `None`.
 pub fn proxy_authority(url: &str) -> Option<String> {
     let rest = url.strip_prefix("http://").unwrap_or(url);
@@ -674,15 +674,18 @@ mod tests {
     #[test]
     fn a_proxy_url_comes_down_to_where_it_is() {
         assert_eq!(
-            proxy_authority("http://proxy:3128").as_deref(),
-            Some("proxy:3128")
+            proxy_authority("http://proxy.example:3128").as_deref(),
+            Some("proxy.example:3128")
         );
         assert_eq!(
-            proxy_authority("http://proxy:3128/").as_deref(),
-            Some("proxy:3128")
+            proxy_authority("http://proxy.example:3128/").as_deref(),
+            Some("proxy.example:3128")
         );
-        assert_eq!(proxy_authority("http://proxy").as_deref(), Some("proxy:80"));
-        assert_eq!(proxy_authority("http://u:p@proxy:1"), None);
+        assert_eq!(
+            proxy_authority("http://proxy.example").as_deref(),
+            Some("proxy.example:80")
+        );
+        assert_eq!(proxy_authority("http://u:p@proxy.example:1"), None);
     }
 
     #[test]
