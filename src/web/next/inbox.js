@@ -223,20 +223,7 @@ function renderInboxDetail(item) {
     }
     body += `<div class="dim">Its terminal is asking too. Whichever answers first is the answer.</div>`;
   }
-  const rule = inboxRule(item);
-  if (rule) {
-    // The rule as it reads now, then as the box asks it to read: one block per rule it is about,
-    // each the owner's or the box's own words.
-    const n = rule.before.length;
-    body += rule.before.map((t, i) => `<div class="idwhy idrule"><span class="lab">${esc(rule.what)} · ${n > 1 ? `rule ${i + 1} of ${n} now` : "the rule now"}</span>`
-      + `<pre class="idinput idbefore">${esc(t)}</pre></div>`).join("");
-    if (rule.after) {
-      body += `<div class="idwhy idrule"><span class="lab">${n ? "As the box asks it to read" : esc(rule.what)}${rule.repoWide ? " · for every box of its repo" : ""}</span>`
-        + `<pre class="idinput idafter">${esc(rule.after)}</pre></div>`;
-    } else if (rule.change === "retract") {
-      body += `<div class="dim">If you accept, nothing replaces it.</div>`;
-    }
-  }
+  body += ruleAskHtml(inboxRule(item));
   if (item.box && item.asked) body += ibStepsHtml(item);
   if (answers.choices.length || answers.reply) {
     body += `<div class="idans"><span class="lab">Your answer</span><div class="idopts">`
@@ -513,3 +500,20 @@ document.addEventListener("keydown", e => {
     ibAct(item, Number(action.slice(7)) - 1);
   }
 });
+
+// A box's ask to change its rules, as the Inbox and the box's Rules tab both draw it: the rule as
+// it reads now, then as the box asks it to read, one block per rule it is about, each the owner's
+// or the box's own words. "" for an item that is no rule ask.
+function ruleAskHtml(rule) {
+  if (!rule) return "";
+  const n = rule.before.length;
+  let html = rule.before.map((t, i) => `<div class="idwhy idrule"><span class="lab">${esc(rule.what)} · ${n > 1 ? `rule ${i + 1} of ${n} now` : "the rule now"}</span>`
+    + `<pre class="idinput idbefore">${esc(t)}</pre></div>`).join("");
+  if (rule.after) {
+    html += `<div class="idwhy idrule"><span class="lab">${n ? "As the box asks it to read" : esc(rule.what)}${rule.repoWide ? " · for every box of its repo" : ""}</span>`
+      + `<pre class="idinput idafter">${esc(rule.after)}</pre></div>`;
+  } else if (rule.change === "retract") {
+    html += `<div class="dim">If you accept, nothing replaces it.</div>`;
+  }
+  return html;
+}

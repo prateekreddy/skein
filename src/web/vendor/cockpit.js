@@ -3145,6 +3145,16 @@ function inboxRule(item) {
   };
 }
 
+// What accepting and declining a rule ask does, under each answer: the Inbox's and the box's Rules
+// tab's (src/web/next/box-rules.js) words for the same two answers.
+function inboxRuleNotes(r) {
+  const accept = !r ? "" : r.repoWide ? "Every box of its repo keeps the rule from now on"
+    : r.change === "retract" ? "The rule is retracted, and no longer kept"
+    : r.change === "add" ? "The box keeps the rule from now on"
+    : "The rule reads as the box asked, from now on";
+  return { accept, decline: "The rules stay as they are" };
+}
+
 // A clause made a sentence: trimmed, and closed with a full stop when it does not end in one. Its
 // first letter is left alone, because a check's diagnosis can start with a box's name or a command,
 // and capitalising either would misname it.
@@ -3250,14 +3260,10 @@ function inboxAnswers(item, record) {
     // The ask's id is all either answer sends: an ask is one record in the box's log that nothing
     // rewrites, so the id names exactly what the panel showed.
     const send = action => answer({ action });
-    const r = inboxRule(item);
-    const does = r.repoWide ? "Every box of its repo keeps the rule from now on"
-      : r.change === "retract" ? "The rule is retracted, and no longer kept"
-      : r.change === "add" ? "The box keeps the rule from now on"
-      : "The rule reads as the box asked, from now on";
+    const notes = inboxRuleNotes(inboxRule(item));
     return { ...none, choices: [
-      { label: "Accept", note: does, send: send("accept") },
-      { label: "Decline", note: "The rules stay as they are", send: send("decline") },
+      { label: "Accept", note: notes.accept, send: send("accept") },
+      { label: "Decline", note: notes.decline, send: send("decline") },
     ] };
   }
   if (item.source === "disk") {
@@ -5103,6 +5109,129 @@ function repoCi(rec) {
   const ci = rec && rec.ci;
   if (!ci || typeof ci !== "object" || !String(ci.says || "").trim()) return null;
   return { label: "not watched", says: String(ci.says).trim(), grant: String(ci.grant || "").trim() };
+}
+
+// ── rules.mjs ──
+// A box's Rules tab (SKEIN-1995): its standing rules as `GET /api/boxes/:name/rules` answers them
+// (`box_rules::BoxRules` in src/box_rules.rs), and what the owner's changes send to
+// `POST /api/boxes/:name/rules` (`box_rules::Change`).
+//
+// skein does not tidy the rules on its own. The owner adds, edits, retracts and merges them here,
+// and answers the box's asks; the box's agent tidies its own with `change_rule` when it chooses.
+//
+// Every text here is the owner's or the box's own words, escaped by the page.
+
+// The longest rule, in characters: `box_rules::RULE_MAX`.
+const RULES_TEXT_MAX = 500;
+
+// From this many active rules the tab offers a filter: a list that no longer fits a screen.
+const RULES_FILTER_AT = 12;
+
+// Who set a rule, as the tab says it: a repo-wide rule is said so whoever set it, since that is
+// what reaches past this box; otherwise the owner or the box.
+function rulesWho(rule) {
+  if (rule && rule.scope === "repo") return { key: "repo", label: "repo-wide", title: "Kept by every box of this box's repo" };
+  if (rule && rule.setBy === "owner") return { key: "owner", label: "you", title: "Set by you" };
+  return { key: "box", label: "the box", title: "Set in the box, by its agent or at its terminal" };
+}
+
+// The answer split for the tab: the active rules in the order they were set, the box's asks that
+// wait, and the history (retracted and replaced rules), most recently gone first.
+function rulesLists(read) {
+  const entries = (read && Array.isArray(read.entries) ? read.entries : [])
+    .filter(e => e && typeof e.id === "string" && typeof e.text === "string");
+  const byId = new Map(entries.map(e => [e.id, e]));
+  const steps = e => (Array.isArray(e.history) ? e.history : []);
+  const row = e => ({ id: e.id, text: e.text, scope: e.scope === "repo" ? "repo" : "box", setAt: String(e.setAt || ""), who: rulesWho(e) });
+  const active = entries.filter(e => e.state === "active").map(row);
+  const past = entries.filter(e => e.state === "retracted" || e.state === "replaced").map(e => {
+    const last = steps(e).at(-1);
+    const into = e.state === "replaced" ? byId.get(e.replacedBy) : null;
+    return {
+      ...row(e),
+      goneAt: String((last && last.at) || ""),
+      how: e.state === "retracted" ? "retracted" : into ? `merged into: ${into.text}` : "merged into another rule",
+    };
+  });
+  past.sort((a, b) => (a.goneAt < b.goneAt ? 1 : a.goneAt > b.goneAt ? -1 : 0));
+  const asks = (read && Array.isArray(read.proposals) ? read.proposals : [])
+    .filter(p => p && p.state === "waiting" && typeof p.id === "string" && p.id)
+    .map(p => {
+      const ids = Array.isArray(p.ids) ? p.ids : [];
+      // The rules it is about as they read now; one the list no longer holds is left out rather
+      // than drawn as an empty rule, as the Inbox does.
+      const before = ids.map(id => byId.get(id)).filter(Boolean).map(e => e.text);
+      return { id: p.id, reason: String(p.reason || ""), at: String(p.at || ""), item: { rule: { ...p, before } } };
+    });
+  return { active, past, asks };
+}
+
+// A rule's text as the server keeps it (`box_rules::clean`): runs of white space made one space.
+// `problem` is what the server would refuse it for, or "".
+function rulesClean(text) {
+  const t = String(text || "").split(/\s+/).filter(Boolean).join(" ");
+  if (!t) return { text: t, problem: "A rule cannot be empty." };
+  const n = [...t].length;
+  if (n > RULES_TEXT_MAX) return { text: t, problem: `A rule is at most ${RULES_TEXT_MAX} characters, and this one is ${n}.` };
+  return { text: t, problem: "" };
+}
+
+// Why the picked rules cannot be merged, or "" when they can: two or more, all of one scope, as
+// `box_rules::plan` asks.
+function rulesMergeProblem(picked, active) {
+  const rows = (Array.isArray(active) ? active : []).filter(r => picked && picked.has(r.id));
+  if (rows.length < 2) return "Pick two rules or more to merge.";
+  if (rows.some(r => r.scope !== rows[0].scope)) return "A repo-wide rule and a rule for this box alone cannot be merged.";
+  return "";
+}
+
+// The merged text a merge starts from: the picked rules' texts in the list's order, one after the
+// other, for the owner to rewrite.
+function rulesMergeDraft(picked, active) {
+  return (Array.isArray(active) ? active : []).filter(r => picked && picked.has(r.id)).map(r => r.text).join(" ");
+}
+
+// The body of one change, with only the fields that change uses (CONTRIBUTING rule 4).
+function rulesChange(action, { id = "", ids = [], text = "", scope = "" } = {}) {
+  switch (action) {
+    case "add": return { action, text, scope: scope === "repo" ? "repo" : "box" };
+    case "edit": return { action, id, text };
+    case "retract": return { action, id };
+    case "merge": return { action, ids: [...ids], text };
+    case "accept": case "decline": return { action, id };
+    default: return null;
+  }
+}
+
+// What a retract takes away, said before it is sent.
+function rulesRetractSays(rule) {
+  const who = rule && rule.scope === "repo" ? "Every box of this repo stops keeping it" : "The box stops keeping it";
+  return [`Retract “${rule ? rule.text : ""}”?`, `${who} from its next session start or compaction. It stays in the history below.`];
+}
+
+// What the tab says once a change is made.
+function rulesDoneSays(action) {
+  const when = "The box reads it from its next session start or compaction.";
+  switch (action) {
+    case "add": return `Added. ${when}`;
+    case "edit": return `Saved. ${when}`;
+    case "retract": return `Retracted. ${when}`;
+    case "merge": return `Merged. ${when}`;
+    case "accept": return `Accepted. ${when}`;
+    case "decline": return "Declined. The rules stay as they are.";
+    default: return "";
+  }
+}
+
+// The rows whose text or id has every word of `query` in it, ignoring case.
+function rulesMatch(rows, query) {
+  const words = String(query || "").toLowerCase().split(/\s+/).filter(Boolean);
+  const list = Array.isArray(rows) ? rows : [];
+  if (!words.length) return list;
+  return list.filter(r => {
+    const hay = `${r.text} ${r.id}`.toLowerCase();
+    return words.every(w => hay.includes(w));
+  });
 }
 
 // ── sizes.mjs ──
