@@ -212,7 +212,9 @@ depends_on = ["announce", "apiauth", "board", "ci", "config", "fence", "fleet", 
 # `inbox::read_outboxes` on the registry now rather than on the inbox module's own loop (SKEIN-1523).
 # `ghbroker` because this is the process that runs the GitHub broker when the fleet asks for it, and
 # serves each box's egress log to the cockpit (SKEIN-2002).
-depends_on = ["act", "announce", "apiauth", "asks", "assets", "board", "box_rules", "ci", "cockpit", "config", "diskask", "dockerd", "doorway", "fence", "files", "fleet", "ghbroker", "gitgate", "health", "inbox", "jobs", "knock", "machine", "mailbox", "memories", "operation", "outbox", "permask", "place", "probes", "queue", "reconcile", "remotejob", "reply", "repos", "resource_signal", "runtime", "sandbox", "sbx", "signals", "state", "stream", "substrate", "tracking", "transcript", "update", "usage", "util", "volume", "warden_client"]
+# `secret` for one call at start (SKEIN-2002): the credential files an older skein left at the top
+# of the home are moved under `private/` by the module that is the one writer of credential files.
+depends_on = ["act", "announce", "apiauth", "asks", "assets", "board", "box_rules", "ci", "cockpit", "config", "diskask", "dockerd", "doorway", "fence", "files", "fleet", "ghbroker", "gitgate", "health", "inbox", "jobs", "knock", "machine", "mailbox", "memories", "operation", "outbox", "permask", "place", "probes", "queue", "reconcile", "remotejob", "reply", "repos", "resource_signal", "runtime", "sandbox", "sbx", "secret", "signals", "state", "stream", "substrate", "tracking", "transcript", "update", "usage", "util", "volume", "warden_client"]
 
 [current.knock]
 # Nothing. The doorstep hands out places and takes them back; it knows nothing about sockets,

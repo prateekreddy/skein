@@ -208,7 +208,7 @@ impl Place {
                         "{}{}{}{}{}exec env \"${{skein_odd[@]}}\" SKEIN_IN_BOX=1 {} -- \
                          ${{skein_scope[@]+\"${{skein_scope[@]}}\"}} \"$@\"",
                         self.guard(),
-                        keep_only_listed(),
+                        keep_only_listed(&self.name),
                         as_the_session_holds(*ns_pid),
                         Self::scope(),
                         self.join(),

@@ -1064,14 +1064,13 @@ pub fn refresh_tokens(box_name: &str) -> Vec<String> {
     // of the reach of anything on the host running as another user. The ordering that makes that
     // true is `crate::secret::write`'s, which is the only writer of a credential file in the crate.
     //
-    // **Or a placeholder, once the fleet has started its GitHub broker** (SKEIN-2002,
-    // `crate::ghbroker`): the token goes under `private/ghbroker/`, which no box reads, and the
-    // box's file holds a placeholder the broker swaps back at GitHub's door. Decided by the
-    // broker's listen file and not by whether it answers this second, so a broker that is down
-    // fails the box's GitHub requests rather than putting the tokens back in every box. Asked once
-    // a refresh, so one refresh never mixes the two; a fleet that never started a broker is given
-    // its tokens as before.
-    let brokered = crate::ghbroker::configured(&home).is_some();
+    // **Or a placeholder, for a box whose "GitHub through the broker" switch is on** (SKEIN-2002,
+    // `crate::ghbroker::on_for`): the token goes under `private/ghbroker/`, which no box reads, and
+    // the box's file holds a placeholder the broker swaps back at GitHub's door. Decided by the
+    // switch and not by whether the broker answers this second, so a broker that is down fails the
+    // box's GitHub requests rather than putting the tokens back in it. Asked once a refresh, so one
+    // refresh never mixes the two; a box with the switch off is given its tokens as before.
+    let brokered = crate::ghbroker::on_for(&home, name.as_str());
     let write = |path: &std::path::Path, token: &Secret| -> Result<(), String> {
         let parent = path.parent().unwrap_or(&dir).to_path_buf();
         std::fs::create_dir_all(&parent).map_err(|e| e.to_string())?;
@@ -2297,14 +2296,14 @@ mod tests {
         );
     }
 
-    /// **Once a GitHub broker has started, a box is placed a placeholder and never the token**
-    /// (SKEIN-2002), and the broker resolves the placeholder to that token, **even while nothing
-    /// answers on the broker's port**: a broker that is down is a box whose GitHub requests fail,
-    /// not one handed its tokens. Only a fleet with no broker started gives the box the token.
-    /// Fails if `refresh_tokens` writes the token whatever `ghbroker::configured` says (the first
-    /// assertion), or if it falls back to the token when the port does not answer (the second).
+    /// **A box whose "GitHub through the broker" switch is on is placed a placeholder and never the
+    /// token, and the box beside it with the switch off is placed the token** (SKEIN-2002); the
+    /// broker resolves the placeholder to that token, **even while nothing answers on the broker's
+    /// port**: a broker that is down is a box whose GitHub requests fail, not one handed its tokens.
+    /// Fails if `refresh_tokens` goes by anything but the box's own switch (`ghbroker::on_for`): the
+    /// fleet's listen file, or the broker answering.
     #[test]
-    fn a_box_is_placed_a_placeholder_while_a_broker_is_started_and_the_token_without_one() {
+    fn a_box_with_the_broker_switch_on_is_placed_a_placeholder_and_one_beside_it_the_token() {
         let (_lock, home, _env) = fresh_home();
         let _warden = crate::testutil::no_warden();
         crate::repos::save_repos(&[crate::repos::Repo {
@@ -2325,23 +2324,34 @@ mod tests {
         let worker = crate::util::Name::new("worker").unwrap();
         let file = token_file(&worker, "a/one");
 
-        // A broker started: its listen file, naming a port.
+        // A broker started, its listen file naming a port; the switch on for this box only.
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
         let listen = crate::ghbroker::listen_path(&home);
         std::fs::create_dir_all(listen.parent().unwrap()).unwrap();
         std::fs::write(&listen, format!("{port} 1\n")).unwrap();
+        crate::ghbroker::set_for(&home, &worker, true).unwrap();
         assert_eq!(refresh_tokens("worker"), Vec::<String>::new());
         let held = std::fs::read_to_string(&file).unwrap();
         assert!(
             crate::ghbroker::book::is_placeholder(&held) && !held.contains("BROKERED"),
-            "the box was given {held:?} while a broker answered"
+            "the box was given {held:?} with its switch on"
         );
         let resolved = crate::ghbroker::book::resolve(&home, &worker, &held).unwrap();
         assert_eq!(resolved.token.expose(), "skein-test-pat-BROKERED");
 
-        // The broker down, its file still standing: a placeholder still, the same one.
+        // The box beside it, of the same repo, with its switch off: today's path, the token.
+        let beside = crate::util::Name::new("worker-beside").unwrap();
+        assert_eq!(refresh_tokens("worker-beside"), Vec::<String>::new());
+        assert_eq!(
+            std::fs::read_to_string(token_file(&beside, "a/one")).unwrap(),
+            "skein-test-pat-BROKERED",
+            "a box with its switch off was not given its token"
+        );
+
+        // The broker down, and its listen file gone too: a placeholder still, the same one.
         drop(listener);
+        std::fs::remove_file(&listen).unwrap();
         assert_eq!(refresh_tokens("worker"), Vec::<String>::new());
         assert_eq!(
             std::fs::read_to_string(&file).unwrap(),
@@ -2349,9 +2359,8 @@ mod tests {
             "the box was handed something else while its broker was down"
         );
 
-        // No broker started (a server without SKEIN_GH_BROKER removes the file): the token, and
-        // the broker's copy goes.
-        std::fs::remove_file(&listen).unwrap();
+        // The switch off: the token, and the broker's copy goes.
+        crate::ghbroker::set_for(&home, &worker, false).unwrap();
         assert_eq!(refresh_tokens("worker"), Vec::<String>::new());
         assert_eq!(
             std::fs::read_to_string(&file).unwrap(),

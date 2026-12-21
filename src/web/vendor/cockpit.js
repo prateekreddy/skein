@@ -630,6 +630,9 @@ const BOX_SETTING_WHEN = {
   exposure: "From this box's next start.",
   // `fleet::refuse_if_uncovered` reads it as a box is started, so it is a start that it changes.
   uncovered: "From this box's next start.",
+  // The launcher reads it as the box comes up (`fleet::BoxSpec::for_box`), and its token files are
+  // placed by the same switch at the refresh that start runs (`gitgate::refresh_tokens`).
+  gh_broker: "From this box's next start.",
   agent: "From the agent's next start.",
 };
 
@@ -683,8 +686,8 @@ function boxSettingRows(cur, connections = []) {
       // The mount cover is the one a person cannot discover by using the box: it is what keeps
       // other boxes' folders and the fleet agent's token out of an ordinary box.
       ? "For developing and debugging skein itself: it reads every other box's credentials and conversations, "
-        + "acts at fleet scope, holds the fleet agent token, and the mount cover is off for it, so nothing "
-        + "hides the other boxes' files from it. Keep it to the one box you develop skein in."
+        + "acts at fleet scope, and the mount cover is off for it, so nothing hides the other boxes' files "
+        + "from it. Keep it to the one box you develop skein in."
       // What the switch itself controls, and no more: whether the box gets the mount cover is the
       // Mount cover row's to say, and an unmatched box is uncovered with this switch off.
       : "Off: this box is not the skein developer box.",
@@ -712,6 +715,15 @@ function boxSettingRows(cur, connections = []) {
             + "the box after one. On starts it anyway, reading and writing every repo's files.",
     });
   }
+  // SKEIN-2002: the box's GitHub tokens stay with skein, and the box holds placeholders.
+  rows.push({
+    key: "gh_broker", label: "GitHub through the broker", when: BOX_SETTING_WHEN.gh_broker, kind: "switch",
+    value: !!c.gh_broker,
+    hint: c.gh_broker
+      ? "On: this box holds placeholders, not its GitHub tokens. Its git and gh go through skein, which puts "
+        + "the token in on the way to GitHub. If that stops, its GitHub requests fail; the tokens do not come back."
+      : "Off: this box holds its GitHub tokens itself.",
+  });
   rows.push({ key: "agent", label: "Agent", when: BOX_SETTING_WHEN.agent, kind: "fact", value: c.agent || "claude" });
   return rows;
 }
@@ -734,6 +746,7 @@ function boxSettingWrite(key, value) {
   }
   if (key === "privileged") return { path: "privileged", body: { on: !!value } };
   if (key === "uncovered") return { path: "uncovered", body: { on: !!value } };
+  if (key === "gh_broker") return { path: "gh-broker", body: { on: !!value } };
   return null;
 }
 

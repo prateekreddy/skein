@@ -222,7 +222,8 @@ pub fn master_shaped(master: &str) -> bool {
 /// covered, and only after every cover the store, its shared home and the master copy bound back.
 /// The reasons for each are beside it below.
 ///
-/// None for the workshop box, which is given the sandbox as it is.
+/// For the workshop box, which is given the sandbox as it is, none of that: only the two `private/`
+/// covers ([`private_covers`]), last, which every box gets.
 pub fn cover(of: &CoverOf) -> Vec<Wall> {
     let mut walls = if of.privileged {
         Vec::new()
@@ -239,6 +240,41 @@ pub fn cover(of: &CoverOf) -> Vec<Wall> {
     walls.extend(peer_network(of));
     if !of.privileged {
         walls.extend(shell_env_cover(of.shell_env_file));
+    }
+    walls.extend(private_covers(of));
+    walls
+}
+
+/// **No box reads anything under `private/`: the fleet's or skein's home's** (SKEIN-2002, route 5).
+///
+/// Two directories hold everything skein authenticates with: `.skein/private/` under the fleet root
+/// (its tmux sockets, the fleet agent's), which [`mount_cover`] already covers for every box but the
+/// workshop box, and `private/` at the top of skein's home, the store (the API token, the stored
+/// GitHub tokens, the broker's book and CA key, the fleet's login). In the fleet that home is one
+/// mount, and a box's manifest names only the two directories under it a box is given (`repos/`
+/// and `boxes/`), so nothing above covered the home itself: every box saw its top, `private/`
+/// included. So both are covered here, for every box, the workshop box too, which keeps everything
+/// else it is given.
+///
+/// Last, after every bind: nothing is bound back beneath either directory, and a tmpfs written
+/// before a bind beneath it would be the one thrown away. Each only where it is a directory, which
+/// is the launcher's [`Check::Dir`]. skein's home is the state parent's parent
+/// (`state::boxes::of_box` is `<home>/boxes/<box>`).
+fn private_covers(of: &CoverOf) -> Vec<Wall> {
+    let mut walls = Vec::new();
+    if of.privileged && !of.fleet_root.is_empty() {
+        let fleet_private = format!("{}/.skein/private", of.fleet_root);
+        walls.push(wall(
+            Mount::Tmpfs(fleet_private.clone()),
+            vec![Check::Dir(fleet_private)],
+        ));
+    }
+    if plain(of.state) {
+        let home_private = format!("{}/private", dirname(&dirname(of.state)));
+        walls.push(wall(
+            Mount::Tmpfs(home_private.clone()),
+            vec![Check::Dir(home_private)],
+        ));
     }
     walls
 }
@@ -1135,16 +1171,30 @@ mod tests {
         }
     }
 
-    /// The workshop box is covered by nothing; a box with no manifest gets every wall but the ones
-    /// written over the manifest, and nothing of its store.
+    /// The workshop box is covered by nothing but the two `private/` directories; a box with no
+    /// manifest gets every wall but the ones written over the manifest, and nothing of its store.
     #[test]
-    fn the_workshop_box_is_covered_by_nothing_and_an_unmatched_box_keeps_the_covers_skein_chose() {
+    fn the_workshop_box_is_covered_only_at_private_and_an_unmatched_box_keeps_the_covers_skein_chose(
+    ) {
         let workshop = CoverOf {
             privileged: true,
             ..covered(MOUNTS, STORE, MASTER)
         };
         let walls = cover(&workshop);
-        assert!(walls.iter().all(|w| !w.mount.covers()), "{walls:?}");
+        let covering: Vec<&str> = walls
+            .iter()
+            .filter(|w| w.mount.covers())
+            .map(|w| w.mount.at())
+            .collect();
+        let home = dirname(&dirname(workshop.state));
+        assert_eq!(
+            covering,
+            [
+                format!("{}/.skein/private", workshop.fleet_root),
+                format!("{home}/private")
+            ],
+            "{walls:?}"
+        );
         let unmatched = cover(&covered("", "", ""));
         assert!(unmatched
             .iter()

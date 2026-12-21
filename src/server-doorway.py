@@ -41,10 +41,10 @@ a way the port becomes free with boxes already running:
 
 ## The GitHub broker's listener
 
-When the fleet runs the GitHub broker (`SKEIN_GH_BROKER=1`, SKEIN-2002), the doorway opens its
-listener too, on a loopback port of its own, once, beside the cockpit's, and hands it to every
-server at descriptor 4 with `SKEIN_GH_BROKER_FD=4` (`doorway.rs::gh_broker_listener`). Every box is
-started with that port in its `HTTPS_PROXY`, so the reasons above hold for it twice over: a server
+The doorway opens the GitHub broker's listener too (SKEIN-2002), on a loopback port of its own,
+once, beside the cockpit's, and hands it to every server at descriptor 4 with
+`SKEIN_GH_BROKER_FD=4` (`doorway.rs::gh_broker_listener`). Every box set to go through the broker
+is started with that port in its `HTTPS_PROXY`, so the reasons above hold for it twice over: a server
 that crashes or is updated leaves it open, and a box's connection waits in its queue for the next
 server rather than being refused; and a box that bound it while it stood empty would be handed every
 other box's broker key. A reload carries it across the exec as it carries the cockpit's.
@@ -177,11 +177,9 @@ def acquire(port: int) -> socket.socket:
 def broker_listener():
     """The GitHub broker's listener: a predecessor's, across a reload, else a new one on loopback.
 
-    None when the fleet runs no broker. A handed-over one is taken only with `LISTEN_PID` naming
-    this process, as `handed_over` takes the cockpit's, and only if it is a loopback socket.
+    A handed-over one is taken only with `LISTEN_PID` naming this process, as `handed_over` takes
+    the cockpit's, and only if it is a loopback socket.
     """
-    if os.environ.get("SKEIN_GH_BROKER", "").strip() != "1":
-        return None
     if os.environ.get(GH_BROKER_FD) == str(GH_BROKER_AT) and os.environ.get("LISTEN_PID") == str(
         os.getpid()
     ):
