@@ -1666,6 +1666,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "skein-vmmjail"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "skein-warden"
 version = "0.1.0"
 dependencies = [

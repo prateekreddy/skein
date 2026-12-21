@@ -1,0 +1,29 @@
+[package]
+name = "skein-vmmjail"
+version = "0.1.0"
+edition = "2021"
+description = "Starts the VM's monitor process jailed: namespaces, a read-only root, seccomp, Landlock and cgroup limits on Linux; a Seatbelt profile on macOS"
+license = "MIT OR Apache-2.0"
+
+# A crate of its own rather than a module of `skein` or of the warden, because nothing yet decides
+# where the host program that will start the VM lives (own-the-vm.md §8 leaves the warden merge
+# open), and because a jail that shares a crate with what it confines shares its mistakes. It
+# depends on `libc` and nothing else: every mechanism here is a system call, and the fewer crates
+# run before the filter is in force, the fewer there are to trust.
+[[bin]]
+name = "skein-vmmjail"
+path = "src/main.rs"
+
+# The stand-in that tries to escape from inside the jail, for `tests/jail.rs`.
+[[bin]]
+name = "vmmjail-probe"
+path = "src/bin/probe.rs"
+
+# The guest-side shared-folder escape suite, for `tests/krun.rs`. Built for a musl target so it
+# runs in a guest with no libc of its own.
+[[bin]]
+name = "vmmjail-escape"
+path = "src/bin/escape.rs"
+
+[dependencies]
+libc = "0.2"
