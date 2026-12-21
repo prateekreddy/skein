@@ -702,56 +702,56 @@ cited_by = ["docs/recovery-survey.md"]
 line = "// module note. `fleet` is never empty: `load_config` repairs a blank name, which is what makes"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:343"]
+["src/board.rs:350"]
 line = "views.sort_by(|a, b| {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:361"]
+["src/board.rs:368"]
 line = "fn outcome_line(state: &str, reason: Option<&str>) -> String {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:419"]
+["src/board.rs:426"]
 line = "pub state: String,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:446"]
+["src/board.rs:453"]
 line = "pub headline: Option<String>,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:454"]
+["src/board.rs:461"]
 line = "/// when nothing blocks, or when the engine is not the source — each wants a different move from"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:457"]
+["src/board.rs:464"]
 line = "pub blocked_kind: String,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:464"]
+["src/board.rs:471"]
 line = "///"
 window = "/// person; the cockpit badges them.\u000b///\u000b/// `misfiled` is a separate value rather than folded into `never` because the two are the same"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:471"]
+["src/board.rs:478"]
 line = "/// [`crate::signals::StatusFrom`]."
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:472"]
+["src/board.rs:479"]
 line = "pub status_from: String,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:511"]
+["src/board.rs:518"]
 line = "pub cover: String,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:531"]
+["src/board.rs:538"]
 line = "/// *no-cgroup-delegation* are the sandbox's answer, and need a different fleet rather than a"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:536"]
+["src/board.rs:543"]
 line = "/// launcher said — `None` for a box that is not running or whose launcher did not say."
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:543"]
+["src/board.rs:550"]
 line = "pub scoped: Option<bool>,"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1932,7 +1932,7 @@ cited_by = ["docs/decisions/the-cockpit-port-is-never-free.md"]
 line = "pub(crate) fn turn_state(name: &str, agent: &str) -> TurnState {"
 cited_by = ["docs/architecture.md"]
 
-["src/signals.rs:372"]
+["src/signals.rs:378"]
 line = "LaunchEvent::Exited(0) => format!("
 cited_by = ["docs/recovery-survey.md"]
 
