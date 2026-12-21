@@ -508,10 +508,11 @@ fn parse_session_cache_names(script: &str) -> Vec<String> {
 ///
 /// **`PATH` is read and not carried.** The block exports `PATH="$box_path"`, and `Place::wrap`
 /// already gives a crossing `box_path(home)` past the hop, the same string the launcher builds
-/// (`tests/fleet_launch/sessionpath.rs` measures the two agree in a started box). Taking the session's would put the
-/// box's own `~/.local/bin` in front of the `env` and `nsenter` a crossing resolves at fleet scope,
-/// which is ISO-1. So the parse accepts PATH only with exactly that value, and panics on any other:
-/// a session PATH computed some other way is one `Place::wrap` no longer reproduces.
+/// (`tests/fleet_launch/sessionpath.rs` measures the two agree in a started box). Taking the
+/// session's would put the box's own `~/.local/bin` in front of the `env` and `nsenter` a crossing
+/// resolves at fleet scope, which is ISO-1. So the parse accepts PATH only with exactly that value,
+/// and panics on any other: a session PATH computed some other way is one `Place::wrap` no longer
+/// reproduces.
 ///
 /// Refused outright, as [`session_cache_names`] refuses them: `HOME` and every name the `env`,
 /// `nsenter` or `bash` in front of the hop would read (`LD_*`, `BASH_ENV`, `ENV`, `IFS`,
