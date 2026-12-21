@@ -16,6 +16,8 @@ w=/tmp/broker; rm -rf "$w"; mkdir -p "$w"
 case "${HTTPS_PROXY-}" in "http://$SKEIN_BOX:"*"@127.0.0.1:"*) echo yes ;; *) echo no ;; esac > "$w/proxy"
 printf '%s' "${NO_PROXY-}" > "$w/no_proxy"
 printf '%s' "${GIT_SSL_CAINFO-}" > "$w/cainfo"
+printf '%s' "${SSH_AUTH_SOCK_GATEWAY-}" > "$w/gateway"
+git config --get-all url.https://github.com/.insteadof > "$w/insteadof" 2>&1
 cat "$SKEIN_STATE/git-tokens/o%2Fr" > "$w/token" 2>&1
 export GH_CONFIG_DIR="$w/gh" GH_NO_UPDATE_NOTIFIER=1 GH_PROMPT_DISABLED=1
 gh api repos/o/r > "$w/api.out" 2> "$w/api.err"; echo $? > "$w/api.rc"
@@ -32,7 +34,13 @@ gh api repos/o/r > "$w/api.out" 2> "$w/api.err"; echo $? > "$w/api.rc"
 ///     `proxy` reads `no`, and `gh` goes direct with a placeholder GitHub refuses;
 ///   * the launcher leaving the GitHub hosts in `NO_PROXY` — `no_proxy`, and `gh` skips the broker;
 ///   * the CA bundle not given — `gh` refuses the broker's certificate;
-///   * the box's file holding the token rather than a placeholder — `token`.
+///   * the box's file holding the token rather than a placeholder — `token`;
+///   * the start not reading the broker for what the box inherits (`BoxSpec::for_box`), so the
+///     sandbox's routes to GitHub are handed over: the ssh-agent gateway's address arrives —
+///     `gateway`. (`GH_TOKEN` is unset by every launcher, and its one holder, the launcher's
+///     starting environment, has exited before an agent runs; the spec's render test is where the
+///     launcher is shown not to be handed it.) A GitHub ssh address goes over HTTPS through the
+///     broker, by the box's `insteadOf` pair — `insteadof`.
 #[test]
 fn a_box_started_with_the_broker_reaches_github_holding_only_a_placeholder() {
     let _env = env_lock();
@@ -50,7 +58,8 @@ fn a_box_started_with_the_broker_reaches_github_holding_only_a_placeholder() {
     pins.set("HOME", &sandbox_home)
         .set("SKEIN_HOME", root.join("skein"))
         .set("SKEIN_FLEET_ROOT", root.join("boxes"))
-        .set("SKEIN_TEST_CGROUP_ROOT", common::NO_CGROUP);
+        .set("SKEIN_TEST_CGROUP_ROOT", common::NO_CGROUP)
+        .set("SSH_AUTH_SOCK_GATEWAY", "skein-test-gateway.invalid:3129");
     save_config(&Config {
         fleet_sandbox: FLEET.into(),
         ..Config::default()
@@ -86,12 +95,15 @@ fn a_box_started_with_the_broker_reaches_github_holding_only_a_placeholder() {
             }
         }
     });
-    rt.block_on(skein::ghbroker::start(skein::ghbroker::proxy::Config {
-        home: home.clone(),
-        github_at: Some(github),
-        extra_roots: vec![ca.der()],
-        upstream_proxy: None,
-    }))
+    rt.block_on(skein::ghbroker::start(
+        skein::ghbroker::proxy::Config {
+            home: home.clone(),
+            github_at: Some(github),
+            extra_roots: vec![ca.der()],
+            upstream_proxy: None,
+        },
+        None,
+    ))
     .expect("the broker starts");
 
     let box_name = skein::util::Name::new(name).unwrap();
@@ -144,6 +156,16 @@ fn a_box_started_with_the_broker_reaches_github_holding_only_a_placeholder() {
         read("api.err")
     );
     assert!(read("api.out").contains("\"full_name\":\"o/r\""));
+    assert_eq!(
+        read("gateway"),
+        "",
+        "a brokered box was told where the ssh-agent gateway is"
+    );
+    let insteadof = read("insteadof");
+    assert!(
+        insteadof.contains("git@github.com:") && insteadof.contains("ssh://git@github.com/"),
+        "a GitHub ssh address is not rewritten onto HTTPS in the box: {insteadof:?}"
+    );
     let saw = seen.lock().unwrap().join("\n");
     assert!(
         !saw.contains(held.trim()),

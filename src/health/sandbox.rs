@@ -525,6 +525,87 @@ pub fn health_report_gitgate() -> HealthCheck {
     git_scope_health()
 }
 
+/// Whether something at `addr` accepts a connection within `within`. Only an accepted connection
+/// counts: a firewall's `REJECT` arrives as a refusal (`icmp-port-unreachable`, its default) or as
+/// unreachable (`icmp-host-prohibited`, Oracle Cloud's), and both are the rule missing. Each probe
+/// points at something that does listen when the path is open — the host's DNS, github.com's https.
+pub fn answers(addr: std::net::SocketAddr, within: std::time::Duration) -> bool {
+    std::net::TcpStream::connect_timeout(&addr, within).is_ok()
+}
+
+/// The default route's gateway, read from a `/proc/net/route` table: in an Incus container that is
+/// the host's end of `incusbr0`.
+pub fn default_gateway(route_table: &str) -> Option<std::net::Ipv4Addr> {
+    route_table.lines().skip(1).find_map(|line| {
+        let field: Vec<&str> = line.split_whitespace().collect();
+        if field.get(1) != Some(&"00000000") {
+            return None;
+        }
+        // The kernel writes the address as the native-endian hex of a big-endian word.
+        let raw = u32::from_str_radix(field.get(2)?, 16).ok()?;
+        Some(std::net::Ipv4Addr::from(u32::from_be(raw)))
+    })
+}
+
+/// The informational line for an Incus fleet whose host is missing the `incusbr0` accept rules
+/// (README.md, "Linux without virtualisation"), or `None` when both halves of what they open
+/// answer. `host` is whether the host's end of the bridge answered (its DNS, port 53: the `INPUT`
+/// rule), `outside` whether github.com did (forwarded traffic: the two `DOCKER-USER` rules).
+///
+/// Informational, not a fault: the container cannot read the host's firewall, so this is what the
+/// rules let through, read from the side they let it through to. Whether they are kept across a
+/// reboot stays the person's choice, so the line names `netfilter-persistent save` and runs nothing.
+pub fn bridge_rules_line(host: bool, outside: bool) -> Option<String> {
+    let missing = match (host, outside) {
+        (true, true) => return None,
+        (false, _) => {
+            "the host's end of incusbr0 did not answer, so the host's INPUT chain is \
+                       likely dropping the container's traffic"
+        }
+        (true, false) => {
+            "github.com did not answer though the host did, so the host is likely \
+                          not forwarding the container's traffic (Docker's FORWARD chain drops \
+                          what it does not know)"
+        }
+    };
+    Some(format!(
+        "{missing}. On the host: `sudo iptables -I INPUT -i incusbr0 -j ACCEPT`, `sudo iptables -I \
+         DOCKER-USER -i incusbr0 -j ACCEPT` and `sudo iptables -I DOCKER-USER -o incusbr0 -m \
+         conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT` (README.md, \"Linux without \
+         virtualisation\"). They last until the host reboots; `sudo netfilter-persistent save` \
+         keeps them"
+    ))
+}
+
+/// [`bridge_rules_line`] for this container: the gateway's DNS and github.com, two seconds each.
+pub fn incus_bridge_rules_line() -> Option<String> {
+    use std::net::ToSocketAddrs;
+    let within = std::time::Duration::from_secs(2);
+    let table = std::fs::read_to_string("/proc/net/route").unwrap_or_default();
+    let host = default_gateway(&table)
+        .map(|gateway| answers((gateway, 53).into(), within))
+        .unwrap_or(false);
+    let outside = ("github.com", 443)
+        .to_socket_addrs()
+        .ok()
+        .and_then(|mut found| found.find(|a| a.is_ipv4()))
+        .map(|addr| answers(addr, within))
+        .unwrap_or(false);
+    bridge_rules_line(host, outside)
+}
+
+/// The one-line warning for a fleet whose sandbox shares the host's kernel, or `None` for a VM.
+///
+/// bwrap, Landlock and cgroups still wall the boxes from each other in an Incus container, but
+/// between the fleet and the host there is only the kernel they share, so the person is told, and
+/// told what is stronger.
+pub fn shared_kernel_warning(root: &std::path::Path) -> Option<&'static str> {
+    crate::place::is_lxc_container(root).then_some(
+        "this fleet is a system container sharing the host's kernel, a weaker wall than a VM: a \
+         kernel flaw would let a box out onto the host. Run skein on a dedicated VM or machine",
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -999,6 +1080,89 @@ mod tests {
                     && !words.contains("card"),
                 "no write token, or nowhere to put one: {words}"
             );
+        }
+    }
+
+    /// **An Incus fleet whose host lacks the incusbr0 accept rules is told the rules, and that
+    /// `netfilter-persistent save` keeps them; one whose traffic gets through is told nothing.**
+    /// The route table read as the kernel writes it, a listener read as answering and a refusal
+    /// (what a firewall's default `REJECT` sends) as not, and the line for each outcome.
+    ///
+    /// What would make it fail: a refusal read as an answer, so a host rejecting the container's
+    /// traffic is said to let it through; the gateway mis-read from the table; a line when both
+    /// answer; or a line that names no command to run, or not the one that keeps them.
+    #[test]
+    fn an_incus_fleet_missing_its_bridge_rules_is_told_them_and_how_to_keep_them() {
+        let table = "Iface\tDestination\tGateway \tFlags\n\
+                     eth0\t0072730A\t00000000\t0001\n\
+                     eth0\t00000000\t0172730A\t0003\n";
+        assert_eq!(
+            default_gateway(table),
+            Some(std::net::Ipv4Addr::new(10, 115, 114, 1))
+        );
+        assert_eq!(default_gateway("Iface\tDestination\tGateway\n"), None);
+
+        let within = std::time::Duration::from_millis(300);
+        let open = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        assert!(answers(open.local_addr().unwrap(), within), "a listener");
+        let closed = {
+            let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            gone.local_addr().unwrap()
+        };
+        assert!(
+            !answers(closed, within),
+            "a refusal is a firewall's REJECT, not an answer"
+        );
+
+        assert_eq!(bridge_rules_line(true, true), None);
+        for (host, outside) in [(false, false), (false, true), (true, false)] {
+            let line = bridge_rules_line(host, outside).expect("a line for missing rules");
+            assert!(
+                line.contains("iptables -I INPUT -i incusbr0 -j ACCEPT")
+                    && line.contains("iptables -I DOCKER-USER -i incusbr0 -j ACCEPT")
+                    && line.contains("netfilter-persistent save"),
+                "the line does not name the rules and what keeps them: {line}"
+            );
+        }
+        assert!(bridge_rules_line(true, false)
+            .unwrap()
+            .contains("forwarding"));
+        assert!(bridge_rules_line(false, false)
+            .unwrap()
+            .contains("INPUT chain"));
+    }
+
+    /// **A fleet in an Incus container is told it shares the host's kernel; a VM is told nothing.**
+    /// What would make it fail: either fact no longer read (the systemd file or LXC's own `/dev`
+    /// directory), another container manager's name read as LXC, or a plain VM root warned about.
+    #[test]
+    fn an_incus_fleet_is_warned_that_it_shares_the_kernel_and_a_vm_is_not() {
+        let root = |files: &[(&str, &str)], dirs: &[&str]| {
+            let dir = crate::testutil::tempdir();
+            for (path, body) in files {
+                let at = dir.join(path);
+                std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+                std::fs::write(at, body).unwrap();
+            }
+            for path in dirs {
+                std::fs::create_dir_all(dir.join(path)).unwrap();
+            }
+            dir
+        };
+        let vm = root(&[("proc/meminfo", "MemTotal: 1 kB\n")], &["dev", "run"]);
+        assert_eq!(shared_kernel_warning(&vm), None);
+        let docker = root(&[("run/systemd/container", "docker\n")], &[]);
+        assert_eq!(shared_kernel_warning(&docker), None);
+
+        let incus = root(&[("run/systemd/container", "lxc\n")], &[]);
+        let no_systemd = root(&[], &["dev/.lxc"]);
+        for fleet in [&incus, &no_systemd] {
+            let said = shared_kernel_warning(fleet).expect("an LXC container warned");
+            assert!(
+                said.contains("shares") || said.contains("sharing"),
+                "{said}"
+            );
+            assert!(said.contains("dedicated VM or machine"), "{said}");
         }
     }
 }

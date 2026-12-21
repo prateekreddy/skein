@@ -467,7 +467,7 @@ try {
   //    own sentence about the volume, from `/api/health`, which is what a banner draws from.
   //
   //    **What makes it fail:** the pin in `startServer` deleted, or moved after the spread (the
-  //    first arm reads 95% or 1%, the third arm reads 50%), or the removal of `""` deleted (the
+  //    first arm reads 4.9G or 96.7G, the third arm reads 468.8G), or the removal of `""` deleted (the
   //    second arm's server panics in `util::test_disk` instead of reading the `df`).
   {
     const dfBin = path.join(fx.root, "full-df");
@@ -484,18 +484,18 @@ try {
     process.env.SKEIN_TEST_DISK = "100000 1000 99000";
     try {
       const fullPath = { PATH: `${dfBin}:${common.PATH}` };
-      const volumePct = async extra => {
+      const volumeFree = async extra => {
         const { port } = await serverWith({ ...fullPath, ...extra });
         const detail = String((await ask(port, "/api/health")).disk?.detail || "");
-        const m = detail.match(/the disk holding skein's volume \([^)]*\) is (\d+)% full/);
-        return m ? Number(m[1]) : `no volume reading in ${JSON.stringify(detail)}`;
+        const m = detail.match(/the disk holding skein's volume \([^)]*\) has ([\d.]+G) free/);
+        return m ? m[1] : `no volume reading in ${JSON.stringify(detail)}`;
       };
       t.check(
         "a suite's server reads the harness's half-full disk, a suite may pin its own, and an empty pin reads the real df",
-        { whenTheSuiteSaysNothing: await volumePct({}),
-          whenTheSuiteAsksForTheRealDf: await volumePct({ SKEIN_TEST_DISK: "" }),
-          whenTheSuitePinsItsOwn: await volumePct({ SKEIN_TEST_DISK: "1000 900 100" }) },
-        { whenTheSuiteSaysNothing: 50, whenTheSuiteAsksForTheRealDf: 95, whenTheSuitePinsItsOwn: 90 },
+        { whenTheSuiteSaysNothing: await volumeFree({}),
+          whenTheSuiteAsksForTheRealDf: await volumeFree({ SKEIN_TEST_DISK: "" }),
+          whenTheSuitePinsItsOwn: await volumeFree({ SKEIN_TEST_DISK: "1000 900 100" }) },
+        { whenTheSuiteSaysNothing: "468.8G", whenTheSuiteAsksForTheRealDf: "4.9G", whenTheSuitePinsItsOwn: "0.1G" },
       );
     } finally {
       delete process.env.SKEIN_TEST_DISK;

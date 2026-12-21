@@ -53,7 +53,8 @@ fn a_box_cannot_write_another_boxs_turn_state() {
     let store = fleet.store();
     fs::create_dir_all(store.join("skein")).unwrap();
     let tree = fleet.fleet_root.join("web-main/tree");
-    std::os::unix::fs::symlink(&store, tree.join(".claude")).unwrap();
+    fs::create_dir_all(tree.join(".claude")).unwrap();
+    std::os::unix::fs::symlink(store.join("skein"), tree.join(".claude/skein")).unwrap();
     let probe = format!(
         "{}/probe/box-status.sh",
         skein::runtime::turn_state_plugin_dir_under(&root)

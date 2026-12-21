@@ -185,14 +185,26 @@ const OLD_PLACES: &[(&str, &str, &str)] = &[
 
 /// **Once, at start: move each report a box filed in one of `stores` into its own directory**
 /// (SKEIN-1896, SKEIN-1948, SKEIN-1954); `probes::carry_old_reports` hands it every store skein
-/// knows. Each file named in [`OLD_PLACES`] whose name is a box's moves to that box's directory,
-/// made here if the box has not started since, unless the box has already written one there,
-/// which is newer; either way the store's copy is removed. Returns how many moved. A no-op once no store holds one.
+/// knows. Each file named in [`OLD_PLACES`] whose name is a box with a placement record (`placed`)
+/// moves to that box's directory, made here only when there is a file to carry into it, unless the
+/// box has already written one there, which is newer; either way the store's copy is removed
+/// ([`carry_one`]). Returns how many moved. A no-op once no store holds one.
+///
+/// **Only a box with a record**, because a box's reports directory is what says it is a box
+/// (`registry::all_sandboxes`: one the launcher started and nothing destroyed). Carrying a departed
+/// box's last report would make it a box again, so mail to it reads as delivered rather than gone.
+/// Its file stays in the store, where nothing reads it.
+///
+/// And for such a departed box, a reports directory that holds nothing at all is removed: what an
+/// earlier start of this move left when it made the directory and its rename failed across
+/// filesystems. Only for a name the stores still hold a report of, so a directory skein cannot
+/// attribute to that start is left alone.
 ///
 /// A box started before this keeps writing its reports into the store until it starts again,
 /// and nothing reads them there: its row reads `not-reporting` until then.
-pub fn carry_old_reports_from(stores: &[PathBuf]) -> usize {
+pub fn carry_old_reports_from(stores: &[PathBuf], placed: impl Fn(&str) -> bool) -> usize {
     let mut moved = 0;
+    let mut departed = std::collections::BTreeSet::new();
     for store in stores {
         for (kind, suffix, file) in OLD_PLACES {
             let dir = store.join(kind);
@@ -212,18 +224,81 @@ pub fn carry_old_reports_from(stores: &[PathBuf]) -> usize {
                 }) else {
                     continue;
                 };
-                let to = report(name.as_str(), file);
-                let from = entry.path();
-                let carried = to.exists()
-                    || (std::fs::create_dir_all(box_reports_dir(name.as_str())).is_ok()
-                        && std::fs::rename(&from, &to).is_ok());
-                if carried {
-                    moved += usize::from(!from.exists() || std::fs::remove_file(&from).is_ok());
+                if !placed(name.as_str()) {
+                    departed.insert(name);
+                    continue;
                 }
+                moved += usize::from(carry_one(&entry.path(), name.as_str(), file).is_ok());
             }
         }
     }
+    for name in departed {
+        let dir = box_reports_dir(name.as_str());
+        // A real directory only, never through a link; `remove_dir` takes only an empty one.
+        if std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
+            let _ = std::fs::remove_dir(&dir);
+        }
+    }
     moved
+}
+
+/// Move one old report, `from`, to `box_name`'s `file`, or remove it when the box already has
+/// one there. The store and the fleet root need not be one filesystem (on the owner's machine the
+/// store is on the shared volume and the fleet root is not), so a rename that fails with `EXDEV`
+/// is done as a copy: into a temporary name beside the report, with the store's modification
+/// time, read back and compared byte for byte with the source, and put in place without replacing
+/// a report the box wrote meanwhile. The source goes only after that, and stays when anything
+/// above fails, for the next start to try again.
+fn carry_one(from: &Path, box_name: &str, file: &str) -> std::io::Result<()> {
+    let to = report(box_name, file);
+    if to.exists() {
+        return std::fs::remove_file(from);
+    }
+    let dir = box_reports_dir(box_name);
+    let made = !dir.exists();
+    std::fs::create_dir_all(&dir)?;
+    let carried = carry_into(from, &to, &dir, file);
+    if carried.is_err() && made {
+        // Made for this file alone: an empty directory is not left behind for it.
+        let _ = std::fs::remove_dir(&dir);
+    }
+    carried
+}
+
+/// [`carry_one`]'s move, once the box's directory is there.
+fn carry_into(from: &Path, to: &Path, dir: &Path, file: &str) -> std::io::Result<()> {
+    match std::fs::rename(from, to) {
+        Err(e) if e.raw_os_error() == Some(libc::EXDEV) => {}
+        done => return done,
+    }
+    let before = std::fs::metadata(from)?;
+    let temp = dir.join(format!(".{file}.carry"));
+    let copied = (|| {
+        std::fs::copy(from, &temp)?;
+        let mut times = std::fs::FileTimes::new().set_modified(before.modified()?);
+        if let Ok(accessed) = before.accessed() {
+            times = times.set_accessed(accessed);
+        }
+        std::fs::File::options()
+            .write(true)
+            .open(&temp)?
+            .set_times(times)?;
+        let after = std::fs::metadata(from)?;
+        // A box still writing the store's copy: the next start carries what it wrote.
+        if after.len() != before.len() || after.modified()? != before.modified()? {
+            return Err(std::io::Error::other(
+                "the report changed while it was copied",
+            ));
+        }
+        if std::fs::read(&temp)? != std::fs::read(from)? {
+            return Err(std::io::Error::other("the copy is not the report"));
+        }
+        // A link, not a rename, so a report the box wrote since is never replaced.
+        std::fs::hard_link(&temp, to)
+    })();
+    let _ = std::fs::remove_file(&temp);
+    copied?;
+    std::fs::remove_file(from)
 }
 
 #[cfg(test)]
@@ -263,7 +338,10 @@ mod tests {
         std::fs::create_dir_all(box_reports_dir("other-main")).unwrap();
         std::fs::write(report("other-main", ENGINE), "new engine").unwrap();
 
-        assert_eq!(carry_old_reports_from(std::slice::from_ref(&store)), 9);
+        assert_eq!(
+            carry_old_reports_from(std::slice::from_ref(&store), |_| true),
+            9
+        );
         for (file, body) in [
             (TURN, "turn"),
             (ENGINE, "engine"),
@@ -299,6 +377,156 @@ mod tests {
             assert!(!store.join(gone).exists(), "{gone} was left in the store");
         }
         assert!(store.join("status/notes.txt").exists());
-        assert_eq!(carry_old_reports_from(std::slice::from_ref(&store)), 0);
+        assert_eq!(
+            carry_old_reports_from(std::slice::from_ref(&store), |_| true),
+            0
+        );
+    }
+
+    /// A directory under `/dev/shm`, removed when it goes out of scope: a tmpfs, so a second
+    /// filesystem beside the test's own temporary directory.
+    struct ShmDir(PathBuf);
+    impl Drop for ShmDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// **A report is carried across filesystems, with its modification time, and the store's
+    /// copy goes only once the carried one is whole** (SKEIN-1513). On the owner's machine the
+    /// stores are on the shared volume and the fleet root is not, and a rename between them fails
+    /// with `EXDEV`: the first version of this move made each box's directory, moved nothing, and
+    /// left 73 empty directories.
+    ///
+    /// The store is on `/dev/shm` (tmpfs) and the fleet root in the test's temporary directory;
+    /// the test checks they are two devices before it trusts what it sees.
+    ///
+    /// **What would make it fail**: the `EXDEV` fallback gone (nothing moves, and the store keeps
+    /// its file); the modification time not carried (the board would read a stale report as
+    /// fresh); a temporary copy left beside the report; the source removed with no copy made.
+    #[test]
+    fn a_report_is_carried_across_filesystems_with_its_time() {
+        use std::os::unix::fs::MetadataExt;
+        let _g = crate::testutil::env_lock();
+        let dir = crate::testutil::tempdir();
+        let root = dir.to_path_buf();
+        let shm = ShmDir(PathBuf::from(format!(
+            "/dev/shm/skein-test-carry-{}",
+            std::process::id()
+        )));
+        if std::fs::create_dir_all(&shm.0).is_err() {
+            return crate::testutil::skip("no /dev/shm here, so no second filesystem to cross");
+        }
+        let dev = |p: &Path| std::fs::metadata(p).unwrap().dev();
+        if dev(&shm.0) == dev(&root) {
+            return crate::testutil::skip(
+                "/dev/shm and the temporary directory are one filesystem here, so no rename \
+                 between them fails with EXDEV",
+            );
+        }
+        let mut pins = crate::testutil::env_pins();
+        pins.set("SKEIN_FLEET_ROOT", root.join("fleet"));
+        pins.set("SKEIN_HOME", root.join("home"));
+        let store = shm.0.join("store");
+        std::fs::create_dir_all(store.join("status")).unwrap();
+        let old = store.join("status/web-main.json");
+        std::fs::write(&old, "turn").unwrap();
+        let then =
+            std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        std::fs::File::options()
+            .write(true)
+            .open(&old)
+            .unwrap()
+            .set_modified(then)
+            .unwrap();
+
+        assert_eq!(
+            carry_old_reports_from(std::slice::from_ref(&store), |_| true),
+            1,
+            "the report was not carried across filesystems"
+        );
+        assert_eq!(
+            std::fs::read_to_string(report("web-main", TURN))
+                .ok()
+                .as_deref(),
+            Some("turn")
+        );
+        assert_eq!(
+            std::fs::metadata(report("web-main", TURN))
+                .unwrap()
+                .modified()
+                .unwrap(),
+            then,
+            "the carried report did not keep its modification time"
+        );
+        assert!(!old.exists(), "the store's copy was left behind");
+        let left: Vec<_> = std::fs::read_dir(box_reports_dir("web-main"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(
+            left,
+            [TURN],
+            "something beside the report was left: {left:?}"
+        );
+    }
+
+    /// **A departed box's report is not carried, and the empty directory an earlier start left
+    /// for it goes; a box with a record is carried, and nothing else is touched.** A box's reports
+    /// directory is what says it is a box (`registry::all_sandboxes`).
+    ///
+    /// **What would make it fail**: the carry ignoring the record (`gone-main` gets a directory
+    /// with its report in it, and is a box again); the sweep taking a directory with anything in
+    /// it (`kept-main`'s file goes), or one no store holds a report of (`other-main`, which some
+    /// other writer made); the departed box's empty directory left.
+    #[test]
+    fn a_departed_boxs_report_is_not_carried_and_its_empty_directory_goes() {
+        let _g = crate::testutil::env_lock();
+        let dir = crate::testutil::tempdir();
+        let root = dir.to_path_buf();
+        let mut pins = crate::testutil::env_pins();
+        pins.set("SKEIN_FLEET_ROOT", root.join("fleet"));
+        pins.set("SKEIN_HOME", root.join("home"));
+        for name in ["gone-main", "other-main", "kept-main"] {
+            std::fs::create_dir_all(box_reports_dir(name)).unwrap();
+        }
+        std::fs::write(report("kept-main", TURN), "turn").unwrap();
+        let store = root.join("store");
+        std::fs::create_dir_all(store.join("status")).unwrap();
+        for name in ["gone-main", "kept-main", "web-main"] {
+            std::fs::write(store.join(format!("status/{name}.json")), "old turn").unwrap();
+        }
+        let placed = |name: &str| name == "web-main";
+
+        assert_eq!(
+            carry_old_reports_from(std::slice::from_ref(&store), placed),
+            1
+        );
+        assert_eq!(
+            std::fs::read_to_string(report("web-main", TURN))
+                .ok()
+                .as_deref(),
+            Some("old turn"),
+            "a placed box's report was not carried"
+        );
+        assert!(
+            !box_reports_dir("gone-main").exists(),
+            "a departed box has a reports directory, so it reads as a box"
+        );
+        assert!(
+            store.join("status/gone-main.json").is_file(),
+            "a departed box's report was taken out of the store"
+        );
+        assert_eq!(
+            std::fs::read_to_string(report("kept-main", TURN))
+                .ok()
+                .as_deref(),
+            Some("turn"),
+            "a report directory with a file in it was changed"
+        );
+        assert!(
+            box_reports_dir("other-main").is_dir(),
+            "an empty directory no store holds a report of was removed"
+        );
     }
 }

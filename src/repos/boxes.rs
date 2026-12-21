@@ -56,54 +56,6 @@ pub(crate) fn launch_spec_agent(name: &str) -> Option<String> {
     Some(launch_spec(name)?.agent).filter(|s| !s.is_empty())
 }
 
-/// **Once, at start: each launch spec a store still holds, into skein's own** (SKEIN-1954): a
-/// store's `skein/launch/<box>.json` moves to [`launch_spec_path`], unless skein already has one
-/// there, which is newer; either way the store's copy is removed. Returns how many moved. A no-op
-/// once no store holds one.
-pub fn carry_launch_specs_from(stores: &[PathBuf]) -> usize {
-    let mut moved = 0;
-    for store in stores {
-        // state-paths: the store's own `skein/launch`, not the home's
-        let dir = store.join("skein").join("launch");
-        let Ok(entries) = fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            // A plain file only: a link in the store is a box's, and could name anything.
-            if !entry.file_type().is_ok_and(|t| t.is_file()) {
-                continue;
-            }
-            let Some(name) = entry
-                .file_name()
-                .to_str()
-                .and_then(|f| f.strip_suffix(".json"))
-                .filter(|stem| crate::util::valid_name(stem))
-                .map(str::to_string)
-            else {
-                continue;
-            };
-            let from = entry.path();
-            let to = launch_spec_path(&name);
-            // Read and written, not renamed: skein's home and a store need not share a filesystem.
-            let carried = to.exists()
-                || crate::boxfile::read_text(&from, crate::boxfile::SIGNAL_CAP)
-                    .ok()
-                    .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-                    .is_some_and(|spec| {
-                        let dir = to.parent().expect("a launch spec has a directory");
-                        fs::create_dir_all(dir).is_ok()
-                            && serde_json::to_vec_pretty(&spec)
-                                .is_ok_and(|bytes| write_atomic(&to, dir, &bytes).is_ok())
-                    });
-            if carried && fs::remove_file(&from).is_ok() {
-                moved += 1;
-            }
-        }
-        let _ = fs::remove_dir(&dir);
-    }
-    moved
-}
-
 /// The key an OLD page derives for a box from a repo and a branch: `<repo-id>-<branch-slug>`.
 ///
 /// **Not how skein names a box any more** (rebuild 0.3): a box has a short name of its own and its
@@ -385,14 +337,14 @@ mod tests {
     ///
     /// A box's launch spec was `<store>/skein/launch/<box>.json`, which every box of the repo can
     /// write: the board's branch, `branch_of` (the head a pull request is opened from), the runtime
-    /// the box starts and the branch its kit checks out. skein keeps it in its own home now, the
-    /// store's copy is carried there once at start, and the kit is handed both by provisioning.
+    /// the box starts and the branch its kit checks out. skein keeps it in its own home, and the kit
+    /// is handed both by provisioning.
     ///
-    /// **What would make it fail**: `launch_spec` reading the store's file again (after the sibling
-    /// writes it, the branch is `main` and the agent `codex`); the carry overwriting skein's own spec
-    /// with the store's (the last assertion); `provision_script` not handing the spec to the kit.
+    /// **What would make it fail**: `launch_spec` reading the store's file (after the sibling
+    /// writes it, the branch is `main` and the agent `codex`); `provision_script` not handing the
+    /// spec to the kit.
     #[test]
-    fn a_launch_spec_in_the_store_is_carried_once_and_never_read_again() {
+    fn a_launch_spec_a_sibling_writes_in_the_store_is_never_read() {
         let _g = env_lock();
         let home = tempdir();
         let fleet = tempdir();
@@ -402,15 +354,13 @@ mod tests {
         let web = repo_with_store("web", &home);
         save_repos(std::slice::from_ref(&web)).unwrap();
         let store = PathBuf::from(&web.store);
-        let in_store = store.join("skein/launch/web-main.json");
-        fs::create_dir_all(in_store.parent().unwrap()).unwrap();
-        fs::write(&in_store, r#"{"branch":"feat/real","agent":"claude"}"#).unwrap();
-
-        assert_eq!(carry_launch_specs_from(std::slice::from_ref(&store)), 1);
-        assert!(!in_store.exists(), "the store's copy was left behind");
+        let own = launch_spec_path("web-main");
+        fs::create_dir_all(own.parent().unwrap()).unwrap();
+        fs::write(&own, r#"{"branch":"feat/real","agent":"claude"}"#).unwrap();
         assert_eq!(branch_of("web-main").as_deref(), Some("feat/real"));
 
-        // A sibling writes the old place again.
+        // A sibling writes the old place.
+        let in_store = store.join("skein/launch/web-main.json");
         fs::create_dir_all(in_store.parent().unwrap()).unwrap();
         fs::write(&in_store, r#"{"branch":"main","agent":"codex"}"#).unwrap();
         assert_eq!(
@@ -432,11 +382,6 @@ mod tests {
                 && provision.contains(&format!("SKEIN_BOX_AGENT={}", sh_quote("claude"))),
             "provisioning does not hand the kit skein's own spec: {provision}"
         );
-
-        // The next start's carry keeps skein's own and removes the store's.
-        assert_eq!(carry_launch_specs_from(std::slice::from_ref(&store)), 1);
-        assert!(!in_store.exists());
-        assert_eq!(branch_of("web-main").as_deref(), Some("feat/real"));
     }
 
     #[test]

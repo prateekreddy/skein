@@ -40,6 +40,7 @@ not deleted: a reversed decision says what replaced it and why.
 | [review-engine-removed.md](review-engine-removed.md) | what left with the merge train and AI review engine, and where to find it |
 | [one-identity.md](one-identity.md) | what skein does on GitHub it does as you, never as a second actor |
 | [https-only.md](https-only.md) | skein speaks only HTTPS to git hosts: SSH refused at add, existing SSH repos moved at start |
+| [github-through-one-interface.md](github-through-one-interface.md) | once the GitHub broker is on, a box reaches GitHub only through it, holding placeholders, and the old routes are absent |
 | [install-is-one-sandbox-command.md](install-is-one-sandbox-command.md) | the install is one file handed to `sbx`, with nothing built or run on the host |
 | [pr-summary-calibration.md](pr-summary-calibration.md) | the depth of a pull request summary, and saying what was not read |
 | [propagation-is-not-reporting.md](propagation-is-not-reporting.md) | the shared login moves on presence and is reported on liveness |
@@ -57,7 +58,7 @@ not deleted: a reversed decision says what replaced it and why.
 | [machine-only-history-is-recoverable.md](machine-only-history-is-recoverable.md) | a box can rewrite or delete a branch in its machine-only repo's master copy; the mirror keeps the old tip and the repo's page says so |
 | [skein-is-a-mod.md](skein-is-a-mod.md) | skein's plugin carries a Claude Code hooks module beside its command hooks, and how a feature is added to it |
 | [the-vmm-is-jailed.md](the-vmm-is-jailed.md) | the process that runs the fleet's VM starts in a jail skein builds: namespaces, a read-only root, Landlock, seccomp and cgroup limits on Linux, a Seatbelt profile on macOS |
-| [a-box-has-a-disk-of-its-own.md](a-box-has-a-disk-of-its-own.md) | **proposed, not settled**: each box's directory is an ext4 image of its own, so a box cannot fill the fleet; one list of what is on disk and one remover |
+| [a-box-has-a-disk-of-its-own.md](a-box-has-a-disk-of-its-own.md) | disk limits are soft: a box is told and asked, never held while the fleet has disk; past the fleet's floor its next command is held; each box's use is read from its own project quota where `/boxes` keeps them, walked where it does not |
 | [harness-as-a-plugin.md](harness-as-a-plugin.md) | research, parked and superseded by skein-is-a-mod.md: which part of the box harness could be a Claude Code plugin |
 | [less-structure-around-the-agent.md](less-structure-around-the-agent.md) | structure around the agents is kept for accidents, resources, credentials and the person's attention; otherwise the agent has control |
 | [five-nouns-replace-the-primitives.md](five-nouns-replace-the-primitives.md) | skein is described with state, request, signal, act and reconciler, and `docs/architecture.md` says only what the code does; the old design's primitives, rules and module table |

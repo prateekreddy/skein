@@ -362,6 +362,23 @@ pub fn stop_and_reopen(name: &str) -> String {
     )
 }
 
+/// **The step for a box whose address was recorded before skein checked anchors** (SKEIN-2006):
+/// open its Agent tab, and stop it first only if it is running.
+///
+/// Not [`stop_and_reopen`]: Stop is offered only for a box that reads as running
+/// (`boxCanStop`, cockpit/src/boxview.mjs), and such a record is most often a box that is not, one a
+/// fleet moved to a new sandbox kept, with no session and no checkout. Its Agent tab starts it
+/// (`fleet::ensure_box_session`), and the start records an address that can be proved. A box that
+/// is running from before anchors has a session skein cannot prove is its own, which opening the
+/// tab leaves alone, so it is stopped first: Stop ends it through the sandbox, not through the
+/// address (`sandbox::stop_box`).
+pub fn reopen_or_stop_first(name: &str) -> String {
+    format!(
+        "open {name}'s Agent tab, which starts it again. If its page says {name} is running, stop \
+         it first with Stop, in Settings on its page"
+    )
+}
+
 /// Why `place_of` said no, phrased for whoever is reading the failure.
 ///
 /// It answers two questions in one `Option`: the name is unusable, or the name is fine and skein has

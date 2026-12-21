@@ -144,17 +144,33 @@ async fn terminal_session(
             let _ = socket
                 .send(Message::Text(session_not_restored(&name, &e)))
                 .await;
+            // The attach is tried anyway, for a session that came up part-way, except where it
+            // cannot enter whatever came up: skein's own attach crosses into the box through the
+            // address on record, and the crossing's guard refuses one written before skein
+            // checked anchors, or in another boot of the sandbox. Run, it added that refusal's
+            // sentence, with a different step in it, under the two above (SKEIN-2006). The pane
+            // retries as it would after a failed attach, since each try starts the box again.
+            // `$SKEIN_ATTACH_CMD` and `$SKEIN_SHELL_CMD` replace that attach, so with one set the
+            // attach is theirs to try.
+            let crossing_refused = std::env::var(attach_override(shell))
+                .map_or(true, |c| c.is_empty())
+                && skein::place::place_of(&name).is_some_and(|p| p.refused_at_the_guard());
+            if crossing_refused {
+                close_saying(
+                    &mut socket,
+                    AFTER_NOT_RESTORED,
+                    "its address cannot be proved, so the attach was not tried",
+                )
+                .await;
+                return;
+            }
         }
     }
     let dir = skein::sbx::lookup_dir(&name).unwrap_or_default();
     // $SKEIN_SHELL_CMD overrides the shell command, $SKEIN_ATTACH_CMD the agent attach (both run via
     // `sh -c`, `{name}`/`{dir}` substituted). Default agent: reconnect to the box's tmux+`claude
     // --continue` session; default shell: `sbx exec -it <box> /bin/bash` — a plain terminal.
-    let override_var = if shell {
-        "SKEIN_SHELL_CMD"
-    } else {
-        "SKEIN_ATTACH_CMD"
-    };
+    let override_var = attach_override(shell);
     let mut cmd = if let Some(branch) = &launch {
         // create-a-box mode: provision without an agent attach, then enter the same tmux-backed
         // agent session all future UI reloads reconnect to.
@@ -237,6 +253,16 @@ async fn terminal_session(
     }
 }
 
+/// The variable that replaces a box terminal's command, run via `sh -c` with `{name}` and `{dir}`
+/// substituted: `$SKEIN_SHELL_CMD` for its shell, `$SKEIN_ATTACH_CMD` for its agent.
+fn attach_override(shell: bool) -> &'static str {
+    if shell {
+        "SKEIN_SHELL_CMD"
+    } else {
+        "SKEIN_ATTACH_CMD"
+    }
+}
+
 /// How a box terminal whose child exited is closed: [`AFTER_NOT_RESTORED`] when the session could
 /// not be brought back and the attach that was tried anyway failed, else [`AFTER_CHILD_ENDED`]
 /// (SKEIN-1821).
@@ -303,12 +329,13 @@ fn launcher_notice(notice: &str) -> String {
 /// What a box terminal says when `ensure_box_session` could not bring the box's session back, before
 /// the attach is tried anyway (SKEIN-752).
 ///
-/// The attach still runs, because a session that came up part-way may be enterable. When it is not,
-/// the attach exits and the pane is closed as [`AFTER_NOT_RESTORED`] (SKEIN-1821), so it opens the
-/// terminal again by itself on the `retry` backoff, and opening it is what calls
+/// The attach still runs, because a session that came up part-way may be enterable, unless the
+/// box's address cannot be proved, which the attach's crossing refuses (SKEIN-2006). When it is
+/// not enterable, the attach exits and the pane is closed as [`AFTER_NOT_RESTORED`] (SKEIN-1821),
+/// so it opens the terminal again by itself on the `retry` backoff, and opening it is what calls
 /// `ensure_box_session` again; after the fifth try the pane offers Try again. It once added that
 /// `skein restart` in a shell did the same, and there is no `skein` in any shell the person has
-/// (SKEIN-1939). `why` is often a step of its own (no checkout, an uncovered or archived
+/// (SKEIN-1939). `why` is often a step of its own (a start that failed, an uncovered or archived
 /// repo), and comes first.
 fn session_not_restored(name: &str, why: &str) -> String {
     format!(

@@ -305,7 +305,7 @@ fleet root's `.skein`, which the launcher binds read-only into every box (`turn_
 plugin's own copy of its script (`PLUGIN_PROBE`). What a box runs as it starts, and what the
 status line runs, comes from the same read-only directory (`box_probe_dir`). The store
 keeps copies under `skein/bin/` for an agent that runs one by hand; nothing skein starts runs them,
-and `store_settings` is the retire half described in §8 above.
+and `store_settings` writes no hook into the store's `settings.json`.
 
 ## 9. Turn state has one writer
 
@@ -314,7 +314,11 @@ and `store_settings` is the retire half described in §8 above.
 the box's own reports, `<fleet root>/.skein/reports/<box>/`, which only that box can write (`src/reports.rs`, SKEIN-1896):
 
 1. the launch record the shell that ran the agent writes, `agent.json`
-   (`agent_launch`, `launch_decides`; below);
+   (`agent_launch`, `launch_decides`; below), which also decides a Claude agent that started and
+   from which nothing has come since (the hook heartbeat, `hook-log.jsonl`, not touched, no
+   engine beat, no edge): `agent-starting` for its first minute, `not-started` after it
+   (`before_first_hook`, §9.1). Five agents started on 2026-12-21 ran their first hook 0 to 3 s
+   after their launch record;
 2. the engine signal the plugin's mod writes from inside the session,
    `mod.json` (`engine_signal`, `engine_decides`), whose `Blocked` kinds are
    `permission` and `question`;
@@ -336,8 +340,8 @@ box it had a word for (SKEIN-1583); what the screen still decided, and what beca
 | --- | --- |
 | A permission prompt showing (`Blocked::Permission`) | the engine's `permission` (`attention.ts`, on the `permission_prompt` notification). Nothing for a session with no mod: its edge reads `blocked`, with no kind, until the next hook |
 | A question or plan approval showing (`Blocked::Question`) | the engine's `question`. The same for a session with no mod |
-| The folder-trust dialog (`Blocked::Trust`) | the `agent_trust` health check, from the kit's boot record (SKEIN-1628). Lost from the row: it comes before any mod and any hook (measured below), so no plugin signal can say it. The cockpit's line for a `trust` row went with it |
-| The sign-in screen (`Blocked::Auth`) | the `agent_login` health check (SKEIN-1628). Lost from the row, for the same reason; the cockpit's line for an `auth` row went too |
+| The folder-trust dialog (`Blocked::Trust`) | the `agent_trust` health check, from the kit's boot record (SKEIN-1628). It comes before any mod and any hook (measured below), so no plugin signal can say it; the row says it as a prediction instead: a running agent the launch record says started, with no hook, no engine beat and no edge since, is `agent-starting` for a minute and `not-started` after it (`before_first_hook`, SKEIN-2005), and its headline says it waits for the folder to be trusted when the boot record or the agent's environment predicts the dialog (`board::not_started_line`, from the same `trust_prompt_of` the check reads) |
+| The sign-in screen (`Blocked::Auth`) | the `agent_login` health check (SKEIN-1628), and on the row the same `not-started` state, whose headline says it waits for sign-in when the box's home holds no working login (`fleet::box_login`, which the check reads too). An agent held at any other screen before its session says only that it has not started, and to open its terminal |
 | The quota screen (`usage limit reached`, also `Blocked::Auth`) | the engine: `error` with the row's headline saying when the limit resets (`engine_limit_line`, SKEIN-1703), and the hook edge's `error` with the StopFailure detail. A quota shown before the mod's `session.start` is lost; none was measured (below, the limit reached the mod in every case) |
 | An agent exited to a shell (`Screen::Dead`) | the launch record, for every session made since SKEIN-1678. Lost for an older session, which reads its last hook edge until it is restarted |
 | A box at work, waiting, or in error, for a session with no mod (a fleet whose plugin switch is off, which loads the plugin's narrow variant with no hooks module; the account's `tengu_plugin_hooks_modules` off. Not an older CLI: the depot binds none below the floor that passed `tools/plugin-check.sh`) | the hook edge as written. Lost: the correction the screen gave an edge no hook clears — a dialog dismissed with `Esc`, a turn interrupted — so such a row can hold `blocked` or `working` until the next hook (a busy one past 45 minutes is dropped) |
