@@ -151,7 +151,9 @@ impl Ca {
         use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
         let mut params = rcgen::CertificateParams::new(vec![host.to_string()])
             .map_err(|e| format!("a certificate for {host}: {e}"))?;
-        params.distinguished_name.push(rcgen::DnType::CommonName, host);
+        params
+            .distinguished_name
+            .push(rcgen::DnType::CommonName, host);
         params.use_authority_key_identifier_extension = true;
         params.key_usages = vec![rcgen::KeyUsagePurpose::DigitalSignature];
         params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
@@ -159,7 +161,8 @@ impl Ca {
         let start = today - chrono::Duration::days(1);
         let end = today + chrono::Duration::days(30);
         use chrono::Datelike as _;
-        params.not_before = rcgen::date_time_ymd(start.year(), start.month() as u8, start.day() as u8);
+        params.not_before =
+            rcgen::date_time_ymd(start.year(), start.month() as u8, start.day() as u8);
         params.not_after = rcgen::date_time_ymd(end.year(), end.month() as u8, end.day() as u8);
         let leaf = params
             .signed_by(&self.leaf_key, &self.issuer, &self.key)
@@ -185,13 +188,24 @@ mod tests {
     #[test]
     fn the_ca_is_made_once_and_its_key_is_private() {
         let tmp = crate::testutil::tempdir();
-        let dir = std::path::Path::new(&tmp).join("private").join("ghbroker");
+        let dir = crate::state::home::ghbroker(&tmp);
         let first = Ca::in_dir(&dir).unwrap();
         let again = Ca::in_dir(&dir).unwrap();
-        assert_eq!(first.cert_pem(), again.cert_pem(), "a second load made a new CA");
+        assert_eq!(
+            first.cert_pem(),
+            again.cert_pem(),
+            "a second load made a new CA"
+        );
         use std::os::unix::fs::PermissionsExt as _;
-        let mode = std::fs::metadata(key_path(&dir)).unwrap().permissions().mode();
-        assert_eq!(mode & 0o077, 0, "the CA key is readable beyond its owner: {mode:o}");
+        let mode = std::fs::metadata(key_path(&dir))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(
+            mode & 0o077,
+            0,
+            "the CA key is readable beyond its owner: {mode:o}"
+        );
         assert!(first.server_config("github.com").is_ok());
     }
 

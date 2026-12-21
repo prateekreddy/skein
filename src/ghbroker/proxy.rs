@@ -225,7 +225,12 @@ impl Conn {
 
 impl Drop for Conn {
     fn drop(&mut self) {
-        let Some(t) = self.target.get_mut().unwrap_or_else(|e| e.into_inner()).take() else {
+        let Some(t) = self
+            .target
+            .get_mut()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        else {
             return;
         };
         let entry = Entry {
@@ -298,7 +303,10 @@ fn empty(status: StatusCode) -> Response<Body> {
 }
 
 /// The box a `Proxy-Authorization` names, when it names one by its key.
-fn box_of(home: &std::path::Path, header: Option<&hyper::header::HeaderValue>) -> Option<crate::util::Name> {
+fn box_of(
+    home: &std::path::Path,
+    header: Option<&hyper::header::HeaderValue>,
+) -> Option<crate::util::Name> {
     let value = header?.to_str().ok()?;
     let (scheme, b64) = value.trim().split_once(' ')?;
     if !scheme.eq_ignore_ascii_case("basic") {
@@ -429,7 +437,10 @@ async fn open_tunnel(config: &Config, host: &str, port: u16) -> Result<Upstream,
         .await
         .map_err(|e| format!("the upstream proxy {proxy}: {e}"))?;
     if res.status() != StatusCode::OK {
-        return Err(format!("the upstream proxy {proxy} answered {}", res.status()));
+        return Err(format!(
+            "the upstream proxy {proxy} answered {}",
+            res.status()
+        ));
     }
     hyper::upgrade::on(res)
         .await
@@ -574,19 +585,25 @@ impl Inside {
         {
             let home = self.broker.config.home.clone();
             let (box_name, host) = (self.box_name.clone(), self.host.clone());
-            let swapped = tokio::task::spawn_blocking(move || {
-                swap(&home, &box_name, &host, &path, &header)
-            })
-            .await
-            .unwrap_or(Swap::Refused(500, "skein: the broker could not read its book".into()));
+            let swapped =
+                tokio::task::spawn_blocking(move || swap(&home, &box_name, &host, &path, &header))
+                    .await
+                    .unwrap_or(Swap::Refused(
+                        500,
+                        "skein: the broker could not read its book".into(),
+                    ));
             match swapped {
                 Swap::Untouched => {}
                 Swap::With(value) => {
                     let Ok(mut value) = hyper::header::HeaderValue::from_str(&value) else {
-                        return plain(StatusCode::BAD_GATEWAY, "skein: the token does not fit a header");
+                        return plain(
+                            StatusCode::BAD_GATEWAY,
+                            "skein: the token does not fit a header",
+                        );
                     };
                     value.set_sensitive(true);
-                    req.headers_mut().insert(hyper::header::AUTHORIZATION, value);
+                    req.headers_mut()
+                        .insert(hyper::header::AUTHORIZATION, value);
                 }
                 Swap::Refused(status, why) => {
                     self.conn.refuse(format!("{status}"));
@@ -601,7 +618,10 @@ impl Inside {
                 Ok(s) => *upstream = Some(s),
                 Err(e) => {
                     self.conn.refuse(format!("could not reach it: {e}"));
-                    return plain(StatusCode::BAD_GATEWAY, &format!("skein: {}: {e}", self.host));
+                    return plain(
+                        StatusCode::BAD_GATEWAY,
+                        &format!("skein: {}: {e}", self.host),
+                    );
                 }
             }
         }
@@ -610,20 +630,24 @@ impl Inside {
         };
         if send.ready().await.is_err() {
             *upstream = None;
-            return plain(StatusCode::BAD_GATEWAY, "skein: the connection to GitHub closed");
+            return plain(
+                StatusCode::BAD_GATEWAY,
+                "skein: the connection to GitHub closed",
+            );
         }
         match send.send_request(req).await {
             Ok(res) => res.map(|b| b.boxed()),
             Err(e) => {
                 *upstream = None;
-                plain(StatusCode::BAD_GATEWAY, &format!("skein: {}: {e}", self.host))
+                plain(
+                    StatusCode::BAD_GATEWAY,
+                    &format!("skein: {}: {e}", self.host),
+                )
             }
         }
     }
 
-    async fn connect(
-        &self,
-    ) -> Result<hyper::client::conn::http1::SendRequest<Incoming>, String> {
+    async fn connect(&self) -> Result<hyper::client::conn::http1::SendRequest<Incoming>, String> {
         let config = &self.broker.config;
         let tcp = match config.github_at {
             Some(at) => TcpStream::connect(at).await,
@@ -649,8 +673,14 @@ mod tests {
 
     #[test]
     fn a_proxy_url_comes_down_to_where_it_is() {
-        assert_eq!(proxy_authority("http://proxy:3128").as_deref(), Some("proxy:3128"));
-        assert_eq!(proxy_authority("http://proxy:3128/").as_deref(), Some("proxy:3128"));
+        assert_eq!(
+            proxy_authority("http://proxy:3128").as_deref(),
+            Some("proxy:3128")
+        );
+        assert_eq!(
+            proxy_authority("http://proxy:3128/").as_deref(),
+            Some("proxy:3128")
+        );
         assert_eq!(proxy_authority("http://proxy").as_deref(), Some("proxy:80"));
         assert_eq!(proxy_authority("http://u:p@proxy:1"), None);
     }
@@ -661,34 +691,70 @@ mod tests {
         let b = crate::util::Name::new("alpha").unwrap();
         let file = crate::state::boxes::git_tokens(&home, "alpha").join("o%2Fr");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        book::place(&home, &b, &file, &crate::secret::Secret::new("made-up-real")).unwrap();
+        book::place(
+            &home,
+            &b,
+            &file,
+            &crate::secret::Secret::new("skein-test-real"),
+        )
+        .unwrap();
         let ph = std::fs::read_to_string(&file).unwrap();
         let b64 = |s: &str| base64::engine::general_purpose::STANDARD.encode(s);
 
         let basic = format!("Basic {}", b64(&format!("x-access-token:{ph}")));
         assert_eq!(
             swap(&home, &b, "github.com", "/o/r.git/info/refs", &basic),
-            Swap::With(format!("Basic {}", b64("x-access-token:made-up-real")))
+            Swap::With(format!("Basic {}", b64("x-access-token:skein-test-real")))
         );
         assert_eq!(
-            swap(&home, &b, "api.github.com", "/repos/o/r", &format!("token {ph}")),
-            Swap::With("token made-up-real".into())
+            swap(
+                &home,
+                &b,
+                "api.github.com",
+                "/repos/o/r",
+                &format!("token {ph}")
+            ),
+            Swap::With("token skein-test-real".into())
         );
         assert_eq!(
-            swap(&home, &b, "api.github.com", "/graphql", &format!("bearer {ph}")),
-            Swap::With("bearer made-up-real".into())
+            swap(
+                &home,
+                &b,
+                "api.github.com",
+                "/graphql",
+                &format!("bearer {ph}")
+            ),
+            Swap::With("bearer skein-test-real".into())
         );
         assert!(matches!(
-            swap(&home, &b, "api.github.com", "/repos/o/other", &format!("token {ph}")),
+            swap(
+                &home,
+                &b,
+                "api.github.com",
+                "/repos/o/other",
+                &format!("token {ph}")
+            ),
             Swap::Refused(403, _)
         ));
         let stranger = format!("{}{}", book::PREFIX, "0".repeat(64));
         assert!(matches!(
-            swap(&home, &b, "api.github.com", "/user", &format!("token {stranger}")),
+            swap(
+                &home,
+                &b,
+                "api.github.com",
+                "/user",
+                &format!("token {stranger}")
+            ),
             Swap::Refused(401, _)
         ));
         assert_eq!(
-            swap(&home, &b, "api.github.com", "/user", "token made-up-own-token"),
+            swap(
+                &home,
+                &b,
+                "api.github.com",
+                "/user",
+                "token skein-test-own-token"
+            ),
             Swap::Untouched
         );
     }

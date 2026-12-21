@@ -1877,17 +1877,76 @@ unset browsers
   # `docs/threat-model.md` for which is true today rather than a certificate issuer asserted here —
   # and git and gh honour NO_PROXY through libcurl and Go respectively. `localhost`/`127.0.0.1`
   # stay direct too, so the `$SKEIN_GITHUB_API` stub the tests point at loopback keeps working.
-  gh_direct="api.github.com,github.com,raw.githubusercontent.com,gist.github.com,copilot.github.com"
-  case ",${no_proxy-}," in
-    *",github.com,"*) ;;
-    *) no_proxy="${no_proxy:+$no_proxy,}$gh_direct" ;;
-  esac
-  case ",${NO_PROXY-}," in
-    *",github.com,"*) ;;
-    *) NO_PROXY="${NO_PROXY:+$NO_PROXY,}$gh_direct" ;;
-  esac
-  export no_proxy NO_PROXY
-  unset gh_direct
+  #
+  # **Unless the fleet's GitHub broker answers** (SKEIN-2002, `src/ghbroker/`): skein then names it
+  # on this launcher's command line (`BoxSpec::gh_broker`), the box's token files hold placeholders
+  # rather than tokens, and every HTTPS connection goes through the broker, which swaps a
+  # placeholder back for its token on GitHub's hosts and logs each destination. GitHub must then
+  # NOT be direct: a placeholder sent straight to GitHub is refused. The box is known to the broker
+  # by its key in `HTTPS_PROXY`, read here from the broker's directory, which no box sees, and it
+  # trusts the broker's CA through a bundle in its own state directory: the system's roots plus
+  # that CA, for git (`GIT_SSL_CAINFO`), curl (`CURL_CA_BUNDLE`), OpenSSL, Go and python's `ssl`
+  # (`SSL_CERT_FILE`), python's requests (`REQUESTS_CA_BUNDLE`) and node (`NODE_EXTRA_CA_CERTS`, the
+  # CA alone, since node adds it to its own roots). The system's trust store is left alone, so
+  # skein-server and everything else outside a box never trusts the broker's CA.
+  gh_brokered=''
+  if [ -n "${SKEIN_GH_BROKER_AT-}" ] && [ -n "${SKEIN_GH_BROKER_DIR-}" ]; then
+    gh_key="$(cat -- "$SKEIN_GH_BROKER_DIR/boxes/$box/key" 2>/dev/null || true)"
+    gh_bundle_from=''
+    for gh_try in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt /etc/ssl/cert.pem; do
+      [ -s "$gh_try" ] && { gh_bundle_from="$gh_try"; break; }
+    done
+    if [ -n "$gh_key" ] && [ -s "$SKEIN_GH_BROKER_DIR/ca.pem" ] \
+      && open_new "$state" ghbroker-ca.pem \
+      && { cat -- "$SKEIN_GH_BROKER_DIR/ca.pem" >&"$new_fd" && land_new 644; } \
+      && open_new "$state" ghbroker-bundle.pem \
+      && { { [ -z "$gh_bundle_from" ] || cat -- "$gh_bundle_from"; cat -- "$SKEIN_GH_BROKER_DIR/ca.pem"; } >&"$new_fd" && land_new 644; }; then
+      gh_brokered=1
+      HTTPS_PROXY="http://$box:$gh_key@127.0.0.1:$SKEIN_GH_BROKER_AT"
+      https_proxy="$HTTPS_PROXY"
+      GIT_SSL_CAINFO="$state/ghbroker-bundle.pem"
+      SSL_CERT_FILE="$GIT_SSL_CAINFO"
+      CURL_CA_BUNDLE="$GIT_SSL_CAINFO"
+      REQUESTS_CA_BUNDLE="$GIT_SSL_CAINFO"
+      NODE_EXTRA_CA_CERTS="$state/ghbroker-ca.pem"
+      export HTTPS_PROXY https_proxy GIT_SSL_CAINFO SSL_CERT_FILE CURL_CA_BUNDLE REQUESTS_CA_BUNDLE NODE_EXTRA_CA_CERTS
+      # And no GitHub host left direct by whatever started the box: one would skip the broker and
+      # present its placeholder to GitHub, which refuses it.
+      for gh_var in no_proxy NO_PROXY; do
+        gh_kept=''
+        IFS=',' read -r -a gh_hosts <<<"${!gh_var-}"
+        for gh_host in "${gh_hosts[@]}"; do
+          case "$gh_host" in
+            github.com | *.github.com | .github.com | *githubusercontent.com) ;;
+            '') ;;
+            *) gh_kept="${gh_kept:+$gh_kept,}$gh_host" ;;
+          esac
+        done
+        printf -v "$gh_var" '%s' "$gh_kept"
+        export "${gh_var?}"
+      done
+      unset gh_var gh_kept gh_hosts gh_host
+    else
+      drop_new
+      echo "skein: $box goes to GitHub directly with its tokens: the GitHub broker answered, but its key or CA could not be given to this box" >&2
+    fi
+    unset gh_key gh_bundle_from gh_try
+  fi
+  unset SKEIN_GH_BROKER_AT SKEIN_GH_BROKER_DIR
+  if [ -z "$gh_brokered" ]; then
+    gh_direct="api.github.com,github.com,raw.githubusercontent.com,gist.github.com,copilot.github.com"
+    case ",${no_proxy-}," in
+      *",github.com,"*) ;;
+      *) no_proxy="${no_proxy:+$no_proxy,}$gh_direct" ;;
+    esac
+    case ",${NO_PROXY-}," in
+      *",github.com,"*) ;;
+      *) NO_PROXY="${NO_PROXY:+$NO_PROXY,}$gh_direct" ;;
+    esac
+    export no_proxy NO_PROXY
+    unset gh_direct
+  fi
+  unset gh_brokered
 
   # The sandbox-wide GH_TOKEN is dropped FIRST, and this is the line the whole boundary rests on.
   #
@@ -2344,6 +2403,11 @@ exec "$skein_exec" box-start --bwrap "$box" "$root" "$state" \
     # that never sees this box token. The values are the session own, read from the anchor, and a
     # name the launcher did not set (an unscoped box has no SKEIN_GIT_TOKENS) is in neither.
     export SKEIN_GIT_TOKENS NO_PROXY no_proxy
+    # The GitHub broker names (SKEIN-2002), named again for the same reason: a crossing into a box
+    # that goes through the broker goes through it too, known by the same key and trusting the same
+    # CA bundle, rather than taking the proxy and roots of skein-server. Set in the GitHub block
+    # only for such a box; for any other box these are what it inherited, as before.
+    export HTTPS_PROXY https_proxy GIT_SSL_CAINFO SSL_CERT_FILE CURL_CA_BUNDLE REQUESTS_CA_BUNDLE NODE_EXTRA_CA_CERTS
     # Where the host writes for this box, and where its agent keeps model scratch, named again for
     # the same reason (SKEIN-1663). Both reach the launcher from skein, outside this block, so a
     # crossing had neither. Without SKEIN_STATE, skein-job in a crossing could not read the answer

@@ -23,6 +23,11 @@
 # The lookup itself is below (`for candidate in …`), narrowest first; this list is only what the
 # files mean.
 #
+# While the fleet's GitHub broker answers (SKEIN-2002, `src/ghbroker/`), each of these files holds a
+# placeholder instead of its token, and this helper hands the placeholder over unchanged: the broker,
+# outside the box, swaps it for the token on the way to GitHub, and only for a request about the
+# repository the file was placed for.
+#
 # So this helper hands over a write credential exactly where a token file exists, and nothing
 # anywhere else. GitHub enforces that server-side, which makes it a real bound on the token — and
 # not on the box: see the note at the foot of this file, and SKEIN-548.

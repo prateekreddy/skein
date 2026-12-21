@@ -66,7 +66,8 @@ pub fn dir(home: &Path) -> PathBuf {
     crate::state::home::ghbroker(home)
 }
 
-fn box_dir(home: &Path, box_name: &crate::util::Name) -> PathBuf {
+pub(super) fn box_dir(home: &Path, box_name: &crate::util::Name) -> PathBuf {
+    // state-paths: `boxes/` under the broker's own `private/ghbroker/`, not the home's.
     dir(home).join("boxes").join(box_name.as_str())
 }
 
@@ -108,7 +109,10 @@ fn relative(home: &Path, box_name: &crate::util::Name, box_file: &Path) -> Resul
                 box_name.as_str()
             )
         })?;
-    if rel.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
+    if rel
+        .components()
+        .any(|c| !matches!(c, std::path::Component::Normal(_)))
+    {
         return Err(format!("{} is not a plain token name", rel.display()));
     }
     Ok(rel.to_path_buf())
@@ -162,7 +166,10 @@ pub fn sweep(home: &Path, box_name: &crate::util::Name) -> Vec<String> {
 /// beside them (`why/`, `app/`) hold no tokens.
 fn files_under(dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
-    for (sub, prefix) in [(dir.to_path_buf(), PathBuf::new()), (dir.join("read"), PathBuf::from("read"))] {
+    for (sub, prefix) in [
+        (dir.to_path_buf(), PathBuf::new()),
+        (dir.join("read"), PathBuf::from("read")),
+    ] {
         let Ok(entries) = std::fs::read_dir(&sub) else {
             continue;
         };
@@ -242,17 +249,20 @@ mod tests {
         let b = name("alpha");
         let file = box_tokens(&home, &b).join("o%2Fr");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        place(&home, &b, &file, &Secret::new("made-up-real-token-1")).unwrap();
+        place(&home, &b, &file, &Secret::new("skein-test-real-token-1")).unwrap();
         let held = std::fs::read_to_string(&file).unwrap();
         assert!(is_placeholder(&held), "the box holds {held:?}");
-        assert!(!held.contains("made-up-real-token-1"));
+        assert!(!held.contains("skein-test-real-token-1"));
         let got = resolve(&home, &b, &held).expect("the placeholder resolves");
-        assert_eq!(got.token.expose(), "made-up-real-token-1");
+        assert_eq!(got.token.expose(), "skein-test-real-token-1");
         assert_eq!(got.scope, Scope::Repo("o/r".into()));
         // Placed again, as a refresh rotates the token: the same placeholder, the new token.
-        place(&home, &b, &file, &Secret::new("made-up-real-token-2")).unwrap();
+        place(&home, &b, &file, &Secret::new("skein-test-real-token-2")).unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), held);
-        assert_eq!(resolve(&home, &b, &held).unwrap().token.expose(), "made-up-real-token-2");
+        assert_eq!(
+            resolve(&home, &b, &held).unwrap().token.expose(),
+            "skein-test-real-token-2"
+        );
     }
 
     #[test]
@@ -262,13 +272,22 @@ mod tests {
         let file = box_tokens(&home, &a).join("read").join("_any");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::create_dir_all(box_tokens(&home, &b)).unwrap();
-        place(&home, &a, &file, &Secret::new("made-up-read")).unwrap();
+        place(&home, &a, &file, &Secret::new("skein-test-read")).unwrap();
         let held = std::fs::read_to_string(&file).unwrap();
-        assert!(resolve(&home, &b, &held).is_none(), "another box resolved alpha's placeholder");
+        assert!(
+            resolve(&home, &b, &held).is_none(),
+            "another box resolved alpha's placeholder"
+        );
         std::fs::remove_file(&file).unwrap();
-        assert!(resolve(&home, &a, &held).is_none(), "a withdrawn placeholder still resolves");
+        assert!(
+            resolve(&home, &a, &held).is_none(),
+            "a withdrawn placeholder still resolves"
+        );
         assert!(sweep(&home, &a).is_empty());
-        assert!(files_under(&real_tokens(&home, &a)).is_empty(), "the token outlived its file");
+        assert!(
+            files_under(&real_tokens(&home, &a)).is_empty(),
+            "the token outlived its file"
+        );
     }
 
     #[test]

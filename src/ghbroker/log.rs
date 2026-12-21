@@ -35,10 +35,7 @@ pub struct Entry {
 }
 
 fn path(home: &Path, box_name: &crate::util::Name) -> PathBuf {
-    super::book::dir(home)
-        .join("boxes")
-        .join(box_name.as_str())
-        .join("egress.jsonl")
+    super::book::box_dir(home, box_name).join("egress.jsonl")
 }
 
 /// Add `entry` to `box_name`'s log.
@@ -46,7 +43,10 @@ pub fn record(home: &Path, box_name: &crate::util::Name, entry: &Entry) -> Resul
     let path = path(home, box_name);
     let dir = path.parent().unwrap_or(&path).to_path_buf();
     crate::secret::make_dir(&dir)?;
-    if std::fs::metadata(&path).map(|m| m.len() >= KEEP).unwrap_or(false) {
+    if std::fs::metadata(&path)
+        .map(|m| m.len() >= KEEP)
+        .unwrap_or(false)
+    {
         let _ = std::fs::rename(&path, path.with_extension("jsonl.1"));
     }
     let mut line = serde_json::to_string(entry).map_err(|e| e.to_string())?;

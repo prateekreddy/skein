@@ -64,16 +64,28 @@ mod tests {
     #[test]
     fn a_request_is_about_the_repository_its_path_names() {
         let cases = [
-            ("github.com", "/o/r.git/info/refs?service=git-receive-pack", Some("o/r")),
+            (
+                "github.com",
+                "/o/r.git/info/refs?service=git-receive-pack",
+                Some("o/r"),
+            ),
             ("github.com", "/O/R/git-upload-pack", Some("o/r")),
             ("github.com", "/o/r.git/info/lfs/objects/batch", Some("o/r")),
             ("api.github.com", "/repos/o/r/pulls", Some("o/r")),
-            ("uploads.github.com", "/repos/o/r/releases/1/assets?name=a", Some("o/r")),
+            (
+                "uploads.github.com",
+                "/repos/o/r/releases/1/assets?name=a",
+                Some("o/r"),
+            ),
             ("api.github.com", "/graphql", None),
             ("api.github.com", "/user", None),
             ("api.github.com", "/repos/o", None),
             ("codeload.github.com", "/o/r/tar.gz/main", Some("o/r")),
-            ("raw.githubusercontent.com", "/o/r/main/README.md", Some("o/r")),
+            (
+                "raw.githubusercontent.com",
+                "/o/r/main/README.md",
+                Some("o/r"),
+            ),
             ("example.com", "/o/r", None),
         ];
         for (host, path, want) in cases {

@@ -63,6 +63,12 @@ VERBS = ["get", "post", "put", "delete", "patch"]
 # and a line the pages now call is deleted.
 DECLARED = [
     (
+        "/api/boxes/:name/egress",
+        "GET",
+        "a box's egress log through the GitHub broker (SKEIN-2002): the API the cockpit reads once "
+        "its view is built, which this lane was told is not its job",
+    ),
+    (
         "/api/repos/:id/ci-builds",
         "GET",
         "a repo's declared CI build output and its cap (SKEIN-1476), set by the owner through the "

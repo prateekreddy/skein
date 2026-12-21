@@ -108,6 +108,7 @@ mod crossprofile;
 mod dockershim;
 mod environment;
 mod fixture;
+mod ghbroker;
 mod lifecycle;
 mod onboarding;
 // Only `crossprofile` starts boxes with it so far; the rest of its surface is for the started-box
