@@ -244,7 +244,7 @@ fn refuse_schema(home: &Path, pending: &[Migration]) -> Result<(), String> {
 /// Is this volume being opened at the path it was written at — and if not, does that matter yet?
 ///
 /// **The failure it closes is silent, which is the only reason it is a refusal.** `repos.json` holds
-/// each repo's `store`, `source`, `source_tree` and `work` as absolute paths *under the volume*. Copy
+/// each repo's `store`, and its `source` where that is a path, as absolute paths *under the volume*. Copy
 /// a `.skein` somewhere else and point `$SKEIN_HOME` at the copy and it works perfectly — reading
 /// and writing the **old** one, which the copy is quietly no longer. Everything looks healthy right
 /// up until somebody deletes the original. Verified before this existed: a byte-identical copy
