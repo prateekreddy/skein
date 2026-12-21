@@ -595,6 +595,15 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
     listen(app, handed, addr).await
 }
 
+/// The name a destructive press carries, `{"name": <typed>}`, or `None` for a body without one
+/// (SKEIN-1944). Read from the raw bytes so a call with no body at all is refused by its route's
+/// own sentence rather than by a JSON extractor's.
+fn typed_name(body: &[u8]) -> Option<String> {
+    serde_json::from_slice::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| v.get("name").and_then(|n| n.as_str()).map(str::to_string))
+}
+
 /// `$SKEIN_ADDR`, or the default. An inherited socket overrides it in [`listen`], because the
 /// address printed has to be the one a browser can reach.
 fn listen_addr() -> String {

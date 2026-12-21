@@ -804,7 +804,8 @@ fn forgetting_a_write_token_answers_with_what_the_boxes_could_not_give_back() {
 
     let raw = format!(
         "DELETE /api/fleet/git-credentials/acme-thing HTTP/1.1\r\nHost: {addr}\r\n\
-         Authorization: Bearer {API_TOKEN}\r\nConnection: close\r\n\r\n"
+         Authorization: Bearer {API_TOKEN}\r\nConnection: close\r\n\
+         Content-Type: application/json\r\nContent-Length: 21\r\n\r\n{{\"name\":\"acme-thing\"}}"
     );
     let (st, body) = send(&addr, "DELETE a write token", raw.as_bytes());
     assert_eq!(st, 200, "the reply carries what the boxes said: {body}");
@@ -960,7 +961,8 @@ fn the_token_pass_empties_the_boxes_of_a_repo_that_is_already_archived() {
     let _kid = Kid(child);
     let raw = format!(
         "DELETE /api/fleet/git-credentials/acme-thing HTTP/1.1\r\nHost: {addr}\r\n\
-         Authorization: Bearer {API_TOKEN}\r\nConnection: close\r\n\r\n"
+         Authorization: Bearer {API_TOKEN}\r\nConnection: close\r\n\
+         Content-Type: application/json\r\nContent-Length: 21\r\n\r\n{{\"name\":\"acme-thing\"}}"
     );
     let (st, body) = send(&addr, "DELETE a write token", raw.as_bytes());
     assert_eq!(st, 200, "{body}");
@@ -1803,4 +1805,105 @@ fn the_in_place_agent_update_is_gone_and_the_command_points_at_settings_update()
             && said.contains("Settings → Update in the cockpit"),
         "skein update-agents does not say where the CLI a box runs is changed now: {said}"
     );
+}
+
+/// `DELETE <path>` with the API token and `body` as JSON, or no body at all for `None`.
+fn http_delete(addr: &str, path: &str, body: Option<&str>) -> (u16, String) {
+    let tail = match body {
+        Some(b) => format!(
+            "Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{b}",
+            b.len()
+        ),
+        None => "\r\n".to_string(),
+    };
+    let raw = format!(
+        "DELETE {path} HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {API_TOKEN}\r\n\
+         Connection: close\r\n{tail}"
+    );
+    send(addr, &format!("DELETE {path}"), raw.as_bytes())
+}
+
+/// **Removing a repo is refused unless the call carries the repo's name, even a repo with no box**
+/// (SKEIN-1944): the delete class of the typed confirmation.
+///
+/// What would make it fail: `repos::removal_refused` answering `None` for a repo with no box (the
+/// first call removes it); the name compared loosely (the wrong name removes it); the right name
+/// refused (the repo stays registered).
+#[test]
+fn removing_a_repo_takes_its_name_typed_and_nothing_else() {
+    let home = token_home("typed-repo");
+    std::fs::write(
+        home.join("repos.json"),
+        serde_json::json!([{
+            "id": "thing",
+            "source": "https://github.com/acme/thing.git",
+            "store": home.join("repos/thing/store/.claude").to_string_lossy(),
+        }])
+        .to_string(),
+    )
+    .unwrap();
+    let registered = || {
+        std::fs::read_to_string(home.join("repos.json"))
+            .unwrap_or_default()
+            .contains("\"thing\"")
+    };
+    let (child, addr) = serving_alone(&home);
+    let _kid = Kid(child);
+
+    let (st, body) = http_delete(&addr, "/api/repos/thing", None);
+    assert_eq!(st, 400, "removed with no name: {body}");
+    assert!(
+        body.contains("Type the repo's name, thing, to remove it from skein."),
+        "{body}"
+    );
+    assert!(registered(), "the unconfirmed call removed it");
+
+    let (st, body) = http_delete(&addr, "/api/repos/thing", Some(r#"{"name":"thin"}"#));
+    assert_eq!(st, 400, "removed by a wrong name: {body}");
+    assert!(registered(), "the wrong name removed it");
+
+    let (st, body) = http_delete(&addr, "/api/repos/thing", Some(r#"{"name":"thing"}"#));
+    assert_eq!(st, 200, "{body}");
+    assert!(!registered(), "the right name did not remove it");
+}
+
+/// **Removing a stored GitHub token is refused unless the call carries the name the cockpit shows
+/// it by, its label** (SKEIN-1944): the stored-key class of the typed confirmation.
+///
+/// The token's id is the wrong name here, because it has a label: the person types what they see.
+///
+/// What would make it fail: `gitgate::credential_removal_refused` not checked by the route (the
+/// first call deletes the token file); the id taken in place of the label; the right name refused.
+#[test]
+fn removing_a_stored_token_takes_its_label_typed() {
+    let home = token_home("typed-token");
+    std::fs::write(
+        home.join("identities.json"),
+        br#"{"identities":[{"id":"me","name":"Personal","credentials":[
+            {"id":"work-pat","label":"work laptop","repos":["a/one"],"kind":"fine_grained"}]}]}"#,
+    )
+    .unwrap();
+    let pats = home.join("private/github-pats");
+    std::fs::create_dir_all(&pats).unwrap();
+    let token = pats.join("work-pat");
+    std::fs::write(&token, "skein-test-work-token").unwrap();
+    let (child, addr) = serving_alone(&home);
+    let _kid = Kid(child);
+    let route = "/api/fleet/git-credentials/work-pat";
+
+    let (st, body) = http_delete(&addr, route, None);
+    assert_eq!(st, 400, "removed with no name: {body}");
+    assert!(
+        body.contains("Type the token's name, work laptop, to remove it."),
+        "{body}"
+    );
+    assert!(token.exists(), "the unconfirmed call deleted the token");
+
+    let (st, body) = http_delete(&addr, route, Some(r#"{"name":"work-pat"}"#));
+    assert_eq!(st, 400, "removed by its id rather than its name: {body}");
+    assert!(token.exists(), "the wrong name deleted the token");
+
+    let (st, body) = http_delete(&addr, route, Some(r#"{"name":"work laptop"}"#));
+    assert_eq!(st, 200, "{body}");
+    assert!(!token.exists(), "the right name did not delete the token");
 }

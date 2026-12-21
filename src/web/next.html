@@ -5926,7 +5926,7 @@ arEl.addEventListener("change", e => {
 // credentials: what state it is in, and for a token the repos it is ticked for, searchable and a
 // page at a time. An identity is made, renamed and given who it commits as here; a token is added
 // to the open one, replaced (its ticks stay) and removed, and Remove first lists the boxes that
-// would lose push access; the GitHub App this machine is set up with is put under the open one.
+// would lose push access and goes only once the token's name is typed (SKEIN-1944); the GitHub App this machine is set up with is put under the open one.
 // Beside them: which identity each repo uses, with Change to move it to another, and the write
 // access a box was given for a while. What each line says is cockpit/src/identities.mjs; this
 // asks and draws.
@@ -5934,7 +5934,7 @@ arEl.addEventListener("change", e => {
 // The routes are the existing ones: `GET /api/fleet/git-grants` for the identities, their
 // credentials and the grants; `GET /api/github/repos?identity=` for what an identity reaches on
 // GitHub; `POST /api/fleet/git-credentials` to add a token, to replace one, and to change its ticks;
-// `DELETE /api/fleet/git-credentials/<id>`; `POST /api/fleet/git-probe` for "Check all now";
+// `DELETE /api/fleet/git-credentials/<id>` with `{"name": <typed>}`; `POST /api/fleet/git-probe` for "Check all now";
 // `DELETE /api/fleet/git-grants/<box>/<repo>`; and `GET /api/health` for the expiry reading.
 // Each token's own expiry is in `git-grants` as GitHub spelled it (`expires`, `expiry_asked`), and
 // the days left are counted here against this browser's clock (SKEIN-1669). An address GitHub
@@ -6037,6 +6037,8 @@ const idsIdentity = id => ((IDS.grants && IDS.grants.identities) || []).find(i =
 // What `idnOrgPending` is told of a token typed under the open identity.
 const idsAsked = token => ({ login: (idsIdentity(IDS.open) || {}).login || "", classic: idnTypedClassic(token) });
 const idsDetail = id => ((IDS.grants && IDS.grants.credentials) || []).find(c => c.id === id) || null;
+// A token's name as its line shows it (`idnCredential`'s `label`, from the detail), for its Remove.
+const idsLine = id => ({ id, label: ((idsDetail(id) || {}).label || "").trim() });
 const idsCred = id => { const i = idsIdentity(IDS.open); return (i && (i.credentials || []).find(c => c.id === id)) || null; };
 
 // What was said about one thing, by its key: a credential's id, "top" and "add", and for the
@@ -6067,8 +6069,9 @@ function idsForm(c) {
     return `<div class="idform" data-form="remove"><div id="idsrmsays">${esc(r.says)}</div>`
       + (r.lines.length ? `<div class="idlose">${r.lines.map(l => `<div class="idlrow" data-lose="${esc(l.box)}"><span class="mono">${esc(l.box)}</span><span class="mono dim">${esc(l.slug)}</span></div>`).join("")}</div>` : "")
       + r.notes.map(n => `<span class="dim">${esc(n)}</span>`).join("")
+      + `<label class="rptype"><span>Type <span class="mono">${esc(idnRemoveName(c))}</span> to confirm</span><input type="text" id="idsrmtyped" value="${esc(f.typed || "")}" spellcheck="false" autocomplete="off" aria-label="The token's name"${busy ? " disabled" : ""}></label>`
       + `<div class="idacts"><button type="button" class="btn" data-ids="cancel"${busy ? " disabled" : ""}>Keep it</button>`
-      + `<button type="button" class="btn danger" data-ids="remove-go"${busy ? " disabled" : ""}>${busy ? "Taking it back from the boxes…" : esc(r.button)}</button></div></div>`;
+      + `<button type="button" class="btn danger" data-ids="remove-go"${busy || !idnRemoveArmed(c, f.typed) ? " disabled" : ""}>${busy ? "Taking it back from the boxes…" : esc(r.button)}</button></div></div>`;
   }
   return "";
 }
@@ -6317,11 +6320,16 @@ async function idsReplace(credId) {
   IDS.busy = "";
   await loadIds();
 }
+// The token's name as typed goes with the press, and the server refuses it without
+// (`gitgate::credential_removal_refused`).
 async function idsRemove(credId) {
+  const line = idsLine(credId);
+  const typed = (IDS.form && IDS.form.typed) || "";
+  if (!idnRemoveArmed(line, typed) || IDS.busy) return;
   IDS.busy = credId;
   drawIds();
   try {
-    const d = await idsSend(`/api/fleet/git-credentials/${encodeURIComponent(credId)}`, { method: "DELETE" });
+    const d = await idsSend(`/api/fleet/git-credentials/${encodeURIComponent(credId)}`, { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: typed.trim() }) });
     const problems = (d && d.problems) || [];
     IDS.form = null;
     IDS.said.top = problems.length
@@ -6563,10 +6571,10 @@ if (idsEl) {
     const cred = act.dataset.cred || (IDS.form && IDS.form.cred) || "";
     if (what === "cancel") { IDS.form = null; drawIds(); }
     else if (what === "replace" || what === "remove") {
-      IDS.form = { kind: what, cred, repos: [] };
+      IDS.form = { kind: what, cred, repos: [], typed: "" };
       delete IDS.said[cred];
       drawIds();
-      if (what === "replace") document.getElementById("idstoken")?.focus();
+      document.getElementById(what === "replace" ? "idstoken" : "idsrmtyped")?.focus();
     } else if (what === "add") {
       IDS.form = { kind: "add", cred: "", repos: [] };
       delete IDS.said.add;
@@ -6601,6 +6609,13 @@ if (idsEl) {
     else if (what === "withdraw") idsWithdrawPair(act.dataset.from, act.dataset.repo);
   });
   idsEl.addEventListener("input", e => {
+    // The typed name arms Remove in place: a redraw would take the caret out of the field.
+    if (e.target.id === "idsrmtyped" && IDS.form && IDS.form.kind === "remove") {
+      IDS.form.typed = e.target.value;
+      const go = idsEl.querySelector('[data-ids="remove-go"]');
+      if (go) go.disabled = !idnRemoveArmed(idsLine(IDS.form.cred), IDS.form.typed) || !!IDS.busy;
+      return;
+    }
     if (e.target.id === "idsfilter") { IDS.filter = e.target.value; drawIds(); }
     else if (e.target.dataset.q) { IDS.q[e.target.dataset.q] = e.target.value; IDS.page[e.target.dataset.q] = 0; drawIds(); }
   });
@@ -6631,6 +6646,7 @@ if (idsEl) {
     if (["idsname", "idscname", "idscemail"].includes(e.target.id)) { e.preventDefault(); idsSaveIdentity(IDS.form.kind); return; }
     if (["idsappid", "idsappkey"].includes(e.target.id)) { e.preventDefault(); idsSetUpApp(); return; }
     if (e.target.id === "idsreadtoken") { e.preventDefault(); idsStoreRead(); return; }
+    if (e.target.id === "idsrmtyped") { e.preventDefault(); idsRemove(IDS.form.cred); return; }
     if (e.target.id !== "idstoken" && e.target.id !== "idsmore") return;
     e.preventDefault();
     if (IDS.form.kind === "replace") idsReplace(IDS.form.cred); else if (IDS.form.kind === "add") idsAdd();
@@ -7052,13 +7068,14 @@ updEl.addEventListener("click", e => {
 //
 // One card per connection, each its gateway URL and the Plane token skein mints each box its own
 // token with, saved whole as a field changes; Forget takes the stored token back and Remove the
-// connection, each asked in its card first; and Add a connection, a blank card that saves once it
+// connection, each asked in its card first and pressed only once the connection's name is typed
+// (SKEIN-1944); and Add a connection, a blank card that saves once it
 // has a URL. What each says is cockpit/src/tracking.mjs; this asks and draws. A repo chooses its
 // connection on its page (repo.js) and a box is wired up from its settings (box-settings.js).
 //
 // The routes are the existing ones: `GET /api/sync`, `POST /api/sync/connections` (the whole card;
 // a token only when one was typed), `DELETE /api/sync/connections/<id>/token` and
-// `DELETE /api/sync/connections/<id>`, each answering the new `GET /api/sync` with a `warning` when
+// `DELETE /api/sync/connections/<id>`, each with `{"name": <typed>}` and answering the new `GET /api/sync` with a `warning` when
 // there is something left to do.
 //
 // A token is typed into a password field and read from it when the request is made. It is never
@@ -7110,13 +7127,18 @@ function trkCardHtml(c) {
     + `<div class="idacts"><span class="idsays" data-used>${esc(k.used)}</span><span class="pgrow"></span>`
     + (c.token_set ? `<button type="button" class="btn" data-trk="forget"${busy ? " disabled" : ""}>Forget token</button>` : "")
     + `<button type="button" class="btn danger" data-trk="remove"${busy ? " disabled" : ""}>Remove</button></div>`
-    + (ask === "forget" ? `<div class="idform" data-ask="forget"><span>${esc(k.forgetSays)}</span><div class="idacts">`
-      + `<button type="button" class="btn" data-trk="cancel">Keep it</button><button type="button" class="btn danger" data-trk="forget-go"${busy ? " disabled" : ""}>Forget the token</button></div></div>` : "")
-    + (ask === "remove" ? `<div class="idform" data-ask="remove"><span>${esc(k.removeSays)}</span><div class="idacts">`
+    + (ask === "forget" ? `<div class="idform" data-ask="forget"><span>${esc(k.forgetSays)}</span>${trkTypedHtml(c, busy)}<div class="idacts">`
+      + `<button type="button" class="btn" data-trk="cancel">Keep it</button><button type="button" class="btn danger" data-trk="forget-go"${busy || !trkArmed(c, TRK.ask.typed) ? " disabled" : ""}>Forget the token</button></div></div>` : "")
+    + (ask === "remove" ? `<div class="idform" data-ask="remove"><span>${esc(k.removeSays)}</span>${k.canRemove ? trkTypedHtml(c, busy) : ""}<div class="idacts">`
       + `<button type="button" class="btn" data-trk="cancel">${k.canRemove ? "Keep it" : "Close"}</button>`
-      + (k.canRemove ? `<button type="button" class="btn danger" data-trk="remove-go"${busy ? " disabled" : ""}>Remove ${esc(c.label || id)}</button>` : "") + `</div></div>` : "")
+      + (k.canRemove ? `<button type="button" class="btn danger" data-trk="remove-go"${busy || !trkArmed(c, TRK.ask.typed) ? " disabled" : ""}>Remove ${esc(trkName(c))}</button>` : "") + `</div></div>` : "")
     + `<div class="idsaid${said && said.tone ? ` ${said.tone}` : ""}" data-said aria-live="polite">${esc((said && said.text) || "")}</div></div>`;
 }
+// The field Remove and Forget token are armed by: the connection's name, typed (SKEIN-1944).
+function trkTypedHtml(c, busy) {
+  return `<label class="rptype"><span>Type <span class="mono">${esc(trkName(c))}</span> to confirm</span><input type="text" data-trktyped value="${esc(TRK.ask.typed || "")}" spellcheck="false" autocomplete="off" aria-label="The connection's name"${busy ? " disabled" : ""}></label>`;
+}
+const trkConn = id => ((TRK.status && TRK.status.connections) || []).find(c => c.id === id) || null;
 function trkNewHtml() {
   const said = TRK.said[""];
   return `<div class="idcred" data-conn="">`
@@ -7194,12 +7216,16 @@ async function trkSave(card) {
   for (const i of trkEl.querySelectorAll(`[data-conn="${CSS.escape(id)}"] input[data-field]`)) i.value = i.defaultValue;
   drawTracking();
 }
+// The connection's name as typed goes with the press, and the server refuses it without
+// (`tracking::connection_confirm_refused`).
 async function trkDrop(id, kind) {
+  const typed = (TRK.ask && TRK.ask.id === id && TRK.ask.typed) || "";
+  if (!trkArmed(trkConn(id), typed) || TRK.busy) return;
   TRK.busy = id;
   drawTracking();
   const url = kind === "forget" ? `/api/sync/connections/${encodeURIComponent(id)}/token` : `/api/sync/connections/${encodeURIComponent(id)}`;
   try {
-    const s = await trkSend(url, { method: "DELETE" });
+    const s = await trkSend(url, { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: typed.trim() }) });
     TRK.status = s; TRK.ask = null;
     const said = kind === "forget" ? "Its token is forgotten." : `${id} is removed.`;
     if (kind === "forget") TRK.said[id] = { text: s.warning ? `${said} ${s.warning}` : said, tone: s.warning ? "bad" : "ok" };
@@ -7216,6 +7242,18 @@ if (trkEl) {
     const card = e.target.closest("[data-conn]");
     if (card && e.target.dataset.field) trkSave(card);
   });
+  // The typed name arms the press in place: a redraw would take the caret out of the field.
+  trkEl.addEventListener("input", e => {
+    if (!e.target.hasAttribute("data-trktyped") || !TRK.ask) return;
+    TRK.ask.typed = e.target.value;
+    const go = trkEl.querySelector(`[data-conn="${CSS.escape(TRK.ask.id)}"] [data-trk="${TRK.ask.kind}-go"]`);
+    if (go) go.disabled = !trkArmed(trkConn(TRK.ask.id), TRK.ask.typed) || !!TRK.busy;
+  });
+  trkEl.addEventListener("keydown", e => {
+    if (e.key !== "Enter" || !e.target.hasAttribute("data-trktyped") || !TRK.ask) return;
+    e.preventDefault();
+    trkDrop(TRK.ask.id, TRK.ask.kind);
+  });
   trkEl.addEventListener("click", e => {
     const t = e.target;
     if (t.closest("#trkadd")) {
@@ -7230,7 +7268,10 @@ if (trkEl) {
     const act = b.dataset.trk;
     if (act === "cancel-new") { TRK.adding = false; delete TRK.said[""]; drawTracking(); }
     else if (act === "cancel") { TRK.ask = null; drawTracking(); }
-    else if (act === "forget" || act === "remove") { TRK.ask = { id, kind: act }; delete TRK.said[id]; drawTracking(); }
+    else if (act === "forget" || act === "remove") {
+      TRK.ask = { id, kind: act, typed: "" }; delete TRK.said[id]; drawTracking();
+      trkEl.querySelector(`[data-conn="${CSS.escape(id)}"] [data-trktyped]`)?.focus();
+    }
     else if (act === "forget-go") trkDrop(id, "forget");
     else if (act === "remove-go") trkDrop(id, "remove");
   });

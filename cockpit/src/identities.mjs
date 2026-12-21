@@ -457,6 +457,20 @@ export function idnMove(r, grants) {
   };
 }
 
+// The name typed to remove a token: the one its line shows it by, its label, or its id when it has
+// none, as the server reads it (`gitgate::credential_removal_refused`). `c` is the token's line
+// (`idnCredential`).
+export function idnRemoveName(c) {
+  return (c && (String(c.label || "").trim() || c.id)) || "";
+}
+
+// Whether what was typed is the token's name: Remove is armed by that and nothing else. Spaces
+// around it are forgiven, as the server forgives them.
+export function idnRemoveArmed(c, typed) {
+  const name = idnRemoveName(c);
+  return !!name && String(typed || "").trim() === name;
+}
+
 // What removing one token takes away, said before it is removed: every box of every repo ticked
 // on this token and on no other token of its identity. `identity` is the identity's own entry.
 export function idnRemoval(c, identity, repos, boxes) {

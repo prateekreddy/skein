@@ -31,12 +31,25 @@ export function trkNote(status) {
   };
 }
 
+// The name a connection is shown by, and the one typed to remove it or forget its token: its label,
+// or its id when it has none, as the server reads it (`tracking::connection_confirm_refused`).
+export function trkName(c) {
+  return (c && (String(c.label || "").trim() || c.id)) || "";
+}
+
+// Whether what was typed is the connection's name: Remove and Forget token are armed by that and
+// nothing else. Spaces around it are forgiven, as the server forgives them.
+export function trkArmed(c, typed) {
+  const name = trkName(c);
+  return !!name && String(typed || "").trim() === name;
+}
+
 // One connection's card: its state, who uses it, and whether Remove can be pressed. The server
 // refuses to remove a connection a repo still chooses (`tracking::remove_connection`), so the card
 // says so before it is pressed rather than after.
 export function trkCard(c) {
   const repos = (c && c.repos) || [];
-  const label = (c && (c.label || c.id)) || "";
+  const label = trkName(c);
   return {
     state: c.ready ? "ready" : c.token_set ? "no gateway URL" : "no token",
     tone: c.ready ? "ok" : "wait",
@@ -44,8 +57,8 @@ export function trkCard(c) {
     canRemove: !repos.length,
     removeSays: repos.length
       ? `${trkList(repos)} ${repos.length === 1 ? "uses" : "use"} it: choose another connection on ${repos.length === 1 ? "that repo's page" : "those repos' pages"} first.`
-      : `Remove ${label}? skein forgets it and its Plane token.`,
-    forgetSays: `Forget the Plane token for ${label}? Boxes already wired keep theirs; a box wired up on it after this gets none until another is pasted.`,
+      : `Removing ${label} deletes it and its stored Plane token from this machine.`,
+    forgetSays: `Forgetting deletes ${label}'s stored Plane token from this machine. Boxes already wired keep theirs; a box wired up on it after this gets none until another is pasted.`,
     tokenHint: c.token_set ? "stored on this machine" : "plane_api_…",
   };
 }

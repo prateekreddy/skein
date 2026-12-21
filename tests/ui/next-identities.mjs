@@ -39,6 +39,8 @@
 //   into the field's `value` attribute, which is the page's HTML.
 // - Remove's button deleting at once: "Remove first lists the boxes that lose push access, and
 //   removes only when confirmed".
+// - `idnRemoveArmed` answering true whatever was typed: the same check, "Remove can be pressed
+//   before the token's name is typed" (SKEIN-1944).
 // - `idsAdd` sending the label as the id: "a token is added under a name with the repos ticked for it".
 // - `idsAdd` not sending the identity that is open: "a token is added under a name with the repos
 //   ticked for it" and "an identity no repo uses is given a token for a repo that is typed".
@@ -235,7 +237,7 @@ const deletes = [];
 await page.route("**/api/fleet/git-credentials/*", async route => {
   const id = decodeURIComponent(new URL(route.request().url()).pathname.split("/").pop());
   const real = await route.fetch();
-  deletes.push({ id, method: route.request().method(), status: real.status(), body: await real.text() });
+  deletes.push({ id, method: route.request().method(), sent: route.request().postData(), status: real.status(), body: await real.text() });
   held.identities[1].credentials = held.identities[1].credentials.filter(c => c.id !== id);
   route.fulfill({ response: real });
 });
@@ -521,9 +523,20 @@ await check("Remove first lists the boxes that lose push access, and removes onl
   await page.locator('[data-form="remove"] [data-ids="cancel"]').click();
   if (await visible('[data-form="remove"]') || deletes.length) throw new Error("Keep it did not keep it");
   await page.locator('[data-cred="work-pat"] [data-ids="remove"]').click();
+  // Armed by the token's name typed exactly, and by nothing else (SKEIN-1944).
+  const armed = async () => !(await page.locator('[data-ids="remove-go"]').isDisabled());
+  if (await armed()) throw new Error("Remove can be pressed before the token's name is typed");
+  if (!(await text('[data-form="remove"] .rptype')).includes("Type work-pat to confirm")) throw new Error(`it asks ${await text('[data-form="remove"] .rptype')}`);
+  await page.locator("#idsrmtyped").fill("work-pa");
+  if (await armed()) throw new Error("Remove is armed by a name that is not the token's");
+  await page.locator('[data-ids="remove-go"]').click({ force: true });
+  if (deletes.length) throw new Error("a press with the wrong name was sent");
+  await page.locator("#idsrmtyped").fill("work-pat");
+  if (!(await armed())) throw new Error("Remove stays disabled with the token's name typed");
   await page.locator('[data-ids="remove-go"]').click();
   if (!(await until(() => deletes.length === 1))) throw new Error("the removal was not sent");
   if (deletes[0].id !== "work-pat" || deletes[0].method !== "DELETE") throw new Error(`it sent ${JSON.stringify(deletes[0])}`);
+  if (deletes[0].sent !== JSON.stringify({ name: "work-pat" })) throw new Error(`it sent the body ${deletes[0].sent}`);
   if (deletes[0].status !== 200 || !Array.isArray(JSON.parse(deletes[0].body).problems)) throw new Error(`the server answered ${deletes[0].status} ${deletes[0].body}`);
   if (!(await until(async () => (await said("top")) === "The token work-pat is removed and taken back from every box."))) throw new Error(`it says ${await said("top")}`);
   if (!(await until(async () => (await page.locator("#identities .idcred").count()) === 1))) throw new Error("the removed token is still listed");

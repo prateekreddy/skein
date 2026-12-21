@@ -430,7 +430,7 @@ fn boxes_of_repo(id: &str) -> Vec<String> {
 /// first, each deleted as a box's own Delete deletes it ([`skein::sandbox::destroy_box`]), then its
 /// registration.
 ///
-/// A repo with boxes needs its id typed, `{"name": "<repo>"}`, checked before anything is touched.
+/// It needs its id typed, `{"name": "<repo>"}`, checked before anything is touched (SKEIN-1944).
 /// Answers `{repo, deleted, warnings}`, or the reason with the status: 404 for no such repo, 400
 /// for a name not typed, 409 for a box that could not be deleted.
 pub(super) async fn api_remove_repo(Path(id): Path<String>, body: axum::body::Bytes) -> Response {

@@ -403,7 +403,18 @@ pub(super) async fn api_git_read_token(Json(r): Json<ReadTokenReq>) -> Response 
 /// (SKEIN-1278) — rather than left live for up to a tick, and rather than answering "done" while
 /// that is still happening. `{"problems": [...]}`: what could not be taken back, or was not fine,
 /// box by box.
-pub(super) async fn api_git_credential_remove(Path(id): Path<String>) -> Response {
+///
+/// The body has to carry the token's name as the person typed it, `{"name": <typed>}`
+/// (SKEIN-1944): a call without it is refused before anything is touched.
+pub(super) async fn api_git_credential_remove(
+    Path(id): Path<String>,
+    body: axum::body::Bytes,
+) -> Response {
+    if let Err(why) =
+        skein::gitgate::credential_removal_refused(&id, super::typed_name(&body).as_deref())
+    {
+        return (StatusCode::BAD_REQUEST, why).into_response();
+    }
     match skein::gitgate::remove_write_credential(&id) {
         Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
         Ok(()) => withdrawn_from_every_box().await,

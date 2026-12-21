@@ -274,6 +274,20 @@ pub fn upsert_connection(
     Ok(conn)
 }
 
+/// **Why removing connection `id`, or forgetting its token, must not go ahead**, if it must not
+/// (SKEIN-1944): the name the cockpit shows it by, its label or its id when it has none, has to be
+/// typed. Checked by each route before [`remove_connection`] or [`forget_connection_token`], so a
+/// call that did not carry it changes nothing. `act` is what the press does ("remove it").
+pub fn connection_confirm_refused(id: &str, typed: Option<&str>, act: &str) -> Result<(), String> {
+    let name = load_connections()
+        .into_iter()
+        .find(|c| c.id == id)
+        .map(|c| c.label.trim().to_string())
+        .filter(|label| !label.is_empty())
+        .unwrap_or_else(|| id.to_string());
+    crate::util::typed_confirmation(&name, typed, "the connection's name", act)
+}
+
 /// Forget a connection and its token.
 ///
 /// Refused while any repo still selects it, naming them: silently untracking three repos to honour

@@ -2,7 +2,7 @@ import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import {
   IDN_PAGE, idnAddBody, idnAddOffer, idnApp, idnAppInstall, idnAppSetupBody, idnCredential, idnIdentityBody, idnMove, idnSlugs, idnExpiry, idnGrants, idnNewId, idnPairs, idnOrgToAuthorise, idnProbe,
-  idnReadToken, idnRefusal, idnRemoval, idnRows, idnTickBody, idnTicks, idnUses,
+  idnReadToken, idnRefusal, idnRemoval, idnRemoveArmed, idnRemoveName, idnRows, idnTickBody, idnTicks, idnUses,
   IDN_ASKS_AGAIN, IDN_WARN_DAYS, idnExpiryAt, idnMore, idnWithMore, idnExpiryOf, idnSsoLink, idnSsoUrl, idnOrgPending, idnTypedClassic,
 } from "../src/identities.mjs";
 
@@ -537,4 +537,21 @@ test("the read-only token is said from read_pat_set, names whose boxes read with
   assert.equal(idnReadToken(null).set, false);
   // The read token's own line under its identity sends the owner to where it is changed.
   assert.match(idnCredential({ id: "read", kind: "fine_grained", repos: [], reads_only: true }, null).says, /under Read-only token/);
+});
+
+// Broken by: Remove armed by anything but the token's name typed (an empty field, a prefix, the id
+// of a token that has a label, another case); the name read from somewhere other than the line's
+// label; a token with no label not falling back to its id (SKEIN-1944).
+test("a token's Remove stays disabled until its name is typed exactly", () => {
+  const line = idnCredential({ id: "work-pat", repos: ["a/one"], kind: "fine_grained" }, { label: "work laptop", has_token: true }, 0, "");
+  assert.equal(idnRemoveName(line), "work laptop");
+  for (const typed of ["", undefined, "work", "Work laptop", "work-pat", "work laptop."]) {
+    assert.equal(idnRemoveArmed(line, typed), false, `armed by ${JSON.stringify(typed)}`);
+  }
+  assert.equal(idnRemoveArmed(line, "work laptop"), true);
+  assert.equal(idnRemoveArmed(line, " work laptop "), true, "spaces around it are forgiven, as the server forgives them");
+  const bare = idnCredential({ id: "old-pat", repos: ["a/one"], kind: "classic" }, { has_token: true }, 0, "");
+  assert.equal(idnRemoveName(bare), "old-pat");
+  assert.equal(idnRemoveArmed(bare, "old-pat"), true);
+  assert.equal(idnRemoveArmed(null, ""), false, "nothing to name is never armed");
 });
