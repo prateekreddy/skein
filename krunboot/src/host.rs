@@ -62,11 +62,11 @@ pub struct Config {
     pub jail_files: Vec<PathBuf>,
 }
 
+/// `<state>/sockets`. Not `$XDG_RUNTIME_DIR`: Ubuntu's AppArmor profile for passt lets it make its
+/// socket only under `/tmp` and the person's home (it refused `/run/user/<uid>` on GitHub's
+/// ubuntu-24.04 runner), and the state directory is in the home.
 fn default_sockets(state: &Path) -> PathBuf {
-    match std::env::var_os("XDG_RUNTIME_DIR") {
-        Some(d) if cfg!(target_os = "linux") => PathBuf::from(d).join("skein-krun"),
-        _ => state.join("sockets"),
-    }
+    state.join("sockets")
 }
 
 pub fn parse(args: Vec<String>) -> Result<Config, String> {
@@ -232,12 +232,51 @@ pub fn passt_args(sock: &Path, ports: &[u16]) -> Vec<String> {
     a
 }
 
+/// The nameservers a `resolv.conf` names.
+#[cfg(not(target_os = "macos"))]
+pub fn nameservers(resolv: &str) -> Vec<String> {
+    resolv
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("nameserver"))
+        .map(|a| a.trim().to_string())
+        .filter(|a| !a.is_empty())
+        .collect()
+}
+
+/// The DNS servers to give the guest, when passt would find none of its own: passt skips a
+/// loopback nameserver (it is the host's, and the guest cannot reach the host's loopback), which is
+/// all `/etc/resolv.conf` holds under systemd-resolved, so the guest got no DNS on GitHub's
+/// ubuntu-24.04 runner. resolved writes the real upstreams to `/run/systemd/resolve/resolv.conf`.
+#[cfg(not(target_os = "macos"))]
+pub fn guest_dns(etc: &str, resolved: Option<&str>) -> Vec<String> {
+    let loopback = |a: &String| a.starts_with("127.") || a == "::1";
+    let own = nameservers(etc);
+    if own.iter().any(|a| !loopback(a)) {
+        return Vec::new();
+    }
+    resolved
+        .map(nameservers)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|a| !loopback(a))
+        .collect()
+}
+
 #[cfg(not(target_os = "macos"))]
 fn start_network(cfg: &Config) -> Result<Child, String> {
     let sock = cfg.sockets.join(PASST_SOCK);
     let _ = fs::remove_file(&sock);
     let mut c = Command::new(&cfg.passt);
     c.args(passt_args(&sock, &cfg.ports)).stdin(Stdio::null());
+    let dns = guest_dns(
+        &fs::read_to_string("/etc/resolv.conf").unwrap_or_default(),
+        fs::read_to_string("/run/systemd/resolve/resolv.conf")
+            .ok()
+            .as_deref(),
+    );
+    for d in dns {
+        c.arg("--dns").arg(d);
+    }
     if std::env::var("SKEIN_KRUN_LOG").is_ok_and(|l| l == "debug" || l == "trace") {
         c.arg("--debug");
     }
@@ -417,6 +456,17 @@ mod tests {
         assert!(a.contains(&"--no-map-gw".to_string()));
         let udp = a.iter().position(|x| x == "--udp-ports").unwrap();
         assert_eq!(a[udp + 1], "none");
+    }
+
+    #[test]
+    #[cfg(not(target_os = "macos"))]
+    fn a_host_behind_resolved_gives_the_guest_resolveds_upstreams() {
+        let stub = "# stub\nnameserver 127.0.0.53\noptions edns0\n";
+        let real = "nameserver 168.63.129.16\nnameserver 127.0.0.1\nsearch x\n";
+        assert_eq!(guest_dns(stub, Some(real)), ["168.63.129.16"]);
+        // A host whose own resolver is reachable needs nothing: passt hands it on.
+        assert!(guest_dns("nameserver 10.0.0.2\n", Some(real)).is_empty());
+        assert!(guest_dns(stub, None).is_empty());
     }
 
     #[test]

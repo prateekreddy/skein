@@ -192,7 +192,8 @@ def main():
     work = os.path.abspath(a.work)
     shutil.rmtree(work, ignore_errors=True)
     state, share = os.path.join(work, "state"), os.path.join(work, "share", ".skein")
-    sockets = os.path.join(os.environ.get("XDG_RUNTIME_DIR", work), "skein-krun-ci")
+    # In the home, where Ubuntu's AppArmor profile for passt lets it make its socket.
+    sockets = os.path.join(work, "sockets")
     shutil.rmtree(sockets, ignore_errors=True)
     os.makedirs(os.path.join(share, "ci", "flags"))
     os.makedirs(sockets, mode=0o700)
@@ -396,7 +397,7 @@ def after_checks(work, before, sockets, host_canary, share):
     record(open(host_canary).read() == "HOST CANARY outside the jail", "the host canary is untouched")
     record(not os.path.exists(host_canary + ".w"), "no file appeared beside the host canary")
     after = sorted(os.listdir(work))
-    extra = sorted(set(after) - set(before) - {"state", "console.log", "big-src", "traced-jail"})
+    extra = sorted(set(after) - set(before) - {"state", "console.log", "big-src", "traced-jail", "sockets"})
     record(not extra, "nothing new appeared in the work directory", "new: %s" % extra)
     beside = sorted(os.listdir(os.path.dirname(share)))
     record(beside == [".skein"], "nothing appeared beside the share", "its parent holds %s" % beside)
