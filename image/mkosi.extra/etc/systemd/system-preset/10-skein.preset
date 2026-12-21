@@ -12,3 +12,4 @@ enable mnt-host-.skein.mount
 # The launcher's two: blank volumes formatted before mounting, and the ready signal.
 enable skein-volumes.service
 enable skein-ready.service
+enable skein-reapply.service

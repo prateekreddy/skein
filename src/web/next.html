@@ -237,13 +237,47 @@
     .idhead .idclose { display:inline-flex; }
     .idside { max-width:none; border-left:0; border-top:1px solid var(--line); }
   }
-  /* ---------- Fleet: every box's use beside the heavy jobs (SKEIN-1594) ---------- */
+  /* ---------- Fleet: the heavy jobs over every box's use (SKEIN-1594, SKEIN-1996) ---------- */
   .pgrow { flex:1 1 0; }
   .seg { display:inline-flex; border:1px solid var(--border-2); border-radius:var(--radius-sm); overflow:hidden; }
   .seg button { border:0; background:transparent; color:var(--text-2); font-size:12px; padding:4px 10px; cursor:pointer; }
   .seg button[aria-pressed="true"] { background:var(--elevated); color:var(--text); }
-  .fpage { display:flex; flex-wrap:wrap; min-height:100%; }
-  .fmain { flex:999 1 560px; min-width:0; display:flex; flex-direction:column; }
+  .fpage { display:flex; flex-direction:column; min-height:100%; min-width:0; }
+  .fheavy { display:flex; flex-direction:column; gap:8px; padding:12px 16px 14px; border-bottom:1px solid var(--line); min-width:0; }
+  .fhtitle { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 10px; }
+  .fhtitle .dim { font-size:12px; }
+  .fscale { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 10px; font-size:12px; }
+  .fscale b { font-family:var(--mono); font-weight:600; color:var(--text); }
+  /* A box's colour is its hue (fleetBoxHue), at one lightness, so every box reads on the dark page. */
+  .fbar { display:flex; height:26px; border:1px solid var(--border-2); border-radius:var(--radius-sm); overflow:hidden; background:var(--inset); }
+  .fseg { min-width:3px; display:flex; align-items:center; overflow:hidden; box-sizing:border-box;
+          background:hsl(var(--hue,210) 42% 34%); border-right:1px solid var(--bg); }
+  .fseg:last-child { border-right:0; }
+  .fseg.idle { background:repeating-linear-gradient(135deg, hsl(var(--hue,210) 42% 34%) 0 5px, hsl(var(--hue,210) 30% 20%) 5px 10px); }
+  .fseg.spare { background:repeating-linear-gradient(90deg, hsl(var(--hue,210) 42% 34% / .55) 0 2px, transparent 2px 6px); }
+  .fseg.free { background:transparent; }
+  .fsegl { padding:0 7px; font-family:var(--mono); font-size:11px; color:#fff; white-space:nowrap; overflow:hidden; }
+  .fsegl.tight { visibility:hidden; }
+  .fkeys { display:flex; flex-wrap:wrap; gap:4px 14px; font-size:11px; color:var(--dim); }
+  .fkey { display:inline-flex; align-items:center; gap:6px; }
+  .fsw { display:inline-block; flex:none; width:10px; height:10px; min-width:0; border-radius:2px; border:1px solid var(--border-2); }
+  .fhue { background:hsl(var(--hue,210) 42% 40%); border-color:transparent; }
+  .fheavy .fsub { padding:4px 0 0; }
+  .fqueue { list-style:none; margin:0; padding:0; display:flex; flex-direction:column; }
+  .fq { display:flex; flex-wrap:wrap; align-items:center; gap:4px 10px; padding:6px 0; border-top:1px solid var(--line); }
+  .fqn { flex:none; min-width:2ch; font-family:var(--mono); font-size:12px; color:var(--waiting); }
+  .fqt { flex:1 1 260px; min-width:0; display:flex; flex-direction:column; gap:1px; }
+  .fqh { display:flex; align-items:center; gap:7px; font-size:12px; color:var(--text); overflow-wrap:anywhere; }
+  .fqw { font-size:12px; color:var(--text-2); padding-left:17px; overflow-wrap:anywhere; }
+  .fqb { display:flex; gap:6px; margin-left:auto; }
+  .fbjobs { grid-column:1 / -1; display:flex; flex-direction:column; gap:3px; padding:0 0 2px 16px; }
+  .fbj { display:flex; align-items:center; gap:8px; font-size:12px; color:var(--text-2); min-width:0; }
+  .fbj .fbjt { flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .fbj.waiting .fbjt { color:var(--waiting); }
+  .fbj .fbtn { padding:1px 8px; font-size:11px; }
+  .ffin { border-top:1px solid var(--line); }
+  .ffold { display:flex; align-items:center; gap:8px; width:100%; border:0; background:none; color:var(--text-2); padding:10px 16px; cursor:pointer; text-align:left; }
+  .ffold:hover { background:var(--elevated); }
   .fscroll { overflow-x:auto; }
   .fpulse { display:flex; flex-direction:column; gap:3px; margin:12px 16px 4px; padding:10px 12px; font-size:12px; color:var(--text-2);
             border:1px solid var(--border-2); border-left:3px solid var(--idle); border-radius:var(--radius-sm); }
@@ -269,9 +303,7 @@
   .fuse .gbar { display:block; height:4px; border-radius:2px; background:var(--border-2); overflow:hidden; }
   .fuse .gfill { height:100%; background:var(--working); }
   .fuse .gfill.hot { background:var(--waiting); }
-  .fjobs { flex:1 1 380px; max-width:440px; min-width:0; box-sizing:border-box; border-left:1px solid var(--line);
-           display:flex; flex-direction:column; }
-  .fjhead { display:flex; align-items:center; gap:10px; min-height:40px; padding:0 16px; border-bottom:1px solid var(--line); }
+  .fjhead { display:flex; align-items:center; gap:10px; min-height:40px; padding:0 16px; border-top:1px solid var(--line); border-bottom:1px solid var(--line); }
   .fjtitle { font-weight:650; }
   .fmachine { display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding:8px 16px; font-size:12px; color:var(--text-2); border-bottom:1px solid var(--line); }
   .fmachine:empty { display:none; }
@@ -298,7 +330,14 @@
           font-size:12px; padding:3px 10px; cursor:pointer; }
   .fbtn:hover { color:var(--text); background:var(--elevated); }
   .fbtn[disabled] { cursor:default; opacity:.6; }
-  @media (max-width: 900px) { .fjobs { max-width:none; border-left:0; border-top:1px solid var(--line); } }
+  /* Narrow: the queue's buttons go under its words, and a box's jobs wrap rather than cut off. */
+  @media (max-width: 800px) {
+    .fq { align-items:flex-start; }
+    .fqt { flex-basis:calc(100% - 2ch - 10px); }
+    .fqb { margin-left:calc(2ch + 10px); }
+    .fbj { flex-wrap:wrap; }
+    .fbj .fbjt { white-space:normal; flex-basis:100%; padding-left:18px; }
+  }
 
   /* ---------- a box: one header line, its tabs, the open tab beside its settings (screens 2, 12) ---------- */
   .bhead .bname { font-family:var(--mono); font-size:14px; font-weight:600; }
@@ -835,6 +874,42 @@
     color:var(--text-2); font-size:12px; text-align:left; cursor:pointer; }
   .mmstep:hover, .mmstep.on { background:var(--accent-bg); color:var(--text); }
   .mmhw { flex:1 1 240px; min-width:0; }
+/* A box's Rules tab (SKEIN-1995): each rule with who set it, the owner's changes, the box's asks. */
+  .rlsaid { font-size:12px; padding:0 20px; color:var(--text-2); max-width:820px; }
+  .rlsaid:not(:empty) { padding:4px 20px 6px; }
+  .rlsaid.ok { color:var(--done); }
+  .rlsaid.bad { color:var(--attn); }
+  .rlbox { display:flex; flex-direction:column; gap:6px; margin:6px 20px; padding:10px 14px; max-width:820px;
+    border:1px solid var(--accent); border-radius:8px; background:var(--panel); box-sizing:border-box; }
+  .rlform { display:flex; flex-direction:column; gap:6px; }
+  .rldraft { width:100%; box-sizing:border-box; padding:6px 8px; border:1px solid var(--border-3); border-radius:6px;
+    background:var(--inset); color:var(--text); font:inherit; resize:vertical; }
+  .rldraft:focus { outline:1px solid var(--accent); outline-offset:-1px; }
+  .rlscope { display:flex; align-items:center; gap:6px; font-size:12px; color:var(--text-2); }
+  .rlproblem { font-size:12px; color:var(--attn); }
+  .rlproblem:empty { display:none; }
+  .rlbtns { display:flex; flex-wrap:wrap; gap:8px; }
+  .rlrow { align-items:flex-start; }
+  .rlrow.on { background:var(--accent-bg); }
+  .rlrow .rlpick { flex:none; margin:3px 2px 0 0; }
+  .rltext { overflow-wrap:anywhere; }
+  .rlmeta { display:flex; flex-wrap:wrap; align-items:baseline; gap:10px; margin-top:2px; font-size:11px; color:var(--text-2); }
+  .rlwho { padding:0 6px; border-radius:8px; border:1px solid var(--line); }
+  .rlwho.owner { border-color:var(--accent); }
+  .rlwho.repo { border-color:var(--waiting); }
+  .rlacts { flex:none; display:flex; gap:2px; opacity:.55; }
+  .rlrow:hover .rlacts, .rlacts:focus-within { opacity:1; }
+  .rlacts .btn { height:24px; padding:0 8px; font-size:12px; }
+  .rldel { display:flex; flex-direction:column; gap:6px; margin-top:8px; padding:8px 10px; border:1px solid var(--attn); border-radius:6px;
+    background:var(--panel); color:var(--text-2); font-size:12px; }
+  .rlasks { display:flex; flex-direction:column; gap:10px; margin:10px 20px; max-width:820px; }
+  .rlask { display:flex; flex-direction:column; gap:8px; padding:10px 14px; border:1px solid var(--waiting); border-radius:8px; }
+  .rlfilter { display:flex; align-items:center; gap:10px; margin:6px 20px 0; max-width:820px; }
+  .rlfilter input { flex:1 1 auto; height:28px; padding:0 8px; border:1px solid var(--border-3); border-radius:6px; background:var(--inset); color:var(--text); }
+  .rlpast { margin:4px 20px; max-width:820px; }
+  .rlpast .btn { padding:0; }
+  .rlgone { margin:6px 0; }
+  .rlgone .rltext { color:var(--dim); text-decoration:line-through; }
 /* First run (SKEIN-1606, screen 9): five steps on the left, what you get and the checks beside them. */
   .frpage { flex:1 1 auto; min-height:0; display:flex; flex-wrap:wrap; overflow:auto; }
   .frmain { flex:999 1 520px; min-width:0; display:flex; flex-direction:column; }
@@ -1327,8 +1402,8 @@ function renderRail() {
   const count = document.getElementById("inboxcount");
   count.textContent = String(n);
   count.hidden = !n;
-  const running = NX.jobs && Array.isArray(NX.jobs.jobs) ? NX.jobs.jobs.length : 0;
-  document.getElementById("fleetnote").textContent = running ? `${running} job${running === 1 ? "" : "s"}` : "";
+  // The heavy jobs running and waiting (`fleetRailCount`), from the list the stream says changed.
+  document.getElementById("fleetnote").textContent = fleetRailCount(NX.jobs);
   renderStrip();
 }
 
@@ -1808,20 +1883,7 @@ function renderInboxDetail(item) {
     }
     body += `<div class="dim">Its terminal is asking too. Whichever answers first is the answer.</div>`;
   }
-  const rule = inboxRule(item);
-  if (rule) {
-    // The rule as it reads now, then as the box asks it to read: one block per rule it is about,
-    // each the owner's or the box's own words.
-    const n = rule.before.length;
-    body += rule.before.map((t, i) => `<div class="idwhy idrule"><span class="lab">${esc(rule.what)} · ${n > 1 ? `rule ${i + 1} of ${n} now` : "the rule now"}</span>`
-      + `<pre class="idinput idbefore">${esc(t)}</pre></div>`).join("");
-    if (rule.after) {
-      body += `<div class="idwhy idrule"><span class="lab">${n ? "As the box asks it to read" : esc(rule.what)}${rule.repoWide ? " · for every box of its repo" : ""}</span>`
-        + `<pre class="idinput idafter">${esc(rule.after)}</pre></div>`;
-    } else if (rule.change === "retract") {
-      body += `<div class="dim">If you accept, nothing replaces it.</div>`;
-    }
-  }
+  body += ruleAskHtml(inboxRule(item));
   if (item.box && item.asked) body += ibStepsHtml(item);
   if (answers.choices.length || answers.reply) {
     body += `<div class="idans"><span class="lab">Your answer</span><div class="idopts">`
@@ -2098,6 +2160,23 @@ document.addEventListener("keydown", e => {
     ibAct(item, Number(action.slice(7)) - 1);
   }
 });
+
+// A box's ask to change its rules, as the Inbox and the box's Rules tab both draw it: the rule as
+// it reads now, then as the box asks it to read, one block per rule it is about, each the owner's
+// or the box's own words. "" for an item that is no rule ask.
+function ruleAskHtml(rule) {
+  if (!rule) return "";
+  const n = rule.before.length;
+  let html = rule.before.map((t, i) => `<div class="idwhy idrule"><span class="lab">${esc(rule.what)} · ${n > 1 ? `rule ${i + 1} of ${n} now` : "the rule now"}</span>`
+    + `<pre class="idinput idbefore">${esc(t)}</pre></div>`).join("");
+  if (rule.after) {
+    html += `<div class="idwhy idrule"><span class="lab">${n ? "As the box asks it to read" : esc(rule.what)}${rule.repoWide ? " · for every box of its repo" : ""}</span>`
+      + `<pre class="idinput idafter">${esc(rule.after)}</pre></div>`;
+  } else if (rule.change === "retract") {
+    html += `<div class="dim">If you accept, nothing replaces it.</div>`;
+  }
+  return html;
+}
 // ---------- the agent's own sign-in, in a terminal (SKEIN-1725) ----------
 //
 // One terminal for every place that asks for a login: the first run's sign-in step and the Inbox's
@@ -2154,32 +2233,73 @@ function closeLogin() {
 document.getElementById("loginterm-close").addEventListener("click", closeLogin);
 // ---------- Fleet (SKEIN-1594) ----------
 //
-// Every box with what it uses now, and the heavy jobs running, waiting and finished. What each row
-// and line says is cockpit/src/fleet.mjs (`fleetRows`, `fleetJobs`, `fleetSummary`, `fleetSandbox`); this draws it
-// and asks for it.
+// Every box with what it uses now, and the heavy jobs: the machine's cores as one bar across the
+// top, the queue under it, each box's jobs on its row, and what finished folded at the foot
+// (SKEIN-1996). What each says is cockpit/src/fleet.mjs (`fleetCoresBar`, `fleetQueue`,
+// `fleetBoxJobs`, `fleetFinished`, `fleetRows`, `fleetSummary`, `fleetSandbox`); this draws it and
+// asks for it.
 //
 // `/api/fleet/load` measures every box over half a second inside the sandbox, so it is asked for only
 // while this page is on screen, every 5 seconds, and never twice at once. The jobs list is the
-// queue's last tick, a file read, asked for on the same beat while here (and every 30 s with the
-// gauges otherwise, for the rail's count).
-const FL = { loads: null, asking: false, by: "state", stopping: new Set(), fronting: new Set() };
+// queue's last tick, a file read, asked for on the same beat while here, and otherwise when the
+// event stream says it changed (`loadJobs`, boot.js), which is what the rail's count is drawn from.
+const FL = { loads: null, asking: false, by: "state", stopping: new Set(), fronting: new Set(), finishedOpen: false };
 try { if (localStorage.getItem("skein.next.fleetby") === "repo") FL.by = "repo"; } catch { /* a convenience */ }
 
 const flUse = c => c
   ? `<div class="fuse" title="${esc(c.hint)}"><span class="fv">${esc(c.text)}</span>`
     + `<span class="gbar"><span class="gfill${c.pct >= 85 ? " hot" : ""}" style="display:block;width:${c.pct.toFixed(1)}%"></span></span></div>`
   : `<span class="fuse none"></span>`;
+const flHue = h => (h == null ? "" : ` style="--hue:${h}"`);
 
-// A finished job (`ended`) leads its line with how it ended, in that ending's colour.
-function flJobLine(l, right, ended) {
-  const said = ended
-    ? `<span class="fend${ended.tone ? ` ${ended.tone}` : ""}">${esc(ended.end)}</span> · ${esc(ended.rest)}`
-    : `${l.first ? `<span class="ffirst">${esc(l.first)}</span> · ` : ""}${esc(l.line)}`;
+// The cores bar (`fleetCoresBar`): one segment per running job, as wide as its grant, in its box's
+// colour; a segment's label is hidden when it does not fit (`flFitLabels`), and its tooltip says
+// the same and more either way.
+function flBar(bar) {
+  if (!bar) return `<div class="note">The machine's cores are not known yet.</div>`;
+  const segs = bar.segments.map(s => `<span class="fseg ${s.kind}" data-seg="${esc(s.key)}"${s.box ? ` data-box-of="${esc(s.box)}"` : ""}`
+    + ` style="flex:${s.cores} 1 0;${s.hue == null ? "" : `--hue:${s.hue};`}" title="${esc(s.tip)}">`
+    + (s.label ? `<span class="fsegl">${esc(s.label)}</span>` : "") + `</span>`).join("");
+  const has = kind => bar.segments.some(s => s.kind === kind);
+  const key = [
+    has("idle") && `<span class="fkey"><span class="fseg idle fsw"></span>idle job, its cores lent to waiting ones</span>`,
+    has("spare") && `<span class="fkey"><span class="fseg spare fsw"></span>spare cores a job uses while no other runs or waits</span>`,
+    has("free") && `<span class="fkey"><span class="fseg free fsw"></span>free</span>`,
+  ].filter(Boolean).join("");
+  return `<div class="fscale"><b id="fleetscale">${esc(bar.text)}</b><span class="dim">${esc(bar.detail)}</span></div>`
+    + `<div class="fbar" role="img" aria-label="${esc(`${bar.text}; ${bar.detail}`)}">${segs}</div>`
+    + (key ? `<div class="fkeys">${key}</div>` : "");
+}
+// After drawing: a segment whose label is wider than it shows its colour alone.
+function flFitLabels() {
+  for (const l of document.querySelectorAll("#fleetlist .fsegl")) l.classList.toggle("tight", l.scrollWidth > l.parentElement.clientWidth);
+}
+window.addEventListener("resize", () => { if (NX.place === "fleet") flFitLabels(); });
+// The queue (`fleetQueue`), numbered in the order the jobs will start.
+function flQueue(q) {
+  if (!q.lines.length) return `<div class="note fqnone">Nothing waiting.</div>`;
+  return `<ol class="fqueue" aria-label="Waiting, in the order they start">` + q.lines.map(l => `<li class="fq" data-job="${esc(l.key)}"${flHue(l.hue)}>`
+    + `<span class="fqn">${l.n}.</span><span class="fqt"><span class="fqh"><span class="fsw fhue"></span>`
+    + `<span title="${esc(l.command)}">${esc(l.head)}</span></span>`
+    + (l.why || l.when ? `<span class="fqw">${esc([l.why, l.when].filter(Boolean).join(" · "))}</span>` : "")
+    + `</span><span class="fqb">${flFront(l)}${flStop(l, "Cancel")}</span></li>`).join("") + `</ol>`;
+}
+// A box's own jobs, under its row in the table (`fleetBoxJobs`).
+function flBoxJobs(lines) {
+  if (!lines || !lines.length) return "";
+  return `<div class="fbjobs">` + lines.map(l => `<div class="fbj ${l.kind}" data-job="${esc(l.key)}"${flHue(l.hue)}>`
+    + `<span class="fsw fhue"></span><span class="fcmd" title="${esc(l.command)}">${esc(l.cmd)}</span>`
+    + `<span class="fbjt">${esc(l.text)}</span>`
+    + (l.kind === "waiting" ? "" : flStop(l, "Stop")) + `</div>`).join("") + `</div>`;
+}
+// What finished in the last hour, each led by how it ended, in that ending's colour.
+function flFinishedLine(l) {
   return `<div class="fjob" data-job="${esc(l.key)}"><div class="fjt">`
     + `<span class="fjc"><span class="fcmd" title="${esc(l.command)}">${esc(l.cmd)}</span><span class="fwhere">${esc(l.where)}</span></span>`
-    + `<span class="fjl">${said}</span></div>${right}</div>`;
+    + `<span class="fjl"><span class="fend${l.tone ? ` ${l.tone}` : ""}">${esc(l.end)}</span> · ${esc(l.rest)}</span></div>`
+    + `<span class="dim fago">${esc(l.ago)}</span></div>`;
 }
-// The loops skein runs by itself, under the heavy jobs (SKEIN-1523): one plain line each, what
+// The loops skein runs by itself, at the foot of the page (SKEIN-1523): one plain line each, what
 // it keeps and how its last pass went, and for one on a clock of its own why it is
 // (`fleetReconcilers`, cockpit/src/fleet.mjs).
 function flReconcilers() {
@@ -2205,7 +2325,7 @@ function flFront(l) {
   const busy = FL.fronting.has(l.key);
   return `<button type="button" class="fbtn" data-front data-box="${esc(l.box)}" data-id="${esc(l.id)}"${busy ? " disabled" : ""}`
     + ` title="Start it before every other waiting job, whatever box, repo or machine it is from.">`
-    + `${busy ? "Moving…" : "Move to front"}</button>`;
+    + `${busy ? "Moving…" : "Start first"}</button>`;
 }
 
 // This machine's name (SKEIN-1714), the one another machine's take-over page calls it by, with a
@@ -2266,7 +2386,27 @@ function renderFleet() {
   for (const b of document.querySelectorAll("#fleetby [data-by]")) b.setAttribute("aria-pressed", String(b.dataset.by === FL.by));
   if (NX.place === "fleet" && FL.loads === null) loadFleet();
 
+  // What the sandbox's pulse says (SKEIN-1613), first, since it is about everything under it.
+  const ps = fleetSandbox(NX.jobs);
+  const pulse = ps
+    ? `<div class="fpulse${ps.tone ? ` ${ps.tone}` : ""}" role="status"><b>${esc(ps.title)}</b>`
+      + `<span>${esc(ps.text)}</span>${ps.todo ? `<span class="dim">${esc(ps.todo)}</span>` : ""}</div>`
+    : "";
+
+  // The heavy jobs: the cores bar, then the queue.
+  const q = fleetQueue(NX.jobs);
+  const heavy = `<section class="fheavy" aria-label="Heavy jobs">`
+    + `<div class="fhtitle"><span class="fjtitle">Heavy jobs</span>`
+    + `<span class="dim">A box runs heavy work with <code>skein-job run -- &lt;command&gt;</code>; a job never uses more than its grant while another runs or waits.</span></div>`
+    + (q.stale && !(ps && ps.tone) ? `<div class="note fstale">The queue is not running: skein has not looked at it for a while, so this may be out of date.</div>` : "")
+    + flBar(fleetCoresBar(NX.jobs, NX.res))
+    + `<div class="fsub"><span class="lab">Waiting</span><span class="dim fcount">${q.lines.length}</span></div>`
+    + flQueue(q) + `</section>`;
+
+  // The boxes, each with its own jobs under it; a job whose box is not in the list (another
+  // machine's, run here in a visiting box) gets a row of its own, so nothing running is missed.
   const rows = fleetRows(NX.boxes, FL.loads || [], NX.res, { groupOf, labelOf, engineState: boxEngineState, now: Date.now(), by: FL.by });
+  const own = fleetBoxJobs(NX.jobs);
   const head = `<div class="frow fhead">${["Box", "Doing now", "CPU cores", "Memory", "Disk", "For"]
     .map((t, i) => `<span class="lab"${i === 5 ? ' style="text-align:right"' : ""}>${t}</span>`).join("")}</div>`;
   const boxes = rows.length
@@ -2276,33 +2416,23 @@ function renderFleet() {
       + `<div class="fcell"><span class="fst ${r.tone}">${esc(r.label)}</span><span class="fs" title="${esc(r.doing)}">${esc(r.doing)}</span>`
       + (r.hint ? `<span class="fs fhint">${esc(r.hint)}</span>` : "") + `</div>`
       + flUse(r.cpu) + flUse(r.mem) + flUse(r.disk)
-      + `<span class="fa">${esc(r.age)}</span></div>`).join("")
+      + `<span class="fa">${esc(r.age)}</span>${flBoxJobs(own[r.name])}</div>`).join("")
     : `<div class="note">${NX.boxesAt ? "No boxes yet." : "Reading the fleet…"}</div>`;
+  const listed = new Set(rows.map(r => r.name));
+  const strays = Object.keys(own).filter(b => !listed.has(b)).sort().map(b => `<div class="frow fstray" data-row="${esc(b)}">`
+    + `<div class="fcell"><span class="fn">${esc(b)}</span><span class="fw">not one of this machine's boxes</span></div>`
+    + `${flBoxJobs(own[b])}</div>`).join("");
   const measuring = NX.boxes.length && FL.loads === null ? `<div class="note fmeasure">Measuring each box…</div>` : "";
 
-  // What the sandbox's pulse says (SKEIN-1613), over the boxes, since it is about all of them.
-  const ps = fleetSandbox(NX.jobs);
-  const pulse = ps
-    ? `<div class="fpulse${ps.tone ? ` ${ps.tone}` : ""}" role="status"><b>${esc(ps.title)}</b>`
-      + `<span>${esc(ps.text)}</span>${ps.todo ? `<span class="dim">${esc(ps.todo)}</span>` : ""}</div>`
-    : "";
+  // What finished in the last hour, folded until opened.
+  const done = fleetFinished(NX.jobs);
+  const finished = `<div class="ffin"><button type="button" class="ffold" data-finished aria-expanded="${FL.finishedOpen}">`
+    + `<span class="chev">${FL.finishedOpen ? "▾" : "▸"}</span><span class="lab">Finished in the last hour</span><span class="dim fcount">${done.length}</span></button>`
+    + (FL.finishedOpen ? `<div class="ffinlist">${done.length ? done.map(flFinishedLine).join("") : `<div class="note">Nothing finished in the last hour.</div>`}</div>` : "")
+    + `</div>`;
 
-  const j = fleetJobs(NX.jobs);
-  const sub = (t, n) => `<div class="fsub"><span class="lab">${t}</span><span class="dim fcount">${n}</span></div>`;
-  const none = t => `<div class="note">${t}</div>`;
-  const jobs = `<div class="fjhead"><span class="fjtitle">Heavy jobs</span><span class="dim">${esc(j.head)}</span></div>`
-    + (j.stale && !(ps && ps.tone) ? `<div class="note fstale">The queue is not running: skein has not looked at it for a while, so this may be out of date.</div>` : "")
-    + sub("Running", j.running.length)
-    + (j.running.length ? j.running.map(l => flJobLine(l, flStop(l, "Stop"))).join("") : none("Nothing running."))
-    + sub("Waiting", j.waiting.length)
-    + (j.waiting.length ? j.waiting.map(l => flJobLine(l, flFront(l) + flStop(l, "Cancel"))).join("") : none("Nothing waiting."))
-    + sub("Finished", "last hour")
-    + (j.finished.length ? j.finished.map(l => flJobLine({ ...l, line: "" }, `<span class="dim fago">${esc(l.ago)}</span>`, l)).join("") : none("Nothing finished in the last hour."))
-    + `<div class="note">A box runs heavy work with <code>skein-job run -- &lt;command&gt;</code>. A job never uses more than its grant; spare cores are lent while nobody waits.</div>`
-    + flReconcilers();
-
-  list.innerHTML = `<div class="fpage"><div class="fmain">${pulse}<div class="fscroll">${head}${boxes}</div>${measuring}</div>`
-    + `<aside class="fjobs" aria-label="Heavy jobs">${jobs}</aside></div>`;
+  list.innerHTML = `<div class="fpage">${pulse}${heavy}<div class="fscroll">${head}${boxes}${strays}</div>${measuring}${finished}${flReconcilers()}</div>`;
+  flFitLabels();
 }
 
 async function loadFleet() {
@@ -2331,6 +2461,7 @@ async function loadFleet() {
 setInterval(() => { if (NX.place === "fleet" && !document.hidden) loadFleet(); }, 5000);
 
 document.getElementById("fleetlist").addEventListener("click", async e => {
+  if (e.target.closest("[data-finished]")) { FL.finishedOpen = !FL.finishedOpen; renderFleet(); return; }
   const b = e.target.closest("[data-box]:not([data-stop]):not([data-front])");
   if (b) { openBox(b.dataset.box); return; }
   const front = e.target.closest("button[data-front]");
@@ -3895,16 +4026,24 @@ document.addEventListener("keydown", e => {
   e.preventDefault(); e.stopPropagation();
   openTxSearch(NX.box);
 }, true);
-// ---------- a box's Rules: the standing rules it keeps (SKEIN-1593) ----------
+// ---------- a box's Rules: the standing rules it keeps, and the owner's hand on them (SKEIN-1995) ----------
 //
-// The box's own file, `~/.local/state/skein/standing-rules.md`, which `/skein-rule` and the
-// `remember_rule` tool add to and the keeper re-reads into every compaction
-// (src/plugin/hooks/keeper.ts). The server reads it inside the box (`/api/boxes/<name>/rules`,
-// src/box_rules.rs), since the HOME in that path is the box's private one. Read-only until phase 4
-// gives rules their own place.
+// `GET /api/boxes/<name>/rules` answers every rule with who set it, when, and what became of it,
+// and the box's asks (`box_rules::BoxRules`, src/box_rules.rs): the owner's record kept on the
+// host, and the box's own read inside it. The owner adds, edits, retracts and merges rules, and
+// answers the asks, with `POST` on the same path (`box_rules::Change`), which answers with the
+// rules after the change. The box's keeper reads both records at each session start and
+// compaction (src/plugin/hooks/keeper.ts), so a change reaches the agent then.
+//
+// skein does not tidy the rules itself; the keeper reminds the agent now and then that it may.
+// The pure parts are cockpit/src/rules.mjs.
 const rulesPane = document.getElementById("bp-rules");
 const rulesRead = new Map();   // box -> the last answer, for the tab's count
 const rulesShown = name => NX.place === "box" && NX.box === name && paneOf(name) === "rules";
+// What the tab is doing for the box on screen: `mode` is "", "add", "edit" (of `id`), "retract"
+// (of `id`) or "merge" (of `picked`); `draft` the text being written.
+const rulesFresh = box => ({ box, mode: "", id: "", picked: new Set(), draft: "", scope: "box", said: null, busy: false, past: false, q: "" });
+let RL = rulesFresh("");
 
 async function loadRules(name) {
   try {
@@ -3918,16 +4057,221 @@ async function loadRules(name) {
   }
 }
 async function showRules(name) {
+  if (RL.box !== name) RL = rulesFresh(name);
   if (!rulesRead.has(name)) rulesPane.innerHTML = `<div class="note">asking the box…</div>`;
   const failed = await loadRules(name);
   if (!rulesShown(name)) return;
   if (failed) { rulesPane.innerHTML = `<div class="note" id="rulesnote">could not read this box's rules: ${esc(failed)}</div>`; return; }
-  const r = rulesRead.get(name);
-  const list = r.rules.map((t, i) => `<li class="rule"><span class="rn mono">${i + 1}</span><span class="rt">${esc(t)}</span></li>`).join("");
-  rulesPane.innerHTML = `<div class="rhd"><h2>Standing rules</h2><span class="dim">kept across every compaction</span></div>`
-    + (list ? `<ol class="rules" id="ruleslist">${list}</ol>` : "")
-    + (r.note ? `<div class="note" id="rulesnote">${esc(r.note)}</div>` : "")
-    + `<div class="rfoot2 dim">Read from <span class="mono">${esc(r.path)}</span> in the box. Changing them from here comes later; for now the box records one when asked to remember it.</div>`;
+  renderRules();
+}
+
+// One change, as the owner. The answer is the rules after it; a refusal keeps what was typed.
+async function sendRuleChange(body) {
+  const name = RL.box;
+  if (!body || RL.busy) return;
+  RL.busy = true; RL.said = { text: "saving…", tone: "" };
+  renderRules();
+  let after = null, err = "";
+  try {
+    const r = await fetch(`/api/boxes/${encodeURIComponent(name)}/rules`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    });
+    if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim().split("\n")[0].slice(0, 300));
+    after = await r.json();
+  } catch (e) { err = e.message; }
+  if (RL.box !== name) return;
+  RL.busy = false;
+  if (after) {
+    rulesRead.set(name, after);
+    RL.mode = ""; RL.id = ""; RL.picked = new Set(); RL.draft = ""; RL.scope = "box";
+    RL.said = { text: rulesDoneSays(body.action), tone: "ok" };
+    if (NX.place === "box" && NX.box === name) renderBoxTabs();
+  } else {
+    RL.said = { text: `Not changed: ${err}`, tone: "bad" };
+  }
+  if (!rulesShown(name)) return;
+  renderRules();
+  // A refused change leaves its form open with what was typed, and the caret back in it.
+  if (!after) document.getElementById("ruledraft")?.focus();
+}
+
+function rulesStart(mode, id = "") {
+  const lists = rulesLists(rulesRead.get(RL.box));
+  RL.mode = mode; RL.id = id; RL.said = null; RL.scope = "box";
+  RL.picked = new Set();
+  RL.draft = mode === "edit" ? ((lists.active.find(r => r.id === id) || {}).text || "") : "";
+  renderRules();
+  const focus = mode === "retract" ? "rulekeep" : mode === "merge" ? "" : "ruledraft";
+  if (focus) document.getElementById(focus)?.focus();
+}
+function rulesStop() { RL.mode = ""; RL.id = ""; RL.picked = new Set(); RL.draft = ""; renderRules(); }
+
+// The submit of the form open now, or null when what is typed would be refused.
+function rulesSubmit() {
+  const { active } = rulesLists(rulesRead.get(RL.box));
+  const c = rulesClean(RL.draft);
+  if (RL.mode === "add") return c.problem ? null : rulesChange("add", { text: c.text, scope: RL.scope });
+  if (RL.mode === "edit") return c.problem ? null : rulesChange("edit", { id: RL.id, text: c.text });
+  if (RL.mode === "merge") {
+    if (rulesMergeProblem(RL.picked, active) || c.problem) return null;
+    return rulesChange("merge", { ids: active.filter(r => RL.picked.has(r.id)).map(r => r.id), text: c.text });
+  }
+  return null;
+}
+// What stops the form from being sent, said under it; "" when it can be.
+function rulesProblem() {
+  const { active } = rulesLists(rulesRead.get(RL.box));
+  if (RL.mode === "merge") {
+    const m = rulesMergeProblem(RL.picked, active);
+    if (m) return m;
+  }
+  return RL.draft.trim() ? rulesClean(RL.draft).problem : "";
+}
+// The form's text is kept as it is typed and the pane is not redrawn under the caret: only the
+// submit button and the problem line under it are.
+function rulesFormState() {
+  const go = document.getElementById("rulego");
+  if (go) go.disabled = RL.busy || !rulesSubmit();
+  const p = document.getElementById("ruleproblem");
+  if (p) p.textContent = rulesProblem();
+}
+
+function rulesFormHtml(label) {
+  const box = boxNamed(RL.box);
+  const repo = RL.mode === "add" && box && box.repo ? box.repo : "";
+  return `<div class="rlform" id="ruleform">`
+    + `<textarea id="ruledraft" class="rldraft" rows="${RL.mode === "merge" ? 4 : 2}" aria-label="${esc(label)}" placeholder="One rule, in one line"${RL.busy ? " disabled" : ""}>${esc(RL.draft)}</textarea>`
+    + (repo ? `<label class="rlscope"><input type="checkbox" id="rulerepo"${RL.scope === "repo" ? " checked" : ""}> For every box of <span class="mono">${esc(repo)}</span></label>` : "")
+    + `<div class="rlproblem" id="ruleproblem">${esc(rulesProblem())}</div>`
+    + `<div class="rlbtns"><button type="button" class="btn primary" id="rulego"${RL.busy || !rulesSubmit() ? " disabled" : ""}>${esc(label)}</button>`
+    + `<button type="button" class="btn quiet" id="rulecancel">Cancel</button></div></div>`;
+}
+
+function rulesRowHtml(r, n) {
+  const pick = RL.mode === "merge";
+  const when = r.setAt ? `<span class="dim" title="${esc(localStamp(r.setAt))}">${esc(ago((Date.now() - Date.parse(r.setAt)) / 1000))}</span>` : "";
+  let html = `<li class="rule rlrow${RL.mode && RL.id === r.id ? " on" : ""}" data-rule="${esc(r.id)}">`
+    + (pick ? `<input type="checkbox" class="rlpick" data-pick="${esc(r.id)}" aria-label="Merge this rule"${RL.picked.has(r.id) ? " checked" : ""}>` : `<span class="rn mono">${n}</span>`)
+    + `<div class="rt">`;
+  if (RL.mode === "edit" && RL.id === r.id) {
+    html += rulesFormHtml("Save");
+  } else {
+    html += `<div class="rltext">${esc(r.text)}</div>`;
+  }
+  html += `<div class="rlmeta"><span class="rlwho ${r.who.key}" title="${esc(r.who.title)}">${esc(r.who.label)}</span>${when}<span class="mono dim">${esc(r.id)}</span></div>`;
+  if (RL.mode === "retract" && RL.id === r.id) {
+    html += `<div class="rldel" role="alertdialog" aria-label="Retract this rule">`
+      + rulesRetractSays(r).map(l => `<div>${esc(l)}</div>`).join("")
+      + `<div class="rlbtns"><button type="button" class="btn" id="rulekeep">Keep it</button>`
+      + `<button type="button" class="btn danger" id="rulegone"${RL.busy ? " disabled" : ""}>${RL.busy ? "Retracting…" : "Retract"}</button></div></div>`;
+  }
+  html += `</div>`;
+  if (!RL.mode) {
+    html += `<span class="rlacts"><button type="button" class="btn quiet" data-edit="${esc(r.id)}">Edit</button>`
+      + `<button type="button" class="btn quiet" data-retract="${esc(r.id)}">Retract…</button></span>`;
+  }
+  return html + `</li>`;
+}
+
+function rulesAsksHtml(asks) {
+  if (!asks.length) return "";
+  return `<div class="rlasks" id="ruleasks"><div class="lab">The box asks (${asks.length})</div>`
+    + asks.map(a => {
+      const rule = inboxRule(a.item);
+      const notes = inboxRuleNotes(rule);
+      return `<div class="rlask" data-ask="${esc(a.id)}">${ruleAskHtml(rule)}`
+        + (a.reason ? `<div class="idwhy"><span class="lab">Its reason, in its own words</span><span>${esc(a.reason)}</span></div>` : "")
+        + `<div class="idopts"><button type="button" class="opt" data-accept="${esc(a.id)}"${RL.busy ? " disabled" : ""}><span class="ot">Accept</span><span class="on">${esc(notes.accept)}</span></button>`
+        + `<button type="button" class="opt" data-decline="${esc(a.id)}"${RL.busy ? " disabled" : ""}><span class="ot">Decline</span><span class="on">${esc(notes.decline)}</span></button></div></div>`;
+    }).join("") + `</div>`;
+}
+
+function rulesPastHtml(past) {
+  if (!past.length) return "";
+  let html = `<div class="rlpast"><button type="button" class="btn quiet" id="rulepast" aria-expanded="${RL.past}">${RL.past ? "Hide" : "Show"} history (${past.length})</button>`;
+  if (RL.past) {
+    html += `<ol class="rules rlgone" id="rulespast">` + past.map(r => `<li class="rule"><div class="rt"><div class="rltext">${esc(r.text)}</div>`
+      + `<div class="rlmeta"><span>${esc(r.how)}</span>${r.goneAt ? `<span class="dim">${esc(localStamp(r.goneAt))}</span>` : ""}`
+      + `<span class="rlwho ${r.who.key}" title="${esc(r.who.title)}">${esc(r.who.label)}</span></div></div></li>`).join("") + `</ol>`;
+  }
+  return html + `</div>`;
+}
+
+function renderRules() {
+  const r = rulesRead.get(RL.box);
+  if (!r || !rulesShown(RL.box)) return;
+  const { active, past, asks } = rulesLists(r);
+  const shown = rulesMatch(active, RL.q);
+  const focused = rulesPane.contains(document.activeElement) ? document.activeElement.id : "";
+  let html = `<div class="rhd"><h2>Standing rules</h2><span class="dim">${active.length} active · kept across every compaction</span><span class="pgrow"></span>`;
+  if (!RL.mode) {
+    html += `<button type="button" class="btn" id="ruleadd">Add a rule</button>`
+      + (active.length >= 2 ? `<button type="button" class="btn" id="rulemerge">Merge…</button>` : "");
+  }
+  html += `</div><div class="rlsaid${RL.said && RL.said.tone ? ` ${RL.said.tone}` : ""}" id="rulessaid" role="status">${RL.said ? esc(RL.said.text) : ""}</div>`;
+  if (RL.mode === "add") html += `<div class="rlbox">${rulesFormHtml("Add")}</div>`;
+  if (RL.mode === "merge") {
+    html += `<div class="rlbox"><div class="dim">Pick the rules to merge, then write the one rule that replaces them.</div>${rulesFormHtml(`Merge ${RL.picked.size} rules`)}</div>`;
+  }
+  html += rulesAsksHtml(asks);
+  if (active.length >= RULES_FILTER_AT) {
+    html += `<div class="rlfilter"><input type="search" id="rulefilter" placeholder="Filter the rules" aria-label="Filter the rules" value="${esc(RL.q)}">`
+      + (RL.q ? `<span class="dim">${shown.length} of ${active.length}</span>` : "") + `</div>`;
+  }
+  // Numbered by place in the whole list, so a filtered row keeps its number.
+  if (shown.length) html += `<ol class="rules" id="ruleslist">${shown.map(x => rulesRowHtml(x, active.indexOf(x) + 1)).join("")}</ol>`;
+  if (r.note) html += `<div class="note" id="rulesnote">${esc(r.note)}</div>`;
+  html += rulesPastHtml(past);
+  html += `<div class="rfoot2 dim">The box's own record is <span class="mono">${esc(r.path)}</span>. Its agent may tidy the rules it set with change_rule, and asks you about yours.</div>`;
+  rulesPane.innerHTML = html;
+  if (focused) {
+    const el = document.getElementById(focused);
+    if (el) { el.focus(); if (el.id === "rulefilter" || el.id === "ruledraft") { const n = el.value.length; el.setSelectionRange(n, n); } }
+  }
+}
+
+if (rulesPane) {
+  rulesPane.addEventListener("click", e => {
+    const t = e.target;
+    if (RL.busy) return;
+    const on = sel => t.closest(sel);
+    if (on("#ruleadd")) { rulesStart("add"); return; }
+    if (on("#rulemerge")) { rulesStart("merge"); return; }
+    if (on("#rulecancel") || on("#rulekeep")) { rulesStop(); return; }
+    if (on("#rulego")) { sendRuleChange(rulesSubmit()); return; }
+    if (on("#rulegone")) { sendRuleChange(rulesChange("retract", { id: RL.id })); return; }
+    if (on("#rulepast")) { RL.past = !RL.past; renderRules(); return; }
+    const b = on("[data-edit],[data-retract],[data-accept],[data-decline]");
+    if (!b) return;
+    const d = b.dataset;
+    if (d.edit) rulesStart("edit", d.edit);
+    else if (d.retract) rulesStart("retract", d.retract);
+    else if (d.accept) sendRuleChange(rulesChange("accept", { id: d.accept }));
+    else if (d.decline) sendRuleChange(rulesChange("decline", { id: d.decline }));
+  });
+  rulesPane.addEventListener("change", e => {
+    const t = e.target;
+    if (t.id === "rulerepo") { RL.scope = t.checked ? "repo" : "box"; rulesFormState(); return; }
+    if (t.dataset && t.dataset.pick) {
+      const { active } = rulesLists(rulesRead.get(RL.box));
+      const was = rulesMergeDraft(RL.picked, active);
+      if (t.checked) RL.picked.add(t.dataset.pick); else RL.picked.delete(t.dataset.pick);
+      // The merged text starts as the picked rules' texts, until the owner writes their own.
+      if (RL.draft === was) RL.draft = rulesMergeDraft(RL.picked, active);
+      renderRules();
+    }
+  });
+  rulesPane.addEventListener("input", e => {
+    if (e.target.id === "ruledraft") { RL.draft = e.target.value; rulesFormState(); return; }
+    if (e.target.id === "rulefilter") { RL.q = e.target.value; renderRules(); }
+  });
+  rulesPane.addEventListener("keydown", e => {
+    if (e.key === "Escape" && RL.mode && !RL.busy) { e.preventDefault(); e.stopPropagation(); rulesStop(); return; }
+    if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && e.target.id === "ruledraft") {
+      e.preventDefault();
+      sendRuleChange(rulesSubmit());
+    }
+  });
 }
 // ---------- a box's settings, beside its tabs (screen 12, SKEIN-1593) ----------
 //

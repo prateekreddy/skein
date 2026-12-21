@@ -1,0 +1,26 @@
+#!/bin/sh
+# dpkg's post-invoke hook (/etc/dpkg/dpkg.cfg.d/skein): after every dpkg run, writes to the
+# skein-root volume the packages this fleet installed beyond the image, those it asked for by
+# name and not those apt brought in as dependencies. It is the list skein-reapply.service installs
+# again when the image is updated (/usr/lib/skein/root-overlay in the initrd says when).
+#
+# Never fails dpkg: a list it could not write costs a re-apply, not an install.
+run=/run/skein-root
+# No kept layer (a tmpfs boot, or the image build itself): nothing to keep a list for.
+[ -f "$run/image" ] || exit 0
+# A re-apply is pending: this root does not have the list's packages yet, and writing the list from
+# it would forget them.
+[ ! -e "$run/reapply" ] || exit 0
+(
+  set -e
+  export LC_ALL=C
+  dir=$(mktemp -d)
+  trap 'rm -rf "$dir"' EXIT
+  dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' | awk '$1 ~ /^.i/ { print $2 }' | sort -u > "$dir/installed"
+  awk '/^Package:/ { p = $2 } /^Auto-Installed: 1/ { print p }' /var/lib/apt/extended_states 2>/dev/null |
+    sort -u > "$dir/auto"
+  comm -23 "$dir/installed" /usr/lib/skein/image-packages | comm -23 - "$dir/auto" > "$dir/packages"
+  cp "$dir/packages" "$run/packages.new"
+  mv "$run/packages.new" "$run/packages"
+) || echo "skein: could not record this fleet's packages in $run/packages" >&2
+exit 0

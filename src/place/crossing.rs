@@ -508,10 +508,11 @@ fn parse_session_cache_names(script: &str) -> Vec<String> {
 ///
 /// **`PATH` is read and not carried.** The block exports `PATH="$box_path"`, and `Place::wrap`
 /// already gives a crossing `box_path(home)` past the hop, the same string the launcher builds
-/// (`tests/isolation_bwrap/path.rs` measures the two agree). Taking the session's would put the
-/// box's own `~/.local/bin` in front of the `env` and `nsenter` a crossing resolves at fleet scope,
-/// which is ISO-1. So the parse accepts PATH only with exactly that value, and panics on any other:
-/// a session PATH computed some other way is one `Place::wrap` no longer reproduces.
+/// (`tests/fleet_launch/sessionpath.rs` measures the two agree in a started box). Taking the
+/// session's would put the box's own `~/.local/bin` in front of the `env` and `nsenter` a crossing
+/// resolves at fleet scope, which is ISO-1. So the parse accepts PATH only with exactly that value,
+/// and panics on any other: a session PATH computed some other way is one `Place::wrap` no longer
+/// reproduces.
 ///
 /// Refused outright, as [`session_cache_names`] refuses them: `HOME` and every name the `env`,
 /// `nsenter` or `bash` in front of the hop would read (`LD_*`, `BASH_ENV`, `ENV`, `IFS`,
@@ -831,12 +832,16 @@ mod tests {
                 "CARGO_HOME",
                 "CARGO_INSTALL_ROOT",
                 "CLAUDE_CODE_TMPDIR",
+                "CURL_CA_BUNDLE",
                 "DISABLE_AUTOUPDATER",
                 "DISABLE_UPDATES",
                 "FNM_DIR",
+                "GIT_SSL_CAINFO",
                 "GOBIN",
                 "GOPATH",
+                "HTTPS_PROXY",
                 "MISE_DATA_DIR",
+                "NODE_EXTRA_CA_CERTS",
                 "NO_PROXY",
                 "NPM_CONFIG_PREFIX",
                 "NVM_DIR",
@@ -847,17 +852,20 @@ mod tests {
                 "PLAYWRIGHT_SKIP_BROWSER_GC",
                 "PNPM_HOME",
                 "PYENV_ROOT",
+                "REQUESTS_CA_BUNDLE",
                 "RUSTUP_AUTO_INSTALL",
                 "RUSTUP_HOME",
                 "SKEIN_GIT_TOKENS",
                 "SKEIN_REPO_TOOLS",
                 "SKEIN_STATE",
+                "SSL_CERT_FILE",
                 "UV_CACHE_DIR",
                 "UV_LINK_MODE",
                 "UV_PYTHON_INSTALL_DIR",
                 "UV_TOOL_BIN_DIR",
                 "UV_TOOL_DIR",
                 "VOLTA_HOME",
+                "https_proxy",
                 "no_proxy",
                 "npm_config_cache",
                 "npm_config_store_dir",

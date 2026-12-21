@@ -210,7 +210,9 @@ depends_on = ["announce", "apiauth", "board", "ci", "config", "fence", "fleet", 
 # (SKEIN-1975).
 # `outbox` for one thing: `outbox::COPY_EVERY`, the period of the `outboxes` reconciler, which runs
 # `inbox::read_outboxes` on the registry now rather than on the inbox module's own loop (SKEIN-1523).
-depends_on = ["act", "announce", "apiauth", "asks", "assets", "board", "box_rules", "ci", "cockpit", "config", "diskask", "dockerd", "doorway", "fence", "files", "fleet", "gitgate", "health", "inbox", "jobs", "knock", "machine", "mailbox", "memories", "operation", "outbox", "permask", "place", "probes", "queue", "reconcile", "remotejob", "reply", "repos", "resource_signal", "runtime", "sandbox", "sbx", "signals", "state", "stream", "substrate", "tracking", "transcript", "update", "usage", "util", "volume", "warden_client"]
+# `ghbroker` because this is the process that runs the GitHub broker when the fleet asks for it, and
+# serves each box's egress log to the cockpit (SKEIN-2002).
+depends_on = ["act", "announce", "apiauth", "asks", "assets", "board", "box_rules", "ci", "cockpit", "config", "diskask", "dockerd", "doorway", "fence", "files", "fleet", "ghbroker", "gitgate", "health", "inbox", "jobs", "knock", "machine", "mailbox", "memories", "operation", "outbox", "permask", "place", "probes", "queue", "reconcile", "remotejob", "reply", "repos", "resource_signal", "runtime", "sandbox", "sbx", "signals", "state", "stream", "substrate", "tracking", "transcript", "update", "usage", "util", "volume", "warden_client"]
 
 [current.knock]
 # Nothing. The doorstep hands out places and takes them back; it knows nothing about sockets,
@@ -426,6 +428,9 @@ depends_on = [
   # `reports` for each box's own reports (SKEIN-1896): a start forgets the last session's turn
   # state there, and a destroyed box's directory goes with its other box-side state.
   "reports",
+  # `ghbroker` for one question at a box's start (SKEIN-2002): whether the fleet's GitHub broker
+  # answers, and the box's key for it, which `BoxSpec::gh_broker` hands the launcher.
+  "ghbroker",
 ]
 
 [current.state]
@@ -462,6 +467,10 @@ depends_on = [
   "boxfile",
   "config",
   "fleet",
+  # `ghbroker` because the token a box is given goes through the broker's book while it answers
+  # (SKEIN-2002): `refresh_tokens` places a placeholder in the box and the token under
+  # `private/ghbroker/`, and sweeps the broker's copies of tokens it withdrew.
+  "ghbroker",
   "github",
   "mailbox",
   "outbox",
@@ -842,7 +851,7 @@ depends_on = ["config", "fleet", "mailbox", "outbox", "place", "state", "transcr
 # Nothing, and that is the claim rather than an accident — but the claim this row makes is a
 # different one from `assets`, `knock` or `doorway` above, and it is worth saying which.
 #
-# **This whole unit is test code.** `src/lib.rs:81` is `mod testutil;` under the `#[cfg(test)]` on
+# **This whole unit is test code.** `src/lib.rs:82` is `mod testutil;` under the `#[cfg(test)]` on
 # the line above it, so
 # not one byte of `src/testutil.rs` is in a release build. The other empty rows say "this module
 # reaches nothing"; this one says "this module is not in the architecture", which is the same rule
@@ -860,7 +869,7 @@ depends_on = ["config", "fleet", "mailbox", "outbox", "place", "state", "transcr
 # `#[cfg(test)] mod tests` block.
 #
 # Empty rather than deleted, so the argument stays where the module is and the failure stays loud:
-# take the `#[cfg(test)]` off `src/lib.rs:81`'s declaration and `place` and `registry` come back,
+# take the `#[cfg(test)]` off `src/lib.rs:82`'s declaration and `place` and `registry` come back,
 # with nothing here allowing them.
 depends_on = []
 
@@ -1054,3 +1063,13 @@ depends_on = ["apiauth", "config", "diskask", "state", "util"]
 # `state` for one name: `state::access::tokens_dir`, the directory a box's tokens are under, which
 # `write_for_box` refuses any other path than (SKEIN-1975). `state` depends on `util` alone.
 depends_on = ["state"]
+
+[current.ghbroker]
+# The GitHub broker (SKEIN-2002). `secret` because what it keeps is credentials: each token behind a
+# placeholder, each box's proxy key and the CA's key, all written by the one credential writer and
+# carried as `Secret`. `state` for the two paths it reads, its own `private/ghbroker/`
+# (`state::home::ghbroker`) and a box's token directory (`state::boxes::git_tokens`), where the
+# placeholder that says a token is still granted lives. `util` for a box's checked `Name` and the
+# atomic write of its listen file. Nothing of gitgate: which files a box gets is decided there, and
+# the broker only reads what was placed.
+depends_on = ["secret", "state", "util"]

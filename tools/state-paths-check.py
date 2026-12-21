@@ -87,8 +87,15 @@ HOME_USERS = {
                           "the hostfloor branch, which owns this file now"),
     "src/fleet/client.rs": (1, "reads the API token through `apiauth::token_path_in`, as above"),
     "src/bin/skein-server/fenced.rs": (3, "the fence's standing, which reads the whole home"),
-    "src/bin/skein-server/main.rs": (2, "the fence check before serving, and the machine port, "
-                                        "which is given the home"),
+    "src/bin/skein-server/main.rs": (3, "the fence check before serving, and the machine port "
+                                        "and the GitHub broker, which are given the home"),
+    "src/bin/skein-server/ghbroker.rs": (1, "a box's egress log is the GitHub broker's, which is "
+                                            "given the home"),
+    "src/gitgate/mint.rs": (1, "the GitHub broker's half of a box's tokens reads the box's token "
+                               "directory and the broker's own `private/ghbroker/`, so it is given "
+                               "the home"),
+    "src/fleet/spec.rs": (1, "the GitHub broker a box goes through: its listen file and the box's "
+                             "key, which the broker is given the home for"),
     "src/bin/skein-server/pairing.rs": (8, "pairing is given the home; its paths are "
                                            "`state::home::machine`"),
     "src/bin/skein-server/reconcilers.rs": (1, "the paired-machine look is a reconciler given the "

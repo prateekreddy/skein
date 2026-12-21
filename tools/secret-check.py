@@ -183,6 +183,9 @@ EXPOSED = {
     "src/fleet/client.rs::request": "the fleet's API token as the `Authorization` header of a CLI "
     "verb's request to its own server over loopback (SKEIN-1519): the header is the credential's "
     "delivery channel, written to the socket and kept nowhere",
+    "src/ghbroker/proxy.rs::swap": "the GitHub broker's whole job (SKEIN-2002): the token a box's "
+    "placeholder stands for becomes the `Authorization` header of that one request to GitHub, "
+    "marked sensitive, inside TLS, and is kept nowhere; the box never sees it",
 }
 
 # `path::fn` -> why a credential-shaped header here carries no credential.
@@ -210,6 +213,13 @@ PLACEMENT = {
     "`$HOME`, named so the warden can adopt what an older install left there",
     ("src/state/home.rs", "secret"): WARDEN_HOME + " — `state::home::warden_secret`, the one "
     "place the path is spelled; skein only READS it",
+    ("src/ghbroker/book.rs", "tokens"): "the GitHub broker's copy of each token a box holds a "
+    "placeholder for: `tokens/` under `ghbroker::book::dir`, which is `private/ghbroker/` "
+    "(`state::home::ghbroker`), so it IS under `private/`; written through `secret::write`, which "
+    "refuses anywhere else",
+    ("src/ghbroker/ca.rs", "ca.pem"): "the broker CA's certificate, which is public and copied "
+    "into every box to trust; the CA's key beside it is `ca.key`, written through "
+    "`secret::write_bytes` under `private/ghbroker/`",
     ("src/state/access.rs", "git-tokens"): "kept by Rule 1 on purpose: `<box state>/git-tokens/` "
     "holds the only secrets a box receives, bound read-only into that box alone. Its `why/` holds "
     "no token bytes, only a sentence saying why a granted repository has no token",

@@ -10,8 +10,9 @@ use super::*;
 /// Every runner here passes its environment through, and a skein box exports a dozen `SKEIN_*`
 /// variables of its own (`env | grep ^SKEIN_` in one). Each of them is a value the launcher reads,
 /// so a runner that inherits them tests the launcher with the outer box's answer standing in for
-/// the fixture's: `$SKEIN_REPO_TOOLS` reached `a_link_where_the_area_should_be_is_refused`
-/// (SKEIN-1464), `$SKEIN_JOB_ID` from a `skein-job run` reached the job-queue probe (SKEIN-1463),
+/// the fixture's: `$SKEIN_REPO_TOOLS` reached the test of a link where a repo's tools area should
+/// be, when it ran here (SKEIN-1464), `$SKEIN_JOB_ID` from a `skein-job run` reached the job-queue
+/// probe (SKEIN-1463),
 /// `$SKEIN_BOX_PEERS` reaches the peer test's "host that never sets it". Cleared here as a class,
 /// once, rather than one name at a time as each is found.
 ///

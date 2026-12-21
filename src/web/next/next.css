@@ -207,13 +207,47 @@
     .idhead .idclose { display:inline-flex; }
     .idside { max-width:none; border-left:0; border-top:1px solid var(--line); }
   }
-  /* ---------- Fleet: every box's use beside the heavy jobs (SKEIN-1594) ---------- */
+  /* ---------- Fleet: the heavy jobs over every box's use (SKEIN-1594, SKEIN-1996) ---------- */
   .pgrow { flex:1 1 0; }
   .seg { display:inline-flex; border:1px solid var(--border-2); border-radius:var(--radius-sm); overflow:hidden; }
   .seg button { border:0; background:transparent; color:var(--text-2); font-size:12px; padding:4px 10px; cursor:pointer; }
   .seg button[aria-pressed="true"] { background:var(--elevated); color:var(--text); }
-  .fpage { display:flex; flex-wrap:wrap; min-height:100%; }
-  .fmain { flex:999 1 560px; min-width:0; display:flex; flex-direction:column; }
+  .fpage { display:flex; flex-direction:column; min-height:100%; min-width:0; }
+  .fheavy { display:flex; flex-direction:column; gap:8px; padding:12px 16px 14px; border-bottom:1px solid var(--line); min-width:0; }
+  .fhtitle { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 10px; }
+  .fhtitle .dim { font-size:12px; }
+  .fscale { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 10px; font-size:12px; }
+  .fscale b { font-family:var(--mono); font-weight:600; color:var(--text); }
+  /* A box's colour is its hue (fleetBoxHue), at one lightness, so every box reads on the dark page. */
+  .fbar { display:flex; height:26px; border:1px solid var(--border-2); border-radius:var(--radius-sm); overflow:hidden; background:var(--inset); }
+  .fseg { min-width:3px; display:flex; align-items:center; overflow:hidden; box-sizing:border-box;
+          background:hsl(var(--hue,210) 42% 34%); border-right:1px solid var(--bg); }
+  .fseg:last-child { border-right:0; }
+  .fseg.idle { background:repeating-linear-gradient(135deg, hsl(var(--hue,210) 42% 34%) 0 5px, hsl(var(--hue,210) 30% 20%) 5px 10px); }
+  .fseg.spare { background:repeating-linear-gradient(90deg, hsl(var(--hue,210) 42% 34% / .55) 0 2px, transparent 2px 6px); }
+  .fseg.free { background:transparent; }
+  .fsegl { padding:0 7px; font-family:var(--mono); font-size:11px; color:#fff; white-space:nowrap; overflow:hidden; }
+  .fsegl.tight { visibility:hidden; }
+  .fkeys { display:flex; flex-wrap:wrap; gap:4px 14px; font-size:11px; color:var(--dim); }
+  .fkey { display:inline-flex; align-items:center; gap:6px; }
+  .fsw { display:inline-block; flex:none; width:10px; height:10px; min-width:0; border-radius:2px; border:1px solid var(--border-2); }
+  .fhue { background:hsl(var(--hue,210) 42% 40%); border-color:transparent; }
+  .fheavy .fsub { padding:4px 0 0; }
+  .fqueue { list-style:none; margin:0; padding:0; display:flex; flex-direction:column; }
+  .fq { display:flex; flex-wrap:wrap; align-items:center; gap:4px 10px; padding:6px 0; border-top:1px solid var(--line); }
+  .fqn { flex:none; min-width:2ch; font-family:var(--mono); font-size:12px; color:var(--waiting); }
+  .fqt { flex:1 1 260px; min-width:0; display:flex; flex-direction:column; gap:1px; }
+  .fqh { display:flex; align-items:center; gap:7px; font-size:12px; color:var(--text); overflow-wrap:anywhere; }
+  .fqw { font-size:12px; color:var(--text-2); padding-left:17px; overflow-wrap:anywhere; }
+  .fqb { display:flex; gap:6px; margin-left:auto; }
+  .fbjobs { grid-column:1 / -1; display:flex; flex-direction:column; gap:3px; padding:0 0 2px 16px; }
+  .fbj { display:flex; align-items:center; gap:8px; font-size:12px; color:var(--text-2); min-width:0; }
+  .fbj .fbjt { flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .fbj.waiting .fbjt { color:var(--waiting); }
+  .fbj .fbtn { padding:1px 8px; font-size:11px; }
+  .ffin { border-top:1px solid var(--line); }
+  .ffold { display:flex; align-items:center; gap:8px; width:100%; border:0; background:none; color:var(--text-2); padding:10px 16px; cursor:pointer; text-align:left; }
+  .ffold:hover { background:var(--elevated); }
   .fscroll { overflow-x:auto; }
   .fpulse { display:flex; flex-direction:column; gap:3px; margin:12px 16px 4px; padding:10px 12px; font-size:12px; color:var(--text-2);
             border:1px solid var(--border-2); border-left:3px solid var(--idle); border-radius:var(--radius-sm); }
@@ -239,9 +273,7 @@
   .fuse .gbar { display:block; height:4px; border-radius:2px; background:var(--border-2); overflow:hidden; }
   .fuse .gfill { height:100%; background:var(--working); }
   .fuse .gfill.hot { background:var(--waiting); }
-  .fjobs { flex:1 1 380px; max-width:440px; min-width:0; box-sizing:border-box; border-left:1px solid var(--line);
-           display:flex; flex-direction:column; }
-  .fjhead { display:flex; align-items:center; gap:10px; min-height:40px; padding:0 16px; border-bottom:1px solid var(--line); }
+  .fjhead { display:flex; align-items:center; gap:10px; min-height:40px; padding:0 16px; border-top:1px solid var(--line); border-bottom:1px solid var(--line); }
   .fjtitle { font-weight:650; }
   .fmachine { display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding:8px 16px; font-size:12px; color:var(--text-2); border-bottom:1px solid var(--line); }
   .fmachine:empty { display:none; }
@@ -268,7 +300,14 @@
           font-size:12px; padding:3px 10px; cursor:pointer; }
   .fbtn:hover { color:var(--text); background:var(--elevated); }
   .fbtn[disabled] { cursor:default; opacity:.6; }
-  @media (max-width: 900px) { .fjobs { max-width:none; border-left:0; border-top:1px solid var(--line); } }
+  /* Narrow: the queue's buttons go under its words, and a box's jobs wrap rather than cut off. */
+  @media (max-width: 800px) {
+    .fq { align-items:flex-start; }
+    .fqt { flex-basis:calc(100% - 2ch - 10px); }
+    .fqb { margin-left:calc(2ch + 10px); }
+    .fbj { flex-wrap:wrap; }
+    .fbj .fbjt { white-space:normal; flex-basis:100%; padding-left:18px; }
+  }
 
   /* ---------- a box: one header line, its tabs, the open tab beside its settings (screens 2, 12) ---------- */
   .bhead .bname { font-family:var(--mono); font-size:14px; font-weight:600; }
