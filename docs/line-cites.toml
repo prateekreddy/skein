@@ -1005,55 +1005,55 @@ cited_by = ["docs/decisions/warden-audits-and-observes.md", "docs/recovery-surve
 line = "\"skein is running inside the fleet sandbox, so it cannot {what} it from here: the sandbox \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/create.rs:297"]
+["src/fleet/create.rs:299"]
 line = "\"Destroying it is not a restart: every box's checkout lives inside that sandbox and \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/create.rs:313"]
+["src/fleet/create.rs:315"]
 line = "\"skein could not count the boxes in it ({why}) — and could not ask is not the same as \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/create.rs:324"]
+["src/fleet/create.rs:326"]
 line = "\"skein: could not write the fleet kit ({e}) — the create line below still names it, and \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/create.rs:359"]
+["src/fleet/create.rs:361"]
 line = "vec![(\"DOCKER_SANDBOXES_ROOT_SIZE\".to_string(), disk)]"
 cited_by = ["docs/prose-symbols.toml"]
 
-["src/fleet/create.rs:401"]
+["src/fleet/create.rs:403"]
 line = "for path in [repo.store.clone()] {"
 cited_by = ["docs/decisions/a-box-is-covered-not-enumerated.md"]
 
-["src/fleet/create.rs:684"]
+["src/fleet/create.rs:686"]
 line = "pub fn fleet_exists(sandbox: &str) -> bool {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/create.rs:706"]
+["src/fleet/create.rs:708"]
 line = "return Err(\"invalid fleet sandbox name\".into());"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/create.rs:730"]
+["src/fleet/create.rs:732"]
 line = "if !fleet_exists(sandbox) {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/create.rs:732"]
+["src/fleet/create.rs:734"]
 line = "\"{sandbox} is not the fleet sandbox this skein is running inside, and from in here \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/create.rs:754"]
+["src/fleet/create.rs:756"]
 line = "eprintln!(\"{}\", door_not_open(sandbox, &e));"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/create.rs:767"]
+["src/fleet/create.rs:769"]
 line = "eprintln!(\"{}\", docker_not_pointed(sandbox, &e));"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/create.rs:824"]
+["src/fleet/create.rs:826"]
 line = "use crate::fleet::testkit::*;"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/create.rs:1044"]
+["src/fleet/create.rs:1046"]
 line = "assert!(!under(\"/Users/y/dev/skein-shared/.claude\", &workspace));"
 cited_by = ["docs/residue.toml"]
 

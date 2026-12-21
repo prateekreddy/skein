@@ -196,11 +196,13 @@ fn incus_lifecycle_refusal(what: &str, replacing: bool, container: &str) -> Stri
     );
     if replacing {
         let destroy = format!("incus delete --force {container}");
+        // The census is of skein's fleet name, which its placement records carry; the lines name
+        // the container Incus knows.
         why.push_str(&format!(
             "\n\nTo rebuild it from nothing instead: {}\n\nOn the host, destroy it first: \
              `{destroy}`. Then create it again with the steps in README.md, under \"Linux without \
              virtualisation: an Incus container\".",
-            destroy_costs(container, "incus delete --force")
+            destroy_costs(&crate::place::fleet_sandbox(), "incus delete --force")
         ));
         let declined = crate::warden_client::Act::Destroy {
             sandbox: container.to_string(),
@@ -1590,8 +1592,9 @@ mod tests {
     ///
     /// What would make this fail: the LXC facts not read, so an Incus fleet is handed `sbx` lines
     /// for a host that has no sbx; the size not carried in Incus's spelling (`26g` is not a size
-    /// `incus config set` takes); the destroy priced in `sbx rm -f`; or the Incus lines leaking
-    /// into an sbx fleet's refusal.
+    /// `incus config set` takes); the container named by skein's fleet name rather than the host
+    /// name Incus gives it; the destroy priced in `sbx rm -f`; or the Incus lines leaking into an
+    /// sbx fleet's refusal.
     #[test]
     fn an_incus_fleets_lifecycle_lines_are_incus_commands() {
         let _g = env_lock();
@@ -1611,14 +1614,22 @@ mod tests {
         )
         .unwrap();
         placed("web-main");
+        // The container as Incus names it, which is its host name — not skein's fleet name.
+        let host = std::fs::read_to_string("/proc/sys/kernel/hostname")
+            .map(|h| h.trim().to_string())
+            .ok()
+            .filter(|h| !h.is_empty())
+            .unwrap_or_else(|| "<container>".into());
 
         let incus = fleet_lifecycle_refusal("rebuild", true);
         assert!(
-            incus.contains("`incus config set skein-fleet limits.cpu=7 limits.memory=26GiB`"),
+            incus.contains(&format!(
+                "`incus config set {host} limits.cpu=7 limits.memory=26GiB`"
+            )),
             "an Incus fleet is not given the resize it can take in place: {incus}"
         );
         assert!(
-            incus.contains("`incus delete --force skein-fleet`")
+            incus.contains(&format!("`incus delete --force {host}`"))
                 && incus.contains("Linux without virtualisation: an Incus container"),
             "an Incus fleet's rebuild is not the destroy and the README's steps: {incus}"
         );
@@ -1631,31 +1642,7 @@ mod tests {
             "an Incus fleet is handed sbx lines: {incus}"
         );
 
-        // **And a fleet that recorded no name is named by its host name**, which Incus sets to the
-        // container's: nothing writes `fleet_sandbox` for a container made from the README, and a
-        // line with no name in it is not one anybody can run.
-        std::fs::write(
-            crate::state::home::config(&home),
-            r#"{"fleet_memory":"26g","fleet_cpus":"7"}"#,
-        )
-        .unwrap();
-        let host = std::fs::read_to_string("/proc/sys/kernel/hostname")
-            .map(|h| h.trim().to_string())
-            .ok()
-            .filter(|h| !h.is_empty())
-            .unwrap_or_else(|| "<container>".into());
-        let unnamed = fleet_lifecycle_refusal("rebuild", true);
-        assert!(
-            unnamed.contains(&format!("`incus config set {host} limits.cpu=7")),
-            "an Incus fleet with no recorded name is handed a line naming no container: {unnamed}"
-        );
-
         env.set("SKEIN_LXC_PROBE_ROOT", &*vm);
-        std::fs::write(
-            crate::state::home::config(&home),
-            r#"{"fleet_sandbox":"skein-fleet"}"#,
-        )
-        .unwrap();
         let sbx = fleet_lifecycle_refusal("rebuild", true);
         assert!(
             sbx.contains("sbx") && !sbx.contains("incus config") && !sbx.contains("incus delete"),

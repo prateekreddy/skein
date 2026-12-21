@@ -142,15 +142,11 @@ pub fn is_lxc_container(root: &std::path::Path) -> bool {
     said_by_systemd || root.join("dev/.lxc").is_dir()
 }
 
-/// The fleet container's name in an Incus fleet, for the lines run on the host: `fleet_sandbox`
-/// if this installation recorded one, else the container's host name, which Incus sets to the
-/// container's name; `<container>` if neither can be read. An Incus fleet is made by hand from the
-/// README, so nothing writes `fleet_sandbox` for it the way an sbx create does.
+/// The fleet container's name in an Incus fleet, for the lines run on the host: the container's
+/// host name, which Incus sets to the container's name, or `<container>` if it cannot be read.
+/// Not [`fleet_sandbox`]: that is skein's own name for the fleet, the one its placement records
+/// carry, and nothing makes it the container's — the README's container is made by hand.
 pub fn incus_container() -> String {
-    let named = fleet_sandbox();
-    if !named.is_empty() {
-        return named;
-    }
     match std::fs::read_to_string("/proc/sys/kernel/hostname") {
         Ok(host) if !host.trim().is_empty() => host.trim().to_string(),
         _ => "<container>".to_string(),
