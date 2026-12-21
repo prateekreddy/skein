@@ -370,6 +370,11 @@ pub fn shield(pid: u32, score: i32, proc: &str) -> bool {
 /// already held would fail on a sandbox with no sudo rather than work.
 fn start_detached(argv: &[String]) -> Result<(), String> {
     let root = effective_uid() == Some(0);
+    // Rootless (SKEIN-2016, SKEIN-2017): the daemon is a unit of this user's own manager, so the
+    // manager starts it, with no `sudo`, rather than a second copy beside the unit it would fight.
+    if !root && user_manager_runs_docker() {
+        return user_systemctl(&["start", "--no-block", USER_UNIT]);
+    }
     let (program, rest): (&str, Vec<&str>) = match root {
         true => (
             argv[0].as_str(),
@@ -390,6 +395,36 @@ fn start_detached(argv: &[String]) -> Result<(), String> {
         .spawn()
         .map(|_| ())
         .map_err(|e| e.to_string())
+}
+
+/// The user unit a rootless daemon runs as (the fleet image's `/etc/systemd/user/docker.service`).
+pub const USER_UNIT: &str = "docker.service";
+
+/// Whether this user's own systemd manager has [`USER_UNIT`]: the daemon is rootless, and the
+/// manager is what starts it. Asked of the manager rather than of a file, so a sandbox whose user
+/// has no manager at all, as an sbx one, says no.
+fn user_manager_runs_docker() -> bool {
+    user_systemctl(&["cat", USER_UNIT]).is_ok()
+}
+
+/// `systemctl --user <args>`, which returns at once (`cat`, `start --no-block`), with the runtime directory the manager's bus is in: a
+/// process started outside a login session, as skein-server is, may not have it set.
+fn user_systemctl(args: &[&str]) -> Result<(), String> {
+    let runtime = std::env::var("XDG_RUNTIME_DIR")
+        .ok()
+        .filter(|d| !d.is_empty())
+        .unwrap_or_else(|| format!("/run/user/{}", effective_uid().unwrap_or(u32::MAX)));
+    let out = std::process::Command::new("systemctl")
+        .arg("--user")
+        .args(args)
+        .env("XDG_RUNTIME_DIR", &runtime)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| e.to_string())?;
+    match out.status.success() {
+        true => Ok(()),
+        false => Err(String::from_utf8_lossy(&out.stderr).trim().to_string()),
+    }
 }
 
 /// This process's **effective** uid, read from `/proc/self/status` rather than through a C call.
@@ -419,9 +454,21 @@ fn effective_uid() -> Option<u32> {
 /// Everything here is a counter **since this boot**. Nothing is interpreted: a rate is
 /// `fleet::pressure`'s business, because only it knows when it last looked.
 pub fn counters(cgroup: &str, vmstat: &str) -> serde_json::Value {
+    counters_with(cgroup, vmstat, "skein/containers")
+}
+
+/// [`counters`], with the containers' cgroup where this fleet has it: `containers` is read for
+/// `skein/containers`, and the reading keeps that key. Under rootless Docker the containers are in
+/// agent's user manager's `skein.slice` (`fleet::containers_cgroup_rel`), not under `skein`.
+pub fn counters_with(cgroup: &str, vmstat: &str, containers: &str) -> serde_json::Value {
     let mut out = serde_json::Map::new();
     for name in WATCHED {
-        let base = format!("{cgroup}/{name}");
+        let rel = if name == "skein/containers" {
+            containers
+        } else {
+            name
+        };
+        let base = format!("{cgroup}/{rel}");
         let mut here = serde_json::Map::new();
         let Ok(events) = std::fs::read_to_string(format!("{base}/memory.events")) else {
             // A fleet without this cgroup is not a fleet with a problem to report.
@@ -480,11 +527,11 @@ pub fn counters(cgroup: &str, vmstat: &str) -> serde_json::Value {
 ///
 /// `cgroups` is the cgroup mount, handed in by the caller from `util::cgroup_root`, whose guard a
 /// test must pin (SKEIN-1840) — handed in rather than asked for, so this module keeps its empty
-/// depends-on row.
-pub fn reading(cgroups: &str) -> serde_json::Value {
+/// depends-on row. `containers` is the containers' cgroup below it, [`counters_with`]'s.
+pub fn reading(cgroups: &str, containers: &str) -> serde_json::Value {
     json!({
         "docker": snapshot(),
-        "pressure": counters(cgroups, "/proc/vmstat"),
+        "pressure": counters_with(cgroups, "/proc/vmstat", containers),
     })
 }
 

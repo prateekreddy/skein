@@ -1056,6 +1056,10 @@ pub fn docker_shim(box_name: &str, root: &str, fleet_root: &str, body: &str) -> 
             &[("skein_box", box_name)],
             &[("skein_docker", &format!("{root}/bin/docker.real"))],
             &[("skein_fleet", fleet_root)],
+            &[(
+                "skein_cgroup_parent",
+                &crate::fleet::container_cgroup_parent(box_name),
+            )],
         ],
         body,
     )

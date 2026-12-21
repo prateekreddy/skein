@@ -231,6 +231,7 @@ pub fn cover(of: &CoverOf) -> Vec<Wall> {
     walls.extend(repo_cache(of.store));
     if !of.privileged {
         walls.extend(run_covers(of.runtime_dir));
+        walls.extend(rootless_docker(of));
     }
     if of.visiting {
         walls.extend(visiting_docker());
@@ -675,6 +676,31 @@ fn run_covers(runtime_dir: &str) -> Vec<Wall> {
         vec![Check::Dir("/run/secrets".to_string())],
     ));
     walls
+}
+
+/// A rootless daemon's socket, bound back through the `/run` cover (SKEIN-2016).
+///
+/// In the fleet image Docker is rootless, and its socket is in agent's runtime directory, which
+/// [`run_covers`] hides behind a tmpfs; `/run/docker.sock` is a link to it there, so without this a
+/// box's `docker` would find nothing. The one socket, not the directory: everything else in it stays
+/// private per box. Only where it is a socket, so a sandbox with a rootful daemon at
+/// `/run/docker.sock` (sbx) binds nothing, and never for a visiting box, which reaches no Docker.
+///
+/// What a box reaches through it is a daemon that is agent, not root: a container it starts can do
+/// what agent can and no more (image/README.md, "Docker"). R11 of
+/// docs/decisions/a-box-is-covered-not-enumerated.md is still the reason it is reachable at all.
+fn rootless_docker(of: &CoverOf) -> Vec<Wall> {
+    if of.visiting || of.runtime_dir.is_empty() {
+        return Vec::new();
+    }
+    let sock = format!("{}/docker.sock", of.runtime_dir);
+    vec![wall(
+        Mount::Bind {
+            from: sock.clone(),
+            to: sock.clone(),
+        },
+        vec![Check::Socket(sock)],
+    )]
 }
 
 /// A visiting box's Docker socket, covered (slice 8b).

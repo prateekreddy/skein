@@ -15,9 +15,130 @@ pub const CONTAINER_LABEL: &str = "skein.box";
 
 /// Where one box's containers live: a child of the shared parent, so the fleet ceiling above still
 /// applies to every box's containers together while each box's are separately reachable.
+///
+/// Under rootless Docker ([`docker_rootless`]) that parent is [`CONTAINER_SLICE`] in agent's user
+/// manager, and the box's child is its slice there ([`container_cgroup_parent`]): the systemd driver
+/// rootless Docker needs puts a container's scope only under a slice of the manager that runs it.
 pub fn box_container_cgroup(name: &str) -> String {
-    format!("{}{CONTAINER_CGROUP}/{name}", crate::util::cgroup_root())
+    match docker_rootless() {
+        false => format!("{}{CONTAINER_CGROUP}/{name}", crate::util::cgroup_root()),
+        true => format!(
+            "{}/{}/{CONTAINER_SLICE}/{}",
+            crate::util::cgroup_root(),
+            user_manager_cgroup_rel(),
+            container_cgroup_parent(name)
+        ),
+    }
 }
+
+/// What the docker shim gives a box's container as `--cgroup-parent` (and compose as
+/// `cgroup_parent`): the path under [`CONTAINER_CGROUP`] for a rootful daemon on cgroupfs, or the
+/// box's slice under [`CONTAINER_SLICE`] for a rootless one on the systemd driver, which refuses a
+/// path ("cgroup-parent for systemd cgroup should be a valid slice").
+///
+/// The slice is `skein-<box>.slice` with the box's name escaped as systemd escapes a unit name
+/// ([`systemd_escape`]): a `-` in a slice's name makes a child, so `web-main`'s slice spelled
+/// bare would be a child of `web`'s, and stopping `web` would kill `web-main`'s containers.
+pub fn container_cgroup_parent(name: &str) -> String {
+    match docker_rootless() {
+        false => format!("{CONTAINER_CGROUP}/{name}"),
+        true => format!("skein-{}.slice", systemd_escape(name)),
+    }
+}
+
+/// The slice every box's containers are under when Docker is rootless: agent's user manager's
+/// `skein.slice` (`image/mkosi.extra/etc/systemd/user/skein.slice`), where the fleet's containers'
+/// ceiling is written. A sibling of the boxes' own `/skein`, not a child of it (image/README.md,
+/// "Docker", says what that changes).
+pub const CONTAINER_SLICE: &str = "skein.slice";
+
+/// The containers' shared parent, below the cgroup mount: `skein/containers` for a rootful daemon,
+/// [`CONTAINER_SLICE`] in agent's user manager for a rootless one. What the ceilings, `doctor` and
+/// the pressure counters read and write as `skein/containers`.
+pub fn containers_cgroup_rel() -> String {
+    match docker_rootless() {
+        false => CONTAINER_CGROUP.trim_start_matches('/').to_string(),
+        true => format!("{}/{CONTAINER_SLICE}", user_manager_cgroup_rel()),
+    }
+}
+
+/// A cgroup named as `skein/containers` by the ceilings and counters, as it is in this fleet:
+/// [`containers_cgroup_rel`] for that one, every other name as it is.
+pub fn cgroup_rel_of(name: &str) -> String {
+    match name == CONTAINER_CGROUP.trim_start_matches('/') {
+        true => containers_cgroup_rel(),
+        false => name.to_string(),
+    }
+}
+
+/// agent's user manager's cgroup, below the mount: `user.slice/user-<uid>.slice/user@<uid>.service`.
+/// Delegated to agent by systemd, so everything under it is agent's to write without sudo.
+pub fn user_manager_cgroup_rel() -> String {
+    // SAFETY: getuid cannot fail and has no memory effects.
+    let uid = unsafe { libc::getuid() };
+    format!("user.slice/user-{uid}.slice/user@{uid}.service")
+}
+
+/// A unit-name component escaped as `systemd-escape` escapes it: every byte but ASCII letters,
+/// digits, `:`, `_` and a `.` that is not the first becomes `\xNN`.
+pub fn systemd_escape(name: &str) -> String {
+    let mut out = String::new();
+    for (i, b) in name.bytes().enumerate() {
+        match b {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b':' | b'_' => out.push(b as char),
+            b'.' if i > 0 => out.push('.'),
+            _ => out.push_str(&format!("\\x{b:02x}")),
+        }
+    }
+    out
+}
+
+/// The name [`systemd_escape`] was given, from the escaped form: `\xNN` back to its byte.
+pub fn systemd_unescape(escaped: &str) -> Option<String> {
+    let mut out = Vec::new();
+    let bytes = escaped.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' {
+            let hex = escaped.get(i + 2..i + 4)?;
+            (bytes.get(i + 1) == Some(&b'x')).then_some(())?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 4;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// The box a container's `/proc/<pid>/cgroup` path puts it in under rootless Docker: the name in
+/// `.../skein.slice/skein-<escaped box>.slice/...`, or `None` for any other path.
+pub fn box_of_container_slice(path: &str) -> Option<String> {
+    let rest = path.split_once(&format!("/{CONTAINER_SLICE}/skein-"))?.1;
+    let escaped = rest.split_once(".slice")?.0;
+    let name = systemd_unescape(escaped)?;
+    crate::util::valid_name(&name).then_some(name)
+}
+
+/// Whether this fleet's Docker is rootless: run by agent's user manager from the unit skein ships
+/// in the image (`/etc/systemd/user/docker.service`), rather than as root by the system's.
+///
+/// The unit file, because it is there whether or not the daemon is up right now, so a box started
+/// while Docker restarts is given the same `--cgroup-parent` as one started a minute later. An sbx
+/// sandbox has none, and keeps its rootful daemon and [`CONTAINER_CGROUP`].
+///
+/// **In a test the file is not read**: `$SKEIN_TEST_DOCKER_ROOTLESS` set to `1` says yes, anything
+/// else no, so no test asks about the machine it runs on.
+pub fn docker_rootless() -> bool {
+    if crate::util::in_test() {
+        return std::env::var("SKEIN_TEST_DOCKER_ROOTLESS").as_deref() == Ok("1");
+    }
+    std::path::Path::new(ROOTLESS_DOCKER_UNIT).exists()
+}
+
+/// The user unit that runs rootless Docker in the fleet image ([`docker_rootless`]).
+pub const ROOTLESS_DOCKER_UNIT: &str = "/etc/systemd/user/docker.service";
 
 /// Stop the containers a box started, and keep them: what a box's stop and restart do (the owner,
 /// 2026-12-15: "when box is stopped, just stop the docker/compose stack").
@@ -62,7 +183,7 @@ fn box_containers_end(name: &str, list: &str, verb: &str) -> String {
         "if command -v {docker} >/dev/null 2>&1; then \
            {docker} {list} --filter {filter} 2>/dev/null | xargs -r {docker} {verb} >/dev/null 2>&1 || true; \
          fi; \
-         sudo sh -c 'echo 1 > \"$1\"' _ {kill} 2>/dev/null || true",
+         {{ echo 1 > {kill}; }} 2>/dev/null || sudo sh -c 'echo 1 > \"$1\"' _ {kill} 2>/dev/null || true",
         docker = sh_quote(&docker_program()),
         filter = sh_quote(&format!("label={CONTAINER_LABEL}={name}")),
         kill = sh_quote(&format!("{}/cgroup.kill", box_container_cgroup(name))),
@@ -178,11 +299,7 @@ pub(super) fn install_docker_config(sandbox: &str) -> Result<(), String> {
     } else {
         String::new()
     };
-    let script = format!(
-        "sudo mkdir -p /etc/docker && sudo python3 - /etc/docker/daemon.json {} {}",
-        sh_quote(CONTAINER_CGROUP),
-        sh_quote(&root),
-    );
+    let (script, path) = docker_config_script(docker_rootless(), &root);
     own_sandbox(sandbox)
         .write(
             &script,
@@ -190,7 +307,38 @@ pub(super) fn install_docker_config(sandbox: &str) -> Result<(), String> {
             Duration::from_secs(30),
         )
         .map(|_| ())
-        .map_err(|e| format!("writing /etc/docker/daemon.json in {sandbox}: {e}"))
+        .map_err(|e| format!("writing {path} in {sandbox}: {e}"))
+}
+
+/// The shell [`install_docker_config`] runs, and the file it writes, for a rootful daemon or a
+/// rootless one.
+///
+/// Rootful: `/etc/docker/daemon.json`, root's, so through `sudo`, with [`CONTAINER_CGROUP`] on the
+/// cgroupfs driver. **Rootless** (SKEIN-2016, SKEIN-2017): agent's own
+/// `~/.config/docker/daemon.json`, which the rootless daemon reads, written as agent with no `sudo`
+/// at all, with [`CONTAINER_SLICE`] on the systemd driver, the one a rootless daemon can put a
+/// container's cgroup with.
+fn docker_config_script(rootless: bool, root: &str) -> (String, &'static str) {
+    match rootless {
+        false => (
+            format!(
+                "sudo mkdir -p /etc/docker && sudo python3 - /etc/docker/daemon.json {} {} {}",
+                sh_quote(CONTAINER_CGROUP),
+                sh_quote(root),
+                sh_quote("native.cgroupdriver=cgroupfs"),
+            ),
+            "/etc/docker/daemon.json",
+        ),
+        true => (
+            format!(
+                "mkdir -p \"$HOME/.config/docker\" && python3 - \"$HOME/.config/docker/daemon.json\" {} {} {}",
+                sh_quote(CONTAINER_SLICE),
+                sh_quote(root),
+                sh_quote("native.cgroupdriver=systemd"),
+            ),
+            "~/.config/docker/daemon.json",
+        ),
+    }
 }
 
 /// The edit [`install_docker_config`] makes, as a program rather than a shell one-liner: it is a
@@ -201,6 +349,9 @@ path, parent = sys.argv[1], sys.argv[2]
 # Empty means "leave Docker on its own disk" — the argument is always passed, so the absent case is
 # a value rather than a different invocation.
 root = sys.argv[3] if len(sys.argv) > 3 else ""
+# The cgroup driver the parent above is spelled for: cgroupfs for a rootful daemon's path, systemd
+# for a rootless daemon's slice. cgroupfs when not given, as before there was a second.
+driver = sys.argv[4] if len(sys.argv) > 4 else "native.cgroupdriver=cgroupfs"
 try:
     config = json.load(open(path))
     if not isinstance(config, dict):
@@ -217,7 +368,6 @@ want_root = config.get("data-root") if not root else root
 # driver by itself when systemd is pid 1, as in an Incus container; an sbx sandbox has no systemd,
 # so its dockerd already runs cgroupfs and naming it changes nothing there. Any other driver option
 # is replaced, since with it the parent above would stop dockerd starting; other options are kept.
-driver = "native.cgroupdriver=cgroupfs"
 opts = config.get("exec-opts") if isinstance(config.get("exec-opts"), list) else []
 want_opts = [o for o in opts if not str(o).startswith("native.cgroupdriver=")] + [driver]
 if (config.get("cgroup-parent") == parent and config.get("data-root") == want_root

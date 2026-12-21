@@ -47,6 +47,7 @@ as_agent() {
 
 sudo systemd-nspawn --quiet --boot --directory="$work/root" --machine="$machine" \
   --resolv-conf=replace-host --bind=/dev/net/tun --property='DeviceAllow=/dev/net/tun rwm' \
+  --system-call-filter='add_key keyctl request_key' \
   --console=passive \
   systemd.mask=systemd-networkd.service systemd.mask=systemd-networkd.socket \
   systemd.mask=systemd-resolved.service >"$work/console.log" 2>&1 &
@@ -82,17 +83,19 @@ fi
 as_agent 'docker pull -q alpine' >/dev/null || fail "alpine could not be pulled"
 
 echo "docker-check: 2. a privileged container with / mounted is still only agent"
-if as_agent 'docker run --rm --privileged -v /:/host alpine sh -c "echo escaped > /host/etc/skein-escape"'; then
-  fail "a container wrote the VM's /etc"
-fi
+# Each container says it started, so a refusal is the write's or the read's, not a container that
+# never ran.
+escape() { # <what> <shell run in a privileged container with / at /host>
+  as_agent "docker run --rm --privileged -v /:/host alpine sh -c 'echo started; $2'" >"$work/escape" 2>&1
+  rc=$?
+  grep -qx started "$work/escape" || { cat "$work/escape" >&2; fail "the container for '$1' did not start"; }
+  [ $rc -ne 0 ] || { cat "$work/escape" >&2; fail "a privileged container could $1"; }
+  echo "docker-check:    refused: $1 ($(tail -n 1 "$work/escape"))"
+}
+escape "write the VM's /etc" "echo escaped > /host/etc/skein-escape"
 sudo test ! -e "$work/root/etc/skein-escape" || fail "a container wrote the VM's /etc"
-if as_agent 'docker run --rm --privileged -v /:/host alpine cat /host/etc/shadow'; then
-  fail "a container read the VM's /etc/shadow"
-fi
-if as_agent 'docker run --rm --privileged -v /:/host alpine sh -c "mknod /host/tmp/skein-sda b 8 0"'; then
-  fail "a container made a block device on the VM"
-fi
-echo "docker-check:    refused: /host/etc written, /host/etc/shadow read, a device made"
+escape "read the VM's /etc/shadow" "cat /host/etc/shadow"
+escape "make a block device on the VM" "mknod /host/tmp/skein-sda b 8 0 && test -b /host/tmp/skein-sda"
 
 echo "docker-check: 3. run, build and compose"
 as_agent 'docker run --rm alpine echo ran' | grep -qx ran || fail "docker run"

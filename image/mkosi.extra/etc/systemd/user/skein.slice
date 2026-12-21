@@ -1,0 +1,7 @@
+# Every box's containers, under agent's user manager, when Docker is rootless (SKEIN-2016): the
+# docker shim gives each box's its own child, skein-<box>.slice (`fleet::container_cgroup_parent`),
+# and the fleet's containers' ceiling is written here by the launcher
+# (`systemctl --user set-property --runtime skein.slice ...`). A sibling of the boxes' own
+# /sys/fs/cgroup/skein, not a child of it: image/README.md, "Docker".
+[Unit]
+Description=skein's box containers

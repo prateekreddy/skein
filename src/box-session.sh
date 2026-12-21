@@ -235,6 +235,40 @@ ensure_container_cgroup() {
   done
 }
 
+# --- Where a rootless daemon's containers are (SKEIN-2016) -----------------------------------------
+#
+# In the fleet image Docker is rootless: agent's own user manager runs it (docker.service in
+# /etc/systemd/user), and its systemd cgroup driver puts each box's containers in the box's slice
+# under the manager's skein.slice rather than under `skein/containers`. Asked of the manager, as
+# `dockerd::start_detached` asks it, so a sandbox whose user has no manager (sbx) or whose manager
+# runs no Docker keeps the rootful tree.
+containers_slice=""
+if XDG_RUNTIME_DIR="/run/user/$(id -u)" systemctl --user cat docker.service >/dev/null 2>&1; then
+  containers_slice=skein.slice
+fi
+
+# `slice_ceiling <slice> <high> <max>`: the containers' ceiling on a slice of agent's user manager,
+# scaled as `apply_fleet_ceilings` scales its own, with the same half-a-box CPU weight. `max` is
+# systemd's `infinity`. Through `systemctl --user set-property --runtime`, so the manager does not
+# put back its own idea of the slice's limits the next time it realises it.
+slice_ceiling() {
+  props=""
+  for want in "MemoryHigh $2" "MemoryMax $3"; do
+    mib="${want#* }"
+    if [ "$mib" = max ]; then
+      value=infinity
+    else
+      mib="${mib%M}"
+      [ -n "$scale" ] && mib=$(( mib * actual / planned ))
+      value="${mib}M"
+    fi
+    props="$props ${want%% *}=$value"
+  done
+  # shellcheck disable=SC2086 # one word per property
+  XDG_RUNTIME_DIR="/run/user/$(id -u)" systemctl --user set-property --runtime "$1" $props CPUWeight=50 2>/dev/null \
+    || echo "skein: the containers' ceiling could not be written on $1" >&2
+}
+
 apply_fleet_ceilings() {
   [ -n "${fleet_limits:-}" ] || return 0
   if [ -z "${cgroup_mount-}" ]; then
@@ -350,6 +384,13 @@ apply_fleet_ceilings() {
       esac
     done
     [ -n "$readable" ] || continue
+    # A rootless daemon's containers are not under `skein/containers` but in agent's user
+    # manager's skein.slice (SKEIN-2016, image/README.md "Docker"), whose ceiling is the manager's
+    # to write: the same two numbers, through it.
+    if [ "${pair%%=*}" = skein/containers ] && [ -n "$containers_slice" ]; then
+      slice_ceiling "$containers_slice" "${spec##*/}" "${spec%%/*}"
+      continue
+    fi
     # `high` before `max`, because these are written over a cgroup that may already be busy: the
     # soft limit makes the kernel reclaim, so the hard one lands on a cgroup that has just given
     # back its page cache rather than on one still over the line, which would be killed on the spot.
