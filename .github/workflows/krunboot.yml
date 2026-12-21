@@ -133,6 +133,16 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
           ls -l /dev/kvm
+      # passt on its own first, so a passt that cannot start here says why before the boot does.
+      - name: passt starts
+        run: |
+          passt --version | head -n 1
+          passt --foreground --one-off --debug --socket "$XDG_RUNTIME_DIR/probe.sock" --no-map-gw \
+            --udp-ports none --tcp-ports 127.0.0.1/7979 > "$RUNNER_TEMP/passt-probe.log" 2>&1 &
+          sleep 3
+          cat "$RUNNER_TEMP/passt-probe.log"
+          test -S "$XDG_RUNTIME_DIR/probe.sock"
+          kill %1
       # The seccomp list, derived again from what skein-krun's libkrun calls with a network,
       # disks and vsock: a quick run of the same test under `--seccomp log`, traced. Before the
       # real run, so a short list says what it is short of.
@@ -150,6 +160,8 @@ jobs:
             --krun "$PWD/krunboot/target/x86_64-unknown-linux-gnu/release/skein-krun" --release "$RUNNER_TEMP/image" \
             --escape "$PWD/target/x86_64-unknown-linux-musl/release/vmmjail-escape" \
             --work "$RUNNER_TEMP/boot"
+      - if: failure()
+        run: sudo journalctl -b --no-pager | grep -iE 'apparmor|passt|audit' | tail -n 80
       - if: ${{ !cancelled() }}
         run: |
           mkdir -p "$RUNNER_TEMP/logs"

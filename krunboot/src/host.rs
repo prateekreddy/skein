@@ -26,8 +26,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+#[cfg(not(target_os = "macos"))]
 pub const PASST_SOCK: &str = "passt.sock";
+#[cfg(target_os = "macos")]
 pub const GVPROXY_SOCK: &str = "gvproxy.sock";
+#[cfg(target_os = "macos")]
 pub const GVPROXY_API: &str = "gvproxy-api.sock";
 
 /// The release files `image/build.sh` writes, by the name the jail gives each one.
@@ -208,6 +211,7 @@ fn wait_for(p: &Path, child: &mut Child, what: &str) -> Result<(), String> {
 }
 
 /// The arguments passt is started with. Only `--port`s are forwarded, and only from 127.0.0.1.
+#[cfg(not(target_os = "macos"))]
 pub fn passt_args(sock: &Path, ports: &[u16]) -> Vec<String> {
     let mut a: Vec<String> = [
         "--foreground",
@@ -234,6 +238,9 @@ fn start_network(cfg: &Config) -> Result<Child, String> {
     let _ = fs::remove_file(&sock);
     let mut c = Command::new(&cfg.passt);
     c.args(passt_args(&sock, &cfg.ports)).stdin(Stdio::null());
+    if std::env::var("SKEIN_KRUN_LOG").is_ok_and(|l| l == "debug" || l == "trace") {
+        c.arg("--debug");
+    }
     let mut child = spawn(c, "passt")?;
     wait_for(&sock, &mut child, "passt")?;
     Ok(child)
@@ -397,6 +404,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(target_os = "macos"))]
     fn passt_forwards_from_host_loopback_only_and_keeps_the_host_loopback_out_of_reach() {
         let a = passt_args(Path::new("/k/passt.sock"), &[7878, 4173]);
         let tcp: Vec<&String> = a

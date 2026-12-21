@@ -49,7 +49,7 @@ fn main() -> ExitCode {
             control::client(rest, req)
         }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        "vmm" => vmm::parse(rest).and_then(|cfg| vmm::run(cfg)),
+        "vmm" => vmm::parse(rest).and_then(vmm::run),
         "-h" | "--help" | "help" => {
             println!("{USAGE}");
             Ok(0)
