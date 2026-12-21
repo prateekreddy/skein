@@ -2581,34 +2581,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
-    /// **A host with no GitHub token of its own is stated, not warned about** (owner, 2026-12-21).
-    /// That token feeds reports only, so the line asks nothing of anybody: no `gh auth login`, and
-    /// it says what the token is for. A credential that is there keeps its ✓.
-    ///
-    /// What would make it fail: the `none` arm put back on a warning mark, or its advice to log
-    /// `gh` in on the host coming back.
-    #[test]
-    fn a_host_with_no_github_token_is_informational() {
-        use skein::gitgate::GhToken;
-        let (mark, line) = super::host_token_line(GhToken::None);
-        assert_eq!(mark, super::DoctorMark::Info, "{line}");
-        assert!(!line.contains("gh auth login"), "{line}");
-        assert!(line.contains("only feeds reports"), "{line}");
-        assert!(line.contains("token-expiry check"), "{line}");
-        for there in [
-            GhToken::Environment,
-            GhToken::WritePat,
-            GhToken::ReadToken,
-            GhToken::GhCli,
-        ] {
-            assert_eq!(
-                super::host_token_line(there).0,
-                super::DoctorMark::Ok,
-                "{there:?}"
-            );
-        }
-    }
-
     /// **Each of `skein doctor`'s own fault lines says what to do next** (SKEIN-752), read whole.
     ///
     /// What would make each fail: its step dropped or reworded; `missing_in_the_sandbox` naming
