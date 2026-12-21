@@ -38,6 +38,9 @@
 // - SKEIN-863, each alone, the page rebuilt: the row's `exposure === "uncovered"` test dropped
 //   ("Start uncovered is drawn…", at "no Start uncovered switch"); `boxSettingWrite("uncovered")`
 //   sending `on: true` always (the same, at "turning it off left the flag on disk").
+// - SKEIN-1994, against next.css before the fix, the page and the server rebuilt: "a long list of
+//   rules scrolls to its last rule…" (the list shrank to the pane and clipped its rows) and "a long
+//   listing and a long file each scroll to their end" (the listing grew past the pane, unscrollable).
 //
 //   node tests/ui/next-box.mjs
 import { chromium } from "playwright";
@@ -112,6 +115,9 @@ const LIST = {
     places: { home: "home/agent", checkout: "work/alpha" }, reach: "enter", note: "" },
   "home/agent": { path: "home/agent", entries: [{ name: ".bashrc", dir: false, size: 12 }],
     places: { home: "home/agent", checkout: "work/alpha" }, reach: "enter", note: "" },
+  // A directory too long for the pane, holding a file too long for it (SKEIN-1994).
+  "var/big": { path: "var/big", entries: Array.from({ length: 300 }, (_, i) => ({ name: `entry-${i + 1}.md`, dir: false, size: 900 })),
+    places: { home: "home/agent", checkout: "work/alpha" }, reach: "enter", note: "" },
 };
 await page.route(`**/api/boxes/${BOX}/files?*`, route => {
   const u = seen(route);
@@ -122,7 +128,8 @@ await page.route(`**/api/boxes/${BOX}/files?*`, route => {
 await page.route(`**/api/boxes/${BOX}/file?*`, route => {
   const u = seen(route);
   const at = u.searchParams.get("path");
-  const body = at === "work/alpha/README.md" ? "# Alpha\n\nSee [the docs](docs/guide.md)." : at === "home/agent/.bashrc" ? "export X=1\n" : "";
+  const body = at === "work/alpha/README.md" ? "# Alpha\n\nSee [the docs](docs/guide.md)." : at === "home/agent/.bashrc" ? "export X=1\n"
+    : at === "var/big/entry-300.md" ? Array.from({ length: 400 }, (_, i) => `paragraph ${i + 1} of a long file`).join("\n\n") : "";
   route.fulfill({ status: 200, contentType: "text/plain", body });
 });
 let txAsks = [];
@@ -179,6 +186,25 @@ const screenOf = (map, name) => page.evaluate(([m, n]) => {
 }, [map, name]);
 const tab = key => page.locator(`#boxtabs .btab[data-pane="${key}"]`);
 const text = sel => page.locator(sel).innerText();
+// Scroll what is under the middle of `sel` with the wheel, as a person does, until it stops moving.
+const wheelToEnd = async sel => {
+  const box = await page.locator(sel).boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  for (let last = null, now = ""; now !== last;) {
+    last = now;
+    await page.mouse.wheel(0, 3000);
+    await page.waitForTimeout(80);
+    now = await page.evaluate(() => [...document.querySelectorAll("*")].map(e => e.scrollTop).join());
+  }
+};
+// Whether the last of `item` is drawn whole inside each of `within`, and is what is under its middle.
+const lastWhole = (item, within) => page.evaluate(([item, within]) => {
+  const el = [...document.querySelectorAll(item)].at(-1);
+  const r = el.getBoundingClientRect();
+  const outside = within.filter(w => { const b = document.querySelector(w).getBoundingClientRect(); return r.top < b.top - 0.5 || r.bottom > b.bottom + 0.5; });
+  const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+  return outside.length || !hit || !el.contains(hit) ? `cut by ${outside.join(", ") || "nothing"}, under it ${hit ? hit.id || hit.className : "nothing"}, at ${Math.round(r.top)}–${Math.round(r.bottom)}` : "";
+}, [item, within]);
 
 await page.goto(`${base}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
 await until(async () => (await page.locator("#railbody").innerText()).includes("alpha"));
@@ -228,6 +254,26 @@ await check("a directory the box refuses says why, in the box's words", async ()
   await page.evaluate(n => listDir(n, "nowhere"), BOX);
   if (!(await until(async () => (await page.locator("#fnote").count()) && (await text("#fnote")).includes("not a directory")))) throw new Error(`the pane says ${await text("#bp-files")}`);
 });
+// SKEIN-1994: a long listing and a long file each scroll to their end, at desktop and laptop widths.
+await check("a long listing and a long file each scroll to their end", async () => {
+  try {
+    for (const width of [1440, 800]) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.evaluate(n => listDir(n, "var/big"), BOX);
+      if (!(await until(async () => (await page.locator("#fents .fent").count()) === 300))) throw new Error(`at ${width}px the listing says ${await text("#fents")}`);
+      await wheelToEnd("#fents");
+      const listing = await lastWhole("#fents .fent", ["#fents", "#bp-files"]);
+      if (listing) throw new Error(`at ${width}px the last entry is not shown whole: ${listing}`);
+      await page.locator('#fents [data-file="var/big/entry-300.md"]').click();
+      if (!(await until(async () => (await page.locator("#fview .fmd p").count()) === 400))) throw new Error(`at ${width}px the view says ${await text("#fview")}`);
+      await wheelToEnd("#fview");
+      const file = await lastWhole("#fview .fmd p", ["#fview", "#bp-files"]);
+      if (file) throw new Error(`at ${width}px the file's last paragraph is not shown whole: ${file}`);
+    }
+  } finally {
+    await page.setViewportSize({ width: 1440, height: 900 });
+  }
+});
 
 console.log("\nTranscript and Rules");
 await check("the Transcript is the record's tail, and Load older asks for more of it", async () => {
@@ -248,6 +294,26 @@ await check("Rules lists the box's standing rules, with their count on the tab",
   await tab("agent").click();
   await tab("rules").click();
   if (!(await until(async () => (await page.locator("#rulesnote").count()) && (await text("#rulesnote")).includes("No standing rules")))) throw new Error(`the pane says ${await text("#bp-rules")}`);
+});
+// SKEIN-1994: a box with many rules is read by scrolling the pane with the wheel, as a person does,
+// down to the last rule, which must be drawn whole inside the pane and inside its own list.
+await check("a long list of rules scrolls to its last rule, at desktop and laptop widths", async () => {
+  const many = Array.from({ length: 60 }, (_, i) =>
+    `rule ${i + 1}: ${"before touching the shared build folder, read the brief and say what you will change; ".repeat(3)}`);
+  rules = { rules: many, path: "/home/agent/.local/state/skein/standing-rules.md", note: "" };
+  try {
+    for (const width of [1440, 800]) {
+      await page.setViewportSize({ width, height: 900 });
+      await tab("agent").click();
+      await tab("rules").click();
+      if (!(await until(async () => (await page.locator("#ruleslist .rule").count()) === 60))) throw new Error(`at ${width}px the pane says ${await text("#bp-rules")}`);
+      await wheelToEnd("#bp-rules");
+      const seen = await lastWhole("#ruleslist .rule", ["#ruleslist", "#bp-rules"]);
+      if (seen) throw new Error(`at ${width}px the last rule is not shown whole: ${seen}`);
+    }
+  } finally {
+    await page.setViewportSize({ width: 1440, height: 900 });
+  }
 });
 
 console.log("\nRestart");
