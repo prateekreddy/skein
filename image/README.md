@@ -58,9 +58,9 @@ incus launch skein-fleet <name> -c security.nesting=true
 - **Init:** systemd. It supervises `containerd` and `dockerd` (`docker.service` restarts it), and
   brings up the network with `systemd-networkd` by DHCP on `en*` and `eth*` only, leaving Docker's
   own links alone.
-- **Packages:** `docker.io` and `docker-cli`; `bubblewrap` (0.12.0 at this snapshot; the launcher's
-  `~/.local` overlay needs 0.10 or newer); `tmux`, `git`, `curl`, `jq`, `python3`, `build-essential`; `sudo`, `apparmor`,
-  and the small tools around them. The full list is `Packages=` in `mkosi.conf`, and the resolved
+- **Packages:** `docker.io` and `docker-cli`; `bubblewrap` (0.12.0 at this snapshot; the
+  launcher's `~/.local` overlay needs 0.10 or newer); `tmux`, `git`, `curl`, `jq`, `python3`,
+  `build-essential`; `sudo`, `apparmor`, and the small tools around them. The full list is `Packages=` in `mkosi.conf`, and the resolved
   set is the manifest.
 - **AppArmor profile for bwrap** (`mkosi.extra/etc/apparmor.d/bwrap`): grants `userns` to
   `/usr/bin/bwrap` and nothing else. On a host with Ubuntu's
@@ -120,14 +120,40 @@ Five pins, all in `mkosi.conf` and `build.sh`:
   builds differed in that superblock field and nowhere else.
 - mkosi's tag and commit, in `build.sh`.
 
+Two more things two builds were found to differ in, and what holds them now: ldconfig's inode
+cache and update-alternatives' log, removed by `RemoveFiles=`; and the order of the root tarball,
+which mkosi takes from the build host's file system and `mkosi.postoutput` re-packs by name.
+
+Measured: two builds from nothing (tools tree included) on the same machine match, which is what
+CI checks on every change; and an Oracle ARM VM (Ubuntu 24.04, kernel 6.17, 4 cores) and GitHub's
+`ubuntu-24.04-arm` runner produced the same `SHA256SUMS`, all six files, from the same commit.
+x86-64 has been built twice on GitHub's runner and matched; it has not been built anywhere else.
+
 To move to newer packages, change `Snapshot=` and `SourceDateEpoch=` together (the epoch is the
 snapshot's time in seconds) and rebuild. snapshot.debian.org lists its snapshots at
 `https://snapshot.debian.org/mr/timestamp/`.
 
 The image's own apt sources name the live `deb.debian.org`, not the snapshot, so `apt-get install`
-inside a running fleet gets current packages. The package lists the
-build fetched are removed from the image for the same reason.
+inside a running fleet gets current packages. The package lists the build fetched are removed from
+the image for the same reason.
 
-Not yet here, and in the design's pipeline (§4): syft, grype and cosign over the outputs, a rebuild
-on every Debian security advisory, and the boot test itself, which needs a machine with KVM or
-Apple's hypervisor (SKEIN-1999).
+## Checking a built image
+
+`probe.sh` runs inside a booted image, as root, and prints a PASS or FAIL line for each of: dockerd
+runs a container (a static binary built with the image's own compiler, so no registry is needed),
+bwrap makes a box's namespaces as uid 1000, the kernel offers Landlock ABI 6 or newer, and cgroup
+v2 takes a child with memory and pids limits. It exits non-zero if any failed.
+
+```sh
+incus exec <instance> -- sh -s < image/probe.sh
+```
+
+## Not yet here
+
+- The rest of the image pipeline the design (SKEIN-1993) asks for: syft, grype and cosign over
+  the outputs, and a rebuild on every Debian security advisory.
+- dm-verity over the root (see above for what it takes).
+- The boot test itself, which needs a machine with KVM or Apple's hypervisor (SKEIN-1999). The
+  disk has been booted under `systemd-nspawn --volatile=overlay`, which reached multi-user with
+  the overlay root and left the image unchanged; nspawn cannot run dockerd, so Docker was checked
+  in Incus instead.
