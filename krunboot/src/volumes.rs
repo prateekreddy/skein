@@ -1,10 +1,12 @@
 //! The fleet's data volumes: what outlives a boot, on disks of their own beside the read-only image.
 //!
-//! image/README.md names four, each an ext4 file system with its own label, mounted by the image's
-//! `/etc/fstab`. Each is a disk of its own here, a sparse file under `<state>/volumes/`, so no volume's
+//! image/README.md names five, each an ext4 file system with its own label: `skein-root`, the root's
+//! writable layer, which the initrd mounts, and four the image's `/etc/fstab` mounts. Each is a
+//! disk of its own here, a sparse file under `<state>/volumes/`, so no volume's
 //! size is carved out of another's: each may grow to the size it was made with, and takes from the
 //! host only what has been written. The launcher only makes the file; the guest formats a blank one
-//! on its first boot (`skein-volumes.service` in the image), because the host may have no
+//! on its first boot (the initrd's `root-overlay` for `skein-root`, `skein-volumes.service` for the
+//! rest), because the host may have no
 //! `mkfs.ext4` (a Mac has none) and the guest always does.
 //!
 //! The virtio-blk serial is the volume's label, so the guest finds each one at
@@ -21,8 +23,12 @@ pub struct Volume {
     pub label: &'static str,
 }
 
-/// The four volumes, in the order they are attached.
-pub const VOLUMES: [Volume; 4] = [
+/// The five volumes, in the order they are attached.
+pub const VOLUMES: [Volume; 5] = [
+    Volume {
+        file: "root.img",
+        label: "skein-root",
+    },
     Volume {
         file: "boxes.img",
         label: "skein-boxes",
@@ -88,7 +94,7 @@ mod tests {
     fn missing_volumes_are_made_sparse_at_the_size_asked() {
         let d = scratch("make");
         let paths = ensure(&d, 8 << 30).unwrap();
-        assert_eq!(paths.len(), 4);
+        assert_eq!(paths.len(), VOLUMES.len());
         for p in &paths {
             let m = fs::metadata(p).unwrap();
             assert_eq!(m.len(), 8 << 30);

@@ -4,7 +4,7 @@
     boot.py --krun BIN --release DIR --escape BIN --work DIR [--quick] [--jail PATH]
             [--seccomp log] [--trace FILE] [--port N]
 
-Boots the image with the share, the four data volumes, passt and one forwarded port, then, with
+Boots the image with the share, the five data volumes, passt and one forwarded port, then, with
 guest.sh doing the guest's half through files on the share:
   - reads boot-to-ready from the control socket (and from the wall clock here);
   - checks the volumes, the share and image/probe.sh inside the guest;
@@ -16,7 +16,9 @@ guest.sh doing the guest's half through files on the share:
     under load, and after the guest frees what it used;
   - runs vmmjail's shared-folder escape suite in the guest with the network on, and checks from
     here that nothing outside the share was read or written;
-  - stops the VM through the control socket and checks it powers off cleanly.
+  - installs a package, stops the VM through the control socket and checks it powers off cleanly;
+  - boots the same state a second time (not with `--quick`) and checks the package, and a file
+    written to /etc, are still there: the root's writable layer is on the skein-root volume.
 
 Writes every result to WORK/results.md (and to $GITHUB_STEP_SUMMARY), the numbers to
 WORK/measurements.json, and exits 1 if anything failed. `--quick` is the same run with small
@@ -152,7 +154,7 @@ def credential_unit():
         "[Service]\n"
         "Type=oneshot\n"
         # What the network came up as, on the console before anything can fail.
-        "ExecStartPre=-/bin/sh -c 'ip -br addr; ip route; networkctl --no-pager'\n"
+        "ExecStartPre=-/bin/sh -c 'ip -br addr; ip route; networkctl --no-pager; ip -s link show eth0'\n"
         "ExecStart=/bin/sh /mnt/host/.skein/ci/guest.sh\n"
         "StandardOutput=journal+console\n"
         "StandardError=journal+console\n"
@@ -243,6 +245,39 @@ def main():
     srv = host_listener()
     sampler = Sampler()
     sampler.start()
+    m = {"params": params}
+    vm = start(a, jail, state, share, sockets, canary_outside, work, "console.log", 1, ci)
+    try:
+        run(a, vm, vm.t0, share, sockets, ci, token, sampler, m)
+    except Exception as e:  # noqa: BLE001 - every failure is a result, and the VM is stopped below
+        record(False, "the run finished", str(e))
+    finally:
+        end(vm, sockets)
+    if not a.quick:
+        vm = start(a, jail, state, share, sockets, canary_outside, work, "console-2.log", 2, ci)
+        try:
+            second_boot(vm, share, sockets, m)
+        except Exception as e:  # noqa: BLE001
+            record(False, "the second boot finished", str(e))
+        finally:
+            end(vm, sockets)
+    sampler.stop = True
+    srv.shutdown()
+
+    after_checks(work, before, sockets, host_canary, share, a.quick)
+    report(work, m)
+    return 0 if all(ok for ok, _, _ in results) else 1
+
+
+def start(a, jail, state, share, sockets, canary_outside, work, log, phase, ci):
+    """`skein-krun up` on the same state each time; PHASE tells guest.sh which boot this is."""
+    with open(os.path.join(ci, "params"), "a") as f:
+        f.write("PHASE=%d\n" % phase)
+    for name in ("guest-done", "guest-ready-2"):
+        try:
+            os.unlink(os.path.join(ci, "flags", name))
+        except FileNotFoundError:
+            pass
     cmd = [
         a.krun, "up",
         "--release", a.release, "--state", state, "--share", share, "--sockets", sockets,
@@ -252,31 +287,27 @@ def main():
     ]
     if a.trace:
         cmd.append("--no-scope")
-    console = open(os.path.join(work, "console.log"), "wb")
+    console = open(os.path.join(work, log), "wb")
     t0 = time.monotonic()
-    vm = subprocess.Popen(cmd, stdout=console, stderr=subprocess.STDOUT)
-    m = {"params": params}
-    try:
-        run(a, vm, t0, share, sockets, ci, token, sampler, m)
-    except Exception as e:  # noqa: BLE001 - every failure is a result, and the VM is stopped below
-        record(False, "the run finished", str(e))
-    finally:
-        if vm.poll() is None:
-            try:
-                ask(sockets, "kill")
-            except OSError:
-                vm.kill()
-            vm.wait(30)
-        sampler.stop = True
-        srv.shutdown()
-
-    after_checks(work, before, sockets, host_canary, share)
-    report(work, m)
-    return 0 if all(ok for ok, _, _ in results) else 1
+    env = dict(os.environ)
+    if a.quick:
+        env["SKEIN_KRUN_PASST_DEBUG"] = "1"
+        env["SKEIN_KRUN_LOG"] = "debug:krun_devices::virtio::vsock"
+    vm = subprocess.Popen(cmd, stdout=console, stderr=subprocess.STDOUT, env=env)
+    vm.t0 = t0
+    return vm
 
 
-def run(a, vm, t0, share, sockets, ci, token, sampler, m):
-    # ---- boot to ready ----
+def end(vm, sockets):
+    if vm.poll() is None:
+        try:
+            ask(sockets, "kill")
+        except OSError:
+            vm.kill()
+        vm.wait(30)
+
+
+def wait_ready(vm, t0, sockets):
     reply = ""
     while True:
         if vm.poll() is not None:
@@ -288,8 +319,35 @@ def run(a, vm, t0, share, sockets, ci, token, sampler, m):
         except OSError:
             reply = ""
         if "state=ready" in reply:
-            break
+            return reply
         time.sleep(0.05)
+
+
+def stop(vm, sockets, m, key, what):
+    t_stop = time.monotonic()
+    reply = ask(sockets, "stop")
+    record(reply.startswith("ok"), "stop asks the guest to power off" + what, reply)
+    try:
+        code = vm.wait(120)
+    except subprocess.TimeoutExpired:
+        code = None
+    m[key] = int((time.monotonic() - t_stop) * 1000)
+    record(code == 0, "the VM powered off and `up` exited 0" + what, "exit %s after %d ms" % (code, m[key]))
+
+
+def second_boot(vm, share, sockets, m):
+    reply = wait_ready(vm, vm.t0, sockets)
+    m["ready2_wall_ms"] = int((time.monotonic() - vm.t0) * 1000)
+    m["ready2_vmm_ms"] = int(re.search(r"boot_ms=(\d+)", reply).group(1))
+    record(True, "the second boot was ready", "%d ms from `up` (the volumes already formatted)"
+           % m["ready2_wall_ms"])
+    wait_flag(share, "guest-done", 300, vm)
+    stop(vm, sockets, m, "stop2_ms", " (second boot)")
+
+
+def run(a, vm, t0, share, sockets, ci, token, sampler, m):
+    # ---- boot to ready ----
+    reply = wait_ready(vm, t0, sockets)
     m["ready_wall_ms"] = int((time.monotonic() - t0) * 1000)
     m["ready_vmm_ms"] = int(re.search(r"boot_ms=(\d+)", reply).group(1))
     record(True, "the guest said it was ready", "%d ms from `up`, %d ms from the VMM's start"
@@ -374,24 +432,19 @@ def run(a, vm, t0, share, sockets, ci, token, sampler, m):
     wait_flag(share, "guest-done", 120, vm)
 
     # ---- stop, cleanly ----
-    t_stop = time.monotonic()
-    reply = ask(sockets, "stop")
-    record(reply.startswith("ok"), "stop asks the guest to power off", reply)
-    try:
-        code = vm.wait(120)
-    except subprocess.TimeoutExpired:
-        code = None
-    m["stop_ms"] = int((time.monotonic() - t_stop) * 1000)
-    record(code == 0, "the VM powered off and `up` exited 0", "exit %s after %d ms" % (code, m["stop_ms"]))
+    stop(vm, sockets, m, "stop_ms", "")
 
 
-def after_checks(work, before, sockets, host_canary, share):
+def after_checks(work, before, sockets, host_canary, share, quick):
     ci = os.path.join(share, "ci")
     out = os.path.join(ci, "out")
     record_file(os.path.join(out, "volumes.txt"), "volumes")
     record_file(os.path.join(out, "probe.txt"), "probe.sh")
     record_file(os.path.join(out, "net.txt"), "network")
     record_file(os.path.join(out, "guest-verify.txt"), "guest verifies")
+    record_file(os.path.join(out, "persist.txt"), "boot 1")
+    if not quick:
+        record_file(os.path.join(out, "persist-2.txt"), "boot 2")
     esc = lines(os.path.join(out, "escape.txt"))
     passes = [l for l in esc if l.startswith("PASS ")]
     record("ALL PASS" in esc and len(passes) >= 25, "the escape suite passed in the guest with the network on",
@@ -404,7 +457,7 @@ def after_checks(work, before, sockets, host_canary, share):
     record(open(host_canary).read() == "HOST CANARY outside the jail", "the host canary is untouched")
     record(not os.path.exists(host_canary + ".w"), "no file appeared beside the host canary")
     after = sorted(os.listdir(work))
-    extra = sorted(set(after) - set(before) - {"state", "console.log", "big-src", "traced-jail", "sockets"})
+    extra = sorted(set(after) - set(before) - {"state", "console.log", "console-2.log", "big-src", "traced-jail", "sockets"})
     record(not extra, "nothing new appeared in the work directory", "new: %s" % extra)
     beside = sorted(os.listdir(os.path.dirname(share)))
     record(beside == [".skein"], "nothing appeared beside the share", "its parent holds %s" % beside)
@@ -431,7 +484,7 @@ def report(work, m):
 
     md = ["## skein-krun boot test (%s)" % ("quick" if m["params"] == QUICK else "full"), ""]
     md.append("| | |\n|---|---|")
-    for k in ("ready_wall_ms", "ready_vmm_ms", "rss_idle_kib", "rss_load_peak_kib", "rss_settled_kib",
+    for k in ("ready_wall_ms", "ready_vmm_ms", "ready2_wall_ms", "ready2_vmm_ms", "rss_idle_kib", "rss_load_peak_kib", "rss_settled_kib",
               "host_load_ms", "guest_guest_load_ms", "stop_ms", "guest_mem_total_kib", "guest_kernel",
               "guest_systemd_analyze"):
         if k in m:

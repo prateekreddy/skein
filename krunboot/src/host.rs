@@ -277,7 +277,8 @@ fn start_network(cfg: &Config) -> Result<Child, String> {
     for d in dns {
         c.arg("--dns").arg(d);
     }
-    if std::env::var("SKEIN_KRUN_LOG").is_ok_and(|l| l == "debug" || l == "trace") {
+    // passt's own debug log, apart from libkrun's (whose debug level logs every request).
+    if std::env::var_os("SKEIN_KRUN_PASST_DEBUG").is_some() {
         c.arg("--debug");
     }
     let mut child = spawn(c, "passt")?;

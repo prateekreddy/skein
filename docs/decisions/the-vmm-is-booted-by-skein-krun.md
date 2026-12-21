@@ -9,8 +9,9 @@ The VM gets:
 - **network:** virtio-net to passt on Linux, gvproxy on macOS; no TSI;
 - **share:** one virtio-fs export, the host's `~/.skein`, with lookup and attribute cache timeouts
   of 0 (libkrun #888) and every file reported as owned by the guest's `agent`;
-- **data:** four volumes, each a sparse disk of its own, labelled as image/README.md says, made
-  blank by the launcher and formatted by the guest;
+- **data:** five volumes (the root's writable layer, and four the fstab mounts), each a sparse disk
+  of its own, labelled as image/README.md says, made blank by the launcher and formatted by the
+  guest;
 - **resources:** a fixed number of vCPUs and a fixed memory size, with virtio-balloon free-page
   reporting so memory the guest frees goes back to the host;
 - **ports:** each forwarded port from host loopback only;
@@ -40,7 +41,7 @@ of (his answers are in its §12); this record is how it was built.
 - *A fixed owner on the share.* The files are the person's on the host whatever the guest asks, and
   inside the jail that uid is 0; reporting them as uid 1000 is what lets `agent` write its own
   state. The share is mounted `nosuid,nodev` in the guest for that reason.
-- *Four disks, not four partitions.* Each volume grows to its own size and takes from the host only
+- *Five disks, not five partitions.* Each volume grows to its own size and takes from the host only
   what is written, so no split between them has to be chosen. The guest formats them because a Mac
   has no `mkfs.ext4`; it formats only a volume where blkid finds nothing and whose first MiB is
   zeros.

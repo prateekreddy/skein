@@ -7,13 +7,20 @@ writes `poweroff` down it.
 """
 import socket
 import subprocess
+import sys
 
 PORT = 1025
 
 s = socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)
 s.connect((socket.VMADDR_CID_HOST, PORT))
 s.sendall(b"ready\n")
+print("skein-ready: told the host the fleet is ready", flush=True)
 for line in s.makefile("rb"):
+    print("skein-ready: the host says %r" % line.strip().decode(errors="replace"), flush=True)
     if line.strip() == b"poweroff":
         subprocess.run(["systemctl", "poweroff"], check=False)
-        break
+        sys.exit(0)
+# The host end closed without asking for a power-off (the VMM is going, or lost the connection):
+# a failure, so systemd connects again and the host can still ask.
+print("skein-ready: the host closed the connection", flush=True)
+sys.exit(1)

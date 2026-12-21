@@ -8,8 +8,8 @@
 //!
 //! The devices, in the order they are attached:
 //! - a console port (hvc0) writing to this process's stdout;
-//! - virtio-blk `skein-root`: the image's disk, read-only (the guest's root is `ro` plus a tmpfs
-//!   overlay, image/README.md);
+//! - virtio-blk `skein-image`: the image's disk, read-only (the guest's root is `ro` under an
+//!   overlay whose upper layer is the `skein-root` volume, image/README.md);
 //! - virtio-blk for each data volume, read-write, serial = its label;
 //! - virtio-fs `skein-home`: the one host share, with entry and attribute cache timeouts of 0
 //!   (libkrun #888: with the default 5 s a renamed file reads as missing, which breaks git), and
@@ -109,12 +109,21 @@ pub fn parse(args: Vec<String>) -> Result<Config, String> {
 }
 
 /// libkrun logs through the `log` crate; this prints warnings and errors on stderr, or more with
-/// `SKEIN_KRUN_LOG=info|debug|trace`.
-struct Stderr;
+/// `SKEIN_KRUN_LOG=info|debug|trace`, and with `LEVEL:PREFIX` that level only for targets starting
+/// with PREFIX (`debug:krun_devices::virtio::vsock`), everything else at warnings.
+struct Stderr {
+    prefix: std::sync::OnceLock<String>,
+}
 
 impl log::Log for Stderr {
     fn enabled(&self, m: &log::Metadata) -> bool {
-        m.level() <= log::max_level()
+        if m.level() > log::max_level() {
+            return false;
+        }
+        match self.prefix.get() {
+            Some(p) if m.level() > log::Level::Warn => m.target().starts_with(p.as_str()),
+            _ => true,
+        }
     }
     fn log(&self, r: &log::Record) {
         if self.enabled(r.metadata()) {
@@ -141,11 +150,18 @@ fn kernel_format(f: Format) -> KernelFormat {
 
 pub fn run(cfg: Config) -> Result<u8, String> {
     let start = Instant::now();
-    static LOGGER: Stderr = Stderr;
-    let level = match std::env::var("SKEIN_KRUN_LOG").as_deref() {
-        Ok("trace") => log::LevelFilter::Trace,
-        Ok("debug") => log::LevelFilter::Debug,
-        Ok("info") => log::LevelFilter::Info,
+    static LOGGER: Stderr = Stderr {
+        prefix: std::sync::OnceLock::new(),
+    };
+    let spec = std::env::var("SKEIN_KRUN_LOG").unwrap_or_default();
+    let (word, prefix) = spec.split_once(':').unwrap_or((spec.as_str(), ""));
+    if !prefix.is_empty() {
+        let _ = LOGGER.prefix.set(prefix.to_string());
+    }
+    let level = match word {
+        "trace" => log::LevelFilter::Trace,
+        "debug" => log::LevelFilter::Debug,
+        "info" => log::LevelFilter::Info,
         _ => log::LevelFilter::Warn,
     };
     let _ = log::set_logger(&LOGGER);
@@ -191,7 +207,7 @@ pub fn run(cfg: Config) -> Result<u8, String> {
     devices.add(console.build().map_err(e("the console"))?);
 
     let mut root =
-        BlockDevice::new("skein-root", &cfg.root, DiskFormat::Raw).map_err(e("the root disk"))?;
+        BlockDevice::new("skein-image", &cfg.root, DiskFormat::Raw).map_err(e("the root disk"))?;
     root.set_read_only(true);
     devices.add(root);
     for (label, path) in &cfg.volumes {

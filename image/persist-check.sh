@@ -35,10 +35,10 @@ image_b=$(printf '%s updated' "$image_a" | sha256sum | cut -d' ' -f1)
 listing=$(zstd -dcf "$out/skein-fleet.initrd" 2>/dev/null | cpio -t 2>/dev/null || true)
 for f in usr/lib/systemd/system/skein-root.service \
          usr/lib/systemd/system/initrd-root-fs.target.wants/skein-root.service \
-         usr/lib/skein/root-overlay; do
+         usr/lib/skein/root-overlay usr/sbin/mkfs.ext4 usr/sbin/blkid; do
   echo "$listing" | grep -qx "$f" || fail "the initrd has no $f"
 done
-echo "persist-check: the initrd carries skein-root.service, its link and root-overlay"
+echo "persist-check: the initrd carries skein-root.service, its link, root-overlay, mkfs.ext4 and blkid"
 
 work=$(mktemp -d)
 cleanup() {

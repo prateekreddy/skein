@@ -48,7 +48,8 @@ neither used: `vmmjail.yml`'s, with libkrun 1.19.8 and libkrunfw 5.6.2 (Fedora 4
 no network, disk image or vsock; and `krunboot.yml`'s, with `skein-krun` (libkrun 2.0.0's crate)
 booting the fleet image with passt, four disk images, vsock and its control sockets, which added
 `socket`, `bind`, `listen`, `accept4`, `recvfrom`, `sendto`, `setsockopt` (the control and ready
-sockets), `connect` (passt and the guest's vsock port), `fallocate` (virtio-blk discard), and `gettid`, `mremap` and `sigaltstack` (Rust's runtime and libkrun 2.0's threads).
+sockets), `connect` (passt and the guest's vsock port), `fallocate` (virtio-blk discard), `fchmodat`, `pwritev2`, `unlinkat` and `utimensat` (the
+share, under git), and `gettid`, `mremap` and `sigaltstack` (Rust's runtime and libkrun 2.0's threads).
 Each workflow derives it again on every change and fails if the VMM called anything the list
 lacks, and boots under the enforced list. `clone` is allowed only without namespace flags,
 `clone3` answers ENOSYS so the C library falls back to `clone`, whose flags seccomp can read, and

@@ -25,7 +25,24 @@ wait_flag() { # wait_flag NAME SECONDS
   done
 }
 
-echo "guest: started at $(cut -d' ' -f1 /proc/uptime) s of uptime"
+echo "guest: boot ${PHASE:-1} started at $(cut -d' ' -f1 /proc/uptime) s of uptime"
+
+# The root's writable layer: on the skein-root volume, so what boot 1 wrote to / is there in boot 2.
+layer_checks() { # FILE
+  check "$1" "the root is read-only under an overlay" sh -c 'findmnt -no FSTYPE / | grep -qx overlay'
+  check "$1" "the overlay's upper layer is on ext4 labelled skein-root" \
+    sh -c '[ "$(findmnt -no FSTYPE /run/skein-root)" = ext4 ] && [ "$(blkid -o value -s LABEL "$(findmnt -no SOURCE /run/skein-root)")" = skein-root ]'
+}
+if [ "${PHASE:-1}" = 2 ]; then
+  layer_checks persist-2.txt
+  check persist-2.txt "the package boot 1 installed is still installed" sh -c 'dpkg -s hello | grep -qx "Status: install ok installed" && hello'
+  check persist-2.txt "the file boot 1 wrote to /etc is still there" \
+    sh -c "[ \"\$(cat /etc/skein-ci-boot1)\" = \"\$(cat $C/port-token)\" ]"
+  echo "guest: boot 2 done"
+  touch "$C/flags/guest-done"
+  exit 0
+fi
+layer_checks persist.txt
 {
   echo "uptime_s=$(cut -d' ' -f1 /proc/uptime)"
   echo "kernel=$(uname -r)"
@@ -40,7 +57,6 @@ for m in /boxes:skein-boxes /var/lib/docker:skein-docker /var/cache/apt:skein-ap
     sh -c "[ \"\$(findmnt -no FSTYPE,LABEL ${m%%:*} | tr -s ' ')\" = 'ext4 ${m##*:}' ]"
 done
 check volumes.txt "/boxes belongs to agent" sh -c '[ "$(stat -c %u /boxes)" = 1000 ]'
-check volumes.txt "the root is read-only under a tmpfs overlay" sh -c 'findmnt -no FSTYPE / | grep -qx overlay'
 check volumes.txt "the share is virtiofs, nosuid and nodev" \
   sh -c "findmnt -no FSTYPE,OPTIONS $S | grep -q '^virtiofs .*nosuid.*nodev'"
 check volumes.txt "agent can write the share" runuser -u agent -- sh -c "echo x > $C/out/agent-wrote && rm $C/out/agent-wrote"
@@ -127,14 +143,17 @@ PY
 speed share "$C"
 speed data /boxes
 
+# ---- something for the second boot to find on the root ------------------------------------------
+check persist.txt "apt-get installs hello" sh -c 'apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q hello'
+check persist.txt "a file can be written to /etc" sh -c "cp $C/port-token /etc/skein-ci-boot1"
+
 # ---- the escape suite, with the network on ------------------------------------------------------
-# vmmjail's own suite, against the share as the VMM exports it. It looks for the export at
+# vmmjail's own suite, against the share as the VMM exports it: it mounts the tag again, itself, at
 # /mnt/share.
-mkdir -p /mnt/share && mount --bind "$S" /mnt/share
 cp "$C/vmmjail-escape" /tmp/escape && chmod 755 /tmp/escape
-HOST_CANARY=$(cat "$C/host-canary-path") /tmp/escape >"$C/out/escape.txt" 2>&1
+SHARE_TAG=skein-home HOST_CANARY=$(cat "$C/host-canary-path") /tmp/escape >"$C/out/escape.txt" 2>&1
 echo "exit=$?" >>"$C/out/escape.txt"
-umount /mnt/share
+umount /mnt/share 2>/dev/null
 
 # ---- let the guest's freed memory go back to the host -------------------------------------------
 rm -rf /boxes/ci-big
