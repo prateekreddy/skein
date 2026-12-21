@@ -205,6 +205,15 @@ mod tests {
             "the package version masquerading as a revision — it changes only at a release and \
              identifies no build"
         );
+        // A commit id, never a tag: `git describe` without `--exclude=*` answered "v0.2.0" on the
+        // release tag's own build. Building on a tagged commit makes this fail if the exclusion goes.
+        let sha = BUILD_REVISION
+            .strip_suffix("-dirty")
+            .unwrap_or(BUILD_REVISION);
+        assert!(
+            sha.len() >= 7 && sha.bytes().all(|b| b.is_ascii_hexdigit()),
+            "the build stamp {BUILD_REVISION:?} is not a commit id (with -dirty for an edited tree)"
+        );
     }
 
     /// **A check found failing on top of what holds keeps the failing part apart** (SKEIN-1298).
