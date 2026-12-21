@@ -68,14 +68,6 @@ pub const ANON_OF_HIGH_PCT: u64 = 90;
 /// Processes, as a percentage of `pids.max`, at which a box is asked.
 pub const PIDS_OF_MAX_PCT: u64 = 75;
 
-/// How far over, as a percentage of the box's share, before a disk ask holds a command (owner,
-/// SKEIN-1335): 1G on a 10G share. Below it the box is still asked and told, but nothing is held.
-/// It is measured on the whole excess, not on what can be cleared of it (owner, 2026-11-06,
-/// SKEIN-1475): a box far over with its space in use is held too, and told what it can do.
-/// A month of holds for overages of 0.2G and less (226 of 486) is what this number is chosen
-/// against: a hold for a rounding error teaches an agent the hold is noise.
-pub const DISK_HOLD_OVER_PCT: u64 = 10;
-
 /// How full of its own allowance, as a percentage, a box's disk is before its agent is told what it
 /// can remove (SKEIN-1455). Below its allowance nothing is asked of a box, so until this an agent
 /// heard nothing until it was over: one box sat at 96% of its share with 7.0G of old build output
@@ -225,6 +217,9 @@ pub struct Reading {
     /// This box's allowance, in MiB, when it has one.
     pub disk_limit_mb: Option<u64>,
     pub fleet: FleetDisk,
+    /// The boxes' filesystem below the floor skein keeps free (`health::nearly_full`), or `None`.
+    /// The one thing that turns a disk ask from told into held: the fleet guard (owner, 2026-12-21).
+    pub fleet_full: Option<crate::health::NearlyFull>,
     pub cgroup: Option<Cgroup>,
     /// What in this box can be removed and made again ([`clean_list`]). `None` when the box has no
     /// directory to list.
@@ -711,8 +706,8 @@ pub struct Ask {
     pub since: String,
     /// New at each crossing, the same while the band holds. The plugin holds one command per id.
     pub crossing_id: String,
-    /// The words of the held command. Empty for a disk ask not far enough over to hold one
-    /// ([`DISK_HOLD_OVER_PCT`] of its whole excess): the box is told, and its commands run.
+    /// The words of the held command. Empty for a disk ask while the fleet's disk is above its
+    /// floor (`health::nearly_full`): the box is told, and its commands run.
     pub hold: String,
     /// The SessionStart line. Every live ask has one.
     #[serde(default)]
@@ -863,21 +858,6 @@ fn asked_of(d: &DiskAsk) -> (u64, u64) {
 fn shrunk(d: &DiskAsk, room: Option<&Room>) -> u64 {
     let (asked, _) = asked_of(d);
     room.map_or(asked, |r| asked.min(r.clear))
-}
-
-/// Whether a disk ask is far enough over to hold a command: the whole of what it asks of this box,
-/// before it is [`shrunk`], is more than [`DISK_HOLD_OVER_PCT`] of the box's share (owner,
-/// 2026-11-06, SKEIN-1475). Measuring the shrunk figure (SKEIN-1391) meant a box whose excess was
-/// in use was never held: synapse-master sat 8G over a 12G share, most of it a CI build in use,
-/// and was only ever told. How often a held ask holds is the plugin's: at most hourly.
-///
-/// The share is the box's allowance when it has one, for every kind of disk ask, so the fleet's
-/// ask and the allowance's are held by the same rule (owner: "same rules for the fleet-share ask").
-/// A box allowed the whole disk has no allowance to measure against, so its share is what it holds.
-fn disk_holds(d: &DiskAsk, limit: Option<u64>) -> bool {
-    let (asked, holds) = asked_of(d);
-    let share = limit.unwrap_or(holds);
-    asked.saturating_mul(100) > share.saturating_mul(DISK_HOLD_OVER_PCT)
 }
 
 /// The box's own items its agent may remove at any time, biggest first: download caches, build
@@ -1310,10 +1290,16 @@ pub fn next(prev: Option<&Signals>, r: &Reading) -> Signals {
             let asked = shrunk(&d, room.as_ref());
             let removable = removable_now(r.clean.as_ref());
             let mut ask = words::disk(&d, &removable, asked, room.as_ref(), r.at);
-            if !disk_holds(&d, r.disk_limit_mb) {
-                // Told, not held: the plugin holds only an ask with words to hold it with.
-                ask.hold = String::new();
-            }
+            // Told, never held, while the fleet has disk: a box over its share is not restricted
+            // for it (owner, 2026-12-21). Held only past the floor, and the hold says why first.
+            // An ask with no hold words stays unheld: nothing on skein's list can be cleared under
+            // the fleet's ask, and a hold then is noise (owner, 2026-11-06).
+            ask.hold = match &r.fleet_full {
+                Some(full) if !ask.hold.is_empty() => {
+                    format!("{}\n\n{}", words::fleet_full(full), ask.hold)
+                }
+                _ => String::new(),
+            };
             out.asks.push(stamp("disk", ask));
         }
         Band::Unknown => out.asks.extend(prev_ask("disk").cloned()),
@@ -1474,6 +1460,19 @@ mod words {
             ),
             _ => format!("{SHORT}; to ask the owner for more, call `skein_request_disk`."),
         }
+    }
+
+    /// The first paragraph of a disk ask's hold while the fleet's disk is below its floor: the only
+    /// time a disk ask holds anything (owner, 2026-12-21).
+    pub(super) fn fleet_full(full: &crate::health::NearlyFull) -> String {
+        format!(
+            "skein: the fleet's disk is nearly full. {} can still be written, of {}, and skein \
+             keeps {} free so that no box's writes fail, so heavy writes wait until space is \
+             freed. The owner has been asked in the Inbox.",
+            gib(full.avail),
+            gib(full.total),
+            gib(full.floor)
+        )
     }
 
     /// The last sentence of every start line (4), whatever the ask (owner, 2026-09-24).
@@ -1809,7 +1808,7 @@ mod words {
     /// Nothing on skein's list can be cleared now (SKEIN-1391): the box is told where it stands,
     /// with `live` MiB in use now by `by`.
     ///
-    /// Over its own allowance it is held when far enough over ([`disk_holds`], SKEIN-1475), and
+    /// Over its own allowance it is held only while the fleet's disk is below its floor, and
     /// [`with_disk_ask`] adds what it can do: ask for a bigger allowance. Under the fleet's ask it
     /// is never held (owner, 2026-11-06): a bigger allowance frees nothing on the fleet's disk and
     /// nothing can be cleared, so a hold would be noise. `amount` is zero, so nothing reads it as
@@ -2387,7 +2386,9 @@ pub fn write_every_box() -> Result<usize, String> {
         None => (None, Default::default()),
     };
     // One reading of the fleet's disk for every box, so no two boxes are told about two fleets.
-    let measured = crate::fleet::fleet_resources().is_some();
+    let resources = crate::fleet::fleet_resources();
+    let measured = resources.is_some();
+    let fleet_full = resources.as_ref().and_then(crate::health::nearly_full);
     let demand = crate::health::disk_demand();
     let liveness = crate::fleet::fleet_liveness();
     let mut repo_caches = BTreeMap::new();
@@ -2412,6 +2413,7 @@ pub fn write_every_box() -> Result<usize, String> {
                 true => fleet_share(&name, demand.clone()),
                 false => FleetDisk::Unknown,
             },
+            fleet_full: fleet_full.clone(),
             cgroup: read_cgroup(Path::new(&crate::fleet::box_cgroup(&name))),
             clean: clean_list(
                 &name,
@@ -2576,6 +2578,9 @@ mod tests {
             disk_at: None,
             disk_limit_mb: None,
             fleet: FleetDisk::NotAsked { over_by: 0 },
+            // Past the floor, the one case a disk ask holds, so a test sees the hold it is about;
+            // [`with_room`] is the fleet with disk to spare, where every disk ask is only told.
+            fleet_full: Some(full_fleet()),
             cgroup: cg,
             clean: None,
         }
@@ -2810,6 +2815,15 @@ mod tests {
         );
     }
 
+    /// The boxes' filesystem past its floor: 3G of 120G free, under the 6G skein keeps.
+    fn full_fleet() -> crate::health::NearlyFull {
+        crate::health::NearlyFull {
+            avail: 3 * 1024,
+            total: 120 * 1024,
+            floor: 6 * 1024,
+        }
+    }
+
     fn share(others: usize, every_box: bool) -> Share {
         Share {
             over_by: 4198,
@@ -2848,7 +2862,7 @@ mod tests {
         assert!(files[2].cleared.contains_key("disk"));
         assert_eq!(files[3].asks[0].why, "allowance");
         assert_eq!(
-            files[3].asks[0].hold,
+            body(&files[3].asks[0].hold),
             "skein: clear 2.3G of storage you are not using before you continue. This box holds \
              12.3G against its 10.0G share of the fleet's disk. `skein_clean` lists the caches, \
              build output and scratchpads this box can remove, and removes them. This one command \
@@ -3301,77 +3315,76 @@ mod tests {
         }
     }
 
-    /// **A disk ask holds a command only when it is over by more than a tenth of the box's share**
-    /// (owner, SKEIN-1335): 1G on a 10G share. Under that the box is still asked — the ask is in
-    /// the file with its start line, reminder and entering line — and its `hold` is empty, which is
-    /// what the plugin reads as "tell, do not hold". The same rule for the fleet's ask, measured
-    /// against the box's allowance, or against what it holds when it has none.
-    ///
-    /// Fails if the threshold is dropped (every ask holds again, so the 1,024 MiB case has words),
-    /// if the comparison becomes `>=` (exactly 10% holds), or if the fleet's ask is left out of it.
-    #[test]
-    fn a_disk_ask_holds_only_when_over_by_more_than_a_tenth_of_the_share() {
-        let disk = |r: &Reading| next(None, r).asks.into_iter().find(|a| a.kind == "disk");
-        for (excess, holds) in [(1, false), (1024, false), (1025, true), (4096, true)] {
-            let ask = disk(&over_allowance(0, excess)).expect("over its allowance and not asked");
-            assert_eq!(ask.why, "allowance");
-            assert!(ask.start.is_some() && ask.remind.is_some() && ask.enter.is_some());
-            assert_eq!(
-                !ask.hold.is_empty(),
-                holds,
-                "{excess} MiB over a 10G share: held {:?}",
-                ask.hold
-            );
+    /// A held disk ask's own words: its hold less the fleet guard's first paragraph, which every
+    /// hold carries. Panics on a hold without it.
+    fn body(hold: &str) -> &str {
+        let lead = format!("{}\n\n", words::fleet_full(&full_fleet()));
+        hold.strip_prefix(lead.as_str()).unwrap_or_else(|| {
+            panic!("held without saying the fleet's disk is nearly full: {hold}")
+        })
+    }
+
+    /// `r` on a fleet with disk to spare.
+    fn with_room(r: Reading) -> Reading {
+        Reading {
+            fleet_full: None,
+            ..r
         }
-        let fleet = |free: u64, limit: Option<u64>| Reading {
+    }
+
+    /// **A disk ask holds a command only while the fleet's disk is below its floor** (owner,
+    /// 2026-12-21: "do not restrict a box that is struggling while disk is free"). On a fleet with
+    /// room, a box 4G over a 10G share and a box asked for its part of the fleet's 85% line are
+    /// both asked, with a start line, a reminder and an entering line, and neither is held. Past
+    /// the floor both are held, and the hold says first, in the guard's words, why.
+    ///
+    /// Fails if a disk ask holds on a fleet with room (the `None` arm keeping the ask's words), if
+    /// it stops holding past the floor, or if the hold loses the guard's paragraph.
+    #[test]
+    fn a_disk_ask_holds_only_while_the_fleets_disk_is_below_its_floor() {
+        let disk = |r: &Reading| next(None, r).asks.into_iter().find(|a| a.kind == "disk");
+        let fleet = Reading {
             fleet: FleetDisk::Asked(Share {
-                free,
+                free: 4096,
                 ..share(0, false)
             }),
             disk_mb: Some(9626),
             disk_at: None,
-            disk_limit_mb: limit,
+            disk_limit_mb: Some(10240),
             ..reading(0, Some(calm()))
         };
-        for (free, limit, holds) in [
-            (1024, Some(10240), false),
-            (1025, Some(10240), true),
-            // No allowance: a tenth of the 9,626 MiB it holds.
-            (962, None, false),
-            (963, None, true),
-        ] {
-            let ask = disk(&fleet(free, limit)).expect("the fleet's ask went missing");
-            assert_eq!(ask.why, "fleet");
-            assert_eq!(
-                !ask.hold.is_empty(),
-                holds,
-                "asked for {free} MiB with allowance {limit:?}: held {:?}",
-                ask.hold
+        for (r, why) in [(over_allowance(0, 4096), "allowance"), (fleet, "fleet")] {
+            let told = disk(&with_room(r.clone())).expect("asked nothing on a fleet with room");
+            assert_eq!(told.why, why);
+            assert!(told.start.is_some() && told.remind.is_some() && told.enter.is_some());
+            assert_eq!(told.hold, "", "{why} held on a fleet with room");
+            let held = disk(&r).expect("asked nothing past the floor");
+            assert!(
+                body(&held.hold).starts_with("skein: "),
+                "{why} past the floor: {:?}",
+                held.hold
             );
+            assert!(held.hold.contains("3.0G can still be written, of 120.0G"));
         }
     }
 
-    /// **Going from told to held is the same crossing** (SKEIN-1610), and so is going back.
-    ///
-    /// The agent is told of a crossing once, with what can be cleaned, and decides. A box whose
-    /// figure moves across the hold line with every build got a new id each time, and was told or
-    /// held again each time. Fails if starting or stopping holding mints an id.
+    /// **The fleet's disk crossing its floor and coming back is the same crossing** (SKEIN-1610):
+    /// the box was told once, and holding or not is the fleet's state, not a new ask. Fails if
+    /// starting or stopping holding mints an id.
     #[test]
     fn going_from_told_to_held_is_the_same_crossing() {
         let files = run(&[
-            over_allowance(0, 200),
-            over_allowance(1, 300),
-            over_allowance(2, 2048),
-            over_allowance(3, 2100),
-            over_allowance(4, 300),
+            with_room(over_allowance(0, 2048)),
+            over_allowance(1, 2048),
+            over_allowance(2, 2100),
+            with_room(over_allowance(3, 2100)),
         ]);
         let id = |n: usize| files[n].asks[0].crossing_id.clone();
-        assert_eq!(id(0), id(1), "a told band that held minted a new crossing");
-        assert_eq!(id(1), id(2), "starting to hold minted a new crossing");
-        assert_eq!(id(2), id(3), "a held band that held minted a new crossing");
-        assert_eq!(id(3), id(4), "stopping holding minted a new crossing");
-        assert!(files[1].asks[0].hold.is_empty() && !files[2].asks[0].hold.is_empty());
-        assert!(files[4].asks[0].hold.is_empty());
+        assert_eq!(id(0), id(1), "starting to hold minted a new crossing");
+        assert_eq!(id(1), id(2), "a held band that held minted a new crossing");
+        assert_eq!(id(2), id(3), "stopping holding minted a new crossing");
+        assert!(files[0].asks[0].hold.is_empty() && !files[1].asks[0].hold.is_empty());
+        assert!(files[3].asks[0].hold.is_empty());
     }
 
     /// **No disk ask says `0.0G`** (SKEIN-1335: 73 asks to "clear 0.0G" in a month). An amount to
@@ -3730,7 +3743,7 @@ mod tests {
         };
         let ask = disk_ask(&with_disk_ask(next(None, &r), None));
         assert_eq!(
-            ask.hold,
+            body(&ask.hold),
             "skein: this box holds 20.1G against its 12.0G share; 8.1G of it is in use now, by \
              enclave-1f2e3d (pid 4242) and a process (pid 4343), so nothing skein lists can be \
              cleared. To ask the owner for a bigger allowance, call `skein_request_disk`. This \
@@ -3771,7 +3784,7 @@ mod tests {
         let ask = disk_ask(&s);
         assert_eq!((ask.amount, ask.live_mb), (1536, 3072), "{ask:?}");
         assert_eq!(
-            ask.hold,
+            body(&ask.hold),
             format!(
                 "skein: clear 1.5G of storage you are not using before you continue. This box \
                  holds 12.0G against its 10.0G share of the fleet's disk; 3.0G of it is in use \
@@ -3837,21 +3850,21 @@ mod tests {
     }
 
     /// **A box far over its share is held even when none of it can be cleared, and is told what
-    /// to do; a box a little over is told and never held** (owner, 2026-11-06, SKEIN-1475).
+    /// to do** (owner, 2026-11-06, SKEIN-1475), **while the fleet's disk is below its floor; on a
+    /// fleet with room it is told and never held** (owner, 2026-12-21).
     ///
     /// synapse-master: 8G over a 12G share, all of it in a CI build in use. Since SKEIN-1391 the
     /// hold was measured on what could be cleared, 0, so it was only ever told. Now its whole
     /// excess is measured: it is held, the hold says how much is in use and by what, and it names
     /// `skein_request_disk`. With a list that has nothing its agent may remove and nothing in use,
-    /// the same. 0.5G over a 12G share with the same build is told and never held.
+    /// the same. With room on the fleet's disk, the same 8G is told and never held.
     ///
     /// What would make each part fail:
-    /// * *the 8G box is held* — `disk_holds` measuring the shrunk figure again (`asked` passed in
-    ///   from `shrunk`): the hold is empty. Watched failing.
+    /// * *the 8G box is held* — the hold dropped for an ask with nothing to clear: the hold is
+    ///   empty.
     /// * *the hold names `skein_request_disk`* — `with_disk_ask` leaving out an ask with nothing to
     ///   clear (`.filter(|a| a.amount > 0 && a.amount < excess)`). Watched failing.
-    /// * *0.5G is not held* — the threshold dropped from `disk_holds` (any excess holds). Watched
-    ///   failing.
+    /// * *not held with room* — the hold kept when the fleet has room (`fleet_full` ignored).
     #[test]
     fn a_box_far_over_with_its_space_in_use_is_held_and_told_to_ask_for_more() {
         let over = |excess: u64, items: Vec<CleanItem>| {
@@ -3870,7 +3883,7 @@ mod tests {
         };
         let named = over(8192, vec![ci]);
         assert_eq!(
-            named.hold,
+            body(&named.hold),
             "skein: this box holds 20.0G against its 12.0G share; 8.0G of it is in use now, by \
              enclave-1f2e3d (pid 4242), so nothing skein lists can be cleared. To ask the owner \
              for a bigger allowance, call `skein_request_disk`. This one command was held so you \
@@ -3879,7 +3892,7 @@ mod tests {
         let held = over(8192, vec![running_target(8192)]);
         assert_eq!((held.amount, held.live_mb), (0, 8192), "{held:?}");
         assert_eq!(
-            held.hold,
+            body(&held.hold),
             "skein: this box holds 20.0G against its 12.0G share; 8.0G of it is in use now, so \
              nothing skein lists can be cleared. To ask the owner for a bigger allowance, call \
              `skein_request_disk`. This one command was held so you would see this; the next \
@@ -3913,19 +3926,28 @@ mod tests {
             }],
         );
         assert_eq!(
-            bare.hold,
+            body(&bare.hold),
             "skein: this box holds 20.0G against its 12.0G share, and nothing skein lists can be \
              cleared now. To ask the owner for a bigger allowance, call `skein_request_disk`. \
              This one command was held so you would see this; the next will run."
         );
 
-        let small = over(512, vec![running_target(3072)]);
+        let roomy = disk_ask(&next(
+            None,
+            &with_room(Reading {
+                disk_mb: Some(12288 + 8192),
+                disk_at: None,
+                disk_limit_mb: Some(12288),
+                clean: Some(listing(vec![running_target(8192)])),
+                ..reading(0, Some(calm()))
+            }),
+        ));
         assert!(
-            small.hold.is_empty(),
-            "0.5G over a 12G share held: {}",
-            small.hold
+            roomy.hold.is_empty(),
+            "8G over a 12G share held on a fleet with room: {}",
+            roomy.hold
         );
-        assert!(small.start.is_some() && small.remind.is_some() && small.enter.is_some());
+        assert!(roomy.start.is_some() && roomy.remind.is_some() && roomy.enter.is_some());
 
         // An ask already with the owner is said, not asked again.
         let view = DiskAskView {
@@ -3958,7 +3980,7 @@ mod tests {
     /// build is asked for 0.5G and held, told to ask for more.
     ///
     /// What would make it fail: the hold measured on the shrunk 0.5G again (not held); the ask's
-    /// figure made the whole excess (2.0G). Watched failing with `disk_holds` given `asked`.
+    /// figure made the whole excess (2.0G).
     #[test]
     fn a_box_that_can_clear_a_little_is_asked_for_that_and_held() {
         let ask = disk_ask(&with_disk_ask(
@@ -3977,8 +3999,7 @@ mod tests {
         ));
         assert_eq!(ask.amount, 512);
         assert!(
-            ask.hold
-                .starts_with("skein: clear 0.5G of storage you are not using"),
+            body(&ask.hold).starts_with("skein: clear 0.5G of storage you are not using"),
             "{}",
             ask.hold
         );
@@ -4007,7 +4028,7 @@ mod tests {
         let unlisted = disk_ask(&next(None, &over_allowance(0, 2048)));
         assert_eq!((unlisted.amount, unlisted.live_mb), (2048, 0));
         assert_eq!(
-            unlisted.hold,
+            body(&unlisted.hold),
             "skein: clear 2.0G of storage you are not using before you continue. This box holds \
              12.0G against its 10.0G share of the fleet's disk. `skein_clean` lists the caches, \
              build output and scratchpads this box can remove, and removes them. This one command \
@@ -4034,9 +4055,8 @@ mod tests {
     /// one id, and the plugin holds one command for it (at most hourly, `skein-resources`). Once
     /// the build ends, the words ask for what can now be cleared.
     ///
-    /// What would make it fail: `disk_holds` measuring the shrunk figure again (the first two
-    /// files are told, not held, and the end of the build mints a new id); the crossing filter in
-    /// `next`'s `stamp` made to mint an id on every tick. Watched failing with the first.
+    /// What would make it fail: the crossing filter in `next`'s `stamp` made to mint an id on
+    /// every tick.
     #[test]
     fn a_build_ending_inside_a_held_crossing_is_the_same_crossing() {
         let ended = CleanItem {
@@ -4117,7 +4137,7 @@ mod tests {
         assert_eq!(share_ask.why, "fleet");
         assert_eq!((share_ask.amount, share_ask.live_mb), (1536, 3072));
         assert_eq!(
-            share_ask.hold,
+            body(&share_ask.hold),
             format!(
                 "skein: clear 1.5G of storage you are not using before you continue — build \
                  outputs, caches, and any containers or volumes you started. The fleet's disk is \
@@ -4304,6 +4324,9 @@ mod tests {
                     disk_mb: Some(9626),
                     disk_at: None,
                     disk_limit_mb: None,
+                    // A disk ask holds only past the fleet's floor, so the fleet's ask in this
+                    // harness comes with the disk past it: these tests are about the plugin's hold.
+                    fleet_full: matches!(fleet, FleetDisk::Asked(_)).then(full_fleet),
                     fleet,
                     cgroup: Some(cg),
                     clean: None,
@@ -4570,6 +4593,20 @@ mod tests {
     impl Hooked {
         /// Write a file for a box `excess` MiB over a 10G allowance.
         fn over(&self, secs: i64, excess: u64) -> Signals {
+            self.over_on(secs, excess, Some(full_fleet()))
+        }
+
+        /// [`Hooked::over`] on a fleet with disk to spare, where a disk ask is told and not held.
+        fn over_with_room(&self, secs: i64, excess: u64) -> Signals {
+            self.over_on(secs, excess, None)
+        }
+
+        fn over_on(
+            &self,
+            secs: i64,
+            excess: u64,
+            fleet_full: Option<crate::health::NearlyFull>,
+        ) -> Signals {
             write_box(
                 &self.state,
                 &Reading {
@@ -4578,6 +4615,7 @@ mod tests {
                     disk_at: None,
                     disk_limit_mb: Some(10240),
                     fleet: FleetDisk::NotAsked { over_by: 0 },
+                    fleet_full,
                     cgroup: Some(calm()),
                     clean: None,
                 },
@@ -4616,7 +4654,7 @@ mod tests {
     #[test]
     fn a_little_over_is_told_once_and_never_held() {
         let h = hooked();
-        let file = h.over(0, 200);
+        let file = h.over_with_room(0, 200);
         assert!(file.asks[0].hold.is_empty());
         assert_eq!(h.tool("s1"), None, "a box 0.2G over its share was held");
 
@@ -4651,7 +4689,7 @@ mod tests {
         };
         h.over(1, 0);
         assert_eq!(pass("s1"), "", "the first look spoke");
-        let again = h.over(2, 300);
+        let again = h.over_with_room(2, 300);
         assert_ne!(again.asks[0].crossing_id, file.asks[0].crossing_id);
         assert_eq!(
             h.context("prompt", "s1").as_deref(),
@@ -4876,6 +4914,7 @@ mod tests {
                 disk_at: None,
                 disk_limit_mb: None,
                 fleet: FleetDisk::NotAsked { over_by: 0 },
+                fleet_full: None,
                 cgroup: Some(calm()),
                 clean: None,
             };
@@ -5906,6 +5945,7 @@ mod tests {
                     disk_at: None,
                     disk_limit_mb: Some(12288),
                     fleet: FleetDisk::NotAsked { over_by: 0 },
+                    fleet_full: Some(full_fleet()),
                     cgroup: Some(calm()),
                     clean: Some(listing(vec![running_target(8192)])),
                 },

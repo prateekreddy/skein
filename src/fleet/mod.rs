@@ -80,6 +80,7 @@ mod login;
 mod model;
 mod names;
 mod paths;
+pub mod quota;
 mod repotools;
 mod resize;
 mod resources;

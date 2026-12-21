@@ -404,6 +404,9 @@ pub const REQUIREMENTS: &[(&str, &[Tool])] = &[
             CURL,
         ],
     ),
+    // `project-quota` because a box's use is read from a real ext4 project quota, which needs a
+    // loop-mounted volume (SKEIN-1521); `du` because that reading is held to du's.
+    ("disk_quota", &[PROJECT_QUOTA, DU]),
     ("fleet_move", &[TMUX, PYTHON3, RUSTUP]),
     // `mode-bits` because one test asks for a token in another box's name through a directory
     // that box cannot read (SKEIN-898).
@@ -1415,6 +1418,29 @@ pub fn cgroups_delegable() -> bool {
         .is_ok_and(|s| s.success())
 }
 
+/// **Can this run mount an ext4 volume with project quotas and set a project's limit?** Asked by
+/// doing it, as `tests/disk_quota.rs` does, on a small image that is detached and removed again:
+/// `sudo -n` for the loop device, the mount and `setquota`, and a kernel with ext4's quota format
+/// (`quota_v2`), which a cloud kernel without its extra modules lacks. The CI runner can; a box
+/// cannot, because `sudo` cannot leave its user namespace.
+pub fn project_quota_mountable() -> bool {
+    Command::new("sh")
+        .args([
+            "-c",
+            "d=$(mktemp -d) || exit 1; trap 'rm -rf \"$d\"' EXIT; \
+             command -v setquota >/dev/null && truncate -s 64M \"$d/i\" \
+             && mkfs.ext4 -q -O quota,project -E quotatype=prjquota \"$d/i\" \
+             && mkdir \"$d/m\" && l=$(sudo -n losetup -f --show \"$d/i\") \
+             && { sudo -n mount -o prjquota \"$l\" \"$d/m\" \
+                  && { sudo -n setquota -P 1 0 1024 0 0 \"$d/m\"; r=$?; sudo -n umount \"$d/m\"; }; \
+                  sudo -n losetup -d \"$l\"; exit ${r:-1}; }",
+        ])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
 /// **Does a write land under `/usr/local/share/npm-global`** — the npm prefix a box runs its agent
 /// from — so that there is a hole for the launcher's cover to close? Proved by writing and removing
 /// a file rather than by asking permission bits: `access(2)`, which `test -w` calls, can answer
@@ -1493,6 +1519,11 @@ pub const PROC: Tool = Tool {
 pub const CGROUPS: Tool = Tool {
     name: "cgroups",
     probe: Some(cgroups_delegable),
+};
+/// A capability: [`project_quota_mountable`].
+pub const PROJECT_QUOTA: Tool = Tool {
+    name: "project-quota",
+    probe: Some(project_quota_mountable),
 };
 /// A capability: [`npm_prefix_writable`].
 pub const NPM_PREFIX: Tool = Tool {

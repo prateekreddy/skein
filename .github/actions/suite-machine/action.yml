@@ -56,8 +56,10 @@ runs:
     # in the first step, and the rest of this line is what that build needs —
     # meson and ninja to drive it, libcap for bwrap's capability handling, pkg-config to find it.
     # Apt's 0.9.0 is left off rather than shadowed, so there is no older bwrap on this machine
-    # for anything to fall back to without saying so.
-    - run: sudo apt-get update && sudo apt-get install -y tmux meson ninja-build libcap-dev pkg-config
+    # for anything to fall back to without saying so. `quota` is `setquota`, which
+    # `tests/disk_quota.rs` needs to give a box's project on a loop-mounted ext4 its limit
+    # (SKEIN-1521); the runner's kernel and passwordless sudo do the rest.
+    - run: sudo apt-get update && sudo apt-get install -y tmux meson ninja-build libcap-dev pkg-config quota
       shell: bash
     # The pinned bubblewrap, from upstream's release tarball, checked against the sha256 the first step pins
     # before a byte of it is unpacked. The same shape as the gitleaks step in `ci.yml`'s `check` job: what

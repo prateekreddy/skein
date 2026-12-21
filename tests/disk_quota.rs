@@ -1,0 +1,227 @@
+//! A box's disk use read from a real filesystem's project quota (SKEIN-1521), on a loop-mounted
+//! ext4 volume made with project quotas, the way the v0.3 image makes `/boxes`.
+//!
+//! Real, not stubbed, because every claim `fleet::quota` makes is the kernel's: that the owner of a
+//! directory may put it in a project without privilege, that new files inherit it, that `statfs`
+//! answers with the project's figures once it has a limit, and that the figure is what the files
+//! occupy. A stub would agree with whatever the code assumed. The volume needs `sudo -n` for the
+//! loop device, the mount and `setquota`, so this binary runs where `common::PROJECT_QUOTA` says it
+//! can: the CI runner, and the owner's test VM.
+
+mod common;
+
+use common::{env_pins, Scratch};
+use skein::fleet::quota::{adopt_box, box_bytes, Adopted};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// Run `argv` under `sudo -n`, and say what failed if it did.
+fn sudo(argv: &[&str]) -> String {
+    let out = Command::new("sudo")
+        .arg("-n")
+        .args(argv)
+        .output()
+        .expect("run sudo");
+    assert!(
+        out.status.success(),
+        "sudo {argv:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// A sparse ext4 image with project quotas, attached and mounted at `<scratch>/mnt`, owned by this
+/// user. 16 GiB so the fleet floor (4 GiB) leaves a limit far above anything written here; only
+/// the blocks written are allocated.
+fn volume(scratch: &Path) -> PathBuf {
+    let img = scratch.join("boxes.img");
+    let mnt = scratch.join("mnt");
+    std::fs::create_dir_all(&mnt).unwrap();
+    let ok = Command::new("truncate")
+        .args(["-s", "16G"])
+        .arg(&img)
+        .status()
+        .unwrap();
+    assert!(ok.success());
+    let ok = Command::new("mkfs.ext4")
+        .args([
+            "-q",
+            "-m",
+            "0",
+            "-O",
+            "quota,project",
+            "-E",
+            "quotatype=prjquota",
+        ])
+        .arg(&img)
+        .status()
+        .unwrap();
+    assert!(ok.success(), "mkfs.ext4 with project quotas");
+    let dev = sudo(&["losetup", "-f", "--show", img.to_str().unwrap()]);
+    std::fs::write(scratch.join("loopdev"), &dev).unwrap();
+    sudo(&["mount", "-o", "prjquota", &dev, mnt.to_str().unwrap()]);
+    let me = format!(
+        "{}:{}",
+        String::from_utf8_lossy(&Command::new("id").arg("-u").output().unwrap().stdout).trim(),
+        String::from_utf8_lossy(&Command::new("id").arg("-g").output().unwrap().stdout).trim()
+    );
+    sudo(&["chown", &me, mnt.to_str().unwrap()]);
+    mnt
+}
+
+/// Unmount and detach, on every path: a loop device left attached outlives the test run.
+fn take_down(scratch: &Path) {
+    let mnt = scratch.join("mnt");
+    let _ = Command::new("sudo")
+        .args(["-n", "umount"])
+        .arg(&mnt)
+        .status();
+    if let Ok(dev) = std::fs::read_to_string(scratch.join("loopdev")) {
+        let _ = Command::new("sudo")
+            .args(["-n", "losetup", "-d", dev.trim()])
+            .status();
+    }
+}
+
+fn write(path: &Path, mib: usize) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    // Not zeros: a filesystem may keep a run of zeros as a hole, and a hole occupies nothing.
+    let block: Vec<u8> = (0..1024 * 1024).map(|i| (i * 7 + 3) as u8).collect();
+    let mut data = Vec::with_capacity(mib * block.len());
+    for _ in 0..mib {
+        data.extend_from_slice(&block);
+    }
+    std::fs::write(path, data).unwrap();
+}
+
+/// `du -sxB1`: what the box's files occupy, by the tool a person would check skein with.
+fn du(dir: &Path) -> u64 {
+    let out = Command::new("du").arg("-sxB1").arg(dir).output().unwrap();
+    String::from_utf8_lossy(&out.stdout)
+        .split_whitespace()
+        .next()
+        .and_then(|n| n.parse().ok())
+        .expect("du printed a figure")
+}
+
+fn sync(dir: &Path) {
+    assert!(Command::new("sync")
+        .arg("-f")
+        .arg(dir)
+        .status()
+        .unwrap()
+        .success());
+}
+
+/// **A box's use, read from its project, is what `du` says it occupies, and the fleet's figure
+/// for it is that reading, not a walk.**
+///
+/// A box holding files from before it had a project (its checkout, a hard link, a nested tree, a
+/// link out of the box) is put in its project, writes more, and is read. Then a directory it made
+/// unreadable to itself holds 8 MiB: a walk cannot see into it and the quota still charges it, so
+/// the fleet's figure telling the two apart says which one it is. A second box on the same volume
+/// never put in a project is the fallback: no quota reading, and the fleet's figure is the walk's.
+///
+/// What would make it fail, each watched failing:
+/// * `adopt` no longer moving the files already there into the project (`tag_tree` skipped): the
+///   quota misses the 12 MiB written before and reads short of `du`;
+/// * `box_bytes` answering when `statfs` reports the volume (the `size < volume` test dropped):
+///   the unadopted box reads 16 GiB less the volume's free space;
+/// * `local_disk_usage` walking every box again: the adopted box's figure misses the locked 8 MiB.
+#[test]
+fn a_boxs_use_is_read_from_its_project_and_matches_du() {
+    if !common::project_quota_mountable() {
+        return common::skip(
+            "needs `sudo -n`, mkfs.ext4, setquota and a kernel that mounts ext4 with prjquota",
+        );
+    }
+    let scratch = Scratch::exec("quota").quiesce_with(take_down);
+    let boxes = volume(&scratch);
+    let home = scratch.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let mut pins = env_pins();
+    pins.set("SKEIN_HOME", &home)
+        .set("SKEIN_FLEET_ROOT", &boxes);
+
+    let web = boxes.join("web-main");
+    // What a box made before its volume kept projects holds.
+    write(&web.join("tree/src/big.bin"), 8);
+    write(&web.join("home/.cache/pip/wheel"), 4);
+    std::fs::hard_link(web.join("tree/src/big.bin"), web.join("tree/linked.bin")).unwrap();
+    std::os::unix::fs::symlink("/etc", web.join("tree/out")).unwrap();
+    assert_eq!(box_bytes(&web), None, "read from a quota before it had one");
+
+    let adopted = adopt_box(&web);
+    assert!(
+        matches!(adopted, Adopted::Quota { .. }),
+        "not put in a project: {adopted:?}"
+    );
+    assert_eq!(
+        adopt_box(&web),
+        adopted,
+        "a second adoption answered differently"
+    );
+
+    // Written after: inherited from the directory, three levels down.
+    write(&web.join("tree/target/debug/deps/libx.rlib"), 6);
+    write(&web.join("vartmp/scratch.bin"), 2);
+    sync(&web);
+    let quota = box_bytes(&web).expect("an adopted box was not read from its quota");
+    let walked = du(&web);
+    assert_eq!(
+        quota, walked,
+        "the quota says {quota} bytes and du says {walked}"
+    );
+    assert!(
+        quota >= 28 * 1024 * 1024,
+        "{quota} bytes for 28 MiB written"
+    );
+
+    // Unreadable to the walk, charged by the kernel.
+    write(&web.join("tree/locked/secret.bin"), 8);
+    let locked = web.join("tree/locked");
+    std::fs::set_permissions(&locked, std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
+    sync(&web);
+    let quota = box_bytes(&web).unwrap();
+
+    // The fallback, on the same volume: a box never put in a project.
+    let api = boxes.join("api-main");
+    write(&api.join("tree/a.bin"), 3);
+    sync(&api);
+    assert_eq!(box_bytes(&api), None, "an unadopted box read from a quota");
+
+    let usage = skein::fleet::fleet_disk_usage();
+    std::fs::set_permissions(&locked, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    const MIB: u64 = 1024 * 1024;
+    assert_eq!(
+        usage.get("web-main").copied(),
+        Some(quota.div_ceil(MIB)),
+        "the fleet's figure for an adopted box is not its quota: {usage:?}"
+    );
+    assert_eq!(
+        usage.get("api-main").copied(),
+        Some(du(&api).div_ceil(MIB)),
+        "the fleet's figure for an unadopted box is not the walk: {usage:?}"
+    );
+    drop(pins);
+}
+
+/// **A volume that keeps no projects is left as it is, and every box on it is walked**: what sbx's
+/// fleet is, and what a v0.2.0 install keeps running on. Asked of the ordinary temp directory,
+/// whose filesystem has no project feature on any machine this suite runs on, so it needs no
+/// privilege and runs everywhere.
+///
+/// What would make it fail: `adopt` answering `Quota` without the kernel agreeing (the project
+/// ioctl's answer ignored), or `box_bytes` answering on a directory with no project.
+#[test]
+fn a_volume_without_projects_is_walked() {
+    let scratch = Scratch::temp("quota-none");
+    let dir = scratch.join("plain-box");
+    write(&dir.join("tree/f.bin"), 1);
+    let adopted = adopt_box(&dir);
+    assert!(
+        !matches!(adopted, Adopted::Quota { .. }),
+        "a volume without projects answered as one: {adopted:?}"
+    );
+    assert_eq!(box_bytes(&dir), None);
+}

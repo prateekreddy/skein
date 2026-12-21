@@ -12,6 +12,10 @@ use super::*;
 /// be changed while a box runs, and why it is worth having at all: the alternative is finding out
 /// when some *other* box's build dies with ENOSPC and no indication of who took the space.
 ///
+/// **Read from each box's project quota where the volume keeps one** (`quota::box_bytes`,
+/// SKEIN-1521): one `statfs` per box, exact at the moment it is read. A box on a volume without
+/// projects, every box on an sbx fleet among them, is walked as below.
+///
 /// `du -sxm`, one process for the lot: measured at 0.2s for a 3.2 GB tree, so a board tick can pay
 /// for it. `-x` keeps it on the sandbox's own filesystem — a box's store is a host mount, and
 /// walking virtiofs to count bytes that are not on this disk would be both slow and wrong.
@@ -151,7 +155,9 @@ fn local_disk_usage(root: &str) -> std::collections::HashMap<String, u64> {
             continue;
         }
         const MIB: u64 = 1024 * 1024;
-        out.insert(name, tree_bytes(&path, on_disk).div_ceil(MIB));
+        // The box's project quota when its filesystem keeps one, the walk otherwise (SKEIN-1521).
+        let bytes = super::quota::box_bytes(&path).unwrap_or_else(|| tree_bytes(&path, on_disk));
+        out.insert(name, bytes.div_ceil(MIB));
     }
     out
 }

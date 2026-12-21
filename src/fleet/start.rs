@@ -1165,6 +1165,11 @@ fn start_box_inner(
     starting.reached(name, StartStep::Clone);
     // `base` is there exactly when the box has no checkout yet, so this is the old `has_tree` test.
     if let Some(base) = base {
+        // The box's disk project before anything is written in it, so the clone is charged to the
+        // box as it lands (SKEIN-1521).
+        if let Some(why) = adopt_disk(name) {
+            eprintln!("skein: {why}");
+        }
         fleet.exec(
             &clone_script(name, &source, &base, branch, &upstream),
             Duration::from_secs(600),
@@ -1550,6 +1555,21 @@ fn uncapped_warning(name: &str, why: &str) -> String {
 /// What a relaunch says when it could not refresh the launcher first (SKEIN-752). A start of the
 /// box ([`start_box`], which `skein restart` is) refreshes the whole fleet before it launches
 /// anything and stops, saying why, when it cannot — so it is both the retry and the diagnosis.
+/// Put the box's directory in its own disk project where its volume keeps projects
+/// (`quota::adopt_box`), making the directory first if the box has none yet. `Some` with a sentence
+/// when the volume keeps projects and this box could not be put in one: it is then measured by
+/// walking it, as on a volume without them, and nothing else changes.
+fn adopt_disk(name: &Name) -> Option<String> {
+    let root = std::path::PathBuf::from(box_root(name));
+    if let Err(e) = std::fs::create_dir_all(&root) {
+        return Some(format!("{} could not be made: {e}", root.display()));
+    }
+    match super::quota::adopt_box(&root) {
+        super::quota::Adopted::Walked(why) => Some(why),
+        super::quota::Adopted::Quota { .. } | super::quota::Adopted::Unsupported => None,
+    }
+}
+
 fn launcher_not_refreshed(sandbox: &str, name: &str, e: &str) -> String {
     format!(
         "could not refresh the launcher in {sandbox} ({e}); {name} starts with whichever \
@@ -1766,6 +1786,11 @@ pub fn ensure_box_session_telling(name: &Name, tell: &mut dyn FnMut(&str)) -> Re
     }
     if let Err(e) = install_launcher(&record.sandbox) {
         tell(&launcher_not_refreshed(&record.sandbox, name, &e));
+    }
+    // Before the session, while nothing in the box writes: a box made before its volume kept
+    // projects, or moved to a new volume, is put in its own project here (SKEIN-1521).
+    if let Some(why) = adopt_disk(name) {
+        tell(&why);
     }
     // From the launch to the record, settled however it ends (SKEIN-1893). The sweep becomes wrong
     // in the other direction the moment the launcher runs: a stale "dead" answer would send the

@@ -4698,6 +4698,7 @@ fn a_disk_ask_approved_raises_the_allowance_and_the_box_is_told() {
         disk_at: None,
         disk_limit_mb: skein::fleet::box_disk_limit(&skein::util::Name::new("example").unwrap()),
         fleet: skein::resource_signal::FleetDisk::NotAsked { over_by: 0 },
+        fleet_full: None,
         cgroup: None,
         clean: None,
     };
