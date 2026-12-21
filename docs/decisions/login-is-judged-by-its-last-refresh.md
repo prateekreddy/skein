@@ -53,7 +53,7 @@ best copy among the fleet's own kept one and every box's, elected by `login_life
 the heal uses (`fleet::freshest_state`, `fleet::runtime_logins`). The fleet's own copy alone would
 read as stale on every working fleet: a box's refresh supersedes it, and the heal never replaces it
 with a box's (ISO-5). A box's own copy is reported as stale only when no fresher copy exists that
-the heal could hand it (`health::box_login`).
+the heal could hand it (`fleet::box_login`).
 
 **What `Stale` is not.** Evidence that a copy was superseded: an idle fleet's copies age the same
 way. It is reported as a doubt, a warning in `skein doctor` and a sign-in offered in the Inbox,
