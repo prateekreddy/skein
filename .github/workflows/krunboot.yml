@@ -143,18 +143,24 @@ jobs:
       - name: passt answers a guest
         continue-on-error: true
         run: |
-          passt --version | head -n 1
-          passt --foreground --one-off --debug --socket "$RUNNER_TEMP/probe.sock" --no-map-gw \
-            --udp-ports none --tcp-ports 127.0.0.1/7979 > "$RUNNER_TEMP/passt-probe.log" 2>&1 &
-          for _ in $(seq 50); do test -S "$RUNNER_TEMP/probe.sock" && break; sleep 0.1; done
-          ok=0; python3 krunboot/ci/passt-probe.py "$RUNNER_TEMP/probe.sock" || ok=$?
-          ss -xlp | grep probe.sock || true
-          ps -o pid,stat,wchan:24,comm -C passt.avx2 -C passt || true
-          sleep 1; cat "$RUNNER_TEMP/passt-probe.log"
-          sudo journalctl -b --no-pager -t passt -t passt.avx2 | tail -n 15
+          dpkg -s passt | grep -E '^Version'
+          try() { # NAME ARGS...: start passt so, and speak to it as the VMM would
+            name=$1; shift
+            sock=$RUNNER_TEMP/p-$name.sock
+            "$@" --foreground --socket "$sock" > "$RUNNER_TEMP/p-$name.log" 2>&1 &
+            pid=$!
+            for _ in $(seq 50); do test -S "$sock" && break; sleep 0.1; done
+            if python3 krunboot/ci/passt-probe.py "$sock" > "$RUNNER_TEMP/p-$name.out" 2>&1; then r=ANSWERS; else r=SILENT; fi
+            echo "== $name: $r ($*)"; cat "$RUNNER_TEMP/p-$name.out"; ss -xl | grep "p-$name.sock" || true
+            kill $pid 2>/dev/null; wait $pid 2>/dev/null || true
+          }
+          try minimal passt
+          try oneoff passt --one-off
+          try nomapgw passt --no-map-gw
+          try udpnone passt --udp-ports none
+          try tcp passt --tcp-ports 127.0.0.1/7979
+          try all passt --one-off --no-map-gw --udp-ports none --tcp-ports 127.0.0.1/7979
           sudo journalctl -b -k --no-pager | grep DENIED | tail -n 15 || true
-          kill %1 2>/dev/null || true
-          exit "$ok"
       # The seccomp list, derived again from what skein-krun's libkrun calls with a network,
       # disks and vsock: a quick run of the same test under `--seccomp log`, traced. Before the
       # real run, so a short list says what it is short of.
