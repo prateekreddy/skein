@@ -63,7 +63,9 @@ jobs:
           for _ in $(seq 50); do test -S "/run/user/$uid/bus" && break; sleep 0.2; done
           echo "XDG_RUNTIME_DIR=/run/user/$uid" >> "$GITHUB_ENV"
           echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus" >> "$GITHUB_ENV"
-      - run: systemd-run --user --scope --quiet -p Delegate=yes sh -c 'cat /proc/self/cgroup; cat "/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)/cgroup.controllers"'
+      - run: |
+          systemd-run --user --scope --quiet -p Delegate=yes sh -c \
+            'cat /proc/self/cgroup; cat "/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)/cgroup.controllers"'
       - if: matrix.runner == 'ubuntu-24.04'
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
