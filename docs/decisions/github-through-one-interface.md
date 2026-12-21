@@ -52,10 +52,13 @@ log), and one answer to "what can this box do on GitHub": what its placeholders 
 
 **Enforced at.**
 
+- `the_rendered_start_hands_the_launcher_only_the_specs_environment` (`src/fleet/spec.rs`): the
+  launcher of a brokered box is started without `GH_TOKEN` and without the gateway's address. It
+  is the one process in a box that starts with the caller's environment.
 - the fleet test `a_box_started_with_the_broker_reaches_github_holding_only_a_placeholder`
-  (`tests/fleet_launch/ghbroker.rs`). A real box is started with a made-up sandbox `GH_TOKEN` and
-  gateway address. It finds neither in any process environment it can read. It finds placeholders
-  in its token files, and `gh api` succeeds through the broker.
+  (`tests/fleet_launch/ghbroker.rs`): a real box, started with a made-up gateway address, is not
+  told it. Its git rewrites GitHub ssh addresses onto HTTPS. Its token files hold placeholders, and
+  `gh api` succeeds through the broker.
 - `a_box_is_placed_a_placeholder_while_a_broker_is_started_and_the_token_without_one`
   (`src/gitgate/mint.rs`).
 - `a_crossing_with_the_broker_started_carries_no_github_secret` (`src/place/crossing.rs`).

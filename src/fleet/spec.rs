@@ -622,8 +622,10 @@ mod tests {
     /// What would make it fail: dropping the filter from `render` (the canary arrives); a filter
     /// that keeps the identity names from the caller (its forged `SKEIN_BOX` and its
     /// `CLAUDE_CODE_TMPDIR` arrive); dropping `env "${skein_odd[@]}"` (the name bash cannot unset
-    /// arrives); the visiting removals not applied (`GH_TOKEN` reaches a visiting launcher); or
-    /// a filter that removes what is on the list (`SANDBOX_NAME` is gone).
+    /// arrives); the visiting removals not applied (`GH_TOKEN` reaches a visiting launcher); the
+    /// brokered removals not applied (`GH_TOKEN` or the ssh-agent gateway reaches the launcher of a
+    /// box that goes through the GitHub broker); or a filter that removes what is on the list
+    /// (`SANDBOX_NAME` is gone).
     #[test]
     fn the_rendered_start_hands_the_launcher_only_the_specs_environment() {
         let _g = env_lock();
@@ -654,12 +656,12 @@ mod tests {
         std::fs::set_permissions(&start, std::os::unix::fs::PermissionsExt::from_mode(0o755))
             .unwrap();
         let name = Name::new("web-main").unwrap();
-        let run = |visiting: bool| -> Vec<(String, String)> {
+        let run_as = |visiting: bool, brokered: bool| -> Vec<(String, String)> {
             let spec = BoxSpec {
                 start_bin: start.to_string_lossy().into_owned(),
                 visiting,
                 state: "/boxes/.skein/state/web-main".into(),
-                inherits: inherits(visiting, false),
+                inherits: inherits(visiting, brokered),
                 ..BoxSpec::default()
             };
             let _ = std::fs::remove_file(&seen);
@@ -671,6 +673,7 @@ mod tests {
                 .env("HOME", "/home/agent")
                 .env("SANDBOX_NAME", "skein-test-allowed")
                 .env("GH_TOKEN", "skein-test-token")
+                .env("SSH_AUTH_SOCK_GATEWAY", "skein-test-gateway.invalid:3129")
                 .env("SKEIN_TEST_LEAK_CANARY", "1")
                 .env("SKEIN_BOX", "forged")
                 .env("CLAUDE_CODE_TMPDIR", "skein-test-server-scratch")
@@ -690,6 +693,7 @@ mod tests {
                 })
                 .collect()
         };
+        let run = |visiting: bool| run_as(visiting, false);
         let value = |env: &[(String, String)], key: &str| {
             env.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())
         };
@@ -713,6 +717,20 @@ mod tests {
                 "{gone} reached the launcher: {own:?}"
             );
         }
+        // A box that goes through the GitHub broker (SKEIN-2002): its launcher, the one process in
+        // the box ever started with the caller's environment, is handed neither GitHub route.
+        let brokered = run_as(false, true);
+        for gone in BROKERED_REMOVES {
+            assert_eq!(
+                value(&brokered, gone),
+                None,
+                "{gone} reached a brokered launcher"
+            );
+        }
+        assert_eq!(
+            value(&own, "SSH_AUTH_SOCK_GATEWAY").as_deref(),
+            Some("skein-test-gateway.invalid:3129")
+        );
         let visiting = run(true);
         assert_eq!(value(&visiting, "GH_TOKEN"), None, "{visiting:?}");
         assert_eq!(
