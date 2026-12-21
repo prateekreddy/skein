@@ -149,10 +149,92 @@ pub fn box_pidfile(name: &Name) -> String {
     format!("{}/anchor.pid", box_root(name))
 }
 
+/// **The old fleet agent's token, removed from the top of the fleet's `.skein`** (SKEIN-2014), and a
+/// line for the server's log saying so; nothing when it is not there, which is every start after the
+/// first.
+///
+/// The agent went in SKEIN-573 and nothing in this tree reads the file: what still spells the name
+/// is the home's copy (`volume::INSTANCE_SCOPED`, which a migration does not carry), a classifier
+/// that knows the name is a secret (`volume::plan`), and fixtures under `private/`. But `.skein` is
+/// bound read-only into every covered box with only `private/` cut out, so on a fleet installed
+/// before the agent went, every box could read it. Removed, not moved: a credential nothing
+/// accepts is worth nothing to keep. Only a plain file or a link at that one name, never followed.
+pub fn remove_dead_agent_token() -> Vec<String> {
+    let path = std::path::PathBuf::from(format!("{}/.skein/fleet-agent.token", fleet_root()));
+    let Ok(meta) = std::fs::symlink_metadata(&path) else {
+        return Vec::new();
+    };
+    if meta.is_dir() {
+        return vec![format!(
+            "{} is a directory, so it is left; it is not anything skein made",
+            path.display()
+        )];
+    }
+    vec![match std::fs::remove_file(&path) {
+        Ok(()) => format!(
+            "removed {}, the token of a fleet agent this skein no longer runs, which every box \
+             could read",
+            path.display()
+        ),
+        Err(e) => format!(
+            "{} could not be removed ({e}); every box can read it, so remove it by hand",
+            path.display()
+        ),
+    }]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::testutil::*;
+
+    /// **The dead agent token is removed from the top of `.skein` once, and nothing else is
+    /// touched** (SKEIN-2014): the token under `private/`, a file beside it, and the target of a
+    /// link planted at the name all stay. What would make it fail: the removal not running (the
+    /// token is still there), a second start saying something, or a link followed (its target is
+    /// gone).
+    #[test]
+    fn the_dead_agent_token_is_removed_once_and_nothing_beside_it_is() {
+        let _g = crate::testutil::env_lock();
+        let dir = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_FLEET_ROOT", dir.join("fleet"));
+        let skein = dir.join("fleet/.skein");
+        let private = std::path::PathBuf::from(fleet_private_dir());
+        std::fs::create_dir_all(&private).unwrap();
+        let token = skein.join("fleet-agent.token");
+        std::fs::write(&token, "skein-test-dead-agent").unwrap();
+        std::fs::write(private.join("fleet-agent.token"), "kept").unwrap();
+        std::fs::write(skein.join("fleet-agent.py"), "kept").unwrap();
+
+        let said = remove_dead_agent_token();
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].starts_with("removed "), "{said:?}");
+        assert!(
+            std::fs::symlink_metadata(&token).is_err(),
+            "the token is still there"
+        );
+        assert!(private.join("fleet-agent.token").exists());
+        assert!(skein.join("fleet-agent.py").exists());
+        assert!(
+            remove_dead_agent_token().is_empty(),
+            "a second start said something"
+        );
+
+        let target = dir.join("elsewhere");
+        std::fs::write(&target, "kept").unwrap();
+        std::os::unix::fs::symlink(&target, &token).unwrap();
+        assert_eq!(remove_dead_agent_token().len(), 1);
+        assert!(
+            std::fs::symlink_metadata(&token).is_err(),
+            "the link is still there"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&target).unwrap(),
+            "kept",
+            "the link was followed"
+        );
+    }
 
     /// The pool directory must not read as a box.
     #[test]

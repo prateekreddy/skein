@@ -292,6 +292,16 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         }
         Err(e) => eprintln!("skein: the move of stray credential files stopped: {e}"),
     }
+    // The old fleet agent's token at the top of the fleet's `.skein`, which every box could read
+    // and nothing reads, removed (SKEIN-2014). A no-op once it is gone.
+    match tokio::task::spawn_blocking(skein::fleet::remove_dead_agent_token).await {
+        Ok(said) => {
+            for line in said {
+                eprintln!("skein: {line}");
+            }
+        }
+        Err(e) => eprintln!("skein: the removal of the old fleet agent's token stopped: {e}"),
+    }
     // Bring an existing fleet sandbox into line with this binary: it keeps the launcher and the
     // ceilings it was last given, and an upgrade that changes what skein passes the launcher stops
     // every box in that fleet starting until the copy out there is replaced. A restart is the only

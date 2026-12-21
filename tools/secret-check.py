@@ -223,6 +223,9 @@ PLACEMENT = {
     ("src/state/access.rs", "git-tokens"): "kept by Rule 1 on purpose: `<box state>/git-tokens/` "
     "holds the only secrets a box receives, bound read-only into that box alone. Its `why/` holds "
     "no token bytes, only a sentence saying why a granted repository has no token",
+    ("src/fleet/paths.rs", "{}/.skein/fleet-agent.token"): "the deleted fleet agent's OLD token "
+    "at the top of the fleet's `.skein`, named so `fleet::remove_dead_agent_token` can delete what "
+    "fleets from before SKEIN-573 still carry (SKEIN-2014); nothing reads or writes it",
     ("src/fleet/paths.rs", "{}/.skein/review-github.token"): "the review credential's OLD location, "
     "named so `stale_sandbox_secrets` can delete what fleets from before the move still carry",
 }
