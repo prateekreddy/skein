@@ -46,6 +46,12 @@ pub fn why_cover_is_stale(name: &str, record: &crate::place::PlaceRecord) -> Vec
     {
         stale.push("launcher");
     }
+    // **A box born with skein's home open to it** (SKEIN-2012), which neither the revision nor the
+    // walls comparison above can see: the fix changed the manifest, an input the record keeps, so
+    // today's cover rebuilt from the box's own inputs is the same uncovered one.
+    if record.walls.as_ref().is_some_and(born_with_the_home_open) {
+        stale.push("home");
+    }
     // **And the decisions the revision cannot see** (SKEIN-1331). `launcher_revision` hashes
     // `box-session.sh`, and each of these is a switch in skein's own records — flipping one changes
     // no byte of that script, so a box still running what it was born with looked exactly like one
@@ -95,6 +101,25 @@ pub fn why_cover_is_stale(name: &str, record: &crate::place::PlaceRecord) -> Vec
         stale.push("kit");
     }
     stale
+}
+
+/// Was a covered box born with skein's home left open to it (SKEIN-2012)? Its manifest names
+/// neither the home nor anything holding it, so the launcher covered only the directories under it
+/// and the box can read and write the rest: `identities.json`, `private/`, `declared/`. Until it
+/// restarts, nothing else changes that.
+///
+/// Not the workshop box, which gets no cover by choice, nor one with no manifest, which is
+/// uncovered and has a reason of its own (`exposure`). One read of `$SKEIN_HOME` and a scan of the
+/// record already open, so the board's tick pays nothing for it.
+fn born_with_the_home_open(born: &crate::place::WallsBorn) -> bool {
+    if born.privileged || born.mounts.trim().is_empty() {
+        return false;
+    }
+    let home = crate::config::skein_home().to_string_lossy().into_owned();
+    !born.mounts.lines().any(|m| {
+        let m = m.trim_end_matches('/');
+        !m.is_empty() && (home == m || home.starts_with(&format!("{m}/")))
+    })
 }
 
 /// Would a start now build different walls from the same inputs this box was started with
@@ -957,7 +982,7 @@ mod tests {
             fleet_root: "/boxes".into(),
             root: "/boxes/web-main".into(),
             state: "/host/.skein/boxes/web-main".into(),
-            mounts: "/host/.skein\n/host/code\n".into(),
+            mounts: format!("{}\n/host/code\n", home.display()),
             store: "/host/.skein/repos/web/store/data".into(),
             master: String::new(),
             privileged: false,
@@ -1011,6 +1036,84 @@ mod tests {
             stale(None),
             Vec::<&str>::new(),
             "a record from before the field took a side"
+        );
+    }
+
+    /// **A covered box born with skein's home open to it reads stale for `home`, and only that box
+    /// does** (SKEIN-2012). Each record's walls are rendered from its own inputs, so the walls
+    /// comparison has nothing to say and `home` is the only reason left to read.
+    ///
+    /// What would make this fail: dropping the `home` comparison (the old manifest reads current),
+    /// comparing against the wrong home or by string equality alone (today's manifest, or one
+    /// naming a mount that holds the home, reads `home`), or asking it of the workshop box or of a
+    /// box with no manifest (each reads `home`).
+    #[test]
+    fn a_box_born_with_skeins_home_open_reads_stale_for_a_security_fix() {
+        let _g = crate::testutil::env_lock();
+        let dir = crate::testutil::tempdir();
+        let home = dir.join("home");
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_FLEET_ROOT", crate::testutil::fleet_root_beside(&dir));
+        let h = home.display().to_string();
+        let record = |mounts: String, privileged: bool| {
+            let mut walls = crate::place::WallsBorn {
+                fleet_root: "/boxes".into(),
+                root: "/boxes/web-main".into(),
+                state: format!("{h}/boxes/web-main"),
+                mounts,
+                store: format!("{h}/repos/web/store/data"),
+                privileged,
+                ..Default::default()
+            };
+            walls.rendered = render_walls(&cover(&CoverOf {
+                name: "web-main",
+                fleet_root: &walls.fleet_root,
+                root: &walls.root,
+                state: &walls.state,
+                mounts: &walls.mounts,
+                store: &walls.store,
+                master: &walls.master,
+                privileged: walls.privileged,
+                visiting: walls.visiting,
+                home: &walls.home,
+                runtime_dir: &walls.runtime_dir,
+                shell_env_file: &walls.shell_env_file,
+            }));
+            why_cover_is_stale(
+                "web-main",
+                &crate::place::PlaceRecord {
+                    launcher: launcher_revision(),
+                    walls: Some(walls),
+                    ..Default::default()
+                },
+            )
+        };
+        let old = format!("{h}/repos\n{h}/boxes\n/elsewhere/store\n");
+        assert_eq!(
+            record(old.clone(), false),
+            vec!["home"],
+            "a box born with the home open reads current"
+        );
+        assert_eq!(
+            record(format!("{h}\n/elsewhere/store\n"), false),
+            Vec::<&str>::new(),
+            "a box born with today's manifest reads stale"
+        );
+        assert_eq!(
+            record(format!("{}\n", dir.display()), false),
+            Vec::<&str>::new(),
+            "a manifest naming a mount that holds the home reads stale"
+        );
+        assert_eq!(
+            record(old, true),
+            Vec::<&str>::new(),
+            "the workshop box, uncovered by choice, reads stale for a cover it never gets"
+        );
+        assert_eq!(
+            record(String::new(), false),
+            Vec::<&str>::new(),
+            "a box with no manifest reads `home`, though `exposure` is its reason"
         );
     }
 
