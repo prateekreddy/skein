@@ -328,7 +328,7 @@ fn resource_script() -> String {
          | awk 'NR==2{{print \"images_dev\", $1; print \"images_total\", $2; print \"images_used\", $3; print \"images_avail\", $4}}'; \
          for c in skein skein/containers docker; do \
          awk -v c=$c '/^anon /{{print c, int($2/1048576)}}' \
-         {cgroups}/$c/memory.stat 2>/dev/null; done",
+         {cgroups}/$c/memory.stat 2>/dev/null || true; done",
         root = crate::util::df_pm(&fleet_root()),
         // The guard's root (SKEIN-1840): a test reads its own scratch tree, not the machine's.
         cgroups = crate::util::sh_quote(&crate::util::cgroup_root()),
@@ -339,6 +339,10 @@ fn resource_script() -> String {
         // same device, which is exactly how the strip already knows to draw one row rather than two.
         docker = crate::util::df_pm(&effective_docker_root()),
     )
+    // `|| true` on each cgroup: a missing one is a zero, not a failed reading. The loop's status is
+    // its last `awk`'s, and `Place::exec` discards a reply whose status is not 0, so a fleet with no
+    // top-level `docker` cgroup lost every figure here. In an Incus container dockerd is a systemd
+    // service, under `system.slice/docker.service`, and there is no `docker` cgroup at the root.
 }
 
 /// The directory dockerd keeps its data in, according to the setting that put it there.
@@ -669,6 +673,40 @@ b idle 5000000 4 1048576 1048576
             r.disk_avail,
             r.disk_total
         );
+    }
+
+    /// **A fleet whose cgroup root has no `docker` cgroup still gets its reading.** The real
+    /// [`resource_script`], run by `sh` against a cgroup tree with `skein` and `skein/containers`
+    /// and no `docker`, which is an Incus container's shape (dockerd is a systemd service there).
+    /// What would make it fail: the script's status following the last cgroup's read again, so the
+    /// reply is refused as a failed command and the fleet's disk and memory read as unknown.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_incus_fleet_with_no_docker_cgroup_still_gets_its_reading() {
+        let _g = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let cgroups = home.join("cgroup");
+        for c in ["skein", "skein/containers"] {
+            std::fs::create_dir_all(cgroups.join(c)).unwrap();
+            std::fs::write(cgroups.join(c).join("memory.stat"), "anon 1048576\n").unwrap();
+        }
+        assert!(!cgroups.join("docker").exists());
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_FLEET_ROOT", &home);
+        env.set("SKEIN_TEST_CGROUP_ROOT", &cgroups);
+        let out = std::process::Command::new("sh")
+            .args(["-c", &resource_script()])
+            .output()
+            .expect("sh runs");
+        assert!(
+            out.status.success(),
+            "the reading exited {:?}, so the fleet would discard it:\n{}",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout)
+        );
+        let r = parse_resources(&String::from_utf8_lossy(&out.stdout)).expect("a memory total");
+        assert!(r.disk_total > 0, "df answered about the fixture root");
     }
 
     /// Two disks or one, drawn honestly either way.

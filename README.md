@@ -286,19 +286,20 @@ exit
 ```
 
 Then the same bootstrap as above, run as `agent`. The two numbers are the ones on the `launch`;
-it compares them with what the container got, as it does for sbx:
+it compares them with what the container got, as it does for sbx. Through `su -`, not
+`incus exec --user`: that one leaves out `agent`'s groups, and a cockpit started without `docker`
+cannot reach Docker until the container restarts:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/prateekreddy/skein/HEAD/bootstrap.sh -o bootstrap.sh
-incus exec skein-fleet --user 1000 --group 1000 --env HOME=/home/agent --cwd /home/agent -- \
-  env SKEIN_FLEET_MEMORY=26g SKEIN_FLEET_CPUS=7 bash < bootstrap.sh
+incus exec skein-fleet -- su - agent -c 'env SKEIN_FLEET_MEMORY=26g SKEIN_FLEET_CPUS=7 bash' < bootstrap.sh
 ```
 
 There is no detached start to do afterwards: the container keeps running, and `skein-door.service`
 brings the cockpit back each time it starts. Open the cockpit with `xdg-open` and the line under
 [Getting started](#getting-started), or through `ssh -L 7878:127.0.0.1:7878` from another machine.
-`skein` runs inside the container, so `incus exec skein-fleet --user 1000 --env HOME=/home/agent
--- skein doctor` is the doctor.
+`skein` runs inside the container, so `incus exec skein-fleet -- su - agent -c 'skein doctor'` is
+the doctor.
 
 ## Web cockpit (the primary surface)
 

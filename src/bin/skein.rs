@@ -1545,14 +1545,25 @@ fn cmd_doctor() -> Result<(), String> {
         //
         // Always printed: `create_line` is a `String` (SKEIN-787), since its only fallible call,
         // `ensure_fleet_kit`, is said rather than propagated.
-        println!(
-            "{DIM}·{RESET} create line   {}",
-            skein::fleet::create_line(&fleet)
-        );
-        println!(
-            "{DIM}              sbx fixes mounts at create, so a repo registered later \
-             from outside ~/.skein needs this line run again{RESET}"
-        );
+        //
+        // Not in an Incus container, where there is no sbx create to run and a mount can be added
+        // to the running container instead: that command is printed there.
+        if skein::health::is_lxc_container(std::path::Path::new("/")) {
+            println!(
+                "{DIM}·{RESET} mounts        a repo registered from outside ~/.skein is mounted \
+                 into this Incus container from the host, without a restart: `incus config device \
+                 add <container> <name> disk source=<dir> path=<dir>`"
+            );
+        } else {
+            println!(
+                "{DIM}·{RESET} create line   {}",
+                skein::fleet::create_line(&fleet)
+            );
+            println!(
+                "{DIM}              sbx fixes mounts at create, so a repo registered later \
+                 from outside ~/.skein needs this line run again{RESET}"
+            );
+        }
 
         // Memory and CPUs are fixed at create and sbx has no resize, so this is the one setting a
         // person cannot fix once they notice it — which makes "did anybody choose this?" worth
