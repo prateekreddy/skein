@@ -547,3 +547,39 @@ test('a refused rule ask is told once, by the mail or by the compaction, whichev
   expect(kept).not.toContain('p-mailed')
   expect(w.files.get(seen)).toBe('answer.rule.p-mailed.refused.json\nanswer.rule.p-bad.refused.json\n')
 })
+
+// SKEIN-1995. skein does not tidy the rules itself; a long list carries one reminder that the agent
+// may, at most once a day per box. What would make it fail: the reminder said for a short list (the
+// TIDY_AT check gone), said again within the day (the stored time not read, or not written), never
+// said again after a day (the time compared the wrong way), or missing from a compaction.
+// Watched: with `at - last < TIDY_EVERY_MS` made `true`, the reminder a day later was missing; with
+// the `$.store.set` dropped, the second start said it again; with `n < TIDY_AT` made `n < 1`, the
+// short list said it.
+test('a long list of rules reminds the agent it may tidy them, at most once a day', async ($, on) => {
+  const w = world(on, { SKEIN_STATE: STATE })
+  const clock = mock.clock(on, { now: NOW })
+  mock.store(on, {})
+  on('classic.SessionStart', () => ({}))
+  compactor(on)
+  const TIDY = 'you may merge or retract them with change_rule'
+  const rules = (n: number) => Array.from({ length: n }, (_, i) => line({ op: 'add', id: `a-${i}`, text: `rule number ${i}`, at: 't1' })).join('')
+  const said = async () => ((await $.classic.SessionStart({ source: 'startup' })).additionalContext ?? []).join('\n')
+
+  await start($)
+  w.files.set(OWN_RULES, rules(11))
+  expect(await said()).toContain('- rule number 10 (a-10, set in this box)')
+  expect(await said()).not.toContain(TIDY)
+
+  w.files.set(OWN_RULES, rules(12))
+  const first = await said()
+  expect(first).toContain(`This box has 12 standing rules. If some say the same thing or no longer apply, ${TIDY}`)
+  expect(await said()).not.toContain(TIDY)
+  await clock.advance(23 * 60 * 60 * 1000)
+  expect((await $.session.compact(HISTORY)).messages?.at(-1)?.text ?? '').not.toContain(TIDY)
+
+  await clock.advance(60 * 60 * 1000)
+  const kept = (await $.session.compact(HISTORY)).messages?.at(-1)?.text ?? ''
+  expect(kept).toContain('- rule number 11 (a-11, set in this box)')
+  expect(kept).toContain(TIDY)
+  expect(await said()).not.toContain(TIDY)
+})

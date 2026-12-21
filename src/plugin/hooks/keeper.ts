@@ -33,6 +33,10 @@
 // uses for them, through `classic.SessionStart`'s context: a fresh session otherwise worked without
 // them until its first compaction. Not on a start that IS a compaction (`source` `compact`): the
 // compaction's own message has just said them.
+//
+// A long list also carries one line reminding the agent that it may merge or retract rules
+// (SKEIN-1995), at most once a day per box. skein never reviews or consolidates them itself: the
+// agent decides, with `change_rule`, and an owner's rule it wants changed becomes an ask.
 
 import type { EngineInterface, On, SessionStartInput } from 'claude-code'
 
@@ -75,6 +79,19 @@ export const REFUSALS_TOLD_KEY = 'keeper.refusalsTold'
 
 /** The told refusals kept: far more than one box ever asks. */
 const TOLD_KEEP = 200
+
+/**
+ * How many active rules make the list long enough to remind the agent it may tidy them. Twelve
+ * rules of the longest kind fill [`RULES_MAX`] (12 x 500 = 6000), the point past which the list
+ * said at a start or a compaction is cut; a shorter list is easy to read whole.
+ */
+export const TIDY_AT = 12
+
+/** The least time between two reminders to tidy the rules. */
+export const TIDY_EVERY_MS = 24 * 60 * 60 * 1000
+
+/** `$.store` key: when the agent was last reminded it may tidy the rules, in ms. */
+export const TIDY_TOLD_KEY = 'keeper.tidyToldAt'
 
 /** At the session's start, from the one `session.start` hook register.tsx holds (SKEIN-1387). */
 export async function onStart($: Engine, e: SessionStartInput): Promise<void> {
@@ -211,7 +228,7 @@ export async function keep($: Engine, agentId: string | undefined): Promise<stri
   }
 
   const now = await current($)
-  const rules = rulesPart(now)
+  const rules = rulesPart(now, await tidyLine($, now))
   if (rules !== null) parts.push(rules)
   const waiting = now.asks.filter(p => p.state === 'waiting')
   if (waiting.length > 0) parts.push(`Rule changes you asked the owner for, not yet answered:\n${waiting.map(p => `- ${p.id}: ${askLine(p)}`).join('\n')}`)
@@ -300,18 +317,46 @@ async function withRefusals($: Engine, now: Rules): Promise<Rules> {
   return now
 }
 
-/** The active rules as the compaction and a session's start both say them, or null when there are none. */
-function rulesPart(now: Rules): string | null {
+/**
+ * The active rules as the compaction and a session's start both say them, or null when there are
+ * none; `tidy`, when not empty, is said after them.
+ */
+function rulesPart(now: Rules, tidy: string): string | null {
   const rules = listRules(now)
   if (rules === '') return null
   const cut = rules.length > RULES_MAX ? `${rules.slice(0, RULES_MAX)}\n(more: /skein-rule lists them all)` : rules
+  const head = `Standing rules for this box (change_rule changes the ones set in the box; the owner's are asked of the owner):\n${cut}`
 
-  return `Standing rules for this box (change_rule changes the ones set in the box; the owner's are asked of the owner):\n${cut}`
+  return tidy === '' ? head : `${head}\n\n${tidy}`
+}
+
+/**
+ * The reminder that the agent may tidy a long list of rules, or '' when the list is short or the
+ * agent was reminded less than [`TIDY_EVERY_MS`] ago. Saying it records the time in `$.store`; a
+ * store that cannot be read or written says nothing, so a broken store never repeats it.
+ */
+async function tidyLine($: Engine, now: Rules): Promise<string> {
+  const n = now.rules.filter(r => r.state === 'active').length
+  if (n < TIDY_AT) return ''
+  try {
+    const at = await $.clock.now()
+    const last = await $.store.get(TIDY_TOLD_KEY)
+    if (typeof last === 'number' && at - last < TIDY_EVERY_MS) return ''
+    await $.store.set(TIDY_TOLD_KEY, at)
+  } catch {
+    return ''
+  }
+
+  return (
+    `This box has ${n} standing rules. If some say the same thing or no longer apply, you may merge or retract them ` +
+    'with change_rule; for a rule the owner set, that asks the owner. Leave them as they are if they all still hold.'
+  )
 }
 
 /** What a session's start is told: the active rules under their heading, or null when there are none. */
 export async function startRules($: Engine): Promise<string | null> {
-  const rules = rulesPart(await current($))
+  const now = await current($)
+  const rules = rulesPart(now, await tidyLine($, now))
 
   return rules === null ? null : `${START_HEADING}\n\n${rules}`
 }
