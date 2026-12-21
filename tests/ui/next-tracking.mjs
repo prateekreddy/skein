@@ -229,6 +229,8 @@ await check("Forget asks in its card first, and the real route forgets the token
   await page.locator(`${card(CONN)} [data-trk="forget"]`).click();
   if (!(await until(async () => (await page.locator(`${card(CONN)} [data-ask="forget"]`).count()) > 0))) throw new Error("nothing was asked");
   if (!(await server()).connections[0].token_set) throw new Error("the token went before it was confirmed");
+  if (!(await page.locator(`${card(CONN)} [data-trk="forget-go"]`).isDisabled())) throw new Error("Forget can be pressed before the connection's name is typed");
+  await page.locator(`${card(CONN)} [data-trktyped]`).fill("Plane");
   await page.locator(`${card(CONN)} [data-trk="forget-go"]`).click();
   if (!(await until(async () => !(await server()).connections[0].token_set))) throw new Error("the server still has the token");
   if (fs.existsSync(path.join(home, "private", "tokens", CONN))) throw new Error("the token file is still there");
@@ -286,6 +288,7 @@ await check("with no repo choosing it, Remove asks and the real route removes it
     throw new Error(`the card says ${await text("#tracking")}`);
   }
   await page.locator(`${card(CONN)} [data-trk="remove"]`).click();
+  await page.locator(`${card(CONN)} [data-trktyped]`).fill("Plane");
   await page.locator(`${card(CONN)} [data-trk="remove-go"]`).click();
   if (!(await until(async () => !((await server()).connections || []).length))) throw new Error("the server still has it");
   if (!(await until(async () => (await page.locator("#trksaid").count()) && (await text("#trksaid")) === `${CONN} is removed.`))) throw new Error(`the page says ${await text("#tracking")}`);

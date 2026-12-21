@@ -286,31 +286,31 @@ cited_by = ["docs/recovery-survey.md"]
 line = "eprintln!(\"skein: {}\", skein::health::warden_report().detail);"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:627"]
+["src/bin/skein-server/main.rs:636"]
 line = "eprintln!(\"{}\", skein::doorway::missing());"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:736"]
+["src/bin/skein-server/main.rs:745"]
 line = "\"skein-server: cannot accept connections ({e}) — {refused} in a row. The \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:742"]
+["src/bin/skein-server/main.rs:751"]
 line = "\"skein-server: {refused} consecutive accept failures ({e}) and not one \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:940"]
+["src/bin/skein-server/main.rs:949"]
 line = "\"skein: turn-state probe not installed ({e}); boxes will show live/stale only. Fix what \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:948"]
+["src/bin/skein-server/main.rs:957"]
 line = "\"skein: could not write the fleet kit ({e}); the fleet sandbox reads it as it starts, so \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:958"]
+["src/bin/skein-server/main.rs:967"]
 line = "\"skein: could not heal the fleet sandbox ({e}); boxes may start with a stale launcher or \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:968"]
+["src/bin/skein-server/main.rs:977"]
 line = "\"skein: the docker watchdog could not be started ({e}); a dockerd that dies will stay \\"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -371,7 +371,7 @@ cited_by = ["docs/recovery-survey.md"]
 line = "return (StatusCode::NOT_FOUND, skein::repos::no_such_repo(&id)).into_response();"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/settings.rs:341"]
+["src/bin/skein-server/settings.rs:364"]
 line = "///"
 window = "/// Update skein's app settings — MERGED onto what is stored, never replacing it.\u000b///\u000b/// Every field of `Config` has a serde default, so deserializing a partial body into one silently"
 cited_by = ["docs/recovery-survey.md"]
@@ -1438,12 +1438,12 @@ line = "return Err(format!(\"not a credential id: {id:?}\"));"
 window = "if !valid_credential_id(id) {\u000breturn Err(format!(\"not a credential id: {id:?}\"));\u000b}"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/gitgate/credentials.rs:1541"]
+["src/gitgate/credentials.rs:1554"]
 line = "return Err(format!(\"not a credential id: {id:?}\"));"
 window = "if !valid_credential_id(id) {\u000breturn Err(format!(\"not a credential id: {id:?}\"));\u000b}"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/gitgate/credentials.rs:1856"]
+["src/gitgate/credentials.rs:1869"]
 line = "pub fn credential_for_repo(slug: &str, need: Need) -> (GhToken, Option<Secret>) {"
 cited_by = ["docs/decisions/one-identity.md"]
 
@@ -1775,19 +1775,19 @@ cited_by = ["docs/recovery-survey.md"]
 historical = "the survey records this refusal as it read it. 9e86e96a (the engines' removal) deleted the per-pull-request triggers and this message with them, so there is no line left to re-point it at. The row stays as the record of what was there (SKEIN-1787)."
 cited_by = ["docs/recovery-survey.md"]
 
-["src/repos/list.rs:572"]
+["src/repos/list.rs:581"]
 line = "pub fn refuse_if_archived(id: &str, name: &str) -> Result<(), String> {"
 cited_by = ["docs/designs/move-a-repo.md"]
 
-["src/repos/list.rs:606"]
+["src/repos/list.rs:615"]
 line = "pub fn archive_repo("
 cited_by = ["docs/designs/move-a-repo.md"]
 
-["src/repos/list.rs:639"]
+["src/repos/list.rs:648"]
 line = "\"{id} was already moved to {}, so it is not moved again from here: move it \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/repos/list.rs:647"]
+["src/repos/list.rs:656"]
 line = "\"{id} is already moving to {}. Unarchive, on its page, calls that move off; \\"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1978,32 +1978,32 @@ line = "fn drop(&mut self) {"
 window = "impl Drop for EnvPins {\u000bfn drop(&mut self) {\u000b// Reverse, so the FIRST pin of a name is the last one undone and therefore the one that"
 cited_by = ["docs/env-lock.toml"]
 
-["src/tracking.rs:299"]
+["src/tracking.rs:313"]
 line = "return Err(format!("
 window = "if !users.is_empty() {\u000breturn Err(format!(\u000b\"{} still {} it — point {} at another connection first\","
 cited_by = ["docs/recovery-survey.md"]
 
-["src/tracking.rs:883"]
+["src/tracking.rs:897"]
 line = "format!(\"the {label} connection has no gateway URL yet — add it in Settings → Work tracking\")"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/tracking.rs:932"]
+["src/tracking.rs:946"]
 line = "\"the gateway at {base} could not be reached ({}) — check that address in Settings \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/tracking.rs:997"]
+["src/tracking.rs:1011"]
 line = "\"no Plane token stored for {} — add one to that work-tracking connection\","
 cited_by = ["docs/recovery-survey.md"]
 
-["src/tracking.rs:1003"]
+["src/tracking.rs:1017"]
 line = "\"{name} is not running, and a box is wired up while it runs: start it with `skein \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/tracking.rs:1098"]
+["src/tracking.rs:1112"]
 line = "\"token written, but registration did not confirm{} — the box can still be registered by hand against {}\","
 cited_by = ["docs/recovery-survey.md"]
 
-["src/tracking.rs:1212"]
+["src/tracking.rs:1226"]
 line = "\"the gateway at {base} could not be reached ({})\","
 cited_by = ["docs/recovery-survey.md"]
 
@@ -2035,7 +2035,7 @@ cited_by = ["docs/decisions/tests-never-reach-a-live-fleet.md"]
 line = "pub(crate) fn invalidate(&self) {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/util.rs:1872"]
+["src/util.rs:1892"]
 line = "\"invalid box name {name:?}: a box name is at most 128 letters, digits, `.`, `_` and `-`, \\"
 cited_by = ["docs/recovery-survey.md"]
 

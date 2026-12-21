@@ -448,8 +448,8 @@ fn human_bytes(bytes: u64) -> String {
 }
 
 /// `skein remove <repo> [--confirm <repo>]` — the removal `DELETE /api/repos/:id` runs
-/// ([`skein::repos::remove_repo_and_boxes`], SKEIN-1659): a repo with boxes is removed only when
-/// its id is named again, and its boxes are deleted first, each as `sandbox::destroy_box` deletes
+/// ([`skein::repos::remove_repo_and_boxes`], SKEIN-1659): a repo is removed only when its id is
+/// named again (SKEIN-1944), and its boxes are deleted first, each as `sandbox::destroy_box` deletes
 /// one, so no box is left running with no repo, to lose its token at the next refresh. The boxes are the ones the cockpit's page would list.
 fn cmd_remove(id: &str, confirm: Option<&str>) -> Result<(), String> {
     let removed: skein::repos::RemovedRepo = match skein::fleet::server_for("remove")? {

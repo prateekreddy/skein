@@ -238,7 +238,7 @@ fn each_verb_that_writes_starts_the_server_and_writes_through_it() {
     let (_, said) = fleet.verb(&["stop", "notes-idle"]);
     through(&fleet, "stop", "POST /api/boxes/notes-idle/stop", &said);
 
-    let (ok, said) = fleet.verb(&["remove", "notes"]);
+    let (ok, said) = fleet.verb(&["remove", "notes", "--confirm", "notes"]);
     assert!(ok, "skein remove: {said}");
     assert_eq!(fleet.repo("notes"), None, "{said}");
     through(&fleet, "remove", "DELETE /api/repos/notes", &said);

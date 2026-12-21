@@ -263,7 +263,21 @@ pub(super) async fn api_save_connection(Json(req): Json<ConnectionReq>) -> Respo
 }
 
 /// Forget a connection entirely. Refused while a repo still selects it — see `remove_connection`.
-pub(super) async fn api_remove_connection(Path(id): Path<String>) -> Response {
+///
+/// The body has to carry the connection's name as the person typed it, `{"name": <typed>}`
+/// (SKEIN-1944), as forgetting its token does.
+pub(super) async fn api_remove_connection(
+    Path(id): Path<String>,
+    body: axum::body::Bytes,
+) -> Response {
+    let typed = super::typed_name(&body);
+    if let Err(why) = skein::tracking::connection_confirm_refused(
+        &id,
+        typed.as_deref(),
+        "remove it and its Plane token",
+    ) {
+        return (StatusCode::BAD_REQUEST, why).into_response();
+    }
     match skein::tracking::remove_connection(&id) {
         Ok(warning) => status_with_warning(warning),
         Err(error) => (StatusCode::BAD_REQUEST, error).into_response(),
@@ -282,7 +296,16 @@ fn status_with_warning(warning: Option<String>) -> Response {
 
 /// Forget one connection's stored token, keeping the connection itself. Refused while a box holds a
 /// token only it can revoke — see `forget_connection_token`.
-pub(super) async fn api_forget_connection_token(Path(id): Path<String>) -> Response {
+pub(super) async fn api_forget_connection_token(
+    Path(id): Path<String>,
+    body: axum::body::Bytes,
+) -> Response {
+    let typed = super::typed_name(&body);
+    if let Err(why) =
+        skein::tracking::connection_confirm_refused(&id, typed.as_deref(), "forget its Plane token")
+    {
+        return (StatusCode::BAD_REQUEST, why).into_response();
+    }
     match skein::tracking::forget_connection_token(&id) {
         Ok(warning) => status_with_warning(warning),
         Err(error) => (StatusCode::BAD_REQUEST, error).into_response(),

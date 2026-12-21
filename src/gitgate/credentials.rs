@@ -1526,6 +1526,19 @@ pub fn set_credential_token(id: &str, token: &str) -> Result<(), String> {
     }
 }
 
+/// **Why removing credential `id` must not go ahead**, if it must not (SKEIN-1944): the name the
+/// cockpit shows it by, its label or its id when it has none, has to be typed. Checked by the
+/// route before [`remove_write_credential`], so a call that did not carry it removes nothing.
+pub fn credential_removal_refused(id: &str, typed: Option<&str>) -> Result<(), String> {
+    let name = write_credentials()
+        .into_iter()
+        .find(|c| c.id == id)
+        .map(|c| c.label.trim().to_string())
+        .filter(|label| !label.is_empty())
+        .unwrap_or_else(|| id.to_string());
+    crate::util::typed_confirmation(&name, typed, "the token's name", "remove it")
+}
+
 /// Forget a credential entirely — its description and its token.
 ///
 /// Under the lock and refusing on an unreadable list, exactly as [`set_write_credential`] does:

@@ -427,7 +427,7 @@ pub fn remove_repo(id: &str) -> Result<Repo, String> {
     Ok(removed)
 }
 
-/// How a person confirms removing a repo that has boxes: by typing its id into the page, or by
+/// How a person confirms removing a repo: by typing its id into the page, or by
 /// naming it again on the command line. The check is the same; only the instruction differs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Confirm {
@@ -437,10 +437,11 @@ pub enum Confirm {
     Flag,
 }
 
-/// **Why removing repo `id` must not go ahead**, if it must not (SKEIN-1604, SKEIN-1659): a repo
-/// that still has boxes is removed with them, so it takes the repo's id given exactly, as a box's
-/// delete takes the box's name (`sandbox::destroy_typed_name`). A repo with no box has nothing on
-/// this machine that the removal would lose but its registration, and is removed as before.
+/// **Why removing repo `id` must not go ahead**, if it must not (SKEIN-1604, SKEIN-1659,
+/// SKEIN-1944): it takes the repo's id given exactly, as a box's delete takes the box's name
+/// (`sandbox::destroy_typed_name`). A repo that still has boxes is removed with them, so its
+/// refusal names them; one with none loses only its registration, and is asked for its name all
+/// the same, so a stray or replayed call removes nothing.
 ///
 /// *Inform and offer*: the refusal says what would go, and offers archiving, which keeps all of it.
 pub fn removal_refused(
@@ -450,7 +451,15 @@ pub fn removal_refused(
     how: Confirm,
 ) -> Option<String> {
     if boxes.is_empty() {
-        return None;
+        let refused =
+            crate::util::typed_confirmation(id, typed, "the repo's name", "remove it from skein");
+        return match (refused, how) {
+            (Ok(()), _) => None,
+            (Err(why), Confirm::Typed) => Some(why),
+            (Err(_), Confirm::Flag) => Some(format!(
+                "Name the repo again to remove it from skein: `skein remove {id} --confirm {id}`."
+            )),
+        };
     }
     let n = boxes.len();
     let them = match n {
@@ -762,8 +771,9 @@ mod tests {
     /// that would go with it and offers archiving** (SKEIN-1604, SKEIN-1659).
     ///
     /// What fails it: [`removal_refused`] answering `None` whatever was given — the first three
-    /// asserts; a refusal that does not name the boxes; a repo with no box being refused; the
-    /// command line told to type into a page, or the page told to pass a flag; no archive offered.
+    /// asserts; a refusal that does not name the boxes; a repo with no box removed with no name or
+    /// a wrong one (SKEIN-1944); the command line told to type into a page, or the page told to
+    /// pass a flag; no archive offered.
     #[test]
     fn a_repo_with_boxes_is_removed_only_by_its_name_given_again() {
         let boxes = vec!["acme-one".to_string(), "acme-two".to_string()];
@@ -779,7 +789,14 @@ mod tests {
             removal_refused("acme", &boxes, Some(" acme "), Confirm::Typed),
             None
         );
-        assert_eq!(removal_refused("acme", &[], None, Confirm::Flag), None);
+        let bare = removal_refused("acme", &[], None, Confirm::Flag)
+            .expect("a repo with no box removed with no name given");
+        assert!(bare.contains("--confirm"), "{bare}");
+        assert!(removal_refused("acme", &[], Some("acm"), Confirm::Typed).is_some());
+        assert_eq!(
+            removal_refused("acme", &[], Some("acme"), Confirm::Typed),
+            None
+        );
         let one = removal_refused("acme", &boxes[..1], None, Confirm::Flag).unwrap();
         assert!(one.contains("its box acme-one"), "{one}");
         assert!(
@@ -863,7 +880,7 @@ mod tests {
             "still registered after its boxes went"
         );
         assert!(matches!(
-            remove_repo_and_boxes("acme", &[], None, Confirm::Flag, |_| Ok(None)),
+            remove_repo_and_boxes("acme", &[], Some("acme"), Confirm::Flag, |_| Ok(None)),
             Err(RemoveRefused::NotFound(_))
         ));
     }

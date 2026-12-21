@@ -1864,6 +1864,26 @@ pub fn ago(secs: i64) -> String {
 /// Both of those filters used to carry a comment saying no box name may begin with a dot, citing
 /// this function. That was false when written and stayed false for two releases; measuring it is
 /// what produced this rule. The comments now cite the rule below, and the rule is now real.
+/// **Whether `typed` is `name`, the name a press that deletes or forgets a stored key has to carry**
+/// (SKEIN-1944): the cockpit's dialog sends what the person typed, and a call without it does
+/// nothing. Spaces around it are forgiven, as the page forgives them. The refusal is one sentence
+/// saying what is missing: `thing` is what the name is of ("the token's name") and `act` what the
+/// press does ("remove it").
+pub fn typed_confirmation(
+    name: &str,
+    typed: Option<&str>,
+    thing: &str,
+    act: &str,
+) -> Result<(), String> {
+    match typed.map(str::trim) {
+        Some(t) if t == name => Ok(()),
+        None | Some("") => Err(format!("Type {thing}, {name}, to {act}.")),
+        Some(t) => Err(format!(
+            "{t:?} is not {name}: type {thing} exactly to {act}."
+        )),
+    }
+}
+
 /// The refusal of a name [`valid_name`] rejects: the grammar, and where the names there are can be
 /// read (SKEIN-752). It used to be "invalid box name" and nothing else, while the warden answered
 /// the same input with its grammar spelled out.
