@@ -143,8 +143,8 @@ function repoLocalIdentityRow() {
   return repoSettingRow("local_identity", "GitHub identity", `<span class="rplid">${pick}${how}</span>`,
     `<span class="rphint" id="rplidsays">${esc(li.says)}</span>`);
 }
-// Which connection its boxes claim work through, and the Plane project their tokens bind to
-// (`repoTracker`). Saved through its settings route, each alone.
+// Which connection its boxes claim work through, and the Plane project their tokens bind to, said
+// to be missing when a connection is chosen without one (`repoTracker`). Saved through its settings route, each alone.
 function repoTrackerRows() {
   if (!RP.sync) return repoSettingRow("sync_connection", "Work tracking", `<span class="dim" id="rpsyncnone">could not read the connections</span>`);
   const t = repoTracker(RP.rec, RP.sync);
@@ -152,7 +152,8 @@ function repoTrackerRows() {
     `<select id="rpsync" aria-label="The connection its boxes claim work through">${t.options.map(o => `<option value="${esc(o.value)}"${o.value === t.value ? " selected" : ""}>${esc(o.label)}</option>`).join("")}</select>`,
     `<span class="rphint" id="rpsyncsays">${esc(t.says)}</span>${repoTrackerOfferLine()}`)
     + repoSettingRow("plane_project", "Plane project",
-      `<input type="text" id="rpplane" value="${esc(t.project)}" placeholder="the project's URL or uuid" spellcheck="false" aria-label="The Plane project its boxes' tokens bind to">`);
+      `<input type="text" id="rpplane" value="${esc(t.project)}" placeholder="the project's URL or uuid" spellcheck="false" aria-label="The Plane project its boxes' tokens bind to">`,
+      t.projectSays ? `<span class="rphint" id="rpplanesays">${esc(t.projectSays)}</span>` : "");
 }
 function repoRestartLine() {
   const names = RP.restart.kinds || [];

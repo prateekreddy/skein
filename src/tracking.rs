@@ -1258,10 +1258,20 @@ pub fn comment_on_item(box_name: &str, item: &str, html: &str) -> Result<(), Str
     let _one = POSTING.lock().unwrap_or_else(|e| e.into_inner());
     let conn = connection_for_box(box_name)
         .ok_or_else(|| format!("{box_name} is not connected to a tracker"))?;
-    let project = repo_for_box(box_name)
-        .map(|r| r.plane_project)
-        .and_then(|p| plane_project_id(&p))
-        .ok_or_else(|| format!("{box_name}'s repo names no tracker project"))?;
+    let repo = repo_for_box(box_name).ok_or_else(|| {
+        format!("{box_name} belongs to no repo skein knows, so it has no Plane project")
+    })?;
+    // Said where the owner reads it, the Inbox, so it names the setting on the repo's page that
+    // fixes it (`repoTrackerRows` in src/web/next/repo.js labels it "Plane project").
+    let project = plane_project_id(&repo.plane_project).ok_or_else(|| {
+        let id = &repo.id;
+        let what = if repo.plane_project.trim().is_empty() {
+            "has no Plane project chosen"
+        } else {
+            "has a Plane project that is not a project's URL or uuid"
+        };
+        format!("the {id} repo {what}. Choose one under Plane project on the {id} repo's page")
+    })?;
     let minted = sync_mint_token(ANSWERS_AGENT, Some(&project), &conn)?;
     let token = crate::secret::Secret::new(minted.token);
     let posted = call_tool(
@@ -4122,11 +4132,13 @@ exit 0
         );
     }
 
-    /// **A box with no tracker, or a repo with no project, is refused before the gateway is
-    /// asked anything**, in words that say which.
+    /// **A box with no tracker, or a repo with no usable project, is refused before the gateway
+    /// is asked anything**, in words that say which, and a repo's missing project names the repo
+    /// and the setting on its page that fixes it.
     ///
     /// What would make it fail: a mint tried with no project (the gateway would mint a token
-    /// scoped to nothing, and the comment would be refused for want of a project).
+    /// scoped to nothing, and the comment would be refused for want of a project); the refusal
+    /// naming the box rather than its repo, or not saying where on the repo's page to choose one.
     #[test]
     fn nothing_is_minted_for_a_box_with_no_tracker_project() {
         let _g = env_lock();
@@ -4141,7 +4153,13 @@ exit 0
         save_repos(&repos).unwrap();
         assert_eq!(
             comment_on_item("web-main", "SKEIN-12", "<p>x</p>"),
-            Err("web-main's repo names no tracker project".to_string())
+            Err("the web repo has no Plane project chosen. Choose one under Plane project on the web repo's page".to_string())
+        );
+        repos[0].plane_project = "not a project".into();
+        save_repos(&repos).unwrap();
+        assert_eq!(
+            comment_on_item("web-main", "SKEIN-12", "<p>x</p>"),
+            Err("the web repo has a Plane project that is not a project's URL or uuid. Choose one under Plane project on the web repo's page".to_string())
         );
         repos[0].plane_project = PROJECT.into();
         repos[0].sync_connection = String::new();

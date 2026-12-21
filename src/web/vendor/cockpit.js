@@ -4613,7 +4613,8 @@ const REPO_SETTING_WHEN = {
 
 // The repo's work tracking (SKEIN-1723): which connection its boxes claim work through, from
 // `Repo::sync_connection` and `GET /api/sync`'s connections, and the Plane project their tokens
-// bind to. A box can choose its own connection in its settings, which outranks this one.
+// bind to, with a line under it when a connection is chosen and no project is. A box can choose its
+// own connection in its settings, which outranks this one.
 function repoTracker(rec, connections) {
   const conns = connections || [];
   const value = (rec && rec.sync_connection) || "";
@@ -4629,7 +4630,13 @@ function repoTracker(rec, connections) {
         : !c.ready
           ? `${c.label || c.id} is not usable yet: it needs both a gateway URL and a token, under Settings → Work tracking.`
           : `Its boxes claim work from ${c.label || c.id}. Each is wired up from Wire up in its own settings.`;
-  return { value, options, says, project: (rec && rec.plane_project) || "" };
+  const project = (rec && rec.plane_project) || "";
+  // An answer given in the Inbox is posted on its item in this project (`tracking::comment_on_item`,
+  // which refuses without one), so a connection with no project posts none of them.
+  const projectSays = value && !project.trim()
+    ? "Answers to this repo's items are not posted on them until a project is chosen."
+    : "";
+  return { value, options, says, project, projectSays };
 }
 
 // A repo that lives only on this machine and the GitHub identity the owner gave it (SKEIN-1605):

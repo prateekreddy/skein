@@ -132,7 +132,8 @@ test("a repo that lives only on this machine says what each identity choice give
 
 // Broken by: the options leaving out "Not tracked" or a connection not yet usable; the select set
 // to anything but the repo's own choice; one sentence for every case (each match below); the
-// project left out.
+// project left out; the missing-project line absent when a connection has no project, or shown
+// when there is a project or no connection.
 test("a repo's work tracking offers every connection and says what its boxes would claim from", () => {
   const conns = [
     { id: "plane", label: "Plane", ready: true, repos: ["acme"] },
@@ -147,10 +148,14 @@ test("a repo's work tracking offers every connection and says what its boxes wou
   ]);
   assert.match(on.says, /^Its boxes claim work from Plane\. Each is wired up from Wire up/);
   assert.equal(on.project, "https://plane.example/w/projects/1/issues");
+  assert.equal(on.projectSays, "");
+  assert.equal(repoTracker({ sync_connection: "plane", plane_project: "" }, conns).projectSays,
+    "Answers to this repo's items are not posted on them until a project is chosen.");
   const off = repoTracker({ sync_connection: "" }, conns);
   assert.equal(off.value, "");
   assert.match(off.says, /claim work from nowhere, unless one is given a connection of its own/);
   assert.equal(off.project, "");
+  assert.equal(off.projectSays, "");
   assert.match(repoTracker({ sync_connection: "half" }, conns).says, /^Half is not usable yet: it needs both a gateway URL and a token/);
   assert.match(repoTracker({ sync_connection: "gone" }, conns).says, /no connection called gone any more/);
   assert.match(repoTracker({ sync_connection: "" }, []).says, /no connections yet\. Add one under Settings → Work tracking/);

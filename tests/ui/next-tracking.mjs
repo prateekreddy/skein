@@ -200,6 +200,7 @@ await check("a repo's page chooses its connection, saved alone, and says what it
   if (post.length !== 1 || post[0].body !== JSON.stringify({ sync_connection: CONN })) throw new Error(`sent ${JSON.stringify(post)}`);
   if (!(await until(async () => (await text("#rpsyncsays")).startsWith("Its boxes claim work from Plane.")))) throw new Error(`it says ${await text("#rpsyncsays")}`);
   if (!(await text('#repopage [data-row="sync_connection"]')).includes("From each box's next wiring.")) throw new Error("the row does not say when it applies");
+  if ((await text("#rpplanesays")) !== "Answers to this repo's items are not posted on them until a project is chosen.") throw new Error(`the project row says ${await text('#repopage [data-row="plane_project"]')}`);
 });
 await check("a Plane project that is not one is refused with the server's reason, and one that is is saved", async () => {
   await page.locator("#rpplane").fill("not a project");
@@ -211,6 +212,7 @@ await check("a Plane project that is not one is refused with the server's reason
   await page.locator("#rpplane").blur();
   if (!(await until(() => reposFile().plane_project === PROJECT))) throw new Error(`repos.json has ${JSON.stringify(reposFile())}`);
   if (reposFile().sync_connection !== CONN) throw new Error("saving the project changed the connection");
+  if (!(await until(async () => (await page.locator("#rpplanesays").count()) === 0))) throw new Error("the missing-project line stayed once a project was saved");
 });
 
 console.log("\nForget and Remove");
