@@ -4,6 +4,8 @@
     boot.py --krun BIN --release DIR --escape BIN --work DIR [--quick] [--jail PATH]
             [--seccomp log] [--trace FILE] [--port N]
 
+With --trace, each boot's strace is FILE.1 and FILE.2.
+
 Boots the image with the share, the five data volumes, passt and one forwarded port, then, with
 guest.sh doing the guest's half through files on the share:
   - reads boot-to-ready from the control socket (and from the wall clock here);
@@ -237,7 +239,7 @@ def main():
         wrapper = os.path.join(work, "traced-jail")
         with open(wrapper, "w") as f:
             f.write(
-                "#!/bin/sh\nexec strace -f -qq -A -o %s systemd-run --user --scope --quiet "
+                "#!/bin/sh\nexec strace -f -qq -o %s.$SKEIN_CI_BOOT systemd-run --user --scope --quiet "
                 "--collect -p Delegate=yes -- %s \"$@\"\n" % (a.trace, a.jail)
             )
         os.chmod(wrapper, 0o755)
@@ -293,7 +295,7 @@ def start(a, jail, state, share, sockets, canary_outside, work, log, phase, ci):
         cmd += ["--passt", a.passt]
     console = open(os.path.join(work, log), "wb")
     t0 = time.monotonic()
-    env = dict(os.environ)
+    env = dict(os.environ, SKEIN_CI_BOOT=str(phase))
     if a.quick:
         env["SKEIN_KRUN_PASST_DEBUG"] = "1"
         env["SKEIN_KRUN_LOG"] = "debug:krun_devices::virtio::vsock"

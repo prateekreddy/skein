@@ -164,7 +164,7 @@ jobs:
             --krun "$PWD/krunboot/target/x86_64-unknown-linux-gnu/release/skein-krun" --release "$RUNNER_TEMP/image" \
             --escape "$PWD/target/x86_64-unknown-linux-musl/release/vmmjail-escape" \
             --work "$RUNNER_TEMP/derive" || echo "(the quick run failed; the list is judged anyway)"
-          python3 vmmjail/ci/derive-seccomp.py "$RUNNER_TEMP/trace" "$SKEIN_VMMJAIL_BIN"
+          python3 vmmjail/ci/derive-seccomp.py "$RUNNER_TEMP/trace.1" "$RUNNER_TEMP/trace.2" "$SKEIN_VMMJAIL_BIN"
       - name: boot, and test inside the guest
         if: ${{ !cancelled() }}
         run: |
@@ -189,7 +189,5 @@ jobs:
         if: ${{ !cancelled() }}
         with:
           name: krunboot-logs
-          path: |
-            ${{ runner.temp }}/logs
-            ${{ runner.temp }}/trace
+          path: ${{ runner.temp }}/logs
           if-no-files-found: ignore

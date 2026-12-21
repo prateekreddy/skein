@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Derive the jail's seccomp allowlist from what the VMM actually calls.
 
-    derive-seccomp.py TRACE JAIL_BINARY
+    derive-seccomp.py TRACE... JAIL_BINARY
 
-TRACE is `strace -f -qq -o TRACE` of one jail run under `--seccomp log`, which `vmmjail.yml`
+Each TRACE is `strace -f -qq -o TRACE` of one jail run under `--seccomp log`, which `vmmjail.yml`
 makes by booting libkrun 1.19.8 with the escape suite in the guest, and `krunboot.yml` by booting
 the fleet image through `skein-krun` (libkrun 2.0.0, with network, disks and vsock). Only calls made by the jailed program
 count: every traced process but the launcher, from the first `execve` of the program on. The jail's
@@ -45,8 +45,10 @@ def derive(trace):
 
 
 def main():
-    trace, jail = sys.argv[1], sys.argv[2]
-    seen = derive(trace)
+    traces, jail = sys.argv[1:-1], sys.argv[-1]
+    seen = set()
+    for trace in traces:
+        seen |= derive(trace)
     if not seen:
         print("derive-seccomp: no call was traced after the program's exec; the trace is not of a jail run")
         return 2
