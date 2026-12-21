@@ -1,31 +1,72 @@
 // ---------- Fleet (SKEIN-1594) ----------
 //
-// Every box with what it uses now, and the heavy jobs running, waiting and finished. What each row
-// and line says is cockpit/src/fleet.mjs (`fleetRows`, `fleetJobs`, `fleetSummary`, `fleetSandbox`); this draws it
-// and asks for it.
+// Every box with what it uses now, and the heavy jobs: the machine's cores as one bar across the
+// top, the queue under it, each box's jobs on its row, and what finished folded at the foot
+// (SKEIN-1996). What each says is cockpit/src/fleet.mjs (`fleetCoresBar`, `fleetQueue`,
+// `fleetBoxJobs`, `fleetFinished`, `fleetRows`, `fleetSummary`, `fleetSandbox`); this draws it and
+// asks for it.
 //
 // `/api/fleet/load` measures every box over half a second inside the sandbox, so it is asked for only
 // while this page is on screen, every 5 seconds, and never twice at once. The jobs list is the
-// queue's last tick, a file read, asked for on the same beat while here (and every 30 s with the
-// gauges otherwise, for the rail's count).
-const FL = { loads: null, asking: false, by: "state", stopping: new Set(), fronting: new Set() };
+// queue's last tick, a file read, asked for on the same beat while here, and otherwise when the
+// event stream says it changed (`loadJobs`, boot.js), which is what the rail's count is drawn from.
+const FL = { loads: null, asking: false, by: "state", stopping: new Set(), fronting: new Set(), finishedOpen: false };
 try { if (localStorage.getItem("skein.next.fleetby") === "repo") FL.by = "repo"; } catch { /* a convenience */ }
 
 const flUse = c => c
   ? `<div class="fuse" title="${esc(c.hint)}"><span class="fv">${esc(c.text)}</span>`
     + `<span class="gbar"><span class="gfill${c.pct >= 85 ? " hot" : ""}" style="display:block;width:${c.pct.toFixed(1)}%"></span></span></div>`
   : `<span class="fuse none"></span>`;
+const flHue = h => (h == null ? "" : ` style="--hue:${h}"`);
 
-// A finished job (`ended`) leads its line with how it ended, in that ending's colour.
-function flJobLine(l, right, ended) {
-  const said = ended
-    ? `<span class="fend${ended.tone ? ` ${ended.tone}` : ""}">${esc(ended.end)}</span> · ${esc(ended.rest)}`
-    : `${l.first ? `<span class="ffirst">${esc(l.first)}</span> · ` : ""}${esc(l.line)}`;
+// The cores bar (`fleetCoresBar`): one segment per running job, as wide as its grant, in its box's
+// colour; a segment's label is hidden when it does not fit (`flFitLabels`), and its tooltip says
+// the same and more either way.
+function flBar(bar) {
+  if (!bar) return `<div class="note">The machine's cores are not known yet.</div>`;
+  const segs = bar.segments.map(s => `<span class="fseg ${s.kind}" data-seg="${esc(s.key)}"${s.box ? ` data-box-of="${esc(s.box)}"` : ""}`
+    + ` style="flex:${s.cores} 1 0;${s.hue == null ? "" : `--hue:${s.hue};`}" title="${esc(s.tip)}">`
+    + (s.label ? `<span class="fsegl">${esc(s.label)}</span>` : "") + `</span>`).join("");
+  const has = kind => bar.segments.some(s => s.kind === kind);
+  const key = [
+    has("idle") && `<span class="fkey"><span class="fseg idle fsw"></span>idle job, its cores lent to waiting ones</span>`,
+    has("spare") && `<span class="fkey"><span class="fseg spare fsw"></span>spare cores a job uses while no other runs or waits</span>`,
+    has("free") && `<span class="fkey"><span class="fseg free fsw"></span>free</span>`,
+  ].filter(Boolean).join("");
+  return `<div class="fscale"><b id="fleetscale">${esc(bar.text)}</b><span class="dim">${esc(bar.detail)}</span></div>`
+    + `<div class="fbar" role="img" aria-label="${esc(`${bar.text}; ${bar.detail}`)}">${segs}</div>`
+    + (key ? `<div class="fkeys">${key}</div>` : "");
+}
+// After drawing: a segment whose label is wider than it shows its colour alone.
+function flFitLabels() {
+  for (const l of document.querySelectorAll("#fleetlist .fsegl")) l.classList.toggle("tight", l.scrollWidth > l.parentElement.clientWidth);
+}
+window.addEventListener("resize", () => { if (NX.place === "fleet") flFitLabels(); });
+// The queue (`fleetQueue`), numbered in the order the jobs will start.
+function flQueue(q) {
+  if (!q.lines.length) return `<div class="note fqnone">Nothing waiting.</div>`;
+  return `<ol class="fqueue" aria-label="Waiting, in the order they start">` + q.lines.map(l => `<li class="fq" data-job="${esc(l.key)}"${flHue(l.hue)}>`
+    + `<span class="fqn">${l.n}.</span><span class="fqt"><span class="fqh"><span class="fsw fhue"></span>`
+    + `<span title="${esc(l.command)}">${esc(l.head)}</span></span>`
+    + (l.why || l.when ? `<span class="fqw">${esc([l.why, l.when].filter(Boolean).join(" · "))}</span>` : "")
+    + `</span><span class="fqb">${flFront(l)}${flStop(l, "Cancel")}</span></li>`).join("") + `</ol>`;
+}
+// A box's own jobs, under its row in the table (`fleetBoxJobs`).
+function flBoxJobs(lines) {
+  if (!lines || !lines.length) return "";
+  return `<div class="fbjobs">` + lines.map(l => `<div class="fbj ${l.kind}" data-job="${esc(l.key)}"${flHue(l.hue)}>`
+    + `<span class="fsw fhue"></span><span class="fcmd" title="${esc(l.command)}">${esc(l.cmd)}</span>`
+    + `<span class="fbjt">${esc(l.text)}</span>`
+    + (l.kind === "waiting" ? "" : flStop(l, "Stop")) + `</div>`).join("") + `</div>`;
+}
+// What finished in the last hour, each led by how it ended, in that ending's colour.
+function flFinishedLine(l) {
   return `<div class="fjob" data-job="${esc(l.key)}"><div class="fjt">`
     + `<span class="fjc"><span class="fcmd" title="${esc(l.command)}">${esc(l.cmd)}</span><span class="fwhere">${esc(l.where)}</span></span>`
-    + `<span class="fjl">${said}</span></div>${right}</div>`;
+    + `<span class="fjl"><span class="fend${l.tone ? ` ${l.tone}` : ""}">${esc(l.end)}</span> · ${esc(l.rest)}</span></div>`
+    + `<span class="dim fago">${esc(l.ago)}</span></div>`;
 }
-// The loops skein runs by itself, under the heavy jobs (SKEIN-1523): one plain line each, what
+// The loops skein runs by itself, at the foot of the page (SKEIN-1523): one plain line each, what
 // it keeps and how its last pass went, and for one on a clock of its own why it is
 // (`fleetReconcilers`, cockpit/src/fleet.mjs).
 function flReconcilers() {
@@ -51,7 +92,7 @@ function flFront(l) {
   const busy = FL.fronting.has(l.key);
   return `<button type="button" class="fbtn" data-front data-box="${esc(l.box)}" data-id="${esc(l.id)}"${busy ? " disabled" : ""}`
     + ` title="Start it before every other waiting job, whatever box, repo or machine it is from.">`
-    + `${busy ? "Moving…" : "Move to front"}</button>`;
+    + `${busy ? "Moving…" : "Start first"}</button>`;
 }
 
 // This machine's name (SKEIN-1714), the one another machine's take-over page calls it by, with a
@@ -112,7 +153,27 @@ function renderFleet() {
   for (const b of document.querySelectorAll("#fleetby [data-by]")) b.setAttribute("aria-pressed", String(b.dataset.by === FL.by));
   if (NX.place === "fleet" && FL.loads === null) loadFleet();
 
+  // What the sandbox's pulse says (SKEIN-1613), first, since it is about everything under it.
+  const ps = fleetSandbox(NX.jobs);
+  const pulse = ps
+    ? `<div class="fpulse${ps.tone ? ` ${ps.tone}` : ""}" role="status"><b>${esc(ps.title)}</b>`
+      + `<span>${esc(ps.text)}</span>${ps.todo ? `<span class="dim">${esc(ps.todo)}</span>` : ""}</div>`
+    : "";
+
+  // The heavy jobs: the cores bar, then the queue.
+  const q = fleetQueue(NX.jobs);
+  const heavy = `<section class="fheavy" aria-label="Heavy jobs">`
+    + `<div class="fhtitle"><span class="fjtitle">Heavy jobs</span>`
+    + `<span class="dim">A box runs heavy work with <code>skein-job run -- &lt;command&gt;</code>; a job never uses more than its grant while another runs or waits.</span></div>`
+    + (q.stale && !(ps && ps.tone) ? `<div class="note fstale">The queue is not running: skein has not looked at it for a while, so this may be out of date.</div>` : "")
+    + flBar(fleetCoresBar(NX.jobs, NX.res))
+    + `<div class="fsub"><span class="lab">Waiting</span><span class="dim fcount">${q.lines.length}</span></div>`
+    + flQueue(q) + `</section>`;
+
+  // The boxes, each with its own jobs under it; a job whose box is not in the list (another
+  // machine's, run here in a visiting box) gets a row of its own, so nothing running is missed.
   const rows = fleetRows(NX.boxes, FL.loads || [], NX.res, { groupOf, labelOf, engineState: boxEngineState, now: Date.now(), by: FL.by });
+  const own = fleetBoxJobs(NX.jobs);
   const head = `<div class="frow fhead">${["Box", "Doing now", "CPU cores", "Memory", "Disk", "For"]
     .map((t, i) => `<span class="lab"${i === 5 ? ' style="text-align:right"' : ""}>${t}</span>`).join("")}</div>`;
   const boxes = rows.length
@@ -122,33 +183,23 @@ function renderFleet() {
       + `<div class="fcell"><span class="fst ${r.tone}">${esc(r.label)}</span><span class="fs" title="${esc(r.doing)}">${esc(r.doing)}</span>`
       + (r.hint ? `<span class="fs fhint">${esc(r.hint)}</span>` : "") + `</div>`
       + flUse(r.cpu) + flUse(r.mem) + flUse(r.disk)
-      + `<span class="fa">${esc(r.age)}</span></div>`).join("")
+      + `<span class="fa">${esc(r.age)}</span>${flBoxJobs(own[r.name])}</div>`).join("")
     : `<div class="note">${NX.boxesAt ? "No boxes yet." : "Reading the fleet…"}</div>`;
+  const listed = new Set(rows.map(r => r.name));
+  const strays = Object.keys(own).filter(b => !listed.has(b)).sort().map(b => `<div class="frow fstray" data-row="${esc(b)}">`
+    + `<div class="fcell"><span class="fn">${esc(b)}</span><span class="fw">not one of this machine's boxes</span></div>`
+    + `${flBoxJobs(own[b])}</div>`).join("");
   const measuring = NX.boxes.length && FL.loads === null ? `<div class="note fmeasure">Measuring each box…</div>` : "";
 
-  // What the sandbox's pulse says (SKEIN-1613), over the boxes, since it is about all of them.
-  const ps = fleetSandbox(NX.jobs);
-  const pulse = ps
-    ? `<div class="fpulse${ps.tone ? ` ${ps.tone}` : ""}" role="status"><b>${esc(ps.title)}</b>`
-      + `<span>${esc(ps.text)}</span>${ps.todo ? `<span class="dim">${esc(ps.todo)}</span>` : ""}</div>`
-    : "";
+  // What finished in the last hour, folded until opened.
+  const done = fleetFinished(NX.jobs);
+  const finished = `<div class="ffin"><button type="button" class="ffold" data-finished aria-expanded="${FL.finishedOpen}">`
+    + `<span class="chev">${FL.finishedOpen ? "▾" : "▸"}</span><span class="lab">Finished in the last hour</span><span class="dim fcount">${done.length}</span></button>`
+    + (FL.finishedOpen ? `<div class="ffinlist">${done.length ? done.map(flFinishedLine).join("") : `<div class="note">Nothing finished in the last hour.</div>`}</div>` : "")
+    + `</div>`;
 
-  const j = fleetJobs(NX.jobs);
-  const sub = (t, n) => `<div class="fsub"><span class="lab">${t}</span><span class="dim fcount">${n}</span></div>`;
-  const none = t => `<div class="note">${t}</div>`;
-  const jobs = `<div class="fjhead"><span class="fjtitle">Heavy jobs</span><span class="dim">${esc(j.head)}</span></div>`
-    + (j.stale && !(ps && ps.tone) ? `<div class="note fstale">The queue is not running: skein has not looked at it for a while, so this may be out of date.</div>` : "")
-    + sub("Running", j.running.length)
-    + (j.running.length ? j.running.map(l => flJobLine(l, flStop(l, "Stop"))).join("") : none("Nothing running."))
-    + sub("Waiting", j.waiting.length)
-    + (j.waiting.length ? j.waiting.map(l => flJobLine(l, flFront(l) + flStop(l, "Cancel"))).join("") : none("Nothing waiting."))
-    + sub("Finished", "last hour")
-    + (j.finished.length ? j.finished.map(l => flJobLine({ ...l, line: "" }, `<span class="dim fago">${esc(l.ago)}</span>`, l)).join("") : none("Nothing finished in the last hour."))
-    + `<div class="note">A box runs heavy work with <code>skein-job run -- &lt;command&gt;</code>. A job never uses more than its grant; spare cores are lent while nobody waits.</div>`
-    + flReconcilers();
-
-  list.innerHTML = `<div class="fpage"><div class="fmain">${pulse}<div class="fscroll">${head}${boxes}</div>${measuring}</div>`
-    + `<aside class="fjobs" aria-label="Heavy jobs">${jobs}</aside></div>`;
+  list.innerHTML = `<div class="fpage">${pulse}${heavy}<div class="fscroll">${head}${boxes}${strays}</div>${measuring}${finished}${flReconcilers()}</div>`;
+  flFitLabels();
 }
 
 async function loadFleet() {
@@ -177,6 +228,7 @@ async function loadFleet() {
 setInterval(() => { if (NX.place === "fleet" && !document.hidden) loadFleet(); }, 5000);
 
 document.getElementById("fleetlist").addEventListener("click", async e => {
+  if (e.target.closest("[data-finished]")) { FL.finishedOpen = !FL.finishedOpen; renderFleet(); return; }
   const b = e.target.closest("[data-box]:not([data-stop]):not([data-front])");
   if (b) { openBox(b.dataset.box); return; }
   const front = e.target.closest("button[data-front]");

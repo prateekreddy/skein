@@ -21,8 +21,8 @@
 //   in src/fleet/claude_limits.rs taking the newest file rather than the highest figure
 //   (SKEIN-1984): the same check, which then reads 42%.
 // - Stop posting the box's name where the job's id goes: "Stop asks the queue to stop that job".
-// - The Move to front click handler returning before its fetch: "Move to front asks the queue to
-//   move that job ahead of every other, and it then reads as moved" (SKEIN-1890).
+// - The Start first click handler returning before its fetch: "Start first asks the queue to move
+//   that job ahead of every other, and it then reads as moved" (SKEIN-1890).
 // - `renderFleet` measuring the boxes whatever place is on screen: "the boxes are measured only
 //   while the page is on screen", and the checks after it, which never open the page.
 //
@@ -36,6 +36,22 @@
 // - `renderFleet` not drawing `fleetSandbox`: "a sandbox that is not answering is said over the
 //   boxes"; `fleetSandbox` keeping the stall's "attn" for one that is over: "when it answers again
 //   the notice clears to what happened".
+//
+// The heavy jobs (SKEIN-1996), each broken in the page the server sent, swapped in the browser for
+// one built from the sabotaged source, the suite otherwise as it is:
+//
+// - `fleetCoresBar` sizing a segment by the cores a job uses rather than its grant: "the cores bar
+//   has one segment per running job, as wide as its grant, …".
+// - `flBar` not setting a segment's `--hue`: "a segment is in its box's colour, …".
+// - `fleetQueue` listing the waiting jobs last first: "the queue is numbered in the order the jobs
+//   start, …", and the Start first check after it.
+// - `renderFleet` leaving each row's jobs out: "each box's row carries its own jobs: …", and the
+//   colour and Stop checks, which read a row's jobs.
+// - rail.js counting every job as "N jobs" again: "the rail says how many jobs run and wait, …".
+// - `renderFleet` folding what finished on every reading: "what finished is folded until opened,
+//   …, and stays open", and the endings check after it.
+// - `.fq` not wrapping: "at 800 px and narrower the bar and the queue fit the window and stay
+//   readable".
 //
 // What each row and line says is cockpit/test/fleet.test.mjs's to break: the load joined by name,
 // the rough start and the job whose end it waits for.
@@ -101,13 +117,18 @@ const loads = [
   { name: "alpha-fix", cores: 0.1, mem_anon: GIB, mem_cache: 0, pids: 20, disk_mb: 2048, disk_limit_mb: null },
   { name: "beta-docs", cores: 0, mem_anon: GIB / 2, mem_cache: 0, pids: 9, disk_mb: 0, disk_limit_mb: null },
 ];
+// Two boxes running, one of them idle, and two waiting across two boxes, on a machine of 8 cores.
 const jobs = {
-  at: "2026-12-09T12:00:00Z", cores: 8, granted: 4, free: 0, lent: 0, running: true,
+  at: "2026-12-09T12:00:00Z", cores: 8, granted: 6, free: 2, lent: 2, busy: 6.2, running: true,
   jobs: [
     { box: "alpha-main", repo: "alpha", id: "j-run", class: "ci", short: "ci-run --full", command: "ci-run --full --deep", state: "granted",
       cores: 4, min: 4, granted_cores: 4, using: 3.9, mem_mib: 6246, mem_measured: true, reason: "", secs: 2460, expect_secs: 3180 },
+    { box: "beta-docs", repo: "beta", id: "j-idle", class: "ci", short: "ci-wait", command: "ci-wait --all", state: "granted",
+      cores: 2, min: 2, granted_cores: 2, using: 0.01, idle_secs: 400, mem_mib: 300, mem_measured: true, reason: "", secs: 900 },
     { box: "alpha-fix", repo: "alpha", id: "j-wait", class: "test", short: "cargo nextest", command: "cargo nextest run", state: "waiting",
-      cores: 6, min: 6, granted_cores: 0, mem_mib: 2048, position: 1, reason: "waiting for 6 cores (4 free)", secs: 90, start_secs: 720 },
+      cores: 6, min: 6, granted_cores: 0, mem_mib: 2048, position: 1, reason: "waiting for 6 cores (2 free)", secs: 90, start_secs: 720 },
+    { box: "beta-docs", repo: "beta", id: "j-next", class: "test", short: "cargo test", command: "cargo test --workspace", state: "waiting",
+      cores: 2, min: 2, granted_cores: 0, mem_mib: 1024, position: 2, reason: "an earlier job goes first", secs: 40 },
   ],
   finished: [
     { box: "beta-docs", repo: "beta", id: "j-done", short: "cargo clippy", command: "cargo clippy --all-targets", state: "done",
@@ -150,6 +171,8 @@ await page.route("**/api/fleet/jobs/*/*/front", route => {
   let at = 2;
   jobs.jobs = jobs.jobs.map(j => j.state !== "waiting" ? j
     : j.box === box && j.id === id ? { ...j, fronted: true, position: 1 } : { ...j, position: at++ });
+  // Running first, then waiting in the order they go, as `jobs::fleet_view` lists them.
+  jobs.jobs.sort((a, b) => (a.position || 0) - (b.position || 0));
   route.fulfill(json({ moved: true }));
 });
 // The board and the gauges are drawn from the event stream, so it answers with the routes above
@@ -162,7 +185,7 @@ const until = async (f, ms = 8000) => {
 };
 const cpuGauge = () => page.locator("#gauges .gauge").first().innerText();
 const rowText = name => page.locator(`#fleetlist .frow[data-row="${name}"]`).innerText();
-const jobsText = () => page.locator("#fleetlist .fjobs").innerText();
+const flat = t => t.replace(/\s+/g, " ").trim();
 
 await page.goto(`${base}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
 await until(async () => (await page.locator("#railbody").innerText()).includes("alpha"));
@@ -241,16 +264,95 @@ await check("every box is listed with its CPU, memory and disk", async () => {
   const sub = await page.locator("#fleetsub").innerText();
   if (!sub.includes("4 boxes · 2 repos · sandbox of 8 cores, 32 GB, 100 GB disk")) throw new Error(`the subtitle says ${JSON.stringify(sub)}`);
 });
-await check("the heavy jobs say what runs, what waits and when it starts, and what finished", async () => {
-  const t = await jobsText();
-  for (const want of [
-    "4 of 8 cores granted",
-    "ci-run --full", "4 cores granted, 3.9 used", "usually ends in about 12 min",
-    "1st", "waiting for 6 cores (4 free)", "starts when alpha-main's ci-run --full ends, in about 12 min",
-    "cargo clippy", "Passed · 4 cores asked, 2.6 used · 1.9 GB · 3 min", "14 min ago",
-  ]) {
-    if (!t.includes(want)) throw new Error(`the jobs column has no ${JSON.stringify(want)}: ${JSON.stringify(t)}`);
+console.log("\nthe heavy jobs (SKEIN-1996)");
+const seg = key => page.locator(`#fleetlist .fbar [data-seg="${key}"]`);
+await check("the cores bar has one segment per running job, as wide as its grant, with idle and free cores apart", async () => {
+  if (!(await until(async () => (await page.locator("#fleetlist .fbar .fseg").count()) === 3)))
+    throw new Error(`${await page.locator("#fleetlist .fbar .fseg").count()} segments, want 3`);
+  const drawn = await page.locator("#fleetlist .fbar .fseg").evaluateAll(els => els.map(e => [e.dataset.seg, e.className]));
+  const want = [["alpha-main/j-run", "fseg job"], ["beta-docs/j-idle", "fseg idle"], ["free", "fseg free"]];
+  if (JSON.stringify(drawn) !== JSON.stringify(want)) throw new Error(`the segments are ${JSON.stringify(drawn)}, want ${JSON.stringify(want)}`);
+  const bar = (await page.locator("#fleetlist .fbar").boundingBox()).width;
+  for (const [key, cores] of [["alpha-main/j-run", 4], ["beta-docs/j-idle", 2], ["free", 2]]) {
+    const w = (await seg(key).boundingBox()).width;
+    if (Math.abs(w / bar - cores / 8) > 0.02) throw new Error(`${key} is ${(w / bar * 100).toFixed(1)}% of the bar, want ${cores / 8 * 100}%`);
   }
+  const scale = await page.locator("#fleetscale").innerText();
+  if (scale !== "6.2 of 8 cores in use") throw new Error(`the scale reads ${JSON.stringify(scale)}`);
+  const label = seg("alpha-main/j-run").locator(".fsegl");
+  if (await label.innerText() !== "alpha-main · ci-run --full" || !(await label.isVisible()))
+    throw new Error(`alpha-main's segment is labelled ${JSON.stringify(await label.innerText())}, visible ${await label.isVisible()}`);
+  const tip = await seg("beta-docs/j-idle").getAttribute("title");
+  if (!tip.includes("ci-wait --all") || !tip.includes("its cores are lent to waiting jobs")) throw new Error(`the idle segment's tooltip: ${JSON.stringify(tip)}`);
+});
+await check("a segment is in its box's colour, the one its row's jobs carry", async () => {
+  const hue = loc => loc.evaluate(e => getComputedStyle(e).getPropertyValue("--hue").trim());
+  const main = await hue(seg("alpha-main/j-run"));
+  const row = await hue(page.locator('#fleetlist .frow[data-row="alpha-main"] .fbj[data-job="alpha-main/j-run"]'));
+  const queued = await hue(page.locator('#fleetlist .fq[data-job="beta-docs/j-next"]'));
+  const docs = await hue(seg("beta-docs/j-idle"));
+  if (!main || main !== row) throw new Error(`alpha-main's segment has hue ${JSON.stringify(main)}, its row's job ${JSON.stringify(row)}`);
+  if (!docs || docs !== queued) throw new Error(`beta-docs's segment has hue ${JSON.stringify(docs)}, its queued job ${JSON.stringify(queued)}`);
+  const bg = loc => loc.evaluate(e => getComputedStyle(e).backgroundColor);
+  if (await bg(seg("alpha-main/j-run")) === await bg(seg("free"))) throw new Error("a job is drawn like free cores");
+});
+await check("the queue is numbered in the order the jobs start, says why each waits, and offers Start first and Cancel", async () => {
+  const order = await page.locator("#fleetlist .fq").evaluateAll(els => els.map(e => e.dataset.job));
+  if (JSON.stringify(order) !== JSON.stringify(["alpha-fix/j-wait", "beta-docs/j-next"])) throw new Error(`the queue is ${JSON.stringify(order)}`);
+  // Each line as drawn: its number, whose it is and what it wants, then why it waits and when it starts.
+  const lines = await page.locator("#fleetlist .fq").evaluateAll(els => els.map(e => [".fqn", ".fqh", ".fqw"]
+    .map(c => (e.querySelector(c) || { innerText: "" }).innerText.replace(/\s+/g, " ").trim())));
+  const want = [
+    ["1.", "alpha-fix · cargo nextest · wants 6 cores · waiting 2 min",
+      "waiting for 6 cores (2 free) · likely to start in about 12m, when alpha-main's ci-run --full ends"],
+    ["2.", "beta-docs · cargo test · wants 2 cores · waiting 40s", "an earlier job goes first"],
+  ];
+  if (JSON.stringify(lines) !== JSON.stringify(want)) throw new Error(`the queue reads ${JSON.stringify(lines)}, want ${JSON.stringify(want)}`);
+  for (const key of order) {
+    const buttons = await page.locator(`#fleetlist .fq[data-job="${key}"] button`).allInnerTexts();
+    if (JSON.stringify(buttons) !== JSON.stringify(["Start first", "Cancel"])) throw new Error(`${key} offers ${JSON.stringify(buttons)}`);
+  }
+});
+await check("each box's row carries its own jobs: running with cores and time, waiting with their place", async () => {
+  const jobsOf = name => page.locator(`#fleetlist .frow[data-row="${name}"] .fbj`).evaluateAll(els => els.map(e => [e.dataset.job, e.innerText.replace(/\s+/g, " ").trim()]));
+  const want = {
+    "alpha-main": [["alpha-main/j-run", "ci-run --full 4 cores, 3.9 used · 6.1 GB · running 41 min · usually ends in about 12 min Stop"]],
+    "alpha-fix": [["alpha-fix/j-wait", "cargo nextest 1st in the queue · wants 6 cores · waiting 2 min"]],
+    "beta-docs": [["beta-docs/j-idle", "ci-wait 2 cores, 0.0 used · idle 7 min, its cores lent · 0.3 GB · running 15 min Stop"],
+      ["beta-docs/j-next", "cargo test 2nd in the queue · wants 2 cores · waiting 40s"]],
+    "beta-old": [],
+  };
+  for (const [name, lines] of Object.entries(want)) {
+    const got = await jobsOf(name);
+    if (JSON.stringify(got) !== JSON.stringify(lines)) throw new Error(`${name}'s row has ${JSON.stringify(got)}, want ${JSON.stringify(lines)}`);
+  }
+});
+await check("the rail says how many jobs run and wait, and nothing when none do", async () => {
+  const note = () => page.locator("#fleetnote").innerText();
+  if (!(await until(async () => (await note()) === "2 running · 2 waiting"))) throw new Error(`the rail says ${JSON.stringify(await note())}`);
+  const before = jobs.jobs;
+  jobs.jobs = [];
+  await page.evaluate(() => loadJobs());
+  if (!(await until(async () => (await note()) === ""))) throw new Error(`with nothing running the rail says ${JSON.stringify(await note())}`);
+  jobs.jobs = before;
+  await page.evaluate(() => loadJobs());
+  await until(async () => (await note()) === "2 running · 2 waiting");
+});
+await check("what finished is folded until opened, says how each ended and when, and stays open", async () => {
+  const fold = page.locator("#fleetlist [data-finished]");
+  const lines = page.locator("#fleetlist .ffinlist .fjob");
+  if (await fold.getAttribute("aria-expanded") !== "false" || await lines.count()) throw new Error(`folded: ${await fold.getAttribute("aria-expanded")}, ${await lines.count()} lines shown`);
+  if (flat(await fold.textContent()) !== "▸Finished in the last hour4") throw new Error(`the toggle reads ${JSON.stringify(flat(await fold.textContent()))}`);
+  await fold.click();
+  if (!(await until(async () => (await lines.count()) === 4))) throw new Error(`${await lines.count()} finished lines once opened, want 4`);
+  const done = flat(await page.locator('#fleetlist .fjob[data-job="beta-docs/j-done"]').innerText());
+  for (const want of ["cargo clippy", "Passed · 4 cores asked, 2.6 used · 1.9 GB · 3 min", "14 min ago"]) {
+    if (!done.includes(want)) throw new Error(`the finished clippy has no ${JSON.stringify(want)}: ${JSON.stringify(done)}`);
+  }
+  // The page draws again on every reading; what the owner opened stays open.
+  await page.evaluate(() => loadFleet());
+  if (await page.locator("#fleetlist [data-finished]").getAttribute("aria-expanded") !== "true" || await lines.count() !== 4)
+    throw new Error("the next reading folded it again");
 });
 // The server's own list, as its route answers it: what the page must draw, whatever it holds.
 await check("every loop on a clock of its own is listed with its last pass and why", async () => {
@@ -318,29 +420,56 @@ await check("a finished job says whether it passed or failed, with its exit", as
   }
 });
 await check("Stop asks the queue to stop that job", async () => {
-  await page.locator('#fleetlist .fjob[data-job="alpha-main/j-run"] button[data-stop]').click();
+  await page.locator('#fleetlist .fbj[data-job="alpha-main/j-run"] button[data-stop]').click();
   if (!(await until(() => stops.length > 0))) throw new Error("no stop was sent");
   if (stops[0] !== "/api/fleet/jobs/alpha-main/j-run/stop POST") throw new Error(`sent ${stops[0]}`);
 });
-await check("Move to front asks the queue to move that job ahead of every other, and it then reads as moved", async () => {
-  const before = jobs.jobs;
-  jobs.jobs = [...before, { box: "beta-docs", repo: "beta", id: "j-later", class: "test", short: "cargo test", command: "cargo test",
-    state: "waiting", cores: 2, min: 2, granted_cores: 0, mem_mib: 1024, position: 2, reason: "an earlier job goes first", secs: 30 }];
-  const later = page.locator('#fleetlist .fjob[data-job="beta-docs/j-later"]');
-  await page.evaluate(() => loadFleet());
-  if (!(await until(() => later.locator("button[data-front]").isVisible()))) throw new Error("no Move to front on a waiting job");
-  const label = await later.locator("button[data-front]").innerText();
-  if (label !== "Move to front") throw new Error(`the button reads ${JSON.stringify(label)}`);
+await check("Start first asks the queue to move that job ahead of every other, and it then reads as moved", async () => {
+  const later = page.locator('#fleetlist .fq[data-job="beta-docs/j-next"]');
   await later.locator("button[data-front]").click();
   if (!(await until(() => fronts.length > 0))) throw new Error("no move was sent");
-  if (fronts[0] !== "/api/fleet/jobs/beta-docs/j-later/front POST") throw new Error(`sent ${fronts[0]}`);
-  const moved = () => later.locator(".fjl").innerText();
-  if (!(await until(async () => (await moved()).startsWith("1st · moved to the front by you")))) throw new Error(`it reads ${JSON.stringify(await moved())}`);
-  if (await later.locator("button[data-front]").count()) throw new Error("Move to front is still offered on the job it moved first");
-  const waitBtn = page.locator('#fleetlist .fjob[data-job="alpha-fix/j-wait"] button[data-front]');
-  if (!(await waitBtn.count())) throw new Error("the job it moved past is not offered Move to front");
-  jobs.jobs = before;
-  await page.evaluate(() => loadFleet());
+  if (fronts[0] !== "/api/fleet/jobs/beta-docs/j-next/front POST") throw new Error(`sent ${fronts[0]}`);
+  const order = () => page.locator("#fleetlist .fq").evaluateAll(els => els.map(e => e.dataset.job));
+  if (!(await until(async () => (await order())[0] === "beta-docs/j-next"))) throw new Error(`the queue is ${JSON.stringify(await order())}`);
+  const moved = flat(await later.textContent());
+  if (!moved.startsWith("1.beta-docs · cargo test") || !moved.includes("moved to the front by you · an earlier job goes first")) throw new Error(`it reads ${JSON.stringify(moved)}`);
+  if (await later.locator("button[data-front]").count()) throw new Error("Start first is still offered on the job it moved first");
+  if (!(await page.locator('#fleetlist .fq[data-job="alpha-fix/j-wait"] button[data-front]').count())) throw new Error("the job it moved past is not offered Start first");
+});
+await check("at 800 px and narrower the bar and the queue fit the window and stay readable", async () => {
+  for (const width of [800, 560, 420]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.evaluate(() => renderFleet());
+    const heavy = page.locator("#fleetlist .fheavy");
+    const sideways = await heavy.evaluate(e => e.scrollWidth - e.clientWidth);
+    if (sideways > 0) throw new Error(`at ${width} px the heavy jobs scroll ${sideways} px sideways`);
+    // Read in one pass, so a redraw between two reads cannot mix two pages.
+    const fit = await page.evaluate(() => {
+      const right = document.getElementById("fleetlist").getBoundingClientRect().right;
+      return {
+        outside: [...document.querySelectorAll("#fleetlist .fq button")].map(b => b.getBoundingClientRect())
+          .filter(r => !r.width || r.left < 0 || r.right > right + 0.5).length,
+        buttons: document.querySelectorAll("#fleetlist .fq button").length,
+        // Each line's words get most of the width rather than a sliver beside its buttons.
+        words: [...document.querySelectorAll("#fleetlist .fq .fqt")].map(t => Math.round(t.getBoundingClientRect().width)),
+        // Whether a line's buttons sit under its words rather than beside them.
+        under: [...document.querySelectorAll("#fleetlist .fq")].map(q =>
+          q.querySelector(".fqb").getBoundingClientRect().top >= q.querySelector(".fqt").getBoundingClientRect().bottom - 0.5),
+      };
+    });
+    // The buttons go under the words, which keep the line's width.
+    if (fit.under.some(u => !u)) throw new Error(`at ${width} px a queue line's buttons are beside its words: ${JSON.stringify(fit.under)}`);
+    if (fit.buttons !== 3 || fit.outside) throw new Error(`at ${width} px ${fit.outside} of ${fit.buttons} queue buttons are outside the page`);
+    if (fit.words.some(w => w < 200)) throw new Error(`at ${width} px the queue's words have ${JSON.stringify(fit.words)} px`);
+    const bar = await page.locator("#fleetlist .fbar").boundingBox();
+    if (!bar || bar.width < 200) throw new Error(`at ${width} px the bar is ${JSON.stringify(bar)}`);
+    // A label that would not fit is hidden, and its segment still says it on hover.
+    for (const l of await page.locator("#fleetlist .fsegl").all()) {
+      const cut = await l.evaluate(e => getComputedStyle(e).visibility !== "hidden" && e.scrollWidth > e.parentElement.clientWidth);
+      if (cut) throw new Error(`at ${width} px a segment's label is cut off: ${JSON.stringify(await l.innerText())}`);
+    }
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
 });
 await check("By repo orders the boxes by their repo", async () => {
   const order = () => page.locator("#fleetlist .frow[data-row]").evaluateAll(els => els.map(e => e.dataset.row));
