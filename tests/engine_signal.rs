@@ -1020,7 +1020,11 @@ fn a_failed_resume_is_on_the_row_while_the_new_conversation_runs() {
                 "code": if event == "exited" { serde_json::json!(0) } else { serde_json::Value::Null },
                 "pid": 4242,
                 "resume_failed": resume_failed,
-                "ts": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                // A start two minutes ago, before the edge its session wrote a minute ago; an exit
+                // now, after it.
+                "ts": (chrono::Utc::now()
+                    - chrono::Duration::seconds(if event == "started" { 120 } else { 0 }))
+                .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
             })
             .to_string(),
         )
@@ -1206,9 +1210,10 @@ fn an_agent_its_shell_says_exited_is_ended_whatever_the_screen_says() {
         "working from edge",
     );
 
-    // A `started` record decides nothing: a running process says its own state.
+    // A `started` record decides nothing once its session has written: a running process says its
+    // own state. The agent started two minutes ago and its edge is a minute old.
     // Fails if `launch_decides` takes any record for an exit.
-    write_launch("claude", "started", None, 0);
+    write_launch("claude", "started", None, 120);
     let r = row();
     hold(
         "a record that says the agent is running",
@@ -1607,15 +1612,15 @@ fn a_turn_over_with_agents_still_at_work_reads_as_working_with_the_count() {
     assert_eq!((state.as_str(), kind.as_str()), ("needs-input", "question"));
 }
 
-/// **A running box whose agent started and has said nothing since says what it waits on**
-/// (SKEIN-2005). The trust and sign-in screens come before any hook (docs/inventory.md §9.1), so
+/// **A running box whose agent started and has said nothing since says it is starting, and then
+/// what it waits on** (SKEIN-2005). The trust and sign-in screens come before any hook (docs/inventory.md §9.1), so
 /// such a row used to read `live`, which the cockpit draws as a box at work with nothing to say.
 ///
 /// The fixture is a box placed at this process, so running, whose launch record says its agent
 /// started five minutes ago, and which has no hook heartbeat, no hook edge and no engine file. One
 /// case each:
 ///
-/// * nothing more known: fails if `turn_state` does not ask `agent_not_started` (the row reads
+/// * nothing more known: fails if `turn_state` does not ask `before_first_hook` (the row reads
 ///   `live`), or the row's words are not `board::not_started_line`'s last;
 /// * the boot record says the tree is not trusted: fails without the trust half of
 ///   `not_started_line` (the row says it has not started, or asks for sign-in);
@@ -1624,8 +1629,10 @@ fn a_turn_over_with_agents_still_at_work_reads_as_working_with_the_count() {
 /// * the agent exited to a shell: fails without `launch_decides` in `turn_state` (no word at all,
 ///   so `live`) or the exit's words in `launch_line`.
 ///
-/// And three controls, each of which reads `not-started` if the check is too eager: the same box
-/// inside the grace a starting agent gets, after a hook ran, and after the hook edge was written.
+/// Inside its first minute the same agent is `agent-starting`, with when it started on the row:
+/// fails if the grace is gone (it reads `not-started` at once) or `agent_started` is not the launch
+/// record's time. And two controls, each of which reads `not-started` if the check is too eager:
+/// after a hook ran, and after the hook edge was written.
 #[test]
 fn an_agent_that_has_not_started_says_what_it_waits_on() {
     let _env = common::env_lock();
@@ -1697,9 +1704,22 @@ fn an_agent_that_has_not_started_says_what_it_waits_on() {
          error there, then stop and start the box.)",
     );
 
-    // The controls. Inside the grace: a box whose agent is still starting is not called held.
+    // Inside its first minute the agent is starting, and the row says when it started.
     write_launch_of(HELD, "claude", "started", None, 10);
-    hold("an agent started 10 s ago", said(), "live from edge ()");
+    hold(
+        "an agent started 10 s ago",
+        said(),
+        "agent-starting from launcher (Its agent is starting.)",
+    );
+    let started = chrono::DateTime::parse_from_rfc3339(&row_of(HELD).agent_started)
+        .map(|t| chrono::Utc::now().timestamp() - t.timestamp());
+    hold(
+        "how long ago the row says that agent started",
+        format!("{:?}", started.map(|s| (8..=40).contains(&s))),
+        "Ok(true)",
+    );
+
+    // The controls: once anything came from the session, the row is the session's.
     // A hook ran after the agent started: its session began, whatever the edge says.
     write_launch_of(HELD, "claude", "started", None, 300);
     fs::write(

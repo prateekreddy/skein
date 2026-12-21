@@ -237,6 +237,20 @@ pub fn load_views() -> Vec<BoxView> {
             if state == crate::signals::NOT_STARTED {
                 headline = Some(not_started_line(&name, launch.as_ref()));
             }
+            if state == crate::signals::AGENT_STARTING {
+                headline = Some("Its agent is starting.".to_string());
+            }
+            // When that agent started, for the cockpit to age: a fixed time, as `engine_seen` is.
+            let agent_started = match [crate::signals::AGENT_STARTING, crate::signals::NOT_STARTED]
+                .contains(&state.as_str())
+            {
+                true => launch
+                    .as_ref()
+                    .and_then(|l| chrono::DateTime::from_timestamp(l.at, 0))
+                    .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+                    .unwrap_or_default(),
+                false => String::new(),
+            };
             // A refused turn reads as waiting on you, and says why: the engine's stop reason.
             if let Some(line) = engine_stop_line(&engine) {
                 headline = Some(line.to_string());
@@ -313,6 +327,7 @@ pub fn load_views() -> Vec<BoxView> {
                 status_from: status_from.key().to_string(),
                 engine_health: engine_health.to_string(),
                 engine_seen,
+                agent_started,
                 failure,
                 start,
                 // Same record, same tick. `uncapped …` is the launcher's own word for it and the
@@ -520,6 +535,9 @@ pub struct BoxView {
     /// an age computed here would change the row on every tick.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub engine_seen: String,
+    /// When the box's agent started, by its launch record, with `state` `agent-starting` or
+    /// `not-started` (nothing has come from it since); empty otherwise. The cockpit says how long.
+    pub agent_started: String,
     /// Why the box's last start failed, with `state` `failed`: the reason `fleet::start_box` kept,
     /// which a person creating the box from the cockpit otherwise saw only in a terminal that had
     /// already closed. Also on a running box whose last start or relaunch brought it up and then

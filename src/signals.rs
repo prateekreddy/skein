@@ -125,7 +125,7 @@ pub fn current_task(name: &str) -> Option<String> {
 
 /// **A box's turn state, as every surface shows it**: the shell that ran the agent when it says
 /// the process is gone ([`launch_decides`]) or that it started and nothing has come from it since
-/// ([`agent_not_started`]), then the box's own engine while it has a word
+/// ([`before_first_hook`]), then the box's own engine while it has a word
 /// ([`engine_decides`]), and only without one the plugin's hook edge from
 /// its `turn.json` report, as written. Every one of them is written about the agent by skein's
 /// plugin or its launch shell; the box's screen is not read (SKEIN-1523).
@@ -172,10 +172,11 @@ pub(crate) fn turn_state(name: &str, agent: &str) -> TurnState {
         };
     }
     // An agent process that started and has said nothing since: no hook, no engine beat, no edge
-    // later than its start. The trust and sign-in screens come before any hook (docs/inventory.md
-    // §9.1), so this is the one place the row can know the agent is held before it began; the
-    // board says which of them, when the box's files predict one (`board::not_started_line`).
-    if agent_not_started(
+    // later than its start. It is starting for [`MOD_GRACE_SECS`], and past that it is held at a
+    // screen before its session: the trust and sign-in screens come before any hook
+    // (docs/inventory.md §9.1), so this is the one place the row can know it; the board says which
+    // of them, when the box's files predict one (`board::not_started_line`).
+    if let Some(status) = before_first_hook(
         launch.as_ref(),
         agent,
         &engine,
@@ -184,7 +185,7 @@ pub(crate) fn turn_state(name: &str, agent: &str) -> TurnState {
         Utc::now().timestamp(),
     ) {
         return TurnState {
-            status: Some(NOT_STARTED.to_string()),
+            status: Some(status.to_string()),
             blocked_kind: "",
             from: StatusFrom::Launcher,
             engine,
@@ -385,33 +386,30 @@ fn launch_decides(
     !beaten_since
 }
 
-/// Whether the launch record says this box's Claude agent started at least [`MOD_GRACE_SECS`] ago
-/// and nothing has come from it since: no hook ran (`hook_fired`, the time the hook heartbeat was
-/// last appended to), the engine has not beaten, and the hook edge was not written.
+/// What the launch record says of a Claude agent that started and from which nothing has come
+/// since: no hook ran (`hook_fired`, when the hook heartbeat was last appended to), the engine has
+/// not beaten, and the hook edge was not written. [`AGENT_STARTING`] for the first
+/// [`MOD_GRACE_SECS`] after its start, [`NOT_STARTED`] after that; `None` for any other agent.
 ///
 /// Every hook a Claude session runs appends to the heartbeat first (`probe/box-status.sh`,
 /// `probe/box-session.sh`), and its `SessionStart` runs one, so a session that started has written
-/// it. What is left is an agent at a screen before its session: the folder-trust question, the
-/// sign-in screen, or something else only its terminal shows. Only Claude: it is the runtime whose
-/// session start runs a hook, as [`mod_load`] assumes too. Times are compared in whole seconds, and
-/// a write in the second the record was written counts as after it, since the record is written
-/// before the agent's command runs.
-fn agent_not_started(
+/// it. The fleet's five agents started on 2026-12-21 ran their first hook 0 to 3 s after their
+/// launch record, so a minute without one is not a slow start: the agent is at a screen before its
+/// session, the folder-trust question, the sign-in screen, or something else only its terminal
+/// shows. Only Claude: it is the runtime whose session start runs a hook, as [`mod_load`] assumes
+/// too. Times are compared in whole seconds, and a write in the second the record was written
+/// counts as after it, since the record is written before the agent's command runs.
+fn before_first_hook(
     launch: Option<&AgentLaunch>,
     agent: &str,
     engine: &EngineRead,
     edge: Option<&(String, i64)>,
     hook_fired: Option<i64>,
     now: i64,
-) -> bool {
-    let Some(launch) = launch else {
-        return false;
-    };
+) -> Option<&'static str> {
+    let launch = launch?;
     if agent != "claude" || launch.agent != agent || launch.event != LaunchEvent::Started {
-        return false;
-    }
-    if now - launch.at < MOD_GRACE_SECS {
-        return false;
+        return None;
     }
     let since = |at: i64| at >= launch.at;
     let beaten = match engine {
@@ -420,7 +418,13 @@ fn agent_not_started(
         }
         EngineRead::Absent => false,
     };
-    !beaten && !edge.is_some_and(|(_, at)| since(*at)) && !hook_fired.is_some_and(since)
+    if beaten || edge.is_some_and(|(_, at)| since(*at)) || hook_fired.is_some_and(since) {
+        return None;
+    }
+    Some(match now - launch.at < MOD_GRACE_SECS {
+        true => AGENT_STARTING,
+        false => NOT_STARTED,
+    })
 }
 
 /// When a hook last ran in box `name`: the modification time of its hook heartbeat
@@ -438,8 +442,9 @@ pub fn boot_record(name: &str) -> Option<serde_json::Value> {
     serde_json::from_str(&read_signal(&path).ok()?).ok()
 }
 
-/// The turn state of a box whose agent started and has said nothing since ([`turn_state`]).
-pub use crate::registry::NOT_STARTED;
+/// The turn states of a box whose agent started and has said nothing since ([`turn_state`]):
+/// still starting, then held before its session.
+pub use crate::registry::{AGENT_STARTING, NOT_STARTED};
 
 /// The line a row says for an agent process the launch record says is gone: its exit status, and
 /// that the session it left is a shell when it failed, or that it went with a clean exit; or, for a CLI never found, that the agent
@@ -1119,7 +1124,7 @@ pub enum StatusFrom {
     Engine,
     /// The shell that ran the box's agent said its process is gone ([`agent_launch`]), and nothing
     /// has been written by a session since ([`launch_decides`]); or said it started, and nothing
-    /// has come from it since ([`agent_not_started`]). The engine was not asked.
+    /// has come from it since ([`before_first_hook`]). The engine was not asked.
     Launcher,
 }
 

@@ -83,6 +83,16 @@ test("the header says a box whose agent has not started, and what it waits on", 
   assert.deepEqual([e.note, e.doing, e.group], ["not started", trust, "attn"]);
 });
 
+// SKEIN-2005: before its first hook a box's agent is starting, and says for how long. What would
+// make it fail: the state falling to the groups (a stopped box), or the time it started not aged.
+test("the header says an agent that is starting, and how long it has taken so far", () => {
+  assert.deepEqual(head({ state: "agent-starting", agent_started: "2026-12-10T11:59:40Z" }),
+    { dot: "work", word: "starting", tone: "work", detail: "Its agent is starting: 20s so far.", step: "", todo: "" });
+  assert.equal(head({ state: "agent-starting" }).detail, "Its agent is starting.");
+  const e = boxEngineState({ state: "agent-starting", agent_started: "2026-12-10T11:59:40Z" }, NOW);
+  assert.deepEqual([e.note, e.group], ["starting 20s", "working"]);
+});
+
 // The rail's and the Fleet page's words for the same states, from the one definition.
 test("the rail's note and the Fleet page's line for the engine's states", () => {
   const e = box => boxEngineState(box, NOW);

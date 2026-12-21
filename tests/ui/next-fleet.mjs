@@ -32,7 +32,8 @@
 //   it is on the Fleet page" and "… and on the rail, not filed with the stopped boxes".
 //
 // - `boxEngineState` not knowing `not-started` (SKEIN-2005): "a box whose agent has not started says
-//   what it waits on, on the Fleet page, the rail and its header".
+//   what it waits on, on the Fleet page, the rail and its header"; not knowing `agent-starting`:
+//   "a box whose agent is starting says so on the Fleet page, with how long so far".
 //
 // - `flReconcilers` not drawing a row's `why`: "every loop on a clock of its own is listed with its
 //   last pass and why".
@@ -398,6 +399,12 @@ await check("... and on the rail, not filed with the stopped boxes", async () =>
 });
 console.log("\nan agent that has not started (SKEIN-2005)");
 const SIGN_IN = "Its agent is waiting for you to sign in: open its terminal and sign in to Claude there.";
+await check("a box whose agent is starting says so on the Fleet page, with how long so far", async () => {
+  rowsOver = { "alpha-main": { state: "agent-starting", headline: "Its agent is starting.", agent_started: new Date(Date.now() - 20000).toISOString() } };
+  await page.locator("#nav-fleet").click();
+  await page.evaluate(() => loadBoxes());
+  if (!(await until(async () => /Its agent is starting: \d+s so far\./.test(await rowText("alpha-main"))))) throw new Error(`alpha-main: ${JSON.stringify(await rowText("alpha-main"))}`);
+});
 await check("a box whose agent has not started says what it waits on, on the Fleet page, the rail and its header", async () => {
   rowsOver = { "alpha-main": { state: "not-started", headline: SIGN_IN } };
   await page.locator("#nav-fleet").click();

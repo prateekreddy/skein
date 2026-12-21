@@ -31,15 +31,17 @@ function boxSince(iso, now) {
 }
 
 // What the board says of a box in one of the states the engine gives that the rail's groups do not
-// say enough of (`starting`, `failed`, `compacting`, `not-reporting`, SKEIN-1629, and `not-started`,
-// SKEIN-2005), or null for any other state. One definition, read by the box's header, the rail and
-// the Fleet page alike, so the three never disagree, and none of them folds one of these into
-// "stale" (which reads as a stopped box).
+// say enough of (`starting`, `failed`, `compacting`, `not-reporting`, SKEIN-1629, and
+// `agent-starting` and `not-started`, SKEIN-2005), or null for any other state. One definition,
+// read by the box's header, the rail and the Fleet page alike, so the three never disagree, and
+// none of them folds one of these into "stale" (which reads as a stopped box).
 //
 // `box` is an `/api/boxes` row: `state`, and for these states `failure` (why the last start failed),
 // `start` (`{ step, doing, number, of, now?, what_to_do? }`: where a start is, or where a failed one
 // stopped and what to do; null before the first step), `engine_seen` (when the box's engine last
-// beat) and `headline` (what a box whose agent has not started waits on). `now` is milliseconds since the epoch. Each answer is
+// beat), `agent_started` (when an agent that has not reached its first hook started) and
+// `headline` (what a box whose agent has not started waits on). `now` is milliseconds since the
+// epoch. Each answer is
 //   word    the state in words;           tone    its colour ("work" | "wait" | "attn" | "dim");
 //   detail  the line under the header;    step    where the start is or stopped, "" when unknown;
 //   todo    a failed start's what to do;  note    the rail's few words;
@@ -73,6 +75,16 @@ export function boxEngineState(box, now) {
       word: "compacting", tone: "work",
       detail: "Its conversation is being summarised. It answers again when that is done.",
       step: "", todo: "", note: "compacting", doing: "", group: "working",
+    };
+  }
+  if (state === "agent-starting") {
+    // Its agent started under a minute ago and has not reached its first hook yet: a start, said
+    // with how long it has taken so far when the row says when it began (`agent_started`).
+    const took = boxSince(box && box.agent_started, now);
+    const said = took ? `Its agent is starting: ${took} so far.` : "Its agent is starting.";
+    return {
+      word: "starting", tone: "work", detail: said, step: "", todo: "",
+      note: took ? `starting ${took}` : "starting", doing: said, group: "working",
     };
   }
   if (state === "not-started") {

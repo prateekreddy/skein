@@ -62,8 +62,8 @@ pub struct Shown {
     /// The word: `needs-input`, `waiting`, `working`, `starting`, `failed`, `stale` and the rest.
     pub state: String,
     /// "Who needs me first", lower first: 0 error, needs-input, not-started or a failed start;
-    /// 1 waiting; 3 working, compacting, starting or live; 4 ended, not-reporting or idle; 5 stale
-    /// or unknown. Nothing is tier 2: it was `done`, a word no writer of a turn state says.
+    /// 1 waiting; 3 working, compacting, starting, agent-starting or live; 4 ended, not-reporting
+    /// or idle; 5 stale or unknown. Nothing is tier 2: it was `done`, a word no writer of a turn state says.
     pub tier: u8,
     pub start: Start,
 }
@@ -71,7 +71,11 @@ pub struct Shown {
 /// The turn state of a box whose engine stopped beating without its session saying it ended.
 pub const NOT_REPORTING: &str = "not-reporting";
 
-/// The turn state of a box whose agent started and has said nothing since: no hook, no engine beat.
+/// The turn state of a box whose agent started under a minute ago and has said nothing since.
+pub const AGENT_STARTING: &str = "agent-starting";
+
+/// The turn state of a box whose agent started a minute or more ago and has said nothing since:
+/// no hook, no engine beat.
 pub const NOT_STARTED: &str = "not-started";
 
 /// The word and tier for a turn state alone, or `None` for no turn state.
@@ -95,6 +99,7 @@ fn of_turn(turn: &str) -> Option<(String, u8)> {
         // An agent held before its session began, at a screen only its terminal shows: nothing
         // happens until a person looks.
         NOT_STARTED => (NOT_STARTED, 0),
+        AGENT_STARTING => (AGENT_STARTING, 3),
         other => (other, 3),
     };
     Some((word.to_string(), tier))
@@ -187,6 +192,7 @@ mod tests {
             (NOT_REPORTING, Live::Running, None, (NOT_REPORTING, 4)),
             (NOT_STARTED, Live::Running, None, (NOT_STARTED, 0)),
             (NOT_STARTED, Live::Stopped, None, ("stale", 5)),
+            (AGENT_STARTING, Live::Running, None, (AGENT_STARTING, 3)),
             ("", Live::Running, Some(99_999), ("live", 3)),
             ("working", Live::Stopped, Some(5), ("stale", 5)),
             ("waiting", Live::Unknown, Some(99_999), ("waiting", 1)),
