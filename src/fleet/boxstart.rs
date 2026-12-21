@@ -23,6 +23,8 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
+use super::binds;
+
 /// The verb a start runs: `skein box-start --launch <launcher> <the launcher's arguments>` ([`run`]).
 pub const VERB: &str = "box-start";
 
@@ -48,6 +50,19 @@ pub struct Held {
 impl Held {
     fn raw(&self) -> RawFd {
         self.fd.as_raw_fd()
+    }
+
+    /// A directory [`run`] held and handed over, taken back by the same process after the
+    /// launcher, `--bwrap`: owned here again, and closed on the exec of bwrap rather than inherited
+    /// by the box. `fd` must be an open directory nothing else owns.
+    fn adopt(fd: RawFd, shown: String) -> Held {
+        // SAFETY: a valid descriptor; setting FD_CLOEXEC changes only whether exec closes it.
+        unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
+        Held {
+            // SAFETY: the caller's word that it is open and owned by nothing else.
+            fd: unsafe { OwnedFd::from_raw_fd(fd) },
+            shown,
+        }
     }
 
     /// Open a directory by its path, following links: the sandbox's own home, or a test's stand-in
@@ -267,6 +282,18 @@ pub fn write_new(
     mode: u32,
     times: Option<Times>,
 ) -> Result<(), String> {
+    write_new_kept(dir, name, body, mode, times).map(drop)
+}
+
+/// [`write_new`], with the file's descriptor kept and returned: what `bwrap --ro-bind-fd` binds,
+/// the file written here whatever is at its name by then.
+fn write_new_kept(
+    dir: &Held,
+    name: &str,
+    body: &[u8],
+    mode: u32,
+    times: Option<Times>,
+) -> Result<OwnedFd, String> {
     name_c(name).map_err(|_| format!("{name} is not a file name"))?;
     let temp = format!(
         ".{name}.{}.{}",
@@ -322,7 +349,6 @@ pub fn write_new(
         unlink();
         return Err(format!("could not write {}/{name}: {e}", dir.shown));
     }
-    drop(file);
     let nc = name_c(name).map_err(|_| format!("{name} is not a file name"))?;
     // SAFETY: valid descriptors and NUL-terminated names.
     if unsafe { libc::renameat(dir.raw(), tc.as_ptr(), dir.raw(), nc.as_ptr()) } < 0 {
@@ -330,7 +356,7 @@ pub fn write_new(
         unlink();
         return Err(format!("could not put {}/{name} in place: {e}", dir.shown));
     }
-    Ok(())
+    Ok(OwnedFd::from(file))
 }
 
 /// Is something at `name` in `dir`, a link counting as there even when it leads nowhere: a copy
@@ -1032,6 +1058,223 @@ fn refuse_launch(box_name: &str, paths: &[&str], home: &Path) -> Option<(i32, St
     None
 }
 
+/// [`run`], over the arguments as the OS gave them: one that is not UTF-8 is refused with a
+/// sentence, because every one of them is a box name, a path bwrap is given, or a word of its
+/// argument list, and those are `String`s from here on.
+pub fn run_os(args: &[std::ffi::OsString]) -> ! {
+    let mut words = Vec::with_capacity(args.len());
+    for a in args {
+        match a.to_str() {
+            Some(w) => words.push(w.to_string()),
+            None => {
+                eprintln!(
+                    "skein: {VERB} was given {}, which is not UTF-8, so the box does not start: \
+                     a box's name, paths and mounts must be text",
+                    a.to_string_lossy()
+                );
+                std::process::exit(2)
+            }
+        }
+    }
+    run(&words)
+}
+
+/// `skein box-start --bwrap <box> <root> <state> <tmp-fd> <home-fd> <state-fd> <vartmp-fd>
+/// <bin-fd> <launcher> <rest…>`, as the launcher runs it last (SKEIN-1518, slice 9 step 4): bwrap
+/// exec'd with the start of the mount list built here and the rest, `rest`, as the launcher built
+/// it — its binds, `--`, and the session. Built here, in order: the box's own binds
+/// ([`binds::own_binds`]), the `sudo` shim written into its `bin` and bound over the sandbox's
+/// [`sudo_binds`], and its walls ([`binds::wall_binds`], from `SKEIN_BOX_WALLS`, which the box is
+/// not handed). The descriptors are the ones [`run`] held and the launcher kept; `<vartmp-fd>` is
+/// empty when none was held. `<launcher>` is the path the launcher was started as, which the shim
+/// files package requests through.
+///
+/// The same process throughout, so the descriptors are still open and the pid skein started is
+/// bwrap's. Nothing is written to stdout, which is the channel the anchor comes back on.
+fn exec_bwrap(args: &[String]) -> ! {
+    let fail = |code: i32, why: &str| -> ! {
+        eprintln!("{why}");
+        std::process::exit(code)
+    };
+    let [box_name, root, state, tmp_fd, home_fd, state_fd, vartmp_fd, bin_fd, launcher, rest @ ..] =
+        args
+    else {
+        fail(
+            2,
+            &format!(
+                "skein: {VERB} --bwrap takes a box, its root and state, the descriptors of its \
+                 /tmp, home, state, /var/tmp and bin, the launcher's path, and the rest of bwrap's \
+                 arguments"
+            ),
+        );
+    };
+    let held = |what: &str, n: &str| -> i32 {
+        match n.parse::<i32>() {
+            Ok(fd) if Path::new(&format!("/proc/self/fd/{fd}")).is_dir() => fd,
+            _ => fail(
+                1,
+                &format!(
+                    "skein: {box_name} cannot start: its {what} was not held by skein box-start \
+                     (descriptor {n:?})"
+                ),
+            ),
+        }
+    };
+    let tmp = held("/tmp", tmp_fd);
+    let home = std::env::var("HOME").unwrap_or_else(|_| {
+        fail(
+            1,
+            &format!("skein: {box_name} cannot start: there is no HOME, or it is not text"),
+        )
+    });
+    let own = binds::Own {
+        box_name,
+        home: &home,
+        root,
+        state,
+        home_fd: held("home", home_fd),
+        state_fd: held("state", state_fd),
+        vartmp_fd: (!vartmp_fd.is_empty()).then(|| held("/var/tmp", vartmp_fd)),
+    };
+    let bin = Held::adopt(held("bin", bin_fd), format!("{root}/bin"));
+    let fleet_root = fleet_root_env();
+    let mut tell = |line: &str| eprintln!("{line}");
+    let words = match binds::own_binds(&own, &binds::overlay_probe, &mut tell) {
+        Ok(w) => w,
+        Err(why) => fail(1, &why),
+    };
+    let path = std::env::var("PATH").unwrap_or_default();
+    let sudo = match sudo_binds(box_name, launcher, &bin, &fleet_root, &path) {
+        Ok(w) => w,
+        Err(why) => fail(1, &why),
+    };
+    drop(bin);
+    let mut empty = || -> Result<i32, String> {
+        std::fs::File::open("/dev/null")
+            .map(|f| kept_open(OwnedFd::from(f)))
+            .map_err(|e| format!("skein: {box_name} cannot start: /dev/null did not open ({e})"))
+    };
+    let walls = match walls_from_env(box_name, &fleet_root, &mut empty) {
+        Ok(w) => w,
+        Err(why) => fail(1, &why),
+    };
+    use std::os::unix::process::CommandExt;
+    let mut bwrap = std::process::Command::new("bwrap");
+    bwrap
+        .args([
+            "--dev-bind",
+            "/",
+            "/",
+            "--bind-fd",
+            &tmp.to_string(),
+            "/tmp",
+        ])
+        .args(&words)
+        .args(&sudo)
+        .args(&walls)
+        .args(rest);
+    for consumed in crate::place::BOX_START_REMOVES {
+        bwrap.env_remove(consumed);
+    }
+    let err = bwrap.exec();
+    fail(
+        127,
+        &format!("skein: {box_name} cannot start: bwrap did not run ({err})"),
+    )
+}
+
+/// The fleet root the box's drop-boxes are under: `SKEIN_FLEET_ROOT`, else `/boxes`.
+fn fleet_root_env() -> String {
+    std::env::var("SKEIN_FLEET_ROOT")
+        .ok()
+        .filter(|r| !r.is_empty())
+        .unwrap_or_else(|| "/boxes".to_string())
+}
+
+/// The box's walls as bwrap's words ([`binds::wall_binds`]), from what skein handed the start:
+/// `SKEIN_BOX_WALLS`, and `SKEIN_BOX_PRIVILEGED` for the workshop box.
+fn walls_from_env(
+    box_name: &str,
+    fleet_root: &str,
+    empty_fd: &mut dyn FnMut() -> Result<i32, String>,
+) -> Result<Vec<String>, String> {
+    let walls = std::env::var("SKEIN_BOX_WALLS").unwrap_or_default();
+    binds::wall_binds(
+        &binds::WallsOf {
+            box_name,
+            fleet_root,
+            privileged: std::env::var("SKEIN_BOX_PRIVILEGED").as_deref() == Ok("1"),
+            walls: &walls,
+        },
+        empty_fd,
+    )
+}
+
+/// `skein box-start --walls <box> <empty-fd>`: the walls half of `--bwrap`, for a caller that runs
+/// bwrap itself — the isolation suite, which builds each box's namespace from parts. The same
+/// [`walls_from_env`], asked in the caller's own namespace, and its words printed one per line
+/// (a path with a newline in it is never a wall: [`super::walls::render_walls`] leaves it out or
+/// refuses it). `<empty-fd>` is a descriptor of an empty file the caller holds and bwrap will
+/// inherit, named for each `empty` wall. Exits 1 with the sentence the start would fail with.
+fn print_walls(args: &[String]) -> ! {
+    let [box_name, empty_fd] = args else {
+        eprintln!("skein: {VERB} --walls takes a box and the descriptor of an empty file");
+        std::process::exit(2)
+    };
+    let empty: i32 = empty_fd.parse().unwrap_or_else(|_| {
+        eprintln!("skein: {VERB} --walls was given {empty_fd:?}, which is not a descriptor");
+        std::process::exit(2)
+    });
+    match walls_from_env(box_name, &fleet_root_env(), &mut || Ok(empty)) {
+        Ok(words) => {
+            for w in words {
+                println!("{w}");
+            }
+            std::process::exit(0)
+        }
+        Err(why) => {
+            eprintln!("{why}");
+            std::process::exit(1)
+        }
+    }
+}
+
+/// `fd`, left open across the exec of bwrap, which binds it and closes it: its number.
+fn kept_open(fd: OwnedFd) -> i32 {
+    use std::os::fd::IntoRawFd;
+    let fd = fd.into_raw_fd();
+    // SAFETY: a valid descriptor; clearing FD_CLOEXEC changes only whether exec closes it.
+    unsafe { libc::fcntl(fd, libc::F_SETFD, 0) };
+    fd
+}
+
+/// **The `sudo` shim, written and bound** (SKEIN-1518, slice 9 step 4): when the sandbox has a
+/// `sudo` ([`binds::sudo_on_path`] over `path`, the launcher's `PATH`), the shim ([`binds::sudo_shim`]: the box, the
+/// launcher it files through, then `sudo-shim.sh`) is written into the box's `bin` through the
+/// descriptor held for it, mode 755, and bound read-only over the resolved `sudo` from the file's
+/// own descriptor ([`binds::sudo`]). No `sudo`, no shim and no words. A shim that cannot be written
+/// stops the start, as the launcher's `|| exit 1` did.
+pub fn sudo_binds(
+    box_name: &str,
+    launcher: &str,
+    bin: &Held,
+    fleet_root: &str,
+    path: &str,
+) -> Result<Vec<String>, String> {
+    let Some(real) = binds::sudo_on_path(path) else {
+        return Ok(Vec::new());
+    };
+    let text = binds::sudo_shim(
+        box_name,
+        &binds::shim_launcher(launcher, fleet_root),
+        super::kit::SUDO_SHIM_SH,
+    );
+    let fd = write_new_kept(bin, "sudo", text.as_bytes(), 0o755, None).map_err(|e| {
+        format!("skein: {box_name} cannot start: its sudo shim could not be written ({e})")
+    })?;
+    Ok(binds::sudo(kept_open(fd), Some(&real)))
+}
+
 /// `skein box-start --launch <launcher> <box> <root> <pidfile> <session> <state> <limits> <cmd…>`,
 /// as `BoxSpec::render` runs it (SKEIN-1518, slice 9 steps 1 and 2).
 ///
@@ -1051,6 +1294,11 @@ pub fn run(args: &[String]) -> ! {
         eprintln!("{why}");
         std::process::exit(code)
     };
+    match args.first().map(String::as_str) {
+        Some("--bwrap") => exec_bwrap(&args[1..]),
+        Some("--walls") => print_walls(&args[1..]),
+        _ => {}
+    }
     let [flag, launcher, box_name, root, pidfile, _session, state, _limits, cmd @ ..] = args else {
         fail(
             2,
@@ -1082,6 +1330,13 @@ pub fn run(args: &[String]) -> ! {
             1,
             &format!("skein: {box_name} cannot start: its root {root} cannot be made ({e})"),
         );
+    }
+    // The box's host state directory and its project history, made now rather than where they are
+    // bound: the launcher writes `limits.state` into the one, and the walls check it is there
+    // before they cover it read-only, both long before bwrap. Made again, harmlessly, by
+    // `binds::own_binds`, which binds the history.
+    if let Err(why) = binds::make_project_history(box_name, state) {
+        fail(1, &why);
     }
     let env = |name: &str| std::env::var(name).unwrap_or_default();
     let visiting = env("SKEIN_BOX_VISITING") == "1";
@@ -1123,6 +1378,12 @@ pub fn run(args: &[String]) -> ! {
     let err = std::process::Command::new(launcher)
         .args(&args[2..])
         .env("SKEIN_BOX_HELD", hand_over(&held))
+        // What the launcher runs last, to exec bwrap with the start of the list built here: this
+        // binary, as the kernel names it, so it is the one that held the descriptors.
+        .env(
+            "SKEIN_BOX_EXEC",
+            std::env::current_exe().unwrap_or_default(),
+        )
         .exec();
     fail(
         1,

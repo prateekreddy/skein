@@ -203,7 +203,7 @@ function fixtureHome(base) {
  * "not installed" and a shell. One suite, two different paths, decided by the machine.
  *
  * So the server's home carries a stand-in in `.local/bin`, which is first on that PATH and which
- * `box-session.sh` overlays into every box (`overlay_paths`), and the box runs it everywhere. It
+ * `skein box-start` overlays into every box (`fleet::binds::OVERLAY_PATHS`), and the box runs it everywhere. It
  * says what it is, then stays up the way an agent does, so the session and its attach behave as a
  * box's do. The fixture's path is in its argv (`$0`), so the leak check can name it.
  */

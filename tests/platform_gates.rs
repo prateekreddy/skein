@@ -55,7 +55,8 @@ const GATED: &[(&str, &str)] = &[
     ),
     (
         "a_sudo_it_cannot_shim_is_left_alone_rather_than_breaking_the_box",
-        "runs a block of box-session.sh, which uses `readlink -f` (GNU)",
+        "reads the shim back through the descriptor it is bound from, at `/proc/self/fd/<n>`, \
+         which only Linux has",
     ),
     (
         "the_sweep_verifies_the_anchor_and_falls_back_only_when_it_cannot",

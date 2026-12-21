@@ -22,9 +22,16 @@ fn main() {
     }
     // The launcher's preparation of a box's own directories (SKEIN-1518, slice 9): run at fleet
     // scope while a box starts, before anything below, for the reason the signal wall is.
-    if std::env::args().nth(1).as_deref() == Some(skein::fleet::boxstart::VERB) {
-        let rest: Vec<String> = std::env::args().skip(2).collect();
-        skein::fleet::boxstart::run(&rest);
+    // Read as the OS gave them: a path that is not UTF-8 is refused in a sentence by the verb, not
+    // a panic here.
+    if std::env::args_os()
+        .nth(1)
+        .as_deref()
+        .and_then(std::ffi::OsStr::to_str)
+        == Some(skein::fleet::boxstart::VERB)
+    {
+        let rest: Vec<std::ffi::OsString> = std::env::args_os().skip(2).collect();
+        skein::fleet::boxstart::run_os(&rest);
     }
     // **Ctrl-C has to reach the command, and this is the only `main` where that is true.**
     // `util::run_bounded` puts every child it spawns in a process group of its own so that a

@@ -196,7 +196,7 @@ since 2026-10-15, SKEIN-1241).
   prunes by it. `src/gitgate/mint.rs:249` — `grant_identity`, which refuses every token to a box
   whose own repository has no identity. `src/gitgate/identities.rs:726` — `identity_questions`,
   which puts every GitHub repository with no identity to the owner.
-- `src/box-session.sh:2234` — the launcher's GitHub block, a group every box runs.
+- `src/box-session.sh:1852` — the launcher's GitHub block, a group every box runs.
 - `src/gitgate/credentials.rs:1856` — `credential_for_repo`, the one per-repository resolver. The
   read token is reached only for `Need::Read`.
 - `src/gitgate/host.rs` — `host_token_source`, the host's own login, the one credential that
