@@ -117,3 +117,38 @@ pub fn standing_in(sandbox: &str) -> Result<(), String> {
 pub fn fleet_sandbox() -> String {
     load_config().fleet_sandbox.trim().to_string()
 }
+
+/// Where [`is_lxc_container`] looks: `/`, or `$SKEIN_LXC_PROBE_ROOT` when a test points it at a
+/// tree of its own — the same seam bootstrap.sh and the doorway read.
+pub fn lxc_probe_root() -> std::path::PathBuf {
+    match std::env::var_os("SKEIN_LXC_PROBE_ROOT") {
+        Some(root) if !root.is_empty() => root.into(),
+        _ => "/".into(),
+    }
+}
+
+/// Whether the fleet's sandbox is an LXC system container (Incus), read under `root`
+/// ([`lxc_probe_root`] outside tests).
+///
+/// On a Linux host with no hypervisor the fleet is an Incus container rather than an sbx microVM
+/// (README.md, "Linux without virtualisation"). Read from what an LXC container shows itself:
+/// systemd writes the container manager's name, `lxc` for Incus and LXC, to
+/// `run/systemd/container`, and LXC makes `dev/.lxc` whether or not systemd runs. An sbx sandbox
+/// has neither.
+pub fn is_lxc_container(root: &std::path::Path) -> bool {
+    let said_by_systemd = std::fs::read_to_string(root.join("run/systemd/container"))
+        .map(|manager| manager.trim() == "lxc")
+        .unwrap_or(false);
+    said_by_systemd || root.join("dev/.lxc").is_dir()
+}
+
+/// The fleet container's name in an Incus fleet, for the lines run on the host: the container's
+/// host name, which Incus sets to the container's name, or `<container>` if it cannot be read.
+/// Not [`fleet_sandbox`]: that is skein's own name for the fleet, the one its placement records
+/// carry, and nothing makes it the container's — the README's container is made by hand.
+pub fn incus_container() -> String {
+    match std::fs::read_to_string("/proc/sys/kernel/hostname") {
+        Ok(host) if !host.trim().is_empty() => host.trim().to_string(),
+        _ => "<container>".to_string(),
+    }
+}

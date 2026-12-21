@@ -291,7 +291,7 @@ pub(super) async fn api_claude_limits() -> Response {
 /// **It does not say whether the sandbox is there** (SKEIN-627): this process is standing in it,
 /// so the answer is always yes and nothing would branch on it.
 pub(super) async fn api_fleet_plan() -> Json<serde_json::Value> {
-    let (host, sandbox, refusal) = tokio::task::spawn_blocking(|| {
+    let (host, sandbox, refusal, incus) = tokio::task::spawn_blocking(|| {
         let sandbox = skein::place::fleet_sandbox();
         // What the rebuild route would refuse with, verbatim — null only if this blocking task
         // itself failed. It is here because the page HIDES that button in-fleet, and a hidden control
@@ -299,14 +299,18 @@ pub(super) async fn api_fleet_plan() -> Json<serde_json::Value> {
         // Rendering the refusal itself rather than the page composing its own means what somebody
         // is told here and what pressing would have said cannot drift.
         let refusal = Some(skein::fleet::fleet_lifecycle_refusal("rebuild", true));
-        (skein::fleet::host_capacity(), sandbox, refusal)
+        // Whether the fleet is an Incus container, for the page's sentence about what the line
+        // is sized by: an Incus line resizes in place, an sbx line creates.
+        let incus = skein::place::is_lxc_container(&skein::place::lxc_probe_root());
+        (skein::fleet::host_capacity(), sandbox, refusal, incus)
     })
     .await
-    .unwrap_or_else(|_| (skein::fleet::host_capacity(), String::new(), None));
+    .unwrap_or_else(|_| (skein::fleet::host_capacity(), String::new(), None, false));
     let proposed = skein::fleet::proposed_fleet_size(&host);
     Json(serde_json::json!({
         "sandbox": sandbox,
         "lifecycle_refusal": refusal,
+        "incus": incus,
         "host": host,
         "proposed": proposed,
     }))

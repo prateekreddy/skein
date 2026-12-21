@@ -42,6 +42,8 @@
 "bitbucket.org" = "same: recognised by the URL parser so the refusal can say which host it is"
 "box.my-tnet.ts.net" = "a made-up tailnet host, in the origin-guard test that must ACCEPT it"
 "box.ts.net.evil.com" = "the look-alike the same test must REFUSE — it only contains ts.net"
+"linuxcontainers.org" = "Incus's home page, linked from the README's install for a Linux host with no hypervisor"
+"pkgs.zabbly.com" = "the Incus maintainers' apt repository; the README's Incus install adds it, because Ubuntu's own Incus 6.0 breaks Docker inside the container"
 "cli.github.com" = "the `gh` install page, linked from the README's prerequisites"
 "copilot.github.com" = "GitHub's own, and here for the same reason as gist.github.com above — measured to be intercepted by the proxy, so a scoped box must route it direct or its own credential is replaced. api.githubcopilot.com is deliberately NOT in that set: it was measured presenting a real certificate, so it is not one of the intercepted hosts"
 "docs.docker.com" = "Docker's docs, cited where the sandbox's daemon configuration is explained"
@@ -72,7 +74,7 @@
 # A home directory, which names a person and often a machine.
 [homes]
 "/Users/me" = "a synthetic checkout path in the tests that prove a local path is not a slug"
-"/Users/y" = "a home that is a string-prefix of /Users/you and must not read as under it — the collision src/fleet/create.rs:972 exists to refuse"
+"/Users/y" = "a home that is a string-prefix of /Users/you and must not read as under it — the collision src/fleet/create.rs:1046 exists to refuse"
 "/Users/you" = "the same placeholder on macOS, in bootstrap.sh's install instructions"
 "/home/..." = "an elision inside a doc comment, not a path"
 "/home/.cache" = "a box's own `<box>/home/.cache` under the fleet root in the clean tests and the disk notice's test (SKEIN-1356), not a person's home"

@@ -212,9 +212,19 @@ except Exception as e:
     # our own would take away settings dockerd is running on.
     sys.exit("skein: %s is not readable as JSON (%s); leaving it alone" % (path, e))
 want_root = config.get("data-root") if not root else root
-if config.get("cgroup-parent") == parent and config.get("data-root") == want_root:
+# `cgroup-parent` is a cgroupfs path, and dockerd refuses to start with one under its systemd
+# driver ("cgroup-parent for systemd cgroup should be a valid slice"). dockerd picks the systemd
+# driver by itself when systemd is pid 1, as in an Incus container; an sbx sandbox has no systemd,
+# so its dockerd already runs cgroupfs and naming it changes nothing there. Any other driver option
+# is replaced, since with it the parent above would stop dockerd starting; other options are kept.
+driver = "native.cgroupdriver=cgroupfs"
+opts = config.get("exec-opts") if isinstance(config.get("exec-opts"), list) else []
+want_opts = [o for o in opts if not str(o).startswith("native.cgroupdriver=")] + [driver]
+if (config.get("cgroup-parent") == parent and config.get("data-root") == want_root
+        and driver in opts and len(opts) == len(want_opts)):
     sys.exit(0)
 config["cgroup-parent"] = parent
+config["exec-opts"] = want_opts
 # One pool rather than two ceilings: dockerd's data goes on the sandbox's root filesystem, the same
 # one the boxes are on, so a single number sizes the lot. Only ever *set*, never cleared — turning
 # the setting off leaves dockerd reading the data it already has, because removing the key would
@@ -333,6 +343,63 @@ mod tests {
         assert!(run(pool).status.success());
         assert_eq!(read()["dns"][0], "1.1.1.1");
         assert_eq!(read()["data-root"], pool);
+    }
+
+    /// **The cgroup parent comes with the driver it is a path for.** `/skein/containers` is a
+    /// cgroupfs path, and under dockerd's systemd driver, which it picks by itself wherever systemd
+    /// is pid 1 (an Incus container), the daemon refuses to start at all. Run for real. What would
+    /// make it fail: the driver not written, a systemd driver someone set left beside the parent,
+    /// their other exec-opts dropped, or a rerun rewriting a file that is already right.
+    #[test]
+    fn the_cgroup_parent_carries_the_cgroupfs_driver_an_incus_fleet_needs() {
+        let dir = tempdir();
+        let path = std::path::Path::new(&dir).join("daemon.json");
+        let run = || -> std::process::Output {
+            use std::io::Write;
+            let mut child = std::process::Command::new("python3")
+                .args(["-", &path.to_string_lossy(), CONTAINER_CGROUP, ""])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .expect("python3");
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(DOCKER_CONFIG_PY.as_bytes())
+                .unwrap();
+            child.wait_with_output().unwrap()
+        };
+        let read = || -> serde_json::Value {
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap()
+        };
+
+        assert!(run().status.success());
+        assert_eq!(
+            read()["exec-opts"],
+            serde_json::json!(["native.cgroupdriver=cgroupfs"])
+        );
+
+        std::fs::write(
+            &path,
+            r#"{"cgroup-parent":"/skein/containers","exec-opts":["native.cgroupdriver=systemd","native.umask=normal"]}"#,
+        )
+        .unwrap();
+        assert!(run().status.success());
+        assert_eq!(
+            read()["exec-opts"],
+            serde_json::json!(["native.umask=normal", "native.cgroupdriver=cgroupfs"]),
+            "a systemd driver left beside a cgroupfs parent stops dockerd starting"
+        );
+        assert_eq!(read()["cgroup-parent"], CONTAINER_CGROUP);
+
+        let again = run();
+        assert!(again.status.success());
+        assert!(
+            String::from_utf8_lossy(&again.stdout).is_empty(),
+            "a config already right is not news, and this runs every server start"
+        );
     }
 
     /// `/etc/docker/daemon.json` is a file that stops dockerd starting *at all* when it is wrong, so

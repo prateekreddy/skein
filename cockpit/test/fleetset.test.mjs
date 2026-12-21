@@ -139,6 +139,14 @@ test("the host line says it is sized by this page's settings (SKEIN-688)", () =>
   assert.equal(fleetHostLine({ lifecycle_refusal: "" }).size, "");
 });
 
+test("an Incus fleet's host line is said to resize the running container", () => {
+  // Fails if an Incus fleet is told its line creates a sandbox, or an sbx fleet is told it resizes.
+  const incus = fleetHostLine({ lifecycle_refusal: "incus config set f limits.cpu=2", incus: true }).size;
+  assert.match(incus, /running container/);
+  assert.match(incus, /limits\.cpu and limits\.memory/);
+  assert.doesNotMatch(fleetHostLine({ lifecycle_refusal: "sbx create f", incus: false }).size, /running container/);
+});
+
 test("a paired machine reads as its name, where it is reached, and when it paired", () => {
   // Fails if a peer with no address is drawn as "null" or blank, or the day is dropped.
   const day = s => `day ${s}`;

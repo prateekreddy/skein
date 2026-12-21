@@ -1890,17 +1890,22 @@ function fleetLimitsApplied(res) {
 // same in its own words (`cmd_resize`); the route's refusal cannot, because it does not know which
 // page it is shown on.
 const FLEETSET_HOST_SIZE = "This line creates the sandbox at the size in Settings → Fleet. Change the size there first, or edit the size flags in the line before you run it.";
+// An Incus fleet's line resizes the running container rather than creating one (`incus` in the
+// plan, true when the fleet is an Incus container).
+const FLEETSET_HOST_SIZE_INCUS = "The incus config set line sets the running container to the size in Settings → Fleet. Change the size there first, or edit limits.cpu and limits.memory in the line before you run it.";
 
 // The host line, from `GET /api/fleet/plan`: `lifecycle_refusal` is the rebuild route's refusal,
 // which carries the `sbx` lines to run on the host, shown as it is so what somebody is told to type
 // and what skein would have run cannot drift; `size` is what that line is sized by, said only when
-// there is a line. Each is "" when the plan has none.
+// there is a line, in an Incus fleet's words when the plan says it is one. Each is "" when the
+// plan has none.
 function fleetHostLine(plan) {
   const p = plan || {};
   const line = typeof p.lifecycle_refusal === "string" ? p.lifecycle_refusal : "";
+  const said = p.incus === true ? FLEETSET_HOST_SIZE_INCUS : FLEETSET_HOST_SIZE;
   return {
     line,
-    size: line ? FLEETSET_HOST_SIZE : "",
+    size: line ? said : "",
   };
 }
 
