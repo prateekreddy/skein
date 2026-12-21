@@ -1701,8 +1701,9 @@ pub fn set_read_pat(token: &str) -> Result<(), String> {
 /// Where a GitHub token skein acts with came from.
 ///
 /// The order is the point: skein offers several ways to give it GitHub access, and one credential
-/// the user chose does every job it is capable of. The review queue is not built on the `gh` CLI's
-/// own store, so it needs no `gh auth login` beside them.
+/// the user chose does every job it is capable of. skein's own API calls are not built on the `gh`
+/// CLI's store, so none of them needs a `gh auth login` beside them; a `gh` login is only the last
+/// one tried.
 ///
 /// **Which order depends on the question** (the owner's decision of 2026-09-27, SKEIN-953). A call
 /// about one repository asks [`credential_for_repo`], which puts that repository's own stored token
@@ -1736,7 +1737,7 @@ impl GhToken {
     pub fn label(self) -> &'static str {
         match self {
             GhToken::Environment => "$GH_TOKEN",
-            GhToken::ReadToken => "the read token in Settings",
+            GhToken::ReadToken => "the read-only token under Settings → GitHub identities",
             GhToken::WritePat => "a repository write token you stored",
             GhToken::GhCli => "the fleet sandbox's `gh` login",
             GhToken::None => "no token at all",
@@ -1786,8 +1787,8 @@ static GH_CLI: std::sync::Mutex<Option<Option<Secret>>> = std::sync::Mutex::new(
 /// network call every caller is about to make, so they are read again on every call and a token
 /// replaced or forgotten in Settings is the one the next call uses (SKEIN-1177). This one is a
 /// subprocess with a 15-second ceiling that can unlock a system keyring on a modern Linux, and
-/// re-running it per GitHub request — several per queue refresh, per repo, every three minutes from
-/// the badge poll — would turn a host with no credential from slow to unusable. So `gh` is asked
+/// re-running it per GitHub request — every CI and update check, per repo — would turn a host with
+/// no credential from slow to unusable. So `gh` is asked
 /// once per process, and a host given a `gh` login after startup needs a restart. The routes the
 /// cockpit sends a person to — Settings, which writes the files [`credential_for`] and [`read_pat`]
 /// read — do not, and nothing asks `gh` again after a 401 (SKEIN-1281, SKEIN-1735).

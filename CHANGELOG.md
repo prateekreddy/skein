@@ -3,11 +3,12 @@
 Notable changes to skein, in the shape Keep a Changelog describes: grouped under Added, Changed,
 Fixed, Removed and Security, newest first.
 
-**Nothing has been released yet.** `Cargo.toml:9` says `version = "0.1.0"`, and the repository
-carries no release tag — `git tag` lists `archive/in-fleet-final` and `archive/rescue-2026-08-29`,
-which mark archived branches, not versions. So there is no version history to write, and this file
-records how skein got here: what the tree held on `2026-09-07`, under **Unreleased**, frozen at that
-date, and the path to it, under **Development history**. What skein does today is the README's.
+**One version has been released: v0.1.0, "Loose Ends", on `2026-09-28`.** `git tag` lists `v0.1.0`
+beside `archive/in-fleet-final` and `archive/rescue-2026-08-29`, which mark archived branches, not
+versions, and `gh release view v0.1.0` gives its name and date. This file was written before that
+release and has no section for it: it records how skein got here, what the tree held on
+`2026-09-07`, under **Unreleased**, frozen at that date, and the path to it, under **Development
+history**. What skein does today is the README's.
 
 Every entry below traces to at least one commit, though most were cited by hashes this history no
 longer has. Nothing here was written from memory.

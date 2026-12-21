@@ -93,7 +93,7 @@ def findings():
     probes = read(PROBES)
     probe_scripts = listed(probes, "plugin_probe_scripts")
     start = listed(probes, "start_helpers")
-    if len(probe_scripts) < 12 or len(start) < 4:
+    if len(probe_scripts) < 11 or len(start) < 4:
         refuse(f"read {len(probe_scripts)} plugin probe scripts and {len(start)} start helpers, "
                f"fewer than were written against, so the reading broke")
     probe_names = {n for n, _ in probe_scripts}

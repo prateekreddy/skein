@@ -68,9 +68,6 @@ fn tracked_checkout(fleet: &Fleet) -> PathBuf {
     fs::write(tree.join("README.md"), "one\ntwo\n").unwrap();
     fs::create_dir_all(tree.join(".skein")).unwrap();
     fs::write(tree.join(".skein/journal.md"), "did x / next y\n").unwrap();
-    let handoffs = fleet.store().join("handoffs");
-    fs::create_dir_all(&handoffs).unwrap();
-    fs::write(handoffs.join("web-main.claude.pending.md"), "a brief\n").unwrap();
     // The store's own directory, which `ensure_store` makes in every store.
     fs::create_dir_all(fleet.store().join("skein")).unwrap();
     // The box's instruction file as an older kit left it, with skein's block in it: the guide
@@ -143,7 +140,6 @@ run box-diff.sh ''
 run box-journal.sh ''
 run box-task.sh '{"tool_input":{"todos":[{"status":"in_progress","activeForm":"Reading"}]}}'
 run box-token-usage.sh "{\"transcript_path\":\"$HOME/transcript.jsonl\"}"
-run box-handoff.sh '{}' claude
 run mailbox.sh '' send --to somebody --body 'a note'
 run sandbox-bootstrap.sh "{\"cwd\":\"$tree\"}"
 bash -c "$refresh" >/dev/null 2>>"$HOME/said"; echo "refresh $?"
@@ -152,10 +148,9 @@ bash -c "$import" >/dev/null 2>>"$HOME/said"; echo "import $?"
 "#;
 
 /// What each script leaves in the store it found, relative to that store.
-const PER_BOX: [&str; 5] = [
+const PER_BOX: [&str; 4] = [
     "journals/web-main.md",
     "telemetry/web-main.jsonl",
-    "handoffs/web-main.claude.consumed.md",
     "sandboxes.json",
     "../shared-home/imported-thing.md",
 ];

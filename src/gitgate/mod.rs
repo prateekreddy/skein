@@ -90,8 +90,9 @@
 //!   but cannot tell anyone whether GitHub said nothing or was still talking, and does not stop the
 //!   next doomed request from being sent.
 //!
-//! So an App-token mint waits behind the same hold as the review queue, is cut off by the same
-//! deadline with the same sentence, and reads GitHub's status rather than sniffing its body.
+//! So an App-token mint waits behind the same hold as every other API call skein makes, is cut off
+//! by the same deadline with the same sentence, and reads GitHub's status rather than sniffing its
+//! body.
 //!
 //! ## Layout
 //!

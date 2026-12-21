@@ -28,7 +28,7 @@ everyone will, so both routes to a privileged act are first-class.
 
 - `README.md:114-118` — the install as it is published: one file handed to `sbx`, the sandbox
   builds with a toolchain of its own, and `bootstrap.sh` is the whole install.
-- `README.md:145-148` — re-running the same lines is also the repair, because there is no skein on
+- `README.md:147-150` — re-running the same lines is also the repair, because there is no skein on
   the host to repair with.
 - `src/warden_client.rs:807` — the three-part prompt.
 

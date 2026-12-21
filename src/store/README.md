@@ -111,12 +111,11 @@ Managed by skein (don't edit):
                    reports, <fleet root>/.skein/reports/<box>/, which no other box can write. skein
                    moves what is left here once, at its start. The same holds for diffs/, the
                    board's diff badge.
-    handoffs/      briefs from the removed takeover (SKEIN-1511), with one-shot pending copies
-                   runtime. Native provider transcripts remain separate; replacement boxes receive
-                   a bounded context export while the original remains natively resumable.
-    skein/handoff-snapshots/ no longer written or read: what wrote it is deleted (SKEIN-1289),
-                   and a takeover's snapshot goes into the replacement box's host-only state
-                   directory instead (SKEIN-1258). One left on disk is old data, safe to inspect.
+    handoffs/      no longer written or read: briefs the removed takeover (SKEIN-1511) left for a
+                   replacement box. One left on disk is old data, safe to delete.
+    skein/handoff-snapshots/ no longer written or read: what wrote it is deleted (SKEIN-1289), and
+                   so is the restore that read it (SKEIN-1513). One left on disk is old data, safe
+                   to inspect.
     skein/runtimes.tsv  no longer written or read (SKEIN-1962): the runtime manifest is skein's
                    read-only plugin's, beside the helpers that read it. skein deletes a store's
                    old copy when it provisions the store.

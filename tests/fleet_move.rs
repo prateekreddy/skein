@@ -1135,7 +1135,12 @@ impl Install {
         let fleet_root = root.join("boxes");
         let home = root.join("skein");
         let bin = root.join("bin");
-        for dir in [&home, &bin, &root.join("container-home")] {
+        for dir in [
+            &home,
+            &bin,
+            &root.join("container-home"),
+            &root.join("cli-bin"),
+        ] {
             fs::create_dir_all(dir).unwrap();
         }
         // The one line this whole fixture exists to keep true, checked rather than trusted.
@@ -1215,6 +1220,16 @@ impl Install {
         )
     }
 
+    /// Where start-door.sh puts `skein` on the PATH in this fixture: `/usr/local/bin` in a fleet.
+    fn cli_bin(&self) -> PathBuf {
+        self.root.join("cli-bin")
+    }
+
+    /// What the PATH's `skein` points at, or None when there is none.
+    fn cli_link(&self) -> Option<PathBuf> {
+        fs::read_link(self.cli_bin().join("skein")).ok()
+    }
+
     fn new_sock(&self) -> String {
         server_tmux_sock_in(self.fleet_root.to_string_lossy().as_ref())
     }
@@ -1241,6 +1256,7 @@ impl Install {
             .env("SKEIN_FLEET_CPUS", "2")
             .env("SKEIN_SOURCE_URL", "file:///nowhere")
             .env("SKEIN_BOOTSTRAP_ANSWER_WAIT", answer_wait.to_string())
+            .env("SKEIN_CLI_LINK_DIR", self.cli_bin())
             .output()
             .expect("bootstrap.sh ran");
         (
@@ -1433,6 +1449,65 @@ fn bootstrap_on_a_fresh_fleet_starts_one_supervisor_serving_what_it_built() {
         said.contains("answers as aaaa111"),
         "the install did not say which build answered, which is the line that tells an upgraded \
          fleet from one still serving the old build:\n{said}"
+    );
+}
+
+/// **`skein` is on the PATH after an install, after an update, and after a sandbox restart**
+/// (SKEIN-1989), so `sbx exec <sandbox> skein doctor` finds it. The link is to `.skein/skein`,
+/// which an update points at its new release, so the PATH's `skein` is always the build the door
+/// serves. A restart is start-door.sh run alone, as the fleet kit runs it, after the link was lost.
+///
+/// What would make it fail: start-door.sh not making the link (all three assertions), making it to
+/// a release directory rather than `.skein/skein` (the update's), or only when it is first
+/// installed (the restart's).
+#[test]
+fn skein_is_on_the_path_after_an_install_an_update_and_a_restart() {
+    let _env = env_lock();
+    if cannot_hold_a_door() {
+        return;
+    }
+    let root = scratch();
+    let fleet = Install::new(&root);
+    let cli = fleet.fleet_root.join(".skein/skein");
+
+    let (ok, said) = fleet.bootstrap("aaaa111", 20);
+    assert!(ok, "a first install did not succeed:\n{said}");
+    assert_eq!(
+        fleet.cli_link(),
+        Some(cli.clone()),
+        "a first install left no skein on the PATH:\n{said}"
+    );
+
+    let (ok, said) = fleet.bootstrap("bbbb222", 20);
+    assert!(ok, "the update did not succeed:\n{said}");
+    assert_eq!(
+        fleet.cli_link(),
+        Some(cli.clone()),
+        "the update moved the PATH's skein:\n{said}"
+    );
+    let through = fs::canonicalize(fleet.cli_bin().join("skein")).unwrap();
+    assert!(
+        through.to_string_lossy().contains("/releases/bbbb222"),
+        "the PATH's skein is not the build the update installed: {}",
+        through.display()
+    );
+
+    fs::remove_file(fleet.cli_bin().join("skein")).unwrap();
+    let restarted = Command::new(fleet.fleet_root.join(".skein/start-door.sh"))
+        .env_clear()
+        .env("PATH", fleet.path())
+        .env("HOME", fleet.root.join("container-home"))
+        .env("SKEIN_FLEET_ROOT", &fleet.fleet_root)
+        .env("SKEIN_HOME", &fleet.home)
+        .env("SKEIN_SERVER_PORT", fleet.port.to_string())
+        .env("SKEIN_CLI_LINK_DIR", fleet.cli_bin())
+        .output()
+        .expect("start-door.sh ran");
+    assert_eq!(
+        fleet.cli_link(),
+        Some(cli),
+        "a sandbox restart did not put skein back on the PATH:\n{}",
+        String::from_utf8_lossy(&restarted.stderr)
     );
 }
 

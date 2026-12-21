@@ -63,9 +63,6 @@ const PROBE_JOURNAL_SH: &str = include_str!("probe/box-journal.sh");
 // Stop hook points at) to <store>/telemetry/<vmid>.jsonl, a durable per-turn log that outlives the
 // box, feeding the same cross-run learn-loop as journals/diffs.
 const PROBE_TOKEN_USAGE_SH: &str = include_str!("probe/box-token-usage.sh");
-// Delivers a one-shot brief left for this box to a replacement box that has not started yet. Nothing
-// in skein leaves one (SKEIN-1511); a brief already on disk is still delivered.
-const PROBE_HANDOFF_SH: &str = include_str!("probe/box-handoff.sh");
 // box-session.sh writes the narrative signal (<store>/sessions/<vmid>.json) that session_signal()
 // reads — the last assistant message at Stop, the blocking prompt at Notification. Without it the
 // whole headline / fork-detector / digest pipeline reads a file nothing writes, while tests against
@@ -94,7 +91,6 @@ const PROBE_TASK_CMD: &str = "$CLAUDE_PROJECT_DIR/.claude/skein/bin/box-task.sh"
 const PROBE_DIFF_CMD: &str = "$CLAUDE_PROJECT_DIR/.claude/skein/bin/box-diff.sh";
 const PROBE_JOURNAL_CMD: &str = "$CLAUDE_PROJECT_DIR/.claude/skein/bin/box-journal.sh";
 const PROBE_TOKEN_USAGE_CMD: &str = "$CLAUDE_PROJECT_DIR/.claude/skein/bin/box-token-usage.sh";
-const PROBE_HANDOFF_CMD: &str = "$CLAUDE_PROJECT_DIR/.claude/skein/bin/box-handoff.sh";
 const PROBE_SESSION_CMD: &str = "$CLAUDE_PROJECT_DIR/.claude/skein/bin/box-session.sh";
 const BOOTSTRAP_CMD: &str = "$CLAUDE_PROJECT_DIR/.claude/skein/bin/sandbox-bootstrap.sh";
 /// The status line a past skein set as the store's default, running the store's copy of the
@@ -257,7 +253,7 @@ pub(crate) const TRACKER_READ_TOOLS: [&str; 4] = [
 /// the siblings are here: `sandbox-bootstrap.sh` runs `shared-home.sh`, `agent-guide.sh` and
 /// `mailbox.sh` from its own directory, and every one of them sources `box-self.sh` from its own
 /// directory (SKEIN-1174). `tools/plugin-script-check.py` holds the list to that.
-fn plugin_probe_scripts() -> [(&'static str, &'static str); 12] {
+fn plugin_probe_scripts() -> [(&'static str, &'static str); 11] {
     [
         ("box-self.sh", BOX_SELF_SH),
         ("box-status.sh", PROBE_STATUS_SH),
@@ -265,7 +261,6 @@ fn plugin_probe_scripts() -> [(&'static str, &'static str); 12] {
         ("box-diff.sh", PROBE_DIFF_SH),
         ("box-journal.sh", PROBE_JOURNAL_SH),
         ("box-token-usage.sh", PROBE_TOKEN_USAGE_SH),
-        ("box-handoff.sh", PROBE_HANDOFF_SH),
         ("box-session.sh", PROBE_SESSION_SH),
         ("sandbox-bootstrap.sh", BOOTSTRAP_SH),
         ("shared-home.sh", SHARED_HOME_SH),
@@ -428,7 +423,6 @@ pub fn ensure_probe_in(store: &Path) -> Result<(), String> {
         ("box-diff.sh", PROBE_DIFF_SH),
         ("box-journal.sh", PROBE_JOURNAL_SH),
         ("box-token-usage.sh", PROBE_TOKEN_USAGE_SH),
-        ("box-handoff.sh", PROBE_HANDOFF_SH),
         ("box-session.sh", PROBE_SESSION_SH),
         ("sandbox-bootstrap.sh", BOOTSTRAP_SH),
         ("shared-home.sh", SHARED_HOME_SH),
@@ -541,7 +535,7 @@ fn publish_sync_gateway(store: &Path) -> Result<(), String> {
     }
 }
 
-/// skein's 24 turn-state hooks, as (event, command, optional matcher), before [`wire`] wraps each
+/// skein's 22 turn-state hooks, as (event, command, optional matcher), before [`wire`] wraps each
 /// command. **They load from skein's plugin, not from the store's `settings.json`** (SKEIN-1062,
 /// box-plugin.md §2.1): [`turn_state_hooks`] is the plugin's `hooks/hooks.json`, and every box's argv
 /// names a plugin that carries them whatever the fleet's switch says ([`crate::runtime::box_plugin`]).
@@ -551,7 +545,7 @@ fn publish_sync_gateway(store: &Path) -> Result<(), String> {
 /// Each command runs the plugin's own copy of its script ([`PLUGIN_PROBE`], SKEIN-1144): this is
 /// [`store_era_entries`] with the store's `skein/bin/` swapped for it, so the two tables cannot
 /// disagree about anything but where the script is.
-fn turn_state_entries() -> [(&'static str, String, Option<&'static str>); 24] {
+fn turn_state_entries() -> [(&'static str, String, Option<&'static str>); 22] {
     store_era_entries().map(|(event, cmd, matcher)| {
         let script = cmd
             .strip_prefix(STORE_PROBE)
@@ -560,9 +554,9 @@ fn turn_state_entries() -> [(&'static str, String, Option<&'static str>); 24] {
     })
 }
 
-/// The same 24 hooks as a past skein wired them, each running the **store's** copy of its script.
+/// The same 22 hooks as a past skein wired them, each running the **store's** copy of its script.
 /// Nothing runs these now: the table is what [`turn_state_entries`] is derived from.
-fn store_era_entries() -> [(&'static str, String, Option<&'static str>); 24] {
+fn store_era_entries() -> [(&'static str, String, Option<&'static str>); 22] {
     // (event, command, optional matcher) — status on the turn-boundary events, task on TodoWrite, and
     // the SessionStart bootstrap that bridges memory + surfaces the mailbox (so an empty store works).
     // Sub-agent tracking: PreToolUse(Task) and SubagentStop maintain an in-flight counter so a
@@ -586,12 +580,6 @@ fn store_era_entries() -> [(&'static str, String, Option<&'static str>); 24] {
         // Turn-boundary mailbox delivery (start of turn): surfaces unread mail as additional
         // context, so it's never gated behind a human asking "did you get that?".
         ("UserPromptSubmit", MAILBOX_INBOX_CMD.to_string(), None),
-        // A brief left for this box by the removed takeover is injected as context on the next prompt (SessionStart below catches a newly-created Claude session sooner).
-        (
-            "UserPromptSubmit",
-            format!("{PROBE_HANDOFF_CMD} claude"),
-            None,
-        ),
         // Notification: Claude Code's hook payload carries NO field naming which notification type
         // fired (confirmed against the hooks docs — there is no `notification_type` on the stdin
         // JSON); it disambiguates *before* invoking the hook, via each entry's own `matcher`. So
@@ -659,7 +647,6 @@ fn store_era_entries() -> [(&'static str, String, Option<&'static str>); 24] {
         ("SessionEnd", format!("{PROBE_STATUS_CMD} ended"), None),
         ("PostToolUse", PROBE_TASK_CMD.to_string(), Some("TodoWrite")),
         ("SessionStart", BOOTSTRAP_CMD.to_string(), None),
-        ("SessionStart", format!("{PROBE_HANDOFF_CMD} claude"), None),
         ("SessionStart", format!("{PROBE_STATUS_CMD} started"), None),
     ]
 }
@@ -680,7 +667,7 @@ pub(crate) fn turn_state_hooks() -> serde_json::Value {
 }
 
 /// A `hooks.json` value from a table of (event, command, optional matcher), wired.
-fn hooks_json(entries: [(&'static str, String, Option<&'static str>); 24]) -> serde_json::Value {
+fn hooks_json(entries: [(&'static str, String, Option<&'static str>); 22]) -> serde_json::Value {
     use serde_json::{json, Map, Value};
     let mut hooks = Map::<String, Value>::new();
     for (event, cmd, matcher) in entries {
@@ -1025,10 +1012,10 @@ mod tests {
     /// **A store provisioned before SKEIN-1062 loses every skein hook and keeps every one of its
     /// own**, and a second pass changes nothing.
     ///
-    /// The store carries all 24 entries exactly as the old merge wrote them — built from
+    /// The store carries all 22 entries exactly as the old merge wrote them — built from
     /// [`store_era_entries`], so this is the real set and not a sample — beside the person's own
     /// hooks and status line. What would make it fail: the retire missing the current
-    /// `bash`-wrapped spelling (every upgraded store would keep all 24 and each box would fire each
+    /// `bash`-wrapped spelling (every upgraded store would keep all 22 and each box would fire each
     /// hook twice, once from the plugin and once from here); the add half coming back; or the
     /// retire matching anything wider than the store's `skein/bin/` (the person's hooks would go).
     #[test]
@@ -1047,8 +1034,8 @@ mod tests {
             );
         }
         let skeins = commands(&hooks_json(store_era_entries()));
-        assert_eq!(skeins.len(), 24, "the fixture is not the real set");
-        assert_eq!(commands(&existing).len(), 27, "the fixture did not build");
+        assert_eq!(skeins.len(), 22, "the fixture is not the real set");
+        assert_eq!(commands(&existing).len(), 25, "the fixture did not build");
 
         let merged = store_settings(&existing);
         let left = commands(&merged);
@@ -1105,14 +1092,10 @@ mod tests {
                 "missing {ev}"
             );
         }
-        // bootstrap + handoff context, and the turn-state clear: SessionEnd writes `ended`, and a
-        // session that has just started is not one that ended.
+        // bootstrap, and the turn-state clear: SessionEnd writes `ended`, and a session that has
+        // just started is not one that ended.
         let starts = merged["hooks"]["SessionStart"].as_array().unwrap();
-        assert_eq!(
-            starts.len(),
-            3,
-            "SessionStart needs bootstrap + handoff + started"
-        );
+        assert_eq!(starts.len(), 2, "SessionStart needs bootstrap + started");
         assert!(
             starts.iter().any(|h| h["hooks"][0]["command"]
                 .as_str()
@@ -1130,16 +1113,13 @@ mod tests {
             .collect();
         assert_eq!(
             ups_cmds.len(),
-            3,
-            "UserPromptSubmit needs status + mailbox + handoff hooks"
+            2,
+            "UserPromptSubmit needs status + mailbox hooks"
         );
         assert!(ups_cmds
             .iter()
             .any(|c| c.contains(r#"box-status.sh" working"#)));
         assert!(ups_cmds.iter().any(|c| c.contains(r#"mailbox.sh" inbox"#)));
-        assert!(ups_cmds
-            .iter()
-            .any(|c| c.contains(r#"box-handoff.sh" claude"#)));
         // Stop: box-status.sh (turn-state) + box-session.sh (narrative signal) + box-diff.sh (diff
         // snapshot) + box-journal.sh (journal copy) + box-token-usage.sh (per-turn token log) +
         // mailbox.sh stop-check (blocks the stop if mail arrived mid-turn).
@@ -1228,7 +1208,7 @@ mod tests {
             .contains("statusline-command.sh"));
         // every command runs through `bash`, so a squashed exec bit cannot silence them
         let all = commands(&merged);
-        assert_eq!(all.len(), 24);
+        assert_eq!(all.len(), 22);
         assert!(all.iter().all(|(_, c)| c.starts_with("bash \"")), "{all:?}");
     }
 
@@ -2049,7 +2029,6 @@ mod tests {
                 r#"{"tool_input":{"todos":[{"status":"in_progress","activeForm":"Reading the store"}]}}"#,
             ),
             ("box-token-usage.sh", &[], &transcript_arg),
-            ("box-handoff.sh", &["claude"], "{}"),
             (
                 "mailbox.sh",
                 &["send", "--to", "somebody", "--body", "a note"],
@@ -2130,25 +2109,10 @@ mod tests {
         )
         .trim()
         .to_string();
-        // Seeded, not written by a probe: a pending brief under every name box-handoff.sh might
-        // pick, including the sandbox's. Exempt from the invariant below because this test put them
-        // there — and the sandbox's is asserted at the end to be still sitting there untouched,
-        // which is the only way to show the probe did not reach for it.
-        let handoffs = store.join("handoffs");
-        fs::create_dir_all(&handoffs).unwrap();
-        let seeded: Vec<std::path::PathBuf> = ["alpha", "skein-fleet", "old-style-box", &host]
-            .iter()
-            .filter(|who| !who.is_empty())
-            .map(|who| handoffs.join(format!("{who}.claude.pending.md")))
-            .collect();
-
         let no_sandbox_named = |after: &std::collections::BTreeMap<std::path::PathBuf, Vec<u8>>,
                                 script: &str,
                                 vm: &str| {
             for (p, bytes) in after {
-                if seeded.contains(p) {
-                    continue;
-                }
                 let rel = p
                     .strip_prefix(&store)
                     .or_else(|_| p.strip_prefix(&fleet_root))
@@ -2194,10 +2158,6 @@ mod tests {
             all
         };
         for (script, args, stdin) in probes {
-            // A fresh pending brief per pass, since box-handoff.sh consumes the one it finds.
-            for p in &seeded {
-                fs::write(p, "brief\n").unwrap();
-            }
             // 1. The box says who it is. It writes, and under its own name.
             let before = written();
             let out = run(
@@ -2249,14 +2209,6 @@ mod tests {
                 );
             }
         }
-
-        // The sandbox's brief was there the whole time and nothing ever took it. A consumed one
-        // would mean a box read handoff context addressed to a name that is not its own — the same
-        // fault as a misfiled write, in the one probe whose signal travels the other way.
-        assert!(
-            handoffs.join("skein-fleet.claude.pending.md").exists(),
-            "box-handoff.sh consumed the brief filed under the SANDBOX's name"
-        );
 
         // `sandbox-bootstrap.sh` is the one script that resolves an identity and then hands it to
         // ANOTHER, and the delivery it drives has to keep working now that mailbox.sh refuses a
@@ -2737,7 +2689,7 @@ mod tests {
     /// Follows the argv to the bytes: for each switch value, the directory `for_box_with` names, then
     /// the files [`plugin_install`] puts there. What would make it fail: off dropping the flag
     /// (no directory is named, so no turn-state hook loads); the turn-state variant not installed,
-    /// or installed without its hooks; either variant missing any of the 24 entries; the full one
+    /// or installed without its hooks; either variant missing any of the 22 entries; the full one
     /// losing its resource hooks; or the narrow one carrying the holds, the monitor or the tools.
     /// And for the hooks module (SKEIN-1359): the merge dropping hooks.json's `modules` key, the
     /// full variant not installing `hooks/register.tsx`, or the narrow one gaining the module.
@@ -2797,7 +2749,7 @@ mod tests {
                     count += 1;
                 }
             }
-            assert_eq!(count, 24, "switch {switch}");
+            assert_eq!(count, 22, "switch {switch}");
 
             let resources = hooks.to_string().contains("bin/skein-resources");
             let tools = file(&dir, ".mcp.json").is_some();
@@ -2885,8 +2837,8 @@ mod tests {
                 seen += 1;
             }
         }
-        // 24 in the turn-state variant, 24 and the plugin's own 4 in the full one.
-        assert_eq!(seen, 24 + 24 + 4, "the hooks read are not the whole set");
+        // 22 in the turn-state variant, 22 and the plugin's own 4 in the full one.
+        assert_eq!(seen, 22 + 22 + 4, "the hooks read are not the whole set");
     }
 
     /// **Everything a box runs from skein as it starts, rather than from a hook, is a copy skein's
