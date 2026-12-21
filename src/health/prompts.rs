@@ -3,11 +3,14 @@
 //!
 //! Both are skein's own setup faults, not agent states. The launcher marks the box's tree trusted
 //! and hands the box the fleet's login (`box-session.sh`), so a box that asks either one is a box
-//! where one of those steps did not land, and the person needs the line that clears it, not a
-//! state on a row. Both come before Claude Code loads skein's mod, so the engine cannot say them;
-//! until this they were known only from the screen (the grammar's `Blocked::Trust` and
-//! `Blocked::Auth`), which SKEIN-1523 stopped reading, so these checks are now the only place
-//! either is said.
+//! where one of those steps did not land, and the person needs the line that clears it. Both come
+//! before Claude Code loads skein's mod, so the engine cannot say them; until this they were known
+//! only from the screen (the grammar's `Blocked::Trust` and `Blocked::Auth`), which SKEIN-1523
+//! stopped reading. The board makes the same two readings for a box whose agent started and has
+//! said nothing since, and its row says which one it waits on (`board::not_started_line`,
+//! SKEIN-2005); the readings live beside what they read, the trust half in `signals`
+//! ([`trust_prompt_of`]) and the login half in `fleet` ([`box_login`]), so the board need not
+//! depend on this module.
 //!
 //! What is read instead is what Claude Code itself decides these from. The trust half is the boot
 //! record the kit writes at every start (`skein-startup.sh`): `agent_trust`, read inside the box,
@@ -31,114 +34,9 @@
 //! session's mod hears it, and the row says it (`signals::engine_limit_line`, SKEIN-1703).
 
 use super::*;
-use crate::signals::AgentLaunch;
+pub use crate::fleet::box_login;
+pub use crate::signals::{trust_prompt_of, TrustPrompt};
 pub use crate::state::login::LoginPrompt;
-use crate::state::login::{Credential, Observed};
-use std::path::Path;
-
-/// Why a box's Claude Code will ask whether to trust its tree.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TrustPrompt {
-    /// `~/.claude.json` does not hold the tree as trusted (the boot record's `agent_trust`).
-    Untrusted,
-    /// The agent's environment sets `CLAUDE_CODE_IGNORE_PERSISTED_TRUST`, so it asks at every
-    /// start whatever `~/.claude.json` says.
-    IgnoresTrust,
-}
-
-/// What one box's boot record predicts Claude Code will ask about trusting its tree. `unknown`
-/// and an absent field are no claim, never a fault.
-///
-/// `launch` is the box's launch record ([`crate::signals::agent_launch`]). A `started` one that
-/// says the agent's environment and is not older than the boot record decides the trust half: a
-/// sandboxed agent is not asked, and one that ignores persisted trust is, whatever the boot record
-/// says. Both set was not measured; sandboxed is taken to win, since it skips the dialog itself.
-pub fn trust_prompt_of(
-    boot: &serde_json::Value,
-    launch: Option<&AgentLaunch>,
-) -> Option<TrustPrompt> {
-    let field = |key: &str| boot.get(key).and_then(|v| v.as_str()).unwrap_or("");
-    let booted = boot
-        .get("ts")
-        .and_then(|v| v.as_str())
-        .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
-        .map(|t| t.timestamp());
-    let env = launch
-        .filter(|l| booted.is_none_or(|booted| l.at >= booted))
-        .and_then(|l| l.trust_env);
-    match env {
-        Some(env) if env.sandboxed => None,
-        Some(env) if env.ignore_persisted_trust => Some(TrustPrompt::IgnoresTrust),
-        _ => (field("agent_trust") == "asks").then_some(TrustPrompt::Untrusted),
-    }
-}
-
-/// The largest `~/.credentials.json` read: a few hundred bytes in practice.
-const CREDENTIAL_CAP: u64 = 1 << 20;
-/// The largest `~/.claude.json` read. Claude Code keeps every project's history in it, so it grows
-/// with use; past this it is not judged, which is no claim.
-const CONFIG_CAP: u64 = 64 << 20;
-
-/// **What the home at `home` holds of a Claude login, read now** (SKEIN-1516), judged by the login
-/// noun into the sign-in screen Claude Code will open on, if any.
-///
-/// The home is the box's, so this is hostile input read on skein's side, the rule
-/// `fleet::heal_logins` keeps: the home is held open as a [`crate::boxfile::Dir`], `.claude` is
-/// opened through it with `O_NOFOLLOW`, and each file through its held directory by
-/// [`crate::boxfile::read`], which refuses a link, a FIFO and anything past its cap. A file that is
-/// missing or empty is no login, or not onboarded, as Claude Code takes it; one that is a link, not
-/// JSON or too large cannot be judged, which is no claim.
-///
-/// `fleet` is the state of the fleet's freshest copy anywhere ([`crate::fleet::runtime_logins`]).
-/// A box whose own copy is stale is said to be only when no fresher copy exists anywhere the heal
-/// could give it: when one does, the heal hands it to the box (`heal_logins_script` replaces any
-/// copy strictly worse than its best), and the box is judged as if it held a live one.
-pub fn box_login(home: &Path, now_ms: i64, fleet: crate::fleet::LoginState) -> Option<LoginPrompt> {
-    use crate::boxfile::{read, Dir};
-    use std::io::ErrorKind::NotFound;
-    let home = Dir::open(home).ok()?;
-    let credential = match Dir::open(&home.path(".claude"))
-        .and_then(|claude| read(&claude.path(".credentials.json"), CREDENTIAL_CAP))
-    {
-        Err(e) if e.kind() == NotFound => Some(Credential::Absent),
-        Err(_) => None,
-        Ok(bytes) if bytes.iter().all(u8::is_ascii_whitespace) => Some(Credential::Absent),
-        Ok(bytes) => serde_json::from_slice::<serde_json::Value>(&bytes)
-            .ok()
-            .map(|_| match crate::fleet::login_state(&bytes, now_ms) {
-                crate::fleet::LoginState::Live => Credential::Live,
-                crate::fleet::LoginState::Stale { refreshed_at_ms }
-                    if !fresher_elsewhere(fleet, refreshed_at_ms) =>
-                {
-                    Credential::Stale {
-                        hours_ago: crate::fleet::hours_ago(refreshed_at_ms, now_ms),
-                    }
-                }
-                crate::fleet::LoginState::Stale { .. } => Credential::Live,
-                crate::fleet::LoginState::Expired { .. } => Credential::Expired,
-                crate::fleet::LoginState::Absent => Credential::Absent,
-            }),
-    };
-    let onboarded = match credential {
-        Some(Credential::Live | Credential::Stale { .. }) => {
-            match read(&home.path(".claude.json"), CONFIG_CAP) {
-                Err(e) if e.kind() == NotFound => Some(false),
-                Err(_) => None,
-                Ok(bytes) if bytes.iter().all(u8::is_ascii_whitespace) => Some(false),
-                Ok(bytes) => serde_json::from_slice::<serde_json::Value>(&bytes)
-                    .ok()
-                    .map(|v| {
-                        v.get("hasCompletedOnboarding") == Some(&serde_json::Value::Bool(true))
-                    }),
-            }
-        }
-        _ => None,
-    };
-    crate::state::login::derive(&Observed {
-        credential,
-        onboarded,
-    })
-}
 
 /// Whether the box's own mod has reported since its boot record was written: then its session
 /// loaded, which it does only past both prompts, and the record is history. A record with no
@@ -296,17 +194,6 @@ pub fn login_health(asking: &[(String, LoginPrompt)], fleet_live: bool) -> Healt
     }
 }
 
-/// Whether the fleet holds a copy fresher than one that worked until `own_ms`, which the heal
-/// would hand the box holding it. `Live` is fresher than any stale copy; a stale fleet is fresher
-/// only when its freshest copy worked later.
-fn fresher_elsewhere(fleet: crate::fleet::LoginState, own_ms: i64) -> bool {
-    match fleet {
-        crate::fleet::LoginState::Live => true,
-        crate::fleet::LoginState::Stale { refreshed_at_ms } => refreshed_at_ms > own_ms,
-        crate::fleet::LoginState::Expired { .. } | crate::fleet::LoginState::Absent => false,
-    }
-}
-
 /// **The fleet's login, as `skein doctor` reports it**: one line per runtime, judged by the
 /// fleet's freshest copy anywhere ([`crate::fleet::runtime_logins`]).
 ///
@@ -382,7 +269,7 @@ pub fn fleet_login_health(logins: &[crate::fleet::RuntimeLogin], now_ms: i64) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::signals::{EngineRead, EngineSignal, LaunchEvent, TrustEnv};
+    use crate::signals::{AgentLaunch, EngineRead, EngineSignal, LaunchEvent, TrustEnv};
 
     fn boot(trust: &str) -> serde_json::Value {
         serde_json::json!({

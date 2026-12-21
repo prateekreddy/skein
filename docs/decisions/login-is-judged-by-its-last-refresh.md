@@ -37,7 +37,7 @@ hash reads a healthy fleet as orphaned.
 
 - `src/fleet/login.rs:367` — the host's election, in the heal script, with the two fields' jobs.
 - `src/fleet/boxstart.rs:431` — `login_life`, the box's election at session start (`skein box-start`).
-- `src/fleet/login.rs:1485` — `the_two_elections_agree_on_which_login_is_best`, which asserts that
+- `src/fleet/login.rs:1571` — `the_two_elections_agree_on_which_login_is_best`, which asserts that
   they agree rather than what they answer.
 
 - `src/fleet/login.rs:265` — `login_state`, reporting's judgement: a copy whose refresh token has

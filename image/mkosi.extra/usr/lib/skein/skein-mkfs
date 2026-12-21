@@ -18,6 +18,6 @@ case $label in
     skein-boxes) exec mkfs.ext4 -q -L "$label" -m 0 -O quota,project \
                      -E root_owner=1000:1000,quotatype=prjquota "$dev" ;;
     skein-local) exec mkfs.ext4 -q -L "$label" -E root_owner=1000:1000 "$dev" ;;
-    skein-docker|skein-apt) exec mkfs.ext4 -q -L "$label" "$dev" ;;
+    skein-docker|skein-apt|skein-root) exec mkfs.ext4 -q -L "$label" "$dev" ;;
     *) echo "skein-mkfs: no volume is labelled $label" >&2; exit 2 ;;
 esac

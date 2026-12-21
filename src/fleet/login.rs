@@ -728,6 +728,92 @@ done
     )
 }
 
+// What a box's own home says of its Claude login, read by the board (a box that has not started
+// says it waits for sign-in) and by the agent-login health check (`health::prompts`).
+
+/// The largest `~/.credentials.json` read: a few hundred bytes in practice.
+const CREDENTIAL_CAP: u64 = 1 << 20;
+/// The largest `~/.claude.json` read. Claude Code keeps every project's history in it, so it grows
+/// with use; past this it is not judged, which is no claim.
+const CONFIG_CAP: u64 = 64 << 20;
+
+/// **What the home at `home` holds of a Claude login, read now** (SKEIN-1516), judged by the login
+/// noun into the sign-in screen Claude Code will open on, if any.
+///
+/// The home is the box's, so this is hostile input read on skein's side, the rule
+/// `fleet::heal_logins` keeps: the home is held open as a [`crate::boxfile::Dir`], `.claude` is
+/// opened through it with `O_NOFOLLOW`, and each file through its held directory by
+/// [`crate::boxfile::read`], which refuses a link, a FIFO and anything past its cap. A file that is
+/// missing or empty is no login, or not onboarded, as Claude Code takes it; one that is a link, not
+/// JSON or too large cannot be judged, which is no claim.
+///
+/// `fleet` is the state of the fleet's freshest copy anywhere ([`runtime_logins`]). A box whose own
+/// copy is stale is said to be only when no fresher copy exists anywhere the heal could give it:
+/// when one does, the heal hands it to the box ([`heal_logins_script`] replaces any copy strictly
+/// worse than its best), and the box is judged as if it held a live one.
+pub fn box_login(
+    home: &std::path::Path,
+    now_ms: i64,
+    fleet: LoginState,
+) -> Option<crate::state::login::LoginPrompt> {
+    use crate::boxfile::{read, Dir};
+    use crate::state::login::{Credential, Observed};
+    use std::io::ErrorKind::NotFound;
+    let home = Dir::open(home).ok()?;
+    let credential = match Dir::open(&home.path(".claude"))
+        .and_then(|claude| read(&claude.path(".credentials.json"), CREDENTIAL_CAP))
+    {
+        Err(e) if e.kind() == NotFound => Some(Credential::Absent),
+        Err(_) => None,
+        Ok(bytes) if bytes.iter().all(u8::is_ascii_whitespace) => Some(Credential::Absent),
+        Ok(bytes) => serde_json::from_slice::<serde_json::Value>(&bytes)
+            .ok()
+            .map(|_| match login_state(&bytes, now_ms) {
+                LoginState::Live => Credential::Live,
+                LoginState::Stale { refreshed_at_ms }
+                    if !fresher_elsewhere(fleet, refreshed_at_ms) =>
+                {
+                    Credential::Stale {
+                        hours_ago: hours_ago(refreshed_at_ms, now_ms),
+                    }
+                }
+                LoginState::Stale { .. } => Credential::Live,
+                LoginState::Expired { .. } => Credential::Expired,
+                LoginState::Absent => Credential::Absent,
+            }),
+    };
+    let onboarded = match credential {
+        Some(Credential::Live | Credential::Stale { .. }) => {
+            match read(&home.path(".claude.json"), CONFIG_CAP) {
+                Err(e) if e.kind() == NotFound => Some(false),
+                Err(_) => None,
+                Ok(bytes) if bytes.iter().all(u8::is_ascii_whitespace) => Some(false),
+                Ok(bytes) => serde_json::from_slice::<serde_json::Value>(&bytes)
+                    .ok()
+                    .map(|v| {
+                        v.get("hasCompletedOnboarding") == Some(&serde_json::Value::Bool(true))
+                    }),
+            }
+        }
+        _ => None,
+    };
+    crate::state::login::derive(&Observed {
+        credential,
+        onboarded,
+    })
+}
+
+/// Whether the fleet holds a copy fresher than one that worked until `own_ms`, which the heal
+/// would hand the box holding it. `Live` is fresher than any stale copy; a stale fleet is fresher
+/// only when its freshest copy worked later.
+fn fresher_elsewhere(fleet: LoginState, own_ms: i64) -> bool {
+    match fleet {
+        LoginState::Live => true,
+        LoginState::Stale { refreshed_at_ms } => refreshed_at_ms > own_ms,
+        LoginState::Expired { .. } | LoginState::Absent => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -232,6 +232,25 @@ pub fn load_views() -> Vec<BoxView> {
             if let Some(line) = launch_line(status_from, launch.as_ref()) {
                 headline = Some(line);
             }
+            // An agent that started and has said nothing since: what it waits on, when the box's
+            // files predict a screen, else that it has not started and the step (SKEIN-2005).
+            if state == crate::signals::NOT_STARTED {
+                headline = Some(not_started_line(&name, launch.as_ref()));
+            }
+            if state == crate::signals::AGENT_STARTING {
+                headline = Some("Its agent is starting.".to_string());
+            }
+            // When that agent started, for the cockpit to age: a fixed time, as `engine_seen` is.
+            let agent_started = match [crate::signals::AGENT_STARTING, crate::signals::NOT_STARTED]
+                .contains(&state.as_str())
+            {
+                true => launch
+                    .as_ref()
+                    .and_then(|l| chrono::DateTime::from_timestamp(l.at, 0))
+                    .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+                    .unwrap_or_default(),
+                false => String::new(),
+            };
             // A refused turn reads as waiting on you, and says why: the engine's stop reason.
             if let Some(line) = engine_stop_line(&engine) {
                 headline = Some(line.to_string());
@@ -308,6 +327,7 @@ pub fn load_views() -> Vec<BoxView> {
                 status_from: status_from.key().to_string(),
                 engine_health: engine_health.to_string(),
                 engine_seen,
+                agent_started,
                 failure,
                 start,
                 // Same record, same tick. `uncapped …` is the launcher's own word for it and the
@@ -354,6 +374,41 @@ pub fn load_views() -> Vec<BoxView> {
             .then(a.name.cmp(&b.name))
     });
     views
+}
+
+/// What a row in `not-started` says: the box's agent started and nothing has come from it since,
+/// so it is at a screen before its session (docs/inventory.md §9.1). The folder-trust question
+/// when the boot record or the agent's environment predicts it (`signals::trust_prompt_of`), then
+/// the sign-in screen when the box's home holds no working login (`fleet::box_login`), the same
+/// two readings the `agent_trust` and `agent_login` health checks make; otherwise that it has not
+/// started. Each says the one step: its terminal is the only place any of them is answered.
+fn not_started_line(name: &str, launch: Option<&crate::signals::AgentLaunch>) -> String {
+    let trust = crate::signals::boot_record(name)
+        .and_then(|boot| crate::signals::trust_prompt_of(&boot, launch));
+    if trust.is_some() {
+        return "Its agent is waiting for you to trust this folder: open its terminal and answer \
+                Yes to \"Do you trust the files in this folder?\"."
+            .to_string();
+    }
+    let login = Name::new(name).and_then(|name| {
+        let home = std::path::Path::new(&crate::fleet::box_root(&name)).join("home");
+        // `Live` for the fleet: a copy that is only stale may still work, and this line says a
+        // box IS waiting for sign-in, so a doubt is no reason to say it (the agent-login check says
+        // the doubt, with the fleet's freshest copy).
+        crate::fleet::box_login(
+            &home,
+            chrono::Utc::now().timestamp_millis(),
+            crate::fleet::LoginState::Live,
+        )
+    });
+    if login.is_some() {
+        return "Its agent is waiting for you to sign in: open its terminal and sign in to Claude \
+                there."
+            .to_string();
+    }
+    "Its agent has not started: nothing has come from it since its session began. Open its \
+     terminal to see what it is showing."
+        .to_string()
 }
 
 /// What a row in `error` or `ended` says: the probe's reason, when it gave one, and then the step.
@@ -487,6 +542,9 @@ pub struct BoxView {
     /// an age computed here would change the row on every tick.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub engine_seen: String,
+    /// When the box's agent started, by its launch record, with `state` `agent-starting` or
+    /// `not-started` (nothing has come from it since); empty otherwise. The cockpit says how long.
+    pub agent_started: String,
     /// Why the box's last start failed, with `state` `failed`: the reason `fleet::start_box` kept,
     /// which a person creating the box from the cockpit otherwise saw only in a terminal that had
     /// already closed. Also on a running box whose last start or relaunch brought it up and then

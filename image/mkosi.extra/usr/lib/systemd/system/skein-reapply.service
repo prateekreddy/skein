@@ -1,0 +1,17 @@
+# The first boot of an updated image: install again what the fleet had installed beyond the old
+# image (/usr/lib/skein/reapply). The marker is left by the initrd's skein-root.service.
+[Unit]
+Description=skein: install again the packages this fleet had before its image was updated
+ConditionPathExists=/run/skein-root/reapply
+Wants=network-online.target
+After=network-online.target local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/skein/reapply
+# Without a network the first try installs nothing and fails; it is tried again until it succeeds.
+Restart=on-failure
+RestartSec=1min
+
+[Install]
+WantedBy=multi-user.target
