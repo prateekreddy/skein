@@ -127,7 +127,7 @@ drift with every edit; the landmark in the third column is what to search for.
    `tests/isolation_bwrap/homes.rs` and `startscripts.rs` unchanged, and `src/box-session.sh`
    unchanged by this slice.
 7. **Shims (I, O, P)**. Generated scripts become static kit files with spec values rendered in. The
-   GitHub block is the reach half of the spec. Proof: `tests/isolation_bwrap/sshagent.rs`,
+   GitHub block is the reach half of the spec. Proof: `tests/fleet_launch/sshagent.rs`,
    `tests/git_write_request.rs`.
 
    *The Docker shim (P) is done.* Its 300-line body was a heredoc the launcher wrote for every
@@ -151,8 +151,8 @@ drift with every edit; the landmark in the third column is what to search for.
    `NO_PROXY`, `GH_TOKEN` unset, the ssh-agent cover, and the gitconfig edit through pinned
    descriptors. `launcher_revision` hashes `launcher_parts()`, the launcher and all three bodies,
    and `a_change_to_a_shim_body_moves_the_launcher_revision` holds each body to it. Proof:
-   `tests/git_write_request.rs` and `tests/isolation_bwrap/sshagent.rs`, which lift the block
-   with the `launcher_dir` the launcher's top sets, and the gh token test in
+   `tests/git_write_request.rs`, which lifts the block with the `launcher_dir` the launcher's top
+   sets, `tests/fleet_launch/sshagent.rs`, which starts a box, and the gh token test in
    `tests/fleet_launch/environment.rs`, which runs `gh-shim.sh`.
 
    *The sudo shim (I) and the rustup shim (N) are done, and with them slice 7*: their bodies are

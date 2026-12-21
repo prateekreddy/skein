@@ -25,7 +25,7 @@
 #[path = "../common/mod.rs"]
 mod common;
 
-use common::{bwrap_works, landlock_scopes, npm_prefix_writable, skip, Scratch};
+use common::{bwrap_works, landlock_scopes, skip, Scratch};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -54,7 +54,6 @@ mod repocache;
 mod requests;
 mod rules;
 mod signals;
-mod sshagent;
 mod startscripts;
 mod walls;
 

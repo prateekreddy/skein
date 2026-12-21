@@ -120,15 +120,16 @@ puts it.
 
 **Enforced at.**
 
-- The sandbox's home: bwrap test `the_sandboxs_cargo_and_npm_reach_no_box`
-  (`tests/isolation_bwrap/homes.rs`), which asks a real box whether it can reach or write them.
-- The repo's tools area: bwrap tests
+- The sandbox's home: fleet test `the_sandboxs_cargo_and_npm_reach_no_box`
+  (`tests/fleet_launch/homes.rs`), which asks started boxes whether they can reach or write them.
+- The repo's tools area: fleet tests
   `a_repos_boxes_share_its_tools_area_and_another_repos_box_sees_none_of_it`,
   `a_tool_installed_into_the_area_survives_a_box_restart`,
   `the_caches_are_on_the_trees_file_system_and_pnpm_hard_links_into_a_worktree` and
-  `a_link_where_the_area_should_be_is_refused` (`tests/isolation_bwrap/repocache.rs`); its bind is
+  `a_link_where_the_area_should_be_is_refused` (`tests/fleet_launch/repotools.rs`), each run in
+  started boxes; its bind is
   `src/box-session.sh:1427` and the tools are pointed at it at `src/box-session.sh:2448`. Which
-  caches follow which kind, and no box gets a compiler wrapper: bwrap test
+  caches follow which kind, and no box gets a compiler wrapper: fleet test
   `a_repos_kinds_decide_its_caches_and_no_box_gets_a_compiler_wrapper`; the kinds a box is handed:
   tests `a_checkouts_kinds_are_read_off_its_files` (`src/repos/kinds.rs`) and
   `a_box_start_carries_its_kinds_and_the_owners_choice_replaces_detection` (`src/fleet/start.rs`). The install
@@ -148,12 +149,13 @@ puts it.
 - The area's listing and pruning: tests `an_old_version_is_listed_and_a_fresh_one_is_not`,
   `a_file_open_in_a_version_is_seen_in_that_area_only`,
   `each_box_prunes_daily_and_one_box_a_repo_prunes_uv` and
-  `the_prune_script_runs_each_tools_own_prune` (`src/fleet/repotools.rs`); bwrap test
+  `the_prune_script_runs_each_tools_own_prune` (`src/fleet/repotools.rs`); fleet test
   `a_file_a_box_holds_open_marks_the_version_open_in_its_repos_area_only`
-  (`tests/isolation_bwrap/repocache.rs`); the box's removal,
+  (`tests/fleet_launch/repotools.rs`); the box's removal,
   `an_unused_tool_version_is_removed_only_while_nothing_has_it_open` (`tests/plugin_tools.rs`).
-- `skein-lock` for every agent: bwrap test `every_agent_in_a_box_has_skein_lock_and_cannot_change_it`
-  (`tests/isolation_bwrap/repocache.rs`).
+- `skein-lock` and `skein-port` for every agent: fleet test
+  `every_agent_in_a_box_has_skein_lock_and_skein_port_and_cannot_change_them`
+  (`tests/fleet_launch/repotools.rs`).
 - Only messages cross between repos: bwrap test
   `a_box_reaches_another_repos_running_box_by_message_and_nothing_else_of_that_repo`
   (`tests/isolation_bwrap/network.rs`), and a box's mail reaches one box of its own repo: test
