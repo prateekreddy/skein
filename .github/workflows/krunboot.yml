@@ -103,7 +103,11 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           targets: x86_64-unknown-linux-musl
-      - run: sudo apt-get update -qq && sudo apt-get install -y -qq debian-archive-keyring passt strace >/dev/null
+      # The update may fail on a third-party list the runner image carries (packages.microsoft.com
+      # answered 403 once); the install says whether what is needed was found.
+      - run: |
+          sudo apt-get update -qq || true
+          sudo apt-get install -y -qq debian-archive-keyring passt strace >/dev/null
       - name: build the image
         # build.sh runs mkosi under sudo, so its outputs are root's; skein-krun runs as the person.
         run: |

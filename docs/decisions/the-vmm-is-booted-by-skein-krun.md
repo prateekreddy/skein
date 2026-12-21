@@ -30,9 +30,13 @@ of (his answers are in its §12); this record is how it was built.
   crate by checksum. The C API would have meant building and shipping `libkrun.so`, finding it at
   run time and copying its libraries into the jail. 1.19.x was the fallback, and was not needed;
   it also has no way to set virtio-fs cache timeouts, which only 2.0 exposes.
-- *Its own crate.* It compiles 88 packages (krunboot/Cargo.lock) that nothing else in the tree needs, and where the
-  host program that starts the VM finally lives is open (own-the-vm.md §8, the warden merge), so it
-  is a workspace of its own that can be moved whole.
+- *Its own crate.* It compiles 88 packages (krunboot/Cargo.lock) that nothing else in the tree
+  needs, and where the host program that starts the VM finally lives is open (own-the-vm.md §8, the
+  warden merge), so it is a workspace of its own that can be moved whole.
+- *Static, with getrandom's system-call backend.* The jail holds no library directory and no
+  `/dev/urandom`; getrandom's default finds getrandom(2) through the dynamic linker, which a static
+  binary has not got, and then opens `/dev/urandom`. libkrun's vsock muxer panicked on that at boot
+  (`krunboot/.cargo/config.toml`).
 - *One binary in two parts.* What runs on the host (layout, volumes, the network helper, starting
   the jail) needs no libkrun; what runs in the jail needs nothing else. One binary means the jail
   holds exactly the program that was installed.
@@ -49,6 +53,11 @@ of (his answers are in its §12); this record is how it was built.
   which would give the guest the host's local services; with it off, the forwarded ports are the
   only way between the two loopbacks. On macOS gvproxy's default SSH forward is turned off for the
   same reason.
+- *passt under a profile of skein's on Ubuntu.* Ubuntu's AppArmor profile for `/usr/bin/passt` left
+  passt bound and silent on GitHub's ubuntu-24.04 runner: it never accepted a connection, with
+  every option tried and nothing denied. The same binary at a root-owned path under
+  `krunboot/apparmor/skein-passt`, which grants a user namespace and nothing else, answered at
+  once. passt still confines itself.
 - *ACPI on x86_64.* Debian's kernel has `CONFIG_VIRTIO_MMIO_CMDLINE_DEVICES` off, so without ACPI
   tables it finds none of libkrun's devices.
 
