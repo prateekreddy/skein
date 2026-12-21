@@ -404,6 +404,9 @@ pub const REQUIREMENTS: &[(&str, &[Tool])] = &[
             CURL,
         ],
     ),
+    // The broker's walled git push, `gh api` and curl run the real tools inside bwrap
+    // (SKEIN-2002).
+    ("gh_broker", &[BWRAP, GIT, GH, CURL]),
     ("fleet_move", &[TMUX, PYTHON3, RUSTUP]),
     // `mode-bits` because one test asks for a token in another box's name through a directory
     // that box cannot read (SKEIN-898).

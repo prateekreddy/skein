@@ -1,0 +1,293 @@
+//! What the broker knows about each box: the key it is known by, the placeholders it holds, and the
+//! real token behind each placeholder.
+//!
+//! **Two halves, one per side of the wall.**
+//!
+//! * **In the box**, `git-tokens/` keeps exactly the layout the credential helper and the `gh` shim
+//!   already read (`<owner>%2F<name>`, `read/<owner>`, `read/_any`), and each file holds a
+//!   placeholder instead of a token: [`PREFIX`] and 64 hex characters from the kernel. Neither the
+//!   helper nor the shim changes; what they hand git and gh is now worthless anywhere but the broker.
+//! * **Outside every box**, under `private/ghbroker/boxes/<box>/`, the real token for each of those
+//!   files sits at the same relative name under `tokens/`, and `key` is the box's proxy key, which
+//!   the launcher puts in the box's `HTTPS_PROXY` so the broker knows which box a connection is from.
+//!
+//! **The box-side file is what says a placeholder is live.** [`resolve`] looks the offered value up
+//! among the files in the box's own `git-tokens/`, which the box sees read-only, and only then
+//! reads the real token at the same name. So every withdrawal `gitgate::refresh_tokens` already
+//! makes (a file removed when a grant ends, a credential is forgotten or a repository is archived)
+//! is also the placeholder's revocation, with nothing more to keep in step. [`sweep`] then removes
+//! the host-side tokens left behind, so they do not outlive the files they stood behind.
+//!
+//! **A placeholder is per box and per file.** It is kept across refreshes, so a git process that
+//! read it a moment before a rotation still works, and made again whenever its file was gone. A
+//! placeholder offered through another box's proxy key is looked for among that other box's files,
+//! where it is not, so a value copied out of one box is worthless in the next.
+
+use crate::secret::Secret;
+use std::path::{Path, PathBuf};
+
+/// What every placeholder starts with, so the broker can tell one from a token somebody set on
+/// purpose, and a person reading a box's files can tell what it is.
+pub const PREFIX: &str = "skein_ph_";
+
+/// What a placeholder may be swapped in for: the repository, owner or reach its file was placed for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Scope {
+    /// A write token for one repository, `owner/name` in lower case.
+    Repo(String),
+    /// A read token for one owner's installation, lower case.
+    Owner(String),
+    /// The optional read-only token, which may read anything it reaches.
+    Any,
+}
+
+impl Scope {
+    /// Whether a request about `repo` (from [`super::hosts::repo_of`]) is within this scope. A
+    /// request that names no repository is: that is GraphQL and the account-level REST calls, which
+    /// GitHub bounds by the token's own reach, as it did when the token sat in the box.
+    pub fn allows(&self, repo: Option<&str>) -> bool {
+        let Some(repo) = repo else { return true };
+        match self {
+            Scope::Repo(slug) => repo == slug,
+            Scope::Owner(owner) => repo.split('/').next() == Some(owner.as_str()),
+            Scope::Any => true,
+        }
+    }
+}
+
+/// A placeholder the broker recognised, and what it stands for.
+pub struct Resolved {
+    pub scope: Scope,
+    pub token: Secret,
+}
+
+/// The broker's own directory: `private/ghbroker/`.
+pub fn dir(home: &Path) -> PathBuf {
+    crate::state::home::ghbroker(home)
+}
+
+fn box_dir(home: &Path, box_name: &crate::util::Name) -> PathBuf {
+    dir(home).join("boxes").join(box_name.as_str())
+}
+
+fn real_tokens(home: &Path, box_name: &crate::util::Name) -> PathBuf {
+    box_dir(home, box_name).join("tokens")
+}
+
+fn box_tokens(home: &Path, box_name: &crate::util::Name) -> PathBuf {
+    crate::state::boxes::git_tokens(home, box_name.as_str())
+}
+
+/// Whether `value` has the shape of a placeholder. Says nothing about whether it is live.
+pub fn is_placeholder(value: &str) -> bool {
+    value.len() == PREFIX.len() + 64
+        && value.starts_with(PREFIX)
+        && value[PREFIX.len()..].bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn random_hex(bytes: usize) -> Result<String, String> {
+    use std::io::Read as _;
+    let mut raw = vec![0u8; bytes];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut raw))
+        .map_err(|e| format!("no randomness available for a placeholder: {e}"))?;
+    let out = raw.iter().map(|b| format!("{b:02x}")).collect();
+    raw.fill(0);
+    Ok(out)
+}
+
+/// `box_file`'s name relative to the box's `git-tokens/`, refused when it is not under it or would
+/// climb out of it.
+fn relative(home: &Path, box_name: &crate::util::Name, box_file: &Path) -> Result<PathBuf, String> {
+    let rel = box_file
+        .strip_prefix(box_tokens(home, box_name))
+        .map_err(|_| {
+            format!(
+                "{} is not in {}'s token directory",
+                box_file.display(),
+                box_name.as_str()
+            )
+        })?;
+    if rel.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
+        return Err(format!("{} is not a plain token name", rel.display()));
+    }
+    Ok(rel.to_path_buf())
+}
+
+/// Place `token` for `box_name` behind the box-side file `box_file`: the token under
+/// `private/ghbroker/`, and a placeholder in the box. The token first, so a placeholder the box can
+/// read always has a token behind it.
+pub fn place(
+    home: &Path,
+    box_name: &crate::util::Name,
+    box_file: &Path,
+    token: &Secret,
+) -> Result<(), String> {
+    let rel = relative(home, box_name, box_file)?;
+    let real = real_tokens(home, box_name).join(&rel);
+    crate::secret::make_dir(real.parent().unwrap_or(&real))?;
+    crate::secret::write(&real, token)?;
+    let kept = std::fs::read_to_string(box_file)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| is_placeholder(s));
+    let placeholder = match kept {
+        Some(p) => p,
+        None => format!("{PREFIX}{}", random_hex(32)?),
+    };
+    crate::secret::write_for_box(box_file, &Secret::new(placeholder))
+}
+
+/// Remove the host-side tokens whose box-side file is gone or no longer holds a placeholder, and
+/// with them everything of a box that has no token directory at all. Answers what could not be
+/// removed.
+pub fn sweep(home: &Path, box_name: &crate::util::Name) -> Vec<String> {
+    let real = real_tokens(home, box_name);
+    let boxed = box_tokens(home, box_name);
+    let mut problems = Vec::new();
+    for rel in files_under(&real) {
+        let live = std::fs::read_to_string(boxed.join(&rel))
+            .map(|s| is_placeholder(s.trim()))
+            .unwrap_or(false);
+        if !live {
+            if let Err(e) = crate::secret::forget(&real.join(&rel)) {
+                problems.push(e);
+            }
+        }
+    }
+    problems
+}
+
+/// Every token name under `dir`: its files, and the files of its `read/`. The other directories
+/// beside them (`why/`, `app/`) hold no tokens.
+fn files_under(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for (sub, prefix) in [(dir.to_path_buf(), PathBuf::new()), (dir.join("read"), PathBuf::from("read"))] {
+        let Ok(entries) = std::fs::read_dir(&sub) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
+                out.push(prefix.join(entry.file_name()));
+            }
+        }
+    }
+    out
+}
+
+fn scope_of(rel: &Path) -> Option<Scope> {
+    let text = rel.to_str()?;
+    match text.strip_prefix("read/") {
+        Some("_any") => Some(Scope::Any),
+        Some(owner) => Some(Scope::Owner(owner.to_ascii_lowercase())),
+        None => {
+            let slug = text.replace("%2F", "/").to_ascii_lowercase();
+            slug.contains('/').then_some(Scope::Repo(slug))
+        }
+    }
+}
+
+/// The token `offered` stands for in `box_name`, if it is one of that box's live placeholders.
+pub fn resolve(home: &Path, box_name: &crate::util::Name, offered: &str) -> Option<Resolved> {
+    if !is_placeholder(offered) {
+        return None;
+    }
+    let boxed = box_tokens(home, box_name);
+    let mut found = None;
+    // Every file is compared, and with a comparison that looks at every byte, so how long a lookup
+    // takes does not say how close a guess came.
+    for rel in files_under(&boxed) {
+        let Ok(held) = crate::secret::read(&boxed.join(&rel)) else {
+            continue;
+        };
+        if held.is_some_and(|h| h.same(offered)) && found.is_none() {
+            found = Some(rel);
+        }
+    }
+    let rel = found?;
+    let scope = scope_of(&rel)?;
+    let token = crate::secret::read(&real_tokens(home, box_name).join(&rel)).ok()??;
+    Some(Resolved { scope, token })
+}
+
+/// The key `box_name` is known to the broker by, made if it has none.
+pub fn box_key(home: &Path, box_name: &crate::util::Name) -> Result<Secret, String> {
+    let path = box_dir(home, box_name).join("key");
+    if let Some(key) = crate::secret::read(&path)? {
+        return Ok(key);
+    }
+    crate::secret::make_dir(&box_dir(home, box_name))?;
+    crate::secret::mint(&path, 32)
+}
+
+/// Whether `offered` is `box_name`'s key. A box with no key yet has none to match.
+pub fn key_matches(home: &Path, box_name: &crate::util::Name, offered: &str) -> bool {
+    match crate::secret::read(&box_dir(home, box_name).join("key")) {
+        Ok(Some(key)) => key.same(offered),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn name(s: &str) -> crate::util::Name {
+        crate::util::Name::new(s).unwrap()
+    }
+
+    #[test]
+    fn a_box_holds_a_placeholder_and_the_broker_resolves_it_to_the_token() {
+        let home = crate::testutil::tempdir();
+        let b = name("alpha");
+        let file = box_tokens(&home, &b).join("o%2Fr");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        place(&home, &b, &file, &Secret::new("made-up-real-token-1")).unwrap();
+        let held = std::fs::read_to_string(&file).unwrap();
+        assert!(is_placeholder(&held), "the box holds {held:?}");
+        assert!(!held.contains("made-up-real-token-1"));
+        let got = resolve(&home, &b, &held).expect("the placeholder resolves");
+        assert_eq!(got.token.expose(), "made-up-real-token-1");
+        assert_eq!(got.scope, Scope::Repo("o/r".into()));
+        // Placed again, as a refresh rotates the token: the same placeholder, the new token.
+        place(&home, &b, &file, &Secret::new("made-up-real-token-2")).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), held);
+        assert_eq!(resolve(&home, &b, &held).unwrap().token.expose(), "made-up-real-token-2");
+    }
+
+    #[test]
+    fn a_withdrawn_file_or_another_box_makes_the_placeholder_worthless() {
+        let home = crate::testutil::tempdir();
+        let (a, b) = (name("alpha"), name("beta"));
+        let file = box_tokens(&home, &a).join("read").join("_any");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(box_tokens(&home, &b)).unwrap();
+        place(&home, &a, &file, &Secret::new("made-up-read")).unwrap();
+        let held = std::fs::read_to_string(&file).unwrap();
+        assert!(resolve(&home, &b, &held).is_none(), "another box resolved alpha's placeholder");
+        std::fs::remove_file(&file).unwrap();
+        assert!(resolve(&home, &a, &held).is_none(), "a withdrawn placeholder still resolves");
+        assert!(sweep(&home, &a).is_empty());
+        assert!(files_under(&real_tokens(&home, &a)).is_empty(), "the token outlived its file");
+    }
+
+    #[test]
+    fn scopes_hold_their_repositories() {
+        assert!(Scope::Repo("o/r".into()).allows(Some("o/r")));
+        assert!(!Scope::Repo("o/r".into()).allows(Some("o/other")));
+        assert!(Scope::Repo("o/r".into()).allows(None));
+        assert!(Scope::Owner("o".into()).allows(Some("o/x")));
+        assert!(!Scope::Owner("o".into()).allows(Some("p/x")));
+    }
+
+    #[test]
+    fn a_box_key_is_kept_and_only_it_matches() {
+        let home = crate::testutil::tempdir();
+        let b = name("alpha");
+        let key = box_key(&home, &b).unwrap();
+        assert_eq!(box_key(&home, &b).unwrap().expose(), key.expose());
+        assert!(key_matches(&home, &b, key.expose()));
+        assert!(!key_matches(&home, &b, "guess"));
+        assert!(!key_matches(&home, &name("beta"), key.expose()));
+    }
+}

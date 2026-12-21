@@ -40,6 +40,7 @@ pub mod doorway;
 pub mod fence;
 pub mod files;
 pub mod fleet;
+pub mod ghbroker;
 pub mod gitgate;
 pub mod github;
 pub mod health;
