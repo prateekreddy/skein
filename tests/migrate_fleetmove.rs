@@ -22,8 +22,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 /// Made up, and the only bytes of a token or login anywhere in the fixture.
-const TOKEN: &str = "ghp_MADEUP0fleetmove0token0never0real000";
-const LOGIN: &str = "{\"claudeAiOauth\":{\"accessToken\":\"sk-ant-MADEUP-fleetmove-login\"}}";
+const TOKEN: &str = "skein-test-fleetmove-github-token";
+const LOGIN: &str = "{\"claudeAiOauth\":{\"accessToken\":\"skein-test-fleetmove-claude-login\"}}";
 const SANDBOX: &str = "skein-fleet";
 const ORIGIN: &str = "https://github.example/acme/web.git";
 
@@ -468,7 +468,10 @@ fn an_sbx_fleet_moves_onto_an_empty_volume_with_every_box_repo_and_identity_inta
     let sent = mv.send();
     assert!(!contains(&fs::read(mv.bundle()).unwrap(), TOKEN.as_bytes()));
     assert!(
-        !contains(&fs::read(mv.bundle()).unwrap(), b"sk-ant-MADEUP"),
+        !contains(
+            &fs::read(mv.bundle()).unwrap(),
+            b"skein-test-fleetmove-claude-login"
+        ),
         "{sent}"
     );
 

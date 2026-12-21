@@ -105,7 +105,7 @@ repo's boxes and keeps everything.
 
 ### 3. Pack the repo
 
-`skein migrate send` packs the whole skein and has no repo filter (`src/volume/send.rs:895`). Its
+`skein migrate send` packs the whole skein and has no repo filter (`src/volume/send.rs:909`). Its
 units already fall along repo lines: one per repo directory (`src/volume/send.rs:253`), one per
 box (`src/volume/send.rs:271`), and the transcripts of each box (`src/volume/send.rs:218`). A repo's
 send takes:
@@ -145,7 +145,7 @@ what had arrived (`src/bin/skein-server/repomove.rs:1028`); the repo stays archi
 
 `skein migrate receive` restores a whole skein into an **empty** directory, a unit at a time, each
 staged, checked by hash and moved into place, with a receipt so a rerun continues
-(`src/volume/receive.rs:364`). An import reuses that unit loop and its receipt, and differs in
+(`src/volume/receive.rs:452`). An import reuses that unit loop and its receipt, and differs in
 where things land:
 
 - each unit is staged on the disk it lands on, so placing it is a rename: a repo's directory on
@@ -168,7 +168,7 @@ where things land:
 Box checkouts land at the same path they had, because a box's root is the fleet root and its key
 (`src/fleet/paths.rs:137`), and the fleet root is `/boxes` on every install **[U]**: it is read from
 the environment (`src/util.rs:104`), so the import checks the two agree and refuses if not. That is what keeps a box's git worktrees working; a restore into
-another directory cannot promise it (`src/volume/receive.rs:447`).
+another directory cannot promise it (`src/volume/receive.rs:499`).
 
 **Architecture.** When the target's architecture differs, build output and caches are left out at
 the source, and the dialog says so before you press. By file the source cannot know the target, so

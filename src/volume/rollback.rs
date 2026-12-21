@@ -176,7 +176,11 @@ pub(super) fn record_arrival(
     // the volume (`fence::claim`). Absent when the source was not in sbx.
     let sandbox_file = dot.join(fence::ARRIVED_SANDBOX);
     match sandbox {
-        Some(name) => write_atomic(&sandbox_file, &dot, name.as_bytes())?,
+        Some(name) => {
+            write_atomic(&sandbox_file, &dot, name.as_bytes())?;
+            set_mtime(&sandbox_file, when)
+                .map_err(|e| format!("dating {}: {e}", sandbox_file.display()))?;
+        }
         None => match fs::remove_file(&sandbox_file) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}

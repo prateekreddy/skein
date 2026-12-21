@@ -875,8 +875,7 @@ fn cmd_migrate_receive(args: &[String]) -> Result<(), String> {
         [file, flag, into] if flag == "--into" && !file.starts_with("--") => {
             skein::volume::migrate_receive(file, into).map(|report| println!("{report}"))
         }
-        // A move landing on this fleet: its root, and its volume unless that is the one the
-        // backup was written from (SKEIN-2003).
+        // A move landing on this fleet's root and volume (SKEIN-2003).
         [file, flag] if flag == "--here" && !file.starts_with("--") => {
             skein::volume::migrate_receive_here(file).map(|report| println!("{report}"))
         }
