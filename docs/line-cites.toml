@@ -1662,15 +1662,15 @@ cited_by = ["docs/designs/move-a-repo.md"]
 line = "pub const KINDS: &[&str] = &["
 cited_by = ["docs/architecture.md"]
 
-["src/place/argv.rs:200"]
+["src/place/argv.rs:208"]
 line = "\"{}{}{}{}{}exec env \\\"${{skein_odd[@]}}\\\" SKEIN_IN_BOX=1 {} -- \\"
 cited_by = ["docs/threat-model.md"]
 
-["src/place/argv.rs:512"]
-line = "\"export HOME={} SKEIN_BOX={} SANDBOX_VM_ID={} PATH={} && cd {} && {script}\","
+["src/place/argv.rs:531"]
+line = "\"export HOME={} SKEIN_BOX={} SANDBOX_VM_ID={}{} PATH={} && cd {} && {script}\","
 cited_by = ["docs/threat-model.md"]
 
-["src/place/argv.rs:584"]
+["src/place/argv.rs:631"]
 line = "/// would quietly operate on skein's."
 cited_by = ["docs/recovery-survey.md"]
 
