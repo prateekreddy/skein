@@ -81,6 +81,25 @@ pub struct BoxSpec {
     /// everything else is removed in front of the launcher. Empty, as in `Default`, inherits
     /// nothing.
     pub inherits: Vec<&'static str>,
+    /// The GitHub broker this box goes through (SKEIN-2002), as `<port> <broker dir>`, or empty
+    /// when none answers ([`gh_broker`]). The launcher reads the box's key and the CA from the
+    /// directory, outside the box, so neither is on this command line.
+    pub gh_broker: String,
+}
+
+/// [`BoxSpec::gh_broker`] for `name`: the broker answering now, with the box's key made if it had
+/// none. Empty when no broker answers or the key cannot be made, and the box then holds its tokens
+/// as it did before the broker.
+pub fn gh_broker(name: &Name) -> String {
+    let home = crate::config::skein_home();
+    match crate::ghbroker::live(&home) {
+        Some(at) if crate::ghbroker::book::box_key(&home, name).is_ok() => format!(
+            "{} {}",
+            at.port,
+            crate::ghbroker::book::dir(&home).display()
+        ),
+        _ => String::new(),
+    }
 }
 
 /// The names a box inherits: [`INHERITED_ENV`], less [`VISITING_REMOVES`] for a visiting box.
@@ -176,6 +195,7 @@ impl BoxSpec {
             cgroup_root: crate::util::cgroup_root(),
             model_scratch: scratch_under(std::env::var("HOME").ok().as_deref()),
             inherits,
+            gh_broker: gh_broker(name),
         }
     }
 
@@ -316,6 +336,14 @@ impl BoxSpec {
     /// shape of `env -i` with the list kept, without a kept value ever reaching an argv.
     pub fn render(&self, name: &Name, session: &str, agent_command: &str) -> String {
         let flag = |on: bool| sh_quote(if on { "1" } else { "0" });
+        let broker_env = match self.gh_broker.split_once(' ') {
+            Some((port, dir)) => format!(
+                "SKEIN_GH_BROKER_AT={} SKEIN_GH_BROKER_DIR={} ",
+                sh_quote(port),
+                sh_quote(dir)
+            ),
+            None => String::new(),
+        };
         let kinds_env = match &self.kinds {
             Some(kinds) => format!("SKEIN_BOX_KINDS={} ", sh_quote(kinds)),
             None => String::new(),
@@ -327,7 +355,7 @@ impl BoxSpec {
              SKEIN_BOX_PRIVILEGED={priv_q} \
              SKEIN_BOX_WALLS={walls_q} SKEIN_BOX_STORE={store_q} SKEIN_BOX_MASTER={master_q} \
              SKEIN_BOX_TELEMETRY={telemetry_q} SKEIN_BOX_NOTICE={notice_q} \
-             SKEIN_FLEET_NAME={fleetname_q} SKEIN_BOX_VERSIONS={versions_q} {kinds_env}\
+             SKEIN_FLEET_NAME={fleetname_q} SKEIN_BOX_VERSIONS={versions_q} {kinds_env}{broker_env}\
              SKEIN_BOX_VISITING={visiting_q} SKEIN_BOX_TOOLS={tools_q} {identity}\
              env \"${{skein_odd[@]}}\" {start_q} {verb} --launch {launcher} {name_q} {root_q} {pid_q} {session_q} {state_q} {limits_q} bash -lc {cmd_q}",
             launcher = sh_quote(&box_session_path()),

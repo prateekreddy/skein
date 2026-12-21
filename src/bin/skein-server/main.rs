@@ -42,6 +42,7 @@ mod door;
 mod events;
 mod fenced;
 mod fleet;
+mod ghbroker;
 mod git;
 mod health;
 mod memories;
@@ -62,6 +63,7 @@ use boxes::*;
 use door::*;
 use events::*;
 use fleet::*;
+use ghbroker::*;
 use git::*;
 use health::*;
 use memories::*;
@@ -345,6 +347,9 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
     // The machine port, when `$SKEIN_MACHINE_ADDR` asks for one (SKEIN-1740): pairing with another
     // machine, on a listener of its own that serves none of the cockpit's routes.
     start_machine_port(skein::config::skein_home());
+    // The GitHub broker, when the fleet asks for one (SKEIN-2002): boxes then hold placeholders
+    // and this process swaps their tokens in at GitHub's door.
+    start_gh_broker(skein::config::skein_home());
     // Bind is loopback-only by default; $SKEIN_ADDR overrides it — e.g. `SKEIN_ADDR=0.0.0.0:7878`
     // to listen on every interface (reachable at the box's tailnet IP/hostname), or a specific host
     // like `SKEIN_ADDR=<tailnet-ip>:7878`. The terminal's origin guard already trusts `*.ts.net` and
@@ -511,6 +516,7 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         // Every box's disk ask, decided ones included, for the Inbox's "Answered today" (SKEIN-1634).
         .route("/api/fleet/disk-asks", get(api_disk_asks))
         .route("/api/boxes/:name/settings", get(api_box_settings))
+        .route("/api/boxes/:name/egress", get(api_box_egress))
         .route("/api/boxes/:name/sync", post(api_sync_provision))
         .route("/api/boxes/:name/unpushed", get(api_unpushed))
         .route("/api/boxes/:name/bundle", post(api_bundle))

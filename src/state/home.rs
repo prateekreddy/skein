@@ -125,6 +125,11 @@ pub fn private(home: &Path) -> PathBuf {
     home.join("private")
 }
 
+/// The GitHub broker's CA, book and egress logs, under [`private`]: `private/ghbroker/`.
+pub fn ghbroker(home: &Path) -> PathBuf {
+    private(home).join("ghbroker")
+}
+
 /// This machine's own pairing and visiting records, under [`private`]: `private/machine/`.
 pub fn machine(home: &Path) -> PathBuf {
     private(home).join("machine")

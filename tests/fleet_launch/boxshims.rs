@@ -100,7 +100,7 @@ BASH_ENV="$w/bash-env" sudo apt-get install -y zlib1g 2> "$w/sudo-jq.err"; echo 
 
 /// Start box `name` with `agent` as its agent, wait for `/tmp/<done>` in it, and end the box.
 /// Returns the box's root, where what the agent wrote is read.
-fn start_and_end(name: &str, script: String, done: &str) -> PathBuf {
+pub(super) fn start_and_end(name: &str, script: String, done: &str) -> PathBuf {
     let box_name = skein::util::Name::new(name).unwrap();
     let launched = own_sandbox(FLEET)
         .exec(&script, Duration::from_secs(60))

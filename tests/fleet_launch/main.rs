@@ -108,6 +108,7 @@ mod crossprofile;
 mod dockershim;
 mod environment;
 mod fixture;
+mod ghbroker;
 mod homes;
 mod lifecycle;
 mod onboarding;

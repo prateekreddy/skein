@@ -903,6 +903,9 @@ pub fn refresh_tokens(box_name: &str) -> Vec<String> {
         return vec![crate::util::box_name_refusal(box_name)];
     };
     let name = &name;
+    // The home, for the GitHub broker's half of a box's tokens (`crate::ghbroker::book`), which
+    // reads the box's token directory and its own `private/ghbroker/` both.
+    let home = crate::config::skein_home();
     let mut problems = Vec::new();
     // What changed about what this box can reach, for the host audit log (docs/decisions/the-warden-is-a-separate-host-service.md, R6). **Changes
     // only**: this runs on a cadence and rewrites every token as it rotates, so reporting each
@@ -945,7 +948,9 @@ pub fn refresh_tokens(box_name: &str) -> Vec<String> {
     // at GitHub: a token is shared by every box its identity covers, so a push the box had already
     // handed its token to finishes, and the next `git` or `gh` in it finds no file.
     if box_repo_is_archived(box_name) {
-        return withdraw_everything(box_name, &dir);
+        let mut problems = withdraw_everything(box_name, &dir);
+        problems.extend(crate::ghbroker::book::sweep(&home, name));
+        return problems;
     }
 
     // A box still running unscoped, as it was started before the fleet-wide scope was removed
@@ -970,6 +975,7 @@ pub fn refresh_tokens(box_name: &str) -> Vec<String> {
         } else if had > 0 {
             report(box_name, &[], &["every repository".to_string()]);
         }
+        problems.extend(crate::ghbroker::book::sweep(&home, name));
         return problems;
     }
     if let Err(e) = std::fs::create_dir_all(&dir) {
@@ -1057,10 +1063,20 @@ pub fn refresh_tokens(box_name: &str) -> Vec<String> {
     // otherwise. It keeps the token out of anything that walks the tree without meaning to, and out
     // of the reach of anything on the host running as another user. The ordering that makes that
     // true is `crate::secret::write`'s, which is the only writer of a credential file in the crate.
+    //
+    // **Or a placeholder, while the fleet's GitHub broker answers** (SKEIN-2002,
+    // `crate::ghbroker`): the token goes under `private/ghbroker/`, which no box reads, and the
+    // box's file holds a placeholder the broker swaps back at GitHub's door. Asked once a refresh,
+    // so one refresh never mixes the two; without a broker the box is given its tokens as before,
+    // which is what keeps a fleet without one working.
+    let brokered = crate::ghbroker::live(&home).is_some();
     let write = |path: &std::path::Path, token: &Secret| -> Result<(), String> {
         let parent = path.parent().unwrap_or(&dir).to_path_buf();
         std::fs::create_dir_all(&parent).map_err(|e| e.to_string())?;
-        crate::secret::write_for_box(path, token)
+        match brokered {
+            true => crate::ghbroker::book::place(&home, name, path, token),
+            false => crate::secret::write_for_box(path, token),
+        }
     };
 
     for slug in &want {
@@ -1210,6 +1226,9 @@ pub fn refresh_tokens(box_name: &str) -> Vec<String> {
         }
     }
     report(box_name, &granted, &withdrawn);
+    // The broker's copies of tokens whose files are gone or hold a token again, removed so none
+    // outlives the file it stood behind.
+    problems.extend(crate::ghbroker::book::sweep(&home, name));
     problems
 }
 
@@ -2274,6 +2293,57 @@ mod tests {
             ("Client A".into(), "a@client.example".into()),
             "the identity outranked the box's own choice"
         );
+    }
+
+    /// **While a GitHub broker answers, a box is placed a placeholder and never the token**
+    /// (SKEIN-2002), and the broker resolves the placeholder to that token; with none answering,
+    /// the box is given the token as before. Fails if `refresh_tokens` writes the token whatever
+    /// `ghbroker::live` says: the box's file then holds the token, and the first assertion says so.
+    #[test]
+    fn a_box_is_placed_a_placeholder_while_the_broker_answers_and_the_token_without_one() {
+        let (_lock, home, _env) = fresh_home();
+        let _warden = crate::testutil::no_warden();
+        crate::repos::save_repos(&[crate::repos::Repo {
+            id: "worker".into(),
+            source: "https://github.com/a/one.git".into(),
+            ..Default::default()
+        }])
+        .unwrap();
+        set_write_credential("mine", "one repo", &["a/one".into()]).unwrap();
+        set_credential_token("mine", "skein-test-pat-BROKERED").unwrap();
+        let mine =
+            crate::gitgate::identity_of_credential("mine").expect("the token has an identity");
+        crate::repos::update_repos(|repos| {
+            repos[0].identity = Some(mine);
+            Ok(())
+        })
+        .unwrap();
+        let worker = crate::util::Name::new("worker").unwrap();
+        let file = token_file(&worker, "a/one");
+
+        // A broker that answers: a listening port, named in the listen file.
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let listen = crate::ghbroker::listen_path(&home);
+        std::fs::create_dir_all(listen.parent().unwrap()).unwrap();
+        std::fs::write(&listen, format!("{port} 1\n")).unwrap();
+        assert_eq!(refresh_tokens("worker"), Vec::<String>::new());
+        let held = std::fs::read_to_string(&file).unwrap();
+        assert!(
+            crate::ghbroker::book::is_placeholder(&held) && !held.contains("BROKERED"),
+            "the box was given {held:?} while a broker answered"
+        );
+        let resolved = crate::ghbroker::book::resolve(&home, &worker, &held).unwrap();
+        assert_eq!(resolved.token.expose(), "skein-test-pat-BROKERED");
+
+        // No broker: the token, and the broker's copy goes.
+        drop(listener);
+        assert_eq!(refresh_tokens("worker"), Vec::<String>::new());
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "skein-test-pat-BROKERED"
+        );
+        assert!(crate::ghbroker::book::resolve(&home, &worker, &held).is_none());
     }
 
     /// **A granted repository the host cannot mint for tells the box why, and the box's own

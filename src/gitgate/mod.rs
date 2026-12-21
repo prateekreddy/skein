@@ -39,9 +39,12 @@
 //! (decision D) after a year of one token per repository, which made him mint a new token for
 //! every repository a stored one already covered. skein asks GitHub what else each stored token can
 //! push to, when it is saved and every twenty minutes, and says so on its cards
-//! (`credentials::reach_beyond`); it warns rather than refuses. (The other way to make a broad
-//! credential safe is for it never to enter the box — a host-side git proxy — which is a different
-//! design and not this one.)
+//! (`credentials::reach_beyond`); it warns rather than refuses. The other way to make a broad
+//! credential safe is for it never to enter the box, and that is [`crate::ghbroker`]: while the
+//! fleet's broker answers, every file below holds a placeholder instead of its token, the broker
+//! swaps the token in at GitHub's door, and only for a request about the repository the file was
+//! placed for (SKEIN-2002). Everything this module decides about which files a box gets is the same
+//! either way.
 //!
 //! **Why the host pushes tokens rather than the box asking for one.** A credential helper has to
 //! answer inside a single `git` invocation, which wants a synchronous channel — and there isn't a
