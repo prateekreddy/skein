@@ -92,10 +92,12 @@ const PTY_MAX = 24;
 const HOLD_CMD = "exec sleep 300";
 const ATTACHED = "attached by the recovery fixture";
 
-// SKEIN-1821's boxes. Each is placed with no checkout, so `ensure_box_session` fails for it ("has no
-// checkout") as it does for every placed box in this fixture; what differs is how the attach that
-// follows ends. UNRESTORED's fails, printing its failure the way `tmux attach` does, until FIXED
-// (a file the suite writes, standing for the person fixing the cause) exists; it then attaches.
+// SKEIN-1821's boxes. Each is placed with no checkout, so `ensure_box_session` starts it, and the
+// start is refused, as uncovered, because this fixture registers no repo; it does so for every placed
+// box in this fixture. What differs is how the attach that follows ends: it is `$SKEIN_ATTACH_CMD`'s,
+// so it is tried although the record is unstamped (SKEIN-2006). UNRESTORED's fails, printing its
+// failure the way `tmux attach` does, until FIXED (a file the suite writes, standing for the person
+// fixing the cause) exists; it then attaches.
 // FINISHED's exits 0: an attach that had a session to enter after all, ending the ordinary way.
 const UNRESTORED = "recovery-unrestored";
 const SPENT = "recovery-unrestored-spent";
@@ -146,8 +148,9 @@ function makeFixture(root) {
  *
  * A placement record is the whole of what skein knows about a box in the fleet, so this is exactly
  * what `skein start` leaves behind and exactly what the refusal says is missing. `generation` and
- * `ns_start` are left unset on purpose: unstamped is "unprovable", which `ensure_box_session` answers
- * by leaving the session alone rather than by trying to rebuild a box this fixture does not have. */
+ * `ns_start` are left unset on purpose: unstamped is "unprovable", and with no session and no
+ * checkout `ensure_box_session` starts the box, which is refused at once because this fixture
+ * registers no repo, rather than rebuilding a box this fixture does not have. */
 function placeBox(home, name) {
   const dir = path.join(home, "places");
   fs.mkdirSync(dir, { recursive: true });
