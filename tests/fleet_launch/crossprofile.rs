@@ -84,9 +84,10 @@ fn a_boxs_own_profile_changes_nothing_a_crossing_into_it_answers() {
         "bash -lc 'printenv NODE_EXTRA_CA_CERTS || true' 2>/dev/null",
         Duration::from_secs(30),
     );
-    // The person's terminal, as `skein attach` and the cockpit's terminal spawn it, with a script
-    // that prints nothing of its own: whatever it prints is the box's profile's.
-    let argv = place.interactive_argv("printf %s at-the-prompt");
+    // The person's terminal, as `skein attach` and the cockpit's terminal spawn it. Its script
+    // uses `echo`, a builtin the profile does not redefine, so the profile's line comes first and
+    // the script's after it.
+    let argv = place.interactive_argv("echo at-the-prompt");
     let terminal = Command::new(&argv[0])
         .args(&argv[1..])
         .stdin(Stdio::null())

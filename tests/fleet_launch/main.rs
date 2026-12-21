@@ -110,6 +110,7 @@ mod environment;
 mod fixture;
 mod lifecycle;
 mod onboarding;
+mod realbox;
 mod shellenv;
 mod sigscope;
 mod start;
