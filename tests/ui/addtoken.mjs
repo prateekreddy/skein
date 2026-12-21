@@ -330,11 +330,11 @@ try {
 
   api.state.siblings = true;
   await replace(REACHES);
-  await until(async () => (await credText()).includes("GitHub also lets it push to"));
+  await until(async () => (await credText()).includes("It can also reach"));
   // **What would make this fail:** the save not asking what else the token reaches
   // (`reach_beyond`), or `reaches_more` not served by `/api/fleet/git-grants` or not drawn.
   check("a token that can push to a repo it is not ticked for is stored, and its line says so",
-    { line: (await credText()).includes("GitHub also lets it push to 1 repo not ticked here"), stored: tokenFile("acme-first") },
+    { line: (await credText()).includes("It can also reach 1 other repo; not allowed for it here."), stored: tokenFile("acme-first") },
     { line: true, stored: REACHES });
   check("asked through git's push endpoint, not the API's permissions",
     api.state.asked.some(u => u === "/acme/elsewhere.git/info/refs?service=git-receive-pack"), true);

@@ -1,8 +1,9 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import {
-  IDN_PAGE, idnAddBody, idnAddOffer, idnApp, idnAppInstall, idnAppSetupBody, idnCredential, idnIdentityBody, idnMove, idnSlugs, idnExpiry, idnGrants, idnNewId, idnPairs, idnOrgToAuthorise, idnProbe,
-  idnReadToken, idnRefusal, idnRemoval, idnRemoveArmed, idnRemoveName, idnRows, idnTickBody, idnTicks, idnUses,
+  IDN_PAGE, idnAddBody, idnAddOffer, idnApp, idnAppInstall, idnAppSetupBody, idnCredential, idnIdentityBody, idnSlugs, idnGrants, idnNewId, idnPairs, idnOrgToAuthorise, idnProbe,
+  idnReadToken, idnRefusal, idnRemoval, idnRemoveArmed, idnRemoveName, idnRows, idnTickBody, idnTicks,
+  idnTable, idnTableFilter, idnAttention, idnHealthRow, idnTickEffect, idnPickToken, idnRenameBody, idnTokenName, idnShortDate, idnHere, idnSwitchOffer,
   IDN_ASKS_AGAIN, IDN_WARN_DAYS, idnExpiryAt, idnMore, idnWithMore, idnExpiryOf, idnSsoLink, idnSsoUrl, idnOrgPending, idnTypedClassic,
 } from "../src/identities.mjs";
 
@@ -68,9 +69,9 @@ test("a credential says what state it is in, and only a token can be replaced, r
   const ok = idnCredential(work.credentials[0], GRANTS.credentials[0]);
   assert.equal(ok.title, "Token work-pat");
   assert.equal(ok.state, "Working");
-  assert.match(ok.says, /^Fine-grained\. GitHub also lets it push to 1 repo not ticked here; skein may use it for the 2 repos ticked\.$/);
+  assert.match(ok.says, /^Fine-grained\. Allowed for the 2 repos ticked\. It can also reach 1 other repo; not allowed for it here\.$/);
   assert.equal(idnCredential({ id: "t", kind: "classic", repos: ["a/b"] }, { has_token: true }).says,
-    "Classic. It reaches every repo the account can push to; skein may use it for the one repo ticked.");
+    "Classic. Allowed for the one repo ticked. It can reach every repo the account can push to; it is allowed only for the ones ticked.");
   assert.equal(idnCredential({ id: "t", kind: "fine_grained", repos: ["a/b"] }, { has_token: false }).state, "No token stored");
   const unchecked = idnCredential({ id: "t", kind: "fine_grained", repos: ["a/b"] }, { has_token: true, unchecked: "the network was down" });
   assert.equal(unchecked.state, "Not checked yet");
@@ -213,43 +214,19 @@ test("removing a token lists the boxes of the repos ticked on it alone", () => {
   assert.ok(idle.notes.some(n => n.includes("GitHub App")));
 });
 
-// Broken by: a repo with no identity drawn as the first identity's; the token named for a repo it
-// is not ticked for.
-test("each repo says which identity it uses and with what, and one with none says why", () => {
-  const u = Object.fromEntries(idnUses(REPOS, GRANTS).map(x => [x.repo, x]));
-  assert.equal(u.synapse.who, "work · work-pat");
-  assert.equal(u.infra.who, "work · infra-pat");
-  assert.equal(u.skein.who, "personal · App");
-  assert.equal(u.skein.why, "Through the App, so no token is used.");
-  assert.equal(u.notes.who, "no identity");
-  assert.equal(u.notes.why, "Not on GitHub, so it needs none.");
-  assert.match(u.oyster.why, /^2 identities reach it/);
-  const bare = idnUses([{ id: "x", slug: "o/x", identity: "work" }], GRANTS)[0];
-  assert.equal(bare.who, "work · nothing ticked");
-  assert.equal(bare.tone, "bad");
-});
-
 // Broken by: the time left read from the wrong clock; a grant with no expiry given one.
-test("access given for a while says how long is left, and a probe and the expiry reading say what was found", () => {
+test("access given for a while says how long is left, and a probe says what it found", () => {
   const now = Date.parse("2026-12-10T12:12:00Z");
   assert.deepEqual(idnGrants(GRANTS, now), [
     { box: "synapse-amber", repo: "acme/docs", left: "48 min left" },
     { box: "slate-one", repo: "acme/docs", left: "Until you end it" },
   ]);
-  assert.equal(idnProbe([{ repo: "a", ok: true, detail: "app" }, { repo: "b", ok: true, detail: "t" }]).tone, "ok");
+  const good = idnProbe([{ repo: "a", ok: true, detail: "app" }, { repo: "b", ok: true, detail: "t" }]);
+  assert.equal(good.tone, "ok");
+  assert.equal(good.text, "GitHub would let a box push to each of the 2 repos.");
   const bad = idnProbe([{ repo: "a", ok: true, detail: "app" }, { repo: "b", ok: false, detail: "no credential" }]);
-  assert.equal(bad.text, "1 repo of 2 cannot be pushed to just now:");
-  assert.deepEqual(bad.lines, ["b: no credential"]);
-  assert.equal(idnExpiry(null).text, "");
-  const soon = idnExpiry({ token_expiry: { level: "unsatisfied", detail: "work-pat expires in 3 day(s), on 2026-12-13",
-    fix: "regenerate it on github.com, then open Settings → GitHub identities → Read-only token, press Replace token" } });
-  assert.equal(soon.tone, "bad");
-  // The check's own recipe, which names where this token is replaced; never one sentence for
-  // every token, which sent the read-only token, $GH_TOKEN and a gh login to a line that is not theirs.
-  assert.equal(soon.text, "Work-pat expires in 3 day(s), on 2026-12-13. Regenerate it on github.com, then open Settings → GitHub identities → Read-only token, press Replace token.");
-  assert.equal(idnExpiry({ token_expiry: { level: "unsatisfied", detail: "gh expires in 1 day(s)" } }).text, "Gh expires in 1 day(s).");
-  assert.equal(idnExpiry({ token_expiry: { level: "satisfied", detail: "the nearest deadline is work-pat in 40 day(s), on 2027-01-19" } }).text,
-    "Expiry: the nearest deadline is work-pat in 40 day(s), on 2027-01-19.");
+  assert.equal(bad.tone, "bad");
+  assert.equal(bad.text, "1 repo of 2 failed the push check. It is under Needs attention.");
 });
 
 // SKEIN-1702. Broken by: `pairs` not read, an entry that names no pair drawn (its Withdraw would
@@ -354,14 +331,177 @@ test("the App's line says it is waiting to be installed, with its link, until a 
   assert.match(done.says, /^Installed: it reaches 2 repos of acme, me\./);
 });
 
-// Broken by: the identity a repo already has offered as somewhere to move it; a repo that is not on
-// GitHub offered Change.
-test("a repo can be moved to every identity but its own, and one not on GitHub is not offered it", () => {
-  assert.deepEqual(idnMove(REPOS[0], GRANTS).options, [{ id: "personal", name: "personal" }, { id: "lab", name: "lab" }]);
-  assert.equal(idnMove(REPOS[5], GRANTS).options.length, 3);
-  assert.match(idnMove(REPOS[0], GRANTS).says, /commits as before until it restarts/);
-  const u = Object.fromEntries(idnUses(REPOS, GRANTS).map(x => [x.repo, x.movable]));
-  assert.deepEqual(u, { synapse: true, slate: true, infra: true, skein: true, notes: false, oyster: true });
+// ---------- the repos table, Needs attention and the filter (SKEIN-1988) ----------
+
+// Broken by: the token in use taken from any identity's tokens rather than the repo's own; a repo
+// with no token offered Add where another identity has one (Switch is the fix); a token's problem
+// not making its repos' Status; the App not covering a repo with no token.
+test("each repo's row says its identity and token, a ✓ when nothing is wrong, and the one fix when something is", () => {
+  const now = Date.parse("2026-12-10T12:00:00Z");
+  const t = Object.fromEntries(idnTable(GRANTS, REPOS, BOXES, now, null).map(r => [r.repo, r]));
+  assert.equal(t.synapse.identityName, "work");
+  assert.equal(t.synapse.token, "work-pat");
+  assert.equal(t.synapse.boxes, 2);
+  assert.equal(t.synapse.status.tone, "ok");
+  // The menu: the identity's tokens that reach it, with how many repos each covers.
+  assert.deepEqual(t.slate.tokens, [{ id: "work-pat", name: "work-pat", repos: 2 }, { id: "infra-pat", name: "infra-pat", repos: 2 }]);
+  assert.deepEqual(t.synapse.tokens.map(x => x.id), ["work-pat"]);
+  // infra-pat is refused for an organisation's SAML: its repo says which identity and which token.
+  assert.equal(t.infra.status.short, "Token refused");
+  assert.equal(t.infra.status.says, "Token infra-pat of work is refused by GitHub.");
+  assert.deepEqual(t.infra.status.fix, { kind: "replace", label: "Replace token", identity: "work", cred: "infra-pat" });
+  assert.equal(t.skein.app, true);
+  assert.equal(t.skein.status.tone, "ok");
+  assert.equal(t.notes.status.short, "Not on GitHub");
+  assert.equal(t.oyster.status.short, "No identity");
+  assert.equal(t.oyster.status.says, "2 identities can reach it. Pick one.");
+  assert.equal(t.oyster.status.fix.kind, "pick");
+  // A repo whose identity has no token for it: Add, or Switch where another identity has one.
+  const extra = { identities: [...GRANTS.identities, { id: "side", name: "Side", credentials: [{ id: "side-pat", kind: "fine_grained", repos: ["o/x"] }] }], credentials: GRANTS.credentials };
+  const [bare] = idnTable(extra, [{ id: "y", slug: "o/y", identity: "lab" }], [], now, null);
+  assert.equal(bare.status.says, "lab has no token for it, so its boxes cannot push.");
+  assert.deepEqual(bare.status.fix, { kind: "add", label: "Add token", repo: "y", identity: "lab", slug: "o/y" });
+  const [moved] = idnTable(extra, [{ id: "x", slug: "o/x", identity: "lab" }], [], now, null);
+  assert.equal(moved.status.short, "No token");
+  assert.equal(moved.status.says, "lab has no token for it. Side has one.");
+  assert.deepEqual(moved.status.fix, { kind: "switch", label: "Switch to Side", repo: "x", to: "side" });
+  // A push check that failed is the repo's Status, without its pointer back to this page.
+  const probed = idnTable(GRANTS, REPOS, BOXES, now, [{ repo: "synapse", ok: false, detail: "work cannot write acme/synapse — tick one under Settings → GitHub identities" }]);
+  assert.equal(probed[0].status.short, "Push check failed");
+  assert.equal(probed[0].status.says, "work cannot write acme/synapse.");
+});
+
+// Broken by: the expiry counted in UTC days or said with "day(s)"; the warning starting before the
+// week; a token whose name is only a repo's called by that repo alone.
+test("a token expiring inside the week is its repos' Status and one row of Needs attention, with its date", () => {
+  const now = Date.parse("2026-12-10T12:00:00Z");
+  const at = now + 5 * 86400000 + 3600000;
+  const g = {
+    identities: [{ id: "pr", name: "prateekreddy", credentials: [{ id: "prateekreddy-skein", kind: "fine_grained", repos: ["prateekreddy/skein", "o/sync"] }] }],
+    credentials: [{ id: "prateekreddy-skein", label: "", has_token: true, expires: new Date(at).toISOString().slice(0, 19).replace("T", " ") + " UTC", expiry_asked: "2026-12-01T00:00:00Z" }],
+  };
+  const repos = [{ id: "skein", slug: "prateekreddy/skein", identity: "pr" }, { id: "sync", slug: "o/sync", identity: "pr" }];
+  const table = idnTable(g, repos, [{ name: "a", repo: "sync" }, { name: "b", repo: "sync" }], now, null);
+  assert.equal(table[1].tokenName, "for prateekreddy/skein");
+  assert.equal(table[1].status.short, "Expires in 5 days");
+  const day = idnShortDate(at, now);
+  assert.equal(day, `${new Date(at).getDate()} ${["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][new Date(at).getMonth()]}`);
+  assert.equal(table[1].status.says, `The token for prateekreddy/skein expires in 5 days (${day}). Boxes using it lose GitHub access then.`);
+  const attn = idnAttention(table, g, null, now);
+  assert.equal(attn.length, 1, JSON.stringify(attn));
+  assert.deepEqual(attn[0].repos, ["skein", "sync"]);
+  assert.equal(attn[0].boxes, 2);
+  assert.equal(attn[0].fix.kind, "replace");
+  // Eight days off is no warning.
+  const far = { ...g, credentials: [{ ...g.credentials[0], expires: new Date(now + 8 * 86400000).toISOString().slice(0, 19).replace("T", " ") + " UTC" }] };
+  assert.deepEqual(idnAttention(idnTable(far, repos, [], now, null), far, null, now), []);
+});
+
+// Broken by: the health line drawn for a stored token the page already reads (said twice); its
+// detail said whole, with "day(s)" and its long paragraph.
+test("the health report's expiry is a short row only for a credential this page does not hold", () => {
+  const now = Date.parse("2026-12-10T12:00:00Z");
+  const gh = { token_expiry: { level: "unsatisfied", detail: "$GH_TOKEN expires in 3 days, on 2026-12-13 13:19:49 UTC. Nothing inside the fleet can renew it, and when it goes every box loses GitHub at once", fix: "regenerate it on github.com, then on your HOST run: sbx secret set github" } };
+  const row = idnHealthRow(gh, GRANTS, now);
+  assert.equal(row.says, `$GH_TOKEN expires in 3 days (${idnShortDate(Date.UTC(2026, 11, 13, 13, 19, 49), now)}). Boxes that use it lose GitHub access then.`);
+  assert.equal(row.fix.kind, "recipe");
+  assert.equal(row.fix.text, "Regenerate it on github.com, then on your HOST run: sbx secret set github.");
+  assert.equal(idnHealthRow({ token_expiry: { level: "unsatisfied", detail: "work-pat (acme/synapse, acme/slate) expires in 1 day, on 2026-12-11 10:00:00 UTC. …" } }, GRANTS, now), null);
+  assert.equal(idnHealthRow({ token_expiry: { level: "unsatisfied", detail: "acme/slate, acme/infra expires in 1 day, on 2026-12-11 10:00:00 UTC" } }, GRANTS, now), null);
+  assert.equal(idnHealthRow({ token_expiry: { level: "satisfied", detail: "the nearest deadline is …" } }, GRANTS, now), null);
+  assert.match(idnHealthRow({ token_expiry: { level: "unsatisfied", detail: "the gh login expired 2 days ago, on 2026-12-08 10:00:00 UTC" } }, GRANTS, now).says, /^the gh login expired \(\d+ Dec\)\. Boxes that use it have no GitHub access\.$/);
+});
+
+// Broken by: the filter reading identity names alone (the token label and repo names find nothing);
+// the table not narrowed with it.
+test("the filter finds an identity by its name, a token's name, or a repo that uses it, and narrows the repos alike", () => {
+  const ids = f => idnRows(GRANTS, REPOS, f).map(r => r.id);
+  assert.deepEqual(ids("lab"), ["lab"]);
+  assert.deepEqual(ids("infra-pat"), ["work"]);
+  assert.deepEqual(ids("synapse"), ["work"]);
+  assert.deepEqual(ids("me/skein"), ["personal"]);
+  assert.deepEqual(ids("oyster"), []);
+  const table = idnTable(GRANTS, REPOS, BOXES, 0, null);
+  assert.deepEqual(idnTableFilter(table, "SLATE").map(r => r.repo), ["slate"]);
+  assert.deepEqual(idnTableFilter(table, "personal").map(r => r.repo), ["skein"]);
+  assert.deepEqual(idnTableFilter(table, "infra-pat").map(r => r.repo), ["infra"]);
+  assert.equal(idnTableFilter(table, "").length, REPOS.length);
+});
+
+// SKEIN-1986. Broken by: a tick under another identity said as taking effect; the offer naming the
+// identity the repo has rather than the one it would switch to.
+test("a tick under an identity the repo does not use offers to switch it, and one that takes effect offers nothing", () => {
+  const e = idnTickEffect("personal", "acme/slate", REPOS, GRANTS);
+  assert.deepEqual(e, { repo: "slate", to: "personal", button: "Switch slate to personal",
+    says: "slate uses work, so this tick does nothing until slate switches to personal." });
+  assert.equal(idnTickEffect("work", "ACME/slate", REPOS, GRANTS), null);
+  assert.equal(idnTickEffect("personal", "acme/not-here", REPOS, GRANTS), null);
+  assert.equal(idnTickEffect("work", "acme/oyster", REPOS, GRANTS).says, "oyster has no identity yet, so this tick does nothing until it uses work.");
+  // And the token's own list shows which repos another identity holds.
+  const t = idnTicks(work.credentials[0], GRANTS.credentials[0], null, [...REPOS, { id: "bill", slug: "acme/billing", identity: "personal" }], BOXES, "", 0, { identity: "work", grants: GRANTS });
+  assert.equal(t.rows.find(r => r.slug === "acme/billing").note, "bill uses personal");
+  assert.equal(t.rows.find(r => r.slug === "acme/synapse").note, "2 boxes");
+});
+
+// The owner's decision of 2026-12-21: a token's ticks are an allow-list. Broken by: an identity with
+// nothing ticked for a repo offered as if it could act for it; a token GitHub says reaches the repo
+// put in its menu without a tick; choosing such an identity switching at once.
+test("the menus mark an identity not allowed for a repo, and choosing it asks to allow the repo on a token first", () => {
+  const g = { ...GRANTS, credentials: [...GRANTS.credentials.slice(0, 1).map(c => ({ ...c, reaches_more: ["acme/billing", "acme/other"] })), GRANTS.credentials[1]] };
+  const repos = [{ id: "synapse", slug: "acme/synapse", identity: "work" }, { id: "other", slug: "acme/other", identity: "work" }];
+  const [syn, other] = idnTable(g, repos, [], 0, null);
+  assert.deepEqual(syn.options.map(o => o.label), ["personal", "work", "lab — not allowed for synapse"]);
+  assert.deepEqual(other.tokens, []);
+  assert.deepEqual(other.others.map(t => t.id), ["work-pat", "infra-pat"]);
+  assert.deepEqual(other.status.fix, { kind: "allow", label: "Allow on work-pat", repo: "other", identity: "work", slug: "acme/other", cred: "work-pat" });
+  assert.deepEqual(idnSwitchOffer(syn, "personal", g), { now: true });
+  const lab = idnSwitchOffer(syn, "lab", g);
+  assert.equal(lab.now, false);
+  assert.equal(lab.says, "lab has no token yet. Add one for synapse, then switch.");
+  const g2 = { ...g, identities: g.identities.map(i => i.id === "lab" ? { ...i, credentials: [{ id: "lab-pat", kind: "fine_grained", repos: ["lab/one"] }] } : i) };
+  const [syn2] = idnTable(g2, repos, [], 0, null);
+  const offer = idnSwitchOffer(syn2, "lab", g2);
+  assert.equal(offer.says, "lab has no token allowed for synapse. Allow synapse on lab's token lab-pat?");
+  assert.deepEqual(offer.tokens.map(t => t.id), ["lab-pat"]);
+});
+
+// The owner's decision of 2026-12-21: picking a token never shrinks the allow-list. Broken by: the
+// pick unticking the token in use (any body for work-pat); the choice not recorded (no `token`);
+// a token not yet allowed picked without its tick; the recorded choice not deciding the table.
+test("picking a token records it as the repo's, ticks it if it is not allowed yet, and unticks nothing", () => {
+  assert.deepEqual(idnPickToken(GRANTS, "work", "acme/slate", "infra-pat"),
+    { tick: null, token: "infra-pat", name: "token infra-pat", kept: ["token work-pat"] });
+  const add = idnPickToken(GRANTS, "work", "acme/billing", "infra-pat");
+  assert.deepEqual(add.tick, { id: "infra-pat", label: "", repos: ["acme/slate", "acme/infra", "acme/billing"] });
+  assert.deepEqual(add.kept, []);
+  assert.ok(idnPickToken(GRANTS, "work", "acme/slate", "nope").problem);
+  const chosen = REPOS.map(r => (r.id === "slate" ? { ...r, token: "infra-pat" } : r));
+  const slate = idnTable(GRANTS, chosen, BOXES, 0, null).find(r => r.repo === "slate");
+  assert.equal(slate.token, "infra-pat");
+  assert.deepEqual(slate.tokens.map(t => t.id), ["work-pat", "infra-pat"]);
+  // A choice no longer ticked is not used.
+  const stale = idnTable(GRANTS, REPOS.map(r => (r.id === "synapse" ? { ...r, token: "infra-pat" } : r)), BOXES, 0, null)[0];
+  assert.equal(stale.token, "work-pat");
+});
+
+// Broken by: a token named after the repo it was added for read as that repo's only one; a rename
+// sending a token or dropping its ticks.
+test("a token named only after a repo says it is for that repo, says how many it covers, and can be renamed", () => {
+  assert.equal(idnTokenName({ id: "prateekreddy-skein", repos: ["o/sync", "prateekreddy/skein"] }, { label: "" }).title, "Token for prateekreddy/skein");
+  assert.equal(idnTokenName({ id: "acme-first", repos: [] }, { label: "acme/first" }).name, "for acme/first");
+  assert.equal(idnTokenName({ id: "w", repos: [] }, { label: "work" }).ref, "token work");
+  assert.equal(idnCredential(work.credentials[0], GRANTS.credentials[0]).covers, "covers 2 repos");
+  assert.deepEqual(idnRenameBody(work.credentials[0], GRANTS.credentials[0], " Work "), { body: { id: "work-pat", label: "Work", repos: ["acme/synapse", "acme/slate"] } });
+  assert.equal(idnRenameBody(work.credentials[0], GRANTS.credentials[0], "work-pat").problem, "Nothing is changed.");
+  assert.equal(idnHere("No token — tick one under Settings → GitHub identities"), "No token");
+});
+
+// Broken by: the repos left with no token counted whatever identity they use, or counted where the
+// identity holds the App.
+test("removing a token counts the repos of its identity it leaves with no token", () => {
+  assert.deepEqual(idnRemoval(work.credentials[0], work, REPOS, BOXES).bare, ["synapse"]);
+  assert.deepEqual(idnRemoval(work.credentials[1], work, REPOS, BOXES).bare, ["infra"]);
+  assert.deepEqual(idnRemoval({ id: "x", repos: ["me/skein"] }, GRANTS.identities[0], REPOS, BOXES).bare, []);
 });
 
 // ---------- expiry, counted from a pinned "now" (SKEIN-1669) ----------
@@ -427,7 +567,7 @@ test("a token's line carries its expiry: said while far, a warning inside the we
   const d = { label: "work-pat", has_token: true, ...asked };
   const far = idnCredential(c, d, AT - 30 * DAY);
   assert.deepEqual([far.state, far.tone], ["Working", "ok"]);
-  assert.equal(far.says, "Fine-grained. skein may use it for the 2 repos ticked. It expires on 15 October 2026, in 30 days.");
+  assert.equal(far.says, "Fine-grained. Allowed for the 2 repos ticked. It expires on 15 October 2026, in 30 days.");
   const soon = idnCredential(c, d, AT - 3 * DAY);
   assert.deepEqual([soon.state, soon.tone], ["Expires in 3 days", "wait"]);
   assert.match(soon.says, /^Fine-grained\. It expires on 15 October 2026 at 13:19 UTC\. After that the boxes of acme\/synapse and acme\/slate cannot push/);
@@ -435,7 +575,7 @@ test("a token's line carries its expiry: said while far, a warning inside the we
   assert.deepEqual([gone.state, gone.tone], ["Expired", "bad"]);
   assert.match(gone.says, /It expired on 15 October 2026, 2 days ago/);
   // Not yet asked: the line is the one it always was.
-  assert.equal(idnCredential(c, { label: "work-pat", has_token: true }, AT).says, "Fine-grained. skein may use it for the 2 repos ticked.");
+  assert.equal(idnCredential(c, { label: "work-pat", has_token: true }, AT).says, "Fine-grained. Allowed for the 2 repos ticked.");
   assert.match(idnCredential(c, { ...d, expires: "" }, AT).says, /ticked\. GitHub gives it no expiry date\.$/);
   // What needs doing first still leads: a token not checked yet, and one with no token stored.
   assert.equal(idnCredential(c, { ...d, unchecked: "a/one: timed out" }, AT - DAY).state, "Not checked yet");

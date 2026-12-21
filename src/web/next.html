@@ -686,7 +686,7 @@
   .notice .ntext { flex:1 1 auto; min-width:0; overflow-wrap:anywhere; white-space:pre-line; }
 /* Settings → GitHub identities (SKEIN-1602, screen 6). */
   .setbody[hidden] { display:none; }
-  #identities #idsfilter { flex:0 1 170px; }
+  #identities #idsfilter { flex:0 1 240px; }
   #identities input[type=search], #identities input[type=text], #identities input[type=password] {
     height:26px; box-sizing:border-box; padding:0 8px; border-radius:6px; border:1px solid var(--border-2);
     background:var(--inset); color:var(--text); font-size:12px; min-width:0; }
@@ -702,15 +702,46 @@
   .idsaid.ok { color:var(--done); }
   .idsaid.bad { color:var(--attn); }
   #identities > .idsaid { padding:8px 16px 0; font-size:12px; }
-  .idwrap { flex:1 1 auto; display:flex; flex-wrap:wrap; align-items:flex-start; margin-top:8px; border-top:1px solid var(--line); }
-  .idmain { flex:999 1 480px; min-width:0; display:flex; flex-direction:column; }
+  /* What went well fades out, from when it was said: a redraw starts the animation part-way. */
+  .idsaid.idfade { animation:idfade 7s linear forwards; }
+  @keyframes idfade { 0%, 75% { opacity:1; } 100% { opacity:0; } }
+  .idpage { flex:1 1 auto; display:flex; flex-direction:column; margin-top:8px; }
+  .idsec { display:flex; flex-direction:column; border-top:1px solid var(--line); }
+  .idsec > .csub { padding-left:16px; padding-right:16px; }
+  .idmain { min-width:0; display:flex; flex-direction:column; }
+  /* Needs attention: who, one sentence, one button. */
+  .idatt { display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; padding:8px 16px; border-bottom:1px solid var(--line); font-size:12px; color:var(--text); }
+  .idatt.bad { box-shadow:inset 3px 0 0 var(--attn); }
+  .idatt.wait { box-shadow:inset 3px 0 0 var(--waiting); }
+  .idattwho { font-weight:600; }
+  .idattsays { flex:1 1 320px; min-width:0; }
+  .idattrecipe { flex:1 0 100%; color:var(--text-2); overflow-wrap:anywhere; }
+  /* The repos table: four columns across the page, a two-line card per repo in a narrow window. */
+  .idtrow { display:grid; grid-template-columns:minmax(140px, 1.3fr) minmax(150px, 1fr) minmax(190px, 1.3fr) minmax(170px, 1.2fr); gap:6px 14px;
+    align-items:center; padding:7px 16px; border-bottom:1px solid var(--line); font-size:12px; }
+  .idthead { padding-top:5px; padding-bottom:5px; color:var(--dim); font-size:11px; text-transform:uppercase; letter-spacing:.04em; }
+  .idtrow > .idsaid, .idtrow > .idoffer { grid-column:1 / -1; }
+  .idoffer { display:flex; flex-wrap:wrap; align-items:center; gap:6px 10px; padding:6px 10px; border:1px solid var(--border-2); border-radius:8px; background:var(--bg); color:var(--text-2); }
+  .idtrepo, .idttok, .idtstat { display:flex; align-items:center; gap:8px; min-width:0; flex-wrap:wrap; }
+  .idtslug { font-size:11px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .idtrow select { width:100%; max-width:260px; height:26px; border:1px solid var(--border-2); border-radius:6px; background:var(--bg); color:var(--text); font:inherit; min-width:0; }
+  .idttok select { flex:1 1 140px; }
+  .idapp { color:var(--text-2); white-space:nowrap; }
+  .idok { color:var(--done); font-weight:600; }
+  @media (max-width: 760px) {
+    .idthead { display:none; }
+    .idtrow { grid-template-columns:1fr 1fr; }
+    .idtstat { justify-content:flex-end; }
+    .idtid { grid-row:2; grid-column:1; }
+    .idttok { grid-row:2; grid-column:2; }
+  }
   .idrow { display:flex; flex-wrap:wrap; align-items:center; gap:10px; min-height:38px; box-sizing:border-box; padding:6px 16px;
     border:0; border-bottom:1px solid var(--line); background:transparent; color:var(--text); cursor:pointer; text-align:left; width:100%; }
   .idrow:hover, .idrow.on { background:var(--panel); }
   .idar { color:var(--dim); font-size:11px; }
-  .idname { flex:0 0 96px; font-size:13px; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .idname { flex:0 1 auto; min-width:96px; max-width:min(360px, 50%); font-size:13px; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .idwho { flex:1 1 170px; min-width:0; font-size:12px; color:var(--dim); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  .idholds { flex:0 0 150px; font-size:12px; color:var(--text-2); }
+  .idholds { flex:1 1 150px; font-size:12px; color:var(--text-2); }
   .idused { flex:0 0 120px; font-size:12px; color:var(--dim); }
   .idstate { font-size:12px; font-weight:600; color:var(--text-2); }
   .idstate.ok { color:var(--done); }
@@ -724,6 +755,7 @@
   .idcred { display:flex; flex-direction:column; gap:6px; padding:9px 16px 12px; border-top:1px solid var(--line); }
   .idcl { display:flex; flex-wrap:wrap; align-items:center; gap:12px; }
   .idct { font-weight:600; }
+  .idcovers { font-size:12px; }
   .idsays { font-size:12px; color:var(--text-2); }
   .idsso { font-size:12px; }
   .idlink { text-decoration:underline; overflow-wrap:anywhere; }
@@ -731,6 +763,7 @@
   .idopen > .idform { margin:0 16px 10px; }
   #identities > .idform { margin:8px 16px 0; }
   .iduse > .idform { margin-top:6px; }
+  .idcred > .idform { max-width:720px; }
   .idform select { width:min(260px, 100%); height:28px; border:1px solid var(--border-2); border-radius:6px; background:var(--bg); color:var(--text); font:inherit; }
   .idform label, .idfields label { display:flex; flex-direction:column; gap:4px; }
   .idform input[type=password] { width:min(420px, 100%); }
@@ -751,15 +784,11 @@
   .idpager { display:flex; align-items:center; gap:8px; font-size:12px; }
   .idmore { display:flex; flex-wrap:wrap; align-items:center; gap:8px; font-size:12px; }
   .idlnote { font-size:11px; }
-  .idside { flex:1 1 340px; max-width:400px; min-width:0; box-sizing:border-box; border-left:1px solid var(--line); display:flex; flex-direction:column; }
   .iduse { display:flex; flex-direction:column; gap:1px; padding:8px 16px; border-bottom:1px solid var(--line); font-size:11px; }
-  .idul { display:flex; flex-wrap:wrap; align-items:baseline; gap:8px; font-size:12px; }
+  .idul { display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; font-size:12px; }
   .idur { border:0; background:transparent; color:var(--text); font-weight:600; font-size:12px; padding:0; cursor:pointer; }
   .idur:hover { text-decoration:underline; }
-  .idwhoo { font-size:11px; color:var(--text-2); }
-  .idwhoo.bad { color:var(--attn); }
   .idfoot { padding:10px 16px; font-size:11px; }
-  @media (max-width: 900px) { .idside { max-width:none; border-left:0; border-top:1px solid var(--line); } }
 /* A repo's memory files (SKEIN-1648): the list on the left, the file open on the right. */
   .mmpage { flex:1 1 auto; min-height:0; display:flex; flex-wrap:wrap; overflow:auto; }
   .mmlist { flex:1 1 260px; max-width:360px; min-width:0; border-right:1px solid var(--line); overflow:auto; }
@@ -5158,7 +5187,7 @@ function repoGithubIdentityRow(rec) {
   const ask = repoIdentityAsk(rec, RP.ids || []);
   if (!ask) {
     return repoSettingRow("identity", "GitHub identity", `<span class="mono">${esc(rec.identity || "none")}</span>`,
-      `<span class="rphint dim">Chosen under Settings → GitHub identities, with Change beside this repo.</span>`);
+      `<span class="rphint dim">Chosen under Settings → GitHub identities, in the Identity column beside this repo.</span>`);
   }
   const says = `<span class="rphint bad" id="rpgidsays">${esc(ask.says)}</span>`;
   if (!RP.ids) return repoSettingRow("identity", "GitHub identity", `<span class="dim">asking which identities there are…</span>`, says);
@@ -5923,14 +5952,17 @@ arEl.addEventListener("change", e => {
 });
 // ---------- Settings → GitHub identities (screen 6, SKEIN-1602) ----------
 //
-// Every identity on one line, one open at a time, with a filter. The open one shows each of its
-// credentials: what state it is in, and for a token the repos it is ticked for, searchable and a
-// page at a time. An identity is made, renamed and given who it commits as here; a token is added
-// to the open one, replaced (its ticks stay) and removed, and Remove first lists the boxes that
-// would lose push access and goes only once the token's name is typed (SKEIN-1944); the GitHub App this machine is set up with is put under the open one.
-// Beside them: which identity each repo uses, with Change to move it to another, and the write
-// access a box was given for a while. What each line says is cockpit/src/identities.mjs; this
-// asks and draws.
+// From the top: Needs attention, one row per thing to fix with the button that fixes it; the repos,
+// one row each with the identity and the token it uses as menus and a Status that is a ✓ unless
+// something is wrong; every identity on one line, one open at a time; the write access a box was
+// given for a while; and the read-only token. The filter at the top narrows the repos and the
+// identities alike. The open identity shows each of its credentials: what state it is in, and for
+// a token the repos it is ticked for, searchable and a page at a time. An identity is made, renamed
+// and given who it commits as here; a token is added to the open one, renamed, replaced (its ticks
+// stay) and removed, and Remove first lists the boxes that would lose push access and goes only
+// once the token's name is typed (SKEIN-1944); the GitHub App this machine is set up with is put
+// under the open one. What each line says is cockpit/src/identities.mjs; this asks and draws. What
+// went well is said once, and fades.
 //
 // The routes are the existing ones: `GET /api/fleet/git-grants` for the identities, their
 // credentials and the grants; `GET /api/github/repos?identity=` for what an identity reaches on
@@ -5967,10 +5999,14 @@ const IDS = {
   grants: null, repos: [], health: null, error: "", asked: false,
   open: "", filter: "", listing: {}, listErr: {},
   q: {}, page: {},  // each token's own search and page, by credential id
-  form: null,       // { kind: "replace" | "remove" | "add" | "new" | "edit" | "app" | "move" | "read" | "readforget", cred, repos: [], repo, to }
+  form: null,       // { kind: "replace" | "remove" | "add" | "new" | "edit" | "app" | "rename" | "read" | "readforget", cred, repos: [] }
   said: {},         // by credential id, and "top" for the page: { text, tone, link }
   busy: "", probe: null, probing: false,
+  offer: null,      // a question asked on a repo's row before anything is sent: { repo, kind: "identity" | "token", ... }
+  recipe: false,    // whether the Needs attention row for a credential renewed outside skein shows how
 };
+// How long something that went well stays said before it fades away.
+const IDS_FADE_MS = 7000;
 const idsEl = document.getElementById("identities");
 let idsTicket = 0;
 let idsFormDrawn = "";
@@ -5986,6 +6022,8 @@ async function loadIds() {
     if (!grants) throw new Error("the server did not answer");
     IDS.grants = grants;
     IDS.repos = Array.isArray(repos) ? repos : [];
+    // What "Check all now" found is about the credentials as they were; read again, it is dropped.
+    IDS.probe = null;
     IDS.error = "";
   } catch (e) {
     if (ticket !== idsTicket) return;
@@ -6044,10 +6082,20 @@ const idsCred = id => { const i = idsIdentity(IDS.open); return (i && (i.credent
 
 // What was said about one thing, by its key: a credential's id, "top" and "add", and for the
 // identity's own writes a key no credential id can be (":new", ":edit", ":app", ":read", "move:<repo>").
+// Something that went well fades and is gone after `IDS_FADE_MS`; a refusal or a question stays
+// until the next thing is done. `offer` is a button drawn after the words (`idnTickEffect`).
 const idsSaid = key => {
   const s = IDS.said[key];
-  return `<div class="idsaid${s && s.tone ? ` ${s.tone}` : ""}" data-said="${esc(key)}" aria-live="polite">${esc((s && s.text) || "")}${s && s.link ? ` ${idsLink(s.link)}` : ""}</div>`;
+  const fade = s && s.at ? ` idfade" style="animation-delay:-${Math.max(0, Date.now() - s.at)}ms` : "";
+  return `<div class="idsaid${s && s.tone ? ` ${s.tone}` : ""}${fade}" data-said="${esc(key)}" aria-live="polite">${esc((s && s.text) || "")}${s && s.link ? ` ${idsLink(s.link)}` : ""}`
+    + (s && s.offer ? ` <button type="button" class="btn" data-ids="switch" data-repo="${esc(s.offer.repo)}" data-to="${esc(s.offer.to)}">${esc(s.offer.button)}</button>` : "") + `</div>`;
 };
+// Say that something went well, under `key`, and let it fade.
+function idsOk(key, text) {
+  const at = Date.now();
+  IDS.said[key] = { text, tone: "ok", at };
+  setTimeout(() => { if (IDS.said[key] && IDS.said[key].at === at) { delete IDS.said[key]; drawIds(); } }, IDS_FADE_MS);
+}
 // A link to GitHub the owner opens, in a new tab that cannot reach back into this page. `link` is
 // `idnSsoLink`'s, so its address has passed `idnSsoUrl`; a link that has not is not drawn.
 const idsLink = link => (link && idnSsoUrl(link.href)
@@ -6065,6 +6113,12 @@ function idsForm(c) {
       + `<div class="idacts"><button type="button" class="btn" data-ids="cancel"${busy ? " disabled" : ""}>Cancel</button>`
       + `<button type="button" class="btn primary" data-ids="replace-go"${busy ? " disabled" : ""}>${busy ? "Asking GitHub…" : "Store it"}</button></div></div>`;
   }
+  if (f.kind === "rename") {
+    const now = (idsDetail(c.id) || {}).label || "";
+    return `<div class="idform" data-form="rename"><label>Name it<input type="text" id="idsrename" value="${esc(now)}" placeholder="work-pat" autocomplete="off" spellcheck="false" aria-label="The token's name"></label>`
+      + `<div class="idacts"><button type="button" class="btn" data-ids="cancel"${busy ? " disabled" : ""}>Cancel</button>`
+      + `<button type="button" class="btn primary" data-ids="rename-go"${busy ? " disabled" : ""}>${busy ? "Saving…" : "Rename"}</button></div></div>`;
+  }
   if (f.kind === "remove") {
     const r = idnRemoval(idsCred(c.id) || { id: c.id, repos: [] }, idsIdentity(IDS.open), IDS.repos, NX.boxes);
     return `<div class="idform" data-form="remove"><div id="idsrmsays">${esc(r.says)}</div>`
@@ -6078,7 +6132,7 @@ function idsForm(c) {
 }
 function idsTicks(c) {
   const listing = IDS.listing[IDS.open];
-  const t = idnTicks(c, idsDetail(c.id), listing, IDS.repos, NX.boxes, IDS.q[c.id], IDS.page[c.id]);
+  const t = idnTicks(c, idsDetail(c.id), listing, IDS.repos, NX.boxes, IDS.q[c.id], IDS.page[c.id], { identity: IDS.open, grants: IDS.grants });
   const notes = [
     listing === null ? "Asking GitHub what this identity reaches…" : "",
     IDS.listErr[IDS.open] ? `GitHub could not be asked what it reaches, so only what is ticked is listed: ${idnRefusal(IDS.listErr[IDS.open])}` : "",
@@ -6159,18 +6213,32 @@ function idsReadForm() {
     + `<div class="idacts"><button type="button" class="btn" data-ids="cancel"${busy ? " disabled" : ""}>Cancel</button>`
     + `<button type="button" class="btn primary" data-ids="read-go"${busy ? " disabled" : ""}>${busy ? "Storing…" : "Store it"}</button></div></div>`;
 }
-function idsMoveForm(u) {
-  const f = IDS.form;
-  const r = IDS.repos.find(x => x.id === u.repo);
-  if (!f || f.kind !== "move" || f.repo !== u.repo || !r) return "";
-  const m = idnMove(r, IDS.grants);
-  const busy = IDS.busy === "move";
-  if (!m.options.length) return `<div class="idform" data-form="move"><span id="idsmovenone">There is no other identity to move it to. Add one first.</span><div class="idacts"><button type="button" class="btn" data-ids="cancel">Close</button></div></div>`;
-  return `<div class="idform" data-form="move"><label>Move ${esc(u.repo)} to<select id="idsmoveto" aria-label="The identity ${esc(u.repo)} moves to">`
-    + m.options.map(o => `<option value="${esc(o.id)}"${o.id === f.to ? " selected" : ""}>${esc(o.name)}</option>`).join("") + `</select></label>`
-    + `<span class="dim">${esc(m.says)}</span>`
-    + `<div class="idacts"><button type="button" class="btn" data-ids="cancel"${busy ? " disabled" : ""}>Cancel</button>`
-    + `<button type="button" class="btn primary" data-ids="move-go"${busy ? " disabled" : ""}>${busy ? "Moving…" : "Move"}</button></div></div>`;
+// The question on a repo's row (`IDS.offer`): allow it on one of an identity's tokens and switch to
+// that identity, or use another of its identity's tokens. Nothing is sent until a button is pressed.
+function idsOfferLine(r) {
+  const o = IDS.offer;
+  if (!o || o.repo !== r.repo) return "";
+  const busy = IDS.busy ? " disabled" : "";
+  const b = (attrs, label) => `<button type="button" class="btn"${attrs}${busy}>${esc(label)}</button>`;
+  let body = "";
+  if (o.kind === "identity") {
+    body = `<span>${esc(o.says)}</span>`
+      + o.tokens.map((t, n) => b(` data-ids="allow" data-repo="${esc(r.repo)}" data-ident="${esc(o.to)}" data-slug="${esc(r.slug)}" data-cred="${esc(t.id)}" data-switch="1"`, n ? `Allow on ${t.name}` : "Allow and switch")).join("")
+      + b(` data-fix="add" data-repo="${esc(r.repo)}" data-ident="${esc(o.to)}" data-slug="${esc(r.slug)}"`, "Add a token")
+      + `<button type="button" class="btn quiet" data-ids="switch" data-repo="${esc(r.repo)}" data-to="${esc(o.to)}"${busy}>Switch anyway</button>`;
+  } else {
+    body = `<span>Use another of ${esc(r.identityName)}'s tokens for ${esc(r.repo)}. ${r.tokens.length ? "The one it uses now stays allowed for it, unused." : ""}</span>`
+      + r.others.map(t => b(` data-ids="usetoken" data-repo="${esc(r.repo)}" data-ident="${esc(r.identity)}" data-slug="${esc(r.slug)}" data-cred="${esc(t.id)}"`, `Use ${t.name}`)).join("");
+  }
+  return `<div class="idoffer" data-offer="${esc(r.repo)}">${body}<button type="button" class="btn quiet" data-ids="offer-cancel">Cancel</button></div>`;
+}
+
+// The one button that fixes a problem (`idnTable`'s `status.fix`), wherever the problem is drawn.
+function idsFixButton(fix) {
+  if (!fix) return "";
+  // `data-ident`, not `data-identity`, which is an identity's own line.
+  const data = ["repo", "identity", "cred", "to", "slug"].filter(k => fix[k]).map(k => ` data-${k === "identity" ? "ident" : k}="${esc(fix[k])}"`).join("");
+  return `<button type="button" class="btn${fix.kind === "recipe" ? " quiet" : ""}" data-fix="${esc(fix.kind)}"${data}>${esc(fix.label)}</button>`;
 }
 
 function drawIds() {
@@ -6190,26 +6258,66 @@ function drawIds() {
   // at "k" with three identities hidden when a GitHub answer redrew the page in between.
   const caret = focus ? (() => { try { const a = document.activeElement; return a.selectionStart == null ? null : [a.selectionStart, a.selectionEnd, a.selectionDirection]; } catch { return null; } })() : null;
 
-  const rows = idnRows(IDS.grants, IDS.repos, IDS.filter, Date.now());
+  const now = Date.now();
+  const rows = idnRows(IDS.grants, IDS.repos, IDS.filter, now);
   const n = ((IDS.grants && IDS.grants.identities) || []).length;
-  const exp = idnExpiry(IDS.health);
+  const table = IDS.grants ? idnTable(IDS.grants, IDS.repos, NX.boxes, now, IDS.probe) : [];
+  const attn = IDS.grants ? idnAttention(table, IDS.grants, IDS.health, now) : [];
   let html = `<div class="phead"><h1>GitHub identities</h1><span class="dim" id="idssub">${IDS.grants ? `${n} identit${n === 1 ? "y" : "ies"}. ` : ""}A box acts as exactly one. Tokens are entered only here.</span>`
-    + `<span class="pgrow"></span><input type="search" id="idsfilter" value="${esc(IDS.filter)}" placeholder="Filter identities" autocomplete="off" spellcheck="false" aria-label="Filter identities">`
+    + `<span class="pgrow"></span><input type="search" id="idsfilter" value="${esc(IDS.filter)}" placeholder="Filter identities and repos" autocomplete="off" spellcheck="false" aria-label="Filter identities and repos">`
     + `<button type="button" class="btn" id="idscheck"${IDS.probing ? " disabled" : ""}>${IDS.probing ? "Asking GitHub…" : "Check all now"}</button>`
     + `<button type="button" class="btn primary" data-ids="new" id="idsnew"${IDS.grants ? "" : " disabled"}>Add an identity</button></div>`;
   if (IDS.error) html += `<div class="note iderr" id="idserr">${esc(IDS.error)}</div>`;
-  if (exp.text) html += `<div class="idbanner ${exp.tone}" id="idsexpiry">${esc(exp.text)}</div>`;
-  if (IDS.probe) html += `<div class="idbanner ${IDS.probe.tone}" id="idsprobe"><div>${esc(IDS.probe.text)}</div>${IDS.probe.lines.map(l => `<div class="mono">${esc(l)}</div>`).join("")}</div>`;
   html += idsSaid("top") + idsIdentityForm(null) + idsSaid(":new");
-  html += `<div class="idwrap"><div class="idmain" id="idslist">`;
+  html += `<div class="idpage">`;
+  // Needs attention: one row per thing to fix, its one button beside it.
+  if (attn.length) {
+    html += `<section class="idsec" id="idsattn" aria-label="Needs attention"><div class="csub"><span class="lab">Needs attention</span></div>`
+      + attn.map(a => `<div class="idatt ${a.tone}" data-attn="${esc(a.key)}">`
+        + (a.repos.length ? `<span class="idattwho">${esc(a.repos.join(", "))}${a.boxes > 1 ? ` <span class="dim">· ${a.boxes} boxes</span>` : ""}</span>` : "")
+        + `<span class="idattsays">${esc(a.says)}</span>${idsFixButton(a.fix)}`
+        + (a.fix && a.fix.kind === "recipe" && IDS.recipe ? `<span class="idattrecipe">${esc(a.fix.text)}</span>` : "") + `</div>`).join("") + `</section>`;
+  }
+  // The repos: which identity and token each uses, as menus, and a ✓ or what is wrong.
+  const shown = idnTableFilter(table, IDS.filter);
+  html += `<section class="idsec" aria-label="Repos"><div class="csub"><span class="lab">Repos</span><span class="grow"></span><span class="dim">${table.length} repo${table.length === 1 ? "" : "s"}</span></div><div id="idsuses" class="idtable">`;
+  if (shown.length) html += `<div class="idtrow idthead" aria-hidden="true"><span>Repo</span><span>Identity</span><span>Token</span><span>Status</span></div>`;
+  html += shown.map(r => {
+    const busy = IDS.busy === "move";
+    const idSel = r.slug
+      ? `<select data-pickid="${esc(r.repo)}" aria-label="The identity ${esc(r.repo)} uses"${busy ? " disabled" : ""}>`
+        + (r.identity ? "" : `<option value="" selected>Pick one…</option>`)
+        + r.options.map(o => `<option value="${esc(o.id)}"${o.id === r.identity ? " selected" : ""}>${esc(o.label)}</option>`).join("") + `</select>`
+      : `<span class="dim">Not needed</span>`;
+    const tokSel = r.slug && r.identity
+      ? (r.app ? `<span class="idapp">App${r.tokens.length ? ", then" : ""}</span>` : "")
+        + `<select data-picktok="${esc(r.repo)}" data-ident="${esc(r.identity)}" data-slug="${esc(r.slug)}" aria-label="The token ${esc(r.repo)} pushes with"${busy ? " disabled" : ""}>`
+        + (r.token ? "" : `<option value="" selected>${r.app ? "No token" : "None"}</option>`)
+        + r.tokens.map(t => `<option value="${esc(t.id)}"${t.id === r.token ? " selected" : ""}>${esc(t.name)} · ${t.repos} repo${t.repos === 1 ? "" : "s"}</option>`).join("")
+        + (r.others.length ? `<option value="__other">Allow on another of its tokens…</option>` : "")
+        + `<option value="__add">Add a token for this repo…</option></select>`
+      : `<span class="dim">—</span>`;
+    const st = r.status;
+    const status = st.tone === "ok" ? `<span class="idok" aria-label="Working">✓</span>`
+      : `<span class="idstate ${st.tone}" title="${esc(st.says)}">${esc(st.short)}</span>${idsFixButton(st.fix)}`;
+    return `<div class="idtrow" data-use="${esc(r.repo)}"><span class="idtrepo"><button type="button" class="idur" data-repo="${esc(r.repo)}">${esc(r.repo)}</button>`
+      + (r.slug && r.slug.toLowerCase() !== r.repo.toLowerCase() ? `<span class="mono dim idtslug">${esc(r.slug)}</span>` : "") + `</span>`
+      + `<span class="idtid">${idSel}</span><span class="idttok">${tokSel}</span><span class="idtstat">${status}</span>`
+      + idsOfferLine(r) + `${idsSaid(`move:${r.repo}`)}</div>`;
+  }).join("");
+  if (!table.length) html += `<div class="note">${IDS.grants ? "No repo is added yet." : ""}</div>`;
+  else if (!shown.length) html += `<div class="note">No repo matches.</div>`;
+  html += `</div></section>`;
+  // The identities.
+  html += `<section class="idsec" aria-label="Identities"><div class="csub"><span class="lab">Identities</span></div><div class="idmain" id="idslist">`;
   if (!IDS.grants) html += `<div class="note">${IDS.asked ? "" : "Reading your GitHub identities…"}</div>`;
   else if (!n) html += `<div class="note" id="idsnone">skein holds no GitHub identity yet, so no box can reach GitHub. Add an identity, then add a token to it.</div>`;
   else if (!rows.length) html += `<div class="note">No identity matches.</div>`;
   for (const r of rows) {
     const open = r.id === IDS.open;
     html += `<button type="button" class="idrow${open ? " on" : ""}" data-identity="${esc(r.id)}" aria-expanded="${open}"><span class="idar">${open ? "▾" : "▸"}</span>`
-      + `<span class="mono idname">${esc(r.name)}</span><span class="idwho">${esc(open ? `commits as ${r.who} · ${r.used}` : r.who)}</span>`
-      + (open ? "" : `<span class="idholds">${esc(r.holds)}</span><span class="idused">${esc(r.used)}</span>`)
+      + `<span class="mono idname">${esc(r.name)}</span>`
+      + (open ? `<span class="idwho">${esc(`commits as ${r.who} · ${r.used}`)}</span>` : `<span class="idholds">${esc(r.holds)}</span><span class="idused">${esc(r.used)}</span>`)
       + `<span class="idstate ${r.tone}">${esc(r.state)}</span></button>`;
     if (!open) continue;
     html += `<div class="idopen" data-open="${esc(r.id)}"><div class="idacts idhead"><span class="dim">${r.login ? `Answers on GitHub as ${esc(r.login)}.` : "skein has not been able to ask GitHub which account it is."}</span><span class="pgrow"></span>`
@@ -6218,8 +6326,8 @@ function drawIds() {
       + `<button type="button" class="btn" data-ids="add">Add a token</button></div>${idsIdentityForm(idsIdentity(r.id))}${idsSaid(":edit")}${idsAppForm(r)}${idsSaid(":app")}${idsAddForm(r)}${idsSaid("add")}`;
     if (!r.creds.length) html += `<div class="note">It holds no credential, so its repos' boxes cannot push.</div>`;
     for (const c of r.creds) {
-      html += `<div class="idcred" data-cred="${esc(c.id)}"><div class="idcl"><span class="idct">${esc(c.title)}</span><span class="idstate ${c.tone}">${esc(c.state)}</span><span class="pgrow"></span>`
-        + (c.token ? `<button type="button" class="btn" data-ids="replace" data-cred="${esc(c.id)}">Replace token</button><button type="button" class="btn danger" data-ids="remove" data-cred="${esc(c.id)}">Remove</button>` : "")
+      html += `<div class="idcred" data-cred="${esc(c.id)}"><div class="idcl"><span class="idct">${esc(c.title)}</span>${c.covers ? `<span class="dim idcovers">${esc(c.covers)}</span>` : ""}<span class="idstate ${c.tone}">${esc(c.state)}</span><span class="pgrow"></span>`
+        + (c.token ? `<button type="button" class="btn quiet" data-ids="rename" data-cred="${esc(c.id)}">Rename</button><button type="button" class="btn" data-ids="replace" data-cred="${esc(c.id)}">Replace token</button><button type="button" class="btn danger" data-ids="remove" data-cred="${esc(c.id)}">Remove</button>` : "")
         + `</div><span class="idsays">${esc(c.says)}</span>`
         + (c.id === "app" ? idsInstallLine() : "")
         + (c.link ? `<span class="idsso">${idsLink(c.link)} <span class="dim">${esc(c.link.note)}</span></span>` : "")
@@ -6228,33 +6336,29 @@ function drawIds() {
     }
     html += `</div>`;
   }
-  html += `</div><aside class="idside" aria-label="Which identity each repo uses, access given for a while, and the read-only token">`;
-  const uses = idnUses(IDS.repos, IDS.grants);
-  html += `<div class="csub"><span class="lab">Which identity each repo uses</span><span class="grow"></span><span class="dim">${uses.length} repo${uses.length === 1 ? "" : "s"}</span></div><div id="idsuses">`
-    + (uses.length ? uses.map(u => `<div class="iduse" data-use="${esc(u.repo)}"><span class="idul"><button type="button" class="idur" data-repo="${esc(u.repo)}">${esc(u.repo)}</button><span class="mono idwhoo ${u.tone}">${esc(u.who)}</span>`
-      + (u.movable ? `<span class="pgrow"></span><button type="button" class="btn quiet" data-ids="move" data-move="${esc(u.repo)}" aria-label="Change the identity ${esc(u.repo)} uses">Change</button>` : "") + `</span>`
-      + `<span class="dim">${esc(u.why)}</span>${idsMoveForm(u)}${idsSaid(`move:${u.repo}`)}</div>`).join("") : `<div class="note">No repo is added yet.</div>`) + `</div>`;
-  const given = idnGrants(IDS.grants, Date.now());
-  html += `<div class="csub"><span class="lab">Access you gave for a while</span></div><div id="idsgrants">`
+  html += `</div></section>`;
+  const given = idnGrants(IDS.grants, now);
+  html += `<section class="idsec" aria-label="Access you gave for a while"><div class="csub"><span class="lab">Access you gave for a while</span></div><div id="idsgrants">`
     + (given.length ? given.map(g => `<div class="iduse" data-grant="${esc(g.box)}"><span class="idul"><span><span class="mono">${esc(g.box)}</span> may push to <span class="mono">${esc(g.repo)}</span></span>`
-      + `<span class="pgrow"></span><button type="button" class="btn" data-ids="end" data-box="${esc(g.box)}" data-repo="${esc(g.repo)}">End now</button></span><span class="dim">${esc(g.left)}</span></div>`).join("")
+      + `<span class="dim">${esc(g.left)}</span><span class="pgrow"></span><button type="button" class="btn" data-ids="end" data-box="${esc(g.box)}" data-repo="${esc(g.repo)}">End now</button></span></div>`).join("")
       : `<div class="note">No box has write access to another repo.</div>`) + `</div>`;
   // Standing grants for a pair of repos (SKEIN-1702): withdrawn on their own, each box's access
   // above left as it is.
   const pairs = idnPairs(IDS.grants);
   if (pairs.length) {
-    html += `<div class="csub"><span class="lab">Every box of a repo</span></div><div id="idspairs">`
+    html += `<div id="idspairs">`
       + pairs.map(p => `<div class="iduse" data-pair="${esc(`${p.from} ${p.repo}`)}"><span class="idul"><span>Every box of <span class="mono">${esc(p.from)}</span> may push to <span class="mono">${esc(p.repo)}</span></span>`
-        + `<span class="pgrow"></span><button type="button" class="btn" data-ids="withdraw" data-from="${esc(p.from)}" data-repo="${esc(p.repo)}">Withdraw</button></span>`
-        + `<span class="dim">${p.granted ? `Since ${esc(localStamp(p.granted))}. ` : ""}A box that asks is let in without asking you.</span></div>`).join("") + `</div>`;
+        + `<span class="dim">${p.granted ? `Since ${esc(localStamp(p.granted))}. ` : ""}A box that asks is let in without asking you.</span>`
+        + `<span class="pgrow"></span><button type="button" class="btn" data-ids="withdraw" data-from="${esc(p.from)}" data-repo="${esc(p.repo)}">Withdraw</button></span></div>`).join("") + `</div>`;
   }
+  html += `</section>`;
   const rt = idnReadToken(IDS.grants);
-  html += `<div class="csub"><span class="lab">Read-only token</span><span class="grow"></span><span class="idstate ${rt.tone}" id="idsreadstate">${esc(rt.state)}</span></div>`
-    + `<div class="iduse" id="idsread"><span class="dim" id="idsreadline">${esc(rt.says)}</span>`
-    + (IDS.grants ? `<span class="idul"><span class="pgrow"></span>${rt.set ? `<button type="button" class="btn danger" data-ids="readforget">Forget</button>` : ""}`
-      + `<button type="button" class="btn" data-ids="read">${esc(rt.offer)}</button></span>` : "")
-    + `${idsReadForm()}${idsSaid(":read")}</div>`;
-  html += `</aside></div>`;
+  html += `<section class="idsec" aria-label="Read-only token"><div class="csub"><span class="lab">Read-only token</span><span class="grow"></span><span class="idstate ${rt.tone}" id="idsreadstate">${esc(rt.state)}</span></div>`
+    + `<div class="iduse" id="idsread"><span class="idul"><span class="dim" id="idsreadline">${esc(rt.says)}</span>`
+    + (IDS.grants ? `<span class="pgrow"></span>${rt.set ? `<button type="button" class="btn danger" data-ids="readforget">Forget</button>` : ""}`
+      + `<button type="button" class="btn" data-ids="read">${esc(rt.offer)}</button>` : "")
+    + `</span>${idsReadForm()}${idsSaid(":read")}</div></section>`;
+  html += `</div>`;
   // The key's file field is the same element across a redraw of the same form, not a copy: a
   // file chosen while a redraw lands (an answer arriving with the picker open) is otherwise chosen
   // on an element no longer on the page, whose change reaches nothing and the choice is lost.
@@ -6297,7 +6401,11 @@ async function idsTick(credId, slug, on) {
   drawIds();
   try {
     await idsSend("/api/fleet/git-credentials", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(made.body) });
-    IDS.said[credId] = { text: on ? `Ticked ${slug}. Its boxes are being given the token.` : `Unticked ${slug}. The token is being taken back from its boxes.`, tone: "ok" };
+    // A tick under an identity the repo does not use does nothing for its boxes: said, with the
+    // switch offered, and kept until it is answered (SKEIN-1986).
+    const effect = on ? idnTickEffect(IDS.open, slug, IDS.repos, IDS.grants) : null;
+    if (effect) IDS.said[credId] = { text: `Ticked ${slug}. ${effect.says}`, tone: "wait", offer: effect };
+    else idsOk(credId, on ? `Ticked ${slug}. Its boxes are being given the token.` : `Unticked ${slug}. The token is being taken back from its boxes.`);
   } catch (e) {
     IDS.said[credId] = idsRefused(e, "Not saved: ");
   }
@@ -6314,7 +6422,7 @@ async function idsReplace(credId) {
     const token = document.getElementById("idstoken").value.trim();
     await idsSend("/api/fleet/git-credentials", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: credId, token }) }, idsAsked(token));
     IDS.form = null;
-    IDS.said[credId] = { text: "Replaced. Its ticks are as they were.", tone: "ok" };
+    idsOk(credId, "Replaced. Its ticks are as they were.");
   } catch (e) {
     IDS.said[credId] = idsRefused(e);
   }
@@ -6330,12 +6438,15 @@ async function idsRemove(credId) {
   IDS.busy = credId;
   drawIds();
   try {
+    const bare = idnRemoval(idsCred(credId) || { id: credId, repos: [] }, idsIdentity(IDS.open), IDS.repos, NX.boxes).bare;
     const d = await idsSend(`/api/fleet/git-credentials/${encodeURIComponent(credId)}`, { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: typed.trim() }) });
-    const problems = (d && d.problems) || [];
+    const problems = [...new Set((d && d.problems) || [])];
     IDS.form = null;
-    IDS.said.top = problems.length
-      ? { text: `The token ${credId} is removed from this machine, but: ${problems.join(" ")}`, tone: "bad" }
-      : { text: `The token ${credId} is removed and taken back from every box.`, tone: "ok" };
+    // The repos left with no token are rows of Needs attention once the identities are read again,
+    // so the notice only counts them.
+    if (bare.length) idsOk("top", `Token removed. ${bare.length === 1 ? `${bare[0]} now has no token.` : `${bare.length} repos now have no token: ${bare.join(", ")}.`} Each is under Needs attention.`);
+    else if (problems.length) IDS.said.top = { text: `Token removed. Some boxes could not be told:\n${problems.join("\n")}`, tone: "bad" };
+    else idsOk("top", "Token removed, and taken back from every box.");
   } catch (e) {
     IDS.said[credId] = { text: `Not removed: ${e.message}`, tone: "bad" };
   }
@@ -6357,7 +6468,7 @@ async function idsAdd() {
     const token = document.getElementById("idstoken").value.trim();
     await idsSend("/api/fleet/git-credentials", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...made.body, token }) }, idsAsked(token));
     IDS.form = null;
-    IDS.said.add = { text: `Added as ${made.body.id}. Its repos' boxes are being given it.`, tone: "ok" };
+    idsOk("add", `Added as ${made.body.id}. Its repos' boxes are being given it.`);
     delete IDS.listing[IDS.open];
   } catch (e) {
     IDS.said.add = idsRefused(e);
@@ -6379,9 +6490,9 @@ async function idsSaveIdentity(kind) {
     const url = was ? `/api/fleet/identities/${encodeURIComponent(was.id)}` : "/api/fleet/identities";
     const now = await idsSend(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(made.body) });
     IDS.form = null;
-    if (was) IDS.said[key] = { text: "Saved. Its repos and tokens are as they were; a box that is running commits as before until it restarts.", tone: "ok" };
+    if (was) idsOk(key, "Saved. Its repos and tokens are as they were; a box that is running commits as before until it restarts.");
     else {
-      IDS.said.top = { text: `${(now && now.name) || made.body.name} is added. It holds nothing yet: open it and add a token.`, tone: "ok" };
+      idsOk("top", `${(now && now.name) || made.body.name} is added. It holds nothing yet: open it and add a token.`);
       if (now && now.id) { IDS.open = now.id; IDS.q = {}; IDS.page = {}; }
     }
   } catch (e) {
@@ -6398,7 +6509,7 @@ async function idsUseApp() {
   try {
     await idsSend(`/api/fleet/identities/${encodeURIComponent(id)}/app`, { method: "POST" });
     IDS.form = null;
-    IDS.said[":app"] = { text: "The GitHub App is under this identity now. Its repos' boxes are being given what it allows.", tone: "ok" };
+    idsOk(":app", "The GitHub App is under this identity now. Its repos' boxes are being given what it allows.");
     IDS.listing = {};
   } catch (e) {
     IDS.said[":app"] = { text: e.message, tone: "bad" };
@@ -6465,22 +6576,86 @@ function idsWatchInstall() {
     drawIds();
   }, IDS_INSTALL_EVERY);
 }
-async function idsMoveRepo() {
-  const f = IDS.form;
-  const repo = f.repo;
-  const to = (document.getElementById("idsmoveto") || {}).value || f.to || "";
+// Switch repo `repo` to identity `to`, from its Identity menu or a button that offers it. Said once
+// it is done, at the top, and gone in a moment; a refusal is said on the repo's row.
+async function idsMoveRepo(repo, to) {
   const key = `move:${repo}`;
-  if (!to) { IDS.said[key] = { text: "Choose the identity it moves to.", tone: "bad" }; drawIds(); return; }
+  if (!to || IDS.busy) return;
+  IDS.busy = "move";
+  IDS.offer = null;
+  delete IDS.said[key];
+  for (const k of Object.keys(IDS.said)) if (IDS.said[k] && IDS.said[k].offer && IDS.said[k].offer.repo === repo) delete IDS.said[k];
+  drawIds();
+  try {
+    await idsSend(`/api/repos/${encodeURIComponent(repo)}/settings`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ identity: to }) });
+    idsOk("top", `${repo} now uses ${idnIdentityName(IDS.grants, to)}. New boxes get it now; running boxes keep committing as before until they restart.`);
+  } catch (e) {
+    IDS.said[key] = { text: `Not switched: ${e.message}`, tone: "bad" };
+  }
+  IDS.busy = "";
+  await loadIds();
+}
+// Make repo `slug` push with token `to` of its identity: allow it there first if it is not yet
+// (a tick), then record it as the repo's token. Nothing is unticked (`idnPickToken`).
+async function idsPickToken(repo, identity, slug, to) {
+  const key = `move:${repo}`;
+  const made = idnPickToken(IDS.grants, identity, slug, to);
+  if (made.problem) { IDS.said[key] = { text: made.problem, tone: "bad" }; drawIds(); return; }
+  if (IDS.busy) return;
   IDS.busy = "move";
   delete IDS.said[key];
   drawIds();
   try {
-    await idsSend(`/api/repos/${encodeURIComponent(repo)}/settings`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ identity: to }) });
-    const i = idsIdentity(to);
-    IDS.form = null;
-    IDS.said[key] = { text: `${repo} now uses ${(i && (i.name || "").trim()) || to}. Its boxes are being given that identity's token; one that is running commits as before until it restarts.`, tone: "ok" };
+    if (made.tick) await idsSend("/api/fleet/git-credentials", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(made.tick) });
+    await idsSend(`/api/repos/${encodeURIComponent(repo)}/settings`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token: made.token }) });
+    const kept = made.kept.length ? ` ${made.kept.map(k => k[0].toUpperCase() + k.slice(1)).join(", ")} ${made.kept.length === 1 ? "stays" : "stay"} allowed for ${repo}, unused.` : "";
+    idsOk("top", `${repo} now uses ${made.name}.${kept} Its boxes are being given it.`);
   } catch (e) {
-    IDS.said[key] = { text: `Not moved: ${e.message}`, tone: "bad" };
+    IDS.said[key] = idsRefused(e, "Not saved: ");
+  }
+  IDS.busy = "";
+  await loadIds();
+}
+const idsIdentityOf = id => idsIdentity(id) || { credentials: [] };
+// Allow repo `slug` on token `cred` of identity `identity` (tick it), and then, with `andSwitch`,
+// switch the repo to that identity.
+async function idsAllow(repo, identity, slug, cred, andSwitch) {
+  const key = `move:${repo}`;
+  const c = (idsIdentityOf(identity).credentials || []).find(x => x.id === cred);
+  if (!c || IDS.busy) return;
+  const made = idnTickBody(c, idsDetail(cred), slug, true);
+  IDS.busy = "move";
+  delete IDS.said[key];
+  drawIds();
+  try {
+    await idsSend("/api/fleet/git-credentials", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(made.body) });
+    if (andSwitch) await idsSend(`/api/repos/${encodeURIComponent(repo)}/settings`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ identity }) });
+    IDS.offer = null;
+    const name = idnTokenName(c, idsDetail(cred)).ref;
+    idsOk("top", andSwitch
+      ? `${repo} now uses ${idnIdentityName(IDS.grants, identity)}, allowed on its ${name}. New boxes get it now; running boxes keep committing as before until they restart.`
+      : `${repo} is allowed on ${name}. Its boxes are being given it.`);
+  } catch (e) {
+    IDS.said[key] = idsRefused(e, "Not saved: ");
+  }
+  IDS.busy = "";
+  await loadIds();
+}
+// Rename a token, sending its ticks as they are and no token.
+async function idsRename(credId) {
+  const c = idsCred(credId);
+  if (!c) return;
+  const made = idnRenameBody(c, idsDetail(credId), (document.getElementById("idsrename") || {}).value || "");
+  if (made.problem) { IDS.said[credId] = { text: made.problem, tone: "bad" }; drawIds(); return; }
+  IDS.busy = credId;
+  delete IDS.said[credId];
+  drawIds();
+  try {
+    await idsSend("/api/fleet/git-credentials", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(made.body) });
+    IDS.form = null;
+    idsOk(credId, `Renamed ${made.body.label}.`);
+  } catch (e) {
+    IDS.said[credId] = idsRefused(e, "Not renamed: ");
   }
   IDS.busy = "";
   await loadIds();
@@ -6497,7 +6672,7 @@ async function idsStoreRead() {
   try {
     await idsSend("/api/fleet/git-read-token", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token: document.getElementById("idsreadtoken").value.trim() }) });
     IDS.form = null;
-    IDS.said[":read"] = { text: was ? "Replaced. The boxes are being given the new one." : "Stored. The boxes are being given it.", tone: "ok" };
+    idsOk(":read", was ? "Replaced. The boxes are being given the new one." : "Stored. The boxes are being given it.");
   } catch (e) {
     IDS.said[":read"] = { text: `Not stored: ${e.message}`, tone: "bad" };
   }
@@ -6511,9 +6686,8 @@ async function idsForgetRead() {
     const d = await idsSend("/api/fleet/git-read-token", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token: "" }) });
     const problems = (d && d.problems) || [];
     IDS.form = null;
-    IDS.said[":read"] = problems.length
-      ? { text: `Forgotten on this machine, but: ${problems.join(" ")}`, tone: "bad" }
-      : { text: "Forgotten, and taken back from every box.", tone: "ok" };
+    if (problems.length) IDS.said[":read"] = { text: `Forgotten on this machine, but:\n${[...new Set(problems)].join("\n")}`, tone: "bad" };
+    else idsOk(":read", "Forgotten, and taken back from every box.");
   } catch (e) {
     IDS.said[":read"] = { text: `Not forgotten: ${e.message}`, tone: "bad" };
   }
@@ -6525,9 +6699,12 @@ async function idsCheckAll() {
   IDS.probe = null;
   drawIds();
   try {
-    IDS.probe = idnProbe(await idsSend("/api/fleet/git-probe", { method: "POST" }));
+    IDS.probe = await idsSend("/api/fleet/git-probe", { method: "POST" });
+    const said = idnProbe(IDS.probe);
+    if (said.tone === "ok") idsOk("top", said.text);
+    else IDS.said.top = { text: said.text, tone: said.tone };
   } catch (e) {
-    IDS.probe = { tone: "bad", text: `The check did not run: ${e.message}`, lines: [] };
+    IDS.said.top = { text: `The check did not run: ${e.message}`, tone: "bad" };
   }
   IDS.probing = false;
   drawIds();
@@ -6535,7 +6712,7 @@ async function idsCheckAll() {
 async function idsWithdrawPair(from, repo) {
   try {
     await idsSend("/api/fleet/git-pairs/withdraw", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ from, repo }) });
-    IDS.said.top = { text: `A box of ${from} that asks to push to ${repo} is put to you again. Boxes already let in keep their access until you end it.`, tone: "ok" };
+    idsOk("top", `A box of ${from} that asks to push to ${repo} is put to you again. Boxes already let in keep their access until you end it.`);
   } catch (e) {
     IDS.said.top = { text: `Every box of ${from} may still push to ${repo}: ${e.message}`, tone: "bad" };
   }
@@ -6545,17 +6722,42 @@ async function idsWithdrawPair(from, repo) {
 async function idsEndGrant(box, repo) {
   try {
     await idsSend(`/api/fleet/git-grants/${encodeURIComponent(box)}/${encodeURIComponent(repo)}`, { method: "DELETE" });
-    IDS.said.top = { text: `${box} can no longer push to ${repo}.`, tone: "ok" };
+    idsOk("top", `${box} can no longer push to ${repo}.`);
   } catch (e) {
     IDS.said.top = { text: `${box} still has its access to ${repo}: ${e.message}`, tone: "bad" };
   }
   await loadIds();
 }
 
+// What a fix button does (`idsFixButton`): the form or the menu that fixes it, opened where it is,
+// or the switch made at once. `d` is the button's dataset, or the same names from a menu.
+function idsFix(f) {
+  const d = { ...f, identity: f.ident || f.identity };
+  const into = sel => { const el = idsEl.querySelector(sel); if (el) { el.scrollIntoView({ block: "center" }); el.focus(); } return el; };
+  if (d.fix === "switch") { idsMoveRepo(d.repo, d.to); return; }
+  if (d.fix === "allow") { idsAllow(d.repo, d.identity, d.slug, d.cred, false); return; }
+  if (d.fix === "recipe") { IDS.recipe = !IDS.recipe; drawIds(); return; }
+  if (d.fix === "pick") {
+    if (IDS.filter && !idnTableFilter(idnTable(IDS.grants, IDS.repos, NX.boxes, Date.now(), IDS.probe), IDS.filter).some(r => r.repo === d.repo)) { IDS.filter = ""; drawIds(); }
+    const sel = into(`select[data-pickid="${CSS.escape(d.repo)}"]`);
+    try { sel && sel.showPicker && sel.showPicker(); } catch { /* the menu is focused; a key opens it */ }
+    return;
+  }
+  if (d.fix !== "add" && d.fix !== "replace") return;
+  // The identity that holds it is opened, its form with it, and the filter cleared if it hid it.
+  if (IDS.open !== d.identity) { IDS.open = d.identity; IDS.q = {}; IDS.page = {}; for (const k of ["add", ":edit", ":app"]) delete IDS.said[k]; }
+  if (IDS.filter && !idnRows(IDS.grants, IDS.repos, IDS.filter, Date.now()).some(r => r.id === d.identity)) IDS.filter = "";
+  IDS.form = d.fix === "add" ? { kind: "add", cred: "", repos: d.slug ? [d.slug] : [] } : { kind: "replace", cred: d.cred, repos: [] };
+  delete IDS.said[d.fix === "add" ? "add" : d.cred];
+  drawIds();
+  loadIdsListing(d.identity);
+  into(d.fix === "add" ? "#idslabel" : "#idstoken");
+}
+
 if (idsEl) {
   idsEl.addEventListener("click", e => {
     if (e.target.closest("#idscheck")) { idsCheckAll(); return; }
-    const row = e.target.closest("[data-identity]");
+    const row = e.target.closest(".idrow[data-identity]");
     if (row) {
       IDS.open = IDS.open === row.dataset.identity ? "" : row.dataset.identity;
       IDS.q = {}; IDS.page = {}; IDS.form = null;
@@ -6566,6 +6768,8 @@ if (idsEl) {
     }
     const repo = e.target.closest("[data-repo].idur");
     if (repo) { openRepo(repo.dataset.repo); return; }
+    const fix = e.target.closest("[data-fix]");
+    if (fix) { idsFix(fix.dataset); return; }
     const act = e.target.closest("[data-ids]");
     if (!act) return;
     const what = act.dataset.ids;
@@ -6586,12 +6790,16 @@ if (idsEl) {
       delete IDS.said[`:${what}`];
       drawIds();
       document.getElementById(what === "app" ? "idsappid" : "idsname")?.focus();
-    } else if (what === "move") {
-      IDS.form = { kind: "move", cred: "", repos: [], repo: act.dataset.move, to: "" };
-      delete IDS.said[`move:${act.dataset.move}`];
+    } else if (what === "rename") {
+      IDS.form = { kind: "rename", cred, repos: [] };
+      delete IDS.said[cred];
       drawIds();
-      document.getElementById("idsmoveto")?.focus();
-    } else if (what === "read" || what === "readforget") {
+      document.getElementById("idsrename")?.select();
+    } else if (what === "switch") idsMoveRepo(act.dataset.repo, act.dataset.to);
+    else if (what === "offer-cancel") { IDS.offer = null; drawIds(); }
+    else if (what === "allow") idsAllow(act.dataset.repo, act.dataset.ident, act.dataset.slug, act.dataset.cred, !!act.dataset.switch);
+    else if (what === "usetoken") { IDS.offer = null; idsPickToken(act.dataset.repo, act.dataset.ident, act.dataset.slug, act.dataset.cred); }
+    else if (what === "read" || what === "readforget") {
       IDS.form = { kind: what, cred: "", repos: [] };
       delete IDS.said[":read"];
       drawIds();
@@ -6600,7 +6808,7 @@ if (idsEl) {
     else if (what === "readforget-go") idsForgetRead();
     else if (what === "new-go" || what === "edit-go") idsSaveIdentity(what.slice(0, -3));
     else if (what === "app-go") { if (idnApp(IDS.open, IDS.grants).setup) idsSetUpApp(); else idsUseApp(); }
-    else if (what === "move-go") idsMoveRepo();
+    else if (what === "rename-go") idsRename(cred);
     else if (what === "replace-go") idsReplace(cred);
     else if (what === "remove-go") idsRemove(cred);
     else if (what === "add-go") idsAdd();
@@ -6622,7 +6830,19 @@ if (idsEl) {
   });
   idsEl.addEventListener("change", e => {
     const t = e.target;
-    if (t.id === "idsmoveto" && IDS.form) { IDS.form.to = t.value; return; }
+    if (t.dataset.pickid) {
+      const row = idnTable(IDS.grants, IDS.repos, NX.boxes, Date.now(), IDS.probe).find(r => r.repo === t.dataset.pickid);
+      const offer = t.value && row ? idnSwitchOffer(row, t.value, IDS.grants) : null;
+      if (offer && offer.now) { IDS.offer = null; idsMoveRepo(t.dataset.pickid, t.value); }
+      else if (offer) { IDS.offer = { repo: t.dataset.pickid, kind: "identity", ...offer }; drawIds(); }
+      return;
+    }
+    if (t.dataset.picktok) {
+      if (t.value === "__other") { IDS.offer = { repo: t.dataset.picktok, kind: "token" }; drawIds(); }
+      else if (t.value === "__add") idsFix({ fix: "add", repo: t.dataset.picktok, identity: t.dataset.ident, slug: t.dataset.slug });
+      else if (t.value) idsPickToken(t.dataset.picktok, t.dataset.ident, t.dataset.slug, t.value);
+      return;
+    }
     // The key's file is read into the key's field, which shows it as dots, and the choice cleared:
     // the field is what is sent, and the only place the key is held.
     if (t.dataset.appfile !== undefined && t.files && t.files[0]) {
@@ -6647,6 +6867,7 @@ if (idsEl) {
     if (["idsname", "idscname", "idscemail"].includes(e.target.id)) { e.preventDefault(); idsSaveIdentity(IDS.form.kind); return; }
     if (["idsappid", "idsappkey"].includes(e.target.id)) { e.preventDefault(); idsSetUpApp(); return; }
     if (e.target.id === "idsreadtoken") { e.preventDefault(); idsStoreRead(); return; }
+    if (e.target.id === "idsrename") { e.preventDefault(); idsRename(IDS.form.cred); return; }
     if (e.target.id === "idsrmtyped") { e.preventDefault(); idsRemove(IDS.form.cred); return; }
     if (e.target.id !== "idstoken" && e.target.id !== "idsmore") return;
     e.preventDefault();

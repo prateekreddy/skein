@@ -399,7 +399,7 @@ const CHOSEN_AT: &str = crate::gitgate::CHOOSE_STEP;
 /// place to answer them said once, in the fix.
 ///
 /// A question is either `gitgate::identity_questions`' own, which names no place, or the note kept
-/// at add, which ends "Choose one with Change beside it, under Settings → GitHub identities".
+/// at add, which ends "Choose one in the Identity column beside it, under Settings → GitHub identities".
 /// Joined bare, two of them ran into one another with no full stop between, and the fix said the
 /// note's last sentence again after each.
 pub(super) fn identity_row(asked: &[String]) -> HealthCheck {
@@ -410,7 +410,9 @@ pub(super) fn identity_row(asked: &[String]) -> HealthCheck {
     };
     HealthCheck::unsatisfied(
         questions.join(" "),
-        format!("under Settings → GitHub identities, choose one with Change beside {whose}"),
+        format!(
+            "under Settings → GitHub identities, choose one in the Identity column beside {whose}"
+        ),
         format!(
             "the boxes of {whose} get no GitHub access at all: they cannot push, fetch or open a \
              pull request until an identity is chosen"
@@ -895,7 +897,7 @@ mod tests {
     /// `choose_identity_with` keeps at add, in its words.
     ///
     /// What would make it fail: the questions joined bare again (no full stop between them, nor at
-    /// the end), or the note's own "Choose one with Change beside it, under Settings → GitHub
+    /// the end), or the note's own "Choose one in the Identity column beside it, under Settings → GitHub
     /// identities" kept beside the fix that says it.
     #[test]
     fn two_identity_questions_are_two_sentences_and_the_place_is_said_once() {
@@ -904,7 +906,7 @@ mod tests {
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", home.as_ref() as &std::path::Path);
         let note = "Personal and Work can each reach o/other, so skein did not choose which of \
-                    them acts for it. Choose one with Change beside it, under Settings → GitHub \
+                    them acts for it. Choose one in the Identity column beside it, under Settings → GitHub \
                     identities";
         crate::repos::save_repos(&[
             crate::repos::Repo {
@@ -933,20 +935,20 @@ mod tests {
         );
         let said = format!("{} {}", row.detail, row.fix);
         assert_eq!(
-            said.matches("Change beside").count(),
+            said.matches("Identity column beside").count(),
             1,
             "the place to choose is said more than once: {said}"
         );
-        assert!(row
-            .fix
-            .starts_with("under Settings → GitHub identities, choose one with Change beside each"));
+        assert!(row.fix.starts_with(
+            "under Settings → GitHub identities, choose one in the Identity column beside each"
+        ));
 
         // A question that is only the instruction is kept rather than emptied.
         assert_eq!(
             question_sentence(
-                "Choose one with Change beside it, under Settings → GitHub identities"
+                "Choose one in the Identity column beside it, under Settings → GitHub identities"
             ),
-            "Choose one with Change beside it, under Settings → GitHub identities."
+            "Choose one in the Identity column beside it, under Settings → GitHub identities."
         );
     }
 

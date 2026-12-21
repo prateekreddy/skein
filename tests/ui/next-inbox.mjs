@@ -476,8 +476,8 @@ const READ = {
 };
 const IDENTITY = {
   source: "setup", need: "you", repo: "", name: "gitgate", state: "unsatisfied", url: "/#health",
-  headline: "alice and acme-bot can each reach acme/web, so skein did not choose which of them acts for it. Choose one with Change beside it, under Settings → GitHub identities",
-  fix: "under Settings → GitHub identities, choose one with Change beside the repository",
+  headline: "alice and acme-bot can each reach acme/web, so skein did not choose which of them acts for it. Choose one in the Identity column beside it, under Settings → GitHub identities",
+  fix: "under Settings → GitHub identities, choose one in the Identity column beside the repository",
 };
 let fakeQueue = [{ source: "box", need: "you", repo: "alpha", name: BOX, headline: "Bash: git push", state: "needs-input", blocked: "permission", url: "" }, PUSH, READ, IDENTITY];
 const answers = [];

@@ -77,6 +77,14 @@ pub struct Repo {
     /// another repo only within this identity (`gitgate::token_blocker`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity: Option<String>,
+    /// **Which of its identity's tokens this repo pushes with**, by credential id, when the owner
+    /// chose one (SKEIN-1988). A token's ticks are the repos it is allowed for, and several of an
+    /// identity's tokens may be allowed for one repo; this picks among them without unticking the
+    /// others, so choosing never shrinks what the owner allowed. `None`, or a token no longer
+    /// ticked for the repo, is the first one ticked (`gitgate::tokens_ticked_for`). Cleared when the
+    /// repo moves to another identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
     /// The identities, by id, that could all reach this repo when it was added with none, so skein
     /// did not choose between them and the owner is asked (`gitgate::identity_questions`). Empty
     /// once it has an identity, and for a repo that was not asked about.

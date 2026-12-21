@@ -14,7 +14,7 @@ function repoGithubIdentityRow(rec) {
   const ask = repoIdentityAsk(rec, RP.ids || []);
   if (!ask) {
     return repoSettingRow("identity", "GitHub identity", `<span class="mono">${esc(rec.identity || "none")}</span>`,
-      `<span class="rphint dim">Chosen under Settings → GitHub identities, with Change beside this repo.</span>`);
+      `<span class="rphint dim">Chosen under Settings → GitHub identities, in the Identity column beside this repo.</span>`);
   }
   const says = `<span class="rphint bad" id="rpgidsays">${esc(ask.says)}</span>`;
   if (!RP.ids) return repoSettingRow("identity", "GitHub identity", `<span class="dim">asking which identities there are…</span>`, says);

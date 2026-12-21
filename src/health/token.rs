@@ -95,9 +95,9 @@ pub(crate) fn token_expiry_line(
     if let Some((days, when, credential)) = nearest {
         if days <= RENEW_WINDOW_DAYS {
             let clock = match days {
-                d if d < 0 => format!("expired {} day(s) ago, on {when}", -d),
-                0 => format!("expires TODAY, on {when}"),
-                d => format!("expires in {d} day(s), on {when}"),
+                d if d < 0 => format!("expired {} ago, on {when}", days_said(-d)),
+                0 => format!("expires today, on {when}"),
+                d => format!("expires in {}, on {when}", days_said(d)),
             };
             // A token stored for named repositories strands the boxes of those and no others
             // (SKEIN-1669); anything else is what every repository without its own falls back to.
@@ -143,13 +143,22 @@ pub(crate) fn token_expiry_line(
     }
     match nearest {
         Some((days, when, credential)) => HealthCheck::satisfied(format!(
-            "the nearest deadline is {} in {days} day(s), on {when}",
-            credential.label
+            "the nearest deadline is {} in {}, on {when}",
+            credential.label,
+            days_said(days)
         )),
-        Option::None => HealthCheck::satisfied(format!(
-            "{} credential(s), none of which GitHub gives an expiry date",
-            lives.len()
-        )),
+        Option::None => HealthCheck::satisfied(match lives.len() {
+            1 => "1 credential, which GitHub gives no expiry date".to_string(),
+            n => format!("{n} credentials, none of which GitHub gives an expiry date"),
+        }),
+    }
+}
+
+/// A count of days as a sentence says it: "1 day", "3 days".
+fn days_said(n: i64) -> String {
+    match n {
+        1 => "1 day".to_string(),
+        n => format!("{n} days"),
     }
 }
 
@@ -366,7 +375,7 @@ mod tests {
             "an expired credential is a fault: {gone:?}"
         );
         assert!(
-            gone.detail.contains("expired 3 day(s) ago"),
+            gone.detail.contains("expired 3 days ago"),
             "a credential already past its date must say so, not count down to it: {}",
             gone.detail
         );
@@ -393,7 +402,7 @@ mod tests {
         let two = token_expiry_line(&[stored(&["acme/api", "acme/web"])], "thing-fleet");
         assert!(two.is_fault(), "{two:?}");
         assert!(
-            two.detail.contains("work-pat expires in 3 day(s)")
+            two.detail.contains("work-pat expires in 3 days,")
                 && two
                     .detail
                     .contains("the boxes of acme/api and acme/web can no longer reach GitHub")

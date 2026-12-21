@@ -217,9 +217,12 @@ pub fn credential_lives(now: chrono::DateTime<chrono::Utc>) -> Vec<CredentialLif
         // Every repository on it: a token shared from the add dialog is one row that names them all
         // (SKEIN-1231).
         let repo = found.repos.join(", ");
-        let label = match found.label.trim().is_empty() {
+        // A label that is only the repository's own name (the one a token added from a repo card
+        // was given) is said once, not as "acme/api (acme/api)".
+        let named = found.label.trim();
+        let label = match named.is_empty() || named.eq_ignore_ascii_case(&repo) {
             true => repo,
-            false => format!("{} ({repo})", found.label.trim()),
+            false => format!("{named} ({repo})"),
         };
         out.push(CredentialLife {
             source: GhToken::WritePat,
@@ -401,7 +404,8 @@ mod tests {
     ///
     /// What fails it: dropping the fall-back loop from [`credential_lives`] (no `gh` reading, and
     /// `b/two` and `b/three` missing from the refused repositories); listing it per repository (two
-    /// `gh` readings for the two repositories that fall back to it).
+    /// `gh` readings for the two repositories that fall back to it); a stored token whose label is
+    /// its repository's name said twice over, "a/one (a/one)".
     #[test]
     fn a_refused_gh_login_a_repository_falls_back_to_is_named_once_while_a_token_is_stored() {
         let _g = crate::testutil::env_lock();
@@ -444,6 +448,10 @@ mod tests {
         assert!(gh[0].life.refused(), "{lives:?}");
         let slugs: Vec<String> = ["a/one", "b/two", "b/three"].map(String::from).to_vec();
         assert_eq!(refused_repos(&lives, &slugs), slugs);
+        // The stored token's label is its repository's own name, so it is said once: the page's
+        // expiry row once read "a/one (a/one)".
+        let pat = lives.iter().find(|c| c.source == GhToken::WritePat);
+        assert_eq!(pat.map(|c| c.label.as_str()), Some("a/one"), "{lives:?}");
         crate::gitgate::forget_gh_login();
     }
 

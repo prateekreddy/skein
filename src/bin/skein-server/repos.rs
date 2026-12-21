@@ -18,9 +18,13 @@ pub(super) struct RepoSettingsReq {
     /// owner's choice, `[]` included
     #[serde(default, deserialize_with = "present")]
     kinds: Option<Option<Vec<String>>>,
-    /// The GitHub identity that acts for it: "Change" on the identities page (SKEIN-1668).
+    /// The GitHub identity that acts for it: its Identity menu on the identities page (SKEIN-1668).
     #[serde(default)]
     identity: Option<String>,
+    /// Which of its identity's tokens allowed for it it pushes with, by id; empty = the first one
+    /// ticked (`gitgate::set_repo_token`, SKEIN-1988). Set after `identity`, so one request can do both.
+    #[serde(default)]
+    token: Option<String>,
     /// For a repo that lives only on this machine: whether its identity is for reading only
     /// (SKEIN-1605). With `identity`, its page's "GitHub identity": an id in full, an id for
     /// reading only, or `""` for none (`gitgate::set_local_identity`). Refused for any other repo.
@@ -89,6 +93,12 @@ pub(super) async fn api_set_repo_settings(
             .into_response();
     } else if let Some(identity) = &req.identity {
         if let Err(error) = skein::gitgate::set_repo_identity(&id, identity) {
+            return (StatusCode::BAD_REQUEST, error).into_response();
+        }
+        refresh_every_box_behind();
+    }
+    if let Some(token) = &req.token {
+        if let Err(error) = skein::gitgate::set_repo_token(&id, token) {
             return (StatusCode::BAD_REQUEST, error).into_response();
         }
         refresh_every_box_behind();
