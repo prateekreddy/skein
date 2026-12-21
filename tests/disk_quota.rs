@@ -220,6 +220,11 @@ fn a_boxs_use_is_read_from_its_project_and_matches_du() {
     std::fs::set_permissions(&locked, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     const MIB: u64 = 1024 * 1024;
     assert_eq!(
+        usage.get("lost+found"),
+        None,
+        "the volume's own lost+found was charged as a box: {usage:?}"
+    );
+    assert_eq!(
         usage.get("web-main").copied(),
         Some(quota.div_ceil(MIB)),
         "the fleet's figure for an adopted box is not its quota: {usage:?}"

@@ -154,6 +154,11 @@ fn local_disk_usage(root: &str) -> std::collections::HashMap<String, u64> {
         if name.starts_with('.') {
             continue;
         }
+        // Nor a name no box can have: a volume of its own for `/boxes` holds ext4's `lost+found`
+        // at its root, which `tests/disk_quota.rs` found charged as a box of 1 MiB (SKEIN-1521).
+        if !crate::util::valid_name(&name) {
+            continue;
+        }
         const MIB: u64 = 1024 * 1024;
         // The box's project quota when its filesystem keeps one, the walk otherwise (SKEIN-1521).
         let bytes = super::quota::box_bytes(&path).unwrap_or_else(|| tree_bytes(&path, on_disk));
