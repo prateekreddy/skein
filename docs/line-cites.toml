@@ -2338,15 +2338,15 @@ line = "return Err(format!("
 window = "if arg.len() > LONGEST_VALUE || !readable(arg) {\u000breturn Err(format!(\u000b\"an argument of the {} for {name} cannot be shown as what it is, so it cannot be \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["warden/src/sightings.rs:133"]
+["warden/src/sightings.rs:157"]
 line = ".map_err(|e| format!(\"the sandbox list was not JSON ({e}): {}\", clip(raw)))?;"
 cited_by = ["docs/recovery-survey.md"]
 
-["warden/src/sightings.rs:147"]
+["warden/src/sightings.rs:171"]
 line = "_ => return Err(format!(\"the sandbox list was {}\", clip(raw))),"
 cited_by = ["docs/recovery-survey.md"]
 
-["warden/src/sightings.rs:211"]
+["warden/src/sightings.rs:235"]
 line = "return Err(format!(\"it did not answer within {}s\", timeout.as_secs()));"
 cited_by = ["docs/recovery-survey.md"]
 

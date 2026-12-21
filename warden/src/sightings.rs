@@ -3,10 +3,11 @@
 //! **One of the two things the warden is for**, with the audit sink (docs/decisions/the-warden-is-a-separate-host-service.md §8.3, SKEIN-1515): it only
 //! reports.
 //!
-//! **Which sandbox CLI it asks** is read off the host's `PATH`: `sbx ls --json` where `sbx` is
-//! installed, and `incus list --format json` where only `incus` is, which is the tier for a Linux
-//! host with no hypervisor (the fleet is an Incus system container there). Both print a JSON array
-//! of objects with a `name`, so one parse reads either.
+//! **Which sandbox CLIs it asks** is read off the host's `PATH`: `sbx ls --json` where `sbx` is
+//! installed, and `incus list --format json` where `incus` is, which is the tier for a Linux host
+//! with no hypervisor (the fleet is an Incus system container there). A host can have both (sbx
+//! installed but no KVM for it to run on, as on the Oracle test VM), and then both are asked and the
+//! names put together. Both print a JSON array of objects with a `name`, so one parse reads either.
 //!
 //! **Why the warden has to be the one to answer.** `sbx ls` is host-only. In-fleet skein cannot run
 //! the check that gates its own first run, so `fleet_exists` becomes a `Source: http` call to here.
@@ -26,8 +27,8 @@ use std::time::Duration;
 /// What the machine has, as the warden can see it.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct Sighting {
-    /// Sandbox names, as `sbx ls` or `incus list` gives them. Not interpreted — which of these is a skein fleet is
-    /// skein's question, and answering it here would put a second opinion in the system.
+    /// Sandbox names, as `sbx ls` and `incus list` give them. Not interpreted — which of these is a
+    /// skein fleet is skein's question, and answering it here would put a second opinion in the system.
     pub sandboxes: Vec<String>,
 }
 
@@ -50,12 +51,11 @@ pub const INCUS: Lister = Lister {
     args: &["list", "--format", "json"],
 };
 
-/// Which of the two a host whose `PATH` is `path` has, and where.
+/// Which of the two a host whose `PATH` is `path` has, each with where it was found.
 ///
-/// `sbx` first wherever it is installed, so a host that has both (sbx installed, but no KVM for it
-/// to run on, is one) is asked the way it always was. Neither found is `sbx` with no path: running
-/// that fails with "could not run it", and the step under the failure names the `sbx` command.
-pub fn lister_on(path: Option<&std::ffi::OsStr>) -> (Lister, Option<std::path::PathBuf>) {
+/// Neither found is `sbx` alone, with no path: running that fails with "could not run it", and the
+/// step under the failure names the `sbx` command, which is the backend to install.
+pub fn listers_on(path: Option<&std::ffi::OsStr>) -> Vec<(Lister, Option<std::path::PathBuf>)> {
     let find = |program: &str| {
         path.into_iter()
             .flat_map(std::env::split_paths)
@@ -67,37 +67,54 @@ pub fn lister_on(path: Option<&std::ffi::OsStr>) -> (Lister, Option<std::path::P
                     .unwrap_or(false)
             })
     };
-    for lister in [SBX, INCUS] {
-        if let Some(found) = find(lister.program) {
-            return (lister, Some(found));
-        }
+    let found: Vec<_> = [SBX, INCUS]
+        .into_iter()
+        .filter_map(|lister| find(lister.program).map(|at| (lister, Some(at))))
+        .collect();
+    if found.is_empty() {
+        vec![(SBX, None)]
+    } else {
+        found
     }
-    (SBX, None)
 }
 
-fn this_hosts_lister() -> (Lister, Option<std::path::PathBuf>) {
-    lister_on(std::env::var_os("PATH").as_deref())
+fn this_hosts_listers() -> Vec<(Lister, Option<std::path::PathBuf>)> {
+    listers_on(std::env::var_os("PATH").as_deref())
 }
 
-/// Ask the host's sandbox CLI what exists.
+/// Ask the host's sandbox CLIs what exists.
 ///
 /// The command is overridable for tests through `$SKEIN_WARDEN_LS_CMD`, in the same shape skein's
 /// own `$SKEIN_LS_CMD` uses. A seam rather than a mock: the thing under test is that the warden
 /// parses what `sbx` actually prints, and a hand-written stub would test the stub.
 pub fn look() -> Result<Sighting, String> {
-    let asked = std::env::var("SKEIN_WARDEN_LS_CMD")
+    if let Some(script) = std::env::var("SKEIN_WARDEN_LS_CMD")
         .ok()
-        .filter(|s| !s.is_empty());
-    let mut command = match &asked {
-        Some(script) => {
-            let mut sh = Command::new("sh");
-            sh.arg("-c").arg(script);
-            sh
+        .filter(|s| !s.is_empty())
+    {
+        let mut sh = Command::new("sh");
+        sh.arg("-c").arg(script);
+        return parse(&bounded(&mut sh, Duration::from_secs(10))?);
+    }
+    look_with(&this_hosts_listers())
+}
+
+/// Every lister asked, and the names put together. **One that fails fails the look**: a list
+/// missing one backend's sandboxes would be "these are all of them" said about part of them.
+fn look_with(listers: &[(Lister, Option<std::path::PathBuf>)]) -> Result<Sighting, String> {
+    let mut sandboxes = Vec::new();
+    for found in listers {
+        let said = bounded(&mut listing_command(found), Duration::from_secs(10))
+            .and_then(|out| parse(&out));
+        match said {
+            Ok(seen) => sandboxes.extend(seen.sandboxes),
+            Err(why) if listers.len() == 1 => return Err(why),
+            Err(why) => return Err(format!("{}: {why}", command_of(&found.0))),
         }
-        None => listing_command(&this_hosts_lister()),
-    };
-    let out = bounded(&mut command, Duration::from_secs(10))?;
-    parse(&out)
+    }
+    sandboxes.sort();
+    sandboxes.dedup();
+    Ok(Sighting { sandboxes })
 }
 
 fn listing_command((lister, found): &(Lister, Option<std::path::PathBuf>)) -> Command {
@@ -109,16 +126,23 @@ fn listing_command((lister, found): &(Lister, Option<std::path::PathBuf>)) -> Co
     command
 }
 
+fn command_of(lister: &Lister) -> String {
+    format!("`{} {}`", lister.program, lister.args.join(" "))
+}
+
 /// The step under every failure to list the host's sandboxes, wherever one is reported (SKEIN-752):
-/// the reasons above are the sandbox CLI's, and the same question can be put to it directly. Nothing
-/// here remembers a failure, so the next look is a fresh ask.
+/// the reasons above are the sandbox CLIs', and the same question can be put to them directly.
+/// Nothing here remembers a failure, so the next look is a fresh ask.
 pub fn ask_by_hand() -> String {
-    let (lister, _) = this_hosts_lister();
+    let asked: Vec<String> = this_hosts_listers()
+        .iter()
+        .map(|(lister, _)| command_of(lister))
+        .collect();
     format!(
-        "`{} {}` on this host asks the same question by hand, and the warden asks again each time \
-         it is asked",
-        lister.program,
-        lister.args.join(" ")
+        "{} on this host {} the same question by hand, and the warden asks again each time it is \
+         asked",
+        asked.join(" and "),
+        if asked.len() == 1 { "asks" } else { "ask" }
     )
 }
 
@@ -402,39 +426,58 @@ mod tests {
         assert_eq!(seen.sandboxes, vec!["skein-fleet"]);
     }
 
-    /// A host with `incus` and no `sbx` is listed by `incus`, and a host with both by `sbx`.
+    /// A host with `incus` and no `sbx` is listed by `incus`, and a host with both by both.
     ///
     /// Run for real, not read: each `PATH` holds stand-ins that print what the real CLI prints in
-    /// that shape, and the names that come back say which one was run. Fails if the lister ignored
-    /// `incus` (the first case would run a missing `sbx` and error), or if `incus` were preferred
-    /// over an installed `sbx` (the second case would list `incus-fleet`).
+    /// that shape, and the names that come back say which ones were run. Fails if `incus` is not
+    /// asked (the first case would run a missing `sbx` and error, the second would lose
+    /// `incus-fleet`), if `sbx` is no longer asked beside it (the second would lose `skein-fleet`),
+    /// or if one failing CLI were passed over as if it had listed nothing.
     #[test]
-    fn the_host_is_asked_with_the_sandbox_cli_it_has() {
+    fn the_host_is_asked_with_every_sandbox_cli_it_has() {
         let dir = crate::Scratch::new("skein-warden-lister");
-        let stand_in = |bin: &std::path::Path, name: &str, prints: &str| {
+        let stand_in = |bin: &std::path::Path, name: &str, body: &str| {
             use std::os::unix::fs::PermissionsExt as _;
             std::fs::create_dir_all(bin).unwrap();
             let at = bin.join(name);
-            std::fs::write(&at, format!("#!/bin/sh\nprintf '%s' '{prints}'\n")).unwrap();
+            std::fs::write(&at, format!("#!/bin/sh\n{body}\n")).unwrap();
             std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).unwrap();
         };
         let incus_only = dir.join("incus-only");
         stand_in(
             &incus_only,
             "incus",
-            r#"[{"name":"incus-fleet","status":"Running"}]"#,
+            r#"printf '%s' '[{"name":"incus-fleet","status":"Running"}]'"#,
         );
         let both = dir.join("both");
-        stand_in(&both, "incus", r#"[{"name":"incus-fleet"}]"#);
-        stand_in(&both, "sbx", r#"{"sandboxes":[{"name":"skein-fleet"}]}"#);
+        stand_in(&both, "incus", r#"printf '%s' '[{"name":"incus-fleet"}]'"#);
+        stand_in(
+            &both,
+            "sbx",
+            r#"printf '%s' '{"sandboxes":[{"name":"skein-fleet"}]}'"#,
+        );
+        let one_broken = dir.join("one-broken");
+        stand_in(
+            &one_broken,
+            "incus",
+            r#"printf '%s' '[{"name":"incus-fleet"}]'"#,
+        );
+        stand_in(&one_broken, "sbx", "echo 'not logged in' >&2; exit 1");
 
-        let run = |path: &std::path::Path| {
-            let found = lister_on(Some(path.as_os_str()));
-            let out = bounded(&mut listing_command(&found), Duration::from_secs(10)).unwrap();
-            (found.0, parse(&out).unwrap().sandboxes)
-        };
-        assert_eq!(run(&incus_only), (INCUS, vec!["incus-fleet".to_string()]));
-        assert_eq!(run(&both), (SBX, vec!["skein-fleet".to_string()]));
-        assert_eq!(lister_on(Some(dir.join("empty").as_os_str())), (SBX, None));
+        let look_on = |path: &std::path::Path| look_with(&listers_on(Some(path.as_os_str())));
+        assert_eq!(look_on(&incus_only).unwrap().sandboxes, vec!["incus-fleet"]);
+        assert_eq!(
+            look_on(&both).unwrap().sandboxes,
+            vec!["incus-fleet", "skein-fleet"]
+        );
+        let why = look_on(&one_broken).unwrap_err();
+        assert!(
+            why.contains("`sbx ls --json`") && why.contains("not logged in"),
+            "{why}"
+        );
+        assert_eq!(
+            listers_on(Some(dir.join("empty").as_os_str())),
+            vec![(SBX, None)]
+        );
     }
 }
