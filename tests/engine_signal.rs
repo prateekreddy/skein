@@ -1020,7 +1020,11 @@ fn a_failed_resume_is_on_the_row_while_the_new_conversation_runs() {
                 "code": if event == "exited" { serde_json::json!(0) } else { serde_json::Value::Null },
                 "pid": 4242,
                 "resume_failed": resume_failed,
-                "ts": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                // A start two minutes ago, before the edge its session wrote a minute ago; an exit
+                // now, after it.
+                "ts": (chrono::Utc::now()
+                    - chrono::Duration::seconds(if event == "started" { 120 } else { 0 }))
+                .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
             })
             .to_string(),
         )
@@ -1206,9 +1210,10 @@ fn an_agent_its_shell_says_exited_is_ended_whatever_the_screen_says() {
         "working from edge",
     );
 
-    // A `started` record decides nothing: a running process says its own state.
+    // A `started` record decides nothing once its session has written: a running process says its
+    // own state. The agent started two minutes ago and its edge is a minute old.
     // Fails if `launch_decides` takes any record for an exit.
-    write_launch("claude", "started", None, 0);
+    write_launch("claude", "started", None, 120);
     let r = row();
     hold(
         "a record that says the agent is running",
@@ -1605,4 +1610,138 @@ fn a_turn_over_with_agents_still_at_work_reads_as_working_with_the_count() {
     assert_ne!(headline.as_deref(), Some("3 agents working"));
     let (state, kind, _) = with_agents("question", 3.into());
     assert_eq!((state.as_str(), kind.as_str()), ("needs-input", "question"));
+}
+
+/// **A running box whose agent started and has said nothing since says it is starting, and then
+/// what it waits on** (SKEIN-2005). The trust and sign-in screens come before any hook (docs/inventory.md §9.1), so
+/// such a row used to read `live`, which the cockpit draws as a box at work with nothing to say.
+///
+/// The fixture is a box placed at this process, so running, whose launch record says its agent
+/// started five minutes ago, and which has no hook heartbeat, no hook edge and no engine file. One
+/// case each:
+///
+/// * nothing more known: fails if `turn_state` does not ask `before_first_hook` (the row reads
+///   `live`), or the row's words are not `board::not_started_line`'s last;
+/// * the boot record says the tree is not trusted: fails without the trust half of
+///   `not_started_line` (the row says it has not started, or asks for sign-in);
+/// * the box's home holds no Claude login: fails without the sign-in half (the row says it has not
+///   started);
+/// * the agent exited to a shell: fails without `launch_decides` in `turn_state` (no word at all,
+///   so `live`) or the exit's words in `launch_line`.
+///
+/// Inside its first minute the same agent is `agent-starting`, with when it started on the row:
+/// fails if the grace is gone (it reads `not-started` at once) or `agent_started` is not the launch
+/// record's time. And two controls, each of which reads `not-started` if the check is too eager:
+/// after a hook ran, and after the hook edge was written.
+#[test]
+fn an_agent_that_has_not_started_says_what_it_waits_on() {
+    let _env = common::env_lock();
+    let root = Scratch::boxes("skein-not-started");
+    let mut pins = env_pins();
+    fleet_with_the_box(&root, &mut pins);
+    const HELD: &str = "thing-held";
+    place_a_running_box(HELD);
+    skein::fleet::forget_fleet_liveness();
+    let said = || {
+        let r = row_of(HELD);
+        format!(
+            "{} from {} ({})",
+            r.state,
+            r.status_from,
+            r.headline.as_deref().unwrap_or("")
+        )
+    };
+    let boot = |trust: &str| {
+        let at = chrono::Utc::now() - chrono::Duration::seconds(310);
+        fs::write(
+            own_report(HELD, skein::reports::BOOT),
+            serde_json::json!({ "ts": at.to_rfc3339(), "agent_trust": trust }).to_string(),
+        )
+        .unwrap();
+    };
+    let home = root.join("boxes").join(HELD).join("home");
+    let mut wrong: Vec<String> = Vec::new();
+    let mut hold = |what: &str, got: String, want: &str| {
+        if got != want {
+            wrong.push(format!("{what}: `{got}`, not `{want}`"));
+        }
+    };
+
+    // Nothing more known: no boot record, and no home skein can read a login from.
+    write_launch_of(HELD, "claude", "started", None, 300);
+    hold(
+        "an agent with nothing known of why",
+        said(),
+        "not-started from launcher (Its agent has not started: nothing has come from it since its \
+         session began. Open its terminal to see what it is showing.)",
+    );
+
+    // The kit found the tree not trusted in ~/.claude.json.
+    boot("asks");
+    hold(
+        "an untrusted tree",
+        said(),
+        "not-started from launcher (Its agent is waiting for you to trust this folder: open its \
+         terminal and answer Yes to \"Do you trust the files in this folder?\".)",
+    );
+
+    // The tree is trusted, and the box's home holds no Claude login.
+    boot("accepted");
+    fs::create_dir_all(&home).unwrap();
+    hold(
+        "a home with no login",
+        said(),
+        "not-started from launcher (Its agent is waiting for you to sign in: open its terminal and \
+         sign in to Claude there.)",
+    );
+
+    // The agent exited 2, so its session is a shell.
+    write_launch_of(HELD, "claude", "exited", Some(2), 0);
+    hold(
+        "an agent that exited to a shell",
+        said(),
+        "ended from launcher (claude exited with status 2. Its session is a shell now: read the \
+         error there, then stop and start the box.)",
+    );
+
+    // Inside its first minute the agent is starting, and the row says when it started.
+    write_launch_of(HELD, "claude", "started", None, 10);
+    hold(
+        "an agent started 10 s ago",
+        said(),
+        "agent-starting from launcher (Its agent is starting.)",
+    );
+    let started = chrono::DateTime::parse_from_rfc3339(&row_of(HELD).agent_started)
+        .map(|t| chrono::Utc::now().timestamp() - t.timestamp());
+    hold(
+        "how long ago the row says that agent started",
+        format!("{:?}", started.map(|s| (8..=40).contains(&s))),
+        "Ok(true)",
+    );
+
+    // The controls: once anything came from the session, the row is the session's.
+    // A hook ran after the agent started: its session began, whatever the edge says.
+    write_launch_of(HELD, "claude", "started", None, 300);
+    fs::write(
+        own_report(HELD, skein::reports::HOOK_LOG),
+        "{\"script\":\"box-status\",\"event\":\"started\",\"ok\":true}\n",
+    )
+    .unwrap();
+    hold("a hook ran since the start", said(), "live from edge ()");
+    fs::remove_file(own_report(HELD, skein::reports::HOOK_LOG)).unwrap();
+    // The hook edge was written after the agent started: the edge's.
+    let at = chrono::Utc::now() - chrono::Duration::seconds(200);
+    fs::write(
+        own_report(HELD, skein::reports::TURN),
+        serde_json::json!({ "status": "waiting", "ts": at.to_rfc3339(), "box": HELD }).to_string(),
+    )
+    .unwrap();
+    let r = row_of(HELD);
+    hold(
+        "an edge written since the start",
+        format!("{} from {}", r.state, r.status_from),
+        "waiting from edge",
+    );
+
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

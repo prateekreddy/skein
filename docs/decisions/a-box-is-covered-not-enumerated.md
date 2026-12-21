@@ -72,14 +72,14 @@ says in as many words that the tree its user works in "is not in the sandbox at 
 stronger than the read-only bind it replaced.
 
 The cover was the second half, and it is built. The launcher is *given* the mount set, tmpfses every
-path in it (`src/fleet/walls.rs:505`) and binds back only the one store this box is entitled to
-(`src/fleet/walls.rs:516`) — the inversion §9.5.2 asks for, not an enumeration. So:
+path in it (`src/fleet/walls.rs:539`) and binds back only the one store this box is entitled to
+(`src/fleet/walls.rs:550`) — the inversion §9.5.2 asks for, not an enumeration. So:
 
 - **across repos, the file boundary holds for a covered box.** Another repo's store, launch specs
   and status are under a tmpfs. It does not hold for an **uncovered** one: a box skein matched to
   no repository has no mount manifest, and that is deliberately read as "no cover" rather than
   "cover with nothing bound back", which would take the box's store away
-  (`src/fleet/walls.rs:490`). A fleet that has not had its boxes restarted onto a current
+  (`src/fleet/walls.rs:524`). A fleet that has not had its boxes restarted onto a current
   launcher is still in the old state.
 - **the box → host code-execution path has lost both of its named instances, and its shape
   survives.** The two host-side git calls this section cited ran against a repo's *working checkout*
@@ -381,9 +381,8 @@ leaving them to be discovered.
    deliberate in-fleet escape hatch.
 
    **Done, and the terms are three rather than two.** The switch and the launcher's per-start banner
-   both name them: it sees every box's files, it acts at fleet scope, and **it holds the fleet agent
-   token** — every ordinary box gets an empty file bound over that path and a privileged one does
-   not. Beside them, the line a person cannot discover by using the box: **the mount cover is off
+   both name them: it sees every box's files, it acts at fleet scope, and **it sees nothing under
+   `private/`**, like every box (SKEIN-2002; until then it held the fleet agent token). Beside them, the line a person cannot discover by using the box: **the mount cover is off
    for it**, which is not only its own business — the guards on the git-token directory (R8) and the
    resize archive both hold *because an ordinary box cannot plant a link where the host writes*, and
    this is the switch that turns that off.

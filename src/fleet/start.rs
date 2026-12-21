@@ -332,8 +332,7 @@ pub fn provision_script(name: &Name, store: &str) -> String {
 /// once; the apt pass fires only for a missing `jq` or `tmux`; the store entries are linked only
 /// where nothing is there yet; the settings merge adds a default only where
 /// neither file sets one and rewrites the file only when the result differs; the exclude lines are
-/// added only when absent. What a re-run does do is convert a `.claude` that is still the store's
-/// own link — once, and exactly as SKEIN-1053 says a box is converted "at its next start".
+/// added only when absent.
 ///
 /// Through the placement, so it lands in the box's private HOME rather than the sandbox's. What it
 /// says on the way goes to `tell`, which is stderr for `skein start` and the cockpit's terminal for
@@ -1709,6 +1708,12 @@ pub(super) fn say_on_stderr(said: &str) {
 /// (stamping the anchor, recording the placement, provisioning): the notices are told as they are
 /// read, so an `Err` does not swallow them.
 pub fn ensure_box_session_telling(name: &Name, tell: &mut dyn FnMut(&str)) -> Result<(), String> {
+    // One relaunch of a box at a time in this process, from the read of its record to the end
+    // (SKEIN-2008). The cockpit opens a box's Agent and Shell terminals as two sockets, and each
+    // runs this; side by side, the second read the record before the first had re-recorded the box
+    // it had just launched, and ended that box as an orphan. A second caller now waits, and then
+    // finds the box up and addressed by the record the first wrote.
+    let _one = one_relaunch_at_a_time(name);
     let Some(record) = shared_record(name) else {
         return Ok(()); // not skein's to start — see `absent_box_reason`
     };
@@ -1731,6 +1736,13 @@ pub fn ensure_box_session_telling(name: &Name, tell: &mut dyn FnMut(&str)) -> Re
             p.1 // raced with someone else's restart, or the sweep was stale
         };
     if alive {
+        // **Asked of the record as it is now, not as it was read above** (SKEIN-2008). Another
+        // caller can relaunch this box between that read and this one: two terminals opened
+        // together, or a terminal and `skein attach`. Its launch makes the session answer before
+        // it records the new anchor, so the record read above names the old, dead anchor of a box
+        // that is now up, and judging by it called that box an orphan and ended it seconds after
+        // it started. The record as it now stands names the anchor it was started with.
+        let record = shared_record(name).unwrap_or_else(|| record.clone());
         match session_reach(&fleet, name, &record)? {
             Reach::Current => return Ok(()),
             // Cannot prove whose the session is, and a working box placed before stamps existed
@@ -1750,6 +1762,7 @@ pub fn ensure_box_session_telling(name: &Name, tell: &mut dyn FnMut(&str)) -> Re
                 performing(crate::operation::BoxLifecycle::Stop, || {
                     fleet.exec(&stop_script(name, &record), Duration::from_secs(30))
                 })?;
+                say_stopped(name, crate::reports::StopReason::Orphan);
                 progress = None; // the stop just changed both of its answers
             }
         }
@@ -1871,6 +1884,25 @@ pub fn ensure_box_session_telling(name: &Name, tell: &mut dyn FnMut(&str)) -> Re
         )),
     }
     Ok(())
+}
+
+/// Held for the whole of one [`ensure_box_session_telling`] of `name`: a lock per box, so that
+/// relaunches of different boxes do not wait on each other.
+fn one_relaunch_at_a_time(name: &Name) -> std::sync::MutexGuard<'static, ()> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static LOCKS: OnceLock<Mutex<HashMap<String, &'static Mutex<()>>>> = OnceLock::new();
+    let lock: &'static Mutex<()> = {
+        let mut locks = LOCKS
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        // One small lock per box name this process has relaunched, kept for its life.
+        locks
+            .entry(name.as_str().to_string())
+            .or_insert_with(|| Box::leak(Box::new(Mutex::new(()))))
+    };
+    lock.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// **A placed box with no checkout and no session is a stopped box, and opening it starts it**

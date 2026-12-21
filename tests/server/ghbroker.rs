@@ -45,7 +45,7 @@ fn listening(home: &Path) -> Option<(u16, u32)> {
 /// next, so the port every box was started with stays the broker's and a connection made while no
 /// server is up waits in its queue rather than being refused.
 ///
-/// The real doorway and the real skein-server, with `SKEIN_GH_BROKER=1`. One CONNECT through the
+/// The real doorway and the real skein-server, which always starts the broker. One CONNECT through the
 /// broker as a box, to a plain listener here; then the server is killed (SIGKILL, not asked: a
 /// crash), and at once a second CONNECT on the same port, which must come through, served by a
 /// server with another pid on the same port.
@@ -73,7 +73,6 @@ fn a_box_request_through_the_broker_succeeds_after_the_server_is_killed() {
     .env("SKEIN_HOME", home.path())
     .env("SKEIN_FLEET_ROOT", &root)
     .env("SKEIN_SERVER_PORT", fleet_port.to_string())
-    .env("SKEIN_GH_BROKER", "1")
     .env_remove("LISTEN_FDS")
     .env_remove("LISTEN_PID")
     .env_remove(skein::doorway::GH_BROKER_FD)

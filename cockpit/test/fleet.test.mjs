@@ -441,6 +441,23 @@ test("a starting, failed or quiet box is said as what it is, sorted by what it m
   assert.deepEqual([by("gone").label, by("busy").tone, by("busy").hint], ["stopped", "work", ""]);
 });
 
+// SKEIN-2005 on the Fleet page: a box whose agent has not started is said as that, with what it
+// waits on as its "Doing now", sorted with what needs you, and measured, since it is up. Fails if
+// the groups do not know the state (it sorts last as "stopped" with its figures blanked), or the
+// row's words are not the headline the server wrote.
+test("a box whose agent has not started says what it waits on, needs you, and is measured", () => {
+  const login = "Its agent is waiting for you to sign in: open its terminal and sign in to Claude there.";
+  const rows = fleetRows([
+    ...boxes,
+    { name: "held", repo: "web", state: "not-started", headline: login },
+  ], [...loads, { name: "held", cores: 0.2, mem_anon: GIB, mem_cache: 0, pids: 3, disk_mb: 0, disk_limit_mb: null }],
+  res, { groupOf, labelOf, engineState: boxEngineState, now: 0 });
+  const held = rows.find(r => r.name === "held");
+  assert.deepEqual([held.label, held.tone, held.doing, held.group], ["not started", "wait", login, "attn"]);
+  assert.equal(held.cpu && held.cpu.text, "0.2");
+  assert.ok(rows.findIndex(r => r.name === "held") < rows.findIndex(r => r.name === "busy"), "it sorts with what needs you");
+});
+
 // SKEIN-1613. What would make each fail: the stall not outranking a pause that is over, the
 // unanswered read said as nothing, several pauses said as only the newest, or a quiet sandbox
 // given a notice.
@@ -471,4 +488,17 @@ test("a pause that is over is said once in the past tense, and many are counted"
   assert.equal(fleetSandbox({ answered: true, sandbox: { stalled_secs: null, recent: [] } }), null);
   assert.equal(fleetSandbox({}), null, "a server that predates the pulse shows nothing");
   assert.equal(fleetSandbox(null), null);
+});
+
+// A stopped box's row says who stopped it, from the board's `stopped` (SKEIN-2008), ahead of the
+// task it was on before it stopped; a running box with a stale `stopped` is not said to be stopped.
+// What would make it fail: `doing` not reading `stopped`, reading it below `task`, or reading it
+// for a box that is running.
+test("a stopped box's row says who stopped it, ahead of its old task", () => {
+  const rows = fleetRows([
+    { name: "gone", state: "stale", task: "Fixing the parser", stopped: "Stopped from the cockpit" },
+    { name: "back", state: "working", task: "Fixing the parser", stopped: "Stopped from the cockpit" },
+  ], [{ name: "back", cores: 1 }], null, { groupOf, labelOf, engineState: boxEngineState });
+  assert.equal(rows.find(r => r.name === "gone").doing, "Stopped from the cockpit");
+  assert.equal(rows.find(r => r.name === "back").doing, "Fixing the parser");
 });

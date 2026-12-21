@@ -696,11 +696,11 @@ mod tests {
 
 // ---------- the GitHub broker (SKEIN-2002) ----------
 
-/// **The GitHub broker the fleet started, when it does not answer**, for the `github reach` line.
+/// **The GitHub broker the server started, when it does not answer**, for the `github reach` line.
 ///
-/// `None` when the fleet started no broker, or the one it started answers. Once one has started,
-/// every box holds placeholders and goes to GitHub through it (`ghbroker::configured`), so a broker
-/// that does not answer is every box's git and `gh` failing at once, and this is where that is said.
+/// `None` when no broker was started, or the one started answers. A box whose switch is on holds
+/// placeholders and goes to GitHub through it (`ghbroker::on_for`), so a broker that does not
+/// answer is every such box's git and `gh` failing at once, and this is where that is said.
 /// Asked of the broker's port the way a box asks it, so a doorway holding the port with no server
 /// behind it reads as not answering ([`crate::ghbroker::answers`]).
 pub(crate) fn gh_broker_line(home: &Path) -> Option<HealthCheck> {
@@ -712,8 +712,8 @@ pub(crate) fn gh_broker_line(home: &Path) -> Option<HealthCheck> {
         format!("the GitHub broker is not answering on port {}", at.port),
         "skein-server starts it, so its log (server.log in skein's home) says why it stopped or did \
          not start; restarting the fleet's server starts it again on the same port",
-        "every box's git and gh calls to GitHub fail, because a box holds only placeholders and the \
-         broker is what swaps in its token",
+        "git and gh calls to GitHub fail in every box set to go through the broker, because such a \
+         box holds only placeholders and the broker is what swaps in its token",
     ))
 }
 

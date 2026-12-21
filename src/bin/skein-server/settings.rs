@@ -119,6 +119,8 @@ pub(super) async fn api_box_settings(Path(name): Path<String>) -> Response {
         // Whether somebody has allowed this box to start uncovered anyway (SKEIN-863): the switch
         // under the Mount cover row, and what `fleet::refuse_if_uncovered` reads.
         "uncovered_allowed": skein::fleet::uncovered_is_allowed(&name),
+        // "GitHub through the broker" (SKEIN-2002): the box's own switch, from its next start.
+        "gh_broker": skein::ghbroker::on_for(&skein::config::skein_home(), name.as_str()),
         // **Through `declared_read`, not out of the box's own directory** (docs/decisions/a-box-is-covered-not-enumerated.md, R8). This was read
         // straight from `box_state`, which a box writes — so a box could not change what was
         // *enforced* but could change what this panel told you its setting was, and the next thing

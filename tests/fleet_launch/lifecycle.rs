@@ -762,7 +762,11 @@ fn a_box_lives_and_dies_inside_the_fleet_sandbox() {
     // ---- teardown through skein's own lifecycle, not a hand-rolled kill ----
     // stop_box used to run `sbx stop <box>`, which for a shared box either misses or stops an
     // unrelated sandbox carrying the same name. It must reach this box's server instead.
-    stop_box(&skein::util::Name::new(BOX).unwrap()).expect("stop the box");
+    stop_box(
+        &skein::util::Name::new(BOX).unwrap(),
+        skein::reports::StopReason::Cockpit,
+    )
+    .expect("stop the box");
     for _ in 0..40 {
         if !Path::new(&format!("/proc/{anchor}")).exists() {
             break;

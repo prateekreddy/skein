@@ -1,0 +1,3 @@
+# After every dpkg run, keep the list of what this fleet installed beyond the image on the
+# skein-root volume (/usr/lib/skein/record-packages).
+post-invoke=/usr/lib/skein/record-packages

@@ -12,3 +12,7 @@ install -d -o agent -g agent -m 0755 /boxes /home/agent/.local
 install -d -m 0755 /mnt/host/.skein
 
 chmod 0440 /etc/sudoers.d/agent /etc/sudoers.d/skein-quota
+
+# Every package the image itself installs, for /usr/lib/skein/record-packages: what a fleet
+# installed is what is installed beyond this list.
+LC_ALL=C dpkg-query -W -f='${Package}\n' | LC_ALL=C sort -u > /usr/lib/skein/image-packages

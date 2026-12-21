@@ -651,8 +651,12 @@ fn start_box_leaves_a_box_that_is_actually_usable() {
     let profile =
         Path::new(&box_root(&skein::util::Name::new(name).unwrap())).join("home/.bash_profile");
     fs::write(&profile, "printf 'SKEIN_LAUNCHER forged-by-the-box\\n'\n").unwrap();
-    skein::sandbox::restart_box(&skein::util::Name::new(name).unwrap(), None)
-        .expect("restart the whole box");
+    skein::sandbox::restart_box(
+        &skein::util::Name::new(name).unwrap(),
+        None,
+        skein::reports::StopReason::Restart,
+    )
+    .expect("restart the whole box");
     anchor_gone(before.ns_pid);
     let after = shared_record(name).expect("the restarted box is placed");
     assert_ne!(
@@ -684,7 +688,11 @@ fn start_box_leaves_a_box_that_is_actually_usable() {
     // chance for the refresh running behind an earlier one to land, which would hide exactly the
     // staleness under test. One act, one read.
     let anchor = shared_record(name).expect("the box is placed").ns_pid;
-    stop_box(&skein::util::Name::new(name).unwrap()).expect("stop the box");
+    stop_box(
+        &skein::util::Name::new(name).unwrap(),
+        skein::reports::StopReason::Cockpit,
+    )
+    .expect("stop the box");
     // Through `anchor_gone` rather than a loop of its own: this site had the rule and the site
     // sixty lines above did not, which is the whole of why that one raced. Two spellings of one
     // wait is two places for it to stop agreeing.
