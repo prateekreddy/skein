@@ -35,6 +35,9 @@ fn git_in(dir: &Path, args: &[&str]) -> String {
         .args(args)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        // `git status` otherwise refreshes the index when it can, which rewrites the old fleet's
+        // checkout the tests then assert is untouched.
+        .env("GIT_OPTIONAL_LOCKS", "0")
         .output()
         .unwrap();
     assert!(
