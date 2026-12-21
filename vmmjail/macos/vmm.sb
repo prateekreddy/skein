@@ -9,6 +9,8 @@
 ;;   SHARE    the one shared folder (read-write)
 ;;   SOCKETS  the control socket directory, mode 0700 (read-write, unix sockets)
 ;;   PROGRAM  the VMM binary, inside IMAGE
+;; and, for each --disk, a line appended after this file: (allow file-read* file-write-data (literal
+;; "<disk>")), the disk images the VM writes.
 ;; The hypervisor itself is reached through Hypervisor.framework, which needs the
 ;; com.apple.security.hypervisor entitlement on the binary and no file or Mach service here.
 

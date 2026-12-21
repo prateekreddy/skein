@@ -30,6 +30,24 @@ pub fn run(cfg: &Config) -> Result<u8, String> {
     }
     // PROGRAM names a path in the image, as on Linux, where it is the jail's root.
     let program = image.join(cfg.program.trim_start_matches('/'));
+    // Each disk is one more literal the profile allows to be read and written, appended to it:
+    // Seatbelt parameters are single strings, so a list cannot be passed as one.
+    let mut profile = PROFILE.to_string();
+    for d in &cfg.disks {
+        let d = canon(d, "--disk")?;
+        if !d.is_file() {
+            return Err(format!("--disk {} is not a regular file", d.display()));
+        }
+        let s = d.to_str().ok_or("a --disk path must be UTF-8")?;
+        if s.contains(['"', '\\']) {
+            return Err(format!(
+                "--disk {s:?}: a path with a quote or backslash cannot be named"
+            ));
+        }
+        profile.push_str(&format!(
+            "\n(allow file-read* file-write-data (literal \"{s}\"))\n"
+        ));
+    }
     let param = |k: &str, v: &std::path::Path| format!("{k}={}", v.display());
     let err = std::process::Command::new("/usr/bin/sandbox-exec")
         .arg("-D")
@@ -41,7 +59,7 @@ pub fn run(cfg: &Config) -> Result<u8, String> {
         .arg("-D")
         .arg(param("PROGRAM", &program))
         .arg("-p")
-        .arg(PROFILE)
+        .arg(&profile)
         .arg(&program)
         .args(&cfg.args)
         .env_clear()

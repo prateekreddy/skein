@@ -87,8 +87,12 @@ else: a `Verity=data` line in `mkosi.repart/10-root.conf`, a `root-verity` parti
 and mkosi puts `roothash=` on the command line in place of `root=`. Nothing here depends on the
 root being writable.
 
-What must outlive a boot is on separate volumes, which the launcher makes as ext4 file systems
-with these labels and attaches as disks (`mkosi.extra/etc/fstab`):
+What must outlive a boot is on separate volumes, each a disk of its own, mounted by label
+(`mkosi.extra/etc/fstab`). The launcher (`krunboot/`) attaches each as a blank sparse file the
+first time, with the label as its virtio-blk serial, and `skein-volumes.service` makes the ext4
+file system on any volume that has none, before the mounts: the host may have no `mkfs.ext4` (a
+Mac has none) and the guest always does. It formats only a volume on which blkid finds nothing and
+whose first MiB is all zeros.
 
 | Label | Mounted at | Why it persists |
 |---|---|---|
@@ -97,10 +101,10 @@ with these labels and attaches as disks (`mkosi.extra/etc/fstab`):
 | `skein-apt` | `/var/cache/apt` | Downloaded packages and, through `apt.conf.d/50skein-state`, the package lists. |
 | `skein-local` | `/home/agent/.local` | The agent's own installs, which sbx lost at every restart. |
 
-`skein-boxes` and `skein-local` belong to `agent`: make them with
-`mkfs.ext4 -E root_owner=1000:1000`. Each is `nofail`, so a missing volume leaves its directory on
-the tmpfs overlay and the fleet still boots. In an Incus container systemd ignores these device
-lines, and the same four are Incus volumes attached at the same paths.
+`skein-boxes` and `skein-local` belong to `agent` (`mkfs.ext4 -E root_owner=1000:1000`). Each is
+`nofail`, so a missing volume leaves its directory on the tmpfs overlay and the fleet still boots.
+In an Incus container systemd ignores these device lines, and the same four are Incus volumes
+attached at the same paths.
 
 **Installed packages do not persist; the apt volume keeps their downloads.** A package a box asks
 for is installed onto the overlay and is gone at the next boot, and skein's substrate step already

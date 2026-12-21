@@ -1,0 +1,145 @@
+#!/bin/sh
+# The boot test's guest half. boot.py puts this directory on the share at /mnt/host/.skein/ci and
+# has systemd start it once the fleet is up (a unit passed on the kernel command line as a
+# credential, so the image itself carries no test hook). It talks to the host half only through
+# files on the share, which is itself part of what is tested:
+#   flags/<name>   one side tells the other a phase is done
+#   out/<name>     results, one PASS or FAIL line per check, and measurements as key=value
+set -u
+S=/mnt/host/.skein
+C=$S/ci
+. "$C/params"
+mkdir -p "$C/out" "$C/flags"
+out() { cat >>"$C/out/$1"; }
+check() { # check FILE NAME COMMAND...: one PASS or FAIL line
+  f=$1 name=$2
+  shift 2
+  if msg=$("$@" 2>&1); then echo "PASS $name" | out "$f"; else echo "FAIL $name: $(echo "$msg" | tail -n 3 | tr '\n' ' ')" | out "$f"; fi
+}
+wait_flag() { # wait_flag NAME SECONDS
+  i=0
+  while [ ! -e "$C/flags/$1" ]; do
+    i=$((i + 1))
+    [ "$i" -gt $(($2 * 10)) ] && return 1
+    sleep 0.1
+  done
+}
+
+echo "guest: started at $(cut -d' ' -f1 /proc/uptime) s of uptime"
+{
+  echo "uptime_s=$(cut -d' ' -f1 /proc/uptime)"
+  echo "kernel=$(uname -r)"
+  echo "mem_total_kib=$(awk '/MemTotal/{print $2}' /proc/meminfo)"
+  echo "cpus=$(nproc)"
+  systemd-analyze 2>/dev/null | head -n 1 | sed 's/^/systemd_analyze=/'
+} | out guest-facts.txt
+
+# ---- the volumes and the share are what the launcher said ---------------------------------------
+for m in /boxes:skein-boxes /var/lib/docker:skein-docker /var/cache/apt:skein-apt /home/agent/.local:skein-local; do
+  check volumes.txt "${m%%:*} is ext4 labelled ${m##*:}" \
+    sh -c "[ \"\$(findmnt -no FSTYPE,LABEL ${m%%:*} | tr -s ' ')\" = 'ext4 ${m##*:}' ]"
+done
+check volumes.txt "/boxes belongs to agent" sh -c '[ "$(stat -c %u /boxes)" = 1000 ]'
+check volumes.txt "the root is read-only under a tmpfs overlay" sh -c 'findmnt -no FSTYPE / | grep -qx overlay'
+check volumes.txt "the share is virtiofs, nosuid and nodev" \
+  sh -c "findmnt -no FSTYPE,OPTIONS $S | grep -q '^virtiofs .*nosuid.*nodev'"
+check volumes.txt "agent can write the share" runuser -u agent -- sh -c "echo x > $C/out/agent-wrote && rm $C/out/agent-wrote"
+
+# ---- image/probe.sh ------------------------------------------------------------------------------
+sh "$C/probe.sh" >"$C/out/probe.txt" 2>&1
+
+# ---- the network: out through passt, in only through the forwarded port -------------------------
+check net.txt "egress: https to deb.debian.org" curl -fsS -o /dev/null --max-time 20 https://deb.debian.org/debian/
+check net.txt "DNS resolves" getent hosts deb.debian.org
+gw=$(ip -4 route show default | awk '{print $3; exit}')
+echo "gateway=$gw" | out guest-facts.txt
+# The host listens on its own 127.0.0.1:$HOST_LOOPBACK_PORT; with --no-map-gw no guest address
+# reaches it.
+check net.txt "the host's loopback is out of reach through the gateway" \
+  sh -c "! curl -s --max-time 5 -o /dev/null http://$gw:$HOST_LOOPBACK_PORT/"
+mkdir -p /tmp/www && cat "$C/port-token" >/tmp/www/token
+(cd /tmp/www && exec python3 -m http.server "$PORT" --bind 0.0.0.0) >/dev/null 2>&1 &
+web=$!
+sleep 1
+touch "$C/flags/guest-listening"
+wait_flag host-port-checked 60 || echo "FAIL the host never checked the forwarded port" | out net.txt
+kill "$web" 2>/dev/null
+
+# ---- git under load, on the share, from both sides at once --------------------------------------
+touch "$C/flags/guest-load-start"
+wait_flag host-load-start 120 || echo "FAIL the host never started its load" | out guest-verify.txt
+L=$C/load
+mkdir -p "$L"
+i=0
+while [ "$i" -lt "$WORKERS" ]; do
+  (r=$(sh "$C/load.sh" commits "$L/guest-$i" "$COMMITS") && echo "guest-$i $r" | out guest-manifest.txt ||
+    echo "guest-$i ERROR" | out guest-manifest.txt) &
+  i=$((i + 1))
+done
+(r=$(sh "$C/load.sh" big /boxes/ci-big "$L/big-guest" "$BIGFILES") && echo "big-guest $r" | out guest-manifest.txt ||
+  echo "big-guest ERROR" | out guest-manifest.txt) &
+t0=$(date +%s%N)
+wait
+echo "guest_load_ms=$((($(date +%s%N) - t0) / 1000000))" | out guest-facts.txt
+touch "$C/flags/guest-load-done"
+# Each side checks what the other wrote, and what it wrote itself.
+wait_flag host-load-done 900 || echo "FAIL the host's load never finished" | out guest-verify.txt
+while read -r name n tree; do
+  case $name in big-*) sh "$C/load.sh" verify "$L/$name" - "$tree" "$n" ;; *) sh "$C/load.sh" verify "$L/$name" "$n" "$tree" ;; esac
+done <"$C/out/host-manifest.txt" | out guest-verify.txt
+while read -r name n tree; do
+  [ "$n" = ERROR ] && { echo "FAIL $name: the guest's own load failed" | out guest-verify.txt; continue; }
+  case $name in big-*) sh "$C/load.sh" verify "$L/$name" - "$tree" "$n" ;; *) sh "$C/load.sh" verify "$L/$name" "$n" "$tree" ;; esac
+done <"$C/out/guest-manifest.txt" | out guest-verify.txt
+touch "$C/flags/guest-verify-done"
+
+# ---- file speed: the share against the data disk ------------------------------------------------
+speed() { # speed NAME DIR
+  d=$2/ci-speed
+  rm -rf "$d" && mkdir -p "$d"
+  w=$(dd if=/dev/zero of="$d/seq" bs=1M count="$SPEED_MB" conv=fsync 2>&1 | awk '/copied/{print $(NF-1), $NF}')
+  sync && echo 3 >/proc/sys/vm/drop_caches
+  r=$(dd if="$d/seq" of=/dev/null bs=1M 2>&1 | awk '/copied/{print $(NF-1), $NF}')
+  small=$(python3 - "$d/small" "$SMALL_FILES" <<'PY'
+import os, sys, time
+d, n = sys.argv[1], int(sys.argv[2])
+os.makedirs(d)
+b = b"x" * 4096
+t = time.monotonic()
+for i in range(n):
+    with open(os.path.join(d, "f%d" % i), "wb") as f:
+        f.write(b)
+c = time.monotonic() - t
+t = time.monotonic()
+for i in range(n):
+    os.stat(os.path.join(d, "f%d" % i))
+s = time.monotonic() - t
+t = time.monotonic()
+for i in range(n):
+    os.unlink(os.path.join(d, "f%d" % i))
+u = time.monotonic() - t
+print("create_per_s=%d stat_per_s=%d unlink_per_s=%d" % (n / c, n / s, n / u))
+PY
+)
+  echo "$1 seq_write=\"$w\" seq_read=\"$r\" $small" | out speed.txt
+  rm -rf "$d"
+}
+speed share "$C"
+speed data /boxes
+
+# ---- the escape suite, with the network on ------------------------------------------------------
+# vmmjail's own suite, against the share as the VMM exports it. It looks for the export at
+# /mnt/share.
+mkdir -p /mnt/share && mount --bind "$S" /mnt/share
+cp "$C/vmmjail-escape" /tmp/escape && chmod 755 /tmp/escape
+HOST_CANARY=$(cat "$C/host-canary-path") /tmp/escape >"$C/out/escape.txt" 2>&1
+echo "exit=$?" >>"$C/out/escape.txt"
+umount /mnt/share
+
+# ---- let the guest's freed memory go back to the host -------------------------------------------
+rm -rf /boxes/ci-big
+sync && echo 3 >/proc/sys/vm/drop_caches
+echo "mem_free_after_kib=$(awk '/MemFree/{print $2}' /proc/meminfo)" | out guest-facts.txt
+touch "$C/flags/guest-settled"
+echo "guest: done"
+touch "$C/flags/guest-done"

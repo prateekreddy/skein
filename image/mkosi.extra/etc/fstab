@@ -1,6 +1,7 @@
-# The image is read-only; these are the volumes that outlive a boot. The launcher makes each one
-# as an ext4 file system with the label named here (`mkfs.ext4 -L <label>`; `-E root_owner=1000:1000`
-# for the two that belong to `agent`) and attaches it as a disk; README.md says why these four.
+# The image is read-only; these are the volumes that outlive a boot. The launcher attaches each one
+# as a disk of its own, blank the first time, and skein-volumes.service makes the ext4 file system
+# with the label named here (`-E root_owner=1000:1000` for the two that belong to `agent`) before
+# these lines mount it; README.md says why these four.
 #
 # `nofail`: a missing volume leaves its directory on the root's tmpfs overlay, so the fleet still
 # boots and says what is missing rather than hanging. In a container, systemd ignores device

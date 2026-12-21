@@ -6,10 +6,11 @@
 //! and why; the code here is the only description of how.
 //!
 //! ```text
-//! skein-vmmjail --image DIR --share DIR --sockets DIR [options] -- PROGRAM [ARGS...]
+//! skein-vmmjail --image DIR --share DIR --sockets DIR [--disk FILE]... [options] -- PROGRAM [ARGS...]
 //! ```
 //!
 //! PROGRAM is a path inside the jail's root, which is built from the image directory's entries.
+//! Each `--disk` is a disk image the VM writes, bound read-write at `/disks/<its file name>`.
 //! `skein-vmmjail --allowlist` prints the seccomp allowlist by name.
 
 #[cfg(target_os = "linux")]
@@ -35,6 +36,8 @@ pub struct Config {
     pub image: PathBuf,
     pub share: PathBuf,
     pub sockets: PathBuf,
+    /// Disk images bound read-write at `/disks/<file name>`: regular files only.
+    pub disks: Vec<PathBuf>,
     pub program: String,
     pub args: Vec<String>,
     pub env: Vec<String>,
@@ -51,7 +54,7 @@ pub struct Config {
     pub no_cgroup: bool,
 }
 
-const USAGE: &str = "usage: skein-vmmjail --image DIR --share DIR --sockets DIR \
+const USAGE: &str = "usage: skein-vmmjail --image DIR --share DIR --sockets DIR [--disk FILE]... \
 [--seccomp enforce|log] [--cpu-max 'QUOTA PERIOD'] [--memory-max BYTES] [--pids-max N] \
 [--nofile N] [--env K=V]... [--no-kvm] [--no-cgroup] -- PROGRAM [ARGS...]";
 
@@ -63,6 +66,7 @@ fn parse(mut argv: impl Iterator<Item = String>) -> Result<Config, String> {
         image: PathBuf::new(),
         share: PathBuf::new(),
         sockets: PathBuf::new(),
+        disks: Vec::new(),
         program: String::new(),
         args: Vec::new(),
         env: Vec::new(),
@@ -86,6 +90,7 @@ fn parse(mut argv: impl Iterator<Item = String>) -> Result<Config, String> {
             "--image" => image = Some(PathBuf::from(value(&mut argv, &arg)?)),
             "--share" => share = Some(PathBuf::from(value(&mut argv, &arg)?)),
             "--sockets" => sockets = Some(PathBuf::from(value(&mut argv, &arg)?)),
+            "--disk" => cfg.disks.push(PathBuf::from(value(&mut argv, &arg)?)),
             "--seccomp" => {
                 cfg.seccomp = match value(&mut argv, &arg)?.as_str() {
                     "enforce" => SeccompMode::Enforce,

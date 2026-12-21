@@ -1,0 +1,19 @@
+#!/usr/bin/python3
+"""Tell the host the fleet is up, then wait for it to ask for a power-off.
+
+Connects to the host over vsock, port 1025, which libkrun connects to the VMM's ready.sock
+(krunboot/src/control.rs), writes `ready`, and keeps the connection open: `skein-krun stop`
+writes `poweroff` down it.
+"""
+import socket
+import subprocess
+
+PORT = 1025
+
+s = socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)
+s.connect((socket.VMADDR_CID_HOST, PORT))
+s.sendall(b"ready\n")
+for line in s.makefile("rb"):
+    if line.strip() == b"poweroff":
+        subprocess.run(["systemctl", "poweroff"], check=False)
+        break
