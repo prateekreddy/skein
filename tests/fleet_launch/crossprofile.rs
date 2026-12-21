@@ -2,6 +2,7 @@
 
 use super::*;
 use realbox::RealFleet;
+use std::process::Stdio;
 
 /// Every startup file a login or interactive bash reads in the box's home, each printing a line
 /// on both streams, redefining the commands a crossing's script runs, and forging a last word on
@@ -28,6 +29,10 @@ const PROFILE: &str = "echo skein-test-profile-said\n\
 /// way skein reads a box: `exec`'s text, `bytes`' raw bytes, and `write`, whose body arrives on
 /// stdin.
 ///
+/// The person's terminal into the box is not a crossing and stays a login shell (the owner's
+/// answer to SKEIN-1981: crossings only): its argv, run here, reads the box's `.bash_profile`
+/// before its script, as any login in their own box does.
+///
 /// The system's environment still reaches the crossing: what `/etc/profile` exports for tools
 /// (`NODE_EXTRA_CA_CERTS`, where node needs the sandbox's TLS proxy's certificate) is the same in
 /// a crossing as in a login shell in the box.
@@ -36,6 +41,8 @@ const PROFILE: &str = "echo skein-test-profile-said\n\
 ///
 ///   * The crossing spelled `bash -lc` again (`Place::shell`): the profile's line and its trap come
 ///     ahead of and after every answer, and its `printf` answers `forged`.
+///   * The terminal given the crossing's shell (`Place::interactive_argv`): its profile line is
+///     gone.
 ///   * `/etc/profile` sourced without its output thrown away, or dropped (the system's
 ///     environment no longer matches a login shell's where `/etc/profile` sets any).
 #[test]
@@ -77,12 +84,29 @@ fn a_boxs_own_profile_changes_nothing_a_crossing_into_it_answers() {
         "bash -lc 'printenv NODE_EXTRA_CA_CERTS || true' 2>/dev/null",
         Duration::from_secs(30),
     );
+    // The person's terminal, as `skein attach` and the cockpit's terminal spawn it, with a script
+    // that prints nothing of its own: whatever it prints is the box's profile's.
+    let argv = place.interactive_argv("printf %s at-the-prompt");
+    let terminal = Command::new(&argv[0])
+        .args(&argv[1..])
+        .stdin(Stdio::null())
+        .output()
+        .expect("spawn the terminal's argv");
     running.end();
 
     assert!(
         login.as_deref().unwrap_or("").contains("skein-test-profile-said"),
         "a login shell in the box did not read the box's own profile, so a crossing not reading it \
          would prove nothing: {login:?}"
+    );
+    let shown = String::from_utf8_lossy(&terminal.stdout);
+    assert!(
+        terminal.status.success()
+            && shown.starts_with("skein-test-profile-said\n")
+            && shown.contains("at-the-prompt"),
+        "the person's terminal into the box is not a login shell that reads the box's own \
+         `.bash_profile` before its script ({}): {shown:?}",
+        terminal.status
     );
     assert_eq!(
         said.as_deref(),
