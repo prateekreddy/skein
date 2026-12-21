@@ -306,6 +306,15 @@ pub fn written_at(home: &Path) -> PathBuf {
     home.join("written-at")
 }
 
+/// **Credential files an older skein left at the top of the home**, which belong under
+/// [`private`] (SKEIN-2002, route 5). Nothing in this tree reads or writes either: `github-pats.json`
+/// was the list of stored tokens before `identities.json` (its reader and writer went in
+/// SKEIN-1513), and `git-credential-pats` was a credential helper from before this repository's
+/// history. Both still hold credentials on fleets that had them, at the top of the home, where the
+/// workshop box sees them. So each start moves them under `private/`, which no box sees
+/// (`secret::move_stray_credentials`).
+pub const STRAY_CREDENTIALS: &[&str] = &["github-pats.json", "git-credential-pats"];
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1208,7 +1208,7 @@ mod tests {
         cgroups.set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
         // **The second time, from a third side** (SKEIN-1632): the disk row also reads the disk
         // skein's volume is on (SKEIN-1286), with `df` on `$SKEIN_HOME` — the temp directory above,
-        // on the real disk — so past 85% a full machine was a fault here again. Pinned to a disk
+        // on the real disk — so a nearly full machine was a fault here again. Pinned to a disk
         // with room; what the row says about a full volume is `health::volume`'s test.
         let mut disk = crate::testutil::env_pins();
         disk.set(crate::util::TEST_DISK, "1000000 500000 480000");

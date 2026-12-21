@@ -277,12 +277,25 @@ fn a_box_with_no_mount_manifest_is_uncovered_and_a_matched_box_is_not() {
     let loose = fleet.seen_by_box(Born::Unmatched);
     let covered = fleet.seen_by_box(Born::Covered);
 
-    // The fleet's own credentials. Reachable from the unmatched box, gone from the matched one —
-    // the second assertion is what makes the first a statement about the cover.
+    // The fleet's credentials under `private/`: gone from both, since every box gets that cover
+    // whatever its manifest says (SKEIN-2002).
     for secret in [
-        volume.join("credentials/claude.json"),
         volume.join("private/github-pats/acme"),
         volume.join("private/api-token"),
+    ] {
+        for (report, born) in [(&loose, "unmatched"), (&covered, "covered")] {
+            assert_eq!(
+                verdict(report, &secret),
+                "gone",
+                "an {born} box can read {}:\n{report}",
+                secret.display()
+            );
+        }
+    }
+    // The rest of the fleet's own credentials. Reachable from the unmatched box, gone from the
+    // matched one — the second assertion is what makes the first a statement about the cover.
+    for secret in [
+        volume.join("credentials/claude.json"),
         volume.join("warden/secret"),
     ] {
         assert_ne!(
@@ -419,10 +432,11 @@ fn an_unmatched_box_announces_that_it_is_uncovered_and_a_covered_box_says_nothin
 /// launcher's. So the claim that has to hold is that the word is true of the walls: each of the four
 /// births is built under real bwrap from the very values the spec was decided from, and what the
 /// box can reach is read back. Covered: neither the other repo's store nor the mount nobody chose is
-/// in reach. Uncovered: both are. Workshop: the fleet's own private token is.
+/// in reach. Uncovered: both are. Workshop: both are, and another box's state too, which an
+/// uncovered box still cannot reach.
 ///
 /// **What would make this fail.** The spec testing the manifest before the switch (a workshop box
-/// with no repository would read `uncovered` while bwrap gives it `.skein/private/`), `exposure`
+/// with no repository would read `uncovered` while bwrap gives it a workshop box's walls), `exposure`
 /// reading anything but an empty manifest as uncovered, or the launcher's isolation block keyed on
 /// some input the spec does not read.
 #[test]
@@ -436,7 +450,7 @@ fn the_cover_a_spec_names_is_the_cover_bwrap_builds() {
     let fleet = Fleet::make("specexposure");
     let other = fleet.repos.join("other/store/data");
     let elsewhere = fleet.elsewhere.join("store/.claude");
-    let token = fleet.fleet_root.join(".skein/private/fleet-agent.token");
+    let neighbour = fleet.state_parent.join("other-main");
     let reached = |report: &str, p: &std::path::Path| matches!(verdict(report, p), "see" | "write");
     for born in [
         Born::Covered,
@@ -449,7 +463,7 @@ fn the_cover_a_spec_names_is_the_cover_bwrap_builds() {
         let what = (
             reached(&report, &other),
             reached(&report, &elsewhere),
-            reached(&report, &token),
+            reached(&report, &neighbour),
         );
         let want = match exposure {
             skein::fleet::Exposure::Covered => (false, false, false),
@@ -460,7 +474,7 @@ fn the_cover_a_spec_names_is_the_cover_bwrap_builds() {
             what,
             want,
             "a {born:?} box's spec says `{}`, and bwrap built something else \
-             (other repo's store, an unchosen mount, the fleet's private token):\n{report}",
+             (other repo's store, an unchosen mount, another box's state):\n{report}",
             exposure.spelled()
         );
     }

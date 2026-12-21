@@ -8,9 +8,44 @@
 //! * **A box over its own allowance.** The allowance is accounting rather than a quota
 //!   (`fleet::box_disk_limit`), so nothing stops a box crossing it; until this, nothing on the
 //!   health report said so either.
+//!
+//! **What the volume's reading counts, and why it is judged by space free and not by percent**
+//! (SKEIN-2007). The mount is virtiofs, which is FUSE carried to the host: the host answers the
+//! guest's `statfs`, so `df` here is the host's own `statfs` of that folder
+//! (<https://docs.kernel.org/filesystems/virtiofs.html>: "The guest acts as the FUSE client while
+//! the host acts as the FUSE server"). On a Mac that is APFS, whose `statfs` counts only space that
+//! is free right now. Finder's "available" also counts *purgeable* space — caches, local Time
+//! Machine snapshots — which macOS deletes by itself as space is needed
+//! (<https://eclecticlight.co/2026/08/21/the-arithmetic-of-free-space/>; and the POSIX tools
+//! "merely report unconditionally free space, rather than purgeable and available space",
+//! <https://eclecticlight.co/2023/04/27/where-does-macos-get-its-volume-free-space-figures-from/>).
+//! Nothing inside the sandbox can ask for Finder's figure: the call that gives it is a macOS one,
+//! and skein runs nothing on the host.
+//!
+//! So the warning said "99% full (918.2G of 926.4G, 8.2G available)" while Finder showed more than
+//! 50G free. Two things were wrong with it. The count leaves out what macOS will free on demand,
+//! and 85% of a whole computer's disk — a disk that also holds everything else the person keeps —
+//! is well over a hundred gigabytes left on a 1 TB Mac. What skein needs is room to write its own
+//! state, which is an amount, not a share. Hence [`VOLUME_FULL_MIB`] and [`VOLUME_LOW_MIB`], and
+//! the row saying plainly what its figure leaves out whenever the figure is low.
 
-use super::disk::{gib, DISK_FULL_PCT};
+use super::disk::gib;
 use super::*;
+
+/// Below this much free on the volume's disk, by the count the sandbox can read, the row is a fault
+/// and skein writes to the boxes about it. Low enough that macOS, which frees purgeable space as a
+/// disk fills, has had every chance to, and still high enough that skein's own writes — records,
+/// signals, a repo's store — have room while the person clears some.
+pub(crate) const VOLUME_FULL_MIB: u64 = 5 * 1024;
+
+/// Below this much free, the row says the disk is low and what that count leaves out, without
+/// calling it a fault: on a Mac the space Finder shows may well be several times this.
+pub(crate) const VOLUME_LOW_MIB: u64 = 20 * 1024;
+
+/// What the volume's figure leaves out, said wherever that figure is low.
+const UNCOUNTED: &str = "that counts only space free right now; the computer can free more by \
+                         itself when something needs it (on a Mac, caches and local Time Machine \
+                         snapshots), so Finder may show more";
 
 /// One `df -Pm` line: MiB total, used and available, and where it was asked about.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,16 +135,17 @@ pub(crate) fn with_volume_and_allowances(
     let mut fixes: Vec<String> = Vec::new();
     let mut costs: Vec<String> = Vec::new();
     if let Some(v) = &volume {
-        let pct = v.used * 100 / v.total;
-        details.push(format!(
-            "the disk holding skein's volume ({}) is {}% full ({} of {}, {} available)",
+        let mut said = format!(
+            "the disk holding skein's volume ({}) has {} free of {}",
             v.path,
-            pct,
-            gib(v.used),
-            gib(v.total),
-            gib(v.avail)
-        ));
-        if pct >= DISK_FULL_PCT {
+            gib(v.avail),
+            gib(v.total)
+        );
+        if v.avail < VOLUME_LOW_MIB {
+            said = format!("{said} — {UNCOUNTED}");
+        }
+        details.push(said);
+        if v.avail < VOLUME_FULL_MIB {
             failing.push(details.last().cloned().unwrap_or_default());
             fixes.push(format!(
                 "free space on the disk that holds {} — `du -sh {}/*` shows what skein itself \
@@ -265,19 +301,19 @@ mod tests {
     /// with a fix — placed before the fleet's own, whose last line can be a command.
     ///
     /// What would make it fail: dropping either reading from the detail, leaving the row satisfied
-    /// when the volume's disk is past [`DISK_FULL_PCT`] or a box is over, or appending after the
-    /// fleet's fix.
+    /// when the volume's disk has less than [`VOLUME_FULL_MIB`] free or a box is over, or
+    /// appending after the fleet's fix.
     #[test]
     fn the_volumes_disk_and_a_box_over_its_allowance_reach_the_disk_row() {
         let roomy = VolumeDisk {
             path: "/v".into(),
-            total: 1000,
-            used: 500,
-            avail: 480,
+            total: 100_000,
+            used: 50_000,
+            avail: 48_000,
         };
         let full = VolumeDisk {
-            used: 880,
-            avail: 100,
+            used: 95_800,
+            avail: 4_000,
             ..roomy.clone()
         };
         let fine = || HealthCheck::satisfied("the boxes' disk is 33% full");
@@ -287,11 +323,10 @@ mod tests {
         assert!(
             quiet
                 .detail
-                .contains("the disk holding skein's volume (/v) is 50% full"),
+                .contains("the disk holding skein's volume (/v) has 46.9G free of 97.7G"),
             "{}",
             quiet.detail
         );
-        assert!(quiet.detail.contains("available"), "{}", quiet.detail);
 
         let host = with_volume_and_allowances(fine(), Some(full.clone()), &[]);
         assert_eq!(host.level, Level::Unsatisfied, "{}", host.detail);
@@ -300,7 +335,7 @@ mod tests {
         // (SKEIN-1298). Fails if `failing` is dropped and `problem` left empty or set to `detail`.
         assert_eq!(
             host.problem,
-            "the disk holding skein's volume (/v) is 88% full (0.9G of 1.0G, 0.1G available)"
+            format!("the disk holding skein's volume (/v) has 3.9G free of 97.7G — {UNCOUNTED}")
         );
 
         let over = [("a".to_string(), 10_517_u64, 10_240_u64)];
@@ -326,6 +361,61 @@ mod tests {
             both.fix.ends_with("prune it\nrm -rf x"),
             "the fleet's fix stays last, so nothing is read as an argument to its command: {}",
             both.fix
+        );
+    }
+
+    /// **The owner's Mac, as the sandbox read it** (SKEIN-2007): 926.4G with 8.2G free by the
+    /// count `statfs` gives, while Finder showed more than 50G, because macOS frees purgeable
+    /// space by itself. That reading is not a fault and sends no warning; the row says the disk is
+    /// low and that Finder may show more. A disk that is 93% used with 68G free says nothing more
+    /// than its figures. Only under [`VOLUME_FULL_MIB`] free is it a fault, and it says the same.
+    ///
+    /// What would make it fail: judging the volume by percent used again (`pct >= DISK_FULL_PCT`
+    /// makes the first reading a fault), the fault line set at [`VOLUME_LOW_MIB`] (the same), or
+    /// the note about what the count leaves out dropped from a low reading.
+    #[test]
+    fn a_mac_disk_low_only_by_the_count_the_sandbox_reads_is_not_a_fault() {
+        let fine = || HealthCheck::satisfied("the boxes' disk is 33% full");
+        let mac = |avail_mib: u64| VolumeDisk {
+            path: "/Users/you/.skein".into(),
+            total: 948_633,
+            used: 948_633 - avail_mib,
+            avail: avail_mib,
+        };
+
+        let reported = with_volume_and_allowances(fine(), Some(mac(8_397)), &[]);
+        assert_eq!(reported.level, Level::Satisfied, "{}", reported.detail);
+        assert!(
+            reported.detail.contains(
+                "the disk holding skein's volume (/Users/you/.skein) has 8.2G free of 926.4G — \
+                 that counts only space free right now"
+            ),
+            "{}",
+            reported.detail
+        );
+        assert!(
+            reported.detail.contains("Finder may show more"),
+            "{}",
+            reported.detail
+        );
+        assert!(reported.fix.is_empty(), "{}", reported.fix);
+
+        let roomy = with_volume_and_allowances(fine(), Some(mac(68_609)), &[]);
+        assert_eq!(roomy.level, Level::Satisfied, "{}", roomy.detail);
+        assert!(
+            roomy.detail.ends_with(
+                "the disk holding skein's volume (/Users/you/.skein) has 67.0G free of 926.4G"
+            ),
+            "{}",
+            roomy.detail
+        );
+
+        let short = with_volume_and_allowances(fine(), Some(mac(VOLUME_FULL_MIB - 1)), &[]);
+        assert_eq!(short.level, Level::Unsatisfied, "{}", short.detail);
+        assert!(
+            short.problem.contains("Finder may show more"),
+            "{}",
+            short.problem
         );
     }
 }
