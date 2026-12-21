@@ -127,6 +127,10 @@ const GATED: &[(&str, &str)] = &[
         "the same resource script, against a cgroup tree with no `docker` cgroup",
     ),
     (
+        "an_incus_fleets_door_listens_on_loopback_and_an_sbx_fleets_on_every_address",
+        "reads the doorway's listening address back from Linux's `/proc/net/tcp`",
+    ),
+    (
         "one_live_login_heals_every_box_whose_own_is_dead",
         "runs the reconciler's own script — GNU-shaped, and the fleet it repairs is Linux",
     ),

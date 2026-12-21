@@ -13,9 +13,12 @@ The convention is systemd's socket-activation spelling, because it is the one ev
 manager already knows and the one `doorway.rs` validates: the listener at descriptor 3,
 LISTEN_FDS=1, LISTEN_PID naming the process the descriptor is for. Nothing systemd is required.
 
-Bound on the wildcard address, not loopback: the port is published to the host with
-`sbx ports --publish`, and a published port reaches the sandbox's *address* — a loopback bind
-here is a mapping that connects and then refuses, which is the bug the fleet agent already met.
+Bound on the wildcard address in an sbx sandbox, not loopback: the port is published to the host
+with `sbx ports --publish`, and a published port reaches the sandbox's *address* — a loopback bind
+there is a mapping that connects and then refuses, which is the bug the fleet agent already met.
+In an Incus container (README, "Linux without virtualisation") it is bound on loopback: the
+container's proxy device connects to its loopback, and the wildcard would put the cockpit on
+`incusbr0`, where the host and every other container on the bridge could reach it.
 
 ## Surviving this process's own restart
 
@@ -133,6 +136,25 @@ def handed_over(port: int):
     return door
 
 
+def bind_address() -> str:
+    """Loopback in an LXC (Incus) container, the wildcard everywhere else. See the module note.
+
+    Read from what LXC shows the container itself, as bootstrap.sh and `place::is_lxc_container`
+    read it: systemd's `run/systemd/container` says `lxc`, or LXC's own `dev/.lxc` exists.
+    `$SKEIN_LXC_PROBE_ROOT` is the test seam, as in bootstrap.sh.
+    """
+    root = os.environ.get("SKEIN_LXC_PROBE_ROOT", "") or "/"
+    try:
+        with open(os.path.join(root, "run/systemd/container")) as f:
+            if f.read().strip() == "lxc":
+                return "127.0.0.1"
+    except OSError:
+        pass
+    if os.path.isdir(os.path.join(root, "dev/.lxc")):
+        return "127.0.0.1"
+    return "0.0.0.0"
+
+
 def acquire(port: int) -> socket.socket:
     """The listening socket: taken from a predecessor if there is one, bound if there is not."""
     door = handed_over(port)
@@ -143,9 +165,10 @@ def acquire(port: int) -> socket.socket:
     door = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     door.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     deadline = time.monotonic() + BIND_RETRY_SECONDS
+    address = bind_address()
     while True:
         try:
-            door.bind(("0.0.0.0", port))
+            door.bind((address, port))
             break
         except OSError as e:
             if e.errno == errno.EADDRINUSE and time.monotonic() < deadline:

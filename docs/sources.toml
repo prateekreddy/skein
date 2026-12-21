@@ -175,7 +175,12 @@ reaches = {}
 # cockpit's server on loopback to make a verb's change — `TcpStream::connect` for a verb's request,
 # `connect_timeout` for the probe that asks whether it is up, and the stream type they share. One
 # host, the fleet's own server, and the fleet's own token.
-reaches = { doorway = 1, fleet = 5, github = 1, health = 2, machine = 3, repos = 1, tracking = 3, "warden/serve" = 2, warden_client = 3 }
+#
+# **`health` is 3 from 2** (SKEIN-1998): `answers`, one `connect_timeout` sending nothing, which an
+# Incus fleet's `skein doctor` points at the host's end of `incusbr0` (its DNS port) and at
+# github.com, to say whether the host's bridge accept rules are missing. Only an accepted
+# connection is an answer; it reads no reply and carries no credential.
+reaches = { doorway = 1, fleet = 5, github = 1, health = 3, machine = 3, repos = 1, tracking = 3, "warden/serve" = 2, warden_client = 3 }
 
 [sbx]
 # The warden's one is the read-only listing, `warden/sightings` (`sbx ls --json`, beside

@@ -486,6 +486,74 @@ pub fn fleet_serve_mounts() -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    /// **In an Incus container the door is on loopback; in an sbx sandbox it is on the wildcard.**
+    /// The real doorway, run by `python3` with no server behind it (it holds the port and waits),
+    /// and the address read back from the kernel's `/proc/net/tcp`. What would make it fail: the
+    /// LXC facts not read, so the cockpit is on `incusbr0` for the host and every container on the
+    /// bridge to reach; or loopback chosen in an sbx sandbox, where `sbx ports --publish` reaches
+    /// the sandbox's address and a loopback bind refuses it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_incus_fleets_door_listens_on_loopback_and_an_sbx_fleets_on_every_address() {
+        let dir = crate::testutil::tempdir();
+        let script = dir.join("server-doorway.py");
+        std::fs::write(&script, super::SERVER_DOORWAY_PY).unwrap();
+        let lxc = dir.join("lxc");
+        std::fs::create_dir_all(lxc.join("dev/.lxc")).unwrap();
+        let vm = dir.join("vm");
+        std::fs::create_dir_all(&vm).unwrap();
+
+        // The address the listener on `port` is bound to, as `/proc/net/tcp` writes it.
+        let listening_on = |port: u16| -> Option<String> {
+            let table = std::fs::read_to_string("/proc/net/tcp").ok()?;
+            table.lines().skip(1).find_map(|line| {
+                let mut field = line.split_whitespace().skip(1);
+                let (local, state) = (field.next()?, field.nth(1)?);
+                let (addr, at) = local.split_once(':')?;
+                (state == "0A" && u16::from_str_radix(at, 16).ok()? == port)
+                    .then(|| addr.to_string())
+            })
+        };
+        let door_on = |root: &std::path::Path| -> Option<String> {
+            let port = std::net::TcpListener::bind("127.0.0.1:0")
+                .unwrap()
+                .local_addr()
+                .unwrap()
+                .port();
+            let mut door = std::process::Command::new("python3")
+                .arg(&script)
+                .arg(port.to_string())
+                .arg(dir.join("no-server-yet"))
+                .arg(dir.join(format!("stamp-{port}")))
+                .env("SKEIN_LXC_PROBE_ROOT", root)
+                .env_remove("LISTEN_FDS")
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .expect("python3 runs the doorway");
+            let began = std::time::Instant::now();
+            let mut seen = listening_on(port);
+            while seen.is_none() && began.elapsed() < std::time::Duration::from_secs(10) {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                seen = listening_on(port);
+            }
+            let _ = door.kill();
+            let _ = door.wait();
+            seen
+        };
+        // `/proc/net/tcp` prints the address as the host's native-endian hex of a __be32, so
+        // 127.0.0.1 is `0100007F` on the little-endian machines this runs on.
+        assert_eq!(
+            door_on(&lxc).as_deref(),
+            Some("0100007F"),
+            "an Incus fleet's door"
+        );
+        assert_eq!(
+            door_on(&vm).as_deref(),
+            Some("00000000"),
+            "an sbx fleet's door"
+        );
+    }
+
     /// **What the server prints reaches its log and still reaches the pane, and the log is moved
     /// aside rather than growing** (SKEIN-1286). Run by `sh` for real, with a small cap.
     ///
