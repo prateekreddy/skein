@@ -111,6 +111,10 @@ const NO_SESSION = "no sessions (from the recovery fixture)";
 // fails there.
 const MOVED = "moved-box";
 const MOVED_REPO = "moved";
+// SKEIN-2011's box, in the shape of the owner's: a placement stamped with an anchor in an earlier
+// boot (`generation` another boot's id, `ns_start` set), no session and no directory under the fleet
+// root. Its liveness cannot be read, so the board says `unknown`, and Stop and Restart are disabled.
+const EARLIER = "earlier-boot-box";
 
 const { check, results, report } = ledger();
 
@@ -195,6 +199,10 @@ const { log } = await startServer({
   },
 });
 for (const b of [UNRESTORED, SPENT, FINISHED, MOVED]) placeBox(fx.home, b);
+fs.writeFileSync(path.join(fx.home, "places", `${EARLIER}.json`), JSON.stringify({
+  sandbox: FLEET, ns_pid: 672741, home: "/home/agent", tree: `/boxes/${EARLIER}/tree`, sock: `/boxes/${EARLIER}/session.sock`,
+  generation: "00000000-0000-4000-8000-000000000000", ns_start: 13141997,
+}));
 /** The person fixing what stopped `box`'s session: from here its attach succeeds. */
 const fixCause = box => fs.writeFileSync(`${path.join(fx.root, "fixed")}-${box}`, "");
 
@@ -758,6 +766,40 @@ try {
     if (!(row.state === "failed" && row.start && row.start.step)) throw new Error(`the row's start is ${JSON.stringify(row.start)} (state ${row.state})`);
   });
   await page4.close();
+
+  // ---------- 6. a box placed in an earlier boot: why Stop and Restart are disabled ----------
+  //
+  // SKEIN-2011. Both were disabled on the owner's box and nothing on the page said why. They are
+  // right to be (nothing is running to stop or restart), so each says that beside it, and names the
+  // step that works instead. What would make it fail: `#boxrestartwhy` not drawn, the reason only in
+  // a tooltip, or the board reading this record as running. Made to fail by box.js not drawing
+  // `#boxrestartwhy`: the header read only "unknown" beside the buttons, as the owner's did.
+  console.log("\na box placed in an earlier boot, with no session");
+  const page5 = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  page5.setDefaultTimeout(8000);
+  page5.on("pageerror", e => noise.push(`[pageerror] ${e.message}`));
+  await page5.goto(`http://127.0.0.1:${port}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
+  await page5.waitForFunction(() => typeof openBox === "function" && typeof terms !== "undefined");
+  // On its Files tab, so no terminal opens and starts it before the page is read.
+  await page5.evaluate(b => { boxPanes[b] = "files"; openBox(b); }, EARLIER);
+  const why = "skein cannot see it running, so there is nothing to restart. Opening its Agent or Shell tab starts it, or reconnects to it if it is up after all.";
+  await check("its header says beside the disabled Restart why, and that its Agent tab starts it", async () => {
+    await page5.locator("#boxrestartbtn").waitFor();
+    const row = await page5.evaluate(async b => (await (await fetch("/api/boxes")).json()).find(x => x.name === b), EARLIER);
+    if (!row || row.state !== "unknown") throw new Error(`the board reads it ${JSON.stringify(row && row.state)}`);
+    if (await page5.locator("#boxrestartbtn").isEnabled()) throw new Error("Restart is enabled");
+    const line = page5.locator("#boxrestartwhy");
+    if (!(await line.count()) || !(await line.isVisible())) throw new Error(`nothing beside Restart: ${JSON.stringify(await page5.locator("#boxhead").innerText())}`);
+    if ((await line.innerText()) !== why) throw new Error(`beside Restart: ${JSON.stringify(await line.innerText())}`);
+  });
+  await check("its Settings say beside the disabled Stop why, and that its Agent tab starts it", async () => {
+    await page5.locator("#boxsetbtn").click();
+    await page5.locator("#bsstop").waitFor();
+    if (await page5.locator("#bsstop").isEnabled()) throw new Error("Stop is enabled");
+    const said = await page5.locator("#bsstopwhen").innerText();
+    if (said !== why.replace("to restart", "to stop")) throw new Error(`beside Stop: ${JSON.stringify(said)}`);
+  });
+  await page5.close();
 
 } catch (e) {
   // A suite that could not run is a failure, not a silence.

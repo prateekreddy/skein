@@ -56,6 +56,9 @@
 //   switch and Move are on screen" at 390 and 1280. This one passed until `reachAll` refused a
 //   sideways scroll: `scrollIntoView` had scrolled the clipped row to show them.
 //
+// - `#rail`'s `min-width:0` taken out (SKEIN-2010): "the rail keeps its 236px, …" at 1280 and 1600
+//   (355px), and "the rail is beside the work area, and the tab strip is one row …" at 1280 (52px).
+//
 //   node tests/ui/next-layout.mjs
 import { chromium } from "playwright";
 import fs from "node:fs";
@@ -74,7 +77,16 @@ const EXTRA = ["alpha-docs-refresh", "alpha-release-notes"];
 
 const root = freshFixture(fixtureRoot(), "skein-next-layout");
 const home = path.join(root, "home");
-const fleet = path.join(root, "fleet");
+// The fleet root is reached through a short link beside the fixture, so the longest-named box's
+// socket path fits in the 108 bytes a unix socket's address holds and that box reads as running, as
+// the other two do (SKEIN-2010). Under the fixture itself the path is past them: node bound it cut
+// short, the box read as stopped, and a terminal opened on it would start it (SKEIN-2006). The
+// link's name is the fixture's prefix and this run's pid, so `freshFixture` sweeps one a dead run
+// left, and it is removed on the way out.
+const fleet = `${path.dirname(root)}/skein-next-layout-${process.pid}-f`;
+fs.mkdirSync(path.join(root, "fleet"), { recursive: true });
+fs.rmSync(fleet, { force: true });
+fs.symlinkSync(path.join(root, "fleet"), fleet);
 fs.mkdirSync(path.join(home, "places"), { recursive: true });
 fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({ fleet_sandbox: FLEET }));
 fs.mkdirSync(path.join(home, "private"), { recursive: true, mode: 0o700 });
@@ -188,15 +200,6 @@ async function cockpit(w, h) {
   const page = await browser.newPage({ viewport: { width: w, height: h } });
   page.setDefaultTimeout(8000);
   page.seen = erring(page, { say: (kind, what) => `${kind}: ${what}` });
-  // The longest-named box is shown on its Files tab, so passing through it opens no terminal. Its
-  // socket path is past the 108 bytes a unix socket's address holds, so node binds it cut short and
-  // the box reads as stopped, as this suite has always drawn it; with no checkout, a terminal opened
-  // on it would start it (SKEIN-2006), and a box starting, then failing to, is not this suite's
-  // subject. Whether a running box's longer rail line still leaves the strip one row is a question of
-  // its own: with all three running, the rail is 355px wide at 1280 and the strip wraps.
-  await page.addInitScript(name => {
-    localStorage.setItem("skein.next.boxpanes", JSON.stringify({ [name]: "files" }));
-  }, BOXES[1]);
   await page.route("**/api/boxes/*/settings", route => {
     const name = decodeURIComponent(new URL(route.request().url()).pathname.split("/")[3]);
     route.fulfill(json({
@@ -429,6 +432,24 @@ try {
   for (const [w, h] of [[1280, 800], [1600, 1000]]) {
     console.log(`\nat ${w}px`);
     const page = await cockpit(w, h);
+    // Every box here reads as running, the long-named one too (SKEIN-2010): its rail line once
+    // widened the rail to 355px at 1280, which narrowed the work area until the strip wrapped.
+    await check(`every box reads as running (${w})`, async () => {
+      const states = await page.evaluate(n => n.map(b => [b, (NX.boxes.find(x => x.name === b) || {}).state]), BOXES);
+      if (states.some(([, s]) => !s || s === "stale" || s === "unknown")) throw new Error(`the boxes read ${JSON.stringify(states)}`);
+    });
+    await check(`the rail keeps its 236px, the long name cut short with an ellipsis and whole in its title (${w})`, async () => {
+      const rail = await rect(page, "#rail");
+      if (rail.width !== 236) throw new Error(`the rail is ${rail.width}px wide`);
+      const row = `#railbody .rbox[data-box="${BOXES[1]}"]`;
+      const cut = await page.evaluate(sel => {
+        const bn = document.querySelector(`${sel} .bn`);
+        return bn && { cut: bn.scrollWidth > bn.clientWidth, ellipsis: getComputedStyle(bn).textOverflow, title: bn.closest(".rbox").title };
+      }, row);
+      if (!cut || !cut.cut || cut.ellipsis !== "ellipsis") throw new Error(`its name in the rail: ${JSON.stringify(cut)}`);
+      if (!cut.title.startsWith(BOXES[1])) throw new Error(`its title is ${JSON.stringify(cut.title)}`);
+      await hitAll(page, [row]);
+    });
     await check(`the rail is beside the work area, and the tab strip is one row with every tab on screen (${w})`, async () => {
       const rail = await rect(page, "#rail"), main = await rect(page, "#main"), strip = await rect(page, "#tabs");
       if (rail.right !== main.left || main.right !== w) throw new Error(`rail ${JSON.stringify(rail)}, work area ${JSON.stringify(main)}`);
@@ -475,5 +496,6 @@ const failed = report({ log });
 if (failed.length) console.log(`fixture kept for inspection: ${root}`);
 await browser.close();
 for (const srv of listeners) srv.close();
+fs.rmSync(fleet, { force: true });
 const leftRunning = stopThenRemove([root], { keep: failed.length > 0 || !!process.env.SKEIN_KEEP });
 process.exit(failed.length || leftRunning.length ? 1 : 0);

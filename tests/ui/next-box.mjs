@@ -20,6 +20,12 @@
 // - `showFiles` asking without `scope=box`: "Files opens the whole box at its checkout".
 // - `boxSettingWrite("disk")` sending the identity's body too: "a changed setting is saved alone".
 // - `boxHeadState` handing `failed` to `railDot`/`labelOf`: "a failed start says so, with its reason".
+// - SKEIN-2011, the page and the server rebuilt: box.js not drawing `#boxrestartwhy` ("a refused
+//   restart says the server's reason, and a stopped box has nothing to restart", and the checks
+//   after it, which inherit its stopped row); boot.js not calling `boxEndOnBoard` together with
+//   `#bsendsaid` not falling back to `boxEndWait` ("a box that is not up says beside Restart and
+//   beside Stop why …", whose Stop row kept the running box's words, and "Stop says it keeps the
+//   checkout, says Delete waits while it runs, and stops", which said "").
 // - box.js not drawing `step`/`todo` (the start-step lines): "a start says which step it is on" and
 //   "a failed start says where it stopped and what to do".
 // - SKEIN-1596, two at a time: the name input arming the delete on any text ("the delete is armed
@@ -536,7 +542,8 @@ await check("a refused restart says the server's reason, and a stopped box has n
   if (!(await until(async () => (await page.locator("#boxrestartsaid.bad").count()) && (await text("#boxrestartsaid")) === "Claude not restarted in alpha-main: the box would not stop"))) throw new Error(`the header says ${await text("#boxhead")}`);
   restartAnswer = { ok: true };
   await rowIs({ state: "stale" });
-  if (!(await until(async () => (await page.locator("#boxdetail").count()) && (await text("#boxdetail")) === "It is not running. Opening its Agent or Shell tab starts it again, as it was left."))) throw new Error(`a stopped box's header says ${await text("#boxhead")}`);
+  if (!(await until(async () => (await page.locator("#boxrestartwhy").count()) && (await text("#boxrestartwhy")) === "It is not running, so there is nothing to restart. Opening its Agent or Shell tab starts it again, as it was left."))) throw new Error(`a stopped box's header says ${await text("#boxhead")}`);
+  if (await page.locator("#boxdetail").count()) throw new Error(`a stopped box's header says it twice: ${await text("#boxhead")}`);
   if (browserDialogs.length) throw new Error(`a browser dialog was used: ${JSON.stringify(browserDialogs)}`);
   rowOver = null;
   await page.evaluate(() => loadBoxes());
@@ -736,7 +743,13 @@ await page.route(`**/api/boxes/${BOX}/destroy`, route => {
   if (refuseDestroy) return route.fulfill({ status: 400, contentType: "application/json", body: JSON.stringify({ ok: false, error: refuseDestroy }) });
   route.fulfill(json(destroyWarning ? { ok: true, warning: destroyWarning } : { ok: true }));
 });
-await page.route(`**/api/boxes/${BOX}/stop`, route => { stops.push(route.request().method()); route.fulfill(json({ ok: true })); });
+// A stop answers when `stopHeld` is released, so what the panel says while one runs can be read.
+let stopHeld = null;
+await page.route(`**/api/boxes/${BOX}/stop`, async route => {
+  stops.push(route.request().method());
+  if (stopHeld) await stopHeld.promise;
+  route.fulfill(json({ ok: true }));
+});
 const openDelete = async () => {
   if (!(await page.locator("#boxset").isVisible())) await page.locator("#boxsetbtn").click();
   await until(async () => (await page.locator("#bsdel").count()) === 1);
@@ -793,9 +806,17 @@ await check("pushing first types the request into the Agent and does not send it
   const times = ((await screenOf("agent", BOX)).match(/push every branch/g) || []).length;
   if (times !== 1) throw new Error(`the request is on the agent's screen ${times} times, so it was sent`);
 });
-await check("Stop says it keeps the checkout, and stops", async () => {
+// SKEIN-2011: while the stop runs, Delete is held back and the panel says why. What would make it
+// fail: nothing said while the press is in flight, which is how it was.
+await check("Stop says it keeps the checkout, says Delete waits while it runs, and stops", async () => {
   if (!(await text('#boxset .bsrow[data-row="stop"]')).includes("Its checkout, and everything in it, stays")) throw new Error(await text("#bsend"));
+  let release;
+  stopHeld = { promise: new Promise(r => { release = r; }) };
   await page.locator("#bsstop").click();
+  try {
+    if (!(await until(async () => (await page.locator("#bsdel").isDisabled()) && (await text("#bsendsaid")) === "Stopping alpha-main. Delete waits until the stop is done.")))
+      throw new Error(`while it stops, Delete is ${(await page.locator("#bsdel").isDisabled()) ? "disabled" : "enabled"} and the panel says ${JSON.stringify(await text("#bsendsaid"))}`);
+  } finally { stopHeld = null; release(); }
   if (!(await until(async () => (await text("#bsendsaid")).includes("Stopped.")))) throw new Error(`the panel says ${await text("#bsend")}`);
   if (JSON.stringify(stops) !== JSON.stringify(["POST"])) throw new Error(`stop sent ${JSON.stringify(stops)}`);
 });
@@ -881,6 +902,48 @@ await check("a failed start says where it stopped and what to do, beside its rea
 await check("a compacting box says compacting", () => headSays({ state: "compacting" }, "compacting", /summarised/));
 await check("a box whose engine went quiet says not reporting, and for how long", () =>
   headSays({ state: "not-reporting", engine_seen: new Date(Date.now() - 7 * 60000).toISOString() }, "not reporting", /last reported 7 min ago/));
+
+// SKEIN-2011: a box that is not up has Restart and Stop disabled, and each says why beside it, in
+// words on the page rather than only in a tooltip, and which step works instead. The owner's box
+// read `unknown` (placed in an earlier boot, no session, no directory) with both disabled and the
+// header saying nothing. What would make it fail: `#boxrestartwhy` not drawn, or drawn for a box
+// that is up; the panel's Stop row keeping the reason it was drawn with after the box changed; Stop
+// held back on a box that is up with its agent quiet.
+await check("a box that is not up says beside Restart and beside Stop why they are held back, and what to do", async () => {
+  if (!(await page.locator("#boxset").isVisible())) await page.locator("#boxsetbtn").click();
+  await page.locator("#bsstop").waitFor();
+  const cases = [
+    ["unknown", "skein cannot see it running, so there is nothing to restart. Opening its Agent or Shell tab starts it, or reconnects to it if it is up after all.",
+      "skein cannot see it running, so there is nothing to stop. Opening its Agent or Shell tab starts it, or reconnects to it if it is up after all."],
+    ["stale", "It is not running, so there is nothing to restart. Opening its Agent or Shell tab starts it again, as it was left.",
+      "It is not running, so there is nothing to stop. Opening its Agent or Shell tab starts it again, as it was left."],
+    ["starting", "It is still starting, so there is nothing to restart yet. Restart comes back once it is up.",
+      "It is still starting, so there is nothing to stop yet. Stop comes back once it is up."],
+    ["failed", "Its last start failed, so nothing is running to restart. Opening its Agent or Shell tab starts it again.",
+      "Its last start failed, so nothing is running to stop. Opening its Agent or Shell tab starts it again."],
+  ];
+  for (const [state, restart, stop] of cases) {
+    rowOver = { agent: "claude", state, ...(state === "failed" ? { failure: "sbx: no space left on device" } : {}) };
+    await page.evaluate(() => loadBoxes());
+    const said = async () => (await page.locator("#boxrestartwhy").count()) && (await page.locator("#boxrestartwhy").isVisible())
+      && (await text("#boxrestartwhy")) === restart && (await text("#bsstopwhen")) === stop;
+    if (!(await until(said))) {
+      throw new Error(`${state}: beside Restart ${JSON.stringify((await page.locator("#boxrestartwhy").count()) ? await text("#boxrestartwhy") : null)}, `
+        + `beside Stop ${JSON.stringify(await text("#bsstopwhen"))}`);
+    }
+    if (await page.locator("#boxrestartbtn").isEnabled()) throw new Error(`${state}: Restart is enabled`);
+    if (await page.locator("#bsstop").isEnabled()) throw new Error(`${state}: Stop is enabled`);
+    if ((await page.locator("#boxrestartbtn").getAttribute("title")) !== restart) throw new Error(`${state}: Restart's tooltip is ${await page.locator("#boxrestartbtn").getAttribute("title")}`);
+  }
+  rowOver = { agent: "claude", state: "not-reporting", engine_seen: new Date(Date.now() - 7 * 60000).toISOString() };
+  await page.evaluate(() => loadBoxes());
+  if (!(await until(async () => (await page.locator("#bsstop").isEnabled()) && (await page.locator("#boxrestartbtn").isEnabled()))))
+    throw new Error(`a box up with its agent quiet: Stop ${await page.locator("#bsstop").isEnabled()}, Restart ${await page.locator("#boxrestartbtn").isEnabled()}`);
+  if (await page.locator("#boxrestartwhy").count()) throw new Error(`a box that is up says ${JSON.stringify(await text("#boxrestartwhy"))}`);
+  rowOver = null;
+  await page.evaluate(() => loadBoxes());
+  await page.locator("#boxsetbtn").click();
+});
 
 await check("the page raised no errors", () => {
   page.seen.sayBlips();

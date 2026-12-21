@@ -25,6 +25,8 @@ test("a repo's page lists only its own boxes, running ones first, with branch an
   assert.equal(rows[0].branch, "docs/api");
   assert.equal(rows[1].label, "failed to start");
   assert.equal(rows[2].disk, "");
+  // A box up with its agent gone quiet is running, as Stop reads it (SKEIN-2011).
+  assert.equal(repoBoxRows([{ name: "acme-q", repo: "acme", state: "not-reporting" }], "acme", fns)[0].running, true);
 });
 
 // Broken by: the kinds' restart list returning every box, stopped ones included, or the base branch

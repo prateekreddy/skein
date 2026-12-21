@@ -47,7 +47,10 @@
   #app { display:flex; height:100vh; min-height:0; overflow:hidden; }
 
   /* ---------- rail ---------- */
-  #rail { flex:0 0 236px; display:flex; flex-direction:column; min-height:0; background:var(--panel);
+  /* min-width:0, or a flex item is never narrower than its content: a box's name is one unbroken
+     word, so a long one widened the rail to fit it (355px at 1280, SKEIN-2010) rather than being cut
+     short by its own ellipsis. */
+  #rail { flex:0 0 236px; min-width:0; display:flex; flex-direction:column; min-height:0; background:var(--panel);
           border-right:1px solid var(--line); }
   .rhead { display:flex; align-items:center; gap:8px; height:44px; padding:0 14px; border-bottom:1px solid var(--line); flex:none; }
   .rhead .word { font-weight:700; font-size:15px; }
@@ -3320,13 +3323,15 @@ function renderBoxHead() {
     + `<span class="bstate${st.tone ? ` ${st.tone}` : ""}" id="boxstate">${esc(st.word)}</span>`
     + `<span class="grow"></span>`
     + `<button type="button" class="btn" id="boxattachbtn" title="Attach files to this box's agent (shift-click for a folder). Pasting or dropping a file does the same.">Attach</button>`
-    + `<button type="button" class="btn" id="boxrestartbtn" title="${esc(rs.can ? rs.title : "It is not running, so there is nothing to restart.")}"`
+    + `<button type="button" class="btn" id="boxrestartbtn" title="${esc(rs.can ? rs.title : rs.why)}"`
     + `${rs.can && !(mine && (mine.busy || mine.asking)) ? "" : " disabled"}>${mine && mine.busy ? "Restarting…" : "Restart"}</button>`
     + `<button type="button" class="btn${boxSetOpen ? " on" : ""}" id="boxsetbtn" aria-pressed="${boxSetOpen}" title="This box's settings">Settings</button>`
     + (st.detail ? `<div class="bdetail${st.tone === "attn" ? " bad" : ""}" id="boxdetail">${esc(st.detail)}</div>` : "")
     // Where a start is, or where a failed one stopped and what that leaves to do.
     + (st.step ? `<div class="bdetail" id="boxstep">${esc(st.step)}</div>` : "")
     + (st.todo ? `<div class="bdetail" id="boxtodo">${esc(st.todo)}</div>` : "")
+    // Why Restart is held back, in words beside it rather than only in its tooltip (SKEIN-2011).
+    + (!rs.can && rs.why ? `<div class="bdetail" id="boxrestartwhy">${esc(rs.why)}</div>` : "")
     + restartLine(mine)
     + termLine();
   if (focused) document.getElementById(focused)?.focus();
@@ -4444,6 +4449,9 @@ async function restartWiredAgent(name) {
 }
 
 // ---------- Stop and Delete ----------
+// Whether Stop was last drawn offered, and why not, so the board's read redraws it when that changed.
+let boxEndDrawn = "";
+const boxEndKey = name => JSON.stringify([name, boxNotUpWhy(boxNamed(name), groupOf, "stop")]);
 function renderBoxEnd() {
   const el = document.getElementById("bsend");
   if (!el) return;
@@ -4451,12 +4459,16 @@ function renderBoxEnd() {
   const b = boxNamed(name);
   const canStop = boxCanStop(b, groupOf);
   const busy = !!boxEnd.busy;
+  boxEndDrawn = boxEndKey(name);
+  // Each disabled button says why (SKEIN-2011): Stop on a box that is not up by `boxNotUpWhy`
+  // beside it, and the one waiting on the other's press by `boxEndWait`, under them both.
+  const wait = boxEndWait(name, boxEnd.busy);
   let html = `<div class="bsrow" data-row="stop"><div class="bsk"><span class="bsl">Stop</span>`
-    + `<span class="bswhen">${esc(canStop ? BOX_STOP_SAYS : "It is not running, so there is nothing to stop.")}</span></div>`
-    + `<div class="bsv"><button type="button" class="btn" id="bsstop"${canStop && !busy ? "" : " disabled"}>${boxEnd.busy === "stopping" ? "Stopping…" : "Stop"}</button></div></div>`;
+    + `<span class="bswhen" id="bsstopwhen">${esc(canStop ? BOX_STOP_SAYS : boxNotUpWhy(b, groupOf, "stop"))}</span></div>`
+    + `<div class="bsv"><button type="button" class="btn" id="bsstop"${canStop && !busy ? "" : ` disabled title="${esc(canStop ? wait : boxNotUpWhy(b, groupOf, "stop"))}"`}>${boxEnd.busy === "stopping" ? "Stopping…" : "Stop"}</button></div></div>`;
   html += `<div class="bsrow" data-row="delete"><div class="bsk"><span class="bsl">Delete</span>`
     + `<span class="bswhen">Removes the box and its checkout. It cannot be undone.</span></div>`
-    + `<div class="bsv"><button type="button" class="btn danger" id="bsdel" aria-expanded="${boxEnd.open}"${busy ? " disabled" : ""}>Delete…</button></div>`;
+    + `<div class="bsv"><button type="button" class="btn danger" id="bsdel" aria-expanded="${boxEnd.open}"${busy ? ` disabled title="${esc(wait)}"` : ""}>Delete…</button></div>`;
   if (boxEnd.open) {
     if (boxEnd.loss === undefined) {
       html += `<div class="bsloss" id="bsloss">asking ${esc(name)} what it has not pushed…</div>`;
@@ -4478,8 +4490,18 @@ function renderBoxEnd() {
         + `${esc(boxEnd.busy === "deleting" ? "Deleting…" : l.button)}</button>`;
     }
   }
-  html += `<div class="bssaid${boxEnd.tone ? ` ${boxEnd.tone}` : ""}" id="bsendsaid" aria-live="polite">${esc(boxEnd.said)}</div></div>`;
+  html += `<div class="bssaid${boxEnd.tone ? ` ${boxEnd.tone}` : ""}" id="bsendsaid" aria-live="polite">${esc(boxEnd.said || wait)}</div></div>`;
   el.innerHTML = html;
+}
+// Every read of the box list (boot.js's `takeBoxes`): a box that stopped, or came up, while its
+// settings were open has Stop offered or held back, with its reason, without the panel being opened
+// again (SKEIN-2011). Not while a press is in flight, and only when it changed, so a tick never
+// takes a button, or the focus in the typed name, from under a person.
+function boxEndOnBoard() {
+  if (!boxSetOpen || !document.getElementById("bsend") || boxEnd.busy || boxEndKey(boxEnd.name) === boxEndDrawn) return;
+  const focused = document.getElementById("bsend").contains(document.activeElement) ? document.activeElement.id : "";
+  renderBoxEnd();
+  if (focused) document.getElementById(focused)?.focus();
 }
 function endSays(said, tone) { boxEnd.said = said; boxEnd.tone = tone || ""; }
 async function askLoss(name) {
@@ -8913,6 +8935,7 @@ function takeBoxes(listed, at) {
   frAfterBoxes();
   termsWaiting("wait-box");   // a terminal refused for a box that was not there (box.js)
   boxWireOnBoard();           // Wire up held back for a box that was not running (box-settings.js)
+  boxEndOnBoard();            // Stop offered or held back as the box comes up or stops (box-settings.js)
   repoMoveWaitTick();         // a move waiting for the repo's boxes to settle (repo-move.js)
 }
 // As with the Inbox's lists (loadInboxLists): an answer older than one already drawn is dropped, so
