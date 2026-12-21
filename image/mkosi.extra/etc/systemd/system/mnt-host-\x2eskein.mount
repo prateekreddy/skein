@@ -1,0 +1,15 @@
+# The host's skein state, shared by the launcher as virtio-fs tag `skein-home`. bootstrap.sh finds
+# the fleet volume as the one mount whose path ends in `/.skein`. Only in a VM: in a container the
+# host's directory is attached by Incus at the same path instead.
+[Unit]
+Description=skein state shared by the host
+ConditionVirtualization=vm
+
+[Mount]
+What=skein-home
+Where=/mnt/host/.skein
+Type=virtiofs
+Options=defaults
+
+[Install]
+WantedBy=local-fs.target

@@ -1,0 +1,14 @@
+#!/bin/sh
+# Runs inside the image after its packages and mkosi.extra are in place. Only what a file cannot
+# say: the user, the ownership of its directories, and file modes git does not keep.
+set -eu
+
+# uid 1000, as skein's boxes assume (docs/decisions/skein-and-its-boxes-share-one-uid.md).
+useradd --uid 1000 --user-group --create-home --shell /bin/bash --groups sudo,docker agent
+
+# The mount points of the volumes in /etc/fstab. /boxes is the fleet root bootstrap.sh builds in;
+# it creates it with sudo when it is missing, and needs it writable by `agent` when it is not.
+install -d -o agent -g agent -m 0755 /boxes /home/agent/.local
+install -d -m 0755 /mnt/host/.skein
+
+chmod 0440 /etc/sudoers.d/agent

@@ -1,0 +1,130 @@
+# The fleet image
+
+The machine skein's fleet runs on: Debian 13 (trixie) with Debian's own cloud kernel, built by
+[mkosi](https://github.com/systemd/mkosi) from one pinned snapshot of Debian's archive, so the same
+commit builds the same bytes anywhere. Tracker: SKEIN-1997. The design it follows is "skein owns
+its VM" (SKEIN-1993), §4: adopt hardened, maintained parts, and own only the recipe.
+
+## Build
+
+```sh
+sudo apt-get install debian-archive-keyring     # the one host package mkosi needs on Ubuntu
+image/build.sh [OUTPUT_DIR]                     # default: image/mkosi.output
+```
+
+`build.sh` clones mkosi at the pinned tag, refuses it if the tag no longer names the pinned
+commit, and runs `mkosi build` under sudo. It needs root, git, python3 3.9 or newer, and apt.
+Everything else the build runs (apt, systemd-repart, mkfs.ext4, tar, cpio, zstd) comes from mkosi's
+tools tree, a Debian trixie tree built from the same snapshot, so the build host's own versions do
+not reach the output. The tools tree is kept in `mkosi.tools`, beside this README, between builds;
+delete it (it is root's) to start from nothing.
+
+It builds for the machine it runs on. `.github/workflows/image.yml` builds arm64 and x86-64 on
+GitHub's native runners, twice each, and fails if the two builds differ.
+
+## What comes out
+
+| File | What it is |
+|---|---|
+| `skein-fleet.raw` | GPT disk image with one partition: the root file system, ext4, labelled `skein-root`. |
+| `skein-fleet.vmlinuz` | Debian's `linux-image-cloud-<arch>` kernel, as Debian ships it. |
+| `skein-fleet.initrd` | mkosi's default initrd (systemd-based, from the same snapshot) with the kernel's modules appended. |
+| `skein-fleet.cmdline` | The kernel command line that boots this disk. |
+| `skein-fleet.tar.zst` | The same root tree as a tarball. |
+| `skein-fleet.incus.tar.xz` | Incus image metadata; with the tarball above it is an Incus split image. |
+| `skein-fleet.manifest` | Every installed package and its version, as JSON. |
+| `SHA256SUMS` | Checksums of the six files above it. |
+
+For libkrun's direct boot, hand it the kernel, the initrd, the disk as the first block device, and
+the contents of `skein-fleet.cmdline` as the kernel command line. That is `KernelCommandLine=` from
+`mkosi.conf` with `root=PARTUUID` filled in from the disk; Seed fixes the UUID, so it changes only
+when the recipe does.
+
+For the Incus tier:
+
+```sh
+incus image import skein-fleet.incus.tar.xz skein-fleet.tar.zst --alias skein-fleet
+incus launch skein-fleet <name> -c security.nesting=true
+```
+
+## What is in it
+
+- **Kernel:** Debian's cloud kernel (`linux-image-cloud-arm64` or `-amd64`), unmodified. skein
+  builds no kernel of its own: Debian's security team maintains this one, with KASLR, hardened
+  usercopy and signed modules on.
+- **Initrd:** mkosi's default, which already carries `virtio_mmio`, `vsock`,
+  `vmw_vsock_virtio_transport`, `virtiofs`, `virtio_blk`, `overlay`, `ext4` and `dm-verity`.
+  `KernelInitrdModules=` names them again so that the image keeps them if mkosi's default changes.
+- **Init:** systemd. It supervises `containerd` and `dockerd` (`docker.service` restarts it), and
+  brings up the network with `systemd-networkd` by DHCP on `en*` and `eth*` only, leaving Docker's
+  own links alone.
+- **Packages:** `docker.io` and `docker-cli`; `bubblewrap` (0.12.0 at this snapshot; the launcher's
+  `~/.local` overlay needs 0.10 or newer); `tmux`, `git`, `curl`, `jq`, `python3`, `build-essential`; `sudo`, `apparmor`,
+  and the small tools around them. The full list is `Packages=` in `mkosi.conf`, and the resolved
+  set is the manifest.
+- **AppArmor profile for bwrap** (`mkosi.extra/etc/apparmor.d/bwrap`): grants `userns` to
+  `/usr/bin/bwrap` and nothing else. On a host with Ubuntu's
+  `kernel.apparmor_restrict_unprivileged_userns=1`, a container's bwrap cannot make a box without
+  it, and the sysctl is the host's to change, not the container's. Debian's kernel has no such
+  restriction, so in the VM it changes nothing.
+- **User:** `agent`, uid 1000, in `sudo` and `docker`, with passwordless sudo
+  (`mkosi.extra/etc/sudoers.d/agent`). bootstrap.sh runs every escalation as `sudo -n`.
+- **Layout bootstrap.sh expects:** `/boxes` exists and belongs to `agent` (it is the fleet root,
+  and bootstrap.sh builds under `/boxes/.skein`); `/usr/local/bin` is root's, for the `skein` link
+  bootstrap.sh makes with `sudo -n`; and the host's skein state is mounted at a path ending in
+  `/.skein`, which is how bootstrap.sh finds the fleet volume. In the VM that is
+  `/mnt/host/.skein`, the virtio-fs tag `skein-home` (`mnt-host-\x2eskein.mount`, which runs
+  only under a hypervisor); in a container, Incus attaches the directory there instead.
+- **apt sources:** Debian's live mirror for trixie, trixie-updates and trixie-security
+  (`mkosi.extra/etc/apt/sources.list.d/trixie.sources`), not the build's snapshot.
+
+## Read-only root, and the volumes
+
+The root partition is mounted read-only (`ro` on the kernel command line) and covered by
+`systemd.volatile=overlay`: writes to `/` go to a tmpfs and are gone at the next boot, and the
+image itself is never written. That is what lets dm-verity come later without changing anything
+else: a `Verity=data` line in `mkosi.repart/10-root.conf`, a `root-verity` partition beside it,
+and mkosi puts `roothash=` on the command line in place of `root=`. Nothing here depends on the
+root being writable.
+
+What must outlive a boot is on separate volumes, which the launcher makes as ext4 file systems
+with these labels and attaches as disks (`mkosi.extra/etc/fstab`):
+
+| Label | Mounted at | Why it persists |
+|---|---|---|
+| `skein-boxes` | `/boxes` | The fleet root: every box, checkout and skein's own build. |
+| `skein-docker` | `/var/lib/docker` | Docker's images, containers and volumes. |
+| `skein-apt` | `/var/cache/apt` | Downloaded packages and, through `apt.conf.d/50skein-state`, the package lists. |
+| `skein-local` | `/home/agent/.local` | The agent's own installs, which sbx lost at every restart. |
+
+`skein-boxes` and `skein-local` belong to `agent`: make them with
+`mkfs.ext4 -E root_owner=1000:1000`. Each is `nofail`, so a missing volume leaves its directory on
+the tmpfs overlay and the fleet still boots. In an Incus container systemd ignores these device
+lines, and the same four are Incus volumes attached at the same paths.
+
+**Installed packages do not persist; the apt volume keeps their downloads.** A package a box asks
+for is installed onto the overlay and is gone at the next boot, and skein's substrate step already
+installs every approved package again at each fleet start (`src/fleet/substrate.rs`). With the
+lists and the `.deb` files on `skein-apt`, that replay downloads nothing it has fetched before.
+
+## Reproducibility
+
+Four pins, all in `mkosi.conf` and `build.sh`:
+
+- `Snapshot=`: every package, in the image, the initrd and the tools tree, comes from
+  snapshot.debian.org at that instant, `debian-security` included.
+- `SourceDateEpoch=`: every timestamp in every output, set to the snapshot's own time.
+- `Seed=`: every UUID systemd-repart derives (partition, file system, the ext4 hash seed).
+- mkosi's tag and commit, in `build.sh`.
+
+To move to newer packages, change `Snapshot=` and `SourceDateEpoch=` together (the epoch is the
+snapshot's time in seconds) and rebuild. snapshot.debian.org lists its snapshots at
+`https://snapshot.debian.org/mr/timestamp/`.
+
+The image's own apt sources name the live `deb.debian.org`, not the snapshot, so `apt-get install`
+inside a running fleet gets current packages. The package lists the
+build fetched are removed from the image for the same reason.
+
+Not yet here, and in the design's pipeline (§4): syft, grype and cosign over the outputs, a rebuild
+on every Debian security advisory, and the boot test itself, which needs a machine with KVM or
+Apple's hypervisor (SKEIN-1999).

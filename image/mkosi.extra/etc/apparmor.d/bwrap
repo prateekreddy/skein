@@ -1,0 +1,14 @@
+# bwrap makes an unprivileged user namespace for every box. A kernel with Ubuntu's
+# kernel.apparmor_restrict_unprivileged_userns=1 refuses that to any program whose AppArmor profile
+# does not grant `userns`, and inside an Incus container on such a host that sysctl is the host's
+# and cannot be changed from here. This profile is the grant, in the shape Ubuntu ships for its own
+# userns users: no confinement beyond the one permission. Debian's own kernel has no such
+# restriction, so in the VM this profile changes nothing.
+abi <abi/4.0>,
+include <tunables/global>
+
+profile bwrap /usr/bin/bwrap flags=(unconfined) {
+  userns,
+
+  include if exists <local/bwrap>
+}

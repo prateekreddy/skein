@@ -1,0 +1,42 @@
+#!/bin/sh
+# Runs after mkosi has written the disk, kernel, initrd and root tar into $OUTPUTDIR, inside the
+# tools tree. Turns the root tar into an Incus image, writes the kernel command line, and writes the
+# checksums of everything.
+set -eu
+cd "$OUTPUTDIR"
+
+epoch=$(jq -r '.SourceDateEpoch' "$MKOSI_CONFIG")
+case "$ARCHITECTURE" in
+  arm64) incus_arch=aarch64 ;;
+  x86-64) incus_arch=x86_64 ;;
+  *) echo "no Incus architecture name for $ARCHITECTURE" >&2; exit 1 ;;
+esac
+
+# An Incus "split" image: this metadata tarball, plus the root tar as its rootfs. Every field that
+# could vary between builds is fixed: the date is the build's SourceDateEpoch, the tar is sorted
+# with fixed owners and times, and xz runs single-threaded so its output cannot depend on the CPU.
+meta=$(mktemp -d)
+cat > "$meta/metadata.yaml" <<YAML
+architecture: $incus_arch
+creation_date: $epoch
+properties:
+  os: Debian
+  release: trixie
+  variant: skein-fleet
+  description: skein fleet image (Debian trixie, $incus_arch)
+YAML
+tar --sort=name --mtime="@$epoch" --owner=0 --group=0 --numeric-owner --format=gnu \
+  -C "$meta" -cf - metadata.yaml | xz -T1 -9 > skein-fleet.incus.tar.xz
+rm -rf "$meta"
+
+zstd -q -T1 -12 --rm skein-fleet.tar -o skein-fleet.tar.zst
+
+# The kernel command line for libkrun's direct boot. mkosi fills in root=PARTUUID only inside a boot
+# entry or a UKI, and this image has neither, so it is filled in here from the disk itself.
+uuid=$(sfdisk --part-uuid skein-fleet.raw 1 | tr 'A-Z' 'a-z')
+jq -r '.KernelCommandLine | join(" ")' "$MKOSI_CONFIG" |
+  sed "s/root=PARTUUID\( \|\$\)/root=PARTUUID=$uuid\1/" > skein-fleet.cmdline
+grep -q "root=PARTUUID=$uuid" skein-fleet.cmdline
+
+sha256sum skein-fleet.raw skein-fleet.vmlinuz skein-fleet.initrd skein-fleet.cmdline \
+  skein-fleet.tar.zst skein-fleet.incus.tar.xz > SHA256SUMS

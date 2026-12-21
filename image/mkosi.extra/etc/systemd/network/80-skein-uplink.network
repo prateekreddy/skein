@@ -1,0 +1,7 @@
+# The uplink, by DHCP: libkrun's passt or gvproxy in the VM, incusbr0 in a container. Matched by
+# name so that Docker's own docker0, br-* and veth* links are left to Docker.
+[Match]
+Name=en* eth*
+
+[Network]
+DHCP=yes

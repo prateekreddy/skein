@@ -1,0 +1,3 @@
+# The fleet's one user. bootstrap.sh runs every escalation as `sudo -n`, where nobody can type a
+# password, so it has none to type.
+agent ALL=(ALL:ALL) NOPASSWD: ALL
