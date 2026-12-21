@@ -271,6 +271,9 @@ pub enum LaunchEvent {
     /// the shell is gone and nothing has been recorded since (SKEIN-1693, `probe/box-launch.sh`).
     /// No status: nothing that saw the process end is left to read one.
     Closed,
+    /// skein ended the whole box, and says why (SKEIN-2008): written by skein after the stop has
+    /// run (`reports::write_stopped`), since the stop ends the shell and its watcher too.
+    Stopped(crate::reports::StopReason),
 }
 
 impl AgentLaunch {
@@ -297,6 +300,9 @@ pub(crate) fn agent_launch(name: &str) -> Option<AgentLaunch> {
             waited: v.get("waited")?.as_i64()?,
         },
         "closed" => LaunchEvent::Closed,
+        "stopped" => LaunchEvent::Stopped(crate::reports::StopReason::from_key(
+            v.get("by")?.as_str()?,
+        )?),
         _ => return None,
     };
     // Names and 0/1 only, as box-launch.sh writes them; a value it would not write is no claim.
@@ -392,7 +398,40 @@ pub fn launch_line(from: StatusFrom, launch: Option<&AgentLaunch>) -> Option<Str
             "{agent} is not running: its session was closed while it ran. Open the box's \
              terminal to start it again."
         ),
+        LaunchEvent::Stopped(why) => format!(
+            "{}. Open the box's terminal to start it again.",
+            stopped_words(*why)
+        ),
     })
+}
+
+/// Who or what stopped a box, in the owner's words: the row's line for a box whose launch record
+/// says skein ended it ([`LaunchEvent::Stopped`]), and the board's `stopped` field.
+pub fn stopped_words(why: crate::reports::StopReason) -> &'static str {
+    use crate::reports::StopReason;
+    match why {
+        StopReason::Cockpit => "Stopped from the cockpit",
+        StopReason::Command => "Stopped with skein stop",
+        StopReason::Restart => "Stopped for a restart, and not started again",
+        StopReason::Rollout => {
+            "Stopped by skein to move it onto a new version while it was idle, and not started \
+             again"
+        }
+        StopReason::Orphan => {
+            "Stopped by skein: its session could not be entered, so skein ended it to start the \
+             box again"
+        }
+        StopReason::Archive => "Stopped because its repo was archived",
+        StopReason::Move => "Stopped for a move to another fleet or machine",
+    }
+}
+
+/// What the launch record says stopped `name`, when it says skein stopped it (SKEIN-2008).
+pub fn stopped_by(name: &str) -> Option<crate::reports::StopReason> {
+    match agent_launch(name)?.event {
+        LaunchEvent::Stopped(why) => Some(why),
+        _ => None,
+    }
 }
 
 /// The shape of skein's mod signal this build reads: the shape tag `src/plugin/hooks/attention.ts`

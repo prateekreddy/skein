@@ -291,7 +291,11 @@ fn a_stop_settles_what_its_declaration_names() {
         "the gate must start warm and right: the box's socket is listening"
     );
 
-    skein::sandbox::stop_box(&skein::util::Name::new(STOPPED).unwrap()).expect("the stop");
+    skein::sandbox::stop_box(
+        &skein::util::Name::new(STOPPED).unwrap(),
+        skein::reports::StopReason::Cockpit,
+    )
+    .expect("the stop");
     assert!(
         listening.lock().unwrap().is_none(),
         "the stop script never reached the seam, so nothing below is about a stop"

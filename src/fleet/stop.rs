@@ -163,6 +163,20 @@ pub(crate) fn stop_script(name: &str, rec: &crate::place::PlaceRecord) -> String
     )
 }
 
+/// Say in `name`'s launch record that skein has just stopped it, and why (SKEIN-2008,
+/// [`crate::reports::write_stopped`]): every path that runs [`stop_script`] calls this once the
+/// script has run. A record that cannot be written is said on stderr, which is the server's log,
+/// rather than failing a stop that has already happened.
+pub fn say_stopped(name: &Name, why: crate::reports::StopReason) {
+    let agent = crate::repos::agent_for_box(name.as_str());
+    if let Err(e) = crate::reports::write_stopped(name, &agent, why) {
+        eprintln!(
+            "skein: {name} was stopped ({}), and its launch record could not say so: {e}",
+            why.key()
+        );
+    }
+}
+
 /// **Is anything listening on a box's session socket — asked by connecting, never by being a tmux
 /// client** (ISO-6).
 ///

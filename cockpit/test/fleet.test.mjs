@@ -472,3 +472,16 @@ test("a pause that is over is said once in the past tense, and many are counted"
   assert.equal(fleetSandbox({}), null, "a server that predates the pulse shows nothing");
   assert.equal(fleetSandbox(null), null);
 });
+
+// A stopped box's row says who stopped it, from the board's `stopped` (SKEIN-2008), ahead of the
+// task it was on before it stopped; a running box with a stale `stopped` is not said to be stopped.
+// What would make it fail: `doing` not reading `stopped`, reading it below `task`, or reading it
+// for a box that is running.
+test("a stopped box's row says who stopped it, ahead of its old task", () => {
+  const rows = fleetRows([
+    { name: "gone", state: "stale", task: "Fixing the parser", stopped: "Stopped from the cockpit" },
+    { name: "back", state: "working", task: "Fixing the parser", stopped: "Stopped from the cockpit" },
+  ], [{ name: "back", cores: 1 }], null, { groupOf, labelOf, engineState: boxEngineState });
+  assert.equal(rows.find(r => r.name === "gone").doing, "Stopped from the cockpit");
+  assert.equal(rows.find(r => r.name === "back").doing, "Fixing the parser");
+});

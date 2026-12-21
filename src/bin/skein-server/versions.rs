@@ -166,7 +166,9 @@ impl skein::fleet::versions::Boxes for Live {
         let name = &skein::util::Name::checked(name)?;
         // Nobody pressed anything, so the log is where a start's warning goes (SKEIN-1937); the
         // Inbox names an uncapped box meanwhile.
-        for warning in skein::sandbox::restart_box(name, None)?.warnings {
+        for warning in
+            skein::sandbox::restart_box(name, None, skein::reports::StopReason::Rollout)?.warnings
+        {
             eprintln!("{warning}");
         }
         skein::sandbox::reopen_agent_session(name)

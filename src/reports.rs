@@ -34,7 +34,8 @@ pub const SUBAGENTS_LOCK: &str = "turn.agents.lock";
 pub const PRECOMPACT: &str = "turn.precompact";
 /// The box's engine's own word, written by the plugin's `attention.ts` (`signals::engine_signal`).
 pub const ENGINE: &str = "mod.json";
-/// What became of the agent's process, written by `probe/box-launch.sh` (`signals::agent_launch`).
+/// What became of the agent's process, written by `probe/box-launch.sh` (`signals::agent_launch`),
+/// and by skein once it has stopped the box ([`write_stopped`]).
 pub const LAUNCH: &str = "agent.json";
 /// The last thing the agent said, or the prompt it is blocked on (`probe/box-session.sh`).
 pub const SESSION: &str = "session.json";
@@ -78,6 +79,89 @@ pub fn box_reports_dir(box_name: &str) -> PathBuf {
 /// One file of a box's reports: `file` is one of the names above.
 pub fn report(box_name: &str, file: &str) -> PathBuf {
     box_reports_dir(box_name).join(file)
+}
+
+/// **Who or what ended a box**, as skein says it in the box's launch record ([`LAUNCH`]) once its
+/// stop has run (SKEIN-2008): one `stopped` record with this key as `by`.
+///
+/// Every path in skein that ends a box's processes says which one it is, because until this none
+/// did: a stop killed the box's processes, its launch shell and that shell's watcher with them, so
+/// the record went on saying `started` about a box that was gone, and nothing anywhere said why.
+///
+/// A key and not words, because the file is in the box's own reports, which the box can write too
+/// (the module note): a box can make its own row say one of these, and nothing else. The words
+/// the row says are skein's, in `signals::launch_line`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopReason {
+    /// The Stop in the box's settings in the cockpit (`POST /api/boxes/<box>/stop`).
+    Cockpit,
+    /// `skein stop <box>`, typed in a terminal.
+    Command,
+    /// A whole-box restart someone asked for (the cockpit's Restart, `skein restart`), stopped for
+    /// the start that follows it.
+    Restart,
+    /// skein restarting an idle box onto a rolled-out version (`fleet::versions`).
+    Rollout,
+    /// skein ending a session it could not enter, to start the box again (`ensure_box_session`).
+    Orphan,
+    /// The box's repo was archived.
+    Archive,
+    /// A move: the box's repo, or the whole fleet, is going somewhere else.
+    Move,
+}
+
+impl StopReason {
+    const ALL: [StopReason; 7] = [
+        StopReason::Cockpit,
+        StopReason::Command,
+        StopReason::Restart,
+        StopReason::Rollout,
+        StopReason::Orphan,
+        StopReason::Archive,
+        StopReason::Move,
+    ];
+
+    /// The record's `by`.
+    pub fn key(self) -> &'static str {
+        match self {
+            StopReason::Cockpit => "cockpit",
+            StopReason::Command => "command",
+            StopReason::Restart => "restart",
+            StopReason::Rollout => "rollout",
+            StopReason::Orphan => "orphan",
+            StopReason::Archive => "archive",
+            StopReason::Move => "move",
+        }
+    }
+
+    /// The reason a record's `by` names, or `None` for a key skein does not write.
+    pub fn from_key(key: &str) -> Option<StopReason> {
+        StopReason::ALL.into_iter().find(|r| r.key() == key)
+    }
+}
+
+/// Say in `name`'s launch record that its stop has run, and why: `{"box", "from":"launch",
+/// "agent", "event":"stopped", "by", "ts"}`, the shape `probe/box-launch.sh` writes, so the one
+/// reader (`signals::agent_launch`) reads it. Whole, by rename, never through a name the box
+/// could have planted ([`crate::util::write_atomic`]). Written after the stop, so nothing of the
+/// box is left to write over it; the box's next agent start writes `started` over it.
+///
+/// `agent` is the box's runtime, which the reader holds the record to. A box with no reports
+/// directory has never run a session, so there is nothing to say and nothing is made.
+pub fn write_stopped(name: &Name, agent: &str, why: StopReason) -> Result<(), String> {
+    let dir = box_reports_dir(name.as_str());
+    if !dir.is_dir() {
+        return Ok(());
+    }
+    let record = serde_json::json!({
+        "box": name.as_str(),
+        "from": "launch",
+        "agent": agent,
+        "event": "stopped",
+        "by": why.key(),
+        "ts": chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+    });
+    crate::util::write_atomic(&dir.join(LAUNCH), &dir, format!("{record}\n").as_bytes())
 }
 
 /// Where each report was in the repo's store before SKEIN-1896, as `(kind directory, suffix of

@@ -312,7 +312,11 @@ fn an_uncovered_box_is_refused_until_it_is_allowed_and_then_says_so_where_someon
     // ---- 6. and nothing this started is left running ----
     for name in [covered, adrift] {
         let anchor = shared_record(name).map(|r| r.ns_pid);
-        stop_box(&skein::util::Name::new(name).unwrap()).expect("stop the box");
+        stop_box(
+            &skein::util::Name::new(name).unwrap(),
+            skein::reports::StopReason::Cockpit,
+        )
+        .expect("stop the box");
         if let Some(anchor) = anchor {
             anchor_gone(anchor);
         }
