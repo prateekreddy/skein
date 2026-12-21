@@ -64,6 +64,15 @@ jobs:
       # "sudo"). visudo checks the files first.
       - name: sudo admits what skein runs, and nothing else
         run: image/sudoers-check.sh "$RUNNER_TEMP/out1"
+      # Docker is rootless (SKEIN-2016; README.md, "Docker"): as agent, a privileged container
+      # with / mounted cannot write /etc or read /etc/shadow, docker run, build and compose work,
+      # and a box's container is in its slice, where agent's own write to cgroup.kill ends it. The
+      # root is booted under nspawn for agent's user manager; rootlesskit needs the unprivileged
+      # user namespaces Ubuntu's AppArmor withholds by default, and slirp4netns needs /dev/net/tun.
+      - name: Docker is rootless, and a box's still works
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          image/docker-check.sh "$RUNNER_TEMP/out1"
       # A second build from nothing — tools tree included — into a different directory. Every
       # output must come out byte for byte the same, or the pins in image/mkosi.conf are not
       # holding something still.

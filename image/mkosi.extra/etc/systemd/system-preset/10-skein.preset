@@ -3,9 +3,11 @@
 enable systemd-networkd.service
 enable systemd-resolved.service
 enable apparmor.service
-enable containerd.service
-enable docker.service
-enable docker.socket
+# Docker is rootless (README.md, "Docker"): the system's daemon, its socket and its containerd
+# would be root's, so they stay off; agent's user manager starts its own.
+disable containerd.service
+disable docker.service
+disable docker.socket
 # A glob: presets are matched with fnmatch, where the unit name's `\x2e` escape is not literal.
 enable mnt-host-*skein.mount
 enable skein-reapply.service

@@ -6,7 +6,8 @@ set -eu
 # uid 1000, as skein's boxes assume (docs/decisions/skein-and-its-boxes-share-one-uid.md). Not in
 # the `sudo` group: what it may run as root is /etc/sudoers.d/agent and skein-quota, and nothing
 # else (SKEIN-2015). Debian's `%sudo ALL` would admit everything behind a password it has not got.
-useradd --uid 1000 --user-group --create-home --shell /bin/bash --groups docker agent
+# Nor in `docker`: the system's daemon is off, and that group's socket would be root (SKEIN-2016).
+useradd --uid 1000 --user-group --create-home --shell /bin/bash agent
 
 # The mount points of the volumes in /etc/fstab. /boxes is the fleet root bootstrap.sh builds in;
 # it creates it with sudo when it is missing, and needs it writable by `agent` when it is not.
@@ -22,3 +23,25 @@ ln -s /boxes/.skein/skein /usr/local/bin/skein
 # Every package the image itself installs, for /usr/lib/skein/record-packages: what a fleet
 # installed is what is installed beyond this list.
 LC_ALL=C dpkg-query -W -f='${Package}\n' | LC_ALL=C sort -u > /usr/lib/skein/image-packages
+
+# Rootless Docker (SKEIN-2016, README.md "Docker"). The 65536 subordinate uids and gids a
+# container's users map to, written here rather than left to useradd, whose range depends on what
+# else the image has. agent's user manager lingers, so it starts at boot with nobody logged in, and
+# it starts docker.service from /etc/systemd/user. The daemon's settings are agent's own, written as
+# `fleet::install_docker_config` writes them.
+grep -q '^agent:' /etc/subuid 2>/dev/null || echo 'agent:100000:65536' >> /etc/subuid
+grep -q '^agent:' /etc/subgid 2>/dev/null || echo 'agent:100000:65536' >> /etc/subgid
+install -d -m 0755 /var/lib/systemd/linger
+: > /var/lib/systemd/linger/agent
+systemctl --global enable docker.service
+install -d -o agent -g agent -m 0755 /home/agent/.config /home/agent/.config/docker
+cat > /home/agent/.config/docker/daemon.json <<'JSON'
+{
+  "cgroup-parent": "skein.slice",
+  "exec-opts": [
+    "native.cgroupdriver=systemd"
+  ],
+  "data-root": "/var/lib/docker/rootless"
+}
+JSON
+chown agent:agent /home/agent/.config/docker/daemon.json

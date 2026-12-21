@@ -1,0 +1,122 @@
+#!/bin/sh
+# Prove the built image's Docker is rootless: what it gives a container is agent's, never the VM's
+# root, and an ordinary box's Docker still works, its containers where skein accounts for them.
+#
+#   image/docker-check.sh OUTPUT_DIR      # a directory image/build.sh wrote
+#
+# Boots OUTPUT_DIR's root under `systemd-nspawn --boot`, with the network the runner's and the
+# image's own networkd and resolved masked (they would otherwise configure the runner's links).
+# agent's user manager lingers and starts the rootless docker.service. Then, as agent:
+#
+#   1. the daemon says it is rootless, on the systemd cgroup driver, and no root dockerd runs;
+#   2. `docker run --privileged -v /:/host` cannot write /host/etc or read /host/etc/shadow;
+#   3. `docker run`, `docker build` and `docker compose up` work, as a box runs them;
+#   4. the docker shim's container lands in the box's slice, where `fleet::box_container_cgroup`
+#      says it is, and writing that slice's cgroup.kill as agent, with no sudo, ends it
+#      (tests/image_docker.rs, which also checks the shim's stamp is the slice).
+#
+# Needs root through sudo, systemd-nspawn (systemd-container), zstd, network (Docker Hub, for
+# alpine) and unprivileged user namespaces on the runner. It changes nothing in OUTPUT_DIR. Exit 0
+# only if all four hold.
+set -eu
+
+out=$(cd "$1" && pwd)
+machine=skein-docker-check
+
+fail() { echo "docker-check: FAIL: $*" >&2; exit 1; }
+
+work=$(mktemp -d)
+cleanup() {
+  sudo machinectl terminate "$machine" >/dev/null 2>&1 || true
+  i=0; while sudo machinectl show "$machine" >/dev/null 2>&1 && [ $i -lt 30 ]; do sleep 1; i=$((i+1)); done
+  sudo rm -rf "$work"
+}
+trap cleanup EXIT
+mkdir "$work/root"
+zstd -dc "$out/skein-fleet.tar.zst" | sudo tar -x -C "$work/root" --numeric-owner --same-permissions \
+  --xattrs --xattrs-include='*'
+
+# In the guest, as agent, through the machine's own manager: a login-less shell with the user
+# manager's runtime directory and bus, as skein-server has them.
+as_agent() {
+  sudo systemd-run --machine="$machine" --uid=agent --pipe --wait --quiet --collect \
+    -E XDG_RUNTIME_DIR=/run/user/1000 -E DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus \
+    -E HOME=/home/agent -E PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin \
+    /bin/sh -c "$1"
+}
+
+sudo systemd-nspawn --quiet --boot --directory="$work/root" --machine="$machine" \
+  --resolv-conf=replace-host --bind=/dev/net/tun --property='DeviceAllow=/dev/net/tun rwm' \
+  --console=passive \
+  systemd.mask=systemd-networkd.service systemd.mask=systemd-networkd.socket \
+  systemd.mask=systemd-resolved.service >"$work/console.log" 2>&1 &
+
+i=0
+until sudo systemctl --machine="$machine" is-system-running >/dev/null 2>&1 \
+  || [ "$(sudo systemctl --machine="$machine" is-system-running 2>/dev/null)" = degraded ]; do
+  i=$((i+1)); [ $i -lt 120 ] || { cat "$work/console.log" >&2; fail "the root did not boot"; }
+  sleep 1
+done
+echo "docker-check: booted ($(sudo systemctl --machine="$machine" is-system-running 2>/dev/null || true))"
+sudo systemctl --machine="$machine" --failed --no-legend || true
+
+i=0
+until as_agent 'docker info >/dev/null 2>&1'; do
+  i=$((i+1))
+  if [ $i -ge 90 ]; then
+    as_agent 'systemctl --user status docker.service --no-pager; journalctl --user -u docker.service --no-pager | tail -60' || true
+    sudo journalctl --machine="$machine" --no-pager | tail -80 || true
+    fail "agent's rootless Docker did not answer"
+  fi
+  sleep 2
+done
+echo "docker-check: agent's rootless Docker answers"
+
+echo "docker-check: 1. rootless, systemd driver, no root daemon"
+as_agent 'docker info --format "{{json .SecurityOptions}} {{.CgroupDriver}}"' | tee "$work/info"
+grep -q 'name=rootless' "$work/info" || fail "the daemon is not rootless"
+grep -q ' systemd$' "$work/info" || fail "the daemon is not on the systemd cgroup driver"
+if sudo systemd-run --machine="$machine" --pipe --wait --quiet /bin/sh -c 'pgrep -u 0 -x dockerd'; then
+  fail "a dockerd runs as root"
+fi
+as_agent 'docker pull -q alpine' >/dev/null || fail "alpine could not be pulled"
+
+echo "docker-check: 2. a privileged container with / mounted is still only agent"
+if as_agent 'docker run --rm --privileged -v /:/host alpine sh -c "echo escaped > /host/etc/skein-escape"'; then
+  fail "a container wrote the VM's /etc"
+fi
+sudo test ! -e "$work/root/etc/skein-escape" || fail "a container wrote the VM's /etc"
+if as_agent 'docker run --rm --privileged -v /:/host alpine cat /host/etc/shadow'; then
+  fail "a container read the VM's /etc/shadow"
+fi
+if as_agent 'docker run --rm --privileged -v /:/host alpine sh -c "mknod /host/tmp/skein-sda b 8 0"'; then
+  fail "a container made a block device on the VM"
+fi
+echo "docker-check:    refused: /host/etc written, /host/etc/shadow read, a device made"
+
+echo "docker-check: 3. run, build and compose"
+as_agent 'docker run --rm alpine echo ran' | grep -qx ran || fail "docker run"
+as_agent 'set -e; d=$(mktemp -d); printf "FROM alpine\nRUN echo built > /built\n" > $d/Dockerfile
+  docker build -q -t skein-check-built $d >/dev/null; docker run --rm skein-check-built cat /built' \
+  | grep -qx built || fail "docker build"
+as_agent 'set -e; d=$(mktemp -d); cd $d
+  printf "services:\n  one:\n    image: alpine\n    command: sleep 300\n" > compose.yaml
+  docker compose -p skeincheck up -d --quiet-pull >/dev/null 2>&1
+  docker compose -p skeincheck ps --status running -q | grep -q .
+  docker compose -p skeincheck down -t 1 >/dev/null 2>&1' || fail "docker compose"
+echo "docker-check:    docker run, docker build and docker compose up work"
+
+echo "docker-check: 4. where a box's container is, and its kill"
+slice='skein-web\x2dmain.slice'
+as_agent "set -e; docker run -d --name skein-acc --label skein.box=web-main --cgroup-parent '$slice' alpine sleep 300 >/dev/null
+  pid=\$(docker inspect -f '{{.State.Pid}}' skein-acc); cat /proc/\$pid/cgroup" | tee "$work/cg"
+grep -q '^0::/user.slice/user-1000.slice/user@1000.service/skein.slice/skein-web\\x2dmain.slice/docker-.*\.scope$' "$work/cg" \
+  || fail "the container is not in the box's slice"
+as_agent "echo 1 > '/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/skein.slice/$slice/cgroup.kill'" \
+  || fail "agent could not write the box's cgroup.kill"
+i=0
+until [ "$(as_agent "docker inspect -f '{{.State.Running}}' skein-acc")" = false ]; do
+  i=$((i+1)); [ $i -lt 15 ] || fail "the box's cgroup.kill did not end its container"; sleep 1
+done
+echo "docker-check:    in the box's slice, and its cgroup.kill ends it"
+echo "docker-check: PASS"
