@@ -80,6 +80,14 @@ incus launch skein-fleet <name> -c security.nesting=true
   `/.skein`, which is how bootstrap.sh finds the fleet volume. In the VM that is
   `/mnt/host/.skein`, the virtio-fs tag `skein-home` (`mnt-host-.skein.mount`, which runs
   only under a hypervisor); in a container, Incus attaches the directory there instead.
+- **The cockpit at every boot** (`skein-cockpit.service`, as `agent`): on a fleet that has been
+  installed it runs bootstrap.sh's `start-door.sh`, which puts the cockpit's door back. On the first
+  boot it clones the repository the kernel command line names (`skein.source=`, `skein.ref=`, which
+  `skein-fleet` puts there) and runs that commit's bootstrap.sh, which builds skein and opens the
+  door; with no `skein.source` it does nothing, so a boot test gets no build. It does not hold up
+  `skein-ready`: the VM is ready when it has booted, and skein is ready when the cockpit answers.
+- **Volumes grown at boot** (`skein-grow.service`): `skein-fleet resize --disk` makes a volume's
+  file larger while the VM is off, and this grows each mounted volume's ext4 to its disk.
 - **apt sources:** Debian's live mirror for trixie, trixie-updates and trixie-security
   (`mkosi.extra/etc/apt/sources.list.d/trixie.sources`), not the build's snapshot.
 
