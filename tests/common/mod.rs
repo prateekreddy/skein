@@ -429,6 +429,7 @@ pub const REQUIREMENTS: &[(&str, &[Tool])] = &[
     ("migrate_backup", &[BWRAP, GIT, MODE_BITS]),
     // `python3` because the take-over tests run the real doorway.
     ("migrate_fence", &[PYTHON3]),
+    ("migrate_fleetmove", &[BWRAP, GIT]),
     ("migrate_plan", &[BWRAP, GIT, MODE_BITS]),
     ("migrate_rehearsal", &[BWRAP, GIT]),
     ("mail_provenance", &[JQ, FLOCK, GIT]),
