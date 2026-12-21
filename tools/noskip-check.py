@@ -27,7 +27,8 @@ stops being run at all** (SKEIN-647, one surface further on).
 
 WHAT IT DECIDES, IN ONE SENTENCE. A refusal coming out of a test binary that declares nothing this
 machine lacks is a build failure; a refusal out of a binary this machine cannot fully host is
-reported and nothing more.
+reported and nothing more — except in a run handed over in `$SKEIN_NOSKIP_FROM`, which is CI's, and
+where every refusal is a failure (SKEIN-2009, below).
 
 WHERE A REFUSAL COMES FROM, AND WHY THAT IS NOT A GUESS. `common::skip` and `testutil::skip` are
 `#[track_caller]`, so the panic names the GUARD's own file and line —
@@ -40,7 +41,7 @@ and SKEIN-1515 deleted it, so the mapping went too (SKEIN-1935) rather than stay
 
 NOTHING IS DECLARED HERE. Some guards ask the machine something no tool name can express: whether
 `/sys/fs/cgroup` will give this run a subtree of its own, whether mode bits bind this user, whether
-there is a `/proc`, whether a corpus of real transcripts is named. Those used to be excused here, in
+there is a `/proc`. Those used to be excused here, in
 a table called `ENVIRONMENTAL`, one row per test — one file away from the guard, and excusing the
 whole test body on every machine, so a machine that HAD the capability and skipped anyway was
 excused too. Each is now a CAPABILITY in `common::REQUIREMENTS`, a `Tool` carrying the probe that
@@ -95,6 +96,15 @@ flag because CI calls this as `tools/gates.sh run noskip-check`, which takes no 
 must begin with the line that tool writes naming `SKEIN_TESTS_NO_SKIP=1`, or this refuses: a run
 made without the switch has no skip panics in it, and judged here it would read as a run in which
 nothing skipped.
+
+A HANDED-OVER RUN FAILS ON EVERY SKIP (SKEIN-2009). Under the switch a skip is a failing test, and
+cargo counts it as one. "Reported and nothing more" left CI's `coverage` job green over exactly such
+a failure on every push: `tests/usage.rs` declared a capability, a named corpus of transcripts, that
+no runner has, so its guard's panic was filed under "reported, not counted" while `test result:`
+said FAILED. The machine a handed-over log comes from is the one the suite is judged on, so nothing
+there is excused: a skip in a binary it cannot host, or one attributed to no binary at all, fails
+the gate beside the ones it has no excuse for. A tier that cannot run on CI has to be made runnable
+there, not reported.
 
   python3 tools/noskip-check.py            derive, run, judge — what a local run calls
   SKEIN_NOSKIP_FROM=<log> python3 tools/noskip-check.py
@@ -542,7 +552,8 @@ def attribute(root, path, lib):
     `tests/<name>/` that holds a `main.rs` — cargo builds that directory as the one `<name>` binary
     (SKEIN-1109/1110 split two suites that way). A guard in `tests/common/` is compiled into every
     integration binary and belongs to none of them — it has no `main.rs`, which is the difference —
-    so it is attributed to nothing, and a site attributed to nothing blocks nothing.
+    so it is attributed to nothing, and a site attributed to nothing blocks nothing — outside a
+    handed-over run, where every skip fails (SKEIN-2009).
     """
     if not os.path.exists(os.path.join(root, path)):
         return None
@@ -820,6 +831,7 @@ def main(argv):
         emit(out)
         return 0 if status in refused else 1
 
+    handed_over = bool(given)
     refusals = sorted({(f, int(n), why) for f, n, why in REFUSED.findall(log)})
     findings, reported = [], []
     skipped_tiers = {}
@@ -853,7 +865,15 @@ def main(argv):
             "these guards refused for a reason nothing has written down. Fix what they need, or "
             "declare the requirement."
         )
-    if reported:
+    if reported and handed_over:
+        out.append("")
+        out.append(
+            f"**{len(reported)} skip(s) in a run handed over in `${FROM_ENV}`**, which is the run the "
+            "suite is judged on, so this gate fails on them as well (SKEIN-2009):"
+        )
+        for path, line, why, because in reported:
+            out.append(f"- `{path}:{line}` — {why} ({because})")
+    elif reported:
         out.append("")
         out.append(f"**{len(reported)} skip(s) reported, not counted** — this machine cannot host them:")
         for path, line, why, because in reported:
@@ -881,6 +901,10 @@ def main(argv):
     for path, line, why, binary in findings:
         print(f"error: {path}:{line} skipped in `{binary}`, which this machine can fully host: {why}",
               file=sys.stderr)
+    if handed_over:
+        for path, line, why, because in reported:
+            print(f"error: {path}:{line} skipped in a handed-over run ({because}): {why}",
+                  file=sys.stderr)
     for name in not_skips:
         print(f"error: {name} failed, and not by skipping", file=sys.stderr)
     if unmatched or died:
@@ -892,7 +916,8 @@ def main(argv):
             f"{ALLOW_ENV}='{tier}:<why this run may skip it>'",
             file=sys.stderr,
         )
-    return 1 if findings or not_skips or unmatched or died or refused_tiers else 0
+    failed = findings or (handed_over and reported) or not_skips or unmatched or died or refused_tiers
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

@@ -344,8 +344,8 @@ pub const SCRIPT: Tool = Tool {
 /// code in BOTH directions: a binary that calls a probe must declare it, and a binary that declares
 /// one must call it.
 ///
-/// A capability need not be a tool at all. [`MODE_BITS`], [`PROC`], [`CGROUPS`], [`NPM_PREFIX`]
-/// and [`TRANSCRIPTS`] are questions about the machine and the run — whether this is root, whether
+/// A capability need not be a tool at all. [`MODE_BITS`], [`PROC`], [`CGROUPS`] and [`NPM_PREFIX`]
+/// are questions about the machine and the run — whether this is root, whether
 /// there is a `/proc` — that were once excused guard by guard in `tools/noskip-check.py` instead
 /// (SKEIN-898); see the end of this file.
 ///
@@ -471,8 +471,6 @@ pub const REQUIREMENTS: &[(&str, &[Tool])] = &[
     ("skein_job", &[PYTHON3, FLOCK, CGROUPS]),
     ("substrate_request", &[JQ, MODE_BITS]),
     ("turn_state_probe", &[JQ]),
-    // The reader is compared against an oracle taken from real transcripts, which no runner has.
-    ("usage", &[TRANSCRIPTS]),
     ("warden_roundtrip", &[CARGO]),
 ];
 
@@ -1465,20 +1463,6 @@ pub fn npm_prefix_writable() -> bool {
         .is_ok_and(|s| s.success())
 }
 
-/// **Is a corpus of real transcripts named** by `$SKEIN_USAGE_TRANSCRIPT_ROOT`? `tests/usage.rs`
-/// compares the reader against an oracle taken from somebody's own boxes, which can be neither
-/// committed nor installed on a runner, so this is absent everywhere but there. The name is spelled
-/// in the script because the probe is a command; `tests/usage.rs` reads its own `ROOT_VAR` after
-/// asking this, and a rename on one side fails there rather than skipping.
-pub fn transcripts_named() -> bool {
-    Command::new("sh")
-        .args(["-c", "test -n \"${SKEIN_USAGE_TRANSCRIPT_ROOT:-}\""])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
-}
-
 /// **Can this kernel scope signals with Landlock** — ABI 6 or newer, the question
 /// `skein::scope::support` asks before the launcher and every crossing put a box behind the signal
 /// wall (SKEIN-1898)? Without it a box starts unscoped, and the tests that measure the wall skip.
@@ -1533,11 +1517,6 @@ pub const PROJECT_QUOTA: Tool = Tool {
 pub const NPM_PREFIX: Tool = Tool {
     name: "npm-prefix",
     probe: Some(npm_prefix_writable),
-};
-/// A capability: [`transcripts_named`].
-pub const TRANSCRIPTS: Tool = Tool {
-    name: "transcripts",
-    probe: Some(transcripts_named),
 };
 
 // A test that pins one refusal recognises the others its action can give: the library's file,
