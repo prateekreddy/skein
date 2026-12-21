@@ -29,8 +29,8 @@ use crate::control::{self, State};
 use crate::kernel::Format;
 use krun::{
     BalloonDevice, BlockDevice, ConsoleDevice, DeviceManager, DiskFormat, FsDevice, KernelFormat,
-    MmioDeviceManager, NetDevice, NetFlags, Payload, PermissionSemantics, RngDevice, TermSize,
-    TsiFlags, VmmBuilder, VsockDevice,
+    MmioDeviceManager, NetDevice, NetFlags, Payload, PermissionSemantics, TermSize, TsiFlags,
+    VmmBuilder, VsockDevice,
 };
 use std::os::fd::BorrowedFd;
 use std::path::PathBuf;
@@ -231,7 +231,11 @@ pub fn run(cfg: Config) -> Result<u8, String> {
     #[cfg(target_os = "macos")]
     balloon.set_free_page_reporting_mode(krun::FreePageReportingMode::Replace);
     devices.add(balloon);
-    devices.add(RngDevice::new().map_err(e("the rng"))?);
+    // virtio-rng reads the host's /dev/random, which the Linux jail does not hold (its /dev is
+    // /dev/kvm alone): it failed every request, and logged each one. An x86_64 guest has RDRAND and
+    // the kernel's jitter entropy, so Linux goes without; macOS's sandbox leaves /dev/random.
+    #[cfg(target_os = "macos")]
+    devices.add(krun::RngDevice::new().map_err(e("the rng"))?);
 
     let mut b = VmmBuilder::new();
     b.vcpus(cfg.cpus).map_err(e("vcpus"))?;

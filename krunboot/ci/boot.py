@@ -137,6 +137,10 @@ def host_listener():
     return srv
 
 
+# The guest's progress on the console, so a boot that stalls says where.
+SHOW = "systemd.show_status=1 rd.systemd.show_status=1 loglevel=6"
+
+
 def credential_unit():
     """The unit that runs guest.sh, as a systemd credential on the kernel command line: systemd's
     debug generator installs `systemd.extra-unit.*` credentials as units (systemd 256 and later)."""
@@ -241,7 +245,7 @@ def main():
         "--release", a.release, "--state", state, "--share", share, "--sockets", sockets,
         "--cpus", str(a.cpus), "--memory", str(a.memory), "--volume-size", "32",
         "--port", str(a.port), "--jail", jail, "--seccomp", a.seccomp,
-        "--jail-file", canary_outside, "--cmdline-append", credential_unit(),
+        "--jail-file", canary_outside, "--cmdline-append", credential_unit() + " " + SHOW,
     ]
     if a.trace:
         cmd.append("--no-scope")

@@ -43,15 +43,19 @@ separate uid anyway, it is a `newuidmap` range at install time, which needs root
 **How the seccomp list was derived.** `vmmjail/ci/derive-seccomp.py` reads `strace -f` of one jail
 run under `--seccomp log` in which libkrun boots a guest and the guest runs the escape suite, and
 lists every call the jailed program and its threads made after its `execve`. The list in
-`vmmjail/src/linux/seccomp.rs` is exactly that output: 58 calls, from libkrun 1.19.8 and libkrunfw
-5.6.2 (Fedora 45's packages) on x86_64, with nothing allowed that the run did not use.
-`vmmjail.yml` derives it again on every change and fails if libkrun called anything the list
-lacks, and its boot test runs the same guest under the enforced list. `clone` is allowed only
-without namespace flags, and `clone3` answers ENOSYS so the C library falls back to `clone`, whose
-flags seccomp can read. GitHub's aarch64 runners have no KVM, so the aarch64 list is the same calls
-under that architecture's names (faccessat, ppoll and epoll_pwait for access, poll and
-epoll_wait), proved only by the stand-in tests there. The run used no network, disk image or vsock
-device: giving the VMM one means deriving again.
+`vmmjail/src/linux/seccomp.rs` is the union of two such runs on x86_64, with nothing allowed that
+neither used: `vmmjail.yml`'s, with libkrun 1.19.8 and libkrunfw 5.6.2 (Fedora 45's packages) and
+no network, disk image or vsock; and `krunboot.yml`'s, with `skein-krun` (libkrun 2.0.0's crate)
+booting the fleet image with passt, four disk images, vsock and its control sockets, which added
+`socket`, `bind`, `listen`, `accept4`, `recvfrom`, `sendto`, `setsockopt` (the control and ready
+sockets), and `gettid`, `mremap` and `sigaltstack` (Rust's runtime and libkrun 2.0's threads).
+Each workflow derives it again on every change and fails if the VMM called anything the list
+lacks, and boots under the enforced list. `clone` is allowed only without namespace flags,
+`clone3` answers ENOSYS so the C library falls back to `clone`, whose flags seccomp can read, and
+`socket` only for AF_UNIX. GitHub's aarch64 runners have no KVM, so the aarch64 list is the same
+calls under that architecture's names (faccessat, ppoll and epoll_pwait for access, poll and
+epoll_wait), proved only by the stand-in tests there. A new device, or a new libkrun, means
+deriving again.
 
 **Rules out.**
 

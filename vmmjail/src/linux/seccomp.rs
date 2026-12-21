@@ -9,9 +9,13 @@
 //! the libkrun version it was made against; re-derive it whenever that version moves, and when the
 //! VMM is given a device this run did not use (a network through passt, a disk image, vsock).
 //!
-//! Two calls are judged on more than their number:
+//! Three calls are judged on more than their number:
 //! - `clone` is allowed only without a namespace flag, so threads work and a new namespace does
 //!   not;
+//! - `socket` is allowed only for `AF_UNIX`, the one family the VMM was seen to open (its control
+//!   and ready sockets, passt, the vsock ports): the jail's empty network namespace already leaves
+//!   an internet socket nowhere to go, and this keeps the kernel's other protocol code out of
+//!   reach;
 //! - `clone3` passes its flags behind a pointer seccomp cannot read, so it answers ENOSYS and the C
 //!   library falls back to `clone`, which can be judged.
 //!
@@ -37,15 +41,16 @@ macro_rules! allowlist {
 
 allowlist! {
     common: [
-        SYS_brk, SYS_capget, SYS_clone, SYS_clone3, SYS_close, SYS_dup, SYS_epoll_create1,
-        SYS_epoll_ctl, SYS_eventfd2, SYS_execve, SYS_exit, SYS_exit_group, SYS_fcntl,
-        SYS_fgetxattr, SYS_fstat, SYS_fstatfs, SYS_fsync, SYS_futex, SYS_getdents64, SYS_getgid,
-        SYS_getpid, SYS_getrandom, SYS_getuid, SYS_ioctl, SYS_linkat, SYS_lseek, SYS_madvise,
-        SYS_mkdirat, SYS_mknodat, SYS_mmap, SYS_mprotect, SYS_munmap, SYS_newfstatat, SYS_openat,
-        SYS_prctl, SYS_preadv, SYS_prlimit64, SYS_pwritev, SYS_read, SYS_readlinkat, SYS_renameat2,
-        SYS_rseq, SYS_rt_sigaction, SYS_rt_sigprocmask, SYS_rt_sigreturn, SYS_sched_getaffinity,
-        SYS_sched_yield, SYS_set_robust_list, SYS_set_tid_address, SYS_statx, SYS_symlinkat,
-        SYS_tgkill, SYS_umask, SYS_write,
+        SYS_accept4, SYS_bind, SYS_brk, SYS_capget, SYS_clone, SYS_clone3, SYS_close, SYS_dup,
+        SYS_epoll_create1, SYS_epoll_ctl, SYS_eventfd2, SYS_execve, SYS_exit, SYS_exit_group,
+        SYS_fcntl, SYS_fgetxattr, SYS_fstat, SYS_fstatfs, SYS_fsync, SYS_futex, SYS_getdents64,
+        SYS_getgid, SYS_getpid, SYS_getrandom, SYS_gettid, SYS_getuid, SYS_ioctl, SYS_linkat,
+        SYS_listen, SYS_lseek, SYS_madvise, SYS_mkdirat, SYS_mknodat, SYS_mmap, SYS_mprotect,
+        SYS_mremap, SYS_munmap, SYS_newfstatat, SYS_openat, SYS_prctl, SYS_preadv, SYS_prlimit64,
+        SYS_pwritev, SYS_read, SYS_readlinkat, SYS_recvfrom, SYS_renameat2, SYS_rseq,
+        SYS_rt_sigaction, SYS_rt_sigprocmask, SYS_rt_sigreturn, SYS_sched_getaffinity,
+        SYS_sched_yield, SYS_sendto, SYS_set_robust_list, SYS_set_tid_address, SYS_setsockopt,
+        SYS_sigaltstack, SYS_socket, SYS_statx, SYS_symlinkat, SYS_tgkill, SYS_umask, SYS_write,
     ],
     // Seen on x86_64 under these names; aarch64 has only the *at and p* forms below.
     x86_64: [SYS_access, SYS_arch_prctl, SYS_epoll_wait, SYS_poll],
@@ -113,11 +118,18 @@ pub fn program(enforce: bool) -> Vec<libc::sock_filter> {
         op(RET_K, 0, 0, RET_ALLOW),
     ]);
     p.extend([
+        op(JEQ_K, 0, 4, libc::SYS_socket as u32),
+        op(LD_W_ABS, 0, 0, OFF_ARG0_LO),
+        op(JEQ_K, 1, 0, libc::AF_UNIX as u32),
+        op(RET_K, 0, 0, refuse),
+        op(RET_K, 0, 0, RET_ALLOW),
+    ]);
+    p.extend([
         op(JEQ_K, 0, 1, libc::SYS_clone3 as u32),
         op(RET_K, 0, 0, RET_ERRNO | libc::ENOSYS as u32),
     ]);
     for (_, nr) in allowlist() {
-        if nr == libc::SYS_clone || nr == libc::SYS_clone3 {
+        if nr == libc::SYS_clone || nr == libc::SYS_clone3 || nr == libc::SYS_socket {
             continue;
         }
         p.extend([op(JEQ_K, 0, 1, nr as u32), op(RET_K, 0, 0, RET_ALLOW)]);

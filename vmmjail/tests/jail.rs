@@ -197,7 +197,8 @@ fn tcp_connect_and_listen_are_refused() {
     );
     let (c, word, _) = attempt(&l, log(), &["listen", "0.0.0.0:8080"]);
     assert_eq!((c, word.as_str()), (0, "EACCES"), "listen on TCP");
-    // Under the enforced list the VMM cannot make a socket at all: libkrun was never seen to.
+    // Under the enforced list the VMM cannot make an internet socket: `socket` is allowed for
+    // AF_UNIX only, the one family libkrun was seen to open.
     let (c, _, _) = attempt(&l, &[], &["connect", &addr]);
     assert_eq!(c, KILLED_BY_SECCOMP, "socket() under enforce");
     // With Landlock's TCP rules out of the way the connect still has nowhere to go: the loopback of
