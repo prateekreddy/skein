@@ -19,8 +19,9 @@
 // The Inbox's items for the fleet's dead or stale logins, one per runtime, ahead of the queue's other
 // rows: a login is what every box's next start depends on. `rows` is `/api/queue`'s `waiting`; a
 // `login` row names its runtime. A dead one (`state` "expired") carries when its login died as
-// `asked`; a stale one (`state` "stale", `fleet::stale_logins`) is a login whose last refresh is long
-// past, which a box may have replaced, and its `headline` is the server's sentence for it. A stale
+// `asked`; a stale one (`state` "stale", `fleet::stale_logins`) is a login no copy of which, on any
+// box, has refreshed for long, which may have been replaced, and its `headline` is the server's
+// sentence for it. A stale
 // item is not drawn as broken, because skein cannot tell that it is. `stamp` formats the server's
 // UTC moment in the reader's zone (`localStamp`). Every word the server or the runtime wrote is
 // escaped by the page.
@@ -42,9 +43,9 @@ export function loginItems(rows, stamp = s => s) {
         box: "",
         check: `${runtime} login`,
         repo: "",
-        text: typeof l.headline === "string" && l.headline ? l.headline : `The fleet's ${runtime} sign-in may have been replaced by a box's newer one.`,
+        text: typeof l.headline === "string" && l.headline ? l.headline : `The fleet's ${runtime} sign-in may have been replaced by a sign-in made somewhere else.`,
         why: "",
-        stops: "Every box is handed the fleet's login when it starts. If this one was replaced, a box that starts while no other box holds a working sign-in waits at its sign-in screen.",
+        stops: "Every box is handed the fleet's sign-in when it starts, and no box holds a newer one. If it was replaced, a box that starts or restarts waits at its sign-in screen.",
         fix: `Log in to ${runtime}, below, signs the fleet in again, and every box inherits it.`,
         blocked: "",
         id: "",

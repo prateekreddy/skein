@@ -49,9 +49,10 @@ pub enum LoginPrompt {
     /// A working credential, and `hasCompletedOnboarding` not set, which shows the login screen
     /// over it all the same.
     Onboarding,
-    /// A credential that last worked `hours_ago` hours ago, which may have been replaced by
-    /// another box's: Claude Code opens on the sign-in screen if it was, and skein cannot tell
-    /// which. The one answer here that is a doubt rather than a prediction.
+    /// A credential that last worked `hours_ago` hours ago, with no fresher copy anywhere the heal
+    /// could hand the box, which may have been replaced: Claude Code opens on the sign-in screen
+    /// if it was, and skein cannot tell which. The one answer here that is a doubt rather than a
+    /// prediction.
     Stale { hours_ago: i64 },
 }
 
@@ -67,8 +68,8 @@ impl LoginPrompt {
                 "has a Claude login but has never finished onboarding".to_string()
             }
             LoginPrompt::Stale { hours_ago } => format!(
-                "has a Claude sign-in that last worked {} ago and may have been replaced by \
-                 another box's",
+                "has a Claude sign-in that last worked {} ago, and no box holds a newer one, so it \
+                 may have been replaced by a sign-in made somewhere else",
                 hours_words(hours_ago)
             ),
         }

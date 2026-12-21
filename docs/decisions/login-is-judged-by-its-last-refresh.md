@@ -18,7 +18,7 @@ copy two boxes were already logged out of.
 
 `expiresAt` is the one usable signal. An access token can only be obtained by successfully using
 the refresh token, so a fresh `expiresAt` reports a refresh that happened, where
-`refreshTokenExpiresAt` is a claim about the future (`src/fleet/login.rs:374-378`). Evidence about
+`refreshTokenExpiresAt` is a claim about the future (`src/fleet/login.rs:375-379`). Evidence about
 the past beats a promise, the same distinction as
 [propagation-is-not-reporting.md](propagation-is-not-reporting.md).
 
@@ -35,18 +35,25 @@ hash reads a healthy fleet as orphaned.
 
 **Enforced at.**
 
-- `src/fleet/login.rs:366` — the host's election, in the heal script, with the two fields' jobs.
+- `src/fleet/login.rs:367` — the host's election, in the heal script, with the two fields' jobs.
 - `src/fleet/boxstart.rs:431` — `login_life`, the box's election at session start (`skein box-start`).
-- `src/fleet/login.rs:1484` — `the_two_elections_agree_on_which_login_is_best`, which asserts that
+- `src/fleet/login.rs:1485` — `the_two_elections_agree_on_which_login_is_best`, which asserts that
   they agree rather than what they answer.
 
-- `src/fleet/login.rs:264` — `login_state`, reporting's judgement: a copy whose refresh token has
+- `src/fleet/login.rs:265` — `login_state`, reporting's judgement: a copy whose refresh token has
   not expired but whose `expiresAt` is more than `STALE_AFTER_MS` (12 hours) past is `Stale`, and
   no surface built on it calls a stale copy signed in (SKEIN-490).
-- `src/fleet/login.rs:238` — `STALE_AFTER_MS`, with why 12 hours: an access token lives about 8,
+- `src/fleet/login.rs:239` — `STALE_AFTER_MS`, with why 12 hours: an access token lives about 8,
   and the heal carries the freshest copy every 60 seconds.
 - `src/fleet/login.rs` — `a_login_is_stale_only_once_its_last_refresh_is_past_twelve_hours`, the
   edges of that threshold.
+
+**Reporting asks the fleet's freshest copy.** Whether the fleet is signed in is the state of the
+best copy among the fleet's own kept one and every box's, elected by `login_life`, the same ranking
+the heal uses (`fleet::freshest_state`, `fleet::runtime_logins`). The fleet's own copy alone would
+read as stale on every working fleet: a box's refresh supersedes it, and the heal never replaces it
+with a box's (ISO-5). A box's own copy is reported as stale only when no fresher copy exists that
+the heal could hand it (`health::box_login`).
 
 **What `Stale` is not.** Evidence that a copy was superseded: an idle fleet's copies age the same
 way. It is reported as a doubt, a warning in `skein doctor` and a sign-in offered in the Inbox,

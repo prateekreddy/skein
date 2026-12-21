@@ -574,6 +574,15 @@ pub fn health_report() -> HealthReport {
     let mut mailbox_errors = Vec::new();
     let mut trust_asking: Vec<(String, TrustPrompt)> = Vec::new();
     let mut login_asking: Vec<(String, LoginPrompt)> = Vec::new();
+    // The fleet's logins, read once: every box's copy is read to find the freshest, and each
+    // surface below is a view of the same reading.
+    let runtime_logins = crate::fleet::runtime_logins();
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let claude = runtime_logins
+        .iter()
+        .find(|l| l.runtime == "claude")
+        .map(|l| l.state)
+        .unwrap_or(crate::fleet::LoginState::Absent);
     for repo in &repos {
         let store = Path::new(&repo.store);
         // ONE cause, one line. A store that was never made is not eight missing probes and a
@@ -650,7 +659,7 @@ pub fn health_report() -> HealthReport {
                     let trust = trust_prompt_of(boot, launch.as_ref());
                     let login = crate::util::Name::new(box_name).and_then(|name| {
                         let home = Path::new(&crate::fleet::box_root(&name)).join("home");
-                        box_login(&home, chrono::Utc::now().timestamp_millis())
+                        box_login(&home, now_ms, claude)
                     });
                     if let Some(trust) = trust {
                         trust_asking.push((box_name.to_string(), trust));
@@ -694,7 +703,7 @@ pub fn health_report() -> HealthReport {
     // `unknown` here is a rate limit or an unreachable proxy and `is_fault` already declines it.
     let proxy_injection = proxy_injection_health(&crate::place::fleet_sandbox());
     // The shared-login half of `agent_login`: whether a restart can hand a box a working login.
-    let logins = crate::fleet::signed_in_runtimes();
+    let logins = crate::fleet::signed_in_runtimes_of(&runtime_logins);
 
     // **`ok` is derived from the one list, not written out beside it** (SKEIN-1003): a second list
     // is one a check can be added to the report without, never reaching the verdict, with nothing
@@ -724,8 +733,8 @@ pub fn health_report() -> HealthReport {
         agent_trust: trust_health(&trust_asking),
         agent_login: login_health(&login_asking, logins.iter().any(|r| r == "claude")),
         logins,
-        expired_logins: crate::fleet::expired_logins(),
-        stale_logins: crate::fleet::stale_logins(),
+        expired_logins: crate::fleet::expired_of(&runtime_logins),
+        stale_logins: crate::fleet::stale_of(&runtime_logins, now_ms),
         dark_boxes,
         stale_boxes,
         uncovered_boxes,

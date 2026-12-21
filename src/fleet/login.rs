@@ -217,7 +217,8 @@ pub enum LoginState {
     /// refresh token on every refresh and nothing in the superseded file says so, so this is the
     /// one sign in the file that another copy may have taken its place
     /// (docs/decisions/login-is-judged-by-its-last-refresh.md). `refreshed_at_ms` is its
-    /// `expiresAt`: the access token it last got worked until then.
+    /// `expiresAt`: the access token it last got worked until then. Of one file; the fleet's
+    /// answer is its freshest copy's (`fleet::freshest_state`).
     Stale { refreshed_at_ms: i64 },
     /// Tokens are present but the refresh token died then — every box holds the same dead one,
     /// and the fix is one `skein login`, not one per box.
@@ -334,11 +335,11 @@ pub struct StaleLogin {
 }
 
 /// What a stale fleet login is, in one sentence — the Inbox's headline for it and `skein doctor`'s
-/// line, so the two say the same thing. `ago` is [`login_ago`]'s words.
+/// line, so the two say the same thing. `ago` is [`login_ago`]'s words, of the freshest copy.
 pub fn stale_login_says(runtime: &str, ago: &str) -> String {
     format!(
-        "The fleet's {runtime} sign-in last worked {ago} ago and may have been replaced by a \
-         box's newer one."
+        "No copy of the fleet's {runtime} sign-in has worked for {ago}, so it may have been \
+         replaced by a sign-in made somewhere else."
     )
 }
 

@@ -1087,39 +1087,39 @@ cited_by = ["docs/recovery-survey.md"]
 line = "return Err(format!(\"unusable box name {name:?}\"));"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/fleetlogin.rs:236"]
+["src/fleet/fleetlogin.rs:310"]
 line = "\"skein: could not read the {rel} login out of {sandbox} ({why}) — {left}. skein reads it \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/fleetlogin.rs:246"]
+["src/fleet/fleetlogin.rs:320"]
 line = "\"skein: could not save the {rel} login out of {sandbox} — the copy that was already there \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/fleetlogin.rs:257"]
+["src/fleet/fleetlogin.rs:331"]
 line = "\"skein: could not restore the {rel} login into {sandbox}: {e}. A box started now may have \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/fleetlogin.rs:267"]
+["src/fleet/fleetlogin.rs:341"]
 line = "\"login in {sandbox} exited {code}, so nothing was handed to the boxes. `skein login \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/fleetlogin.rs:311"]
+["src/fleet/fleetlogin.rs:385"]
 line = "// **Presence decides the direction; expiry is only ever allowed to guard it** (SKEIN-349)."
 cited_by = ["docs/decisions/propagation-is-not-reporting.md"]
 
-["src/fleet/fleetlogin.rs:326"]
+["src/fleet/fleetlogin.rs:400"]
 line = "let live = |bytes: &[u8]| match login_state(bytes, now_ms) {"
 cited_by = ["docs/decisions/propagation-is-not-reporting.md"]
 
-["src/fleet/fleetlogin.rs:442"]
+["src/fleet/fleetlogin.rs:516"]
 line = "pub fn login_spawn_argv(runtime: &str) -> (&'static str, Vec<String>) {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/fleetlogin.rs:471"]
+["src/fleet/fleetlogin.rs:545"]
 line = "\"logged in, but could not hand it to the boxes already running ({why}) — they pick it \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/fleetlogin.rs:677"]
+["src/fleet/fleetlogin.rs:751"]
 line = "fn an_expired_credential_propagates_exactly_as_far_as_a_live_one() {"
 cited_by = ["docs/decisions/propagation-is-not-reporting.md"]
 
@@ -1147,27 +1147,27 @@ cited_by = ["docs/decisions/propagation-is-not-reporting.md"]
 line = "/// it, where nothing can replace a void) and the wrong one for reporting: on a fleet-wide logout"
 cited_by = ["docs/decisions/propagation-is-not-reporting.md"]
 
-["src/fleet/login.rs:238"]
+["src/fleet/login.rs:239"]
 line = "pub const STALE_AFTER_MS: i64 = 12 * 60 * 60 * 1000;"
 cited_by = ["docs/decisions/login-is-judged-by-its-last-refresh.md"]
 
-["src/fleet/login.rs:264"]
+["src/fleet/login.rs:265"]
 line = "pub fn login_state(bytes: &[u8], now_ms: i64) -> LoginState {"
 cited_by = ["docs/decisions/login-is-judged-by-its-last-refresh.md"]
 
-["src/fleet/login.rs:308"]
+["src/fleet/login.rs:309"]
 line = "/// One runtime's login as the host reports it. Reporting only — nothing that seeds or heals reads"
 cited_by = ["docs/decisions/propagation-is-not-reporting.md"]
 
-["src/fleet/login.rs:366"]
+["src/fleet/login.rs:367"]
 line = "# WHICH COPY IS THE FLEET'S LOGIN, and which of the others have to be given it."
 cited_by = ["docs/decisions/login-is-judged-by-its-last-refresh.md"]
 
-["src/fleet/login.rs:374"]
+["src/fleet/login.rs:375"]
 line = "# `expiresAt` decides WHICH CANDIDATE WINS, and that half was missing. It is the only evidence IN"
 cited_by = ["docs/decisions/login-is-judged-by-its-last-refresh.md"]
 
-["src/fleet/login.rs:1484"]
+["src/fleet/login.rs:1485"]
 line = "fn the_two_elections_agree_on_which_login_is_best() {"
 cited_by = ["docs/decisions/login-is-judged-by-its-last-refresh.md"]
 
@@ -1521,19 +1521,19 @@ cited_by = ["docs/recovery-survey.md"]
 line = "let check = HealthCheck::unsatisfied(detail, fix, costs.join(\"; and \"));"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/prompts.rs:323"]
+["src/health/prompts.rs:344"]
 line = "\"every box holds the same dead token, so each one only LOOKS like it wants its \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/prompts.rs:337"]
+["src/health/prompts.rs:358"]
 line = "\"`skein login {}` signs the fleet in again, and every box inherits it\","
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/prompts.rs:344"]
+["src/health/prompts.rs:364"]
 line = "..HealthCheck::unknown(crate::fleet::stale_login_says("
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/prompts.rs:358"]
+["src/health/prompts.rs:378"]
 line = "..HealthCheck::unknown(\"none (fine if the fleet runs on API keys)\")"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1553,44 +1553,44 @@ cited_by = ["docs/recovery-survey.md"]
 historical = "the survey records the health report's registry line as it read it. SKEIN-1950 cut that line with the single-repo registry it reported on, so there is no line left to re-point it at."
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/report.rs:739"]
+["src/health/report.rs:748"]
 line = "report.ok = report.first_counted_fault().is_none() && report.stale_boxes.is_empty();"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/report.rs:747"]
+["src/health/report.rs:756"]
 line = "format!(\"`{name}` is not on PATH, and skein needs it\"),"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/report.rs:757"]
+["src/health/report.rs:766"]
 line = "fn no_curl() -> HealthCheck {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/report.rs:768"]
+["src/health/report.rs:777"]
 line = "fn probes_line(repos: usize, errors: &[String]) -> HealthCheck {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/report.rs:786"]
+["src/health/report.rs:795"]
 line = "fn mailbox_line(errors: &[String]) -> HealthCheck {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/report.rs:869"]
+["src/health/report.rs:878"]
 line = "\"{} running outside that ceiling entirely: {}\","
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/report.rs:902"]
+["src/health/report.rs:911"]
 line = "\"this sandbox does not delegate cgroups, so skein cannot bound a box in it — \\"
 distant = "the sentence for the other two causes, which the row contrasts with `no-limit-computed`; that cause is handled twenty lines above (SKEIN-1131)"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/report.rs:919"]
+["src/health/report.rs:928"]
 line = "&format!(\"no signals from running boxes: {}\", dark_boxes.join(\", \")),"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/report.rs:958"]
+["src/health/report.rs:967"]
 line = "\"hook signals filed under the wrong box's name, so they are refused: {}\","
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/report.rs:981"]
+["src/health/report.rs:990"]
 line = "format!(\"install {name} in a directory on the server's PATH: {path}\")"
 cited_by = ["docs/recovery-survey.md"]
 

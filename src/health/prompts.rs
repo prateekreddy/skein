@@ -88,7 +88,12 @@ const CONFIG_CAP: u64 = 64 << 20;
 /// [`crate::boxfile::read`], which refuses a link, a FIFO and anything past its cap. A file that is
 /// missing or empty is no login, or not onboarded, as Claude Code takes it; one that is a link, not
 /// JSON or too large cannot be judged, which is no claim.
-pub fn box_login(home: &Path, now_ms: i64) -> Option<LoginPrompt> {
+///
+/// `fleet` is the state of the fleet's freshest copy anywhere ([`crate::fleet::runtime_logins`]).
+/// A box whose own copy is stale is said to be only when no fresher copy exists anywhere the heal
+/// could give it: when one does, the heal hands it to the box (`heal_logins_script` replaces any
+/// copy strictly worse than its best), and the box is judged as if it held a live one.
+pub fn box_login(home: &Path, now_ms: i64, fleet: crate::fleet::LoginState) -> Option<LoginPrompt> {
     use crate::boxfile::{read, Dir};
     use std::io::ErrorKind::NotFound;
     let home = Dir::open(home).ok()?;
@@ -102,9 +107,14 @@ pub fn box_login(home: &Path, now_ms: i64) -> Option<LoginPrompt> {
             .ok()
             .map(|_| match crate::fleet::login_state(&bytes, now_ms) {
                 crate::fleet::LoginState::Live => Credential::Live,
-                crate::fleet::LoginState::Stale { refreshed_at_ms } => Credential::Stale {
-                    hours_ago: crate::fleet::hours_ago(refreshed_at_ms, now_ms),
-                },
+                crate::fleet::LoginState::Stale { refreshed_at_ms }
+                    if !fresher_elsewhere(fleet, refreshed_at_ms) =>
+                {
+                    Credential::Stale {
+                        hours_ago: crate::fleet::hours_ago(refreshed_at_ms, now_ms),
+                    }
+                }
+                crate::fleet::LoginState::Stale { .. } => Credential::Live,
                 crate::fleet::LoginState::Expired { .. } => Credential::Expired,
                 crate::fleet::LoginState::Absent => Credential::Absent,
             }),
@@ -286,13 +296,24 @@ pub fn login_health(asking: &[(String, LoginPrompt)], fleet_live: bool) -> Healt
     }
 }
 
-/// **The fleet's own login, as `skein doctor` reports it**: one line per runtime, judged by
-/// [`crate::fleet::login_state`] on the copy every new box is handed.
+/// Whether the fleet holds a copy fresher than one that worked until `own_ms`, which the heal
+/// would hand the box holding it. `Live` is fresher than any stale copy; a stale fleet is fresher
+/// only when its freshest copy worked later.
+fn fresher_elsewhere(fleet: crate::fleet::LoginState, own_ms: i64) -> bool {
+    match fleet {
+        crate::fleet::LoginState::Live => true,
+        crate::fleet::LoginState::Stale { refreshed_at_ms } => refreshed_at_ms > own_ms,
+        crate::fleet::LoginState::Expired { .. } | crate::fleet::LoginState::Absent => false,
+    }
+}
+
+/// **The fleet's login, as `skein doctor` reports it**: one line per runtime, judged by the
+/// fleet's freshest copy anywhere ([`crate::fleet::runtime_logins`]).
 ///
-/// Expired is a fault: every box holds the same dead token, and one `skein login` heals the fleet.
-/// Stale is a warning ([`Level::Unknown`]): its refresh token has not died, but a box may have
-/// refreshed since and replaced it, and skein cannot tell which. None at all is a warning too: a
-/// fleet on API keys never has one.
+/// Expired is a fault: no copy has a refresh token still alive, and one `skein login` heals the
+/// fleet. Stale is a warning ([`Level::Unknown`]): no copy has refreshed for longer than a working
+/// login goes without, so it may have been replaced by a sign-in made somewhere else, and skein
+/// cannot tell. None at all is a warning too: a fleet on API keys never has one.
 pub fn fleet_login_health(logins: &[crate::fleet::RuntimeLogin], now_ms: i64) -> HealthCheck {
     use crate::fleet::LoginState;
     let said = logins
@@ -337,9 +358,8 @@ pub fn fleet_login_health(logins: &[crate::fleet::RuntimeLogin], now_ms: i64) ->
                 "`skein login {}` signs the fleet in again, and every box inherits it",
                 stale.runtime
             ),
-            if_declined: "a box that starts while no other box holds a working sign-in is handed \
-                          this one, and if it was replaced, that box waits at its sign-in screen \
-                          until someone signs it in"
+            if_declined: "if it was replaced, every box that starts or restarts waits at its \
+                          sign-in screen until someone signs it in"
                 .to_string(),
             ..HealthCheck::unknown(crate::fleet::stale_login_says(
                 stale.runtime,
@@ -404,7 +424,7 @@ mod tests {
         let home = dir.join("home");
         std::fs::create_dir_all(&home).unwrap();
         let now = 1_000_000;
-        let said = || box_login(&home, now);
+        let said = || box_login(&home, now, crate::fleet::LoginState::Absent);
         let credential = |dies: i64| {
             std::fs::create_dir_all(home.join(".claude")).unwrap();
             std::fs::write(
@@ -454,12 +474,15 @@ mod tests {
         assert_eq!(said(), Some(LoginPrompt::Absent), "an empty credential");
     }
 
-    /// **A box whose sign-in last worked long ago is said to be stale, with how long, and a
-    /// recent one is not** (SKEIN-490). What would make it fail: [`box_login`] mapping
-    /// `LoginState::Stale` to `Live` (the box reads as fine) or to `Expired`, or counting its hours
-    /// from anything but the copy's `expiresAt`.
+    /// **A box whose sign-in last worked long ago is said to be stale, with how long, only when no
+    /// fresher copy exists anywhere the heal could give it** (SKEIN-490). What would make it fail:
+    /// [`box_login`] mapping `LoginState::Stale` to `Live` always (the box reads as fine when no
+    /// copy anywhere works) or never (a box the heal is about to hand a fresh copy is warned
+    /// about); the fleet's freshest copy not consulted; its hours counted from anything but the
+    /// copy's `expiresAt`.
     #[test]
     fn a_box_whose_sign_in_last_worked_long_ago_is_said_to_be_stale() {
+        use crate::fleet::LoginState;
         const HOUR: i64 = 60 * 60 * 1000;
         let dir = crate::testutil::tempdir();
         let home = dir.join("home");
@@ -470,7 +493,7 @@ mod tests {
         )
         .unwrap();
         let now = 1_700_000_000_000i64;
-        let worked = |at: i64| {
+        let worked = |at: i64, fleet: LoginState| {
             std::fs::write(
                 home.join(".claude/.credentials.json"),
                 serde_json::json!({"claudeAiOauth": {
@@ -480,21 +503,53 @@ mod tests {
                 .to_string(),
             )
             .unwrap();
-            box_login(&home, now)
+            box_login(&home, now, fleet)
         };
+        let own = now - 14 * HOUR - 1;
         assert_eq!(
-            worked(now - 2 * HOUR),
+            worked(now - 2 * HOUR, LoginState::Live),
             None,
             "a login that worked two hours ago"
         );
         assert_eq!(
-            worked(now - 14 * HOUR - 1),
-            Some(LoginPrompt::Stale { hours_ago: 14 })
+            worked(
+                own,
+                LoginState::Stale {
+                    refreshed_at_ms: own
+                }
+            ),
+            Some(LoginPrompt::Stale { hours_ago: 14 }),
+            "the box holds the freshest copy there is, and it is stale"
+        );
+        assert_eq!(
+            worked(
+                own,
+                LoginState::Stale {
+                    refreshed_at_ms: own - HOUR
+                }
+            ),
+            Some(LoginPrompt::Stale { hours_ago: 14 }),
+            "every other copy is older still"
+        );
+        assert_eq!(
+            worked(own, LoginState::Live),
+            None,
+            "the heal hands the box the fleet's working copy"
+        );
+        assert_eq!(
+            worked(
+                own,
+                LoginState::Stale {
+                    refreshed_at_ms: own + HOUR
+                }
+            ),
+            None,
+            "the heal hands the box a fresher copy, stale or not"
         );
         assert_eq!(
             LoginPrompt::Stale { hours_ago: 14 }.says(),
-            "has a Claude sign-in that last worked 14 hours ago and may have been replaced by \
-             another box's"
+            "has a Claude sign-in that last worked 14 hours ago, and no box holds a newer one, so it \
+             may have been replaced by a sign-in made somewhere else"
         );
     }
 
@@ -510,8 +565,8 @@ mod tests {
         assert!(!only.is_fault());
         assert_eq!(
             only.detail,
-            "web-main has a Claude sign-in that last worked 14 hours ago and may have been \
-             replaced by another box's"
+            "web-main has a Claude sign-in that last worked 14 hours ago, and no box holds a newer \
+             one, so it may have been replaced by a sign-in made somewhere else"
         );
         assert_eq!(
             only.fix,
@@ -558,8 +613,8 @@ mod tests {
         assert_eq!(stale.level, Level::Unknown, "a stale login is a warning");
         assert_eq!(
             stale.detail,
-            "The fleet's claude sign-in last worked 14 hours ago and may have been replaced by a \
-             box's newer one."
+            "No copy of the fleet's claude sign-in has worked for 14 hours, so it may have been \
+             replaced by a sign-in made somewhere else."
         );
         assert_eq!(
             stale.fix,
