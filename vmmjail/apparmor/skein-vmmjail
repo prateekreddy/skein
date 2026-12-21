@@ -1,0 +1,20 @@
+# AppArmor profile for skein's VMM jail (vmmjail/), for Ubuntu 23.10 and later.
+#
+# Those releases set kernel.apparmor_restrict_unprivileged_userns=1, which refuses a user namespace
+# to any program whose profile does not grant `userns`. The jail needs one, and nothing else from
+# AppArmor: what confines the VMM is the jail itself (namespaces, a read-only root, Landlock,
+# seccomp, cgroups), so the profile is the same shape as Ubuntu's own for bwrap. It names one
+# root-owned path, so a program the person's user could write cannot borrow it.
+#
+# Install, as root, after putting the binary at that path:
+#   install -m 0644 vmmjail/apparmor/skein-vmmjail /etc/apparmor.d/skein-vmmjail
+#   apparmor_parser -r /etc/apparmor.d/skein-vmmjail
+
+abi <abi/4.0>,
+include <tunables/global>
+
+profile skein-vmmjail /usr/local/libexec/skein-vmmjail flags=(unconfined) {
+  userns,
+
+  include if exists <local/skein-vmmjail>
+}

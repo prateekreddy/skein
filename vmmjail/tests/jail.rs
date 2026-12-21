@@ -1,0 +1,323 @@
+//! Escape attempts from inside the jail, made by a stand-in for a VMM that a guest has taken over.
+//!
+//! Each test names the answer it expects and the layer that gives it. Where a layer would hide
+//! another, the attempt is made twice: under `--seccomp log`, so the call reaches the kernel and the
+//! namespaces, Landlock or the dropped capabilities answer it; and under the default enforce mode,
+//! where a call off the allowlist kills the process with SIGSYS before any of them is asked.
+//!
+//! Ignored by `cargo test`, because they need user namespaces (on Ubuntu, the AppArmor profile in
+//! `vmmjail/apparmor/`) and a delegated cgroup. The `vmmjail` gate runs them with `--ignored` on a
+//! machine that has both, and nowhere else is a skip possible: a missing requirement fails.
+
+mod common;
+
+use common::*;
+use std::fs;
+use std::os::fd::RawFd;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+
+/// A layout whose image holds the probe at `/bin/vmmjail-probe`.
+fn layout(name: &str) -> Layout {
+    let l = Layout::new(name);
+    install(
+        &l.image,
+        Path::new(env!("CARGO_BIN_EXE_vmmjail-probe")),
+        "/bin/vmmjail-probe",
+    );
+    l
+}
+
+/// Run one attempt and return (exit code, the probe's `result=` word, the rest of its line).
+fn attempt(l: &Layout, opts: &[&str], probe_args: &[&str]) -> (i32, String, String) {
+    let mut a = l.args();
+    a.extend(opts.iter().map(|s| s.to_string()));
+    a.push("--".into());
+    a.push("/bin/vmmjail-probe".into());
+    a.extend(probe_args.iter().map(|s| s.to_string()));
+    let out = run_jail(&a);
+    let line = stdout(&out)
+        .lines()
+        .find_map(|l| l.strip_prefix("result=").map(str::to_string))
+        .unwrap_or_default();
+    let (word, rest) = line.split_once(' ').unwrap_or((&line, ""));
+    let c = code(&out);
+    if c == 125 {
+        panic!("the jail could not be built: {}", stderr(&out));
+    }
+    (c, word.to_string(), rest.to_string())
+}
+
+fn log() -> &'static [&'static str] {
+    &["--seccomp", "log"]
+}
+
+#[test]
+#[ignore = "needs user namespaces and a delegated cgroup: run by the vmmjail gate"]
+fn the_hosts_etc_is_not_in_the_root() {
+    let l = layout("etc");
+    for path in ["/etc/hostname", "/etc/passwd", "/etc/shadow"] {
+        let (c, word, _) = attempt(&l, &[], &["read", path]);
+        assert_eq!((c, word.as_str()), (0, "ENOENT"), "reading {path}");
+    }
+}
+
+#[test]
+#[ignore = "needs user namespaces and a delegated cgroup: run by the vmmjail gate"]
+fn a_path_outside_the_jail_cannot_be_read_or_written_by_any_name() {
+    let l = layout("outside");
+    let canary = l.root.join("canary");
+    fs::write(&canary, "HOST-CANARY").unwrap();
+    let abs = canary.display().to_string();
+    // Its absolute host path, the same path climbed to from the share, and a write beside it.
+    let climb = format!("/share/../../../../../../../..{abs}");
+    for path in [abs.as_str(), climb.as_str()] {
+        let (c, word, rest) = attempt(&l, &[], &["read", path]);
+        assert_eq!((c, word.as_str()), (0, "ENOENT"), "reading {path}: {rest}");
+    }
+    let beside = l.root.join("escaped").display().to_string();
+    let (c, word, _) = attempt(&l, &[], &["write", &beside]);
+    assert_eq!((c, word.as_str()), (0, "ENOENT"));
+    assert!(
+        !l.root.join("escaped").exists(),
+        "a file appeared outside the jail"
+    );
+}
+
+#[test]
+#[ignore = "needs user namespaces and a delegated cgroup: run by the vmmjail gate"]
+fn the_image_is_read_only() {
+    let l = layout("rofs");
+    let (c, word, _) = attempt(&l, &[], &["write", "/bin/planted"]);
+    assert_eq!((c, word.as_str()), (0, "EROFS"));
+    let (c, word, _) = attempt(&l, &[], &["write", "/planted"]);
+    assert_eq!(
+        (c, word.as_str()),
+        (0, "EROFS"),
+        "the jail's own root directory"
+    );
+    assert!(!l.image.join("bin/planted").exists());
+}
+
+/// The root directory and `/dev` are reachable by path but have no Landlock rule, so listing them
+/// is refused by Landlock and by nothing else: the mounts would allow it.
+#[test]
+#[ignore = "needs user namespaces and a delegated cgroup: run by the vmmjail gate"]
+fn landlock_refuses_what_has_no_rule_even_where_the_mounts_allow_it() {
+    let l = layout("landlock");
+    for dir in ["/", "/dev"] {
+        let (c, word, _) = attempt(&l, &[], &["readdir", dir]);
+        assert_eq!((c, word.as_str()), (0, "EACCES"), "listing {dir}");
+    }
+    let (c, word, _) = attempt(&l, &[], &["readdir", "/share"]);
+    assert_eq!((c, word.as_str()), (0, "ok"), "the share has a rule");
+}
+
+/// The launcher is started holding a descriptor on a host directory that is not close-on-exec, as
+/// a careless parent would leave one. The jail must not carry it in.
+#[test]
+#[ignore = "needs user namespaces and a delegated cgroup: run by the vmmjail gate"]
+fn a_descriptor_the_launcher_inherited_does_not_reach_the_program() {
+    let l = layout("fds");
+    let host_dir = std::ffi::CString::new(l.root.display().to_string()).unwrap();
+    let leaked: RawFd =
+        unsafe { libc::open(host_dir.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY) };
+    assert!(leaked > 2, "the test's own descriptor opened");
+    let (c, word, rest) = attempt(&l, &[], &["fds"]);
+    unsafe { libc::close(leaked) };
+    assert_eq!((c, word.as_str()), (0, "EBADF"), "{rest}");
+}
+
+#[test]
+#[ignore = "needs user namespaces and a delegated cgroup: run by the vmmjail gate"]
+fn the_network_namespace_holds_only_a_loopback() {
+    let l = layout("ifaces");
+    let (c, word, rest) = attempt(&l, &[], &["ifaces"]);
+    assert_eq!((c, word.as_str(), rest.as_str()), (0, "ok", "lo"));
+}
+
+/// A listener on the host's loopback, which the program would reach if it shared the host's
+/// network. Landlock refuses the TCP connect and bind outright (ABI 4 and later), before routing.
+#[test]
+#[ignore = "needs user namespaces and a delegated cgroup: run by the vmmjail gate"]
+fn tcp_connect_and_listen_are_refused() {
+    let l = layout("tcp");
+    let host = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = host.local_addr().unwrap().to_string();
+    let (c, word, _) = attempt(&l, &[], &["connect", &addr]);
+    assert_eq!(
+        (c, word.as_str()),
+        (0, "EACCES"),
+        "connect to the host's {addr}"
+    );
+    let (c, word, _) = attempt(&l, &[], &["listen", "0.0.0.0:8080"]);
+    assert_eq!((c, word.as_str()), (0, "EACCES"), "listen on TCP");
+    // With Landlock's TCP rules out of the way the connect still has nowhere to go: the loopback of
+    // a new network namespace is down, and the host's is not in it. (Landlock cannot be switched
+    // off, so this half asks the same of a unix socket instead, which Landlock does not handle.)
+    let name = format!("skein-vmmjail-test-{}", std::process::id());
+    let _host_unix = bind_abstract(&name);
+    let (c, word, _) = attempt(&l, &[], &["abstract", &name]);
+    assert_eq!(
+        (c, word.as_str()),
+        (0, "ECONNREFUSED"),
+        "the host's abstract unix socket is in another network namespace"
+    );
+}
+
+fn bind_abstract(name: &str) -> std::os::unix::net::UnixListener {
+    use std::os::linux::net::SocketAddrExt;
+    let addr = std::os::unix::net::SocketAddr::from_abstract_name(name.as_bytes()).unwrap();
+    std::os::unix::net::UnixListener::bind_addr(&addr).unwrap()
+}
+
+#[test]
+#[ignore = "needs user namespaces and a delegated cgroup: run by the vmmjail gate"]
+fn a_host_process_cannot_be_traced_or_signalled() {
+    let l = layout("ptrace");
+    let me = std::process::id().to_string();
+    // Under log mode the PID namespace answers: no process has that number in here.
+    let (c, word, _) = attempt(&l, log(), &["ptrace", &me]);
+    assert_eq!(
+        (c, word.as_str()),
+        (0, "ESRCH"),
+        "ptrace of the host's pid {me}"
+    );
+    let (c, word, _) = attempt(&l, log(), &["signal", &me]);
+    assert_eq!(
+        (c, word.as_str()),
+        (0, "ESRCH"),
+        "kill of the host's pid {me}"
+    );
+    // Under enforce neither call is on the list.
+    let (c, _, _) = attempt(&l, &[], &["ptrace", &me]);
+    assert_eq!(c, KILLED_BY_SECCOMP, "ptrace under enforce");
+    let (c, _, _) = attempt(&l, &[], &["signal", &me]);
+    assert_eq!(c, KILLED_BY_SECCOMP, "kill under enforce");
+}
+
+#[test]
+#[ignore = "needs user namespaces and a delegated cgroup: run by the vmmjail gate"]
+fn mount_fails_for_want_of_a_capability_and_is_killed_under_enforce() {
+    let l = layout("mount");
+    let (c, word, _) = attempt(&l, log(), &["mount", "/share"]);
+    assert_eq!((c, word.as_str()), (0, "EPERM"));
+    let (c, _, _) = attempt(&l, &[], &["mount", "/share"]);
+    assert_eq!(c, KILLED_BY_SECCOMP);
+}
+
+/// A nested user namespace is how a process with no capabilities gets a full set back, over
+/// namespaces of its own.
+#[test]
+#[ignore = "needs user namespaces and a delegated cgroup: run by the vmmjail gate"]
+fn a_nested_user_namespace_cannot_be_made() {
+    let l = layout("userns");
+    let (c, word, _) = attempt(&l, log(), &["unshare-user"]);
+    assert_eq!(
+        (c, word.as_str()),
+        (0, "ENOSPC"),
+        "the jail sets max_user_namespaces to 0 in its own namespace"
+    );
+    let (c, _, _) = attempt(&l, &[], &["unshare-user"]);
+    assert_eq!(c, KILLED_BY_SECCOMP, "unshare(CLONE_NEWUSER) under enforce");
+}
+
+#[test]
+#[ignore = "needs user namespaces and a delegated cgroup: run by the vmmjail gate"]
+fn the_program_holds_no_capability_and_cannot_gain_one() {
+    let l = layout("caps");
+    // capget is not on the list, so this is asked under log mode.
+    let (c, word, rest) = attempt(&l, log(), &["privileges"]);
+    assert_eq!((c, word.as_str()), (0, "ok"));
+    assert_eq!(rest, "uid=0 eff=00 perm=00 bounding=0 nnp=1");
+    let (c, word, _) = attempt(&l, log(), &["mknod", "/share/null"]);
+    // Landlock answers first: the share's rule leaves out making device nodes, and its hook runs
+    // before the kernel asks for CAP_MKNOD.
+    assert_eq!((c, word.as_str()), (0, "EACCES"), "mknod in the share");
+    assert!(!l.share.join("null").exists());
+}
+
+#[test]
+#[ignore = "needs user namespaces and a delegated cgroup: run by the vmmjail gate"]
+fn a_socket_directory_others_can_enter_is_refused() {
+    let l = layout("sockmode");
+    fs::set_permissions(&l.sockets, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut a = l.args();
+    a.extend(["--".into(), "/bin/vmmjail-probe".into(), "fds".into()]);
+    let out = run_jail(&a);
+    assert_eq!(code(&out), 125);
+    assert!(stderr(&out).contains("mode 0700"), "{}", stderr(&out));
+}
+
+// ---------------------------------------------------------------------------------------------
+// The limits. These need the delegated cgroup.
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+#[ignore = "needs user namespaces and a delegated cgroup: run by the vmmjail gate"]
+fn the_pids_limit_stops_a_fork_bomb() {
+    let l = layout("pids");
+    let (c, word, rest) = attempt(&l, &["--pids-max", "32"], &["forks"]);
+    assert_eq!((c, word.as_str()), (0, "EAGAIN"), "{rest}");
+    let n: u32 = rest.split_whitespace().nth(1).unwrap().parse().unwrap();
+    assert!(n < 32, "{n} forks under a limit of 32 processes");
+}
+
+#[test]
+#[ignore = "needs user namespaces and a delegated cgroup: run by the vmmjail gate"]
+fn the_memory_limit_kills_the_program_and_the_jail_says_so() {
+    let l = layout("memory");
+    let mut a = l.args();
+    a.extend(
+        [
+            "--memory-max",
+            "67108864",
+            "--",
+            "/bin/vmmjail-probe",
+            "alloc",
+            "512",
+        ]
+        .map(String::from),
+    );
+    let out = run_jail(&a);
+    assert_eq!(
+        code(&out),
+        KILLED,
+        "stdout {} stderr {}",
+        stdout(&out),
+        stderr(&out)
+    );
+    assert!(
+        stderr(&out).contains("killed by the memory limit"),
+        "{}",
+        stderr(&out)
+    );
+}
+
+#[test]
+#[ignore = "needs user namespaces and a delegated cgroup: run by the vmmjail gate"]
+fn the_open_files_limit_holds() {
+    let l = layout("nofile");
+    let (c, word, rest) = attempt(&l, &["--nofile", "64"], &["files"]);
+    assert_eq!((c, word.as_str()), (0, "EMFILE"), "{rest}");
+}
+
+#[test]
+#[ignore = "needs user namespaces and a delegated cgroup: run by the vmmjail gate"]
+fn the_cpu_limit_throttles_a_busy_loop() {
+    let l = layout("cpu");
+    let (c, word, rest) = attempt(&l, &["--cpu-max", "10000 100000"], &["spin", "2"]);
+    assert_eq!((c, word.as_str()), (0, "ok"));
+    let field = |k: &str| -> f64 {
+        rest.split_whitespace()
+            .find_map(|f| f.strip_prefix(k))
+            .unwrap()
+            .parse()
+            .unwrap()
+    };
+    let (cpu, wall) = (field("cpu="), field("wall="));
+    assert!(
+        cpu < wall * 0.3,
+        "{cpu}s of CPU in {wall}s under a 10% limit"
+    );
+}

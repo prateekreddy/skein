@@ -1,0 +1,50 @@
+//! The macOS jail: the VMM runs under `vmmjail/macos/vmm.sb`, a deny-default Seatbelt profile that
+//! allows only the image, the share, the socket directory and what dyld loads it with.
+//!
+//! **Untested here.** It was written on Linux and is checked in the Mac trial (own-the-vm.md §10).
+//! It applies the profile through `sandbox-exec`, which is deprecated but still shipped; the host
+//! program will call `sandbox_init` with the same profile before it boots the guest, once it
+//! exists. Namespaces, Landlock, seccomp and cgroups have no macOS counterpart; Hypervisor.framework
+//! is reached through the binary's `com.apple.security.hypervisor` entitlement.
+
+use crate::Config;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::process::CommandExt;
+
+const PROFILE: &str = include_str!("../macos/vmm.sb");
+
+pub fn run(cfg: &Config) -> Result<u8, String> {
+    let canon = |p: &std::path::Path, flag: &str| {
+        std::fs::canonicalize(p).map_err(|e| format!("{flag} {}: {e}", p.display()))
+    };
+    let image = canon(&cfg.image, "--image")?;
+    let share = canon(&cfg.share, "--share")?;
+    let sockets = canon(&cfg.sockets, "--sockets")?;
+    let m = std::fs::metadata(&sockets).map_err(|e| e.to_string())?;
+    if m.uid() != unsafe { libc::geteuid() } || m.permissions().mode() & 0o077 != 0 {
+        return Err(format!(
+            "--sockets {} must be this user's, mode 0700",
+            sockets.display()
+        ));
+    }
+    // PROGRAM names a path in the image, as on Linux, where it is the jail's root.
+    let program = image.join(cfg.program.trim_start_matches('/'));
+    let param = |k: &str, v: &std::path::Path| format!("{k}={}", v.display());
+    let err = std::process::Command::new("/usr/bin/sandbox-exec")
+        .arg("-D")
+        .arg(param("IMAGE", &image))
+        .arg("-D")
+        .arg(param("SHARE", &share))
+        .arg("-D")
+        .arg(param("SOCKETS", &sockets))
+        .arg("-D")
+        .arg(param("PROGRAM", &program))
+        .arg("-p")
+        .arg(PROFILE)
+        .arg(&program)
+        .args(&cfg.args)
+        .env_clear()
+        .envs(cfg.env.iter().filter_map(|kv| kv.split_once('=')))
+        .exec();
+    Err(format!("exec sandbox-exec: {err}"))
+}

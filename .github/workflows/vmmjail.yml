@@ -1,0 +1,111 @@
+name: vmmjail
+
+# **The VMM jail, tested on a machine that can run it (SKEIN-2001).** `vmmjail/` starts libkrun's
+# process inside user, mount, PID, IPC, UTS, network and cgroup namespaces, with a read-only root,
+# Landlock, a seccomp allowlist and cgroup limits; docs/decisions/the-vmm-is-jailed.md says why.
+# Its tests need what `ci.yml`'s jobs do not set up: the jail's AppArmor profile loaded (this file
+# leaves `kernel.apparmor_restrict_unprivileged_userns` at Ubuntu's 1, so the profile is what is
+# proved), a cgroup delegated by a systemd user manager, and, for the boot, `/dev/kvm`.
+#
+# Two runners:
+#   ubuntu-24.04      x86_64, and GitHub's hosted x86_64 runners have KVM: `/dev/kvm` is there,
+#                     group kvm, and the udev rule GitHub documents opens it to the runner user. So
+#                     this job also boots a real guest under libkrun inside the jail, runs the
+#                     shared-folder escape suite in it, and re-derives the seccomp list from a trace.
+#   ubuntu-24.04-arm  aarch64, no `/dev/kvm` (KVM_GET_API_VERSION has nothing to open): the jail's
+#                     own tests only, so the aarch64 allowlist and the jail run on that architecture.
+#
+# A workflow of its own rather than a job in `ci.yml`, because it is not a gate of
+# `tools/gates.sh`: a gate is something any contributor's machine can run, and this needs root to
+# load a profile and a hypervisor. It runs when the jail, the lockfile or this file changes.
+on:
+  push:
+    branches: ["**", "!try/**", "try/vmmjail-*"]
+    paths: ["vmmjail/**", "Cargo.lock", ".github/workflows/vmmjail.yml"]
+  pull_request:
+    paths: ["vmmjail/**", "Cargo.lock", ".github/workflows/vmmjail.yml"]
+
+jobs:
+  jail:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      SKEIN_VMMJAIL_BIN: /usr/local/libexec/skein-vmmjail
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --locked -p skein-vmmjail && cargo test --locked -p skein-vmmjail --no-run
+      # The profile names this root-owned path and no other.
+      - run: |
+          sudo install -D -m 0755 target/debug/skein-vmmjail "$SKEIN_VMMJAIL_BIN"
+          sudo install -m 0644 vmmjail/apparmor/skein-vmmjail /etc/apparmor.d/skein-vmmjail
+          sudo apparmor_parser -r /etc/apparmor.d/skein-vmmjail
+      # The restriction the profile answers is on, and refuses a binary without it: otherwise the
+      # tests below would pass with or without the profile.
+      - run: |
+          test "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns)" = 1
+          cp target/debug/skein-vmmjail "$RUNNER_TEMP/unprofiled"
+          mkdir -p "$RUNNER_TEMP/p/img" "$RUNNER_TEMP/p/share" "$RUNNER_TEMP/p/sock" && chmod 700 "$RUNNER_TEMP/p/sock"
+          rc=0
+          "$RUNNER_TEMP/unprofiled" --image "$RUNNER_TEMP/p/img" --share "$RUNNER_TEMP/p/share" \
+            --sockets "$RUNNER_TEMP/p/sock" --no-kvm --no-cgroup -- /x || rc=$?
+          echo "an unprofiled copy exits $rc"
+          test "$rc" = 125
+      # A systemd user manager for the runner user, which delegates cgroups to the scopes
+      # `systemd-run --user --scope -p Delegate=yes` makes, as it does on a desktop.
+      - run: |
+          sudo loginctl enable-linger "$(id -un)"
+          uid=$(id -u)
+          for _ in $(seq 50); do test -S "/run/user/$uid/bus" && break; sleep 0.2; done
+          echo "XDG_RUNTIME_DIR=/run/user/$uid" >> "$GITHUB_ENV"
+          echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus" >> "$GITHUB_ENV"
+      - run: systemd-run --user --scope --quiet -p Delegate=yes sh -c 'cat /proc/self/cgroup; cat "/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)/cgroup.controllers"'
+      - if: matrix.runner == 'ubuntu-24.04'
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+      # libkrun and libkrunfw from Fedora, laid out as a jail image with their own C library.
+      - if: matrix.runner == 'ubuntu-24.04'
+        run: |
+          docker run --rm -v "$PWD/vmmjail/ci:/src:ro" -v "$RUNNER_TEMP:/out" \
+            fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c \
+            sh /src/krun-image.sh /src /out/krun-image
+          echo "SKEIN_VMMJAIL_KRUN_IMAGE=$RUNNER_TEMP/krun-image" >> "$GITHUB_ENV"
+      - if: matrix.runner == 'ubuntu-24.04'
+        run: |
+          rustup target add x86_64-unknown-linux-musl
+          cargo build --locked -p skein-vmmjail --bin vmmjail-escape --release --target x86_64-unknown-linux-musl
+          echo "SKEIN_VMMJAIL_ESCAPE=$PWD/target/x86_64-unknown-linux-musl/release/vmmjail-escape" >> "$GITHUB_ENV"
+      - if: matrix.runner == 'ubuntu-24.04'
+        run: cargo test --locked -p skein-vmmjail -- --include-ignored --nocapture
+      # No KVM on this runner, so the boot is the one test left out, by name.
+      - if: matrix.runner == 'ubuntu-24.04-arm'
+        run: cargo test --locked -p skein-vmmjail -- --include-ignored --skip libkrun_boots_in_the_jail
+      # The seccomp list, derived again from what libkrun calls: the same boot under `--seccomp
+      # log`, traced. Fails if libkrun called anything the list lacks.
+      - if: matrix.runner == 'ubuntu-24.04'
+        run: |
+          sudo apt-get install -y strace >/dev/null
+          d=$RUNNER_TEMP/derive
+          mkdir -p "$d/share" "$d/sockets" && chmod 700 "$d/sockets"
+          cp -a "$SKEIN_VMMJAIL_KRUN_IMAGE" "$d/image"
+          mkdir -p "$d/image/guestroot/mnt/share" "$d/image/guestroot/proc" "$d/image/guestroot/sys" \
+            "$d/image/guestroot/dev" "$d/image/guestroot/tmp" "$d/image/guestroot/run"
+          install -m 0755 "$SKEIN_VMMJAIL_ESCAPE" "$d/image/guestroot/escape"
+          strace -f -qq -o "$d/trace" systemd-run --user --scope --quiet -p Delegate=yes -- \
+            "$SKEIN_VMMJAIL_BIN" --image "$d/image" --share "$d/share" --sockets "$d/sockets" \
+            --memory-max 1073741824 --seccomp log -- /vmm /guestroot /share /escape || true
+          cat "$SKEIN_VMMJAIL_KRUN_IMAGE.versions"
+          python3 vmmjail/ci/derive-seccomp.py "$d/trace" "$SKEIN_VMMJAIL_BIN"
+      - uses: actions/upload-artifact@v6
+        if: ${{ !cancelled() && matrix.runner == 'ubuntu-24.04' }}
+        with:
+          name: seccomp-trace
+          path: ${{ runner.temp }}/derive/trace
+          if-no-files-found: ignore

@@ -1,0 +1,47 @@
+;; Seatbelt profile for skein's VMM on macOS: deny everything, then allow only what libkrun needs
+;; to boot a guest from the image, serve the one share, and answer on the socket directory.
+;;
+;; UNTESTED: written on Linux and to be checked in the Mac trial (own-the-vm.md §10). Applied by
+;; vmmjail/src/macos.rs through `sandbox-exec -f`, with these parameters:
+;;   IMAGE    the image directory: the VMM, its libraries, the guest kernel and disks (read-only)
+;;   SHARE    the one shared folder (read-write)
+;;   SOCKETS  the control socket directory, mode 0700 (read-write, unix sockets)
+;;   PROGRAM  the VMM binary, inside IMAGE
+;; The hypervisor itself is reached through Hypervisor.framework, which needs the
+;; com.apple.security.hypervisor entitlement on the binary and no file or Mach service here.
+
+(version 1)
+(deny default)
+
+;; The VMM and the system libraries dyld loads it with.
+(allow process-exec (literal (param "PROGRAM")))
+(allow file-read* file-map-executable
+  (subpath (param "IMAGE"))
+  (subpath "/usr/lib")
+  (subpath "/System/Library/Frameworks")
+  (subpath "/System/Library/PrivateFrameworks")
+  (subpath "/System/Cryptexes/OS")
+  (literal "/private/var/db/dyld")
+  (subpath "/private/var/db/dyld"))
+(allow file-read-metadata (literal "/") (literal "/private") (literal "/private/var") (literal "/System"))
+(allow file-read* (literal "/dev/urandom") (literal "/dev/random") (literal "/dev/null"))
+(allow file-write-data (literal "/dev/null"))
+(allow sysctl-read)
+
+;; The share and the socket directory, and nothing else writable.
+(allow file-read* file-write* (subpath (param "SHARE")))
+(allow file-read* file-write* (subpath (param "SOCKETS")))
+(allow network-bind network-inbound network-outbound
+  (local unix-socket (subpath (param "SOCKETS")))
+  (remote unix-socket (subpath (param "SOCKETS"))))
+
+;; Itself: threads, signals to itself, and its own memory for the guest.
+(allow process-fork)
+(allow signal (target self))
+(allow process-info* (target self))
+(allow ipc-posix-shm-read* ipc-posix-shm-write-data (ipc-posix-name-prefix "libkrun"))
+
+;; Explicitly refused even where a later rule might allow it: any IP network, other processes.
+(deny network* (remote ip))
+(deny network* (local ip))
+(deny process-info* (target others))
