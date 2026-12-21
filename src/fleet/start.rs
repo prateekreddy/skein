@@ -90,7 +90,7 @@ pub(super) fn mount_manifest(name: &str, tell: &mut dyn FnMut(&str)) -> String {
         return String::new();
     }
     let mut out = String::new();
-    for mount in fleet_mounts_telling(tell) {
+    for mount in fleet_serve_mounts_telling(tell) {
         if mount.contains('\n') {
             tell(&unmountable_path(&mount));
             continue;
