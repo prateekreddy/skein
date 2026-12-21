@@ -27,6 +27,7 @@ log = "0.4"
 # libkrun's own crate, linked in rather than loaded: the VMM is this one static binary, so the
 # jail's image is the binary and the fleet's files, and nothing is resolved at run time. Pinned
 # exactly; Cargo.lock pins its dependencies by checksum. `net` is virtio-net (to passt or gvproxy)
-# and `blk` is virtio-blk. Nothing else: no GPU, no TSI-only networking, no TEE.
+# and `blk` is virtio-blk. Nothing else: no GPU, no TSI-only networking, no TEE. Its library is
+# named `krun`, which is what the code imports.
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 libkrun = { version = "=2.0.0", default-features = false, features = ["net", "blk"] }

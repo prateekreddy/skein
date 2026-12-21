@@ -27,7 +27,7 @@
 
 use crate::control::{self, State};
 use crate::kernel::Format;
-use libkrun::{
+use krun::{
     BalloonDevice, BlockDevice, ConsoleDevice, DeviceManager, DiskFormat, FsDevice, KernelFormat,
     MmioDeviceManager, NetDevice, NetFlags, Payload, PermissionSemantics, RngDevice, TermSize,
     TsiFlags, VmmBuilder, VsockDevice,
@@ -61,9 +61,12 @@ pub struct Config {
 
 pub fn parse(args: Vec<String>) -> Result<Config, String> {
     let mut it = args.into_iter();
-    let mut get = |flag: &str, it: &mut std::vec::IntoIter<String>| {
+    fn get(flag: &str, it: &mut std::vec::IntoIter<String>) -> Result<String, String> {
         it.next().ok_or_else(|| format!("{flag} needs a value"))
-    };
+    }
+    fn need<T>(o: Option<T>, f: &str) -> Result<T, String> {
+        o.ok_or_else(|| format!("vmm: {f} is required"))
+    }
     let (mut kernel, mut format, mut initrd, mut cmdline, mut root) =
         (None, None, None, None, None);
     let (mut share, mut sockets, mut cpus, mut memory) = (None, None, None, None);
@@ -91,7 +94,6 @@ pub fn parse(args: Vec<String>) -> Result<Config, String> {
             other => return Err(format!("vmm: unknown argument {other:?}")),
         }
     }
-    let need = |o: Option<_>, f: &str| o.ok_or_else(|| format!("vmm: {f} is required"));
     Ok(Config {
         kernel: need(kernel, "--kernel")?,
         format: need(format, "--kernel-format")?,
@@ -122,7 +124,7 @@ impl log::Log for Stderr {
     fn flush(&self) {}
 }
 
-fn e(what: &str) -> impl Fn(libkrun::ConfigurationError) -> String + '_ {
+fn e(what: &str) -> impl Fn(krun::ConfigurationError) -> String + '_ {
     move |err| format!("{what}: {err}")
 }
 
@@ -227,7 +229,7 @@ pub fn run(cfg: Config) -> Result<u8, String> {
     let mut balloon = BalloonDevice::new().map_err(e("the balloon"))?;
     // On macOS madvise() keeps pages the guest wrote; Replace gives them back.
     #[cfg(target_os = "macos")]
-    balloon.set_free_page_reporting_mode(libkrun::FreePageReportingMode::Replace);
+    balloon.set_free_page_reporting_mode(krun::FreePageReportingMode::Replace);
     devices.add(balloon);
     devices.add(RngDevice::new().map_err(e("the rng"))?);
 
