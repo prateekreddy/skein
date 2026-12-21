@@ -58,6 +58,12 @@ jobs:
       # (image/README.md, "Read-only root, and what is kept").
       - name: installed packages are kept
         run: image/persist-check.sh "$RUNNER_TEMP/out1"
+      # `agent` may run as root the commands skein runs through `sudo -n`, argument by argument, and
+      # nothing else: each is admitted and the cgroup, kill and apt ones run, while `id`, a shell,
+      # writes outside skein's cgroups and the uses left out are refused (SKEIN-2015; README.md,
+      # "sudo"). visudo checks the files first.
+      - name: sudo admits what skein runs, and nothing else
+        run: image/sudoers-check.sh "$RUNNER_TEMP/out1"
       # A second build from nothing — tools tree included — into a different directory. Every
       # output must come out byte for byte the same, or the pins in image/mkosi.conf are not
       # holding something still.

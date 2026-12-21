@@ -3,8 +3,10 @@
 # say: the user, the ownership of its directories, and file modes git does not keep.
 set -eu
 
-# uid 1000, as skein's boxes assume (docs/decisions/skein-and-its-boxes-share-one-uid.md).
-useradd --uid 1000 --user-group --create-home --shell /bin/bash --groups sudo,docker agent
+# uid 1000, as skein's boxes assume (docs/decisions/skein-and-its-boxes-share-one-uid.md). Not in
+# the `sudo` group: what it may run as root is /etc/sudoers.d/agent and skein-quota, and nothing
+# else (SKEIN-2015). Debian's `%sudo ALL` would admit everything behind a password it has not got.
+useradd --uid 1000 --user-group --create-home --shell /bin/bash --groups docker agent
 
 # The mount points of the volumes in /etc/fstab. /boxes is the fleet root bootstrap.sh builds in;
 # it creates it with sudo when it is missing, and needs it writable by `agent` when it is not.
@@ -12,6 +14,10 @@ install -d -o agent -g agent -m 0755 /boxes /home/agent/.local
 install -d -m 0755 /mnt/host/.skein
 
 chmod 0440 /etc/sudoers.d/agent /etc/sudoers.d/skein-quota
+
+# `skein` on the PATH, the link bootstrap.sh makes when it is not already there, made here so that
+# it needs no `sudo ln` into root's /usr/local/bin. It dangles until bootstrap.sh builds skein.
+ln -s /boxes/.skein/skein /usr/local/bin/skein
 
 # Every package the image itself installs, for /usr/lib/skein/record-packages: what a fleet
 # installed is what is installed beyond this list.
