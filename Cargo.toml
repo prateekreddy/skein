@@ -1,8 +1,10 @@
 # The warden is a workspace member rather than a module or a second `[[bin]]`, because docs/decisions/five-nouns-replace-the-primitives.md §14 gives it
 # an empty depends-on column: it must not be able to reach into skein's code by accident, and a
-# crate boundary is the only thing that enforces that. CI already runs `--all`.
+# crate boundary is the only thing that enforces that. CI already runs `--all`. `vmmjail` is one for
+# the same reason, from the other side: the jail that confines the VMM depends on nothing of skein's
+# (vmmjail/Cargo.toml says why).
 [workspace]
-members = ["warden"]
+members = ["warden", "vmmjail"]
 
 [package]
 name = "skein"
@@ -86,6 +88,15 @@ age = { version = "=0.11.2", default-features = false }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 tokio-rustls = { version = "0.26", default-features = false }
 rcgen = { version = "0.13", default-features = false, features = ["crypto", "ring"] }
+# The GitHub broker (SKEIN-2002, `ghbroker`): a TLS-intercepting proxy is security-critical, so its
+# HTTP is hyper's rather than parsing of our own. hyper, http-body-util and bytes are what axum
+# already builds on (all three were in Cargo.lock before this line), named here because the broker
+# drives hyper's client and server connections and their upgrades directly. base64 (also already in
+# the lock, under rustls and age) decodes `Proxy-Authorization` and git's Basic credentials.
+hyper = { version = "1", features = ["http1", "server", "client"] }
+http-body-util = "0.1"
+bytes = "1"
+base64 = "0.22"
 
 # scrypt is built to be slow, and unoptimised it is many times slower again: every seal test derives
 # a key more than once. This changes debug builds only.

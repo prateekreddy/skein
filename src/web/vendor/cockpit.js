@@ -1429,73 +1429,209 @@ function fleetEnd(j) {
   return { word: FLEET_ENDS[j && j.state] || String((j && j.state) || "Ended"), tone: "" };
 }
 
-// The heavy-jobs column from `/api/fleet/jobs`: `{ head, running, waiting, finished, stale }`, each
-// line `{ key, box, id, cmd, command, where, line, first, ago }`. `first` is the waiting job's
-// place ("1st"), drawn in the colour of waiting; `ago` is a finished job's "14 min ago". A finished
-// line also has `end`, how it ended ("Passed", "Failed (exit 2)"), its `tone`, and `rest`, the line
-// after it, so the page can colour the one word.
-function fleetJobs(view) {
-  const v = view && typeof view === "object" ? view : {};
-  const jobs = Array.isArray(v.jobs) ? v.jobs : [];
-  const line = j => ({
-    key: `${j.box}/${j.id}`,
-    box: j.box,
-    id: j.id,
-    cmd: j.short || String(j.command || "").split(" ").slice(0, 2).join(" ") || j.id,
-    command: j.command || "",
-    // Another machine's job, run here in its visiting box (SKEIN-1744): whose it is, as skein
-    // recorded it, rather than the visiting box's own name.
-    where: j.from || [j.box, j.repo].filter(Boolean).join(" · "),
-  });
-  // A job running on another machine (`sent`, SKEIN-1744) is running, there: it holds no cores
-  // here, and Stop tells that machine.
-  const sent = jobs.filter(j => j.state === "sent").map(j => ({
-    ...line(j), line: [`on ${j.on || "another machine"}`, fleetSpan(j.secs)].join(" · "), first: "", ago: "",
-  }));
-  const running = jobs.filter(j => j.state === "granted").map(j => {
-    const parts = [];
-    const granted = j.granted_cores || j.cores;
-    parts.push(`${flCores(granted)} granted` + (flNum(j.using) ? `, ${j.using.toFixed(1)} used` : ""));
-    if (flNum(j.idle_secs)) parts.push(`idle ${fleetSpan(j.idle_secs)}, its cores lent`);
-    if (j.mem_mib > 0) parts.push(`${j.mem_measured ? "" : "~"}${fleetGb(j.mem_mib)} GB`);
-    parts.push(fleetSpan(j.secs));
-    if (flNum(j.expect_secs) && j.expect_secs > j.secs) parts.push(`usually ends in about ${fleetSpan(j.expect_secs - j.secs)}`);
-    return { ...line(j), line: parts.join(" · "), first: "", ago: "" };
-  });
-  running.push(...sent);
-  const waiting = jobs.filter(j => j.state !== "granted" && j.state !== "sent").map(j => {
-    const parts = [];
-    // The owner's move to the front (SKEIN-1890): said first, since it is why the job is where it is.
-    if (j.fronted) parts.push("moved to the front by you");
-    if (j.reason) parts.push(j.reason);
-    else parts.push(j.min && j.min < j.cores ? `needs ${j.min}–${j.cores} cores` : `needs ${flCores(j.cores)}`);
+// The heavy jobs, from `/api/fleet/jobs` (`jobs::FleetView`), as four views of one list (SKEIN-1996):
+// the cores bar across the top of the page (`fleetCoresBar`), the queue under it (`fleetQueue`),
+// each box's own jobs on its row (`fleetBoxJobs`), and the rail's count (`fleetRailCount`). What
+// ended in the last hour is `fleetFinished`. A running job is `granted`; one sent to another machine
+// is `sent` (SKEIN-1744) and holds no cores here; every other row of `jobs` waits, in the order the
+// queue will start them.
+
+const flObj = x => (x && typeof x === "object" ? x : {});
+const flList = x => (Array.isArray(x) ? x : []);
+const flRunning = j => j.state === "granted";
+const flWaiting = j => j.state !== "granted" && j.state !== "sent";
+// A job's command in two words, as the queue shortened it.
+const flShort = j => j.short || String(j.command || "").split(" ").slice(0, 2).join(" ") || j.id;
+// Whose a job is: another machine's job, run here in its visiting box (SKEIN-1744), as skein
+// recorded it, rather than the visiting box's own name.
+const flWhere = j => j.from || [j.box, j.repo].filter(Boolean).join(" · ");
+const flGranted = j => j.granted_cores || j.cores || 0;
+
+// The hues a box's colour is drawn from: spread round the wheel, without the red that means
+// "needs you" on this page.
+const FLEET_HUES = [212, 158, 272, 38, 188, 318, 96, 246, 58, 132, 292, 14];
+
+// A box's colour on the cores bar and its row, as a hue in degrees: the same for the same name
+// whatever else is running, so a box keeps its colour from one reading to the next. Two boxes may
+// share one when there are more boxes than hues, or by chance.
+function fleetBoxHue(name) {
+  let h = 2166136261;
+  for (const c of String(name || "")) h = Math.imul(h ^ c.codePointAt(0), 16777619) >>> 0;
+  return FLEET_HUES[h % FLEET_HUES.length];
+}
+
+// A guess at a span, said as `skein-job` says it while a job waits (`roughly` in
+// src/plugin/bin/skein-job): `under a minute`, `about 5m`, `about 1h20m`.
+function fleetRoughly(secs) {
+  const m = Math.round((Number(secs) || 0) / 60);
+  if (m < 1) return "under a minute";
+  if (m < 60) return `about ${m}m`;
+  return `about ${Math.floor(m / 60)}h${String(m % 60).padStart(2, "0")}m`;
+}
+
+// The cores bar: `null` when nothing says how many cores the machine has, else
+// `{ cores, text, detail, segments }`. `cores` is the queue's (`FleetView::cores`), or the
+// machine's from `/api/fleet/resources` before the queue has said. Each segment is
+// `{ key, box, kind, cores, pct, hue, label, tip }`, in the order drawn:
+//
+// * `job`: a running job, as wide as its grant, in its box's colour;
+// * `idle`: a running job measured idle, whose cores the queue lends to waiting jobs
+//   (`FleetJob::idle_secs`);
+// * `spare`: cores a job uses past its grant, drawn after it. The queue caps a job at its grant
+//   while another job runs or waits (`cgroup::cap`), so this is a job alone using what nobody
+//   else wants;
+// * `free`: what is left, one segment.
+//
+// `pct` is against the bar, which is the machine's cores, or more when grants past the machine's
+// count (an idle job's cores lent and taken back) say so. `text` is the scale: the cores in use on
+// the whole machine (`FleetView::busy`, what the queue starts jobs on), or the cores granted when
+// there is no reading yet. `detail` says how many are granted and to how many jobs.
+function fleetCoresBar(view, res) {
+  const v = flObj(view);
+  const r = flObj(res);
+  const cores = v.cores > 0 ? v.cores : r.cpus > 0 ? r.cpus : 0;
+  if (!cores) return null;
+  const segs = [];
+  let granted = 0, idle = 0, spare = 0, count = 0;
+  for (const j of flList(v.jobs).filter(flRunning)) {
+    const n = flGranted(j);
+    if (!(n > 0)) continue;
+    count++;
+    granted += n;
+    const cmd = flShort(j);
+    const isIdle = flNum(j.idle_secs);
+    if (isIdle) idle += n;
+    const hue = fleetBoxHue(j.box);
+    const facts = [
+      `${flCores(n)} granted` + (flNum(j.using) ? `, ${j.using.toFixed(1)} used` : ""),
+      isIdle ? `idle ${fleetSpan(j.idle_secs)}, so its cores are lent to waiting jobs` : "",
+      `running ${fleetSpan(j.secs)}`,
+    ].filter(Boolean);
+    segs.push({
+      key: `${j.box}/${j.id}`, box: j.box, kind: isIdle ? "idle" : "job", cores: n, hue,
+      label: `${j.box} · ${cmd}`, tip: `${flWhere(j)}: ${j.command || cmd} · ${facts.join(" · ")}`,
+    });
+    const over = flNum(j.using) ? Math.floor((j.using - n) * 10) / 10 : 0;
+    if (over >= 0.1) {
+      spare += over;
+      segs.push({
+        key: `${j.box}/${j.id}+`, box: j.box, kind: "spare", cores: over, hue, label: "",
+        tip: `${j.box}'s ${cmd} is using ${over.toFixed(1)} more cores than its grant: spare cores, lent while no other job runs or waits`,
+      });
+    }
+  }
+  const free = Math.max(0, cores - granted - spare);
+  if (free > 0) segs.push({ key: "free", box: "", kind: "free", cores: free, hue: null, label: "", tip: `${+free.toFixed(1)} of ${cores} cores not granted to any job` });
+  const scale = Math.max(cores, granted + spare);
+  for (const s of segs) s.pct = (s.cores * 100) / scale;
+  const busy = flNum(v.busy) ? Math.max(0, v.busy) : null;
+  const text = busy != null ? `${busy.toFixed(1)} of ${cores} cores in use` : `${granted} of ${cores} cores granted`;
+  const detail = !count ? "no heavy job is running"
+    : [
+      `${granted} granted to ${count} job${count === 1 ? "" : "s"}`,
+      idle ? `${idle} of them lent by idle jobs` : "",
+      spare ? `${+spare.toFixed(1)} spare in use` : "",
+    ].filter(Boolean).join(", ");
+  return { cores, text, detail, segments: segs };
+}
+
+// The queue under the bar, from the first job to start to the last: `{ lines, stale }`. Each line is
+// `{ key, box, id, n, cmd, command, where, head, why, when, line, front, hue }`: `head` is whose it
+// is, what it runs, what it wants and how long it has waited; `why` is the queue's own reason
+// (`FleetJob::reason`), after "moved to the front by you" when the owner did; `when` is roughly when
+// it starts, said as `skein-job` says it (`fleetRoughly`), naming the running job whose usual end it
+// waits for. `front` says whether Start first would do anything: not for a job already moved
+// there and still first. `stale` is the queue not running (`running: false`).
+function fleetQueue(view) {
+  const v = flObj(view);
+  const jobs = flList(v.jobs);
+  const lines = jobs.filter(flWaiting).map((j, i) => {
+    const n = Number.isInteger(j.position) && j.position > 0 ? j.position : i + 1;
+    const cmd = flShort(j);
+    const wants = j.min && j.min < j.cores ? `wants ${j.min}–${j.cores} cores` : `wants ${flCores(j.cores)}`;
+    const head = [j.from || j.box, cmd, wants, `waiting ${fleetSpan(j.secs)}`].join(" · ");
+    const why = [j.fronted ? "moved to the front by you" : "", j.reason || ""].filter(Boolean).join(" · ");
+    let when = "";
     if (flNum(j.start_secs)) {
       // The rough start is when one running job is expected to end (`jobs::rough_start`), so the
       // job whose usual end it is holds the cores this one waits for, and is named.
-      const holder = jobs.find(h => h.state === "granted" && flNum(h.expect_secs)
+      const holder = jobs.find(h => flRunning(h) && flNum(h.expect_secs)
         && Math.max(0, h.expect_secs - (h.secs | 0)) === j.start_secs);
-      const when = j.start_secs < 60 ? "within a minute" : `in about ${fleetSpan(j.start_secs)}`;
-      parts.push(holder ? `starts when ${holder.box}'s ${holder.short || holder.id} ends, ${when}` : `starts ${when}`);
+      when = `likely to start in ${fleetRoughly(j.start_secs)}` + (holder ? `, when ${holder.box}'s ${flShort(holder)} ends` : "");
     }
-    parts.push(`waiting ${fleetSpan(j.secs)}`);
-    // Move to front is offered for any waiting job but one already moved there and still first.
-    const front = j.state === "waiting" && !(j.fronted && j.position === 1);
-    return { ...line(j), line: parts.join(" · "), first: j.position ? flOrdinal(j.position) : "", ago: "", front };
+    return {
+      key: `${j.box}/${j.id}`, box: j.box, id: j.id, n, cmd, command: j.command || "", where: flWhere(j),
+      head, why, when, line: [head, why, when].filter(Boolean).join(" · "),
+      front: j.state === "waiting" && !(j.fronted && n === 1), hue: fleetBoxHue(j.box),
+    };
   });
-  const finished = (Array.isArray(v.finished) ? v.finished : []).map(j => {
+  return { lines, stale: v.running === false };
+}
+
+// Each box's heavy jobs for its row in the box table: `{ <box>: [line…] }`, running ones first,
+// then those waiting in the order they go. A line is `{ key, box, id, kind, cmd, command, text,
+// hue }`, `kind` "running", "sent" (running on another machine, which holds no cores here) or
+// "waiting". A running line says its cores, how long it has run, and when it usually ends; a waiting
+// one its place in the queue, what it wants and how long it has waited.
+function fleetBoxJobs(view) {
+  const jobs = flList(flObj(view).jobs);
+  const out = {};
+  const add = (j, kind, parts) => {
+    (out[j.box] = out[j.box] || []).push({
+      key: `${j.box}/${j.id}`, box: j.box, id: j.id, kind, cmd: flShort(j), command: j.command || "",
+      text: parts.filter(Boolean).join(" · "), hue: fleetBoxHue(j.box),
+    });
+  };
+  for (const j of jobs.filter(flRunning)) {
+    const n = flGranted(j);
+    add(j, "running", [
+      `${flCores(n)}` + (flNum(j.using) ? `, ${j.using.toFixed(1)} used` : ""),
+      flNum(j.idle_secs) ? `idle ${fleetSpan(j.idle_secs)}, its cores lent` : "",
+      j.mem_mib > 0 ? `${j.mem_measured ? "" : "~"}${fleetGb(j.mem_mib)} GB` : "",
+      `running ${fleetSpan(j.secs)}`,
+      flNum(j.expect_secs) && j.expect_secs > j.secs ? `usually ends in about ${fleetSpan(j.expect_secs - j.secs)}` : "",
+    ]);
+  }
+  for (const j of jobs.filter(j => j.state === "sent")) {
+    add(j, "sent", [`running on ${j.on || "another machine"}`, fleetSpan(j.secs)]);
+  }
+  for (const [i, j] of jobs.filter(flWaiting).entries()) {
+    const n = Number.isInteger(j.position) && j.position > 0 ? j.position : i + 1;
+    add(j, "waiting", [
+      `${flOrdinal(n)} in the queue`,
+      j.min && j.min < j.cores ? `wants ${j.min}–${j.cores} cores` : `wants ${flCores(j.cores)}`,
+      `waiting ${fleetSpan(j.secs)}`,
+    ]);
+  }
+  return out;
+}
+
+// The rail's note beside Fleet: "3 running · 2 waiting", either half alone when the other is none,
+// and "" when nothing runs or waits. A job sent to another machine counts as running.
+function fleetRailCount(view) {
+  const jobs = flList(flObj(view).jobs);
+  const running = jobs.filter(j => !flWaiting(j)).length;
+  const waiting = jobs.length - running;
+  return [running ? `${running} running` : "", waiting ? `${waiting} waiting` : ""].filter(Boolean).join(" · ");
+}
+
+// What ended in the last hour, the most recent first, each `{ key, box, id, cmd, command, where,
+// end, tone, rest, line, ago }`: `end` is how it ended ("Passed", "Failed (exit 2)"), `tone` its
+// colour, `rest` the line after it, so the page can colour the one word, and `ago` "14 min ago".
+function fleetFinished(view) {
+  return flList(flObj(view).finished).map(j => {
     const end = fleetEnd(j);
     const parts = [];
     const u = j.used && typeof j.used === "object" ? j.used : null;
-    parts.push(`${flCores(j.granted_cores || j.cores)} asked` + (u && flNum(u.avg_cores) ? `, ${u.avg_cores.toFixed(1)} used` : ""));
+    parts.push(`${flCores(flGranted(j))} asked` + (u && flNum(u.avg_cores) ? `, ${u.avg_cores.toFixed(1)} used` : ""));
     if (u && u.peak_mem_mib > 0) parts.push(`${fleetGb(u.peak_mem_mib)} GB`);
     parts.push(fleetSpan(j.secs));
     return {
-      ...line(j), end: end.word, tone: end.tone, rest: parts.join(" · "), line: [end.word, ...parts].join(" · "), first: "",
+      key: `${j.box}/${j.id}`, box: j.box, id: j.id, cmd: flShort(j), command: j.command || "", where: flWhere(j),
+      end: end.word, tone: end.tone, rest: parts.join(" · "), line: [end.word, ...parts].join(" · "),
       ago: flNum(j.ended_secs) ? `${fleetSpan(j.ended_secs)} ago` : "",
     };
   });
-  const head = v.cores > 0 ? `${v.granted | 0} of ${v.cores} cores granted` + (v.lent | 0 ? `, ${v.lent | 0} lent` : "") : "";
-  return { head, running, waiting, finished, stale: v.running === false };
 }
 
 // What the sandbox's pulse says, from `/api/fleet/jobs` (`sandbox`, `answered`; SKEIN-1613):
@@ -3145,6 +3281,16 @@ function inboxRule(item) {
   };
 }
 
+// What accepting and declining a rule ask does, under each answer: the Inbox's and the box's Rules
+// tab's (src/web/next/box-rules.js) words for the same two answers.
+function inboxRuleNotes(r) {
+  const accept = !r ? "" : r.repoWide ? "Every box of its repo keeps the rule from now on"
+    : r.change === "retract" ? "The rule is retracted, and no longer kept"
+    : r.change === "add" ? "The box keeps the rule from now on"
+    : "The rule reads as the box asked, from now on";
+  return { accept, decline: "The rules stay as they are" };
+}
+
 // A clause made a sentence: trimmed, and closed with a full stop when it does not end in one. Its
 // first letter is left alone, because a check's diagnosis can start with a box's name or a command,
 // and capitalising either would misname it.
@@ -3250,14 +3396,10 @@ function inboxAnswers(item, record) {
     // The ask's id is all either answer sends: an ask is one record in the box's log that nothing
     // rewrites, so the id names exactly what the panel showed.
     const send = action => answer({ action });
-    const r = inboxRule(item);
-    const does = r.repoWide ? "Every box of its repo keeps the rule from now on"
-      : r.change === "retract" ? "The rule is retracted, and no longer kept"
-      : r.change === "add" ? "The box keeps the rule from now on"
-      : "The rule reads as the box asked, from now on";
+    const notes = inboxRuleNotes(inboxRule(item));
     return { ...none, choices: [
-      { label: "Accept", note: does, send: send("accept") },
-      { label: "Decline", note: "The rules stay as they are", send: send("decline") },
+      { label: "Accept", note: notes.accept, send: send("accept") },
+      { label: "Decline", note: notes.decline, send: send("decline") },
     ] };
   }
   if (item.source === "disk") {
@@ -5103,6 +5245,129 @@ function repoCi(rec) {
   const ci = rec && rec.ci;
   if (!ci || typeof ci !== "object" || !String(ci.says || "").trim()) return null;
   return { label: "not watched", says: String(ci.says).trim(), grant: String(ci.grant || "").trim() };
+}
+
+// ── rules.mjs ──
+// A box's Rules tab (SKEIN-1995): its standing rules as `GET /api/boxes/:name/rules` answers them
+// (`box_rules::BoxRules` in src/box_rules.rs), and what the owner's changes send to
+// `POST /api/boxes/:name/rules` (`box_rules::Change`).
+//
+// skein does not tidy the rules on its own. The owner adds, edits, retracts and merges them here,
+// and answers the box's asks; the box's agent tidies its own with `change_rule` when it chooses.
+//
+// Every text here is the owner's or the box's own words, escaped by the page.
+
+// The longest rule, in characters: `box_rules::RULE_MAX`.
+const RULES_TEXT_MAX = 500;
+
+// From this many active rules the tab offers a filter: a list that no longer fits a screen.
+const RULES_FILTER_AT = 12;
+
+// Who set a rule, as the tab says it: a repo-wide rule is said so whoever set it, since that is
+// what reaches past this box; otherwise the owner or the box.
+function rulesWho(rule) {
+  if (rule && rule.scope === "repo") return { key: "repo", label: "repo-wide", title: "Kept by every box of this box's repo" };
+  if (rule && rule.setBy === "owner") return { key: "owner", label: "you", title: "Set by you" };
+  return { key: "box", label: "the box", title: "Set in the box, by its agent or at its terminal" };
+}
+
+// The answer split for the tab: the active rules in the order they were set, the box's asks that
+// wait, and the history (retracted and replaced rules), most recently gone first.
+function rulesLists(read) {
+  const entries = (read && Array.isArray(read.entries) ? read.entries : [])
+    .filter(e => e && typeof e.id === "string" && typeof e.text === "string");
+  const byId = new Map(entries.map(e => [e.id, e]));
+  const steps = e => (Array.isArray(e.history) ? e.history : []);
+  const row = e => ({ id: e.id, text: e.text, scope: e.scope === "repo" ? "repo" : "box", setAt: String(e.setAt || ""), who: rulesWho(e) });
+  const active = entries.filter(e => e.state === "active").map(row);
+  const past = entries.filter(e => e.state === "retracted" || e.state === "replaced").map(e => {
+    const last = steps(e).at(-1);
+    const into = e.state === "replaced" ? byId.get(e.replacedBy) : null;
+    return {
+      ...row(e),
+      goneAt: String((last && last.at) || ""),
+      how: e.state === "retracted" ? "retracted" : into ? `merged into: ${into.text}` : "merged into another rule",
+    };
+  });
+  past.sort((a, b) => (a.goneAt < b.goneAt ? 1 : a.goneAt > b.goneAt ? -1 : 0));
+  const asks = (read && Array.isArray(read.proposals) ? read.proposals : [])
+    .filter(p => p && p.state === "waiting" && typeof p.id === "string" && p.id)
+    .map(p => {
+      const ids = Array.isArray(p.ids) ? p.ids : [];
+      // The rules it is about as they read now; one the list no longer holds is left out rather
+      // than drawn as an empty rule, as the Inbox does.
+      const before = ids.map(id => byId.get(id)).filter(Boolean).map(e => e.text);
+      return { id: p.id, reason: String(p.reason || ""), at: String(p.at || ""), item: { rule: { ...p, before } } };
+    });
+  return { active, past, asks };
+}
+
+// A rule's text as the server keeps it (`box_rules::clean`): runs of white space made one space.
+// `problem` is what the server would refuse it for, or "".
+function rulesClean(text) {
+  const t = String(text || "").split(/\s+/).filter(Boolean).join(" ");
+  if (!t) return { text: t, problem: "A rule cannot be empty." };
+  const n = [...t].length;
+  if (n > RULES_TEXT_MAX) return { text: t, problem: `A rule is at most ${RULES_TEXT_MAX} characters, and this one is ${n}.` };
+  return { text: t, problem: "" };
+}
+
+// Why the picked rules cannot be merged, or "" when they can: two or more, all of one scope, as
+// `box_rules::plan` asks.
+function rulesMergeProblem(picked, active) {
+  const rows = (Array.isArray(active) ? active : []).filter(r => picked && picked.has(r.id));
+  if (rows.length < 2) return "Pick two rules or more to merge.";
+  if (rows.some(r => r.scope !== rows[0].scope)) return "A repo-wide rule and a rule for this box alone cannot be merged.";
+  return "";
+}
+
+// The merged text a merge starts from: the picked rules' texts in the list's order, one after the
+// other, for the owner to rewrite.
+function rulesMergeDraft(picked, active) {
+  return (Array.isArray(active) ? active : []).filter(r => picked && picked.has(r.id)).map(r => r.text).join(" ");
+}
+
+// The body of one change, with only the fields that change uses (CONTRIBUTING rule 4).
+function rulesChange(action, { id = "", ids = [], text = "", scope = "" } = {}) {
+  switch (action) {
+    case "add": return { action, text, scope: scope === "repo" ? "repo" : "box" };
+    case "edit": return { action, id, text };
+    case "retract": return { action, id };
+    case "merge": return { action, ids: [...ids], text };
+    case "accept": case "decline": return { action, id };
+    default: return null;
+  }
+}
+
+// What a retract takes away, said before it is sent.
+function rulesRetractSays(rule) {
+  const who = rule && rule.scope === "repo" ? "Every box of this repo stops keeping it" : "The box stops keeping it";
+  return [`Retract “${rule ? rule.text : ""}”?`, `${who} from its next session start or compaction. It stays in the history below.`];
+}
+
+// What the tab says once a change is made.
+function rulesDoneSays(action) {
+  const when = "The box reads it from its next session start or compaction.";
+  switch (action) {
+    case "add": return `Added. ${when}`;
+    case "edit": return `Saved. ${when}`;
+    case "retract": return `Retracted. ${when}`;
+    case "merge": return `Merged. ${when}`;
+    case "accept": return `Accepted. ${when}`;
+    case "decline": return "Declined. The rules stay as they are.";
+    default: return "";
+  }
+}
+
+// The rows whose text or id has every word of `query` in it, ignoring case.
+function rulesMatch(rows, query) {
+  const words = String(query || "").toLowerCase().split(/\s+/).filter(Boolean);
+  const list = Array.isArray(rows) ? rows : [];
+  if (!words.length) return list;
+  return list.filter(r => {
+    const hay = `${r.text} ${r.id}`.toLowerCase();
+    return words.every(w => hay.includes(w));
+  });
 }
 
 // ── sizes.mjs ──

@@ -129,7 +129,8 @@ entry, `/usr/local/share/npm-global/bin`, is not under `$HOME` at all, is owned 
 box runs as, and is what `which -a claude` answers with first. Claude Code's own auto-updater had
 already written it from inside a box. It is `--ro-bind` now, the in-box updater is stood down by
 name, and updating the agent CLIs is skein's job for the whole fleet. All three properties are held
-by real-bwrap tests: `a_binary_one_box_plants_is_not_what_another_box_runs`,
+by tests that start real boxes (`tests/fleet_launch/homes.rs`):
+`a_binary_one_box_plants_is_not_what_another_box_runs`,
 `a_box_still_sees_the_shared_toolchain_under_its_private_overlay` and
 `the_npm_prefix_a_box_runs_the_agent_from_is_read_only_inside_it`.
 
@@ -145,7 +146,7 @@ owner's decision of 2026-10-29 that a repo is one trust domain and repos are kep
 (`docs/decisions/repos-are-the-trust-boundary.md`). Within a repo this path is still one a box can
 put code in for its siblings, by that decision. A crossing into a box takes the session's cache
 variables from the session itself, so it uses the same cache, or none when the box has none
-(SKEIN-1354). Held by the real-bwrap tests
+(SKEIN-1354). Held by the tests that start real boxes
 `the_sandboxs_cargo_and_npm_reach_no_box` and
 `a_repos_boxes_share_its_tools_area_and_another_repos_box_sees_none_of_it`.
 `fleet::skein_toolchain_path` keeps skein's own build off the sandbox's home for the reason it

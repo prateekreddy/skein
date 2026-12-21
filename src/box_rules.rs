@@ -125,8 +125,8 @@ pub struct Proposal {
 /// What `GET /api/boxes/:name/rules` answers.
 #[derive(Debug, Serialize, PartialEq)]
 pub struct BoxRules {
-    /// The active rules' texts, in the order they were set: the SKEIN-1593 shape, kept until the
-    /// Rules tab reads `entries`.
+    /// The active rules' texts, in the order they were set: what the Rules tab's count reads. The
+    /// tab draws `entries` and `proposals`.
     pub rules: Vec<String>,
     /// Every rule, active or not, with its history.
     pub entries: Vec<Rule>,
