@@ -57,8 +57,10 @@ jobs:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: rustfmt, clippy
       - run: cargo fmt --check
-      - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo test --locked
+      # With --target, as every Linux build of it: .cargo/config.toml's flags are per target, and
+      # without one they would reach the proc-macros too.
+      - run: cargo clippy --locked --all-targets --target x86_64-unknown-linux-gnu -- -D warnings
+      - run: cargo test --locked --target x86_64-unknown-linux-gnu
 
   macos:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
