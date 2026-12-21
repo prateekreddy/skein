@@ -115,7 +115,7 @@ impl HomeFleet {
     /// manifest, the store, the state and the fleet root all derived by skein, as a start derives
     /// them. The sandbox's `HOME`, runtime directory and shell-environment file are blanked, so
     /// the walls are the ones about files and not this machine's peer registry or `/run`.
-    fn spec(&self, privileged: bool) -> skein::fleet::BoxSpec {
+    fn spec_from_skein(&self, privileged: bool) -> skein::fleet::BoxSpec {
         let mut env = common::env_pins();
         env.set("SKEIN_HOME", &self.home)
             .set("SKEIN_FLEET_ROOT", &self.fleet_root)
@@ -159,7 +159,7 @@ impl HomeFleet {
     /// Each write leaves `.skein-write-probe` behind, so [`HomeFleet::landed`] can say which
     /// reached the real directory rather than a tmpfs that is gone with the box.
     fn opened_by_box(&self, privileged: bool) -> String {
-        let spec = self.spec(privileged);
+        let spec = self.spec_from_skein(privileged);
         let walls = skein::fleet::render_walls(&spec.walls("web-main"));
         let probe = r#"
 for top in "$@"; do
@@ -278,7 +278,7 @@ fn a_covered_box_opens_nothing_in_skeins_home_but_what_it_is_given() {
     let fleet = HomeFleet::make("homewalls");
     let home = fleet.home.display().to_string();
 
-    let manifest = fleet.spec(false).mounts;
+    let manifest = fleet.spec_from_skein(false).mounts;
     assert!(
         !manifest.is_empty(),
         "web-main matched no repository, so its cover is not the one under test:\n{manifest}"

@@ -30,7 +30,12 @@ use std::path::{Path, PathBuf};
 /// under a second name, `fleet_mounts_telling`, which hands the sentence about a store it refused
 /// to a caller's sink rather than to stderr (SKEIN-1837). A hit needs a `(` straight after the
 /// name and no identifier character before it, so none of the three is read inside another.
-const MOUNT_SETS: [&str; 3] = ["fleet_serve_mounts", "fleet_mounts_telling", "fleet_mounts"];
+const MOUNT_SETS: [&str; 4] = [
+    "fleet_serve_mounts_telling",
+    "fleet_serve_mounts",
+    "fleet_mounts_telling",
+    "fleet_mounts",
+];
 
 /// Everything that takes a mount set on its way to `sbx create`.
 ///
@@ -339,26 +344,33 @@ fn skein_doctor_checks_the_mount_set_the_fleet_was_created_from() {
 /// **The gap a scan of call arguments leaves**: a create path that computes the wrong set into a
 /// local variable, in a function nothing here lists, would pass everything above.
 ///
-/// So every production naming of a mount set is accounted for. Two functions legitimately read the
-/// narrower one, besides `fleet_mounts` itself reading it under its other name, and the reasons
-/// are opposite, which is why this is a list of exceptions with reasons rather than a rule:
+/// So every production naming of a mount set is accounted for. Only the functions that compose the
+/// wider set read the narrower one: `fleet_serve_mounts_telling` builds itself out of
+/// `fleet_mounts_telling`, and `fleet_mounts` is `fleet_mounts_telling` printing on stderr
+/// (SKEIN-1837).
 ///
-///   * `fleet_serve_mounts` composes itself out of `fleet_mounts`, and `fleet_mounts` is
-///     `fleet_mounts_telling` printing on stderr (SKEIN-1837);
-///   * `mount_manifest` tells a box's launcher what to uncover, and a box must **not** see the
-///     volume root — `volume_exposure` exists to keep every credential skein holds out of it.
+/// **`mount_manifest` reads the wider set, and was once listed here as reading the narrower one**,
+/// on the reasoning that the manifest tells a box's launcher what to uncover and a box must not see
+/// the volume root. The manifest is the opposite: it is what the launcher COVERS, each mount under a
+/// tmpfs with only the box's entitlements bound back (`fleet::walls::cover`, where an empty
+/// manifest leaves the mounts uncovered). Handed the narrower set, the launcher never covered the
+/// volume root, and every covered box read and wrote the top of skein's home, `identities.json`
+/// and `private/` included (SKEIN-2012). So it is asserted below to read the set the sandbox is
+/// created from.
 ///
 /// Anything else naming `fleet_mounts` is a third reader, and a third reader is how this bug
-/// happened. Failing here is the request to say which of the two it wants and why.
+/// happened. Failing here is the request to say which set it wants and why.
 #[test]
 fn the_only_production_readers_of_a_mount_set_are_the_ones_that_must_read_that_one() {
     let narrower = [
-        ("fleet_serve_mounts", "it is defined as the wider set"),
+        (
+            "fleet_serve_mounts_telling",
+            "it is defined as the wider set",
+        ),
         (
             "fleet_mounts",
             "the same set, telling stderr what it refused",
         ),
-        ("mount_manifest", "a box must not be handed the volume root"),
     ];
     let mut readers: Vec<(String, usize, String, &'static str)> = Vec::new();
     for file in rust_files(&repo().join("src")) {
@@ -377,16 +389,28 @@ fn the_only_production_readers_of_a_mount_set_are_the_ones_that_must_read_that_o
             readers.push((shown.clone(), line_of(&text, at), owner, name));
         }
     }
-    // Five since `fleet_mounts` became a wrapper (SKEIN-1837), and the scan names each with its
-    // enclosing function: `create_line`, `cmd_doctor`, and the three exceptions above.
+    // Six since `mount_manifest` read the wider set (SKEIN-2012), and the scan names each with its
+    // enclosing function: `create_line`, `cmd_doctor`, `mount_manifest`, `fleet_serve_mounts`, and
+    // the two exceptions above.
     assert!(
-        readers.len() >= 5,
-        "only {} production readers of a mount set found, where there were five — the scan has \
+        readers.len() >= 6,
+        "only {} production readers of a mount set found, where there were six — the scan has \
          stopped seeing them, and a scan that sees nothing agrees with everything: {readers:?}",
         readers.len()
     );
+    let manifest: Vec<&&str> = readers
+        .iter()
+        .filter(|(_, _, owner, _)| owner == "mount_manifest")
+        .map(|(_, _, _, name)| name)
+        .collect();
+    assert_eq!(
+        manifest,
+        [&"fleet_serve_mounts_telling"],
+        "`mount_manifest` must hand a box's launcher the set the sandbox is created from, the volume \
+         root in it, or the launcher never covers the volume root (SKEIN-2012): {readers:?}"
+    );
     for (file, line, owner, name) in &readers {
-        if *name == "fleet_serve_mounts" {
+        if name.starts_with("fleet_serve_mounts") {
             continue;
         }
         let why = narrower.iter().find(|(fun, _)| fun == owner);
