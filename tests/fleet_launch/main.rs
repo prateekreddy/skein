@@ -109,18 +109,20 @@ mod dockershim;
 mod environment;
 mod fixture;
 mod ghbroker;
+mod homes;
 mod lifecycle;
 mod onboarding;
-// Only `crossprofile` starts boxes with it so far; the rest of its surface is for the started-box
-// tests of SKEIN-1529.
-#[allow(dead_code)]
 mod realbox;
+mod repotools;
+mod sessionpath;
 mod shellenv;
 mod sigscope;
+mod sshagent;
 mod start;
 mod sudo;
 mod swapped;
 mod telemetry;
+mod tokencover;
 mod trust;
 mod unscoped;
 mod versions;

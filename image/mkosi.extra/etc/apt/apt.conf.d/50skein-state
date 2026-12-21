@@ -1,0 +1,5 @@
+// Package lists beside the downloaded packages, on the `skein-apt` volume (/etc/fstab): what a
+// fleet installs is replayed at every start (src/fleet/substrate.rs), and with both kept that replay
+// needs no download for anything it has fetched before.
+Dir::State::lists "/var/cache/apt/lists/";
+APT::Keep-Downloaded-Packages "true";

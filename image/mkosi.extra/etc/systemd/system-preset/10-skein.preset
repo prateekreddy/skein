@@ -1,0 +1,10 @@
+# mkosi runs `systemctl preset-all` after installing packages; these are the services the fleet
+# needs running at every boot.
+enable systemd-networkd.service
+enable systemd-resolved.service
+enable apparmor.service
+enable containerd.service
+enable docker.service
+enable docker.socket
+# A glob: presets are matched with fnmatch, where the unit name's `\x2e` escape is not literal.
+enable mnt-host-*skein.mount

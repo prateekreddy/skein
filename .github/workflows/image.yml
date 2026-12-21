@@ -1,0 +1,77 @@
+name: image
+
+# **The fleet image, built on both architectures, and built twice to prove it reproduces (SKEIN-1997).**
+# `image/README.md` says what the image is and why; this file only runs `image/build.sh`.
+#
+# Only when the image could have changed: a push or pull request that touches `image/` or this file.
+# The build is minutes of downloading Debian, and nothing in the Rust or the cockpit can change its
+# bytes.
+#
+# Never on `try/**`, for `ci.yml`'s reason: a try branch asks `try.yml` to run one test, and nothing
+# else should spend minutes beside it. Never for a pull request from a fork either (the `if:` on the
+# job): the build runs as root on the runner, and a fork's recipe is code nobody here has read.
+on:
+  push:
+    branches: ["**", "!try/**"]
+    paths: ["image/**", ".github/workflows/image.yml"]
+  pull_request:
+    paths: ["image/**", ".github/workflows/image.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: image-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Native runners, not emulation: the image is built for the machine that builds it, and
+          # an aarch64 Mac's VM is the one most fleets will run.
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+          - arch: x86-64
+            runner: ubuntu-24.04
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      # The one thing the host must supply besides mkosi, git, python3 and apt: the keys that
+      # verify Debian's archive, which mkosi checks the snapshot against.
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq debian-archive-keyring
+      - name: build
+        run: image/build.sh "$RUNNER_TEMP/out1"
+      # A second build from nothing — tools tree included — into a different directory. Every
+      # output must come out byte for byte the same, or the pins in image/mkosi.conf are not
+      # holding something still.
+      - name: build again, and compare
+        run: |
+          sudo rm -rf image/mkosi.tools
+          image/build.sh "$RUNNER_TEMP/out2"
+          if ! diff -u "$RUNNER_TEMP/out1/SHA256SUMS" "$RUNNER_TEMP/out2/SHA256SUMS"; then
+            echo "::error::two builds of the same commit differ: the image is not reproducible"
+            exit 1
+          fi
+      - name: sizes
+        run: |
+          cd "$RUNNER_TEMP/out1"
+          ls -l skein-fleet.* SHA256SUMS | tee -a "$GITHUB_STEP_SUMMARY"
+          cat SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: skein-fleet-${{ matrix.arch }}
+          path: |
+            ${{ runner.temp }}/out1/SHA256SUMS
+            ${{ runner.temp }}/out1/skein-fleet.manifest
+            ${{ runner.temp }}/out1/skein-fleet.vmlinuz
+            ${{ runner.temp }}/out1/skein-fleet.initrd
+            ${{ runner.temp }}/out1/skein-fleet.cmdline
+            ${{ runner.temp }}/out1/skein-fleet.incus.tar.xz
+            ${{ runner.temp }}/out1/skein-fleet.tar.zst
+          retention-days: 7

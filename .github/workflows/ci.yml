@@ -111,8 +111,8 @@ jobs:
             exit 1
           fi
       - run: tools/gates.sh run fmt
-      # `--all` as well as `--all-targets`: the workspace's other crate is `warden/`, and a gate
-      # that lints one of two crates says less than it appears to.
+      # `--all` as well as `--all-targets`: the workspace's other crates are `warden/` and
+      # `vmmjail/`, and a gate that lints one of three crates says less than it appears to.
       - run: tools/gates.sh run clippy
       # The module graph. Rust cannot express "this module may not depend on that one", so the rule
       # architecture.md §10 is built on has no compiler behind it — this is the compiler.

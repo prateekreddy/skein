@@ -1,0 +1,14 @@
+# Debian's live mirror, not the snapshot the image was built from: a package installed in a running
+# fleet should be today's. Written here so that it replaces the one mkosi writes, which also lists
+# source and debug-symbol archives nobody in a fleet fetches.
+Types: deb
+URIs: http://deb.debian.org/debian
+Suites: trixie trixie-updates
+Components: main
+Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
+
+Types: deb
+URIs: http://deb.debian.org/debian-security
+Suites: trixie-security
+Components: main
+Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
