@@ -437,16 +437,19 @@ fn anchor_start(pid: u32) -> u64 {
 ///
 /// # How a process with nothing in front of it reports its own cmdline
 ///
-/// A crossing ends in `bash -lc`, and a login shell reads a profile. `nsenter` carries the caller's
-/// environment, so `$HOME` inside the crossing is the `$HOME` `skein-server` was started with —
-/// which this test owns. A `.profile` there copies `/proc/$$/cmdline` out, and `$$` is the crossing.
+/// A crossing's PATH is the box's own, and its first entry is the placement's `home` plus
+/// `/.local/bin` (`place::box_path`), which this test owns. The write's script runs `mkdir -p`
+/// before its `cat`, as a child of the crossing's shell, so a `mkdir` there copies
+/// `/proc/$PPID/cmdline` out and then runs the real one; `$PPID` is the crossing. (It was a
+/// `.profile` in the server's `$HOME`, while a crossing was a login shell; a crossing reads no
+/// profile of the box's since SKEIN-1981.)
 ///
 /// **It is one process throughout, which is the point.** `bash -c <guard>` ends in `exec nsenter`,
 /// and `nsenter` execs the program after its `--`; an exec replaces the image and keeps the pid. So
-/// the pid reading its own cmdline in that profile is the pid `stream_upload` spawned, and what it
-/// reads is what `ps` would show for it.
+/// the pid whose cmdline that `mkdir` reads is the pid `stream_upload` spawned, and what it reads
+/// is what `ps` would show for it.
 ///
-/// The capture therefore holds production's argv from the last exec onwards — `bash -lc <the
+/// The capture therefore holds production's argv from the last exec onwards — `bash -c <the
 /// wrapped script>`, the tail `write_argv` built, **and the only element a body could appear in**.
 /// The `env PATH=… bash -c <guard> bash` in front and the `nsenter <flags>` after it are lost to
 /// the two execs; both are built from the placement record alone, and neither has a parameter a
@@ -459,8 +462,8 @@ fn anchor_start(pid: u32) -> u64 {
 /// The route's own answer: `stream_upload` returns `Ok(path)` only after `wait_with_output` reports
 /// the child exited 0, so `"ok":true` with a path in it is the server saying the crossing it
 /// spawned ran to completion. Three independent things say so and this test asserts all three: that
-/// reply, a capture that exists at all — nothing writes one unless a crossing reached its login
-/// shell — and the file at `path` holding the body byte for byte, written **inside the namespace**
+/// reply, a capture that exists at all — nothing writes one unless a crossing ran the write's
+/// script — and the file at `path` holding the body byte for byte, written **inside the namespace**
 /// by a `cat` whose stdin was the upload.
 ///
 /// The capture is a whole argv rather than a fragment: `/proc/<pid>/cmdline` is read in one shot
@@ -491,26 +494,25 @@ fn an_uploaded_body_is_on_the_crossings_stdin_and_not_in_its_cmdline() {
     let home = token_home("uploadargv");
     let seen = home.join("crossings");
     let tree = home.join("tree");
-    // The `$HOME` the server is started with, and so — `nsenter` carrying the caller's environment
-    // — the `$HOME` the crossing's login shell reads its profile from.
+    // The `$HOME` the server is started with: a fixture of this test's, so nothing of the runner's
+    // own home reaches the crossing.
     let served_from = home.join("serverhome");
-    for dir in [&seen, &tree, &served_from] {
+    for dir in [&seen, &tree, &served_from, &tree.join(".local/bin")] {
         std::fs::create_dir_all(dir).unwrap();
     }
 
-    // The capture, and the whole of it. A login shell reads this before it runs the script it was
-    // given, and `$$` is the crossing's own pid — the pid `stream_upload` spawned, unchanged
-    // across both execs. No `$PATH` lookup decides whether this runs: `bash -lc` reads a profile
-    // because it is a login shell, which is `Place::shell`'s deliberate choice for a box and not
-    // something a PATH pin can take away.
-    std::fs::write(
-        served_from.join(".profile"),
+    // The capture, and the whole of it. The crossing's PATH starts with the placement's
+    // `home/.local/bin`, and the placement's home is `tree`, so the write's `mkdir -p` is this one,
+    // a child of the crossing's shell: `$PPID` is the crossing's own pid, the pid `stream_upload`
+    // spawned, unchanged across both execs. Then the real `mkdir`, so the write goes on.
+    common::write_executable(
+        tree.join(".local/bin/mkdir"),
         format!(
-            "tr '\\0' '\\n' < /proc/$$/cmdline > {seen}/cmdline-$$\n",
+            "#!/bin/sh\ntr '\\0' '\\n' < /proc/$PPID/cmdline > {seen}/cmdline-$PPID\n\
+             exec /bin/mkdir \"$@\"\n",
             seen = seen.display()
         ),
-    )
-    .unwrap();
+    );
 
     // The anchor the crossing guard checks, and the namespace the crossing actually enters. A bare
     // `sleep` was enough while the hop stood in; a real `nsenter` needs a real user and mount
@@ -590,9 +592,7 @@ fn an_uploaded_body_is_on_the_crossings_stdin_and_not_in_its_cmdline() {
     let batch = format!("uploadargv-{}", std::process::id());
     let drop_dir = format!("/tmp/skein-drop-{batch}");
 
-    // `$HOME`, not `$PATH`. The server's environment is what `nsenter` hands
-    // the crossing, so this is how the capture hook above gets in front of it — and, unlike a PATH
-    // entry, it is not something `Place::enter`'s pin can take away.
+    // A `$HOME` of this test's own for the server, whose environment `nsenter` hands the crossing.
     let (child, addr) = serving(
         skein_server()
             .env("SKEIN_HOME", home.path())

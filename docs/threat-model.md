@@ -268,9 +268,9 @@ Four names the launcher is handed or exports are deliberately not taken this way
 `src/box-session.sh:2378` is where the reasons are kept. `PATH` is read and not carried, as the
 paragraph above says. `SKEIN_BOX` says which box a signal is filed under, so it has to be what
 skein recorded and not what a process in the box holds: `Place::wrap` sets it from the placement
-(`src/place/argv.rs:512`). `SANDBOX_VM_ID` is the same name inside a box (SKEIN-329), and
+(`src/place/argv.rs:531`). `SANDBOX_VM_ID` is the same name inside a box (SKEIN-329), and
 `Place::wrap` sets it beside `SKEIN_BOX` for the same reason. `SKEIN_IN_BOX` is what `apiauth::off_switch_refused` reads, so
-`Place::enter` sets it on the `exec` itself (`src/place/argv.rs:200`), where it holds even when
+`Place::enter` sets it on the `exec` itself (`src/place/argv.rs:208`), where it holds even when
 the anchor's environment cannot be read and a box that unset it in its own server changes nothing.
 `GH_TOKEN` is carried, by the other route: it is one of `place::session_decides`, in the paragraph
 on the scoped box's token above. Tests
