@@ -146,14 +146,15 @@ async fn terminal_session(
                 .await;
             // The attach is tried anyway, for a session that came up part-way, except where it
             // cannot enter whatever came up: skein's own attach crosses into the box through the
-            // address on record, and an address written before skein checked anchors is refused
-            // at the crossing's guard. Run, it added that refusal's sentence, with a different
-            // step in it, under the two above (SKEIN-2006). The pane retries as it would after a
-            // failed attach, since each try starts the box again. `$SKEIN_ATTACH_CMD` and
-            // `$SKEIN_SHELL_CMD` replace that attach, so with one set the attach is theirs to try.
+            // address on record, and the crossing's guard refuses one written before skein
+            // checked anchors, or in another boot of the sandbox. Run, it added that refusal's
+            // sentence, with a different step in it, under the two above (SKEIN-2006). The pane
+            // retries as it would after a failed attach, since each try starts the box again.
+            // `$SKEIN_ATTACH_CMD` and `$SKEIN_SHELL_CMD` replace that attach, so with one set the
+            // attach is theirs to try.
             let crossing_refused = std::env::var(attach_override(shell))
                 .map_or(true, |c| c.is_empty())
-                && skein::place::place_of(&name).is_some_and(|p| !p.provable());
+                && skein::place::place_of(&name).is_some_and(|p| p.refused_at_the_guard());
             if crossing_refused {
                 close_saying(
                     &mut socket,

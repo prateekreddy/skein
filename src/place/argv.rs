@@ -374,9 +374,8 @@ impl Place {
     /// Does this address carry the two halves that make it checkable?
     ///
     /// False for a record written before the stamp existed. Not "unknown" — unprovable, which is
-    /// treated exactly as a mismatch is: every crossing into it is refused by [`Self::guard`], so a
-    /// caller deciding whether a crossing could help asks this first (the cockpit's box terminal).
-    pub fn provable(&self) -> bool {
+    /// treated exactly as a mismatch is: every crossing into it is refused by [`Self::guard`].
+    fn provable(&self) -> bool {
         match &self.at {
             Where::SandboxItself => true,
             Where::Shared {
@@ -385,6 +384,20 @@ impl Place {
                 ..
             } => !generation.is_empty() && *ns_start > 0,
         }
+    }
+
+    /// Will [`Self::guard`] refuse a crossing into this address whatever runs at it now? True for an
+    /// address that cannot be proved, and for one stamped in another boot of the sandbox this process
+    /// runs in, which is the boot the guard compares it with (SKEIN-2006). False when this boot's id
+    /// cannot be read, since then only the guard can tell. A pid reused within this boot is the guard's
+    /// alone to find: answering it here would be a check with a gap after it.
+    pub fn refused_at_the_guard(&self) -> bool {
+        let Where::Shared { generation, .. } = &self.at else {
+            return false;
+        };
+        !self.provable()
+            || std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
+                .is_ok_and(|boot| boot.trim() != generation.as_str())
     }
 
     /// Refuse the crossing unless the anchor is still the process skein recorded.
@@ -417,7 +430,7 @@ impl Place {
             return format!(
                 "echo \"skein: {name} was placed before skein checked anchors, so its address \
                  cannot be proved to be its own; {}\" >&2; exit 78\n",
-                crate::place::stop_and_reopen(name)
+                crate::place::reopen_or_stop_first(name)
             );
         }
         // Cut after the LAST `) ` rather than taking whitespace field 22: `comm` is the process's
