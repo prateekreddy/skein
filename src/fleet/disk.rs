@@ -318,9 +318,9 @@ pub fn skein_dir() -> String {
 /// them is not in this question at all — `server.tmux` stopped being asked about here when it
 /// moved under `private/` (SKEIN-529), the same way the tokens already had. That matters for more
 /// than tidiness: a
-/// live fleet carries `.skein/fleet-agent.py` and `.skein/fleet-agent.token`, which nothing in this
-/// tree spells any more, and offering to delete a credential to save 64 bytes would be the worst
-/// version of this feature. `substrate_names_the_code_spells_are_all_accounted_for` is the guard
+/// live fleet carries `.skein/fleet-agent.py` and `.skein/fleet-agent.token`, and offering to delete
+/// a credential to save 64 bytes would be the worst version of this feature; the token is removed
+/// at server start instead, by name (`remove_dead_agent_token`, SKEIN-2014). `substrate_names_the_code_spells_are_all_accounted_for` is the guard
 /// that keeps the split honest when another directory is added.
 fn installed_substrate_dirs() -> std::collections::BTreeSet<String> {
     let dirs = [
@@ -3210,10 +3210,11 @@ mod tests {
         /// path to remove the socket file a fleet from before the move still has there
         /// (SKEIN-1513).
         /// `review-github.token` stays because `stale_sandbox_secrets` still spells the OLD path it
-        /// exists to delete.
+        /// exists to delete, and `fleet-agent.token` for the same reason (SKEIN-2014).
         const FILES: &[&str] = &[
             "box-session.sh",
             "docker-shim.sh",
+            "fleet-agent.token",
             "fleet-size",
             "gh-shim.sh",
             "git-credential-skein",
