@@ -5,9 +5,8 @@
 
 TRACE is `strace -f -qq -o TRACE` of one jail run under `--seccomp log`, which `vmmjail.yml`
 makes by booting libkrun with the escape suite in the guest. Only calls made by the jailed program
-count: the first `execve` of a program inside the jail starts the count for that process, and every
-thread or child it clones afterwards is counted with it. The jail's own setup before that exec is
-not on the list, because the filter is installed after it.
+count: every traced process but the launcher, from the first `execve` of the program on. The jail's
+own setup before that exec is not on the list, because the filter is installed after it.
 
 Prints the derived list, then compares it with `JAIL_BINARY --allowlist`:
   seen, not on the list   the VMM needs it and enforce mode would kill it: exit 1;
@@ -20,38 +19,25 @@ import sys
 
 LINE = re.compile(r"^(\d+)\s+(?:<\.\.\. (\w+) resumed>|(\w+)\()")
 EXEC = re.compile(r'^(\d+)\s+execve\("(/vmm|/bin/vmmjail-probe)"')
-CLONE = re.compile(r"^(\d+)\s+(?:<\.\.\. )?(clone3?|fork|vfork)\b.*= (\d+)")
+LAUNCHER = re.compile(r'^(\d+)\s+execve\("[^"]*skein-vmmjail"')
 
 
 def derive(trace):
-    """Two passes, because with -f strace prints a new thread's first calls before the
-    `<... clone resumed> = PID` line that names it: first the tree, then the calls."""
-    lines = open(trace).read().splitlines()
-    children, roots = {}, set()
-    for line in lines:
-        m = EXEC.match(line)
+    """The jailed program and its threads are every traced process but the launcher, from the
+    moment the program is exec'd. strace reports a clone's return value in the child's PID
+    namespace (2, 4, ...), not as the host pid the thread's own lines carry, so the tree is not read
+    from the clone lines. The launcher is the pid that ran the jail binary (systemd-run execs it in
+    place). The jail's child does its setup before the exec, and the trace is in time order, so
+    nothing before the first exec of the program counts."""
+    launcher, started, seen = set(), False, set()
+    for line in open(trace):
+        m = LAUNCHER.match(line)
         if m:
-            roots.add(m.group(1))
-        m = CLONE.match(line)
-        if m:
-            children.setdefault(m.group(1), set()).add(m.group(3))
-    counted, todo = set(), list(roots)
-    while todo:
-        pid = todo.pop()
-        if pid not in counted:
-            counted.add(pid)
-            todo.extend(children.get(pid, ()))
-    # A root's calls count only from its exec of the program on; a thread's, all of them.
-    started, seen = set(), set()
-    for line in lines:
-        m = EXEC.match(line)
-        if m:
-            started.add(m.group(1))
+            launcher.add(m.group(1))
+        if EXEC.match(line):
+            started = True
         m = LINE.match(line)
-        if not m:
-            continue
-        pid = m.group(1)
-        if pid in counted and (pid not in roots or pid in started):
+        if started and m and m.group(1) not in launcher:
             seen.add(m.group(2) or m.group(3))
     return seen
 

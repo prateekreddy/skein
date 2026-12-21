@@ -15,7 +15,7 @@ swap, SKEIN-1734.)
 WHAT IS CHECKED, one. An identifier the prose names — backticked, or written as a bare lower-case
 `a::b` path (see `names_in`) — shaped like a symbol in this tree, snake_case or a `rev*`/`api*`
 page function, that appears nowhere in `src/`, `tests/`, `cockpit/`,
-`warden/` or `tools/`. A qualified name is judged by its last segment, so
+`warden/`, `vmmjail/` or `tools/`. A qualified name is judged by its last segment, so
 `prq::submit_review_with_comments` asks about the function. The name has to be there as a WHOLE
 identifier, not as a fragment of a longer one — see `code_has`, which is where SKEIN-610's seven
 sites were hiding.
@@ -45,8 +45,8 @@ FLEET-1's class, and the same finding in four other ledgers. See `doc_attachment
 
 WHAT IS CHECKED, three. A `path.rs:123` citation whose file is not on disk, or whose line is
 past the end of that file. Read from every text file under `docs/`, `src/`, `tests/`, `tools/`,
-`cockpit/` and `warden/`, plus the markdown at the repo root, and resolved by the tail of the
-path. See `bad_citations`, which also argues why a line that merely points at the WRONG thing
+`cockpit/`, `warden/` and `vmmjail/`, plus the markdown at the repo root, and resolved by the tail
+of the path. See `bad_citations`, which also argues why a line that merely points at the WRONG thing
 cannot be a gate.
 
 WHAT IS CHECKED, three-and-a-half. A DATED REVIEW — a document that declares, in the sentence
@@ -217,7 +217,7 @@ CITATION_EXEMPT = {
 }
 
 # Where a symbol may live. The page is both prose and code, so it is on both lists.
-CODE_DIRS = ["src", "tests", "cockpit", "warden", "tools"]
+CODE_DIRS = ["src", "tests", "cockpit", "warden", "vmmjail", "tools"]
 CODE_SUFFIXES = (".rs", ".py", ".mjs", ".js", ".html", ".toml", ".sh", ".json")
 
 # Backticked, and either qualified (`a::b`) or bare. The last segment is what is looked up.
@@ -1336,7 +1336,7 @@ def not_ours():
 NOT_OURS = not_ours()
 
 # Where citations are read from. Wider than `prose_sources()`, for the reason argued above.
-CITATION_DIRS = ["docs", "src", "tests", "tools", "cockpit", "warden"]
+CITATION_DIRS = ["docs", "src", "tests", "tools", "cockpit", "warden", "vmmjail"]
 CITATION_SUFFIXES = (".rs", ".mjs", ".js", ".py", ".sh", ".toml", ".md", ".html", ".json")
 
 

@@ -1,17 +1,29 @@
 //! The stand-in for a VMM that a guest has taken over: run inside the jail by `tests/jail.rs`, it
-//! makes one escape attempt per invocation and prints what the kernel answered, as one line:
+//! makes one escape attempt per invocation and prints what the kernel answered:
 //!
 //! ```text
+//! attempt <what>
 //! result=<ok|ENOENT|EACCES|...> <detail>
 //! ```
 //!
-//! It judges nothing. The test that starts it names the answer it expects.
+//! It judges nothing. The test that starts it names the answer it expects. The first line is
+//! printed before the attempt, so a test that expects the seccomp filter to kill the attempt can
+//! tell that from the probe dying earlier.
+//!
+//! Built without Rust's own `main`, so nothing runs before the attempt but the C library's start:
+//! the runtime's stack-overflow handler would otherwise make calls libkrun never makes, and the
+//! probe could not start under the allowlist the VMM runs under.
+
+#![cfg_attr(target_os = "linux", no_main)]
 
 #[cfg(target_os = "linux")]
-fn main() {
+#[no_mangle]
+pub extern "C" fn main(_argc: libc::c_int, _argv: *const *const libc::c_char) -> libc::c_int {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    println!("attempt {}", args.join(" "));
     let (outcome, detail) = linux::attempt(&args);
     println!("result={outcome} {detail}");
+    0
 }
 
 #[cfg(not(target_os = "linux"))]

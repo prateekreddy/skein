@@ -21,6 +21,7 @@
   (subpath "/System/Library/Frameworks")
   (subpath "/System/Library/PrivateFrameworks")
   (subpath "/System/Cryptexes/OS")
+  (subpath "/System/Volumes/Preboot/Cryptexes/OS")
   (literal "/private/var/db/dyld")
   (subpath "/private/var/db/dyld"))
 (allow file-read-metadata (literal "/") (literal "/private") (literal "/private/var") (literal "/System"))

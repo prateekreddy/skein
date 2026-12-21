@@ -124,3 +124,6 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo test --locked -p skein-vmmjail -- --include-ignored
+      # What the profile refused, from the unified log, when a test above failed.
+      - if: failure()
+        run: log show --last 10m --style compact --predicate 'sender == "Sandbox"' | tail -80

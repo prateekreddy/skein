@@ -35,17 +35,26 @@ fn the_vmm_reads_the_share_and_nothing_of_the_persons() {
     let l = layout("seatbelt");
     fs::write(l.share.join("inside"), "INSIDE").unwrap();
     let out = cat(&l, &l.share.join("inside").display().to_string());
-    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(out.status.success(), "{:?}: {}", out.status, stderr(&out));
     assert_eq!(stdout(&out), "INSIDE");
 
     let canary = l.root.join("canary");
     fs::write(&canary, "OUTSIDE").unwrap();
     let home = std::env::var("HOME").unwrap();
-    for path in [canary.display().to_string(), "/etc/hosts".into(), format!("{home}/.zshrc")] {
+    for path in [
+        canary.display().to_string(),
+        "/etc/hosts".into(),
+        format!("{home}/.zshrc"),
+    ] {
         let out = cat(&l, &path);
-        assert!(!out.status.success(), "{path} was readable: {}", stdout(&out));
         assert!(
-            stderr(&out).contains("Operation not permitted") || stderr(&out).contains("No such file"),
+            !out.status.success(),
+            "{path} was readable: {}",
+            stdout(&out)
+        );
+        assert!(
+            stderr(&out).contains("Operation not permitted")
+                || stderr(&out).contains("No such file"),
             "{path}: {}",
             stderr(&out)
         );

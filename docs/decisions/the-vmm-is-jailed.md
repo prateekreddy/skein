@@ -15,7 +15,7 @@ Seatbelt profile, `vmmjail/macos/vmm.sb`.
 **Decided by.** The design in own-the-vm.md §5, which the owner agreed with the direction of; this
 record is how it was built.
 
-**Why.** libkrun's `docs/security-model.md` says the VMM acts for the guest with its own host
+**Why.** libkrun's own security model says the VMM acts for the guest with its own host
 permissions, so a guest that escapes into the VMM gets whatever that process can reach. Escapes of
 that shape are real: Docker's sbx had a virtio-fs symlink escape this year (CVE-2026-77179), and
 libkrun's fix for path resolution on macOS (PR #953) is still a draft. None of libkrun's users

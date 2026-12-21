@@ -6,11 +6,12 @@
 //! system call made after the program's own `execve`. The list below is that output, and
 //! `tests/krun.rs` boots the same guest under `--seccomp enforce`, so a call libkrun needs and the
 //! list lacks kills the boot there. docs/decisions/the-vmm-is-jailed.md has the derivation run and
-//! the libkrun version it was made against; re-derive it whenever that version moves.
+//! the libkrun version it was made against; re-derive it whenever that version moves, and when the
+//! VMM is given a device this run did not use (a network through passt, a disk image, vsock).
 //!
-//! Three calls are judged on more than their number:
-//! - `clone` and `unshare` are allowed only without a namespace flag, so threads and `CLONE_FS`
-//!   work and a new namespace does not;
+//! Two calls are judged on more than their number:
+//! - `clone` is allowed only without a namespace flag, so threads work and a new namespace does
+//!   not;
 //! - `clone3` passes its flags behind a pointer seccomp cannot read, so it answers ENOSYS and the C
 //!   library falls back to `clone`, which can be judged.
 //!
@@ -36,34 +37,22 @@ macro_rules! allowlist {
 
 allowlist! {
     common: [
-        SYS_read, SYS_write, SYS_readv, SYS_writev, SYS_pread64, SYS_pwrite64, SYS_preadv,
-        SYS_pwritev, SYS_preadv2, SYS_pwritev2, SYS_close, SYS_close_range, SYS_openat,
-        SYS_newfstatat, SYS_fstat, SYS_statx, SYS_lseek, SYS_mmap, SYS_munmap, SYS_mprotect,
-        SYS_mremap, SYS_madvise, SYS_brk, SYS_rt_sigaction, SYS_rt_sigprocmask, SYS_rt_sigreturn,
-        SYS_sigaltstack, SYS_ioctl, SYS_fcntl, SYS_dup, SYS_dup3, SYS_pipe2, SYS_eventfd2,
-        SYS_epoll_create1, SYS_epoll_ctl, SYS_epoll_pwait, SYS_ppoll, SYS_pselect6, SYS_futex,
-        SYS_set_robust_list, SYS_set_tid_address, SYS_rseq, SYS_exit, SYS_exit_group, SYS_gettid,
-        SYS_getpid, SYS_getuid, SYS_geteuid, SYS_getgid, SYS_getegid, SYS_tgkill,
-        SYS_sched_getaffinity, SYS_sched_yield, SYS_nanosleep, SYS_clock_nanosleep,
-        SYS_clock_gettime, SYS_getrandom, SYS_prlimit64, SYS_uname, SYS_prctl, SYS_socket,
-        SYS_socketpair, SYS_bind, SYS_listen, SYS_accept4, SYS_connect, SYS_sendmsg, SYS_recvmsg,
-        SYS_sendto, SYS_recvfrom, SYS_shutdown, SYS_getsockopt, SYS_setsockopt, SYS_getsockname,
-        SYS_fsync, SYS_fdatasync, SYS_ftruncate, SYS_fallocate, SYS_getdents64, SYS_mkdirat,
-        SYS_unlinkat, SYS_renameat2, SYS_linkat, SYS_symlinkat, SYS_readlinkat, SYS_fchmod,
-        SYS_fchmodat, SYS_fchownat, SYS_utimensat, SYS_faccessat, SYS_faccessat2, SYS_fstatfs,
-        SYS_fgetxattr, SYS_fsetxattr, SYS_flistxattr, SYS_fremovexattr, SYS_mknodat, SYS_fchdir,
-        SYS_umask, SYS_memfd_create, SYS_timerfd_create, SYS_timerfd_settime, SYS_execve,
-        SYS_clone, SYS_clone3, SYS_unshare, SYS_setresuid, SYS_setresgid, SYS_copy_file_range,
-        SYS_flock, SYS_getcwd, SYS_restart_syscall,
+        SYS_brk, SYS_capget, SYS_clone, SYS_clone3, SYS_close, SYS_dup, SYS_epoll_create1,
+        SYS_epoll_ctl, SYS_eventfd2, SYS_execve, SYS_exit, SYS_exit_group, SYS_fcntl,
+        SYS_fgetxattr, SYS_fstat, SYS_fstatfs, SYS_fsync, SYS_futex, SYS_getdents64, SYS_getgid,
+        SYS_getpid, SYS_getrandom, SYS_getuid, SYS_ioctl, SYS_linkat, SYS_lseek, SYS_madvise,
+        SYS_mkdirat, SYS_mknodat, SYS_mmap, SYS_mprotect, SYS_munmap, SYS_newfstatat, SYS_openat,
+        SYS_prctl, SYS_preadv, SYS_prlimit64, SYS_pwritev, SYS_read, SYS_readlinkat, SYS_renameat2,
+        SYS_rseq, SYS_rt_sigaction, SYS_rt_sigprocmask, SYS_rt_sigreturn, SYS_sched_getaffinity,
+        SYS_sched_yield, SYS_set_robust_list, SYS_set_tid_address, SYS_statx, SYS_symlinkat,
+        SYS_tgkill, SYS_umask, SYS_write,
     ],
-    x86_64: [
-        SYS_open, SYS_stat, SYS_lstat, SYS_poll, SYS_access, SYS_arch_prctl, SYS_readlink,
-        SYS_epoll_wait,
-    ],
-    aarch64: [],
+    // Seen on x86_64 under these names; aarch64 has only the *at and p* forms below.
+    x86_64: [SYS_access, SYS_arch_prctl, SYS_epoll_wait, SYS_poll],
+    aarch64: [SYS_faccessat, SYS_epoll_pwait, SYS_ppoll],
 }
 
-/// The namespace flags `clone` and `unshare` may not carry. Not `CLONE_NEWTIME` (0x80): in
+/// The namespace flags `clone` may not carry. Not `CLONE_NEWTIME` (0x80): in
 /// `clone`'s flags those bits are the exit signal.
 const NAMESPACE_FLAGS: u32 = (libc::CLONE_NEWNS
     | libc::CLONE_NEWCGROUP
@@ -116,21 +105,19 @@ pub fn program(enforce: bool) -> Vec<libc::sock_filter> {
         op(RET_K, 0, 0, RET_KILL_PROCESS),
     ]);
 
-    for nr in [libc::SYS_clone, libc::SYS_unshare] {
-        p.extend([
-            op(JEQ_K, 0, 4, nr as u32),
-            op(LD_W_ABS, 0, 0, OFF_ARG0_LO),
-            op(JSET_K, 0, 1, NAMESPACE_FLAGS),
-            op(RET_K, 0, 0, refuse),
-            op(RET_K, 0, 0, RET_ALLOW),
-        ]);
-    }
+    p.extend([
+        op(JEQ_K, 0, 4, libc::SYS_clone as u32),
+        op(LD_W_ABS, 0, 0, OFF_ARG0_LO),
+        op(JSET_K, 0, 1, NAMESPACE_FLAGS),
+        op(RET_K, 0, 0, refuse),
+        op(RET_K, 0, 0, RET_ALLOW),
+    ]);
     p.extend([
         op(JEQ_K, 0, 1, libc::SYS_clone3 as u32),
         op(RET_K, 0, 0, RET_ERRNO | libc::ENOSYS as u32),
     ]);
     for (_, nr) in allowlist() {
-        if nr == libc::SYS_clone || nr == libc::SYS_unshare || nr == libc::SYS_clone3 {
+        if nr == libc::SYS_clone || nr == libc::SYS_clone3 {
             continue;
         }
         p.extend([op(JEQ_K, 0, 1, nr as u32), op(RET_K, 0, 0, RET_ALLOW)]);
@@ -197,6 +184,7 @@ mod tests {
             "move_mount",
             "open_tree",
             "kill",
+            "unshare",
         ] {
             assert!(
                 !names.contains(&forbidden),
