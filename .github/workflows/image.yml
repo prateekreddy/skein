@@ -44,9 +44,14 @@ jobs:
       - uses: actions/checkout@v7
       # The one thing the host must supply besides mkosi, git, python3 and apt: the keys that
       # verify Debian's archive, which mkosi checks the snapshot against.
-      - run: sudo apt-get update -qq && sudo apt-get install -y -qq debian-archive-keyring
+      # systemd-container is for the WebKit step's systemd-nspawn, not for the build.
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq debian-archive-keyring systemd-container
       - name: build
         run: image/build.sh "$RUNNER_TEMP/out1"
+      # Playwright's WebKit, fetched as a box fetches it, launched headless inside the built root
+      # with nothing but the image's own libraries, and one page load in the iPhone profile.
+      - name: WebKit runs in the image
+        run: image/webkit-check.sh "$RUNNER_TEMP/out1"
       # A second build from nothing — tools tree included — into a different directory. Every
       # output must come out byte for byte the same, or the pins in image/mkosi.conf are not
       # holding something still.

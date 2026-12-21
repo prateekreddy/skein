@@ -60,8 +60,9 @@ incus launch skein-fleet <name> -c security.nesting=true
   own links alone.
 - **Packages:** `docker.io` and `docker-cli`; `bubblewrap` (0.12.0 at this snapshot; the
   launcher's `~/.local` overlay needs 0.10 or newer); `tmux`, `git`, `curl`, `jq`, `python3`,
-  `build-essential`; `sudo`, `apparmor`, and the small tools around them. The full list is `Packages=` in `mkosi.conf`, and the resolved
-  set is the manifest.
+  `build-essential`; `sudo`, `apparmor`, and the small tools around them; WebKit's system
+  libraries (below). The full list is `Packages=` in `mkosi.conf`, and the resolved set is the
+  manifest.
 - **AppArmor profile for bwrap** (`mkosi.extra/etc/apparmor.d/bwrap`): grants `userns` to
   `/usr/bin/bwrap` and nothing else. On a host with Ubuntu's
   `kernel.apparmor_restrict_unprivileged_userns=1`, a container's bwrap cannot make a box without
@@ -77,6 +78,36 @@ incus launch skein-fleet <name> -c security.nesting=true
   only under a hypervisor); in a container, Incus attaches the directory there instead.
 - **apt sources:** Debian's live mirror for trixie, trixie-updates and trixie-security
   (`mkosi.extra/etc/apt/sources.list.d/trixie.sources`), not the build's snapshot.
+
+## WebKit
+
+Every box can run Playwright's WebKit, and with it the iPhone and iPad profiles, because the
+libraries WebKit links against are in the image (SKEIN-1389). The browser is not: a box gets
+Playwright's own WebKit build from the fleet's browser store, or downloads it, as it does Chromium.
+
+The list in `mkosi.conf` is what `playwright install-deps webkit` installs on Debian 13 at
+Playwright 1.62.0, the version `tests/ui` uses: the union of the `tools` and `webkit` lists of the
+`debian13-x64` table in `playwright-core` (the arm64 table is a copy of it), 65 names, every one
+present for both architectures at the snapshot. Checked against the 61 that the same command installs
+on Ubuntu 26.04, which an earlier branch requested per box: five of those are not in trixie at all
+(`libicu78`, `libjpeg-turbo8`, `libvpx12`, `libx264-165`, `libxml2-16`; trixie's are `libicu76`,
+`libjpeg62-turbo` and `libxml2`), and the five others Playwright's Debian list leaves out
+(`libcairo-gobject2`, `libpangocairo-1.0-0`, `libgstreamer-plugins-bad1.0-0`, `libflite1`,
+`xfonts-cyrillic`) are left out here too: the first three come in as dependencies, and the check
+below finds no library missing without the last two.
+
+`webkit-check.sh`, which CI runs after the first build of each architecture, is the proof: in the
+built root, under `systemd-nspawn` as `agent`, it installs that Playwright and its WebKit build the
+way a box does, fails if `ldd` finds any library of that build missing, and then launches WebKit
+headless and loads one page in Playwright's "iPhone 15" profile (`webkit-check.mjs`). With the list
+above removed from `Packages=` it fails.
+
+```sh
+image/webkit-check.sh image/mkosi.output     # needs sudo, systemd-nspawn, zstd and network
+```
+
+To move to a newer Playwright, read the new `debian13-x64` lists from `playwright-core`, change
+`Packages=` and the version in `webkit-check.sh` together, and let CI run the check.
 
 ## Read-only root, and the volumes
 
