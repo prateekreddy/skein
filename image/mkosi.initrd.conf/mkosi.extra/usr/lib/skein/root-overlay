@@ -39,7 +39,8 @@ else
 fi
 
 # The launcher attaches skein-root blank the first time (krunboot/src/volumes.rs), with its label as
-# the disk's virtio-blk serial; the file system is made here, by the same rule skein-volumes uses
+# the disk's virtio-blk serial; the file system is made here, with the root image's own skein-mkfs
+# (it holds every volume's options; the initrd brings mkfs.ext4), by the rule skein-volumes uses
 # for the other four: only when blkid finds nothing on it (exit 2, not an error) AND its first MiB
 # is all zeros, as a fresh sparse file is. Either alone is one misread from formatting the layer.
 format_if_blank() {
@@ -50,7 +51,7 @@ format_if_blank() {
   [ "$rc" = 2 ] || return 0
   [ -z "$(head -c 1048576 "$dev" | tr -d '\000' | head -c 1)" ] || return 0
   echo "skein-root: the volume is blank; making ext4 on it" >&2
-  mkfs.ext4 -q -L skein-root "$dev"
+  sh "$sysroot/usr/lib/skein/skein-mkfs" skein-root "$dev"
   udevadm settle --timeout=10 || true
 }
 
