@@ -29,7 +29,17 @@ tar --sort=name --mtime="@$epoch" --owner=0 --group=0 --numeric-owner --format=g
   -C "$meta" -cf - metadata.yaml | xz -T1 -9 > skein-fleet.incus.tar.xz
 rm -rf "$meta"
 
-zstd -q -T1 -12 --rm skein-fleet.tar -o skein-fleet.tar.zst
+# mkosi writes the root tar in the order the build host's file system lists each directory, so the
+# same tree came out as different bytes on the test VM and on a GitHub runner, while the disk image
+# of that tree was identical on both. Re-packed here in name order with the same options, which
+# makes the order the tree's own.
+tree=$(mktemp -d -p "$OUTPUTDIR")
+tar --extract --file skein-fleet.tar --directory "$tree" --acls --selinux --xattrs \
+  --xattrs-include='*' --numeric-owner --same-permissions
+tar --create --file - --directory "$tree" --sort=name --numeric-owner --acls --selinux --xattrs \
+  --pax-option=delete=atime,delete=ctime,delete=mtime --mtime="@$epoch" --clamp-mtime . |
+  zstd -q -T1 -12 -o skein-fleet.tar.zst
+rm -rf "$tree" skein-fleet.tar
 
 # The kernel command line for libkrun's direct boot. mkosi fills in root=PARTUUID only inside a boot
 # entry or a UKI, and this image has neither, so it is filled in here from the disk itself.
