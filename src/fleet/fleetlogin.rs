@@ -904,7 +904,7 @@ mod tests {
             "a dead copy is no candidate, however recent its access token"
         );
         assert_eq!(
-            freshest_state(&[dead.clone()], now),
+            freshest_state(std::slice::from_ref(&dead), now),
             LoginState::Expired { at_ms: now - 1 }
         );
         assert_eq!(freshest_state(&[], now), LoginState::Absent);
