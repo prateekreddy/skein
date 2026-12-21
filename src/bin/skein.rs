@@ -869,11 +869,15 @@ fn cmd_receive_repo(args: &[String]) -> Result<(), String> {
 }
 
 fn cmd_migrate_receive(args: &[String]) -> Result<(), String> {
-    const USAGE: &str = "usage: skein migrate receive <file> --into <empty-dir>   (to move the \
-                         volume into a directory named receive, write ./receive)";
+    const USAGE: &str = "usage: skein migrate receive <file> (--into <empty-dir> | --here)   \
+                         (to move the volume into a directory named receive, write ./receive)";
     match args {
         [file, flag, into] if flag == "--into" && !file.starts_with("--") => {
             skein::volume::migrate_receive(file, into).map(|report| println!("{report}"))
+        }
+        // A move landing on this fleet's root and volume (SKEIN-2003).
+        [file, flag] if flag == "--here" && !file.starts_with("--") => {
+            skein::volume::migrate_receive_here(file).map(|report| println!("{report}"))
         }
         _ => Err(USAGE.into()),
     }
@@ -1125,6 +1129,13 @@ fn cmd_doctor() -> Result<(), String> {
         false => OK,
     };
     println!("{mark} fleet owner   {DIM}{owner}{RESET}");
+    // Second, because it is about every line below: what stands between this fleet and the host.
+    if let Some(warning) = skein::health::shared_kernel_warning(&skein::place::lxc_probe_root()) {
+        println!("{WARN} boundary      {warning}");
+        if let Some(rules) = skein::health::incus_bridge_rules_line() {
+            println!("{DIM}·{RESET} firewall      {rules}");
+        }
+    }
     let addr = env::var("SKEIN_ADDR")
         .ok()
         .filter(|s| !s.is_empty())
@@ -1541,14 +1552,26 @@ fn cmd_doctor() -> Result<(), String> {
         //
         // Always printed: `create_line` is a `String` (SKEIN-787), since its only fallible call,
         // `ensure_fleet_kit`, is said rather than propagated.
-        println!(
-            "{DIM}·{RESET} create line   {}",
-            skein::fleet::create_line(&fleet)
-        );
-        println!(
-            "{DIM}              sbx fixes mounts at create, so a repo registered later \
-             from outside ~/.skein needs this line run again{RESET}"
-        );
+        //
+        // Not in an Incus container, where there is no sbx create to run and a mount can be added
+        // to the running container instead: that command is printed there.
+        if skein::place::is_lxc_container(&skein::place::lxc_probe_root()) {
+            println!(
+                "{DIM}·{RESET} mounts        a repo registered from outside ~/.skein is mounted \
+                 into this Incus container from the host, without a restart: `incus config device \
+                 add {} <name> disk source=<dir> path=<dir>`",
+                skein::place::incus_container()
+            );
+        } else {
+            println!(
+                "{DIM}·{RESET} create line   {}",
+                skein::fleet::create_line(&fleet)
+            );
+            println!(
+                "{DIM}              sbx fixes mounts at create, so a repo registered later \
+                 from outside ~/.skein needs this line run again{RESET}"
+            );
+        }
 
         // Memory and CPUs are fixed at create and sbx has no resize, so this is the one setting a
         // person cannot fix once they notice it — which makes "did anybody choose this?" worth
@@ -1961,11 +1984,31 @@ fn cmd_fleet_owner(rest: &[String]) -> Result<(), String> {
                 std::process::exit(fence::FENCED_EXIT);
             }
         }
-        ["claim", from] => println!("{}", fence::claim(&home, from, false)?),
-        ["claim", from, "--source-gone"] => println!("{}", fence::claim(&home, from, true)?),
+        ["claim", from] => println!("{}", claimed(fence::claim(&home, from, false)?)?),
+        ["claim", from, "--source-gone"] => {
+            println!("{}", claimed(fence::claim(&home, from, true)?)?)
+        }
         _ => return Err("usage: skein fleet-owner [claim <owner-id> [--source-gone]]".into()),
     }
     Ok(())
+}
+
+/// A claim's report, after the volume's recorded paths are pointed where this fleet sees it
+/// (`volume::settle_here`). The claim stands either way: a path that could not be pointed is said,
+/// with the command that points it.
+fn claimed((report, offer): (String, Option<String>)) -> Result<String, String> {
+    let mut said = match skein::volume::settle_here() {
+        Ok(None) => report,
+        Ok(Some(settled)) => format!("{report}\n{settled}"),
+        Err(why) => format!(
+            "{report}\nThe volume's recorded paths could not be pointed at this fleet ({why}). Run \
+             `skein repoint` once that is fixed."
+        ),
+    };
+    if let Some(offer) = offer {
+        said.push_str(&format!("\n\n{offer}"));
+    }
+    Ok(said)
 }
 
 fn cmd_stop(name: &skein::util::Name) -> Result<(), String> {
@@ -2322,6 +2365,20 @@ fn cmd_resize(memory: &str, cpus: &str, disk: &str) -> Result<(), String> {
         .map(|(what, v)| format!("{what} {}", v.trim()))
         .collect::<Vec<_>>()
         .join(", ");
+    if skein::place::is_lxc_container(&skein::place::lxc_probe_root()) {
+        // An Incus fleet is resized in place, so the size asked for can be the line itself; disk
+        // is the one thing `limits.*` does not carry.
+        let line = skein::fleet::incus_resize_line(&skein::place::incus_container(), memory, cpus);
+        let disk = match disk.trim() {
+            "" => String::new(),
+            _ => " The disk is the storage pool's, not a limit on the container, so it is not in \
+                  that line."
+                .to_string(),
+        };
+        return Err(format!(
+            "{why}\n\nFor the size you asked for ({asked}), on the host: `{line}`.{disk}"
+        ));
+    }
     let note = format!(
         "\n\nThe size you asked for ({asked}) is not in that create line — it renders the size \
          this installation is configured for, and sbx fixes all three at create. Edit the flags in \

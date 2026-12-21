@@ -11,6 +11,35 @@ use super::*;
 /// different question — that one is "who is taking it", this one is "is there any left".
 pub(super) const DISK_FULL_PCT: u64 = 85;
 
+/// The boxes' filesystem below its floor: what can still be written, its size and the floor, in
+/// MiB. The fleet guard (`resource_signal`) holds a command of each box asked to clear while this
+/// stands, and only then.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NearlyFull {
+    pub avail: u64,
+    pub total: u64,
+    pub floor: u64,
+}
+
+/// [`NearlyFull`] from one reading, or `None` while the filesystem has more than its floor free or
+/// the reading carries no total. What can still be written is `df`'s Available, which leaves out
+/// the blocks a filesystem keeps back, and total less used when `df` gave none.
+pub fn nearly_full(r: &crate::fleet::FleetResources) -> Option<NearlyFull> {
+    if r.disk_total == 0 {
+        return None;
+    }
+    let avail = match r.disk_avail {
+        0 => r.disk_total.saturating_sub(r.disk_used),
+        a => a,
+    };
+    let floor = crate::fleet::quota::fleet_floor_mib(r.disk_total);
+    (avail < floor).then_some(NearlyFull {
+        avail,
+        total: r.disk_total,
+        floor,
+    })
+}
+
 /// Is there room left on the fleet's filesystems — the one the boxes are on, and the one Docker
 /// keeps its images on?
 ///
@@ -348,6 +377,43 @@ pub(super) fn disk_verdict(
 mod tests {
     use super::*;
 
+    /// **The fleet's floor is 5% of its disk or 4 GiB, whichever is more, and at most half**, and
+    /// the disk is nearly full exactly when what can still be written is under it: `df`'s
+    /// Available, or total less used when `df` gave none.
+    ///
+    /// Fails if the floor loses either bound or the half cap (a 6 GiB volume would be refused while
+    /// empty), if the comparison becomes `<=`, or if a reading with no total is called full.
+    #[test]
+    fn the_fleet_is_nearly_full_only_below_its_floor() {
+        use crate::fleet::quota::fleet_floor_mib;
+        assert_eq!(
+            [120 * 1024, 40 * 1024, 6 * 1024, 0].map(fleet_floor_mib),
+            [6144, 4096, 3072, 0]
+        );
+        let at = |used: u64, avail: u64| crate::fleet::FleetResources {
+            disk_total: 120 * 1024,
+            disk_used: used,
+            disk_avail: avail,
+            ..Default::default()
+        };
+        assert_eq!(
+            nearly_full(&at(110 * 1024, 6144)),
+            None,
+            "exactly at the floor"
+        );
+        assert_eq!(
+            nearly_full(&at(110 * 1024, 6143)),
+            Some(NearlyFull {
+                avail: 6143,
+                total: 120 * 1024,
+                floor: 6144
+            })
+        );
+        // No Available from `df`: total less used, 5G here.
+        assert_eq!(nearly_full(&at(115 * 1024, 0)).map(|f| f.avail), Some(5120));
+        assert_eq!(nearly_full(&crate::fleet::FleetResources::default()), None);
+    }
+
     /// The build sweeps, answering "nothing", for the tests that are about something else.
     ///
     /// Named functions rather than `|| Ok(Vec::new())` written eight times: the point of every one
@@ -391,8 +457,8 @@ mod tests {
         // And the cgroup root where nothing is: `fleet_resources`' script names it (SKEIN-1840).
         env.set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
         // And the volume's disk, which `disk_health` reads with `df` on `$SKEIN_HOME`: that temp
-        // directory is on the real disk, and past 85% its reading turned this Unknown into a fault
-        // on a machine that was merely full (SKEIN-1632).
+        // directory is on the real disk, and a nearly full disk turned this Unknown into a fault on
+        // a machine that was merely full (SKEIN-1632).
         env.set(crate::util::TEST_DISK, "1000000 500000 480000");
         // Succeeds having done nothing, which is what drives `fleet_resources` to `None`.
         let _crossing = crate::place::seam::doing_nothing();

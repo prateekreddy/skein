@@ -2,7 +2,8 @@
 //!
 //! # Where it listens, and why that is the answer
 //!
-//! **Loopback, and the host's own address on each Docker bridge. Never `0.0.0.0`** — the owner
+//! **Loopback, and the host's own address on each sandbox bridge (Docker's or Incus's). Never
+//! `0.0.0.0`** — the owner
 //! decided that, and R5 of docs/decisions/the-warden-is-a-separate-host-service.md records it. docs/decisions/the-warden-is-a-separate-host-service.md §8 left the address open and docs/decisions/five-nouns-replace-the-primitives.md §2.3 says only that `http`
 //! reaches "GitHub, and the warden", so the reason lives here with the code.
 //!
@@ -170,7 +171,7 @@ impl Warden {
         }
     }
 
-    /// Fleet observation: the sandboxes `sbx ls` lists on this host.
+    /// Fleet observation: the sandboxes the host's sandbox CLI lists (`sbx ls` or `incus list`).
     fn fleet(&self) -> Response {
         match crate::sightings::look() {
             Ok(seen) => Response::json(
@@ -182,7 +183,7 @@ impl Warden {
                 serde_json::json!({
                     "error": format!(
                         "the sandboxes could not be listed: {why}. {}",
-                        crate::sightings::ASK_BY_HAND
+                        crate::sightings::ask_by_hand()
                     ),
                 })
                 .to_string(),
@@ -435,19 +436,20 @@ const READ_TIMEOUT: Duration = Duration::from_secs(15);
 /// that would fail if they stopped.
 pub const WHERE_SKEIN_LOOKS: u16 = 7879;
 
-/// Whether an interface is a Docker bridge, by the only two names one can have: `docker0` is the
-/// default bridge, and a user-defined network gets `br-<id>`.
+/// Whether an interface is a bridge a sandbox reaches the host on, by name: Docker's `docker0` and
+/// the `br-<id>` of a user-defined network, and Incus's `incusbr<n>`, the bridge `incus admin init`
+/// makes, which a fleet in an Incus container (a Linux host with no hypervisor) reaches the host on.
 ///
 /// A name test rather than a subnet test on purpose. `172.16.0.0/12` is a private range Docker
 /// happens to allocate from and a corporate VPN may hand out too, so a subnet rule would widen the
 /// bind onto somebody's office network the day their VPN changed — which is the exact outcome
 /// this whole derivation exists to avoid.
-fn is_docker_bridge(iface: &str) -> bool {
-    iface == "docker0" || iface.starts_with("br-")
+fn is_sandbox_bridge(iface: &str) -> bool {
+    iface == "docker0" || iface.starts_with("br-") || iface.starts_with("incusbr")
 }
 
-/// The host's own addresses on its Docker bridges — the interface a sandbox reaches it on, and
-/// nothing else.
+/// The host's own addresses on its sandbox bridges ([`is_sandbox_bridge`]) — the interface a
+/// sandbox reaches it on, and nothing else.
 ///
 /// Derived from two kernel tables rather than from a convention. `/proc/net/route` says which
 /// subnets belong to a bridge; `/proc/net/fib_trie` says which addresses are the host's own. The
@@ -486,7 +488,7 @@ fn bridges_in(route: &str, fib_trie: &str) -> Vec<Ipv4Addr> {
         ) else {
             continue;
         };
-        if let (true, Some(dest), Some(mask)) = (is_docker_bridge(iface), word(dest), word(mask)) {
+        if let (true, Some(dest), Some(mask)) = (is_sandbox_bridge(iface), word(dest), word(mask)) {
             nets.push((dest, mask));
         }
     }
@@ -526,8 +528,8 @@ pub fn could_not_listen(port: u16, wanted: &str, why: &str) -> String {
     )
 }
 
-/// Where the warden listens: loopback, and the host's own address on each Docker bridge. Never
-/// `0.0.0.0` — see the module note for the decision and who made it.
+/// Where the warden listens: loopback, and the host's own address on each sandbox bridge
+/// (Docker's or Incus's). Never `0.0.0.0` — see the module note for the decision and who made it.
 ///
 /// Port 0 gives an ephemeral one, which is how the tests get an address without racing for a fixed
 /// number — and is worth having in production too, for a second warden on a machine that already
@@ -757,6 +759,34 @@ Main:
         assert_eq!(
             bridges_in(route, fib_trie),
             vec![Ipv4Addr::new(172, 17, 0, 1), Ipv4Addr::new(172, 18, 0, 1),],
+        );
+    }
+
+    /// **An Incus host's bridge is one the fleet reaches it on**, as Docker's are: the fleet there is
+    /// a system container on `incusbr0`. What would make it fail: the name test not admitting
+    /// `incusbr`, so the warden listens on loopback alone and the container cannot reach it.
+    #[test]
+    fn the_bind_widens_onto_an_incus_bridge_too() {
+        let route = "\
+Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT
+enp0s6\t00000000\t0100000A\t0003\t0\t0\t0\t00000000\t0\t0\t0
+incusbr0\t0072730A\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0
+";
+        let fib_trie = "\
+Main:
+  +-- 0.0.0.0/0 3 0 5
+     |-- 10.0.0.0
+        /24 link UNICAST
+     |-- 10.0.0.145
+        /32 host LOCAL
+     |-- 10.115.114.0
+        /24 link UNICAST
+     |-- 10.115.114.1
+        /32 host LOCAL
+";
+        assert_eq!(
+            bridges_in(route, fib_trie),
+            vec![Ipv4Addr::new(10, 115, 114, 1)]
         );
     }
 

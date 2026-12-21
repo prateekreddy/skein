@@ -430,15 +430,18 @@ function boxSince(iso, now) {
 }
 
 // What the board says of a box in one of the states the engine gives that the rail's groups do not
-// know (`starting`, `failed`, `compacting`, `not-reporting`, SKEIN-1629), or null for any other
-// state. One definition, read by the box's header, the rail and the Fleet page alike, so the three
-// never disagree, and none of them folds one of these into "stale" (which reads as a stopped box).
+// say enough of (`starting`, `failed`, `compacting`, `not-reporting`, SKEIN-1629, and
+// `agent-starting` and `not-started`, SKEIN-2005), or null for any other state. One definition,
+// read by the box's header, the rail and the Fleet page alike, so the three never disagree, and
+// none of them folds one of these into "stale" (which reads as a stopped box).
 //
 // `box` is an `/api/boxes` row: `state`, and for these states `failure` (why the last start failed),
 // `start` (`{ step, doing, number, of, now?, what_to_do? }`: where a start is, or where a failed one
-// stopped and what to do; null before the first step) and `engine_seen` (when the box's engine last
-// beat). `now` is milliseconds since the epoch. Each answer is
-//   word    the state in words;           tone    its colour ("work" | "attn" | "dim");
+// stopped and what to do; null before the first step), `engine_seen` (when the box's engine last
+// beat), `agent_started` (when an agent that has not reached its first hook started) and
+// `headline` (what a box whose agent has not started waits on). `now` is milliseconds since the
+// epoch. Each answer is
+//   word    the state in words;           tone    its colour ("work" | "wait" | "attn" | "dim");
 //   detail  the line under the header;    step    where the start is or stopped, "" when unknown;
 //   todo    a failed start's what to do;  note    the rail's few words;
 //   doing   the Fleet page's "Doing now"; group   where the Fleet page sorts it.
@@ -473,6 +476,26 @@ function boxEngineState(box, now) {
       step: "", todo: "", note: "compacting", doing: "", group: "working",
     };
   }
+  if (state === "agent-starting") {
+    // Its agent started under a minute ago and has not reached its first hook yet: a start, said
+    // with how long it has taken so far when the row says when it began (`agent_started`).
+    const took = boxSince(box && box.agent_started, now);
+    const said = took ? `Its agent is starting: ${took} so far.` : "Its agent is starting.";
+    return {
+      word: "starting", tone: "work", detail: said, step: "", todo: "",
+      note: took ? `starting ${took}` : "starting", doing: said, group: "working",
+    };
+  }
+  if (state === "not-started") {
+    // Its agent started and nothing has come from it since: held at a screen before its session.
+    // The row's headline says which, when skein can tell, and the step (`board::not_started_line`).
+    const said = String((box && box.headline) || "").trim()
+      || "Its agent has not started. Open its terminal to see what it is showing.";
+    return {
+      word: "not started", tone: "wait", detail: said, step: "", todo: "",
+      note: "not started", doing: said, group: "attn",
+    };
+  }
   if (state === "not-reporting") {
     const quiet = boxSince(box && box.engine_seen, now);
     return {
@@ -489,11 +512,11 @@ function boxEngineState(box, now) {
   return null;
 }
 
-// The trust and sign-in prompts come before a box's engine loads, so no row names them: they are
-// the health checks (`health::prompts`, SKEIN-1523). What a box held by a dialog on its own screen
-// is waiting for, by the row's `blocked_kind` (`board::BoxView::blocked_kind`, the engine's word):
-// "needs you" alone does not say that only its terminal can take the answer, which is what the
-// Inbox's "Open its terminal" says of the same row.
+// The trust and sign-in prompts come before a box's engine loads, so no `blocked_kind` names them: a
+// box held at one is `not-started`, which `boxEngineState` says (SKEIN-2005). What a box held by a
+// dialog on its own screen is waiting for, by the row's `blocked_kind` (the engine's word): "needs
+// you" alone does not say that only its terminal can take the answer, which is what the Inbox's
+// "Open its terminal" says of the same row.
 const BOX_BLOCKED = {
   permission: "It is asking permission on its screen: answer it in its Agent tab.",
   question: "It is asking a question on its screen: answer it in its Agent tab.",
@@ -1903,17 +1926,22 @@ function fleetLimitsApplied(res) {
 // same in its own words (`cmd_resize`); the route's refusal cannot, because it does not know which
 // page it is shown on.
 const FLEETSET_HOST_SIZE = "This line creates the sandbox at the size in Settings → Fleet. Change the size there first, or edit the size flags in the line before you run it.";
+// An Incus fleet's line resizes the running container rather than creating one (`incus` in the
+// plan, true when the fleet is an Incus container).
+const FLEETSET_HOST_SIZE_INCUS = "The incus config set line sets the running container to the size in Settings → Fleet. Change the size there first, or edit limits.cpu and limits.memory in the line before you run it.";
 
 // The host line, from `GET /api/fleet/plan`: `lifecycle_refusal` is the rebuild route's refusal,
 // which carries the `sbx` lines to run on the host, shown as it is so what somebody is told to type
 // and what skein would have run cannot drift; `size` is what that line is sized by, said only when
-// there is a line. Each is "" when the plan has none.
+// there is a line, in an Incus fleet's words when the plan says it is one. Each is "" when the
+// plan has none.
 function fleetHostLine(plan) {
   const p = plan || {};
   const line = typeof p.lifecycle_refusal === "string" ? p.lifecycle_refusal : "";
+  const said = p.incus === true ? FLEETSET_HOST_SIZE_INCUS : FLEETSET_HOST_SIZE;
   return {
     line,
-    size: line ? FLEETSET_HOST_SIZE : "",
+    size: line ? said : "",
   };
 }
 
@@ -2245,9 +2273,9 @@ function goneTabs(tabs, boxes, known) {
 // visibly waiting on screen.
 const GROUPS = [
   { key: "error", label: "error", match: s => s === "error" },
-  { key: "attn", label: "needs you", match: s => ["needs-input", "needs-decision", "blocked"].includes(s) },
+  { key: "attn", label: "needs you", match: s => ["needs-input", "needs-decision", "blocked", "not-started"].includes(s) },
   { key: "waiting", label: "waiting", match: s => s === "waiting" },
-  { key: "working", label: "working", match: s => ["working", "running", "live", "compacting"].includes(s) },
+  { key: "working", label: "working", match: s => ["working", "running", "live", "compacting", "agent-starting"].includes(s) },
   { key: "ended", label: "ended", match: s => s === "ended" },
   { key: "idle", label: "idle", match: s => s === "idle" },
   { key: "stale", label: "stale", match: s => s === "stale" || s === "unknown" },

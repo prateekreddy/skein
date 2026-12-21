@@ -124,7 +124,8 @@ pub fn current_task(name: &str) -> Option<String> {
 }
 
 /// **A box's turn state, as every surface shows it**: the shell that ran the agent when it says
-/// the process is gone ([`launch_decides`]), then the box's own engine while it has a word
+/// the process is gone ([`launch_decides`]) or that it started and nothing has come from it since
+/// ([`before_first_hook`]), then the box's own engine while it has a word
 /// ([`engine_decides`]), and only without one the plugin's hook edge from
 /// its `turn.json` report, as written. Every one of them is written about the agent by skein's
 /// plugin or its launch shell; the box's screen is not read (SKEIN-1523).
@@ -164,6 +165,27 @@ pub(crate) fn turn_state(name: &str, agent: &str) -> TurnState {
     ) {
         return TurnState {
             status: Some("ended".to_string()),
+            blocked_kind: "",
+            from: StatusFrom::Launcher,
+            engine,
+            launch,
+        };
+    }
+    // An agent process that started and has said nothing since: no hook, no engine beat, no edge
+    // later than its start. It is starting for [`MOD_GRACE_SECS`], and past that it is held at a
+    // screen before its session: the trust and sign-in screens come before any hook
+    // (docs/inventory.md §9.1), so this is the one place the row can know it; the board says which
+    // of them, when the box's files predict one (`board::not_started_line`).
+    if let Some(status) = before_first_hook(
+        launch.as_ref(),
+        agent,
+        &engine,
+        edge_as_written(name).as_ref(),
+        hook_fired_at(name),
+        Utc::now().timestamp(),
+    ) {
+        return TurnState {
+            status: Some(status.to_string()),
             blocked_kind: "",
             from: StatusFrom::Launcher,
             engine,
@@ -364,6 +386,66 @@ fn launch_decides(
     !beaten_since
 }
 
+/// What the launch record says of a Claude agent that started and from which nothing has come
+/// since: no hook ran (`hook_fired`, when the hook heartbeat was last appended to), the engine has
+/// not beaten, and the hook edge was not written. [`AGENT_STARTING`] for the first
+/// [`MOD_GRACE_SECS`] after its start, [`NOT_STARTED`] after that; `None` for any other agent.
+///
+/// Every hook a Claude session runs appends to the heartbeat first (`probe/box-status.sh`,
+/// `probe/box-session.sh`), and its `SessionStart` runs one, so a session that started has written
+/// it. The fleet's five agents started on 2026-12-21 ran their first hook 0 to 3 s after their
+/// launch record, so a minute without one is not a slow start: the agent is at a screen before its
+/// session, the folder-trust question, the sign-in screen, or something else only its terminal
+/// shows. Only Claude: it is the runtime whose session start runs a hook, as [`mod_load`] assumes
+/// too. Times are compared in whole seconds, and a write in the second the record was written
+/// counts as after it, since the record is written before the agent's command runs.
+fn before_first_hook(
+    launch: Option<&AgentLaunch>,
+    agent: &str,
+    engine: &EngineRead,
+    edge: Option<&(String, i64)>,
+    hook_fired: Option<i64>,
+    now: i64,
+) -> Option<&'static str> {
+    let launch = launch?;
+    if agent != "claude" || launch.agent != agent || launch.event != LaunchEvent::Started {
+        return None;
+    }
+    let since = |at: i64| at >= launch.at;
+    let beaten = match engine {
+        EngineRead::Fresh(sig) | EngineRead::Stale(sig) => {
+            DateTime::parse_from_rfc3339(&sig.seen).is_ok_and(|seen| since(seen.timestamp()))
+        }
+        EngineRead::Absent => false,
+    };
+    if beaten || edge.is_some_and(|(_, at)| since(*at)) || hook_fired.is_some_and(since) {
+        return None;
+    }
+    Some(match now - launch.at < MOD_GRACE_SECS {
+        true => AGENT_STARTING,
+        false => NOT_STARTED,
+    })
+}
+
+/// When a hook last ran in box `name`: the modification time of its hook heartbeat
+/// ([`crate::reports::HOOK_LOG`]), in epoch seconds. `None` when there is none.
+fn hook_fired_at(name: &str) -> Option<i64> {
+    let path = crate::reports::report(Name::new(name)?.as_str(), crate::reports::HOOK_LOG);
+    let modified = std::fs::symlink_metadata(path).ok()?.modified().ok()?;
+    Some(DateTime::<Utc>::from(modified).timestamp())
+}
+
+/// The kit's boot record for box `name` (the `boot.json` report, written at each start by
+/// `skein-startup.sh`), or `None` when there is none that reads.
+pub fn boot_record(name: &str) -> Option<serde_json::Value> {
+    let path = crate::reports::report(Name::new(name)?.as_str(), crate::reports::BOOT);
+    serde_json::from_str(&read_signal(&path).ok()?).ok()
+}
+
+/// The turn states of a box whose agent started and has said nothing since ([`turn_state`]):
+/// still starting, then held before its session.
+pub use crate::registry::{AGENT_STARTING, NOT_STARTED};
+
 /// The line a row says for an agent process the launch record says is gone: its exit status, and
 /// that the session it left is a shell when it failed, or that it went with a clean exit; or, for a CLI never found, that the agent
 /// is not installed in the box and what the owner can do; or, for a session closed under it, that
@@ -393,6 +475,43 @@ pub fn launch_line(from: StatusFrom, launch: Option<&AgentLaunch>) -> Option<Str
              terminal to start it again."
         ),
     })
+}
+
+/// Why a box's Claude Code will ask whether to trust its tree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrustPrompt {
+    /// `~/.claude.json` does not hold the tree as trusted (the boot record's `agent_trust`).
+    Untrusted,
+    /// The agent's environment sets `CLAUDE_CODE_IGNORE_PERSISTED_TRUST`, so it asks at every
+    /// start whatever `~/.claude.json` says.
+    IgnoresTrust,
+}
+
+/// What one box's boot record predicts Claude Code will ask about trusting its tree. `unknown`
+/// and an absent field are no claim, never a fault.
+///
+/// `launch` is the box's launch record ([`crate::signals::agent_launch`]). A `started` one that
+/// says the agent's environment and is not older than the boot record decides the trust half: a
+/// sandboxed agent is not asked, and one that ignores persisted trust is, whatever the boot record
+/// says. Both set was not measured; sandboxed is taken to win, since it skips the dialog itself.
+pub fn trust_prompt_of(
+    boot: &serde_json::Value,
+    launch: Option<&AgentLaunch>,
+) -> Option<TrustPrompt> {
+    let field = |key: &str| boot.get(key).and_then(|v| v.as_str()).unwrap_or("");
+    let booted = boot
+        .get("ts")
+        .and_then(|v| v.as_str())
+        .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+        .map(|t| t.timestamp());
+    let env = launch
+        .filter(|l| booted.is_none_or(|booted| l.at >= booted))
+        .and_then(|l| l.trust_env);
+    match env {
+        Some(env) if env.sandboxed => None,
+        Some(env) if env.ignore_persisted_trust => Some(TrustPrompt::IgnoresTrust),
+        _ => (field("agent_trust") == "asks").then_some(TrustPrompt::Untrusted),
+    }
 }
 
 /// The shape of skein's mod signal this build reads: the shape tag `src/plugin/hooks/attention.ts`
@@ -1004,7 +1123,8 @@ pub enum StatusFrom {
     /// or `not-reporting` by what it last said ([`engine_decides`]).
     Engine,
     /// The shell that ran the box's agent said its process is gone ([`agent_launch`]), and nothing
-    /// has been written by a session since ([`launch_decides`]). The engine was not asked.
+    /// has been written by a session since ([`launch_decides`]); or said it started, and nothing
+    /// has come from it since ([`before_first_hook`]). The engine was not asked.
     Launcher,
 }
 

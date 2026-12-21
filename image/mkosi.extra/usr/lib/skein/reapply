@@ -1,0 +1,39 @@
+#!/bin/sh
+# skein-reapply.service: the first boot of a new image installs again what the fleet had installed
+# beyond the old one. root-overlay (in the initrd) started a new, empty layer for the new image and
+# left the `reapply` marker; `packages` is the list record-packages kept.
+#
+# Deterministic in what it asks for: the names in `packages`, less those the new image already has.
+# The versions are the mirror's today, as for any install. A name the mirror no longer has is
+# dropped and said so in the journal; when nothing could be installed at all (no network, say), the
+# marker stays and the unit tries again, and the list is kept as it is until it succeeds.
+set -u
+run=/run/skein-root
+[ -e "$run/reapply" ] || exit 0
+export DEBIAN_FRONTEND=noninteractive LC_ALL=C
+
+missing=
+for p in $(cat "$run/packages" 2>/dev/null); do
+  dpkg-query -W -f='${db:Status-Abbrev}' "$p" 2>/dev/null | grep -q '^.i' || missing="$missing $p"
+done
+
+if [ -n "$missing" ]; then
+  echo "skein-reapply: installing again what this fleet had before its image was updated:$missing"
+  apt-get update -q || echo "skein-reapply: apt-get update failed; trying with the lists the apt volume kept" >&2
+  # shellcheck disable=SC2086
+  if ! apt-get install -y -q $missing; then
+    # One at a time, so that one name the mirror dropped does not keep the rest out.
+    got=0 lost=
+    for p in $missing; do
+      if apt-get install -y -q "$p"; then got=$((got + 1)); else lost="$lost $p"; fi
+    done
+    if [ "$got" -eq 0 ]; then
+      echo "skein-reapply: nothing could be installed; trying again later" >&2
+      exit 1
+    fi
+    echo "skein-reapply: dropped, because the mirror would not install them:$lost" >&2
+  fi
+fi
+
+rm -f "$run/reapply"
+/usr/lib/skein/record-packages

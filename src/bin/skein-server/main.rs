@@ -231,7 +231,19 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
     // **Each box's reports out of the repo's store** (SKEIN-1896): turn state, the engine's word,
     // the agent's launch, its last words and its task, each into the box's own directory, which
     // only that box can write. A no-op once no store holds one.
-    match tokio::task::spawn_blocking(skein::probes::carry_old_reports).await {
+    match tokio::task::spawn_blocking(|| {
+        // Only a box with a placement record has its reports carried: a reports directory is
+        // what says a box is one.
+        skein::probes::carry_old_reports(|name| {
+            std::fs::symlink_metadata(skein::state::places::record(
+                &skein::config::skein_home(),
+                name,
+            ))
+            .is_ok()
+        })
+    })
+    .await
+    {
         Ok(0) => {}
         Ok(n) => eprintln!("skein: {n} box report(s) moved out of the repos' stores"),
         Err(e) => eprintln!("skein: the move of the boxes' reports stopped: {e}"),
@@ -266,17 +278,10 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         ),
         Err(e) => eprintln!("skein: the removal of old question drop-boxes stopped: {e}"),
     }
-    // **Package decisions from before they were filed per box, moved under their box**, and old
-    // token-usage counts nobody can place, dropped (SKEIN-1513). Both a no-op once none is left.
+    // Credential files an older skein left at the top of the home, moved under `private/` before
+    // any box starts (SKEIN-2002). A no-op once none is left.
     match tokio::task::spawn_blocking(|| {
-        let mut said = skein::substrate::file_old_decisions();
-        said.extend(skein::probes::drop_old_usage_offsets());
-        // Credential files an older skein left at the top of the home, moved under `private/`
-        // before any box starts (SKEIN-2002).
-        said.extend(skein::secret::move_stray_credentials(
-            &skein::config::skein_home(),
-        ));
-        said
+        skein::secret::move_stray_credentials(&skein::config::skein_home())
     })
     .await
     {
@@ -285,9 +290,7 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
                 eprintln!("skein: {line}");
             }
         }
-        Err(e) => {
-            eprintln!("skein: the move of old package decisions and usage counts stopped: {e}")
-        }
+        Err(e) => eprintln!("skein: the move of stray credential files stopped: {e}"),
     }
     // Bring an existing fleet sandbox into line with this binary: it keeps the launcher and the
     // ceilings it was last given, and an upgrade that changes what skein passes the launcher stops

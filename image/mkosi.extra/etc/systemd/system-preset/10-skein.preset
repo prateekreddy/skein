@@ -8,3 +8,4 @@ enable docker.service
 enable docker.socket
 # A glob: presets are matched with fnmatch, where the unit name's `\x2e` escape is not literal.
 enable mnt-host-*skein.mount
+enable skein-reapply.service

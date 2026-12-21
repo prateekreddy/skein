@@ -1,0 +1,71 @@
+#!/bin/sh
+# Run by skein-root.service in the initrd, after the read-only root is mounted at /sysroot and
+# before the switch to it. Lays an overlay over /sysroot whose upper layer, the root's every write,
+# is kept on the `skein-root` volume, so a package installed in a running fleet is still installed at
+# the next boot. The image itself is never written.
+#
+# The upper layer belongs to one image. It records changes against that image's files, and over
+# another image it would be wrong: dpkg's database in the upper layer would hide the new image's.
+# So the volume carries `image`, the image this layer was made over (`skein.image=` on the kernel
+# command line, the disk's sha256, written by mkosi.postoutput), and when the image booted is a
+# different one, the old layer is deleted and an empty one made. What is kept across that is
+# `packages`, the list the dpkg hook keeps (/usr/lib/skein/record-packages); the `reapply` marker
+# written here has skein-reapply.service install that list again on the new root at boot.
+#
+# Without the volume, or without `skein.image=`, the upper layer is a tmpfs, as with
+# systemd.volatile=overlay: the fleet boots, and nothing it writes to / outlives the boot.
+#
+# Its state, all of it on the volume (mounted at $run, /run/skein-root, which the switch to the root
+# carries along with /run):
+#   upper/, work/   the overlay's layers
+#   image           the image upper/ was made over
+#   packages        what the fleet installed beyond the image (record-packages)
+#   reapply         present while `packages` waits to be installed again on a new image
+#
+# CI runs this same file on a build host (image/persist-check.sh): SKEIN_SYSROOT names the
+# unpacked root, SKEIN_RUN a directory the volume is already mounted at, and SKEIN_IMAGE the image.
+set -eu
+
+sysroot=${SKEIN_SYSROOT:-/sysroot}
+run=${SKEIN_RUN:-/run/skein-root}
+
+if [ -n "${SKEIN_IMAGE+set}" ]; then
+  image=$SKEIN_IMAGE
+else
+  image=
+  for word in $(cat /proc/cmdline); do
+    case $word in skein.image=*) image=${word#skein.image=} ;; esac
+  done
+fi
+
+mkdir -p "$run"
+kept=yes
+if mountpoint -q "$run"; then
+  :
+elif [ -n "$image" ] && udevadm wait --timeout=10 /dev/disk/by-label/skein-root 2>/dev/null; then
+  mount -t ext4 /dev/disk/by-label/skein-root "$run"
+else
+  echo "skein-root: no skein-root volume or no skein.image=; this boot's writes to / are not kept" >&2
+  mount -t tmpfs -o mode=0755 skein-root "$run"
+  kept=no
+fi
+
+if [ "$kept" = yes ] && [ "$(cat "$run/image" 2>/dev/null || true)" != "$image" ]; then
+  if [ -d "$run/upper" ]; then
+    echo "skein-root: the image is not the one $run/upper was made over; starting a new layer" >&2
+  fi
+  rm -rf "$run/upper" "$run/work"
+  # Only if a list exists: a first boot has nothing to install again.
+  if [ -s "$run/packages" ]; then
+    : > "$run/reapply"
+  fi
+  mkdir -p "$run/upper" "$run/work"
+  # Last, so a boot cut short before here deletes the half-made layer again.
+  printf '%s\n' "$image" > "$run/image.new"
+  mv "$run/image.new" "$run/image"
+fi
+mkdir -p "$run/upper" "$run/work"
+
+# lowerdir is resolved before the overlay covers the path, so the overlay sits on /sysroot itself,
+# as systemd-volatile-root does it.
+mount -t overlay skein-root -o "lowerdir=$sysroot,upperdir=$run/upper,workdir=$run/work" "$sysroot"

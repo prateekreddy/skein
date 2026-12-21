@@ -182,8 +182,8 @@ fn plain(path: &str) -> bool {
 }
 
 /// The repo's shared working files for a store skein manages (SKEIN-1324), which sit beside it:
-/// `<x>/repos/<id>/store/shared-home` for a store at `<x>/repos/<id>/store/data` (or `.claude`,
-/// from before SKEIN-1330). `None` for a store of any other shape, which keeps them inside itself.
+/// `<x>/repos/<id>/store/shared-home` for a store at `<x>/repos/<id>/store/data`. `None` for a store
+/// of any other shape, which keeps them inside itself.
 pub fn managed_shared_home(store: &str) -> Option<String> {
     managed_store_dir(store).map(|dir| format!("{dir}/shared-home"))
 }
@@ -194,9 +194,7 @@ fn managed_store_dir(store: &str) -> Option<&str> {
     if !plain(store) {
         return None;
     }
-    let dir = store
-        .strip_suffix("/data")
-        .or_else(|| store.strip_suffix("/.claude"))?;
+    let dir = store.strip_suffix("/data")?;
     let repo = dir.strip_suffix("/store")?;
     let (parent, id) = repo.rsplit_once('/')?;
     let (above, repos) = parent.rsplit_once('/')?;
@@ -561,8 +559,8 @@ fn mount_cover(of: &CoverOf) -> Vec<Wall> {
     // And the repo's shared working files, which for a store skein manages sit BESIDE the store
     // (`store/shared-home`), under the same cover, so they are bound back the same way (SKEIN-1324,
     // docs/decisions/shared-home-outside-claude.md). The shape is box-self.sh's
-    // `skein_shared_home`: `store/data`, or `store/.claude` from before SKEIN-1330. A store of any
-    // other shape keeps them inside itself and needs nothing more. Never a link.
+    // `skein_shared_home`: `store/data`. A store of any other shape keeps them inside itself and
+    // needs nothing more. Never a link.
     if let Some(shared) = managed_shared_home(of.store) {
         walls.push(wall(
             Mount::Bind {
@@ -1277,10 +1275,11 @@ mod tests {
     #[test]
     fn a_store_and_a_master_copy_are_bound_back_only_in_the_shape_skein_makes() {
         assert_eq!(
-            managed_shared_home("/h/.skein/repos/web/store/.claude").as_deref(),
+            managed_shared_home("/h/.skein/repos/web/store/data").as_deref(),
             Some("/h/.skein/repos/web/store/shared-home")
         );
         for not in [
+            "/h/.skein/repos/web/store/.claude",
             "/repos/web/store/data",
             "/h/.skein/repos/a/b/store/data",
             "/h/.skein/repos/web/../web/store/data",

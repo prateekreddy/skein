@@ -130,6 +130,9 @@ pub fn fleet_lifecycle_refusal(what: &str, replacing: bool) -> String {
     // is on and the answer is the line to run out there. A `String` since SKEIN-788: it was an
     // `Option` with one exit, a `Some`, and every caller carried a fallback sentence for a `None`
     // that no input could produce — [`create_line`] cannot fail either (SKEIN-787).
+    if crate::place::is_lxc_container(&crate::place::lxc_probe_root()) {
+        return incus_lifecycle_refusal(what, replacing, &crate::place::incus_container());
+    }
     let sandbox = crate::place::fleet_sandbox();
     let mut why = format!(
         "skein is running inside the fleet sandbox, so it cannot {what} it from here: the sandbox \
@@ -138,7 +141,7 @@ pub fn fleet_lifecycle_refusal(what: &str, replacing: bool) -> String {
          \u{a7}7.5)."
     );
     if replacing {
-        why.push_str(&format!("\n\n{}", destroy_costs(&sandbox)));
+        why.push_str(&format!("\n\n{}", destroy_costs(&sandbox, "sbx rm -f")));
         why.push_str(&format!(
             "\n\nOn the host, destroy it first: `{}`.",
             crate::warden_client::Act::Destroy {
@@ -170,7 +173,78 @@ pub fn fleet_lifecycle_refusal(what: &str, replacing: bool) -> String {
     why
 }
 
-/// What `sbx rm -f <sandbox>` costs, in boxes, and the step that would make it safe.
+/// [`fleet_lifecycle_refusal`] for a fleet that is an Incus container (README.md, "Linux without
+/// virtualisation"), detected as `skein doctor` detects it.
+///
+/// **A resize is not a destroy here.** Incus applies `limits.cpu` and `limits.memory` to a running
+/// container, so the size is one `incus config set` on the host, with every box still in place —
+/// the line sbx has no equivalent for, and the first one said. A rebuild is still a destroy and a
+/// create, and the create is the README's steps rather than one line, so it is pointed at rather
+/// than retyped; what the destroy costs is [`destroy_costs`]'s, as for sbx.
+fn incus_lifecycle_refusal(what: &str, replacing: bool, container: &str) -> String {
+    let config = load_config();
+    let cpus = match config.fleet_cpus.trim() {
+        "" => host_cpus_less_one(),
+        cpus => cpus.to_string(),
+    };
+    let mut why = format!(
+        "skein is running inside the fleet's Incus container, so it cannot {what} it from here: \
+         the container is the machine this process is on. Fleet lifecycle lives on the host \
+         (docs/architecture.md \u{a7}7.5).\n\nTo change its size, nothing has to be destroyed: \
+         Incus resizes a running container. On the host: `{}`.",
+        incus_resize_line(container, config.fleet_memory.trim(), &cpus)
+    );
+    if replacing {
+        let destroy = format!("incus delete --force {container}");
+        // The census is of skein's fleet name, which its placement records carry; the lines name
+        // the container Incus knows.
+        why.push_str(&format!(
+            "\n\nTo rebuild it from nothing instead: {}\n\nOn the host, destroy it first: \
+             `{destroy}`. Then create it again with the steps in README.md, under \"Linux without \
+             virtualisation: an Incus container\".",
+            destroy_costs(&crate::place::fleet_sandbox(), "incus delete --force")
+        ));
+        let declined = crate::warden_client::Act::Destroy {
+            sandbox: container.to_string(),
+        }
+        .if_declined();
+        why.push_str(&format!("\n\nIf you don't: {declined}"));
+    }
+    why
+}
+
+/// The host's `incus config set` that gives the fleet container `memory` and `cpus`, either of
+/// which may be empty and is then left out. sbx's `26g` is spelled as Incus reads it, `26GiB`.
+pub fn incus_resize_line(container: &str, memory: &str, cpus: &str) -> String {
+    let mut line = format!("incus config set {container}");
+    if !cpus.trim().is_empty() {
+        line.push_str(&format!(" limits.cpu={}", cpus.trim()));
+    }
+    if !memory.trim().is_empty() {
+        line.push_str(&format!(" limits.memory={}", incus_memory(memory.trim())));
+    }
+    line
+}
+
+/// `26g` → `26GiB`, `512m` → `512MiB`: sbx's binary suffixes in the spelling Incus takes. Anything
+/// else (`26GiB` already, a percentage) is passed through for Incus to judge.
+fn incus_memory(memory: &str) -> String {
+    let digits = memory.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+    let unit = &memory[digits.len()..];
+    let binary = match unit.to_ascii_lowercase().as_str() {
+        "g" | "gb" => "GiB",
+        "m" | "mb" => "MiB",
+        "k" | "kb" => "KiB",
+        _ => return memory.to_string(),
+    };
+    match !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()) {
+        true => format!("{digits}{binary}"),
+        false => memory.to_string(),
+    }
+}
+
+/// What `<destroy> <sandbox>` costs, in boxes, and the step that would make it safe. `destroy` is
+/// the runtime's verb for it — `sbx rm -f`, or `incus delete --force` for an Incus fleet.
 ///
 /// **The old refusal's only mention of boxes was "nothing left to bring the boxes back"**, which
 /// reads as availability — as though the boxes were somewhere else and skein had merely lost its
@@ -197,7 +271,7 @@ pub fn fleet_lifecycle_refusal(what: &str, replacing: bool) -> String {
 /// act, `skein save` is its verb in a terminal and the fleet settings pane carries the button —
 /// both landed with this sentence, because a fix line naming a verb the CLI has not got is worse
 /// than none (`tools/verb-check.py`) and so is a button that is not there.
-fn destroy_costs(sandbox: &str) -> String {
+fn destroy_costs(sandbox: &str, destroy: &str) -> String {
     let scale = match census_placed_boxes(sandbox) {
         // A fleet with nothing in it is a destroy somebody can run without thinking, and saying so
         // is the same duty as saying the opposite.
@@ -223,7 +297,7 @@ fn destroy_costs(sandbox: &str) -> String {
     };
     format!(
         "Destroying it is not a restart: every box's checkout lives inside that sandbox and \
-         nowhere else — which is what makes builds fast — so `sbx rm -f` deletes it along with \
+         nowhere else — which is what makes builds fast — so `{destroy}` deletes it along with \
          every uncommitted and unpushed change in it. {scale} Nothing here has copied any of it \
          out, and nothing will as a side effect of showing you this.\n\nSave that work first if \
          any of it matters: push each box's branch, or copy its tree out of the sandbox. Nothing \
@@ -1510,6 +1584,70 @@ mod tests {
 
         std::env::remove_var("SKEIN_FLEET_ROOT");
         std::env::remove_var("SKEIN_HOME");
+    }
+
+    /// **An Incus fleet is told the Incus lines: a resize in place, and the README's rebuild.**
+    /// The same refusal the cockpit's Settings → Fleet and `skein resize` show, with the fleet
+    /// detected from an LXC tree as `skein doctor` detects it, and an sbx tree beside it.
+    ///
+    /// What would make this fail: the LXC facts not read, so an Incus fleet is handed `sbx` lines
+    /// for a host that has no sbx; the size not carried in Incus's spelling (`26g` is not a size
+    /// `incus config set` takes); the container named by skein's fleet name rather than the host
+    /// name Incus gives it; the destroy priced in `sbx rm -f`; or the Incus lines leaking into an
+    /// sbx fleet's refusal.
+    #[test]
+    fn an_incus_fleets_lifecycle_lines_are_incus_commands() {
+        let _g = env_lock();
+        let home = tempdir();
+        let root = tempdir();
+        let lxc = tempdir();
+        std::fs::create_dir_all(lxc.join("run/systemd")).unwrap();
+        std::fs::write(lxc.join("run/systemd/container"), "lxc\n").unwrap();
+        let vm = tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &*home)
+            .set("SKEIN_FLEET_ROOT", &*root)
+            .set("SKEIN_LXC_PROBE_ROOT", &*lxc);
+        std::fs::write(
+            crate::state::home::config(&home),
+            r#"{"fleet_sandbox":"skein-fleet","fleet_memory":"26g","fleet_cpus":"7"}"#,
+        )
+        .unwrap();
+        placed("web-main");
+        // The container as Incus names it, which is its host name — not skein's fleet name.
+        let host = std::fs::read_to_string("/proc/sys/kernel/hostname")
+            .map(|h| h.trim().to_string())
+            .ok()
+            .filter(|h| !h.is_empty())
+            .unwrap_or_else(|| "<container>".into());
+
+        let incus = fleet_lifecycle_refusal("rebuild", true);
+        assert!(
+            incus.contains(&format!(
+                "`incus config set {host} limits.cpu=7 limits.memory=26GiB`"
+            )),
+            "an Incus fleet is not given the resize it can take in place: {incus}"
+        );
+        assert!(
+            incus.contains(&format!("`incus delete --force {host}`"))
+                && incus.contains("Linux without virtualisation: an Incus container"),
+            "an Incus fleet's rebuild is not the destroy and the README's steps: {incus}"
+        );
+        assert!(
+            incus.contains("web-main") && incus.contains("unpushed"),
+            "an Incus fleet's rebuild does not price the destroy in boxes: {incus}"
+        );
+        assert!(
+            !incus.contains("sbx"),
+            "an Incus fleet is handed sbx lines: {incus}"
+        );
+
+        env.set("SKEIN_LXC_PROBE_ROOT", &*vm);
+        let sbx = fleet_lifecycle_refusal("rebuild", true);
+        assert!(
+            sbx.contains("sbx") && !sbx.contains("incus config") && !sbx.contains("incus delete"),
+            "an sbx fleet is handed Incus lines: {sbx}"
+        );
     }
 
     /// **A census that could not be taken is not a fleet with nothing to lose** (SKEIN-347 again,

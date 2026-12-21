@@ -39,7 +39,7 @@ pub use carry::{
     sweep_moves, BoxPart, MovePlan, Part, WRONG_PASSPHRASE,
 };
 pub use plan::migrate_plan;
-pub use receive::migrate_receive;
+pub use receive::{migrate_receive, migrate_receive_here};
 pub use repo::{
     import_refusal, receive_repo, receive_repo_once, repo_boxes, send_repo, RepoSendOptions,
 };
@@ -847,10 +847,104 @@ fn repoint(source: &Path, target: &Path, apply: bool) -> Result<usize, String> {
             moved += 1;
         }
     }
+    let ids: Vec<String> = repos.iter().map(|repo| repo.id.clone()).collect();
     if moved > 0 && apply {
         crate::state::repos::write(target, &repos)?;
     }
-    Ok(moved)
+    Ok(moved + repoint_remotes(&old, &new, target, &ids, apply)?)
+}
+
+/// The git remotes that name a repo's mirror or master copy under the old home, rewritten for the
+/// new one: each box checkout's under this fleet root, and each repo's own mirror's (a repo that
+/// lives on this machine only fetches its mirror from its master copy by path). A box clones from
+/// the mirror and keeps it as `local` (`fleet::clone_script`), by the path the volume had then, so
+/// a volume seen at another path leaves every `git fetch local` failing. Rewritten as text and
+/// never by running git, as one repo's import does it (`repo::rewrite_urls`). Answers how many
+/// values name the old home.
+fn repoint_remotes(
+    old: &str,
+    new: &str,
+    target: &Path,
+    ids: &[String],
+    apply: bool,
+) -> Result<usize, String> {
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    let real_dir = |path: &Path| fs::symlink_metadata(path).is_ok_and(|m| m.is_dir());
+    let mut files: Vec<PathBuf> = ids
+        .iter()
+        .map(|id| crate::state::home::repo_mirror(target, id).join("config"))
+        .collect();
+    let root = PathBuf::from(crate::util::fleet_root());
+    if let Ok(entries) = fs::read_dir(&root) {
+        for entry in entries.flatten() {
+            let dir = entry.path();
+            if entry.file_name().to_string_lossy().starts_with('.')
+                || !real_dir(&dir)
+                || !real_dir(&dir.join("tree"))
+                || !real_dir(&dir.join("tree/.git"))
+            {
+                continue;
+            }
+            files.push(dir.join("tree/.git/config"));
+        }
+    }
+    let old = old.trim_end_matches('/');
+    let new = new.trim_end_matches('/');
+    let mut count = 0;
+    for file in files {
+        if !fs::symlink_metadata(&file).is_ok_and(|m| m.is_file()) {
+            continue;
+        }
+        let mut text =
+            fs::read_to_string(&file).map_err(|e| format!("reading {}: {e}", file.display()))?;
+        let mut changed = 0;
+        for id in ids {
+            let (rewritten, n) = repo::rewrite_urls(
+                &text,
+                &[format!("{old}/repos/{id}")],
+                &format!("{new}/repos/{id}"),
+            );
+            text = rewritten;
+            changed += n;
+        }
+        if changed > 0 && apply {
+            fs::write(&file, text).map_err(|e| format!("rewriting {}: {e}", file.display()))?;
+        }
+        count += changed;
+    }
+    Ok(count)
+}
+
+/// **After this fleet took the volume over, make what the volume records name where this fleet
+/// sees it** (SKEIN-2003). A move's cutover (`fence::claim`) and a restore's take-over are the
+/// moments a person says this is the volume now, and a fleet of another kind sees the same volume
+/// at another path: sbx mounts it at the host's own path (`/Users/<you>/.skein`), skein's own VM at
+/// `/mnt/host/.skein`, an Incus container wherever its disk device says, and a restore lands it
+/// wherever it was received. What it records about its path — the stores in `repos.json` and the
+/// boxes' git remotes ([`repoint`]) — is pointed here, and `written-at` with it, so the refusal in
+/// [`opened_where_it_was_written`] does not stand between the person and the fleet they just took.
+/// A fleet taking a volume back (a rollback) points it back the same way. `None` when there was
+/// nothing to point; the sentence to show otherwise.
+pub fn settle_here() -> Result<Option<String>, String> {
+    let home = skein_home();
+    let here = home.canonicalize().unwrap_or_else(|_| home.clone());
+    // A volume that never recorded its path has nothing to point; its next open records it.
+    let Some(recorded) = written_at(&home) else {
+        return Ok(None);
+    };
+    if crate::util::resolved(&recorded) == crate::util::resolved(&here.to_string_lossy()) {
+        return Ok(None);
+    }
+    let moved = repoint(Path::new(&recorded), &here, true)?;
+    remember_here(&home)?;
+    Ok(Some(format!(
+        "The volume was last used at {recorded} and this fleet sees it at {}, so {moved} recorded \
+         path(s) and git remote(s) now name {}.",
+        here.display(),
+        here.display()
+    )))
 }
 
 /// Kilobytes as something a person reads.
@@ -1081,10 +1175,13 @@ mod tests {
     fn a_moved_volume_re_mints_its_own_secrets_and_repoints_its_paths() {
         let _g = env_lock();
         let home = tempdir();
-        // Bound after the directory above, so the pin goes back before the directory it
-        // names is removed — and from `Drop`, so it goes back on the failing path too.
+        // The repoint reads the boxes' git remotes under the fleet root.
+        let fleet = tempdir();
+        // Bound after the directories above, so the pins go back before the directories they
+        // name are removed — and from `Drop`, so they go back on the failing path too.
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_FLEET_ROOT", &fleet);
         populate(&home);
         // `warden/secret` is the one this list gained last: the warden's pairing with this host's
         // skein, which used to be copied as data because nothing named it here.
@@ -1565,8 +1662,11 @@ mod tests {
         let home = scratch.join("link").join("vol");
         fs::create_dir_all(&home).unwrap();
 
+        let fleet = scratch.join("fleet");
+        fs::create_dir_all(&fleet).unwrap();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_FLEET_ROOT", &fleet);
         populate(&home);
         // A store spelled the way somebody reached it — through the link — which is what
         // `skein add` records. The marker will be written canonically, and those two strings share
@@ -1652,6 +1752,8 @@ mod tests {
         let _g = crate::testutil::env_lock();
         let old = crate::testutil::tempdir();
         let new = crate::testutil::tempdir();
+        // The repoint reads the boxes' git remotes under the fleet root.
+        let fleet = crate::testutil::tempdir();
         let store = crate::state::home::repo_store(&old, "demo");
         fs::create_dir_all(&store).unwrap();
         // The row carries `work`, a key no build reads any more, as a repos.json written before it
@@ -1670,6 +1772,7 @@ mod tests {
         // Opened where it was written: adopted, and it records where that is.
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", old.as_ref() as &Path);
+        env.set("SKEIN_FLEET_ROOT", fleet.as_ref() as &Path);
         ensure_volume().expect("a volume opened in place is fine");
         assert_eq!(
             written_at(&old).map(PathBuf::from),
