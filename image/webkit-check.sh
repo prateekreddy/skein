@@ -56,9 +56,16 @@ sudo systemd-nspawn --quiet --directory="$work/root" --resolv-conf=replace-host 
     npx playwright install webkit
     # Playwright checks the libraries of the files it knows to check at launch; this reads every
     # shared object and executable of the WebKit build, so a library only a plugin or a helper
-    # process loads is seen too. ldd says "not a dynamic executable" (on stderr) for the rest.
-    missing=$(find "$HOME"/.cache/ms-playwright/webkit-* -type f \( -name "*.so*" -o -perm -u+x \) \
+    # process loads is seen too. ldd says "not a dynamic executable" (on stderr) for the rest. The
+    # build carries its own WebKit libraries, which its launch scripts find through
+    # LD_LIBRARY_PATH, so every directory of the build that holds a shared object is on it here:
+    # what is left missing is what the image must supply.
+    build=$(echo "$HOME"/.cache/ms-playwright/webkit-*)
+    LD_LIBRARY_PATH=$(find "$build" -name "*.so*" -printf "%h\n" | sort -u | paste -sd:)
+    export LD_LIBRARY_PATH
+    missing=$(find "$build" -type f \( -name "*.so*" -o -perm -u+x \) \
       -exec ldd {} \; 2>/dev/null | grep "not found" | sort -u || true)
+    unset LD_LIBRARY_PATH
     if [ -n "$missing" ]; then
       echo "webkit-check: libraries WebKit links against that the image does not have:" >&2
       echo "$missing" >&2
