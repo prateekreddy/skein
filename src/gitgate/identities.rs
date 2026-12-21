@@ -453,7 +453,8 @@ pub fn set_repo_token(repo_id: &str, token: &str) -> Result<crate::repos::Repo, 
         };
         if !allowed {
             return Err(format!(
-                "{token} is not a token of {repo_id}'s identity that is allowed for it, so                  {repo_id} keeps the token it had. Tick {repo_id} on it first"
+                "{token} is not a token of {repo_id}'s identity that is allowed for it, so \
+                 {repo_id} keeps the token it had. Tick {repo_id} on it first"
             ));
         }
     }

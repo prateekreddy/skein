@@ -189,12 +189,12 @@ since 2026-10-15, SKEIN-1241).
   `src/gitgate/mint.rs:138` — `token_blocker`, which refuses a grant the same choice could not
   serve; and `src/gitgate/mint.rs:249` — `grant_identity`, which keeps a grant, and the token the
   refresher places for it, within the box's own identity.
-- `src/gitgate/identities.rs:562` — `choose_identity`, which gives a repository added with no token
+- `src/gitgate/identities.rs:563` — `choose_identity`, which gives a repository added with no token
   the one identity that reaches it, and leaves it to the owner when several do.
 - `src/gitgate/identities.rs:374` — `box_reads`, which gives a box only the read credentials its
   own repository's identity holds, and none when it has no identity; `refresh_tokens` places and
   prunes by it. `src/gitgate/mint.rs:249` — `grant_identity`, which refuses every token to a box
-  whose own repository has no identity. `src/gitgate/identities.rs:727` — `identity_questions`,
+  whose own repository has no identity. `src/gitgate/identities.rs:728` — `identity_questions`,
   which puts every GitHub repository with no identity to the owner.
 - `src/box-session.sh:1852` — the launcher's GitHub block, a group every box runs.
 - `src/gitgate/credentials.rs:1751` — `credential_for_repo`, the one per-repository resolver. The
