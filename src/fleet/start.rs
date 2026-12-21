@@ -1558,12 +1558,11 @@ fn uncapped_warning(name: &str, why: &str) -> String {
 /// Put the box's directory in its own disk project where its volume keeps projects
 /// (`quota::adopt_box`), making the directory first if the box has none yet. `Some` with a sentence
 /// when the volume keeps projects and this box could not be put in one: it is then measured by
-/// walking it, as on a volume without them, and nothing else changes.
+/// walking it, as on a volume without them, and nothing else changes. A directory that cannot be
+/// made is not this function's to report: the clone that follows fails on it, and says so.
 fn adopt_disk(name: &Name) -> Option<String> {
     let root = std::path::PathBuf::from(box_root(name));
-    if let Err(e) = std::fs::create_dir_all(&root) {
-        return Some(format!("{} could not be made: {e}", root.display()));
-    }
+    std::fs::create_dir_all(&root).ok()?;
     match super::quota::adopt_box(&root) {
         super::quota::Adopted::Walked(why) => Some(why),
         super::quota::Adopted::Quota { .. } | super::quota::Adopted::Unsupported => None,

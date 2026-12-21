@@ -120,13 +120,16 @@ fn sync(dir: &Path) {
 /// link out of the box) is put in its project, writes more, and is read. Then a directory it made
 /// unreadable to itself holds 8 MiB: a walk cannot see into it and the quota still charges it, so
 /// the fleet's figure telling the two apart says which one it is. A second box on the same volume
-/// never put in a project is the fallback: no quota reading, and the fleet's figure is the walk's.
+/// never put in a project is the fallback: no quota reading, and the fleet's figure is the walk's;
+/// so is a third, in its own project but with no limit.
 ///
 /// What would make it fail, each watched failing:
 /// * `adopt` no longer moving the files already there into the project (`tag_tree` skipped): the
 ///   quota misses the 12 MiB written before and reads short of `du`;
-/// * `box_bytes` answering when `statfs` reports the volume (the `size < volume` test dropped):
-///   the unadopted box reads 16 GiB less the volume's free space;
+/// * `box_bytes` answering when `statfs` reports the volume (the `size < volume` test dropped): a
+///   box in its own project with no limit reads as the volume's whole use. The first try of this
+///   sabotage passed, because the only fallback box then had no project at all and the project
+///   check refused it first; the box with no limit is here for that.
 /// * `local_disk_usage` walking every box again: the adopted box's figure misses the locked 8 MiB.
 #[test]
 fn a_boxs_use_is_read_from_its_project_and_matches_du() {
@@ -191,6 +194,28 @@ fn a_boxs_use_is_read_from_its_project_and_matches_du() {
     sync(&api);
     assert_eq!(box_bytes(&api), None, "an unadopted box read from a quota");
 
+    // And a box in its own project that never got a limit, as when `setquota` is missing or
+    // `sudo -n` refused: `statfs` there answers about the volume, so it is walked too.
+    let ops = boxes.join("ops-main");
+    std::fs::create_dir_all(&ops).unwrap();
+    let ino = std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(&ops).unwrap());
+    let tagged = Command::new("chattr")
+        .args(["+P", "-p", &ino.to_string()])
+        .arg(&ops)
+        .status()
+        .unwrap();
+    assert!(
+        tagged.success(),
+        "chattr could not put ops-main in a project"
+    );
+    write(&ops.join("tree/b.bin"), 5);
+    sync(&ops);
+    assert_eq!(
+        box_bytes(&ops),
+        None,
+        "a box whose project has no limit was read from statfs, which answered for the volume"
+    );
+
     let usage = skein::fleet::fleet_disk_usage();
     std::fs::set_permissions(&locked, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     const MIB: u64 = 1024 * 1024;
@@ -203,6 +228,11 @@ fn a_boxs_use_is_read_from_its_project_and_matches_du() {
         usage.get("api-main").copied(),
         Some(du(&api).div_ceil(MIB)),
         "the fleet's figure for an unadopted box is not the walk: {usage:?}"
+    );
+    assert_eq!(
+        usage.get("ops-main").copied(),
+        Some(du(&ops).div_ceil(MIB)),
+        "the fleet's figure for a box with no limit is not the walk: {usage:?}"
     );
     drop(pins);
 }
