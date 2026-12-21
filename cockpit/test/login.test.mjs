@@ -30,6 +30,22 @@ test("a credential that expired says when, in the reader's zone", () => {
   assert.equal(bare.text, "The fleet's claude login expired.");
 });
 
+// A stale login's row, as `queue::stale_login_row` serialises it: a headline of the server's.
+const stale = (extra = {}) => ({ source: "login", need: "you", name: "claude", state: "stale", asked: "2026-08-22T10:00:00Z",
+  headline: "The fleet's claude sign-in last worked 14 hours ago and may have been replaced by a box's newer one.", ...extra });
+
+// What would make it fail: a stale row worded as a dead login, drawn as broken, its sentence
+// replaced by the page's own, or no login offered to renew it.
+test("a stale fleet login says when it last worked and offers the sign-in, without calling it dead", () => {
+  const [item] = loginItems([stale()], stamp);
+  assert.equal(item.text, "The fleet's claude sign-in last worked 14 hours ago and may have been replaced by a box's newer one.");
+  assert.equal(item.bad, false);
+  assert.equal(item.login, "claude");
+  assert.equal(item.tag, "Sign in");
+  assert.doesNotMatch(item.text, /expired/);
+  assert.match(item.fix, /^Log in to claude, below, signs the fleet in again/);
+});
+
 // What would make it fail: the box-at-the-sign-in-screen check offering a login while the fleet
 // holds a working one (its fix is then a restart), offering one before health has been read, or
 // another check offering one at all.

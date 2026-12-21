@@ -68,6 +68,7 @@ fn crashed_report(error: &dyn std::fmt::Display) -> skein::health::HealthReport 
         agent_login: failed(),
         logins: Vec::new(),
         expired_logins: Vec::new(),
+        stale_logins: Vec::new(),
         dark_boxes: Vec::new(),
         stale_boxes: Vec::new(),
         uncovered_boxes: Vec::new(),

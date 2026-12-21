@@ -165,6 +165,7 @@ impl HealthReport {
             labels: _,
             logins: _,
             expired_logins: _,
+            stale_logins: _,
             dark_boxes: _,
             stale_boxes: _,
             uncovered_boxes: _,
@@ -383,6 +384,12 @@ pub struct HealthReport {
     /// same dead token". The dead token still seeds and heals boxes (reported here, never removed:
     /// a box with nothing is worse off than a box with a token a heal can replace).
     pub expired_logins: Vec<crate::fleet::ExpiredLogin>,
+    /// Runtimes whose credential's refresh token has not died but whose last successful refresh is
+    /// long past ([`crate::fleet::STALE_AFTER_MS`]), and when it last worked: a box may have
+    /// refreshed since and superseded it. Neither in `logins` nor in `expired_logins`, because
+    /// skein cannot tell which it is, and says so.
+    #[serde(default)]
+    pub stale_logins: Vec<crate::fleet::StaleLogin>,
     pub dark_boxes: Vec<String>,
     pub stale_boxes: Vec<String>,
     /// Running boxes whose mount namespace was built by an older `box-session.sh`.
@@ -718,6 +725,7 @@ pub fn health_report() -> HealthReport {
         agent_login: login_health(&login_asking, logins.iter().any(|r| r == "claude")),
         logins,
         expired_logins: crate::fleet::expired_logins(),
+        stale_logins: crate::fleet::stale_logins(),
         dark_boxes,
         stale_boxes,
         uncovered_boxes,
@@ -1484,6 +1492,7 @@ mod tests {
             agent_login: satisfied(),
             logins: Vec::new(),
             expired_logins: Vec::new(),
+            stale_logins: Vec::new(),
             dark_boxes: Vec::new(),
             stale_boxes: Vec::new(),
             uncovered_boxes: Vec::new(),

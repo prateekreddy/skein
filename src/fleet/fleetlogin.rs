@@ -43,12 +43,17 @@ pub(super) fn runtime_of(_rel: &str) -> &'static str {
 /// Which runtimes have a login the fleet can hand to a new box **that still works**.
 ///
 /// [`LoginState::Live`] only. An expired credential is deliberately not "signed in": reporting it
-/// as one is how a fleet-wide logout read as "each box needs a login". It is also not dropped from
-/// what flows — seeding and healing keep the dead token, which a heal can refresh where a void
-/// cannot be; [`expired_logins`] is where it is reported instead.
+/// as one is how a fleet-wide logout read as "each box needs a login". Nor is a stale one, whose
+/// refresh token may have been superseded by a box that refreshed since. Neither is dropped from
+/// what flows — seeding and healing keep the token, which a heal can replace where a void cannot
+/// be; [`expired_logins`] and [`stale_logins`] are where they are reported instead.
 pub fn signed_in_runtimes() -> Vec<String> {
-    runtime_logins()
-        .into_iter()
+    signed_in_runtimes_of(&runtime_logins())
+}
+
+fn signed_in_runtimes_of(logins: &[RuntimeLogin]) -> Vec<String> {
+    logins
+        .iter()
         .filter(|l| matches!(l.state, LoginState::Live))
         .map(|l| l.runtime.to_string())
         .collect()
@@ -70,6 +75,30 @@ pub fn expired_logins() -> Vec<ExpiredLogin> {
                     // A timestamp outside chrono's range is still a death date, just not a sayable
                     // one; the raw milliseconds beat inventing a calendar date.
                     .unwrap_or_else(|| format!("{at_ms}ms")),
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The runtimes whose kept credential is [`LoginState::Stale`], with when it last worked — see
+/// [`StaleLogin`]. Reporting only, like everything built on [`runtime_logins`].
+pub fn stale_logins() -> Vec<StaleLogin> {
+    stale_of(&runtime_logins(), chrono::Utc::now().timestamp_millis())
+}
+
+fn stale_of(logins: &[RuntimeLogin], now_ms: i64) -> Vec<StaleLogin> {
+    logins
+        .iter()
+        .filter_map(|l| match l.state {
+            LoginState::Stale { refreshed_at_ms } => Some(StaleLogin {
+                runtime: l.runtime.to_string(),
+                worked_until: chrono::DateTime::<chrono::Utc>::from_timestamp_millis(
+                    refreshed_at_ms,
+                )
+                .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+                .unwrap_or_else(|| format!("{refreshed_at_ms}ms")),
+                says: stale_login_says(l.runtime, &login_ago(refreshed_at_ms, now_ms)),
             }),
             _ => None,
         })
@@ -291,7 +320,13 @@ fn login_move(in_sandbox: &[u8], on_host: Option<&[u8]>, now_ms: i64) -> LoginMo
     // also seems to be failing while it was working earlier."
     let here = carries_login(in_sandbox);
     let there = on_host.is_some_and(carries_login);
-    let live = |bytes: &[u8]| matches!(login_state(bytes, now_ms), LoginState::Live);
+    // Whether the refresh token can still be spent, and nothing more. `Stale` is reporting's doubt
+    // about which copy refreshed last; a copy it doubts is as usable here as a `Live` one, so the
+    // match is written out rather than `matches!(_, Live)` (docs/decisions/propagation-is-not-reporting.md).
+    let live = |bytes: &[u8]| match login_state(bytes, now_ms) {
+        LoginState::Live | LoginState::Stale { .. } => true,
+        LoginState::Expired { .. } | LoginState::Absent => false,
+    };
     match (here, there) {
         // **The one thing expiry may still say**, and the concern that produced the wrong answer
         // first time round: at once a minute, an invalidated copy must not destroy a live one. Where
@@ -630,27 +665,50 @@ mod tests {
     /// change that swapped the question ("is there a credential" for "does it still work") was
     /// invisible until the owner's shared login stopped moving fleet-wide.
     ///
-    /// What it holds: an expired credential travels exactly as far as a live one. The direction may
-    /// only differ where the guard applies — a live copy is never overwritten by a dead one.
+    /// What it holds: an expired credential travels exactly as far as a live one, and a stale one
+    /// ([`LoginState::Stale`], reporting's doubt about who refreshed last) exactly as far as a live
+    /// one too. The direction may only differ where the guard applies — a copy whose refresh token
+    /// still works is never overwritten by a dead one.
+    ///
+    /// What would make it fail: the guard asking `matches!(_, LoginState::Live)`, which reads a
+    /// stale copy as dead, so a stale sandbox copy stops reaching a host holding a live one and a
+    /// dead sandbox copy overwrites a stale host one; or any move deciding on expiry.
     #[test]
     fn an_expired_credential_propagates_exactly_as_far_as_a_live_one() {
         let now = 1_700_000_000_000i64;
-        let cred = |tag: &str, dies: i64| {
+        let fresh = now + 60_000;
+        let long_ago = now - 13 * 60 * 60 * 1000;
+        let cred = |tag: &str, dies: i64, worked: i64| {
             format!(
-                r#"{{"claudeAiOauth":{{"accessToken":"skein-test-sk-{tag}","refreshToken":"r","refreshTokenExpiresAt":{dies}}}}}"#
+                r#"{{"claudeAiOauth":{{"accessToken":"skein-test-sk-{tag}","refreshToken":"r","refreshTokenExpiresAt":{dies},"expiresAt":{worked}}}}}"#
             )
         };
-        let live = |tag: &str| cred(tag, now + 60_000);
-        let dead = |tag: &str| cred(tag, now - 60_000);
-        // The same three moves, once for a credential that still works and once for one that does
-        // not. Identical expectations is the whole assertion.
-        for dies in [now + 60_000, now - 60_000] {
-            let a = cred("a", dies);
-            let b = cred("b", dies);
+        let live = |tag: &str| cred(tag, now + 60_000, fresh);
+        let stale = |tag: &str| cred(tag, now + 60_000, long_ago);
+        let dead = |tag: &str| cred(tag, now - 60_000, fresh);
+        // The three kinds are what they are named, or the moves below prove nothing about them.
+        assert_eq!(login_state(live("a").as_bytes(), now), LoginState::Live);
+        assert!(matches!(
+            login_state(stale("a").as_bytes(), now),
+            LoginState::Stale { .. }
+        ));
+        assert!(matches!(
+            login_state(dead("a").as_bytes(), now),
+            LoginState::Expired { .. }
+        ));
+        // The same three moves, once for a credential that works, once for one reporting doubts
+        // and once for one that is dead. Identical expectations is the whole assertion.
+        for (dies, worked) in [
+            (now + 60_000, fresh),
+            (now + 60_000, long_ago),
+            (now - 60_000, fresh),
+        ] {
+            let a = cred("a", dies, worked);
+            let b = cred("b", dies, worked);
             assert_eq!(
                 login_move(a.as_bytes(), None, now),
                 LoginMove::Save,
-                "a credential in the sandbox reaches the host whether or not it has expired"
+                "a credential in the sandbox reaches the host whatever reporting says of it"
             );
             assert_eq!(
                 login_move(b"", Some(a.as_bytes()), now),
@@ -669,10 +727,68 @@ mod tests {
             LoginMove::Restore,
             "and a working host copy is never overwritten by a dead sandbox one"
         );
-        // Not the other way round: a live sandbox credential still wins.
+        assert_eq!(
+            login_move(dead("x").as_bytes(), Some(stale("y").as_bytes()), now),
+            LoginMove::Restore,
+            "a stale host copy is guarded exactly as a live one is"
+        );
+        // Not the other way round: a live sandbox credential still wins, and so does a stale one.
         assert_eq!(
             login_move(live("x").as_bytes(), Some(dead("y").as_bytes()), now),
             LoginMove::Save
+        );
+        assert_eq!(
+            login_move(stale("x").as_bytes(), Some(live("y").as_bytes()), now),
+            login_move(live("x").as_bytes(), Some(live("y").as_bytes()), now),
+            "a stale sandbox copy moves exactly as a live one would"
+        );
+    }
+
+    /// The fleet's stale login is reported with when it last worked, and an expired or live one is
+    /// not reported as stale. What would make it fail: `stale_logins` reading the wrong state, or
+    /// dating the report from anything but the copy's `expiresAt`.
+    #[test]
+    fn a_stale_login_is_reported_with_when_it_last_worked() {
+        let now = 1_700_000_000_000i64;
+        let worked = now - 14 * 60 * 60 * 1000;
+        let said = stale_of(
+            &[
+                RuntimeLogin {
+                    runtime: "claude",
+                    state: LoginState::Stale {
+                        refreshed_at_ms: worked,
+                    },
+                },
+                RuntimeLogin {
+                    runtime: "other",
+                    state: LoginState::Expired { at_ms: worked },
+                },
+                RuntimeLogin {
+                    runtime: "third",
+                    state: LoginState::Live,
+                },
+            ],
+            now,
+        );
+        assert_eq!(
+            said,
+            vec![StaleLogin {
+                runtime: "claude".into(),
+                worked_until: "2023-11-14T08:13:20Z".into(),
+                says: "The fleet's claude sign-in last worked 14 hours ago and may have been \
+                       replaced by a box's newer one."
+                    .into(),
+            }]
+        );
+        assert!(
+            signed_in_runtimes_of(&[RuntimeLogin {
+                runtime: "claude",
+                state: LoginState::Stale {
+                    refreshed_at_ms: worked
+                },
+            }])
+            .is_empty(),
+            "a stale login is reported as signed in"
         );
     }
 

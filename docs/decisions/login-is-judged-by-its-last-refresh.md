@@ -18,7 +18,7 @@ copy two boxes were already logged out of.
 
 `expiresAt` is the one usable signal. An access token can only be obtained by successfully using
 the refresh token, so a fresh `expiresAt` reports a refresh that happened, where
-`refreshTokenExpiresAt` is a claim about the future (`src/fleet/login.rs:312-316`). Evidence about
+`refreshTokenExpiresAt` is a claim about the future (`src/fleet/login.rs:374-378`). Evidence about
 the past beats a promise, the same distinction as
 [propagation-is-not-reporting.md](propagation-is-not-reporting.md).
 
@@ -35,11 +35,20 @@ hash reads a healthy fleet as orphaned.
 
 **Enforced at.**
 
-- `src/fleet/login.rs:304` — the host's election, in the heal script, with the two fields' jobs.
+- `src/fleet/login.rs:366` — the host's election, in the heal script, with the two fields' jobs.
 - `src/fleet/boxstart.rs:431` — `login_life`, the box's election at session start (`skein box-start`).
-- `src/fleet/login.rs:1358` — `the_two_elections_agree_on_which_login_is_best`, which asserts that
+- `src/fleet/login.rs:1484` — `the_two_elections_agree_on_which_login_is_best`, which asserts that
   they agree rather than what they answer.
 
-**Not yet enforced.** Reporting still judges a login by the claim: `login_state` reads
-`refreshTokenExpiresAt` (`src/fleet/login.rs:223`), so a fleet of orphaned copies can still report
-as signed in.
+- `src/fleet/login.rs:264` — `login_state`, reporting's judgement: a copy whose refresh token has
+  not expired but whose `expiresAt` is more than `STALE_AFTER_MS` (12 hours) past is `Stale`, and
+  no surface built on it calls a stale copy signed in (SKEIN-490).
+- `src/fleet/login.rs:238` — `STALE_AFTER_MS`, with why 12 hours: an access token lives about 8,
+  and the heal carries the freshest copy every 60 seconds.
+- `src/fleet/login.rs` — `a_login_is_stale_only_once_its_last_refresh_is_past_twelve_hours`, the
+  edges of that threshold.
+
+**What `Stale` is not.** Evidence that a copy was superseded: an idle fleet's copies age the same
+way. It is reported as a doubt, a warning in `skein doctor` and a sign-in offered in the Inbox,
+never as a failure, and nothing that seeds or heals reads it
+([propagation-is-not-reporting.md](propagation-is-not-reporting.md)).
