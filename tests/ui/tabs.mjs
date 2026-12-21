@@ -7,8 +7,14 @@
 // takes the saved tab names as they are, and a fleet list closes a tab only once it names boxes and
 // not that one (`goneTabs`, cockpit/src/gonetabs.mjs, whose own tests hold that rule).
 //
+// And is the order the person gives them kept (SKEIN-1992)? A tab dragged with the pointer lands
+// where it is let go, with a mark showing where while it is held, Escape or a release off the strip
+// moves nothing, ⌥⇧[ / ⌥⇧] move the open tab, a reload comes back in the new order, and in a
+// narrow strip the open tab stays shown after it is moved.
+//
 // Driven: the real page from a real server, tabs opened by clicking the rail, reloads, the fleet's
-// list stalled at the route and on the stream, and a browser whose storage refuses.
+// list stalled at the route and on the stream, a browser whose storage refuses, and drags made of
+// real pointer presses, moves and releases.
 //
 // # How each check is made to fail
 //
@@ -22,6 +28,13 @@
 // - `loadView` taking any `place`: "a place the page does not have is not taken".
 // - `saveView`'s or `loadView`'s try/catch removed: "a browser that refuses storage still gets a
 //   page".
+// - `tabsMoved` (cockpit/src/taborder.mjs) not counting the slot its own tab leaves: "a tab dragged
+//   to the front lands there" and "dragged to the end".
+// - `putTabs` (tabs.js) not saving: "the dragged order survives a reload".
+// - `markTabDrop` drawing nothing: "while held, a mark shows where it will land".
+// - the click after a drag not swallowed: "and a drag is not a click".
+// - `endTabDrag` taking a cancelled drag: "Escape mid-drag moves nothing", "let go off the strip".
+// - `tab-move-left`/`-right` not in boot.js's NX_KEY_ACTS: "⌥⇧] and ⌥⇧[ move the open tab".
 //
 //   node tests/ui/tabs.mjs
 import { chromium } from "playwright";
@@ -56,6 +69,10 @@ const json = body => ({ status: 200, contentType: "application/json", body: JSON
 const BOXES = [
   { name: "web-main", repo: "web", state: "working", branch: "main" },
   { name: "api", repo: "api", state: "working", branch: "main" },
+  // Never opened from the rail: tabs for these are restored from a saved view, for the drag and
+  // for a narrow strip that cannot show every tab.
+  ...["web-docs", "web-a-long-feature-branch", "web-another-long-branch", "web-third-long-branch"]
+    .map(name => ({ name, repo: "web", state: "working", branch: name })),
 ];
 
 // A page of its own context, so its storage is its own. `stalled` is the fleet's list while
@@ -149,6 +166,117 @@ await check("a first visit opens nothing and starts on the Inbox", async () => {
   await A.page.reload({ waitUntil: "domcontentloaded" });
   if (!(await until(A.page, async () => (await placeOn(A.page)) === "place-inbox"))) throw new Error(`the place is ${await placeOn(A.page)}`);
   await stripIs(A.page, []);
+});
+
+console.log("\ndragging a tab");
+const D = await opened();
+pages.push(D);
+const center = async (page, name) => {
+  const b = await page.locator(`#tabs .tab[data-tab="${name}"]`).boundingBox();
+  if (!b) throw new Error(`no tab ${name} on the strip`);
+  return { x: b.x + b.width / 2, y: b.y + b.height / 2, left: b.x, right: b.x + b.width };
+};
+// A press on `name`, moves in steps (so the page sees a drag, not a jump) to the point `to` gives,
+// `then` while still held, and the release. `to` is asked after the press, from the strip as it is
+// drawn then: the rail beside the strip settles its width after a load, which moves every tab.
+const drag = async (page, name, to, then) => {
+  await settled(page);
+  const from = await center(page, name);
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  try {
+    const { x, y } = await to();
+    await page.mouse.move(x, y, { steps: 12 });
+    if (then) await then();
+  } finally {
+    await page.mouse.up();
+  }
+};
+// The strip has stopped moving: its tabs where they were a beat ago.
+const settled = async page => {
+  const at = () => page.locator("#tabs .tab").evaluateAll(els => els.map(e => e.getBoundingClientRect().left).join());
+  let was = await at();
+  for (let i = 0; i < 20; i++) {
+    await page.waitForTimeout(100);
+    const now = await at();
+    if (now === was) return;
+    was = now;
+  }
+};
+const edge = (page, name, side, dy = 0) => async () => {
+  const t = await center(page, name);
+  return { x: side === "left" ? t.left + 4 : t.right - 3, y: t.y + dy };
+};
+const onTab = page => page.locator("#tabs .tab.on").getAttribute("data-tab").catch(() => "");
+const seed = async (page, tabs, box) => {
+  await page.evaluate(([k, v]) => localStorage.setItem(k, JSON.stringify(v)), [SAVED, { tabs, place: "box", box }]);
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await stripIs(page, tabs);
+};
+await check("a tab dragged to the front lands there, and while held a mark shows where it will land", async () => {
+  await seed(D.page, ["web-main", "api", "web-docs"], "web-main");
+  await drag(D.page, "web-docs", edge(D.page, "web-main", "left"), async () => {
+    const mark = await D.page.locator("#tabs .tab.dropbefore").evaluateAll(els => els.map(e => e.dataset.tab));
+    if (JSON.stringify(mark) !== JSON.stringify(["web-main"])) throw new Error(`the mark is before ${JSON.stringify(mark)}, want web-main`);
+  });
+  await stripIs(D.page, ["web-docs", "web-main", "api"]);
+});
+// Let go over the tab it started on, a release that is a click on that tab unless the page drops it.
+await check("and a drag is not a click: one let go over its own tab leaves the open tab open", async () => {
+  if ((await onTab(D.page)) !== "web-main") throw new Error(`the tab on is ${await onTab(D.page)}, want "web-main"`);
+  await drag(D.page, "api", edge(D.page, "api", "right"));
+  await D.page.waitForTimeout(300);
+  await stripIs(D.page, ["web-docs", "web-main", "api"]);
+  const on = await onTab(D.page);
+  if (on !== "web-main") throw new Error(`the tab on is ${JSON.stringify(on)}, want "web-main"`);
+});
+await check("a tab dragged to the end lands there, with the mark after the last tab", async () => {
+  await drag(D.page, "web-docs", edge(D.page, "api", "right"), async () => {
+    const mark = await D.page.locator("#tabs .tab.dropafter").evaluateAll(els => els.map(e => e.dataset.tab));
+    if (JSON.stringify(mark) !== JSON.stringify(["api"])) throw new Error(`the mark is after ${JSON.stringify(mark)}, want api`);
+  });
+  await stripIs(D.page, ["web-main", "api", "web-docs"]);
+});
+await check("the dragged order survives a reload", async () => {
+  await drag(D.page, "api", edge(D.page, "web-main", "left"));
+  await stripIs(D.page, ["api", "web-main", "web-docs"]);
+  await D.page.reload({ waitUntil: "domcontentloaded" });
+  await stripIs(D.page, ["api", "web-main", "web-docs"]);
+  const v = await saved(D.page);
+  if (JSON.stringify(v && v.tabs) !== JSON.stringify(["api", "web-main", "web-docs"])) throw new Error(`saved: ${JSON.stringify(v)}`);
+});
+await check("Escape mid-drag moves nothing, and nor does letting go off the strip", async () => {
+  await drag(D.page, "web-docs", edge(D.page, "api", "left"), () => D.page.keyboard.press("Escape"));
+  await D.page.waitForTimeout(200);
+  await stripIs(D.page, ["api", "web-main", "web-docs"]);
+  if (await D.page.locator("#tabs .dropbefore, #tabs .dropafter, #tabs .dragging").count()) throw new Error("a mark is left on the strip");
+  await drag(D.page, "web-docs", edge(D.page, "api", "left", 300));
+  await D.page.waitForTimeout(200);
+  await stripIs(D.page, ["api", "web-main", "web-docs"]);
+});
+await check("⌥⇧] and ⌥⇧[ move the open tab without switching, and ⌥1 still switches", async () => {
+  await D.page.locator("#tabs .tab[data-tab='web-main']").click();
+  await D.page.keyboard.press("Alt+Shift+BracketRight");
+  await stripIs(D.page, ["api", "web-docs", "web-main"]);
+  await D.page.keyboard.press("Alt+Shift+BracketLeft");
+  await D.page.keyboard.press("Alt+Shift+BracketLeft");
+  await stripIs(D.page, ["web-main", "api", "web-docs"]);
+  if ((await onTab(D.page)) !== "web-main") throw new Error(`the tab on is ${await onTab(D.page)}`);
+  await D.page.keyboard.press("Alt+Digit2");
+  if (!(await until(D.page, async () => (await onTab(D.page)) === "api"))) throw new Error(`⌥2 left ${await onTab(D.page)} on`);
+});
+await check("in a narrow strip, the open tab moved to the end is still shown", async () => {
+  const all = BOXES.map(b => b.name);
+  await D.page.setViewportSize({ width: 820, height: 900 });
+  await seed(D.page, all, all[0]);
+  if (!(await until(D.page, async () => (await D.page.locator("#tabmore").count()) === 1))) throw new Error("the narrow strip shows every tab, so nothing here is hidden");
+  for (let i = 0; i < all.length; i++) await D.page.keyboard.press("Alt+Shift+BracketRight");
+  await stripIs(D.page, [...all.slice(1), all[0]]);
+  const shown = await D.page.locator(`#tabs .tab[data-tab="${all[0]}"]`).isVisible();
+  if (!shown) throw new Error(`${all[0]} is open and hidden behind ${await D.page.locator("#tabmore").innerText()}`);
+  await D.page.reload({ waitUntil: "domcontentloaded" });
+  await stripIs(D.page, [...all.slice(1), all[0]]);
+  if (!(await D.page.locator(`#tabs .tab[data-tab="${all[0]}"]`).isVisible())) throw new Error(`${all[0]} is hidden after a reload`);
 });
 
 console.log("\nstorage refused");

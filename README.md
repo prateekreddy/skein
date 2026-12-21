@@ -206,8 +206,10 @@ agent can't see your clipboard or your disk (it runs in the sandbox), so skein s
 the box under `/tmp/skein-drop-<batch>/` (one directory per drop, so a dropped folder keeps its
 structure) and pastes the in-box path — the folder's path for a folder — into the prompt for the
 agent to open. Streamed, not buffered, so a large video costs the host no memory. Open boxes stay
-live as **tabs** above every page: move between them with `⌥1`–`⌥9` / `⌥[` `⌥]`, and reorder them
-with `⌥⇧[` `⌥⇧]` — chords that work while you are typing in the agent, since the browser reserves
+live as **tabs** above every page. Drag a tab left or right to put the tabs in the order you want;
+the order is kept when you reload.
+Move between them with `⌥1`–`⌥9` / `⌥[` `⌥]`, and move the open one with
+`⌥⇧[` `⌥⇧]` — chords that work while you are typing in the agent, since the browser reserves
 `⌘1`–`⌘9` and the agents use `⌥←`/`⌥→` for word movement. Press `?` for the full key list, under
 **Settings → Keyboard shortcuts**.
 

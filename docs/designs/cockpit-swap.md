@@ -82,7 +82,7 @@ guide/phase-0-1.md §1.12. `/next` files are under `src/web/next/`.
 
 | Old control (where) | Routes | | `/next` or reason |
 |---|---|---|---|
-| Tabs strip, reorder by drag and keys (`src/web/app/box.js:136`, `src/web/app/box.js:161`) | | a | `tabs.js` has the keys; dragging a tab is not carried and nothing asked for it |
+| Tabs strip, reorder by drag and keys (`src/web/app/box.js:136`, `src/web/app/box.js:161`) | | a | `tabs.js`: the keys, and dragging a tab (SKEIN-1992) |
 | Agent and Shell terminals (`src/web/app/board.js:959`) | `/:n/terminal` | a | `box.js` |
 | Terminal retry, waiting strip, restore (`src/web/app/board.js:933`, `src/web/app/board.js:1135`) | | d | Q2 |
 | Session tab (`src/web/app/box.js:258`) | `/:n/session`, `/:n/narrate` | c | B4 |
