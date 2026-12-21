@@ -522,8 +522,18 @@ mod tests {
             ])
         }));
 
+        std::fs::create_dir_all(crate::reports::box_reports_dir("wedged-box")).unwrap();
         ensure_box_session(&crate::util::Name::new("wedged-box").unwrap())
             .expect("the wedge heals rather than erroring");
+        // And the box's row can say why it went (SKEIN-2008): the fake relaunch starts no agent, so
+        // the record is still the stop's.
+        assert_eq!(
+            crate::signals::agent_launch("wedged-box").map(|l| l.event),
+            Some(crate::signals::LaunchEvent::Stopped(
+                crate::reports::StopReason::Orphan
+            )),
+            "the orphan's stop did not say who stopped it"
+        );
         let argv = std::fs::read_to_string(&log).unwrap_or_default();
         // `cgroup.kill` and not `kill-server`: the stop no longer runs a tmux client on a socket
         // under the box's own root (ISO-6), so the cgroup write IS the stop.
@@ -567,6 +577,93 @@ mod tests {
         drop(listening);
         std::env::remove_var("SKEIN_HOME");
         std::env::remove_var("SKEIN_FLEET_ROOT");
+    }
+
+    /// **A box another caller has just relaunched is not ended as an orphan** (SKEIN-2008).
+    ///
+    /// The race, as two of the cockpit's terminals onto one stopped box run it: this caller read
+    /// the record while it still named the old, dead anchor; the other launched the box and
+    /// recorded its new anchor; then this caller's probe found the session answering. Judged by
+    /// the record it read first, the box was an orphan, and it was stopped seconds after it
+    /// started. Here the other caller is the seam, which records the new anchor at the moment the
+    /// session is first seen answering, as the other caller's launch would have.
+    ///
+    /// What would make it fail: judging the session by the record read at the top of
+    /// `ensure_box_session_telling` rather than the record as it is when the session is judged
+    /// (the stop's `cgroup.kill` then crosses, and the box is relaunched).
+    #[test]
+    fn a_box_relaunched_by_another_caller_meanwhile_is_not_ended_as_an_orphan() {
+        let _g = env_lock();
+        let home = tempdir();
+        let root = home.join("fleet");
+        let mut pins = crate::testutil::env_pins();
+        pins.set("SKEIN_HOME", &home).set("SKEIN_FLEET_ROOT", &root);
+        pins.set("SKEIN_TEST_DOCKER", "/dev/null/docker");
+        pins.set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
+        std::fs::write(
+            crate::state::home::config(&home),
+            serde_json::json!({ "fleet_sandbox": "skein-fleet" }).to_string(),
+        )
+        .unwrap();
+        let dir = root.join("raced-box");
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("session.sock").to_string_lossy().into_owned();
+        let at = |ns_pid: u32, ns_start: u64| PlaceRecord {
+            sandbox: "skein-fleet".into(),
+            ns_pid,
+            home: "/fleet/raced-box/home".into(),
+            tree: "/fleet/raced-box/tree".into(),
+            sock: sock.clone(),
+            generation: "boot-b".into(),
+            ns_start,
+            ..Default::default()
+        };
+        // The box as it was when it stopped: its anchor is gone. Nothing listens on its socket, so
+        // the sweep reads it as stopped and the progress probe below is asked.
+        crate::place::record_place("raced-box", &at(4250, 900)).unwrap();
+        crate::fleet::allow_uncovered(&Name::new("raced-box").unwrap(), true).unwrap();
+
+        let log = home.join("argv.log");
+        let (log_at, fresh) = (log.clone(), at(5002, 902));
+        let _stood_in = crate::place::seam::install(Box::new(move |argv: &[String]| {
+            use std::io::Write;
+            let all = argv.join(" ");
+            writeln!(
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&log_at)
+                    .unwrap(),
+                "{all}"
+            )
+            .unwrap();
+            let answer = if all.contains("tree=0; sess=0") {
+                // The other caller's box is up, and it has recorded its anchor.
+                crate::place::record_place("raced-box", &fresh).unwrap();
+                "echo 11"
+            } else if all.contains("/proc/5002/stat") {
+                "echo 'boot-b 902'"
+            } else {
+                // The old anchor, /proc/4250, answers nothing: it is gone.
+                ""
+            };
+            Some(vec![
+                "sh".to_string(),
+                "-c".into(),
+                format!("cat >/dev/null; {answer}"),
+            ])
+        }));
+
+        ensure_box_session(&Name::new("raced-box").unwrap()).expect("a box that is up is left up");
+        let argv = std::fs::read_to_string(&log).unwrap_or_default();
+        assert!(
+            argv.contains("tree=0; sess=0"),
+            "the progress probe was never asked, so this is not the race it claims:\n{argv}"
+        );
+        assert!(
+            !argv.contains("cgroup.kill") && !argv.contains("SKEIN_FLEET_LIMITS"),
+            "a box another caller had just started was ended as an orphan:\n{argv}"
+        );
     }
 
     /// A box has a private HOME and a freshly cloned tree, so it starts with no committer at all —
