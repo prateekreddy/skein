@@ -188,6 +188,15 @@ async function cockpit(w, h) {
   const page = await browser.newPage({ viewport: { width: w, height: h } });
   page.setDefaultTimeout(8000);
   page.seen = erring(page, { say: (kind, what) => `${kind}: ${what}` });
+  // The longest-named box is shown on its Files tab, so passing through it opens no terminal. Its
+  // socket path is past the 108 bytes a unix socket's address holds, so node binds it cut short and
+  // the box reads as stopped, as this suite has always drawn it; with no checkout, a terminal opened
+  // on it would start it (SKEIN-2006), and a box starting, then failing to, is not this suite's
+  // subject. Whether a running box's longer rail line still leaves the strip one row is a question of
+  // its own: with all three running, the rail is 355px wide at 1280 and the strip wraps.
+  await page.addInitScript(name => {
+    localStorage.setItem("skein.next.boxpanes", JSON.stringify({ [name]: "files" }));
+  }, BOXES[1]);
   await page.route("**/api/boxes/*/settings", route => {
     const name = decodeURIComponent(new URL(route.request().url()).pathname.split("/")[3]);
     route.fulfill(json({
