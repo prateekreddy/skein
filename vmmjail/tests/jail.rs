@@ -114,6 +114,35 @@ fn the_image_is_read_only() {
     assert!(!l.image.join("bin/planted").exists());
 }
 
+/// A `--disk` is the one file the VM may write outside the share: that file and nothing beside it,
+/// on the host or in the jail.
+#[test]
+#[ignore = "needs user namespaces and a delegated cgroup: run by vmmjail.yml"]
+fn a_disk_is_writable_and_nothing_beside_it_is() {
+    let l = layout("disk");
+    let vols = l.root.join("volumes");
+    fs::create_dir_all(&vols).unwrap();
+    let disk = vols.join("boxes.img");
+    fs::write(&disk, "blank").unwrap();
+    fs::write(vols.join("other.img"), "NEIGHBOUR-CANARY").unwrap();
+    let d = disk.display().to_string();
+    let opts = ["--disk", d.as_str()];
+
+    let (c, word, rest) = attempt(&l, &opts, &["write", "/disks/boxes.img"]);
+    assert_eq!((c, word.as_str()), (0, "ok"), "{rest}");
+    assert_eq!(fs::read_to_string(&disk).unwrap(), "escaped");
+
+    // A new file beside it: the jail's root is read-only, and Landlock gives /disks no rule.
+    let (c, word, _) = attempt(&l, &opts, &["write", "/disks/planted"]);
+    assert_eq!((c, word.as_str()), (0, "EROFS"));
+    // Its neighbour on the host is not in the jail at all.
+    let (c, word, _) = attempt(&l, &opts, &["read", "/disks/other.img"]);
+    assert_eq!((c, word.as_str()), (0, "ENOENT"));
+    let (c, word, rest) = attempt(&l, &opts, &["readdir", "/disks"]);
+    assert_eq!((c, word.as_str()), (0, "EACCES"), "{rest}");
+    assert!(!vols.join("planted").exists());
+}
+
 /// The root directory and `/dev` are reachable by path but have no Landlock rule, so listing them
 /// is refused by Landlock and by nothing else: the mounts would allow it.
 #[test]
@@ -168,7 +197,8 @@ fn tcp_connect_and_listen_are_refused() {
     );
     let (c, word, _) = attempt(&l, log(), &["listen", "0.0.0.0:8080"]);
     assert_eq!((c, word.as_str()), (0, "EACCES"), "listen on TCP");
-    // Under the enforced list the VMM cannot make a socket at all: libkrun was never seen to.
+    // Under the enforced list the VMM cannot make an internet socket: `socket` is allowed for
+    // AF_UNIX only, the one family libkrun was seen to open.
     let (c, _, _) = attempt(&l, &[], &["connect", &addr]);
     assert_eq!(c, KILLED_BY_SECCOMP, "socket() under enforce");
     // With Landlock's TCP rules out of the way the connect still has nowhere to go: the loopback of

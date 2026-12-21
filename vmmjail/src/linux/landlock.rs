@@ -5,6 +5,7 @@
 //! - each image entry: read and execute, nothing else;
 //! - `/share`: everything but execute and making device nodes;
 //! - `/sockets`: the same;
+//! - each `/disks/<name>`: read and write, and nothing else (not truncate);
 //! - `/proc` (the jail's own, process directories only): read;
 //! - `/dev/kvm`: read, write and device ioctls.
 //!
@@ -103,7 +104,11 @@ fn fs_rights(abi: i64) -> u64 {
 }
 
 /// Apply the rules above to this process and everything it execs.
-pub fn restrict<'a>(image: impl Iterator<Item = &'a str>, kvm: bool) -> Result<(), String> {
+pub fn restrict<'a>(
+    image: impl Iterator<Item = &'a str>,
+    disks: impl Iterator<Item = &'a str>,
+    kvm: bool,
+) -> Result<(), String> {
     let abi = abi()?;
     let handled = fs_rights(abi);
     let attr = RulesetAttr {
@@ -149,6 +154,7 @@ pub fn restrict<'a>(image: impl Iterator<Item = &'a str>, kvm: bool) -> Result<(
     let mut rules: Vec<(String, u64)> = image.map(|n| (format!("/{n}"), read_exec)).collect();
     rules.push(("/share".into(), writable));
     rules.push(("/sockets".into(), writable));
+    rules.extend(disks.map(|n| (format!("/disks/{n}"), READ_FILE | WRITE_FILE)));
     rules.push(("/proc".into(), READ_FILE | READ_DIR));
     if kvm {
         rules.push(("/dev/kvm".into(), READ_FILE | WRITE_FILE | IOCTL_DEV));

@@ -9,7 +9,9 @@ ConditionVirtualization=vm
 What=skein-home
 Where=/mnt/host/.skein
 Type=virtiofs
-Options=defaults
+# nosuid and nodev: the VMM reports every file on the share as owned by agent (uid 1000), so a
+# set-user-ID file there must not run as anyone.
+Options=nosuid,nodev
 
 [Install]
 WantedBy=local-fs.target

@@ -29,6 +29,7 @@
 
 # ---- somebody else's names ----------------------------------------------------------------
 CAP_LINUX_IMMUTABLE = "a Linux kernel capability, cited by architecture.md where it explains what the warden must not hold. Never ours."
+CONFIG_VIRTIO_MMIO_CMDLINE_DEVICES = "a Linux kernel config option, off in Debian's kernel. docs/decisions/the-vmm-is-booted-by-skein-krun.md names it to say why skein-krun turns ACPI on for x86_64 guests (SKEIN-1999). Never ours."
 CAP_SYS_ADMIN = "a Linux kernel capability. `src/fleet/stop.rs:287` and `src/place/record.rs:12` name it to explain why a box can mount over its own view of /proc — the same class as CAP_LINUX_IMMUTABLE."
 WAYLAND_DISPLAY = "the sandbox's Wayland socket variable, set by its own environment. `place::INHERITED_ENV` in src/place/crossing.rs names it to say a box deliberately does NOT inherit it: its socket is under the launcher's `/run` cover. Moved there from the launcher's own list by SKEIN-1518; never ours."
 pidfd_open = "a Linux system call (pidfd_open(2)), reached through `libc::SYS_pidfd_open`. `src/bin/skein-server/upload.rs` names it in the SAFETY notes of `exited_unreaped` (SKEIN-1829). Never ours."

@@ -26,7 +26,7 @@ GitHub's native runners, twice each, and fails if the two builds differ.
 
 | File | What it is |
 |---|---|
-| `skein-fleet.raw` | GPT disk image with one partition: the root file system, ext4, labelled `skein-root`. |
+| `skein-fleet.raw` | GPT disk image with one partition: the root file system, ext4, labelled `skein-image`. |
 | `skein-fleet.vmlinuz` | Debian's `linux-image-cloud-<arch>` kernel, as Debian ships it. |
 | `skein-fleet.initrd` | mkosi's default initrd (systemd-based, from the same snapshot) with the kernel's modules appended. |
 | `skein-fleet.cmdline` | The kernel command line that boots this disk. |
@@ -79,7 +79,7 @@ incus launch skein-fleet <name> -c security.nesting=true
   and bootstrap.sh builds under `/boxes/.skein`); `/usr/local/bin/skein` is already the link to
   `/boxes/.skein/skein` that bootstrap.sh would otherwise make with `sudo ln`; and the host's skein state is mounted at a path ending in
   `/.skein`, which is how bootstrap.sh finds the fleet volume. In the VM that is
-  `/mnt/host/.skein`, the virtio-fs tag `skein-home` (`mnt-host-\x2eskein.mount`, which runs
+  `/mnt/host/.skein`, the virtio-fs tag `skein-home` (`mnt-host-.skein.mount`, which runs
   only under a hypervisor); in a container, Incus attaches the directory there instead.
 - **apt sources:** Debian's live mirror for trixie, trixie-updates and trixie-security
   (`mkosi.extra/etc/apt/sources.list.d/trixie.sources`), not the build's snapshot.
@@ -230,7 +230,10 @@ it four times under `systemd-nspawn`: a package installed in boot 1 is there in 
 a changed image, has the new image's files and not the package, and the re-apply installs it again;
 boot 4 still has it, and removing it takes it off the list. The image's own tree is unchanged at the
 end. What it does not run is the initrd itself; it checks the initrd carries the unit, its link and
-the script.
+the script. The initrd's half is booted by `krunboot.yml` under KVM, through `skein-krun`: the first
+boot makes the `skein-root` volume's file system and installs a package, and the second boot, on
+the same volumes, finds the package and a file written to `/etc` (`krunboot/ci/boot.py`). An image
+update, boot 3 above, is not booted there.
 
 ```sh
 image/persist-check.sh image/mkosi.output    # needs sudo, systemd-nspawn, zstd, cpio and network
@@ -238,8 +241,12 @@ image/persist-check.sh image/mkosi.output    # needs sudo, systemd-nspawn, zstd,
 
 The volumes:
 
-The launcher makes each as an ext4 file system with its label and attaches it as a disk; the
-initrd mounts `skein-root`, and `mkosi.extra/etc/fstab` the other four:
+Each is a disk of its own, mounted by label. The launcher (`krunboot/`) attaches each as a blank
+sparse file the first time, with the label as its virtio-blk serial, and the guest makes the ext4
+file system on any volume that has none: the initrd for `skein-root` (`root-overlay`), which it
+then mounts, and `skein-volumes.service` for the other four, before `mkosi.extra/etc/fstab` mounts
+them. The host may have no `mkfs.ext4` (a Mac has none) and the guest always does. Each formats only
+a volume on which blkid finds nothing and whose first MiB is all zeros.
 
 | Label | Mounted at | Why it persists |
 |---|---|---|
@@ -251,7 +258,8 @@ initrd mounts `skein-root`, and `mkosi.extra/etc/fstab` the other four:
 
 Every volume is made by `/usr/lib/skein/skein-mkfs <label> <device>`
 (`mkosi.extra/usr/lib/skein/skein-mkfs`), the one place each volume's mkfs options are written;
-whatever creates a volume runs it rather than a mkfs of its own. `skein-boxes` and `skein-local`
+whatever creates a volume runs it rather than a mkfs of its own: `skein-volumes` in the guest, and
+`root-overlay` in the initrd, which runs the root image's copy from `/sysroot`. `skein-boxes` and `skein-local`
 belong to `agent` (`-E root_owner=1000:1000`). `skein-boxes` has ext4 project quotas
 (`-m 0 -O quota,project -E quotatype=prjquota`) and is mounted with `prjquota`: skein puts each box
 in a project of its own and reads the box's use from it (`src/fleet/quota.rs`,
@@ -315,8 +323,6 @@ incus exec <instance> -- sh -s < image/probe.sh
 - The rest of the image pipeline the design (SKEIN-1993) asks for: syft, grype and cosign over
   the outputs, and a rebuild on every Debian security advisory.
 - dm-verity over the root (see above for what it takes).
-- The boot test itself, which needs a machine with KVM or Apple's hypervisor (SKEIN-1999). The
-  disk has been booted under `systemd-nspawn --volatile=overlay`, which reached multi-user with
-  the overlay root and left the image unchanged; nspawn cannot run dockerd, so Docker was checked
-  in Incus instead. That boot was before `skein-root.service`: the initrd's part of keeping the
-  root (mounting the volume, the overlay over `/sysroot`, the switch to it) has not been booted.
+- A boot under Apple's hypervisor. `krunboot.yml` boots the image under KVM on GitHub's x86_64
+  runner (SKEIN-1999); the arm64 image has not been booted, since GitHub's arm64 runners have no
+  KVM and macOS is compiled there but not run.

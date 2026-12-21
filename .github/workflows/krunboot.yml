@@ -1,0 +1,200 @@
+name: krunboot
+
+# **skein boots its fleet VM through libkrun (SKEIN-1999).** `krunboot/` is `skein-krun`, the
+# launcher: it boots the fleet image (`image/`) with libkrun 2.0's own crate, inside the VMM jail
+# (`vmmjail/`), with passt for the network, virtio-fs for the one share and four data volumes.
+# docs/decisions/the-vmm-is-booted-by-skein-krun.md says why it is built this way.
+#
+# Three jobs:
+#   check   ubuntu-24.04: fmt, clippy and the unit tests of krunboot, on its own lockfile.
+#   macos   macos-15: the macOS path (Hypervisor.framework, gvproxy, the Seatbelt jail) builds,
+#           passes clippy and its unit tests, and signs ad hoc with only the hypervisor
+#           entitlement, as the install script will. It is NOT run: hosted macOS runners have no
+#           nested virtualisation, so the boot is the Mac trial's (own-the-vm.md §10).
+#   boot    ubuntu-24.04, x86_64 with /dev/kvm: builds the image, the jail and skein-krun, then
+#           1. derives the jail's seccomp list again from a quick boot under `--seccomp log` and
+#              strace, and fails if libkrun called anything the list lacks;
+#           2. boots the image under the enforced list and runs krunboot/ci/boot.py: probe.sh, git
+#              under load on the share from host and guest, the escape suite with the network on,
+#              the forwarded port, and the measurements (boot to ready, memory, file speed).
+#
+# Not a gate of `tools/gates.sh`, for vmmjail.yml's reason: it needs root (the AppArmor profile,
+# the image build) and a hypervisor. Never on `try/**` pushes, and never for a pull request from a
+# fork (the image build runs as root, and the boot runs a fork's VMM). `workflow_dispatch` runs it
+# on any branch, which is how a sabotage is proved on a try branch.
+on:
+  push:
+    branches: ["**", "!try/**"]
+    paths: ["krunboot/**", "vmmjail/**", "image/**", ".github/workflows/krunboot.yml"]
+  pull_request:
+    paths: ["krunboot/**", "vmmjail/**", "image/**", ".github/workflows/krunboot.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: krunboot-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # libkrun 2.0 uses `atomic_try_update`, which 1.92 refused as unstable. Pinned, so a new stable
+  # cannot change what is proved.
+  RUST_TOOLCHAIN: "1.98.0"
+
+jobs:
+  check:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: krunboot
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rustfmt, clippy
+      - run: cargo fmt --check
+      # With --target, as every Linux build of it: .cargo/config.toml's flags are per target, and
+      # without one they would reach the proc-macros too.
+      - run: cargo clippy --locked --all-targets --target x86_64-unknown-linux-gnu -- -D warnings
+      - run: cargo test --locked --target x86_64-unknown-linux-gnu
+
+  macos:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: clippy
+      - working-directory: krunboot
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - working-directory: krunboot
+        run: cargo test --locked
+      - working-directory: krunboot
+        run: cargo build --locked --release
+      # Ad hoc, with the one entitlement, as the install script signs it (own-the-vm.md §12).
+      - run: |
+          codesign -s - -f --entitlements krunboot/macos/entitlements.plist krunboot/target/release/skein-krun
+          codesign -d --entitlements - --xml krunboot/target/release/skein-krun > "$RUNNER_TEMP/ent"
+          cat "$RUNNER_TEMP/ent"; echo
+          grep -q '<key>com.apple.security.hypervisor</key>' "$RUNNER_TEMP/ent"
+          test "$(grep -o '<key>' "$RUNNER_TEMP/ent" | wc -l)" -eq 1
+      # The jail's macOS half takes --disk now; its stand-in test still passes.
+      - run: cargo test --locked --no-fail-fast -p skein-vmmjail -- --include-ignored
+
+  boot:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      SKEIN_VMMJAIL_BIN: /usr/local/libexec/skein-vmmjail
+      # Static, as in vmmjail.yml: the VMM and the jail bring their C library with them, so the
+      # jail's image needs no library directory.
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          targets: x86_64-unknown-linux-musl
+      # The update may fail on a third-party list the runner image carries (packages.microsoft.com
+      # answered 403 once); the install says whether what is needed was found.
+      - run: |
+          sudo apt-get update -qq || true
+          sudo apt-get install -y -qq debian-archive-keyring passt strace >/dev/null
+      - name: build the image
+        # build.sh runs mkosi under sudo, so its outputs are root's; skein-krun runs as the person.
+        run: |
+          image/build.sh "$RUNNER_TEMP/image"
+          sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/image"
+          ls -l "$RUNNER_TEMP/image"
+      - name: build the jail, the escape suite and skein-krun
+        run: |
+          cargo build --locked --release -p skein-vmmjail --bin skein-vmmjail
+          cargo build --locked --release -p skein-vmmjail --bin vmmjail-escape --target x86_64-unknown-linux-musl
+          # --target, so krunboot/.cargo/config.toml's flags reach skein-krun and not the
+          # proc-macros it builds with; without the job's RUSTFLAGS, which would replace them.
+          (cd krunboot && env -u RUSTFLAGS cargo build --locked --release --target x86_64-unknown-linux-gnu)
+          file krunboot/target/x86_64-unknown-linux-gnu/release/skein-krun
+      - name: install the jail and its AppArmor profile
+        run: |
+          sudo install -D -m 0755 target/release/skein-vmmjail "$SKEIN_VMMJAIL_BIN"
+          sudo install -m 0644 vmmjail/apparmor/skein-vmmjail /etc/apparmor.d/skein-vmmjail
+          sudo apparmor_parser -r /etc/apparmor.d/skein-vmmjail
+          test "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns)" = 1
+      - name: a user manager, for the jail's delegated cgroup
+        run: |
+          sudo loginctl enable-linger "$(id -un)"
+          uid=$(id -u)
+          for _ in $(seq 50); do test -S "/run/user/$uid/bus" && break; sleep 0.2; done
+          echo "XDG_RUNTIME_DIR=/run/user/$uid" >> "$GITHUB_ENV"
+          echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus" >> "$GITHUB_ENV"
+      - name: /dev/kvm for the runner user
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+      # passt on its own first, so a passt that cannot start here says why before the boot does. Its
+      # socket under the home: Ubuntu's AppArmor profile for passt refuses /run/user/<uid>.
+      # passt on its own first, so a passt that cannot serve a guest here says why before the
+      # boot does: it is started as `up` starts it, and passt-probe.py speaks to it as the VMM would.
+      # Its socket under the home: Ubuntu's AppArmor profile for passt refuses /run/user/<uid>.
+      # passt as skein-krun runs it on Ubuntu: a copy at a root-owned path under
+      # krunboot/apparmor/skein-passt, which says why. Then spoken to as the VMM would, before the
+      # boot, so a passt that cannot serve a guest says so here.
+      - name: passt answers a guest
+        run: |
+          dpkg -s passt | grep -E '^Version'
+          sudo install -D -m 0755 "$(readlink -f /usr/bin/passt.avx2)" /usr/local/libexec/skein-passt
+          sudo install -m 0644 krunboot/apparmor/skein-passt /etc/apparmor.d/skein-passt
+          sudo apparmor_parser -r /etc/apparmor.d/skein-passt
+          sock=$RUNNER_TEMP/probe.sock
+          /usr/local/libexec/skein-passt --foreground --one-off --no-map-gw --udp-ports none \
+            --tcp-ports 127.0.0.1/7979 --socket "$sock" > "$RUNNER_TEMP/passt-probe.log" 2>&1 &
+          for _ in $(seq 50); do test -S "$sock" && break; sleep 0.1; done
+          python3 krunboot/ci/passt-probe.py "$sock" || { cat "$RUNNER_TEMP/passt-probe.log"; exit 1; }
+          kill %1 2>/dev/null || true
+      # The seccomp list, derived again from what skein-krun's libkrun calls with a network,
+      # disks and vsock: a quick run of the same test under `--seccomp log`, traced. Before the
+      # real run, so a short list says what it is short of.
+      - name: derive the seccomp list
+        run: |
+          python3 krunboot/ci/boot.py --quick --seccomp log --trace "$RUNNER_TEMP/trace" \
+            --krun "$PWD/krunboot/target/x86_64-unknown-linux-gnu/release/skein-krun" --release "$RUNNER_TEMP/image" \
+            --escape "$PWD/target/x86_64-unknown-linux-musl/release/vmmjail-escape" \
+            --passt /usr/local/libexec/skein-passt --work "$RUNNER_TEMP/derive" || echo "(the quick run failed; the list is judged anyway)"
+          for b in 1 2; do echo "boot $b opened:"; grep -ahE 'open(at)?\(.*"/disks/' "$RUNNER_TEMP/trace.$b" | cut -c1-160 | sort -u | head -n 12; done
+          python3 vmmjail/ci/derive-seccomp.py "$RUNNER_TEMP/trace.1" "$RUNNER_TEMP/trace.2" "$SKEIN_VMMJAIL_BIN"
+      - name: boot, and test inside the guest
+        if: ${{ !cancelled() }}
+        run: |
+          python3 krunboot/ci/boot.py \
+            --krun "$PWD/krunboot/target/x86_64-unknown-linux-gnu/release/skein-krun" --release "$RUNNER_TEMP/image" \
+            --escape "$PWD/target/x86_64-unknown-linux-musl/release/vmmjail-escape" \
+            --passt /usr/local/libexec/skein-passt --work "$RUNNER_TEMP/boot"
+      - if: failure()
+        run: |
+          sudo journalctl -b -k --no-pager | grep DENIED | tail -n 60 || true
+          sudo journalctl -b --no-pager -t passt -t passt.avx2 | tail -n 60 || true
+      - if: ${{ !cancelled() }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/logs"
+          for d in derive boot; do
+            for f in console.log console-2.log results.md measurements.json; do
+              cp "$RUNNER_TEMP/$d/$f" "$RUNNER_TEMP/logs/$d-$f" 2>/dev/null || true
+            done
+            cp -r "$RUNNER_TEMP/$d/share/.skein/ci/out" "$RUNNER_TEMP/logs/$d-out" 2>/dev/null || true
+          done
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: krunboot-logs
+          path: ${{ runner.temp }}/logs
+          if-no-files-found: ignore

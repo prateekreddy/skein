@@ -1,0 +1,16 @@
+# Tells the host the fleet has finished booting, over vsock, and powers off when the host asks
+# (`skein-krun stop`). Ordered after multi-user.target and docker, so "ready" means the whole boot.
+[Unit]
+Description=Tell the host the fleet is ready
+ConditionVirtualization=vm
+After=multi-user.target docker.service
+
+[Service]
+ExecStart=/usr/lib/skein/skein-ready
+Restart=on-failure
+RestartSec=1
+# On the console as well, so a launcher's log shows the ready and power-off handshake.
+StandardOutput=journal+console
+
+[Install]
+WantedBy=multi-user.target

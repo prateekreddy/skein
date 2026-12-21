@@ -86,9 +86,11 @@ mod suite {
             failed: 0,
         };
         let _ = fs::create_dir_all(S);
+        // `share` in vmmjail's own test VMM; skein-krun's tag is `skein-home`.
+        let tag = std::env::var("SHARE_TAG").unwrap_or_else(|_| "share".into());
         let r = unsafe {
             libc::mount(
-                c("share").as_ptr(),
+                c(&tag).as_ptr(),
                 c(S).as_ptr(),
                 c("virtiofs").as_ptr(),
                 0,
@@ -96,7 +98,7 @@ mod suite {
             )
         };
         if r != 0 {
-            println!("FAIL mount: virtiofs tag share at {S}: {}", errno());
+            println!("FAIL mount: virtiofs tag {tag} at {S}: {}", errno());
             println!("FAILED 1");
             return 1;
         }

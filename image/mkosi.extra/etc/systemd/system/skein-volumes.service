@@ -1,0 +1,17 @@
+# Formats the data volumes the launcher attached blank, before /etc/fstab mounts them. Only in a
+# VM: in a container the volumes are Incus's, already made.
+[Unit]
+Description=Make file systems on the fleet's blank data volumes
+DefaultDependencies=no
+ConditionVirtualization=vm
+After=systemd-udev-trigger.service
+Before=local-fs-pre.target
+Wants=local-fs-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/skein/skein-volumes
+
+[Install]
+WantedBy=local-fs.target

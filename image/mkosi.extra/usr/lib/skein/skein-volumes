@@ -1,0 +1,21 @@
+#!/bin/sh
+# Make a file system on each data volume that has none yet: the launcher attaches each volume as a
+# blank sparse disk (krunboot/src/volumes.rs) and leaves formatting to the guest, which always has
+# mkfs.ext4. The labels are the ones /etc/fstab mounts; skein-mkfs holds each one's options.
+#
+# A volume is formatted only when blkid finds nothing on it (exit 2, not an error) AND its first
+# MiB is all zeros, as a fresh sparse file is. Either alone would be one misread away from
+# formatting a volume that holds the fleet's work.
+set -eu
+udevadm settle --timeout=10 || true
+for label in skein-boxes skein-docker skein-apt skein-local; do
+    dev=/dev/disk/by-id/virtio-$label
+    [ -b "$dev" ] || continue
+    rc=0
+    blkid -p "$dev" >/dev/null 2>&1 || rc=$?
+    [ "$rc" = 2 ] || continue
+    cmp -s -n 1048576 "$dev" /dev/zero || continue
+    echo "skein-volumes: $label is blank; making ext4 on it"
+    /usr/lib/skein/skein-mkfs "$label" "$dev"
+done
+udevadm settle --timeout=10 || true
