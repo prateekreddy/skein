@@ -77,7 +77,8 @@ function makeFixture() {
   // Placed, so `absent_box_reason` lets the attach through (an unplaced box is refused `wait-box`,
   // which is recovery.mjs's subject). Unstamped, so `ensure_box_session` leaves a LIVE session alone
   // ("unprovable") — and ENDS is given one below, because without it `ensure_box_session` fails
-  // ("no checkout") and an attach that then exits non-zero is a session that could not be restored,
+  // (a box with no checkout is started, and this fixture registers no repo, so the start is refused as
+  // uncovered) and an attach that then exits non-zero is a session that could not be restored,
   // closed as `not-restored` and retried (SKEIN-1821), not the finished command this suite is about.
   for (const name of [ENDS, LIVES]) {
     fs.writeFileSync(path.join(home, "places", `${name}.json`), JSON.stringify({ sandbox: FLEET, ns_pid: 0, home: "", tree: "" }));

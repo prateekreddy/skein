@@ -1673,9 +1673,10 @@ fn absent_start_line(name: &str) -> String {
 /// about a namespace, for a box that simply needs starting again.
 ///
 /// A no-op for a box with a live session, and for a box that isn't placed (its sandbox is its box,
-/// and sbx starts that itself). Never clones: a missing tree is a different problem and saying so is
-/// more useful than silently rebuilding one. It does provision: the launch is a new start, and
-/// [`provision_box`] says why a start without its kit is a box without its settings.
+/// and sbx starts that itself). A placed box with neither a session nor a checkout is started, which
+/// clones the checkout again, and says so first ([`start_without_checkout`]). It does provision: the
+/// launch is a new start, and [`provision_box`] says why a start without its kit is a box without
+/// its settings.
 ///
 /// Everything it says to a person on the way — the start's notice (`BoxSpec::notice`), and its own
 /// sentences about the relaunch — goes to this process's stderr, which is right for `skein
@@ -1733,7 +1734,7 @@ pub fn ensure_box_session_telling(name: &Name, tell: &mut dyn FnMut(&str)) -> Re
             Reach::Current => return Ok(()),
             // Cannot prove whose the session is, and a working box placed before stamps existed
             // reads exactly like this — so never end it on a guess. The crossing's own refusal
-            // names the fix (`skein restart`) without killing anything.
+            // names the fix ([`crate::place::stop_and_reopen`]) without killing anything.
             Reach::Unprovable => return Ok(()),
             Reach::Orphan(why) => {
                 // tmux answers for it, but no crossing can enter it, so it is not the box — it is
@@ -1760,10 +1761,7 @@ pub fn ensure_box_session_telling(name: &Name, tell: &mut dyn FnMut(&str)) -> Re
         return Ok(()); // raced with someone else's restart between the checks above
     }
     if !has_tree {
-        return Err(format!(
-            "box {name} has no checkout in {} — a start of it builds one",
-            record.sandbox
-        ));
+        return start_without_checkout(name, &record, tell);
     }
     // The launcher first, and this is not belt-and-braces. A sandbox keeps whichever copy of
     // `box-session.sh` was installed when it was last provisioned, so a fleet that predates the
@@ -1870,6 +1868,51 @@ pub fn ensure_box_session_telling(name: &Name, tell: &mut dyn FnMut(&str)) -> Re
             "{name} belongs to no registered repository, so its kit was not run for this start; \
              it keeps the settings and hooks its last provisioning gave it"
         )),
+    }
+    Ok(())
+}
+
+/// **A placed box with no checkout and no session is a stopped box, and opening it starts it**
+/// (SKEIN-2006). There is nothing of it to relaunch, since the launcher starts a session in a
+/// checkout, so this is a whole start, which clones the checkout again on the branch the box was
+/// last recorded on, as `skein start` would. It said "a start of it builds one" and refused, and
+/// then the attach tried anyway: three sentences that disagreed, and a pane that retried a refusal.
+///
+/// **It is safe for a record written before skein checked anchors**, which is the record a fleet
+/// moved to a new sandbox keeps: no `generation`, no `ns_start`, and no `/boxes/<name>` at all.
+/// What the crossing's guard refuses such a record for is entering its `ns_pid`, which may now be
+/// any process, another box's included. Nothing here enters it: whether
+/// the box has a checkout and a session is asked of the sandbox, and [`start_box`] records the new,
+/// stamped anchor before anything crosses into the box. A record whose session still answers never
+/// reaches here; [`ensure_box_session_telling`] leaves that one for the guard to refuse.
+fn start_without_checkout(
+    name: &Name,
+    record: &PlaceRecord,
+    tell: &mut dyn FnMut(&str),
+) -> Result<(), String> {
+    refuse_if_uncovered(name)?;
+    let repo = repo_for_box(name).ok_or_else(|| {
+        format!(
+            "box {name} has no checkout in {} and belongs to no registered repository, so there \
+             is nothing to start it from. Add a repo registers its repository; opening this tab \
+             afterwards starts it",
+            record.sandbox
+        )
+    })?;
+    // `repos::branch_of` is `sandbox::start_target`'s answer for a box of a repo: the branch its
+    // registry last saw, else its launch spec's, else the repo's base, which is the empty string.
+    let branch = crate::repos::branch_of(name).unwrap_or_default();
+    let on = match branch.is_empty() {
+        true => "its base branch".to_string(),
+        false => format!("branch {branch}"),
+    };
+    tell(&format!(
+        "{name} has no checkout in {}, so it is being started from {} on {on}, which clones it \
+         again. That can take minutes; its row shows each step",
+        record.sandbox, repo.id
+    ));
+    for warning in start_box(name, &repo, &branch, "exec bash -l", record.purpose)? {
+        tell(&warning);
     }
     Ok(())
 }
@@ -3689,5 +3732,108 @@ mod tests {
         );
         assert!(!said.contains("sbx create"), "{said}");
         drop(pins);
+    }
+
+    /// **Opening a box placed before skein checked anchors, with no checkout and nothing running,
+    /// starts it** (SKEIN-2006): the record a fleet moved to a new sandbox keeps, no `generation`,
+    /// no `ns_start` and no directory under the fleet root, for a box of a registered repo.
+    ///
+    /// The start is made to stop at its first step that crosses with something to refuse, the
+    /// store the sandbox cannot see, so what is asserted is that it was a start: its refusal comes
+    /// back, its step is kept for the board, and the person was told before it began. Every
+    /// crossing is recorded, and none of them is into the box, whose recorded pid names nothing.
+    ///
+    /// **What would make this fail:** the box refused as "a start of it builds one" again (no start
+    /// failure, no step kept, no notice), or anything crossing into the box through the address the
+    /// guard refuses.
+    #[test]
+    fn opening_a_preanchor_box_with_no_checkout_starts_it() {
+        let _g = env_lock();
+        let _warden = no_warden();
+        let dir = tempdir();
+        let fleet = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &dir)
+            .set("SKEIN_FLEET_ROOT", &fleet)
+            .set("SKEIN_TEST_DOCKER", "/dev/null/docker")
+            .set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
+        crate::config::save_config(&crate::config::Config {
+            fleet_sandbox: "skein-fleet".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        *crate::repos::REPOS_CACHE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
+        crate::repos::save_repos(&[Repo {
+            id: "moved".into(),
+            source: dir.join("no-such-remote").to_string_lossy().into(),
+            store: dir.join("store/.claude").to_string_lossy().into(),
+            ..Default::default()
+        }])
+        .unwrap();
+        a_rolled_out_claude();
+        let name = crate::util::Name::new("moved-box").unwrap();
+        std::fs::create_dir_all(crate::state::places::dir(&dir)).unwrap();
+        std::fs::write(
+            crate::state::places::record(&dir, &name),
+            format!(
+                r#"{{"sandbox":"skein-fleet","ns_pid":2984806,"home":"/home/agent","tree":"{t}/tree","sock":"{t}/session.sock"}}"#,
+                t = fleet.join(name.as_str()).display()
+            ),
+        )
+        .unwrap();
+        assert!(
+            !fleet.join(name.as_str()).exists(),
+            "the box has a directory, so this is not the record a moved fleet keeps"
+        );
+
+        let crossed = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let seen = crossed.clone();
+        let _crossing = crate::place::seam::install(Box::new(move |argv: &[String]| {
+            let all = argv.join(" ");
+            seen.lock().unwrap().push(all.clone());
+            let answer = if all.contains("tree=0; sess=0") {
+                "echo 00" // no checkout and no session
+            } else if all.contains("test -d ") {
+                "echo no" // the store the start checks for, which stops it there
+            } else {
+                "echo ok"
+            };
+            Some(vec![
+                "sh".into(),
+                "-c".into(),
+                format!("cat >/dev/null; {answer}"),
+            ])
+        }));
+        let mut told = Vec::new();
+        let why = ensure_box_session_telling(&name, &mut |s| told.push(s.to_string()))
+            .expect_err("the start was stopped at the store, so it cannot have worked");
+
+        assert!(
+            why.contains("cannot see") && !why.contains("a start of it builds one"),
+            "opening the box did not start it: {why}"
+        );
+        assert_eq!(
+            last_failed_step(&name),
+            Some(StartStep::Fleet),
+            "the start's step was not kept for the board: {why}"
+        );
+        assert!(
+            told.first()
+                .is_some_and(|t| t.contains("is being started from moved")),
+            "the person was not told the box is being started before it began: {told:?}"
+        );
+        let crossed = crossed.lock().unwrap();
+        assert!(
+            !crossed.is_empty()
+                && crossed.iter().all(|c| !c.contains("2984806")
+                    && !c.contains("placed before skein checked anchors")),
+            "something crossed into the box through the address skein cannot prove: {crossed:?}"
+        );
+        drop(env);
+        *crate::repos::REPOS_CACHE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
     }
 }

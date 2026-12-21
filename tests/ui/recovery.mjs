@@ -92,15 +92,25 @@ const PTY_MAX = 24;
 const HOLD_CMD = "exec sleep 300";
 const ATTACHED = "attached by the recovery fixture";
 
-// SKEIN-1821's boxes. Each is placed with no checkout, so `ensure_box_session` fails for it ("has no
-// checkout") as it does for every placed box in this fixture; what differs is how the attach that
-// follows ends. UNRESTORED's fails, printing its failure the way `tmux attach` does, until FIXED
-// (a file the suite writes, standing for the person fixing the cause) exists; it then attaches.
+// SKEIN-1821's boxes. Each is placed with no checkout, so `ensure_box_session` starts it, and the
+// start is refused, as uncovered, because this fixture registers no repo; it does so for every placed
+// box in this fixture. What differs is how the attach that follows ends: it is `$SKEIN_ATTACH_CMD`'s,
+// so it is tried although the record is unstamped (SKEIN-2006). UNRESTORED's fails, printing its
+// failure the way `tmux attach` does, until FIXED (a file the suite writes, standing for the person
+// fixing the cause) exists; it then attaches.
 // FINISHED's exits 0: an attach that had a session to enter after all, ending the ordinary way.
 const UNRESTORED = "recovery-unrestored";
 const SPENT = "recovery-unrestored-spent";
 const FINISHED = "recovery-finished";
 const NO_SESSION = "no sessions (from the recovery fixture)";
+
+// SKEIN-2006's box: placed before skein checked anchors, in a fleet it has since been moved out of,
+// so it has no checkout, no session and no directory under the fleet root, and its record has no
+// `generation` and no `ns_start`. Unlike every other box here its name matches a registered repo,
+// MOVED_REPO, whose remote does not exist, so the start opening it makes runs until its clone, and
+// fails there.
+const MOVED = "moved-box";
+const MOVED_REPO = "moved";
 
 const { check, results, report } = ledger();
 
@@ -146,8 +156,9 @@ function makeFixture(root) {
  *
  * A placement record is the whole of what skein knows about a box in the fleet, so this is exactly
  * what `skein start` leaves behind and exactly what the refusal says is missing. `generation` and
- * `ns_start` are left unset on purpose: unstamped is "unprovable", which `ensure_box_session` answers
- * by leaving the session alone rather than by trying to rebuild a box this fixture does not have. */
+ * `ns_start` are left unset on purpose: unstamped is "unprovable", and with no session and no
+ * checkout `ensure_box_session` starts the box, which is refused at once because this fixture
+ * registers no repo, rather than rebuilding a box this fixture does not have. */
 function placeBox(home, name) {
   const dir = path.join(home, "places");
   fs.mkdirSync(dir, { recursive: true });
@@ -159,6 +170,11 @@ function placeBox(home, name) {
 
 const fx = makeFixture(freshFixture(fixtureRoot(), "skein-recovery-ui"));
 placeBox(fx.home, CAPPED);   // the cap is what refuses this one, not its absence
+fs.writeFileSync(path.join(fx.home, "repos.json"), JSON.stringify([{
+  id: MOVED_REPO, source: path.join(fx.root, "no-such-remote"), work: path.join(fx.root, "work", MOVED_REPO),
+  store: path.join(fx.root, "no-such-store", MOVED_REPO), agent: "claude", check: "", plane_project: "",
+  sync_connection: "", review_queue: false,
+}]));
 
 const door = await openDoor();
 const port = door.port;
@@ -174,10 +190,11 @@ const { log } = await startServer({
     SKEIN_ATTACH_CMD: `case {name} in `
       + `${UNRESTORED}|${SPENT}) [ -e "${path.join(fx.root, "fixed")}"-{name} ] || { printf '${NO_SESSION}\\r\\n'; exit 1; } ;; `
       + `${FINISHED}) printf 'finished\\r\\n'; exit 0 ;; `
+      + `${MOVED}) printf '${NO_SESSION}\\r\\n'; exit 1 ;; `
       + `esac; printf '${ATTACHED}\\r\\n'; exec sleep 300`,
   },
 });
-for (const b of [UNRESTORED, SPENT, FINISHED]) placeBox(fx.home, b);
+for (const b of [UNRESTORED, SPENT, FINISHED, MOVED]) placeBox(fx.home, b);
 /** The person fixing what stopped `box`'s session: from here its attach succeeds. */
 const fixCause = box => fs.writeFileSync(`${path.join(fx.root, "fixed")}-${box}`, "");
 
@@ -696,6 +713,51 @@ try {
     if (noise.length) throw new Error(noise.slice(0, 5).join(" | "));
   });
   await page3.close();
+
+  // ---------- 5. a box placed before anchors, moved out of its fleet: its Agent tab starts it ----------
+  //
+  // SKEIN-2006. The refusal such a box's address meets names a step, and the step has to be a control
+  // the page offers. Stop is not one here: the box is not running, so Settings disables it, which is
+  // what a person found on two boxes. The Agent tab is, and opening it starts the box.
+  //
+  // How each is made to fail: `ensure_box_session` refusing a box with no checkout ("a start of it
+  // builds one") fails "starts it"; a start that is never made leaves no failed start on its row.
+  console.log("\na box placed before skein checked anchors, with no checkout");
+  const page4 = await browser.newPage({ viewport: { width: 1200, height: 800 } });
+  page4.setDefaultTimeout(8000);
+  page4.on("pageerror", e => noise.push(`[pageerror] ${e.message}`));
+  const movedSaid = [];
+  page4.on("websocket", w => {
+    if (!w.url().includes(`/${MOVED}/terminal`)) return;
+    w.on("framereceived", f => { movedSaid.push(typeof f.payload === "string" ? f.payload : f.payload.toString()); });
+  });
+  await page4.goto(`http://127.0.0.1:${port}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
+  await page4.waitForFunction(() => typeof openBox === "function" && typeof terms !== "undefined");
+  // Its page first, on a tab that opens no terminal, so the box is not started before the check.
+  await page4.evaluate(b => { boxPanes[b] = "files"; openBox(b); }, MOVED);
+  await check("the box reads as not running, so Stop is not the step: Settings disables it", async () => {
+    await page4.locator("#boxsetbtn").click();
+    await page4.locator("#bsstop").waitFor();
+    if (!(await page4.locator("#bsstop").isDisabled())) throw new Error("Stop is enabled on a box that is not running");
+  });
+  await check("its Agent tab is enabled, and opening it starts the box", async () => {
+    const agent = page4.locator(`#boxtabs .btab[data-pane="agent"]`);
+    if (await agent.isDisabled()) throw new Error("the Agent tab is disabled");
+    await agent.click();
+    const started = `${MOVED} has no checkout in ${FLEET}, so it is being started from ${MOVED_REPO}`;
+    for (const end = Date.now() + 60000; Date.now() < end && !movedSaid.join("").includes("could not start"); ) await nap3(200);
+    const said = movedSaid.join("");
+    if (!said.includes(started)) throw new Error(`the terminal did not say the box is being started: ${JSON.stringify(said.slice(0, 600))}`);
+    if (!said.includes(`${MOVED_REPO}' does not exist`) && !said.includes("no-such-remote")) throw new Error(`the start's own failure did not come back: ${JSON.stringify(said.slice(0, 900))}`);
+    if (said.includes("a start of it builds one")) throw new Error(`the box was refused rather than started: ${JSON.stringify(said.slice(0, 600))}`);
+  });
+  await check("and the start it made is on the box's row, as a start that failed and the step it stopped at", async () => {
+    const rows = await page4.evaluate(async () => (await fetch("/api/boxes")).json());
+    const row = rows.find(b => b.name === MOVED);
+    if (!row) throw new Error("the box has no row");
+    if (!(row.state === "failed" && row.start && row.start.step)) throw new Error(`the row's start is ${JSON.stringify(row.start)} (state ${row.state})`);
+  });
+  await page4.close();
 
 } catch (e) {
   // A suite that could not run is a failure, not a silence.
