@@ -209,6 +209,25 @@ pub const INHERITED_ENV: &[&str] = &[
 /// box's session (`place::session_decides`), which does not hold them.
 pub const BOX_START_REMOVES: &[&str] = &["SKEIN_BOX_WALLS"];
 
+/// **What a box that goes through the GitHub broker does not inherit** (SKEIN-2002,
+/// docs/decisions/github-through-one-interface.md): every other way to GitHub the sandbox hands in.
+///
+/// `GH_TOKEN` is the sandbox's `github` secret. Every box's launcher unsets it, but a process's
+/// starting environment is what `/proc/<pid>/environ` shows for as long as it runs, whatever it
+/// unsets later, and the launcher runs as the box's own uid in the box's own domain. So for a
+/// brokered box it is removed in front of the launcher, with the rest of what the spec does not
+/// hand over, and no process in the box ever started with it.
+///
+/// `SSH_AUTH_SOCK_GATEWAY` is the address of the sandbox's TCP gateway to the host's ssh-agent.
+/// skein reaches git hosts over HTTPS only (docs/decisions/https-only.md), and every box's git
+/// config rewrites a GitHub ssh address onto HTTPS, so a brokered box is not told where the gateway
+/// is. That removes the pointer and not the route: the gateway still answers on the sandbox's
+/// network, which is the substrate's and leaves with it. `SSH_AUTH_SOCK` stays, because the launcher
+/// needs the path to bind a file over the forwarded socket.
+///
+/// A crossing into such a box drops them the same way ([`keep_only_listed`]).
+pub const BROKERED_REMOVES: &[&str] = &["GH_TOKEN", "SSH_AUTH_SOCK_GATEWAY"];
+
 /// **What a visiting box does not inherit** of [`INHERITED_ENV`] (SKEIN-1742,
 /// docs/designs/jobs-on-another-machine.md).
 ///
@@ -287,13 +306,24 @@ const CROSSING_ALSO: &[&str] = &["TERM", "COLORTERM"];
 /// In front of the hop and not in [`Place::wrap`](super::Place::wrap) behind it, because behind it
 /// a login shell has already sourced the box's profile, and what a box sets in its own profile is
 /// the box's business (the owner's decision on SKEIN-972). Filtering there would strip it.
+///
+/// Less [`BROKERED_REMOVES`] once the fleet has started its GitHub broker (SKEIN-2002): every box
+/// then goes through it, and the sandbox's `GH_TOKEN` in skein-server's environment would otherwise
+/// be the starting environment of the `nsenter` and the shell the crossing runs in the box.
 pub(super) fn keep_only_listed() -> String {
-    let keep: Vec<&str> = inherited_env()
+    keep_only(&crossing_keeps(
+        crate::ghbroker::configured(&crate::config::skein_home()).is_some(),
+    ))
+}
+
+/// The names [`keep_only_listed`] keeps, for a fleet with the broker started or without.
+fn crossing_keeps(brokered: bool) -> Vec<&'static str> {
+    inherited_env()
         .iter()
         .chain(CROSSING_ALSO.iter())
         .copied()
-        .collect();
-    keep_only(&keep)
+        .filter(|n| !(brokered && BROKERED_REMOVES.contains(n)))
+        .collect()
 }
 
 /// The shell that removes every exported variable not named in `keep`, for the `exec` after it.
@@ -736,6 +766,18 @@ mod tests {
     ///
     /// What would make it fail: a crossing given a list of its own again, or the cockpit's own
     /// variables put on the box's list or on [`CROSSING_ALSO`].
+    /// **A crossing into a fleet with the GitHub broker started carries no `GH_TOKEN` and no ssh-agent
+    /// gateway, and keeps the rest** (SKEIN-2002). Fails if [`crossing_keeps`] ignores the broker, which hands the
+    /// sandbox's GitHub secret to the first processes of every crossing.
+    #[test]
+    fn a_crossing_with_the_broker_started_carries_no_github_secret() {
+        assert!(crossing_keeps(false).contains(&"GH_TOKEN"));
+        let brokered = crossing_keeps(true);
+        assert!(!brokered.contains(&"GH_TOKEN"), "{brokered:?}");
+        assert!(!brokered.contains(&"SSH_AUTH_SOCK_GATEWAY"), "{brokered:?}");
+        assert!(brokered.contains(&"HTTPS_PROXY") && brokered.contains(&"TERM"));
+    }
+
     #[test]
     fn the_crossing_list_is_the_boxs_list() {
         assert_eq!(inherited_env(), INHERITED_ENV);
@@ -841,6 +883,7 @@ mod tests {
                 "HTTPS_PROXY",
                 "MISE_DATA_DIR",
                 "NODE_EXTRA_CA_CERTS",
+                "NODE_USE_ENV_PROXY",
                 "NO_PROXY",
                 "NPM_CONFIG_PREFIX",
                 "NVM_DIR",

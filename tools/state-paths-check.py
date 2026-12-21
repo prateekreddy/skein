@@ -96,6 +96,10 @@ HOME_USERS = {
                                "the home"),
     "src/fleet/spec.rs": (1, "the GitHub broker a box goes through: its listen file and the box's "
                              "key, which the broker is given the home for"),
+    "src/health/report.rs": (1, "whether the GitHub broker the fleet started answers, from its "
+                                "listen file, which the broker is given the home for"),
+    "src/place/crossing.rs": (1, "whether the fleet has started its GitHub broker, from its listen "
+                                 "file, so a crossing carries no GH_TOKEN; given the home as above"),
     "src/bin/skein-server/pairing.rs": (8, "pairing is given the home; its paths are "
                                            "`state::home::machine`"),
     "src/bin/skein-server/reconcilers.rs": (1, "the paired-machine look is a reconciler given the "

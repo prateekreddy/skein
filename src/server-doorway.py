@@ -39,6 +39,16 @@ a way the port becomes free with boxes already running:
     the doorway died in its first seconds — a crash-loop backs off, and a doorway that had been up
     is replaced in the time it takes python to start, because that gap is the port standing empty.
 
+## The GitHub broker's listener
+
+When the fleet runs the GitHub broker (`SKEIN_GH_BROKER=1`, SKEIN-2002), the doorway opens its
+listener too, on a loopback port of its own, once, beside the cockpit's, and hands it to every
+server at descriptor 4 with `SKEIN_GH_BROKER_FD=4` (`doorway.rs::gh_broker_listener`). Every box is
+started with that port in its `HTTPS_PROXY`, so the reasons above hold for it twice over: a server
+that crashes or is updated leaves it open, and a box's connection waits in its queue for the next
+server rather than being refused; and a box that bound it while it stood empty would be handed every
+other box's broker key. A reload carries it across the exec as it carries the cockpit's.
+
 ## The fallback
 
 An install keeps each build in a directory of its own, with `current` and `previous` links beside
@@ -80,6 +90,14 @@ import sys
 import time
 
 FIRST = 3  # doorway.rs::FIRST — descriptor 0..2 are the process's own streams
+
+# doorway.rs::GH_BROKER_AT and GH_BROKER_FD: where the GitHub broker's listener is handed, and the
+# variable that says it was. See "The GitHub broker's listener" above.
+GH_BROKER_AT = 4
+GH_BROKER_FD = "SKEIN_GH_BROKER_FD"
+
+# The broker's listener once `main` has it, or None when the fleet runs no broker.
+BROKER = None
 
 # How long `EADDRINUSE` is read as "the doorway being replaced has not finished exiting" rather
 # than as a squat. Generous against a slow sandbox and still far shorter than the window a
@@ -156,6 +174,30 @@ def acquire(port: int) -> socket.socket:
     return door
 
 
+def broker_listener():
+    """The GitHub broker's listener: a predecessor's, across a reload, else a new one on loopback.
+
+    None when the fleet runs no broker. A handed-over one is taken only with `LISTEN_PID` naming
+    this process, as `handed_over` takes the cockpit's, and only if it is a loopback socket.
+    """
+    if os.environ.get("SKEIN_GH_BROKER", "").strip() != "1":
+        return None
+    if os.environ.get(GH_BROKER_FD) == str(GH_BROKER_AT) and os.environ.get("LISTEN_PID") == str(
+        os.getpid()
+    ):
+        try:
+            held = socket.socket(fileno=GH_BROKER_AT)
+            if held.getsockname()[0] == "127.0.0.1":
+                return held
+            held.detach()
+        except OSError as e:
+            sys.stderr.write(f"server-doorway: descriptor {GH_BROKER_AT} is not the broker's ({e})\n")
+    broker = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    broker.bind(("127.0.0.1", 0))
+    broker.listen(128)
+    return broker
+
+
 def stamp(path: str, port: int) -> None:
     """Record that *this* process holds the port, once it does. See "The stamp" above."""
     try:
@@ -168,11 +210,29 @@ def stamp(path: str, port: int) -> None:
 
 
 def pass_down(door: socket.socket) -> None:
-    """Put the listener at descriptor 3, inheritable, ready for the exec that follows."""
-    if door.fileno() != FIRST:
-        os.dup2(door.fileno(), FIRST)  # dup2 makes the copy inheritable
+    """Put the listener at descriptor 3, and the broker's (if any) at 4, inheritable, ready for the
+    exec that follows.
+
+    Each is copied above both numbers first, so putting one in place never closes the other: the
+    broker's may sit at 3 when the cockpit's does not. `fcntl` is imported here, after the sockets
+    exist, for the reason `die_with_parent` gives about `ctypes`.
+    """
+    import fcntl
+
+    wanted = [(door, FIRST)] + ([(BROKER, GH_BROKER_AT)] if BROKER is not None else [])
+    copies = [(fcntl.fcntl(s.fileno(), fcntl.F_DUPFD_CLOEXEC, 10), at) for s, at in wanted]
+    for copy, at in copies:
+        os.dup2(copy, at)  # dup2 makes the copy inheritable
+    for copy, _ in copies:
+        os.close(copy)
+
+
+def hand_down(env: dict) -> None:
+    """Say in `env` whether the broker's listener is at descriptor 4."""
+    if BROKER is not None:
+        env[GH_BROKER_FD] = str(GH_BROKER_AT)
     else:
-        os.set_inheritable(FIRST, True)
+        env.pop(GH_BROKER_FD, None)
 
 
 def die_with_parent(parent: int) -> None:
@@ -210,6 +270,7 @@ def reexec(door: socket.socket, stamp_path: str) -> None:
     pass_down(door)
     env = dict(os.environ)
     env["LISTEN_FDS"] = "1"
+    hand_down(env)
     # exec replaces the image, not the pid, so this is still the process the descriptor is for.
     env["LISTEN_PID"] = str(os.getpid())
     python = sys.executable or "python3"
@@ -237,6 +298,7 @@ def spawn(door: socket.socket, server: str) -> int:
     pass_down(door)
     env = dict(os.environ)
     env["LISTEN_FDS"] = "1"
+    hand_down(env)
     # exec replaces the image, not the pid, so this child's pid is the server's.
     env["LISTEN_PID"] = str(os.getpid())
     # Binding here would be the race run by the process meant to close it: doorway.rs
@@ -540,6 +602,8 @@ def main() -> None:
     port, server, stamp_path = int(sys.argv[1]), sys.argv[2], sys.argv[3]
 
     door = acquire(port)
+    global BROKER
+    BROKER = broker_listener()
     stamp(stamp_path, port)
 
     # A handler rather than a flag alone, because the doorway spends its life in `waitpid`: the

@@ -534,7 +534,9 @@ depends_on = ["secret", "util"]
 # `reports` and `boxfile` for each box's boot report, its boot lines' source, which is in the box's
 # own reports since SKEIN-1954 and is read like every other file a box writes (no link, FIFO or file
 # over the signal cap).
-depends_on = ["board", "boxfile", "config", "dockerd", "fleet", "gitgate", "github", "kit", "place", "reports", "repos", "resource_signal", "runtime", "signals", "state", "util", "warden_client"]
+# `ghbroker` for whether the GitHub broker the fleet started answers (SKEIN-2002): every box goes to
+# GitHub through it once it has started, so one that does not answer is the `github reach` line.
+depends_on = ["board", "boxfile", "config", "dockerd", "fleet", "ghbroker", "gitgate", "github", "kit", "place", "reports", "repos", "resource_signal", "runtime", "signals", "state", "util", "warden_client"]
 
 [current.help]
 # What `skein help` prints, and nothing else: a constant, so no edges. In the library rather than
@@ -627,7 +629,9 @@ depends_on = ["util"]
 # hop, and the verb is spelled once, where the helper reads it. `scope` depends on nothing.
 # `state` for the placement record: its path and its format, `PlaceRecord` and `Purpose`, are
 # `state::places`'s, and this module writes, reads and sweeps them (SKEIN-1974).
-depends_on = ["config", "scope", "state", "util"]
+# `ghbroker` for whether the fleet has started its GitHub broker (SKEIN-2002): a crossing then
+# carries no `GH_TOKEN` into the box, as a brokered box's start does not (`BROKERED_REMOVES`).
+depends_on = ["config", "ghbroker", "scope", "state", "util"]
 
 [current.ports]
 # Where a box's port claims are kept (SKEIN-1880). `util` alone, for the fleet root, so the queue's

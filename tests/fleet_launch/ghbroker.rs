@@ -9,6 +9,9 @@ mod tls_github;
 /// The made-up token the fake GitHub accepts for `o/r`.
 const REAL: &str = "skein-test-token-for-o-r-1111";
 
+/// A made-up stand-in for the sandbox's `github` secret, which reaches skein as `GH_TOKEN`.
+const SANDBOX_SECRET: &str = "skein-test-sandbox-github-secret-2222";
+
 /// What the box's agent runs, once. Leaves its findings in `/tmp/broker` in the box.
 const PROBE: &str = r#"
 set -u
@@ -16,9 +19,17 @@ w=/tmp/broker; rm -rf "$w"; mkdir -p "$w"
 case "${HTTPS_PROXY-}" in "http://$SKEIN_BOX:"*"@127.0.0.1:"*) echo yes ;; *) echo no ;; esac > "$w/proxy"
 printf '%s' "${NO_PROXY-}" > "$w/no_proxy"
 printf '%s' "${GIT_SSL_CAINFO-}" > "$w/cainfo"
+printf '%s' "${SSH_AUTH_SOCK_GATEWAY-}" > "$w/gateway"
+git config --get-all url.https://github.com/.insteadof > "$w/insteadof" 2>&1
 cat "$SKEIN_STATE/git-tokens/o%2Fr" > "$w/token" 2>&1
 export GH_CONFIG_DIR="$w/gh" GH_NO_UPDATE_NOTIFIER=1 GH_PROMPT_DISABLED=1
 gh api repos/o/r > "$w/api.out" 2> "$w/api.err"; echo $? > "$w/api.rc"
+# Every process environment this box can read, for the sandbox's secret: by the file that holds it
+# ($1), so the value is in no argv and no environment of this probe's own.
+: > "$w/holders"
+for e in /proc/[0-9]*/environ; do
+  grep -qaF -f "$1" "$e" 2>/dev/null && echo "${e%/environ} $(cat "${e%/environ}/comm" 2>/dev/null)" >> "$w/holders"
+done
 "#;
 
 /// **A box started while the broker answers holds a placeholder, goes through the broker, and
@@ -32,7 +43,12 @@ gh api repos/o/r > "$w/api.out" 2> "$w/api.err"; echo $? > "$w/api.rc"
 ///     `proxy` reads `no`, and `gh` goes direct with a placeholder GitHub refuses;
 ///   * the launcher leaving the GitHub hosts in `NO_PROXY` — `no_proxy`, and `gh` skips the broker;
 ///   * the CA bundle not given — `gh` refuses the broker's certificate;
-///   * the box's file holding the token rather than a placeholder — `token`.
+///   * the box's file holding the token rather than a placeholder — `token`;
+///   * the sandbox's `GH_TOKEN` handed to the launcher of a brokered box (`BROKERED_REMOVES` not
+///     applied): the launcher unsets it, but its starting environment, which every process in the
+///     box can read at `/proc/<pid>/environ`, still holds it — `holders`; and the same for the
+///     ssh-agent gateway's address — `gateway`. A GitHub ssh address goes over HTTPS through the
+///     broker, by the box's `insteadOf` pair — `insteadof`.
 #[test]
 fn a_box_started_with_the_broker_reaches_github_holding_only_a_placeholder() {
     let _env = env_lock();
@@ -50,7 +66,9 @@ fn a_box_started_with_the_broker_reaches_github_holding_only_a_placeholder() {
     pins.set("HOME", &sandbox_home)
         .set("SKEIN_HOME", root.join("skein"))
         .set("SKEIN_FLEET_ROOT", root.join("boxes"))
-        .set("SKEIN_TEST_CGROUP_ROOT", common::NO_CGROUP);
+        .set("SKEIN_TEST_CGROUP_ROOT", common::NO_CGROUP)
+        .set("GH_TOKEN", SANDBOX_SECRET)
+        .set("SSH_AUTH_SOCK_GATEWAY", "skein-test-gateway.invalid:3129");
     save_config(&Config {
         fleet_sandbox: FLEET.into(),
         ..Config::default()
@@ -86,12 +104,15 @@ fn a_box_started_with_the_broker_reaches_github_holding_only_a_placeholder() {
             }
         }
     });
-    rt.block_on(skein::ghbroker::start(skein::ghbroker::proxy::Config {
-        home: home.clone(),
-        github_at: Some(github),
-        extra_roots: vec![ca.der()],
-        upstream_proxy: None,
-    }))
+    rt.block_on(skein::ghbroker::start(
+        skein::ghbroker::proxy::Config {
+            home: home.clone(),
+            github_at: Some(github),
+            extra_roots: vec![ca.der()],
+            upstream_proxy: None,
+        },
+        None,
+    ))
     .expect("the broker starts");
 
     let box_name = skein::util::Name::new(name).unwrap();
@@ -107,9 +128,11 @@ fn a_box_started_with_the_broker_reaches_github_holding_only_a_placeholder() {
     .unwrap();
 
     fs::write(root.join("probe.sh"), PROBE).unwrap();
+    fs::write(root.join("sandbox-secret"), SANDBOX_SECRET).unwrap();
     let agent = format!(
-        "bash {} > /tmp/broker.log 2>&1; : > /tmp/broker.done; exec sleep 300",
-        skein::util::sh_quote(root.join("probe.sh").to_string_lossy().as_ref())
+        "bash {} {} > /tmp/broker.log 2>&1; : > /tmp/broker.done; exec sleep 300",
+        skein::util::sh_quote(root.join("probe.sh").to_string_lossy().as_ref()),
+        skein::util::sh_quote(root.join("sandbox-secret").to_string_lossy().as_ref())
     );
     let script = session_script(&box_name, "skein-agent", &agent);
     let at = super::boxshims::start_and_end(name, script, "broker.done").join("tmp/broker");
@@ -144,6 +167,22 @@ fn a_box_started_with_the_broker_reaches_github_holding_only_a_placeholder() {
         read("api.err")
     );
     assert!(read("api.out").contains("\"full_name\":\"o/r\""));
+    assert_eq!(
+        read("gateway"),
+        "",
+        "a brokered box was told where the ssh-agent gateway is"
+    );
+    let insteadof = read("insteadof");
+    assert!(
+        insteadof.contains("git@github.com:") && insteadof.contains("ssh://git@github.com/"),
+        "a GitHub ssh address is not rewritten onto HTTPS in the box: {insteadof:?}"
+    );
+    assert_eq!(
+        read("holders"),
+        "",
+        "processes the box can read started with the sandbox's GH_TOKEN: {}",
+        read("holders")
+    );
     let saw = seen.lock().unwrap().join("\n");
     assert!(
         !saw.contains(held.trim()),

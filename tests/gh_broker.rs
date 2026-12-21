@@ -239,7 +239,7 @@ fn rig(name: &str) -> Rig {
         extra_roots: vec![fake_ca.der()],
         upstream_proxy: None,
     };
-    let addr = rt.block_on(skein::ghbroker::start(config)).unwrap();
+    let addr = rt.block_on(skein::ghbroker::start(config, None)).unwrap();
 
     // Box `alpha`: its key, and a placeholder for `o/r` placed as `refresh_tokens` places one.
     let alpha = skein::util::Name::new("alpha").unwrap();
@@ -629,4 +629,80 @@ fn the_egress_log_has_each_destination_and_its_bytes() {
     for never in [rig.placeholder.as_str(), REAL, "repos/o"] {
         assert!(!raw.contains(never), "the log holds {never:?}: {raw}");
     }
+}
+
+/// Whether this node reads `HTTPS_PROXY` under `NODE_USE_ENV_PROXY=1`: 22.21 and later, and 24 on.
+/// One that does not would go straight to the real api.github.com, so the test skips on it.
+fn node_reads_env_proxy() -> bool {
+    let Ok(out) = Command::new("node").arg("--version").output() else {
+        return false;
+    };
+    let version = String::from_utf8_lossy(&out.stdout);
+    let mut parts = version.trim().trim_start_matches('v').split('.');
+    let major: u32 = parts.next().and_then(|p| p.parse().ok()).unwrap_or(0);
+    let minor: u32 = parts.next().and_then(|p| p.parse().ok()).unwrap_or(0);
+    major >= 24 || (major == 22 && minor >= 21) || major == 23
+}
+
+/// What the walled node runs: its own `fetch`, then `https.get`, each to the fake GitHub's API with
+/// the placeholder, printing the two statuses.
+const NODE_BOTH: &str = r#"
+const https = require("https");
+const url = "https://api.github.com/repos/o/r";
+const headers = { authorization: "token " + process.env.PLACEHOLDER, "user-agent": "skein-test" };
+(async () => {
+  let a;
+  try { a = (await fetch(url, { headers })).status; } catch (e) { a = "fetch: " + (e.cause ? e.cause.message : e.message); }
+  const b = await new Promise((done) => {
+    https.get(url, { headers }, (r) => { r.resume(); done(r.statusCode); })
+      .on("error", (e) => done("https: " + e.message));
+  });
+  console.log(a + " " + b);
+})();
+"#;
+
+/// **node's own `fetch` and `https`, from a walled process holding only the placeholder, reach
+/// GitHub through the broker with the key in `HTTPS_PROXY`'s user part, and are answered with the
+/// token swapped in.** The question was whether node sends `user:key` from the proxy URL as
+/// `Proxy-Authorization` at all; it does, so the one `HTTPS_PROXY` the launcher writes serves node
+/// as it serves git, gh, curl and python. Fails if node is not sent through the broker or does not
+/// present the key (the broker answers 407 and node reports the tunnel failing), if the broker's CA
+/// is not what node trusts (`NODE_EXTRA_CA_CERTS`), or if the swap stops (the fake answers 401).
+#[test]
+fn node_fetch_and_https_go_through_the_broker_with_the_key_in_the_proxy_url() {
+    if !ready() {
+        return;
+    }
+    if !common::have("node") || !node_reads_env_proxy() {
+        return common::skip(
+            "node is missing or older than 22.21, so it does not read HTTPS_PROXY, and node \
+             through the broker was NOT checked",
+        );
+    }
+    let rig = rig("node");
+    let script = rig.tmp.join("both.js");
+    std::fs::write(&script, NODE_BOTH).unwrap();
+    let ca = rig.ca_for_box.to_string_lossy().into_owned();
+    let out = rig.walled(
+        &rig.tmp,
+        &["node", &script.to_string_lossy()],
+        &[
+            ("NODE_USE_ENV_PROXY", "1"),
+            ("NODE_EXTRA_CA_CERTS", &ca),
+            ("PLACEHOLDER", rig.placeholder.trim()),
+        ],
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "200 200",
+        "node's fetch and https did not both succeed through the broker: {}",
+        text(&out)
+    );
+    let seen = rig.github_seen.lock().unwrap().join("\n");
+    assert_eq!(
+        seen.matches(&format!("token {REAL}")).count(),
+        2,
+        "the fake GitHub did not see both node requests with the token: {seen}"
+    );
+    assert!(!seen.contains(rig.placeholder.trim()), "{seen}");
 }
