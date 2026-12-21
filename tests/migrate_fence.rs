@@ -633,7 +633,7 @@ fn doctor_states_a_host_with_no_github_token_as_information() {
     assert!(passes(&v, &a));
     let bin = v.base.join("bin");
     fs::create_dir_all(&bin).unwrap();
-    common::write_executable(&bin.join("gh"), "#!/bin/sh\nexit 1\n");
+    common::write_executable(bin.join("gh"), "#!/bin/sh\nexit 1\n");
     let path = format!(
         "{}:{}",
         bin.display(),
