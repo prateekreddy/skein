@@ -4,7 +4,8 @@
 //
 // Two boxes each run `skein-job run` as an agent would: `web-main`'s job is granted a core and runs
 // a `sleep`; `api-main`'s, filed after it and asking for every core, waits. The Fleet page lists
-// one under Running and one under Waiting. Cancel on the waiting line takes it out of the queue,
+// one running, on its box's row with the cores it holds, and the other in the queue under the cores
+// bar (SKEIN-1996). Cancel on the queued line takes it out of the queue,
 // and its wrapper says the owner stopped it and exits 137 without running its command. Stop on the
 // running line kills its command, and its wrapper says the same and exits 137.
 //
@@ -103,27 +104,27 @@ try {
   // wait for that, then open the Fleet page as a person would.
   await page.waitForFunction(() => FR.opened, null, { timeout: 15000 });
   await page.locator("#nav-fleet").click();
-  const list = page.locator("#fleetlist .fjobs");
-  const lineOf = box => list.locator(`.fjob[data-job^="${box}/"]`);
-  const waitLine = lineOf("api-main");
-  const runLine = lineOf("web-main");
+  const list = page.locator("#fleetlist");
+  const waitLine = list.locator('.fq[data-job^="api-main/"]');
+  const runLine = list.locator('.fbj.running[data-job^="web-main/"]');
   // **What would make this fail:** the page not reading `/api/fleet/jobs` while on the Fleet page,
   // the list not reading the tick's `fleet.json`, or one box's job left out.
   check("the Fleet page lists web-main's job running and api-main's waiting",
     await until(async () => (await runLine.locator("button[data-stop]", { hasText: "Stop" }).count()) === 1
       && (await waitLine.locator("button[data-stop]", { hasText: "Cancel" }).count()) === 1), true);
-  check("the waiting line names its box and its command, and says how long it has waited", {
-    where: (await waitLine.locator(".fwhere").textContent()).trim().startsWith("api-main"),
-    cmd: (await waitLine.locator(".fcmd").getAttribute("title")) === `touch ${ran}`,
-    waited: / · waiting \d+(s| min)$/.test((await waitLine.locator(".fjl").textContent()).trim()),
+  const head = waitLine.locator(".fqh [title]");
+  check("the queued line names its box and its command, and says how long it has waited", {
+    where: (await head.textContent()).trim().startsWith("api-main · "),
+    cmd: (await head.getAttribute("title")) === `touch ${ran}`,
+    waited: / · waiting \d+(s| min)$/.test((await head.textContent()).trim()),
   }, { where: true, cmd: true, waited: true });
   check("the running line says its granted cores and how long it has run",
-    /^\d+ cores? granted\b.* · \d+(s| min)$/.test((await runLine.locator(".fjl").textContent()).trim()), true);
+    /^\d+ cores?\b.* · running \d+(s| min)\b/.test((await runLine.locator(".fbjt").textContent()).trim()), true);
 
   // **What would make this fail:** the press not reaching the stop route, the queue not reading
   // the owner's stop, or the wrapper not reading `stopped` in its view.
   await waitLine.locator("button[data-stop]").click();
-  check("Cancel on the waiting line takes it off the list",
+  check("Cancel on the queued line takes it off the list",
     await until(async () => (await waitLine.locator("button[data-stop]").count()) === 0), true);
   await until(async () => waiting.code !== undefined);
   check("the waiting job's wrapper says the owner stopped it, exits 137, and never ran its command", {
@@ -142,10 +143,11 @@ try {
     code: running.code, signal: running.signal ?? null, said: running.err.includes(`${STOPPED}; its processes were killed`),
   }, { code: 137, signal: null, said: true });
   check("its command is gone", await until(async () => !alive(pid), 5000), true);
-  check("with nothing left running or waiting, the list says so and how a box queues work", {
-    none: (await list.locator(".note", { hasText: /^Nothing (running|waiting)\.$/ }).count()),
-    how: (await list.locator(".note", { hasText: "skein-job run" }).count()),
-  }, { none: 2, how: 1 });
+  check("with nothing left running or waiting, the page says so and how a box queues work", {
+    running: (await list.locator(".fscale .dim").textContent()).trim(),
+    waiting: (await list.locator(".note", { hasText: /^Nothing waiting\.$/ }).count()),
+    how: (await list.locator(".fhtitle", { hasText: "skein-job run" }).count()),
+  }, { running: "no heavy job is running", waiting: 1, how: 1 });
 
   sayBlips();
   check("the page raised no errors", errors, []);

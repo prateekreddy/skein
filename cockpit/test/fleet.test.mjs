@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { fleetCpuGauge, fleetEnd, fleetGb, fleetJobs, fleetReconcilers, fleetRows, fleetSandbox, fleetSpan, fleetSummary } from "../src/fleet.mjs";
+import { fleetBoxHue, fleetBoxJobs, fleetCoresBar, fleetCpuGauge, fleetEnd, fleetFinished, fleetGb, fleetQueue, fleetRailCount, fleetReconcilers, fleetRoughly, fleetRows, fleetSandbox, fleetSpan, fleetSummary } from "../src/fleet.mjs";
 import { boxEngineState } from "../src/boxview.mjs";
 import { groupOf, labelOf } from "../src/groups.mjs";
 import { railDot } from "../src/rail.mjs";
@@ -237,83 +237,165 @@ test("a running box whose last start did not finish says so on its hint line", (
   assert.match(both.hint, /^Unfinished start: .*again\. New conversation: /);
 });
 
-// Rows spelled as `jobs::FleetView` serialises them.
+// Rows spelled as `jobs::FleetView` serialises them: two boxes running, one of them idle, and three
+// waiting across three boxes.
 const view = {
-  at: "2026-12-09T12:00:00Z", cores: 11, granted: 5, free: 0, lent: 1, running: true,
+  at: "2026-12-09T12:00:00Z", cores: 11, granted: 7, free: 0, lent: 3, busy: 8.8, running: true,
   jobs: [
     { box: "master", repo: "synapse", id: "a", class: "ci", short: "ci-run --full", command: "ci-run --full", state: "granted",
       cores: 4, min: 4, granted_cores: 4, using: 3.9, mem_mib: 6246, mem_measured: true, reason: "", secs: 2460, expect_secs: 3180 },
+    { box: "calm-heron", repo: "skein", id: "i", class: "ci", short: "ci-wait", command: "ci-wait --all", state: "granted",
+      cores: 3, min: 3, granted_cores: 3, using: 0.01, idle_secs: 400, mem_mib: 300, mem_measured: true, reason: "", secs: 900 },
     { box: "three", repo: "synapse", id: "b", class: "test", short: "cargo nextest", command: "cargo nextest run", state: "waiting",
       cores: 8, min: 8, granted_cores: 0, mem_mib: 2048, position: 1, reason: "waiting for 8 cores (6 free)", secs: 90, start_secs: 720 },
     { box: "main", repo: "slate", id: "c", class: "build", short: "npm run", command: "npm run build", state: "waiting",
-      cores: 2, min: 2, granted_cores: 0, mem_mib: 9216, position: 2, reason: "memory: needs ~9 GB, 7 GB free", secs: 30 },
+      cores: 4, min: 2, granted_cores: 0, mem_mib: 9216, position: 2, reason: "memory: needs ~9 GB, 7 GB free", secs: 30 },
+    { box: "master", repo: "synapse", id: "d", class: "test", short: "gates", command: "gates", state: "waiting",
+      cores: 2, min: 2, granted_cores: 0, mem_mib: 1024, position: 3, reason: "an earlier job goes first", secs: 20, start_secs: 20 },
   ],
   finished: [
-    { box: "calm-heron", repo: "skein", id: "d", short: "cargo clippy", command: "cargo clippy --all-targets", state: "done",
+    { box: "calm-heron", repo: "skein", id: "e", short: "cargo clippy", command: "cargo clippy --all-targets", state: "done",
       cores: 4, granted_cores: 4, secs: 182, ended_secs: 840, used: { avg_cores: 2.6, peak_mem_mib: 1946, secs: 182 } },
-    { box: "swift-otter", repo: "synapse", id: "e", short: "cargo test", state: "stopped", cores: 4, granted_cores: 0, secs: 20, ended_secs: 30 },
+    { box: "swift-otter", repo: "synapse", id: "f", short: "cargo test", state: "stopped", cores: 4, granted_cores: 0, secs: 20, ended_secs: 30 },
   ],
 };
 
-// What would make it fail: a waiting job's rough start or place left out, a running job's usual end
-// missing, a finished job's use or how long ago left out, or the finished jobs read from `jobs`.
-test("the heavy jobs column says what runs, when each waiting job starts, and what finished", () => {
-  const j = fleetJobs(view);
-  assert.equal(j.head, "5 of 11 cores granted, 1 lent");
-  assert.deepEqual(j.running.map(r => r.line), ["4 cores granted, 3.9 used · 6.1 GB · 41 min · usually ends in about 12 min"]);
-  assert.equal(j.running[0].where, "master · synapse");
-  assert.deepEqual(j.waiting.map(r => [r.first, r.line]), [
-    ["1st", "waiting for 8 cores (6 free) · starts when master's ci-run --full ends, in about 12 min · waiting 2 min"],
-    ["2nd", "memory: needs ~9 GB, 7 GB free · waiting 30s"],
+// What would make it fail: a segment sized by what a job uses rather than its grant, an idle job's
+// cores not marked lent, free cores drawn as anyone's, a sent job taking cores here, the bar's total
+// taken from the grants rather than the machine, or the scale read from the grants when the
+// machine's reading is there.
+test("the cores bar has one segment per running job, sized by its grant, with lent and free cores apart", () => {
+  const bar = fleetCoresBar({ ...view, jobs: [...view.jobs, { box: "far", id: "s", state: "sent", on: "mini-01", cores: 4, secs: 5 }] }, { cpus: 99 });
+  assert.equal(bar.cores, 11);
+  assert.deepEqual(bar.segments.map(s => [s.key, s.kind, s.cores, +s.pct.toFixed(2)]), [
+    ["master/a", "job", 4, 36.36],
+    ["calm-heron/i", "idle", 3, 27.27],
+    ["free", "free", 4, 36.36],
   ]);
-  assert.deepEqual(j.finished.map(r => [r.cmd, r.line, r.ago]), [
-    ["cargo clippy", "Ended · 4 cores asked, 2.6 used · 1.9 GB · 3 min", "14 min ago"],
-    ["cargo test", "Stopped by you · 4 cores asked · 20s", "30s ago"],
-  ]);
-  assert.equal(j.stale, false);
-  assert.equal(fleetJobs({ running: false }).stale, true);
-  assert.deepEqual(fleetJobs(null), { head: "", running: [], waiting: [], finished: [], stale: false });
+  assert.equal(bar.segments[0].label, "master · ci-run --full");
+  assert.match(bar.segments[0].tip, /^master · synapse: ci-run --full · 4 cores granted, 3\.9 used · running 41 min$/);
+  assert.match(bar.segments[1].tip, /idle 7 min, so its cores are lent to waiting jobs/);
+  assert.equal(bar.segments[0].hue, fleetBoxHue("master"));
+  assert.equal(bar.text, "8.8 of 11 cores in use");
+  assert.equal(bar.detail, "7 granted to 2 jobs, 3 of them lent by idle jobs");
+  // No reading of the machine yet: the scale is the grants, and the machine's count stands in for
+  // the queue's.
+  const early = fleetCoresBar({ jobs: [view.jobs[0]] }, { cpus: 8 });
+  assert.equal(early.text, "4 of 8 cores granted");
+  assert.deepEqual(early.segments.map(s => s.cores), [4, 4]);
+  assert.equal(fleetCoresBar({}, {}), null);
+  assert.equal(fleetCoresBar({ cores: 6, busy: 0.4, jobs: [] }).detail, "no heavy job is running");
 });
 
-// Jobs between machines (SKEIN-1744): a job of this machine's running on another is running, on
-// that machine, with Stop, and is not waiting; another machine's job running here is named as whose
-// it is. What would make it fail: a sent job left among the waiting (it reads "waiting", with Cancel),
-// its machine not said, or a visiting job named after its visiting box rather than where it came from.
-test("a job on another machine is running there, and another machine's job here says whose it is", () => {
-  const j = fleetJobs({ jobs: [
-    { box: "synapse-amber", repo: "synapse", id: "j1", short: "cargo test", state: "sent", on: "mini-01", cores: 4, secs: 250 },
-    { box: "visiting-f1ee7abc-amber", repo: "visiting-f1ee7abc-synapse", id: "j2", short: "cargo build", state: "granted",
-      from: "from m3-max · synapse/amber", cores: 2, granted_cores: 2, secs: 30 },
+// A job alone may use past its grant, since nobody else wants the cores. What would make it fail:
+// the cores past its grant left out of the bar or drawn as another job's, or the free cores not
+// shrinking by them; and grants past the machine's count running the bar past its end.
+test("a job alone using spare cores shows them after its grant, and an over-granted bar still adds up", () => {
+  const alone = fleetCoresBar({ cores: 8, busy: 6.5, jobs: [
+    { box: "web", id: "j", state: "granted", short: "cargo build", cores: 2, granted_cores: 2, using: 5.47, secs: 60 },
   ] });
-  assert.deepEqual(j.waiting, []);
-  assert.deepEqual(j.running.map(r => [r.id, r.line, r.where]), [
-    ["j2", "2 cores granted · 30s", "from m3-max · synapse/amber"],
-    ["j1", "on mini-01 · 4 min", "synapse-amber · synapse"],
+  assert.deepEqual(alone.segments.map(s => [s.kind, s.cores]), [["job", 2], ["spare", 3.4], ["free", 2.6]]);
+  assert.equal(alone.segments[1].hue, alone.segments[0].hue);
+  assert.match(alone.segments[1].tip, /using 3\.4 more cores than its grant/);
+  assert.equal(alone.detail, "2 granted to 1 job, 3.4 spare in use");
+  const over = fleetCoresBar({ cores: 4, jobs: [
+    { box: "a", id: "1", state: "granted", cores: 4, granted_cores: 4, secs: 1 },
+    { box: "b", id: "2", state: "granted", cores: 2, granted_cores: 2, idle_secs: 300, secs: 1 },
+  ] });
+  assert.deepEqual(over.segments.map(s => [s.kind, +s.pct.toFixed(2)]), [["job", 66.67], ["idle", 33.33]]);
+});
+
+// What would make it fail: the queue out of the order the jobs start in, a line without its place,
+// what it wants or how long it waited, the queue's reason replaced, the rough start said in other
+// words than `skein-job` says it, the running job it waits for not named, or Start first offered
+// where it does nothing.
+test("the queue is numbered in the order jobs start, with why each waits and roughly when it starts", () => {
+  const q = fleetQueue(view);
+  assert.deepEqual(q.lines.map(l => [l.n, l.line, l.front]), [
+    [1, "three · cargo nextest · wants 8 cores · waiting 2 min · waiting for 8 cores (6 free) · likely to start in about 12m, when master's ci-run --full ends", true],
+    [2, "main · npm run · wants 2–4 cores · waiting 30s · memory: needs ~9 GB, 7 GB free", true],
+    [3, "master · gates · wants 2 cores · waiting 20s · an earlier job goes first · likely to start in under a minute", true],
   ]);
+  assert.equal(q.stale, false);
+  assert.equal(fleetQueue({ running: false }).stale, true);
+  assert.deepEqual(fleetQueue(null), { lines: [], stale: false });
+});
+
+// `skein-job`'s own `roughly`, so the agent waiting and the owner watching read the same guess.
+test("a rough start reads as skein-job says it while it waits", () => {
+  assert.deepEqual([10, 29, 31, 300, 3599, 3600, 4800].map(fleetRoughly),
+    ["under a minute", "under a minute", "about 1m", "about 5m", "about 1h00m", "about 1h00m", "about 1h20m"]);
 });
 
 // The owner's move to the front (SKEIN-1890). What would make it fail: a moved job's line not
-// saying so, Move to front offered on a job already moved and first (it does nothing there), or not
+// saying so, Start first offered on a job already moved and first (it does nothing there), or not
 // offered on a waiting job that is not, including one moved and since overtaken by a later move.
-test("a job the owner moved to the front says so, and Move to front is offered where it does something", () => {
-  const j = fleetJobs({ jobs: [
+test("a job the owner moved to the front says so, and Start first is offered where it does something", () => {
+  const q = fleetQueue({ jobs: [
     { box: "web", repo: "web", id: "j1", short: "cargo test", state: "waiting", fronted: true, position: 1, cores: 2, secs: 30 },
     { box: "api", repo: "api", id: "j2", short: "cargo build", state: "waiting", fronted: true, position: 2, cores: 2, secs: 60 },
     { box: "api", repo: "api", id: "j3", short: "make", state: "waiting", position: 3, reason: "an earlier job goes first", cores: 1, secs: 90 },
   ] });
-  assert.deepEqual(j.waiting.map(w => [w.id, w.line, w.front]), [
-    ["j1", "moved to the front by you · needs 2 cores · waiting 30s", false],
-    ["j2", "moved to the front by you · needs 2 cores · waiting 1 min", true],
-    ["j3", "an earlier job goes first · waiting 2 min", true],
+  assert.deepEqual(q.lines.map(w => [w.id, w.why, w.front]), [
+    ["j1", "moved to the front by you", false],
+    ["j2", "moved to the front by you", true],
+    ["j3", "an earlier job goes first", true],
   ]);
+});
+
+// What would make it fail: a box's job put on another box's row, a waiting job without its place in
+// the fleet's queue, a running one without its cores or how long it has run, or a job on another
+// machine read as waiting; and another machine's job here not saying whose it is in the queue.
+test("each box's row carries its own jobs: running with cores and time, waiting with their place", () => {
+  const rows = fleetBoxJobs({ jobs: [
+    ...view.jobs,
+    { box: "synapse-amber", repo: "synapse", id: "j1", short: "cargo test", state: "sent", on: "mini-01", cores: 4, secs: 250 },
+  ] });
+  assert.deepEqual(Object.keys(rows).sort(), ["calm-heron", "main", "master", "synapse-amber", "three"]);
+  assert.deepEqual(rows.master.map(l => [l.kind, l.cmd, l.text]), [
+    ["running", "ci-run --full", "4 cores, 3.9 used · 6.1 GB · running 41 min · usually ends in about 12 min"],
+    ["waiting", "gates", "3rd in the queue · wants 2 cores · waiting 20s"],
+  ]);
+  assert.deepEqual(rows["calm-heron"].map(l => l.text), ["3 cores, 0.0 used · idle 7 min, its cores lent · 0.3 GB · running 15 min"]);
+  assert.deepEqual(rows.main.map(l => l.text), ["2nd in the queue · wants 2–4 cores · waiting 30s"]);
+  assert.deepEqual(rows["synapse-amber"].map(l => [l.kind, l.text]), [["sent", "running on mini-01 · 4 min"]]);
+  const visiting = fleetQueue({ jobs: [{ box: "visiting-f1-amber", id: "v", state: "waiting", from: "from m3-max · synapse/amber", cores: 1, secs: 5 }] });
+  assert.match(visiting.lines[0].head, /^from m3-max · synapse\/amber · /);
+});
+
+// What would make it fail: a job counted in the wrong half, a sent job not counted as running, a
+// half said when it is none, or a count drawn when nothing runs or waits.
+test("the rail's count says how many run and wait, and nothing when there is none", () => {
+  assert.equal(fleetRailCount(view), "2 running · 3 waiting");
+  assert.equal(fleetRailCount({ jobs: [{ state: "sent" }] }), "1 running");
+  assert.equal(fleetRailCount({ jobs: [{ state: "waiting" }, { state: "waiting" }] }), "2 waiting");
+  assert.equal(fleetRailCount({ jobs: [], finished: [{ state: "done" }] }), "");
+  assert.equal(fleetRailCount(null), "");
+});
+
+// What would make it fail: a box's colour depending on what else is listed, or on nothing at all.
+test("a box keeps its colour, and boxes are spread over the hues", () => {
+  assert.equal(fleetBoxHue("synapse-one"), fleetBoxHue("synapse-one"));
+  const names = ["master", "three", "main", "calm-heron", "swift-otter", "synapse-one", "web", "api"];
+  assert.ok(new Set(names.map(fleetBoxHue)).size >= 5, "eight names landed on fewer than five hues");
+});
+
+// What would make it fail: a finished job's use or how long ago left out, or the finished jobs
+// read from `jobs`.
+test("what finished says how it ended, what it used, and how long ago", () => {
+  assert.deepEqual(fleetFinished(view).map(r => [r.cmd, r.line, r.ago]), [
+    ["cargo clippy", "Ended · 4 cores asked, 2.6 used · 1.9 GB · 3 min", "14 min ago"],
+    ["cargo test", "Stopped by you · 4 cores asked · 20s", "30s ago"],
+  ]);
+  assert.deepEqual(fleetFinished({ jobs: view.jobs }), []);
 });
 
 // SKEIN-1633's exit status on a finished job. Fails on: a done job with an exit read as "Ended", a
 // non-zero exit read as passed, the exit believed on a stopped job, or a done job without one
 // claimed to have passed.
 test("a finished job says whether it passed, failed with its exit, was stopped, or only ended", () => {
-  const ended = fin => fleetJobs({ finished: fin.map((f, i) => ({ box: "b", id: `j${i}`, cores: 1, secs: 5, ...f })) })
-    .finished.map(r => [r.end, r.tone, r.line.split(" · ")[0]]);
+  const ended = fin => fleetFinished({ finished: fin.map((f, i) => ({ box: "b", id: `j${i}`, cores: 1, secs: 5, ...f })) })
+    .map(r => [r.end, r.tone, r.line.split(" · ")[0]]);
   assert.deepEqual(ended([
     { state: "done", exit: 0 },
     { state: "done", exit: 2 },
@@ -327,7 +409,7 @@ test("a finished job says whether it passed, failed with its exit, was stopped, 
     ["Stopped by you", "", "Stopped by you"],
     ["Ended", "", "Ended"],
   ]);
-  const one = fleetJobs({ finished: [{ box: "b", id: "j", state: "done", exit: 101, cores: 2, secs: 65 }] }).finished[0];
+  const one = fleetFinished({ finished: [{ box: "b", id: "j", state: "done", exit: 101, cores: 2, secs: 65 }] })[0];
   assert.equal(one.rest, "2 cores asked · 1 min");
   assert.equal(fleetEnd({ state: "cancelled" }).word, "Cancelled");
 });

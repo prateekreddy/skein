@@ -56,8 +56,8 @@ function renderRail() {
   const count = document.getElementById("inboxcount");
   count.textContent = String(n);
   count.hidden = !n;
-  const running = NX.jobs && Array.isArray(NX.jobs.jobs) ? NX.jobs.jobs.length : 0;
-  document.getElementById("fleetnote").textContent = running ? `${running} job${running === 1 ? "" : "s"}` : "";
+  // The heavy jobs running and waiting (`fleetRailCount`), from the list the stream says changed.
+  document.getElementById("fleetnote").textContent = fleetRailCount(NX.jobs);
   renderStrip();
 }
 
