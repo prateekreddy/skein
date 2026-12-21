@@ -15,8 +15,8 @@
 #   boot 4, image B   `hello` is still installed; removing it takes it off the list
 #
 # Image B is image A with one file added beside it, and its own skein.image= value. The image's
-# files are checked unchanged at the end. What this does not run is the initrd itself: that needs a
-# hypervisor (README.md, "Not yet here"); it checks the initrd carries the unit and the script.
+# files are checked unchanged at the end. What this does not run is the initrd itself; it checks the
+# initrd carries the unit and the script, and krunboot.yml boots the initrd under KVM (README.md).
 #
 # Needs root through sudo, systemd-nspawn, zstd, cpio, mkfs.ext4 (run through the image's own skein-mkfs) and network (apt reaches Debian).
 set -eu

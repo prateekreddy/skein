@@ -179,7 +179,10 @@ it four times under `systemd-nspawn`: a package installed in boot 1 is there in 
 a changed image, has the new image's files and not the package, and the re-apply installs it again;
 boot 4 still has it, and removing it takes it off the list. The image's own tree is unchanged at the
 end. What it does not run is the initrd itself; it checks the initrd carries the unit, its link and
-the script.
+the script. The initrd's half is booted by `krunboot.yml` under KVM, through `skein-krun`: the first
+boot makes the `skein-root` volume's file system and installs a package, and the second boot, on
+the same volumes, finds the package and a file written to `/etc` (`krunboot/ci/boot.py`). An image
+update, boot 3 above, is not booted there.
 
 ```sh
 image/persist-check.sh image/mkosi.output    # needs sudo, systemd-nspawn, zstd, cpio and network
@@ -269,8 +272,6 @@ incus exec <instance> -- sh -s < image/probe.sh
 - The rest of the image pipeline the design (SKEIN-1993) asks for: syft, grype and cosign over
   the outputs, and a rebuild on every Debian security advisory.
 - dm-verity over the root (see above for what it takes).
-- The boot test itself, which needs a machine with KVM or Apple's hypervisor (SKEIN-1999). The
-  disk has been booted under `systemd-nspawn --volatile=overlay`, which reached multi-user with
-  the overlay root and left the image unchanged; nspawn cannot run dockerd, so Docker was checked
-  in Incus instead. That boot was before `skein-root.service`: the initrd's part of keeping the
-  root (mounting the volume, the overlay over `/sysroot`, the switch to it) has not been booted.
+- A boot under Apple's hypervisor. `krunboot.yml` boots the image under KVM on GitHub's x86_64
+  runner (SKEIN-1999); the arm64 image has not been booted, since GitHub's arm64 runners have no
+  KVM and macOS is compiled there but not run.
