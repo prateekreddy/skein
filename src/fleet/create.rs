@@ -130,10 +130,10 @@ pub fn fleet_lifecycle_refusal(what: &str, replacing: bool) -> String {
     // is on and the answer is the line to run out there. A `String` since SKEIN-788: it was an
     // `Option` with one exit, a `Some`, and every caller carried a fallback sentence for a `None`
     // that no input could produce — [`create_line`] cannot fail either (SKEIN-787).
-    let sandbox = crate::place::fleet_sandbox();
     if crate::place::is_lxc_container(&crate::place::lxc_probe_root()) {
-        return incus_lifecycle_refusal(what, replacing, &sandbox);
+        return incus_lifecycle_refusal(what, replacing, &crate::place::incus_container());
     }
+    let sandbox = crate::place::fleet_sandbox();
     let mut why = format!(
         "skein is running inside the fleet sandbox, so it cannot {what} it from here: the sandbox \
          is the machine this process is on, and destroying it takes skein down before anything is \
@@ -1631,7 +1631,31 @@ mod tests {
             "an Incus fleet is handed sbx lines: {incus}"
         );
 
+        // **And a fleet that recorded no name is named by its host name**, which Incus sets to the
+        // container's: nothing writes `fleet_sandbox` for a container made from the README, and a
+        // line with no name in it is not one anybody can run.
+        std::fs::write(
+            crate::state::home::config(&home),
+            r#"{"fleet_memory":"26g","fleet_cpus":"7"}"#,
+        )
+        .unwrap();
+        let host = std::fs::read_to_string("/proc/sys/kernel/hostname")
+            .map(|h| h.trim().to_string())
+            .ok()
+            .filter(|h| !h.is_empty())
+            .unwrap_or_else(|| "<container>".into());
+        let unnamed = fleet_lifecycle_refusal("rebuild", true);
+        assert!(
+            unnamed.contains(&format!("`incus config set {host} limits.cpu=7")),
+            "an Incus fleet with no recorded name is handed a line naming no container: {unnamed}"
+        );
+
         env.set("SKEIN_LXC_PROBE_ROOT", &*vm);
+        std::fs::write(
+            crate::state::home::config(&home),
+            r#"{"fleet_sandbox":"skein-fleet"}"#,
+        )
+        .unwrap();
         let sbx = fleet_lifecycle_refusal("rebuild", true);
         assert!(
             sbx.contains("sbx") && !sbx.contains("incus config") && !sbx.contains("incus delete"),

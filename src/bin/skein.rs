@@ -1555,7 +1555,8 @@ fn cmd_doctor() -> Result<(), String> {
             println!(
                 "{DIM}·{RESET} mounts        a repo registered from outside ~/.skein is mounted \
                  into this Incus container from the host, without a restart: `incus config device \
-                 add <container> <name> disk source=<dir> path=<dir>`"
+                 add {} <name> disk source=<dir> path=<dir>`",
+                skein::place::incus_container()
             );
         } else {
             println!(
@@ -2343,7 +2344,7 @@ fn cmd_resize(memory: &str, cpus: &str, disk: &str) -> Result<(), String> {
     if skein::place::is_lxc_container(&skein::place::lxc_probe_root()) {
         // An Incus fleet is resized in place, so the size asked for can be the line itself; disk
         // is the one thing `limits.*` does not carry.
-        let line = skein::fleet::incus_resize_line(&skein::place::fleet_sandbox(), memory, cpus);
+        let line = skein::fleet::incus_resize_line(&skein::place::incus_container(), memory, cpus);
         let disk = match disk.trim() {
             "" => String::new(),
             _ => " The disk is the storage pool's, not a limit on the container, so it is not in \
