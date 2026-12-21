@@ -505,8 +505,9 @@ jobs:
       # writes down: it is a question you ask the machine you are standing on, at the moment you
       # need the answer. `tools/noskip-check.py` reads the requirements out of
       # `tests/common/mod.rs`, probes each one here, and fails the build for a skip inside a binary
-      # whose every declared requirement this machine answers for — reporting, and nothing more,
-      # about the rest. Both halves are derived and nothing about this image is written down.
+      # whose every declared requirement this machine answers for. Here, judging a run handed
+      # over to it, it fails on the rest as well (SKEIN-2009, below); the probe still names what
+      # a failing binary lacked. Both halves are derived and nothing about this image is written down.
       #
       # Why it had to stop being advisory: two `upstream/sync` drift guards skipped on every run
       # for as long as anyone had been running them. This switch DID find them and this summary DID
@@ -534,7 +535,10 @@ jobs:
       # that log over, so `tools/gates.sh run noskip-check` reads it instead of running the suite
       # again. The tool refuses a log whose first line does not name the switch, and it fails on
       # a test that failed for any reason but a skip, which is what makes this job red on a broken
-      # test where `--ignore-run-fail` kept it green. It runs whenever the measurement ran at all,
+      # test where `--ignore-run-fail` kept it green. In a handed-over run it fails on every skip
+      # too, the ones in a binary this runner cannot host included: those used to be "reported,
+      # not counted", and `tests/usage.rs` failed under the switch on every push for as long as
+      # this job stayed green over it (SKEIN-2009). It runs whenever the measurement ran at all,
       # below the floor included, because one red that names both beats two runs that each name one.
       - run: tools/gates.sh run noskip-check
         if: ${{ !cancelled() && (steps.rust.outcome == 'success' || steps.rust.outcome == 'failure') }}

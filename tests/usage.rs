@@ -7,6 +7,14 @@
 //! integers, no path and no message content — so the comparison is reproducible by anyone holding
 //! the transcripts, and costs no network.
 //!
+//! **Without `$SKEIN_USAGE_TRANSCRIPT_ROOT` it reads a corpus this repository holds instead**
+//! (SKEIN-2009). `tests/data/usage-corpus/` is two invented boxes, a dozen records written to carry
+//! each rule's signature, and `tests/data/usage-corpus.json` is their tally worked out by hand. That
+//! tally is not ccusage's, so this half proves the reader still applies the rules the comparison
+//! with ccusage found, not that those rules are ccusage's; the owner's corpus proves that. It is what
+//! lets the comparison run on every machine, CI's included, rather than skip everywhere but one —
+//! which, under `$SKEIN_TESTS_NO_SKIP`, was a test failing on every push under a green job.
+//!
 //! **No box in this file is named.** The fixture is keyed by `usage::box_key`, an FNV-1a digest of
 //! the box name, because a real box name in the tree fails `tools/residue-check.py` (SKEIN-629).
 //! The test hashes the directory names it finds at run time, so a discrepancy still prints the box
@@ -68,8 +76,10 @@ struct Excluded {
 
 #[derive(serde::Deserialize)]
 struct OracleBox {
-    /// `(file count, total bytes, newest mtime ns)` when the cells were checked.
-    fingerprint: (u64, u64, u64),
+    /// `(file count, total bytes, newest mtime in seconds)` when the cells were checked, or `null`
+    /// for a box in `tests/data/usage-corpus/`, whose bytes git holds still and whose mtimes are the
+    /// checkout's: such a box is compared every time, never set aside as moved.
+    fingerprint: Option<(u64, u64, u64)>,
     cells: Vec<Cell>,
 }
 
@@ -88,6 +98,15 @@ fn oracle() -> Oracle {
     serde_json::from_str(raw).expect("the oracle fixture must parse")
 }
 
+/// The corpus this repository holds, and its hand tally: what the comparison reads when no
+/// `$SKEIN_USAGE_TRANSCRIPT_ROOT` names the owner's.
+fn checked_in() -> (PathBuf, Oracle) {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/usage-corpus");
+    let raw = include_str!("data/usage-corpus.json");
+    let oracle = serde_json::from_str(raw).expect("the checked-in corpus's tally must parse");
+    (root, oracle)
+}
+
 /// Every box's `(month, model)` token cell must equal what ccusage read from the same bytes.
 ///
 /// **What makes this able to fail**, rather than being a comparison of the reader with itself: the
@@ -96,6 +115,11 @@ fn oracle() -> Oracle {
 /// cache-read and cache-write exactly right and roughly halves `output` alone — that shape, on 26
 /// cells, is what it printed when it was deliberately reintroduced. Bucketing the day in a non-UTC
 /// zone moves mass between adjacent months while the fleet total stays put.
+///
+/// On the checked-in corpus the same changes fail the same assertions: keeping the first copy
+/// drops `alpha`'s August `output` from 57 to 12, slicing the day out of the timestamp moves
+/// `msg_a2` into September, and counting each file's requests apart counts `msg_a1` and `msg_a3`
+/// twice. Its boxes carry no fingerprint, so neither can be set aside as moved.
 ///
 /// Making the walk non-recursive — the change that stops `subagents/` being read — does **not**
 /// print a delta, and it is worth knowing why before trusting this test to catch it. A transcript
@@ -113,19 +137,13 @@ fn oracle() -> Oracle {
 /// disappearing quietly into that exemption.
 #[test]
 fn the_reader_reproduces_an_independent_tally_of_the_same_transcripts() {
-    if !common::transcripts_named() {
-        common::skip(&format!(
-            "{ROOT_VAR} is unset, so the transcripts the oracle was taken from are not here. \
-             Set it to the directory holding <box>/claude-projects."
-        ));
-        return;
-    }
-    let root = std::env::var_os(ROOT_VAR)
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            panic!("common::transcripts_named() found a corpus named, and {ROOT_VAR} is not it")
-        });
-    let oracle = oracle();
+    let owners = std::env::var_os(ROOT_VAR).filter(|v| !v.is_empty());
+    let checked = owners.is_none();
+    let (root, oracle) = match owners {
+        Some(root) => (PathBuf::from(root), oracle()),
+        None => checked_in(),
+    };
+    eprintln!("usage oracle: comparing the reader on {}", root.display());
     let mut compared = 0usize;
     let mut moved: Vec<String> = Vec::new();
     let mut absent: Vec<String> = Vec::new();
@@ -152,10 +170,12 @@ fn the_reader_reproduces_an_independent_tally_of_the_same_transcripts() {
             absent.push(name.clone());
             continue;
         }
-        let now = usage::fingerprint(&projects);
-        if now != want.fingerprint {
-            moved.push(format!("{name}: was {:?}, now {:?}", want.fingerprint, now));
-            continue;
+        if let Some(was) = want.fingerprint {
+            let now = usage::fingerprint(&projects);
+            if now != was {
+                moved.push(format!("{name}: was {was:?}, now {now:?}"));
+                continue;
+            }
         }
         compared += 1;
         let (got, _notes) = usage::cells_for(&projects);
@@ -231,9 +251,18 @@ fn the_reader_reproduces_an_independent_tally_of_the_same_transcripts() {
     }
     assert!(
         problems.is_empty(),
-        "the reader disagrees with ccusage on {} cell(s):\n  {}",
+        "the reader disagrees with the tally of {} on {} cell(s):\n  {}",
+        root.display(),
         problems.len(),
         problems.join("\n  ")
+    );
+    // The checked-in corpus has nothing to excuse a box with: git holds it, so a box of it that was
+    // not compared is a corpus that lost a directory, and the comparison would quietly check less.
+    assert!(
+        !checked || compared == oracle.boxes.len(),
+        "the checked-in corpus has {} boxes in its tally and {compared} were compared; absent: {}",
+        oracle.boxes.len(),
+        absent.join(", ")
     );
     assert!(
         compared > 0,
@@ -276,8 +305,11 @@ fn the_oracle_fixture_still_covers_the_whole_fleet() {
         );
     }
     assert!(
-        oracle.boxes.values().all(|b| b.fingerprint.0 > 0),
-        "a box with no transcripts cannot hold anyone to anything"
+        oracle
+            .boxes
+            .values()
+            .all(|b| b.fingerprint.is_some_and(|f| f.0 > 0)),
+        "a box of the owner's with no fingerprint, or no transcripts, cannot hold anyone to anything"
     );
 }
 

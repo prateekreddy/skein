@@ -1877,19 +1877,28 @@ fn noskip_judges(dir: &Path, name: &str, log: &str) -> (i32, String) {
     (out.status.code().unwrap_or(-1), said)
 }
 
-/// **`noskip-check` fails CI on a broken test, and on nothing else** (SKEIN-1309).
+/// **`noskip-check` fails CI on a broken test or a skip, and on nothing else** (SKEIN-1309,
+/// SKEIN-2009).
 ///
 /// Since SKEIN-1273 CI's `coverage` job runs the suite once and hands its log to this gate in
 /// `$SKEIN_NOSKIP_FROM`; that gate, not cargo's exit code, is what turns a failed test red. It was
-/// only ever checked by hand, so it is run here on five logs shaped like the ones cargo writes:
+/// only ever checked by hand, so it is run here on six logs shaped like the ones cargo writes:
 /// a log not made under the switch is refused (2); a failed test, a binary that died without a
-/// result line, and cargo's coloured `error: test failed` each fail it (1); a clean run passes (0).
+/// result line, cargo's coloured `error: test failed`, and a skip whose guard no machine is
+/// excused from fail it (1); a clean run passes (0).
+///
+/// The skip is one in `tests/common/mod.rs`, which belongs to no single binary, because that is
+/// attributed to nothing on every machine: outside a handed-over run it is reported and blocks
+/// nothing, so it stands for the whole "reported, not counted" class that kept `tests/usage.rs`'s
+/// skip under a green job on every push until SKEIN-2009 — the class is one branch of the gate,
+/// not one per reason.
 ///
 /// **What makes it fail:** `failed_tests` returning nothing (the failed-test and died cases come
 /// back 0); the `died` count dropped (the died case comes back 0); the `ANSI` strip removed (the
 /// coloured case comes back 0, since its only failure signal is the coloured line); the marker
-/// check in `read_given_log` dropped (the unmarked case comes back 0). Each was run against the
-/// gate and failed exactly the cases named.
+/// check in `read_given_log` dropped (the unmarked case comes back 0); the handed-over skips
+/// returned to report-only (the skipped case comes back 0). Each was run against the gate and
+/// failed exactly the cases named.
 #[test]
 fn noskip_check_fails_a_handed_over_run_on_a_broken_test_and_only_then() {
     let dir = common::Scratch::temp("skein-noskip-judge");
@@ -1917,8 +1926,19 @@ fn noskip_check_fails_a_handed_over_run_on_a_broken_test_and_only_then() {
     let coloured = "     Running tests/dies.rs (target/debug/deps/dies-0)\n\n\
                     running 1 test\n\
                     \x1b[1m\x1b[91merror\x1b[0m: test failed, to rerun pass `--test dies`\n";
+    let skipped = "     Running tests/skips.rs (target/debug/deps/skips-0)\n\n\
+                   running 1 test\n\
+                   test it_skips ... FAILED\n\n\
+                   failures:\n\n\
+                   ---- it_skips stdout ----\n\n\
+                   thread 'it_skips' (4243) panicked at tests/common/mod.rs:10:9:\n\
+                   SKIPPED at tests/common/mod.rs:10: what it needs is not here\n\n\n\
+                   failures:\n    it_skips\n\n\
+                   test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; \
+                   finished in 0.00s\n\n\
+                   error: test failed, to rerun pass `--test skips`\n";
 
-    let cases: [(&str, String, i32, &str); 5] = [
+    let cases: [(&str, String, i32, &str); 6] = [
         (
             "unmarked.log",
             clean.to_string(),
@@ -1942,6 +1962,12 @@ fn noskip_check_fails_a_handed_over_run_on_a_broken_test_and_only_then() {
             format!("{mark}{clean}{coloured}"),
             1,
             "cargo's coloured `error: test failed` must be read as the plain one is",
+        ),
+        (
+            "skipped.log",
+            format!("{mark}{clean}{skipped}"),
+            1,
+            "a skip in a handed-over run must fail the gate, wherever its guard is",
         ),
         (
             "clean.log",
