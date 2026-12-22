@@ -1,8 +1,8 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import {
-  RULES_TEXT_MAX, rulesChange, rulesClean, rulesDoneSays, rulesLists, rulesMatch, rulesMergeDraft, rulesMergeProblem,
-  rulesRetractSays, rulesWho,
+  RULES_TEXT_MAX, rulesAddScope, rulesChange, rulesClean, rulesDoneSays, rulesLists, rulesMatch, rulesMergeDraft, rulesMergeProblem,
+  rulesRetractSays, rulesScopeChoices, rulesWho,
 } from "../src/rules.mjs";
 import { inboxAnswers, inboxRule, inboxRuleNotes } from "../src/inbox.mjs";
 
@@ -89,7 +89,8 @@ test("a rule's text is cleaned and refused as the server would", () => {
 test("a merge takes two rules or more of one scope, and starts from their texts in list order", () => {
   const { active } = rulesLists(READ);
   assert.equal(rulesMergeProblem(new Set(["o-1"]), active), "Pick two rules or more to merge.");
-  assert.equal(rulesMergeProblem(new Set(["o-1", "o-3"]), active), "A repo-wide rule and a rule for this box alone cannot be merged.");
+  assert.equal(rulesMergeProblem(new Set(["o-1", "o-3"]), active),
+    "Rules that reach different boxes cannot be merged: pick ones that are all for this box, all repo-wide, or all for every box.");
   assert.equal(rulesMergeProblem(new Set(["a-2", "o-1"]), active), "");
   assert.equal(rulesMergeDraft(new Set(["a-2", "o-1"]), active), "never push to main run the gates");
 });
@@ -123,4 +124,20 @@ test("the filter keeps the rules with every word typed, by text or id", () => {
   assert.deepEqual(rulesMatch(active, "a-2").map(r => r.id), ["a-2"]);
   assert.equal(rulesMatch(active, "  ").length, 3);
   assert.deepEqual(rulesMatch(active, "never gates"), []);
+});
+
+// SKEIN-1525, the owner's decision 12 at the November 2026 checkpoint. Broken by: the Add form
+// starting at "this box" for a box with a repo; the repo offered for a box with none; a rule for
+// every box sent, kept or drawn as the box's own; its retraction said to reach one box or repo.
+test("a rule reaches the box's repo by default, and can reach every box in every repo", () => {
+  assert.equal(rulesAddScope("web"), "repo");
+  assert.equal(rulesAddScope(""), "box");
+  assert.deepEqual(rulesScopeChoices("web").map(c => c.scope), ["box", "repo", "person"]);
+  assert.deepEqual(rulesScopeChoices("").map(c => c.scope), ["box", "person"]);
+  assert.deepEqual(rulesChange("add", { text: "t", scope: "person" }), { action: "add", text: "t", scope: "person" });
+  const read = { entries: [{ id: "o-p", text: "narrate first", scope: "person", setBy: "owner", setAt: "t", state: "active", history: [] }] };
+  const [row] = rulesLists(read).active;
+  assert.equal(row.scope, "person");
+  assert.equal(row.who.label, "every box");
+  assert.match(rulesRetractSays(row)[1], /^Every box, in every repo, stops keeping it/);
 });

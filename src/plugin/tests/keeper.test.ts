@@ -268,6 +268,25 @@ test("change_rule changes the box's own rules at once and asks the owner about t
   expect(String(missing.result)).toContain('no active rule a-1')
 })
 
+// SKEIN-1525. Fails if the keeper reads the owner's `person` scope as the box's own (the line
+// would lose ", every box in every repo"), or if a box could change such a rule itself rather than
+// ask (the last record would be a `retract`, and the owner's record would be written).
+test('a rule the owner set for every box is said so, and the box asks to change it', async ($, on) => {
+  const w = world(on, { SKEIN_STATE: STATE })
+  mock.clock(on, { now: NOW })
+  const owner = line({ op: 'add', id: 'o-p', text: 'narrate before acting', scope: 'person', at: 't0' })
+  w.files.set(OWNER_RULES, owner)
+
+  await start($)
+  const listed = await $.command.run({ command: 'skein-rule', ...TYPED })
+  expect(listed.text).toBe('standing rules for this box:\n- narrate before acting (o-p, set by the owner, every box in every repo)')
+
+  const asked = await $.tool.call({ tool: 'mcp__skein__change_rule', change: 'retract', id: 'o-p', reason: 'the owner said to drop it' })
+  expect(String(asked.result)).toContain('asked the owner')
+  expect(records(w, OWN_RULES).at(-1)).toMatchObject({ op: 'propose', change: 'retract', ids: ['o-p'] })
+  expect(w.files.get(OWNER_RULES)).toBe(owner)
+})
+
 // Watched: with the scope ignored, the repo-wide rule was added as the box's own and listed.
 test('a rule for every box of the repo is asked of the owner, and the compaction says it waits', async ($, on) => {
   const w = world(on, { SKEIN_STATE: STATE })

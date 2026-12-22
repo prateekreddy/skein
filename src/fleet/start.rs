@@ -1196,9 +1196,9 @@ fn start_box_inner(
     }
 
     // Before the session, for the reason the token is: the keeper reads `$SKEIN_STATE/rules.jsonl`
-    // when its first session starts, and a box made after a repo-wide rule was set has none of the
-    // repo's rules there until something copies them in (SKEIN-1645). Not fatal: a box missing a
-    // rule is still worth starting, and a read of its rules catches it up again — but only a read
+    // when its first session starts, and a box made after a repo-wide rule, or one for every box,
+    // was set has none of them there until something copies them in (SKEIN-1645). Not fatal: a box
+    // missing a rule is still worth starting, and a read of its rules catches it up again — but only a read
     // somebody makes, the box's Rules tab, so the sentence names it.
     if let Err(why) = crate::box_rules::catch_up(name) {
         eprintln!("{}", rules_not_caught_up(name, &why));
@@ -1582,9 +1582,9 @@ fn launcher_not_refreshed(sandbox: &str, name: &str, e: &str) -> String {
 /// start. Nothing makes it on a tick, so the sentence names both.
 fn rules_not_caught_up(name: &str, why: &str) -> String {
     format!(
-        "skein: {name} starts without its repo's standing rules ({why}). Opening its Rules tab in \
-         the cockpit copies them in, and so does `skein restart {name}`; until then its agent \
-         works without them."
+        "skein: {name} starts without the standing rules you set for its repo or for every box \
+         ({why}). Opening its Rules tab in the cockpit copies them in, and so does `skein restart \
+         {name}`; until then its agent works without them."
     )
 }
 
@@ -2159,9 +2159,9 @@ mod tests {
     fn a_start_without_the_repos_rules_says_what_copies_them_in() {
         assert_eq!(
             rules_not_caught_up("web-main", "mkdir /x: denied"),
-            "skein: web-main starts without its repo's standing rules (mkdir /x: denied). Opening \
-             its Rules tab in the cockpit copies them in, and so does `skein restart web-main`; \
-             until then its agent works without them."
+            "skein: web-main starts without the standing rules you set for its repo or for every \
+             box (mkdir /x: denied). Opening its Rules tab in the cockpit copies them in, and so \
+             does `skein restart web-main`; until then its agent works without them."
         );
     }
 

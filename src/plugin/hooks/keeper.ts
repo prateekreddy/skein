@@ -18,6 +18,8 @@
 //     and outlives a restart (`src/box-session.sh`). `fold` replays the box's first and the
 //     owner's last, as `src/box_rules.rs` does: a rule the owner has touched is the owner's, and
 //     the box changes it only by asking (`propose`), which the owner answers in the cockpit.
+//     The owner's record also carries the rules the owner set for the whole repo (scope `repo`)
+//     and for every box in every repo (scope `person`, SKEIN-1525): the host copies them in.
 //   - each ask is also filed where the host reads it without entering the box (SKEIN-1664): a
 //     `rule` envelope, `<fleet root>/.skein/outbox/<box>/<id>.json`, in the outbox the launcher
 //     binds read-write into this box alone (outbox.ts, SKEIN-1517), as permask.ts files a permission
@@ -410,7 +412,7 @@ export type RuleRecord = {
   at?: string
 }
 
-export type Rule = { id: string; text: string; scope: 'box' | 'repo'; setBy: 'owner' | 'box'; state: 'active' | 'retracted' | 'replaced' }
+export type Rule = { id: string; text: string; scope: 'box' | 'repo' | 'person'; setBy: 'owner' | 'box'; state: 'active' | 'retracted' | 'replaced' }
 export type Ask = {
   id: string
   change: string
@@ -465,7 +467,7 @@ export function fold(own: RuleRecord[], owner: RuleRecord[]): Rules {
   for (const r of owner) {
     const id = r.id ?? ''
     const text = r.text ?? ''
-    const scope = r.scope === 'repo' ? 'repo' : 'box'
+    const scope = r.scope === 'repo' || r.scope === 'person' ? r.scope : 'box'
     if (r.op === 'add' && id.startsWith('o-') && !rules.has(id)) {
       rules.set(id, { id, text, scope, setBy: 'owner', state: 'active' })
     } else if ((r.op === 'edit' || r.op === 'retract') && id !== '') {
@@ -534,11 +536,14 @@ export async function current($: Engine): Promise<Rules> {
   return withRefusals($, fold(parseLog(await readText($, await ownPath($))), parseLog(await readText($, await ownerPath($)))))
 }
 
+/** What a rule's line says of how far it reaches, by its scope. */
+const REACH: Record<Rule['scope'], string> = { box: '', repo: ', every box of the repo', person: ', every box in every repo' }
+
 /** The active rules, one line each with its id and who set it; empty when there are none. */
 export function listRules(now: Rules): string {
   return now.rules
     .filter(r => r.state === 'active')
-    .map(r => `- ${r.text} (${r.id}, set ${r.setBy === 'owner' ? 'by the owner' : 'in this box'}${r.scope === 'repo' ? ', every box of the repo' : ''})`)
+    .map(r => `- ${r.text} (${r.id}, set ${r.setBy === 'owner' ? 'by the owner' : 'in this box'}${REACH[r.scope]})`)
     .join('\n')
 }
 
@@ -731,7 +736,7 @@ async function addRule($: Engine, given: string, scope: 'box' | 'repo'): Promise
   const rule = clean(given)
   if (typeof rule !== 'string') return rule.refused
   const now = await current($)
-  if (now.rules.some(r => r.state === 'active' && r.text === rule && (scope === 'box' || r.scope === 'repo'))) return `already recorded: ${rule}`
+  if (now.rules.some(r => r.state === 'active' && r.text === rule && (scope === 'box' || r.scope !== 'box'))) return `already recorded: ${rule}`
   const at = await stamp($)
   if (scope === 'repo') {
     const id = newId('p')
@@ -763,7 +768,7 @@ async function changeRule($: Engine, e: Record<string, unknown>): Promise<string
     text = got
   }
   const rules = found as Rule[]
-  if (change === 'merge' && rules.some(r => r.scope !== rules[0]?.scope)) return 'nothing changed: a box rule and a repo-wide rule cannot be merged.'
+  if (change === 'merge' && rules.some(r => r.scope !== rules[0]?.scope)) return 'nothing changed: rules that reach different boxes (this box, the repo, every box) cannot be merged.'
   const at = await stamp($)
   if (rules.every(r => r.setBy === 'box' && r.scope === 'box')) {
     if (change === 'merge') {
