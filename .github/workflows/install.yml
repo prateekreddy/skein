@@ -102,8 +102,9 @@ jobs:
         run: python3 krunboot/ci/leftovers.py snapshot "$RUNNER_TEMP/before.json"
       - name: the curl line
         run: curl -fsSL "$RELEASE_URL/install.sh" | SKEIN_FLEET_SOURCE_REF="$GITHUB_REF_NAME" sh
-      # A first boot answers in 200-280 s here. Three times the slowest, and five minutes of a VM
-      # that writes nothing is a stall, not a slow boot (SKEIN-2034).
+      # A first boot answers in 200-280 s here, and its longest silence is the build's last crate,
+      # about 110 s. A VM that has written nothing for five minutes has stalled; it is not just a
+      # slow boot (SKEIN-2034).
       - name: the cockpit answers on 127.0.0.1:7878
         run: ~/.local/bin/skein-fleet wait --timeout 900 --quiet 300
       - name: resize, and the cockpit answers again

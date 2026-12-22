@@ -441,7 +441,8 @@ cockpit_answers() {
 }
 
 # Wait for the cockpit, for at most --timeout seconds (3600), giving up when the VM has written
-# nothing for --quiet seconds (600: a first boot's build writes a line a minute at the least).
+# nothing for --quiet seconds (600). The longest silence in a good first boot is the build's last
+# crate, which compiles without a line: 110 s on a 2-CPU VM in CI.
 cmd_wait() {
     limit=3600 quiet=600
     while [ $# -gt 0 ]; do
