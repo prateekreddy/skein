@@ -1,4 +1,5 @@
-// The file calls skein knows are safe in this box, allowed without asking anyone (SKEIN-1369).
+// The calls skein knows are safe in this box, allowed without asking anyone (SKEIN-1369, and
+// shell commands SKEIN-2027).
 //
 // A box's agent is asked about plenty that nobody needs to see: reading a dependency's source in the
 // repo's shared cargo cache, or editing a file in its own checkout under the default mode. Each such
@@ -12,16 +13,34 @@
 // * **Writes** (`Edit`, `Write`, `NotebookEdit`) of a file in the box's own checkout, outside its
 //   `.git` and `.claude`: git's hooks and config run code, and `.claude` holds the box's own
 //   settings and the links into the repo's shared store, so a write there stays a person's call.
+// * **Shell commands** (`Bash`), all of them, but only behind skein's wall. The owner's call
+//   (2026-12-22): an agent that asks before every command is too slow to use, and what a command
+//   can reach is what the box can reach. That is a property of the wall, not of the command, so
+//   it holds only where the wall is, which this session reads from three facts no covered box can
+//   change, and every one of them must hold (`walledIn`):
+//   - the box's `signals.state` says `scoped`: the launcher writes it into the box's host state as
+//     the box starts, `workshop` for the uncovered workshop box and `unscoped …` for a box whose
+//     signals could not be walled in;
+//   - that state is read-only to this process (`/proc/self/mountinfo`): the launcher binds it so
+//     into every covered box, and the workshop box, where a process could rewrite `signals.state`,
+//     has it writable;
+//   - this process has `NoNewPrivs` (`/proc/self/status`), which entering the signal wall's
+//     Landlock domain needs, so a session someone entered without the wall keeps asking.
+//   skein's own gates on what a command does (the docker shim, the push scope, the credential
+//   proxy, the `skein_request_*` asks) sit under the command, not in front of it, so allowing the
+//   command leaves each of them where it was.
 //
 // What it never does, each because someone chose otherwise:
 //
 // * loosen anything but the engine's own ask of the mode: an ask that a settings rule, a hook,
 //   another plugin or an option made (the verdict's `rule`, `hook`, `plugin` or `setting`) stays an
 //   ask, and a deny stays a deny;
-// * touch a call under an organization's ceiling;
+// * touch a call under an organization's ceiling, or a shell command's ask that a rule, a hook,
+//   a plugin or an option made (`permissions.blockReadsOutsideWorkingDirectories` included);
 // * allow by spelling: a path is judged by where it lands (`$.fs.stat`'s `realPath`), so a link in
 //   the checkout that leads out of it is outside it, and a path that cannot be placed is not allowed;
-// * allow a shell command. A command line is not a path, and reading what it touches is guesswork.
+// * allow a shell command outside the wall: in the workshop box, in a box started unscoped, in a
+//   session entered from outside the wall, or anywhere the three facts cannot be read.
 //
 // Only in a box skein launched (`SKEIN_BOX` and `SKEIN_IN_BOX`), for every session in it.
 
@@ -33,13 +52,19 @@ export const READ_TOOLS = ['Read', 'Glob', 'Grep'] as const
 /** The tools whose calls write one file. */
 export const WRITE_TOOLS = ['Edit', 'Write', 'NotebookEdit'] as const
 
+/** The tool whose calls run a command line. */
+export const SHELL_TOOL = 'Bash'
+
 /** The directories under the checkout a write is never allowed in. */
 export const KEPT_DIRS = ['.git', '.claude'] as const
 
 const BOX_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
 
-/** Where reads and writes are allowed: real paths, no trailing separator. */
-export type Roots = { tree: string; caches: string[] }
+/**
+ * Where reads and writes are allowed (real paths, no trailing separator), and whether this session
+ * is behind skein's wall, so a shell command is allowed too.
+ */
+export type Roots = { tree: string; caches: string[]; walled: boolean }
 
 // Set by `onStart` in a box; null everywhere else.
 let roots: Roots | null = null
@@ -61,6 +86,45 @@ export async function placed($: EngineInterface, path: string): Promise<string |
 /** Whether `real` is `root` or under it. */
 function under(real: string, root: string): boolean {
   return real === root || real.startsWith(`${root}/`)
+}
+
+/**
+ * The options of the mount `/proc/self/mountinfo` says `path` is on: the longest mount point that
+ * is `path` or above it. Mount points are written with `\ooo` escapes for spaces and the like.
+ */
+export function mountOptionsOf(mountinfo: string, path: string): string[] | undefined {
+  let best: { at: string; options: string[] } | undefined
+  for (const line of mountinfo.split('\n')) {
+    const fields = line.split(' ')
+    if (fields.length < 6) continue
+    const at = (fields[4] ?? '').replace(/\\([0-7]{3})/g, (_, o: string) => String.fromCharCode(parseInt(o, 8)))
+    if (at !== '/' && !under(path, at)) continue
+    // The later of two mounts at one point is the one on top, and the one this process sees.
+    if (best === undefined || at.length >= best.at.length) best = { at, options: (fields[5] ?? '').split(',') }
+  }
+
+  return best?.options
+}
+
+/** A file's text, or '' when it cannot be read. */
+async function text($: EngineInterface, path: string): Promise<string> {
+  try {
+    return await $.fs.read(path)
+  } catch {
+    return ''
+  }
+}
+
+/** Whether this session is behind skein's wall: each of the three facts in the header holds. */
+export async function walledIn($: EngineInterface): Promise<boolean> {
+  const named = (await $.env.get('SKEIN_STATE')) ?? ''
+  const state = named === '' ? undefined : await placed($, named)
+  if (state === undefined || state === '/') return false
+  if ((await text($, `${state}/signals.state`)).trim() !== 'scoped') return false
+  const options = mountOptionsOf(await text($, '/proc/self/mountinfo'), state)
+  if (options === undefined || !options.includes('ro')) return false
+
+  return /^NoNewPrivs:\s*1\s*$/m.test(await text($, '/proc/self/status'))
 }
 
 /** As the session starts in a box: where its checkout and its caches really are. */
@@ -96,7 +160,7 @@ export async function onStart($: EngineInterface, e: SessionStartInput): Promise
     if (real === undefined || real === '/' || real === home || under(tree, real) || caches.includes(real)) continue
     caches.push(real)
   }
-  roots = { tree, caches }
+  roots = { tree, caches, walled: await walledIn($) }
 }
 
 /** The path a file call is about, or undefined when it names none skein can judge. */
@@ -114,6 +178,7 @@ function pathOf(tool: string, input: unknown): string | undefined {
 
 /** Why skein allows `tool` on `input` in these roots, or undefined when it does not. */
 export async function safe($: EngineInterface, where: Roots, tool: string, input: unknown): Promise<string | undefined> {
+  if (tool === SHELL_TOOL) return where.walled ? 'a shell command behind this box\'s wall' : undefined
   const reads = (READ_TOOLS as readonly string[]).includes(tool)
   const writes = (WRITE_TOOLS as readonly string[]).includes(tool)
   const path = pathOf(tool, input)
@@ -133,7 +198,7 @@ export async function safe($: EngineInterface, where: Roots, tool: string, input
 }
 
 export function register(on: On): void {
-  on('tool.check', { tool: [...READ_TOOLS, ...WRITE_TOOLS] }, async ($, e, next) => {
+  on('tool.check', { tool: [...READ_TOOLS, ...WRITE_TOOLS, SHELL_TOOL] }, async ($, e, next) => {
     const verdict = await next(e)
     const where = roots
     if (where === null || verdict.decision !== 'ask') return verdict
