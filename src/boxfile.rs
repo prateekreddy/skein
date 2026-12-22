@@ -1,7 +1,7 @@
 //! Reading what a box wrote, without letting the box choose what is read.
 //!
 //! skein-server runs as the same user as every box and reads files boxes write: the shared store's
-//! `diffs/` and `journals/`, each box's own reports (`crate::reports`) and each box's
+//! mail, each box's own reports (`crate::reports`) and each box's
 //! `claude-projects/`, which the box has bound read-write. A plain `open` there follows whatever the box put at the
 //! path. A link to a credential file hands its contents to whoever can read the result, a FIFO
 //! parks the reading thread until somebody writes to it, and a link to `/dev/zero` reads until

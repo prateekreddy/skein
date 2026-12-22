@@ -6,8 +6,8 @@
 //! rather than fails: which boxes exist is the placements' answer, and this carries the datum
 //! only the box knows. Until SKEIN-1948 the entries were keys of one `sandboxes.json` in the
 //! repo's store, which every box of the repo can write, so a box could set another's branch: the
-//! branch a pull request is opened from and merged ([`crate::repos::branch_of`]). The kit still
-//! writes that file, for `mailbox.sh` inside the box to know who it can mail; skein reads none of it.
+//! branch a pull request is opened from and merged ([`crate::repos::branch_of`]). Nothing
+//! writes that file now (SKEIN-1083).
 //!
 //! **There is more than one store, and that is the whole subtlety.** Each managed repo has its own
 //! store, mounted into that repo's boxes — so a box's signals must be read from ITS repo's
@@ -22,27 +22,6 @@ use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-
-/// Parse the registry JSON, self-healing one corruption we've seen in the wild: a stray leading `{}`
-/// that an interrupted/legacy writer left before the real object, which serde rejects as "trailing
-/// characters". Strict parse first — a valid file is never touched; only on failure do we strip a
-/// leading bare `{}` and re-add the object's opening brace, so the cockpit recovers instead of going
-/// blank (and `delist_box`'s rewrite then persists the clean version).
-pub(crate) fn parse_registry(data: &str) -> Result<serde_json::Value, String> {
-    if let Ok(v) = serde_json::from_str::<serde_json::Value>(data) {
-        return Ok(v);
-    }
-    let rest = data.trim_start().strip_prefix("{}").map(str::trim_start);
-    if let Some(rest) = rest {
-        if rest.starts_with('"') {
-            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&format!("{{{rest}")) {
-                return Ok(v);
-            }
-        }
-    }
-    // surface the original strict error
-    serde_json::from_str::<serde_json::Value>(data).map_err(|e| e.to_string())
-}
 
 /// The store to read a *specific box's* per-box signals from: its repo's own
 /// (`~/.skein/repos/<id>/store/data`, mounted into its boxes), so turn-state / task / session /
@@ -361,17 +340,5 @@ mod tests {
             said_once_about("web-api"),
             "a different box was silenced by the first one's warning"
         );
-    }
-
-    #[test]
-    fn parse_registry_heals_stray_leading_empty_object() {
-        // the corruption seen in the wild: a leading `{}` before the real object's body.
-        let corrupt = "{}\n \"thing-x\": {\n  \"branch\": \"x\"\n }\n}";
-        assert!(serde_json::from_str::<serde_json::Value>(corrupt).is_err()); // serde rejects it
-        let v = parse_registry(corrupt).expect("self-heals");
-        assert_eq!(v["thing-x"]["branch"], "x");
-        // a valid registry is returned untouched.
-        let ok = r#"{"a":{"branch":"b"}}"#;
-        assert_eq!(parse_registry(ok).unwrap()["a"]["branch"], "b");
     }
 }

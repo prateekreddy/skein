@@ -2465,10 +2465,20 @@ pub fn write_every_box() -> Result<usize, String> {
         .collect();
     let box_dir = |n: &Name| PathBuf::from(crate::fleet::box_root(n));
     let home = |n: &Name| crate::fleet::running_record(n).map(|r| r.home);
+    // Neither a placement nor the reports its launcher made: a destroy takes both and leaves the
+    // state directory.
+    let destroyed = |n: &Name| {
+        let there = |p: PathBuf| std::fs::symlink_metadata(p).is_ok();
+        !there(crate::state::places::record(
+            &crate::config::skein_home(),
+            n,
+        )) && !there(crate::reports::box_reports_dir(n))
+    };
     if let Err(e) = repo_view::write_views(
         &views,
         &|n| crate::repos::repo_for_box(n).map(|r| r.id),
         &repo_view::Places {
+            destroyed: &destroyed,
             box_dir: &box_dir,
             home: &home,
         },

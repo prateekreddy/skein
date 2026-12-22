@@ -52,7 +52,7 @@ const PROBE_STATUS_SH: &str = include_str!("probe/box-status.sh");
 pub(crate) const PROBE_LAUNCH_SH: &str = include_str!("probe/box-launch.sh");
 const PROBE_TASK_SH: &str = include_str!("probe/box-task.sh");
 // box-diff.sh: wired from Stop — writes the branch-vs-base shortstat JSON to
-// <store>/diffs/<vmid>.json so the board can show it for clone-mode boxes, where the git repo
+// its own reports so the board can show it for clone-mode boxes, where the git repo
 // lives inside the sandbox and is not visible to the host.
 const PROBE_DIFF_SH: &str = include_str!("probe/box-diff.sh");
 // box-journal.sh: wired from Stop — copies `.skein/journal.md`'s tail to <store>/journals/<vmid>.md,
@@ -316,12 +316,17 @@ pub(crate) fn probe_revision() -> String {
     format!("{hash:016x}")
 }
 
-/// **Once, at start: each box's reports out of every store skein reads** (SKEIN-1896): what these
-/// scripts and the plugin wrote into a store's `status/`, `sessions/` and `tasks/` before each box
-/// had a directory of its own ([`crate::reports::carry_old_reports_from`]). `placed` says which
-/// boxes have a placement record: only theirs are carried. How many moved.
-pub fn carry_old_reports(placed: impl Fn(&str) -> bool) -> usize {
-    crate::reports::carry_old_reports_from(&all_stores(), placed)
+/// **At each start: what these scripts once wrote into every repo's store as they ran, out of it**
+/// ([`crate::reports::clear_stores`]). `placed` says which boxes have a placement record: only
+/// theirs keep what they last said. A repo whose store is not an absolute path that is there is
+/// passed over, as `all_stores` passes over the first.
+pub fn clear_stores(placed: impl Fn(&str) -> bool) -> crate::reports::Cleared {
+    let stores: Vec<(String, std::path::PathBuf)> = load_repos()
+        .into_iter()
+        .map(|r| (r.id, std::path::PathBuf::from(r.store)))
+        .filter(|(_, store)| store.is_absolute() && store.is_dir())
+        .collect();
+    crate::reports::clear_stores(&crate::config::skein_home(), &stores, placed)
 }
 
 /// Install skein's turn-state probe into the shared store: write the hook scripts to
@@ -397,7 +402,7 @@ pub fn ensure_probe_in(store: &Path) -> Result<(), String> {
     }
     // The store's `settings.json` is the one file skein writes that a person also edits by hand,
     // and this line runs over every store at every server start. So the retire goes through
-    // [`crate::state::locks::update_json`]: the read, the merge and the write happen under one lock, and a
+    // [`crate::state::locks::update_json_under`]: the read, the merge and the write happen under one lock, and a
     // file that is **there and will not parse** is refused rather than read as `{}` and written
     // over. `fs::read_to_string(..).ok().and_then(from_str(..).ok()).unwrap_or_else(json!({}))` is
     // exactly the idiom SKEIN-347/359 turned the rest of the tree around on — see `update_json`'s
@@ -410,7 +415,8 @@ pub fn ensure_probe_in(store: &Path) -> Result<(), String> {
     // `store_settings` already normalises a non-object to `{}` (see its `!out.is_object()`
     // branch). Only "there and unreadable" refuses.
     let settings = store.join("settings.json");
-    crate::state::locks::update_json::<serde_json::Value, ()>(&settings, |current| {
+    let lock = crate::state::locks::store_settings(&crate::config::skein_home());
+    crate::state::locks::update_json_under::<serde_json::Value, ()>(&settings, &lock, |current| {
         let merged = store_settings(current);
         *current = merged;
         Ok(())
@@ -1920,7 +1926,7 @@ mod tests {
         let no_sandbox_named = |after: &std::collections::BTreeMap<std::path::PathBuf, Vec<u8>>,
                                 script: &str,
                                 vm: &str| {
-            for (p, bytes) in after {
+            for p in after.keys() {
                 let rel = p
                     .strip_prefix(&store)
                     .or_else(|_| p.strip_prefix(&fleet_root))
@@ -1935,24 +1941,6 @@ mod tests {
                     "{script} filed a signal under the hostname, which in a shared sandbox is \
                          the same trap: {rel}"
                 );
-                // The registry is the one signal whose KEY is the box name and whose filename
-                // is not, so a path-shaped invariant walks straight past it — and it is the
-                // misfiling with the longest reach: the host reads `sandboxes.json` every
-                // couple of seconds, a row there is a box the board can be asked to show, and
-                // nothing ever removes it, because `delist_box` and `destroy_box` drop a box's
-                // rows BY NAME and no box is named after the sandbox. One such row is on disk
-                // in sync's registry, left by the version of these scripts this replaces.
-                if rel.ends_with("sandboxes.json") {
-                    let reg: serde_json::Value =
-                        serde_json::from_slice(bytes).unwrap_or(serde_json::Value::Null);
-                    if let Some(o) = reg.as_object() {
-                        assert!(
-                            !o.contains_key(vm),
-                            "{script} registered the SANDBOX as if it were a box: {rel} has a \
-                                 `{vm}` row"
-                        );
-                    }
-                }
             }
         };
 
@@ -2107,13 +2095,14 @@ mod tests {
 
         // The turn-start marker box-status.sh's `working` mode writes — read here to compute
         // duration_secs. Backdated so the test doesn't depend on real wall-clock timing.
-        let start_dir = store.join("telemetry").join(".turn-start");
-        fs::create_dir_all(&start_dir).unwrap();
+        let fleet = home.join("fleet");
+        let reports = fleet.join(".skein/reports/boxA");
+        fs::create_dir_all(&reports).unwrap();
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_secs();
-        fs::write(start_dir.join("boxA"), (now - 5).to_string()).unwrap();
+        fs::write(reports.join("turn.started"), (now - 5).to_string()).unwrap();
 
         let transcript = home.join("transcript.jsonl");
         fs::write(
@@ -2137,6 +2126,7 @@ mod tests {
                 .env("SKEIN_BOX", "boxA")
                 .env("SANDBOX_VM_ID", "the-shared-sandbox")
                 .env("CLAUDE_PROJECT_DIR", &project_dir)
+                .env("SKEIN_FLEET_ROOT", &fleet)
                 .stdin(std::process::Stdio::piped())
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped())
@@ -2153,7 +2143,7 @@ mod tests {
         let run = || run_on(&transcript);
 
         assert!(run().status.success());
-        let log = store.join("telemetry").join("boxA.jsonl");
+        let log = reports.join("telemetry.jsonl");
         let entries: Vec<serde_json::Value> = fs::read_to_string(&log)
             .unwrap()
             .lines()

@@ -86,6 +86,10 @@ pub struct BoxRow {
     pub name: String,
     /// Whether it runs; `None` when skein cannot tell.
     pub running: Option<bool>,
+    /// It was destroyed, and only its state directory is left: `mailbox.sh` sends it no mail
+    /// (SKEIN-1083).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub destroyed: bool,
     /// Cores in use, averaged since the previous tick (`resources.json`'s `cpu.cores`). `None`
     /// before a second reading and while the box is stopped.
     pub cpu_cores: Option<f64>,
@@ -157,8 +161,10 @@ pub(crate) struct Member<'a> {
 }
 
 /// Where the tick reads a box's own files: its directory in the fleet, and the HOME its processes
-/// see, when known (a running box's place record).
+/// see, when known (a running box's place record). `destroyed` says whether anything but its state
+/// directory is left of it.
 pub(crate) struct Places<'a> {
+    pub destroyed: &'a dyn Fn(&Name) -> bool,
     pub box_dir: &'a dyn Fn(&Name) -> PathBuf,
     pub home: &'a dyn Fn(&Name) -> Option<String>,
 }
@@ -309,6 +315,7 @@ fn box_row(
     BoxRow {
         name: name.to_string(),
         running,
+        destroyed: (places.destroyed)(m.name),
         cpu_cores: signals
             .and_then(|s| s.cpu.cores)
             .filter(|_| running == Some(true)),
@@ -605,6 +612,7 @@ mod tests {
                 &members,
                 &|b| repos.get(b).cloned(),
                 &Places {
+                    destroyed: &|_| false,
                     box_dir: &box_dir,
                     home: &home,
                 },
@@ -955,7 +963,8 @@ mod tests {
     /// than `repo_for_box` (`web-c`, by its prefix, then lands in `web`). Watched: with
     /// `repo_for_box` made to return the first registered repo for every box, `web-a`'s view
     /// listed `api-a` and this failed; with the fleet's repo record ignored, `web-a`'s view listed
-    /// `web-c` and this failed. The test above passed under both.
+    /// `web-c` and this failed. The test above passed under both. And a box that is only a state
+    /// directory not said to be destroyed, or one with its reports said to be.
     #[test]
     fn the_tick_over_two_registered_repos_shows_each_box_its_own_repos_boxes() {
         let _lock = crate::testutil::env_lock();
@@ -984,9 +993,13 @@ mod tests {
         crate::repos::save_repos(&[repo("web"), repo("api")]).unwrap();
         crate::fleet::record_repo("web-c", "api").unwrap();
 
-        // Each box: a state directory where the tick finds it, and a checkout in the fleet.
+        // Each box: a state directory where the tick finds it, its reports as its launcher makes
+        // them, and a checkout in the fleet. `web-gone` was destroyed: its state directory is all
+        // that is left.
+        std::fs::create_dir_all(crate::state::boxes::of_box(&home, "web-gone")).unwrap();
         let boxes = ["web-a", "web-b", "web-c", "api-a"];
         for b in boxes {
+            std::fs::create_dir_all(crate::reports::box_reports_dir(b)).unwrap();
             std::fs::create_dir_all(crate::state::boxes::of_box(&home, b)).unwrap();
             let git = f.box_dir(b).join("tree/.git");
             std::fs::create_dir_all(&git).unwrap();
@@ -1022,7 +1035,12 @@ mod tests {
         for b in ["web-a", "web-b"] {
             let (v, text) = view(b);
             assert_eq!((v.repo.as_str(), v.box_name.as_str()), ("web", b), "{v:?}");
-            assert_eq!(sorted(&v), vec!["web-a", "web-b"], "{v:?}");
+            assert_eq!(sorted(&v), vec!["web-a", "web-b", "web-gone"], "{v:?}");
+            let destroyed: Vec<&str> = (v.boxes.iter())
+                .filter(|b| b.destroyed)
+                .map(|b| b.name.as_str())
+                .collect();
+            assert_eq!(destroyed, ["web-gone"], "which boxes are gone: {v:?}");
             for other in ["api-a", "web-c", "secret-feature", "j-api"] {
                 assert!(!text.contains(other), "{b}'s view names {other}: {text}");
             }

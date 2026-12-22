@@ -282,35 +282,35 @@ line = "eprintln!(\"skein-server: {e}\");"
 window = "if let Err(e) = skein::volume::ensure_volume() {\u000beprintln!(\"skein-server: {e}\");\u000bstd::process::exit(1);"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:345"]
+["src/bin/skein-server/main.rs:355"]
 line = "eprintln!(\"skein: {}\", skein::health::warden_report().detail);"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:668"]
+["src/bin/skein-server/main.rs:678"]
 line = "eprintln!(\"{}\", skein::doorway::missing());"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:777"]
+["src/bin/skein-server/main.rs:787"]
 line = "\"skein-server: cannot accept connections ({e}) — {refused} in a row. The \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:783"]
+["src/bin/skein-server/main.rs:793"]
 line = "\"skein-server: {refused} consecutive accept failures ({e}) and not one \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:1004"]
+["src/bin/skein-server/main.rs:1014"]
 line = "\"skein: turn-state probe not installed ({e}); boxes will show live/stale only. Fix what \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:1012"]
+["src/bin/skein-server/main.rs:1022"]
 line = "\"skein: could not write the fleet kit ({e}); the fleet sandbox reads it as it starts, so \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:1022"]
+["src/bin/skein-server/main.rs:1032"]
 line = "\"skein: could not heal the fleet sandbox ({e}); boxes may start with a stale launcher or \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:1032"]
+["src/bin/skein-server/main.rs:1042"]
 line = "\"skein: the docker watchdog could not be started ({e}); a dockerd that dies will stay \\"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1292,19 +1292,19 @@ cited_by = ["docs/recovery-survey.md"]
 line = "\"the fleet sandbox reported no usable HOME ({home:?}); every box command would run with \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/stop.rs:287"]
+["src/fleet/stop.rs:298"]
 line = "/// holds `CAP_SYS_ADMIN` in its own user namespace and can mount over its view of `/proc`."
 cited_by = ["docs/prose-symbols.toml"]
 
-["src/fleet/stop.rs:375"]
+["src/fleet/stop.rs:386"]
 line = "\"{name}'s placement record predates the anchor check, so skein cannot prove the \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/stop.rs:381"]
+["src/fleet/stop.rs:392"]
 line = "\"{name}'s anchor belongs to an earlier boot of the sandbox, so that pid now names \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/stop.rs:387"]
+["src/fleet/stop.rs:398"]
 line = "\"{name}'s anchor pid has been reused by a different process since skein recorded it; \\"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1800,27 +1800,27 @@ cited_by = ["docs/recovery-survey.md"]
 line = "format!(\"unsupported runtime {id:?}; available: {available}\")"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/sandbox.rs:164"]
+["src/sandbox.rs:162"]
 line = "fn skein_cli() -> SkeinCli {"
 cited_by = ["docs/architecture.md"]
 
-["src/sandbox.rs:234"]
+["src/sandbox.rs:232"]
 line = "crate::fleet::remember_start_failure(name, &why);"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/sandbox.rs:272"]
+["src/sandbox.rs:270"]
 line = "return Err(\"drop path too deep\".into());"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/sandbox.rs:287"]
+["src/sandbox.rs:285"]
 line = "return Err(\"drop path too long\".into());"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/sandbox.rs:305"]
+["src/sandbox.rs:303"]
 line = ".ok_or_else(|| format!(\"no box named {name}: the rail lists the boxes there are\"))?;"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/sandbox.rs:354"]
+["src/sandbox.rs:352"]
 line = "// not. `None` from it means \"cannot tell\", which here is still not a box this can stop."
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1840,7 +1840,7 @@ cited_by = ["docs/recovery-survey.md"]
 historical = "the survey records this message as it read it on 2026-09-09. SKEIN-1200 deleted the line with `$SKEIN_STOP_CMD`, the test seam that ran a shell for a box skein had not placed: Stop on such a name now refuses with `absent_box_reason` and runs nothing, so no exit code is left to report. The row stays as the record of what was there."
 cited_by = ["docs/recovery-survey.md"]
 
-["src/sandbox.rs:733"]
+["src/sandbox.rs:690"]
 line = "return Ok(unrevoked);"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1848,15 +1848,15 @@ cited_by = ["docs/recovery-survey.md"]
 historical = "the survey records this message as it read it on 2026-09-09. SKEIN-1200 deleted the line with `$SKEIN_DESTROY_CMD`, the test seam that ran a shell for a box skein had not placed: Destroy on such a name now refuses with `absent_box_reason` and runs nothing, so no exit code is left to report. The row stays as the record of what was there."
 cited_by = ["docs/recovery-survey.md"]
 
-["src/sandbox.rs:884"]
+["src/sandbox.rs:841"]
 line = "return Err(\"the first task has a NUL character in it. No box was made. Take it out and make the box \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/sandbox.rs:1091"]
+["src/sandbox.rs:1048"]
 line = "\"box {name:?} is not running: opening its Agent tab starts it again\""
 cited_by = ["docs/recovery-survey.md"]
 
-["src/sandbox.rs:1372"]
+["src/sandbox.rs:1329"]
 line = "pub fn shell_argv(name: &Name) -> Vec<String> {"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1888,7 +1888,7 @@ cited_by = ["docs/designs/move-a-repo.md"]
 line = "Err(e) => return Err(format!(\"reading {}: {e}\", path.display())),"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/store/sandbox-bootstrap.sh:197"]
+["src/store/sandbox-bootstrap.sh:181"]
 line = "if [ -n \"$wanted\" ] && [ \"$wanted\" != \"$(cat \"$marker\" 2>/dev/null || true)\" ] \\"
 cited_by = ["docs/decisions/harness-as-a-plugin.md"]
 

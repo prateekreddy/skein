@@ -17,9 +17,8 @@ use std::path::Path;
 /// box's own). Falls back to reading `<dir>/.skein/journal.md` directly for a direct-mode box, where
 /// the host-mounted repo genuinely is the box's own working tree.
 ///
-/// Not the store's `journals/<vmid>.md`, which box-journal.sh still writes as the repo's record:
-/// every box of the repo can write the store, so a journal read from there was one another box
-/// could put words in (SKEIN-1948).
+/// Never from the repo's store, which every box of the repo can write: a journal read from there
+/// would be one another box could put words in (SKEIN-1948).
 pub fn read_journal(name: &str) -> Option<String> {
     /// Only the tail is shown, but the whole file is read to find it; this bounds that.
     const JOURNAL_READ_CAP: u64 = 16 << 20;
@@ -72,7 +71,7 @@ mod tests {
         // Nothing in the reports yet either → None, not a panic.
         assert_eq!(read_journal("thing-x"), None);
 
-        // The store's copy, which any box of the repo can write, is not read (SKEIN-1948).
+        // One in the store, which any box of the repo can write, is not read (SKEIN-1948).
         fs::create_dir_all(dir.join("journals")).unwrap();
         fs::write(
             dir.join("journals").join("thing-x.md"),

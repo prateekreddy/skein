@@ -256,12 +256,6 @@ vars = ["SKEIN_FLEET_ROOT", "SKEIN_HOME"]
 [leaks."src/sandbox::box_write_argv_creates_the_dir_and_avoids_a_pty"]
 vars = ["SKEIN_HOME"]
 
-[leaks."src/sandbox::delist_box_removes_records_and_guards"]
-vars = ["SKEIN_HOME"]
-
-[leaks."src/sandbox::delisting_uses_the_boxs_own_store_and_cleans_up_even_when_the_registry_will_not"]
-vars = ["SKEIN_HOME"]
-
 [leaks."src/sandbox::repo_launch_command_uses_skein_kit_and_persistent_session"]
 vars = ["SKEIN_HOME"]
 

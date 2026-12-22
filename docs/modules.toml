@@ -624,9 +624,11 @@ depends_on = ["boxfile", "config", "state", "util"]
 [current.reports]
 # What a box reports about itself, in the directory under the fleet root only that box can write
 # (SKEIN-1896): where each file is, and the one move out of the repo's store. `util` for the fleet
-# root and a box's name. A leaf, out of the knot: the move is handed its stores by `probes`, and
+# root and a box's name. Out of the knot: the move is handed its stores by `probes`, and
 # `signals`, which reads the files, depends on this, never the other way.
-depends_on = ["util"]
+# `state` for `state::runs` and its lock, where a stopped box's journal and token counts are kept,
+# and `boxfile` to read those two, which the box wrote (SKEIN-1083).
+depends_on = ["boxfile", "state", "util"]
 
 [current.place]
 # `secret` left with the fleet agent's token (SKEIN-521): the `Secret` wrapper was here to keep that
@@ -647,9 +649,10 @@ depends_on = ["util"]
 
 [current.probes]
 # `reports` for the one move of each box's reports out of every store (SKEIN-1896): `probes` holds
-# the list of stores and the scripts that wrote them there. `state` for `state::locks::update_json`,
-# the lock beside a box's Claude settings file that it changes (SKEIN-1516).
-depends_on = ["kit", "registry", "reports", "repos", "runtime", "state", "tracking", "util"]
+# the list of stores and the scripts that wrote them there. `state` for `state::locks`, the lock a
+# store's Claude settings file is changed under (SKEIN-1516). `config` for the home that lock and
+# the records of past runs are under (SKEIN-1083).
+depends_on = ["config", "kit", "registry", "reports", "repos", "runtime", "state", "tracking", "util"]
 
 [current.queue]
 # `board` because its boxes are the queue's first rows. The merge is here rather than in `board`:
@@ -772,7 +775,9 @@ depends_on = [
 # `state` for the signal and spend files' paths in a box's state directory, which `state::boxes`
 # owns (SKEIN-1975).
 # `config` for skein's home, which `state::boxes::root` is given.
-depends_on = ["announce", "config", "diskask", "fleet", "health", "jobs", "repos", "state", "usage", "util"]
+# `reports` for whether a box's reports are there: with no placement either, the box was destroyed,
+# and its repo's view says so (SKEIN-1083).
+depends_on = ["announce", "config", "diskask", "fleet", "health", "jobs", "reports", "repos", "state", "usage", "util"]
 
 [current.runtime]
 # `config` for one read: the fleet's box-plugin switch (SKEIN-1058). `for_box` is where every start

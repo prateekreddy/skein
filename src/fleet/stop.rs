@@ -167,6 +167,10 @@ pub(crate) fn stop_script(name: &str, rec: &crate::place::PlaceRecord) -> String
 /// [`crate::reports::write_stopped`]): every path that runs [`stop_script`] calls this once the
 /// script has run. A record that cannot be written is said on stderr, which is the server's log,
 /// rather than failing a stop that has already happened.
+///
+/// The box's journal and token counts are filed here too, for the same callers and the same reason
+/// ([`crate::reports::file_run`]): nothing of the box is left to write them, and what is in its
+/// reports goes with the sandbox while the repo's directory does not.
 pub fn say_stopped(name: &Name, why: crate::reports::StopReason) {
     let agent = crate::repos::agent_for_box(name.as_str());
     if let Err(e) = crate::reports::write_stopped(name, &agent, why) {
@@ -174,6 +178,13 @@ pub fn say_stopped(name: &Name, why: crate::reports::StopReason) {
             "skein: {name} was stopped ({}), and its launch record could not say so: {e}",
             why.key()
         );
+    }
+    // A visiting box's repo is another machine's, with no store and no directory here.
+    let repo = crate::repos::repo_for_box(name.as_str()).filter(|r| !r.store.is_empty());
+    if let Some(repo) = repo {
+        if let Err(e) = crate::reports::file_run(&skein_home(), &repo.id, name) {
+            eprintln!("skein: {name} was stopped, and its run could not be filed, so it stays in its reports: {e}");
+        }
     }
 }
 

@@ -195,7 +195,8 @@ plugins synced from claude.ai behave as they would anyway. To allow the plugin, 
 **Claude Code's telemetry plugin** in Settings → Fleet, which saves `"anthropic_telemetry": true`
 into skein's `config.json`, one setting for the whole fleet; each box
 picks it up at its next start, when the launcher takes skein's `false` back out. A value somebody else wrote for that key
-is left alone either way. skein's own per-turn telemetry is separate and stays in the repo's store.
+is left alone either way. skein's own per-turn telemetry is separate: it is in the box's own
+reports, and in the repo's directory in skein's home once the box stops.
 
 Skein installs `jq` and mandates `tmux` as the minimal box substrate. Probe scripts live once in the
 mounted shared store. `GET /api/health` exposes dependency/hook failures.

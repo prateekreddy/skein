@@ -7,14 +7,12 @@
 use crate::fleet::box_root;
 use crate::kit::ensure_store;
 use crate::place::{forget_place, own_sandbox, place_of, shared_record};
-use crate::registry::{parse_registry, store_for_box};
 use crate::repos::{agent_for_box, repo_for_box, write_launch_spec_for_agent, Repo};
 use crate::runtime::*;
 use crate::sbx::{box_liveness, Liveness};
 use crate::tracking::sync_revoke_token;
 use crate::util::valid_name;
 use crate::util::*;
-use chrono::Utc;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -380,37 +378,39 @@ pub(crate) fn destroy_script(name: &Name, rec: &crate::place::PlaceRecord) -> St
     )
 }
 
-/// Delist a box from the cockpit: remove its registry entry and append it to `<store>/history.jsonl`,
-/// and drop the live per-box files the box will never write again.
+/// Delist a box from the cockpit: file what outlives it, its journal, its token counts and a line
+/// saying it was destroyed, into its repo's directory ([`crate::state::runs`]), and drop the
+/// live per-box files the box will never write again.
 /// Used after `destroy_box` tears the sandbox down, so a removed sandbox doesn't linger as stale.
-/// Touches only skein's own records, never the sandbox.
+/// Touches only skein's own records, never the sandbox and never the repo's store.
 ///
-/// **The store is the box's own** — [`store_for_box`], which is how every other per-box read in this
-/// crate resolves one. It used to be the single legacy store (gone since SKEIN-1950), and on a fleet
-/// install that names a `sandboxes.json` the boxes never write: the lookup itself failed, and
-/// because the failure was raised before the file cleanup below, every destroy left
-/// its turn state, its pane and agents files and the launch spec behind. Both callers only
-/// log what this returns, so nothing ever said so.
+/// **The repo is the box's own** ([`crate::repos::repo_for_box`]).
 ///
-/// **The cleanup does not sit behind the registry rewrite's `?`.** The two are independent — one
-/// edits a file the whole fleet shares, the other removes files belonging to a box that is already
-/// gone — and ordering them the other way is what made the second conditional on the first.
+/// **The cleanup does not sit behind the filing's error.** The two are independent, and a box that
+/// is gone leaves nothing behind for the next of its name whether or not its record could be kept.
+/// The answer says what could not be: it goes with the box's reports.
 pub(crate) fn delist_box(name: &Name) -> Result<(), String> {
-    let store = store_for_box(name).ok_or_else(|| {
-        format!(
-            "can't locate {name}'s store: it matches no repo in `skein repos`, or its repo's store \
-             is not there"
-        )
-    })?;
-    forget_box_files(&store, name);
+    let filed = match crate::repos::repo_for_box(name) {
+        // A visiting box's repo is another machine's, and has no directory here to keep a record in.
+        Some(repo) if repo.store.is_empty() => Ok(()),
+        Some(repo) => {
+            let home = crate::config::skein_home();
+            crate::reports::file_run(&home, &repo.id, name)
+                .and(crate::reports::file_destroyed(&home, &repo.id, name))
+        }
+        None => Err(format!(
+            "{name} matches no repo in `skein repos`, so no repo keeps the record of its run"
+        )),
+    };
+    forget_box_files(name);
     // A first task its agent never opened on goes with the box, so a later box of the name is not
     // given it.
     let _ = fs::remove_file(first_task_path(name));
-    delist_from_registry(&store, name)
+    filed
 }
 
 /// The box's own *live* runtime files, so a destroyed box leaves nothing stale behind: its
-/// turn-state probe output, its pane observation, what its agent's shell said of the agent's
+/// turn-state probe output, what its agent's shell said of the agent's
 /// process, its agents list, its launch spec, its hook heartbeat, its boot report, its
 /// narrative signal and its current task.
 ///
@@ -443,27 +443,17 @@ pub(crate) fn delist_box(name: &Name) -> Result<(), String> {
 /// board shows of this box, its badge, what it says comes next, its branch, and a later box of the
 /// name would show the dead box's.
 ///
-/// Deliberately NOT deleted here: the store's journals/<name>.md, diffs/<name>.* and
-/// telemetry/<name>.jsonl, which skein does not read. A --clone's own working tree (and its
-/// .skein/journal.md) dies with the box, so the store copies are the only durable record of what
-/// that box did — they feed the cross-run workflow/process learn-loop and must outlive the box, not
-/// just its live session.
-/// Nor `skein/handoff-snapshots/<name>/`: nothing has written there since SKEIN-1289 (a takeover's
-/// snapshot went to the box's host-only state directory after SKEIN-1258, and none is made since
-/// SKEIN-1511) and nothing reads it, so a
-/// destroy never makes one; one still on disk predates that, and is the person's old data to
-/// inspect or delete (`src/store/README.md`), not this box's state.
-fn forget_box_files(store: &Path, name: &str) {
-    for p in [
-        // What the screen observer left before SKEIN-1523 removed it.
-        store.join("status").join(format!("{name}.pane.json")),
-        crate::repos::launch_spec_path(name),
-    ] {
-        let _ = fs::remove_file(&p);
-    }
+/// Its journal and its token counts go from its reports here too, once `delist_box` has filed them
+/// in the repo's `state::runs`: a --clone's own working tree (and its .skein/journal.md) dies with
+/// the box, so what is filed is the only durable record of what that box did.
+/// Nor is `skein/handoff-snapshots/<name>/` in the repo's store touched: nothing has written there
+/// since SKEIN-1289 and nothing reads it, so one still on disk is the person's old data to inspect
+/// or delete (`src/store/README.md`), not this box's state.
+fn forget_box_files(name: &str) {
+    let _ = fs::remove_file(crate::repos::launch_spec_path(name));
     // The box's own reports (SKEIN-1896): its turn state, its engine's word, its agent's launch,
     // its last words and its task. Their directory goes with the box, in `fleet::disk`'s
-    // `box_side_state`, once the box is gone; the files go here, as they did from the store.
+    // `box_side_state`, once the box is gone; the files go here.
     use crate::reports::*;
     for file in [
         TURN,
@@ -477,47 +467,15 @@ fn forget_box_files(store: &Path, name: &str) {
         HOOK_LOG,
         DIFF,
         JOURNAL,
+        JOURNAL_WHOLE,
+        TELEMETRY,
+        TURN_STARTED,
         REGISTRY,
         REGISTRY_LOCK,
         BOOT,
     ] {
         let _ = fs::remove_file(report(name, file));
     }
-}
-
-/// Remove `name` from `<store>/sandboxes.json` and append the removed entry to `history.jsonl`.
-///
-/// `sandboxes.json`, because that is the file every reader of a per-store registry opens:
-/// `mailbox.sh` inside the box's siblings, asking whom it can mail. skein itself reads each box's
-/// own registry entry, in its reports (SKEIN-1948), which `forget_box_files` removes.
-fn delist_from_registry(store: &Path, name: &str) -> Result<(), String> {
-    use std::io::Write as _;
-    let path = store.join("sandboxes.json");
-
-    // Share the box hooks' flock discipline (sandbox-bootstrap.sh): an exclusive advisory lock on
-    // <store>/.sandboxes.lock held across the whole read-modify-write, then an atomic temp+rename
-    // so a concurrent heartbeat can't be lost mid-write and a reader can't see a truncated file.
-    crate::state::locks::hold(&crate::state::locks::store_registry(store), || {
-        let data = fs::read_to_string(&path).map_err(|e| format!("reading registry: {e}"))?;
-        let mut v = parse_registry(&data).map_err(|e| format!("parsing registry: {e}"))?;
-        let obj = v.as_object_mut().ok_or("registry is not a JSON object")?;
-        let mut removed = obj.remove(name).ok_or("no such box in the registry")?;
-
-        if let Some(m) = removed.as_object_mut() {
-            m.insert("name".into(), serde_json::Value::String(name.into()));
-            m.insert(
-                "archivedAt".into(),
-                serde_json::Value::String(Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string()),
-            );
-        }
-        // history is append-only — don't rewrite the whole log (racy + O(n)).
-        let hist = store.join("history.jsonl");
-        if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&hist) {
-            let _ = writeln!(f, "{removed}");
-        }
-        let pretty = serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?;
-        write_atomic(&path, store, pretty.as_bytes())
-    })
 }
 
 /// What destroying a box would take with it (SKEIN-1596), read before the person is asked to type
@@ -719,12 +677,11 @@ fn destroy_box_inner(name: &Name) -> Result<Option<String>, String> {
         // a sweep serving its last good answer would keep a destroyed box on the board.
         //
         // BEFORE the sweep below, because the sweep removes the box's recorded repo and this finds
-        // the store to delist from through `repos::repo_for_box`, which reads that record first.
-        // After it, a box `api-x` of repo `web` (key `web-api-x`) would be delisted from repo
-        // `web-api`'s store by its name's prefix, leaving its status and launch spec in `web`'s
-        // for the next box of that name to inherit (SKEIN-1649).
+        // the repo to keep its record in through `repos::repo_for_box`, which reads that record
+        // first. After it, the record of a box `api-x` of repo `web` (key `web-api-x`) would go to
+        // repo `web-api` by its name's prefix (SKEIN-1649).
         if let Err(e) = delist_box(name) {
-            eprintln!("skein: destroyed {name}, but delisting it failed (harmless): {e}");
+            eprintln!("skein: destroyed {name}, but the record of its run was not all kept: {e}");
         }
         // AFTER `forget_place`, and the ordering is what makes it safe rather than tidy: the
         // placement record is one of the two registers `fleet::live_box_names` reads, and the sweep
@@ -762,7 +719,7 @@ fn destroy_box_inner(name: &Name) -> Result<Option<String>, String> {
 
 /// The other half of forgetting a box, and the half that is not about disk (SKEIN-736).
 ///
-/// [`forget_box_files`] drops the box's live files in the store. This drops what skein *decided*
+/// [`forget_box_files`] drops the box's live files. This drops what skein *decided*
 /// about it — `privileged`, `disk`, `identity` — and the two request drop-boxes the launcher makes
 /// for it outside its namespace. Neither `destroy_script`'s `rm -rf` nor `forget_box_files` reaches
 /// any of them, so before this every destroyed box left all of those answers on disk under its name, and a box later created with that name read them as its own.
@@ -1789,142 +1746,79 @@ mod tests {
             .unwrap_or(-1)
     }
 
-    #[test]
-    fn delist_box_removes_records_and_guards() {
-        let _g = env_lock();
-        let dir = tempdir();
-        // Pinned, because `config::skein_home` refuses an unpinned test rather than answering
-        // with the real `~/.skein` — where this fixture's state would otherwise land (SKEIN-626).
-        env::set_var("SKEIN_HOME", &dir);
-        let mut pins = env_pins();
-        pins.set("SKEIN_FLEET_ROOT", dir.join("fleet"));
-        let reg = dir.join("sandboxes.json");
-        fs::write(
-            &reg,
-            r#"{"thing-x":{"branch":"x","lastSeen":"2026-01-01T00:00:00Z","status":"done"},
-               "thing-y":{"branch":"y","lastSeen":"2026-01-01T00:00:00Z","status":""}}"#,
-        )
-        .unwrap();
-        register_store(&dir, &["thing"]);
-        // per-box runtime files that delisting must also clean up
-        let turn = crate::reports::report("thing-x", crate::reports::TURN);
-        fs::create_dir_all(turn.parent().unwrap()).unwrap();
-        let spec = crate::repos::launch_spec_path("thing-x");
-        fs::create_dir_all(spec.parent().unwrap()).unwrap();
-        fs::write(&turn, "{}").unwrap();
-        fs::write(&spec, "{}").unwrap();
-
-        delist_box(&crate::util::Name::new("thing-x").unwrap()).unwrap();
-        let after: serde_json::Value =
-            serde_json::from_str(&fs::read_to_string(&reg).unwrap()).unwrap();
-        assert!(after.get("thing-x").is_none());
-        assert!(after.get("thing-y").is_some()); // didn't clobber the rest
-                                                 // the box's status + launch files are gone, not left stale
-        assert!(!turn.exists());
-        assert!(!spec.exists());
-        let hist = fs::read_to_string(dir.join("history.jsonl")).unwrap();
-        assert!(hist.contains("thing-x") && hist.contains("archivedAt"));
-        assert!(dir.join(".sandboxes.lock").exists()); // shares the hooks' flock file
-        assert!(delist_box(&crate::util::Name::new("thing-x").unwrap()).is_err()); // already gone
-
-        env::remove_var("SKEIN_HOME");
-    }
-
-    /// Delisting reads the box's OWN store, and cleans up even when the registry rewrite fails.
+    /// **A destroyed box's record goes to its own repo's directory, nothing of it is left behind or
+    /// put in the repo's store, and a record that cannot be kept does not stop the cleanup**
+    /// (SKEIN-1083).
     ///
-    /// Two failures in one, and they are the same failure twice. `delist_box` used to resolve its
-    /// store from the single legacy store (gone since SKEIN-1950), so on a fleet install, where each
-    /// repo has its own store and the legacy `sandboxes.json` is a file nothing writes, it errored
-    /// before it did anything. And the per-box file cleanup sat *after* that error's `?`, so it was
-    /// skipped: every destroy left the box's turn state, its pane and agents files and its launch
-    /// spec behind, for ever, with both callers only logging the error.
-    ///
-    /// The two arms below fail for those two reasons separately: the first if the store is resolved
-    /// the old way (the repo store's registry keeps the entry), the second if the cleanup is put
-    /// back behind the registry rewrite's `?` (a rewrite that legitimately fails leaves the files).
+    /// Made to fail by: the filing left out of `delist_box` (no journal, no counts, no line); the
+    /// filing after `forget_box_files` (the same, since the reports are gone); the repo found any
+    /// way but `repo_for_box`; a name dropped from `forget_box_files`; the cleanup put behind the
+    /// filing's error (the second box's files stay); a line appended to the store's `history.jsonl`.
     #[test]
-    fn delisting_uses_the_boxs_own_store_and_cleans_up_even_when_the_registry_will_not() {
+    fn a_destroyed_boxs_record_is_kept_in_its_repo_and_its_files_go() {
+        use crate::reports::*;
+        use crate::state::runs;
         let _g = env_lock();
         let home = tempdir();
-        env::set_var("SKEIN_HOME", &home);
         let mut pins = env_pins();
+        pins.set("SKEIN_HOME", &home);
         pins.set("SKEIN_FLEET_ROOT", home.join("fleet"));
-
-        let store = home.join("repo-store").join(".claude");
-        // The screen observer's old pane file is still in the store's `status/`.
-        fs::create_dir_all(store.join("status")).unwrap();
+        let store = crate::state::home::repo_store(&home, "demo").join("data");
+        fs::create_dir_all(&store).unwrap();
+        register_store(&store, &["demo"]);
         fs::create_dir_all(
             crate::state::home::launch_spec(&home, "x")
                 .parent()
                 .unwrap(),
         )
         .unwrap();
-        save_repos(&[Repo {
-            id: "demo".into(),
-            source: "s".into(),
-            store: store.to_string_lossy().into_owned(),
-            plane_project: String::new(),
-            sync_connection: String::new(),
-            ..Default::default()
-        }])
-        .unwrap();
-
-        let reg = store.join("sandboxes.json");
-        fs::write(
-            &reg,
-            r#"{"demo-task":{"branch":"x","lastSeen":"2026-01-01T00:00:00Z","status":""}}"#,
-        )
-        .unwrap();
         let files = |name: &str| {
-            use crate::reports::*;
             fs::create_dir_all(box_reports_dir(name)).unwrap();
             [
-                // SKEIN-761: the heartbeat and the boot report are live too.
-                report(name, HOOK_LOG),
-                // SKEIN-1948: the badge, the journal and the registry entry are this box's too.
-                report(name, DIFF),
-                report(name, JOURNAL),
-                report(name, REGISTRY),
-                // SKEIN-1954: the boot report is in the box's own reports.
-                report(name, BOOT),
+                HOOK_LOG,
+                DIFF,
+                JOURNAL,
+                JOURNAL_WHOLE,
+                TELEMETRY,
+                TURN_STARTED,
+                REGISTRY,
+                BOOT,
                 // SKEIN-1856: a later box of the same name reads it as its own last words.
-                report(name, SESSION),
+                SESSION,
                 // SKEIN-1862: a later box of the same name reads it as what it is doing now.
-                report(name, TASK),
-                report(name, TURN),
-                store.join("status").join(format!("{name}.pane.json")),
-                report(name, ENGINE),
-                report(name, LAUNCH),
-                report(name, SUBAGENTS),
-                // SKEIN-1954: the launch spec is in skein's own home.
-                crate::repos::launch_spec_path(name),
+                TASK,
+                TURN,
+                ENGINE,
+                LAUNCH,
+                SUBAGENTS,
             ]
+            .map(|file| report(name, file))
+            .into_iter()
+            .chain([crate::repos::launch_spec_path(name)])
+            .collect::<Vec<_>>()
         };
-        for f in files("demo-task") {
-            fs::write(&f, "{}").unwrap();
-        }
-        // The task file as `box-task.sh` writes it, so the row's reader is asked as well as the
-        // disk: before the destroy it is this box's task, and the store resolves by the repo, not
-        // the registry entry the destroy removes, so a later `demo-task` would read the same file.
-        fs::write(
-            crate::reports::report("demo-task", crate::reports::TASK),
-            r#"{"task":"wiring the reducer","box":"demo-task"}"#,
-        )
-        .unwrap();
+        let plant = |name: &str| {
+            for f in files(name) {
+                fs::write(&f, "{}").unwrap();
+            }
+            fs::write(
+                report(name, TASK),
+                format!(r#"{{"task":"wiring the reducer","box":"{name}"}}"#),
+            )
+            .unwrap();
+            fs::write(report(name, JOURNAL_WHOLE), "did x\n").unwrap();
+            fs::write(report(name, TELEMETRY), "{\"total\":3}\n").unwrap();
+            fs::write(report(name, REGISTRY), r#"{"branch":"topic"}"#).unwrap();
+        };
+        let named = |n: &str| crate::util::Name::new(n).unwrap();
+        plant("demo-task");
         assert_eq!(
             crate::signals::current_task("demo-task").as_deref(),
             Some("wiring the reducer"),
             "the planted task is not read as the box's task, so its absence below would prove nothing"
         );
 
-        delist_box(&crate::util::Name::new("demo-task").unwrap())
-            .expect("delisting reads the box's own repo store");
-        let after: serde_json::Value =
-            serde_json::from_str(&fs::read_to_string(&reg).unwrap()).unwrap();
-        assert!(
-            after.get("demo-task").is_none(),
-            "delisting rewrote some other store's registry, not the one this box's repo owns: {after}"
-        );
+        delist_box(&named("demo-task")).expect("the record is kept");
         for f in files("demo-task") {
             assert!(!f.exists(), "a destroyed box left {} behind", f.display());
         }
@@ -1933,26 +1827,41 @@ mod tests {
             None,
             "a later box named demo-task would show the destroyed box's last task as its own"
         );
-
-        // The second arm: a registry rewrite that fails for a real reason must NOT take the
-        // cleanup with it. `demo-ghost` belongs to the same repo (so the same store) but is not in
-        // that store's registry, so the rewrite errors — and its files must still be gone when it does.
-        for f in files("demo-ghost") {
-            fs::write(&f, "{}").unwrap();
-        }
-        assert!(
-            delist_box(&crate::util::Name::new("demo-ghost").unwrap()).is_err(),
-            "a box that is not in the registry must still report that it could not be delisted"
+        let kept = |p: PathBuf| fs::read_to_string(p).unwrap_or_default();
+        assert_eq!(kept(runs::journal(&home, "demo", "demo-task")), "did x\n");
+        assert_eq!(
+            kept(runs::telemetry(&home, "demo", "demo-task")),
+            "{\"total\":3}\n"
         );
-        for f in files("demo-ghost") {
+        let line: serde_json::Value =
+            serde_json::from_str(kept(runs::destroyed(&home, "demo")).trim()).unwrap();
+        assert_eq!(line["name"], "demo-task");
+        assert_eq!(line["branch"], "topic");
+        assert!(line["archivedAt"].is_string(), "{line}");
+        assert_eq!(
+            fs::read_dir(&store).unwrap().count(),
+            0,
+            "a destroy wrote into the repo's store"
+        );
+
+        // A journal that is a link to somewhere else is refused, and that is said; the box's files
+        // go all the same, and what it points at is neither copied nor touched.
+        plant("demo-link");
+        let elsewhere = home.join("elsewhere");
+        fs::write(&elsewhere, "not a journal").unwrap();
+        fs::remove_file(report("demo-link", JOURNAL_WHOLE)).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, report("demo-link", JOURNAL_WHOLE)).unwrap();
+        let why = delist_box(&named("demo-link")).expect_err("a linked journal was filed");
+        assert!(why.contains("its journal"), "{why}");
+        assert!(!runs::journal(&home, "demo", "demo-link").exists());
+        assert_eq!(kept(elsewhere), "not a journal");
+        for f in files("demo-link") {
             assert!(
-                !f.exists(),
-                "the registry rewrite's failure skipped the per-box cleanup again: {}",
+                fs::symlink_metadata(&f).is_err(),
+                "a record that could not be kept skipped the cleanup: {}",
                 f.display()
             );
         }
-
-        env::remove_var("SKEIN_HOME");
     }
 
     /// The crossing a placed box's stop or destroy runs through, stood in for: `answer` runs in its
@@ -2265,13 +2174,12 @@ mod tests {
         // Docker is not what this asserts, and the stop/destroy script names it (SKEIN-1408).
         env.set("SKEIN_TEST_DOCKER", "/dev/null/docker");
         env.set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
-        let reg = dir.join("sandboxes.json");
         let marker = dir.join("stopped");
-        fs::write(
-            &reg,
-            r#"{"thing-x":{"branch":"x","lastSeen":"2026-01-01T00:00:00Z","status":""}}"#,
-        )
-        .unwrap();
+        use crate::reports::{report, REGISTRY, TELEMETRY};
+        fs::create_dir_all(crate::reports::box_reports_dir("thing-x")).unwrap();
+        fs::write(report("thing-x", REGISTRY), "{}").unwrap();
+        fs::write(report("thing-x", TELEMETRY), "{\"total\":3}\n").unwrap();
+        let filed = crate::state::runs::telemetry(&dir, "thing", "thing-x");
         register_store(&dir, &["thing"]);
         placed("thing-x");
 
@@ -2284,6 +2192,7 @@ mod tests {
             )
             .is_err());
         }
+        assert!(!filed.exists(), "a stop that failed filed the box's run");
 
         // a successful stop runs the box's stop script but leaves the box listed (stop ≠ delist).
         let (_crossing, seen) =
@@ -2302,16 +2211,14 @@ mod tests {
             "what crossed was not the box's stop script: {:?}",
             seen.lock().unwrap()
         );
-        let after: serde_json::Value =
-            serde_json::from_str(&fs::read_to_string(&reg).unwrap()).unwrap();
-        assert!(after.get("thing-x").is_some()); // still listed
         assert!(
-            shared_record("thing-x").is_some(),
-            "a stop forgot the box's placement"
+            report("thing-x", REGISTRY).exists(),
+            "a stop delisted the box"
         );
-
-        // The name guard is the type now (SKEIN-1841): a climbing name never becomes one.
-        assert!(crate::util::Name::new("../escape").is_none());
+        // And its token counts are in its repo's directory, not left to go with the sandbox
+        // (SKEIN-1083). What would make this fail: `say_stopped` not filing the run.
+        assert_eq!(fs::read_to_string(&filed).unwrap(), "{\"total\":3}\n");
+        assert!(!report("thing-x", TELEMETRY).exists());
     }
 
     /// **A stop says who stopped the box, in the box's launch record, and only once it has run**
@@ -2574,14 +2481,11 @@ mod tests {
         // Docker is not what this asserts, and the stop/destroy script names it (SKEIN-1408).
         env.set("SKEIN_TEST_DOCKER", "/dev/null/docker");
         env.set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
-        let reg = dir.join("sandboxes.json");
         let marker = dir.join("torn-down");
-        fs::write(
-            &reg,
-            r#"{"thing-x":{"branch":"x","lastSeen":"2026-01-01T00:00:00Z","status":""},
-               "thing-y":{"branch":"y","lastSeen":"2026-01-01T00:00:00Z","status":""}}"#,
-        )
-        .unwrap();
+        let turn = crate::reports::report("thing-x", crate::reports::TURN);
+        fs::create_dir_all(turn.parent().unwrap()).unwrap();
+        fs::write(&turn, "{}").unwrap();
+        let destroyed = crate::state::runs::destroyed(&dir, "thing");
         register_store(&dir, &["thing"]);
         placed("thing-x");
 
@@ -2590,9 +2494,11 @@ mod tests {
             let (_crossing, _) = crossing_answering("false");
             assert!(destroy_box(&crate::util::Name::new("thing-x").unwrap()).is_err());
         }
-        let after: serde_json::Value =
-            serde_json::from_str(&fs::read_to_string(&reg).unwrap()).unwrap();
-        assert!(after.get("thing-x").is_some()); // still listed
+        assert!(turn.exists(), "a failed teardown delisted the box");
+        assert!(
+            !destroyed.exists(),
+            "a failed teardown was recorded as a destroy"
+        );
         assert!(
             shared_record("thing-x").is_some(),
             "a failed teardown forgot where the box is, so nothing can retry it"
@@ -2611,23 +2517,20 @@ mod tests {
             "what crossed was not the box's destroy script: {:?}",
             seen.lock().unwrap()
         );
-        let after: serde_json::Value =
-            serde_json::from_str(&fs::read_to_string(&reg).unwrap()).unwrap();
-        assert!(after.get("thing-x").is_none()); // delisted
-        assert!(after.get("thing-y").is_some());
+        assert!(!turn.exists(), "the destroyed box was not delisted");
+        assert!(fs::read_to_string(&destroyed).unwrap().contains("thing-x"));
 
         // The name guard is the type now, so it runs before any teardown command can be built.
         assert!(crate::util::Name::new("../escape").is_none());
     }
 
-    /// **A destroyed box is delisted from the store of the repo it was made in, not the one its
-    /// name's prefix points at** (SKEIN-1649).
+    /// **A destroyed box's record goes to the repo it was made in, not the one its name's prefix
+    /// points at** (SKEIN-1649, SKEIN-1083).
     ///
-    /// Repos `web` and `web-api`, and a box `api-x` of `web`, keyed `web-api-x`. Its launch spec is
-    /// in `web`'s store. The destroy sweeps the box's recorded repo along with everything else
-    /// skein decided about it, and the delist finds the store through `repos::repo_for_box` — so
-    /// run after the sweep it asks the prefix, gets `web-api`, and leaves the spec in `web`'s store
-    /// for the next box of that name to start from.
+    /// Repos `web` and `web-api`, and a box `api-x` of `web`, keyed `web-api-x`. The destroy sweeps
+    /// the box's recorded repo along with everything else skein decided about it, and the delist
+    /// finds the repo through `repos::repo_for_box` — so run after the sweep it asks the prefix,
+    /// gets `web-api`, and files `web`'s box in another repo's directory.
     ///
     /// What would make it fail: `delist_box` moved back after `forget_what_skein_decided`.
     #[test]
@@ -2667,7 +2570,12 @@ mod tests {
         destroy_box(&crate::util::Name::new("web-api-x").unwrap()).unwrap();
         assert!(
             !spec.exists(),
-            "the destroyed box's launch spec is still in the store of the repo it was made in"
+            "the destroyed box's launch spec was left for the next box of its name"
+        );
+        assert!(
+            crate::state::runs::destroyed(&home, "web").exists()
+                && !crate::state::runs::destroyed(&home, "web-api").exists(),
+            "the destroy was not recorded in the repo the box was made in"
         );
         assert!(
             !crate::fleet::box_declared(&crate::util::Name::new("web-api-x").unwrap()).exists(),

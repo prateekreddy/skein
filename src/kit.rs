@@ -77,21 +77,11 @@ fn store_freshly_created(store: &Path) -> Result<bool, String> {
     }
     let fresh = !store.exists();
     fs::create_dir_all(store).map_err(|e| format!("mkdir {}: {e}", store.display()))?;
-    // skein-owned runtime (skein/, mailbox/, status/, tasks/) + the user-filled content homes
-    // (memory/, skills/, hooks/). create_dir_all is idempotent, so existing dirs are untouched.
-    for d in [
-        "mailbox",
-        "status",
-        "tasks",
-        "journals",
-        "telemetry",
-        // narrative signal per box (box-session.sh): the headline / fork-detector / digest source
-        "sessions",
-        "skein/bin",
-        "memory",
-        "skills",
-        "hooks",
-    ] {
+    // The user-filled content homes (memory/, skills/, hooks/), the boxes' mail and skein's own
+    // scripts. No directory for anything skein records as it runs: that is each box's reports
+    // (`crate::reports`) and the repo's `state::runs` (SKEIN-1083). create_dir_all is idempotent, so
+    // existing dirs are untouched.
+    for d in ["mailbox", "skein/bin", "memory", "skills", "hooks"] {
         let p = store.join(d);
         fs::create_dir_all(&p).map_err(|e| format!("mkdir {}: {e}", p.display()))?;
     }
@@ -394,19 +384,30 @@ mod tests {
         )
         .unwrap();
         ensure_store(&store).unwrap();
-        // the full structure: skein runtime + the user-filled content homes.
-        for d in [
-            "mailbox",
-            "status",
-            "tasks",
-            "journals",
-            "skein/bin",
-            "memory",
-            "skills",
-            "hooks",
-        ] {
+        // the full structure: skein's scripts, the mail and the user-filled content homes.
+        for d in ["mailbox", "skein/bin", "memory", "skills", "hooks"] {
             assert!(store.join(d).is_dir(), "missing {d}");
         }
+        // And nothing else: no place for a record skein or a box writes as it runs, and no lock
+        // (SKEIN-1083). A directory or a lock file put back in the scaffold fails here by name.
+        let mut there: Vec<String> = fs::read_dir(&store)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        there.sort();
+        assert_eq!(
+            there,
+            [
+                "README.md",
+                "hooks",
+                "mailbox",
+                "memory",
+                "settings.json",
+                "skein",
+                "skills"
+            ],
+            "a fresh store holds more than what a person or an agent writes and skein installs"
+        );
         // The shared working files sit beside `.claude`, never in it (SKEIN-1324).
         assert!(store.parent().unwrap().join("shared-home").is_dir());
         assert!(!store.join("shared-home").exists());

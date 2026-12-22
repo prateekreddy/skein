@@ -147,24 +147,62 @@ bash -c "$guide" >/dev/null 2>>"$HOME/said"; echo "guide $?"
 bash -c "$import" >/dev/null 2>>"$HOME/said"; echo "import $?"
 "#;
 
-/// What each script leaves in the store it found, relative to that store.
-const PER_BOX: [&str; 4] = [
-    "journals/web-main.md",
-    "telemetry/web-main.jsonl",
-    "sandboxes.json",
-    "../shared-home/imported-thing.md",
-];
+/// What the shared-home import leaves beside the store it found, relative to that store.
+const IMPORTED: &str = "../shared-home/imported-thing.md";
+
+/// The files in `store` that were not in it `before`, and every one that changed.
+fn new_in_store(store: &Path, before: &BTreeMap<PathBuf, String>) -> Vec<String> {
+    snapshot(store)
+        .into_iter()
+        .filter(|(path, body)| before.get(path) != Some(body))
+        .map(|(path, _)| path.display().to_string())
+        .collect()
+}
+
+/// **The scripts wrote nothing into the store but the mail the box was told to send** (SKEIN-1083):
+/// `mailbox/`'s lock and one message.
+fn assert_only_mail_is_new(store: &Path, before: &BTreeMap<PathBuf, String>, said: &str) {
+    let new = new_in_store(store, before);
+    let mail: Vec<_> = (new.iter())
+        .filter(|f| f.starts_with("mailbox/") && f.ends_with(".json"))
+        .collect();
+    assert_eq!(mail.len(), 1, "the mailbox sent nothing: {new:?}\n{said}");
+    let other: Vec<_> = (new.iter())
+        .filter(|f| !mail.contains(f) && *f != "mailbox/.lock")
+        .collect();
+    assert!(
+        other.is_empty(),
+        "a script wrote a record into the repo's store: {other:?}\n{said}"
+    );
+    // By directory too: one made and left empty is somewhere a script means to write.
+    for kind in [
+        "status",
+        "sessions",
+        "tasks",
+        "hook-log",
+        "diffs",
+        "journals",
+        "telemetry",
+        "handoffs",
+    ] {
+        assert!(!store.join(kind).exists(), "{kind}/ was made in the store");
+    }
+}
 
 /// What the probes and the bootstrap leave in the box's own reports instead, once they have found
 /// the store: the turn state, last words and task (SKEIN-1896), and the heartbeat, the diff badge,
-/// the journal and the registry entry (SKEIN-1948), and the boot report (SKEIN-1954).
-const REPORTS: [&str; 8] = [
+/// the journal and the registry entry (SKEIN-1948), the boot report (SKEIN-1954), and the whole
+/// journal, the token counts and when the turn started (SKEIN-1083).
+const REPORTS: [&str; 11] = [
     "turn.json",
     "session.json",
     "task.json",
     "hook-log.jsonl",
     "diff.json",
     "journal.md",
+    "journal.whole.md",
+    "telemetry.jsonl",
+    "turn.started",
     "registry.json",
     "boot.json",
 ];
@@ -240,7 +278,8 @@ fn run_hops(fleet: &Fleet, born: Born, workspace: bool, kit: bool) -> Option<Str
 /// Two starts of the same checkout, before the kit has linked anything:
 /// - from a launcher that was handed the box's store ([`Born::Covered`]): it records the store in
 ///   the checkout's git directory, and every script finds it there — each leaves its signal in the
-///   store, and the checkout is exactly as it was;
+///   box's reports, the store gains the mail the box sent and nothing else (SKEIN-1083), and the
+///   checkout is exactly as it was;
 /// - from one that was not ([`Born::Unmatched`]): nothing says where the store is, so every script
 ///   refuses — the checkout is exactly as it was, the store holds none of this box's signals, and
 ///   the bootstrap and the mailbox say why.
@@ -250,7 +289,8 @@ fn run_hops(fleet: &Fleet, born: Born, workspace: bool, kit: bool) -> Option<Str
 ///   [ -d "$store" ]`): with no link it takes the checkout's `.claude`, and writes there (the
 ///   checkout changed, in both starts);
 /// - `fleet::boxstart::record_store` recording nothing, or box-self.sh no longer reading it: the
-///   first start's scripts find no store and write nothing (a signal is missing from the store);
+///   first start's scripts find no store and write nothing (a signal is missing);
+/// - any script writing a record into the store: it is named as new there;
 /// - box-self.sh falling back to the checkout's `.claude` instead of refusing: the second start
 ///   writes into the checkout;
 #[test]
@@ -275,22 +315,17 @@ fn a_box_whose_repo_tracks_claude_never_reports_into_its_checkout() {
                 Some(format!("{}\n", store.display())),
                 "the start did not record the store"
             );
-            for rel in PER_BOX {
-                assert!(
-                    store.join(rel).exists(),
-                    "{rel} is not in the store the start recorded:\n{said}"
-                );
-            }
+            assert!(
+                store.join(IMPORTED).exists(),
+                "{IMPORTED} is not beside the store the start recorded:\n{said}"
+            );
+            assert_only_mail_is_new(&store, &store_before, &said);
             for rel in REPORTS {
                 assert!(
                     reports(&fleet).join(rel).exists(),
                     "{rel} is not in the box's own reports:\n{said}"
                 );
             }
-            assert!(
-                fs::read_dir(store.join("mailbox")).is_ok_and(|mut d| d.next().is_some()),
-                "the mailbox sent nothing into the store:\n{said}"
-            );
             assert_eq!(
                 fs::read_link(fleet.dir.join("home/shared")).ok(),
                 Some(store.parent().unwrap().join("shared-home")),
@@ -349,7 +384,8 @@ fn a_box_whose_repo_tracks_claude_never_reports_into_its_checkout() {
 /// so the kit, given the store as provisioning gives it, links `.claude/skein`, and every other
 /// script has only that link to go on (the record the kit also writes is taken away).
 ///
-/// Every script's signal lands in the store the link names, and the checkout gains exactly what the
+/// Every script's signal lands in the box's reports once it has found the store the link names, the
+/// store gains the mail the box sent and nothing else (SKEIN-1083), and the checkout gains exactly what the
 /// kit puts there: the link and the local settings file.
 ///
 /// **What would make this fail**:
@@ -362,6 +398,7 @@ fn every_script_reports_into_the_store_the_kit_linked() {
     let fleet = Fleet::make("storeone-agree");
     let tree = tracked_checkout(&fleet);
     let before = snapshot(&tree);
+    let store_before = snapshot(&fleet.store());
     let Some(said) = run_hops(&fleet, Born::WorkshopUnmatched, true, true) else {
         return;
     };
@@ -370,12 +407,11 @@ fn every_script_reports_into_the_store_the_kit_linked() {
         .unwrap_or_else(|_| panic!("the kit did not link .claude/skein:\n{said}"));
     let store = linked.parent().unwrap().to_path_buf();
     assert_eq!(store, fleet.store(), "the kit linked another store");
-    for rel in PER_BOX {
-        assert!(
-            store.join(rel).exists(),
-            "{rel} is not in the store the kit linked:\n{said}"
-        );
-    }
+    assert!(
+        store.join(IMPORTED).exists(),
+        "{IMPORTED} is not beside the store the kit linked:\n{said}"
+    );
+    assert_only_mail_is_new(&store, &store_before, &said);
     for rel in REPORTS {
         assert!(
             reports(&fleet).join(rel).exists(),

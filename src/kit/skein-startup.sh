@@ -128,7 +128,7 @@ if [ -n "$branch" ] && [ ! -e "$marker" ]; then
 fi
 
 # Install the box-side tools the agent image may lack — one apt pass for whatever's missing:
-#   jq   — the bootstrap's registry writer (sandboxes.json) uses it, so without jq a box never
+#   jq   — the bootstrap's registry writer (its reports' `registry.json`) uses it, so without jq a box never
 #          registers. Always ensure it.
 #   tmux — the persistent shell/agent sessions (`tmux new-session -A`). Without it, a UI
 #          reload would kill or fork in-progress work, so it is part of the box contract.
