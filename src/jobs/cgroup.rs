@@ -539,7 +539,7 @@ pub fn memory_now(dir: &Path) -> Option<u64> {
 /// **[`BOX_WEIGHT`] for the box, [`BOX_WEIGHT_PER_CORE`] more for each core granted, and never
 /// above [`CPU_WEIGHT_MAX`].** Weights only decide anything among siblings, and the box cgroups are
 /// siblings under the fleet's (with the boxes' containers beside them at 50, half a box: the
-/// launcher's `apply_fleet_ceilings`). Without this every box weighs 100, so when the machine is
+/// `fleet::boxcgroup`). Without this every box weighs 100, so when the machine is
 /// full a box running a granted four-core job gets the same share as a box whose agent is only
 /// thinking, and the job runs at a fraction of the cores the queue gave it. With it, that box
 /// weighs 500 and the other 100: under contention the CPU splits five to one, as the grants did,

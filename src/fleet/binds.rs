@@ -438,7 +438,7 @@ pub fn own_binds(
 //
 // Bound only inside this namespace. The sandbox's own sudo is untouched and must be —
 // `ensure_substrate` uses it to install the substrate this message tells people to ask for, and
-// `ensure_container_cgroup` runs it on every box start.
+// `fleet::boxcgroup` runs it on every box start.
 //
 // Bound over the RESOLVED binary, never over `sudo` as PATH spells it. On Debian that name is a
 // symlink chain (/usr/bin/sudo → /etc/alternatives/sudo → /usr/bin/sudo.ws), and bwrap cannot mount

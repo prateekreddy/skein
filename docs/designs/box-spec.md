@@ -14,15 +14,15 @@ drift with every edit; the landmark in the third column is what to search for.
 | # | Lines | Landmark | What it decides | Inputs |
 |---|---|---|---|---|
 | A | 55–180 | `export PATH=`, `box_path=` | the launcher's own PATH and the box's | fixed paths, `$HOME` |
-| B | 180–390 | `cgroup_mount=`, `apply_fleet_ceilings` | where the cgroup tree is; the fleet's shared ceilings | `SKEIN_CGROUP_ROOT`, `SKEIN_FLEET_LIMITS`, `SKEIN_FLEET_GUARANTEES` |
-| C | 387–898 | `fleet::boxrequest`, `--ceilings` | the request helpers are `skein box-request`; the launcher only passes on the words a box started before that still uses, and applies the fleet's ceilings on `--ceilings` | the request queues |
+| B | 180–390 | `box_cgroup_env=` | nothing in the launcher now but what skein named, kept out of the box's environment: where the cgroup tree is and the fleet's shared ceilings are `fleet::boxcgroup` (`skein box-cgroup`) | `SKEIN_CGROUP_ROOT`, `SKEIN_BOXES_CGROUP`, `SKEIN_FLEET_LIMITS`, `SKEIN_FLEET_GUARANTEES` |
+| C | 387–898 | `fleet::boxrequest` | the request helpers are `skein box-request`; the launcher only passes on the words a box started before that still uses. `--ceilings` is `skein box-cgroup --ceilings` | the request queues |
 | D | 899–912 | `What a box inherits` | nothing now: the spec's filter runs in front of the launcher (slice 3) | none |
 | E | 913–960 | `box="${1:?`, `visiting=""` | positionals; whether the box is visiting (its removals are the spec's, slice 3) | argv, `SKEIN_BOX_VISITING` |
 | F | 1098–1306 | `SKEIN_BOX_HELD` | the box's own directories: made, checked and held by `skein box-start`, which runs the start and execs the launcher with the descriptors (slice 9) | box root |
 | G | 1306–2005 | `fleet::boxstart` | nothing in the launcher now: seeded dotfiles, login merge, `.claude.json` and settings writes are `skein box-start`'s (slice 9) | sandbox home, `SKEIN_BOX_TELEMETRY` |
 | H | 2005–2165 | `binds=(--bind-fd`, `overlay_paths` | the private home, overlays, read-only paths | box root, `$HOME` |
 | I | 2165–2318 | `sudo_real=`, `start_id=` | the sudo shim (writes the box's two values in front of `src/sudo-shim.sh`, slice 7); a live session kept; the start id | none |
-| J | 2318–2421 | `cgroup_root=` | the box's cgroup and ceiling; writes whether it took to `limits.state` in `$state` (slice 5) | `<limits>` positional |
+| J | 2318–2421 | `box-cgroup "$box"` | the box's cgroup, ceiling and leaf are `skein box-cgroup`'s (`fleet::boxcgroup`), which moves the launcher into the leaf; the launcher writes the state it prints to `limits.state` in `$state` (slice 5) | `<limits>` positional |
 | K | 2421–2458 | `proxy-managed`, drop-boxes, outbox | placeholder key dropped; the box's request drop-boxes | none |
 | L | 2458–3057 | `The walls: the spec's mount cover, applied` | **the walls**: the mount cover is `fleet::walls::cover`, applied from `SKEIN_BOX_WALLS` (slice 8a); the repo cache, `/run`, the visiting box's Docker, the peer network and the shell env file too (8b); which repo tools area, the spec's, and the area and `~/.skein-bin` held by `skein box-start` and bound by descriptor (slice 9) | `SKEIN_BOX_WALLS`, `SKEIN_BOX_PRIVILEGED` |
 | M | 3057–3061 | `fleet::boxstart::session_words` | nothing now: the spec's notice (slice 1) is said by `skein box-start --bwrap` | `SKEIN_BOX_NOTICE` |
@@ -326,6 +326,22 @@ drift with every edit; the landmark in the third column is what to search for.
       of the switch, the broker and an agent-only restart in skein's own start order; and
       `tests/fleet_launch/ghbroker.rs`, `boxshims.rs`, `sshagent.rs`, `dockershim.rs` and
       `swapped.rs` under real bwrap.
+
+**The cgroups (B, C's `--ceilings`, J) are `skein box-cgroup`** (`fleet::boxcgroup`). The
+launcher keeps what skein named out of the box's environment, runs the verb with its own pid, and
+writes the state the verb prints to `limits.state`; `fleet::ceilings_command` runs
+`box-cgroup --ceilings` in the sandbox. Each write is tried directly and then through `sudo -n` in
+the launcher's words, which are the ones the image's sudoers admits. Proof:
+`the_module_does_to_cgroups_what_the_launcher_did` runs the launcher's blocks as they stood at
+5853aac1 (`tests/data/launcher-cgroup-5853aac1.sh`) and the module side by side on made-up trees,
+over both Docker modes, both boxes' trees, three starting trees, three kinds of access, starts and
+`--ceilings`, and the faults (no tree named, no delegation, a parent that will not take the
+controllers, a limit that cannot be written, a leaf that cannot be joined, the manager absent, a
+tree name that climbs), and compares the trees, every direct attempt, the `sudo` and `systemctl`
+calls, the words and the state. What differs on purpose is `boxcgroup::DIFFERENCES`: a slice's
+ceiling is written without root's cgroup of that name, which no rootless fleet has, so the
+launcher never wrote the containers' slice ceiling there, nor skein.slice's under the user manager;
+`tests/fleet_launch/oneceiling.rs` reads both back in the image.
 
 ### Step 4's assembly, in the launcher's order
 
