@@ -81,6 +81,11 @@ pub fn cgroup_rel_of(name: &str) -> String {
     }
 }
 
+/// [`cgroup_rel_of`] under `root`, the cgroup mount it is read from.
+pub fn cgroup_path_in(root: &str, name: &str) -> String {
+    format!("{root}/{}", cgroup_rel_of(name))
+}
+
 /// agent's user manager's cgroup, below the mount: `user.slice/user-<uid>.slice/user@<uid>.service`.
 /// Delegated to agent by systemd, so everything under it is agent's to write without sudo.
 pub fn user_manager_cgroup_rel() -> String {

@@ -72,14 +72,14 @@ says in as many words that the tree its user works in "is not in the sandbox at 
 stronger than the read-only bind it replaced.
 
 The cover was the second half, and it is built. The launcher is *given* the mount set, tmpfses every
-path in it (`src/fleet/walls.rs:539`) and binds back only the one store this box is entitled to
-(`src/fleet/walls.rs:550`) — the inversion §9.5.2 asks for, not an enumeration. So:
+path in it (`src/fleet/walls.rs:540`) and binds back only the one store this box is entitled to
+(`src/fleet/walls.rs:551`) — the inversion §9.5.2 asks for, not an enumeration. So:
 
 - **across repos, the file boundary holds for a covered box.** Another repo's store, launch specs
   and status are under a tmpfs. It does not hold for an **uncovered** one: a box skein matched to
   no repository has no mount manifest, and that is deliberately read as "no cover" rather than
   "cover with nothing bound back", which would take the box's store away
-  (`src/fleet/walls.rs:524`). A fleet that has not had its boxes restarted onto a current
+  (`src/fleet/walls.rs:525`). A fleet that has not had its boxes restarted onto a current
   launcher is still in the old state.
 - **the box → host code-execution path has lost both of its named instances, and its shape
   survives.** The two host-side git calls this section cited ran against a repo's *working checkout*
@@ -474,6 +474,15 @@ leaving them to be discovered.
    capability the design supports, and that is the owner's call rather than this document's. Until
    it is made, this paragraph is the honest version of the boundary.
 
+   **In the fleet image the daemon is no longer root** (SKEIN-2016, the owner's choice of
+   2026-12-21). The socket is still reachable, for the same reason, but what is behind it is a
+   rootless dockerd run by `agent`'s own user manager, so a container gets `agent`'s rights mapped
+   into a user namespace: `docker run --privileged -v /:/host` cannot write the VM's `/etc` or read
+   its `/etc/shadow` (`image/docker-check.sh` proves it, and fails with a root daemon). The reach
+   past the box's bwrap namespace is unchanged. What is gone is the step from there to root on the
+   VM. In an sbx sandbox the daemon is still root and this paragraph stands as written.
+   `image/README.md`, "Docker", says where the socket went and how a box still reaches it.
+
    **What the supported capability had no answer for: whose container is it.** Docker records
    nothing about which box asked. Every box reaches the same daemon over the same socket at the same
    uid, and `CONTAINER_CGROUP` is one parent shared by all of them — deliberate, since it is what
@@ -491,6 +500,16 @@ leaving them to be discovered.
    still inside the shared parent, so the fleet ceiling above is untouched — is what the stop can
    reach when dockerd is the thing that has stopped answering, which a runaway container is one way
    to cause.
+
+   **Under the image's rootless daemon the parent is not shared with the boxes any more.** The
+   systemd cgroup driver, which a rootless daemon needs, puts containers under `agent`'s user
+   manager, so the shim's stamp there is the box's slice, `skein-<box>.slice` under `skein.slice`
+   (`fleet::container_cgroup_parent`). Each box's containers are still in one cgroup of their own,
+   and the stop's `cgroup.kill` still reaches them, now without sudo. But `skein.slice` is a
+   sibling of `/skein`, not a child, so the fleet's one ceiling is two: the boxes' and the
+   containers' share, each written on its own parent. `image/README.md`, "Docker", says what that
+   costs; putting skein-server under the same user manager would make it one pool again
+   (SKEIN-2020).
 
    `docker compose` makes its containers through the API rather than through the binary the shim
    stands in for, so for compose's `up`, `create`, `run`, `scale` and `watch` the shim adds one more
