@@ -225,10 +225,18 @@ pub const STATES: &[(&str, &[&str])] = &[
     ),
     // A permission prompt the plugin filed in the box's outbox (`crate::permask`, SKEIN-1517
     // slice 5): `granted` for the owner's allow, once or always, and `withdrawn` when the box
-    // settled it first, in the terminal or by the call ending.
+    // settled it first, in the terminal or by the call ending. The agent's own question dialog is
+    // filed the same way and reads `answered` once the owner answered it (SKEIN-1369).
     (
         "permission",
-        &["received", "granted", "denied", "withdrawn", "refused"],
+        &[
+            "received",
+            "granted",
+            "denied",
+            "answered",
+            "withdrawn",
+            "refused",
+        ],
     ),
     // A box's ask to change a standing rule (`crate::box_rules`, SKEIN-1517 slice 5): `approved`
     // when the owner accepted it and `denied` when they declined it.
@@ -604,6 +612,7 @@ pub fn answer_body(a: &Answers) -> String {
             ),
             "granted" => format!("permission prompt {id}, allowed by the owner from the Inbox"),
             "denied" => format!("permission prompt {id}, denied by the owner from the Inbox"),
+            "answered" => format!("question dialog {id}, answered by the owner from the Inbox"),
             "withdrawn" => format!(
                 "permission prompt {id}, withdrawn: it was settled here before the owner answered it"
             ),

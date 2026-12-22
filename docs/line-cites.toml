@@ -49,23 +49,23 @@ cited_by = ["docs/decisions/install-is-one-sandbox-command.md"]
 line = "if (state === \"failed\") {"
 cited_by = ["docs/recovery-survey.md"]
 
-["cockpit/src/boxview.mjs:121"]
+["cockpit/src/boxview.mjs:122"]
 line = "export const BOX_BLOCKED = {"
 cited_by = ["docs/recovery-survey.md"]
 
-["cockpit/src/boxview.mjs:162"]
+["cockpit/src/boxview.mjs:163"]
 line = "lines.push(`It started before ${reasons.join(\" and before \")}, which only a restart of the whole box `"
 cited_by = ["docs/recovery-survey.md"]
 
-["cockpit/src/boxview.mjs:410"]
+["cockpit/src/boxview.mjs:411"]
 line = "if (state === \"stale\") return `It is not running, so there is nothing to ${verb}. Opening its Agent or Shell tab starts it again, as it was left.`;"
 cited_by = ["docs/recovery-survey.md"]
 
-["cockpit/src/boxview.mjs:539"]
+["cockpit/src/boxview.mjs:540"]
 line = "exposure: \"its repository was added or removed\","
 cited_by = ["docs/recovery-survey.md"]
 
-["cockpit/src/inbox.mjs:280"]
+["cockpit/src/inbox.mjs:333"]
 line = "return { ...none, choices: [{ label: \"Open its terminal\", note: \"Only its terminal can take this answer\", open: item.box }] };"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1634,7 +1634,7 @@ cited_by = ["docs/decisions/warden-audits-and-observes.md"]
 line = "fn a_tunnel_another_machine_rides_is_left_and_a_lone_one_is_asked_to_end() {"
 cited_by = ["docs/decisions/warden-audits-and-observes.md"]
 
-["src/mailbox.rs:776"]
+["src/mailbox.rs:785"]
 line = "format!(\"{} request {id}{asked}, {}\", a.queue, late(outcome))"
 cited_by = ["docs/designs/one-outbox.md"]
 
@@ -1679,11 +1679,11 @@ line = "if !out.status.success() {"
 window = "let out = bounded_output(&mut command, \"the crossing\", timeout)?;\u000bif !out.status.success() {\u000blet detail = String::from_utf8_lossy(&out.stderr).trim().to_string();"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/queue.rs:359"]
+["src/queue.rs:370"]
 line = "let lists = lock_decision_lists().get(Instant::now(), DECISIONS_FRESH, || {"
 cited_by = ["docs/designs/one-outbox.md"]
 
-["src/queue.rs:909"]
+["src/queue.rs:923"]
 line = "pub(crate) fn box_row(view: &BoxView) -> Row {"
 cited_by = ["docs/recovery-survey.md"]
 

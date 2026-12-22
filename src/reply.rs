@@ -214,6 +214,11 @@ pub fn mark_answered(r: &str) {
 /// `false` (for disk, which defaults it to `false`, absent too), a permission's `decision` must be
 /// `deny`, a rule ask's `action` must be `decline`. A kind not named here is the cockpit's.
 ///
+/// The agent's own question dialog is a `permission` row (`permask::QUESTION_TOOL`), and its
+/// `answer` is a question's answer, so chat may send it (SKEIN-1369). `permask::check_answers`
+/// refuses an `answer` to any prompt that is not a question, so this floor never lets chat allow a
+/// tool.
+///
 /// What the floor is checked against comes from the credential the call used
 /// (`apiauth::surface`), never from this body.
 pub fn floor(
@@ -227,7 +232,10 @@ pub fn floor(
         "question" => true,
         "package" | "git-write" => field("approve") == Some(&no),
         "disk" => field("approve").is_none_or(|a| *a == no),
-        "permission" => field("decision").and_then(|d| d.as_str()) == Some("deny"),
+        "permission" => matches!(
+            field("decision").and_then(|d| d.as_str()),
+            Some("deny" | "answer")
+        ),
         "rule" => field("action").and_then(|a| a.as_str()) == Some("decline"),
         _ => false,
     };
