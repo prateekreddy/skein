@@ -211,7 +211,7 @@ await check("with no recent reading it says so rather than draw an idle machine"
 console.log("\nthe rail's memory gauge (SKEIN-2025)");
 const memGauge = page.locator("#gauges .gauge").nth(1);
 await check("the rail's memory gauge, beside CPU, is what is in use and says plainly what it counts", async () => {
-  if (!(await until(async () => (await memGauge.innerText()).includes("11.7/32 GB")))) throw new Error(`the gauge says ${JSON.stringify(await memGauge.innerText())}`);
+  if (!(await until(async () => (await memGauge.innerText()).includes("11.7/32.0 GB")))) throw new Error(`the gauge says ${JSON.stringify(await memGauge.innerText())}`);
   if (!(await memGauge.locator(".gk").innerText()).startsWith("Mem")) throw new Error(`the second gauge is ${JSON.stringify(await memGauge.innerText())}`);
   const fill = await memGauge.locator(".gfill").evaluate(e => e.style.width);
   if (fill !== "36.6%") throw new Error(`its bar is ${fill} wide, want 36.6% (12000 of 32768 MiB)`);

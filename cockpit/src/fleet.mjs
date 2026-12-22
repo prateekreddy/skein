@@ -53,6 +53,10 @@ export function fleetCpuGauge(r) {
   };
 }
 
+// GB from MiB as the rail's gauge lines say it, Disk's too (rail.js `GIB`): one decimal, kept when it
+// is `.0` so the figures in the column line up, and whole from 100 GB.
+const flRailGb = mib => (mib >= 102400 ? String(Math.round(mib / 1024)) : (mib / 1024).toFixed(1));
+
 // The rail's memory gauge from `/api/fleet/resources`, beside CPU and drawn the same way: `mem_used`
 // against `mem_total`, which is `MemTotal - MemAvailable` (`FleetResources`), so file cache the
 // kernel hands back on demand is not counted and a quiet machine does not read as full. The hint
@@ -69,7 +73,7 @@ export function fleetMemGauge(r) {
   ].filter(Boolean);
   return {
     pct: flPct(used, r.mem_total),
-    value: `${fleetGb(used)}/${fleetGb(r.mem_total)} GB`,
+    value: `${flRailGb(used)}/${flRailGb(r.mem_total)} GB`,
     hint: `${fleetGb(used)} of ${fleetGb(r.mem_total)} GB of the fleet sandbox's memory in use. File cache the kernel can take back is not counted`
       + (parts.length ? `; ${parts.join(" and ")}, and the rest by skein, the sandbox's services and the kernel` : "")
       + (r.stale ? ". The sandbox is not answering, so this is its last reading" : ""),

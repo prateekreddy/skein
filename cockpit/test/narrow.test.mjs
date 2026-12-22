@@ -28,7 +28,7 @@ test("the strip has the Inbox's count and one dot per open box, in the tabs' ord
 test("the three gauges are CPU, memory and disk as whole percentages, and a missing one says so", () => {
   const s = railStrip({ count: 0, tabs: [], boxes: BOXES, res: RES, cpu: fleetCpuGauge(RES), mem: fleetMemGauge(RES), dotOf });
   assert.deepEqual(s.gauges.map(g => [g.key, g.text, g.hot]), [["CPU", "56%", false], ["Mem", "66%", false], ["Disk", "95%", true]]);
-  assert.equal(s.gauges[1].hint, "Mem: 21/32 GB");
+  assert.equal(s.gauges[1].hint, "Mem: 21.0/32.0 GB");
   assert.equal(s.gauges[1].text, `${Math.round(fleetMemGauge(RES).pct)}%`, "the strip's figure is the rail's gauge");
   const none = railStrip({ count: 0, tabs: [], boxes: [], res: null, cpu: fleetCpuGauge(null), mem: fleetMemGauge(null), dotOf });
   assert.deepEqual(none.gauges.map(g => g.text), ["–", "–", "–"]);

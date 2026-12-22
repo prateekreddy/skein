@@ -28,7 +28,7 @@ test("the rail's CPU gauge is the cores in use now, and says so when there is no
 // reading not said, or no machine drawn as an empty one rather than "no reading".
 test("the rail's memory gauge is what is in use against the machine, and says what it counts", () => {
   const g = fleetMemGauge({ mem_total: 32768, mem_used: 12288, boxes: 8192, docker: 1024 });
-  assert.equal(g.value, "12/32 GB");
+  assert.equal(g.value, "12.0/32.0 GB");
   assert.equal(g.pct, 37.5);
   assert.equal(g.none, false);
   assert.match(g.hint, /File cache the kernel can take back is not counted/);
