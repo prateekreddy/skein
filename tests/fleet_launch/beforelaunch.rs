@@ -252,7 +252,7 @@ fn two_whole_starts_of_a_box_at_once_end_with_one() {
     let f = RealFleet::realbox("before-whole");
     let name = skein::util::Name::new("web-main").unwrap();
     let script = session_script(&name, "skein-agent", "exec sleep 300");
-    let start = || own_sandbox(FLEET).exec(&script, Duration::from_secs(60));
+    let start = || sandbox_itself(FLEET).exec(&script, Duration::from_secs(60));
     let (one, two) = std::thread::scope(|s| {
         let one = s.spawn(start);
         let two = s.spawn(start);

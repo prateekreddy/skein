@@ -503,7 +503,7 @@ fn remove_old_shims(sandbox: &str) {
          rm -f -- \"$f\" ;; esac; done; true",
         files.join(" ")
     );
-    if let Err(why) = own_sandbox(sandbox).write(&script, b"", Duration::from_secs(30)) {
+    if let Err(why) = sandbox_itself(sandbox).write(&script, b"", Duration::from_secs(30)) {
         eprintln!("skein: the old shim files in {dir} were not removed ({why})");
     }
 }
@@ -542,7 +542,7 @@ fn install_file(sandbox: &str, path: &str, body: &str) -> Result<(), String> {
         sh_quote(path)
     );
     // The fleet sandbox itself, not a box inside it — no namespace to enter.
-    own_sandbox(sandbox)
+    sandbox_itself(sandbox)
         .write(&script, body.as_bytes(), Duration::from_secs(30))
         .map_err(|why| install_failed(sandbox, path, dir, &why))
 }

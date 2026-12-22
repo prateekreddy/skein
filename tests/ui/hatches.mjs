@@ -325,7 +325,7 @@ try {
       fs.mkdirSync(path.join(home, "private"), { recursive: true, mode: 0o700 });
       fs.writeFileSync(path.join(home, "private", "api-token"), API_TOKEN, { mode: 0o600 });
       // A sandbox name, because `settle` asks nothing when there is none; the ask runs on this
-      // machine either way (`place::own_sandbox`).
+      // machine either way (`place::sandbox_itself`).
       fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({ fleet_sandbox: "example" }));
       fs.writeFileSync(path.join(home, "repos.json"), "[]");
       fs.writeFileSync(path.join(home, "update.run"), "fixture-run");

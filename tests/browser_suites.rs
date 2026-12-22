@@ -107,7 +107,7 @@ const NODE_SUITES: [&str; 8] = [
 ];
 
 /// Needs Playwright's chromium as well.
-const BROWSER_SUITES: [&str; 39] = [
+const BROWSER_SUITES: [&str; 40] = [
     // A file attached from a box's page reaching the agent's PTY through a real upload into a real
     // namespace: the path as a paste with no Enter, a dropped terminal never told "attached" until
     // its reconnection takes it, and a box that stops confirming refused in the budget with the page
@@ -176,6 +176,10 @@ const BROWSER_SUITES: [&str; 39] = [
     // screen, and an Inbox item as a panel over the list on a phone, beside it on a laptop
     // (SKEIN-1789, SKEIN-1597).
     "next-layout",
+    // Every place of /next opened with each answer and stream event held back, then let through
+    // one at a time at 1280, 820 and 390: no control on screen moves or changes place under a press,
+    // and no scroller loses where it was (SKEIN-2030).
+    "next-steady",
     // A repo at /next: its page with only its own boxes and what each has not pushed, its settings
     // saved alone with when each applies and a restart for the boxes still on old caches, Remove
     // armed only by the typed name and refused by the real route without it, and the add dialog

@@ -166,6 +166,7 @@ saying to stop asking.
 """
 
 import bisect
+import functools
 import json
 import os
 import re
@@ -279,6 +280,8 @@ def names_in(line):
     fact answered in two places" this repository keeps paying for. The readable spans are removed
     before the second pass, so a name in backticks comes back once.
     """
+    if "`" not in line:
+        return BARE_QUALIFIED.findall(line) if "::" in line else []
     names = BACKTICKED.findall(line)
     names += BARE_QUALIFIED.findall(BACKTICKED.sub(" ", line))
     return names
@@ -440,17 +443,14 @@ def rust_comment_lines(text):
     code exactly as a full-line one is, and a `//` inside a string literal is not a comment at all.
     """
     out = [""] * (text.count("\n") + 1)
-    i, n = 0, len(text)
-    while i < n:
-        if text.startswith("//", i) or text.startswith("/*", i):
-            j = rustcut.skip_token(text, i)
-            line = text.count("\n", 0, i)
-            for k, piece in enumerate(text[i:j].split("\n")):
-                out[line + k] += piece
-            i = j
+    line = counted = 0
+    for start, end in rustcut.tokens(text):
+        if text[start] != "/":
             continue
-        past = rustcut.skip_token(text, i)
-        i = past if (past is not None and past > i) else i + 1
+        line += text.count("\n", counted, start)
+        counted = start
+        for k, piece in enumerate(text[start:end].split("\n")):
+            out[line + k] += piece
     return out
 
 
@@ -923,7 +923,7 @@ def code_has(leaf, code):
     """
     left = "" if leaf.startswith("_") else r"\b"
     right = "" if leaf.endswith("_") else r"\b"
-    return re.search(left + re.escape(leaf) + right, code) is not None
+    return leaf in code and re.search(left + re.escape(leaf) + right, code) is not None
 
 
 def absent(code=None, sources=None):
@@ -1158,9 +1158,10 @@ def doc_body(line):
 def doc_attachment(text):
     """[(line, text)] for every doc block glued onto the end of the one above it."""
     lines = text.split("\n")
+    bodies = [doc_body(line) for line in lines]
     out, fenced = [], False
     for k in range(1, len(lines) - 1):
-        before, here, after = (doc_body(lines[i]) for i in (k - 1, k, k + 1))
+        before, here, after = bodies[k - 1 : k + 2]
         if here is None:
             continue
         if here.strip().startswith("```"):
@@ -1317,6 +1318,8 @@ CITATION = re.compile(
     r"((?:[A-Za-z0-9_.\-]+/)*[A-Za-z0-9_.\-]+\.(?:rs|mjs|js|py|sh|toml|md|html|json))"
     r":(\d+)(?:-(\d+))?"
 )
+# What the middle of every one is, and quick to look for.
+CITATION_MIDDLE = re.compile(r"\.(?:rs|mjs|js|py|sh|toml|md|html|json):\d")
 
 # Directories that are not this repository's own text. `upstream/` is a submodule and `target/`
 # is build output; a citation must not be allowed to resolve into either, and neither may add a
@@ -1390,7 +1393,7 @@ def citations(text, markdown):
         if markdown and line.lstrip().startswith("```"):
             fenced = not fenced
             continue
-        if fenced:
+        if fenced or not CITATION_MIDDLE.search(line):
             continue
         for m in CITATION.finditer(line):
             path, first, last = m.group(1), int(m.group(2)), m.group(3)
@@ -1857,31 +1860,29 @@ def architecture_sections(text=None):
     return set(re.findall(r"^#{2,3} (\d+[a-z]?(?:\.\d+)*)\.? ", text, re.M))
 
 
+@functools.lru_cache(maxsize=None)
 def joined_lines(text):
-    """`text` with each line break and the comment leader after it folded to one space, the offset
-    in `text` of each character of that, and where each line of `text` starts."""
-    starts = [0] + [m.end() for m in re.finditer("\n", text)]
-    pieces, origin, at = [], [], 0
+    """`text` with each line break and the comment leader after it folded to one space, and where
+    in that each line of `text` starts. The space belongs to the line it ends."""
+    pieces, starts, at, size = [], [0], 0, 0
     for m in LINE_JOIN.finditer(text):
         pieces.append(text[at : m.start()])
-        origin.extend(range(at, m.start()))
-        pieces.append(" ")
-        origin.append(m.start())
+        size += m.start() - at + 1
+        starts.append(size)
         at = m.end()
     pieces.append(text[at:])
-    origin.extend(range(at, len(text)))
-    return "".join(pieces), origin, starts
+    return " ".join(pieces), starts
 
 
 def section_refs(text):
     """[(line, whole, [number, ...])] for each reference into the architecture in `text`."""
-    joined, origin, starts = joined_lines(text)
+    joined, starts = joined_lines(text)
     out = []
     for rx in (ARCH_REF, ARCH_REF_AFTER):
         for m in rx.finditer(joined):
             if ABOUT_THE_OLD_PAGE.search(joined[max(0, m.start() - 40) : m.start()]):
                 continue
-            line = bisect.bisect_right(starts, origin[m.start()])
+            line = bisect.bisect_right(starts, m.start())
             out.append((line, m.group(0), re.findall(ARCH_SECTION, m.group(1))))
     return sorted(out)
 
@@ -1942,7 +1943,7 @@ def bare_sections(sources=None):
     for label, text in sources:
         if not is_code(label):
             continue
-        joined, origin, starts = joined_lines(text)
+        joined, starts = joined_lines(text)
         named = set()
         for rx in (ARCH_REF, ARCH_REF_AFTER, DOC_REF, DOC_REF_AFTER):
             for m in rx.finditer(joined):
@@ -1950,7 +1951,7 @@ def bare_sections(sources=None):
         for m in ANY_SECTION.finditer(joined):
             if m.start() in named:
                 continue
-            line = bisect.bisect_right(starts, origin[m.start()])
+            line = bisect.bisect_right(starts, m.start())
             found.setdefault(label, []).append((line, joined[max(0, m.start() - 40) : m.end()]))
     return found
 

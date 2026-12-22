@@ -109,7 +109,7 @@ impl RealFleet {
                 format!("export {k}={v}\n{script}")
             };
         }
-        let launched = own_sandbox(FLEET)
+        let launched = sandbox_itself(FLEET)
             .exec(&script, Duration::from_secs(60))
             .unwrap_or_else(|e| panic!("start {name}: {e}"));
         Running {

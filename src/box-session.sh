@@ -128,6 +128,21 @@ launcher_revision="@SKEIN_LAUNCHER_REVISION@"
 cgroup_mount="${SKEIN_CGROUP_ROOT-}"
 unset SKEIN_CGROUP_ROOT
 
+# Where under it every box's own cgroup is, `fleet::boxes_cgroup_rel`'s answer (SKEIN-2020): `skein`,
+# root's, or beside a rootless Docker the `boxes` child of agent's skein-boxes.service, under the
+# same skein.slice as the containers, so one ceiling covers both. skein decides it, nsdelegate
+# included (`fleet::boxes_tree`), and this file only follows it; a skein from before it names none,
+# which is `skein`. A name that climbs is refused for `skein`, so no spec can aim the writes below
+# outside the tree.
+boxes_rel="${SKEIN_BOXES_CGROUP:-skein}"
+unset SKEIN_BOXES_CGROUP
+case "/$boxes_rel/" in */../*|*/./*|*//*) boxes_rel=skein ;; esac
+# The boxes in agent's user manager are agent's to write, so every cgroup write below is tried
+# directly first and through `sudo -n` after, which is the only way root's `skein` takes it, with
+# the same words either way: what the image's sudoers admits is unchanged.
+cg_sh() { sh -c "$@" 2>/dev/null || sudo -n sh -c "$@" 2>/dev/null; }
+cg_mkdir() { mkdir -p "$1" 2>/dev/null || sudo -n mkdir -p "$1" 2>/dev/null; }
+
 # The ceilings on everything that is not one box — and the ones that actually keep the sandbox
 # answering, because a per-box ceiling cannot bound a sum and does not reach inside Docker.
 #
@@ -165,17 +180,26 @@ unset SKEIN_CGROUP_ROOT
 # `containers` is a name no box can collide with: box names come from git branches, and skein's own
 # validation rejects a name that is not a single path component, so nothing else creates it here.
 ensure_container_cgroup() {
+  # A rootless daemon's containers are in its slices, not here, so only the boxes' parent is made,
+  # wherever `$boxes_rel` puts it. Under agent's user manager, the unit's cgroup above it hands the
+  # controllers down first: skein-boxes.service is delegated, so that is agent's to write.
+  set -- "$cgroup_mount/skein" "$cgroup_mount/skein/containers"
+  if [ -n "${containers_slice:-}" ]; then
+    set -- "$cgroup_mount/$boxes_rel"
+    [ "$boxes_rel" = skein ] \
+      || cg_sh 'echo "+memory +pids +cpu" > "$1/cgroup.subtree_control"' _ "${1%/*}" || true
+  fi
   # Make each level, THEN delegate it — a controller can only be handed to a cgroup that exists, and
   # only by a parent that was handed it first. Doing these in the wrong order leaves `containers`
   # there but with no memory controller in it, which is worse than not making it at all: dockerd
   # would place containers in a cgroup that cannot hold a limit.
-  for c in "$cgroup_mount/skein" "$cgroup_mount/skein/containers"; do
-    sudo -n mkdir -p "$c" 2>/dev/null || return 0
+  for c in "$@"; do
+    cg_mkdir "$c" || return 0
     # `+cpu` too, and it has to be delegated for the same reason the others do: `cpu.weight` on a
     # child only exists if the parent handed the controller down. Best-effort like the rest — a
     # kernel or a sandbox without the controller is a fleet with no CPU shares, not a fleet that
     # will not start.
-    sudo -n sh -c 'echo "+memory +pids +cpu" > "$1/cgroup.subtree_control"' _ "$c" 2>/dev/null || true
+    cg_sh 'echo "+memory +pids +cpu" > "$1/cgroup.subtree_control"' _ "$c" || true
   done
 }
 
@@ -187,7 +211,11 @@ ensure_container_cgroup() {
 # `fleet::docker_rootless` reads, so the launcher and skein never disagree about where a box's
 # containers are; a sandbox without it (sbx) keeps the rootful tree.
 containers_slice=""
-[ -f /etc/systemd/user/docker.service ] && containers_slice=skein.slice
+[ -f /etc/systemd/user/docker.service ] && containers_slice=skein-containers.slice
+# And with the boxes beside them in skein.slice, the fleet's ceiling, `skein=` below, is that
+# slice's rather than root's `skein` cgroup's.
+fleet_slice=""
+[ -n "$containers_slice" ] && [ "$boxes_rel" != skein ] && fleet_slice=skein.slice
 
 # `slice_ceiling <slice> <high> <max>`: the containers' ceiling on a slice of agent's user manager,
 # scaled as `apply_fleet_ceilings` scales its own, with the same half-a-box CPU weight. `max` is
@@ -260,17 +288,17 @@ apply_fleet_ceilings() {
     # no floor.
     if [ "${pair%%=*}" = boxes ]; then
       boxes_found=0
-      for box_cg in "$cgroup_mount"/skein/*/; do
+      for box_cg in "$cgroup_mount/$boxes_rel"/*/; do
         [ -d "$box_cg" ] && [ "$box_cg" != "$cgroup_mount/skein/containers/" ] && boxes_found=$(( boxes_found + 1 ))
       done
       [ "$boxes_found" -gt 0 ] || continue
-      for box_cg in "$cgroup_mount"/skein/*/; do
+      for box_cg in "$cgroup_mount/$boxes_rel"/*/; do
         [ -d "$box_cg" ] && [ "$box_cg" != "$cgroup_mount/skein/containers/" ] || continue
-        sudo -n sh -c 'echo "$1" > "$2"' _ "$(( mib / boxes_found ))M" "${box_cg}memory.min" 2>/dev/null || true
+        cg_sh 'echo "$1" > "$2"' _ "$(( mib / boxes_found ))M" "${box_cg}memory.min" || true
       done
       continue
     fi
-    sudo -n sh -c 'echo "$1" > "$2"' _ "${mib}M" "$dir/memory.min" 2>/dev/null || true
+    cg_sh 'echo "$1" > "$2"' _ "${mib}M" "$dir/memory.min" 2>/dev/null || true
   done
 
   # What a container is worth against a box when both want the machine (docs/decisions/a-box-is-covered-not-enumerated.md, R11).
@@ -286,7 +314,7 @@ apply_fleet_ceilings() {
   # hard-coded here rather than sent from the host because it says what things are worth, not a
   # share of a machine's size — the numbers that scale with the sandbox arrive in the spec above.
   if [ -d "$cgroup_mount/skein/containers" ]; then
-    sudo -n sh -c 'echo "$1" > "$2"' _ 50 "$cgroup_mount/skein/containers/cpu.weight" 2>/dev/null || true
+    cg_sh 'echo "$1" > "$2"' _ 50 "$cgroup_mount/skein/containers/cpu.weight" 2>/dev/null || true
   fi
 
   for pair in $(printf '%s' "$fleet_limits" | tr ',' ' '); do
@@ -333,6 +361,11 @@ apply_fleet_ceilings() {
       slice_ceiling "$containers_slice" "${spec##*/}" "${spec%%/*}"
       continue
     fi
+    # And the fleet's one ceiling, on the slice that holds the boxes and the containers both.
+    if [ "${pair%%=*}" = skein ] && [ -n "${fleet_slice:-}" ]; then
+      slice_ceiling "$fleet_slice" "${spec##*/}" "${spec%%/*}"
+      continue
+    fi
     # `high` before `max`, because these are written over a cgroup that may already be busy: the
     # soft limit makes the kernel reclaim, so the hard one lands on a cgroup that has just given
     # back its page cache rather than on one still over the line, which would be killed on the spot.
@@ -346,7 +379,7 @@ apply_fleet_ceilings() {
         [ -n "$scale" ] && mib=$(( mib * actual / planned ))
         value="${mib}M"
       fi
-      sudo -n sh -c 'echo "$1" > "$2"' _ "$value" "$dir/$file" 2>/dev/null || true
+      cg_sh 'echo "$1" > "$2"' _ "$value" "$dir/$file" 2>/dev/null || true
     done
   done
 }
@@ -480,8 +513,13 @@ drop_new() {
 # the one with none, and `2>/dev/null || true` on the kill made that silent.
 #
 # Under the root skein named (`$cgroup_mount`, SKEIN-1842), and not at all when it named none.
-cgroup_root="$cgroup_mount/skein"
+cgroup_root="$cgroup_mount/$boxes_rel"
 cg="$cgroup_root/$box"
+# Under agent's user manager the boxes' parent is a child of skein-boxes.service, whose cgroup has
+# to hand the controllers down before that parent can take them (`ensure_container_cgroup`).
+if [ -n "$cgroup_mount" ] && [ "$boxes_rel" != skein ]; then
+  cg_sh 'echo "+memory +pids +cpu" > "$1/cgroup.subtree_control"' _ "${cgroup_root%/*}" || true
+fi
 limits_state="uncapped no-cgroup-delegation"
 # A controller is only available in a child if the PARENT delegates it, so the order is: make the
 # parent, delegate, then make the leaf. Processes live only in the leaf — cgroup v2 forbids a
@@ -489,9 +527,9 @@ limits_state="uncapped no-cgroup-delegation"
 if [ -z "$cgroup_mount" ]; then
   limits_state="uncapped no-cgroup-root"
   echo "skein: no cgroup root was named (\$SKEIN_CGROUP_ROOT is unset), so $box was given no cgroup and runs WITHOUT a memory ceiling" >&2
-elif sudo -n mkdir -p "$cgroup_root" 2>/dev/null \
-  && sudo -n sh -c 'echo "+memory +pids" > '"$cgroup_root"'/cgroup.subtree_control' 2>/dev/null \
-  && sudo -n mkdir -p "$cg" 2>/dev/null; then
+elif cg_mkdir "$cgroup_root" 2>/dev/null \
+  && cg_sh 'echo "+memory +pids" > '"$cgroup_root"'/cgroup.subtree_control' 2>/dev/null \
+  && cg_mkdir "$cg" 2>/dev/null; then
   # In a subshell, so that no way this can fail becomes a box that will not start. The guard above
   # closes the one that bit; this closes the shape. `set -u` aborts the shell it runs in, and the
   # spec here comes from a *newer* skein than the launcher reading it, so the next token nobody
@@ -505,9 +543,9 @@ elif sudo -n mkdir -p "$cgroup_root" 2>/dev/null \
   ( apply_fleet_ceilings ) || echo "skein: the shared ceilings could not be applied for $box; it starts under whatever is already on those cgroups" >&2
   for kv in $(printf '%s' "$limits" | tr ',' ' '); do
     case "$kv" in
-      max=*)  sudo -n sh -c 'echo "$1" > "$2"' _ "${kv#max=}"  "$cg/memory.max"  2>/dev/null || true ;;
-      high=*) sudo -n sh -c 'echo "$1" > "$2"' _ "${kv#high=}" "$cg/memory.high" 2>/dev/null || true ;;
-      pids=*) sudo -n sh -c 'echo "$1" > "$2"' _ "${kv#pids=}" "$cg/pids.max"    2>/dev/null || true ;;
+      max=*)  cg_sh 'echo "$1" > "$2"' _ "${kv#max=}"  "$cg/memory.max"  2>/dev/null || true ;;
+      high=*) cg_sh 'echo "$1" > "$2"' _ "${kv#high=}" "$cg/memory.high" 2>/dev/null || true ;;
+      pids=*) cg_sh 'echo "$1" > "$2"' _ "${kv#pids=}" "$cg/pids.max"    2>/dev/null || true ;;
       *) echo "skein: ignoring unknown limit $kv for $box" >&2 ;;
     esac
   done
@@ -525,15 +563,15 @@ elif sudo -n mkdir -p "$cgroup_root" 2>/dev/null \
   # `memory.min` is `max` because the box's floor reaches a child only through the child's own: a
   # leaf at 0 would leave the box with a floor that protects nothing.
   box_leaf="$cg"
-  if sudo -n mkdir -p "$cg/box" 2>/dev/null; then
+  if cg_mkdir "$cg/box" 2>/dev/null; then
     box_leaf="$cg/box"
     for ctl in cpu memory; do
-      sudo -n sh -c 'echo "+$1" > "$2/cgroup.subtree_control"' _ "$ctl" "$cg" 2>/dev/null || true
+      cg_sh 'echo "+$1" > "$2/cgroup.subtree_control"' _ "$ctl" "$cg" 2>/dev/null || true
     done
-    sudo -n sh -c 'echo "$1" > "$2/cpu.weight"' _ 50 "$box_leaf" 2>/dev/null || true
-    sudo -n sh -c 'echo "$1" > "$2/memory.min"' _ max "$box_leaf" 2>/dev/null || true
+    cg_sh 'echo "$1" > "$2/cpu.weight"' _ 50 "$box_leaf" 2>/dev/null || true
+    cg_sh 'echo "$1" > "$2/memory.min"' _ max "$box_leaf" 2>/dev/null || true
   fi
-  if sudo -n sh -c 'echo $1 > "$2"' _ "$$" "$box_leaf/cgroup.procs" 2>/dev/null; then
+  if cg_sh 'echo $1 > "$2"' _ "$$" "$box_leaf/cgroup.procs" 2>/dev/null; then
     # Two different states, and the difference is what somebody can do about it. In the cgroup
     # WITH a ceiling is the intended one. In the cgroup with NO ceiling means the box is contained
     # — a stop reaches it, the fleet accounts for it — and nothing bounds what it can take, which

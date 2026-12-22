@@ -95,9 +95,9 @@ fn cgroup_of(container: &str) -> String {
 
 /// The **concrete change that makes this fail**: the shim stamping `/skein/containers/<box>` under
 /// a rootless daemon (refused by the systemd driver, so the run fails), a slice name with the box's
-/// `-` unescaped (the container lands in `skein-web.slice/skein-web-main.slice`, not the path
-/// `box_container_cgroup` gives), or a delegation that leaves the slice root's (agent's write to
-/// `cgroup.kill` is refused).
+/// `-` unescaped (the container lands in `skein-containers-web.slice/skein-containers-web-main.slice`,
+/// not the path `box_container_cgroup` gives), or a delegation that leaves the slice root's (agent's
+/// write to `cgroup.kill` is refused).
 #[test]
 #[ignore = "needs the fleet image booted by image/docker-check.sh: run there with --ignored"]
 fn a_box_container_lands_in_its_slice_through_the_shim_and_agent_can_end_it() {

@@ -139,7 +139,7 @@ pub struct BoxLoad {
 /// the script is the measurement interval, not latency to hide.
 pub fn box_loads() -> Vec<BoxLoad> {
     let sandbox = fleet_sandbox();
-    let mut loads = own_sandbox(&sandbox)
+    let mut loads = sandbox_itself(&sandbox)
         .exec(&box_load_script(), Duration::from_secs(20))
         .map(|out| parse_box_loads(&out, BOX_LOAD_INTERVAL_US))
         .unwrap_or_default();
@@ -173,7 +173,11 @@ const BOX_LOAD_INTERVAL_US: f64 = 500_000.0;
 fn box_load_script() -> String {
     BOX_LOAD_SCRIPT.replace(
         "{cgroups}",
-        &crate::util::sh_quote(&format!("{}/skein", crate::util::cgroup_root())),
+        &crate::util::sh_quote(&format!(
+            "{}/{}",
+            crate::util::cgroup_root(),
+            boxes_cgroup_rel()
+        )),
     )
 }
 
@@ -275,7 +279,7 @@ fn measured() -> Option<FleetResources> {
         Duration::from_secs(30)
     };
     RESOURCE_GATE.get(fresh, move || {
-        let out = own_sandbox(&sandbox)
+        let out = sandbox_itself(&sandbox)
             .exec(&resource_script(), Duration::from_secs(20))
             .ok()?;
         parse_resources(&out)
@@ -290,7 +294,7 @@ fn measured() -> Option<FleetResources> {
 /// on a sandbox made at another size bound a machine that does not exist. [`memory_plan`] divides
 /// this instead.
 ///
-/// Measured where skein runs, which is inside the sandbox: [`own_sandbox`] adds no hop, so this is
+/// Measured where skein runs, which is inside the sandbox: [`sandbox_itself`] adds no hop, so this is
 /// the process reading its own VM's `/proc/meminfo`, the server and a `skein start` alike. Behind
 /// the same 30-second gate as the gauge strip, so a box start costs at most one reading.
 #[cfg(not(test))]
@@ -326,9 +330,17 @@ fn resource_script() -> String {
          | awk 'NR==2{{print \"disk_dev\", $1; print \"disk_total\", $2; print \"disk_used\", $3; print \"disk_avail\", $4}}'; \
          {docker} 2>/dev/null \
          | awk 'NR==2{{print \"images_dev\", $1; print \"images_total\", $2; print \"images_used\", $3; print \"images_avail\", $4}}'; \
-         for c in skein skein/containers docker; do \
-         awk -v c=$c '/^anon /{{print c, int($2/1048576)}}' \
-         {cgroups}/$c/memory.stat 2>/dev/null || true; done",
+         for c in skein={fleet} skein/containers={containers} docker=docker; do \
+         awk -v c=${{c%%=*}} '/^anon /{{print c, int($2/1048576)}}' \
+         {cgroups}/${{c#*=}}/memory.stat 2>/dev/null || true; done",
+        // `skein` is the cgroup the fleet's ceiling is on, and `skein/containers` is read as part
+        // of it, so the containers' slice is named only where it is inside that one: with the
+        // boxes under agent's user manager (SKEIN-2020), both are in `skein.slice`.
+        fleet = crate::util::sh_quote(&fleet_cgroup_rel()),
+        containers = crate::util::sh_quote(&match boxes_tree() {
+            BoxesTree::UserManager => containers_cgroup_rel(),
+            _ => "skein/containers".to_string(),
+        }),
         root = crate::util::df_pm(&fleet_root()),
         // The guard's root (SKEIN-1840): a test reads its own scratch tree, not the machine's.
         cgroups = crate::util::sh_quote(&crate::util::cgroup_root()),

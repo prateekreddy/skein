@@ -225,7 +225,7 @@ fn start(
     if workshop {
         script = with_launch_env(&script, "SKEIN_BOX_PRIVILEGED", "1");
     }
-    let launched = own_sandbox(FLEET)
+    let launched = sandbox_itself(FLEET)
         .exec(&script, Duration::from_secs(60))
         .unwrap_or_else(|e| panic!("start {name}: {e}"));
     let anchor = anchor_from_launch(&launched).expect("the launcher reports its anchor pid");
@@ -653,7 +653,7 @@ fn a_box_keeps_the_sandboxs_own_package_across_an_install_into_the_sandbox() {
     let name = "clilive-main";
     let (launched, anchor, report) = start(name, false, &prefix, &agent, "c");
     let in_box = || {
-        own_sandbox(FLEET)
+        sandbox_itself(FLEET)
             .exec(
                 &format!(
                     "nsenter -t {anchor} -U -m --preserve-credentials sh -c \"'{p}/bin/tool' 2>&1\""
@@ -772,7 +772,7 @@ fn an_idle_box_moves_onto_a_rollout_and_a_working_box_does_not() {
             "{name} is behind a rollout and the board would not say so: {:?}",
             stale(name)
         );
-        let still = own_sandbox(FLEET)
+        let still = sandbox_itself(FLEET)
             .exec(
                 &format!(
                     "nsenter -t {} -U -m --preserve-credentials '{p}/bin/claude' --version",
@@ -1216,7 +1216,7 @@ fn start_in_repo(
         "SKEIN_BOX_TOOLS",
         &skein::util::sh_quote(&skein::fleet::tools_area_id(&store.to_string_lossy())),
     );
-    let launched = own_sandbox(FLEET)
+    let launched = sandbox_itself(FLEET)
         .exec(&script, Duration::from_secs(60))
         .unwrap_or_else(|e| panic!("start {name}: {e}"));
     let anchor = anchor_from_launch(&launched).expect("the launcher reports its anchor pid");

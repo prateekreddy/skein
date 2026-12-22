@@ -2879,7 +2879,7 @@ mod tests {
             }
 
             let parent = match rootless {
-                "1" => "skein-web\\x2dmain.slice",
+                "1" => "skein-containers-web\\x2dmain.slice",
                 _ => "/skein/containers/web-main",
             };
             let real = |name: &str| format!("{root}/bin/{name}.real");

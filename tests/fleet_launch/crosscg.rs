@@ -55,7 +55,7 @@ fn start_and_place(
     .expect("configure the fleet this test is standing in");
     skein::fleet::allow_uncovered(name, true).expect("this fixture's box is uncovered on purpose");
     install_launcher(FLEET).expect("install box-session.sh");
-    let place = own_sandbox(FLEET);
+    let place = sandbox_itself(FLEET);
     place
         .exec(
             &clone_script(name, &remote, "main", "feat/crosscg", ""),

@@ -119,6 +119,13 @@
   .phead { flex:none; display:flex; flex-wrap:wrap; align-items:center; gap:10px; min-height:44px; padding:6px 16px;
            border-bottom:1px solid var(--line); }
   .phead h1 { margin:0; font-size:14px; font-weight:650; }
+  /* A head's line of words that is known only once an answer arrives. In a narrow window it is the
+     head's last row, two lines high from the start, so its words arriving neither push the head's
+     buttons onto a row of their own nor push what is under the head down (SKEIN-2030). */
+  @media (max-width: 720px) {
+    .phead > .psub { order:9; flex:1 1 100%; min-height:28px; line-height:14px; }
+    .phead > .psub.psubone { min-height:14px; }
+  }
   .pbody { flex:1 1 auto; min-height:0; overflow:auto; }
   .note { padding:14px 16px; color:var(--dim); }
 

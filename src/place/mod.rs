@@ -286,7 +286,7 @@ mod tests {
         std::env::set_var("SKEIN_FLEET_ROOT", dir.join("fleet"));
         std::env::set_var("SKEIN_HOME", dir.join("home"));
 
-        let here = own_sandbox("skein-fleet");
+        let here = sandbox_itself("skein-fleet");
         let installed = seam::install(Box::new(|_argv: &[String]| {
             Some(vec![
                 "sh".to_string(),
@@ -340,7 +340,7 @@ mod tests {
             .set("SKEIN_HOME", dir.join("home"));
         let _crossing = seam::doing_nothing();
 
-        let here = own_sandbox("skein-fleet");
+        let here = sandbox_itself("skein-fleet");
         let body = vec![b'x'; 4 << 20];
         here.write("cat > /dev/null", &body, Duration::from_secs(20))
             .expect("a write through doing_nothing failed");

@@ -89,19 +89,20 @@ pub fn load_identities() -> Result<Identities, String> {
     .map_err(|why| format!("skein cannot read your GitHub identities ({why})"))
 }
 
-/// That skein cannot read its GitHub identities, for whoever has to mend it: what is wrong, naming
-/// the file, and what to do about it.
+/// That skein cannot read a file of the owner's, for whoever has to mend it: what is wrong, naming
+/// the file, and what to do about it. For the identities ([`identities_unread`]) and the standing
+/// grants for a pair of repos ([`pair_grants_unread`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct IdentitiesUnread {
+pub struct Unread {
     pub says: String,
     pub fix: String,
 }
 
-/// [`IdentitiesUnread`] while [`load_identities`] fails, and `None` when it reads, an empty list
+/// [`Unread`] while [`load_identities`] fails, and `None` when it reads, an empty list
 /// included. The one place the pages, health and doctor say it from.
-pub fn identities_unread() -> Option<IdentitiesUnread> {
+pub fn identities_unread() -> Option<Unread> {
     let why = load_identities().err()?;
-    Some(IdentitiesUnread {
+    Some(Unread {
         says: format!(
             "{why}. Nothing about them has changed: skein leaves the file, and each repo's \
              identity, as they are"

@@ -160,7 +160,7 @@ export function register(on: On): void {
       const listed = listRules(await current($))
       return { text: listed === '' ? 'no standing rules are recorded for this box.' : `standing rules for this box:\n${listed}` }
     }
-    return { text: await addRule($, rule, 'box') }
+    return { text: await orWhyNot(addRule($, rule, 'box')) }
   })
 
   on('command.run', { command: 'skein-rule-review' }, async $ => {
@@ -177,11 +177,11 @@ export function register(on: On): void {
   on('tool.call', { tool: 'mcp__skein__remember_rule' }, async ($, e) => {
     const rule = typeof e.rule === 'string' ? e.rule : ''
 
-    return { result: await addRule($, rule, reachOf(e.scope) ?? 'box') }
+    return { result: await orWhyNot(addRule($, rule, reachOf(e.scope) ?? 'box')) }
   })
 
   on('tool.call', { tool: 'mcp__skein__change_rule' }, async ($, e) => {
-    return { result: await changeRule($, e as Record<string, unknown>) }
+    return { result: await orWhyNot(changeRule($, e as Record<string, unknown>)) }
   })
 
   // Every start but a compaction's, which the `session.compact` hook below has already told.
@@ -577,10 +577,43 @@ async function stamp($: Engine): Promise<string> {
   return new Date(await $.clock.now()).toISOString()
 }
 
+/** The box's rules could not be read, so they were not rewritten. Its message is for whoever asked. */
+class NotRewritten extends Error {}
+
+/** What a change to the rules says, or why it was not made: an error thrown out of a hook is told to nobody. */
+async function orWhyNot(change: Promise<string>): Promise<string> {
+  try {
+    return await change
+  } catch (no) {
+    if (no instanceof NotRewritten) return no.message
+    throw no
+  }
+}
+
+/**
+ * A file's text, read to be rewritten with more in it: '' only when it is not there. One that is there
+ * and cannot be read throws, naming it, since what is written next would replace all it holds.
+ */
+async function readToRewrite($: Engine, path: string): Promise<string> {
+  try {
+    return await $.fs.read(path)
+  } catch (no) {
+    const gone = await $.fs.stat(path).then(
+      () => false,
+      (why: Error) => /ENOENT/.test(why.message),
+    )
+    if (gone) return ''
+    throw new NotRewritten(
+      `not writing over ${path}: skein cannot read it (${no instanceof Error ? no.message : String(no)}). It holds this box's rules, ` +
+        'and writing now would lose them. The file is left alone; make it readable, then try again.',
+    )
+  }
+}
+
 /** Append records to the box's own log. The engine writes whole files, so it is read and rewritten. */
 async function appendOwn($: Engine, records: RuleRecord[]): Promise<void> {
   const path = await ownPath($)
-  const before = await readText($, path)
+  const before = await readToRewrite($, path)
   const lines = records.map(r => JSON.stringify(r)).join('\n')
   await $.fs.write(path, `${before === '' || before.endsWith('\n') ? before : `${before}\n`}${lines}\n`)
 }

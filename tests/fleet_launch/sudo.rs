@@ -28,7 +28,19 @@ pub(super) const LAUNCHER: &str = include_str!("../../src/box-session.sh");
 #[test]
 fn the_launchers_sudo_never_waits_for_a_password() {
     let scratch = Scratch::temp("skein-sudo-it");
-    let body = shell_function(LAUNCHER, "ensure_container_cgroup");
+    // With the two write helpers it calls, which hold its `sudo -n`s: each tries the write
+    // directly first, and on the stub's PATH there is no `mkdir` or `sh` to do it with.
+    let helpers: String = LAUNCHER
+        .lines()
+        .filter(|l| l.starts_with("cg_sh() {") || l.starts_with("cg_mkdir() {"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    assert_eq!(
+        helpers.lines().count(),
+        2,
+        "the launcher's write helpers moved"
+    );
+    let body = helpers + &shell_function(LAUNCHER, "ensure_container_cgroup");
 
     let stub_dir = scratch.path().join("bin");
     fs::create_dir_all(&stub_dir).unwrap();

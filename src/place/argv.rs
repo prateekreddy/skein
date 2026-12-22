@@ -111,7 +111,7 @@ impl Place {
     /// The tempting argument for leaving this unpinned is that `skein-server` is exec'd by
     /// `src/server-doorway.py`, which copies `dict(os.environ)` through untouched
     /// (its `spawn`), from a `tmux new-session` skein started at fleet scope:
-    /// [`crate::fleet::start_server`] does go through `own_sandbox(..).exec(..)`, so that one is
+    /// [`crate::fleet::start_server`] does go through `sandbox_itself(..).exec(..)`, so that one is
     /// under `env PATH={FLEET_PATH}`. A tmux session does take its
     /// environment from the **client** that asked for it, so that much survives contact — measured
     /// on tmux 3.6 here, a session created by a client holding a clean PATH got the clean one even
@@ -254,7 +254,7 @@ impl Place {
     ///
     /// That is not a corner case, it is most of [`crate::fleet`]: `ensure_substrate`,
     /// `ensure_fleet_root`, `install_launcher` and `install_docker_config` all address the fleet's
-    /// own sandbox through [`own_sandbox`], which is how a fleet provisions itself. Refusing there
+    /// own sandbox through [`sandbox_itself`], which is how a fleet provisions itself. Refusing there
     /// refused skein's own setup: every box start in-fleet printed this message instead of doing
     /// the work, and the fleet could not provision itself at all.
     ///
@@ -313,20 +313,27 @@ impl Place {
     /// command's.
     ///
     /// The path is spelled here rather than called from `fleet::box_cgroup`, as [`Self::scope`]
-    /// spells the skein path: `place` reaches into `fleet` for nothing (SKEIN-22). A test process
-    /// that has pinned no cgroup root joins nothing, for the reason [`Self::scope`] gives.
+    /// spells the skein path: `place` reaches into `fleet` for nothing (SKEIN-22). So it is both of
+    /// the places `fleet::boxes_tree` can put a box, agent's user manager's first (SKEIN-2020): a
+    /// box's cgroup is in one of them, wherever the launcher made it, so the one there is the one.
+    /// A test process that has pinned no cgroup root joins nothing, for the reason [`Self::scope`]
+    /// gives.
     fn join(&self) -> String {
         let pinned = std::env::var_os("SKEIN_TEST_CGROUP_ROOT").is_some_and(|v| !v.is_empty());
         if crate::util::in_test() && !pinned {
             return String::new();
         }
-        let cg = sh_quote(&format!(
-            "{}/skein/{}",
-            crate::util::cgroup_root(),
+        let root = crate::util::cgroup_root();
+        // SAFETY: getuid cannot fail and has no memory effects.
+        let uid = unsafe { libc::getuid() };
+        let managed = sh_quote(&format!(
+            "{root}/user.slice/user-{uid}.slice/user@{uid}.service/skein.slice/skein-boxes.service/boxes/{}",
             self.name
         ));
+        let cg = sh_quote(&format!("{root}/skein/{}", self.name));
         format!(
             "skein_cg={cg}\n\
+             [ -d {managed} ] && skein_cg={managed}\n\
              [ -d \"$skein_cg/box\" ] && skein_cg=\"$skein_cg/box\"\n\
              if [ -f \"$skein_cg/cgroup.procs\" ]; then\n\
              \x20 {{ echo $$ > \"$skein_cg/cgroup.procs\"; }} 2>/dev/null \\\n\
@@ -490,7 +497,7 @@ impl Place {
     ///
     /// **The tempting fix is to carry the caller's PATH across the hop instead of the pin, and it
     /// is wrong**: it makes what a box resolves depend on who spawned the crossing.
-    /// [`crate::fleet::start_server`] starts the server through `own_sandbox(..).exec(..)`,
+    /// [`crate::fleet::start_server`] starts the server through `sandbox_itself(..).exec(..)`,
     /// which is itself under `env PATH={FLEET_PATH}` — so on that start path
     /// the caller's PATH *is* `FLEET_PATH`, and carrying it would reproduce this same bug while
     /// looking like a fix. The box's PATH has to be derived from the box.
@@ -797,7 +804,7 @@ mod tests {
     /// sandbox, executed against this one's files at the same paths.
     ///
     /// The refusal caught the fleet's own sandbox once, and that is the reason for the first arm:
-    /// most of [`crate::fleet`] addresses it through [`own_sandbox`] (`ensure_substrate`,
+    /// most of [`crate::fleet`] addresses it through [`sandbox_itself`] (`ensure_substrate`,
     /// `ensure_fleet_root`, `install_launcher`, `install_docker_config`), so every box start
     /// in-fleet printed
     ///
@@ -1457,7 +1464,7 @@ mod tests {
         // unpinned test rather than answering with the real `~/.skein` (SKEIN-626).
         let skein_home = crate::testutil::tempdir();
         std::env::set_var("SKEIN_HOME", &skein_home);
-        let elsewhere = crate::place::own_sandbox("another-fleet");
+        let elsewhere = crate::place::sandbox_itself("another-fleet");
         for argv in [
             elsewhere.exec_argv("echo hello"),
             elsewhere.write_argv("cat > /tmp/x"),

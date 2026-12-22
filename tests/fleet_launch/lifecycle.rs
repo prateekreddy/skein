@@ -243,7 +243,7 @@ fn a_box_lives_and_dies_inside_the_fleet_sandbox() {
     );
 
     // ---- a checkout, from the remote at the base branch ----
-    let place = own_sandbox(FLEET);
+    let place = sandbox_itself(FLEET);
     place
         .exec(
             &clone_script(
