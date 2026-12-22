@@ -1,15 +1,16 @@
 //! **A box's own binds, as bwrap's words** (SKEIN-1518, slice 9 step 4): its home, the
 //! `~/.local` overlay, its state, the npm prefix, its project history, its `/var/tmp`, the sudo
-//! shim, its walls and what the launcher binds after them, each built from what was checked or
-//! held before it, in the order bwrap is given them.
+//! shim, its walls, what it is given of its repo's and the fleet's (the tools area, skein's own
+//! commands, the depot, the agent CLIs, the Rust toolchain, the browsers) and the command shims,
+//! each built from what was checked or held before it, in the order bwrap is given them.
 //!
 //! **The start of the list is built and bound from here** (step 4): [`own_binds`], the sudo shim
-//! (`fleet::boxstart::sudo_binds`, over [`sudo`] and [`sudo_shim`]) and the walls
-//! ([`wall_binds`]), which `skein box-start --bwrap` runs when the launcher hands it the rest of the
-//! list and bwrap is exec'd. The others are built and proved, not yet run: the launcher still
-//! builds the same words from the repo's tools area on, and the tests here lift each of those
-//! blocks from `box-session.sh`, run it, and hold the two equal word for word, until the verb
-//! builds them too.
+//! (`fleet::boxstart::sudo_binds`, over [`sudo`] and [`sudo_shim`]), the walls ([`wall_binds`]) and
+//! what the repo and the fleet give (`fleet::boxstart::fleet_binds`), which `skein box-start --bwrap`
+//! runs when the launcher hands it the rest of the list and bwrap is exec'd. The command shims and
+//! the ssh-agent cover are built and proved, not yet run: the launcher still builds the same words,
+//! and a test here lifts each of those blocks from `box-session.sh`, runs it, and holds the two
+//! equal word for word, until the verb builds them too.
 //!
 //! **What the sandbox answers stays an input.** Whether `~/.local` is there, whether bwrap here can
 //! put a writable layer over it (a probe that runs bwrap), whether the npm prefix is a directory
@@ -632,6 +633,38 @@ fn shim_text(shebang: &str, lines: &[&[(&str, &str)]], body: &str) -> String {
     text + body
 }
 
+// **This repo's tools and caches, on the fleet's own disk, shared by its boxes alone (SKEIN-1431).**
+//
+// The owner's decision of 2026-10-29 (`docs/decisions/repos-are-the-trust-boundary.md`): the boxes
+// of one repo are one trust domain and share freely, and a box of another repo cannot see or change
+// anything that domain runs. And of 2026-10-31 (SKEIN-1426): each repo gets one durable, writable
+// area for the tools its agents install and for every download cache, on the fleet's own disk.
+// The caches used to be at `repos/<id>/store/cache` on the host's store mount (SKEIN-1350), which
+// is virtiofs; they are no longer used, and nothing here removes them.
+//
+// **Where: `<fleet root>/.repo-tools/<repo id>`.** On the fleet's disk, the file system the box
+// roots and their checkouts are on (measured: one device number), so a toolchain unpacks at local
+// disk speed. Under the fleet root and not under `.skein`: `.skein` is skein's own, read-only in
+// every box but for its drop-boxes, outbox and reports, and a box-writable directory inside it would
+// be a hole in that rule. A name that begins with a dot, because nothing that lists the fleet root
+// takes one for a box (`util::valid_name` refuses a box named so). A covered box sees none of
+// it, since the walls put the fleet root under a tmpfs; this one area is bound back. An uncovered box
+// sees the fleet root whole, every repo's area with it, as it already sees every other box.
+//
+// **Seen in the box at `~/.repo-tools`, not at its own path.** Then `box_path` names its `bin`
+// without knowing the repo, and stays one string that `place::box_path` builds as well; and every
+// box of the repo sees its tools at one path, which is what a tool that writes its own absolute
+// path into what it installs (a rustup link, a uv tool's venv, an npm bin's shebang) needs.
+//
+// Which repo's area is skein's to say, in `SKEIN_BOX_TOOLS` (`fleet::tools_area_id`, SKEIN-1518
+// slice 9): the repo of a managed store, or a visiting box's repo; empty for a store kept elsewhere
+// by the old `skein add --store`, whose boxes get no area and keep their own tools and caches.
+// `skein box-start` checks the name, since it becomes a path component, makes both directories at
+// fleet scope and the mount point in the box's home, each opened without following a link and
+// checked through the descriptor, as the box's own directories are (SKEIN-1287), and hands the area
+// over held (`fleet::boxstart::tools_area`). Anything else is refused, with a line saying so, rather
+// than bound.
+
 /// The repo's tools area, held by box-start, at `~/.repo-tools`, when there is one.
 pub fn tools_area(home: &str, tools_fd: Option<i32>) -> Vec<String> {
     tools_fd
@@ -644,6 +677,17 @@ pub fn tools_area(home: &str, tools_fd: Option<i32>) -> Vec<String> {
         })
         .unwrap_or_default()
 }
+
+// **skein's own commands, for every agent in the box (SKEIN-1436).**
+//
+// `skein-lock`, the repo's install lock ([`rust`] says what for), is a command an agent runs by name. Claude Code puts
+// the plugin's `bin` on its own PATH; a shell in the box has no such thing. The
+// turn-state variant of the plugin is installed under the read-only `.skein` whatever the fleet's
+// switch says (`probes::plugin_install`), and its `bin` holds what every agent needs; it is bound
+// read-only at `~/.skein-bin`, which `box_path` names. Read-only, so no box can change what another
+// box runs by that name. `skein box-start` holds it, and makes the mount point in the box's home
+// (`fleet::boxstart::skein_bin`). A fleet whose install predates it has no such directory, and its
+// boxes go without, as before.
 
 /// skein's own commands for a box, held by box-start, read-only at `~/.skein-bin`.
 pub fn skein_bin(home: &str, skeinbin_fd: Option<i32>) -> Vec<String> {
@@ -658,6 +702,22 @@ pub fn skein_bin(home: &str, skeinbin_fd: Option<i32>) -> Vec<String> {
         .unwrap_or_default()
 }
 
+// The whole depot read-only in EVERY box, the workshop box included, for the reason the toolchain
+// ([`rust`]) is: a covered box sees `.skein` read-only already, but the workshop box
+// and an uncovered one see the fleet root as the sandbox does, and an entry's directory keeps its
+// owner's write bit. Made here if missing, so a box started before the first fill still sees it.
+//
+// **The fleet's Playwright browsers: one copy of each, read by every box, written by none.**
+//
+// skein fetches each browser version once, from Playwright's own download, into the fleet root's
+// `.skein/browsers` (SKEIN-1341, `fleet::browsers`). Bound read-only into EVERY box, the workshop box
+// included, for the toolchain's reason. The box's own `~/.cache/ms-playwright` holds one link
+// per entry, made inside the box by `.skein/skein-link-browsers.sh`: the kit runs it as the box
+// starts, and skein runs it in each running box after a fill (SKEIN-1355). The session block
+// names that directory as `PLAYWRIGHT_BROWSERS_PATH`. A version the store lacks still downloads
+// there, privately.
+// Made here if missing, so a box started before the first fetch still sees the ones that come later.
+
 /// A fleet directory every box reads at its own path — the depot, the browsers — when it is there
 /// or could be made.
 pub fn shared_dir(dir: Option<&str>) -> Vec<String> {
@@ -665,8 +725,7 @@ pub fn shared_dir(dir: Option<&str>) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// A value of `$SKEIN_BOX_VERSIONS`, `key=value` words, as the launcher's `box_version` reads it:
-/// the first word whose part before `=` is `key`, and what follows the `=` (the whole word when it
+/// A value of `$SKEIN_BOX_VERSIONS`, `key=value` words: the first word whose part before `=` is `key`, and what follows the `=` (the whole word when it
 /// has none).
 pub fn version<'a>(versions: &'a str, key: &str) -> Option<&'a str> {
     versions.split_whitespace().find_map(|kv| {
@@ -675,9 +734,38 @@ pub fn version<'a>(versions: &'a str, key: &str) -> Option<&'a str> {
     })
 }
 
-/// The agent CLIs the depot can give a box: `(the version key, the npm package, the command)`.
-/// The launcher's `skein_clis`.
-pub const AGENT_CLIS: [(&str, &str, &str); 1] = [("claude", "@anthropic-ai/claude-code", "claude")];
+// **The fleet's agent CLIs: each one a version skein fetched, tested and rolled out (SKEIN-1372).**
+//
+// `fleet::versions` keeps each CLI version as its own immutable npm prefix in the depot,
+// `.skein/depot/agent-cli/<runtime>@<version>`, and skein names the rolled-out one for this box in
+// `SKEIN_BOX_VERSIONS` (`claude=claude@2.1.314`). When it names any, a
+// read-only tmpfs is mounted over the prefix [`npm_prefix`] bound, holding everything of the sandbox's
+// own prefix read-only as before, except that each named CLI's package directory is bound from its
+// depot entry and its command is the link npm made in that entry. So a box runs exactly the version
+// skein rolled out, at the path its PATH already names, and a rollout changes nothing under a running
+// box: it changes what the NEXT start binds, and the box is shown "restart to apply". skein starts
+// no box with nothing rolled out: a fleet with none makes its first before the launch
+// (`versions::ensure_claude`, SKEIN-1382), so a CLI here with no entry named is only what a sandbox
+// kept from before, bound read-only and followed live (the next paragraph but one says why). skein names
+// only entries a box can be given (`versions::cli_is_bindable`), and the placement record keeps the
+// spec's names, not a report from the start (SKEIN-1518 slice 4).
+//
+// `SKEIN_NPM_PREFIX` exists for the fleet tests, which cannot write the real prefix; skein never
+// sets it, and it names where the projection goes, not anything a box chooses.
+//
+// **The sandbox's own items follow the sandbox, live** (SKEIN-1487). The whole prefix is bound
+// read-only at `.skein-sandbox` inside the projection, and each item that is not a rolled-out CLI
+// is a link to its own path there, so it reads whatever the sandbox has now: the same as a box
+// with nothing rolled out, which binds the prefix itself. The first cut copied each item as it
+// was at the box's start, a link as the same link text and a directory as a bind of that one
+// directory. A staged install (`skein_npm_install`) then moves `bin/claude` to a new
+// `lib/.skein-v.*` and removes the old one, and on 2026-11-13 every box started before that
+// install was left with a `claude` naming an emptied directory: the session it was in kept
+// running, and every new one said "waiting for claude" and then "not on this box".
+//
+// Not the sandbox's own `.skein-sandbox`, which its prefix holds when the sandbox is itself a box
+// (SKEIN-1971): the live view is bound at that name first, so a link there too is a destination
+// bwrap finds taken, and the box does not start. It is still there, inside the live view.
 
 /// One agent CLI a box runs from the depot: the depot entry its version names, and where the
 /// entry's command links to.
@@ -689,33 +777,47 @@ pub struct CliRow {
     pub link: String,
 }
 
-/// The agent CLIs of [`AGENT_CLIS`] this box has a version for, whose depot entry has the command,
+/// The agent CLIs of [`super::versions::CLIS`] this box has a version for, whose depot entry has the command,
 /// `read_link` answering for a path what it links to.
 pub fn cli_rows(
     versions: &str,
     depot: &str,
     read_link: impl Fn(&str) -> Option<String>,
 ) -> Vec<CliRow> {
-    AGENT_CLIS
+    super::versions::CLIS
         .iter()
-        .filter_map(|(key, pkg, cmd)| {
-            let entry = version(versions, key)?;
-            let link = read_link(&format!("{depot}/agent-cli/{entry}/bin/{cmd}"))?;
+        .filter_map(|cli| {
+            let entry = version(versions, cli.runtime)?;
+            let link = read_link(&format!("{depot}/agent-cli/{entry}/bin/{}", cli.command))?;
             Some(CliRow {
                 entry: entry.into(),
-                pkg: (*pkg).into(),
-                cmd: (*cmd).into(),
+                pkg: cli.package.into(),
+                cmd: cli.command.into(),
                 link,
             })
         })
         .collect()
 }
 
+/// A directory's names, sorted, those with a leading dot after the rest; empty for one that cannot
+/// be read. A name that is not UTF-8 is left out: bwrap's words are text from here on.
+pub fn names_in(dir: &str) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .map(|d| {
+            d.flatten()
+                .filter_map(|e| e.file_name().into_string().ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort_by_key(|n| (n.starts_with('.'), n.clone()));
+    names
+}
+
 /// The npm prefix with the box's agent CLIs from the depot in place of the sandbox's: an empty
 /// prefix, everything else of the sandbox's linked into it from beside it, the CLIs bound in, the
 /// whole made read-only. With no CLI from the depot, a prefix not bound already is bound as it is.
 ///
-/// `ls` lists a directory's names in the launcher's glob order: `*` sorted, then `.[!.]*`.
+/// `ls` lists a directory's names ([`names_in`] in production).
 /// `bound_already` is the prefix being the one [`npm_prefix`] bound.
 pub fn agent_cli(
     prefix: &str,
@@ -804,6 +906,106 @@ pub fn agent_cli(
     words
 }
 
+// **The fleet's Rust toolchain: on every box's PATH, changed by none of them (SKEIN-1337).**
+//
+// `bootstrap.sh` installs one toolchain under the fleet root's `.skein`, and every box used to say
+// "cargo: command not found" and grow a private `~/.rustup` of its own. Its `bin` is bound over the
+// box's own `~/.cargo/bin`, which `box_path` carries, so a crossing's PATH is still a function of
+// the box's home alone (`place::box_path`); the session block points `RUSTUP_HOME` at it; and
+// `CARGO_HOME` is in the repo's tools area if the box has one (SKEIN-1431), else `~/.cargo`.
+// What a box cannot do is `cargo install` into `~/.cargo/bin`, which is the shared one, so the
+// session block points `CARGO_INSTALL_ROOT` at the area's `tools`, else `~/.local` (SKEIN-1349).
+//
+// Read-only in EVERY box: a covered box already sees `.skein` read-only, but the workshop box and an
+// uncovered one see the fleet root as the sandbox does, and one box changing the toolchain would
+// change it under all of them. Owner's decision on SKEIN-1337.
+//
+// `rustup` would then fail on a read-only file system with a message about a settings file. The
+// shim bound over the box's `~/.cargo/bin/rustup` says why instead, for the subcommands that change
+// a toolchain, and runs the real one for everything else (`rustup show`, a bare `rustup default`).
+//
+// **The shim is also what `cargo`, `rustc` and every other proxy reach** (SKEIN-1379). bootstrap
+// makes them relative links to `rustup` in that same `bin`, so in a box each resolves to this shim,
+// and rustup decides which tool to be by the name it was run as. The shim used to `exec` rustup by
+// its own path, so `cargo --version` in a box printed rustup's version instead. It is bash, to keep
+// the name it was called by with `exec -a`, and it refuses only when that name is `rustup`.
+//
+// **A toolchain the repo pins and the fleet lacks is named by the shim** (SKEIN-1415). skein names
+// it as `rust-repo-missing` in `SKEIN_BOX_VERSIONS`, and the shim is what an agent's `cargo` runs,
+// so it is the one place that reaches the agent at the moment it matters. Run as a proxy, in this
+// box's tree or under it, where the nearest toolchain file names that channel, with no `+…` or
+// `RUSTUP_TOOLCHAIN` choosing another, and with no such toolchain in the `RUSTUP_HOME` in force (a
+// box may have its own home that holds it, and then rustup runs it), it says which toolchain is
+// missing and what happens next, where rustup said only "could not create temp file …: Read-only
+// file system". skein names it only in a toolchain entry's shape, the shim is handed it quoted, and
+// it looks at the file with a fixed-string grep, so nothing in the box's tree is run or parsed as
+// shell.
+//
+// **In a box with a repo tools area, rustup's home is the area's `rustup`** (SKEIN-1431), and it is
+// writable, so a toolchain the repo pins is installed there once and every box of the repo then
+// has it. Which home wins:
+//
+//   1. The read-only `~/.rustup` described below, when the repo pins a toolchain the depot holds
+//      (`rust-repo` in `SKEIN_BOX_VERSIONS`, SKEIN-1415): it is there with no download, and SKEIN-1434
+//      retires this path once the area has replaced it.
+//   2. Else the area's, whenever the box has an area, with or without a fleet default rolled out.
+//   3. Else, with no area, what a box had before: `~/.rustup` for a rolled-out default, or the
+//      bootstrap's own home.
+//
+// In the area, the fleet's toolchain is the default, as a toolchain link named `fleet`, so a repo
+// with no toolchain file builds with no download: the rolled-out default when there is one, else
+// the bootstrap's `stable-<triple>`. The shim makes the link, in the box and so with the box's own
+// power, and remakes it when it names another toolchain; `rustup toolchain link` makes exactly
+// this, one symbolic link at `toolchains/fleet` (measured with rustup 1.29.0), and the shim makes it
+// by a rename so two boxes doing it at once cannot leave it half made. It writes `settings.toml`
+// only when there is none, so a default an agent chose stays. rustup refuses `stable` or a version
+// as a link's name, so a toolchain file naming one is installed into the area even when it is the
+// fleet's own.
+//
+// **The install lock.** rustup is not safe for two processes on one home (rust-lang/rustup#988),
+// and every box of the repo shares this one. So a proxy run with no toolchain resolved yet asks
+// rustup whether the toolchain it would use is there (`show active-toolchain` with auto-install off),
+// and only when it is not takes the repo's lock at `.locks/tools` in the area, asks again, and
+// installs it (`rustup toolchain install`, which reads the toolchain file's components and targets
+// too). A build whose toolchain is there never touches the lock. A proxy rustup itself started,
+// which it marks with `RUSTUP_TOOLCHAIN_SOURCE`, is skipped: its toolchain was resolved by the
+// rustup that started it, and every `rustc` cargo runs is one. One that names its own `+toolchain`
+// (a build script running `cargo +nightly fmt`) is not, as rustup resolved nothing for it.
+// `skein-lock` (`src/plugin/bin`) takes the same lock for an agent's own installs.
+//
+// In the area, rustup may change toolchains, so the shim's refusal is only for `rustup self`. An
+// agent's own change (`toolchain install|uninstall`, `update`, `component` or `target add|remove`)
+// runs under the same lock, and so does `run --install`; a read (`show`, `which`, `run`) never
+// takes it. rustup itself never installs here (`RUSTUP_AUTO_INSTALL=0`, the session block), so a proxy that
+// gets past the shim says the toolchain is missing rather than install it unlocked.
+//
+// **Which toolchains, once skein has rolled one out or the repo pins one (SKEIN-1372,
+// SKEIN-1415).** Each toolchain is then an immutable entry of the depot,
+// `.skein/depot/rust-toolchain/<entry>`, and this box's rustup home is put together here from what
+// `SKEIN_BOX_VERSIONS` names: a read-only tmpfs at `~/.rustup` holding the default toolchain, the
+// box's repo's own toolchain when its `rust-toolchain.toml` pins one skein has fetched, rustup's
+// `settings.toml` naming the default, and the empty `update-hashes` rustup insists on. rustup
+// then picks the repo's toolchain by its file, from a home nothing can write (measured 2026-10-30
+// with rustup 1.29.0: selection by `rust-toolchain.toml` works from a read-only home once
+// `update-hashes` exists). The proxies stay the bootstrap's, bound above.
+//
+// An entry's name is its toolchain plus what it holds beyond the baseline,
+// `1.98.1-<triple>@wasm32-unknown-unknown` (`fleet::versions::toolchain_entry_parts`), and it is
+// bound at the toolchain's own name, the part before any `+` or `@`, which is the directory
+// rustup looks for. The repo's entry takes that name when the default has the same toolchain,
+// since it holds the baseline and more.
+//
+// **The default.** With a fleet default rolled out, it is that one, also under `stable-<triple>`
+// so a repo that says `stable` gets it. With none, it stays what a box had before any of this:
+// the bootstrap's own toolchains are bound in beside the repo's and `settings.toml` names the
+// bootstrap's `stable-<triple>`, so only a build inside the pinning repo changes.
+//
+// `~/.rustup` is made by name only when absent and used only when it is a real directory, so a
+// link the box put there is never followed out of the box.
+//
+// With a repo tools area and no depot pin, none of this is made: the area's home is the box's,
+// and the default reaches it as the `fleet` link above.
+
 /// What the Rust toolchain section is built from: the paths, the box's versions, and what the
 /// sandbox answered.
 #[derive(Debug, Clone)]
@@ -820,32 +1022,40 @@ pub struct RustIn<'a> {
     pub cargo_bin: bool,
     /// The toolchain's `cargo/bin/rustup` is a file.
     pub rustup: bool,
-    /// The real directories (not links) under the toolchain's `rustup/toolchains`, in glob order.
+    /// The real directories (not links) under the toolchain's `rustup/toolchains`, in name order.
     pub toolchains: &'a [String],
-    /// The home's `.rustup` is, or was made, a real directory, and its settings file was opened.
-    pub rustup_home: bool,
-    pub rustup_fd: i32,
-    pub settings_fd: i32,
 }
 
-/// The Rust toolchain section's words, and the two files it writes and binds.
+/// The Rust toolchain section's words, and the rustup home the session is pointed at.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RustOut {
     pub words: Vec<String>,
-    /// The `rustup` shim's text, bound at `~/.cargo/bin/rustup` from `rustup_fd`.
-    pub rustup_shim: Option<String>,
-    /// `~/.rustup/settings.toml`, bound from `settings_fd`.
-    pub settings: Option<String>,
+    /// `RUSTUP_HOME` in the box: the tools area's, or the read-only `~/.rustup` put together here.
+    /// `None` leaves the bootstrap's.
+    pub rustup_home: Option<String>,
 }
 
-/// A toolchain name without its `+…` or `@…` suffix, as the launcher's `${x%%[+@]*}`.
+/// Writes one of the box's files, given its name, text and mode, and answers the descriptor bwrap
+/// binds it from.
+pub type WriteFile<'a> = dyn FnMut(&str, &str, u32) -> Result<i32, String> + 'a;
+
+/// A toolchain name without its `+…` or `@…` suffix, the directory rustup looks for.
 fn toolchain_at(name: &str) -> &str {
     name.split(['+', '@']).next().unwrap_or("")
 }
 
 /// The shared toolchain's binaries at `~/.cargo/bin` with a `rustup` shim over them, and a
 /// `~/.rustup` holding exactly the toolchains this box's versions name, from the depot.
-pub fn rust(i: &RustIn, rustup_body: &str) -> RustOut {
+///
+/// `own_home` answers whether the home's `.rustup` is, or was made, a real directory, and is asked
+/// only when one is needed. `write` writes the shim (`rustup`) and that home's settings
+/// (`rustup-settings.toml`); a file it cannot write is the refusal.
+pub fn rust(
+    i: &RustIn,
+    rustup_body: &str,
+    own_home: &mut dyn FnMut() -> bool,
+    write: &mut WriteFile,
+) -> Result<RustOut, String> {
     let w = |s: &str| s.to_string();
     let default = version(i.versions, "rust").unwrap_or("");
     let pinned = version(i.versions, "rust-repo").unwrap_or("");
@@ -874,7 +1084,7 @@ pub fn rust(i: &RustIn, rustup_body: &str) -> RustOut {
     };
     let mut out = RustOut::default();
     if !i.cargo_bin {
-        return out;
+        return Ok(out);
     }
     out.words = vec![
         w("--ro-bind"),
@@ -886,7 +1096,7 @@ pub fn rust(i: &RustIn, rustup_body: &str) -> RustOut {
     ];
     if i.rustup {
         let rustup = format!("{}/cargo/bin/rustup", i.toolchain);
-        out.rustup_shim = Some(shim_text(
+        let shim = shim_text(
             "#!/bin/bash",
             &[
                 &[("skein_rustup", &rustup)],
@@ -899,10 +1109,11 @@ pub fn rust(i: &RustIn, rustup_body: &str) -> RustOut {
                 &[("skein_area_tc", &area_tc)],
             ],
             rustup_body,
-        ));
+        );
+        let fd = write("rustup", &shim, 0o755)?;
         out.words.extend([
             w("--ro-bind-fd"),
-            i.rustup_fd.to_string(),
+            fd.to_string(),
             format!("{}/.cargo/bin/rustup", i.home),
         ]);
     }
@@ -912,12 +1123,20 @@ pub fn rust(i: &RustIn, rustup_body: &str) -> RustOut {
     if default.is_empty() && !repo.is_empty() {
         default_at = stable.cloned().unwrap_or_else(|| repo_at.to_string());
     }
-    if !area_tc.is_empty() || (default.is_empty() && repo.is_empty()) || !i.rustup_home {
-        return out;
+    if let (Some(area), false) = (i.repo_tools, area_tc.is_empty()) {
+        out.rustup_home = Some(format!("{area}/rustup"));
+        return Ok(out);
     }
-    out.settings = Some(format!(
-        "version = \"12\"\ndefault_toolchain = \"{default_at}\"\nprofile = \"minimal\"\n\n[overrides]\n"
-    ));
+    if (default.is_empty() && repo.is_empty()) || !own_home() {
+        return Ok(out);
+    }
+    let settings = write(
+        "rustup-settings.toml",
+        &format!(
+            "version = \"12\"\ndefault_toolchain = \"{default_at}\"\nprofile = \"minimal\"\n\n[overrides]\n"
+        ),
+        0o644,
+    )?;
     let rh = format!("{}/.rustup", i.home);
     let tcs = format!("{rh}/toolchains");
     out.words.extend([
@@ -966,12 +1185,13 @@ pub fn rust(i: &RustIn, rustup_body: &str) -> RustOut {
     }
     out.words.extend([
         w("--ro-bind-fd"),
-        i.settings_fd.to_string(),
+        settings.to_string(),
         format!("{rh}/settings.toml"),
         w("--remount-ro"),
-        rh,
+        rh.clone(),
     ]);
-    out
+    out.rustup_home = Some(rh);
+    Ok(out)
 }
 
 /// What a wrapped command's shim is put over: `real`, where the sandbox's command resolves, and
@@ -1090,27 +1310,6 @@ mod tests {
                 .position(|l| l.trim() == last.trim())
                 .unwrap_or_else(|| panic!("the launcher's block from {first:?} has no {last:?}"));
         lines[from..=to].join("\n")
-    }
-
-    /// Run `script` under bash with `env`, and read back the `binds` it prints, NUL-separated.
-    fn run(script: &str, env: &[(&str, &str)]) -> Result<Vec<String>, String> {
-        let out = std::process::Command::new("bash")
-            .arg("-c")
-            .arg(format!(
-                "set -u\nbinds=()\n{script}\nprintf '%s\\0' \"${{binds[@]}}\""
-            ))
-            .envs(env.iter().copied())
-            .output()
-            .expect("bash runs the launcher's block");
-        if !out.status.success() {
-            return Err(String::from_utf8_lossy(&out.stderr).into_owned());
-        }
-        Ok(out
-            .stdout
-            .split(|b| *b == 0)
-            .filter(|w| !w.is_empty())
-            .map(|w| String::from_utf8_lossy(w).into_owned())
-            .collect())
     }
 
     /// **A box's own binds are made with what they need, in order, and refused in a sentence**
@@ -1266,24 +1465,6 @@ mod tests {
 land_new() { :; }
 drop_new() { :; }"#;
 
-    /// A directory's names in the launcher's glob order under `LC_ALL=C`: `*` sorted, then
-    /// `.[!.]*` sorted.
-    fn glob_ls(dir: &str) -> Vec<String> {
-        let mut names: Vec<String> = std::fs::read_dir(dir)
-            .map(|d| {
-                d.map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-                    .collect()
-            })
-            .unwrap_or_default();
-        names.sort();
-        let (dot, plain): (Vec<String>, Vec<String>) =
-            names.into_iter().partition(|n| n.starts_with('.'));
-        let dot = dot
-            .into_iter()
-            .filter(|n| n.len() >= 2 && !n[1..].starts_with('.'));
-        plain.into_iter().chain(dot).collect()
-    }
-
     /// What `bash` reads back for `names` from a shim's first `lines` lines.
     fn read_back(text: &str, lines: usize, names: &[&str]) -> Vec<String> {
         let head: Vec<&str> = text.lines().take(lines).collect();
@@ -1325,293 +1506,6 @@ drop_new() { :; }"#;
     fn touch(at: impl AsRef<Path>) {
         std::fs::create_dir_all(at.as_ref().parent().unwrap()).unwrap();
         std::fs::write(at, "").unwrap();
-    }
-
-    /// **The tools area, `~/.skein-bin`, the depot and the agent CLI's npm prefix are the
-    /// launcher's binds, word for word** (SKEIN-1518, slice 9 step 4 groundwork).
-    ///
-    /// The launcher's block from `repo_tools=""` to `unset SKEIN_NPM_PREFIX` is run over a fixture
-    /// npm prefix that has every kind of entry the block sorts — the managed command and package,
-    /// others beside them, a scoped package, dot files, a `..` name the glob skips, a dangling
-    /// link — and a depot whose CLI entry links its command, under `LC_ALL=C` so its globs sort as
-    /// [`glob_ls`] does. Four cases: everything held and a CLI from the depot; nothing held, no
-    /// depot, no CLI; a version with no depot entry for it, on the prefix bound already; a prefix
-    /// that is not there.
-    ///
-    /// What makes it fail: a managed command or package shared from the sandbox as well as bound
-    /// from the depot, a dot file or a scoped package missed, the prefix not made read-only, or a
-    /// prefix bound twice.
-    #[test]
-    fn the_tools_depot_and_agent_cli_binds_are_the_launchers_word_for_word() {
-        let block = lift(r#"repo_tools="""#, "unset SKEIN_NPM_PREFIX");
-        assert!(block.contains(r#"skein_clis=("claude @anthropic-ai/claude-code claude")"#));
-        let dir = crate::testutil::tempdir();
-        let base: &Path = dir.as_ref();
-        let entry = "2.1.0-abc";
-        for n in 0..4 {
-            let at = |rel: &str| {
-                base.join(format!("{n}/{rel}"))
-                    .to_string_lossy()
-                    .into_owned()
-            };
-            let (home, root, prefix) = (at("home"), at("boxes/web-main"), at("npm-global"));
-            std::fs::create_dir_all(&root).unwrap();
-            let fleet = if n == 1 {
-                touch(at("fleet-is-a-file"));
-                at("fleet-is-a-file")
-            } else {
-                at("fleet")
-            };
-            let depot = format!("{fleet}/.skein/depot");
-            if n != 3 {
-                for rel in [
-                    "bin/claude",
-                    "bin/npm",
-                    "bin/.hidden",
-                    "bin/..odd",
-                    "lib/node_modules/@anthropic-ai/claude-code/cli.js",
-                    "lib/node_modules/@anthropic-ai/sdk/index.js",
-                    "lib/node_modules/@anthropic-ai/.dot",
-                    "lib/node_modules/npm/index.js",
-                    "lib/node_modules/.package-lock.json",
-                    "lib/libfoo.so",
-                    "etc/npmrc",
-                    ".npmrc",
-                    ".skein-sandbox/x",
-                ] {
-                    touch(format!("{prefix}/{rel}"));
-                }
-                symlink("nowhere", format!("{prefix}/dangling"));
-            }
-            if n == 0 {
-                symlink(
-                    "../lib/node_modules/@anthropic-ai/claude-code/cli.js",
-                    format!("{depot}/agent-cli/{entry}/bin/claude"),
-                );
-            }
-            let versions = if n == 1 {
-                String::new()
-            } else {
-                format!("rust=1.85.0 claude={entry}")
-            };
-            let default = if n == 2 {
-                prefix.clone()
-            } else {
-                at("not-the-prefix")
-            };
-            let script = format!(
-                "{}\n{}",
-                lift("box_version() {", "}"),
-                block.replace("/usr/local/share/npm-global", &default)
-            );
-            let launcher = run(
-                &script,
-                &[
-                    ("LC_ALL", "C"),
-                    ("HOME", &home),
-                    ("root", &root),
-                    ("tools_at", if n == 0 { "/proc/self/fd/15" } else { "" }),
-                    ("skeinbin_at", if n == 0 { "/proc/self/fd/16" } else { "" }),
-                    ("SKEIN_FLEET_ROOT", &fleet),
-                    ("SKEIN_NPM_PREFIX", &prefix),
-                    ("SKEIN_BOX_VERSIONS", &versions),
-                ],
-            )
-            .unwrap();
-
-            let made = Path::new(&depot).is_dir().then_some(depot.as_str());
-            let rows = cli_rows(&versions, &depot, |p| {
-                std::fs::read_link(p)
-                    .ok()
-                    .map(|l| l.to_string_lossy().into_owned())
-            });
-            assert_eq!(rows.is_empty(), n != 0, "case {n}: {rows:?}");
-            let built = [
-                tools_area(&home, (n == 0).then_some(15)),
-                skein_bin(&home, (n == 0).then_some(16)),
-                shared_dir(made),
-                agent_cli(
-                    &prefix,
-                    Path::new(&prefix).is_dir(),
-                    prefix == default,
-                    &depot,
-                    &rows,
-                    glob_ls,
-                ),
-            ]
-            .concat();
-            assert_eq!(
-                built, launcher,
-                "case {n}: the binds built are not the launcher's"
-            );
-            if n == 0 {
-                assert!(
-                    launcher.len() > 40,
-                    "case 0 shared too little to prove much: {launcher:?}"
-                );
-            }
-        }
-    }
-
-    /// **The Rust toolchain section and the browsers are the launcher's, its binds and the two
-    /// files it writes** (SKEIN-1518, slice 9 step 4 groundwork).
-    ///
-    /// The launcher's block from `toolchain=` to `unset browsers` (with its `box_version`) is run
-    /// over a fixture fleet toolchain — a `stable-` and a `1.` toolchain, a nightly, a name the
-    /// launcher will not bind, a link it must not follow — for six cases of a box's versions: a
-    /// default alone; a default, a pinned repo toolchain and a missing one; a pinned one alone; a
-    /// tools area with a default and with none; no toolchain at all. The words must be equal with
-    /// the descriptors fixed by name, the `rustup` shim must read back the same values and carry
-    /// `rustup-shim.sh` unchanged, and `settings.toml` must be the same bytes.
-    ///
-    /// What makes it fail: a toolchain bound twice or under the wrong name, the `stable-` alias of
-    /// a `1.` default missed, a link followed, the missing channel cut at the wrong length, or a
-    /// `.rustup` built where the tools area holds the toolchain.
-    #[test]
-    fn the_rust_toolchain_and_browser_binds_are_the_launchers() {
-        let block = lift(
-            r#"toolchain="${SKEIN_FLEET_ROOT:-/boxes}/.skein/toolchain""#,
-            "unset browsers",
-        );
-        let funcs = format!("{STUB_WRITES}\n{}", lift("box_version() {", "}"));
-        let dir = crate::testutil::tempdir();
-        let base: &Path = dir.as_ref();
-        let kit = base.join("kit");
-        std::fs::create_dir_all(&kit).unwrap();
-        std::fs::write(
-            kit.join("rustup-shim.sh"),
-            super::super::kit::RUSTUP_SHIM_SH,
-        )
-        .unwrap();
-        let triple = "x86_64-unknown-linux-gnu";
-        let cases = [
-            (format!("rust=1.85.0-{triple}"), false, true),
-            (
-                format!(
-                    "rust=1.85.0-{triple} rust-repo=nightly-2026-01-01-{triple} \
-                     rust-repo-missing=nightly-2026-02-03-{triple}+abc"
-                ),
-                false,
-                true,
-            ),
-            (
-                format!("rust-repo=1.80.0-{triple}@x rust-repo-missing=beta-2026-01-02-{triple}"),
-                false,
-                true,
-            ),
-            (
-                format!("rust=1.85.0-{triple} rust-repo-missing=1.70.0-{triple}"),
-                true,
-                true,
-            ),
-            (String::new(), true, true),
-            (format!("rust=1.85.0-{triple}"), false, false),
-        ];
-        for (n, (versions, tools, toolchain_there)) in cases.iter().enumerate() {
-            let at = |rel: &str| {
-                base.join(format!("{n}/{rel}"))
-                    .to_string_lossy()
-                    .into_owned()
-            };
-            let (home, home_at, out, fleet) = (at("home"), at("home-held"), at("out"), at("fleet"));
-            for d in [&home_at, &out] {
-                std::fs::create_dir_all(d).unwrap();
-            }
-            let toolchain = format!("{fleet}/.skein/toolchain");
-            let tcs = format!("{toolchain}/rustup/toolchains");
-            if *toolchain_there {
-                touch(format!("{toolchain}/cargo/bin/cargo"));
-                touch(format!("{toolchain}/cargo/bin/rustup"));
-                for tc in [
-                    format!("1.80.0-{triple}"),
-                    format!("nightly-2026-01-01-{triple}"),
-                    format!("stable-{triple}"),
-                    "we ird".into(),
-                    ".hidden".into(),
-                ] {
-                    std::fs::create_dir_all(format!("{tcs}/{tc}")).unwrap();
-                }
-                symlink(format!("{tcs}/stable-{triple}"), format!("{tcs}/linked"));
-            }
-            let repo_tools = if *tools {
-                format!("{home}/.repo-tools")
-            } else {
-                String::new()
-            };
-            let tree = at("boxes/web-main/tree");
-            let launcher = run(
-                &format!("{funcs}\n{block}"),
-                &[
-                    ("LC_ALL", "C"),
-                    ("HOME", &home),
-                    ("home_at", &home_at),
-                    ("repo_tools", &repo_tools),
-                    ("depot", &format!("{fleet}/.skein/depot")),
-                    ("tree", &tree),
-                    ("bin_at", &at("bin")),
-                    ("launcher_dir", &kit.to_string_lossy()),
-                    ("OUT", &out),
-                    ("SKEIN_FLEET_ROOT", &fleet),
-                    ("SKEIN_BOX_VERSIONS", versions),
-                ],
-            )
-            .unwrap();
-
-            let mut toolchains: Vec<String> = glob_ls(&tcs)
-                .into_iter()
-                .filter(|t| !t.starts_with('.'))
-                .filter(|t| {
-                    std::fs::symlink_metadata(format!("{tcs}/{t}")).is_ok_and(|m| m.is_dir())
-                })
-                .collect();
-            toolchains.sort();
-            let input = RustIn {
-                home: &home,
-                toolchain: &toolchain,
-                depot: &format!("{fleet}/.skein/depot"),
-                repo_tools: tools.then_some(repo_tools.as_str()),
-                versions,
-                tree: &tree,
-                cargo_bin: Path::new(&format!("{toolchain}/cargo/bin")).is_dir(),
-                rustup: Path::new(&format!("{toolchain}/cargo/bin/rustup")).is_file(),
-                toolchains: &toolchains,
-                rustup_home: std::fs::symlink_metadata(format!("{home_at}/.rustup"))
-                    .is_ok_and(|m| m.is_dir()),
-                rustup_fd: 20,
-                settings_fd: 21,
-            };
-            let built = rust(&input, super::super::kit::RUSTUP_SHIM_SH);
-            let browsers = format!("{fleet}/.skein/browsers");
-            let words = [built.words.clone(), shared_dir(Some(&browsers))].concat();
-            assert_eq!(
-                words, launcher,
-                "case {n} {versions:?}: the binds built are not the launcher's"
-            );
-
-            let written = |name: &str| std::fs::read_to_string(format!("{out}/{name}")).ok();
-            assert_eq!(built.settings, written("rustup-settings.toml"), "case {n}");
-            match (&built.rustup_shim, written("rustup")) {
-                (Some(ours), Some(theirs)) => {
-                    let names = [
-                        "skein_rustup",
-                        "skein_missing",
-                        "skein_missing_at",
-                        "skein_channel",
-                        "skein_tree",
-                        "skein_area_tc",
-                    ];
-                    assert_eq!(
-                        read_back(ours, 4, &names),
-                        read_back(&theirs, 4, &names),
-                        "case {n}"
-                    );
-                    assert_eq!(body_of(ours, 4), body_of(&theirs, 4));
-                    assert_eq!(body_of(ours, 4), super::super::kit::RUSTUP_SHIM_SH);
-                }
-                (None, None) => {}
-                (ours, theirs) => panic!("case {n}: built {ours:?}, the launcher wrote {theirs:?}"),
-            }
-        }
     }
 
     /// **The `gh`, `git` and `docker` shims and the ssh-agent cover are the launcher's, their binds

@@ -1080,13 +1080,15 @@ pub fn run_os(args: &[std::ffi::OsString]) -> ! {
 }
 
 /// `skein box-start --bwrap <box> <root> <state> <tmp-fd> <home-fd> <state-fd> <vartmp-fd>
-/// <bin-fd> <launcher> <rest…>`, as the launcher runs it last (SKEIN-1518, slice 9 step 4): bwrap
+/// <bin-fd> <tools-fd> <skeinbin-fd> <launcher> <rest…>`, as the launcher runs it last
+/// (SKEIN-1518, slice 9 step 4): bwrap
 /// exec'd with the start of the mount list built here and the rest, `rest`, as the launcher built
 /// it — its binds, `--`, and the session. Built here, in order: the box's own binds
 /// ([`binds::own_binds`]), the `sudo` shim written into its `bin` and bound over the sandbox's
-/// [`sudo_binds`], and its walls ([`binds::wall_binds`], from `SKEIN_BOX_WALLS`, which the box is
-/// not handed). The descriptors are the ones [`run`] held and the launcher kept; `<vartmp-fd>` is
-/// empty when none was held. `<launcher>` is the path the launcher was started as, which the shim
+/// [`sudo_binds`], its walls ([`binds::wall_binds`], from `SKEIN_BOX_WALLS`, which the box is not
+/// handed), and what it is given of its repo's and the fleet's ([`fleet_binds`]). The descriptors
+/// are the ones [`run`] held and the launcher kept; `<vartmp-fd>`, `<tools-fd>` and `<skeinbin-fd>`
+/// are empty when none was held. `<launcher>` is the path the launcher was started as, which the shim
 /// files package requests through.
 ///
 /// The same process throughout, so the descriptors are still open and the pid skein started is
@@ -1096,15 +1098,15 @@ fn exec_bwrap(args: &[String]) -> ! {
         eprintln!("{why}");
         std::process::exit(code)
     };
-    let [box_name, root, state, tmp_fd, home_fd, state_fd, vartmp_fd, bin_fd, launcher, rest @ ..] =
+    let [box_name, root, state, tmp_fd, home_fd, state_fd, vartmp_fd, bin_fd, tools_fd, skeinbin_fd, launcher, rest @ ..] =
         args
     else {
         fail(
             2,
             &format!(
                 "skein: {VERB} --bwrap takes a box, its root and state, the descriptors of its \
-                 /tmp, home, state, /var/tmp and bin, the launcher's path, and the rest of bwrap's \
-                 arguments"
+                 /tmp, home, state, /var/tmp, bin, tools area and skein commands, the launcher's \
+                 path, and the rest of bwrap's arguments"
             ),
         );
     };
@@ -1127,12 +1129,13 @@ fn exec_bwrap(args: &[String]) -> ! {
             &format!("skein: {box_name} cannot start: there is no HOME, or it is not text"),
         )
     });
+    let home_at = held("home", home_fd);
     let own = binds::Own {
         box_name,
         home: &home,
         root,
         state,
-        home_fd: held("home", home_fd),
+        home_fd: home_at,
         state_fd: held("state", state_fd),
         vartmp_fd: (!vartmp_fd.is_empty()).then(|| held("/var/tmp", vartmp_fd)),
     };
@@ -1148,7 +1151,6 @@ fn exec_bwrap(args: &[String]) -> ! {
         Ok(w) => w,
         Err(why) => fail(1, &why),
     };
-    drop(bin);
     let mut empty = || -> Result<i32, String> {
         std::fs::File::open("/dev/null")
             .map(|f| kept_open(OwnedFd::from(f)))
@@ -1158,6 +1160,24 @@ fn exec_bwrap(args: &[String]) -> ! {
         Ok(w) => w,
         Err(why) => fail(1, &why),
     };
+    let given = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
+    let from_fleet = fleet_binds(&FleetOf {
+        box_name,
+        home: &home,
+        home_at: Path::new(&format!("/proc/self/fd/{home_at}")),
+        bin: &bin,
+        root,
+        fleet_root: &fleet_root,
+        versions: &given("SKEIN_BOX_VERSIONS").unwrap_or_default(),
+        npm_prefix: &given("SKEIN_NPM_PREFIX").unwrap_or_else(|| binds::NPM_PREFIX.to_string()),
+        tools_fd: (!tools_fd.is_empty()).then(|| held("repo tools area", tools_fd)),
+        skeinbin_fd: (!skeinbin_fd.is_empty()).then(|| held("~/.skein-bin", skeinbin_fd)),
+    });
+    let (shared, rustup_home) = match from_fleet {
+        Ok(w) => w,
+        Err(why) => fail(1, &why),
+    };
+    drop(bin);
     use std::os::unix::process::CommandExt;
     let mut bwrap = std::process::Command::new("bwrap");
     bwrap
@@ -1172,10 +1192,16 @@ fn exec_bwrap(args: &[String]) -> ! {
         .args(&words)
         .args(&sudo)
         .args(&walls)
+        .args(&shared)
         .args(rest);
     for consumed in crate::place::BOX_START_REMOVES {
         bwrap.env_remove(consumed);
     }
+    // Read and unset by the session's shell, which exports it as `RUSTUP_HOME` with what goes with it.
+    match rustup_home {
+        Some(at) => bwrap.env(RUSTUP_HOME_ENV, at),
+        None => bwrap.env_remove(RUSTUP_HOME_ENV),
+    };
     let err = bwrap.exec();
     fail(
         127,
@@ -1273,6 +1299,103 @@ pub fn sudo_binds(
         format!("skein: {box_name} cannot start: its sudo shim could not be written ({e})")
     })?;
     Ok(binds::sudo(kept_open(fd), Some(&real)))
+}
+
+/// How [`exec_bwrap`] tells the session's shell which rustup home the box was given.
+const RUSTUP_HOME_ENV: &str = "SKEIN_BOX_RUSTUP_HOME";
+
+/// What [`fleet_binds`] builds from: the box, the paths, the descriptors held for it, and the depot
+/// entries skein named (`SKEIN_BOX_VERSIONS`).
+pub struct FleetOf<'a> {
+    pub box_name: &'a str,
+    /// The box's `$HOME`, as the box names it.
+    pub home: &'a str,
+    /// The box's home through the descriptor held for it, where its mount points are made.
+    pub home_at: &'a Path,
+    pub bin: &'a Held,
+    pub root: &'a str,
+    pub fleet_root: &'a str,
+    pub versions: &'a str,
+    pub npm_prefix: &'a str,
+    pub tools_fd: Option<i32>,
+    pub skeinbin_fd: Option<i32>,
+}
+
+/// **What a box is given of its repo's and the fleet's, as bwrap's words, and its rustup home**
+/// (SKEIN-1518, slice 9 step 4): the repo's tools area, `~/.skein-bin`, the depot, the agent CLIs,
+/// the Rust toolchain and the browsers, in that order, each builder in [`binds`] with what the
+/// sandbox answers asked here. The depot and the browsers are made when absent, so a box started
+/// before the first fill sees what comes later, and left out when they cannot be. `~/.rustup` is
+/// made by name only when absent and used only when it is a real directory. A shim or a settings
+/// file that cannot be written stops the start.
+pub fn fleet_binds(of: &FleetOf) -> Result<(Vec<String>, Option<String>), String> {
+    let made = |dir: &str| std::fs::create_dir_all(dir).is_ok();
+    let depot = format!("{}/.skein/depot", of.fleet_root);
+    let depot_words = binds::shared_dir(made(&depot).then_some(depot.as_str()));
+    let rows = binds::cli_rows(of.versions, &depot, |at| {
+        std::fs::read_link(at)
+            .ok()?
+            .into_os_string()
+            .into_string()
+            .ok()
+    });
+    let toolchain = format!("{}/.skein/toolchain", of.fleet_root);
+    let toolchains_at = format!("{toolchain}/rustup/toolchains");
+    let toolchains: Vec<String> = binds::names_in(&toolchains_at)
+        .into_iter()
+        .filter(|t| {
+            std::fs::symlink_metadata(format!("{toolchains_at}/{t}")).is_ok_and(|m| m.is_dir())
+        })
+        .collect();
+    let repo_tools = format!("{}/.repo-tools", of.home);
+    let rust = binds::rust(
+        &binds::RustIn {
+            home: of.home,
+            toolchain: &toolchain,
+            depot: &depot,
+            repo_tools: of.tools_fd.map(|_| repo_tools.as_str()),
+            versions: of.versions,
+            tree: &format!("{}/tree", of.root),
+            cargo_bin: Path::new(&format!("{toolchain}/cargo/bin")).is_dir()
+                && std::fs::create_dir_all(of.home_at.join(".cargo/bin")).is_ok(),
+            rustup: Path::new(&format!("{toolchain}/cargo/bin/rustup")).is_file(),
+            toolchains: &toolchains,
+        },
+        super::kit::RUSTUP_SHIM_SH,
+        &mut || {
+            let at = of.home_at.join(".rustup");
+            let _ = std::fs::create_dir(&at);
+            std::fs::symlink_metadata(&at).is_ok_and(|m| m.is_dir())
+        },
+        &mut |name, text, mode| {
+            write_new_kept(of.bin, name, text.as_bytes(), mode, None)
+                .map(kept_open)
+                .map_err(|e| {
+                    format!(
+                        "skein: {} cannot start: its {name} could not be written ({e})",
+                        of.box_name
+                    )
+                })
+        },
+    )?;
+    let browsers = format!("{}/.skein/browsers", of.fleet_root);
+    let words = [
+        binds::tools_area(of.home, of.tools_fd),
+        binds::skein_bin(of.home, of.skeinbin_fd),
+        depot_words,
+        binds::agent_cli(
+            of.npm_prefix,
+            Path::new(of.npm_prefix).is_dir(),
+            of.npm_prefix == binds::NPM_PREFIX,
+            &depot,
+            &rows,
+            binds::names_in,
+        ),
+        rust.words,
+        binds::shared_dir(made(&browsers).then_some(browsers.as_str())),
+    ]
+    .concat();
+    Ok((words, rust.rustup_home))
 }
 
 /// `skein box-start --onboard <box root>…`: the onboarding flag written into each box's home that
@@ -1536,6 +1659,308 @@ mod tests {
                 root.join(made).exists(),
                 "the control start did not make {made}"
             );
+        }
+    }
+
+    /// **What a box is given of its repo's and the fleet's, word for word, and the files written for
+    /// it** (SKEIN-1518, slice 9 step 4).
+    ///
+    /// [`fleet_binds`] over a fixture fleet with every kind of entry it sorts: an npm prefix with
+    /// the managed command and package, others beside them, a scoped package, dot files, a dangling
+    /// link and a `.skein-sandbox` of its own; a bootstrap toolchain with a `stable-`, a `1.`, a
+    /// nightly, a name with a space, a dot name and a link. A descriptor is read back as the name
+    /// of the file it holds, so the words prove what is bound there and not that a number was used.
+    ///
+    /// What makes it fail: a managed command or package shared from the sandbox as well as bound
+    /// from the depot; an item of the prefix missed, or the prefix left writable; a toolchain under
+    /// the wrong name, or the `stable-` alias missed; a link among the toolchains, or at the box's
+    /// `.rustup`, followed; a `~/.rustup` composed where the tools area holds the toolchain; the
+    /// missing toolchain's channel cut at the wrong length.
+    #[test]
+    fn a_box_is_given_its_repos_and_the_fleets_directories_word_for_word() {
+        let dir = tempdir();
+        let base: &Path = dir.as_ref();
+        let t = "x86_64-unknown-linux-gnu";
+        let touch = |at: String| {
+            std::fs::create_dir_all(Path::new(&at).parent().unwrap()).unwrap();
+            std::fs::write(at, "").unwrap();
+        };
+        let link = |to: &str, at: String| {
+            std::fs::create_dir_all(Path::new(&at).parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(to, at).unwrap();
+        };
+        let cli_words = "--tmpfs P --dir P/bin --dir P/lib/node_modules --ro-bind P P/.skein-sandbox \
+             --symlink P/.skein-sandbox/bin/npm P/bin/npm \
+             --symlink P/.skein-sandbox/bin/.hidden P/bin/.hidden \
+             --symlink P/.skein-sandbox/dangling P/dangling \
+             --symlink P/.skein-sandbox/etc P/etc \
+             --symlink P/.skein-sandbox/lib/libfoo.so P/lib/libfoo.so \
+             --symlink P/.skein-sandbox/lib/node_modules/@anthropic-ai/sdk P/lib/node_modules/@anthropic-ai/sdk \
+             --symlink P/.skein-sandbox/lib/node_modules/npm P/lib/node_modules/npm \
+             --symlink P/.skein-sandbox/lib/node_modules/.package-lock.json P/lib/node_modules/.package-lock.json \
+             --symlink P/.skein-sandbox/.npmrc P/.npmrc \
+             --ro-bind S/depot/agent-cli/claude@2.1.0/lib/node_modules/@anthropic-ai/claude-code P/lib/node_modules/@anthropic-ai/claude-code \
+             --symlink ../lib/node_modules/@anthropic-ai/claude-code/cli.js P/bin/claude \
+             --remount-ro P";
+        let bootstrap =
+            "--ro-bind S/toolchain S/toolchain --ro-bind S/toolchain/cargo/bin H/.cargo/bin \
+             --ro-bind-fd <rustup> H/.cargo/bin/rustup";
+        let composed = "--tmpfs H/.rustup --dir H/.rustup/update-hashes --dir H/.rustup/toolchains";
+        let sealed =
+            "--ro-bind-fd <rustup-settings.toml> H/.rustup/settings.toml --remount-ro H/.rustup";
+        let tcs = "H/.rustup/toolchains";
+        let entry = "S/depot/rust-toolchain";
+        struct Case {
+            what: &'static str,
+            versions: String,
+            held: bool,
+            linked_rustup: bool,
+            toolchain: bool,
+            words: String,
+            rustup_home: Option<&'static str>,
+            default: Option<String>,
+            shim: [String; 4],
+        }
+        let shim = |missing: &str, at: &str, channel: &str, area: &str| {
+            [missing, at, channel, area].map(str::to_string)
+        };
+        let cases = [
+            Case {
+                what: "a CLI, a default toolchain, a pinned one and a missing one",
+                versions: format!(
+                    "claude=claude@2.1.0 rust=1.85.0-{t} rust-repo=nightly-2026-01-01-{t} \
+                     rust-repo-missing=nightly-2026-02-03-{t}+abc"
+                ),
+                held: false,
+                linked_rustup: false,
+                toolchain: true,
+                words: format!(
+                    "--ro-bind S/depot S/depot {cli_words} {bootstrap} {composed} \
+                     --ro-bind {entry}/1.85.0-{t} {tcs}/1.85.0-{t} \
+                     --ro-bind {entry}/1.85.0-{t} {tcs}/stable-{t} \
+                     --ro-bind {entry}/nightly-2026-01-01-{t} {tcs}/nightly-2026-01-01-{t} \
+                     {sealed} --ro-bind S/browsers S/browsers"
+                ),
+                rustup_home: Some("H/.rustup"),
+                default: Some(format!("1.85.0-{t}")),
+                shim: shim(
+                    &format!("nightly-2026-02-03-{t}+abc"),
+                    &format!("nightly-2026-02-03-{t}"),
+                    "nightly-2026-02-03",
+                    "",
+                ),
+            },
+            Case {
+                what: "a pinned toolchain and no default: the bootstrap's stay",
+                versions: format!("rust-repo=1.80.0-{t}@x rust-repo-missing=beta-2026-01-02-{t}"),
+                held: false,
+                linked_rustup: false,
+                toolchain: true,
+                words: format!(
+                    "--ro-bind S/depot S/depot --ro-bind P P {bootstrap} {composed} \
+                     --ro-bind S/toolchain/rustup/toolchains/nightly-2026-01-01-{t} {tcs}/nightly-2026-01-01-{t} \
+                     --ro-bind S/toolchain/rustup/toolchains/stable-{t} {tcs}/stable-{t} \
+                     --ro-bind {entry}/1.80.0-{t}@x {tcs}/1.80.0-{t} \
+                     {sealed} --ro-bind S/browsers S/browsers"
+                ),
+                rustup_home: Some("H/.rustup"),
+                default: Some(format!("stable-{t}")),
+                shim: shim(
+                    &format!("beta-2026-01-02-{t}"),
+                    &format!("beta-2026-01-02-{t}"),
+                    "beta-2026-01-02",
+                    "",
+                ),
+            },
+            Case {
+                what: "a tools area and skein's commands held, and a default",
+                versions: format!("rust=1.85.0-{t} rust-repo-missing=1.70.0-{t}"),
+                held: true,
+                linked_rustup: false,
+                toolchain: true,
+                words: format!(
+                    "--bind-fd 9001 H/.repo-tools --ro-bind-fd 9002 H/.skein-bin \
+                     --ro-bind S/depot S/depot --ro-bind P P {bootstrap} --ro-bind S/browsers S/browsers"
+                ),
+                rustup_home: Some("H/.repo-tools/rustup"),
+                default: None,
+                shim: shim(
+                    &format!("1.70.0-{t}"),
+                    &format!("1.70.0-{t}"),
+                    "1.70.0",
+                    &format!("S/depot/rust-toolchain/1.85.0-{t}"),
+                ),
+            },
+            Case {
+                what: "a tools area and no default: the bootstrap's stable is the area's",
+                versions: String::new(),
+                held: true,
+                linked_rustup: false,
+                toolchain: true,
+                words: format!(
+                    "--bind-fd 9001 H/.repo-tools --ro-bind-fd 9002 H/.skein-bin \
+                     --ro-bind S/depot S/depot --ro-bind P P {bootstrap} --ro-bind S/browsers S/browsers"
+                ),
+                rustup_home: Some("H/.repo-tools/rustup"),
+                default: None,
+                shim: shim("", "", "", &format!("S/toolchain/rustup/toolchains/stable-{t}")),
+            },
+            Case {
+                what: "a .rustup that is a link out of the box",
+                versions: format!("rust=1.85.0-{t}"),
+                held: false,
+                linked_rustup: true,
+                toolchain: true,
+                words: format!(
+                    "--ro-bind S/depot S/depot --ro-bind P P {bootstrap} --ro-bind S/browsers S/browsers"
+                ),
+                rustup_home: None,
+                default: None,
+                shim: shim("", "", "", ""),
+            },
+            Case {
+                what: "no toolchain on the fleet",
+                versions: format!("rust=1.85.0-{t}"),
+                held: false,
+                linked_rustup: false,
+                toolchain: false,
+                words: "--ro-bind S/depot S/depot --ro-bind P P --ro-bind S/browsers S/browsers"
+                    .to_string(),
+                rustup_home: None,
+                default: None,
+                shim: shim("", "", "", ""),
+            },
+        ];
+        for (n, case) in cases.iter().enumerate() {
+            let what = case.what;
+            let at = |rel: &str| format!("{}/{n}/{rel}", base.display());
+            let (home, fleet, prefix) = (at("home"), at("fleet"), at("npm"));
+            let (root, skein) = (at("boxes/web-main"), format!("{fleet}/.skein"));
+            for rel in [
+                "bin/claude",
+                "bin/npm",
+                "bin/.hidden",
+                "lib/node_modules/@anthropic-ai/claude-code/cli.js",
+                "lib/node_modules/@anthropic-ai/sdk/index.js",
+                "lib/node_modules/npm/index.js",
+                "lib/node_modules/.package-lock.json",
+                "lib/libfoo.so",
+                "etc/npmrc",
+                ".npmrc",
+                ".skein-sandbox/x",
+            ] {
+                touch(format!("{prefix}/{rel}"));
+            }
+            link("nowhere", format!("{prefix}/dangling"));
+            link(
+                "../lib/node_modules/@anthropic-ai/claude-code/cli.js",
+                format!("{skein}/depot/agent-cli/claude@2.1.0/bin/claude"),
+            );
+            if case.toolchain {
+                touch(format!("{skein}/toolchain/cargo/bin/rustup"));
+                let held = format!("{skein}/toolchain/rustup/toolchains");
+                for tc in [
+                    format!("1.80.0-{t}"),
+                    format!("nightly-2026-01-01-{t}"),
+                    format!("stable-{t}"),
+                    "we ird".into(),
+                    ".hidden".into(),
+                ] {
+                    std::fs::create_dir_all(format!("{held}/{tc}")).unwrap();
+                }
+                link(&format!("{held}/stable-{t}"), format!("{held}/linked"));
+            }
+            let (home_at, bin_at) = (format!("{root}/home"), format!("{root}/bin"));
+            for d in [&home_at, &bin_at, &at("elsewhere")] {
+                std::fs::create_dir_all(d).unwrap();
+            }
+            if case.linked_rustup {
+                link(&at("elsewhere"), format!("{home_at}/.rustup"));
+            }
+            let bin = Held::open_path(Path::new(&bin_at)).unwrap();
+            let (words, rustup_home) = fleet_binds(&FleetOf {
+                box_name: "web-main",
+                home: &home,
+                home_at: Path::new(&home_at),
+                bin: &bin,
+                root: &root,
+                fleet_root: &fleet,
+                versions: &case.versions,
+                npm_prefix: &prefix,
+                tools_fd: case.held.then_some(9001),
+                skeinbin_fd: case.held.then_some(9002),
+            })
+            .unwrap_or_else(|e| panic!("{what}: {e}"));
+
+            let short = |w: &str| {
+                w.replace(&skein, "S")
+                    .replace(&home, "H")
+                    .replace(&prefix, "P")
+            };
+            let mut said: Vec<String> = Vec::new();
+            for w in &words {
+                let file = said
+                    .last()
+                    .filter(|f| *f == "--ro-bind-fd")
+                    .and_then(|_| std::fs::read_link(format!("/proc/self/fd/{w}")).ok());
+                said.push(match file {
+                    Some(f) => {
+                        assert_eq!(f.parent(), Some(Path::new(&bin_at)), "{what}: {f:?}");
+                        // SAFETY: the descriptor fleet_binds left open for bwrap, owned by nothing.
+                        drop(unsafe { OwnedFd::from_raw_fd(w.parse().unwrap()) });
+                        format!("<{}>", f.file_name().unwrap().to_string_lossy())
+                    }
+                    None => short(w),
+                });
+            }
+            let want: Vec<&str> = case.words.split_whitespace().collect();
+            assert_eq!(said, want, "{what}");
+            assert_eq!(
+                rustup_home.as_deref().map(short).as_deref(),
+                case.rustup_home,
+                "{what}"
+            );
+
+            let settings = std::fs::read_to_string(format!("{bin_at}/rustup-settings.toml")).ok();
+            assert_eq!(
+                settings,
+                case.default.as_ref().map(|d| format!(
+                    "version = \"12\"\ndefault_toolchain = \"{d}\"\nprofile = \"minimal\"\n\n[overrides]\n"
+                )),
+                "{what}"
+            );
+            assert!(
+                std::fs::read_dir(at("elsewhere")).unwrap().next().is_none(),
+                "{what}: something was written through the box's link"
+            );
+            let Ok(text) = std::fs::read_to_string(format!("{bin_at}/rustup")) else {
+                assert!(!case.toolchain, "{what}: no rustup shim was written");
+                continue;
+            };
+            let body = text.split_once("skein_area_tc=").unwrap().1;
+            assert_eq!(
+                body.split_once('\n').unwrap().1,
+                super::super::kit::RUSTUP_SHIM_SH,
+                "{what}"
+            );
+            let head: Vec<&str> = text.lines().take(4).collect();
+            let read = std::process::Command::new("bash")
+                .arg("-c")
+                .arg(format!(
+                    "{}\nprintf '%s\\n' \"$skein_rustup\" \"$skein_tree\" \"$skein_missing\" \
+                     \"$skein_missing_at\" \"$skein_channel\" \"$skein_area_tc\"",
+                    head.join("\n")
+                ))
+                .output()
+                .unwrap();
+            let read = String::from_utf8_lossy(&read.stdout).into_owned();
+            let read: Vec<String> = read.lines().map(short).collect();
+            let mut want = vec![
+                "S/toolchain/cargo/bin/rustup".to_string(),
+                format!("{root}/tree"),
+            ];
+            want.extend(case.shim.clone());
+            assert_eq!(read, want, "{what}");
         }
     }
 }

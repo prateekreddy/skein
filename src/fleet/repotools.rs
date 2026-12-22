@@ -26,8 +26,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-/// Repo `id`'s tools area on the fleet's disk, where the launcher makes it (`box-session.sh`'s
-/// repo-tools block) and every box of the repo sees it at `~/.repo-tools`.
+/// Repo `id`'s tools area on the fleet's disk, where `skein box-start` makes it
+/// (`fleet::boxstart::tools_area`) and every box of the repo sees it at `~/.repo-tools`.
 pub fn repo_tools_dir(id: &str) -> PathBuf {
     Path::new(&fleet_root()).join(".repo-tools").join(id)
 }

@@ -2,10 +2,10 @@
 # rustup proxy (`cargo`, `rustc`, ...) runs as (SKEIN-1518, slice 7): the fleet's toolchain is
 # read-only, a repo's tools area installs its own toolchains one box at a time, and a toolchain the
 # repo pins that the fleet does not have yet is named rather than fetched. Why is said where the
-# launcher writes it (`box-session.sh`, the toolchain binds).
+# start writes it (`fleet::binds::rust`).
 #
-# Not a script on its own. The launcher writes each box's shim as `#!/bin/bash`, then the values
-# that are the box's own, then this file, read from beside the launcher:
+# Not a script on its own. `skein box-start` writes each box's shim as `#!/bin/bash`, then the
+# values that are the box's own, then this file, which it carries (`RUSTUP_SHIM_SH`):
 #
 #   skein_rustup       the fleet's real rustup
 #   skein_missing      the toolchain the repo pins that the fleet lacks, as its entry, or empty

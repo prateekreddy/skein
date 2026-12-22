@@ -7,7 +7,7 @@
 //!
 //!   * **The kind's directory**, [`kind_dir`]: `<fleet root>/.skein/depot/<kind>/<entry>`, or the
 //!     path under `.skein` a kind keeps ([`Kind::at`]: the browsers keep `.skein/browsers`), one
-//!     directory per version. The launcher binds what a box uses read-only, and a covered box sees
+//!     directory per version. A start binds what a box uses read-only, and a covered box sees
 //!     all of `.skein` read-only besides.
 //!   * **The fill**, [`fill_with`]: the kind's fetch runs in a throwaway bwrap namespace
 //!     ([`namespace_script`]) that sees `/usr` and `/etc` read-only, the network, one staging

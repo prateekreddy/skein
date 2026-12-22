@@ -1421,43 +1421,15 @@ if [ -n "${SKEIN_BOX_STORE-}" ] && [ -d "$SKEIN_BOX_STORE" ] && [ -d "$tree/.git
     echo "skein: $box's checkout has a .git that is not a directory of its own, so the record of its store was not written there" >&2
   fi
 fi
-# --- This repo's tools and caches, on the fleet's own disk, shared by its boxes alone (SKEIN-1431) -
+# --- This repo's tools and caches, shared by its boxes alone (SKEIN-1431) -------------------------
 #
-# The owner's decision of 2026-10-29 (`docs/decisions/repos-are-the-trust-boundary.md`): the boxes
-# of one repo are one trust domain and share freely, and a box of another repo cannot see or change
-# anything that domain runs. And of 2026-10-31 (SKEIN-1426): each repo gets one durable, writable
-# area for the tools its agents install and for every download cache, on the fleet's own disk.
-# The caches used to be at `repos/<id>/store/cache` on the host's store mount (SKEIN-1350), which
-# is virtiofs; they are no longer used, and nothing here removes them.
-#
-# **Where: `<fleet root>/.repo-tools/<repo id>`.** On the fleet's disk, the file system the box
-# roots and their checkouts are on (measured: one device number), so a toolchain unpacks at local
-# disk speed. Under the fleet root and not under `.skein`: `.skein` is skein's own, read-only in
-# every box but for the drop-boxes, the outbox and the reports above, and a box-writable directory
-# inside it would be a hole in that rule. A name that begins with a dot, because nothing that lists the fleet
-# root takes one for a box (`util::valid_name` refuses a box named so). A covered box sees none of
-# it, since the fleet root is under a tmpfs above; this one area is bound back. An uncovered box
-# sees the fleet root whole, every repo's area with it, as it already sees every other box.
-#
-# **Seen in the box at `~/.repo-tools`, not at its own path.** Then `box_path` names its `bin`
-# without knowing the repo, and stays one string that `place::box_path` builds as well; and every
-# box of the repo sees its tools at one path, which is what a tool that writes its own absolute
-# path into what it installs (a rustup link, a uv tool's venv, an npm bin's shebang) needs.
-#
-# Which repo's area is skein's to say, in `SKEIN_BOX_TOOLS` (`fleet::tools_area_id`, SKEIN-1518
-# slice 9): the repo of a managed store, or a visiting box's repo; empty for a store kept elsewhere
-# by the old `skein add --store`, whose boxes get no area and keep their own tools and caches.
-# `skein box-start` checks the name, since it becomes a path component, makes both directories at
-# fleet scope and the mount point in the box's home, each opened without following a link and
-# checked through the descriptor, as the box's own directories are (SKEIN-1287), and hands the area
-# over held (`fleet::boxstart::tools_area`). Anything else is refused, with a line saying so, rather
-# than bound.
+# `skein box-start` makes, checks and holds the area (`fleet::boxstart::tools_area`) and binds it at
+# `~/.repo-tools`, with skein's own commands at `~/.skein-bin` after it (`fleet::binds::tools_area`,
+# `fleet::binds::skein_bin`, with the reasons). What is left here is the area's path in the box, for
+# the session block below: empty when no area was held.
 repo_tools=""
 unset SKEIN_BOX_TOOLS
-if [ -n "$tools_at" ]; then
-  binds+=(--bind-fd "${tools_at##*/}" "$HOME/.repo-tools")
-  repo_tools="$HOME/.repo-tools"
-fi
+[ -z "$tools_at" ] || repo_tools="$HOME/.repo-tools"
 
 # --- Which of the repo's caches this box is pointed at: the repo's kinds (SKEIN-1373) ------------
 #
@@ -1474,20 +1446,6 @@ for kind in ${kinds_in[@]+"${kinds_in[@]}"}; do
 done
 repo_kinds="${repo_kinds# }"
 unset kind kinds_in SKEIN_BOX_KINDS
-
-# --- skein's own commands, for every agent in the box (SKEIN-1436) --------------------------------
-#
-# `skein-lock`, the repo's install lock above, is a command an agent runs by name. Claude Code puts
-# the plugin's `bin` on its own PATH; a shell in the box has no such thing. The
-# turn-state variant of the plugin is installed under the read-only `.skein` whatever the fleet's
-# switch says (`probes::plugin_install`), and its `bin` holds what every agent needs; it is bound
-# read-only at `~/.skein-bin`, which `box_path` names. Read-only, so no box can change what another
-# box runs by that name. `skein box-start` holds it, and makes the mount point in the box's home
-# (`fleet::boxstart::skein_bin`). A fleet whose install predates it has no such directory, and its
-# boxes go without, as before.
-if [ -n "$skeinbin_at" ]; then
-  binds+=(--ro-bind-fd "${skeinbin_at##*/}" "$HOME/.skein-bin")
-fi
 
 # Not a box's to pass on: the mount set names every repo on the host, which is the shape of the
 # fleet, and the box has no use for it after this point.
@@ -1523,325 +1481,9 @@ announce="${SKEIN_BOX_NOTICE-}"
 unset SKEIN_BOX_NOTICE
 [ -z "$announce" ] || echo "skein: $announce" >&2
 
-# --- the fleet's agent CLIs: each one a version skein fetched, tested and rolled out (SKEIN-1372) --
-#
-# `fleet::versions` keeps each CLI version as its own immutable npm prefix in the depot,
-# `.skein/depot/agent-cli/<runtime>@<version>`, and skein names the rolled-out one for this box in
-# `SKEIN_BOX_VERSIONS` (`claude=claude@2.1.314`). When it names any, a
-# read-only tmpfs is mounted over the prefix bound above, holding everything of the sandbox's
-# own prefix read-only as before, except that each named CLI's package directory is bound from its
-# depot entry and its command is the link npm made in that entry. So a box runs exactly the version
-# skein rolled out, at the path its PATH already names, and a rollout changes nothing under a running
-# box: it changes what the NEXT start binds, and the box is shown "restart to apply". skein starts
-# no box with nothing rolled out: a fleet with none makes its first before the launch
-# (`versions::ensure_claude`, SKEIN-1382), so a CLI here with no entry named is only what a sandbox
-# kept from before, bound read-only and followed live (`share_item` below says why). skein names
-# only entries a box can be given (`versions::cli_is_bindable`), and the placement record keeps the
-# spec's names, not a report from here (SKEIN-1518 slice 4).
-#
-# `SKEIN_NPM_PREFIX` exists for the fleet tests, which cannot write the real prefix; skein never
-# sets it, and it names where the projection goes, not anything a box chooses.
-npm_prefix="${SKEIN_NPM_PREFIX:-/usr/local/share/npm-global}"
-depot="${SKEIN_FLEET_ROOT:-/boxes}/.skein/depot"
-# The whole depot read-only in EVERY box, the workshop box included, for the reason the toolchain
-# and browser binds below give: a covered box sees `.skein` read-only already, but the workshop box
-# and an uncovered one see the fleet root as the sandbox does, and an entry's directory keeps its
-# owner's write bit. Made here if missing, so a box started before the first fill still sees it.
-if mkdir -p -- "$depot" 2>/dev/null; then
-  binds+=(--ro-bind "$depot" "$depot")
-fi
-rustup_home=""
-# `box_version <key>`: the entry `SKEIN_BOX_VERSIONS` names for the key; fails when it names none.
-# skein names only published entries of an entry's shape (`versions::wanted_versions`). Read into
-# an array, so nothing in the value is globbed.
-box_version() {
-  local kv
-  local -a kvs=()
-  read -r -a kvs <<<"${SKEIN_BOX_VERSIONS-}"
-  for kv in "${kvs[@]}"; do
-    [ "${kv%%=*}" = "$1" ] || continue
-    printf '%s' "${kv#*=}"
-    return 0
-  done
-  return 1
-}
-# The CLIs skein manages, `<runtime> <package> <command>`: `fleet::versions::CLIS`, which a test
-# holds to this table.
-skein_clis=("claude @anthropic-ai/claude-code claude")
-cli_rows=()
-for row in "${skein_clis[@]}"; do
-  read -r rt pkg cmd <<<"$row"
-  entry="$(box_version "$rt")" || continue
-  # The command is the link npm made into the entry's own package, which skein checked before
-  # naming the entry (`versions::cli_is_bindable`); the box gets the same link.
-  link="$(readlink -- "$depot/agent-cli/$entry/bin/$cmd" 2>/dev/null)" || continue
-  cli_rows+=("$rt $entry $pkg $cmd $link")
-done
-if [ -d "$npm_prefix" ] && [ "${#cli_rows[@]}" -gt 0 ]; then
-  managed_pkgs=" "; managed_cmds=" "
-  for row in "${cli_rows[@]}"; do
-    read -r rt entry pkg cmd link <<<"$row"
-    managed_pkgs+="$pkg "; managed_cmds+="$cmd "
-  done
-  binds+=(--tmpfs "$npm_prefix" --dir "$npm_prefix/bin" --dir "$npm_prefix/lib/node_modules")
-  # **The sandbox's own items follow the sandbox, live** (SKEIN-1487). The whole prefix is bound
-  # read-only at `.skein-sandbox` inside the projection, and each item that is not a rolled-out CLI
-  # is a link to its own path there, so it reads whatever the sandbox has now: the same as a box
-  # with nothing rolled out, which binds the prefix itself. The first cut copied each item as it
-  # was at the box's start, a link as the same link text and a directory as a bind of that one
-  # directory. A staged install (`skein_npm_install`) then moves `bin/claude` to a new
-  # `lib/.skein-v.*` and removes the old one, and on 2026-11-13 every box started before that
-  # install was left with a `claude` naming an emptied directory: the session it was in kept
-  # running, and every new one said "waiting for claude" and then "not on this box".
-  live_prefix="$npm_prefix/.skein-sandbox"
-  binds+=(--ro-bind "$npm_prefix" "$live_prefix")
-  # `share_item <path>`: the sandbox's own item, at its own path, as a link to it in the live view.
-  share_item() {
-    binds+=(--symlink "$live_prefix${1#"$npm_prefix"}" "$1")
-  }
-  # Not the sandbox's own `.skein-sandbox`, which its prefix holds when the sandbox is itself a box
-  # (SKEIN-1971): the live view is bound at that name above, so a link there too is a destination
-  # bwrap finds taken, and the box does not start. It is still there, inside the live view.
-  for item in "$npm_prefix"/* "$npm_prefix"/.[!.]*; do
-    [ -e "$item" ] || [ -L "$item" ] || continue
-    case "${item##*/}" in
-      .skein-sandbox) ;;
-      bin)
-        for one in "$item"/* "$item"/.[!.]*; do
-          [ -e "$one" ] || [ -L "$one" ] || continue
-          case "$managed_cmds" in *" ${one##*/} "*) continue ;; esac
-          share_item "$one"
-        done ;;
-      lib)
-        for one in "$item"/* "$item"/.[!.]*; do
-          [ -e "$one" ] || [ -L "$one" ] || continue
-          [ "${one##*/}" = node_modules ] || { share_item "$one"; continue; }
-          for mod in "$one"/* "$one"/.[!.]*; do
-            [ -e "$mod" ] || [ -L "$mod" ] || continue
-            case "${mod##*/}" in
-              @*)
-                for scoped in "$mod"/*; do
-                  [ -e "$scoped" ] || [ -L "$scoped" ] || continue
-                  case "$managed_pkgs" in *" ${mod##*/}/${scoped##*/} "*) continue ;; esac
-                  share_item "$scoped"
-                done ;;
-              *)
-                case "$managed_pkgs" in *" ${mod##*/} "*) continue ;; esac
-                share_item "$mod" ;;
-            esac
-          done
-        done ;;
-      *) share_item "$item" ;;
-    esac
-  done
-  unset -f share_item
-  for row in "${cli_rows[@]}"; do
-    read -r rt entry pkg cmd link <<<"$row"
-    binds+=(--ro-bind "$depot/agent-cli/$entry/lib/node_modules/$pkg" "$npm_prefix/lib/node_modules/$pkg")
-    binds+=(--symlink "$link" "$npm_prefix/bin/$cmd")
-  done
-  binds+=(--remount-ro "$npm_prefix")
-elif [ -d "$npm_prefix" ] && [ "$npm_prefix" != /usr/local/share/npm-global ]; then
-  binds+=(--ro-bind "$npm_prefix" "$npm_prefix")
-fi
-unset cli_rows row rt pkg cmd entry link item one mod scoped managed_pkgs managed_cmds live_prefix
-unset SKEIN_NPM_PREFIX
-
-# --- the fleet's Rust toolchain: on every box's PATH, changed by none of them (SKEIN-1337) ---------
-#
-# `bootstrap.sh` installs one toolchain under the fleet root's `.skein`, and every box used to say
-# "cargo: command not found" and grow a private `~/.rustup` of its own. Its `bin` is bound over the
-# box's own `~/.cargo/bin`, which `box_path` carries, so a crossing's PATH is still a function of
-# the box's home alone (`place::box_path`); the session block below points `RUSTUP_HOME` at it; and
-# `CARGO_HOME` is in the repo's tools area if the box has one (SKEIN-1431), else `~/.cargo`.
-# What a box cannot do is `cargo install` into `~/.cargo/bin`, which is the shared one, so the
-# session block points `CARGO_INSTALL_ROOT` at the area's `tools`, else `~/.local` (SKEIN-1349).
-#
-# Read-only in EVERY box: a covered box already sees `.skein` read-only, but the workshop box and an
-# uncovered one see the fleet root as the sandbox does, and one box changing the toolchain would
-# change it under all of them. Owner's decision on SKEIN-1337.
-#
-# `rustup` would then fail on a read-only file system with a message about a settings file. The
-# shim bound over the box's `~/.cargo/bin/rustup` says why instead, for the subcommands that change
-# a toolchain, and runs the real one for everything else (`rustup show`, a bare `rustup default`).
-#
-# **The shim is also what `cargo`, `rustc` and every other proxy reach** (SKEIN-1379). bootstrap
-# makes them relative links to `rustup` in that same `bin`, so in a box each resolves to this shim,
-# and rustup decides which tool to be by the name it was run as. The shim used to `exec` rustup by
-# its own path, so `cargo --version` in a box printed rustup's version instead. It is bash, to keep
-# the name it was called by with `exec -a`, and it refuses only when that name is `rustup`.
-#
-# **A toolchain the repo pins and the fleet lacks is named by the shim** (SKEIN-1415). skein names
-# it as `rust-repo-missing` in `SKEIN_BOX_VERSIONS`, and the shim is what an agent's `cargo` runs,
-# so it is the one place that reaches the agent at the moment it matters. Run as a proxy, in this
-# box's tree or under it, where the nearest toolchain file names that channel, with no `+…` or
-# `RUSTUP_TOOLCHAIN` choosing another, and with no such toolchain in the `RUSTUP_HOME` in force (a
-# box may have its own home that holds it, and then rustup runs it), it says which toolchain is
-# missing and what happens next, where rustup said only "could not create temp file …: Read-only
-# file system". skein names it only in a toolchain entry's shape, the shim is handed it quoted, and
-# it looks at the file with a fixed-string grep, so nothing in the box's tree is run or parsed as
-# shell.
-#
-# **In a box with a repo tools area, rustup's home is the area's `rustup`** (SKEIN-1431), and it is
-# writable, so a toolchain the repo pins is installed there once and every box of the repo then
-# has it. Which home wins:
-#
-#   1. The read-only `~/.rustup` below, when the repo pins a toolchain the depot holds
-#      (`rust-repo` in `SKEIN_BOX_VERSIONS`, SKEIN-1415): it is there with no download, and SKEIN-1434
-#      retires this path once the area has replaced it.
-#   2. Else the area's, whenever the box has an area, with or without a fleet default rolled out.
-#   3. Else, with no area, what a box had before: `~/.rustup` for a rolled-out default, or the
-#      bootstrap's own home.
-#
-# In the area, the fleet's toolchain is the default, as a toolchain link named `fleet`, so a repo
-# with no toolchain file builds with no download: the rolled-out default when there is one, else
-# the bootstrap's `stable-<triple>`. The shim makes the link, in the box and so with the box's own
-# power, and remakes it when it names another toolchain; `rustup toolchain link` makes exactly
-# this, one symbolic link at `toolchains/fleet` (measured with rustup 1.29.0), and the shim makes it
-# by a rename so two boxes doing it at once cannot leave it half made. It writes `settings.toml`
-# only when there is none, so a default an agent chose stays. rustup refuses `stable` or a version
-# as a link's name, so a toolchain file naming one is installed into the area even when it is the
-# fleet's own.
-#
-# **The install lock.** rustup is not safe for two processes on one home (rust-lang/rustup#988),
-# and every box of the repo shares this one. So a proxy run with no toolchain resolved yet asks
-# rustup whether the toolchain it would use is there (`show active-toolchain` with auto-install off),
-# and only when it is not takes the repo's lock at `.locks/tools` in the area, asks again, and
-# installs it (`rustup toolchain install`, which reads the toolchain file's components and targets
-# too). A build whose toolchain is there never touches the lock. A proxy rustup itself started,
-# which it marks with `RUSTUP_TOOLCHAIN_SOURCE`, is skipped: its toolchain was resolved by the
-# rustup that started it, and every `rustc` cargo runs is one. One that names its own `+toolchain`
-# (a build script running `cargo +nightly fmt`) is not, as rustup resolved nothing for it. `skein-lock` (`src/plugin/bin`) takes
-# the same lock for an agent's own installs.
-#
-# In the area, rustup may change toolchains, so the refusal below is only for `rustup self`. An
-# agent's own change (`toolchain install|uninstall`, `update`, `component` or `target add|remove`)
-# runs under the same lock, and so does `run --install`; a read (`show`, `which`, `run`) never
-# takes it. rustup itself never installs here (`RUSTUP_AUTO_INSTALL=0`, below), so a proxy that
-# gets past the shim says the toolchain is missing rather than install it unlocked.
-toolchain="${SKEIN_FLEET_ROOT:-/boxes}/.skein/toolchain"
-rust_default="$(box_version rust)" || rust_default=""
-rust_pinned="$(box_version rust-repo)" || rust_pinned=""
-rust_area_tc=""
-if [ -n "$repo_tools" ] && [ -z "$rust_pinned" ]; then
-  if [ -n "$rust_default" ]; then
-    rust_area_tc="$depot/rust-toolchain/$rust_default"
-  else
-    for tc in "$toolchain/rustup/toolchains"/stable-*; do
-      [ -d "$tc" ] && [ ! -L "$tc" ] && { rust_area_tc="$tc"; break; }
-    done
-  fi
-fi
-rust_missing="$(box_version rust-repo-missing)" || rust_missing=""
-rust_missing_channel=""
-if [ -n "$rust_missing" ]; then
-  rust_missing_channel="${rust_missing%%[+@]*}"
-  case "$rust_missing_channel" in
-    nightly-*) rust_missing_channel="${rust_missing_channel:0:18}" ;;
-    beta-*) rust_missing_channel="${rust_missing_channel:0:15}" ;;
-    *) rust_missing_channel="${rust_missing_channel%%-*}" ;;
-  esac
-fi
-if [ -d "$toolchain/cargo/bin" ] && mkdir -p -- "$home_at/.cargo/bin" 2>/dev/null; then
-  binds+=(--ro-bind "$toolchain" "$toolchain")
-  binds+=(--ro-bind "$toolchain/cargo/bin" "$HOME/.cargo/bin")
-  if [ -f "$toolchain/cargo/bin/rustup" ]; then
-    # The shim's body is static, `rustup-shim.sh` beside this file; only the values that are this
-    # box's own are written in front of it here.
-    open_new "$bin_at" rustup || exit 1
-    {
-      printf '#!/bin/bash\n'
-      printf 'skein_rustup=%q\n' "$toolchain/cargo/bin/rustup"
-      printf 'skein_missing=%q skein_missing_at=%q skein_channel=%q skein_tree=%q\n' \
-        "$rust_missing" "${rust_missing%%[+@]*}" "$rust_missing_channel" "$tree"
-      printf 'skein_area_tc=%q\n' "$rust_area_tc"
-      cat -- "$launcher_dir/rustup-shim.sh"
-    } >&"$new_fd" && land_new 755 keep || { drop_new; exit 1; }
-    binds+=(--ro-bind-fd "$new_fd" "$HOME/.cargo/bin/rustup")
-  fi
-  # **Which toolchains, once skein has rolled one out or the repo pins one (SKEIN-1372,
-  # SKEIN-1415).** Each toolchain is then an immutable entry of the depot,
-  # `.skein/depot/rust-toolchain/<entry>`, and this box's rustup home is put together here from what
-  # `SKEIN_BOX_VERSIONS` names: a read-only tmpfs at `~/.rustup` holding the default toolchain, the
-  # box's repo's own toolchain when its `rust-toolchain.toml` pins one skein has fetched, rustup's
-  # `settings.toml` naming the default, and the empty `update-hashes` rustup insists on. rustup
-  # then picks the repo's toolchain by its file, from a home nothing can write (measured 2026-10-30
-  # with rustup 1.29.0: selection by `rust-toolchain.toml` works from a read-only home once
-  # `update-hashes` exists). The proxies stay the bootstrap's, bound above.
-  #
-  # An entry's name is its toolchain plus what it holds beyond the baseline,
-  # `1.98.1-<triple>@wasm32-unknown-unknown` (`fleet::versions::toolchain_entry_parts`), and it is
-  # bound at the toolchain's own name, the part before any `+` or `@`, which is the directory
-  # rustup looks for. The repo's entry takes that name when the default has the same toolchain,
-  # since it holds the baseline and more.
-  #
-  # **The default.** With a fleet default rolled out, it is that one, also under `stable-<triple>`
-  # so a repo that says `stable` gets it. With none, it stays what a box had before any of this:
-  # the bootstrap's own toolchains are bound in beside the repo's and `settings.toml` names the
-  # bootstrap's `stable-<triple>`, so only a build inside the pinning repo changes.
-  #
-  # `~/.rustup` is made by name only when absent and used only when it is a real directory, so a
-  # link the box put there is never followed out of the box.
-  #
-  # With a repo tools area and no depot pin, none of this is made: the area's home is the box's,
-  # and the default reaches it as the `fleet` link above.
-  rust_repo="$rust_pinned"
-  [ "$rust_repo" != "$rust_default" ] || rust_repo=""
-  rust_repo_at="${rust_repo%%[+@]*}"
-  rust_default_at="${rust_default%%[+@]*}"
-  if [ -z "$rust_default" ] && [ -n "$rust_repo" ]; then
-    for tc in "$toolchain/rustup/toolchains"/stable-*; do
-      [ -d "$tc" ] && [ ! -L "$tc" ] && { rust_default_at="${tc##*/}"; break; }
-    done
-    [ -n "$rust_default_at" ] || rust_default_at="$rust_repo_at"
-  fi
-  if [ -n "$rust_area_tc" ]; then
-    rustup_home="$repo_tools/rustup"
-  elif [ -n "$rust_default" ] || [ -n "$rust_repo" ]; then
-    [ -e "$home_at/.rustup" ] || [ -L "$home_at/.rustup" ] || mkdir -- "$home_at/.rustup" 2>/dev/null
-    if [ -d "$home_at/.rustup" ] && [ ! -L "$home_at/.rustup" ] && open_new "$bin_at" rustup-settings.toml; then
-      printf 'version = "12"\ndefault_toolchain = "%s"\nprofile = "minimal"\n\n[overrides]\n' \
-        "$rust_default_at" >&"$new_fd" && land_new 644 keep || { drop_new; exit 1; }
-      rustup_home="$HOME/.rustup"
-      binds+=(--tmpfs "$rustup_home" --dir "$rustup_home/update-hashes" --dir "$rustup_home/toolchains")
-      if [ -n "$rust_default" ]; then
-        [ "$rust_default_at" = "$rust_repo_at" ] ||
-          binds+=(--ro-bind "$depot/rust-toolchain/$rust_default" "$rustup_home/toolchains/$rust_default_at")
-        case "$rust_default_at" in
-          1.*) binds+=(--ro-bind "$depot/rust-toolchain/$rust_default" "$rustup_home/toolchains/stable-${rust_default_at#*-}") ;;
-        esac
-      else
-        for tc in "$toolchain/rustup/toolchains"/*; do
-          [ -d "$tc" ] && [ ! -L "$tc" ] || continue
-          case "${tc##*/}" in "$rust_repo_at" | .* | *[!A-Za-z0-9._-]*) continue ;; esac
-          binds+=(--ro-bind "$tc" "$rustup_home/toolchains/${tc##*/}")
-        done
-      fi
-      if [ -n "$rust_repo" ]; then
-        binds+=(--ro-bind "$depot/rust-toolchain/$rust_repo" "$rustup_home/toolchains/$rust_repo_at")
-      fi
-      binds+=(--ro-bind-fd "$new_fd" "$rustup_home/settings.toml" --remount-ro "$rustup_home")
-    fi
-  fi
-fi
-unset toolchain rust_default rust_repo rust_pinned rust_area_tc rust_default_at rust_repo_at rust_missing rust_missing_channel tc
-unset -f box_version
-unset SKEIN_BOX_VERSIONS
-
-# --- the fleet's Playwright browsers: one copy of each, read by every box, written by none ---------
-#
-# skein fetches each browser version once, from Playwright's own download, into the fleet root's
-# `.skein/browsers` (SKEIN-1341, `fleet::browsers`). Bound read-only into EVERY box, the workshop box
-# included, for the toolchain's reason above. The box's own `~/.cache/ms-playwright` holds one link
-# per entry, made inside the box by `.skein/skein-link-browsers.sh`: the kit runs it as the box
-# starts, and skein runs it in each running box after a fill (SKEIN-1355). The session block below
-# names that directory as `PLAYWRIGHT_BROWSERS_PATH`. A version the store lacks still downloads there, privately.
-# Made here if missing, so a box started before the first fetch still sees the ones that come later.
-browsers="${SKEIN_FLEET_ROOT:-/boxes}/.skein/browsers"
-if mkdir -p -- "$browsers" 2>/dev/null; then
-  binds+=(--ro-bind "$browsers" "$browsers")
-fi
-unset browsers
+# The depot, the agent CLIs, the fleet's Rust toolchain and its browsers are bound next, by `skein
+# box-start --bwrap` (`fleet::boxstart::fleet_binds`, SKEIN-1518 slice 9 step 4), which reads the
+# entries skein named in `SKEIN_BOX_VERSIONS`. Their reasons are in `fleet::binds`.
 
 # --- GitHub: one repo to write, everything else to read ------------------------------------------
 #
@@ -2407,14 +2049,19 @@ fi
 # mount list in front of `binds` (`fleet::boxstart::exec_bwrap`). The same process: the descriptors
 # are still open, and the pid skein started is bwrap's.
 exec "$skein_exec" box-start --bwrap "$box" "$root" "$state" \
-  "${tmp_at##*/}" "${home_at##*/}" "${state_at##*/}" "${vartmp_at##*/}" "${bin_at##*/}" "$0" \
+  "${tmp_at##*/}" "${home_at##*/}" "${state_at##*/}" "${vartmp_at##*/}" "${bin_at##*/}" \
+  "${tools_at##*/}" "${skeinbin_at##*/}" "$0" \
   ${binds[@]+"${binds[@]}"} \
   -- \
   ${scope_cmd[@]+"${scope_cmd[@]}"} \
   bash --noprofile --norc -c '
     tmux_bin="$1"; session="$2"; sock="$3"; pidfile="$4"; tree="$5"; box_path="$6"; repo_tools="$7"
-    rustup_home="$8"; repo_kinds="$9"
-    shift 9
+    repo_kinds="$8"
+    shift 8
+    # The rustup home skein box-start gave this box, decided as it built the mounts, or empty. Not a
+    # name the box holds.
+    rustup_home="${SKEIN_BOX_RUSTUP_HOME-}"
+    unset SKEIN_BOX_RUSTUP_HOME
     # NOT a login shell, and that is the point of the spelling above (SKEIN-1492). This block is the
     # launcher talking: its stdout is the channel skein reads the anchor from. As bash -lc it
     # sourced ~/.bash_profile out of the box own home first, a file the box writes, so the box had
@@ -2515,12 +2162,12 @@ exec "$skein_exec" box-start --bwrap "$box" "$root" "$state" \
     # box_path. ~/.local is the per-box copy-on-write overlay, so an install lasts until the box
     # restarts; the box guide (src/plugin/guide/box-guide.md) says so.
     #
-    # Once a toolchain is rolled out (SKEIN-1372), RUSTUP_HOME is the read-only home the launcher put
+    # Once a toolchain is rolled out (SKEIN-1372), RUSTUP_HOME is the read-only home skein box-start put
     # together at ~/.rustup instead, and RUSTUP_AUTO_INSTALL=0 turns a toolchain it lacks into
     # rustup saying it is not installed, where an install attempt failed on a read-only temp root.
     #
     # In a box with a repo tools area and no depot pin, RUSTUP_HOME is the area rustup instead
-    # (SKEIN-1431, "which home wins" at the toolchain block above), and writable. Auto-install is
+    # (SKEIN-1431, "which home wins" in src/fleet/binds.rs), and writable. Auto-install is
     # still off: the shim installs a missing toolchain itself, under the repo lock, and rustup
     # installing one on its own would take no lock. What gets past the shim (the fleet toolchain
     # proxies at their own path, which the box can see) then hears the toolchain is not installed,
@@ -2635,4 +2282,4 @@ exec "$skein_exec" box-start --bwrap "$box" "$root" "$state" \
     printf "%s\n" "$anchor" > "$pidfile"
     printf "SKEIN_ANCHOR %s\n" "$anchor"
   ' bash "$tmux_bin" "$session" "$sock" "$pidfile" "$tree" "$box_path" "${repo_tools-}" \
-    "${rustup_home-}" "${repo_kinds-}" "${pane_cmd[@]}"
+    "${repo_kinds-}" "${pane_cmd[@]}"

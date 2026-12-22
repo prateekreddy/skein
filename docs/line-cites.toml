@@ -755,47 +755,31 @@ cited_by = ["docs/threat-model.md"]
 line = "open_new \"$tmp_at\" skein-start-id && printf '%s\\n' \"$start_id\" >&\"$new_fd\" && land_new =rw || { drop_new; exit 1; }"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:1434"]
-line = "# roots and their checkouts are on (measured: one device number), so a toolchain unpacks at local"
-cited_by = ["docs/threat-model.md"]
-
-["src/box-session.sh:1466"]
-line = "# npm's. skein reads them off the box's checkout, or takes the owner's choice for the repo, and"
-cited_by = ["docs/decisions/repos-are-the-trust-boundary.md", "docs/threat-model.md"]
-
-["src/box-session.sh:1643"]
-line = "binds+=(--remount-ro \"$npm_prefix\")"
-cited_by = ["docs/threat-model.md"]
-
-["src/box-session.sh:1645"]
-line = "binds+=(--ro-bind \"$npm_prefix\" \"$npm_prefix\")"
-cited_by = ["docs/threat-model.md"]
-
-["src/box-session.sh:1891"]
+["src/box-session.sh:1533"]
 line = "{ # the GitHub block"
 cited_by = ["docs/decisions/one-identity.md", "docs/threat-model.md"]
 
-["src/box-session.sh:2087"]
+["src/box-session.sh:1729"]
 line = "binds+=(--ro-bind-fd \"$new_fd\" \"$SSH_AUTH_SOCK\")"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:2309"]
+["src/box-session.sh:1951"]
 line = "# No --unshare-pid: the pid recorded below has to be the pid skein sees from outside, or nsenter has"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:2461"]
+["src/box-session.sh:2108"]
 line = "export DISABLE_AUTOUPDATER=1 DISABLE_UPDATES=1"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:2471"]
+["src/box-session.sh:2118"]
 line = "export SKEIN_GIT_TOKENS NO_PROXY no_proxy"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:2508"]
+["src/box-session.sh:2155"]
 line = "export SKEIN_STATE CLAUDE_CODE_TMPDIR"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:2578"]
+["src/box-session.sh:2225"]
 line = "export SKEIN_REPO_TOOLS=\"$repo_tools\" CARGO_INSTALL_ROOT=\"$repo_tools/tools\" \\"
 cited_by = ["docs/decisions/repos-are-the-trust-boundary.md", "docs/threat-model.md"]
 

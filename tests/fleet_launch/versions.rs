@@ -313,7 +313,7 @@ fn record_start(name: &str, launched: &str, anchor: u32) {
 ///   * `cli`: dropping the entry's package bind (the box runs the sandbox's own `0.0.1`), or the
 ///     command link (no `claude` at all).
 ///   * `other`: a projection that drops the sandbox's own packages.
-///   * every refusal: dropping `--remount-ro "$npm_prefix"` (the tmpfs is writable: `planted`,
+///   * every refusal: dropping the prefix's `--remount-ro` (the tmpfs is writable: `planted`,
 ///     `rm` and `mkdir` succeed), or binding the entry read-write (`append` and `entry` succeed).
 ///   * the spec's versions: naming no CLI for a rolled-out entry the box can be given.
 ///   * `nested`, and the start itself (SKEIN-1971): a prefix that already holds `.skein-sandbox`,
@@ -943,7 +943,7 @@ fn a_repos_rust_toolchain_file_selects_its_toolchain() {
     let (root, prefix, _pins) = versions_fleet("rustrepo");
     let bin = root.join("boxes/.skein/toolchain/cargo/bin");
     fs::create_dir_all(&bin).unwrap();
-    // A real file, as bootstrap leaves it: the launcher binds its shim over this name.
+    // A real file, as bootstrap leaves it: the start binds its shim over this name.
     crate::common::write_executable(
         bin.join("rustup"),
         fs::read(&rustup).expect("read rustup for the fixture toolchain"),
@@ -1006,7 +1006,7 @@ fn a_repos_rust_toolchain_file_selects_its_toolchain() {
 /// What would make each assertion fail:
 ///   * `here` in the wasm box: `wanted_with` reading the repo's file only once a default is rolled
 ///     out (the box runs the bootstrap's toolchain), `repo_toolchain` dropping the targets (no entry
-///     of that name is published, so nothing is bound), or the launcher binding the entry at its
+///     of that name is published, so nothing is bound), or the start binding the entry at its
 ///     own name rather than at the toolchain's (rustup finds no `1.98.1-<triple>`).
 ///   * `elsewhere` in the wasm box: a composed home that leaves out the bootstrap's toolchains or
 ///     names the repo's as the default.
@@ -1191,24 +1191,6 @@ fn the_clean_refuses_a_version_in_use() {
     for keep in [&used, &previous, &current] {
         assert!(depot::is_published(&AGENT_CLI, keep), "{keep} was removed");
     }
-}
-
-/// **The launcher's table of CLIs is `fleet::versions::CLIS`, row for row.**
-///
-/// What would make it fail: a CLI added to one and not the other, or a package or command spelled
-/// differently in the two.
-#[test]
-fn the_launchers_cli_table_is_this_one() {
-    let script = include_str!("../../src/box-session.sh");
-    let line = script
-        .lines()
-        .find(|l| l.starts_with("skein_clis=("))
-        .expect("the launcher's CLI table");
-    let want: Vec<String> = versions::CLIS
-        .iter()
-        .map(|c| format!("\"{} {} {}\"", c.runtime, c.package, c.command))
-        .collect();
-    assert_eq!(line, format!("skein_clis=({})", want.join(" ")));
 }
 
 /// Start box `name` as [`start`] does, as a box of the repo whose managed store is `store`, so the

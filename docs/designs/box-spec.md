@@ -26,7 +26,7 @@ drift with every edit; the landmark in the third column is what to search for.
 | K | 2421–2458 | `proxy-managed`, drop-boxes, outbox | placeholder key dropped; the box's request drop-boxes | none |
 | L | 2458–3057 | `The walls: the spec's mount cover, applied` | **the walls**: the mount cover is `fleet::walls::cover`, applied from `SKEIN_BOX_WALLS` (slice 8a); the repo cache, `/run`, the visiting box's Docker, the peer network and the shell env file too (8b); which repo tools area, the spec's, and the area and `~/.skein-bin` held by `skein box-start` and bound by descriptor (slice 9) | `SKEIN_BOX_WALLS`, `SKEIN_BOX_PRIVILEGED`, `SKEIN_BOX_STORE`, `SKEIN_BOX_KINDS` |
 | M | 3057–3061 | `announce="${SKEIN_BOX_NOTICE-}"` | nothing now: prints the spec's notice (slice 1) | `SKEIN_BOX_NOTICE` |
-| N | 2948–3348 | `box_version()`, `toolchain=`, `browsers=` | agent CLI, Rust toolchain and browser binds of the entries the spec names (slice 4); writes the box's values in front of `src/rustup-shim.sh` (slice 7) | `SKEIN_BOX_VERSIONS`, the depot |
+| N | 2948–3348 | `fleet::boxstart::fleet_binds` | nothing in the launcher now: the agent CLI, Rust toolchain and browser binds of the entries the spec names (slice 4) are `skein box-start --bwrap`'s, with the box's values in front of `src/rustup-shim.sh` (slice 9) | `SKEIN_BOX_VERSIONS`, the depot |
 | O | 3405–3656 | `{ # the GitHub block` | `NO_PROXY`, ssh-agent cover, gitconfig; writes the box's values in front of `src/gh-shim.sh` and `src/git-shim.sh` (slice 7) | `SKEIN_BOX_REPO`, `SKEIN_FLEET_NAME` |
 | P | 3935–3953 | `docker_real=` | the Docker shim: binds the real `docker` and writes the box's three values in front of `src/docker-shim.sh` (slice 7) | none |
 | Q | 4274–4278 | `Who this box is` | nothing now: the spec sets the identity on the launcher (slice 2) | none |
@@ -299,7 +299,7 @@ drift with every edit; the landmark in the third column is what to search for.
       static script byte for byte. Then `PlaceRecord` stores the spec, and "restart to apply"
       becomes the one comparison described next.
 
-      *Switched so far: the verb execs bwrap, and builds rows 1–8.* The launcher's last act is
+      *Switched so far: the verb execs bwrap, and builds rows 1–14.* The launcher's last act is
       `skein box-start --bwrap` (`exec_bwrap`) in place of `exec bwrap`, handing it the box, its
       root and state, the held descriptors, its own path and the rest of the list; the verb puts
       `/`, the box's `/tmp`, `own_binds` (rows 1–6, with the probe, the warning, the
@@ -318,7 +318,21 @@ drift with every edit; the landmark in the third column is what to search for.
       The isolation suite applies the walls through the same code: each runner has the real
       binary print them (`skein box-start --walls`, the walls half of `--bwrap`) where the runner
       runs, so a runner inside a namespace of its own has the checks asked there, and nothing in
-      the suite lifts the launcher's walls any more. Row 9 onward is the launcher's still.
+      the suite lifts the launcher's walls any more.
+
+      Rows 9–14 are `boxstart::fleet_binds`: the repo's tools area and `~/.skein-bin` from the
+      descriptors `--launch` held, the depot, the agent CLIs, the Rust toolchain and the browsers,
+      with the `rustup` shim and `~/.rustup`'s settings written into the box's `bin` through the
+      held descriptor. `SKEIN_BOX_VERSIONS` and the tests' `SKEIN_NPM_PREFIX` are read there and
+      removed from the box's environment (`place::BOX_START_REMOVES`). The CLIs are
+      `versions::CLIS` itself, so there is no second table to hold to it. One answer goes the other
+      way: the rustup home the box was given is known only once the toolchain section is built,
+      after the launcher has written the session's command, so the verb hands it to the session's
+      shell in `SKEIN_BOX_RUSTUP_HOME`, which that shell reads and unsets. The launcher keeps the
+      repo's kinds, `$repo_tools` as a word for the session, `$root/no-fleet-token`'s removal and
+      the notice. Proof: `a_box_is_given_its_repos_and_the_fleets_directories_word_for_word` at the
+      verb, and `tests/fleet_launch/versions.rs`, `repotools.rs` and `browsers.rs` under real bwrap
+      with their assertions unchanged. Row 15 onward is the launcher's still.
 
 ### Step 4's assembly, in the launcher's order
 
@@ -337,11 +351,11 @@ and so are the acts between the sections, which the verb has to do at the same p
 | 7 | sudo shim | `binds::sudo`, `binds::sudo_shim` — switched, `boxstart::sudo_binds` | resolve `sudo` (`binds::sudo_on_path`); write the shim into the box's `bin` by descriptor, mode 755 |
 | — | | | between 7 and 8: refuse a box already running (its tmux socket answers); make the cgroup and record the limits — the launcher's, before the exec; then, at the exec, make the box's drop, outbox and reports directories (`binds::make_drop_boxes`) |
 | 8 | walls | `walls::read_walls`, `walls::apply` — switched, `binds::wall_binds` | the checks and `made:`/`mkdir:` acts, inside `apply`; refuse a covered box with no walls, or a line that is not a wall |
-| 9 | tools area | `binds::tools_area` | parse `SKEIN_BOX_KINDS`, for the start |
-| 10 | `~/.skein-bin` | `binds::skein_bin` | remove `$root/no-fleet-token`; print `SKEIN_BOX_NOTICE` |
+| 9 | tools area | `binds::tools_area` — rows 9–14 switched, `boxstart::fleet_binds` | parse `SKEIN_BOX_KINDS`, for the start (the launcher's) |
+| 10 | `~/.skein-bin` | `binds::skein_bin` | remove `$root/no-fleet-token`; print `SKEIN_BOX_NOTICE` (both the launcher's) |
 | 11 | depot, read-only | `binds::shared_dir` | `mkdir -p` the depot, or leave it out |
 | 12 | agent CLI over the npm prefix | `binds::cli_rows`, `binds::agent_cli` | read each CLI entry's command link in the depot; list the prefix |
-| 13 | Rust toolchain | `binds::rust` (`RustIn`) | `mkdir -p ~/.cargo/bin` in the held home, or leave the section out; write the `rustup` shim (755) and, for a `.rustup` of the box's own, make it and write `settings.toml` (644), both by descriptor |
+| 13 | Rust toolchain, and the rustup home the session is pointed at | `binds::rust` (`RustIn`) | `mkdir -p ~/.cargo/bin` in the held home, or leave the section out; write the `rustup` shim (755) and, for a `.rustup` of the box's own, make it and write `settings.toml` (644), both by descriptor |
 | 14 | browsers, read-only | `binds::shared_dir` | `mkdir -p` it, or leave it out |
 | 15 | `gh` shim | `binds::gh_runs`, `binds::wrapped`, `binds::gh_shim` | before it: make `$state/git-tokens` (700), export `SKEIN_GIT_TOKENS`, put the GitHub hosts in `no_proxy` and `NO_PROXY`, unset `GH_TOKEN`; write the shim (755) and an empty `gh.real` |
 | 16 | ssh-agent cover | `binds::ssh_agent` | write an empty `no-ssh-agent` in the root, kept open; unset `SSH_AUTH_SOCK` |
@@ -349,9 +363,8 @@ and so are the acts between the sections, which the verb has to do at the same p
 | 18 | `docker` shim | `binds::wrapped`, `binds::docker_shim` | write the shim (755) and an empty `docker.real` |
 | — | | | after 18: record the store in the tree's `.git/skein-store`; find tmux, or refuse; decide signal scoping and write `signals.state`; print `SKEIN_LAUNCHER`; the held `bin` descriptor is handed to the verb, which writes the sudo shim through it and closes it at the exec |
 
-Two things the builders take as given that the verb has to decide the same way the launcher did:
-the glob order of a listing is the launcher's locale's, and the tests pin `LC_ALL=C`, which is
-the order to use (the order of symlinks into an empty prefix does not change what a box sees); and
+Two things the builders take as given: a listing is in name order, dotted names last
+(`binds::names_in`; the order of symlinks into an empty prefix does not change what a box sees); and
 every path is a `String`, as the walls' are, so a path that is not UTF-8 is the verb's to refuse.
 
 ## "Restart to apply" once every slice lands
