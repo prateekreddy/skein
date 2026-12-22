@@ -61,35 +61,58 @@ function rdValue(f) {
 }
 
 
-// Rebuild `el` from `html` around `field`, the field being typed in, keeping that element and each
-// element it sits in: everything else in the part is the new markup's, and each kept element takes
-// the new markup's attributes. Replacing the field with a copy, however carefully its value, focus
-// and caret were put back, lost keys: Chromium takes a key's keydown and the text it inserts as two
-// events, a stream message can run between them, and an edit begun on the element taken away
-// finished there, so a letter went missing or the caret came back one place behind it. Says false,
-// having changed nothing, when the new markup does not hold the field at the same depth.
-function rdAround(el, field, html, focusKey) {
+// Rebuild `el` from `html` around `keep`, the elements the person is acting in, keeping each of
+// them and every element it sits in: everything else in the part is the new markup's, and each kept
+// element takes the new markup's attributes and, inside it, the new markup's other children.
+//
+// Which elements: the field being typed in, and every file input. Replacing the field with a copy,
+// however carefully its value, focus and caret were put back, lost keys: Chromium takes a key's
+// keydown and the text it inserts as two events, a stream message can run between them, and an
+// edit begun on the element taken away finished there, so a letter went missing or the caret came
+// back one place behind it. A file input cannot be copied at all: its files cannot be set from a
+// script, and a picker opened from it hands the choice, and the change event that says so, to that
+// element and no other, so a copy left the person's folder on an element no longer on the page
+// (next-repo.mjs's "No folder chosen yet." on a busy machine, the add dialog redrawn as its listing
+// answered). An element the new markup does not hold, under the same key at the same depth, is let
+// go. Says false, having changed nothing, when none is kept.
+function rdAround(el, keep, html) {
   const tpl = document.createElement("template");
   tpl.innerHTML = html;
-  const twin = [...tpl.content.querySelectorAll("input, textarea")].find(f => rdKey(f) === focusKey);
-  if (!twin) return false;
   const chain = (n, top) => { const c = []; for (; n && n !== top; n = n.parentNode) c.unshift(n); return n === top ? c : null; };
-  const was = chain(field, el), now = chain(twin, tpl.content);
-  if (!was || !now || was.length !== now.length || was.some((n, i) => n.tagName !== now[i].tagName)) return false;
-  let into = el, from = tpl.content;
-  for (let i = 0; i < was.length; i++) {
-    const keep = was[i], put = now[i];
-    for (const c of [...into.childNodes]) if (c !== keep) c.remove();
-    const kids = [...from.childNodes];
-    const at = kids.indexOf(put);
-    for (const c of kids.slice(0, at)) into.insertBefore(c, keep);
-    for (const c of kids.slice(at + 1)) into.appendChild(c);
-    for (const a of [...keep.attributes]) if (!put.hasAttribute(a.name)) keep.removeAttribute(a.name);
-    for (const a of [...put.attributes]) if (keep.getAttribute(a.name) !== a.value) keep.setAttribute(a.name, a.value);
-    into = keep; from = put;
+  const twins = new Map();
+  for (const f of tpl.content.querySelectorAll("input, textarea, select")) {
+    const k = rdKey(f);
+    if (k) twins.set(k, twins.has(k) ? null : f);
   }
-  // A textarea's starting value is its text, which the loop above leaves alone.
-  if (field.tagName === "TEXTAREA" && field.defaultValue !== twin.defaultValue) field.defaultValue = twin.defaultValue;
+  // Old element to new, and new to old, along each kept element's chain.
+  const toNew = new Map(), toOld = new Map();
+  for (const f of keep) {
+    const twin = twins.get(rdKey(f));
+    const was = twin && chain(f, el), now = twin && chain(twin, tpl.content);
+    if (!was || !now || was.length !== now.length) continue;
+    if (was.some((n, i) => n.tagName !== now[i].tagName || (toNew.has(n) && toNew.get(n) !== now[i]) || (toOld.has(now[i]) && toOld.get(now[i]) !== n))) continue;
+    was.forEach((n, i) => { toNew.set(n, now[i]); toOld.set(now[i], n); });
+  }
+  if (!toNew.size) return false;
+  const place = (into, from) => {
+    const want = [...from.childNodes].map(c => toOld.get(c) || c);
+    for (const c of [...into.childNodes]) if (!toNew.has(c)) c.remove();
+    // What is left in `into` is kept, in the new order (the chains held the same tags at the same
+    // depth, so they are in it); the new nodes go in around them.
+    let at = into.firstChild;
+    for (const n of want) {
+      if (n === at) at = at.nextSibling;
+      else into.insertBefore(n, at);
+    }
+    for (const n of want) {
+      const put = toNew.get(n);
+      if (!put) continue;
+      for (const a of [...n.attributes]) if (!put.hasAttribute(a.name)) n.removeAttribute(a.name);
+      for (const a of [...put.attributes]) if (n.getAttribute(a.name) !== a.value) n.setAttribute(a.name, a.value);
+      place(n, put);
+    }
+  };
+  place(el, tpl.content);
   return true;
 }
 
@@ -164,11 +187,14 @@ function redraw(el, html, subject = "") {
   }
   const focusKey = same && at && at !== el && el.contains(at) ? rdKey(at) : "";
   const sel = focusKey && typeof at.selectionStart === "number" ? [at.selectionStart, at.selectionEnd, at.selectionDirection] : null;
-  // The field being typed in is never replaced: the part is rebuilt around it (`rdAround`), so the
-  // element under the caret stays on the page through the redraw.
+  // The field being typed in and every file input are never replaced: the part is rebuilt around
+  // them (`rdAround`), so the element under the caret, and one a picker will answer, stay on the
+  // page through the redraw.
   const typing = focusKey && rdTyped(at) ? at : null;
   const drawnBefore = typing ? rdDrawnValue(typing) : "";
-  if (!(typing && rdAround(el, typing, html, focusKey))) el.innerHTML = html;
+  const keep = same ? [...el.querySelectorAll('input[type="file"]')] : [];
+  if (typing) keep.push(typing);
+  if (!(keep.length && rdAround(el, keep, html))) el.innerHTML = html;
   RD_DRAWN.set(el, key);
   RD_SUBJECT.set(el, subject);
   if (kept.size) {
