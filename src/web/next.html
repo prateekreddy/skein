@@ -645,7 +645,12 @@
   .rpbn:hover { text-decoration:underline; }
   .rpst { font-size:12px; color:var(--text-2); }
   .rpbr { display:flex; flex-direction:column; gap:1px; min-width:0; font-size:12px; color:var(--text-2); }
-  .rploss { font-size:11px; color:var(--dim); }
+  /* What a box would lose arrives after the page is drawn, one box at a time, and its answer can be
+     a word or a sentence: two lines from the start, whatever it says, so the rows, and Move and
+     everything under them, do not move as answers land (the whole line is its title, and Remove
+     lists each in full). */
+  .rploss { font-size:11px; line-height:14px; height:28px; overflow:hidden; color:var(--dim);
+    display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; }
   .rploss.loss, .rploss.unknown { color:var(--waiting); }
   .rpdisk { font-size:11px; color:var(--text-2); text-align:right; }
   .rpside { flex:1 1 340px; max-width:440px; min-width:0; border-left:1px solid var(--line); display:flex; flex-direction:column; }
@@ -1343,6 +1348,24 @@ document.addEventListener("keydown", e => {
 document.addEventListener("change", rdCloseMenu, true);
 document.addEventListener("blur", rdCloseMenu, true);
 
+// Where `n` is in `el`, as the tag and class of each element from `el` down to it with its place
+// among its parent's children, and the element at such a path: so a scroller is found again in a
+// rebuild that draws the same structure.
+function rdPath(n, el) {
+  const p = [];
+  for (; n && n !== el; n = n.parentElement) p.unshift(`${[...n.parentElement.children].indexOf(n)}:${n.tagName}.${n.className}`);
+  return p;
+}
+function rdAt(el, path) {
+  let n = el;
+  for (const step of path) {
+    const i = parseInt(step, 10);
+    n = n.children[i];
+    if (!n || `${i}:${n.tagName}.${n.className}` !== step) return null;
+  }
+  return n;
+}
+
 const RD_SUBJECT = new WeakMap();
 const RD_LATER = new WeakMap();
 // Whether anything but `redraw` changed the part since it last drew it: a close that empties it,
@@ -1405,6 +1428,10 @@ function redraw(el, html, subject = "") {
     return;
   }
   RD_LATER.delete(el);
+  // Where each scroller in the part was scrolled to: a part that holds its own scroller (the repo
+  // page's `.rppage`) rebuilt it at the top on every redraw, so an answer landing while the person
+  // was scrolled down to Move threw the page back up under their press.
+  const scrolled = [...el.querySelectorAll("*")].filter(n => n.scrollTop || n.scrollLeft).map(n => [rdPath(n, el), n.scrollTop, n.scrollLeft]);
   // What the person typed, and where they are, before the part is rebuilt.
   const kept = new Map();
   if (same) for (const f of el.querySelectorAll("input, textarea")) {
@@ -1422,6 +1449,10 @@ function redraw(el, html, subject = "") {
   const keep = same ? [...el.querySelectorAll('input[type="file"]')] : [];
   if (typing) keep.push(typing);
   if (!(keep.length && rdAround(el, keep, html))) el.innerHTML = html;
+  for (const [path, top, left] of scrolled) {
+    const n = rdAt(el, path);
+    if (n) { n.scrollTop = top; n.scrollLeft = left; }
+  }
   RD_DRAWN.set(el, key);
   RD_SUBJECT.set(el, subject);
   if (kept.size) {
@@ -5487,7 +5518,7 @@ function renderRepo() {
     const l = repoBoxLoss(RP.losses[r.name]);
     return `<div class="rprow" data-row="${esc(r.name)}"><button type="button" class="rpbn" data-box="${esc(r.name)}"><span class="dot ${r.dot}"></span>${esc(r.name)}</button>`
       + `<span class="rpst">${esc(r.label)}</span>`
-      + `<span class="rpbr"><span class="mono">${esc(r.branch || "—")}</span><span class="rploss ${l.tone}">${esc(l.says)}</span></span>`
+      + `<span class="rpbr"><span class="mono">${esc(r.branch || "—")}</span><span class="rploss ${l.tone}" title="${esc(l.says)}">${esc(l.says)}</span></span>`
       + `<span class="rpdisk mono">${esc(r.disk)}</span></div>`;
   }).join("") : `<div class="note">${NX.boxesAt ? "No boxes yet. New box makes one." : "Reading the fleet…"}</div>`;
   html += `</div><aside class="rpside" aria-label="Settings for this repo"><div class="rpshead">Settings for this repo</div>`;
