@@ -35,7 +35,13 @@
 //   person, so a subagent's ask is offered for [`SUBAGENT_WAIT_MS`] and then left to the dialog.
 // * **One writer per box.** Only the interactive session carries an ask out (attention.ts, "One
 //   writer"). A `claude -p` in the box has no dialog, and its asks stay its own.
+// * **The agent's own question is dialog.ts's.** The engine counts a mod's allow of an
+//   `AskUserQuestion` dialog as no answer, so that dialog is carried out from its `tool.call`
+//   instead, through the same outbox, answers and wait, which this file exports for it.
+// * **The owner hears of it where they are.** Each ask carried out raises a notification through
+//   their own channel (notify.ts).
 
+import { notifyAsk } from './notify'
 import { fileEnvelope, ownOutbox, withdrawalOf } from './outbox'
 import type {
   ClassicHookInputs,
@@ -58,11 +64,14 @@ export const DENIED = 'The owner denied this from the skein Inbox.'
 
 type PermissionRequest = ClassicHookInputs['PermissionRequest']
 
+/** The tool whose dialog is the agent's own question: dialog.ts carries it out, not this file. */
+export const QUESTION_TOOL = 'AskUserQuestion'
+
 /** Where this session files an ask (its outbox) and reads its answer, or null outside a box. */
-type Places = { asks: string; answers: string; session: string }
+export type Places = { asks: string; answers: string; session: string; box: string }
 
 /** One ask carried out, as its file says it. */
-type Pending = {
+export type Pending = {
   id: string
   tool: string
   input: unknown
@@ -91,7 +100,7 @@ export async function onStart($: EngineInterface, e: SessionStartInput): Promise
 
   const outbox = await ownOutbox($)
   if (outbox === null) return
-  places = { asks: outbox, answers: `${state}/permission`, session: await $.session.id() }
+  places = { asks: outbox, answers: `${state}/permission`, session: await $.session.id(), box }
   await withdrawLeftovers($, places)
 }
 
@@ -138,6 +147,34 @@ async function withdraw($: EngineInterface, where: Places, id: string): Promise<
   })
 }
 
+/** Where this session carries an ask out to, or null: not an interactive session in a box. */
+export function placesNow(): Places | null {
+  return places
+}
+
+/**
+ * File `pending` as a `permission` envelope in the outbox and hold it open until it is settled.
+ * Whether it was filed: when not, the dialog is the only place to answer it.
+ */
+export async function carryOut($: EngineInterface, where: Places, pending: Pending, says: string): Promise<boolean> {
+  // The session bound now, not the one the start read: a /clear or a resume binds another with no
+  // `session.start`, and the cockpit offers only the asks of the session the engine signal names,
+  // which follows the one bound (attention.ts `keep`, SKEIN-1951).
+  const session = await $.session.id().catch(() => where.session)
+  const filed = await fileEnvelope($, where.asks, {
+    schema: 1,
+    id: pending.id,
+    kind: 'permission',
+    at: new Date(await $.clock.now()).toISOString(),
+    body: { session, tool: pending.tool, input: pending.input, rules: pending.rules, agent: pending.agent },
+  })
+  if (!filed) return false
+  open.set(pending.id, pending)
+  await notifyAsk($, where.box, says)
+
+  return true
+}
+
 /** A call returned, whoever answered it: its ask, if one was carried out, is settled. */
 export async function onToolCall($: EngineInterface, e: ToolCallInput): Promise<void> {
   const id = e.tool_use_id
@@ -158,7 +195,7 @@ export function register(on: On): void {
   // remembered here by its tool and input, as `tool.check` heard them, and found again by them.
   on('tool.check', { approver: 'person' }, async ($, e, next) => {
     const verdict = await next(e)
-    if (verdict.decision === 'ask' && e.tool_use_id !== undefined && places !== null) {
+    if (verdict.decision === 'ask' && e.tool_use_id !== undefined && places !== null && e.tool !== QUESTION_TOOL) {
       asked.set(e.tool_use_id, { tool: e.tool, input: canonical(e.input) })
     }
 
@@ -177,7 +214,8 @@ export async function onPermissionRequest<R extends { decision?: PermissionReque
   next: (e: PermissionRequest) => Promise<R>,
 ): Promise<R> {
   const beneath = await next(e)
-  if (beneath.decision !== undefined || places === null) return beneath
+  // The agent's own question is dialog.ts's, carried out from its call.
+  if (beneath.decision !== undefined || places === null || e.tool_name === QUESTION_TOOL) return beneath
   const where = places
   const pending: Pending = {
     id: idFor(e),
@@ -186,20 +224,8 @@ export async function onPermissionRequest<R extends { decision?: PermissionReque
     rules: e.permission_suggestions ?? [],
     agent: e.agent_id ?? '',
   }
-  // The session bound now, not the one the start read: a /clear or a resume binds another with no
-  // `session.start`, and the cockpit offers only the asks of the session the engine signal names,
-  // which follows the one bound (attention.ts `keep`, SKEIN-1951).
-  const session = await $.session.id().catch(() => where.session)
-  const filed = await fileEnvelope($, where.asks, {
-    schema: 1,
-    id: pending.id,
-    kind: 'permission',
-    at: new Date(await $.clock.now()).toISOString(),
-    body: { session, tool: pending.tool, input: pending.input, rules: pending.rules, agent: pending.agent },
-  })
   // Not filed: the dialog is the only place to answer, as it was.
-  if (!filed) return beneath
-  open.set(pending.id, pending)
+  if (!(await carryOut($, where, pending, `asks to use ${headline(pending)}`))) return beneath
   let answer: unknown = null
   try {
     answer = await awaitAnswer($, where, pending)
@@ -265,11 +291,21 @@ function idFor(e: PermissionRequest): string {
   return made
 }
 
-// Waits for the owner's answer to `pending`, and returns what the answer file holds, or null once
-// the ask is settled some other way or, for a subagent's, its time is up. Settled is its file gone
-// or its withdrawal filed. The wait is a child process, which costs the hook none of
-// its own budget; it looks once a second.
-async function awaitAnswer($: EngineInterface, where: Places, pending: Pending): Promise<unknown> {
+// What a permission ask is about, in a line: the tool and its command or path.
+function headline(p: Pending): string {
+  const input = (typeof p.input === 'object' && p.input !== null ? p.input : {}) as Record<string, unknown>
+  const what = ['command', 'file_path', 'url', 'path', 'pattern'].map(k => input[k]).find(v => typeof v === 'string')
+
+  return typeof what === 'string' ? `${p.tool}: ${what.split('\n')[0]}` : p.tool
+}
+
+/**
+ * Waits for the owner's answer to `pending`, and returns what the answer file holds, or null once
+ * the ask is settled some other way or, for a subagent's, its time is up. Settled is its file gone
+ * or its withdrawal filed. The wait is a child process, which costs the hook none of its own
+ * budget; it looks once a second.
+ */
+export async function awaitAnswer($: EngineInterface, where: Places, pending: Pending): Promise<unknown> {
   const answer = `${where.answers}/${pending.id}.json`
   const file = `${where.asks}/${pending.id}.json`
   const withdrawn = `${where.asks}/${withdrawalOf(pending.id)}.json`
@@ -308,9 +344,11 @@ async function awaitAnswer($: EngineInterface, where: Places, pending: Pending):
   }
 }
 
-// The ask is over: forget it and file its withdrawal, so the Inbox stops offering it and its wait
-// ends. One the owner answered here is settled already.
-async function settle($: EngineInterface, id: string, answered = false): Promise<void> {
+/**
+ * The ask is over: forget it and file its withdrawal, so the Inbox stops offering it and its wait
+ * ends. One the owner answered here is settled already.
+ */
+export async function settle($: EngineInterface, id: string, answered = false): Promise<void> {
   const where = places
   if (!open.delete(id) || where === null) return
   if (!answered) await withdraw($, where, id)

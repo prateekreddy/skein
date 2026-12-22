@@ -21,6 +21,7 @@
 
 import type { Register } from 'claude-code'
 
+import { register as allow, onStart as allowStart } from './allow'
 import {
   register as attention,
   onEnd as attentionEnd,
@@ -32,6 +33,7 @@ import {
   onTurnStart as attentionTurnStart,
 } from './attention'
 import { register as band, onStart as bandStart, onTurnComplete as bandTurnComplete } from './band'
+import { register as dialog } from './dialog'
 import { register as guide, onTurnComplete as guideTurnComplete } from './guide'
 import { onStop as housekeepingStop } from './housekeeping'
 import { register as identity, onStart as identityStart } from './identity'
@@ -57,6 +59,8 @@ export const register: Register = on => {
   guide(on)
   tracker(on)
   walls(on)
+  // After every feature that reads the verdict of `tool.check`, so each of them hears the allow.
+  allow(on)
 
   on('classic.PermissionRequest', ($, e, next) => permaskPermissionRequest($, e, next))
 
@@ -78,6 +82,7 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const started = await next(e)
     await quietly(identityStart($, e))
+    await quietly(allowStart($, e))
     await quietly(attentionStart($, e))
     await quietly(bandStart($, e))
     await quietly(keeperStart($, e))
@@ -113,6 +118,11 @@ export const register: Register = on => {
 
     return answered
   }).catch(($, e, next) => next(e))
+
+  // After the bare `tool.call` hook, so it is the innermost: the agent's question answered from the
+  // Inbox returns while the dialog beneath is still open, and every part above still hears the
+  // call come back (dialog.ts).
+  dialog(on)
 
   on('session.measure', async ($, e, next) => {
     await quietly(attentionMeasure($, e))

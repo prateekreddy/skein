@@ -256,16 +256,27 @@ pub fn standing(rows: &[Row]) -> Standing {
 ///   (SKEIN-1589: "without boxes that are only working or finished").
 /// - A box blocked on a permission prompt is not counted beside the prompt's own row: it is the
 ///   same ask, which the prompt's row answers. Only its terminal does when the plugin's copy is
-///   missing, and then the box row is the item.
+///   missing, and then the box row is the item. The same for a box blocked on its own question
+///   dialog beside that dialog's row (SKEIN-1369).
 /// - Every other source is a request, a fault or an unread queue, each of which is [`Need::You`].
 fn is_an_item(row: &Row, rows: &[Row]) -> bool {
     match row.source {
         Source::Box => {
-            row.need == Need::You
-                && !(row.blocked == "permission"
-                    && rows
-                        .iter()
-                        .any(|p| p.source == Source::Permission && p.name == row.name))
+            let question = |p: &Row| {
+                p.permission
+                    .as_ref()
+                    .is_some_and(|q| q.tool == crate::permask::QUESTION_TOOL)
+            };
+            let answers_it = |p: &Row| {
+                p.source == Source::Permission
+                    && p.name == row.name
+                    && match row.blocked.as_str() {
+                        "permission" => !question(p),
+                        "question" => question(p),
+                        _ => false,
+                    }
+            };
+            row.need == Need::You && !rows.iter().any(answers_it)
         }
         _ => row.need == Need::You,
     }
@@ -686,7 +697,10 @@ pub(crate) fn permission_decisions(
         .map(|p| Row {
             source: Source::Permission,
             r#ref: String::new(),
-            says: crate::reply::says_permission(&p.box_name, &p.headline()),
+            says: match p.is_question() {
+                true => crate::reply::says_question(&p.box_name, &p.headline()),
+                false => crate::reply::says_permission(&p.box_name, &p.headline()),
+            },
             need: Need::You,
             repo: repo_of.get(&p.box_name).cloned().unwrap_or_default(),
             headline: p.headline(),
@@ -1171,6 +1185,43 @@ mod tests {
         let mut asked = turn_ends.to_vec();
         asked.push(boxed("asking", 0, Some(1)));
         assert_eq!(standing(&asked), Standing::NeedsYou { rows: 1 });
+    }
+
+    /// **A box stopped on its own question dialog is the dialog's row once that row is there, and
+    /// a tool's prompt row does not stand in for it** (SKEIN-1369).
+    ///
+    /// What would make it fail: `is_an_item` leaving the box row in beside the dialog's row (the
+    /// Inbox counts one ask twice), or letting any prompt row of the box hide it, so a box asking a
+    /// question while an old tool prompt row lingers would vanish from the Inbox with nothing that
+    /// answers its question.
+    #[test]
+    fn a_box_on_its_question_dialog_is_the_dialogs_row() {
+        let mut asking = boxed("asking", 0, Some(1));
+        asking.blocked = "question".into();
+        let prompt_for = |tool: &str| {
+            let mut p = boxed("asking", 0, Some(1));
+            p.source = Source::Permission;
+            p.permission = Some(PermissionRef {
+                tool: tool.into(),
+                input: serde_json::Value::Null,
+                rules: Vec::new(),
+                rule_lines: Vec::new(),
+                agent: String::new(),
+            });
+            p
+        };
+        let tool_prompt = vec![asking.clone(), prompt_for("Bash")];
+        assert_eq!(
+            standing(&tool_prompt),
+            Standing::NeedsYou { rows: 2 },
+            "a tool's prompt row hid the box's question"
+        );
+        let dialog = vec![asking, prompt_for(crate::permask::QUESTION_TOOL)];
+        assert_eq!(
+            standing(&dialog),
+            Standing::NeedsYou { rows: 1 },
+            "a box's question counted beside the dialog row that answers it"
+        );
     }
 
     /// **The standing counts what the Inbox lists, not every row** (SKEIN-1961).

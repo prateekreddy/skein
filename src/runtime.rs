@@ -404,6 +404,11 @@ pub(crate) const PLUGIN_FILES: &[(&str, &str)] = &[
     ("hooks/limit.ts", include_str!("plugin/hooks/limit.ts")),
     // A failed tool result that hit one of skein's walls says which, in one line (SKEIN-1620).
     ("hooks/walls.ts", include_str!("plugin/hooks/walls.ts")),
+    // The agent's own question, answered from the Inbox while its dialog is open; the owner's
+    // notification; the calls skein allows in a box's own tree and caches (SKEIN-1369).
+    ("hooks/dialog.ts", include_str!("plugin/hooks/dialog.ts")),
+    ("hooks/notify.ts", include_str!("plugin/hooks/notify.ts")),
+    ("hooks/allow.ts", include_str!("plugin/hooks/allow.ts")),
     // What `hooks/guide.ts` puts in the system prompt (SKEIN-1365): the box guide, whose one
     // source this is (SKEIN-1615).
     (BOX_GUIDE, include_str!("plugin/guide/box-guide.md")),
