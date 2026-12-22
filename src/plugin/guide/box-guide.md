@@ -57,9 +57,10 @@ command here and exits with its status.
 - Boxes share one network, so a fixed port may be another box's: serve on `PORT=$(skein-port 4173)`
   with `--strictPort`, and point the test runner at `$PORT`.
 
-## Asking the owner
+## Waiting
 
-An answer to `skein_ask_person` comes later as mail; check one marked `answered late` still applies.
+skein wakes you for mail, answers, finished CI and reset usage limits; schedule no `/loop` for
+them. Recheck answers `answered late`.
 
 ## Git
 
