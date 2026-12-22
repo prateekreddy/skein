@@ -45,9 +45,17 @@ as_agent() {
     /bin/sh -c "$1"
 }
 
+# What nspawn has to be told for a container to start inside it, none of which a VM needs:
+#   /dev/net/tun, for slirp4netns;
+#   the keyring calls, which nspawn's seccomp filter refuses and runc makes for each container;
+#   a proc the kernel counts as fully visible. A container's runc mounts a fresh /proc, and in a
+#   user namespace the kernel allows that only if some proc already in the mount namespace has
+#   nothing locked over it (`mount_too_revealing`). nspawn masks parts of its /proc, so the
+#   runner's own proc is bound read-only somewhere nothing uses it.
 sudo systemd-nspawn --quiet --boot --directory="$work/root" --machine="$machine" \
   --resolv-conf=replace-host --bind=/dev/net/tun --property='DeviceAllow=/dev/net/tun rwm' \
   --system-call-filter='add_key keyctl request_key' \
+  --bind-ro=/proc:/run/skein-visible-proc \
   --console=passive \
   systemd.mask=systemd-networkd.service systemd.mask=systemd-networkd.socket \
   systemd.mask=systemd-resolved.service >"$work/console.log" 2>&1 &
