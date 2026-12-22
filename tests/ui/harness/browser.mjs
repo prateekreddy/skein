@@ -277,3 +277,17 @@ export function erring(page, { say = (kind, text) => `[${kind}] ${text}`, expect
     },
   };
 }
+
+/** Close `browser` with no route handler left to fail. A handler that forwards to the real server
+ * (`await route.fetch()`, then reading the answer) can still be waiting when the suite closes the
+ * browser; its answer is then disposed under it, and the rejection ("apiResponse.json: Response has
+ * been disposed") exits the suite 1 after every check passed (CI run 50989282496, next-fleet's
+ * `/api/boxes` handler). `unrouteAll` with `ignoreErrors` takes every handler away first and lets
+ * one still running fail quietly. */
+export async function closeBrowser(browser) {
+  for (const context of browser.contexts()) {
+    for (const page of context.pages()) await page.unrouteAll({ behavior: "ignoreErrors" }).catch(() => {});
+    await context.unrouteAll({ behavior: "ignoreErrors" }).catch(() => {});
+  }
+  await browser.close();
+}

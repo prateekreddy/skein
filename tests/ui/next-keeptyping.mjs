@@ -14,6 +14,10 @@
 //   setting being typed keeps its text and its caret while boxes arrive" and "an answer being
 //   typed keeps its text and its caret while questions arrive" (the field reads the keys typed
 //   after the last redraw).
+// - `rdAround` saying false every time, so the field being typed in is replaced by a copy with its
+//   value, focus and caret put back (the first design), on CI: "a redraw at every step of a key,
+//   twice over, leaves the text and the caret where the keys put them" (keys lost, or the caret one
+//   place behind a letter).
 // - `redraw` carrying values whatever the subject: "an answer typed for one question is not in
 //   the next one's field, and is there on going back".
 // - the `<select>` deferral gone: "a focused select is not rebuilt until it is left".
@@ -47,6 +51,11 @@ fs.writeFileSync(path.join(home, "repos.json"), JSON.stringify([{
   id: "alpha", source: "https://github.com/acme/alpha.git", work: path.join(root, "work", "alpha"), store: path.join(root, "store", "alpha"),
   agent: "claude", check: "", plane_project: "", sync_connection: "", review_queue: false,
 }]));
+// The repo's memory directory, which a box writes into while a rule is typed on the Memory page.
+const memory = path.join(root, "store", "alpha", "memory");
+fs.mkdirSync(memory, { recursive: true });
+fs.writeFileSync(path.join(memory, "MEMORY.md"), "- [gates](gates.md)\n");
+fs.writeFileSync(path.join(memory, "gates.md"), "Run the gates.\n");
 const listeners = [];
 const place = async name => {
   fs.writeFileSync(path.join(home, "places", `${name}.json`), JSON.stringify({ sandbox: FLEET, ns_pid: 0, home: "", tree: "" }));
@@ -126,6 +135,44 @@ await check("a repo's setting being typed keeps its text and its caret while box
   if (a !== text.length || b !== text.length) throw new Error(`the caret is at ${a}-${b}`);
 });
 
+// A redraw can land anywhere between the keys: between a key's keydown and the text it inserts
+// (Chromium takes them as separate events, and a stream message can run between), inside the input
+// event, and twice in a row. The part is marked by hand first so each redraw rebuilds it, as one
+// whose markup changed would be, and the page's own renderRepo draws it.
+await check("a redraw at every step of a key, twice over, leaves the text and the caret where the keys put them", async () => {
+  await page.locator("#rpbase").fill("");
+  await page.locator("#rpbase").blur();
+  await page.locator("#rpbase").click();
+  await page.evaluate(() => {
+    window.__rebuilt = 0;
+    const again = () => {
+      for (let i = 0; i < 2; i++) {
+        repoEl.firstElementChild.setAttribute("data-poke", String(Math.random()));
+        const was = repoEl.firstElementChild;
+        renderRepo();
+        if (repoEl.firstElementChild !== was) window.__rebuilt++;
+      }
+    };
+    window.__pokes = ["keydown", "keypress", "beforeinput", "input", "keyup"].map(t => [t, again]);
+    for (const [t, f] of window.__pokes) document.addEventListener(t, f, true);
+  });
+  const text = "feature/caret";
+  try {
+    for (const ch of text) await page.keyboard.type(ch);
+  } finally {
+    await page.evaluate(() => { for (const [t, f] of window.__pokes) document.removeEventListener(t, f, true); });
+  }
+  const times = await rebuilt();
+  if (times < text.length) throw new Error(`the repo's page was rebuilt only ${times} time(s), so this proves little`);
+  const got = await page.locator("#rpbase").inputValue();
+  if (got !== text) throw new Error(`after ${times} rebuilds the field reads ${JSON.stringify(got)}`);
+  if ((await focusedId()) !== "rpbase") throw new Error(`the focus is on ${JSON.stringify(await focusedId())}`);
+  const [a, b] = await caret();
+  if (a !== text.length || b !== text.length) throw new Error(`the caret is at ${a}-${b}`);
+  await page.locator("#rpbase").fill("");
+  await page.locator("#rpbase").blur();
+});
+
 console.log("\nthe Inbox");
 await check("an answer being typed keeps its text and its caret while questions arrive", async () => {
   await page.locator("#nav-inbox").click();
@@ -154,6 +201,36 @@ await check("an answer typed for one question is not in the next one's field, an
   if (!(await until(async () => (await page.locator("#inboxreply").inputValue()) === "cut it from main"))) {
     throw new Error(`back on the first, its field reads ${JSON.stringify(await page.locator("#inboxreply").inputValue())}`);
   }
+});
+
+console.log("\nthe Memory page");
+// The stream does not redraw the Memory page: a box's new file is read into the list alone
+// (`refreshMemoryList`). What rebuilds the whole page, rule form and all, is the page's own read of
+// it (`loadMemories`: opening it, Check again) and a file's answer arriving, so that read is what
+// runs between the keys here, with a new file each time so the markup really changes.
+await check("a rule being typed on the Memory page keeps its text and its caret while the page reads its files again", async () => {
+  await page.locator("#palbtn").click();
+  await page.locator("#pal-input").fill("alpha memories");
+  await page.keyboard.press("Enter");
+  if (!(await until(() => page.locator("#mradd").isVisible()))) throw new Error("no Add a rule on the Memory page");
+  await page.locator("#mradd").click();
+  if (!(await until(() => page.locator("#mrdraft").isVisible()))) throw new Error("no rule field");
+  await page.locator("#mrdraft").click();
+  await watch("#mempage");
+  let n = 0;
+  const text = "narrate before acting";
+  await typeWhile(text, async () => {
+    fs.writeFileSync(path.join(memory, `note-${++n}.md`), `note ${n}\n`);
+    await page.evaluate(() => loadMemories());
+  });
+  const times = await rebuilt();
+  if (!times) throw new Error("the Memory page was not redrawn while typing, so this proves nothing");
+  const got = await page.locator("#mrdraft").inputValue();
+  if (got !== text) throw new Error(`after ${times} redraw(s) the field reads ${JSON.stringify(got)}`);
+  if ((await focusedId()) !== "mrdraft") throw new Error(`the focus is on ${JSON.stringify(await focusedId())}`);
+  const [a, b] = await caret();
+  if (a !== text.length || b !== text.length) throw new Error(`the caret is at ${a}-${b}`);
+  await page.keyboard.press("Escape");
 });
 
 console.log("\nan open menu");

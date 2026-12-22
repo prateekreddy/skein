@@ -30,7 +30,7 @@ import http from "node:http";
 import net from "node:net";
 import path from "node:path";
 import { fixtureRoot, freshFixture, openDoor, streamFromRoutes } from "./lift.mjs";
-import { erring, ledger } from "./harness/browser.mjs";
+import { closeBrowser, erring, ledger } from "./harness/browser.mjs";
 import { startServer } from "./harness/server.mjs";
 import { stopThenRemove } from "./harness/teardown.mjs";
 
@@ -1054,7 +1054,7 @@ if (failed.length) {
   console.log(`fixture kept for inspection: ${root} (screenshot ${shot})`);
 }
 if (process.env.SKEIN_INBOX_SHOT) await page.screenshot({ path: process.env.SKEIN_INBOX_SHOT }).catch(() => {});
-await browser.close();
+await closeBrowser(browser);
 listener.close();
 gateway.close();
 const leftRunning = stopThenRemove([root], { keep: failed.length > 0 || !!process.env.SKEIN_KEEP });

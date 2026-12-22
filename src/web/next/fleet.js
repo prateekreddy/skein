@@ -27,7 +27,7 @@ function flBar(bar) {
   if (!bar) return `<div class="note">The machine's cores are not known yet.</div>`;
   const segs = bar.segments.map(s => `<span class="fseg ${s.kind}" data-seg="${esc(s.key)}"${s.box ? ` data-box-of="${esc(s.box)}"` : ""}`
     + ` style="flex:${s.cores} 1 0;${s.hue == null ? "" : `--hue:${s.hue};`}" title="${esc(s.tip)}">`
-    + (s.label ? `<span class="fsegl">${esc(s.label)}</span>` : "") + `</span>`).join("");
+    + (s.label ? `<span class="fsegl" data-fit>${esc(s.label)}</span>` : "") + `</span>`).join("");
   const has = kind => bar.segments.some(s => s.kind === kind);
   const key = [
     has("idle") && `<span class="fkey"><span class="fseg idle fsw"></span>idle job, its cores lent to waiting ones</span>`,
@@ -44,7 +44,7 @@ function flMemBar(bar) {
   if (!bar) return `<div class="note">The machine's memory is not known yet.</div>`;
   const segs = bar.segments.map(s => `<span class="fseg ${s.kind}" data-mseg="${esc(s.key)}"${s.box ? ` data-box-of="${esc(s.box)}"` : ""}`
     + ` style="flex:${s.mib.toFixed(0)} 1 0;${s.hue == null ? "" : `--hue:${s.hue};`}" title="${esc(s.tip)}">`
-    + (s.label ? `<span class="fsegl">${esc(s.label)}</span>` : "") + `</span>`).join("");
+    + (s.label ? `<span class="fsegl" data-fit>${esc(s.label)}</span>` : "") + `</span>`).join("");
   const has = kind => bar.segments.some(s => s.kind === kind);
   const key = [
     has("docker") && `<span class="fkey"><span class="fseg docker fsw"></span>Docker's containers</span>`,
@@ -56,6 +56,8 @@ function flMemBar(bar) {
     + (key ? `<div class="fkeys">${key}</div>` : "");
 }
 // After drawing: a segment whose label is wider than it shows its colour alone.
+// The labels carry `data-fit`, so this is not a change that makes the next `redraw` rebuild the
+// list (redraw.js): what it sets follows from the layout, which the same markup lays out the same.
 function flFitLabels() {
   for (const l of document.querySelectorAll("#fleetlist .fsegl")) l.classList.toggle("tight", l.scrollWidth > l.parentElement.clientWidth);
 }
