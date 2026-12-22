@@ -39,8 +39,8 @@ function renderBoxHead() {
   const name = NX.box;
   const b = boxNamed(name);
   if (!b) {
-    head.innerHTML = `<span class="dot stop"></span><span class="bname">${esc(name || "")}</span>`
-      + `<span class="bstate">${NX.boxesAt ? "not in the fleet" : ""}</span>` + termLine();
+    redraw(head, `<span class="dot stop"></span><span class="bname">${esc(name || "")}</span>`
+      + `<span class="bstate">${NX.boxesAt ? "not in the fleet" : ""}</span>` + termLine());
     renderBoxTabs();
     return;
   }
@@ -50,7 +50,7 @@ function renderBoxHead() {
   // The header is drawn afresh on every change the fleet reports, so the focus inside it (the
   // confirmation's Cancel, most of all) is put back where it was.
   const focused = head.contains(document.activeElement) ? document.activeElement.id : "";
-  head.innerHTML = `<span class="dot ${st.dot}"></span><span class="bname">${esc(b.name)}</span>`
+  redraw(head, `<span class="dot ${st.dot}"></span><span class="bname">${esc(b.name)}</span>`
     + (b.repo ? `<span class="dim">${esc(b.repo)}</span>` : "")
     + (b.branch ? `<span class="mono" style="color:var(--text-2)">${esc(b.branch)}</span>` : "")
     + `<span class="bstate${st.tone ? ` ${st.tone}` : ""}" id="boxstate">${esc(st.word)}</span>`
@@ -66,7 +66,7 @@ function renderBoxHead() {
     // Why Restart is held back, in words beside it rather than only in its tooltip (SKEIN-2011).
     + (!rs.can && rs.why ? `<div class="bdetail" id="boxrestartwhy">${esc(rs.why)}</div>` : "")
     + restartLine(mine)
-    + termLine();
+    + termLine());
   if (focused) document.getElementById(focused)?.focus();
   renderBoxTabs();
 }
@@ -144,11 +144,11 @@ function renderBoxTabs() {
   const el = document.getElementById("boxtabs");
   const name = NX.box;
   const on = paneOf(name);
-  el.innerHTML = BOX_PANES.map(p => {
+  redraw(el, BOX_PANES.map(p => {
     const n = p.key === "rules" ? rulesCount(rulesRead.get(name)) : "";
     return `<button type="button" class="btab${p.key === on ? " on" : ""}" role="tab" aria-selected="${p.key === on}" data-pane="${p.key}">`
       + `${esc(p.label)}${n ? `<span class="btn-n">${esc(n)}</span>` : ""}</button>`;
-  }).join("");
+  }).join(""));
 }
 document.getElementById("boxtabs").addEventListener("click", e => {
   const t = e.target.closest("[data-pane]");

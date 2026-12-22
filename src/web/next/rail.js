@@ -50,7 +50,7 @@ function renderRail() {
   const empty = railEmpty({ filter: NX.filter, boxesRead: !!NX.boxesAt, reposRead: !!NX.reposAt, repos: NX.repos,
     archived: NX.archived, boxes: NX.boxes, listed: !!html });
   if (empty) html = `<div class="rempty" id="railempty">${esc(empty)}</div>` + html;
-  railBody.innerHTML = html;
+  redraw(railBody, html);
   // What the Inbox lists, not every row of the queue: a working box is a row there too.
   const n = ibItems().length;   // inbox.js: the queue's items and the fleet's dead logins
   const count = document.getElementById("inboxcount");
@@ -72,14 +72,14 @@ function renderStrip() {
     dotOf: st => railDot(st, groupOf) });
   const place = (key, text, label, badge = "") => `<button type="button" class="sicon${NX.place === key ? " on" : ""}" data-strip-place="${key}" title="${esc(label)}" aria-label="${esc(label)}">`
     + `${esc(text)}${badge}</button>`;
-  stripEl.innerHTML = `<span class="sword" aria-hidden="true">sk</span>`
+  redraw(stripEl, `<span class="sword" aria-hidden="true">sk</span>`
     + place("inbox", "In", s.count ? `Inbox, ${s.count} waiting` : "Inbox", s.count ? `<span class="scount">${s.count}</span>` : "")
     + place("fleet", "Fl", "Fleet")
     + (s.dots.length ? `<span class="ssep"></span>` : "")
     + s.dots.map(d => `<button type="button" class="sbox${NX.place === "box" && NX.box === d.name ? " on" : ""}" data-strip-box="${esc(d.name)}" title="${esc(d.name)}" aria-label="${esc(d.name)}"><span class="dot ${d.dot}"></span></button>`).join("")
     + `<span class="sgrow"></span>`
     + s.gauges.map(g => `<span class="sgauge${g.hot ? " hot" : ""}" title="${esc(g.hint)}">${esc(g.text)}</span>`).join("")
-    + place("settings", "⚙", "Settings");
+    + place("settings", "⚙", "Settings"));
 }
 stripEl.addEventListener("click", e => {
   const box = e.target.closest("[data-strip-box]");
@@ -152,7 +152,7 @@ function renderGauges() {
     const g = limGauge(NX.limits, which, now);
     rows.push(gaugeLine(g.key, g.pct, g.value, g.hint, g.none ? "none" : "limit"));
   }
-  document.getElementById("gauges").innerHTML = rows.join("");
+  redraw(document.getElementById("gauges"), rows.join(""));
   renderStrip();
 }
 // Asked with the machine (`loadMachine`, when the stream says the page fell behind). 204 is "no box

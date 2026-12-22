@@ -174,7 +174,6 @@ function renderRules() {
   if (!r || !rulesShown(RL.box)) return;
   const { active, past, asks } = rulesLists(r);
   const shown = rulesMatch(active, RL.q);
-  const focused = rulesPane.contains(document.activeElement) ? document.activeElement.id : "";
   let html = `<div class="rhd"><h2>Standing rules</h2><span class="dim">${active.length} active · kept across every compaction</span><span class="pgrow"></span>`;
   if (!RL.mode) {
     html += `<button type="button" class="btn" id="ruleadd">Add a rule</button>`
@@ -195,11 +194,7 @@ function renderRules() {
   if (r.note) html += `<div class="note" id="rulesnote">${esc(r.note)}</div>`;
   html += rulesPastHtml(past);
   html += `<div class="rfoot2 dim">The box's own record is <span class="mono">${esc(r.path)}</span>. Its agent may tidy the rules it set with change_rule, and asks you about yours.</div>`;
-  rulesPane.innerHTML = html;
-  if (focused) {
-    const el = document.getElementById(focused);
-    if (el) { el.focus(); if (el.id === "rulefilter" || el.id === "ruledraft") { const n = el.value.length; el.setSelectionRange(n, n); } }
-  }
+  redraw(rulesPane, html, RL.box);
 }
 
 if (rulesPane) {

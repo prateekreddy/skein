@@ -164,7 +164,7 @@ function memListHtml() {
 }
 function renderMemoryList() {
   const el = document.getElementById("memlist");
-  if (el) el.innerHTML = memListHtml();
+  if (el) redraw(el, memListHtml(), `${MM.repo}:${MM.sel}`);
 }
 function memHistoryHtml(f) {
   if (!f.history.length) return "";
@@ -216,10 +216,10 @@ function renderMemories() {
   if (!repo) { memEl.innerHTML = ""; return; }
   const n = MM.list ? MM.list.files.length : 0;
   const note = MM.list && MM.list.historyNote ? `<div class="note mmwarn" id="memhistnote">${esc(MM.list.historyNote)}</div>` : "";
-  memEl.innerHTML = `<div class="phead"><h1>Memories</h1><button type="button" class="btn quiet mono" id="memrepo" title="Open ${esc(repo)}'s page">${esc(repo)}</button>`
+  redraw(memEl, `<div class="phead"><h1>Memories</h1><button type="button" class="btn quiet mono" id="memrepo" title="Open ${esc(repo)}'s page">${esc(repo)}</button>`
     + `<span class="dim" id="memsub">${MM.list ? `${n} file${n === 1 ? "" : "s"} its agents share. Every box of ${esc(repo)} reads and writes them.` : ""}</span>`
     + `<span class="pgrow"></span><button type="button" class="btn quiet" id="memagain">Check again</button></div>${note}`
-    + `<div class="mmpage"><div class="mmlist" id="memlist">${memListHtml()}</div><div class="mmfile" id="memfile">${memFileHtml()}</div></div>`;
+    + `<div class="mmpage"><div class="mmlist" id="memlist">${memListHtml()}</div><div class="mmfile" id="memfile">${memFileHtml()}</div></div>`, `${repo}:${MM.sel}`);
 }
 if (memEl) {
   memEl.addEventListener("click", e => {
@@ -235,7 +235,14 @@ if (memEl) {
       return;
     }
     if (e.target.closest("#memsave")) { saveMemory(MM.draft, "Saved."); return; }
-    if (e.target.closest("#memdiscard")) { MM.draft = MM.file.text; MM.theirs = null; MM.said = null; renderMemories(); return; }
+    if (e.target.closest("#memdiscard")) {
+      // The field is set back too: a redraw keeps what a field holds when the page draws the same
+      // value again (redraw.js), and Discard draws the same file text.
+      MM.draft = MM.file.text; MM.theirs = null; MM.said = null;
+      const field = document.getElementById("memtext");
+      if (field) field.value = MM.file.text;
+      renderMemories(); return;
+    }
     if (e.target.closest("#memdel")) { MM.del = true; renderMemories(); document.getElementById("memdelkeep")?.focus(); return; }
     if (e.target.closest("#memdelkeep")) { MM.del = false; renderMemories(); return; }
     if (e.target.closest("#memdelgo")) { deleteMemory(); return; }

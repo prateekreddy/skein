@@ -103,7 +103,7 @@ function drawTracking() {
     html += `<div class="trkcards">${conns.map(trkCardHtml).join("")}${TRK.adding ? trkNewHtml() : ""}</div>`;
     html += `<div class="trkfoot">${TRK.adding ? "" : `<button type="button" class="btn" id="trkadd">Add a connection</button>`}</div>`;
   }
-  trkEl.innerHTML = html;
+  redraw(trkEl, html);
   for (const t of typed) {
     const i = trkEl.querySelector(`[data-conn="${CSS.escape(t.conn)}"] input[data-field="${t.field}"]`);
     if (i) i.value = t.value;
