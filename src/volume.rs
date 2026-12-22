@@ -113,6 +113,8 @@ fn seal_in(home: &Path, pending: &[Migration], to: u32) -> Result<u32, NotSealed
         return Err(NotSealed::Moved);
     }
     refuse_schema(home, pending).map_err(NotSealed::Failed)?;
+    // A number nobody can read is no reason to run every change again on a volume that had them.
+    schema_or_why(home).map_err(NotSealed::Failed)?;
     for m in unsealed_in(home, pending) {
         (m.run)(home).map_err(|e| NotSealed::Failed(format!("{}: {e}", m.what)))?;
         write_atomic(
@@ -153,11 +155,22 @@ pub fn moved_to() -> Option<String> {
 /// The volume's schema version. `None` when there is no `VERSION` file — which is every
 /// installation made before this existed, not an error.
 pub fn schema_of(home: &Path) -> Option<u32> {
-    fs::read_to_string(crate::state::home::version(home))
-        .ok()?
-        .trim()
-        .parse()
-        .ok()
+    schema_or_why(home).ok().flatten()
+}
+
+/// [`schema_of`], with a `VERSION` that is there and cannot be read, or holds no number, kept apart
+/// from none: `Err` in the words `state::locks::unreadable_refusal` gives.
+fn schema_or_why(home: &Path) -> Result<Option<u32>, String> {
+    let path = crate::state::home::version(home);
+    let why = match fs::read_to_string(&path) {
+        Ok(text) => match text.trim().parse() {
+            Ok(n) => return Ok(Some(n)),
+            Err(e) => format!("{:?} is not a volume schema: {e}", text.trim()),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => e.to_string(),
+    };
+    Err(crate::state::locks::unreadable_refusal(&path, &why))
 }
 
 /// Check the volume this process is about to use, and adopt it if it predates versioning.
@@ -326,15 +339,17 @@ pub fn repoint_here() -> Result<String, String> {
 
 /// Write the schema version onto a volume: [`SCHEMA`], never a pending one, which only
 /// [`seal_update`] writes. A volume already sealed past it keeps its number, so a move does not
-/// unseal it.
+/// unseal it, and one whose number cannot be read keeps that file as it is: skein starts, and says so.
 pub fn stamp(home: &Path) -> Result<(), String> {
     fs::create_dir_all(home).map_err(|e| format!("mkdir {}: {e}", home.display()))?;
-    let at = schema_of(home).map_or(SCHEMA, |n| n.max(SCHEMA));
-    write_atomic(
-        &crate::state::home::version(home),
-        home,
-        format!("{at}\n").as_bytes(),
-    )?;
+    match schema_or_why(home) {
+        Ok(at) => write_atomic(
+            &crate::state::home::version(home),
+            home,
+            format!("{}\n", at.map_or(SCHEMA, |n| n.max(SCHEMA))).as_bytes(),
+        )?,
+        Err(why) => eprintln!("skein: carrying on without this volume's schema number: {why}"),
+    }
     remember_here(home)
 }
 
@@ -1506,6 +1521,29 @@ mod tests {
         fs::remove_file(crate::state::home::version(&home)).unwrap();
         ensure_volume().unwrap();
         assert_eq!(schema_of(&home), Some(SCHEMA));
+    }
+
+    /// **A schema number skein cannot read is kept: skein starts without it, and nothing is
+    /// sealed.** What would make it fail: `stamp` writing [`SCHEMA`] over it, which unseals a sealed
+    /// volume so that a build that cannot read it opens it; or a seal running every change again.
+    #[test]
+    fn a_schema_number_that_cannot_be_read_is_never_written_over() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &home);
+        populate(&home);
+        let file = crate::state::home::version(&home);
+        fs::write(&file, "2 or so\n").unwrap();
+        ensure_volume().expect("an unreadable number stopped skein starting");
+        match seal_in(&home, HELD, SCHEMA + 1) {
+            Err(NotSealed::Failed(why)) => {
+                assert!(why.contains(&file.display().to_string()), "{why}")
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(!home.join("layout-moved").exists(), "the change ran");
+        assert_eq!(fs::read_to_string(&file).unwrap(), "2 or so\n");
     }
 
     /// A pending migration for the sealing tests: a box layout change, written as a marker file so

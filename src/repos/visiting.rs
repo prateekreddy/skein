@@ -71,21 +71,18 @@ fn path(home: &Path) -> PathBuf {
     crate::state::home::machine(home).join("visiting.json")
 }
 
-fn read(home: &Path) -> Vec<Visiting> {
-    fs::read_to_string(path(home))
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_default()
+/// The records, or why they cannot be read: a file that is there and will not parse is never none.
+fn read(home: &Path) -> Result<Vec<Visiting>, String> {
+    Ok(crate::util::read_json_or_why(&path(home))?.unwrap_or_default())
 }
 
-fn write(home: &Path, all: &[Visiting]) -> Result<(), String> {
-    let file = path(home);
-    let dir = file.parent().expect("a file under private/machine");
-    let body = serde_json::to_vec_pretty(all).map_err(|e| e.to_string())?;
-    write_atomic(&file, dir, &body)
-}
-
-fn locked<T>(home: &Path, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+/// Change the records under their lock. Refuses over a file skein cannot read
+/// (`state::locks::update_json`): every other visiting box's record is in it, and a box without one
+/// is no visiting box to anything here.
+fn update<T>(
+    home: &Path,
+    f: impl FnOnce(&mut Vec<Visiting>) -> Result<T, String>,
+) -> Result<T, String> {
     use std::os::unix::fs::DirBuilderExt;
     let dir = crate::state::home::machine(home);
     fs::DirBuilder::new()
@@ -93,7 +90,7 @@ fn locked<T>(home: &Path, f: impl FnOnce() -> Result<T, String>) -> Result<T, St
         .mode(0o700)
         .create(&dir)
         .map_err(|e| format!("making {}: {e}", dir.display()))?;
-    crate::state::locks::hold(&crate::state::locks::visiting(home), f)
+    crate::state::locks::update_json(&path(home), f)
 }
 
 /// The first eight letters and digits of a fleet id, lower case: enough to keep two machines'
@@ -137,8 +134,7 @@ pub fn ensure(
             128 - PREFIX.len() - short.len() - 1
         ));
     }
-    locked(home, || {
-        let mut all = read(home);
+    update(home, |all| {
         if let Some(had) = all.iter_mut().find(|v| v.box_name == wanted.box_name) {
             // Another fleet whose id shares the first eight characters: refused rather than handed
             // the first one's box, its checkout and its tools.
@@ -149,48 +145,43 @@ pub fn ensure(
                 ));
             }
             // The machine may have been renamed and paired again; the name follows the pairing.
-            if had != &wanted {
-                *had = wanted.clone();
-                write(home, &all)?;
-            }
+            *had = wanted.clone();
             return Ok(wanted);
         }
         all.push(wanted.clone());
-        write(home, &all)?;
         Ok(wanted)
     })
 }
 
-/// The visiting box called `name`, if skein made one by that name.
+/// The visiting box called `name`, if skein made one by that name. `None` too while the records
+/// cannot be read: such a box then has no repo, so it is given nothing and cannot be started.
 pub fn for_box(name: &str) -> Option<Visiting> {
     if !name.starts_with(PREFIX) {
         return None;
     }
-    read(&skein_home()).into_iter().find(|v| v.box_name == name)
-}
-
-/// Every visiting box here, of every paired machine.
-pub fn all(home: &Path) -> Vec<Visiting> {
-    read(home)
-}
-
-/// Every visiting box the paired machine `fleet_id` has here: what goes with its pairing.
-pub fn of_fleet(home: &Path, fleet_id: &str) -> Vec<Visiting> {
-    read(home)
+    read(&skein_home())
+        .unwrap_or_default()
         .into_iter()
-        .filter(|v| v.from_fleet == fleet_id)
-        .collect()
+        .find(|v| v.box_name == name)
+}
+
+/// Every visiting box here, of every paired machine; none while the records cannot be read.
+pub fn all(home: &Path) -> Vec<Visiting> {
+    read(home).unwrap_or_default()
+}
+
+/// Every visiting box the paired machine `fleet_id` has here: what goes with its pairing. `Err`
+/// when the records cannot be read, since then nobody knows.
+pub fn of_fleet(home: &Path, fleet_id: &str) -> Result<Vec<Visiting>, String> {
+    let mut all = read(home)?;
+    all.retain(|v| v.from_fleet == fleet_id);
+    Ok(all)
 }
 
 /// Forget the record of the visiting box `name`. Its box is the caller's to remove first.
 pub fn forget(home: &Path, name: &str) -> Result<(), String> {
-    locked(home, || {
-        let mut all = read(home);
-        let before = all.len();
+    update(home, |all| {
         all.retain(|v| v.box_name != name);
-        if all.len() != before {
-            write(home, &all)?;
-        }
         Ok(())
     })
 }
@@ -262,9 +253,32 @@ mod tests {
         // Another fleet whose id starts the same is refused rather than handed this box.
         assert!(ensure(&home, "f1ee7abc-other", "mini", "synapse", "synapse-amber").is_err());
         assert!(ensure(&home, "F1EE7-abcdef-99", "m3-max", "../x", "y").is_err());
-        assert_eq!(of_fleet(&home, "F1EE7-abcdef-99").len(), 2);
+        assert_eq!(of_fleet(&home, "F1EE7-abcdef-99").unwrap().len(), 2);
         forget(&home, &v.box_name).unwrap();
         assert!(for_box(&v.box_name).is_none());
         assert!(repo_for_box(&v.box_name).is_none());
+    }
+
+    /// **A visiting record skein cannot read is refused, naming the file, and never written over.**
+    /// Both writers: a job arriving from another box, and a box being forgotten.
+    ///
+    /// What would make it fail: `update` or `read` taking an unreadable file as no records. The
+    /// file would then hold the arriving box alone, and `web-main`'s visiting box, with its
+    /// checkout and build output, would belong to nobody.
+    #[test]
+    fn visiting_records_skein_cannot_read_are_never_written_over() {
+        let home = tempdir();
+        ensure(&home, "fleet-aaaa", "mini-01", "web", "web-main").unwrap();
+        let file = path(&home);
+        let torn = fs::read_to_string(&file).unwrap().replace(']', "");
+        fs::write(&file, &torn).unwrap();
+        for said in [
+            ensure(&home, "fleet-aaaa", "mini-01", "web", "web-two").unwrap_err(),
+            forget(&home, "visiting-fleetaaa-web-main").unwrap_err(),
+            of_fleet(&home, "fleet-aaaa").unwrap_err(),
+        ] {
+            assert!(said.contains(&file.display().to_string()), "{said}");
+        }
+        assert_eq!(fs::read_to_string(&file).unwrap(), torn);
     }
 }

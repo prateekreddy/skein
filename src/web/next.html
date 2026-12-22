@@ -7248,6 +7248,8 @@ function drawIds() {
   // Standing grants for a pair of repos (SKEIN-1702): withdrawn on their own, each box's access
   // above left as it is.
   const pairs = idnPairs(IDS.grants);
+  const pairsUnread = idnPairsUnread(IDS.grants);
+  if (pairsUnread) html += `<div class="note iderr" id="idspairsunread">${esc(pairsUnread)}</div>`;
   if (pairs.length) {
     html += `<div id="idspairs">`
       + pairs.map(p => `<div class="iduse" data-pair="${esc(`${p.from} ${p.repo}`)}"><span class="idul"><span>Every box of <span class="mono">${esc(p.from)}</span> may push to <span class="mono">${esc(p.repo)}</span></span>`
