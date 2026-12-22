@@ -31,7 +31,7 @@ answers recorded in own-the-vm.md §12.
   installed, directories it made), and `uninstall` takes away those and nothing else, so a directory
   or a package that was there before stays.
 - *The open defaults are one line each*, at the head of `skein-fleet` and in the settings file the
-  install writes: 2 vCPUs, 4 GiB, 64 GiB a volume, the volume layout, and on Ubuntu installing
+  install writes: 2 vCPUs, 4 GiB, 64 GiB a volume, and on Ubuntu installing
   passt with skein's AppArmor profile (krunboot/apparmor/skein-passt says why Ubuntu's own profile
   is not used). A different answer is a change to one line.
 

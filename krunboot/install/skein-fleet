@@ -6,7 +6,7 @@
 #   skein-fleet install [--release-url URL]   fetch a release, set the host up, create the fleet
 #   skein-fleet create                        write the service that runs the fleet, and start it
 #   skein-fleet start | stop | status
-#   skein-fleet resize [--cpus N] [--memory MIB] [--disk GIB]
+#   skein-fleet resize [--cpus N] [--memory MIB] [--disk GIB]   a disk only grows, never shrinks
 #   skein-fleet update [--release-url URL]    fetch a newer release and restart on it
 #   skein-fleet rollback                      go back to the release before the last update
 #   skein-fleet uninstall [--delete-data]     take everything away; the data only when asked
@@ -46,13 +46,10 @@ settings_defaults() {
     # the host (virtio-balloon free-page reporting).
     : "${SKEIN_FLEET_CPUS:=2}"
     : "${SKEIN_FLEET_MEMORY_MIB:=4096}"
-    # The size each data volume may grow to, in GiB. A volume is a sparse file, so it takes from the
-    # host only what has been written into it.
+    # The size each data volume may grow to, in GiB. Each of the five volumes is a sparse file of
+    # its own under state/volumes, so it takes from the host only what has been written into it
+    # (docs/decisions/the-vmm-is-booted-by-skein-krun.md, "Five disks, not five partitions").
     : "${SKEIN_FLEET_DISK_GIB:=64}"
-    # How the volumes are laid out. `volumes`: five disks, each a sparse file of its own under
-    # state/volumes (docs/decisions/the-vmm-is-booted-by-skein-krun.md, "Five disks, not five
-    # partitions"). It is the one layout skein-krun has.
-    : "${SKEIN_FLEET_DISK_LAYOUT:=volumes}"
     # Ubuntu only (a kernel that refuses user namespaces to unconfined programs). `install`: install
     # Ubuntu's passt package if it is missing, and run a copy of it at a root-owned path under
     # skein's AppArmor profile (krunboot/apparmor/skein-passt says why). `system`: run the `passt`
@@ -63,8 +60,7 @@ settings_defaults() {
     : "${SKEIN_FLEET_SOURCE_URL:=https://github.com/prateekreddy/skein.git}"
     : "${SKEIN_FLEET_SOURCE_REF:=}"
 }
-SETTINGS="SKEIN_FLEET_CPUS SKEIN_FLEET_MEMORY_MIB SKEIN_FLEET_DISK_GIB SKEIN_FLEET_DISK_LAYOUT
-SKEIN_FLEET_PASST SKEIN_FLEET_RELEASE_URL SKEIN_FLEET_SOURCE_URL SKEIN_FLEET_SOURCE_REF"
+SETTINGS="SKEIN_FLEET_CPUS SKEIN_FLEET_MEMORY_MIB SKEIN_FLEET_DISK_GIB SKEIN_FLEET_PASST SKEIN_FLEET_RELEASE_URL SKEIN_FLEET_SOURCE_URL SKEIN_FLEET_SOURCE_REF"
 
 data="${XDG_DATA_HOME:-$HOME/.local/share}/skein-fleet"
 config="${XDG_CONFIG_HOME:-$HOME/.config}/skein-fleet"
@@ -95,10 +91,9 @@ esac
 
 load_settings() {
     # The file is lines of `: "${NAME:=value}"`, so a value from the environment still wins.
+    # shellcheck source=/dev/null
     if [ -f "$settings" ]; then . "$settings"; fi
     settings_defaults
-    [ "$SKEIN_FLEET_DISK_LAYOUT" = volumes ] \
-        || die "SKEIN_FLEET_DISK_LAYOUT is $SKEIN_FLEET_DISK_LAYOUT; skein-krun has one layout, volumes"
 }
 
 write_settings() {
@@ -108,6 +103,7 @@ write_settings() {
         echo "# A value set in the environment wins over the one here."
         for n in $SETTINGS; do
             eval "v=\${$n}"
+            # shellcheck disable=SC2016 # the line is written to be read back by `.`, unexpanded
             printf ': "${%s:=%s}"\n' "$n" "$v"
         done
     } > "$settings.new"

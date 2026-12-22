@@ -36,6 +36,7 @@ name="skein-fleet-$os-$arch.tar.gz"
 tar -czf "$out/$name" -C "$tree" .
 install -m 0755 "$here/skein-fleet" "$out/skein-fleet"
 sed "s|@RELEASE_URL@|$url|g" "$here/install.sh" > "$out/install.sh"
-(cd "$out" && sha256sum install.sh skein-fleet "$name" > SHA256SUMS 2>/dev/null \
-    || shasum -a 256 install.sh skein-fleet "$name" > SHA256SUMS)
+if command -v sha256sum >/dev/null 2>&1; then sum='sha256sum'; else sum='shasum -a 256'; fi
+# shellcheck disable=SC2086 # $sum is a command and its flags
+(cd "$out" && $sum install.sh skein-fleet "$name" > SHA256SUMS)
 ls -l "$out"
