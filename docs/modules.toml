@@ -811,7 +811,9 @@ depends_on = ["boxfile", "fleet", "place"]
 # `probes` for box-self.sh (SKEIN-1174): the import runs in a box and asks it which store is the
 # box's, the same bytes every script `probes` installs there asks, pasted in front of the import
 # rather than a second copy of the rule.
-depends_on = ["kit", "place", "probes", "repos", "util"]
+# `state` for `state::runs::imports`, where an import's receipt is kept, and `config` for the home
+# that is under (SKEIN-1083).
+depends_on = ["config", "kit", "place", "probes", "repos", "state", "util"]
 
 [current.signals]
 # `boxfile` for every hook signal read out of the store, which the boxes write (SKEIN-1257).

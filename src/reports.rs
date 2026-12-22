@@ -349,7 +349,8 @@ pub struct Cleared {
 ///   newer. A box without one is gone, or not here yet, and what its row last said is removed: a
 ///   reports directory is what says a box is one (`registry::all_sandboxes`), so making one for a
 ///   departed box would bring it back.
-/// * **What outlives a box** (`journals/`, `telemetry/`, `handoffs/`, `history.jsonl`) moves into the
+/// * **What outlives a box** (`journals/`, `telemetry/`, `handoffs/`, `skein/imports/`,
+///   `history.jsonl`) moves into the
 ///   repo's `state::runs`, whoever's it is.
 /// * **What nothing reads any more** is removed: `sandboxes.json`, whose entries each box keeps in
 ///   its own reports, and the locks and temporary files beside it.
@@ -386,6 +387,7 @@ pub fn clear_stores(
             "journals",
             "handoffs",
             "skein/boot",
+            "skein/imports",
         ] {
             remove_emptied(store, dir, &mut done.left);
         }
@@ -520,7 +522,11 @@ fn clear_runs(home: &Path, repo: &str, store: &Path, done: &mut Cleared) {
     let journals = plain_files(store, "journals");
     let telemetry = plain_files(store, "telemetry");
     let handoffs = plain_files(store, "handoffs");
-    if journals.is_empty() && telemetry.is_empty() && handoffs.is_empty() {
+    let imports = plain_files(store, "skein/imports");
+    if [&journals, &telemetry, &handoffs, &imports]
+        .iter()
+        .all(|files| files.is_empty())
+    {
         return;
     }
     // Under the lock a stop files under, so a box stopped now and this do not write one file at once.
@@ -557,11 +563,16 @@ fn clear_runs(home: &Path, repo: &str, store: &Path, done: &mut Cleared) {
                 keep(path, &runs::handoffs(home, repo), file, done);
             }
         }
+        for (file, path) in &imports {
+            if file.ends_with(".json") {
+                keep(path, &runs::imports(home, repo), file, done);
+            }
+        }
         Ok(())
     });
     if let Err(e) = filed {
         done.left.push(format!(
-            "{}: its boxes' journals, token counts and hand-off briefs were left there: {e}",
+            "{}: its boxes' journals, token counts, hand-off briefs and import receipts were left there: {e}",
             store.display()
         ));
     }
@@ -1073,6 +1084,7 @@ mod tests {
             ("telemetry/.turn-start/web-main", "1700000000"),
             ("handoffs/web-gone.md", "carry on"),
             ("skein/boot/web-gone.json", "{}"),
+            ("skein/imports/20260101T000000Z-web-gone.json", "{}"),
             ("sandboxes.json", "{\"web-main\":{}}"),
             ("history.jsonl", "{\"name\":\"web-old\"}\n"),
             (".sandboxes.lock", ""),
@@ -1112,6 +1124,9 @@ mod tests {
             text(runs::handoffs(&s.home, "web").join("web-gone.md")),
             "carry on"
         );
+        assert!(runs::imports(&s.home, "web")
+            .join("20260101T000000Z-web-gone.json")
+            .is_file());
         assert_eq!(text(report("web-main", TURN)), "turn");
         assert_eq!(text(report("web-main", TURN_STARTED)), "1700000000");
         let counted = report("web-main", &format!("{TELEMETRY_COUNTED}123"));

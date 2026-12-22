@@ -44,6 +44,11 @@ pub fn handoffs(home: &Path, id: &str) -> PathBuf {
     dir(home, id).join("handoffs")
 }
 
+/// The receipt of each `skein shared import`, what it copied and what it skipped: `runs/imports/`.
+pub fn imports(home: &Path, id: &str) -> PathBuf {
+    dir(home, id).join("imports")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -61,6 +66,7 @@ mod tests {
             (telemetry(home, "web", "web-a"), "telemetry/web-a.jsonl"),
             (destroyed(home, "web"), "destroyed.jsonl"),
             (handoffs(home, "web"), "handoffs"),
+            (imports(home, "web"), "imports"),
         ] {
             assert_eq!(got, Path::new("/h/repos/web/runs").join(want));
             assert!(!got.starts_with(super::super::home::repo_store(home, "web")));

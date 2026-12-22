@@ -184,6 +184,8 @@ fn assert_only_mail_is_new(store: &Path, before: &BTreeMap<PathBuf, String>, sai
         "journals",
         "telemetry",
         "handoffs",
+        "skein/boot",
+        "skein/imports",
     ] {
         assert!(!store.join(kind).exists(), "{kind}/ was made in the store");
     }

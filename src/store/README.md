@@ -84,8 +84,7 @@ What you *optionally* add is your own project content:
 
 Managed by skein (don't edit):
 
-    skein/         the probe + machinery scripts + launch specs.
-                   skein/imports/ contains audit receipts for explicit shared-home imports.
+    skein/         the probe + machinery scripts.
     mailbox/       the mail this project's boxes send each other.
     skein/handoff-snapshots/ no longer written or read: what wrote it is deleted (SKEIN-1289), and
                    so is the restore that read it (SKEIN-1513). One left on disk is old data, safe
@@ -109,10 +108,11 @@ box sees:
     telemetry/<box>.jsonl  one line a turn: {ts, input, output, cache_read, cache_creation, total,
                            duration_secs, tools}
     destroyed.jsonl        one line for each box destroyed
+    imports/               what each `skein shared import` copied and skipped
     handoffs/              briefs an old skein's takeover left (SKEIN-1511)
 
 skein files the first two there each time the box stops and when it is destroyed. An older skein kept
 all of these in this folder, as `status/`, `sessions/`, `tasks/`, `hook-log/`, `diffs/`, `journals/`,
-`telemetry/`, `handoffs/`, `sandboxes.json` and `history.jsonl`; skein's server moves what is left of
+`telemetry/`, `handoffs/`, `skein/imports/`, `sandboxes.json` and `history.jsonl`; skein's server moves what is left of
 them at its start and removes the folders. A file in one that skein did not write is left where it is,
 and the server's log names the folder.
