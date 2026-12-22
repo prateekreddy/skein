@@ -701,10 +701,11 @@ pub const CGROUP_MOUNT: &str = "/sys/fs/cgroup";
 /// fresh in a cgroup namespace of its own is rooted at the box's own cgroup, and the kernel
 /// (`nsdelegate`, which systemd mounts the tree with) refuses writes at that root except to
 /// `cgroup.procs`, `cgroup.threads` and `cgroup.subtree_control`, so it can neither lift its own
-/// ceiling nor reach another box's. The same files reached through `/proc/<pid>/root` of an agent
-/// process outside the box are refused by Landlock, which allows that ptrace-class access only
-/// into the box's own domain, so they hold only where the box's signals are scoped (an unscoped box
-/// is reported as a fault, src/scope.rs). tests/isolation_bwrap/cgroupwall.rs proves each.
+/// ceiling nor reach another box's. The same files reached through `/proc/<pid>/root` or `cwd` of
+/// an agent process outside the box are the kernel's to refuse: every box is in a user namespace of
+/// bwrap's making, and a ptrace-class access to a process of another user namespace needs
+/// CAP_SYS_PTRACE there, which a box has none of; a scoped box's Landlock domain refuses it again.
+/// tests/isolation_bwrap/cgroupwall.rs proves each.
 ///
 /// A bind rather than `--remount-ro`, because bwrap makes a bind read-only recursively and a
 /// cgroup v1 tree is many mounts. The path is a constant, so it always renders.

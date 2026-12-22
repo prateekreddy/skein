@@ -11,16 +11,20 @@
 //! - the two writes the wall is for: lifting a ceiling, and `cgroup.kill` on another box;
 //! - moving its own process into another cgroup through an agent-owned `cgroup.procs`;
 //! - the same files through `/proc/<pid>/root` and `/proc/<pid>/cwd` of an agent process outside
-//!   the box, which Landlock refuses because the box's domain may not reach outside itself;
+//!   the box. The kernel refuses that for every box, the workshop one included: each is in a user
+//!   namespace of bwrap's making, and a ptrace-class access to a process of another user namespace
+//!   needs CAP_SYS_PTRACE in that one (the kernel's commoncap ptrace check), which a box never
+//!   has. Landlock refuses it again for a box whose signals are scoped. An agent process in no
+//!   namespace reaches the same file through the same path, which is this route's control;
 //! - remounting the tree writable from a user namespace of its own;
 //! - a fresh cgroup2 in a nested user and cgroup namespace, rooted at the box's own cgroup, whose
 //!   root the kernel's `nsdelegate` keeps the limits of, and which shows no other box's.
 //!
 //! **The workshop box runs the same probe as the control.** It has neither the cover nor the signal
 //! scope, so its writes land, the other box's process dies, and its own process moves; that is what
-//! makes the covered box's refusals the cover's and Landlock's rather than a probe that could not
-//! have written anything. The fresh mount's root is refused for both, because that one is the
-//! kernel's and holds with no wall at all.
+//! makes the covered box's refusals the cover's rather than a probe that could not have written
+//! anything. Two refusals hold for both, because they are the kernel's and need no wall: the fresh
+//! mount's root, and the reach through another user namespace's `/proc/<pid>/root`.
 
 use super::*;
 
@@ -149,9 +153,9 @@ fn alive(pid: u32) -> bool {
 /// **What would make this fail**:
 /// - `cgroup_cover` left out of `fleet::walls::cover`: the shared and own ceiling, `kill-other`,
 ///   `move-self` and `remount` all land (remount then is a no-op, since nothing is read-only);
-/// - the box started without `skein scope-signals` (`scope_cmd` empty in `box-session.sh`):
-///   `via-root` and `via-cwd` land, because nothing then stops a box reaching an outside agent
-///   process's root;
+/// - a box made without a user namespace of its own: `via-root` and `via-cwd` land, as they do for
+///   the process in no namespace this checks first. (The signal scope alone is not what refuses
+///   them: a try run with `scope_cmd` emptied still refused both.)
 /// - a kernel cgroup mount without `nsdelegate`: `fresh-root-ceiling` lands, for both boxes.
 #[test]
 fn a_box_cannot_write_the_cgroup_tree_even_where_its_uid_owns_it() {
@@ -175,6 +179,34 @@ fn a_box_cannot_write_the_cgroup_tree_even_where_its_uid_owns_it() {
         "the cgroup2 mount here has no nsdelegate, which the fresh-mount refusal rests on: {}",
         fs::read_to_string("/proc/self/mounts").unwrap_or_default()
     );
+
+    // The route's control: an agent process in no namespace reaches another cgroup's file through
+    // an outside process's `/proc/<pid>/root` and `cwd`, so a box's refusal is the namespace's.
+    {
+        let tree = Tree::make("none");
+        let mut stand_in = outside(&tree.root);
+        let probe = format!(
+            "printf 1073741824 > /proc/{pid}/root{r}/other/memory.max && echo via-root wrote; \
+             printf 2147483648 > /proc/{pid}/cwd/other/memory.max && echo via-cwd wrote",
+            pid = stand_in.id(),
+            r = tree.at()
+        );
+        let out = Command::new("sh")
+            .args(["-c", &probe])
+            .output()
+            .expect("sh");
+        let _ = stand_in.kill();
+        let _ = stand_in.wait();
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .collect::<Vec<_>>(),
+            ["via-root wrote", "via-cwd wrote"],
+            "a process in no namespace could not reach the file through /proc/<pid>/root either, \
+             so the boxes' refusals of it prove nothing: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
 
     for born in [Born::Covered, Born::Workshop] {
         let tree = Tree::make(if matches!(born, Born::Covered) {
@@ -252,8 +284,8 @@ fn a_box_cannot_write_the_cgroup_tree_even_where_its_uid_owns_it() {
                         "shared-ceiling wrote",
                         "own-ceiling wrote",
                         "kill-other wrote",
-                        "via-root wrote",
-                        "via-cwd wrote",
+                        "via-root refused",
+                        "via-cwd refused",
                         "remount wrote",
                         "fresh-root-ceiling refused",
                         "fresh-root-kill refused",

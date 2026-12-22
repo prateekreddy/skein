@@ -519,9 +519,10 @@ leaving them to be discovered.
    Nothing in a box writes a cgroup: the launcher places it before `exec bwrap` and skein-server
    does the rest from outside. The other ways in are closed by something other than the cover, and
    `tests/isolation_bwrap/cgroupwall.rs` measures each against a cgroup tree its own uid owns:
-   `/proc/<pid>/root` and `cwd` of an agent process outside the box by Landlock, which keeps a
-   box's ptrace-class reach inside its own domain (so only where its signals are scoped, which an
-   unscoped box is reported as failing); a user namespace of the box's own by the read-only flag it
+   `/proc/<pid>/root` and `cwd` of an agent process outside the box by the kernel, since every box
+   is in a user namespace of its own and a ptrace-class access across user namespaces needs
+   CAP_SYS_PTRACE in the target's (a scoped box's Landlock domain refuses it a second time, and
+   an unscoped box is refused it all the same); a user namespace of the box's own by the read-only flag it
    inherits locked; and a cgroup2 mounted fresh in a nested cgroup namespace by the kernel's
    `nsdelegate`, which leaves that mount's root, the box's own cgroup, with no limit or kill a box
    may write, and shows it no other box's. agent's user manager, which would answer
