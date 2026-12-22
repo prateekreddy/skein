@@ -33,6 +33,12 @@ fn main() {
         let rest: Vec<std::ffi::OsString> = std::env::args_os().skip(2).collect();
         skein::fleet::boxstart::run_os(&rest);
     }
+    // A box's cgroup and the fleet's shared ceilings (SKEIN-1518): from the launcher while a box
+    // starts, and from skein for `--ceilings`, at fleet scope, before anything below.
+    if std::env::args().nth(1).as_deref() == Some(skein::fleet::boxcgroup::VERB) {
+        let rest: Vec<String> = std::env::args().skip(2).collect();
+        skein::fleet::boxcgroup::run(&rest);
+    }
     // What a box asks for, filed from inside it by its shims and its tools: before anything below,
     // because it runs in the box, where skein's home and the fleet are not.
     if std::env::args_os()
