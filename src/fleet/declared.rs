@@ -220,6 +220,11 @@ pub(crate) fn box_identity_with(
             .unwrap_or_else(|| from_host(key))
     };
     let own = box_identity_override(name);
+    // Who its repository's identity commits as cannot be read just now: only what is the box's own
+    // is known, and an empty answer leaves the committer its last start gave it.
+    if crate::gitgate::box_identity_unread(name) {
+        return own.unwrap_or_default();
+    }
     let (identity_name, identity_email) = crate::gitgate::identity_committer(name);
     (
         pick(own.clone().map(|(n, _)| n), identity_name, "user.name"),

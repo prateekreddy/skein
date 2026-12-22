@@ -1482,6 +1482,10 @@ fn cmd_doctor() -> Result<(), String> {
     // proxy answers a request carrying no credential as the account
     // (SKEIN-548, open; `gitgate`'s module note has the measurement).
     match skein::gitgate::box_credential() {
+        // Its file and what to do are the GitHub scope line's, further down.
+        _ if skein::gitgate::identities_unread().is_some() => {
+            println!("{WARN} boxes push    not known — skein cannot read your GitHub identities");
+        }
         skein::gitgate::BoxCredential::None => {
             println!(
                 "{WARN} boxes push    nothing chosen — no GitHub credential is placed in a box"

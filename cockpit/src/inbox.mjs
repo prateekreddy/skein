@@ -531,6 +531,9 @@ export function inboxWriteBlocked(item, record) {
     return { says, setting: "identities",
       step: "You set this box's own repo to No identity. To allow this, choose an identity for it in the Identity column beside it, on GitHub identities, then grant this. Until then it can only be denied." };
   }
+  if (parts.by === "unread") {
+    return { says, setting: "identities", step: "GitHub identities says which file to mend. Once skein can read it, this can be granted." };
+  }
   return { says, setting: "", step: "Adding a token does not change this, so denying it is the only answer it can take." };
 }
 

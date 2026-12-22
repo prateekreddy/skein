@@ -172,7 +172,8 @@ fs.writeFileSync(PAIRS, JSON.stringify([
 ]));
 const pairsOnDisk = () => JSON.parse(fs.readFileSync(PAIRS, "utf8"));
 const grantsBody = () => ({
-  identities: held.identities,
+  identities: held.unread ? null : held.identities,
+  identities_unread: held.unread || null,
   app_id: "123",
   credentials: held.identities.flatMap(i => i.credentials).filter(c => c.kind !== "app").map(c => ({
     id: c.id, label: held.labels[c.id] || "", kind: c.kind, repos: c.repos, has_token: true, unchecked: "", turned_down: "", cannot_read: "", reaches_more: [], reaches_all: false, problem: "",
@@ -935,6 +936,26 @@ await check("a reload comes back to the identities, and a repo's name there open
   if (await visible("#cost")) throw new Error("Cost is on screen");
   await page.locator('#idsuses [data-repo="alpha"]').click();
   if (!(await until(async () => await visible("#repopage")))) throw new Error("the repo's name did not open its page");
+});
+
+// Broken by: either page reading `identities: null` as none (repo.js's `RP.ids`, identities.js's
+// list), or not drawing `identities_unread`.
+await check("identities skein cannot read are said on both pages, and nothing is called gone or missing", async () => {
+  held.unread = { says: "skein cannot read your GitHub identities (parsing /x/identities.json: EOF)", fix: "make that file readable" };
+  const words = "Skein cannot read your GitHub identities (parsing /x/identities.json: EOF). To mend it, make that file readable.";
+  await page.evaluate(() => go("settings"));
+  await readAgain();
+  if (!(await until(async () => (await page.locator("#idsunread").count()) === 1))) throw new Error("the identities page does not say it");
+  if (await text("#idsunread") !== words) throw new Error(`it says ${await text("#idsunread")}`);
+  if (await page.locator("#idsnone").count()) throw new Error("it says there is no identity");
+  if (!(await page.locator("#idsnew").isDisabled())) throw new Error("it offers to add one");
+  const row = '#idsuses [data-use="alpha"]';
+  if ((await text(`${row} .idtstat`)).trim() !== "Not known") throw new Error(`alpha's row says ${await text(row)}`);
+  if (/gone/i.test(await text("#identities"))) throw new Error("it calls an identity gone");
+  await page.locator(`${row} [data-repo="alpha"]`).click();
+  if (!(await until(async () => (await page.locator("#rpgidsays").count()) === 1))) throw new Error("the repo's page does not say it");
+  if (await text("#rpgidsays") !== words) throw new Error(`the repo's page says ${await text("#rpgidsays")}`);
+  if (!/acts as /.test(await text("#rpsub"))) throw new Error(`its header says ${await text("#rpsub")}`);
 });
 
 await check("the page raised no errors", () => {

@@ -397,9 +397,11 @@ fn record_picked_identity(repo: skein::repos::Repo, picked: &str) -> skein::repo
     if picked.is_empty() || repo.identity.is_some() || repo.no_identity {
         return repo;
     }
+    // One that cannot be looked up is recorded as picked: the page offered it from the list skein
+    // last read, and one that is gone says so once the list reads again.
     let known = skein::gitgate::load_identities()
         .map(|ids| ids.identities.iter().any(|i| i.id == picked))
-        .unwrap_or(false);
+        .unwrap_or(true);
     if !known {
         eprintln!(
             "skein: {} was added with no identity: the one picked, {picked:?}, is not one of yours",

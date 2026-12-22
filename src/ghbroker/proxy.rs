@@ -535,7 +535,21 @@ pub fn swap(
     } else {
         return Swap::Untouched;
     };
+    // A box that is to have no GitHub token is told so in the words its credential helper says, from
+    // the line the refresher leaves both. Reached with a token still there when the owner's choice
+    // is newer than the refresh that withdraws it, or when a token could not be removed.
+    let no_identity = || {
+        let tokens = crate::state::boxes::git_tokens(home, box_name.as_str());
+        std::fs::read_to_string(crate::state::access::no_identity_path(&tokens))
+            .ok()
+            .map(|line| line.trim().to_string())
+            .filter(|line| !line.is_empty())
+            .map(|line| format!("skein: this box has no GitHub token to use here: {line} skein sent nothing to GitHub."))
+    };
     let Some(resolved) = book::resolve(home, box_name, &offered) else {
+        if let Some(why) = no_identity() {
+            return Swap::Refused(401, why);
+        }
         return Swap::Refused(
             401,
             "skein: this placeholder is not one this box holds now (it was withdrawn, or it \
@@ -545,6 +559,9 @@ pub fn swap(
     };
     let repo = super::hosts::repo_of(host, path);
     if !resolved.scope.allows(repo.as_deref()) {
+        if let Some(why) = no_identity() {
+            return Swap::Refused(403, why);
+        }
         let held = match &resolved.scope {
             book::Scope::Repo(r) => r.clone(),
             book::Scope::Owner(o) => format!("{o}'s repositories"),
@@ -760,5 +777,44 @@ mod tests {
             ),
             Swap::Untouched
         );
+    }
+
+    /// **A box with no GitHub identity is told that, in its credential helper's words**, and not to
+    /// ask for a grant the owner could only deny: both with a token not withdrawn yet, for another
+    /// repository, and with one that was.
+    ///
+    /// What fails it: `swap` not reading the refresher's line (`no_identity_path`).
+    #[test]
+    fn a_box_with_no_identity_is_not_told_to_ask_for_a_grant() {
+        let home = crate::testutil::tempdir();
+        let b = crate::util::Name::new("alpha").unwrap();
+        let tokens = crate::state::boxes::git_tokens(&home, "alpha");
+        std::fs::create_dir_all(&tokens).unwrap();
+        let file = tokens.join("o%2Fr");
+        let real = crate::secret::Secret::new("skein-test-real");
+        book::place(&home, &b, &file, &real).unwrap();
+        let auth = format!("token {}", std::fs::read_to_string(&file).unwrap());
+        let ask = || match swap(&home, &b, "api.github.com", "/repos/o/other", &auth) {
+            Swap::Refused(status, why) => (status, why),
+            other => panic!("{other:?}"),
+        };
+        assert!(ask().1.contains("ask the person to grant"), "{:?}", ask());
+
+        let line = "the owner set this box's own repository, o/r, to No identity.";
+        std::fs::write(
+            crate::state::access::no_identity_path(&tokens),
+            format!("{line}\n"),
+        )
+        .unwrap();
+        let (status, why) = ask();
+        assert_eq!(status, 403);
+        assert!(
+            why.contains(line) && !why.contains("ask the person"),
+            "{why}"
+        );
+        std::fs::remove_file(&file).unwrap();
+        let (status, why) = ask();
+        assert_eq!(status, 401);
+        assert!(why.contains(line), "{why}");
     }
 }

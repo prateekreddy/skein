@@ -1341,7 +1341,14 @@ fn start_box_inner(
     // Same reasoning, same moment: a private HOME starts with no committer, and the box finds out
     // when it tries to commit rather than when it was built.
     let (who, email) = box_identity(name);
-    let no_committer = no_committer_note(name, &who, &email);
+    let unread = crate::gitgate::box_identity_unread(name);
+    let no_committer = match unread && (who.is_empty() || email.is_empty()) {
+        true => Some(format!(
+            "note: skein cannot read your GitHub identities, so {name} commits as whoever its last \
+             start set, and as nobody if this is its first. Restart it once they can be read"
+        )),
+        false => no_committer_note(name, &who, &email),
+    };
     let script = identity_script(&who, &email);
     if !script.is_empty() {
         if let Err(e) = boxed.exec(&script, Duration::from_secs(30)) {
