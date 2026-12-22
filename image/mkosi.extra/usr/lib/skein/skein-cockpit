@@ -203,13 +203,19 @@ first_install() {
         attempt=$((attempt + 1))
         watch_memory /var/tmp/skein-first-install.memory &
         watcher=$!
-        rm -f "$log.rc"
+        # Into a file, which tail copies to the console, rather than through a pipe: what a whole
+        # install starts (the door's tmux session) can hold a pipe's end open for good, and the
+        # wait here is for bootstrap.sh itself, not for everything it left running.
         # shellcheck disable=SC2086 # no word at all when $jobs is empty, not an empty one
-        { rc=0; bootstrap ${jobs:+CARGO_BUILD_JOBS=$jobs} || rc=$?; echo "$rc" > "$log.rc"; } 2>&1 \
-            | tee "$log"
+        bootstrap ${jobs:+CARGO_BUILD_JOBS=$jobs} > "$log" 2>&1 &
+        pid=$!
+        tail -n +1 -f --pid="$pid" "$log" &
+        tailer=$!
+        rc=0
+        wait "$pid" || rc=$?
+        wait "$tailer" 2>/dev/null || true
         kill "$watcher" 2>/dev/null || true
         wait "$watcher" 2>/dev/null || true
-        rc=$(cat "$log.rc" 2>/dev/null || echo 1)
         memory_line /var/tmp/skein-first-install.memory
         # No skein.source: nothing was asked for, which is not a failure.
         [ "$rc" = 2 ] && exit 0
