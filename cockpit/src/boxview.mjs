@@ -118,7 +118,7 @@ export function boxEngineState(box, now) {
 // dialog on its own screen is waiting for, by the row's `blocked_kind` (the engine's word): "needs
 // you" alone does not say where it is answered. skein's plugin carries both dialogs out to the
 // Inbox, which answers them as well as the terminal does (SKEIN-1592, SKEIN-1369); a box with no
-// plugin has only its terminal, which the Inbox's "Open its terminal" says of the same row.
+// plugin has only its terminal, which the Inbox's "Open the box" says of the same row.
 export const BOX_BLOCKED = {
   permission: "It is asking permission on its screen: answer it in its Agent tab or the Inbox.",
   question: "It is asking a question on its screen: answer it in its Agent tab or the Inbox.",

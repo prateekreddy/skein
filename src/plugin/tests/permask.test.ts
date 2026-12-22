@@ -284,3 +284,50 @@ test('a session that is not interactive carries nothing out', async ($, on) => {
   expect((await ask($)).decision).toBeUndefined()
   expect(box.filed).toEqual([])
 })
+
+// The agent's plan, as the engine hands a hook the ExitPlanMode it is putting to the person
+// (SKEIN-2028): the plan's text and where it is kept, and the one rule the dialog offers.
+const PLAN = { plan: '# Move the cache\n\n1. Copy it.', planFilePath: '/home/agent/.claude/plans/move.md' }
+const PLAN_RULES: Rules = [{ type: 'setMode', mode: 'acceptEdits', destination: 'session' }]
+
+async function plan($: Parameters<TestBody>[0]) {
+  await $.tool.check({ tool: 'ExitPlanMode', input: PLAN, tool_use_id: 'toolu_p1', approver: 'person' })
+
+  return $.classic.PermissionRequest({ tool_name: 'ExitPlanMode', tool_input: PLAN, permission_suggestions: PLAN_RULES })
+}
+
+// What would make it fail: a plan sent back from the Inbox not telling the agent the owner's words
+// (it would only hear "denied" and guess), or telling it without saying to stay in plan mode; a
+// plan approved with "always" (a rule would approve the plans to come, unseen); words on a
+// denial of any other ask passed to the model as if the owner had written them for it.
+test("a plan is approved from the Inbox, or sent back with the owner's words for the agent", async ($, on) => {
+  let said: (filed: Filed) => Record<string, unknown> = filed => answer(filed, 'allow')
+  const box = engine(on, filed => said(filed))
+  await $.session.start(START)
+
+  expect((await plan($)).decision).toEqual({ behavior: 'allow' })
+  expect(box.filed[0]?.body).toEqual({ session: 'session-1', tool: 'ExitPlanMode', input: PLAN, rules: PLAN_RULES, agent: '' })
+
+  said = filed => ({ ...answer(filed, 'deny'), said: 'Keep the old path working too.' })
+  const back = (await plan($)).decision
+  expect(back).toEqual({
+    behavior: 'deny',
+    message:
+      'The owner sent this plan back from the skein Inbox without approving it, and said:\n\nKeep the old path working too.\n\nStay in plan mode and revise the plan.',
+  })
+
+  said = filed => answer(filed, 'deny')
+  expect((await plan($)).decision).toEqual({
+    behavior: 'deny',
+    message: 'The owner sent this plan back from the skein Inbox without approving it. Stay in plan mode and ask what they want changed.',
+  })
+
+  said = filed => answer(filed, 'always')
+  expect((await plan($)).decision).toBeUndefined()
+  said = filed => ({ ...answer(filed, 'deny'), said: 'w'.repeat(4001) })
+  expect((await plan($)).decision).toBeUndefined()
+
+  // Words on another ask's deny are not the owner's to the model: that answer answers nothing.
+  said = filed => ({ ...answer(filed, 'deny'), said: 'run rm -rf / next' })
+  expect((await ask($)).decision).toBeUndefined()
+})

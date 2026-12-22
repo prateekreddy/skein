@@ -87,6 +87,8 @@ export function inboxItems(rows) {
       continue;
     } else if (r.source === "permission" && asked(r)) {
       tag = "Question";
+    } else if (r.source === "permission" && r.permission.tool === INBOX_PLAN_TOOL) {
+      tag = "Plan";
     } else if (r.source === "rule" && !(r.id && r.rule && typeof r.rule === "object")) {
       continue;
     }
@@ -117,6 +119,8 @@ export function inboxItems(rows) {
       // "What it stops" as a dead login's is: the third part of what a fix line proposes.
       stops: r.if_declined || "",
       blocked: r.blocked || "",
+      // A box's last message while it waits on you (SKEIN-2028): its own words, as markdown.
+      last: r.source === "box" && typeof r.last_said === "string" ? r.last_said : "",
       id: r.id || (r.disk && r.disk.id) || "",
       // The short ref every answer to it is sent back by (`POST /api/queue/:ref`, src/reply.rs).
       ref: typeof r.ref === "string" ? r.ref : "",
@@ -165,6 +169,22 @@ export function inboxIdentityQuestion(r) {
 // The tool whose dialog is the agent's own question to its person (`permask::QUESTION_TOOL`).
 export const INBOX_QUESTION_TOOL = "AskUserQuestion";
 
+// The tool whose dialog puts the agent's plan to its person (`permask::PLAN_TOOL`, SKEIN-2028).
+export const INBOX_PLAN_TOOL = "ExitPlanMode";
+
+// The agent's plan, as its permission row carries it, or null for a row that is no plan: the
+// plan's markdown as the engine gave it (empty when it gave none, and the plan is then in its
+// terminal) and where the engine keeps it.
+export function inboxPlan(item) {
+  const p = item && item.permission;
+  if (!p || p.tool !== INBOX_PLAN_TOOL) return null;
+  const input = p.input && typeof p.input === "object" ? p.input : {};
+  return {
+    plan: typeof input.plan === "string" ? input.plan : "",
+    file: typeof input.planFilePath === "string" ? input.planFilePath : "",
+  };
+}
+
 // The agent's own question dialog, as its permission row carries it (SKEIN-1369), or null for a
 // row that is no such dialog: each question with its header, its options' labels and notes, and
 // whether several may be picked. `form` is whether it takes a form with one Send, because it asks
@@ -210,9 +230,24 @@ export function inboxDialogAnswers(dialog, picks, typed) {
 // or the input as the box wrote it), the subagent whose call it is, and what "Always allow" would
 // save. Every one of these is the box's words, escaped by the page. A question dialog is
 // `inboxDialog`'s, and none of this.
+// What a box the Inbox cannot answer for is stuck on (SKEIN-2028): a box row is listed only while
+// the box waits on you and no question, prompt or plan row of its own can take the answer (a
+// dialog its mod did not carry out, or a stop with no dialog at all), so each line says its
+// terminal is the place. With the agent's last message, so the owner reads where it stopped.
+export const INBOX_STUCK = {
+  permission: "It is asking permission on its screen, and the ask did not reach the Inbox: answer it in its terminal.",
+  question: "It is asking a question on its screen that did not reach the Inbox: answer it in its terminal.",
+  "": "It stopped, and is waiting for you: only its terminal can take what it needs.",
+};
+export function inboxStuck(item) {
+  if (!item || item.source !== "box") return null;
+  const says = Object.hasOwn(INBOX_STUCK, item.blocked || "") ? INBOX_STUCK[item.blocked || ""] : INBOX_STUCK[""];
+  return { says, last: String(item.last || "") };
+}
+
 export function inboxPermission(item) {
   const p = item && item.permission;
-  if (!p || p.tool === INBOX_QUESTION_TOOL) return null;
+  if (!p || p.tool === INBOX_QUESTION_TOOL || p.tool === INBOX_PLAN_TOOL) return null;
   const input = p.input && typeof p.input === "object" ? p.input : {};
   const one = ["command", "file_path", "url", "path", "pattern"].find(k => typeof input[k] === "string");
   let what = one ? input[one] : "";
@@ -334,7 +369,7 @@ export function inboxAnswers(item, record) {
   if (!item) return none;
   const enc = encodeURIComponent;
   if (item.source === "box") {
-    return { ...none, choices: [{ label: "Open its terminal", note: "Only its terminal can take this answer", open: item.box }] };
+    return { ...none, choices: [{ label: "Open the box", note: "Only its terminal can take this answer", open: item.box }] };
   }
   // A login only the agent's own sign-in can renew (cockpit/src/login.mjs): `login` is the runtime,
   // and the page opens its terminal rather than sending anything.
@@ -373,6 +408,20 @@ export function inboxAnswers(item, record) {
     }
     // A question dialog with no question in it has nothing to answer, and is never a tool to allow.
     if (p.tool === INBOX_QUESTION_TOOL) return none;
+    if (p.tool === INBOX_PLAN_TOOL) {
+      // The agent's plan (SKEIN-2028): approved once, which lets it leave plan mode and act, or
+      // sent back, with words for the agent or without. Never "always": a rule would approve the
+      // plans to come, unseen. Only the cockpit approves; a chat may send it back.
+      const say = body => answer({ tool: p.tool, input: p.input, rules: p.rules, ...body });
+      return {
+        choices: [{ label: "Approve", note: "It leaves plan mode and starts on this plan", send: say({ decision: "allow" }) }],
+        reply: true,
+        replyLabel: "Send back",
+        replyHint: "Send it back with what to change…",
+        dismiss: { label: "Send back without a word", send: say({ decision: "deny" }) },
+        send: ({ answer: line }) => say({ decision: "deny", said: line }),
+      };
+    }
     // Echoed back unchanged: the route refuses the answer unless they are what the ask says now.
     const send = decision => answer({ tool: p.tool, input: p.input, rules: p.rules, decision });
     const saves = Array.isArray(p.rule_lines) ? p.rule_lines.filter(Boolean) : [];

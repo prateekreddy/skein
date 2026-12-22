@@ -62,6 +62,20 @@ export const WAIT_SLICE_S = 540
 /** What the deny tells the model, so it knows a person said no and where. */
 export const DENIED = 'The owner denied this from the skein Inbox.'
 
+/** The tool whose dialog puts the agent's plan to its person (SKEIN-2028). */
+export const PLAN_TOOL = 'ExitPlanMode'
+
+/** The longest words sending a plan back that the agent is told, as skein records them. */
+export const SAID_MAX = 4000
+
+/** What the agent is told when the owner sends its plan back from the Inbox, with their words. */
+export function sentBack(said: string): string {
+  const words = said.trim()
+  return words === ''
+    ? 'The owner sent this plan back from the skein Inbox without approving it. Stay in plan mode and ask what they want changed.'
+    : `The owner sent this plan back from the skein Inbox without approving it, and said:\n\n${words}\n\nStay in plan mode and revise the plan.`
+}
+
 type PermissionRequest = ClassicHookInputs['PermissionRequest']
 
 /** The tool whose dialog is the agent's own question: dialog.ts carries it out, not this file. */
@@ -225,7 +239,7 @@ export async function onPermissionRequest<R extends { decision?: PermissionReque
     agent: e.agent_id ?? '',
   }
   // Not filed: the dialog is the only place to answer, as it was.
-  if (!(await carryOut($, where, pending, `asks to use ${headline(pending)}`))) return beneath
+  if (!(await carryOut($, where, pending, pending.tool === PLAN_TOOL ? 'asks you to approve its plan' : `asks to use ${headline(pending)}`))) return beneath
   let answer: unknown = null
   try {
     answer = await awaitAnswer($, where, pending)
@@ -252,11 +266,18 @@ export function decided(answer: unknown, pending: Pending, e: PermissionRequest)
     case 'allow':
       return { behavior: 'allow' }
     case 'always': {
+      // A plan is approved once: a rule would approve the plans to come, unseen.
+      if (pending.tool === PLAN_TOOL) return null
       const rules = e.permission_suggestions ?? []
       return rules.length === 0 ? null : { behavior: 'allow', updatedPermissions: rules }
     }
-    case 'deny':
-      return { behavior: 'deny', message: DENIED }
+    case 'deny': {
+      if (pending.tool !== PLAN_TOOL) return a.said === undefined || a.said === '' ? { behavior: 'deny', message: DENIED } : null
+      const said = a.said ?? ''
+      if (typeof said !== 'string' || said.length > SAID_MAX) return null
+
+      return { behavior: 'deny', message: sentBack(said) }
+    }
     default:
       return null
   }

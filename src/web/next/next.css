@@ -519,3 +519,13 @@
     #railbody { max-height:40vh; }
     #main { min-height:70vh; }
   }
+
+/* Markdown a box wrote, in the Inbox (SKEIN-2028): its real link addresses, and images as words. */
+.idmd { line-height: 1.5; overflow-wrap: anywhere; }
+.idmd > :first-child { margin-top: 0; }
+.idmd > :last-child { margin-bottom: 0; }
+.idmd pre { overflow-x: auto; }
+.idask code, .idmd code { font-family: var(--mono); }
+.mdaddr { color: var(--dim); font-size: 0.9em; overflow-wrap: anywhere; }
+.mdnot { font-style: italic; }
+.mdimg { color: var(--dim); }

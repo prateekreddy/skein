@@ -313,3 +313,84 @@ fn a_ref_answers_only_its_own_box_and_only_while_its_ask_waits() {
         "an answer to a withdrawn ask was written"
     );
 }
+
+/// The agent's plan, as the engine hands the plugin the ExitPlanMode it puts to its person.
+fn plan_input() -> serde_json::Value {
+    serde_json::json!({"plan": "# Move the cache\n\n1. Copy it.\n2. Point the tools at it.",
+        "planFilePath": "/home/agent/.claude/plans/move.md"})
+}
+
+/// The body that answers the plan as it was shown, with `extra` fields over it.
+fn plan_body(extra: serde_json::Value) -> Vec<u8> {
+    let mut b = serde_json::json!({"tool": "ExitPlanMode", "input": plan_input(),
+        "rules": [{"type": "setMode", "mode": "acceptEdits", "destination": "session"}]});
+    for (k, v) in extra.as_object().unwrap() {
+        b[k] = v.clone();
+    }
+    b.to_string().into_bytes()
+}
+
+/// **A plan is approved only from the cockpit; a chat may send it back, with the owner's words,
+/// which are written where the plugin reads them; and the row says what is asked** (SKEIN-2028).
+///
+/// **What would make it fail**, in order: the row not saying it is a plan to approve; chat's floor
+/// letting it approve (approving lets the agent leave plan mode and act, which is more than
+/// answering a question); the words not carried to the answer the plugin reads; a second answer,
+/// the cockpit's approval after the chat sent it back, taken.
+#[test]
+fn a_plan_is_approved_from_the_cockpit_and_sent_back_from_anywhere() {
+    let home = home_with_two_boxes("dialog-plan");
+    let rules = serde_json::json!([{"type": "setMode", "mode": "acceptEdits",
+        "destination": "session"}]);
+    file_in_outbox(
+        &home,
+        "web-main",
+        "toolu_01plan",
+        "permission",
+        serde_json::json!({"session": "s1", "tool": "ExitPlanMode", "input": plan_input(),
+            "rules": rules, "agent": ""}),
+    );
+    beat(&home, "web-main");
+    let (_kid, addr) = serve(&home);
+    let r = ref_of(&addr, "permission", "toolu_01plan");
+    let path = format!("/api/queue/{r}");
+    let answer = home.join("boxes/web-main/permission/toolu_01plan.json");
+    assert_eq!(
+        row_of(&addr, "toolu_01plan")["says"],
+        "web-main asks you to approve its plan: Move the cache.",
+    );
+
+    beat(&home, "web-main");
+    let (code, raw) = post_as(
+        &addr,
+        Some(CHAT_TOKEN),
+        &path,
+        &plan_body(serde_json::json!({"decision": "allow"})),
+    );
+    assert_eq!(code, 403, "chat approved a plan: {raw}");
+    assert!(!answer.exists(), "a refused approval was written");
+
+    let (code, raw) = post_as(
+        &addr,
+        Some(CHAT_TOKEN),
+        &path,
+        &plan_body(serde_json::json!({"decision": "deny", "said": "Keep the old path too."})),
+    );
+    assert_eq!(code, 200, "chat could not send the plan back: {raw}");
+    let written: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&answer).unwrap()).unwrap();
+    assert_eq!(written["decision"], "deny", "{written}");
+    assert_eq!(written["said"], "Keep the old path too.", "{written}");
+
+    let (code, raw) = http_post(
+        &addr,
+        &path,
+        "Content-Type: application/json\r\n",
+        &plan_body(serde_json::json!({"decision": "allow"})),
+    );
+    assert_eq!(
+        code, 409,
+        "an approval after the plan was sent back was taken: {raw}"
+    );
+    assert!(raw.contains("sent back"), "{raw}");
+}

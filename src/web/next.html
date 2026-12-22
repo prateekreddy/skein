@@ -549,6 +549,16 @@
     #railbody { max-height:40vh; }
     #main { min-height:70vh; }
   }
+
+/* Markdown a box wrote, in the Inbox (SKEIN-2028): its real link addresses, and images as words. */
+.idmd { line-height: 1.5; overflow-wrap: anywhere; }
+.idmd > :first-child { margin-top: 0; }
+.idmd > :last-child { margin-bottom: 0; }
+.idmd pre { overflow-x: auto; }
+.idask code, .idmd code { font-family: var(--mono); }
+.mdaddr { color: var(--dim); font-size: 0.9em; overflow-wrap: anywhere; }
+.mdnot { font-style: italic; }
+.mdimg { color: var(--dim); }
   /* ---------- Settings → Cost (screen 8, SKEIN-1623): one period drives the page ---------- */
   .setpage { flex:1 1 auto; min-height:0; display:flex; }
   .setnav { flex:0 0 180px; display:flex; flex-direction:column; gap:2px; padding:12px 8px; border-right:1px solid var(--line); }
@@ -1699,6 +1709,14 @@ const ibEl = document.getElementById("inbox");
 const ibList = document.getElementById("inboxlist");
 const ibDetail = document.getElementById("inboxdetail");
 
+// Markdown a box wrote — a question, a plan, its last message — under the Inbox's own rules
+// (SKEIN-2028, cockpit/src/links.mjs): raw HTML escaped, a link followed only to an absolute http,
+// https or mailto address and drawn with that address beside it, an image never loaded. A marked
+// instance of its own, so the files pane's rules and these never mix.
+const ibMarked = new marked.Marked(inboxMarkedOptions(document.baseURI));
+const ibMd = text => `<div class="idmd">${ibMarked.parse(String(text || ""))}</div>`;
+const ibMdLine = text => ibMarked.parseInline(String(text || ""));
+
 // Reads overlap: an answer sent reads the lists again while the stream's next read is already on
 // its way, and under load the older one can answer last. Each read takes a number as it is sent,
 // and an answer older than one already drawn is dropped, so a stale list never undoes a newer one:
@@ -1865,7 +1883,9 @@ function renderInboxDetail(item) {
     + `<span class="grow"></span>`
     + (item.box ? `<button type="button" class="btn" data-open="${esc(item.box)}">Open box</button>` : "")
     + `<button type="button" class="btn quiet idclose" data-close>Close <kbd>esc</kbd></button></div>`;
-  let body = `<h2 class="idask">${esc(item.text)}</h2>`;
+  // A box's own words read as it wrote them, markdown and all; skein's own lines stay plain.
+  const theirs = item.source === "question" || (item.source === "permission" && inboxDialog(item));
+  let body = theirs ? `<h2 class="idask">${ibMdLine(item.text)}</h2>` : `<h2 class="idask">${esc(item.text)}</h2>`;
   if (changed) {
     const b4 = changed.before;
     body += `<div class="idwhy idchanged"><span class="lab">${esc(changed.text)}</span>`
@@ -1895,6 +1915,19 @@ function renderInboxDetail(item) {
     if (dialog.questions[0].header && !dialog.form) body += `<div class="idwhy idperm"><span class="lab">${esc(dialog.questions[0].header)}</span></div>`;
     body += `<div class="dim">Its terminal is asking too. Whichever answers first is the answer.</div>`;
   }
+  const plan = inboxPlan(item);
+  if (plan) {
+    // The agent's plan (SKEIN-2028), whole: approving it lets the agent leave plan mode and act.
+    body += plan.plan
+      ? `<div class="idwhy idplan"><span class="lab">The plan${plan.file ? ` · <span class="mono">${esc(plan.file)}</span>` : ""}</span>${ibMd(plan.plan)}</div>`
+      : `<div class="idwhy idplan"><span class="lab">The plan</span><span>The engine sent no plan with it: read it in its terminal before you approve it.</span></div>`;
+    body += `<div class="dim">Its terminal is asking too. Whichever answers first is the answer.</div>`;
+  }
+  const stuck = inboxStuck(item);
+  if (stuck) {
+    body += `<div class="idwhy idstuck"><span class="lab">What it is stuck on</span><span>${esc(stuck.says)}</span></div>`;
+    if (stuck.last) body += `<div class="idwhy idstuck"><span class="lab">Its last message</span>${ibMd(stuck.last)}</div>`;
+  }
   const perm = inboxPermission(item);
   if (perm) {
     body += `<div class="idwhy idperm"><span class="lab">${esc(perm.tool)}${perm.agent ? ` · asked by its subagent ${esc(perm.agent)}` : ""}</span>`
@@ -1916,8 +1949,9 @@ function renderInboxDetail(item) {
         + (c.note ? `<span class="on">${esc(c.note)}</span>` : "") + `</button>`).join("")
       + `</div>`;
     if (answers.reply) {
-      body += `<div class="idreply"><textarea id="inboxreply" aria-label="Answer in your own words" placeholder="${answers.choices.length ? "Or answer in your own words…" : "Answer in your own words…"}"${busy}>${esc(IB.typed.get(item.key) || "")}</textarea>`
-        + `<button type="button" class="btn primary" data-reply${busy}>Send</button></div>`;
+      const hint = answers.replyHint || (answers.choices.length ? "Or answer in your own words…" : "Answer in your own words…");
+      body += `<div class="idreply"><textarea id="inboxreply" aria-label="${esc(answers.replyLabel ? `${answers.replyLabel}, in your own words` : "Answer in your own words")}" placeholder="${esc(hint)}"${busy}>${esc(IB.typed.get(item.key) || "")}</textarea>`
+        + `<button type="button" class="btn primary" data-reply${busy}>${esc(answers.replyLabel || "Send")}</button></div>`;
     }
     if (answers.dismiss) body += `<div><button type="button" class="btn quiet" data-dismiss${busy}>${esc(answers.dismiss.label)}</button></div>`;
     body += `</div>`;
@@ -1974,7 +2008,7 @@ function ibFormHtml(item, form, busy) {
   const kept = IB.picks.get(item.key) || { picks: {}, typed: {} };
   const qs = form.questions.map((q, i) => {
     const picked = kept.picks[i] || [];
-    return `<div class="idq"><span class="lab">${esc(q.header ? `${q.header} · ` : "")}${esc(q.question)}${q.multi ? ` <span class="dim">· pick any</span>` : ""}</span>`
+    return `<div class="idq"><span class="lab">${esc(q.header ? `${q.header} · ` : "")}${ibMdLine(q.question)}${q.multi ? ` <span class="dim">· pick any</span>` : ""}</span>`
       + (q.options.length ? `<div class="idopts">` + q.options.map(o => `<button type="button" class="opt" data-pick="${i}" data-label="${esc(o.label)}" aria-pressed="${picked.includes(o.label)}"${busy}>`
         + `<span class="ot">${esc(o.label)}</span>${o.note ? `<span class="on">${esc(o.note)}</span>` : ""}</button>`).join("") + `</div>` : "")
       + `<input type="text" class="idother" data-other="${i}" aria-label="${esc(q.question)}: in your own words" placeholder="${q.options.length ? "Or in your own words…" : "Your answer…"}" value="${esc(kept.typed[i] || "")}"${busy}></div>`;

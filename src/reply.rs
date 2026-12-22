@@ -317,6 +317,12 @@ pub fn says_permission(box_name: &str, headline: &str) -> String {
     closed(format!("{box_name} asks to use {headline}"))
 }
 
+/// A plan's `says` (SKEIN-2028): who asks, and the plan's title. Only the cockpit approves one; a
+/// chat may send it back, which is a deny.
+pub fn says_plan(box_name: &str, headline: &str) -> String {
+    closed(format!("{box_name} asks you to approve {headline}"))
+}
+
 /// A rule ask's `says`: what it would change, with the rule's text, which is the box's words.
 pub fn says_rule(
     box_name: &str,
