@@ -777,11 +777,6 @@ pub(super) fn as_the_session_holds(ns_pid: u32) -> String {
 mod tests {
     use super::*;
 
-    /// **A crossing keeps the box's list, and the cockpit's own names are on neither**
-    /// (SKEIN-1085, SKEIN-972).
-    ///
-    /// What would make it fail: a crossing given a list of its own again, or the cockpit's own
-    /// variables put on the box's list or on [`CROSSING_ALSO`].
     /// **A crossing into a fleet with the GitHub broker started carries no `GH_TOKEN` and no ssh-agent
     /// gateway, and keeps the rest** (SKEIN-2002). Fails if [`crossing_keeps`] ignores the broker, which hands the
     /// sandbox's GitHub secret to the first processes of every crossing.
@@ -794,12 +789,21 @@ mod tests {
         assert!(brokered.contains(&"HTTPS_PROXY") && brokered.contains(&"TERM"));
     }
 
+    /// **A crossing keeps the box's list, and the cockpit's own names are on neither**
+    /// (SKEIN-1085, SKEIN-972).
+    ///
+    /// What would make it fail: a crossing given a list of its own again, or the cockpit's own
+    /// variables put on the box's list or on [`CROSSING_ALSO`].
     #[test]
     fn the_crossing_list_is_the_boxs_list() {
         let _lock = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
-        let mut env = crate::testutil::env_pins();
-        env.set("SKEIN_HOME", home.as_ref() as &std::path::Path);
+        let mut pins = crate::testutil::env_pins();
+        // `keep_only_listed` reads whether the box goes through the broker from the home.
+        pins.set("SKEIN_HOME", &home).set(
+            "SKEIN_FLEET_ROOT",
+            crate::testutil::fleet_root_beside(&home),
+        );
         assert_eq!(inherited_env(), INHERITED_ENV);
         let shell = keep_only_listed("web-main");
         for name in INHERITED_ENV.iter().chain(CROSSING_ALSO) {

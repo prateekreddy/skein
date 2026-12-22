@@ -49,10 +49,13 @@
 #
 # **While it waits it says where it is**: its place in the fleet's queue, why it waits, the jobs
 # running now (box, command, cores, how long so far) and, when skein can guess it from how long
-# those commands usually run, roughly when it starts. A line is said again only when its place, its
-# reason or the jobs running change. A second job in a box whose own job holds the box's lock is
-# filed in the queue before it waits on that lock, so the queue shows it, behind this box's own
-# job, rather than nothing (SKEIN-1608).
+# those commands usually run, roughly when it starts. It is said once, and again only when its place
+# changes, its reason comes to be of a kind not said yet at that place (`reason_kind`: memory,
+# cores, …; not the figures in it), or SAY_AGAIN_SECONDS have passed since that kind was said: the
+# agent reads every line back, and a job short of both memory and cores is told now one, now the
+# other. A second job in a box whose own job holds the box's lock is filed in the queue before it
+# waits on that lock, so the queue shows it, behind this box's own job, rather than nothing
+# (SKEIN-1608).
 #
 # **The owner can stop it from the cockpit**, waiting or running (SKEIN-1422). skein then marks the
 # job `stopped` in the box's view: a waiting job's wrapper reads that and exits; a running one's
@@ -102,6 +105,7 @@
 import fcntl
 import json
 import os
+import re
 import resource
 import secrets
 import shlex
@@ -140,6 +144,8 @@ NOT_FOLLOWED = 75
 LOST_SECONDS = float(os.environ.get("SKEIN_JOB_LOST_SECONDS") or 60)
 # How old the machines' offer may be and still be offered.
 OFFER_FRESH_SECONDS = 60
+# How long a wait line stands before one of the same place and kind of reason is said again.
+SAY_AGAIN_SECONDS = float(os.environ.get("SKEIN_JOB_SAY_AGAIN_SECONDS") or 300)
 # How many of the running jobs a wait line names before it says how many more.
 HOLDERS_SAID = 3
 # The command being run, for the wait line's offer to repeat.
@@ -322,7 +328,8 @@ def wait_for_grant(path, body, first=False):
             "alone" % e.strerror)
         return False
     filed = time.monotonic()
-    last = None
+    # The place last said, or "sending"; and when each kind of reason was last said there.
+    last, kinds = None, {}
     said_on = False
     while True:
         view = read_view()
@@ -373,14 +380,27 @@ def wait_for_grant(path, body, first=False):
             return False
         if job is not None:
             holders = [h for h in view.get("holders") or [] if isinstance(h, dict)]
-            # Not the minutes: a line every minute a job runs on is noise.
-            now = (job.get("position"), job.get("reason"),
-                   tuple((h.get("box"), h.get("command")) for h in holders),
-                   tuple((m.get("name"), m.get("free")) for m in read_offers()))
-            if now != last:
+            place, kind = (job.get("position"),), reason_kind(job.get("reason"))
+            if place != last:
+                last, kinds = place, {}
+            if kind not in kinds or time.monotonic() - kinds[kind] >= SAY_AGAIN_SECONDS:
                 say(wait_line(job, holders))
-                last = now
+                kinds[kind] = time.monotonic()
         time.sleep(POLL_SECONDS)
+
+
+def reason_kind(reason):
+    """What a waiting job's reason (`Job::reason` in src/jobs.rs) is about, without its figures:
+    `memory`, `cores`, `held back` behind a job short of memory, or, for any other reason, its
+    words with the numbers out."""
+    reason = str(reason or "")
+    if reason.startswith("memory: "):
+        return "memory"
+    if reason.startswith(("waiting for ", "machine busy: ")):
+        return "cores"
+    if reason.startswith("held back for "):
+        return "held back"
+    return re.sub(r"[0-9]+(\.[0-9]+)?", "N", reason)
 
 
 def roughly(secs):
