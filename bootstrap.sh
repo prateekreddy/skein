@@ -153,6 +153,11 @@ export CARGO_NET_RETRY=3
 export RUSTUP_DOWNLOAD_TIMEOUT="$stall"
 unset RUSTUP_USE_CURL
 
+# rustup unpacks a component in memory up to a cap it sets from the machine's RAM, and on a VM of
+# 768 MiB the kernel killed it for that (rustup-init at 516 MB resident, install run 51052144784).
+# 100 MiB costs a slower unpack, not a failed one.
+export RUSTUP_UNPACK_RAM=$((100 * 1024 * 1024))
+
 # ---- the fleet root, the one line here that needs sudo -------------------------------------------
 
 # `/boxes` sits at the filesystem root, where the sandbox user cannot mkdir. Without this the whole
@@ -650,6 +655,15 @@ mkdir -p "$src" "$toolchain"
 # A shim is not a toolchain, and the gate has to ask for the toolchain. Running cargo is the ask:
 # a shim with nothing behind it fails it, and every real cargo passes it.
 if ! cargo --version >/dev/null 2>&1; then
+  # A toolchain a killed install left part unpacked is one rustup then calls installed: "unchanged
+  # - (error reading rustc version)", and cargo still does not run (install run 51052144784, where
+  # the kernel killed rustup-init for memory). Its toolchains and the hashes rustup keeps of them
+  # go, so this install unpacks it whole; rustup itself, the downloads it cached and the settings
+  # stay.
+  if [ -d "$RUSTUP_HOME/toolchains" ]; then
+    say "the Rust toolchain in $toolchain did not finish installing; installing it again"
+    rm -rf "$RUSTUP_HOME/toolchains" "$RUSTUP_HOME/update-hashes"
+  fi
   say "installing a Rust toolchain in $toolchain (this is not the sandbox's own, on purpose)"
   # Downloaded whole before any of it runs, rather than piped: a pipe's status is the shell's, so
   # a download that timed out handed `sh` half a script (or none) and the next thing the log said

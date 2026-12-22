@@ -217,7 +217,7 @@ jobs:
         if: matrix.fault != 'silent-git'
         run: |
           case "${{ matrix.fault }}" in
-            memory) why='killed for want of memory even one crate at a time'; fix='skein-fleet resize --memory 4096' ;;
+            memory) why='killed for want of memory again, building one crate at a time'; fix='skein-fleet resize --memory 4096' ;;
             disk) why='a volume ran out of room'; fix='skein-fleet resize --disk 64' ;;
           esac
           if ~/.local/bin/skein-fleet wait --timeout 1800 --quiet 300 2> "$RUNNER_TEMP/wait.txt"; then
@@ -231,7 +231,7 @@ jobs:
           cat "$RUNNER_TEMP/status.txt"
           grep -q "to go on: $fix" "$RUNNER_TEMP/status.txt"
           if [ "${{ matrix.fault }}" = memory ]; then
-            ~/.local/bin/skein-fleet log -n 100000 | grep -q 'tries again in 0 s: the build was killed for want of memory'
+            ~/.local/bin/skein-fleet log -n 100000 | grep -q 'tries again in 0 s: it was killed for want of memory'
           fi
           ~/.local/bin/$fix
           ~/.local/bin/skein-fleet wait --timeout 1200 --quiet 300

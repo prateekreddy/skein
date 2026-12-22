@@ -231,10 +231,10 @@ first_install() {
             memory)
                 if [ -z "$jobs" ]; then
                     jobs=1
-                    echo "skein-cockpit: the first install tries again in 0 s: the build was killed for want of memory (the VM has $mem MiB), so it builds one crate at a time"
+                    echo "skein-cockpit: the first install tries again in 0 s: it was killed for want of memory (the VM has $mem MiB), so it builds one crate at a time"
                     continue
                 fi
-                stopped "the build was killed for want of memory even one crate at a time; the VM has $mem MiB" \
+                stopped "it was killed for want of memory again, building one crate at a time; the VM has $mem MiB" \
                     "skein-fleet resize --memory $((mem < 3072 ? 4096 : mem * 2))"
                 ;;
             network)

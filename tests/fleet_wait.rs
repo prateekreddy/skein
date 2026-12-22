@@ -148,8 +148,8 @@ fn a_first_install_that_stopped_ends_the_wait_with_its_reason_and_what_to_run() 
     let home = host(&root);
     fs::write(
         console(&home),
-        "[  20.1] skein-cockpit[700]: skein-cockpit: the first install tries again in 0 s: the build was killed for want of memory (the VM has 984 MiB), so it builds one crate at a time\n\
-         [ 400.2] skein-cockpit[700]: skein-cockpit: the first install stopped: the build was killed for want of memory even one crate at a time; the VM has 984 MiB\n\
+        "[  20.1] skein-cockpit[700]: skein-cockpit: the first install tries again in 0 s: it was killed for want of memory (the VM has 984 MiB), so it builds one crate at a time\n\
+         [ 400.2] skein-cockpit[700]: skein-cockpit: the first install stopped: it was killed for want of memory again, building one crate at a time; the VM has 984 MiB\n\
          [ 400.2] skein-cockpit[700]: skein-cockpit: to go on: skein-fleet resize --memory 4096\n",
     )
     .unwrap();
@@ -162,7 +162,7 @@ fn a_first_install_that_stopped_ends_the_wait_with_its_reason_and_what_to_run() 
         "{said}"
     );
     assert!(
-        said.contains("killed for want of memory even one crate at a time"),
+        said.contains("killed for want of memory again, building one crate at a time"),
         "{said}"
     );
     assert!(

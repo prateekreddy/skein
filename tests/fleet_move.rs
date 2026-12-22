@@ -2748,6 +2748,10 @@ fn the_updates_clone_of_a_remote_that_wants_a_login_names_the_address_it_was_giv
 /// bound and let go, which another test's server could take before git connected: git then heard
 /// an answer, not a refusal, and "Failed to connect" was never written.
 ///
+/// A refused connection is a failure of the network, which bootstrap.sh's source_git tries 3
+/// times, pausing as long as the stall bound and then twice that (SKEIN-2034), so the bound is 3 s
+/// here: the run ends in seconds rather than the three minutes the real bound would give it.
+///
 /// **What would make it fail:** printing the sentence for every failure of remote_git (or matching
 /// on anything git says after "fatal:"); the second assertion then fails.
 #[test]
@@ -2764,7 +2768,8 @@ fn the_updates_fetch_that_fails_for_another_reason_keeps_gits_own_error() {
         nothing.port
     );
     fleet.with_real_git(&origin);
-    let env = stated_size();
+    let mut env = stated_size();
+    env.push(("SKEIN_NET_STALL_SECS", "3".to_string()));
 
     let limit = Duration::from_secs(30);
     let ran = fleet.update("bbbb222", limit, &env);
