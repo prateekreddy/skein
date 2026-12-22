@@ -155,7 +155,7 @@ the pass ends.
 | `tokens` (`gitgate::refresh_tokens`, carrying out `state::access::reconcile`), every twenty minutes | each running box's GitHub write token ahead of its expiry, and each stored token's reach and expiry |
 | `pairs` (`gitgate::answer_by_pairs`), every thirty seconds | a write request a standing pair grant covers, granted |
 | `browsers` (`fleet::browsers::serve`), every thirty seconds | a box's browser request fetched or refused |
-| `disk-asks` (`diskask::settle_covered`), each minute | no disk ask left waiting once the allowance covers it |
+| `disk-asks` (`diskask::settle_covered`, carrying out `state::disk::reconcile`), each minute | no disk ask left waiting once the allowance covers it |
 | `revocations`, `moves`, `uploads`, every five minutes | a revocation retried, a finished move's sealed file and an abandoned upload removed |
 | `heavy-jobs` (`jobs::watch_jobs`), its own clock | the fleet's heavy-work queue |
 | `paired-machines` (`machine::look::look_once`) | each paired machine told this one's status, and its own heard |

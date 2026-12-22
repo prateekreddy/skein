@@ -116,12 +116,23 @@ pub use crate::state::disk::gb;
 /// for the whole disk): the disk noun's one derive (`crate::state::disk`). [`Ask::state`] is the
 /// owner's answer and stays `approved` for ever; this is what the box and the Inbox are shown.
 pub fn shown(ask: &Ask, allowance_mb: Option<u64>) -> crate::state::disk::Shown {
-    use crate::state::disk::{derive, Declared, Observed, Record, Wanted};
-    derive(&Record {
+    crate::state::disk::derive(&record(ask, allowance_mb))
+}
+
+/// `ask` as the disk noun holds it, against the allowance in force.
+fn record(ask: &Ask, allowance_mb: Option<u64>) -> crate::state::disk::Record {
+    use crate::state::disk::{Declared, Observed, Record, Wanted};
+    Record {
         declared: Declared::from_word(&ask.state),
         wanted: Wanted { mb: ask.mb },
         observed: Observed { allowance_mb },
-    })
+    }
+}
+
+/// What the disk noun's reconcile says about `ask` now (`state::disk::reconcile`).
+fn step(name: &Name, ask: &Ask, allowance_mb: Option<u64>) -> crate::state::disk::Step {
+    let ended = crate::outbox::ended(name.as_str(), &ask.id).is_some();
+    crate::state::disk::reconcile(&record(ask, allowance_mb), ended)
 }
 
 /// The decision inbox's line for an ask: `asks for 20 GB disk (now 10 GB, using 12.6 GB)`.
@@ -607,13 +618,11 @@ pub fn settle_covered(sandbox: &str) -> Result<Vec<String>, String> {
     let mut closed = Vec::new();
     let mut failed = Vec::new();
     for ask in list(sandbox)? {
-        if ask.state != "waiting" {
-            continue;
-        }
         let Ok(name) = Name::checked(&ask.box_name) else {
             continue;
         };
-        if shown(&ask, crate::fleet::box_disk_limit(&name)).status != "covered" {
+        if step(&name, &ask, crate::fleet::box_disk_limit(&name)) != crate::state::disk::Step::Close
+        {
             continue;
         }
         match crate::outbox::with_requests_lock(&name, || cover_locked(&name, &ask.id)) {
@@ -634,11 +643,8 @@ fn cover_locked(name: &Name, id: &str) -> Result<Option<String>, String> {
     let Some(current) = copied_ask(name, id) else {
         return Ok(None);
     };
-    if current.state != "waiting" || crate::outbox::ended(name.as_str(), id).is_some() {
-        return Ok(None);
-    }
     let now = crate::fleet::box_disk_limit(name);
-    if shown(&current, now).status != "covered" {
+    if step(name, &current, now) != crate::state::disk::Step::Close {
         return Ok(None);
     }
     let record = Decision {
