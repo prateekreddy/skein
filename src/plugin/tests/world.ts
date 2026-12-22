@@ -48,6 +48,8 @@ export type World = {
   files: Map<string, string>
   /** Modification times by absolute path, for a stat. */
   stats: Map<string, number>
+  /** Files that are there and whose read is refused. */
+  unreadable: Set<string>
   /** What `skein-mcp requests` prints. */
   requests: string
   agents: AgentInfo[]
@@ -71,6 +73,7 @@ export function world(on: On, env: Record<string, string> = {}): World {
   const w: World = {
     files: new Map(),
     stats: new Map(),
+    unreadable: new Set(),
     requests: JSON.stringify({ result: { box: 'web-main', requests: [] }, said: '' }),
     agents: [],
     status: [],
@@ -103,6 +106,7 @@ export function world(on: On, env: Record<string, string> = {}): World {
   })
   on('session.id', () => ({ value: SESSION }))
   on('fs.read', (_, e) => {
+    if (w.unreadable.has(e.path)) return { deny: `read ${e.path} failed: EACCES` }
     const got = find(e.path)
     if (got === undefined) throw new Error(`ENOENT: ${e.path}`)
 
@@ -123,7 +127,8 @@ export function world(on: On, env: Record<string, string> = {}): World {
   })
   on('fs.stat', (_, e) => {
     const at = w.stats.get(e.path)
-    if (at === undefined) throw new Error(`ENOENT: ${e.path}`)
+    // Denied in the engine's own words, which a hook reads: a thrown error never reaches it.
+    if (at === undefined) return { deny: `stat ${e.path} failed: ENOENT` }
 
     return { value: { kind: 'file', size: 84, mtimeMs: at, isLink: false } }
   })
