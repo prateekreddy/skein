@@ -2695,9 +2695,10 @@ fn a_crossing_into_a_box_carries_its_sessions_tool_variables() {
         "PLAYWRIGHT_BROWSERS_PATH",
         "PLAYWRIGHT_SKIP_BROWSER_GC",
     ] {
-        assert_ne!(
-            field_of(&session, &format!("var {tool}")),
-            "none",
+        // Empty when the name is not on the list at all, so nothing asked for it.
+        let held = field_of(&session, &format!("var {tool}"));
+        assert!(
+            !["", "none"].contains(&held.as_str()),
             "the box's session does not hold {tool}: {session:?}"
         );
     }

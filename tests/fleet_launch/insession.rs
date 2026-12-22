@@ -178,7 +178,7 @@ fn a_session_that_cannot_start_says_why_and_leaves_no_server() {
     let mute = root.dir.join("mute-tmux");
     crate::common::write_executable(
         &mute,
-        &format!("#!/bin/sh\n[ \"$3\" = display ] && exit 1\nexec {real} \"$@\"\n"),
+        format!("#!/bin/sh\n[ \"$3\" = display ] && exit 1\nexec {real} \"$@\"\n"),
     );
     let out = root.start_with(mute.to_str().unwrap(), "exec sleep 300", &|_| {});
     refused(&root, out, "did not give its pid");
