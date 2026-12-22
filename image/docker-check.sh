@@ -54,8 +54,11 @@ as_agent() {
 #   new one (the kernel's check is named mount_too_revealing). nspawn masks parts of its /proc
 #   and mounts /sys read-only, so the runner's own two are bound, writable, where nothing uses
 #   them. The guest's root is the runner's root here anyway: nspawn is run without a user
-#   namespace. A VM needs none of it.
-sudo systemd-nspawn --quiet --boot --directory="$work/root" --machine="$machine" \
+#   namespace;
+#   a writable /proc/sys, where a container's network is set up (its veth's sysctls), which
+#   nspawn otherwise mounts read-only: SYSTEMD_NSPAWN_API_VFS_WRITABLE.
+# A VM needs none of it.
+sudo SYSTEMD_NSPAWN_API_VFS_WRITABLE=yes systemd-nspawn --quiet --boot --directory="$work/root" --machine="$machine" \
   --resolv-conf=replace-host --bind=/dev/net/tun --property='DeviceAllow=/dev/net/tun rwm' \
   --system-call-filter='add_key keyctl request_key' \
   --bind=/proc:/run/skein-visible-proc --bind=/sys:/run/skein-visible-sys \
