@@ -213,6 +213,13 @@ jobs:
           grep -q '^passed ' "$RUNNER_TEMP/gitfault.log"
           grep -q 'Operation too slow' "$RUNNER_TEMP/console.txt"
           grep -q 'skein-cockpit: the first install tries again in 30 s' "$RUNNER_TEMP/console.txt"
+          # The cockpit answers before bootstrap.sh has finished, and the try's memory line comes
+          # after it: what a whole first install on the default VM (2 CPUs, 4 GiB) used at most.
+          for _ in $(seq 60); do
+            test "$(~/.local/bin/skein-fleet log -n 100000 | grep -c 'the first install used at most')" -ge 2 && break
+            sleep 5
+          done
+          ~/.local/bin/skein-fleet log -n 100000 | grep 'the first install used at most' | tail -n 1 | grep .
       - name: the first install stops, says why, and goes on after the fix it names
         if: matrix.fault != 'silent-git'
         run: |
