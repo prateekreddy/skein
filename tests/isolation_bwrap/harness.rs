@@ -576,7 +576,13 @@ impl Fleet {
 
     /// The script [`Fleet::in_box_mounting`] and [`Fleet::spawn_in_box`] run: the launcher's own
     /// blocks, then `exec bwrap` over the probe.
-    fn runner(&self, born: Born, mounts: &[PathBuf], probe: &str, args: &[String]) -> String {
+    pub(super) fn runner(
+        &self,
+        born: Born,
+        mounts: &[PathBuf],
+        probe: &str,
+        args: &[String],
+    ) -> String {
         let block = applied_walls();
         let store_record = store_record_block();
         let scope = scope_block();

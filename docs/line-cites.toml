@@ -1344,43 +1344,43 @@ cited_by = ["docs/recovery-survey.md"]
 line = "(None, None, adopt_anchor(&sandbox, name)?)"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/walls.rs:317"]
+["src/fleet/walls.rs:318"]
 line = "walls.push(wall(Mount::Tmpfs(fleet.to_string()), vec![]));"
 cited_by = ["docs/threat-model.md"]
 
-["src/fleet/walls.rs:365"]
+["src/fleet/walls.rs:366"]
 line = "let private = format!(\"{skein}/private\");"
 cited_by = ["docs/threat-model.md"]
 
-["src/fleet/walls.rs:486"]
+["src/fleet/walls.rs:487"]
 line = "if state_parent != fleet {"
 cited_by = ["docs/designs/one-outbox.md", "docs/threat-model.md"]
 
-["src/fleet/walls.rs:487"]
+["src/fleet/walls.rs:488"]
 line = "let there = Check::Dir(state_parent.clone());"
 cited_by = ["docs/threat-model.md"]
 
-["src/fleet/walls.rs:525"]
+["src/fleet/walls.rs:526"]
 line = "// An empty manifest ⇒ none of this, deliberately: it is a box skein could not match to a"
 cited_by = ["docs/decisions/a-box-is-covered-not-enumerated.md"]
 
-["src/fleet/walls.rs:540"]
+["src/fleet/walls.rs:541"]
 line = "if owned.iter().any(|o| o == m || inside(o, m)) {"
 cited_by = ["docs/decisions/a-box-is-covered-not-enumerated.md", "docs/decisions/shared-home-outside-claude.md", "docs/threat-model.md"]
 
-["src/fleet/walls.rs:551"]
+["src/fleet/walls.rs:552"]
 line = "if !of.store.is_empty() {"
 cited_by = ["docs/decisions/a-box-is-covered-not-enumerated.md", "docs/decisions/shared-home-outside-claude.md"]
 
-["src/fleet/walls.rs:565"]
+["src/fleet/walls.rs:566"]
 line = "if let Some(shared) = managed_shared_home(of.store) {"
 cited_by = ["docs/decisions/shared-home-outside-claude.md"]
 
-["src/fleet/walls.rs:670"]
+["src/fleet/walls.rs:671"]
 line = "Mount::Tmpfs(runtime_dir.to_string()),"
 cited_by = ["docs/threat-model.md"]
 
-["src/fleet/walls.rs:675"]
+["src/fleet/walls.rs:676"]
 line = "Mount::Tmpfs(\"/run/secrets\".to_string()),"
 cited_by = ["docs/threat-model.md"]
 
@@ -2215,15 +2215,15 @@ cited_by = ["docs/recovery-survey.md"]
 line = "try { d = await boxAsk(`/api/boxes/${encodeURIComponent(name)}/files?scope=box&path=${encodeURIComponent(dir)}`); }"
 cited_by = ["docs/recovery-survey.md"]
 
-["tests/common/mod.rs:1130"]
+["tests/common/mod.rs:1132"]
 line = "pub fn env_pins() -> EnvPins {"
 cited_by = ["docs/env-lock.toml"]
 
-["tests/common/mod.rs:1170"]
+["tests/common/mod.rs:1172"]
 line = "/// Set `name` to `value`, or remove it when there is no value."
 cited_by = ["docs/env-lock.toml"]
 
-["tests/common/mod.rs:1184"]
+["tests/common/mod.rs:1186"]
 line = "fn put(name: &std::ffi::OsStr, value: Option<&std::ffi::OsStr>) {"
 cited_by = ["docs/env-lock.toml"]
 

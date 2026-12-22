@@ -38,6 +38,7 @@ fn script(name: &str) -> PathBuf {
 
 mod agentclean;
 mod boxself;
+mod cgroupwall;
 mod cover;
 mod dropbox;
 mod harness;

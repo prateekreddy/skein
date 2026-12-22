@@ -232,6 +232,7 @@ pub fn cover(of: &CoverOf) -> Vec<Wall> {
     if !of.privileged {
         walls.extend(run_covers(of.runtime_dir));
         walls.extend(rootless_docker(of));
+        walls.extend(cgroup_cover());
     }
     if of.visiting {
         walls.extend(visiting_docker());
@@ -676,6 +677,45 @@ fn run_covers(runtime_dir: &str) -> Vec<Wall> {
         vec![Check::Dir("/run/secrets".to_string())],
     ));
     walls
+}
+
+/// Where the kernel's cgroup tree is mounted, which every box sees through `--dev-bind / /`.
+pub const CGROUP_MOUNT: &str = "/sys/fs/cgroup";
+
+/// The cgroup tree, read-only for every box but the workshop one (SKEIN-2026).
+///
+/// **Why.** Every box runs as agent, and a cgroup file agent owns is one any box could write:
+/// raise a ceiling, end another box's processes through its `cgroup.kill` (which the kernel does
+/// for the writer, outside the Landlock signal scope, src/scope.rs), or move a process out of its
+/// own cgroup. Rootless Docker made the containers' cgroups agent's (systemd delegates agent's user
+/// manager's subtree to it), and SKEIN-2020 puts the boxes' own there too. The boxes' cgroups under
+/// `/skein` are root's today, so on a fleet without rootless Docker this changes nothing a box could
+/// do; it is there so that nothing ever has to be root's for a box to leave it alone.
+///
+/// **Nothing in a box writes a cgroup.** The launcher places the box before `exec bwrap`, and
+/// skein-server does the rest from outside; a box only reads them (its MCP server reads
+/// `/proc/self/cgroup` and `cgroup.procs`), and a read-only bind leaves every read as it was.
+///
+/// **What it does not depend on, and what it does.** A box that makes a user namespace of its own
+/// inherits this mount read-only and locked, so it cannot remount it writable. A cgroup2 it mounts
+/// fresh in a cgroup namespace of its own is rooted at the box's own cgroup, and the kernel
+/// (`nsdelegate`, which systemd mounts the tree with) refuses writes at that root except to
+/// `cgroup.procs`, `cgroup.threads` and `cgroup.subtree_control`, so it can neither lift its own
+/// ceiling nor reach another box's. The same files reached through `/proc/<pid>/root` of an agent
+/// process outside the box are refused by Landlock, which allows that ptrace-class access only
+/// into the box's own domain, so they hold only where the box's signals are scoped (an unscoped box
+/// is reported as a fault, src/scope.rs). tests/isolation_bwrap/cgroupwall.rs proves each.
+///
+/// A bind rather than `--remount-ro`, because bwrap makes a bind read-only recursively and a
+/// cgroup v1 tree is many mounts. The path is a constant, so it always renders.
+fn cgroup_cover() -> Vec<Wall> {
+    vec![wall(
+        Mount::RoBind {
+            from: CGROUP_MOUNT.to_string(),
+            to: CGROUP_MOUNT.to_string(),
+        },
+        vec![Check::Dir(CGROUP_MOUNT.to_string())],
+    )]
 }
 
 /// A rootless daemon's socket, bound back through the `/run` cover (SKEIN-2016).
@@ -1297,7 +1337,20 @@ mod tests {
         }
         assert!(has(&workshop, &peer(&socks)) && has(&workshop, &peer(&sessions)));
 
+        // The cgroup tree, read-only for every box but the workshop one, visiting boxes included
+        // (SKEIN-2026).
+        let cgroups = Mount::RoBind {
+            from: CGROUP_MOUNT.into(),
+            to: CGROUP_MOUNT.into(),
+        };
+        assert!(has(&ordinary, &cgroups), "{ordinary:?}");
+        assert!(
+            !has(&workshop, &cgroups),
+            "the workshop box got {cgroups:?}"
+        );
+
         let visiting = cover(&of(false, true));
+        assert!(has(&visiting, &cgroups), "{visiting:?}");
         assert!(has(&visiting, &docker), "{visiting:?}");
         assert!(!has(&visiting, &peer(&rootless)), "{visiting:?}");
         assert!(!has(&visiting, &peer(&socks)) && !has(&visiting, &peer(&sessions)));

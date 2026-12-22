@@ -95,6 +95,19 @@ grep -q ' systemd$' "$work/info" || fail "the daemon is not on the systemd cgrou
 if sudo systemd-run --machine="$machine" --pipe --wait --quiet /bin/sh -c 'pgrep -u 0 -x dockerd'; then
   fail "a dockerd runs as root"
 fi
+# agent's user manager answers `systemctl --user set-property` on anything under it, so a box that
+# reached it would undo the read-only cgroup cover (SKEIN-2026). Its sockets and its bus's are in
+# /run/user/1000, which every box but the workshop one has a tmpfs over (`fleet::walls`); what a
+# tmpfs cannot cover is an abstract socket, which every box in the network namespace can connect to.
+# So: none of theirs is abstract.
+sudo systemd-run --machine="$machine" --pipe --wait --quiet /bin/sh -c 'ss -xlpH' >"$work/sockets" 2>&1 \
+  || { cat "$work/sockets" >&2; fail "the guest's sockets could not be listed"; }
+if grep -E '(^|[[:space:]])@' "$work/sockets" | grep -E '"(systemd|dbus-daemon|dbus-broker)"'; then
+  fail "agent's user manager or its bus listens on an abstract socket, which no cover reaches"
+fi
+grep -q '/run/user/1000/systemd/private' "$work/sockets" \
+  || { cat "$work/sockets" >&2; fail "the user manager's socket is not where the /run/user cover is"; }
+echo "docker-check:    agent's user manager is reachable only under /run/user/1000, which boxes have covered"
 as_agent 'docker pull -q alpine' >/dev/null || fail "alpine could not be pulled"
 
 echo "docker-check: 2. a privileged container with / mounted is still only agent"
