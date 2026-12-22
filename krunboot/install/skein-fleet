@@ -6,6 +6,8 @@
 #   skein-fleet install [--release-url URL]   fetch a release, set the host up, create the fleet
 #   skein-fleet create                        write the service that runs the fleet, and start it
 #   skein-fleet start | stop | status
+#   skein-fleet wait [--timeout S] [--quiet S]   wait for the cockpit, saying what the VM is doing
+#   skein-fleet log [-n LINES]                the VM's console and its network helper's lines
 #   skein-fleet resize [--cpus N] [--memory MIB] [--disk GIB]   a disk only grows, never shrinks
 #   skein-fleet update [--release-url URL]    fetch a newer release and restart on it
 #   skein-fleet rollback                      go back to the release before the last update
@@ -344,6 +346,117 @@ cmd_status() {
     run "$current/skein-krun" status --sockets "$state/sockets"
 }
 
+# The VM's console, and the lines skein-krun and the network helper write, since $1 (seconds since
+# the epoch): the console is the VMM's stdout, which the journal files under the scope the VMM runs
+# in rather than under skein-fleet.service, so it is found by the name it is written under, not by
+# the unit (journalctl -u skein-fleet shows none of it). On macOS, the launch agent's log.
+fleet_lines() {
+    if [ "$os" = Linux ]; then
+        journalctl --user --no-pager -o cat --since "@$1" \
+            -t skein-fleet -t passt -t passt.avx2 -t skein-passt 2>/dev/null || true
+    else
+        cat "$HOME/Library/Logs/skein-fleet.log" 2>/dev/null || true
+    fi
+}
+
+cmd_log() {
+    n=200
+    while [ $# -gt 0 ]; do
+        case $1 in
+            -n) n=$2; shift 2 ;;
+            *) die "unknown argument $1" ;;
+        esac
+    done
+    fleet_lines 0 | tail -n "$n"
+}
+
+# What the VMM says of its guest: `booting` until the guest's skein-ready has said it is up,
+# `ready` after; empty when nothing answers on the control socket.
+vm_state() {
+    "$current/skein-krun" status --sockets "$state/sockets" 2>/dev/null \
+        | sed -n 's/.*state=\([a-z]*\).*/\1/p'
+}
+
+# Whether the VM's service is running (Linux), or its VMM answers (macOS).
+vm_running() {
+    if [ "$os" = Linux ]; then
+        systemctl --user is-active --quiet skein-fleet.service
+    else
+        [ -n "$(vm_state)" ]
+    fi
+}
+
+# Watch the VM until CHECK (a command) succeeds: run it every 5 s, and say every 30 s what the VM is
+# doing while WHAT has not happened: its state, and the last line of its console, which during a
+# boot is the unit systemd is starting and during a first boot is the build. Give up, saying why
+# and what to do, when the VM has stopped running for 30 s, when it has written nothing for QUIET
+# seconds, or after LIMIT seconds.
+#
+#   watch_vm CHECK WHAT LIMIT QUIET
+watch_vm() {
+    check=$1 what=$2 limit=$3 quiet=$4
+    start=$(date +%s)
+    heard=$start lines=-1 said=0 down=''
+    while :; do
+        if "$check"; then
+            return 0
+        fi
+        now=$(date +%s)
+        log=$(fleet_lines "$start")
+        n=$(printf '%s\n' "$log" | wc -l)
+        if [ "$n" != "$lines" ]; then lines=$n heard=$now; fi
+        last=$(printf '%s\n' "$log" | sed '/^[[:space:]]*$/d' | tail -n 1 | cut -c1-160)
+        if vm_running; then down=''; else down=${down:-$now}; fi
+        if [ -n "$down" ] && [ $((now - down)) -ge 30 ]; then
+            printf '%s\n' "$log" | tail -n 40 >&2
+            die "the VM is not running, so $what will not happen. Its last lines are above,
+and \`skein-fleet log\` shows its whole console. \`skein-fleet start\` boots it again."
+        fi
+        if [ $((now - heard)) -ge "$quiet" ]; then
+            printf '%s\n' "$log" | tail -n 40 >&2
+            die "the VM has written nothing for $quiet s, and $what has not happened (the VM is $(vm_state || true)).
+The last thing it said, above, is where it stopped; \`skein-fleet log\` shows its whole console.
+\`skein-fleet stop; skein-fleet start\` boots it again."
+        fi
+        if [ $((now - start)) -ge "$limit" ]; then
+            printf '%s\n' "$log" | tail -n 40 >&2
+            die "$what has not happened in $limit s, though the VM is still writing (it is $(vm_state || true)).
+Its last lines are above, and \`skein-fleet log\` shows its whole console."
+        fi
+        if [ $((now - said)) -ge 30 ]; then
+            said=$now
+            st=$(vm_state || true)
+            say "waiting for $what, $((now - start)) s: the VM is ${st:-not answering on its control socket}; it last said: ${last:-nothing yet}"
+        fi
+        sleep 5
+    done
+}
+
+# Whether the cockpit answers on 127.0.0.1:7878. An HTTP status, any status, is the answer. passt
+# accepts a connection on the host's side whether or not anything in the guest listens, and then
+# closes it, so a connection alone says nothing; curl reports that as code 000.
+cockpit_answers() {
+    code=$(curl -s -o /dev/null -m 10 -w '%{http_code}' http://127.0.0.1:7878/ || true)
+    [ "${code:-000}" != 000 ]
+}
+
+# Wait for the cockpit, for at most --timeout seconds (3600), giving up when the VM has written
+# nothing for --quiet seconds (600: a first boot's build writes a line a minute at the least).
+cmd_wait() {
+    limit=3600 quiet=600
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --timeout) limit=$2; shift 2 ;;
+            --quiet) quiet=$2; shift 2 ;;
+            *) die "unknown argument $1" ;;
+        esac
+    done
+    [ -e "$current" ] || die "skein-fleet is not installed; run skein-fleet install"
+    began=$(date +%s)
+    watch_vm cockpit_answers "the cockpit to answer on http://127.0.0.1:7878" "$limit" "$quiet"
+    say "the cockpit answered HTTP $code after $(($(date +%s) - began)) s"
+}
+
 # What the service runs: the VM, in the foreground, with the settings.
 cmd_run() {
     load_settings
@@ -406,7 +519,7 @@ cmd_install() {
         *) say "$(dirname "$link") is not on your PATH; run $link, or add it" ;;
     esac
     say "installed. The VM builds skein on its first boot, which takes minutes; the cockpit is then at"
-    say "http://127.0.0.1:7878. \`skein-fleet status\` says how the VM is."
+    say "http://127.0.0.1:7878. \`skein-fleet wait\` waits for it and says what the VM is doing."
 }
 
 cmd_resize() {
@@ -538,6 +651,9 @@ cmd_uninstall() {
 # The sandbox itself is not touched beyond that: its boxes' directories are as they were, so it is
 # the way back (`skein-fleet migrate --back`, below). The cutover's message says how to stop or
 # remove it, and nothing here does either.
+# Whether the VM has received the move: its status file is written once the receive has run.
+move_received() { [ -f "$move/status" ]; }
+
 cmd_migrate() {
     sandbox=skein-fleet back=''
     while [ $# -gt 0 ]; do
@@ -576,12 +692,7 @@ cmd_migrate() {
     cmd_stop
     cmd_start
     say "the fleet is receiving the move; waiting for it ($move/result will say how it went)"
-    n=0
-    while [ ! -f "$move/status" ]; do
-        n=$((n + 1))
-        [ "$n" -lt 3600 ] || die "the fleet has not finished receiving the move in an hour; $move/result will say when it has"
-        sleep 1
-    done
+    watch_vm move_received "the move to be received ($move/result will say how it went)" 3600 3600
     cat "$move/result" >&2
     [ "$(cat "$move/status")" = 0 ] || die "the move was not received. The sbx fleet stopped its boxes for it, and their
 directories are as they were; to call the move off and start them there again, delete
@@ -669,6 +780,8 @@ case $cmd in
     start) cmd_start ;;
     stop) cmd_stop ;;
     status) cmd_status ;;
+    wait) cmd_wait "$@" ;;
+    log) cmd_log "$@" ;;
     resize) cmd_resize "$@" ;;
     update) cmd_update "$@" ;;
     rollback) cmd_rollback ;;
@@ -677,5 +790,5 @@ case $cmd in
     run) cmd_run ;;
     halt) cmd_halt ;;
     sign) sign "$1" ;;
-    *) sed -n '3,16p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
+    *) sed -n '3,18p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
 esac
