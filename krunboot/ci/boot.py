@@ -151,7 +151,7 @@ def credential_unit():
     unit = (
         "[Unit]\n"
         "Description=skein boot test, guest half\n"
-        "After=multi-user.target docker.service\n"
+        "After=multi-user.target user@1000.service\n"
         "RequiresMountsFor=/mnt/host/.skein\n"
         "[Service]\n"
         "Type=oneshot\n"

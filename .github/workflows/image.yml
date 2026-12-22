@@ -5,8 +5,10 @@ name: image
 #
 # Only when the image could have changed: a push or pull request that touches `image/` or this file.
 # The build is minutes of downloading Debian, and nothing in the Rust or the cockpit can change its
-# bytes. Two Rust files are named too, because the last step runs them against the built image: the
-# box disk reading (`src/fleet/quota.rs`) and its test (`tests/disk_quota.rs`).
+# bytes. Some Rust files are named too, because the last steps run them against the built image:
+# the box disk reading (`src/fleet/quota.rs`) and its test (`tests/disk_quota.rs`), and a box's
+# docker shim and where its containers go (`src/docker-shim.sh`, `src/fleet/binds.rs`,
+# `src/fleet/containers.rs`) and their test (`tests/image_docker.rs`).
 #
 # Never on `try/**`, for `ci.yml`'s reason: a try branch asks `try.yml` to run one test, and nothing
 # else should spend minutes beside it. Never for a pull request from a fork either (the `if:` on the
@@ -14,9 +16,9 @@ name: image
 on:
   push:
     branches: ["**", "!try/**"]
-    paths: ["image/**", ".github/workflows/image.yml", "tests/disk_quota.rs", "src/fleet/quota.rs"]
+    paths: ["image/**", ".github/workflows/image.yml", "tests/disk_quota.rs", "src/fleet/quota.rs", "tests/image_docker.rs", "src/docker-shim.sh", "src/fleet/containers.rs", "src/fleet/binds.rs"]
   pull_request:
-    paths: ["image/**", ".github/workflows/image.yml", "tests/disk_quota.rs", "src/fleet/quota.rs"]
+    paths: ["image/**", ".github/workflows/image.yml", "tests/disk_quota.rs", "src/fleet/quota.rs", "tests/image_docker.rs", "src/docker-shim.sh", "src/fleet/containers.rs", "src/fleet/binds.rs"]
   workflow_dispatch:
 
 permissions:
@@ -97,6 +99,16 @@ jobs:
           grep -qx quota_v2 "$root/etc/modules-load.d/skein-quota.conf"
           sudo apt-get install -y -qq quota
           SKEIN_TEST_IMAGE_ROOT="$root" SKEIN_TESTS_NO_SKIP=1 cargo test --locked --test disk_quota
+      # Docker is rootless (SKEIN-2016; README.md, "Docker"): as agent, a privileged container
+      # with / mounted cannot write /etc or read /etc/shadow, docker run, build and compose work,
+      # and a box's container is in its slice, where agent's own write to cgroup.kill ends it. The
+      # root is booted under nspawn for agent's user manager; rootlesskit needs the unprivileged
+      # user namespaces Ubuntu's AppArmor withholds by default, and slirp4netns needs /dev/net/tun.
+      # After the Rust toolchain, for tests/image_docker.rs.
+      - name: Docker is rootless, and a box's still works
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          image/docker-check.sh "$RUNNER_TEMP/out1"
       - uses: actions/upload-artifact@v7
         with:
           name: skein-fleet-${{ matrix.arch }}

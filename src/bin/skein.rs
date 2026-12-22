@@ -1661,7 +1661,7 @@ fn cmd_doctor() -> Result<(), String> {
         for (cgroup, what, capped_is_the_goal) in skein::fleet::CEILINGS {
             let live = probe(&format!(
                 "cat {}/memory.max 2>/dev/null",
-                skein::util::sh_quote(&format!("{cgroups}/{cgroup}"))
+                skein::util::sh_quote(&skein::fleet::cgroup_path_in(&cgroups, cgroup))
             ));
             // The judgement is `fleet`'s, beside the code that WRITES these values, so the two cannot
             // disagree: `docker=max/max` is written on purpose and is no ✗.

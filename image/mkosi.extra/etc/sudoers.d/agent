@@ -40,3 +40,7 @@ agent ALL=(root) CWD=/sys/fs/cgroup NOPASSWD: SKEIN_CGROUPS
 agent ALL=(root) CWD=/ NOPASSWD: SKEIN_APT
 # A job's process that skein may not signal itself (`jobs::kill_pid`): one pid, SIGKILL.
 agent ALL=(root) NOPASSWD: /usr/bin/kill ^-KILL -- [0-9]+$
+# Rootless Docker's daemon and containerd made less likely to be the global OOM killer's pick
+# (`dockerd::shield`): they run as agent, which may raise a process's score but not lower it. One
+# pid, one value.
+agent ALL=(root) NOPASSWD: /usr/bin/sh ^-c echo -500 > /proc/[0-9]+/oom_score_adj$

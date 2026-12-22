@@ -229,6 +229,17 @@ fn box_cgroups(cgroup_root: &Path) -> Vec<(String, PathBuf)> {
         )
         .filter(|(name, _)| valid_name(name))
         .collect();
+    // A rootless daemon's: each box's slice under agent's user manager's skein.slice (SKEIN-2016),
+    // named for the box as `container_cgroup_parent` escapes it.
+    if docker_rootless() {
+        let slices = cgroup_root
+            .join(user_manager_cgroup_rel())
+            .join(CONTAINER_SLICE);
+        found.extend(dirs(slices).into_iter().filter_map(|(dir, path)| {
+            let name = systemd_unescape(dir.strip_prefix("skein-")?.strip_suffix(".slice")?)?;
+            valid_name(&name).then_some((name, path))
+        }));
+    }
     found.sort();
     found
 }

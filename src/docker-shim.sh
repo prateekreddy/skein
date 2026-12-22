@@ -2,12 +2,15 @@
 # whose container is this, and one box's Docker commands kept off another's. Why it exists, and
 # what it is not, is said where the launcher binds it (`box-session.sh`, "The docker shim").
 #
-# Not a script on its own. The launcher writes each box's shim as `#!/bin/sh`, then the three
+# Not a script on its own. The launcher writes each box's shim as `#!/bin/sh`, then the four
 # values that are the box's own, then this file, read from beside the launcher:
 #
-#   skein_box     the box's name
-#   skein_docker  the real `docker`, bound into the box at `<box root>/bin/docker.real`
-#   skein_fleet   the fleet root, for telling whose a compose project is by where it started
+#   skein_box            the box's name
+#   skein_docker         the real `docker`, bound into the box at `<box root>/bin/docker.real`
+#   skein_fleet          the fleet root, for telling whose a compose project is by where it started
+#   skein_cgroup_parent  where the box's containers go (`fleet::container_cgroup_parent`): a path
+#                        under /skein/containers for a rootful daemon, the box's slice under
+#                        skein.slice for a rootless one
 #
 # Static, so the same bytes serve every box; `fleet::launcher_revision` hashes it with the launcher,
 # since what a box's `docker` does is part of what the box was started with.
@@ -212,7 +215,9 @@ case "$verb" in
     # cgroup_parent keeps it.
     labelled=''
     if [ "$piped" = 0 ]; then
-      body=$(project --profile '*' config 2>/dev/null </dev/null | awk -v box="$skein_box" '
+      # The parent through the environment, not `-v`: awk reads escapes in a `-v` value, and a
+      # rootless box's slice has one (`skein-web\x2dmain.slice`).
+      body=$(project --profile '*' config 2>/dev/null </dev/null | parent="$skein_cgroup_parent" awk -v box="$skein_box" '
         /^services:/ { in_services = 1; next }
         /^[^ ]/ { in_services = 0 }
         in_services && /^  [^ ]/ { n++; name[n] = substr($0, 3); sub(/:$/, "", name[n]); next }
@@ -222,7 +227,7 @@ case "$verb" in
           print "services:"
           for (i = 1; i <= n; i++) {
             printf "  %s:\n    labels:\n      skein.box: \"%s\"\n", name[i], box
-            if (!own[i]) printf "    cgroup_parent: /skein/containers/%s\n", box
+            if (!own[i]) printf "    cgroup_parent: %s\n", ENVIRON["parent"]
           }
         }') || body=''
       keep="${XDG_CACHE_HOME:-${HOME:-/tmp}/.cache}/skein/compose"
@@ -323,7 +328,7 @@ while [ "$seen" -lt "$count" ]; do
   seen=$((seen + 1))
   if [ "$placed" = 0 ] && [ "$seen" = "$verb_at" ]; then
     set -- "$@" --label "skein.box=$skein_box"
-    [ "$cgroup" = 1 ] && set -- "$@" --cgroup-parent "/skein/containers/$skein_box"
+    [ "$cgroup" = 1 ] && set -- "$@" --cgroup-parent "$skein_cgroup_parent"
     placed=1
   fi
 done

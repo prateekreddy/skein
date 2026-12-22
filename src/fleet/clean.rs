@@ -395,7 +395,9 @@ pub(crate) fn in_own_box_cgroup(text: &str) -> bool {
         .unwrap_or_default()
         .trim();
     let containers = format!("{}/", super::CONTAINER_CGROUP);
-    box_of_cgroup(text).is_some() && !path.starts_with(containers.as_str())
+    box_of_cgroup(text).is_some()
+        && !path.starts_with(containers.as_str())
+        && super::box_of_container_slice(path).is_none()
 }
 
 /// What a scan of a box's processes found, and the first of them it may not read (SKEIN-1899).
@@ -423,6 +425,10 @@ fn box_of_cgroup(text: &str) -> Option<String> {
     let containers = format!("{}/", super::CONTAINER_CGROUP);
     if let Some(rest) = path.strip_prefix(containers.as_str()) {
         return first(rest);
+    }
+    // A rootless daemon's container, in its box's slice under agent's user manager (SKEIN-2016).
+    if let Some(name) = super::box_of_container_slice(path) {
+        return Some(name);
     }
     let boxes = box_cgroup_rel("");
     let rest = path.strip_prefix(boxes.as_str())?;

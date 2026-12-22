@@ -56,10 +56,12 @@ incus launch skein-fleet <name> -c security.nesting=true
 - **Initrd:** mkosi's default, which already carries `virtio_mmio`, `vsock`,
   `vmw_vsock_virtio_transport`, `virtiofs`, `virtio_blk`, `overlay`, `ext4` and `dm-verity`.
   `KernelInitrdModules=` names them again so that the image keeps them if mkosi's default changes.
-- **Init:** systemd. It supervises `containerd` and `dockerd` (`docker.service` restarts it), and
+- **Init:** systemd. Docker is not the system's: `agent`'s own user manager, kept running from boot
+  by linger, runs a rootless `dockerd` and its `containerd` (below, "Docker"). systemd
   brings up the network with `systemd-networkd` by DHCP on `en*` and `eth*` only, leaving Docker's
   own links alone.
-- **Packages:** `docker.io` and `docker-cli`; `bubblewrap` (0.12.0 at this snapshot; the
+- **Packages:** `docker.io`, `docker-cli` and `docker-compose`, with what rootless Docker needs:
+  `rootlesskit`, `slirp4netns`, `uidmap` and `dbus-user-session`; `bubblewrap` (0.12.0 at this snapshot; the
   launcher's `~/.local` overlay needs 0.10 or newer); `tmux`, `git`, `curl`, `jq`, `python3`,
   `build-essential`; `quota`, for the `setquota` that limits each box's project on `/boxes`;
   `sudo`, `apparmor`, and the small tools around them; WebKit's system libraries (below). The full
@@ -69,12 +71,12 @@ incus launch skein-fleet <name> -c security.nesting=true
   `kernel.apparmor_restrict_unprivileged_userns=1`, a container's bwrap cannot make a box without
   it, and the sysctl is the host's to change, not the container's. Debian's kernel has no such
   restriction, so in the VM it changes nothing.
-- **User:** `agent`, uid 1000, in `docker` and not in `sudo`. What it may run as root is listed
-  command by command, below ("sudo").
-- **Docker's config** (`mkosi.extra/etc/docker/daemon.json`): containers under
-  `/skein/containers`, the cgroup the boxes' ceiling covers, on the cgroupfs driver. It is the file
-  `fleet::install_docker_config` writes, which it can no longer write itself (its `sudo python3`
-  is left out, below), so the image ships it already written.
+- **User:** `agent`, uid 1000, in no group but its own: not `sudo` and not `docker`. What it may
+  run as root is listed command by command, below ("sudo"). Its subordinate ids are
+  100000–165535 (`/etc/subuid`, `/etc/subgid`), which rootless Docker maps a container's users to.
+- **npm's global prefix** is `/usr/local/share/npm-global`, owned by `agent` (`/etc/npmrc`), so
+  `src/package-install.sh` installs a global package without the `sudo npm` it falls back to on a
+  root-owned prefix (SKEIN-2018).
 - **Layout bootstrap.sh expects:** `/boxes` exists and belongs to `agent` (it is the fleet root,
   and bootstrap.sh builds under `/boxes/.skein`); `/usr/local/bin/skein` is already the link to
   `/boxes/.skein/skein` that bootstrap.sh would otherwise make with `sudo ln`; and the host's skein state is mounted at a path ending in
@@ -108,35 +110,36 @@ sudo in a fleet, each with its arguments held by a regular expression to the sha
 |---|---|---|
 | skein's cgroups: make, write, kill, remove | `src/box-session.sh`, `fleet::apply_box_limits`, `fleet::box_cgroup_kill`, `src/sandbox.rs`'s destroy script, `jobs::cgroup`, `src/place/argv.rs`, `skein doctor` | `mkdir`, `rmdir`, `tee` and nine fixed `sh -c` scripts, every path under `/sys/fs/cgroup/skein` |
 | a job's process skein may not signal | `jobs::kill_pid` | `kill -KILL -- <pid>` |
+| rootless dockerd's and containerd's OOM score | `dockerd::shield` | `sh -c 'echo -500 > /proc/<pid>/oom_score_adj'`, that value only |
 | packages | `src/package-install.sh` and bootstrap.sh's copy | `fuser` on apt's two locks, `apt-get update -qq`, `apt-get install -y -qq <names>` |
 | a box's disk limit | `src/fleet/quota.rs` | `setquota -P … /boxes` (`skein-quota`) |
 
 Read from every `sudo` in `src/`, `image/` and `bootstrap.sh` (`git grep -n -w sudo -- src image
 bootstrap.sh`). Left out, and what happens in the VM instead:
 
-- `sh -c 'echo -500 > /proc/<pid>/oom_score_adj'` (`dockerd::shield`): Debian's units already set
-  `OOMScoreAdjust=` to -500 for dockerd and -999 for containerd, so the shield finds them shielded.
-- `sudo <dockerd's argv>` (`dockerd.rs`, the watchdog's restart): systemd supervises dockerd here,
-  and dockerd with arguments of the caller's choosing is root.
-- `sudo mkdir -p /etc/docker && sudo python3 - …` (`fleet::install_docker_config`): python reading
-  its program from stdin is root; the image ships the file instead (above). It still tries, and
-  says it could not, at each heal.
+- `sudo <dockerd's argv>` (`dockerd.rs`, the watchdog's restart): Docker is rootless here, and the
+  watchdog starts it through `agent`'s user manager (`systemctl --user start docker.service`),
+  with no sudo (SKEIN-2017).
+- `sudo mkdir -p /etc/docker && sudo python3 - …` (`fleet::install_docker_config`): a rootless
+  daemon reads `agent`'s own `~/.config/docker/daemon.json`, which skein writes as `agent`
+  (SKEIN-2017).
 - `sudo ln -sfn …/skein /usr/local/bin/skein` (bootstrap.sh): the image ships the link.
 - `sudo mkdir -p /boxes` and `chown` (bootstrap.sh, `src/fleet/create.rs`): `/boxes` is `agent`'s.
 - `sudo npm install -g` and the `$_skein_as` lines around it (`src/package-install.sh`): npm runs
   package scripts as root, so this cannot be held to anything. It is reached only when npm's prefix
-  is not writable; the image has no npm yet, and when it does its prefix should be `agent`'s.
+  is not writable, and the image's is `agent`'s (above).
 - `sudo tar`, `rm` and `chown` (`src/fleet/resize.rs`): sbx's resize, which the VM has no use for.
 - `sbx exec … sudo sh -c` (`src/fleet/unowned.rs`), `sudo iptables` (`src/health/sandbox.rs`):
   commands printed for a person on the host, not run by skein.
 - `src/kit/skein-startup.sh` and `src/sudo-shim.sh`: they run inside a box, where sudo cannot work.
 
-Still root, and not closed by this: `agent` is in `docker`, and the Docker socket is root on the
-VM to anything that can reach it.
+The Docker socket used to be the way around all of this: `agent` was in `docker`, and a daemon
+running as root is root to anything that can reach its socket. Docker is rootless now (below), so
+the socket is `agent`'s, and a container started through it can do what `agent` can, no more.
 
 `sudoers-check.sh`, which CI runs after the first build, is the proof. In the built root, under
 `systemd-nspawn` as `agent`, it asks sudo (`sudo -n -l <argv>`) about each use in the table as
-skein spells it, runs the cgroup, kill and apt ones for real, and asks about thirty commands
+skein spells it, runs the cgroup, kill and apt ones for real, and asks about thirty-two commands
 beside them that must be refused (`id`, a shell, a write to `/etc/shadow`, a `..` out of the
 cgroup tree, a value that is a command, an apt option or a local `.deb`, and each use left out
 above). With `NOPASSWD: ALL` restored it fails.
@@ -144,6 +147,75 @@ above). With `NOPASSWD: ALL` restored it fails.
 ```sh
 image/sudoers-check.sh image/mkosi.output    # needs sudo, systemd-nspawn, zstd and network
 ```
+
+## Docker
+
+Rootless, by the owner's choice of 2026-12-21 (SKEIN-2016). A box reaches the Docker socket on
+purpose (docs/decisions/a-box-is-covered-not-enumerated.md, R11), and a root daemon makes that
+reach root on the VM: `docker run --privileged -v /:/host` writes `/etc`. With the daemon running
+as `agent`, the same command gets a container whose root is `agent` mapped into a user namespace,
+and `/host/etc` and `/host/etc/shadow` are root's.
+
+- **Who runs it:** `/etc/systemd/user/docker.service`, enabled for every user and started by
+  `agent`'s user manager, which linger (`/var/lib/systemd/linger/agent`) starts at boot. It runs
+  Debian's `dockerd-rootless.sh` (rootlesskit, with slirp4netns for the network). The system's
+  `docker.service`, `docker.socket` and `containerd.service` are disabled.
+- **Where things moved:** the socket is `/run/user/1000/docker.sock`, and `/run/docker.sock` is a
+  link to it (`tmpfiles.d/skein.conf`), so a `docker` with no `DOCKER_HOST` finds it. A box's own
+  `/run/user/1000` is a tmpfs (`fleet::walls`, `run_covers`), and the socket alone is bound back
+  into it (`rootless_docker`); a visiting box gets nothing. Images and containers are in
+  `/var/lib/docker/rootless`, owned by `agent`, on the same `skein-docker` volume as before.
+  The daemon's config is `~/.config/docker/daemon.json`, `agent`'s, which the image writes and
+  `fleet::install_docker_config` keeps.
+- **The cgroup driver is systemd's.** In rootless mode the cgroupfs driver means no cgroups at
+  all, so no ceiling and no `cgroup.kill`. On the systemd driver a container is a scope under
+  `agent`'s user manager, and `--cgroup-parent` names a slice, not a path.
+
+**What changes in accounting, plainly.** A box's own processes stay where they were, in
+`/sys/fs/cgroup/skein/<box>`. Its containers do not: they are in
+`user.slice/user-1000.slice/user@1000.service/skein.slice/skein-<box>.slice` (the box's name
+escaped as systemd escapes it, so `web-main` is `skein-web\x2dmain.slice` and not a child of
+`web`'s), which the docker shim stamps on every `run`, `create` and compose service
+(`fleet::container_cgroup_parent`). Before, containers were in `/skein/containers`, inside the
+`skein` cgroup, and the fleet's one ceiling covered boxes and containers together. Now
+`skein.slice` is a sibling of `/skein`, not a child, so there are **two ceilings**: the boxes'
+on `/skein`, and the containers' share, the same numbers as before, written on `skein.slice`
+through `agent`'s user manager (`systemctl --user set-property --runtime`, in the launcher's
+`apply_fleet_ceilings`). Together they can use more than the one pool did, by up to the containers'
+share. Making them one pool again means running skein-server and the boxes under `agent`'s user
+manager too, so both sit under one slice (SKEIN-2020).
+
+What still holds: each box's containers are in one cgroup of their own, which `agent` may write
+without sudo (systemd delegates the user manager's subtree to it), so a box's stop ends them with
+one write to its slice's `cgroup.kill` (`fleet::box_containers_end`), and skein's pressure
+counters, `skein doctor`'s ceilings and the unowned-cgroup sweep read the new path.
+
+**Out of memory.** The daemon and containerd run as `agent`, which may raise a process's
+`oom_score_adj` but not lower it, so `dockerd::shield` lowers them through the one sudo rule
+above.
+
+`docker-check.sh`, which CI runs after the first build, is the proof. It boots the built root
+under `systemd-nspawn --boot` and, as `agent`:
+
+1. finds the daemon rootless and on the systemd driver, with no `dockerd` running as root;
+2. starts `docker run --privileged -v /:/host`, each container saying it started, and has it
+   fail to write the VM's `/usr`, read `/etc/shadow` and make a block device, and finds the
+   VM's `/etc` unchanged after a container writes into `/host/etc`. That write "succeeds",
+   into the daemon's own copy of `/etc` (rootlesskit's `--copy-up=/etc`, a private tmpfs of
+   links to the real files), so it is judged on the VM's disk rather than by its exit;
+3. runs `docker run`, `docker build` and `docker compose up`;
+4. runs `tests/image_docker.rs`, which starts containers through the box's own docker shim, by
+   `run` and by compose, finds each in the box's slice where `fleet::box_container_cgroup` says
+   it is, and ends them with `agent`'s own write to that slice's `cgroup.kill`.
+
+With the system's dockerd enabled again and `agent` in `docker`, it fails.
+
+```sh
+image/docker-check.sh image/mkosi.output    # needs sudo, systemd-nspawn, zstd, cargo and network
+```
+
+Not proven: a box started by skein-server inside the VM using it end to end (`krunboot.yml` boots
+the image but starts no box), and the containers' ceiling under real memory pressure.
 
 ## WebKit
 
@@ -320,8 +392,8 @@ the image for the same reason.
 
 ## Checking a built image
 
-`probe.sh` runs inside a booted image, as root, and prints a PASS or FAIL line for each of: dockerd
-runs a container (a static binary built with the image's own compiler, so no registry is needed),
+`probe.sh` runs inside a booted image, as root, and prints a PASS or FAIL line for each of: agent's
+rootless dockerd runs a container (a static binary built with the image's own compiler, so no registry is needed),
 bwrap makes a box's namespaces as uid 1000, the kernel offers Landlock ABI 6 or newer, and cgroup
 v2 takes a child with memory and pids limits. It exits non-zero if any failed.
 

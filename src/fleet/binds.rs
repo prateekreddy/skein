@@ -1056,6 +1056,10 @@ pub fn docker_shim(box_name: &str, root: &str, fleet_root: &str, body: &str) -> 
             &[("skein_box", box_name)],
             &[("skein_docker", &format!("{root}/bin/docker.real"))],
             &[("skein_fleet", fleet_root)],
+            &[(
+                "skein_cgroup_parent",
+                &crate::fleet::container_cgroup_parent(box_name),
+            )],
         ],
         body,
     )
@@ -1776,7 +1780,12 @@ drop_new() { :; }"#;
                 (
                     "docker",
                     docker_shim("web-main", &root, &fleet, super::super::kit::DOCKER_SHIM_SH),
-                    vec!["skein_box", "skein_docker", "skein_fleet"],
+                    vec![
+                        "skein_box",
+                        "skein_docker",
+                        "skein_fleet",
+                        "skein_cgroup_parent",
+                    ],
                     super::super::kit::DOCKER_SHIM_SH,
                 ),
             ];

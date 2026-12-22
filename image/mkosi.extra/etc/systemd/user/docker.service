@@ -1,0 +1,33 @@
+# The fleet's Docker daemon, rootless (SKEIN-2016): run by agent's own user manager, which lingers
+# (/var/lib/systemd/linger/agent), so it starts at boot with nobody logged in. A container's root is
+# agent, or one of agent's subordinate uids (/etc/subuid), never the VM's root, so nothing a
+# container is given (--privileged, a bind mount of /) reaches past what agent can do already.
+#
+# Its own containerd, inside rootlesskit's namespaces; slirp4netns for the network. The daemon's
+# settings are ~/.config/docker/daemon.json, which skein keeps (`fleet::install_docker_config`):
+# the systemd cgroup driver, every container under skein.slice, the data on the skein-docker
+# volume. This file is skein's; `fleet::docker_rootless` reads its presence as "Docker is rootless
+# here". image/README.md, "Docker".
+[Unit]
+Description=Docker, rootless, as the fleet's user
+
+[Service]
+Type=notify
+NotifyAccess=all
+Environment=PATH=/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart=/bin/sh /usr/share/docker.io/contrib/dockerd-rootless.sh
+ExecReload=/bin/kill -s HUP $MAINPID
+TimeoutSec=0
+RestartSec=2
+Restart=always
+StartLimitBurst=3
+StartLimitInterval=60s
+LimitNOFILE=infinity
+LimitNPROC=infinity
+LimitCORE=infinity
+TasksMax=infinity
+Delegate=yes
+KillMode=mixed
+
+[Install]
+WantedBy=default.target

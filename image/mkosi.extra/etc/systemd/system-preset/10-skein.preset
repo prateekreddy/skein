@@ -3,9 +3,11 @@
 enable systemd-networkd.service
 enable systemd-resolved.service
 enable apparmor.service
-enable containerd.service
-enable docker.service
-enable docker.socket
+# Docker is rootless (README.md, "Docker"): the system's daemon, its socket and its containerd
+# would be root's, so they stay off; agent's user manager starts its own.
+disable containerd.service
+disable docker.service
+disable docker.socket
 # The share's mount. systemd escapes a `.` only at the start of a whole path, so the unit for
 # /mnt/host/.skein is named with a plain dot; the `\x2e` name it once had was refused at boot.
 enable mnt-host-.skein.mount

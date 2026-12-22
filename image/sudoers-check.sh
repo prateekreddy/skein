@@ -11,8 +11,8 @@
 #   2. a cgroup's life as skein lives it (mkdir, the writes, cgroup.kill, the destroy script's
 #      rmdir), a SIGKILL, and an apt install really run through sudo and do what they say;
 #   3. commands beside those are refused: `id`, a shell, a write outside /sys/fs/cgroup/skein, a
-#      climb out of it, a value that is a command, an apt option or a local .deb, and the uses
-#      left out on purpose (python3, npm, dockerd, ln);
+#      climb out of it, a value that is a command, an apt option or a local .deb, an OOM score
+#      other than the shield's, and the uses left out on purpose (python3, npm, dockerd, ln);
 #   4. agent's listing names no rule that admits ALL, and agent is not in the `sudo` group.
 #
 # Needs root through sudo, systemd-nspawn, zstd and network (apt reaches Debian). It changes
@@ -84,6 +84,8 @@ allowed sh -c "printf '%s\\n' \"\$1\" > \"\$2\"" _ "max 100000" "$cg/web-main/jo
 allowed sh -c "printf '%s\\n' \"\$1\" > \"\$2\"" _ 1 "$cg/web-main/job-j-1/cgroup.kill"
 # src/jobs.rs: `kill_pid`
 allowed kill -KILL -- 4242
+# src/dockerd.rs: `shield`, for rootless dockerd and containerd
+allowed sh -c 'echo -500 > /proc/4242/oom_score_adj'
 # src/package-install.sh, and its copy in bootstrap.sh
 allowed fuser /var/lib/dpkg/lock-frontend /var/lib/apt/lists/lock
 allowed apt-get update -qq
@@ -122,7 +124,9 @@ refused sh -c 'echo "$1" > "$2"' _ '$(id)' "$cg/web-main/memory.max"
 refused sh -c 'echo "$1" > "$2"' _ 'x y' "$cg/web-main/memory.max"
 refused sh -c 'echo "$1" > "$2"; id' _ x "$cg/web-main/memory.max"
 refused sh -c 'echo 1 > "$1"' _ /proc/sysrq-trigger
-refused sh -c 'echo -500 > /proc/1/oom_score_adj'
+refused sh -c 'echo -1000 > /proc/4242/oom_score_adj'
+refused sh -c 'echo -500 > /proc/4242/oom_score_adj; id'
+refused sh -c 'echo -500 > /proc/self/../../etc/x'
 refused sh -c "printf '%s\\n' \"\$1\" > \"\$2\"" _ "1 2 3" "$cg/web-main/job-j-1/cpu.max"
 refused mkdir -p /etc/skein
 refused mkdir -p "$cg/../../../etc/skein"

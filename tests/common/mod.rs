@@ -427,9 +427,11 @@ pub const REQUIREMENTS: &[(&str, &[Tool])] = &[
     //
     // `landlock-scope` because the signal wall's shape is measured only where the kernel can scope
     // signals (`pids.rs`, SKEIN-1898).
+    // `cgroups` because the cgroup cover is measured against a cgroup tree the suite's own uid owns,
+    // made with `sudo` (`cgroupwall.rs`, SKEIN-2026).
     (
         "isolation_bwrap",
-        &[BWRAP, GIT, JQ, PYTHON3, TMUX, LANDLOCK_SCOPE],
+        &[BWRAP, GIT, JQ, PYTHON3, TMUX, LANDLOCK_SCOPE, CGROUPS],
     ),
     // `mode-bits` in both: an unreadable file or directory is the fixture of three tests.
     ("migrate_backup", &[BWRAP, GIT, MODE_BITS]),
