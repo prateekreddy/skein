@@ -1942,6 +1942,17 @@ unset browsers
     unset gh_key gh_bundle_from gh_node_from gh_try
   fi
   unset SKEIN_GH_BROKER_AT SKEIN_GH_BROKER_DIR
+  # And which route this namespace took, in the box's host state, where skein reads it before it
+  # places a placeholder (SKEIN-2024, `ghbroker::routed`): a placeholder is worth something only
+  # behind the broker, and a box started direct, its switch turned on afterwards, was once given
+  # placeholders its `gh` and `git push` then sent straight to GitHub. Every start says, so a word
+  # left by a previous start, or skein's `expect-…` from before this one, never stands.
+  rm -f -- "$state/ghbroker.route"
+  if open_new "$state" ghbroker.route \
+    && { if [ -n "$gh_brokered" ]; then echo broker; else echo direct; fi; } >&"$new_fd" && land_new =rw; then :
+  else
+    drop_new
+  fi
   if [ -z "$gh_brokered" ]; then
     gh_direct="api.github.com,github.com,raw.githubusercontent.com,gist.github.com,copilot.github.com"
     case ",${no_proxy-}," in

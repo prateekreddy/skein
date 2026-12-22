@@ -1066,7 +1066,13 @@ pub fn refresh_tokens(box_name: &str) -> Vec<String> {
     // switch and not by whether the broker answers this second, so a broker that is down fails the
     // box's GitHub requests rather than putting the tokens back in it. Asked once a refresh, so one
     // refresh never mixes the two; a box with the switch off is given its tokens as before.
-    let brokered = crate::ghbroker::on_for(&home, name.as_str());
+    //
+    // **And only once the box runs behind the broker** (SKEIN-2024, `ghbroker::places_placeholders`):
+    // the switch applies from the box's next whole start, and until its launcher has given it the
+    // broker's route, its requests go straight to GitHub, where a placeholder is refused. Going by
+    // the switch alone, turning it on made every running box's next refresh break its `gh` and its
+    // pushes, an agent-only restart did not mend it, and nothing said why.
+    let brokered = crate::ghbroker::places_placeholders(&home, name.as_str());
     let write = |path: &std::path::Path, token: &Secret| -> Result<(), String> {
         let parent = path.parent().unwrap_or(&dir).to_path_buf();
         std::fs::create_dir_all(&parent).map_err(|e| e.to_string())?;
@@ -2296,8 +2302,9 @@ mod tests {
     /// token, and the box beside it with the switch off is placed the token** (SKEIN-2002); the
     /// broker resolves the placeholder to that token, **even while nothing answers on the broker's
     /// port**: a broker that is down is a box whose GitHub requests fail, not one handed its tokens.
-    /// Fails if `refresh_tokens` goes by anything but the box's own switch (`ghbroker::on_for`): the
-    /// fleet's listen file, or the broker answering.
+    /// Fails if `refresh_tokens` goes by anything but the box's own switch (`ghbroker::on_for`)
+    /// and the route its launcher gave it (`ghbroker::routed`, SKEIN-2024): the fleet's listen
+    /// file, or the broker answering.
     #[test]
     fn a_box_with_the_broker_switch_on_is_placed_a_placeholder_and_one_beside_it_the_token() {
         let (_lock, home, _env) = fresh_home();
@@ -2327,6 +2334,32 @@ mod tests {
         std::fs::create_dir_all(listen.parent().unwrap()).unwrap();
         std::fs::write(&listen, format!("{port} 1\n")).unwrap();
         crate::ghbroker::set_for(&home, &worker, true).unwrap();
+
+        // **SKEIN-2024, 2026-12-22**: the switch turned on while the box runs the
+        // namespace its launcher made before it, on the direct route. Its next refresh must leave
+        // it the token: a placeholder there goes straight to GitHub, which answered `gh api user`
+        // with 401 Bad credentials and `git push` with "Invalid username or token". Fails if
+        // `refresh_tokens` goes by the switch alone.
+        let route = crate::state::boxes::gh_broker_route(&home, "worker");
+        std::fs::create_dir_all(route.parent().unwrap()).unwrap();
+        std::fs::write(&route, "direct\n").unwrap();
+        assert_eq!(refresh_tokens("worker"), Vec::<String>::new());
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "skein-test-pat-BROKERED",
+            "a box running on the direct route was given a placeholder nothing will swap back"
+        );
+        // A box whose launcher left no word at all, and no broker CA bundle: the same.
+        std::fs::remove_file(&route).unwrap();
+        assert_eq!(refresh_tokens("worker"), Vec::<String>::new());
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "skein-test-pat-BROKERED",
+            "a box with no route on record was given a placeholder"
+        );
+
+        // Its launcher put it behind the broker: from then on, a placeholder.
+        std::fs::write(&route, "broker\n").unwrap();
         assert_eq!(refresh_tokens("worker"), Vec::<String>::new());
         let held = std::fs::read_to_string(&file).unwrap();
         assert!(

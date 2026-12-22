@@ -35,6 +35,8 @@ gh api repos/o/r > "$w/api.out" 2> "$w/api.err"; echo $? > "$w/api.rc"
 ///   * the launcher leaving the GitHub hosts in `NO_PROXY` — `no_proxy`, and `gh` skips the broker;
 ///   * the CA bundle not given — `gh` refuses the broker's certificate;
 ///   * the box's file holding the token rather than a placeholder — `token`;
+///   * the launcher not saying it took the broker's route (SKEIN-2024) — `ghbroker.route`, and the
+///     box's next refresh would place its tokens;
 ///   * the start not reading the broker for what the box inherits (`BoxSpec::for_box`), so the
 ///     sandbox's routes to GitHub are handed over: the ssh-agent gateway's address arrives —
 ///     `gateway`. (`GH_TOKEN` is unset by every launcher, and its one holder, the launcher's
@@ -145,6 +147,12 @@ fn a_box_started_with_the_broker_reaches_github_holding_only_a_placeholder() {
         "the box was not given the broker's CA bundle: {:?}",
         read("cainfo")
     );
+    // And the launcher said which route it took, where skein reads it before placing a placeholder
+    // (SKEIN-2024): without the word, the box's next refresh would place its tokens.
+    let route = fs::read_to_string(PathBuf::from(box_state(&box_name)).join("ghbroker.route"))
+        .unwrap_or_default();
+    assert_eq!(route.trim(), "broker", "the launcher left no route: {log}");
+    assert!(skein::ghbroker::places_placeholders(&home, name));
     let held = read("token");
     assert!(
         skein::ghbroker::book::is_placeholder(held.trim()) && !held.contains(REAL),
