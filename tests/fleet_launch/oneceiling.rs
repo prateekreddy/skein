@@ -15,7 +15,9 @@ use super::*;
 /// The fleet's one ceiling for this test: more than the box or its container holds alone, less
 /// than the two together.
 const CEILING_MIB: u64 = 192;
-/// What each of them holds, in bytes: a string of this many `a`s in a shell variable.
+/// What each of them holds, in bytes: one `dd` block of this size, read from `/dev/zero` (so every
+/// page is touched) and held while its write blocks on a pipe nobody reads yet. The box's reader
+/// drains it after its sleep, so a `dd` that was not killed exits 0.
 const HOLD: u64 = 100 * 1024 * 1024;
 
 fn user_systemctl(args: &[&str]) -> String {
@@ -31,31 +33,23 @@ fn user_systemctl(args: &[&str]) -> String {
     )
 }
 
-/// `oom_kill` in a cgroup's hierarchical `memory.events`: every kill under its limit.
-fn oom_kills(cgroup: &str) -> u64 {
-    fs::read_to_string(format!("{cgroup}/memory.events"))
-        .unwrap_or_default()
-        .lines()
-        .find_map(|l| l.strip_prefix("oom_kill "))
-        .and_then(|n| n.trim().parse().ok())
-        .unwrap_or(0)
-}
-
 /// **A box skein starts in the image uses Docker end to end, and the box and its container share
 /// one ceiling.**
 ///
 /// Where the boxes go is `fleet::boxes_tree_at`'s answer from what this VM really has (its mount
-/// table and its cgroup tree), and that answer must be agent's user manager; the launch is
-/// `fleet::session_script`'s, through the installed launcher and real bwrap, handed that answer
-/// and the real cgroup mount in place of the test's pinned ones. Inside, the box runs `docker run`
-/// through its shim, then holds 100 MiB while a container of its holds another 100 MiB, under a
-/// 192 MiB ceiling on `skein.slice` with no swap: either alone fits, both together cannot, so the
-/// kernel must kill one of them, and count it on `skein.slice`.
+/// table, its cgroup tree and this process's cgroup), and that answer must be agent's user
+/// manager; the launch is `fleet::session_script`'s, through the installed launcher and real bwrap,
+/// handed that answer and the real cgroup mount in place of the test's pinned ones. Inside, the box
+/// runs `docker run` through its shim. Then, under a 192 MiB ceiling on `skein.slice` with no swap,
+/// the box holds 100 MiB alone (nothing is killed), its container holds 100 MiB alone (nothing is
+/// killed), and the box holds 100 MiB again beside the container's: the kernel must kill under
+/// `skein.slice`'s ceiling, which its `memory.events` counts. Each phase reads that count from
+/// inside the box, which sees the tree read-only.
 ///
 /// **What makes it fail**: the box's Docker unreachable from inside (no socket bound back,
 /// `walls::rootless_docker`, or no shim), the box not under `skein.slice` (the launcher placing it
 /// in root's `/sys/fs/cgroup/skein` whatever skein says, so the box's 100 MiB is outside the
-/// ceiling and both hold), or `boxes_tree_at` refusing this VM.
+/// ceiling and nothing is killed), or `boxes_tree_at` refusing this VM.
 #[test]
 #[ignore = "needs the fleet image booted by image/docker-check.sh: run there with --ignored"]
 fn a_box_in_the_image_runs_docker_under_the_fleets_one_ceiling() {
@@ -91,19 +85,23 @@ fn a_box_in_the_image_runs_docker_under_the_fleets_one_ceiling() {
 
     const NAME: &str = "oneceiling-main";
     let probe = format!(
-        "docker run --rm alpine echo ran-in-a-container > /tmp/ran 2>&1
+        "kills() {{ sed -n 's/^oom_kill //p' {slice}/memory.events; }}
+         hold() {{ dd if=/dev/zero bs={HOLD} count=1 2>/dev/null | {{ sleep \"$1\"; cat >/dev/null; }}; }}
+         docker run --rm alpine echo ran-in-a-container > /tmp/ran 2>&1
          echo \"docker $(cat /tmp/ran)\"
          echo \"cgroup $(sed -n 's/^0:://p' /proc/self/cgroup)\"
-         docker run -d --name skein-hold alpine sh -c \
-           'x=$(head -c {HOLD} /dev/zero | tr \"\\0\" a); echo held; sleep 300' >/dev/null 2>&1
-         for _ in $(seq 60); do docker logs skein-hold 2>&1 | grep -q held && break; sleep 0.5; done
-         echo \"hold-started $(docker logs skein-hold 2>&1 | grep -c held)\"
+         docker run -d --name skein-hold alpine sleep 300 >/dev/null 2>&1
          : > /tmp/ready
          for _ in $(seq 120); do [ -e /tmp/go ] && break; sleep 0.5; done
-         ( x=$(head -c {HOLD} /dev/zero | tr '\\0' a); echo held > /tmp/box-held; sleep 3 )
-         echo \"box-alloc $?\"
+         echo \"kills-before $(kills)\"
+         ( set -o pipefail; hold 3 ); echo \"box-alone $?\"
+         echo \"kills-box-alone $(kills)\"
+         docker exec -d skein-hold sh -c 'dd if=/dev/zero bs={HOLD} count=1 2>/dev/null | sleep 30'
+         sleep 4
+         echo \"kills-container-alone $(kills)\"
+         ( set -o pipefail; hold 3 ); echo \"box-beside $?\"
          sleep 1
-         echo \"hold $(docker inspect -f '{{{{.State.Running}}}}' skein-hold)\"
+         echo \"kills-together $(kills)\"
          docker rm -f skein-hold >/dev/null 2>&1
          echo done"
     );
@@ -140,10 +138,8 @@ fn a_box_in_the_image_runs_docker_under_the_fleets_one_ceiling() {
         "MemoryHigh=infinity",
         "MemorySwapMax=0",
     ]);
-    let before = oom_kills(&slice);
     fs::write(tmp.join("go"), "").unwrap();
     let said = fleet.report(NAME);
-    let after = oom_kills(&slice);
     let _ = user_systemctl(&[
         "set-property",
         "--runtime",
@@ -162,26 +158,31 @@ fn a_box_in_the_image_runs_docker_under_the_fleets_one_ceiling() {
         "ran-in-a-container",
         "the box's docker run failed.\nprobe said:\n{said}\nlaunch said:\n{launched}"
     );
-    assert_eq!(
-        said_for(&said, "hold-started"),
-        "1",
-        "the container never held its {HOLD} bytes under no ceiling.\nprobe said:\n{said}"
-    );
     assert!(
         set.trim().is_empty(),
         "the test's ceiling was refused: {set}"
     );
-    let box_held = said_for(&said, "box-alloc") == "0";
-    let hold_lived = said_for(&said, "hold") == "true";
-    assert!(
-        !(box_held && hold_lived),
-        "the box and its container each held {HOLD} bytes under one {CEILING_MIB} MiB ceiling, so \
-         they are not under the same one.\nprobe said:\n{said}"
+    let kills = |key: &str| -> u64 {
+        said_for(&said, key)
+            .parse()
+            .unwrap_or_else(|_| panic!("no {key} in what the probe said:\n{said}"))
+    };
+    let before = kills("kills-before");
+    assert_eq!(
+        (said_for(&said, "box-alone"), kills("kills-box-alone")),
+        ("0".to_string(), before),
+        "the box alone did not hold {HOLD} bytes under the {CEILING_MIB} MiB ceiling, so the \
+         phase below proves nothing.\nprobe said:\n{said}"
+    );
+    assert_eq!(
+        kills("kills-container-alone"),
+        before,
+        "the container alone did not hold {HOLD} bytes under the ceiling.\nprobe said:\n{said}"
     );
     assert!(
-        after > before,
-        "nothing was killed under {slice}'s ceiling ({before} kills before, {after} after).\nprobe \
-         said:\n{said}"
+        kills("kills-together") > before,
+        "the box and its container each held {HOLD} bytes and nothing was killed under {slice}'s \
+         {CEILING_MIB} MiB ceiling, so they are not under the same one.\nprobe said:\n{said}"
     );
     let cgroup = said_for(&said, "cgroup");
     assert!(
