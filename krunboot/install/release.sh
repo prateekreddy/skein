@@ -21,7 +21,7 @@ if command -v sha256sum >/dev/null 2>&1; then sum='sha256sum'; else sum='shasum 
 
 case ${1:-} in
 tarball)
-    [ $# -ge 7 ] || usage
+    [ $# -ge 6 ] || usage
     out=$2 version=$3 image=$4 krun=$5 jail=$6 gvproxy=${7:-}
     os=$(uname -s | tr '[:upper:]' '[:lower:]')
     case $(uname -m) in x86_64 | amd64) arch=x86_64 ;; aarch64 | arm64) arch=aarch64 ;; *) usage ;; esac
