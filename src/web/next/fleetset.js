@@ -33,6 +33,7 @@ const FS = {
   settings: null, plan: null, res: null, browsers: null, machine: null,
   held: [],          // the repos a refused Holds off named
   peers: [],         // GET /api/machine/peers, its `peers`
+  peersUnread: null, // and its `peers_unread`, while it cannot read them
   forgottenBy: [],   // and its `forgotten_by`
   freshFor: 30, protocol: null,
   pair: { open: "", offered: null, said: "", tone: "", busy: false }, // Add a machine
@@ -67,7 +68,7 @@ async function loadFleetSet() {
 
 function fsTakePeers(answer) {
   const v = fleetPeersOf(answer);
-  FS.peers = v.peers; FS.forgottenBy = v.forgottenBy; FS.freshFor = v.freshFor; FS.protocol = v.protocol;
+  FS.peers = v.peers; FS.peersUnread = v.unread; FS.forgottenBy = v.forgottenBy; FS.freshFor = v.freshFor; FS.protocol = v.protocol;
 }
 
 // The peers' statuses, asked again when the event stream names `/api/machine/peers` (SKEIN-1938):
@@ -151,7 +152,7 @@ async function fsForget(id) {
       let answer = {};
       try { answer = JSON.parse(text); } catch { /* said as a forget without its told */ }
       if (answer.dismissed) F.said = "";
-      else { F.said = fleetForgetDone(peer, answer); F.tone = answer.told && answer.told.told === "unreachable" ? "bad" : "ok"; F.tunnel = fleetForgetTunnel(answer); fsForgetWatch(); }
+      else { F.said = fleetForgetDone(peer, answer); F.tone = (answer.told && answer.told.told === "unreachable") || fleetForgetKept(answer).length ? "bad" : "ok"; F.tunnel = fleetForgetTunnel(answer); fsForgetWatch(); }
       F.id = "";
     }
   } catch (e) {
@@ -168,6 +169,7 @@ function fsPeersInner() {
   const notes = FS.forgottenBy.map(n => `<div data-forgottenby="${esc(String(n.fleet_id || ""))}">`
     + `<span>${esc(fleetForgottenByLine(n, fsDay, fsTime))}</span> `
     + `<button type="button" class="btn" data-fsdismiss="${esc(String(n.fleet_id || ""))}">Dismiss</button></div>`).join("");
+  if (FS.peersUnread) return `<div class="bssaid bad" id="fspeersunread">${esc(cannotRead(FS.peersUnread))}</div>` + notes;
   if (!FS.peers.length) return notes || `<span class="dim">None yet.</span>`;
   return FS.peers.map(fsPeerHtml).join("") + notes;
 }

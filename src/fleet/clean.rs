@@ -352,7 +352,7 @@ pub struct BoxProcesses {
 /// [`BoxProcesses`] read from this machine's `/proc`, with the job queue.
 pub fn box_processes() -> BoxProcesses {
     box_processes_under(Path::new("/proc"))
-        .with_jobs(crate::jobs::read_queue(&crate::jobs::queue_path()).jobs)
+        .with_jobs(crate::jobs::queue_as_known(&crate::jobs::queue_path()).jobs)
 }
 
 /// [`BoxProcesses`] over the process table at `proc_root`.

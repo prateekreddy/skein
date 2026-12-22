@@ -1266,6 +1266,29 @@ mod tests {
         );
     }
 
+    /// **An empty `settings.local.json` gets skein's settings, not the document they come from.**
+    /// What would make it fail: the merge given an empty file, which `jq -s` does not count as an
+    /// input, so the defaults are taken for the box's own settings and written there whole.
+    #[test]
+    fn an_empty_local_settings_file_is_read_as_no_settings() {
+        if !have_jq() {
+            return skip("no jq here, and the kit's merge is jq");
+        }
+        let _lock = env_lock();
+        let skein_home = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &*skein_home);
+        env.set("SKEIN_FLEET_ROOT", skein_home.join("fleet"));
+        let kit = KitBox::new("claude", Some("{}\n"));
+        kit.start();
+        let want = kit.json("settings.local.json");
+        for empty in ["", " \n"] {
+            fs::write(kit.claude("settings.local.json"), empty).unwrap();
+            kit.start();
+            assert_eq!(kit.json("settings.local.json"), want, "from {empty:?}");
+        }
+    }
+
     /// **A status line or `tui` the repo chose itself is left to win** (SKEIN-1153): skein's
     /// defaults go into the box's local file only where neither file sets one, because
     /// `settings.local.json` outranks `settings.json` in Claude Code. A status line in the repo's

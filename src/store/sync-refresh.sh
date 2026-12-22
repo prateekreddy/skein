@@ -78,6 +78,14 @@ sha() { [ -r "$1" ] && sha256sum < "$1" 2>/dev/null | cut -d' ' -f1; }
 sha_text() { printf '%s' "$1" | sha256sum 2>/dev/null | cut -d' ' -f1; }
 recorded() { [ -r "$manifest" ] && awk -F'\t' -v k="$1" '$1==k{print $2; exit}' "$manifest"; }
 
+# A record that is there and cannot be read says nothing of what skein installed, so nothing is
+# rewritten and the record is left: rewriting it would lose its other lines.
+manifest_unread() { [ -e "$manifest" ] && ! cat "$manifest" >/dev/null 2>&1; }
+if manifest_unread; then
+  echo "[sync] cannot read what skein installed here ($manifest), so no document is refreshed; make that file readable, or remove it, then try again" >&2
+  check_only=1
+fi
+
 # Rewrite one key in the manifest, creating it if absent. Whole-file rewrite because it has three
 # lines; a partial update that lost the other two would silently reclassify them as `yours` forever.
 record() {
@@ -164,9 +172,16 @@ for doc in CLAUDE.md AGENTS.md; do
         skip && /^## / { skip=0 }
         !skip { print }
       ' "$path" > "$tmp" 2>/dev/null && [ -s "$tmp" ]; then
-    cat "$tmp" > "$path" 2>/dev/null && changed=$((changed + 1))
-    rm -f "$tmp" 2>/dev/null
-    record "block" "$ref_block_sha"
+    # A new file under the old one's name, so a stop part way leaves the old one whole; with its mode
+    # and owner, or not at all.
+    if chmod --reference="$path" "$tmp" 2>/dev/null && chown --reference="$path" "$tmp" 2>/dev/null \
+        && mv -f "$tmp" "$path" 2>/dev/null; then
+      changed=$((changed + 1))
+      record "block" "$ref_block_sha"
+    else
+      rm -f "$tmp" 2>/dev/null
+      echo "[sync] could not rewrite the Work tracking section in $doc" >&2
+    fi
   else
     rm -f "$tmp" 2>/dev/null
     echo "[sync] could not rewrite the Work tracking section in $doc" >&2

@@ -74,6 +74,24 @@ pub(super) fn record(req: &Request, hours: Option<i64>) -> Result<(), String> {
     })
 }
 
+/// Why the grants on record cannot be read, and `None` when they can, none at all included. The
+/// GitHub identities page says it where they are listed, since [`grants`] reads as none.
+pub fn grants_unread() -> Option<Unread> {
+    let why = crate::state::access::read_grants(&grants_path()).err()?;
+    Some(Unread {
+        says: format!(
+            "skein cannot read the write access you gave to boxes ({why}). Until it can, no box \
+             can push to another repo by it"
+        ),
+        fix:
+            "make that file readable by the user skein runs as (owned by it, mode 600), or if its \
+              contents are damaged, repair them or put back a copy. skein reads it again by \
+              itself, with no restart. Deleting it ends all of that access, and each box would \
+              have to ask again"
+                .into(),
+    })
+}
+
 /// **A standing grant for a pair of repositories**: every box of `from` may push to `repo`, asked
 /// for once and answered once (SKEIN-1634). Not a credential and not consulted by the refresher:
 /// a box of `from` is still given `repo`'s token only once it asks, and then by an ordinary

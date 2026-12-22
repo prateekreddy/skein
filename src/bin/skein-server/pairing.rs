@@ -236,9 +236,10 @@ pub(super) async fn api_open_tunnel(Path(fleet_id): Path<String>) -> Response {
 /// the page never compares a time from the sandbox with the browser's.
 pub(super) async fn api_machine_peers() -> Json<serde_json::Value> {
     let home = skein::config::skein_home();
-    let (peers, notes) = tokio::task::spawn_blocking(move || {
+    let (peers, unread, notes) = tokio::task::spawn_blocking(move || {
         (
             skein::machine::pair::peers(&home),
+            skein::machine::pair::peers_unread(&home),
             skein::machine::pair::forgotten_by(&home),
         )
     })
@@ -261,7 +262,9 @@ pub(super) async fn api_machine_peers() -> Json<serde_json::Value> {
         })
         .collect();
     Json(serde_json::json!({
-        "peers": rows,
+        // Unreadable is `null`, with why in `peers_unread`, never an empty list.
+        "peers": unread.is_none().then_some(rows),
+        "peers_unread": unread,
         "forgotten_by": notes,
         "fresh_for": skein::machine::look::FRESH_FOR.as_secs(),
         "protocol": skein::machine::pair::PROTOCOL,

@@ -186,6 +186,7 @@ function renderFleet() {
     + `<div class="fhtitle"><span class="fjtitle">Heavy jobs</span>`
     + `<span class="dim">A box runs heavy work with <code>skein-job run -- &lt;command&gt;</code>; a job never uses more than its grant while another runs or waits.</span></div>`
     + (q.stale && !(ps && ps.tone) ? `<div class="note fstale">The queue is not running: skein has not looked at it for a while, so this may be out of date.</div>` : "")
+    + (NX.jobs && NX.jobs.unread ? `<div class="note fstale" id="fqueueunread">${esc(cannotRead(NX.jobs.unread))}</div>` : "")
     + flBar(fleetCoresBar(NX.jobs, NX.res))
     + `<div class="fsub"><span class="lab">Waiting</span><span class="dim fcount">${q.lines.length}</span></div>`
     + flQueue(q) + `</section>`;

@@ -534,6 +534,22 @@ pub fn peers(home: &Path) -> Vec<Peer> {
     read_peers(&dir(home))
 }
 
+/// Why [`peers`] cannot be read, and `None` when they can, none at all included: the Fleet page says
+/// it where they are listed, since [`peers`] reads as none.
+pub fn peers_unread(home: &Path) -> Option<crate::state::locks::Unread> {
+    let why = crate::util::read_json_or_why::<Vec<Peer>>(&peers_path(&dir(home))).err()?;
+    Some(crate::state::locks::Unread {
+        says: format!(
+            "skein cannot read which machines are paired with this one ({why}). Until it can, \
+             none of them is let in, and nothing is sent to one from here"
+        ),
+        fix: "make that file readable by the user skein runs as, or if its contents are damaged, \
+              repair them or put back a copy. skein reads it again by itself, with no restart. \
+              Deleting it ends every pairing here, and each would have to be made again"
+            .into(),
+    })
+}
+
 /// The pair secret this machine holds for `fleet_id`, if they are paired.
 pub fn pair_secret(home: &Path, fleet_id: &str) -> Option<Secret> {
     if !fleet_id_ok(fleet_id) {

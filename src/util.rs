@@ -286,7 +286,15 @@ pub(crate) fn unguessable() -> u64 {
 /// and the file that comes back is the whole OLD one — a write that did not happen, never a corrupt
 /// one — so a filesystem that refuses to fsync a directory must not fail every write skein makes.
 pub(crate) fn write_atomic(path: &Path, dir: &Path, bytes: &[u8]) -> Result<(), String> {
-    placed(path, dir, bytes, true).map(|_| ())
+    placed(path, dir, bytes, true, None).map(|_| ())
+}
+
+/// [`write_atomic`] over a file that is there and is not skein's own, such as a checkout's git
+/// config: the new one has its mode and owner, or the write fails and the old one stays.
+pub(crate) fn rewrite_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let dir = path.parent().ok_or("no directory to write into")?;
+    let was = fs::symlink_metadata(path).map_err(|e| format!("reading {}: {e}", path.display()))?;
+    placed(path, dir, bytes, true, Some(&was)).map(|_| ())
 }
 
 /// [`write_atomic`] that **never replaces anything**: the first writer of `path` wins, and every
@@ -300,7 +308,7 @@ pub(crate) fn write_atomic(path: &Path, dir: &Path, bytes: &[u8]) -> Result<(), 
 /// so a reader never sees half an answer. A filesystem without `RENAME_NOREPLACE` gets `link(2)`,
 /// which refuses an existing name too.
 pub(crate) fn write_once(path: &Path, dir: &Path, bytes: &[u8]) -> Result<bool, String> {
-    placed(path, dir, bytes, false)
+    placed(path, dir, bytes, false, None)
 }
 
 /// Move the temporary `from` to `to` unless something is already called `to`: `Ok(false)` then,
@@ -340,11 +348,18 @@ fn rename_once(from: &Path, to: &Path) -> std::io::Result<bool> {
     }
 }
 
-/// The write [`write_atomic`] and [`write_once`] share; `replace` says which. `Ok(false)` only
-/// from [`write_once`], when `path` was already there.
-fn placed(path: &Path, dir: &Path, bytes: &[u8], replace: bool) -> Result<bool, String> {
+/// The write [`write_atomic`], [`rewrite_atomic`] and [`write_once`] share; `replace` says whether
+/// it may replace a file, and `like` whose mode and owner it takes. `Ok(false)` only from
+/// [`write_once`], when `path` was already there.
+fn placed(
+    path: &Path,
+    dir: &Path,
+    bytes: &[u8],
+    replace: bool,
+    like: Option<&fs::Metadata>,
+) -> Result<bool, String> {
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     // pid + per-call counter: a pid-only temp name let two threads of the same process writing
     // into the same dir clobber each other's temp mid-write and rename the wrong bytes into place.
     static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -387,6 +402,14 @@ fn placed(path: &Path, dir: &Path, bytes: &[u8], replace: bool) -> Result<bool, 
     // left behind is a file nothing will ever rename into place and nothing will ever clean up.
     let flushed = (|| -> std::io::Result<()> {
         f.write_all(bytes)?;
+        if let Some(like) = like {
+            let made = f.metadata()?;
+            // The owner first: a change of owner clears set-id bits.
+            if (made.uid(), made.gid()) != (like.uid(), like.gid()) {
+                std::os::unix::fs::fchown(&f, Some(like.uid()), Some(like.gid()))?;
+            }
+            f.set_permissions(like.permissions())?;
+        }
         f.sync_all()
     })();
     drop(f);
@@ -2789,6 +2812,27 @@ mod tests {
             leftovers.is_empty(),
             "a failed atomic write left its temp file behind: {leftovers:?}"
         );
+    }
+
+    /// **A file rewritten whole keeps its mode, and is a new file under the old one's name**, so a
+    /// stop part way leaves the old one. What would make it fail: writing in place (the same inode),
+    /// or taking the umask's mode (a config others may not read becomes readable to them).
+    #[test]
+    fn a_rewrite_replaces_the_file_whole_and_keeps_its_mode() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let dir = tempdir();
+        let path = dir.join("config");
+        std::fs::write(&path, "before").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let was = std::fs::metadata(&path).unwrap();
+        // Held open, so its inode is not given to the new file.
+        let _held = std::fs::File::open(&path).unwrap();
+        rewrite_atomic(&path, b"after").unwrap();
+        let now = std::fs::metadata(&path).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "after");
+        assert_eq!(now.permissions().mode() & 0o7777, 0o600);
+        assert_ne!(now.ino(), was.ino());
+        assert!(rewrite_atomic(&dir.join("none"), b"x").is_err());
     }
 
     /// **A write made once is never replaced: the first writer's bytes stay, and the second is

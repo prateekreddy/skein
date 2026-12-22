@@ -29,7 +29,7 @@
 // `check` and `start` as the progress reports them. Cancel works until the whole stream has gone.
 const repoMoveEl = () => document.getElementById("rpmovebox");
 const repoMoveFresh = id => ({
-  id, open: false, plan: null, peers: null, protocol: null, to: "", caches: false, pass: "", again: "",
+  id, open: false, plan: null, peers: null, peersUnread: "", protocol: null, to: "", caches: false, pass: "", again: "",
   phase: "choose", progress: null, said: "", busy: false, poll: 0,
 });
 let MV = repoMoveFresh("");
@@ -65,6 +65,7 @@ async function openRepoMove(id, showProgress) {
   if (MV.id !== id) return;
   MV.plan = plan;
   MV.peers = peers && Array.isArray(peers.peers) ? peers.peers : [];
+  MV.peersUnread = peers ? cannotRead(peers.peers_unread) : "";
   MV.protocol = peers ? peers.protocol : null;
   renderRepoMove();
 }
@@ -82,6 +83,7 @@ function repoMoveTargetHtml() {
   const peers = MV.peers === null ? `<div class="dim">Asking which machines are paired…</div>`
     : rows.length ? rows.map(t => `<label class="mvto${t.ok ? "" : " off"}" data-to="${esc(t.id)}"><input type="radio" name="mvto" value="${esc(t.id)}"${MV.to === t.id ? " checked" : ""}${t.ok ? "" : " disabled"}>`
       + `<span class="mvtn">${esc(t.name)}</span><span class="dim mvts">${esc(t.says)}</span></label>`).join("")
+    : MV.peersUnread ? `<div class="rpsaid bad" id="mvpeersunread">${esc(MV.peersUnread)}</div>`
     : `<div class="dim">No machine is paired with this one. Pair one under Settings, Fleet.</div>`;
   return `<div class="mvsec"><div class="lab">To</div>${peers}`
     + `<div class="dim">A machine that is not listed, or not reachable from here?</div>`
