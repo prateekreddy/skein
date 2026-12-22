@@ -70,10 +70,10 @@ function renderMailbox() {
       + `</div>`).join("");
   }
   const err = MB.err ? `<div class="note mberr" style="color:var(--attn)">Could not read the mailbox: ${esc(MB.err)}</div>` : "";
-  mbEl.innerHTML = `<div class="rpcard" role="dialog" aria-label="Mailbox">`
+  redraw(mbEl, `<div class="rpcard" role="dialog" aria-label="Mailbox">`
     + `<div class="rpchead"><h2>Mailbox</h2><span class="dim" id="mbcount">${esc(mailboxCount(rows))}</span><span class="grow" style="flex:1"></span>`
     + `<span class="dim">read only</span><button type="button" class="btn quiet" data-mb="close" aria-label="Close">×</button></div>`
-    + `<div class="rpcbody" id="mblist" style="gap:0">${err}${body}</div></div>`;
+    + `<div class="rpcbody" id="mblist" style="gap:0">${err}${body}</div></div>`);
 }
 // A click on the backdrop, and Escape, are the dialog layer's (dialog.js).
 mbEl.addEventListener("click", e => {

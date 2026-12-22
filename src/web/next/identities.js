@@ -291,20 +291,12 @@ function idsFixButton(fix) {
 
 function drawIds() {
   if (!idsEl || NX.setting !== "identities") return;
-  // What is being typed survives a redraw: each field's value and the caret, by id. A token passes
-  // through this function's own variables and nowhere else.
-  // Only while the same form stays open: a field of one token's form is never carried into another's.
+  // What is being typed survives a redraw, with the caret and the selection, through the page's one
+  // redraw (redraw.js). A token passes through the page's fields and nowhere else. The open form is
+  // the subject: a field of one token's form is never carried into another's.
   const formKey = IDS.form ? `${IDS.open}:${IDS.form.kind}:${IDS.form.cred}:${IDS.form.repo || ""}` : "";
   const same = !!formKey && formKey === idsFormDrawn;
-  const typed = same
-    ? [...idsEl.querySelectorAll(".idform input[id]")].filter(i => i.type !== "checkbox" && i.type !== "file").map(i => ({ id: i.id, value: i.value })) : [];
   idsFormDrawn = formKey;
-  const focus = document.activeElement && idsEl.contains(document.activeElement) ? document.activeElement.id : "";
-  // The selection as well as the caret: text selected to be typed over stays selected. Keeping only
-  // its start collapsed it, so a Delete pressed after a redraw took one letter where it meant all —
-  // which is how Playwright clears a field, a selection and then a Delete, and the filter was left
-  // at "k" with three identities hidden when a GitHub answer redrew the page in between.
-  const caret = focus ? (() => { try { const a = document.activeElement; return a.selectionStart == null ? null : [a.selectionStart, a.selectionEnd, a.selectionDirection]; } catch { return null; } })() : null;
 
   const now = Date.now();
   const rows = idnRows(IDS.grants, IDS.repos, IDS.filter, now);
@@ -411,15 +403,9 @@ function drawIds() {
   // file chosen while a redraw lands (an answer arriving with the picker open) is otherwise chosen
   // on an element no longer on the page, whose change reaches nothing and the choice is lost.
   const file = same ? idsEl.querySelector(".idform input[data-appfile]") : null;
-  idsEl.innerHTML = html;
+  redraw(idsEl, html, formKey);
   if (file) idsEl.querySelector(".idform input[data-appfile]")?.replaceWith(file);
-
-  for (const t of typed) { const el = document.getElementById(t.id); if (el) el.value = t.value; }
   idsWatchInstall();
-  if (focus) {
-    const el = document.getElementById(focus);
-    if (el) { el.focus(); try { if (caret) el.setSelectionRange(...caret); } catch { /* not a text field */ } }
-  }
 }
 
 // ---------- the writes ----------

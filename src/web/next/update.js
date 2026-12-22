@@ -78,7 +78,7 @@ function drawUpdate() {
   if (!updEl || !updShown()) return;
   const head = `<div class="phead"><h1>Update</h1><span class="pgrow"></span></div>`;
   if (!UPD.state) {
-    updEl.innerHTML = head + `<div class="note${UPD.error ? " iderr" : ""}" id="updnote">${esc(UPD.error ? `Could not read the update state: ${UPD.error}` : "Reading…")}</div>`;
+    redraw(updEl, head + `<div class="note${UPD.error ? " iderr" : ""}" id="updnote">${esc(UPD.error ? `Could not read the update state: ${UPD.error}` : "Reading…")}</div>`);
     return;
   }
   const s = UPD.state, u = s.skein || {};
@@ -100,7 +100,7 @@ function drawUpdate() {
       + `</div>` : "");
   const log = updEl.querySelector("#updlog");
   const keepScroll = log && log.scrollTop + log.clientHeight < log.scrollHeight - 4 ? log.scrollTop : null;
-  updEl.innerHTML = head + `<div class="updbody">`
+  redraw(updEl, head + `<div class="updbody">`
     + `<div class="updnote ${esc(v.tone)}" id="updverdict">${esc(v.text)}</div>`
     + (fell ? `<div class="updnote warn" id="updfellback"><span id="updfellbackline">${esc(fell.text)}</span>`
       + (fell.why ? `<span class="dim">${esc(fell.why)}</span>` : "") + `</div>` : "")
@@ -126,7 +126,7 @@ function drawUpdate() {
     + (UPD.ended === "cancelled" && !running ? `<div class="updnote warn" id="updended">${esc(UPD_WORDS.cancelled)}</div>` : "")
     + updStallHtml()
     + `<pre class="updlog" id="updlog"${running || UPD.saw ? "" : " hidden"}>${esc(UPD.saw)}</pre>`
-    + `</div>` + updVersionsHtml();
+    + `</div>` + updVersionsHtml());
   // Back at the end unless the reader had scrolled up: the stall notice points at the last lines.
   const now = updEl.querySelector("#updlog");
   if (now) now.scrollTop = keepScroll === null ? now.scrollHeight : keepScroll;

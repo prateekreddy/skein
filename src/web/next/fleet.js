@@ -127,7 +127,7 @@ function drawFleetMachine() {
       + (m.name ? `<b id="fmname">${esc(m.name)}</b><span class="dim">Another machine taking this fleet over is told this name.</span>`
         : `<span id="fmname" class="dim">No name yet, so another machine taking this fleet over is told the sandbox's own: ${esc(m.hostname)}.</span>`)
       + `<button type="button" class="fbtn" data-machine="edit">${m.name ? "Rename" : "Name it"}</button>${said}`;
-  if (el.innerHTML !== html) el.innerHTML = html;
+  redraw(el, html);
 }
 function editFleetMachine() {
   const el = document.getElementById("fleetmachine");
@@ -222,7 +222,7 @@ function renderFleet() {
     + (FL.finishedOpen ? `<div class="ffinlist">${done.length ? done.map(flFinishedLine).join("") : `<div class="note">Nothing finished in the last hour.</div>`}</div>` : "")
     + `</div>`;
 
-  list.innerHTML = `<div class="fpage">${pulse}${heavy}${memory}<div class="fscroll">${head}${boxes}${strays}</div>${measuring}${finished}${flReconcilers()}</div>`;
+  redraw(list, `<div class="fpage">${pulse}${heavy}${memory}<div class="fscroll">${head}${boxes}${strays}</div>${measuring}${finished}${flReconcilers()}</div>`);
   flFitLabels();
 }
 

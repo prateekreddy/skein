@@ -81,7 +81,7 @@ async function fsPeersAgain() {
   if (!v || fsEl.hidden) return;
   fsTakePeers(v);
   const el = document.getElementById("fspeers");
-  if (el) el.innerHTML = fsPeersInner();
+  if (el) redraw(el, fsPeersInner());
 }
 
 function fsControl(r) {
@@ -111,7 +111,7 @@ function fsHeldHtml() {
 function fsShowHeld(repos) {
   FS.held = repos;
   const el = fsEl && fsEl.querySelector('[data-fsheld="holds_repos"]');
-  if (el) el.innerHTML = fsHeldHtml();
+  if (el) redraw(el, fsHeldHtml());
 }
 
 const fsDay = s => new Date(s * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short" });
@@ -337,9 +337,9 @@ function fsJoinTunnelHtml() {
 
 function fsDrawTunnels() {
   const list = document.getElementById("fstunnels");
-  if (list) list.innerHTML = fsTunnelsInner();
+  if (list) redraw(list, fsTunnelsInner());
   const join = document.getElementById("fsjointunnel");
-  if (join) join.innerHTML = fsJoinTunnelInner();
+  if (join) redraw(join, fsJoinTunnelInner());
 }
 
 // A join answered with a tunnel to open first: keep what was typed, show the line, and watch.
@@ -424,7 +424,7 @@ function drawFleetSet() {
   if (!fsEl || fsEl.hidden) return;
   let html = `<div class="phead"><h1>Fleet</h1><span class="dim">the sandbox, and what every box shares</span></div>`;
   if (!FS.settings) {
-    fsEl.innerHTML = html + `<div class="note" id="fsnote">${esc(FS.error || "asking for the fleet's settings…")}</div>`;
+    redraw(fsEl, html + `<div class="note" id="fsnote">${esc(FS.error || "asking for the fleet's settings…")}</div>`);
     return;
   }
   const size = sandboxSize(FS.res, fmtGb) || "not measured yet: the sandbox has not answered";
@@ -456,7 +456,7 @@ function drawFleetSet() {
     html += `</div>`;
   }
   html += `<div class="bsfoot dim">Each change is saved as you make it.</div>`;
-  fsEl.innerHTML = html;
+  redraw(fsEl, html);
 }
 
 // One row's line, redrawn alone, so a save does not take the focus from the field typed in next.
