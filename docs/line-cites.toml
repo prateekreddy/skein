@@ -65,7 +65,7 @@ cited_by = ["docs/recovery-survey.md"]
 line = "exposure: \"its repository was added or removed\","
 cited_by = ["docs/recovery-survey.md"]
 
-["cockpit/src/inbox.mjs:280"]
+["cockpit/src/inbox.mjs:284"]
 line = "return { ...none, choices: [{ label: \"Open its terminal\", note: \"Only its terminal can take this answer\", open: item.box }] };"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -286,31 +286,31 @@ cited_by = ["docs/recovery-survey.md"]
 line = "eprintln!(\"skein: {}\", skein::health::warden_report().detail);"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:664"]
+["src/bin/skein-server/main.rs:668"]
 line = "eprintln!(\"{}\", skein::doorway::missing());"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:773"]
+["src/bin/skein-server/main.rs:777"]
 line = "\"skein-server: cannot accept connections ({e}) — {refused} in a row. The \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:779"]
+["src/bin/skein-server/main.rs:783"]
 line = "\"skein-server: {refused} consecutive accept failures ({e}) and not one \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:977"]
+["src/bin/skein-server/main.rs:981"]
 line = "\"skein: turn-state probe not installed ({e}); boxes will show live/stale only. Fix what \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:985"]
+["src/bin/skein-server/main.rs:989"]
 line = "\"skein: could not write the fleet kit ({e}); the fleet sandbox reads it as it starts, so \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:995"]
+["src/bin/skein-server/main.rs:999"]
 line = "\"skein: could not heal the fleet sandbox ({e}); boxes may start with a stale launcher or \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:1005"]
+["src/bin/skein-server/main.rs:1009"]
 line = "\"skein: the docker watchdog could not be started ({e}); a dockerd that dies will stay \\"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -318,7 +318,7 @@ cited_by = ["docs/recovery-survey.md"]
 historical = "the survey records this message as it read it in 2026-12. SKEIN-1513 deleted the line with what it reported on, the sbx kit spec that only a box running as its own sandbox read, so there is no line left to re-point it at. The row stays as the record of what was there."
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/memories.rs:57"]
+["src/bin/skein-server/memories.rs:59"]
 line = "(StatusCode::NOT_FOUND, skein::repos::no_such_repo(id)).into_response()"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1683,7 +1683,7 @@ cited_by = ["docs/recovery-survey.md"]
 line = "let lists = lock_decision_lists().get(Instant::now(), DECISIONS_FRESH, || {"
 cited_by = ["docs/designs/one-outbox.md"]
 
-["src/queue.rs:909"]
+["src/queue.rs:912"]
 line = "pub(crate) fn box_row(view: &BoxView) -> Row {"
 cited_by = ["docs/recovery-survey.md"]
 

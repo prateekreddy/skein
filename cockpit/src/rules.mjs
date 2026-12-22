@@ -25,11 +25,41 @@ export function rulesAddScope(repo) {
   return repo ? "repo" : "box";
 }
 
-// The Add form's choices of reach, in order: every box of the repo only when the box has one.
+// The box tab's Add form's choices of reach, in order: every box of the repo only when the box has
+// one. A rule for every box in every repo is added on the Memory page, which keeps those.
 export function rulesScopeChoices(repo) {
   return [
     { scope: "box", label: "This box" },
     ...(repo ? [{ scope: "repo", label: `Every box of ${repo}` }] : []),
+  ];
+}
+
+// The Memory page's rules (SKEIN-1525), as `GET /api/repos/:id/rules` answers them
+// (`box_rules::SharedRules`): the active ones for every box in every repo, and the active ones for
+// every box of the repo, each drawn as the box tab draws a rule, and how many have gone from each.
+export function rulesShared(read) {
+  const of = entries => {
+    const all = Array.isArray(entries) ? entries : [];
+    const { active } = rulesLists({ entries: all });
+    return { active, gone: all.filter(e => e && (e.state === "retracted" || e.state === "replaced")).length };
+  };
+  return { person: of(read && read.person), repo: of(read && read.repoRules) };
+}
+
+// The line under each of the Memory page's two lists: which boxes keep them, and how many that is now.
+export function rulesReachSays(scope, read, repo) {
+  const n = Number((read && (scope === "person" ? read.boxes : read.repoBoxes)) || 0);
+  const boxes = `${n} box${n === 1 ? "" : "es"} now`;
+  return scope === "person"
+    ? `Every box in every repo keeps these, ${boxes}, and any box made later. Only you set them; a box asks you in the Inbox.`
+    : `Every box of ${repo} keeps these, ${boxes}, and any box of it made later.`;
+}
+
+// The Memory page's Add form's choices, in order: the repo first, as a rule given to a repo's box
+// reaches its siblings by default (decision 12).
+export function rulesSharedChoices(repo) {
+  return [
+    { scope: "repo", label: `Every box of ${repo}` },
     { scope: "person", label: "Every box, in every repo" },
   ];
 }
@@ -106,6 +136,7 @@ export function rulesChange(action, { id = "", ids = [], text = "", scope = "" }
     case "edit": return { action, id, text };
     case "retract": return { action, id };
     case "merge": return { action, ids: [...ids], text };
+    case "widen": return { action, id, scope: rulesScope(scope) };
     case "accept": case "decline": return { action, id };
     default: return null;
   }

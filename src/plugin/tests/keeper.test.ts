@@ -287,6 +287,36 @@ test('a rule the owner set for every box is said so, and the box asks to change 
   expect(w.files.get(OWNER_RULES)).toBe(owner)
 })
 
+// SKEIN-1525, the owner's answers of 2026-12-22: a box asks for a rule for every box, and asks that
+// one of its rules reach more boxes; nothing spreads until the owner accepts. Fails if "everywhere"
+// is recorded as the box's own rule or as repo-wide; if a widen changes the rule in the box rather
+// than asking; or if a rule that already reaches every box can be asked to widen.
+test('a box asks for a rule for every box, and asks to widen one of its own', async ($, on) => {
+  const w = world(on, { SKEIN_STATE: STATE })
+  mock.clock(on, { now: NOW })
+  compactor(on)
+  w.files.set(OWN_RULES, line({ op: 'add', id: 'a-1', text: 'keep lanes small', at: 't1' }))
+  w.files.set(OWNER_RULES, line({ op: 'add', id: 'o-p', text: 'narrate first', scope: 'person', at: 't0' }))
+
+  await start($)
+  const everywhere = await $.tool.call({ tool: 'mcp__skein__remember_rule', rule: 'say what you will do first', scope: 'everywhere' })
+  expect(String(everywhere.result)).toContain('a rule for every box in every repo is theirs to accept')
+  expect(records(w, OWN_RULES).at(-1)).toMatchObject({ op: 'propose', change: 'add', scope: 'person', text: 'say what you will do first' })
+
+  const widen = await $.tool.call({ tool: 'mcp__skein__change_rule', change: 'widen', id: 'a-1', scope: 'repo', reason: 'every lane should' })
+  expect(String(widen.result)).toContain('every box of the repo keeps a-1 once they accept')
+  expect(records(w, OWN_RULES).at(-1)).toMatchObject({ op: 'propose', change: 'widen', ids: ['a-1'], scope: 'repo', text: 'keep lanes small' })
+
+  const already = await $.tool.call({ tool: 'mcp__skein__change_rule', change: 'widen', id: 'o-p', scope: 'repo' })
+  expect(String(already.result)).toBe('nothing changed: o-p already reaches every box in every repo.')
+
+  const listed = await $.command.run({ command: 'skein-rule', ...TYPED })
+  expect(listed.text).toContain('- keep lanes small (a-1, set in this box)')
+  const kept = (await $.session.compact(HISTORY)).messages?.at(-1)?.text ?? ''
+  expect(kept).toContain('add for every box in every repo: say what you will do first')
+  expect(kept).toContain('widen a-1 to every box of the repo: keep lanes small')
+})
+
 // Watched: with the scope ignored, the repo-wide rule was added as the box's own and listed.
 test('a rule for every box of the repo is asked of the owner, and the compaction says it waits', async ($, on) => {
   const w = world(on, { SKEIN_STATE: STATE })

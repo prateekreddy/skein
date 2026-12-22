@@ -1,6 +1,8 @@
 //! A repo's memory files (SKEIN-1648): listed, opened with their history, edited and deleted by
 //! the owner. The files and the history are `skein::memories`; this names the repo and turns a
 //! refusal into its status. It also runs the history's own clock ([`Memories`], SKEIN-1672).
+//! Beside them, the rules that reach more than one box, which the Memory page keeps
+//! (`skein::box_rules::read_shared_rules`, SKEIN-1525).
 
 use super::*;
 use skein::memories::{Memory, Refused, Watch, LOOK_EVERY};
@@ -129,5 +131,32 @@ pub(super) async fn api_delete_memory(
     match memory_of(&id) {
         Some(m) => answered(move || m.delete(&c.name, &c.base)).await,
         None => no_repo(&id),
+    }
+}
+
+/// The rules that reach past one box, beside the repo's memory files (SKEIN-1525): those for every
+/// box in every repo and those for every box of this repo — `box_rules::SharedRules`. Read off the
+/// host: no box is entered.
+pub(super) async fn api_shared_rules(Path(id): Path<String>) -> Response {
+    match tokio::task::spawn_blocking(move || skein::box_rules::read_shared_rules(&id)).await {
+        Ok(Ok(rules)) => Json(rules).into_response(),
+        Ok(Err(e)) => (StatusCode::NOT_FOUND, e).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+/// The owner's change to one of them — add, edit, retract, merge or widen (`box_rules::Change`) —
+/// answered with the rules after it, or the reason it was refused.
+pub(super) async fn api_change_shared_rules(
+    Path(id): Path<String>,
+    Json(change): Json<skein::box_rules::Change>,
+) -> Response {
+    let done =
+        tokio::task::spawn_blocking(move || skein::box_rules::change_shared_rules(&id, &change))
+            .await;
+    match done {
+        Ok(Ok(rules)) => Json(rules).into_response(),
+        Ok(Err(e)) => (StatusCode::CONFLICT, e).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
 }

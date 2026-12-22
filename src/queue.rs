@@ -762,6 +762,9 @@ fn rule_headline(change: &str, scope: &str, text: &str, before: &[String], of: u
     let was = before.first().map(String::as_str).unwrap_or("");
     match change {
         "add" if scope == "repo" => format!("Add a rule for every box of its repo: {text}"),
+        "add" if scope == "person" => format!("Add a rule for every box in every repo: {text}"),
+        "widen" if scope == "person" => format!("Keep a rule in every box of every repo: {was}"),
+        "widen" => format!("Keep a rule in every box of its repo: {was}"),
         "add" => format!("Add a standing rule: {text}"),
         "edit" => format!("Change a standing rule to: {text}"),
         "retract" if !was.is_empty() => format!("Retract a standing rule: {was}"),

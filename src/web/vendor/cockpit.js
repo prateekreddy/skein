@@ -3338,6 +3338,7 @@ const INBOX_RULE_CHANGES = {
   "edit": "Change a rule",
   "retract": "Retract a rule",
   "merge": "Merge rules into one",
+  "widen": "Keep a rule in more boxes",
 };
 function inboxRule(item) {
   const r = item && item.rule;
@@ -3348,16 +3349,19 @@ function inboxRule(item) {
     change,
     what: INBOX_RULE_CHANGES[change] || `Change its rules (${change})`,
     before: strings(r.before),
-    // A retract leaves nothing after it, which is said rather than drawn as an empty rule.
-    after: change === "retract" ? "" : String(r.text || ""),
-    repoWide: change === "add" && r.scope === "repo",
+    // A retract leaves nothing after it, which is said rather than drawn as an empty rule, and a
+    // widen leaves the rule's text as it is, so only where it reaches is said.
+    after: change === "retract" || change === "widen" ? "" : String(r.text || ""),
+    repoWide: (change === "add" || change === "widen") && r.scope === "repo",
+    everyBox: (change === "add" || change === "widen") && r.scope === "person",
   };
 }
 
 // What accepting and declining a rule ask does, under each answer: the Inbox's and the box's Rules
 // tab's (src/web/next/box-rules.js) words for the same two answers.
 function inboxRuleNotes(r) {
-  const accept = !r ? "" : r.repoWide ? "Every box of its repo keeps the rule from now on"
+  const accept = !r ? "" : r.everyBox ? "Every box in every repo keeps the rule from now on"
+    : r.repoWide ? "Every box of its repo keeps the rule from now on"
     : r.change === "retract" ? "The rule is retracted, and no longer kept"
     : r.change === "add" ? "The box keeps the rule from now on"
     : "The rule reads as the box asked, from now on";
@@ -5374,11 +5378,41 @@ function rulesAddScope(repo) {
   return repo ? "repo" : "box";
 }
 
-// The Add form's choices of reach, in order: every box of the repo only when the box has one.
+// The box tab's Add form's choices of reach, in order: every box of the repo only when the box has
+// one. A rule for every box in every repo is added on the Memory page, which keeps those.
 function rulesScopeChoices(repo) {
   return [
     { scope: "box", label: "This box" },
     ...(repo ? [{ scope: "repo", label: `Every box of ${repo}` }] : []),
+  ];
+}
+
+// The Memory page's rules (SKEIN-1525), as `GET /api/repos/:id/rules` answers them
+// (`box_rules::SharedRules`): the active ones for every box in every repo, and the active ones for
+// every box of the repo, each drawn as the box tab draws a rule, and how many have gone from each.
+function rulesShared(read) {
+  const of = entries => {
+    const all = Array.isArray(entries) ? entries : [];
+    const { active } = rulesLists({ entries: all });
+    return { active, gone: all.filter(e => e && (e.state === "retracted" || e.state === "replaced")).length };
+  };
+  return { person: of(read && read.person), repo: of(read && read.repoRules) };
+}
+
+// The line under each of the Memory page's two lists: which boxes keep them, and how many that is now.
+function rulesReachSays(scope, read, repo) {
+  const n = Number((read && (scope === "person" ? read.boxes : read.repoBoxes)) || 0);
+  const boxes = `${n} box${n === 1 ? "" : "es"} now`;
+  return scope === "person"
+    ? `Every box in every repo keeps these, ${boxes}, and any box made later. Only you set them; a box asks you in the Inbox.`
+    : `Every box of ${repo} keeps these, ${boxes}, and any box of it made later.`;
+}
+
+// The Memory page's Add form's choices, in order: the repo first, as a rule given to a repo's box
+// reaches its siblings by default (decision 12).
+function rulesSharedChoices(repo) {
+  return [
+    { scope: "repo", label: `Every box of ${repo}` },
     { scope: "person", label: "Every box, in every repo" },
   ];
 }
@@ -5455,6 +5489,7 @@ function rulesChange(action, { id = "", ids = [], text = "", scope = "" } = {}) 
     case "edit": return { action, id, text };
     case "retract": return { action, id };
     case "merge": return { action, ids: [...ids], text };
+    case "widen": return { action, id, scope: rulesScope(scope) };
     case "accept": case "decline": return { action, id };
     default: return null;
   }

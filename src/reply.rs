@@ -322,7 +322,14 @@ pub fn says_rule(
         "add" if scope == "repo" => {
             format!("{box_name} asks to add a rule for every box of its repo: {text}")
         }
+        "add" if scope == "person" => {
+            format!("{box_name} asks to add a rule for every box in every repo: {text}")
+        }
         "add" => format!("{box_name} asks to add a standing rule: {text}"),
+        "widen" if scope == "person" => {
+            format!("{box_name} asks that every box in every repo keep a rule: {was}")
+        }
+        "widen" => format!("{box_name} asks that every box of its repo keep a rule: {was}"),
         "edit" => format!("{box_name} asks to change a standing rule to: {text}"),
         "retract" if !was.is_empty() => {
             format!("{box_name} asks to retract a standing rule: {was}")
