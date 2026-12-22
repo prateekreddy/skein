@@ -95,12 +95,15 @@ pub fn signals_state(home: &Path, name: &str) -> PathBuf {
     of_box(home, name).join("signals.state")
 }
 
-/// How the box's running namespace reaches GitHub, as its launcher left it at its last start
+/// The name of [`gh_broker_route`] in a box's state directory.
+pub const GH_BROKER_ROUTE: &str = "ghbroker.route";
+
+/// How the box's running namespace reaches GitHub, as its last start left it
 /// (SKEIN-2024): `boxes/<name>/ghbroker.route`, `broker` or `direct`, or skein's `expect-broker` or
-/// `expect-direct` between deciding a start and the launcher answering. Read by
+/// `expect-direct` between deciding a start and the start answering. Read by
 /// `ghbroker::routed`.
 pub fn gh_broker_route(home: &Path, name: &str) -> PathBuf {
-    of_box(home, name).join("ghbroker.route")
+    of_box(home, name).join(GH_BROKER_ROUTE)
 }
 
 /// The box's memory ceiling, as the launcher left it at its last start: `boxes/<name>/limits.state`.

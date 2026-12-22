@@ -28,20 +28,14 @@ pub(super) fn launcher_write_helpers() -> String {
         .join("\n")
 }
 pub(super) const GIT_CREDENTIAL_SH: &str = include_str!("../git-credential-skein.sh");
-/// The docker shim's body (SKEIN-1518, slice 7), which the launcher writes after each box's own
-/// three values to make that box's `docker`. Installed beside the launcher, where it reads it.
+/// The static bodies of the commands a box runs in place of the sandbox's (SKEIN-1518, slice 7).
+/// `skein box-start --bwrap` writes each after the values that are the box's own
+/// (`fleet::boxstart`, over the builders in `fleet::binds`), from this binary: nothing reads them
+/// off the disk.
 pub(super) const DOCKER_SHIM_SH: &str = include_str!("../docker-shim.sh");
-/// The `gh` shim's body, which the launcher writes after each box's own three values (SKEIN-1518,
-/// slice 7). Installed beside the launcher, where it reads it.
 pub(super) const GH_SHIM_SH: &str = include_str!("../gh-shim.sh");
-/// The `git` shim's body, which the launcher writes after each box's own four values (SKEIN-1518,
-/// slice 7). Installed beside the launcher, where it reads it.
 pub(super) const GIT_SHIM_SH: &str = include_str!("../git-shim.sh");
-/// The `sudo` shim's body, which the launcher writes after each box's own two values (SKEIN-1518,
-/// slice 7). Installed beside the launcher, where it reads it.
 pub(super) const SUDO_SHIM_SH: &str = include_str!("../sudo-shim.sh");
-/// The `rustup` shim's body, which the launcher writes after each box's own values (SKEIN-1518,
-/// slice 7). Installed beside the launcher, where it reads it.
 pub(super) const RUSTUP_SHIM_SH: &str = include_str!("../rustup-shim.sh");
 /// The fleet sandbox's own sbx kit — one startup command, and the only thing in that sandbox that
 /// survives its own restart.

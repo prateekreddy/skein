@@ -2,7 +2,7 @@
 //!
 //! Made once per fleet with rcgen (ECDSA P-256) and kept under `private/ghbroker/`, which no box
 //! reads: the key as PKCS#8 DER (`ca.key`, 0600, through [`crate::secret::write_bytes`]), the
-//! certificate as PEM (`ca.pem`), which the launcher copies into each box it starts.
+//! certificate as PEM (`ca.pem`), which `skein box-start` copies into each box's state.
 //!
 //! **Name-constrained to GitHub.** The CA carries an X.509 name constraint permitting only
 //! `github.com` and `githubusercontent.com` and their subdomains. A key that leaked could then sign
@@ -46,7 +46,7 @@ fn key_path(dir: &Path) -> PathBuf {
     dir.join("ca.key")
 }
 
-/// Where the CA's certificate is kept, PEM: the file the launcher copies into a box.
+/// Where the CA's certificate is kept, PEM: the file a box's start copies.
 pub fn cert_path(dir: &Path) -> PathBuf {
     dir.join("ca.pem")
 }

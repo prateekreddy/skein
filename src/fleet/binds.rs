@@ -1,16 +1,13 @@
 //! **A box's own binds, as bwrap's words** (SKEIN-1518, slice 9 step 4): its home, the
 //! `~/.local` overlay, its state, the npm prefix, its project history, its `/var/tmp`, the sudo
 //! shim, its walls, what it is given of its repo's and the fleet's (the tools area, skein's own
-//! commands, the depot, the agent CLIs, the Rust toolchain, the browsers) and the command shims,
-//! each built from what was checked or held before it, in the order bwrap is given them.
+//! commands, the depot, the agent CLIs, the Rust toolchain, the browsers), and the command shims
+//! with the ssh-agent's cover among them, each built from what was checked or held before it, in the
+//! order bwrap is given them.
 //!
-//! **The start of the list is built and bound from here** (step 4): [`own_binds`], the sudo shim
-//! (`fleet::boxstart::sudo_binds`, over [`sudo`] and [`sudo_shim`]), the walls ([`wall_binds`]) and
-//! what the repo and the fleet give (`fleet::boxstart::fleet_binds`), which `skein box-start --bwrap`
-//! runs when the launcher hands it the rest of the list and bwrap is exec'd. The command shims and
-//! the ssh-agent cover are built and proved, not yet run: the launcher still builds the same words,
-//! and a test here lifts each of those blocks from `box-session.sh`, runs it, and holds the two
-//! equal word for word, until the verb builds them too.
+//! `skein box-start --bwrap` runs them all and execs bwrap (`fleet::boxstart`): [`own_binds`], the
+//! sudo shim (`sudo_binds`), the walls ([`wall_binds`]), what the repo and the fleet give
+//! (`fleet_binds`), and the command shims (`command_binds`).
 //!
 //! **What the sandbox answers stays an input.** Whether `~/.local` is there, whether bwrap here can
 //! put a writable layer over it (a probe that runs bwrap), whether the npm prefix is a directory
@@ -454,16 +451,16 @@ pub fn own_binds(
 // So every step is a reason to skip rather than to fail: no sudo, a chain that does not resolve, a
 // target that is not a regular file. Skipping costs the old cryptic message; failing costs the box.
 
-/// The sandbox's `sudo`, as `command -v sudo` finds it on `path` and resolved through its links,
-/// when that is a regular file: what the shim is bound over. `None` skips the shim.
-pub fn sudo_on_path(path: &str) -> Option<String> {
+/// The sandbox's command `name`, as `command -v` finds it on `path` and resolved through its links,
+/// when that is a regular file: what a shim is bound over. `None` skips the shim.
+pub fn on_path(path: &str, name: &str) -> Option<String> {
     use std::os::unix::fs::PermissionsExt;
-    // As bash's `command -v` finds it: the first executable `sudo` on the path, else the first
-    // `sudo` there at all.
+    // As bash's `command -v` finds it: the first executable one on the path, else the first there
+    // at all.
     let files: Vec<(std::path::PathBuf, bool)> = path
         .split(':')
         .filter_map(|dir| {
-            let at = std::path::Path::new(if dir.is_empty() { "." } else { dir }).join("sudo");
+            let at = std::path::Path::new(if dir.is_empty() { "." } else { dir }).join(name);
             let m = std::fs::metadata(&at).ok().filter(|m| m.is_file())?;
             Some((at, m.permissions().mode() & 0o111 != 0))
         })
@@ -1194,26 +1191,66 @@ pub fn rust(
     Ok(out)
 }
 
+// --- The commands a box runs in place of the sandbox's: `gh`, `git`, `docker` --------------------
+//
+// Each shim is one static script (`src/gh-shim.sh`, `src/git-shim.sh`, `src/docker-shim.sh`) with
+// the values that are this box's own written in front of it, and each is bound over the resolved
+// command for `sudo`'s reason above. The command itself is bound at a second path first, because
+// the shim over it shadows the very thing the shim has to run: bwrap resolves every source against
+// the original filesystem, so both land however they overlap. That second path is in the box's own
+// root because bwrap makes the file it binds over, and a new one in `/run` or `/usr/bin` is refused.
+//
+// **`gh`** reads the placed tokens on every call, by the same lookup as git (SKEIN-1240,
+// SKEIN-1601). skein rewrites the box's token files the moment a key is replaced in Settings and
+// removes them when one is forgotten, and the owner's decision is that `gh` uses a replaced key
+// straight away. So the shim sets `GH_TOKEN` for each call to the credential helper's answer for
+// the repository the call is about, and unsets it when there is none. A `GH_TOKEN` already set wins:
+// nothing gives a box one, so whoever set it chose it.
+//
+// **`git`** turns a dead end into a request. A push to a repository this box cannot write comes back
+// from GitHub as a bare 403, and an agent that reads one does not conclude it should ask; it
+// retries, tries SSH and edits the remote. The shim is the message and not the boundary: it files
+// the ask and then runs the real git, so the push fails exactly as it would have. The token is the
+// boundary. Unlike `sudo`, git is on every code path in every box, so anything that is not a push,
+// and any surprise on the way, runs the real one.
+//
+// **`docker`** says whose a container is. Docker records nothing about which box asked: every box
+// reaches one daemon at one uid, and every container is under one shared cgroup parent, which is
+// what makes them count against the fleet's ceilings. So the shim stamps two things on every
+// container a box makes. A label, which is how the box's stop and destroy find them: the stop ends
+// them with `docker stop` and keeps them, the destroy removes them with `docker rm -f` (the owner,
+// 2026-12-15), the daemon's own ending rather than a signal. And a cgroup under the box's own name
+// inside the shared parent, which the stop can reach when dockerd is what has stopped answering.
+// `docker compose` makes its containers through the API, so for the commands that make any the shim
+// adds one more compose file naming every service with both (SKEIN-1520).
+//
+// It also keeps one box's Docker commands off another's containers (SKEIN-1520): a command that
+// ends or changes a container that is not this box's is refused, and so is a `prune` not filtered
+// to its label, with the command to run once the person has agreed. Whose a container is: its
+// label, else the directory compose recorded it was started from. It is a convention and not a
+// boundary: a box holds the daemon and can ask its socket for anything
+// (docs/decisions/a-box-is-covered-not-enumerated.md, R11), and skein's stop names every running
+// container it cannot attribute. A daemon that cannot be asked, or a compose project that cannot be
+// read, has the command run as it was given.
+
 /// What a wrapped command's shim is put over: `real`, where the sandbox's command resolves, and
 /// `runs`, what the shim runs in its place, kept at `<root>/bin/<name>.real`. Both bound: the
 /// shim from `shim_fd` over `real`.
-pub fn wrapped(root: &str, name: &str, real: Option<(&str, &str)>, shim_fd: i32) -> Vec<String> {
-    real.map(|(real, runs)| {
-        vec![
-            "--ro-bind".into(),
-            runs.to_string(),
-            format!("{root}/bin/{name}.real"),
-            "--ro-bind-fd".into(),
-            shim_fd.to_string(),
-            real.to_string(),
-        ]
-    })
-    .unwrap_or_default()
+pub fn wrapped(root: &str, name: &str, real: &str, runs: &str, shim_fd: i32) -> Vec<String> {
+    vec![
+        "--ro-bind".into(),
+        runs.to_string(),
+        format!("{root}/bin/{name}.real"),
+        "--ro-bind-fd".into(),
+        shim_fd.to_string(),
+        real.to_string(),
+    ]
 }
 
 /// What `gh` runs behind its shim: the sandbox's, or, when that is already a skein shim (a box
-/// started inside a box), the command its `skein_gh=` line names, if that is a file. `head` is
-/// the first two lines of `real`.
+/// started inside a box, as a test run in one does), the command its `skein_gh=` line names, if that
+/// is a file: running the outer box's shim would hand this box the outer one's token (SKEIN-1342).
+/// `head` is the first two lines of `real`.
 pub fn gh_runs(real: &str, head: &str, is_file: impl Fn(&str) -> bool) -> String {
     let inner: Vec<String> = head
         .lines()
@@ -1232,7 +1269,9 @@ pub fn gh_runs(real: &str, head: &str, is_file: impl Fn(&str) -> bool) -> String
     }
 }
 
-/// The `gh` shim's text.
+/// The `gh` shim's text: the real `gh`, the credential helper it asks, and the box's own repository
+/// (empty for one that is not on GitHub), then `body`, `gh-shim.sh`. `skein_gh` is the second line,
+/// where [`gh_runs`] reads it.
 pub fn gh_shim(root: &str, fleet_root: &str, own_repo: &str, body: &str) -> String {
     shim_text(
         "#!/bin/sh",
@@ -1248,7 +1287,9 @@ pub fn gh_shim(root: &str, fleet_root: &str, own_repo: &str, body: &str) -> Stri
     )
 }
 
-/// The `git` shim's text.
+/// The `git` shim's text: the box, the launcher it files the ask through ([`shim_launcher`]), the
+/// real `git`, and the sandbox's name, for the network-policy command it prints when GitHub is
+/// blocked (empty when skein was not told it, which the shim says), then `body`, `git-shim.sh`.
 pub fn git_shim(
     box_name: &str,
     launcher: &str,
@@ -1268,7 +1309,9 @@ pub fn git_shim(
     )
 }
 
-/// The `docker` shim's text.
+/// The `docker` shim's text: the box, the real `docker`, the fleet root, and where the box's
+/// containers go (`fleet::container_cgroup_parent`: a path under `/skein/containers` for a rootful
+/// daemon, the box's slice for a rootless one), then `body`, `docker-shim.sh`.
 pub fn docker_shim(box_name: &str, root: &str, fleet_root: &str, body: &str) -> String {
     shim_text(
         "#!/bin/sh",
@@ -1285,32 +1328,18 @@ pub fn docker_shim(box_name: &str, root: &str, fleet_root: &str, body: &str) -> 
     )
 }
 
-/// The ssh-agent cover: an empty file of the box's own, from `fd`, over the sandbox's agent socket,
-/// when there is one (`sock` set and a socket), so a box has no agent to ask.
-pub fn ssh_agent(sock: Option<&str>, fd: i32) -> Vec<String> {
-    sock.map(|s| vec!["--ro-bind-fd".into(), fd.to_string(), s.to_string()])
-        .unwrap_or_default()
+/// The ssh-agent cover: an empty file of the box's own, from `fd`, over the sandbox's agent socket.
+/// The forwarded agent signs for every repository the host's key reaches. Not telling the box where
+/// it is would not be enough, because the path is well known and anything can export it again; with a
+/// regular file there, `connect()` fails.
+pub fn ssh_agent(sock: &str, fd: i32) -> Vec<String> {
+    vec!["--ro-bind-fd".into(), fd.to_string(), sock.to_string()]
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::path::Path;
-
-    /// The launcher's lines from the first that is `first` to the next that is `last`, inclusive.
-    fn lift(first: &str, last: &str) -> String {
-        let lines: Vec<&str> = super::super::kit::BOX_SESSION_SH.lines().collect();
-        let from = lines
-            .iter()
-            .position(|l| l.trim() == first.trim())
-            .unwrap_or_else(|| panic!("the launcher has no line {first:?}"));
-        let to = from
-            + lines[from..]
-                .iter()
-                .position(|l| l.trim() == last.trim())
-                .unwrap_or_else(|| panic!("the launcher's block from {first:?} has no {last:?}"));
-        lines[from..=to].join("\n")
-    }
 
     /// **A box's own binds are made with what they need, in order, and refused in a sentence**
     /// (SKEIN-1518, slice 9 step 4): the half of [`own_binds`] that is not bwrap's words.
@@ -1451,252 +1480,5 @@ mod tests {
                 "/etc/secret".into(),
             ])
         );
-    }
-
-    /// The launcher's `open_new`, `land_new` and `drop_new` replaced: each file a block writes
-    /// opened at `$OUT/<name>` on a descriptor fixed by its name, so its words can be compared.
-    const STUB_WRITES: &str = r#"open_new() {
-  case "$2" in
-    rustup) new_fd=20 ;; rustup-settings.toml) new_fd=21 ;; gh) new_fd=22 ;; git) new_fd=23 ;;
-    docker) new_fd=24 ;; no-ssh-agent) new_fd=25 ;; *) new_fd=26 ;;
-  esac
-  eval "exec $new_fd>\"\$OUT/\$2\""
-}
-land_new() { :; }
-drop_new() { :; }"#;
-
-    /// What `bash` reads back for `names` from a shim's first `lines` lines.
-    fn read_back(text: &str, lines: usize, names: &[&str]) -> Vec<String> {
-        let head: Vec<&str> = text.lines().take(lines).collect();
-        let print: Vec<String> = names.iter().map(|n| format!("\"${n}\"")).collect();
-        let out = std::process::Command::new("bash")
-            .arg("-c")
-            .arg(format!(
-                "{}\nprintf '%s\\0' {}",
-                head.join("\n"),
-                print.join(" ")
-            ))
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        out.stdout
-            .split(|b| *b == 0)
-            .take(names.len())
-            .map(|w| String::from_utf8_lossy(w).into_owned())
-            .collect()
-    }
-
-    /// A shim's text after its first `lines` lines.
-    fn body_of(text: &str, lines: usize) -> String {
-        text.splitn(lines + 1, '\n')
-            .nth(lines)
-            .unwrap_or("")
-            .to_string()
-    }
-
-    fn symlink(to: impl AsRef<Path>, at: impl AsRef<Path>) {
-        std::fs::create_dir_all(at.as_ref().parent().unwrap()).unwrap();
-        std::os::unix::fs::symlink(to, at).unwrap();
-    }
-
-    fn touch(at: impl AsRef<Path>) {
-        std::fs::create_dir_all(at.as_ref().parent().unwrap()).unwrap();
-        std::fs::write(at, "").unwrap();
-    }
-
-    /// **The `gh`, `git` and `docker` shims and the ssh-agent cover are the launcher's, their binds
-    /// and their text** (SKEIN-1518, slice 9 step 4 groundwork).
-    ///
-    /// The four blocks are lifted from the launcher and run with a `PATH` of stand-ins: each
-    /// command behind a link it must resolve, `gh` itself a skein shim whose `skein_gh=` names the
-    /// command to run, an agent socket that is there, and `$0` a launcher path with a space and a
-    /// quote. Then again with none of them. The words must be equal with the descriptors fixed by
-    /// name, and each shim must read back the same values and carry its static script unchanged.
-    ///
-    /// What makes it fail: a shim bound over the link rather than what it resolves to, `gh` kept
-    /// at the shim rather than what it runs, the agent socket bound when there is none, or a value
-    /// the shell reads back differently.
-    #[test]
-    fn the_command_shims_and_the_agent_cover_are_the_launchers() {
-        let block = [
-            lift(
-                r#"gh_real=$(command -v gh 2>/dev/null || true)"#,
-                "unset gh_real gh_exec",
-            ),
-            lift(
-                r#"if open_new "$root" no-ssh-agent && land_new =rw keep 2>/dev/null; then"#,
-                "unset SSH_AUTH_SOCK",
-            ),
-            lift(r#"if [ -z "${skein_launcher-}" ]; then"#, "unset git_real"),
-            lift(
-                r#"docker_real=$(command -v docker 2>/dev/null || true)"#,
-                "unset docker_real",
-            ),
-        ]
-        .join("\n");
-        let dir = crate::testutil::tempdir();
-        let base = std::fs::canonicalize::<&Path>(dir.as_ref()).unwrap();
-        let kit = base.join("kit");
-        std::fs::create_dir_all(&kit).unwrap();
-        for (name, body) in [
-            ("gh-shim.sh", super::super::kit::GH_SHIM_SH),
-            ("git-shim.sh", super::super::kit::GIT_SHIM_SH),
-            ("docker-shim.sh", super::super::kit::DOCKER_SHIM_SH),
-        ] {
-            std::fs::write(kit.join(name), body).unwrap();
-        }
-        let launcher = base.join("a box's launcher.sh");
-        touch(&launcher);
-        let launcher = launcher.to_string_lossy().into_owned();
-        let bash = ["/usr/bin/bash", "/bin/bash"]
-            .into_iter()
-            .find(|p| Path::new(p).exists())
-            .expect("bash is installed");
-        let mut _listener = None;
-
-        for there in [true, false] {
-            let at = |rel: &str| {
-                base.join(format!("{there}/{rel}"))
-                    .to_string_lossy()
-                    .into_owned()
-            };
-            let (bin, real, out, root) = (at("path"), at("real"), at("out"), at("boxes/web-main"));
-            std::fs::create_dir_all(&out).unwrap();
-            std::fs::create_dir_all(&bin).unwrap();
-            for tool in ["readlink", "head", "tr", "sed", "cat"] {
-                let found = ["/usr/bin", "/bin"]
-                    .iter()
-                    .map(|d| Path::new(d).join(tool))
-                    .find(|p| p.exists())
-                    .expect("the coreutils are installed");
-                symlink(found, format!("{bin}/{tool}"));
-            }
-            let mut env: Vec<(&str, String)> = vec![
-                ("PATH", bin.clone()),
-                ("OUT", out.clone()),
-                ("box", "web-main".into()),
-                ("root", root.clone()),
-                ("bin_at", at("held-bin")),
-                ("launcher_dir", kit.to_string_lossy().into_owned()),
-                ("SKEIN_FLEET_ROOT", at("fleet")),
-                ("SKEIN_BOX_REPO", "acme/web app".into()),
-                ("SKEIN_FLEET_NAME", "o'fleet".into()),
-            ];
-            let sock = at("agent.sock");
-            if there {
-                std::fs::write(format!("{real}-inner-gh"), "#!/bin/sh\n").ok();
-                touch(format!("{real}/gh-inner"));
-                std::fs::write(
-                    format!("{real}/gh"),
-                    format!("#!/bin/sh\nskein_gh={real}/gh-inner\n"),
-                )
-                .unwrap();
-                touch(format!("{real}/git"));
-                touch(format!("{real}/docker"));
-                for tool in ["gh", "git", "docker"] {
-                    symlink(format!("{real}/{tool}"), format!("{bin}/{tool}"));
-                }
-                _listener = Some(std::os::unix::net::UnixListener::bind(&sock).unwrap());
-                env.push(("SSH_AUTH_SOCK", sock.clone()));
-            }
-            let script = format!(
-                "set -u\nbinds=()\n{STUB_WRITES}\n{block}\nprintf '%s\\0' \"${{binds[@]}}\""
-            );
-            let ran = std::process::Command::new(bash)
-                .arg("-c")
-                .arg(&script)
-                .arg(&launcher)
-                .env_clear()
-                .envs(env.iter().map(|(k, v)| (*k, v.as_str())))
-                .output()
-                .unwrap();
-            assert!(
-                ran.status.success(),
-                "{}",
-                String::from_utf8_lossy(&ran.stderr)
-            );
-            let words: Vec<String> = ran
-                .stdout
-                .split(|b| *b == 0)
-                .filter(|w| !w.is_empty())
-                .map(|w| String::from_utf8_lossy(w).into_owned())
-                .collect();
-
-            let resolved = |tool: &str| there.then(|| format!("{real}/{tool}"));
-            let gh_real = resolved("gh");
-            let gh = gh_real.as_deref().map(|r| {
-                let head = std::fs::read_to_string(r).unwrap();
-                (r, gh_runs(r, &head, |p| Path::new(p).is_file()))
-            });
-            let (git_real, docker_real) = (resolved("git"), resolved("docker"));
-            let built = [
-                wrapped(
-                    &root,
-                    "gh",
-                    gh.as_ref().map(|(r, runs)| (*r, runs.as_str())),
-                    22,
-                ),
-                ssh_agent(there.then_some(sock.as_str()), 25),
-                wrapped(&root, "git", git_real.as_deref().map(|r| (r, r)), 23),
-                wrapped(&root, "docker", docker_real.as_deref().map(|r| (r, r)), 24),
-            ]
-            .concat();
-            assert_eq!(built, words, "with the commands there: {there}");
-            if there {
-                assert_eq!(gh.as_ref().unwrap().1, format!("{real}/gh-inner"));
-            }
-
-            let written = |name: &str| std::fs::read_to_string(format!("{out}/{name}")).ok();
-            let fleet = at("fleet");
-            let shims = [
-                (
-                    "gh",
-                    gh_shim(&root, &fleet, "acme/web app", super::super::kit::GH_SHIM_SH),
-                    vec!["skein_gh", "skein_gh_helper", "skein_gh_own"],
-                    super::super::kit::GH_SHIM_SH,
-                ),
-                (
-                    "git",
-                    git_shim(
-                        "web-main",
-                        &launcher,
-                        &root,
-                        "o'fleet",
-                        super::super::kit::GIT_SHIM_SH,
-                    ),
-                    vec!["skein_box", "skein_launcher", "skein_git", "skein_fleet"],
-                    super::super::kit::GIT_SHIM_SH,
-                ),
-                (
-                    "docker",
-                    docker_shim("web-main", &root, &fleet, super::super::kit::DOCKER_SHIM_SH),
-                    vec![
-                        "skein_box",
-                        "skein_docker",
-                        "skein_fleet",
-                        "skein_cgroup_parent",
-                    ],
-                    super::super::kit::DOCKER_SHIM_SH,
-                ),
-            ];
-            for (name, ours, names, body) in shims {
-                let Some(theirs) = written(name) else {
-                    assert!(!there, "the launcher wrote no {name} shim");
-                    continue;
-                };
-                let lines = names.len() + 1;
-                assert_eq!(
-                    read_back(&ours, lines, &names),
-                    read_back(&theirs, lines, &names),
-                    "{name}"
-                );
-                assert_eq!(body_of(&ours, lines), body_of(&theirs, lines), "{name}");
-                assert_eq!(body_of(&ours, lines), body, "{name}");
-            }
-        }
     }
 }

@@ -20,10 +20,10 @@ export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_TERMINAL_PROM
   GIT_ASKPASS=/bin/false GIT_SSH_COMMAND=false GIT_AUTHOR_NAME=shims \
   GIT_AUTHOR_EMAIL=shims@example.invalid GIT_COMMITTER_NAME=shims \
   GIT_COMMITTER_EMAIL=shims@example.invalid
-# The real git, where the launcher bound it behind the shim and baked its path into it.
+# The real git, where the start bound it behind the shim and baked its path into it.
 real="$(sed -n "s/^skein_git=//p" "$(command -v git)" | tr -d "'")"
 
-# Whether the `git` and `sudo` on this box's PATH are the shims the launcher wrote.
+# Whether the `git` and `sudo` on this box's PATH are the shims the start wrote.
 grep -c '^skein_box=' "$(command -v git)" > "$w/git.shim" 2>&1
 grep -c '^skein_box=' "$(command -v sudo)" > "$w/sudo.shim" 2>&1
 printf '%s' "${NO_PROXY-}" > "$w/no_proxy"
@@ -55,7 +55,7 @@ push_case foreign git@github.com:someone-else/private.git git
 push_case own https://github.com/acme/thing.git git
 push_case gitlab git@gitlab.com:a/b.git git
 push_case unscoped git@github.com:someone-else/unscoped.git env -u SKEIN_GIT_TOKENS git
-# A shim in front of this box's shim, as a box started from a box has: the bytes the launcher wrote,
+# A shim in front of this box's shim, as a box started from a box has: the bytes the start wrote,
 # with the git they run pointed at the shim on this PATH.
 mkdir -p "$w/outer"
 sed "s|^skein_git=.*|skein_git=$(command -v git)|" "$(command -v git)" > "$w/outer/git"
@@ -153,7 +153,7 @@ fn filed(name: &str) -> Vec<serde_json::Value> {
     out
 }
 
-/// **The `git` and `sudo` a started box runs are the shims its launcher wrote, and what a push or a
+/// **The `git` and `sudo` a started box runs are the shims its start wrote, and what a push or a
 /// `sudo` inside it files, says and still does is read from the box** (SKEIN-1529).
 ///
 /// One box, started through `fleet::session_script` and the installed launcher, under real bwrap,
@@ -208,7 +208,7 @@ fn a_push_or_a_sudo_inside_a_started_box_files_or_refuses_through_its_own_shims(
         ..Config::default()
     })
     .expect("configure the fleet this test is standing in");
-    install_launcher(FLEET).expect("install box-session.sh and the shims beside it");
+    install_launcher(FLEET).expect("install box-session.sh");
     let box_name = skein::util::Name::new(name).unwrap();
     fs::create_dir_all(box_root(&box_name)).unwrap();
     let tokens = PathBuf::from(box_state(&box_name)).join("git-tokens");
@@ -233,12 +233,12 @@ fn a_push_or_a_sudo_inside_a_started_box_files_or_refuses_through_its_own_shims(
     assert_eq!(
         read("git.shim").trim(),
         "1",
-        "the git on the box's PATH is not the shim its launcher wrote: {log}"
+        "the git on the box's PATH is not the shim its start wrote: {log}"
     );
     assert_eq!(
         read("sudo.shim").trim(),
         "1",
-        "the sudo on the box's PATH is not the shim its launcher wrote: {log}"
+        "the sudo on the box's PATH is not the shim its start wrote: {log}"
     );
 
     // Not a push: git, unchanged.
@@ -402,7 +402,7 @@ fn a_push_or_a_sudo_inside_a_started_box_files_or_refuses_through_its_own_shims(
 /// **A box started with no sandbox name says so, rather than print half a command** (SKEIN-1529).
 ///
 /// `fleet::session_script` hands the launcher `SKEIN_FLEET_NAME`; started with it empty, the shim
-/// the launcher writes has no name to put in the network-policy command, and an empty
+/// the start writes has no name to put in the network-policy command, and an empty
 /// `--sandbox ` reads as a finished command that fails on the host. A second box, because the
 /// name is baked in at the start.
 ///
@@ -430,7 +430,7 @@ fn a_box_started_with_no_sandbox_name_says_so_instead_of_writing_half_a_command(
         ..Config::default()
     })
     .expect("configure the fleet this test is standing in");
-    install_launcher(FLEET).expect("install box-session.sh and the shims beside it");
+    install_launcher(FLEET).expect("install box-session.sh");
     let box_name = skein::util::Name::new(name).unwrap();
     fs::create_dir_all(box_root(&box_name)).unwrap();
 

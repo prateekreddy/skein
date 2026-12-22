@@ -23,7 +23,7 @@
 //! **Per box, and off unless the box's own setting says so** ([`on_for`]): skein-server always runs
 //! the broker, idle while no box uses it, and a box goes through it once its switch is on, from its
 //! next start ("GitHub through the broker" on the box's settings). For a box with it on,
-//! `refresh_tokens` places placeholders and the launcher removes the sandbox's `GH_TOKEN`, whether
+//! `refresh_tokens` places placeholders and the start removes the sandbox's `GH_TOKEN`, whether
 //! or not the broker answers at that moment: a broker that is down fails that box's GitHub
 //! requests, and is a doctor line ([`answers`]), rather than being the moment real tokens go back
 //! into the box. A box with it off holds its tokens as it did before the broker.
@@ -68,16 +68,15 @@ pub fn set_for(home: &Path, name: &crate::util::Name, on: bool) -> Result<(), St
 }
 
 /// **Whether `box_name`'s namespace reaches GitHub through the broker** (SKEIN-2024): what its
-/// launcher left in `boxes/<name>/ghbroker.route` at its last start, `broker` or `direct`, or what
-/// [`expect_route`] wrote for a start that has not reached the launcher yet. No word is the direct
-/// route: a launcher too old to leave one, which a release with this check makes stale anyway
-/// (`launcher`), is placed tokens, which the broker passes on unchanged if it is behind it.
+/// last start left in `boxes/<name>/ghbroker.route` (`fleet::boxgithub::route`), `broker` or
+/// `direct`, or what [`expect_route`] wrote for a start that has not decided it yet. No word is the
+/// direct route: the box is placed tokens, which the broker passes on unchanged if it is behind it.
 ///
 /// The switch ([`on_for`]) is what the person decided; this is what the box is running. The two
 /// differ from the moment the switch is turned, on or off, until the box's next whole start, and in
 /// between a placeholder in the box is worthless: its requests go straight to GitHub, which refuses
 /// it. That is how a box lost `gh` and `git push` on 2026-12-22, its switch turned on after
-/// its launcher ran and its agent alone restarted.
+/// the box started and its agent alone restarted.
 pub fn routed(home: &Path, box_name: &str) -> bool {
     let said = std::fs::read_to_string(crate::state::boxes::gh_broker_route(home, box_name))
         .unwrap_or_default();
@@ -86,7 +85,7 @@ pub fn routed(home: &Path, box_name: &str) -> bool {
 
 /// **Whether `box_name` is placed placeholders rather than its tokens**: its switch is on and its
 /// namespace goes through the broker ([`routed`]). Both, so a box never holds a placeholder on a
-/// route where nothing swaps it back (SKEIN-2024); a box whose switch is on and whose launcher did
+/// route where nothing swaps it back (SKEIN-2024); a box whose switch is on and whose start did
 /// not route it is placed its tokens, as before the broker, until it is restarted whole, and its
 /// row says it needs that restart (`fleet::why_cover_is_stale`).
 pub fn places_placeholders(home: &Path, box_name: &str) -> bool {
@@ -94,7 +93,7 @@ pub fn places_placeholders(home: &Path, box_name: &str) -> bool {
 }
 
 /// Whether `box_name` runs on a route its switch no longer chooses ([`on_for`] against [`routed`]):
-/// the switch was turned after its launcher ran, and only a whole start applies it. The board's
+/// the switch was turned after the box started, and only a whole start applies it. The board's
 /// `gh-broker` reason for "restart to apply" (`fleet::why_cover_is_stale`), so the cockpit's
 /// Restart restarts the whole box rather than its agent alone, which leaves the route as it was.
 /// Not while the broker is not running: a whole start would take the direct route again.
@@ -102,9 +101,9 @@ pub fn awaits_restart(home: &Path, box_name: &str) -> bool {
     on_for(home, box_name) != routed(home, box_name) && !switched_on_without_broker(home, box_name)
 }
 
-/// Before a start's credentials are placed: the route the launcher is about to be given, so the
+/// Before a start's credentials are placed: the route the start is about to be given, so the
 /// tokens placed before it runs match the namespace it makes. `broker` when `spec` (the start's
-/// `BoxSpec::gh_broker`) names one and the CA the launcher copies exists; the launcher overwrites
+/// `BoxSpec::gh_broker`) names one and the CA it copies exists; the start overwrites
 /// it with what it did ([`settle_route`]).
 pub fn expect_route(home: &Path, box_name: &str, spec: &str) -> Result<(), String> {
     let broker = !spec.is_empty()
@@ -120,9 +119,9 @@ pub fn expect_route(home: &Path, box_name: &str, spec: &str) -> Result<(), Strin
     crate::util::write_atomic(&path, &dir, word.as_bytes())
 }
 
-/// After the launcher has run: whether the route it took is the one [`expect_route`] expected.
-/// A launcher that left no answer (one from before the file) has its expectation removed, so
-/// [`routed`] goes by what that launcher did write. `false` means the tokens placed before it ran
+/// After the start has run: whether the route it took is the one [`expect_route`] expected.
+/// One that left no answer (it could not write the file) has its expectation removed, so
+/// [`routed`] does not go by it. `false` means the tokens placed before it ran
 /// are the wrong kind, and the caller places them again.
 pub fn settle_route(home: &Path, box_name: &str, expected: bool) -> bool {
     let path = crate::state::boxes::gh_broker_route(home, box_name);
@@ -250,10 +249,10 @@ mod tests {
     use super::*;
 
     /// **The switch and the route are two facts, and a placeholder needs both** (SKEIN-2024).
-    /// The case of SKEIN-2024 first: the switch on, its launcher having taken the direct route. What
+    /// The case of SKEIN-2024 first: the switch on, its start having taken the direct route. What
     /// would make each line fail: `places_placeholders` going by the switch alone (the first),
     /// `routed` reading a missing word as the broker (the second), `settle_route` keeping skein's
-    /// own expectation as the launcher's answer (the last), `awaits_restart` comparing anything but
+    /// own expectation as the start's answer (the last), `awaits_restart` comparing anything but
     /// the two (the restart lines).
     #[test]
     fn a_box_is_placed_placeholders_only_on_the_route_through_the_broker() {
@@ -314,11 +313,11 @@ mod tests {
         );
         expect_route(&home, "web-main", "4321 /dir").unwrap();
         assert!(places_placeholders(&home, "web-main"));
-        // The launcher answered direct: the expectation was wrong, and the route is direct.
+        // The start answered direct: the expectation was wrong, and the route is direct.
         std::fs::write(&route, "direct\n").unwrap();
         assert!(!settle_route(&home, "web-main", true));
         assert!(!places_placeholders(&home, "web-main"));
-        // A launcher that left no word: skein's own expectation is not taken for one.
+        // A start that left no word: skein's own expectation is not taken for one.
         expect_route(&home, "web-main", "4321 /dir").unwrap();
         assert!(!settle_route(&home, "web-main", true));
         assert!(!route.exists());
