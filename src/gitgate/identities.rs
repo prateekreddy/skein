@@ -1414,7 +1414,7 @@ mod tests {
             source: "https://github.com/acme/once.git".into(),
             ..Default::default()
         };
-        crate::repos::save_repos(&[web.clone()]).unwrap();
+        crate::repos::save_repos(std::slice::from_ref(&web)).unwrap();
         let logged = |name: &str| {
             let mut problems = refresh_tokens(name);
             assert_eq!(problems.len(), 1, "{problems:?}");

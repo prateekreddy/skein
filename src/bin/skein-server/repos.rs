@@ -834,14 +834,14 @@ mod tests {
             no_identity: true,
             ..unchosen.clone()
         };
-        skein::repos::save_repos(&[declined.clone()]).unwrap();
+        skein::repos::save_repos(std::slice::from_ref(&declined)).unwrap();
         for handed in [&declined, &unchosen] {
             let repo = record_picked_identity(handed.clone(), &work);
             assert!(repo.no_identity && repo.identity.is_none(), "{repo:?}");
             let kept = skein::repos::load_repos().remove(0);
             assert!(kept.no_identity && kept.identity.is_none(), "{kept:?}");
         }
-        skein::repos::save_repos(&[unchosen.clone()]).unwrap();
+        skein::repos::save_repos(std::slice::from_ref(&unchosen)).unwrap();
         let repo = record_picked_identity(unchosen, &work);
         assert_eq!(repo.identity.as_deref(), Some(work.as_str()));
         let _ = std::fs::remove_dir_all(&home);
