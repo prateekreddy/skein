@@ -1143,6 +1143,8 @@ function firstRunSteps(state) {
   const s = state || {};
   const logins = (s.health && s.health.logins) || [];
   const identity = firstRunIdentity(s.grants);
+  // skein cannot read them (`idnUnread`): the page says so, and the step does not ask for a new one.
+  const unread = !!(s.grants && s.grants.identities_unread);
   const access = firstRunAccess(s.grants, s.listing, s.skipped);
   const repos = (s.repos || []).filter(r => r && !r.archived);
   const boxes = (s.boxes || []).filter(Boolean);
@@ -1165,8 +1167,10 @@ function firstRunSteps(state) {
       : "Once for the whole fleet: every box inherits it, and without it each one waits at a sign-in prompt.",
     identity: done.identity
       ? `${named}${identity.commit_name ? `, committing as ${identity.commit_name}${identity.commit_email ? ` <${identity.commit_email}>` : ""}` : ""}. You can add more later.`
+      : unread ? "skein cannot read your GitHub identities, so it cannot say whether there is one."
       : "How boxes read and push, and who they commit as. You can add more later.",
-    access: !identity ? "Comes after the identity."
+    access: unread ? "Not known until skein can read your GitHub identities."
+      : !identity ? "Comes after the identity."
       : access.kind === "token" ? `Boxes push with the token ${access.label}${access.identity !== named ? `, under ${access.identity}` : ""}.`
       : access.kind === "app" ? `The GitHub App is installed on ${access.owners.join(", ")}.`
       : access.kind === "skipped" ? "Reading only: boxes read public repos and cannot push until you add a token or the App."
@@ -1188,7 +1192,7 @@ function firstRunSteps(state) {
   const left = steps.filter(x => x.state !== "done").length;
   const all = steps.length;
   return {
-    steps, current, access, identity,
+    steps, current, access, identity, unread,
     left,
     head: left ? `${all - left} of ${all} done. You can leave and come back; it carries on from where it was.`
       : "All done.",
@@ -3036,6 +3040,15 @@ function idnHere(text) {
 // `none` is a repo the owner set to no identity (`Repo::no_identity`, SKEIN-2031), which is nothing
 // to fix: its Status is quiet, and Needs attention leaves it out.
 const IDN_NONE = "__none";
+// What a page says while skein cannot read its identities (`git-grants`'s `identities_unread`, and
+// `identities` null beside it): the server's words, naming the file and what to do. "" while it can.
+// It is not the same as having none, so nothing drawn from the list may be said meanwhile.
+function idnUnread(grants) {
+  const u = grants && grants.identities_unread;
+  if (!u || !u.says) return "";
+  const fix = String(u.fix || "").trim();
+  return `${idnCap(u.says)}.${fix ? ` To mend it, ${fix}.` : ""}`;
+}
 // A repo recorded under an identity that is not among `ids` any more: what its Status and its own
 // page both say. `null` for one whose identity is there, or that has none.
 function idnRepoGone(rec, ids) {
@@ -3045,6 +3058,7 @@ function idnRepoGone(rec, ids) {
 function idnTable(grants, repos, boxes, now, probe) {
   const ids = (grants && grants.identities) || [];
   const details = new Map(((grants && grants.credentials) || []).map(c => [c.id, c]));
+  const unread = !!idnUnread(grants);
   const failed = new Map((Array.isArray(probe) ? probe : []).filter(p => !p.ok).map(p => [p.repo, p.detail]));
   const writes = i => (i.credentials || []).filter(c => c.kind !== "app" && !c.reads_only);
   const ticked = (i, slug) => writes(i).filter(c => (c.repos || []).some(s => idnSame(s, slug)));
@@ -3061,6 +3075,14 @@ function idnTable(grants, repos, boxes, now, probe) {
     });
     const ok = { tone: "ok", short: "", says: "", fix: null };
     if (!slug) { row.status = { tone: "dim", short: "Not on GitHub", says: "", fix: null }; return row; }
+    // The identities cannot be read: the one recorded is named by its id, and whether it is there or
+    // works is not known. The page says why, once.
+    if (unread && r.identity) {
+      row.unread = true;
+      row.options = [{ id: r.identity, name: r.identity, allowed: true, label: r.identity }];
+      row.status = { tone: "dim", short: "Not known", says: "skein cannot read your GitHub identities, so it cannot say whether this works. The repo keeps its identity.", fix: null };
+      return row;
+    }
     const i = ids.find(x => x.id === r.identity);
     const pick = { kind: "pick", label: "Pick identity", repo: r.id };
     if (!i) {
@@ -3795,6 +3817,9 @@ function inboxWriteBlocked(item, record) {
   if (parts.by === "declined") {
     return { says, setting: "identities",
       step: "You set this box's own repo to No identity. To allow this, choose an identity for it in the Identity column beside it, on GitHub identities, then grant this. Until then it can only be denied." };
+  }
+  if (parts.by === "unread") {
+    return { says, setting: "identities", step: "GitHub identities says which file to mend. Once skein can read it, this can be granted." };
   }
   return { says, setting: "", step: "Adding a token does not change this, so denying it is the only answer it can take." };
 }

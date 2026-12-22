@@ -19,18 +19,21 @@ function repoGithubIdentityRow(rec) {
   const gone = repoGone(rec);
   if (rec.identity && !gone) {
     return repoSettingRow("identity", "GitHub identity", `<span class="mono">${esc(rec.identity)}</span><button type="button" class="btn quiet" id="rpgidoff">Use no identity</button>`,
-      `<span class="rphint dim">Another is chosen under Settings → GitHub identities, in the Identity column beside this repo. With none, its boxes get no GitHub token.</span>`);
+      RP.idsUnread ? `<span class="rphint bad" id="rpgidsays">${esc(RP.idsUnread)}</span>`
+        : `<span class="rphint dim">Another is chosen under Settings → GitHub identities, in the Identity column beside this repo. With none, its boxes get no GitHub token.</span>`);
   }
   const none = !!rec.no_identity;
   const ask = repoIdentityAsk({ ...rec, identity: "", no_identity: false }, RP.ids || []);
-  const says = gone
+  const says = RP.idsUnread
+    ? `<span class="rphint bad" id="rpgidsays">${esc(RP.idsUnread)}</span>`
+    : gone
     ? `<span class="rphint bad" id="rpgidsays">${esc(gone.says)}</span>`
     : none
     ? `<span class="rphint dim" id="rpgidsays">Its boxes get no GitHub token. They run and commit as usual, as the fleet's committer. Pick an identity to give them one.</span>`
     : `<span class="rphint wait" id="rpgidsays">${esc(`${ask.says} ${ask.stops}`)}</span>`;
   // One height before the identities are read, after, and with none to pick, so nothing below moves
   // under a press.
-  const first = !RP.ids ? `<option value="" selected>Reading…</option>` : gone ? `<option value="" selected>${esc(gone.short)}</option>` : none ? "" : `<option value="" selected>Not chosen yet</option>`;
+  const first = !RP.ids ? `<option value="" selected>${RP.idsUnread ? (none ? "No identity" : "Not chosen yet") : "Reading…"}</option>` : gone ? `<option value="" selected>${esc(gone.short)}</option>` : none ? "" : `<option value="" selected>Not chosen yet</option>`;
   const pick = `<select id="${RP.ids ? "rpgid" : "rpgidreading"}" aria-label="GitHub identity its boxes act as"${RP.ids ? "" : " disabled"}>${first}`
     + ask.choices.map(c => `<option value="${esc(c.id)}">${esc(c.label)}</option>`).join("")
     + `<option value="${IDN_NONE}"${none && RP.ids ? " selected" : ""}>No identity</option></select>`;

@@ -301,13 +301,16 @@ function drawIds() {
   const now = Date.now();
   const rows = idnRows(IDS.grants, IDS.repos, IDS.filter, now);
   const n = ((IDS.grants && IDS.grants.identities) || []).length;
+  // Not read is not none: nothing is counted, offered or called missing until skein can read them.
+  const unread = idnUnread(IDS.grants);
   const table = IDS.grants ? idnTable(IDS.grants, IDS.repos, NX.boxes, now, IDS.probe) : [];
   const attn = IDS.grants ? idnAttention(table, IDS.grants, IDS.health, now) : [];
-  let html = `<div class="phead"><h1>GitHub identities</h1><span class="dim" id="idssub">${IDS.grants ? `${n} identit${n === 1 ? "y" : "ies"}. ` : ""}A box acts as exactly one. Tokens are entered only here.</span>`
+  let html = `<div class="phead"><h1>GitHub identities</h1><span class="dim" id="idssub">${IDS.grants && !unread ? `${n} identit${n === 1 ? "y" : "ies"}. ` : ""}A box acts as exactly one. Tokens are entered only here.</span>`
     + `<span class="pgrow"></span><input type="search" id="idsfilter" value="${esc(IDS.filter)}" placeholder="Filter identities and repos" autocomplete="off" spellcheck="false" aria-label="Filter identities and repos">`
     + `<button type="button" class="btn" id="idscheck"${IDS.probing ? " disabled" : ""}>${IDS.probing ? "Asking GitHub…" : "Check all now"}</button>`
-    + `<button type="button" class="btn primary" data-ids="new" id="idsnew"${IDS.grants ? "" : " disabled"}>Add an identity</button></div>`;
+    + `<button type="button" class="btn primary" data-ids="new" id="idsnew"${IDS.grants && !unread ? "" : " disabled"}>Add an identity</button></div>`;
   if (IDS.error) html += `<div class="note iderr" id="idserr">${esc(IDS.error)}</div>`;
+  if (unread) html += `<div class="note iderr" id="idsunread">${esc(unread)}</div>`;
   html += idsSaid("top") + idsIdentityForm(null) + idsSaid(":new");
   html += `<div class="idpage">`;
   // Needs attention: one row per thing to fix, its one button beside it.
@@ -330,7 +333,7 @@ function drawIds() {
         + r.options.map(o => `<option value="${esc(o.id)}"${o.id === r.identity ? " selected" : ""}>${esc(o.label)}</option>`).join("")
         + `<option value="${IDN_NONE}"${r.none ? " selected" : ""}>No identity</option></select>`
       : `<span class="dim">Not needed</span>`;
-    const tokSel = r.slug && r.identity
+    const tokSel = r.slug && r.identity && !r.unread
       ? (r.app ? `<span class="idapp">App${r.tokens.length ? ", then" : ""}</span>` : "")
         + `<select data-picktok="${esc(r.repo)}" data-ident="${esc(r.identity)}" data-slug="${esc(r.slug)}" aria-label="The token ${esc(r.repo)} pushes with"${busy ? " disabled" : ""}>`
         + (r.token ? "" : `<option value="" selected>${r.app ? "No token" : "None"}</option>`)
@@ -352,6 +355,7 @@ function drawIds() {
   // The identities.
   html += `<section class="idsec" aria-label="Identities"><div class="csub"><span class="lab">Identities</span></div><div class="idmain" id="idslist">`;
   if (!IDS.grants) html += `<div class="note">${IDS.asked ? "" : "Reading your GitHub identities…"}</div>`;
+  else if (unread) html += `<div class="note">They are listed here once skein can read them.</div>`;
   else if (!n) html += `<div class="note" id="idsnone">skein holds no GitHub identity yet, so no box can reach GitHub. Add an identity, then add a token to it.</div>`;
   else if (!rows.length) html += `<div class="note">No identity matches.</div>`;
   for (const r of rows) {

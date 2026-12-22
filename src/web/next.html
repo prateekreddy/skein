@@ -2034,6 +2034,8 @@ async function loadInboxLists() {
   if (Array.isArray(packages)) IB.lists.packages = packages;
   if (grants && Array.isArray(grants.requests)) IB.lists.writes = grants.requests;
   if (grants && Array.isArray(grants.identities)) IB.lists.identities = grants.identities;
+  // Ones read before cannot be chosen while skein cannot read them, so none is offered.
+  else if (idnUnread(grants)) IB.lists.identities = null;
   IB.listsAt = Date.now();
   renderInbox();
 }
@@ -5413,8 +5415,10 @@ async function loadRepoPage(id) {
   if (RP.rec) {
     const grants = await readJson("/api/fleet/git-grants").catch(() => null);
     if (ticket !== repoTicket || RP.id !== id) return;
-    // Not read, an identity it has is not called gone: `RP.ids` stays unread for it.
-    RP.ids = grants && Array.isArray(grants.identities) ? grants.identities : RP.rec.identity && !RP.rec.machine_only ? null : [];
+    // Not read, an identity it has is not called gone: `RP.ids` stays unread for it, and for every
+    // repo when skein said it cannot read them, with what it said in `RP.idsUnread`.
+    RP.idsUnread = idnUnread(grants);
+    RP.ids = grants && Array.isArray(grants.identities) ? grants.identities : RP.idsUnread || (RP.rec.identity && !RP.rec.machine_only) ? null : [];
     renderRepo();
   }
   askRepoLosses(id);
@@ -5463,6 +5467,11 @@ function repoKindsControl() {
 // A repo that lives only on this machine: the identity it acts as on GitHub, if any, and whether
 // for reading only (`repoLocalIdentity`). Saved through its settings route.
 function repoLocalIdentityRow() {
+  if (RP.idsUnread) {
+    const id = RP.rec.identity || "";
+    return repoSettingRow("local_identity", "GitHub identity", id ? `<span class="mono">${esc(id)}</span>` : `<span class="dim">None</span>`,
+      `<span class="rphint bad" id="rplidsays">${esc(RP.idsUnread)}</span>`);
+  }
   if (!RP.ids) return repoSettingRow("local_identity", "GitHub identity", `<span class="dim">asking which identities there are…</span>`);
   const li = repoLocalIdentity(RP.rec, RP.ids);
   const pick = `<select id="rplid" aria-label="GitHub identity its boxes act as"><option value=""${li.id ? "" : " selected"}>None</option>`
@@ -5954,7 +5963,7 @@ async function saveRepoSetting(key, body) {
     if (rec && rec.id === id && key === "identity") {
       RP.rec = { ...RP.rec, identity: rec.identity || "", no_identity: !!rec.no_identity, identity_note: rec.identity_note || "", identity_candidates: rec.identity_candidates || [] };
       // The identities to pick from are read only for a repo with none (`loadRepoPage`).
-      if (!RP.ids && !rec.identity) loadRepoPage(id);
+      if (!RP.ids && !RP.idsUnread && !rec.identity) loadRepoPage(id);
     }
     // And the switch when it is off.
     if (rec && rec.id === id && key === "jobs_may_leave") RP.rec = { ...RP.rec, jobs_may_leave: !!rec.jobs_may_leave };
@@ -6068,18 +6077,21 @@ function repoGithubIdentityRow(rec) {
   const gone = repoGone(rec);
   if (rec.identity && !gone) {
     return repoSettingRow("identity", "GitHub identity", `<span class="mono">${esc(rec.identity)}</span><button type="button" class="btn quiet" id="rpgidoff">Use no identity</button>`,
-      `<span class="rphint dim">Another is chosen under Settings → GitHub identities, in the Identity column beside this repo. With none, its boxes get no GitHub token.</span>`);
+      RP.idsUnread ? `<span class="rphint bad" id="rpgidsays">${esc(RP.idsUnread)}</span>`
+        : `<span class="rphint dim">Another is chosen under Settings → GitHub identities, in the Identity column beside this repo. With none, its boxes get no GitHub token.</span>`);
   }
   const none = !!rec.no_identity;
   const ask = repoIdentityAsk({ ...rec, identity: "", no_identity: false }, RP.ids || []);
-  const says = gone
+  const says = RP.idsUnread
+    ? `<span class="rphint bad" id="rpgidsays">${esc(RP.idsUnread)}</span>`
+    : gone
     ? `<span class="rphint bad" id="rpgidsays">${esc(gone.says)}</span>`
     : none
     ? `<span class="rphint dim" id="rpgidsays">Its boxes get no GitHub token. They run and commit as usual, as the fleet's committer. Pick an identity to give them one.</span>`
     : `<span class="rphint wait" id="rpgidsays">${esc(`${ask.says} ${ask.stops}`)}</span>`;
   // One height before the identities are read, after, and with none to pick, so nothing below moves
   // under a press.
-  const first = !RP.ids ? `<option value="" selected>Reading…</option>` : gone ? `<option value="" selected>${esc(gone.short)}</option>` : none ? "" : `<option value="" selected>Not chosen yet</option>`;
+  const first = !RP.ids ? `<option value="" selected>${RP.idsUnread ? (none ? "No identity" : "Not chosen yet") : "Reading…"}</option>` : gone ? `<option value="" selected>${esc(gone.short)}</option>` : none ? "" : `<option value="" selected>Not chosen yet</option>`;
   const pick = `<select id="${RP.ids ? "rpgid" : "rpgidreading"}" aria-label="GitHub identity its boxes act as"${RP.ids ? "" : " disabled"}>${first}`
     + ask.choices.map(c => `<option value="${esc(c.id)}">${esc(c.label)}</option>`).join("")
     + `<option value="${IDN_NONE}"${none && RP.ids ? " selected" : ""}>No identity</option></select>`;
@@ -6521,8 +6533,10 @@ async function openAddRepo(mode = "github") {
   arEl.hidden = false;
   renderAddRepo();
   try {
-    AR.ids = addRepoIdentities(await readJson("/api/fleet/git-grants"));
-  } catch { AR.ids = []; }
+    const grants = await readJson("/api/fleet/git-grants");
+    AR.ids = addRepoIdentities(grants);
+    AR.idsUnread = idnUnread(grants);
+  } catch { AR.ids = []; AR.idsUnread = ""; }
   if (!AR.ids.some(i => i.id === AR.identity)) AR.identity = (AR.ids.find(i => i.canList) || AR.ids[0] || {}).id || "";
   renderAddRepo();
   loadArListing();
@@ -6597,6 +6611,7 @@ function renderAddRepo() {
     .map(([k, t]) => `<button type="button" data-armode="${k}" aria-pressed="${AR.mode === k}"${AR.busy || AR.added ? " disabled" : ""}>${t}</button>`).join("");
   const asMenu = AR.ids.length
     ? `<select id="aras" aria-label="The identity to add it as"${AR.busy ? " disabled" : ""}>${AR.ids.map(i => `<option value="${esc(i.id)}"${i.id === AR.identity ? " selected" : ""}>${esc(i.label)}${i.login ? ` (${esc(i.login)})` : ""} · ${esc(i.holds)}</option>`).join("")}</select>`
+    : AR.idsUnread ? `<span class="rphint bad" id="arunread">${esc(AR.idsUnread)}</span>`
     : `<span class="dim">No GitHub identity yet: add one, with a token or the App, under Settings → GitHub identities.</span>`;
   let body = "";
   if (AR.mode === "github") {
@@ -7144,13 +7159,16 @@ function drawIds() {
   const now = Date.now();
   const rows = idnRows(IDS.grants, IDS.repos, IDS.filter, now);
   const n = ((IDS.grants && IDS.grants.identities) || []).length;
+  // Not read is not none: nothing is counted, offered or called missing until skein can read them.
+  const unread = idnUnread(IDS.grants);
   const table = IDS.grants ? idnTable(IDS.grants, IDS.repos, NX.boxes, now, IDS.probe) : [];
   const attn = IDS.grants ? idnAttention(table, IDS.grants, IDS.health, now) : [];
-  let html = `<div class="phead"><h1>GitHub identities</h1><span class="dim" id="idssub">${IDS.grants ? `${n} identit${n === 1 ? "y" : "ies"}. ` : ""}A box acts as exactly one. Tokens are entered only here.</span>`
+  let html = `<div class="phead"><h1>GitHub identities</h1><span class="dim" id="idssub">${IDS.grants && !unread ? `${n} identit${n === 1 ? "y" : "ies"}. ` : ""}A box acts as exactly one. Tokens are entered only here.</span>`
     + `<span class="pgrow"></span><input type="search" id="idsfilter" value="${esc(IDS.filter)}" placeholder="Filter identities and repos" autocomplete="off" spellcheck="false" aria-label="Filter identities and repos">`
     + `<button type="button" class="btn" id="idscheck"${IDS.probing ? " disabled" : ""}>${IDS.probing ? "Asking GitHub…" : "Check all now"}</button>`
-    + `<button type="button" class="btn primary" data-ids="new" id="idsnew"${IDS.grants ? "" : " disabled"}>Add an identity</button></div>`;
+    + `<button type="button" class="btn primary" data-ids="new" id="idsnew"${IDS.grants && !unread ? "" : " disabled"}>Add an identity</button></div>`;
   if (IDS.error) html += `<div class="note iderr" id="idserr">${esc(IDS.error)}</div>`;
+  if (unread) html += `<div class="note iderr" id="idsunread">${esc(unread)}</div>`;
   html += idsSaid("top") + idsIdentityForm(null) + idsSaid(":new");
   html += `<div class="idpage">`;
   // Needs attention: one row per thing to fix, its one button beside it.
@@ -7173,7 +7191,7 @@ function drawIds() {
         + r.options.map(o => `<option value="${esc(o.id)}"${o.id === r.identity ? " selected" : ""}>${esc(o.label)}</option>`).join("")
         + `<option value="${IDN_NONE}"${r.none ? " selected" : ""}>No identity</option></select>`
       : `<span class="dim">Not needed</span>`;
-    const tokSel = r.slug && r.identity
+    const tokSel = r.slug && r.identity && !r.unread
       ? (r.app ? `<span class="idapp">App${r.tokens.length ? ", then" : ""}</span>` : "")
         + `<select data-picktok="${esc(r.repo)}" data-ident="${esc(r.identity)}" data-slug="${esc(r.slug)}" aria-label="The token ${esc(r.repo)} pushes with"${busy ? " disabled" : ""}>`
         + (r.token ? "" : `<option value="" selected>${r.app ? "No token" : "None"}</option>`)
@@ -7195,6 +7213,7 @@ function drawIds() {
   // The identities.
   html += `<section class="idsec" aria-label="Identities"><div class="csub"><span class="lab">Identities</span></div><div class="idmain" id="idslist">`;
   if (!IDS.grants) html += `<div class="note">${IDS.asked ? "" : "Reading your GitHub identities…"}</div>`;
+  else if (unread) html += `<div class="note">They are listed here once skein can read them.</div>`;
   else if (!n) html += `<div class="note" id="idsnone">skein holds no GitHub identity yet, so no box can reach GitHub. Add an identity, then add a token to it.</div>`;
   else if (!rows.length) html += `<div class="note">No identity matches.</div>`;
   for (const r of rows) {
@@ -8948,7 +8967,7 @@ async function loadFirstRun() {
     if (ticket !== FR.ticket) return;
     FR.health = health || FR.health;
     FR.grants = grants || FR.grants;
-    FR.error = grants ? "" : "skein did not answer about your GitHub identities.";
+    FR.error = grants ? idnUnread(grants) : "skein did not answer about your GitHub identities.";
   } catch (e) {
     if (ticket !== FR.ticket) return;
     FR.error = `skein could not be asked: ${e.message}`;
@@ -9023,6 +9042,8 @@ function frBody(step, walk) {
       + (FR.health ? "" : `<span class="dim">Asking skein who is signed in…</span>`);
   }
   if (step.key === "identity") {
+    // Whether there is one is not known (`FR.error` says why), so none is asked for.
+    if (walk.unread) return "";
     return `<div class="frform"><label>Name for this identity<input type="text" id="frname" value="personal" autocomplete="off" spellcheck="false"></label>`
       + `<label class="wide">Commits as<input type="text" id="frcommit" placeholder="Your Name &lt;you@example.com&gt;" autocomplete="off" spellcheck="false"></label>`
       + `<button type="button" class="btn primary" data-fr="identity"${busy ? " disabled" : ""}>${busy ? "Making it…" : "Make it"}</button></div>`

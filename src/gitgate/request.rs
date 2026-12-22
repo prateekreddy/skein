@@ -39,7 +39,8 @@ pub struct Request {
     pub reason: String,
     #[serde(default)]
     pub asked: String,
-    /// `pending` → `granted` | `denied`. **As [`list`] returns it, this is the host's answer**, from
+    /// `pending` → `granted` | `denied`, or `refused` when skein closed it itself
+    /// ([`super::decide::close_unanswerable`]). **As [`list`] returns it, this is the host's answer**, from
     /// [`decision_path`]; whatever the box's own file says here is thrown away (SKEIN-940).
     #[serde(default)]
     pub state: String,
@@ -79,6 +80,9 @@ pub struct Request {
     /// `decide`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub late: bool,
+    /// Why skein closed it itself, for a `refused` one, as the box is told. The host's.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub why: String,
 }
 
 impl Request {

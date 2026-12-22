@@ -36,8 +36,10 @@ async function openAddRepo(mode = "github") {
   arEl.hidden = false;
   renderAddRepo();
   try {
-    AR.ids = addRepoIdentities(await readJson("/api/fleet/git-grants"));
-  } catch { AR.ids = []; }
+    const grants = await readJson("/api/fleet/git-grants");
+    AR.ids = addRepoIdentities(grants);
+    AR.idsUnread = idnUnread(grants);
+  } catch { AR.ids = []; AR.idsUnread = ""; }
   if (!AR.ids.some(i => i.id === AR.identity)) AR.identity = (AR.ids.find(i => i.canList) || AR.ids[0] || {}).id || "";
   renderAddRepo();
   loadArListing();
@@ -112,6 +114,7 @@ function renderAddRepo() {
     .map(([k, t]) => `<button type="button" data-armode="${k}" aria-pressed="${AR.mode === k}"${AR.busy || AR.added ? " disabled" : ""}>${t}</button>`).join("");
   const asMenu = AR.ids.length
     ? `<select id="aras" aria-label="The identity to add it as"${AR.busy ? " disabled" : ""}>${AR.ids.map(i => `<option value="${esc(i.id)}"${i.id === AR.identity ? " selected" : ""}>${esc(i.label)}${i.login ? ` (${esc(i.login)})` : ""} · ${esc(i.holds)}</option>`).join("")}</select>`
+    : AR.idsUnread ? `<span class="rphint bad" id="arunread">${esc(AR.idsUnread)}</span>`
     : `<span class="dim">No GitHub identity yet: add one, with a token or the App, under Settings → GitHub identities.</span>`;
   let body = "";
   if (AR.mode === "github") {

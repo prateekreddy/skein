@@ -13,11 +13,12 @@ use super::*;
 /// any kind, by any path, and nothing is wrong? A box of a repo the owner said no identity acts for
 /// ([`RepoIdentity::Declined`]), and one of a repo that lives only on this machine
 /// (`Repo::machine_only`) with none given on its page, or one skein no longer has. One given an
-/// identity acts as it ([`box_own_identity`], SKEIN-1605).
+/// identity acts as it ([`box_own_identity`], SKEIN-1605), and so does one whose identity cannot be
+/// read just now: it was given one.
 pub(super) fn box_goes_without_identity(box_name: &str) -> bool {
     match box_own_identity(box_name) {
         RepoIdentity::Declined => true,
-        RepoIdentity::Assigned(_) => false,
+        RepoIdentity::Assigned(_) | RepoIdentity::Unread(_) => false,
         _ => crate::repos::repo_for_box(box_name).is_some_and(|r| r.machine_only),
     }
 }
@@ -26,6 +27,12 @@ pub(super) fn box_goes_without_identity(box_name: &str) -> bool {
 /// ([`crate::repos::Repo::no_identity`])?
 pub fn box_identity_declined(box_name: &str) -> bool {
     box_own_identity(box_name) == RepoIdentity::Declined
+}
+
+/// Is it unknown who box `box_name` acts as, because its repository has an identity recorded and the
+/// identities cannot be read ([`RepoIdentity::Unread`])?
+pub fn box_identity_unread(box_name: &str) -> bool {
+    matches!(box_own_identity(box_name), RepoIdentity::Unread(_))
 }
 
 /// The GitHub repository a managed repo maps to, as `owner/name` — the one answer to that question.
@@ -63,7 +70,9 @@ pub fn box_repo_slug(box_name: &str) -> String {
 pub enum ScopeStatus {
     /// Nothing set up to issue a token. Every fresh install — "not yet", never "broken".
     NotConfigured,
-    /// Something was configured, and it cannot issue a token. The only failure state.
+    /// The identities, which say what is set up, cannot be read ([`identities_unread`]).
+    Unread(IdentitiesUnread),
+    /// Something was configured, and it cannot issue a token.
     Unusable { why: String, refused: Vec<String> },
     /// In force. `app` is empty when only stored per-repo tokens are in use.
     Active { app: String, tokens: usize },
@@ -124,6 +133,9 @@ pub fn box_credential() -> BoxCredential {
 /// make a slow morning look like a broken fleet. Proving a credential really mints is an explicit
 /// act, not a background one.
 pub fn scope_status() -> ScopeStatus {
+    if let Some(unread) = identities_unread() {
+        return ScopeStatus::Unread(unread);
+    }
     let config = crate::config::load_config();
     let stored = write_credentials();
     let usable = stored

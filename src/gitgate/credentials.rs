@@ -95,26 +95,31 @@ pub fn valid_credential_id(id: &str) -> bool {
 /// Unusable ones are returned too, so the cockpit can say *why* a repo has no token rather than
 /// showing a list that silently omits the entry someone is looking at.
 ///
-/// An unreadable file reads as no credentials — the same fail-closed direction as [`grants`], and
-/// said out loud once for the same reason. The writers do not use this: they read under the lock
+/// An unreadable file reads as no credentials: none is handed out, which is all most callers ask.
+/// One that would tell a person a token is not there asks [`write_credentials_or_why`]. The writers
+/// use neither: they read under the lock
 /// through [`crate::state::locks::update_json`], which refuses rather than replacing a list it could not
 /// read (SKEIN-359).
 pub fn write_credentials() -> Vec<WriteCredential> {
-    match load_identities() {
-        Ok(found) => flat_write_tokens(&found),
+    match write_credentials_or_why() {
+        Ok(found) => found,
         Err(why) => {
             static TOLD: std::sync::Once = std::sync::Once::new();
             TOLD.call_once(|| {
                 eprintln!(
-                    "skein: cannot read your GitHub identities ({why}) — Settings will show \
-                     no token, no box will be given one, and skein will refuse to write over that \
-                     file. The tokens themselves are in `github-pats/` and are untouched; fix or \
-                     move `identities.json`."
+                    "{why}. No box is given a new token until skein can, each keeps what it \
+                     holds, and skein will not write over that file. The tokens themselves are in \
+                     `github-pats/` and are untouched."
                 );
             });
             Vec::new()
         }
     }
+}
+
+/// [`write_credentials`], keeping "there are none" apart from "skein cannot read them".
+pub(super) fn write_credentials_or_why() -> Result<Vec<WriteCredential>, String> {
+    load_identities().map(|found| flat_write_tokens(&found))
 }
 
 /// Is a token stored for this credential?
@@ -384,7 +389,7 @@ pub fn repo_credential_id(slug: &str) -> String {
 /// stored token by id and has no field to paste one into (SKEIN-1782), so "paste a token" there
 /// names nothing.
 pub fn shareable_token(id: &str, slug: &str) -> Result<(Secret, String), Refusal> {
-    let Some(c) = write_credentials().into_iter().find(|c| c.id == id) else {
+    let Some(c) = write_credentials_or_why()?.into_iter().find(|c| c.id == id) else {
         return Err(format!(
             "there is no stored token called {id:?} any more. Give {}",
             an_identity_with_a_token_for(slug)
@@ -935,7 +940,7 @@ pub fn check_new_token(token: &str, slugs: &[String], kept: &str) -> Result<Chec
 /// Nothing is asked, and nothing refused, for a token that is not stored, for a credential with no
 /// token file, or when no repository is new: unticking needs no answer from GitHub.
 pub fn check_new_ticks(id: &str, repos: &[String]) -> Result<Checked, Refusal> {
-    let Some(c) = write_credentials().into_iter().find(|c| c.id == id) else {
+    let Some(c) = write_credentials_or_why()?.into_iter().find(|c| c.id == id) else {
         return Ok(Checked::default());
     };
     let added: Vec<String> = repos
@@ -1036,7 +1041,7 @@ pub fn store_repo_token_checked(slug: &str, token: &str) -> Result<String, Refus
 /// (SKEIN-1239). One it cannot push to would leave that repo's boxes with nothing to push with and
 /// the token that could gone, so the refusal names each that fails and the old token stays.
 pub fn replace_token_checked(id: &str, token: &str) -> Result<String, Refusal> {
-    let Some(c) = write_credentials().into_iter().find(|c| c.id == id) else {
+    let Some(c) = write_credentials_or_why()?.into_iter().find(|c| c.id == id) else {
         return Err(format!("there is no stored token called {id:?} any more").into());
     };
     let kept = match (credential_has_token(id), c.repos.as_slice()) {
@@ -1410,9 +1415,11 @@ pub fn set_credential_token(id: &str, token: &str) -> Result<(), String> {
 
 /// **Why removing credential `id` must not go ahead**, if it must not (SKEIN-1944): the name the
 /// cockpit shows it by, its label or its id when it has none, has to be typed. Checked by the
-/// route before [`remove_write_credential`], so a call that did not carry it removes nothing.
+/// route before [`remove_write_credential`], so a call that did not carry it removes nothing. Nor
+/// does one made while the identities cannot be read, when the name to type is not known.
 pub fn credential_removal_refused(id: &str, typed: Option<&str>) -> Result<(), String> {
-    let name = write_credentials()
+    let name = write_credentials_or_why()
+        .map_err(|why| format!("{why}, so nothing was removed"))?
         .into_iter()
         .find(|c| c.id == id)
         .map(|c| c.label.trim().to_string())
@@ -1590,6 +1597,8 @@ pub fn set_read_pat(token: &str) -> Result<(), String> {
         crate::secret::forget(&path)?;
         return note_read_token(false);
     }
+    // Asked first, so a token is not kept that no identity could be given.
+    load_identities()?;
     crate::secret::make_dir(&crate::config::private_dir())?;
     crate::secret::write(&path, &Secret::new(token))?;
     note_read_token(true)

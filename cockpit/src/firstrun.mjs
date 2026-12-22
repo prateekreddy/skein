@@ -111,6 +111,8 @@ export function firstRunSteps(state) {
   const s = state || {};
   const logins = (s.health && s.health.logins) || [];
   const identity = firstRunIdentity(s.grants);
+  // skein cannot read them (`idnUnread`): the page says so, and the step does not ask for a new one.
+  const unread = !!(s.grants && s.grants.identities_unread);
   const access = firstRunAccess(s.grants, s.listing, s.skipped);
   const repos = (s.repos || []).filter(r => r && !r.archived);
   const boxes = (s.boxes || []).filter(Boolean);
@@ -133,8 +135,10 @@ export function firstRunSteps(state) {
       : "Once for the whole fleet: every box inherits it, and without it each one waits at a sign-in prompt.",
     identity: done.identity
       ? `${named}${identity.commit_name ? `, committing as ${identity.commit_name}${identity.commit_email ? ` <${identity.commit_email}>` : ""}` : ""}. You can add more later.`
+      : unread ? "skein cannot read your GitHub identities, so it cannot say whether there is one."
       : "How boxes read and push, and who they commit as. You can add more later.",
-    access: !identity ? "Comes after the identity."
+    access: unread ? "Not known until skein can read your GitHub identities."
+      : !identity ? "Comes after the identity."
       : access.kind === "token" ? `Boxes push with the token ${access.label}${access.identity !== named ? `, under ${access.identity}` : ""}.`
       : access.kind === "app" ? `The GitHub App is installed on ${access.owners.join(", ")}.`
       : access.kind === "skipped" ? "Reading only: boxes read public repos and cannot push until you add a token or the App."
@@ -156,7 +160,7 @@ export function firstRunSteps(state) {
   const left = steps.filter(x => x.state !== "done").length;
   const all = steps.length;
   return {
-    steps, current, access, identity,
+    steps, current, access, identity, unread,
     left,
     head: left ? `${all - left} of ${all} done. You can leave and come back; it carries on from where it was.`
       : "All done.",
