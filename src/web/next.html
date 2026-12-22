@@ -149,6 +149,13 @@
   .phead { flex:none; display:flex; flex-wrap:wrap; align-items:center; gap:10px; min-height:44px; padding:6px 16px;
            border-bottom:1px solid var(--line); }
   .phead h1 { margin:0; font-size:14px; font-weight:650; }
+  /* A head's line of words that is known only once an answer arrives. In a narrow window it is the
+     head's last row, two lines high from the start, so its words arriving neither push the head's
+     buttons onto a row of their own nor push what is under the head down (SKEIN-2030). */
+  @media (max-width: 720px) {
+    .phead > .psub { order:9; flex:1 1 100%; min-height:28px; line-height:14px; }
+    .phead > .psub.psubone { min-height:14px; }
+  }
   .pbody { flex:1 1 auto; min-height:0; overflow:auto; }
   .note { padding:14px 16px; color:var(--dim); }
 
@@ -871,6 +878,10 @@
   .idur { border:0; background:transparent; color:var(--text); font-weight:600; font-size:12px; padding:0; cursor:pointer; }
   .idur:hover { text-decoration:underline; }
   .idfoot { padding:10px 16px; font-size:11px; }
+  /* The line under the title takes the room the head's controls leave and wraps inside it, so the
+     identities' count arriving lengthens it without pushing Check all now onto a row of its own
+     under a press (SKEIN-2030). */
+  #identities #idssub { flex:1 1 200px; min-width:0; }
 /* A repo's memory files (SKEIN-1648): the list on the left, the file open on the right. */
   .mmpage { flex:1 1 auto; min-height:0; display:flex; flex-wrap:wrap; overflow:auto; }
   .mmlist { flex:1 1 260px; max-width:360px; min-width:0; border-right:1px solid var(--line); overflow:auto; }
@@ -2078,6 +2089,10 @@ function renderInbox() {
     IB.listsAt = Date.now();
     loadInboxLists();
   }
+  // What led up to each of the first few items is read while the list is on screen, so an item
+  // opened from it has its "Leading up to this" already, and the steps do not arrive after it is
+  // drawn and push its answers down under a press (SKEIN-2030).
+  for (const i of items.slice(0, 10)) if (i.box && i.asked && !IB.steps.has(i.key)) loadInboxSteps(i);
   if (!ibSelected(items)) {
     // A question the box replaced is followed to the card that took its place, with what was
     // being typed into it (SKEIN-1517).
@@ -2983,10 +2998,12 @@ function drawCost() {
   const read = u ? usageRead(u.read_at, u.fresh, Date.now()) : null;
 
   const head = `<div class="phead"><h1>Cost</h1>`
-    + `<span class="dim cread${read && read.stale ? " stale" : ""}" id="costread">${esc(read
+    + `<span class="dim cread psub${read && read.stale ? " stale" : ""}" id="costread">${esc(read
       ? `${read.text[0].toUpperCase()}${read.text.slice(1)}, from each box's own transcripts.`
       : CO.reading ? "Reading each box's transcripts…" : "Not read yet.")}</span>`
-    + `<span class="pgrow"></span>${u && u.prices_as_of ? `<span class="dim">List prices as of ${esc(u.prices_as_of)}</span>` : ""}`
+    // Drawn empty until the answer names the prices, so in a narrow window its line is there from
+    // the start (next.css, `.psub`).
+    + `<span class="pgrow"></span><span class="dim psub psubone" id="costprices">${u && u.prices_as_of ? `List prices as of ${esc(u.prices_as_of)}` : ""}</span>`
     + `<button type="button" class="btn" id="costrefresh"${CO.reading ? " disabled" : ""}>${CO.refreshing ? "Reading…" : "Refresh"}</button></div>`;
 
   // The picker. Later stops at the period that holds today; Earlier at the first day with spend.
@@ -6198,13 +6215,21 @@ function repoMoveTargetHtml() {
     + `<span class="dim mvts">Sealed with a passphrase you type here and again on the other machine.</span></label></div>`;
 }
 function repoMoveGoesHtml() {
-  const p = MV.plan;
-  if (!p) return `<div class="mvsec"><div class="lab">What goes</div><div class="dim">Measuring the repo…</div></div>`;
+  // While the repo is measured its rows are drawn already, each size "measuring…", with the boxes
+  // this page knows and a line kept for each of the plan's two notes, so the answer fills them in
+  // rather than pushing Cancel and Move down under a press (SKEIN-2030).
+  const measuring = !MV.plan;
+  const unknown = { bytes: 0, size: "measuring…" };
+  const p = MV.plan || {
+    boxes: (NX.boxes || []).filter(b => b.repo === MV.id).map(b => ({ key: b.name, size: "…" })),
+    boxes_total: unknown, shared: unknown, memories: unknown, caches: unknown, total: unknown, total_with_caches: unknown,
+    free: null, never_sent: "\u00a0", not_moved: "\u00a0",
+  };
   const g = moveGoes(p, MV.caches);
-  return `<div class="mvsec" id="mvgoes"><div class="lab">What goes</div>`
+  return `<div class="mvsec" id="mvgoes"${measuring ? ` aria-busy="true"` : ""}><div class="lab">What goes</div>`
     + g.rows.map(r => `<label class="mvgo" data-go="${r.key}"><input type="checkbox"${r.on ? " checked" : ""}${r.fixed ? " disabled" : ` id="mvcaches"`}>`
       + `<span>${esc(r.label)}</span><span class="mono dim mvsz">${esc(r.size)}</span>${r.says ? `<span class="dim mvgs">${esc(r.says)}</span>` : ""}</label>`).join("")
-    + `<div id="mvtotal">About ${esc(g.total)} to write${g.free ? `, ${esc(g.free)} free here` : ""}.${g.tight ? " A file is written and then sealed beside it, which needs about twice that free." : ""}</div>`
+    + `<div id="mvtotal">${measuring ? "Measuring the repo…" : `About ${esc(g.total)} to write${g.free ? `, ${esc(g.free)} free here` : ""}.${g.tight ? " A file is written and then sealed beside it, which needs about twice that free." : ""}`}</div>`
     + `<div id="mvnever">${esc(p.never_sent)}</div>`
     + `<div class="dim" id="mvnotmoved">${esc(p.not_moved)}</div></div>`;
 }
@@ -8725,7 +8750,7 @@ function renderMemories() {
   const rule = at && at.id === "mrdraft" ? [at.selectionStart, at.selectionEnd] : null;
   const note = MM.list && MM.list.historyNote ? `<div class="note mmwarn" id="memhistnote">${esc(MM.list.historyNote)}</div>` : "";
   redraw(memEl, `<div class="phead"><h1>Memory</h1><button type="button" class="btn quiet mono" id="memrepo" title="Open ${esc(repo)}'s page">${esc(repo)}</button>`
-    + `<span class="dim" id="memsub">${MM.list ? `${n} file${n === 1 ? "" : "s"} its agents share. Every box of ${esc(repo)} reads and writes them.` : ""}</span>`
+    + `<span class="dim psub" id="memsub">${MM.list ? `${n} file${n === 1 ? "" : "s"} its agents share. Every box of ${esc(repo)} reads and writes them.` : ""}</span>`
     + `<span class="pgrow"></span><button type="button" class="btn quiet" id="memagain">Check again</button></div>${note}`
     + `<section class="mrrules" id="memrules" aria-label="Rules for more than one box">${MR.repo === repo ? memRulesHtml() : ""}</section>`
     + `<h2 class="mmfiles">Memory files</h2><div class="mmpage"><div class="mmlist" id="memlist">${memListHtml()}</div><div class="mmfile" id="memfile">${memFileHtml()}</div></div>`, `${repo}:${MM.sel}`);

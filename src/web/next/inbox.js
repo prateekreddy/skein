@@ -104,6 +104,10 @@ function renderInbox() {
     IB.listsAt = Date.now();
     loadInboxLists();
   }
+  // What led up to each of the first few items is read while the list is on screen, so an item
+  // opened from it has its "Leading up to this" already, and the steps do not arrive after it is
+  // drawn and push its answers down under a press (SKEIN-2030).
+  for (const i of items.slice(0, 10)) if (i.box && i.asked && !IB.steps.has(i.key)) loadInboxSteps(i);
   if (!ibSelected(items)) {
     // A question the box replaced is followed to the card that took its place, with what was
     // being typed into it (SKEIN-1517).
