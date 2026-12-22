@@ -63,7 +63,7 @@ import { chromium } from "playwright";
 import fs from "node:fs";
 import path from "node:path";
 import { fixtureRoot, freshFixture, openDoor } from "./lift.mjs";
-import { erring, ledger } from "./harness/browser.mjs";
+import { closeBrowser, erring, ledger } from "./harness/browser.mjs";
 import { startServer } from "./harness/server.mjs";
 import { stopThenRemove } from "./harness/teardown.mjs";
 
@@ -408,6 +408,6 @@ if (failed.length) {
   await page.screenshot({ path: shot }).catch(() => {});
   console.log(`fixture kept for inspection: ${root} (screenshot ${shot})`);
 }
-await browser.close();
+await closeBrowser(browser);
 const leftRunning = stopThenRemove([root], { keep: failed.length > 0 || !!process.env.SKEIN_KEEP });
 process.exit(failed.length || leftRunning.length ? 1 : 0);

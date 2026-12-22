@@ -66,7 +66,7 @@ import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { fixtureRoot, freshFixture, openDoor, streamFromRoutes } from "./lift.mjs";
-import { erring, ledger } from "./harness/browser.mjs";
+import { closeBrowser, erring, ledger } from "./harness/browser.mjs";
 import { startServer } from "./harness/server.mjs";
 import { stopThenRemove } from "./harness/teardown.mjs";
 
@@ -503,9 +503,14 @@ await check("at 800 px and narrower the bar and the queue fit the window and sta
     if (fit.under.some(u => !u)) throw new Error(`at ${width} px a queue line's buttons are beside its words: ${JSON.stringify(fit.under)}`);
     if (fit.buttons !== 3 || fit.outside) throw new Error(`at ${width} px ${fit.outside} of ${fit.buttons} queue buttons are outside the page`);
     if (fit.words.some(w => w < 200)) throw new Error(`at ${width} px the queue's words have ${JSON.stringify(fit.words)} px`);
-    for (const sel of ["#fleetlist .fbar:not(.fmembar)", "#fleetlist .fmembar"]) {
-      const bar = await page.locator(sel).boundingBox();
-      if (!bar || bar.width < 200) throw new Error(`at ${width} px ${sel} is ${JSON.stringify(bar)}`);
+    // In one pass too: a locator's box is read from the element it found, and one the stream
+    // redrew in between is no longer on the page.
+    const bars = await page.evaluate(sels => sels.map(sel => {
+      const e = document.querySelector(sel);
+      return e && { width: e.getBoundingClientRect().width };
+    }), ["#fleetlist .fbar:not(.fmembar)", "#fleetlist .fmembar"]);
+    for (const [i, sel] of ["#fleetlist .fbar:not(.fmembar)", "#fleetlist .fmembar"].entries()) {
+      if (!bars[i] || bars[i].width < 200) throw new Error(`at ${width} px ${sel} is ${JSON.stringify(bars[i])}`);
     }
     // A label that would not fit is hidden, and its segment still says it on hover.
     for (const l of await page.locator("#fleetlist .fsegl").all()) {
@@ -607,7 +612,7 @@ if (failed.length) {
   await page.screenshot({ path: shot }).catch(() => {});
   console.log(`fixture kept for inspection: ${root} (screenshot ${shot})`);
 }
-await browser.close();
+await closeBrowser(browser);
 for (const srv of listeners) srv.close();
 const leftRunning = stopThenRemove([root], { keep: failed.length > 0 || !!process.env.SKEIN_KEEP });
 process.exit(failed.length || leftRunning.length ? 1 : 0);
