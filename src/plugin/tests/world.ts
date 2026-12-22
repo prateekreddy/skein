@@ -113,6 +113,14 @@ export function world(on: On, env: Record<string, string> = {}): World {
 
     return { value: undefined }
   })
+  // The files directly in a directory, as `$.fs.list` names them.
+  on('fs.list', (_, e) => {
+    const dir = `${String(e.path ?? '').replace(/\/+$/, '')}/`
+    const names = [...w.files.keys()].filter(k => k.startsWith(dir) && !k.slice(dir.length).includes('/'))
+    if (names.length === 0) throw new Error(`ENOENT: ${String(e.path)}`)
+
+    return { value: names.map(k => ({ name: k.slice(dir.length), kind: 'file', size: (w.files.get(k) ?? '').length, mtimeMs: 0, isLink: false })) }
+  })
   on('fs.stat', (_, e) => {
     const at = w.stats.get(e.path)
     if (at === undefined) throw new Error(`ENOENT: ${e.path}`)

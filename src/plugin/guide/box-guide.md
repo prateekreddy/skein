@@ -28,8 +28,9 @@ search first.
   `skein-lock -- <cmd>` so boxes take turns. `skein_clean` lists versions unused for a while; remove
   those you no longer need. Without it, `cargo install` uses `~/.local/bin`. `~/.cargo/bin` is
   skein's, read-only.
-- Record a lasting rule from the owner with `remember_rule` (scope `repo` only when it is for every
-  box of the repo), and edit or retract one with `change_rule`. skein repeats them each session.
+- Record a lasting rule from the owner with `remember_rule` (scope `repo` for every box of the
+  repo), and edit or retract one with `change_rule`. skein repeats them each session. `recall`
+  searches them and memory files.
 
 ## Shared folders
 
