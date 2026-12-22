@@ -49,7 +49,7 @@ fn sessions(sock: &str) -> Vec<String> {
 }
 
 /// Enter the box at `name`, hold what a crossing is given against what its server holds, and restart
-/// its agent alone: the box and its other session go on.
+/// its agent alone: the box and its shell go on.
 fn enter_and_restart_the_agent(name: &skein::util::Name, what: &str) {
     let placed = shared_record(name.as_str()).expect("the box is placed");
     let server = fs::read(format!("/proc/{}/environ", placed.ns_pid)).expect("the box is up");
@@ -83,17 +83,16 @@ fn enter_and_restart_the_agent(name: &skein::util::Name, what: &str) {
     let sock = box_sock(name);
     boxed
         .exec(
-            &format!("tmux -S {sock} new-session -d -s other 'sleep 300'"),
+            &format!("tmux -S {sock} new-session -d -s skein-agent 'sleep 300'"),
             Duration::from_secs(30),
         )
-        .unwrap_or_else(|e| panic!("{what} takes no second session: {e}"));
-    let before = sessions(&sock);
-    assert!(before.len() == 2, "{what}: {before:?}");
+        .unwrap_or_else(|e| panic!("{what} takes no agent session: {e}"));
+    assert_eq!(sessions(&sock), ["skein-agent", "skein-shell"], "{what}");
     skein::sandbox::restart_agent_session(name, None)
         .unwrap_or_else(|e| panic!("{what}: its agent was not restarted: {e}"));
     assert_eq!(
         sessions(&sock),
-        ["other"],
+        ["skein-shell"],
         "{what}: more, or less, than the agent ended"
     );
     assert!(
