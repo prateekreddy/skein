@@ -23,7 +23,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
-use super::binds;
+use super::{binds, boxgithub};
 
 /// The verb a start runs: `skein box-start --launch <launcher> <the launcher's arguments>` ([`run`]).
 pub const VERB: &str = "box-start";
@@ -48,8 +48,14 @@ pub struct Held {
 }
 
 impl Held {
-    fn raw(&self) -> RawFd {
+    pub(super) fn raw(&self) -> RawFd {
         self.fd.as_raw_fd()
+    }
+
+    /// The directory's mode, set through the descriptor.
+    pub(super) fn set_mode(&self, mode: libc::mode_t) {
+        // SAFETY: a valid descriptor.
+        unsafe { libc::fchmod(self.raw(), mode) };
     }
 
     /// A directory [`run`] held and handed over, taken back by the same process after the
@@ -104,7 +110,7 @@ fn check(rc: libc::c_int) -> std::io::Result<libc::c_int> {
 }
 
 /// What is at `name` in `dir`, without following a link there.
-fn lstat_at(dir: RawFd, name: &str) -> std::io::Result<libc::stat> {
+pub(super) fn lstat_at(dir: RawFd, name: &str) -> std::io::Result<libc::stat> {
     let c = name_c(name)?;
     // SAFETY: an all-zero `stat` is a valid value for the kernel to fill.
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
@@ -121,13 +127,34 @@ fn fstat(fd: RawFd) -> std::io::Result<libc::stat> {
     Ok(st)
 }
 
-fn is(st: &libc::stat, kind: libc::mode_t) -> bool {
+pub(super) fn is(st: &libc::stat, kind: libc::mode_t) -> bool {
     st.st_mode & libc::S_IFMT == kind
 }
 
-fn uid() -> u32 {
+pub(super) fn uid() -> u32 {
     // SAFETY: getuid has no preconditions and cannot fail.
     unsafe { libc::getuid() }
+}
+
+/// Remove `name` in `dir`, which need not be there.
+pub(super) fn unlink_at(dir: &Held, name: &str) {
+    if let Ok(c) = name_c(name) {
+        // SAFETY: a valid descriptor and NUL-terminated name.
+        unsafe { libc::unlinkat(dir.raw(), c.as_ptr(), 0) };
+    }
+}
+
+/// The mode a file made with no mode asked for has: `0666` less the umask, which is read from
+/// `/proc` because asking the kernel for it any other way sets it.
+pub(super) fn default_mode() -> u32 {
+    let umask = std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|s| {
+            let at = s.lines().find_map(|l| l.strip_prefix("Umask:"))?;
+            u32::from_str_radix(at.trim(), 8).ok()
+        })
+        .unwrap_or(0o022);
+    0o666 & !umask
 }
 
 fn readlink_at(dir: RawFd, name: &str) -> String {
@@ -236,6 +263,14 @@ pub struct NotRegular;
 /// waited on), or it cannot be read. A file a box writes is read only if it is what it claims to
 /// be at that name (SKEIN-1303).
 pub fn read_regular(dir: &Held, name: &str) -> Result<Option<Vec<u8>>, NotRegular> {
+    Ok(read_regular_stat(dir, name)?.map(|(body, _)| body))
+}
+
+/// [`read_regular`], with what the descriptor it read through says of the file.
+pub(super) fn read_regular_stat(
+    dir: &Held,
+    name: &str,
+) -> Result<Option<(Vec<u8>, libc::stat)>, NotRegular> {
     let c = name_c(name).map_err(|_| NotRegular)?;
     // SAFETY: a valid descriptor and NUL-terminated name; checked before it is owned.
     let fd = unsafe {
@@ -259,7 +294,7 @@ pub fn read_regular(dir: &Held, name: &str) -> Result<Option<Vec<u8>>, NotRegula
     }
     let mut out = Vec::new();
     file.read_to_end(&mut out).map_err(|_| NotRegular)?;
-    Ok(Some(out))
+    Ok(Some((out, st)))
 }
 
 /// Times to give a file: `(atime, mtime)`, each `(seconds, nanoseconds)`.
@@ -914,8 +949,7 @@ pub fn prepare(
     };
     // 0700: this holds the box's tracker token and its agent credentials.
     for d in [&home, &tmp] {
-        // SAFETY: a valid descriptor.
-        unsafe { libc::fchmod(d.raw(), 0o700) };
+        d.set_mode(0o700);
     }
 
     for rel in SEED_PATHS {
@@ -1081,15 +1115,17 @@ pub fn run_os(args: &[std::ffi::OsString]) -> ! {
 
 /// `skein box-start --bwrap <box> <root> <state> <tmp-fd> <home-fd> <state-fd> <vartmp-fd>
 /// <bin-fd> <tools-fd> <skeinbin-fd> <launcher> <rest…>`, as the launcher runs it last
-/// (SKEIN-1518, slice 9 step 4): bwrap
-/// exec'd with the start of the mount list built here and the rest, `rest`, as the launcher built
-/// it — its binds, `--`, and the session. Built here, in order: the box's own binds
-/// ([`binds::own_binds`]), the `sudo` shim written into its `bin` and bound over the sandbox's
-/// [`sudo_binds`], its walls ([`binds::wall_binds`], from `SKEIN_BOX_WALLS`, which the box is not
-/// handed), and what it is given of its repo's and the fleet's ([`fleet_binds`]). The descriptors
-/// are the ones [`run`] held and the launcher kept; `<vartmp-fd>`, `<tools-fd>` and `<skeinbin-fd>`
-/// are empty when none was held. `<launcher>` is the path the launcher was started as, which the shim
-/// files package requests through.
+/// (SKEIN-1518, slice 9 step 4): bwrap exec'd with the mount list built here, then `rest`: `--` and
+/// the session. Built in order: the box's own binds ([`binds::own_binds`]), the `sudo` shim written
+/// into its `bin` and bound over the sandbox's ([`sudo_binds`]), its walls ([`binds::wall_binds`],
+/// from `SKEIN_BOX_WALLS`, which the box is not handed), what it is given of its repo's and the
+/// fleet's ([`fleet_binds`]), and the commands it runs in place of the sandbox's
+/// ([`command_binds`]). Before those last, how it reaches GitHub is decided and git's configuration
+/// in its home written ([`boxgithub`]).
+///
+/// The descriptors are the ones [`run`] held and the launcher kept; `<vartmp-fd>`, `<tools-fd>` and
+/// `<skeinbin-fd>` are empty when none was held. `<launcher>` is the path the launcher was started
+/// as, which the `sudo` and `git` shims file requests through.
 ///
 /// The same process throughout, so the descriptors are still open and the pid skein started is
 /// bwrap's. Nothing is written to stdout, which is the channel the anchor comes back on.
@@ -1161,10 +1197,18 @@ fn exec_bwrap(args: &[String]) -> ! {
         Err(why) => fail(1, &why),
     };
     let given = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
-    let from_fleet = fleet_binds(&FleetOf {
+    // Opened again rather than adopted, because bwrap binds the descriptor that was handed over.
+    let home_held = match Held::open_path(Path::new(&format!("/proc/self/fd/{home_at}"))) {
+        Ok(h) => h,
+        Err(e) => fail(
+            1,
+            &format!("skein: {box_name} cannot start: its home did not open ({e})"),
+        ),
+    };
+    let fleet_of = FleetOf {
         box_name,
         home: &home,
-        home_at: Path::new(&format!("/proc/self/fd/{home_at}")),
+        home_at: &home_held,
         bin: &bin,
         root,
         fleet_root: &fleet_root,
@@ -1172,8 +1216,53 @@ fn exec_bwrap(args: &[String]) -> ! {
         npm_prefix: &given("SKEIN_NPM_PREFIX").unwrap_or_else(|| binds::NPM_PREFIX.to_string()),
         tools_fd: (!tools_fd.is_empty()).then(|| held("repo tools area", tools_fd)),
         skeinbin_fd: (!skeinbin_fd.is_empty()).then(|| held("~/.skein-bin", skeinbin_fd)),
-    });
-    let (shared, rustup_home) = match from_fleet {
+    };
+    let (shared, rustup_home) = match fleet_binds(&fleet_of, &mut tell) {
+        Ok(w) => w,
+        Err(why) => fail(1, &why),
+    };
+    let state_at = match Held::open_path(Path::new(state)) {
+        Ok(h) => h,
+        Err(e) => fail(
+            1,
+            &format!("skein: {box_name} cannot start: its state {state} did not open ({e})"),
+        ),
+    };
+    let broker = (given(boxgithub::BROKER_AT), given(boxgithub::BROKER_DIR));
+    let route = boxgithub::route(
+        &boxgithub::RouteOf {
+            box_name,
+            state,
+            state_at: &state_at,
+            broker: match &broker {
+                (Some(at), Some(dir)) => Some((at, dir)),
+                _ => None,
+            },
+            env: &|name| std::env::var(name).ok(),
+        },
+        &mut tell,
+    );
+    boxgithub::gitconfig(
+        &boxgithub::GitconfigOf {
+            box_name,
+            home_at: &home_held,
+            sandbox_home: Path::new(&home),
+            helper: &super::git_credential_helper_path(),
+            path: &path,
+        },
+        &mut tell,
+    );
+    let commands = match command_binds(&CommandsOf {
+        box_name,
+        root,
+        bin: &bin,
+        fleet_root: &fleet_root,
+        fleet_name: &given("SKEIN_FLEET_NAME").unwrap_or_default(),
+        own_repo: &given("SKEIN_BOX_REPO").unwrap_or_default(),
+        launcher,
+        path: &path,
+        agent_sock: given("SSH_AUTH_SOCK").as_deref(),
+    }) {
         Ok(w) => w,
         Err(why) => fail(1, &why),
     };
@@ -1193,9 +1282,12 @@ fn exec_bwrap(args: &[String]) -> ! {
         .args(&sudo)
         .args(&walls)
         .args(&shared)
-        .args(rest);
-    for consumed in crate::place::BOX_START_REMOVES {
-        bwrap.env_remove(consumed);
+        .args(&commands)
+        .args(rest)
+        .envs(route);
+    let broker_names = [boxgithub::BROKER_AT, boxgithub::BROKER_DIR];
+    for removed in crate::place::BOX_START_REMOVES.iter().chain(&broker_names) {
+        bwrap.env_remove(removed);
     }
     // Read and unset by the session's shell, which exports it as `RUSTUP_HOME` with what goes with it.
     match rustup_home {
@@ -1275,7 +1367,7 @@ fn kept_open(fd: OwnedFd) -> i32 {
 }
 
 /// **The `sudo` shim, written and bound** (SKEIN-1518, slice 9 step 4): when the sandbox has a
-/// `sudo` ([`binds::sudo_on_path`] over `path`, the launcher's `PATH`), the shim ([`binds::sudo_shim`]: the box, the
+/// `sudo` ([`binds::on_path`] over `path`, the launcher's `PATH`), the shim ([`binds::sudo_shim`]: the box, the
 /// launcher it files through, then `sudo-shim.sh`) is written into the box's `bin` through the
 /// descriptor held for it, mode 755, and bound read-only over the resolved `sudo` from the file's
 /// own descriptor ([`binds::sudo`]). No `sudo`, no shim and no words. A shim that cannot be written
@@ -1287,7 +1379,7 @@ pub fn sudo_binds(
     fleet_root: &str,
     path: &str,
 ) -> Result<Vec<String>, String> {
-    let Some(real) = binds::sudo_on_path(path) else {
+    let Some(real) = binds::on_path(path, "sudo") else {
         return Ok(Vec::new());
     };
     let text = binds::sudo_shim(
@@ -1301,6 +1393,99 @@ pub fn sudo_binds(
     Ok(binds::sudo(kept_open(fd), Some(&real)))
 }
 
+/// What [`command_binds`] builds from.
+pub struct CommandsOf<'a> {
+    pub box_name: &'a str,
+    pub root: &'a str,
+    pub bin: &'a Held,
+    pub fleet_root: &'a str,
+    /// The sandbox's name, for the command the `git` shim prints when GitHub is blocked.
+    pub fleet_name: &'a str,
+    /// The box's own repository, `<owner>/<name>`, or empty.
+    pub own_repo: &'a str,
+    /// The path the launcher was started as.
+    pub launcher: &'a str,
+    /// The `PATH` the commands are looked for on.
+    pub path: &'a str,
+    /// `$SSH_AUTH_SOCK`, when it is set.
+    pub agent_sock: Option<&'a str>,
+}
+
+/// **The `gh`, `git` and `docker` a box runs, written and bound over the sandbox's, and the
+/// forwarded ssh-agent covered** (SKEIN-1518, slice 9 step 4), in the order bwrap is given them:
+/// `gh`, the agent, `git`, `docker`. What each shim is for is beside its builder in [`binds`].
+///
+/// Each command is found as a shell finds it on `path` and resolved through its links
+/// ([`binds::on_path`]); one the sandbox does not have gets no shim. The shim is written into the
+/// box's `bin` through the descriptor held for it, mode 755, and bound from the file's own over the
+/// resolved command, with the command itself bound at `<name>.real` for the shim to run
+/// ([`binds::wrapped`]).
+///
+/// The agent's cover is an empty file in the box's root, bound from the descriptor it was written
+/// through and not by name: the name is one the box can put a link at (SKEIN-1287). A shim or a
+/// cover that cannot be written stops the start.
+pub fn command_binds(of: &CommandsOf) -> Result<Vec<String>, String> {
+    let refuse = |what: &str, e: String| {
+        format!(
+            "skein: {} cannot start: its {what} could not be written ({e})",
+            of.box_name
+        )
+    };
+    let shim = |name: &str, real: &str, runs: &str, text: &str| -> Result<Vec<String>, String> {
+        let shown = format!("{name} shim");
+        // The mount point of the command itself.
+        write_new(of.bin, &format!("{name}.real"), b"", default_mode(), None)
+            .map_err(|e| refuse(&shown, e))?;
+        let fd = write_new_kept(of.bin, name, text.as_bytes(), 0o755, None)
+            .map_err(|e| refuse(&shown, e))?;
+        Ok(binds::wrapped(of.root, name, real, runs, kept_open(fd)))
+    };
+    let mut words = Vec::new();
+    if let Some(real) = binds::on_path(of.path, "gh") {
+        let runs = binds::gh_runs(&real, &first_lines(&real, 2), |p| Path::new(p).is_file());
+        let text = binds::gh_shim(of.root, of.fleet_root, of.own_repo, super::kit::GH_SHIM_SH);
+        words.extend(shim("gh", &real, &runs, &text)?);
+    }
+    let cover = Held::open_path(Path::new(of.root))
+        .map_err(|e| e.to_string())
+        .and_then(|root| write_new_kept(&root, "no-ssh-agent", b"", default_mode(), None))
+        .map_err(|e| refuse("cover over the ssh-agent", e))?;
+    let is_socket = |s: &&str| {
+        use std::os::unix::fs::FileTypeExt;
+        std::fs::metadata(s).is_ok_and(|m| m.file_type().is_socket())
+    };
+    if let Some(sock) = of.agent_sock.filter(is_socket) {
+        words.extend(binds::ssh_agent(sock, kept_open(cover)));
+    }
+    if let Some(real) = binds::on_path(of.path, "git") {
+        let text = binds::git_shim(
+            of.box_name,
+            &binds::shim_launcher(of.launcher, of.fleet_root),
+            of.root,
+            of.fleet_name,
+            super::kit::GIT_SHIM_SH,
+        );
+        words.extend(shim("git", &real, &real, &text)?);
+    }
+    if let Some(real) = binds::on_path(of.path, "docker") {
+        let body = super::kit::DOCKER_SHIM_SH;
+        let text = binds::docker_shim(of.box_name, of.root, of.fleet_root, body);
+        words.extend(shim("docker", &real, &real, &text)?);
+    }
+    Ok(words)
+}
+
+/// The first `n` lines of the file at `at`, read no further than a script's would be: it may be a
+/// binary with no line in it.
+fn first_lines(at: &str, n: usize) -> String {
+    let mut head = Vec::new();
+    if let Ok(file) = std::fs::File::open(at) {
+        let _ = file.take(64 * 1024).read_to_end(&mut head);
+    }
+    let text = String::from_utf8_lossy(&head);
+    text.lines().take(n).collect::<Vec<_>>().join("\n")
+}
+
 /// How [`exec_bwrap`] tells the session's shell which rustup home the box was given.
 const RUSTUP_HOME_ENV: &str = "SKEIN_BOX_RUSTUP_HOME";
 
@@ -1310,8 +1495,8 @@ pub struct FleetOf<'a> {
     pub box_name: &'a str,
     /// The box's `$HOME`, as the box names it.
     pub home: &'a str,
-    /// The box's home through the descriptor held for it, where its mount points are made.
-    pub home_at: &'a Path,
+    /// The box's home, held, where its mount points are made.
+    pub home_at: &'a Held,
     pub bin: &'a Held,
     pub root: &'a str,
     pub fleet_root: &'a str,
@@ -1326,9 +1511,14 @@ pub struct FleetOf<'a> {
 /// the Rust toolchain and the browsers, in that order, each builder in [`binds`] with what the
 /// sandbox answers asked here. The depot and the browsers are made when absent, so a box started
 /// before the first fill sees what comes later, and left out when they cannot be. `~/.rustup` is
-/// made by name only when absent and used only when it is a real directory. A shim or a settings
-/// file that cannot be written stops the start.
-pub fn fleet_binds(of: &FleetOf) -> Result<(Vec<String>, Option<String>), String> {
+/// made only when absent and used only when it is a real directory. So is `~/.cargo/bin`, where the
+/// toolchain's commands are mounted: a box whose `.cargo` or `.cargo/bin` is anything else, a link
+/// included, gets no toolchain, and `tell` says so; nothing is made at the far end of the link. A
+/// shim or a settings file that cannot be written stops the start.
+pub fn fleet_binds(
+    of: &FleetOf,
+    tell: &mut dyn FnMut(&str),
+) -> Result<(Vec<String>, Option<String>), String> {
     let made = |dir: &str| std::fs::create_dir_all(dir).is_ok();
     let depot = format!("{}/.skein/depot", of.fleet_root);
     let depot_words = binds::shared_dir(made(&depot).then_some(depot.as_str()));
@@ -1348,6 +1538,19 @@ pub fn fleet_binds(of: &FleetOf) -> Result<(Vec<String>, Option<String>), String
         })
         .collect();
     let repo_tools = format!("{}/.repo-tools", of.home);
+    let cargo_bin = Path::new(&format!("{toolchain}/cargo/bin")).is_dir() && {
+        let held = hold(of.home_at, ".cargo", Some(0o777), of.box_name)
+            .and_then(|cargo| hold(&cargo, "bin", Some(0o777), of.box_name));
+        if held.is_err() {
+            tell(&format!(
+                "skein: {} gets no Rust toolchain from the fleet: its ~/.cargo, or ~/.cargo/bin, \
+                 is not a directory of its own, so there is nowhere to put the toolchain's \
+                 commands. Move it aside and start the box again, and an empty one is made.",
+                of.box_name
+            ));
+        }
+        held.is_ok()
+    };
     let rust = binds::rust(
         &binds::RustIn {
             home: of.home,
@@ -1356,17 +1559,12 @@ pub fn fleet_binds(of: &FleetOf) -> Result<(Vec<String>, Option<String>), String
             repo_tools: of.tools_fd.map(|_| repo_tools.as_str()),
             versions: of.versions,
             tree: &format!("{}/tree", of.root),
-            cargo_bin: Path::new(&format!("{toolchain}/cargo/bin")).is_dir()
-                && std::fs::create_dir_all(of.home_at.join(".cargo/bin")).is_ok(),
+            cargo_bin,
             rustup: Path::new(&format!("{toolchain}/cargo/bin/rustup")).is_file(),
             toolchains: &toolchains,
         },
         super::kit::RUSTUP_SHIM_SH,
-        &mut || {
-            let at = of.home_at.join(".rustup");
-            let _ = std::fs::create_dir(&at);
-            std::fs::symlink_metadata(&at).is_ok_and(|m| m.is_dir())
-        },
+        &mut || hold(of.home_at, ".rustup", Some(0o777), of.box_name).is_ok(),
         &mut |name, text, mode| {
             write_new_kept(of.bin, name, text.as_bytes(), mode, None)
                 .map(kept_open)
@@ -1674,7 +1872,7 @@ mod tests {
     /// What makes it fail: a managed command or package shared from the sandbox as well as bound
     /// from the depot; an item of the prefix missed, or the prefix left writable; a toolchain under
     /// the wrong name, or the `stable-` alias missed; a link among the toolchains, or at the box's
-    /// `.rustup`, followed; a `~/.rustup` composed where the tools area holds the toolchain; the
+    /// `.rustup`, `.cargo` or `.cargo/bin`, followed; a `~/.rustup` composed where the tools area holds the toolchain; the
     /// missing toolchain's channel cut at the wrong length.
     #[test]
     fn a_box_is_given_its_repos_and_the_fleets_directories_word_for_word() {
@@ -1714,7 +1912,8 @@ mod tests {
             what: &'static str,
             versions: String,
             held: bool,
-            linked_rustup: bool,
+            /// What in the box's home is a link out of it, or empty.
+            linked: &'static str,
             toolchain: bool,
             words: String,
             rustup_home: Option<&'static str>,
@@ -1732,7 +1931,7 @@ mod tests {
                      rust-repo-missing=nightly-2026-02-03-{t}+abc"
                 ),
                 held: false,
-                linked_rustup: false,
+                linked: "",
                 toolchain: true,
                 words: format!(
                     "--ro-bind S/depot S/depot {cli_words} {bootstrap} {composed} \
@@ -1754,7 +1953,7 @@ mod tests {
                 what: "a pinned toolchain and no default: the bootstrap's stay",
                 versions: format!("rust-repo=1.80.0-{t}@x rust-repo-missing=beta-2026-01-02-{t}"),
                 held: false,
-                linked_rustup: false,
+                linked: "",
                 toolchain: true,
                 words: format!(
                     "--ro-bind S/depot S/depot --ro-bind P P {bootstrap} {composed} \
@@ -1776,7 +1975,7 @@ mod tests {
                 what: "a tools area and skein's commands held, and a default",
                 versions: format!("rust=1.85.0-{t} rust-repo-missing=1.70.0-{t}"),
                 held: true,
-                linked_rustup: false,
+                linked: "",
                 toolchain: true,
                 words: format!(
                     "--bind-fd 9001 H/.repo-tools --ro-bind-fd 9002 H/.skein-bin \
@@ -1795,7 +1994,7 @@ mod tests {
                 what: "a tools area and no default: the bootstrap's stable is the area's",
                 versions: String::new(),
                 held: true,
-                linked_rustup: false,
+                linked: "",
                 toolchain: true,
                 words: format!(
                     "--bind-fd 9001 H/.repo-tools --ro-bind-fd 9002 H/.skein-bin \
@@ -1809,7 +2008,7 @@ mod tests {
                 what: "a .rustup that is a link out of the box",
                 versions: format!("rust=1.85.0-{t}"),
                 held: false,
-                linked_rustup: true,
+                linked: ".rustup",
                 toolchain: true,
                 words: format!(
                     "--ro-bind S/depot S/depot --ro-bind P P {bootstrap} --ro-bind S/browsers S/browsers"
@@ -1819,10 +2018,34 @@ mod tests {
                 shim: shim("", "", "", ""),
             },
             Case {
+                what: "a .cargo that is a link out of the box: no toolchain, and a sentence",
+                versions: format!("rust=1.85.0-{t}"),
+                held: false,
+                linked: ".cargo",
+                toolchain: true,
+                words: "--ro-bind S/depot S/depot --ro-bind P P --ro-bind S/browsers S/browsers"
+                    .to_string(),
+                rustup_home: None,
+                default: None,
+                shim: shim("", "", "", ""),
+            },
+            Case {
+                what: "a .cargo/bin that is a link out of the box: the same",
+                versions: format!("rust=1.85.0-{t}"),
+                held: false,
+                linked: ".cargo/bin",
+                toolchain: true,
+                words: "--ro-bind S/depot S/depot --ro-bind P P --ro-bind S/browsers S/browsers"
+                    .to_string(),
+                rustup_home: None,
+                default: None,
+                shim: shim("", "", "", ""),
+            },
+            Case {
                 what: "no toolchain on the fleet",
                 versions: format!("rust=1.85.0-{t}"),
                 held: false,
-                linked_rustup: false,
+                linked: "",
                 toolchain: false,
                 words: "--ro-bind S/depot S/depot --ro-bind P P --ro-bind S/browsers S/browsers"
                     .to_string(),
@@ -1874,14 +2097,15 @@ mod tests {
             for d in [&home_at, &bin_at, &at("elsewhere")] {
                 std::fs::create_dir_all(d).unwrap();
             }
-            if case.linked_rustup {
-                link(&at("elsewhere"), format!("{home_at}/.rustup"));
+            if !case.linked.is_empty() {
+                link(&at("elsewhere"), format!("{home_at}/{}", case.linked));
             }
             let bin = Held::open_path(Path::new(&bin_at)).unwrap();
-            let (words, rustup_home) = fleet_binds(&FleetOf {
+            let mut told: Vec<String> = Vec::new();
+            let of = FleetOf {
                 box_name: "web-main",
                 home: &home,
-                home_at: Path::new(&home_at),
+                home_at: &Held::open_path(Path::new(&home_at)).unwrap(),
                 bin: &bin,
                 root: &root,
                 fleet_root: &fleet,
@@ -1889,8 +2113,14 @@ mod tests {
                 npm_prefix: &prefix,
                 tools_fd: case.held.then_some(9001),
                 skeinbin_fd: case.held.then_some(9002),
-            })
-            .unwrap_or_else(|e| panic!("{what}: {e}"));
+            };
+            let (words, rustup_home) = fleet_binds(&of, &mut |s| told.push(s.to_string()))
+                .unwrap_or_else(|e| panic!("{what}: {e}"));
+            assert_eq!(
+                told.iter().filter(|s| s.contains("~/.cargo/bin")).count(),
+                usize::from(case.linked.starts_with(".cargo")),
+                "{what}: {told:?}"
+            );
 
             let short = |w: &str| {
                 w.replace(&skein, "S")
@@ -1934,7 +2164,10 @@ mod tests {
                 "{what}: something was written through the box's link"
             );
             let Ok(text) = std::fs::read_to_string(format!("{bin_at}/rustup")) else {
-                assert!(!case.toolchain, "{what}: no rustup shim was written");
+                assert!(
+                    !case.words.contains("<rustup>"),
+                    "{what}: no rustup shim was written"
+                );
                 continue;
             };
             let body = text.split_once("skein_area_tc=").unwrap().1;
@@ -1961,6 +2194,201 @@ mod tests {
             ];
             want.extend(case.shim.clone());
             assert_eq!(read, want, "{what}");
+        }
+    }
+
+    /// **The `gh`, `git` and `docker` a box runs and the ssh-agent's cover, word for word, and the
+    /// files behind them** (SKEIN-1518, slice 9 step 4): [`command_binds`] with every command there,
+    /// each behind a link, `gh` itself an outer box's shim, and an agent listening; then with none of
+    /// them. The box left a link where each file is written. A descriptor is read back as the file it
+    /// holds, so the words prove what is bound and not that a number was used.
+    ///
+    /// What makes it fail: a shim bound over the link rather than what it resolves to; `gh` run
+    /// through the outer box's shim, whose token is that box's (SKEIN-1342); a file written through
+    /// the box's link; the agent's cover left out, or bound where there is no agent; a value a shell
+    /// reads back differently; a container's parent that is not the daemon's kind, rootful or
+    /// rootless; a shim that cannot be written passed over.
+    #[test]
+    fn a_box_runs_its_own_gh_git_and_docker_and_reaches_no_agent() {
+        use std::os::unix::fs::PermissionsExt;
+        let _lock = crate::testutil::env_lock();
+        let mut env = crate::testutil::env_pins();
+        let dir = tempdir();
+        let base = std::fs::canonicalize::<&Path>(dir.as_ref()).unwrap();
+        let link = |to: &Path, at: &Path| std::os::unix::fs::symlink(to, at).unwrap();
+        let launcher = base.join("a box's launcher.sh");
+        std::fs::write(&launcher, "").unwrap();
+        let launcher = launcher.to_string_lossy().into_owned();
+        let sock = base.join("agent.sock");
+        let _agent = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        let decoy = base.join("decoy");
+        std::fs::write(&decoy, "nothing may write here").unwrap();
+        for (what, there, rootless) in [
+            ("everything there", true, "0"),
+            ("rootless Docker", true, "1"),
+            ("nothing there", false, "0"),
+        ] {
+            env.set("SKEIN_TEST_DOCKER_ROOTLESS", rootless);
+            let at = |rel: &str| base.join(what).join(rel);
+            for d in ["path", "real", "box/bin"] {
+                std::fs::create_dir_all(at(d)).unwrap();
+            }
+            for name in ["gh", "git", "docker"].into_iter().filter(|_| there) {
+                std::fs::write(at("real").join(name), "#!/bin/sh\n").unwrap();
+                link(&at("real").join(name), &at("path").join(name));
+            }
+            if there {
+                std::fs::write(at("real/inner"), "").unwrap();
+                let outer = format!("#!/bin/sh\nskein_gh={}\n", at("real/inner").display());
+                // Only a name the shell would leave bare is one this line can carry unquoted.
+                std::fs::write(at("real/gh"), outer).unwrap();
+            }
+            let files = ["bin/gh", "bin/gh.real", "bin/git", "bin/git.real"];
+            for f in files.iter().chain(&["bin/docker", "no-ssh-agent"]) {
+                link(&decoy, &at("box").join(f));
+            }
+            let (root, path) = (at("box"), at("path"));
+            let (root, path) = (root.to_string_lossy(), path.to_string_lossy());
+            let bin = Held::open_path(&at("box/bin")).unwrap();
+            let of = |sock| CommandsOf {
+                box_name: "web-main",
+                root: &root,
+                bin: &bin,
+                fleet_root: "/a fleet",
+                fleet_name: "o'fleet",
+                own_repo: "acme/web app",
+                launcher: &launcher,
+                path: &path,
+                agent_sock: sock,
+            };
+            let agent = if there { sock.to_str() } else { None };
+            let words = command_binds(&of(agent)).unwrap_or_else(|e| panic!("{what}: {e}"));
+
+            let mut said: Vec<String> = Vec::new();
+            for w in &words {
+                let from_fd = said.last().is_some_and(|l| l == "--ro-bind-fd");
+                said.push(match from_fd {
+                    true => {
+                        // SAFETY: a descriptor left open for bwrap, owned by nothing here.
+                        let fd = unsafe { OwnedFd::from_raw_fd(w.parse().unwrap()) };
+                        let file = format!("/proc/self/fd/{}", fd.as_raw_fd());
+                        std::fs::read_link(file).unwrap().display().to_string()
+                    }
+                    false => w.clone(),
+                });
+            }
+            let bound = |name: &str, runs: &str| {
+                let (real, runs) = (at("real").join(name), at("real").join(runs));
+                [
+                    "--ro-bind".to_string(),
+                    runs.display().to_string(),
+                    format!("{root}/bin/{name}.real"),
+                    "--ro-bind-fd".into(),
+                    format!("{root}/bin/{name}"),
+                    real.display().to_string(),
+                ]
+                .to_vec()
+            };
+            let cover = vec![
+                "--ro-bind-fd".to_string(),
+                format!("{root}/no-ssh-agent"),
+                sock.display().to_string(),
+            ];
+            let want = match there {
+                true => [
+                    bound("gh", "inner"),
+                    cover,
+                    bound("git", "git"),
+                    bound("docker", "docker"),
+                ]
+                .concat(),
+                false => Vec::new(),
+            };
+            assert_eq!(said, want, "{what}");
+            assert_eq!(
+                std::fs::read_to_string(&decoy).unwrap(),
+                "nothing may write here",
+                "{what}: written through the box's link"
+            );
+            let cover = std::fs::symlink_metadata(at("box/no-ssh-agent")).unwrap();
+            assert!(cover.is_file() && cover.len() == 0, "{what}: no cover file");
+            if !there {
+                assert!(command_binds(&of(Some("/nonexistent/agent")))
+                    .unwrap()
+                    .is_empty());
+                continue;
+            }
+
+            let parent = match rootless {
+                "1" => "skein-web\\x2dmain.slice",
+                _ => "/skein/containers/web-main",
+            };
+            let real = |name: &str| format!("{root}/bin/{name}.real");
+            for (name, values, body) in [
+                (
+                    "gh",
+                    vec![
+                        ("skein_gh", real("gh")),
+                        (
+                            "skein_gh_helper",
+                            "/a fleet/.skein/git-credential-skein".into(),
+                        ),
+                        ("skein_gh_own", "acme/web app".into()),
+                    ],
+                    super::super::kit::GH_SHIM_SH,
+                ),
+                (
+                    "git",
+                    vec![
+                        ("skein_box", "web-main".into()),
+                        ("skein_launcher", launcher.clone()),
+                        ("skein_git", real("git")),
+                        ("skein_fleet", "o'fleet".into()),
+                    ],
+                    super::super::kit::GIT_SHIM_SH,
+                ),
+                (
+                    "docker",
+                    vec![
+                        ("skein_box", "web-main".into()),
+                        ("skein_docker", real("docker")),
+                        ("skein_fleet", "/a fleet".into()),
+                        ("skein_cgroup_parent", parent.into()),
+                    ],
+                    super::super::kit::DOCKER_SHIM_SH,
+                ),
+            ] {
+                let file = at("box/bin").join(name);
+                let text = std::fs::read_to_string(&file).unwrap();
+                let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+                assert_eq!(mode & 0o777, 0o755, "{what}: {name}");
+                let head = text.strip_suffix(body).unwrap_or_else(|| {
+                    panic!("{what}: the {name} shim does not end in its static body")
+                });
+                let names: Vec<String> = values.iter().map(|(n, _)| format!("\"${n}\"")).collect();
+                let read = std::process::Command::new("sh")
+                    .arg("-c")
+                    .arg(format!("{head}\nprintf '%s\\n' {}", names.join(" ")))
+                    .output()
+                    .unwrap();
+                let read = String::from_utf8(read.stdout).unwrap();
+                let want: Vec<&str> = values.iter().map(|(_, v)| v.as_str()).collect();
+                assert_eq!(read.lines().collect::<Vec<_>>(), want, "{what}: {name}");
+            }
+            assert!(
+                std::fs::read_to_string(at("box/bin/gh"))
+                    .unwrap()
+                    .lines()
+                    .nth(1)
+                    .is_some_and(|l| l.starts_with("skein_gh=")),
+                "a box started from this one would not find the gh behind its shim"
+            );
+
+            // A directory where a shim goes: the box does not start without its shim.
+            std::fs::remove_file(at("box/bin/git")).unwrap();
+            std::fs::create_dir_all(at("box/bin/git/x")).unwrap();
+            let why = command_binds(&of(None)).unwrap_err();
+            assert!(why.contains("cannot start: its git shim"), "{what}: {why}");
         }
     }
 }

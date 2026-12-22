@@ -279,9 +279,9 @@ pub fn launcher_revision() -> String {
         .clone()
 }
 
-/// Everything [`launcher_revision`] hashes: the launcher, then the static bodies it writes into
-/// every box's shims, each read from beside it at start (`launcher_dir`). A body left out of this
-/// is one a box can be started on a different copy of with nothing asking for a restart.
+/// Everything [`launcher_revision`] hashes: the launcher, then the static bodies of
+/// every box's shims, which `skein box-start` writes. A body left out of this is one a running box
+/// can hold an older copy of with nothing asking for a restart.
 fn launcher_parts() -> [&'static str; 6] {
     [
         BOX_SESSION_SH,
@@ -463,11 +463,6 @@ pub fn install_launcher(sandbox: &str) -> Result<(), String> {
         (box_provision_path(), KIT_STARTUP_SH),
         (box_link_browsers_path(), KIT_LINK_BROWSERS_SH),
         (git_credential_helper_path(), GIT_CREDENTIAL_SH),
-        (docker_shim_path(), DOCKER_SHIM_SH),
-        (gh_shim_path(), GH_SHIM_SH),
-        (git_shim_path(), GIT_SHIM_SH),
-        (sudo_shim_path(), SUDO_SHIM_SH),
-        (rustup_shim_path(), RUSTUP_SHIM_SH),
     ] {
         install_file(sandbox, &path, body)?;
     }
@@ -483,7 +478,7 @@ pub fn install_launcher(sandbox: &str) -> Result<(), String> {
 /// Put one of [`install_launcher`]'s files in place, unless the sandbox already has exactly it.
 ///
 /// **A file already holding these bytes at mode 755 is left alone** (SKEIN-1322). Each write is a
-/// shell of its own, and the install is 66 files today (nine scripts and both plugin variants), run
+/// shell of its own, and the install is 69 files today (four scripts and both plugin variants), run
 /// at server start and again at every box start, heal and relaunch. Timed in
 /// `tests/ui/onboarding.mjs`'s first box start on a dev box, that was 3.5 s of a 4.8 s start, about
 /// 57 ms a file, spent rewriting bytes the server's own start had just written. It is
@@ -608,7 +603,7 @@ mod tests {
 
     /// **A change to what a box's `sudo`, `rustup`, `gh`, `git` or `docker` runs asks for a
     /// restart, as it did when their bodies were heredocs in the launcher** (SKEIN-1518, slice 7).
-    /// Each body is a file beside the launcher now, so the revision has to hash it as well as
+    /// Each body is a file of its own now, so the revision has to hash it as well as
     /// `box-session.sh`; a body left out would let a box run one copy of its shim while the board
     /// called it current.
     ///
@@ -784,7 +779,7 @@ mod tests {
 
         install_launcher("skein-fleet").expect("the first install");
         let all = writes();
-        let files = 9 + crate::probes::plugin_install().len();
+        let files = 4 + crate::probes::plugin_install().len();
         assert_eq!(
             all, files,
             "the first install did not write every file once"

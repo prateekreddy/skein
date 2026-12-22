@@ -27,8 +27,8 @@ drift with every edit; the landmark in the third column is what to search for.
 | L | 2458–3057 | `The walls: the spec's mount cover, applied` | **the walls**: the mount cover is `fleet::walls::cover`, applied from `SKEIN_BOX_WALLS` (slice 8a); the repo cache, `/run`, the visiting box's Docker, the peer network and the shell env file too (8b); which repo tools area, the spec's, and the area and `~/.skein-bin` held by `skein box-start` and bound by descriptor (slice 9) | `SKEIN_BOX_WALLS`, `SKEIN_BOX_PRIVILEGED`, `SKEIN_BOX_STORE`, `SKEIN_BOX_KINDS` |
 | M | 3057–3061 | `announce="${SKEIN_BOX_NOTICE-}"` | nothing now: prints the spec's notice (slice 1) | `SKEIN_BOX_NOTICE` |
 | N | 2948–3348 | `fleet::boxstart::fleet_binds` | nothing in the launcher now: the agent CLI, Rust toolchain and browser binds of the entries the spec names (slice 4) are `skein box-start --bwrap`'s, with the box's values in front of `src/rustup-shim.sh` (slice 9) | `SKEIN_BOX_VERSIONS`, the depot |
-| O | 3405–3656 | `{ # the GitHub block` | `NO_PROXY`, ssh-agent cover, gitconfig; writes the box's values in front of `src/gh-shim.sh` and `src/git-shim.sh` (slice 7) | `SKEIN_BOX_REPO`, `SKEIN_FLEET_NAME` |
-| P | 3935–3953 | `docker_real=` | the Docker shim: binds the real `docker` and writes the box's three values in front of `src/docker-shim.sh` (slice 7) | none |
+| O | 3405–3656 | `fleet::boxgithub`, `fleet::boxstart::command_binds` | nothing in the launcher now: the route to GitHub, the gitconfig, the ssh-agent cover and the `gh` and `git` shims are `skein box-start --bwrap`'s (slice 9) | `SKEIN_BOX_REPO`, `SKEIN_FLEET_NAME` |
+| P | 3935–3953 | `fleet::boxstart::command_binds` | nothing in the launcher now: the Docker shim, bound and written with the others (slice 9) | none |
 | Q | 4274–4278 | `Who this box is` | nothing now: the spec sets the identity on the launcher (slice 2) | none |
 | R | 4477–4789 | `tmux_bin=`, `scope_cmd=()`, `exec bwrap` | signal wall, tmux, the anchor; writes `signals.state` in `$state` (slice 5); prints `SKEIN_LAUNCHER`, `SKEIN_ANCHOR` | `SKEIN_BOX_PRIVILEGED`, the fleet's `skein` |
 
@@ -130,42 +130,20 @@ drift with every edit; the landmark in the third column is what to search for.
    GitHub block is the reach half of the spec. Proof: `tests/fleet_launch/sshagent.rs`,
    `tests/git_write_request.rs`.
 
-   *The Docker shim (P) is done.* Its 300-line body was a heredoc the launcher wrote for every
-   box after three values of its own: the box's name, its `docker.real`, the fleet root. The body
-   is `src/docker-shim.sh` now, embedded as `DOCKER_SHIM_SH`, installed beside the launcher by
-   `install_launcher` (`docker_shim_path`), and read by the launcher from its own directory
-   (`launcher_dir`), which is also where it is when a test runs the launcher out of the repo. The
-   three values stay the launcher's, written with `%q` as before, so what a box's `docker` does
-   is unchanged. `launcher_revision` hashes the body with the launcher, because what the shim
-   stamps and refuses is part of what a box was started with. Proof: the shim tests in
-   `fleet::containers`, which now run `DOCKER_SHIM_SH` itself, and
-   `the_docker_a_box_runs_is_the_shim_built_from_the_installed_body` in
-   `tests/fleet_launch/dockershim.rs`, which starts a real box from the installed copies and has
-   its `docker system prune` refused in the box's name.
-
-   *The `gh` and `git` shims of the GitHub block (O) are done*, the same way: their bodies are
-   `src/gh-shim.sh` and `src/git-shim.sh` (`GH_SHIM_SH`, `GIT_SHIM_SH`), installed beside the
-   launcher and read from `launcher_dir`, with the box's values written in front as before
-   (`skein_gh` still the second line, which a box started from a box reads, SKEIN-1342). What the
-   block still does in the launcher is decided per start and is not a script for the box:
-   `NO_PROXY`, `GH_TOKEN` unset, the ssh-agent cover, and the gitconfig edit through pinned
-   descriptors. `launcher_revision` hashes `launcher_parts()`, the launcher and all three bodies,
-   and `a_change_to_a_shim_body_moves_the_launcher_revision` holds each body to it. Proof:
-   `tests/git_write_request.rs`, which lifts the block with the `launcher_dir` the launcher's top
-   sets, `tests/fleet_launch/sshagent.rs`, which starts a box, and the gh token test in
-   `tests/fleet_launch/environment.rs`, which runs `gh-shim.sh`.
-
-   *The sudo shim (I) and the rustup shim (N) are done, and with them slice 7*: their bodies are
-   `src/sudo-shim.sh` and `src/rustup-shim.sh` (`SUDO_SHIM_SH`, `RUSTUP_SHIM_SH`), read from
-   `launcher_dir` after the box's values. What stays in the launcher is per start: whether there is
-   a regular-file `sudo` to bind over (skipped otherwise, since a failed bind stops the box), the
-   launcher path the request is filed through, and rustup's missing and area toolchains.
-   `launcher_parts()` is the launcher and all five bodies. Every body has a test that runs what
-   the launcher writes and fails without the body: `a_push_or_a_sudo_inside_a_started_box_files_or_refuses_through_its_own_shims`
+   *Done.* The five shims' bodies are files of their own, `src/docker-shim.sh`, `src/gh-shim.sh`,
+   `src/git-shim.sh`, `src/sudo-shim.sh` and `src/rustup-shim.sh`, embedded in the binary
+   (`fleet::kit`), and `skein box-start` writes each into the box's `bin` after the values that are
+   the box's own (slice 9). `skein_gh` is still the second line of the `gh` shim, which a box
+   started from a box reads (SKEIN-1342). `launcher_revision` hashes `launcher_parts()`, the
+   launcher and all five bodies, because what a shim stamps and refuses is part of what a box was
+   started with, and `a_change_to_a_shim_body_moves_the_launcher_revision` holds each body to it.
+   Every body has a test that runs what a start writes and fails without the body:
+   `a_push_or_a_sudo_inside_a_started_box_files_or_refuses_through_its_own_shims`
    (`tests/fleet_launch/boxshims.rs`) for sudo and git, the toolchain boxes of
-   `tests/fleet_launch/versions.rs` for rustup,
-   `gh_in_a_running_box_uses_the_token_placed_now` (`tests/fleet_launch/environment.rs`) for gh,
-   and `dockershim.rs` for docker.
+   `tests/fleet_launch/versions.rs` for rustup, `gh_in_a_running_box_uses_the_token_placed_now`
+   (`tests/fleet_launch/environment.rs`) for gh, and
+   `the_docker_a_box_runs_is_the_shim_built_from_its_static_body`
+   (`tests/fleet_launch/dockershim.rs`) for docker.
 8. **The walls (L)**. Last and largest: the spec's mounts become a typed list of bind operations,
    rendered to bwrap arguments in the order the cover needs (ancestors before entitlements).
    Proof: the whole `tests/isolation_bwrap/` suite, unchanged, against the rendered argv.
@@ -260,8 +238,8 @@ drift with every edit; the landmark in the third column is what to search for.
    `SKEIN_BOX_HELD` (`hand_over`). The launcher reads them as `/proc/$$/fd/<n>` and binds them
    with `--bind-fd` and `--ro-bind-fd`; it opens none of them by name, so a link swapped in after
    the verb's check is never asked. Its `pin_dir` calls for the box's own directories and its
-   pinned tools and `~/.skein-bin` blocks are gone; `pin_dir` remains for the two directories it
-   still holds itself, the checkout's git directory and a linked gitconfig's. A start that did not
+   pinned tools and `~/.skein-bin` blocks are gone; `pin_dir` remains for the one directory it
+   still holds itself, the checkout's git directory. A start that did not
    come through the verb has no descriptors and is refused. Proof: under real bwrap,
    `tests/fleet_launch/swapped.rs`'s `a_directory_swapped_after_it_was_checked_is_not_what_the_box_gets`,
    which now also swaps the repo's tools area after the check, and which a sabotage binding `home`
@@ -299,9 +277,9 @@ drift with every edit; the landmark in the third column is what to search for.
       static script byte for byte. Then `PlaceRecord` stores the spec, and "restart to apply"
       becomes the one comparison described next.
 
-      *Switched so far: the verb execs bwrap, and builds rows 1–14.* The launcher's last act is
+      *Switched: the verb execs bwrap, and builds the whole mount list, rows 1–18.* The launcher's last act is
       `skein box-start --bwrap` (`exec_bwrap`) in place of `exec bwrap`, handing it the box, its
-      root and state, the held descriptors, its own path and the rest of the list; the verb puts
+      root and state, the held descriptors, its own path, and the session; the verb puts
       `/`, the box's `/tmp`, `own_binds` (rows 1–6, with the probe, the warning, the
       `~/.local/state` mkdir and the `/var/tmp` refusal), the sudo shim (row 7, `sudo_binds`:
       written into the box's `bin` through the held descriptor, which the launcher no longer
@@ -332,7 +310,24 @@ drift with every edit; the landmark in the third column is what to search for.
       repo's kinds, `$repo_tools` as a word for the session, `$root/no-fleet-token`'s removal and
       the notice. Proof: `a_box_is_given_its_repos_and_the_fleets_directories_word_for_word` at the
       verb, and `tests/fleet_launch/versions.rs`, `repotools.rs` and `browsers.rs` under real bwrap
-      with their assertions unchanged. Row 15 onward is the launcher's still.
+      with their assertions unchanged.
+
+      Rows 15–18 are `boxstart::command_binds`: `gh`, the ssh-agent's cover, `git` and `docker`,
+      each shim written from the binary's own copy of its body, so nothing reads a shim off the
+      fleet's disk and `install_launcher` does not put them there. What the launcher did around
+      them is `fleet::boxgithub`. `route` makes `git-tokens`, decides between the broker and the
+      direct route from what the spec named (`BoxSpec::gh_broker`), writes the box's two CA files,
+      records the word in `ghbroker.route`, and answers the names the verb sets on bwrap.
+      `gitconfig` edits the box's `~/.gitconfig`, a dotfile link followed one held directory at a
+      time. `GH_TOKEN` and `SSH_AUTH_SOCK` are on `place::BOX_START_REMOVES`, which keeps them
+      among the names a crossing takes from the box's session. A cover or a shim that cannot be
+      written stops the start, where the launcher went on without the cover. Proof:
+      `a_box_runs_its_own_gh_git_and_docker_and_reaches_no_agent` and
+      `the_helper_is_wired_into_the_boxs_gitconfig_and_never_through_a_link_out` at the verb;
+      `a_box_holds_a_placeholder_only_on_a_route_through_the_broker`, which runs every combination
+      of the switch, the broker and an agent-only restart in skein's own start order; and
+      `tests/fleet_launch/ghbroker.rs`, `boxshims.rs`, `sshagent.rs`, `dockershim.rs` and
+      `swapped.rs` under real bwrap.
 
 ### Step 4's assembly, in the launcher's order
 
@@ -348,7 +343,7 @@ and so are the acts between the sections, which the verb has to do at the same p
 | 4 | npm prefix, read-only | `binds::npm_prefix` | |
 | 5 | project history | `binds::project_history` | `mkdir -p $state/claude-projects`, or refuse; `chmod 700` it — done first, by `--launch` (`binds::make_project_history`) |
 | 6 | `/var/tmp` | `binds::var_tmp` | refuse when it was not held (`NoVarTmp`) |
-| 7 | sudo shim | `binds::sudo`, `binds::sudo_shim` — switched, `boxstart::sudo_binds` | resolve `sudo` (`binds::sudo_on_path`); write the shim into the box's `bin` by descriptor, mode 755 |
+| 7 | sudo shim | `binds::sudo`, `binds::sudo_shim` — switched, `boxstart::sudo_binds` | resolve `sudo` (`binds::on_path`); write the shim into the box's `bin` by descriptor, mode 755 |
 | — | | | between 7 and 8: refuse a box already running (its tmux socket answers); make the cgroup and record the limits — the launcher's, before the exec; then, at the exec, make the box's drop, outbox and reports directories (`binds::make_drop_boxes`) |
 | 8 | walls | `walls::read_walls`, `walls::apply` — switched, `binds::wall_binds` | the checks and `made:`/`mkdir:` acts, inside `apply`; refuse a covered box with no walls, or a line that is not a wall |
 | 9 | tools area | `binds::tools_area` — rows 9–14 switched, `boxstart::fleet_binds` | parse `SKEIN_BOX_KINDS`, for the start (the launcher's) |
@@ -357,11 +352,11 @@ and so are the acts between the sections, which the verb has to do at the same p
 | 12 | agent CLI over the npm prefix | `binds::cli_rows`, `binds::agent_cli` | read each CLI entry's command link in the depot; list the prefix |
 | 13 | Rust toolchain, and the rustup home the session is pointed at | `binds::rust` (`RustIn`) | `mkdir -p ~/.cargo/bin` in the held home, or leave the section out; write the `rustup` shim (755) and, for a `.rustup` of the box's own, make it and write `settings.toml` (644), both by descriptor |
 | 14 | browsers, read-only | `binds::shared_dir` | `mkdir -p` it, or leave it out |
-| 15 | `gh` shim | `binds::gh_runs`, `binds::wrapped`, `binds::gh_shim` | before it: make `$state/git-tokens` (700), export `SKEIN_GIT_TOKENS`, put the GitHub hosts in `no_proxy` and `NO_PROXY`, unset `GH_TOKEN`; write the shim (755) and an empty `gh.real` |
-| 16 | ssh-agent cover | `binds::ssh_agent` | write an empty `no-ssh-agent` in the root, kept open; unset `SSH_AUTH_SOCK` |
-| 17 | `git` shim | `binds::wrapped`, `binds::git_shim` | before it: edit the box's `~/.gitconfig` (the credential helper, `useHttpPath`, the GitHub `insteadOf`s), through a pinned directory when it is a link into the box's own home, and warn when it leads out; write the shim (755) and an empty `git.real` |
+| 15 | `gh` shim | `binds::gh_runs`, `binds::wrapped`, `binds::gh_shim` | before it: the route to GitHub (`boxgithub::route`) and the gitconfig (`boxgithub::gitconfig`); write the shim (755) and an empty `gh.real` |
+| 16 | ssh-agent cover | `binds::ssh_agent` | write an empty `no-ssh-agent` in the root, kept open; `SSH_AUTH_SOCK` removed at the exec |
+| 17 | `git` shim | `binds::wrapped`, `binds::git_shim` | write the shim (755) and an empty `git.real` |
 | 18 | `docker` shim | `binds::wrapped`, `binds::docker_shim` | write the shim (755) and an empty `docker.real` |
-| — | | | after 18: record the store in the tree's `.git/skein-store`; find tmux, or refuse; decide signal scoping and write `signals.state`; print `SKEIN_LAUNCHER`; the held `bin` descriptor is handed to the verb, which writes the sudo shim through it and closes it at the exec |
+| — | | | the launcher's, before the exec: record the store in the tree's `.git/skein-store`; find tmux, or refuse; decide signal scoping and write `signals.state`; print `SKEIN_LAUNCHER`; the held `bin` descriptor is handed to the verb, which writes the shims through it and closes it at the exec |
 
 Two things the builders take as given: a listing is in name order, dotted names last
 (`binds::names_in`; the order of symlinks into an empty prefix does not change what a box sees); and

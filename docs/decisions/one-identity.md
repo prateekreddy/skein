@@ -104,7 +104,7 @@ kept the sandbox's account-wide `GH_TOKEN`, reached GitHub through the proxy, an
 the forwarded ssh-agent, which signs for whatever the host's key reaches. And a box whose
 repository was in no identity was given every read credential and the old token order. Both went:
 
-- every box runs the launcher's GitHub block (`src/box-session.sh`): `GH_TOKEN` dropped, GitHub
+- every box is started through `src/fleet/boxgithub.rs`: `GH_TOKEN` dropped, GitHub
   reached direct, a file over the forwarded ssh-agent's socket. There is no setting that skips it,
   and skein no longer tells the launcher a scope;
 - a box whose own repository has no identity — or no GitHub repository at all — is given no write
@@ -186,7 +186,7 @@ repo this way", which is why it outranks `$GH_TOKEN`.
 - Giving a box write access to a repository its own identity cannot reach.
 - Giving a box a read credential of an identity other than its repository's.
 - Giving a box of a repository with no identity any GitHub credential, its own or the fleet's.
-- Starting a box that skips the launcher's GitHub block, by any setting.
+- Starting a box that skips what `src/fleet/boxgithub.rs` sets up, by any setting.
 - Using the read token for anything that writes.
 
 This is about the calls that run on the host. A box is narrowed differently: by
@@ -214,7 +214,8 @@ since 2026-10-15, SKEIN-1241).
   prunes by it. `src/gitgate/mint.rs:254` — `grant_identity`, which refuses every token to a box
   whose own repository has no identity. `src/gitgate/identities.rs:754` — `identity_questions`,
   which puts every GitHub repository with none chosen to the owner.
-- `src/box-session.sh:1533` — the launcher's GitHub block, a group every box runs.
+- `src/fleet/boxgithub.rs` — how a box reaches GitHub, set up at every box's start with nothing
+  that skips it.
 - `src/gitgate/credentials.rs:1756` — `credential_for_repo`, the one per-repository resolver. The
   read token is reached only for `Need::Read`.
 - `src/gitgate/host.rs` — `host_token_source`, the host's own login, the one credential that

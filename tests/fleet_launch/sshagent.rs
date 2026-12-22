@@ -6,8 +6,8 @@ use realbox::{said_for, RealFleet};
 /// **No box can reach the forwarded ssh-agent.**
 ///
 /// The agent forwarded into the sandbox signs for every repository the host's key reaches, so a
-/// box that could connect to it would undo the per-repository tokens. The launcher binds a regular
-/// file over the socket and unsets `SSH_AUTH_SOCK` for every box. `SSH_AUTH_SOCK` is one of the
+/// box that could connect to it would undo the per-repository tokens. `skein box-start` binds a
+/// regular file over the socket and removes `SSH_AUTH_SOCK` for every box. `SSH_AUTH_SOCK` is one of the
 /// names a crossing carries into the launcher (`place::INHERITED_ENV`); here the launch script
 /// exports it, at a socket this test listens on, and the box asks the kernel to `connect()` to it
 /// by path, because a read-only bind would not refuse that and a `stat` is not the question.
@@ -17,8 +17,8 @@ use realbox::{said_for, RealFleet};
 /// cannot see (that would be `FileNotFoundError`, and is asserted against too).
 ///
 /// **What would make this fail**: dropping the `--ro-bind-fd` of `no-ssh-agent` over
-/// `$SSH_AUTH_SOCK` (the box connects), or the `unset SSH_AUTH_SOCK` (its environment still names
-/// the socket).
+/// `$SSH_AUTH_SOCK` (the box connects), or `SSH_AUTH_SOCK` from `place::BOX_START_REMOVES` (its environment
+/// still names the socket).
 #[test]
 fn no_box_can_reach_the_forwarded_ssh_agent() {
     let _env = env_lock();

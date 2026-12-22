@@ -37,7 +37,7 @@ hash reads a healthy fleet as orphaned.
 
 - `src/fleet/login.rs:353` — the heal's judgement of each copy, with the two fields' jobs; the
   election made from those judgements is `state::login::reconcile`.
-- `src/fleet/boxstart.rs:431` — `login_life`, the box's election at session start (`skein box-start`).
+- `src/fleet/boxstart.rs:466` — `login_life`, the box's election at session start (`skein box-start`).
 - `src/fleet/login.rs:1702` — `the_two_elections_agree_on_which_login_is_best`, which asserts that
   they agree rather than what they answer.
 

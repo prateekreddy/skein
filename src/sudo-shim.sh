@@ -1,11 +1,10 @@
 # The body of the `sudo` shim every box is given in place of `sudo` (SKEIN-1518, slice 7): sudo
 # cannot work in a box, so an install is filed as a package request for the fleet and anything
 # else is told why, with what to do instead. Why it is bound only inside the box, and skipped
-# rather than allowed to fail, is said where the launcher writes it (`box-session.sh`, the sudo
-# shim).
+# rather than allowed to fail, is said where the start builds it (`fleet::binds`).
 #
-# Not a script on its own. The launcher writes each box's shim as `#!/bin/sh`, then the two values
-# that are the box's own, then this file, read from beside the launcher:
+# Not a script on its own. `skein box-start` writes each box's shim as `#!/bin/sh`, then the two
+# values that are the box's own, then this file, which it carries (`SUDO_SHIM_SH`):
 #
 #   skein_box       the box's name, which a package request is filed under
 #   skein_launcher  the launcher, which `--request-package` files the request through

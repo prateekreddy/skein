@@ -12,7 +12,7 @@ compatibility is kept beyond moving the boxes and repos that exist today.
 
 **Why.**
 
-- **A box pushes over HTTPS, and its own agent socket is covered, since SKEIN-1643.** Every box runs the launcher's GitHub block, which
+- **A box pushes over HTTPS, and its own agent socket is covered, since SKEIN-1643.** Every box's start (`skein box-start`)
   binds a regular file over the box's local ssh-agent socket and rewrites a GitHub SSH remote to
   HTTPS, so a box already pushed over HTTPS with its repository's token. (The sandbox's gateway to
   the host agent, `SSH_AUTH_SOCK_GATEWAY`, stays reachable from a box by owner decision, SKEIN-929;

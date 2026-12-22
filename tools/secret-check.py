@@ -163,6 +163,7 @@ WRITERS = {
 
 # `path::fn` -> why this function takes a credential's bytes out of `Secret`.
 EXPOSED = {
+    "src/fleet/boxgithub.rs::through_broker": "the box's own key to the GitHub broker, in the proxy address of that box's environment, which is where its git and gh present it",
     "src/github.rs::config": "curl's config, fed to curl over stdin so the header never reaches argv",
     "src/apiauth.rs::stored": "handed to `skein doctor` as a String to print the cockpit URL. The "
     "?t= URL is Rule 4's open question (SKEIN-516), and this door closes when that is decided",
