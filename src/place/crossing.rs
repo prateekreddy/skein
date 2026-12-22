@@ -127,9 +127,9 @@ pub const INHERITED_ENV: &[&str] = &[
     "SKEIN_BOX_TELEMETRY",
     "SKEIN_BOX_VERSIONS",
     "SKEIN_BOX_KINDS",
-    // The sentence this box says at start when it is not covered (`fleet::BoxSpec::notice`); the
-    // launcher prints it into the box's own pane and onto stderr, which a failed start turns into
-    // its error.
+    // The sentence this box says at start when it is not covered (`fleet::BoxSpec::notice`);
+    // `skein box-start` prints it into the box's own pane and onto stderr, which a failed start
+    // turns into its error.
     "SKEIN_BOX_NOTICE",
     // A visiting box, and its tools area by name (SKEIN-1742, `repos::visiting`).
     "SKEIN_BOX_VISITING",
@@ -203,9 +203,10 @@ pub const INHERITED_ENV: &[&str] = &[
 ];
 
 /// **What `skein box-start` removes** of [`INHERITED_ENV`] before it runs bwrap, so the box never
-/// holds it (SKEIN-1518, slice 9). Three it consumes: the box's walls, the depot entries it is given
-/// and the fleet tests' npm prefix, all of which `box-start --bwrap` binds itself
-/// (`fleet::boxstart`).
+/// holds it (SKEIN-1518, slice 9). Six it consumes (`fleet::boxstart`): the box's walls, the depot
+/// entries it is given and the fleet tests' npm prefix, which it binds; the box's store, which it
+/// records in the checkout and which is a path on the host; and the repo's kinds and the notice,
+/// which it puts into the session's words.
 ///
 /// Two are the sandbox's whole account, and removing them is what the box's GitHub boundary rests
 /// on (SKEIN-1643, `fleet::boxgithub`). `GH_TOKEN` is whatever the sandbox's `github` secret was set
@@ -220,6 +221,9 @@ pub const BOX_START_REMOVES: &[&str] = &[
     "SKEIN_BOX_WALLS",
     "SKEIN_BOX_VERSIONS",
     "SKEIN_NPM_PREFIX",
+    "SKEIN_BOX_STORE",
+    "SKEIN_BOX_KINDS",
+    "SKEIN_BOX_NOTICE",
     "GH_TOKEN",
     "SSH_AUTH_SOCK",
 ];
@@ -1005,9 +1009,10 @@ mod tests {
                 "SBX_CRED_OPENAI_MODE",
                 "SBX_CRED_OPENROUTER_MODE",
                 "SBX_CRED_XAI_MODE",
-                // SKEIN-1373: the repo's kinds, consumed by the launcher and held by no box.
+                // SKEIN-1373: the repo's kinds, consumed by `skein box-start` and held by no box.
                 "SKEIN_BOX_KINDS",
-                // SKEIN-1518: the start-up notice the box's spec decided, consumed by the launcher.
+                // SKEIN-1518: the start-up notice the box's spec decided, consumed by
+                // `skein box-start`.
                 "SKEIN_BOX_NOTICE",
                 "SKEIN_BOX_STORE",
                 // SKEIN-1225: the telemetry switch, consumed by the launcher and held by no box.

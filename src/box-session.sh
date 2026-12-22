@@ -524,48 +524,7 @@ mkdir -p "$root" "$tree" "$(dirname "$pidfile")" || exit 1
 # the use. So the check is an open, and the descriptor that opened is what everything after uses: a
 # write through `/proc/$$/fd/<n>/<file>`, a bind through `bwrap --bind-fd`. Whatever is at the name
 # afterwards is no longer asked (SKEIN-1287). The box's own directories, its tools area and
-# `~/.skein-bin` are opened and checked by `skein box-start` before this script runs (below); the
-# one directory still held here, the checkout's git directory, uses `pin_dir`.
-root_real="$(cd -P -- "$root" 2>/dev/null && pwd -P)" || {
-  echo "skein: $box cannot start: its root $root cannot be entered" >&2
-  exit 1
-}
-# Where `$1` really is: a path under `$root` as the root really is, or one under a directory
-# already held (`$home_at/.claude`, SKEIN-1287) under where that directory really is.
-real_name() {
-  local held
-  case "$1" in
-    "/proc/$$/fd/"*)
-      held="${1#"/proc/$$/fd/"}"
-      printf '%s/%s' "$(readlink -- "/proc/$$/fd/${held%%/*}" 2>/dev/null)" "${held#*/}" ;;
-    *) printf '%s' "$root_real${1#"$root"}" ;;
-  esac
-}
-# `pin_dir <var> <path>`: open the directory at the path, refuse the start unless the directory
-# that opened is the box's own and is the one the path names, and set `<var>` to a path that reaches
-# it through the open descriptor. The path is either under `$root`, or under a directory already
-# held (`$home_at/.claude`), in which case it is measured against where that one really is. `/.` so that only a directory opens: a FIFO planted
-# at the name would otherwise park the launcher in `open`. The descriptor's number is the last
-# component of that path, which is what `bwrap --bind-fd` takes. With `soft`, a directory that fails
-# is not held and the call fails, rather than refusing the start.
-pin_dir() {
-  local fd want got='' shown="$2"
-  want="$(real_name "$2")"
-  case "$2" in "/proc/$$/fd/"*) shown="$want" ;; esac
-  if exec {fd}<"$2/."; then
-    got="$(readlink -- "/proc/$$/fd/$fd" 2>/dev/null)"
-    if [ "$got" = "$want" ] && [ -O "/proc/$$/fd/$fd" ]; then
-      printf -v "$1" '/proc/%s/fd/%s' "$$" "$fd"
-      return 0
-    fi
-    exec {fd}<&-
-  fi 2>/dev/null
-  [ "${3-}" = soft ] && return 1
-  echo "skein: $box cannot start: $shown changed while it was being started (it now leads to \
-${got:-nothing that opens}). The launcher binds or writes this path at fleet scope, so it must be a \
-real directory belonging to the box; stop whatever in the box is still running and start it again." >&2
-  exit 1
-}
+# `~/.skein-bin` are opened and checked by `skein box-start` before this script runs (below).
 # --- The box's own directories, made, checked and held by `skein box-start` (SKEIN-1518, slice 9) --
 #
 # This script is not the start's first program: skein runs `skein box-start --launch`, which makes
@@ -898,33 +857,6 @@ open_new "$state" limits.state && printf '%s\n' "$limits_state" >&"$new_fd" && l
 # every wall are beside it in `fleet::walls`; the reasons for the drop-boxes, in `fleet::binds`, with why a box is walled
 # off by a mount and not by a uid of its own.
 
-# Which store is this box's, recorded where every script skein ships into the box looks first
-# (`skein_box_store` in box-self.sh, SKEIN-1174): the checkout's git directory, beside the kit's
-# own markers there. Every one of them used to work it out from `.claude/skein` instead, and a repo
-# that tracks `.claude/` has no such link until the kit makes one — so they took the checkout's own
-# `.claude` for the store and wrote into the clone. This is the one place that knows the answer.
-#
-# A file in the checkout rather than the variable left set, and not because the path is a secret:
-# the store is bound at this same path and `.claude/skein` names it. A variable follows every
-# process the box starts, and a test suite run in here would hand its fixtures' probes the box's
-# live store; a record in this checkout answers for this checkout only. Written at fleet scope,
-# before the namespace exists, for the workshop box as well as a covered one. An empty
-# SKEIN_BOX_STORE (a box skein cannot tie to a repo) leaves whatever the kit recorded.
-#
-# The checkout is the box's to rearrange, so its git directory is written only where it resolves to
-# the path it is named by, and the record is renamed over its target rather than written through
-# it, like every write under `$root` (SKEIN-1255).
-if [ -n "${SKEIN_BOX_STORE-}" ] && [ -d "$SKEIN_BOX_STORE" ] && [ -d "$tree/.git" ]; then
-  # Held open for the write, like the box's own directories (SKEIN-1287).
-  if [ ! -L "$tree/.git" ] && pin_dir tree_git_at "$tree/.git" soft 2>/dev/null; then
-    { open_new "$tree_git_at" skein-store && printf '%s\n' "$SKEIN_BOX_STORE" >&"$new_fd" && land_new =rw; } 2>/dev/null || drop_new
-    tree_git_fd="${tree_git_at##*/}"
-    exec {tree_git_fd}<&-
-    unset tree_git_at tree_git_fd
-  else
-    echo "skein: $box's checkout has a .git that is not a directory of its own, so the record of its store was not written there" >&2
-  fi
-fi
 # --- This repo's tools and caches, shared by its boxes alone (SKEIN-1431) -------------------------
 #
 # `skein box-start` makes, checks and holds the area (`fleet::boxstart::tools_area`) and binds it at
@@ -935,55 +867,10 @@ repo_tools=""
 unset SKEIN_BOX_TOOLS
 [ -z "$tools_at" ] || repo_tools="$HOME/.repo-tools"
 
-# --- Which of the repo's caches this box is pointed at: the repo's kinds (SKEIN-1373) ------------
-#
-# The owner's decision of 2026-11-06: one shared compiler cache per repo, and a repo's kinds say
-# which caches it gets, because a node repo has no use for the Rust cache and a rust repo none for
-# npm's. skein reads them off the box's checkout, or takes the owner's choice for the repo, and
-# hands them over in `SKEIN_BOX_KINDS` (`fleet::box_kinds`), words from rust, node, python and go.
-# Unset, from a skein that could not tell, is every kind, which is what a box had before kinds. Only
-# known words are kept; the session block below matches them as whole words.
-repo_kinds="" kinds_in=()
-read -r -a kinds_in <<<"${SKEIN_BOX_KINDS-rust node python go}"
-for kind in ${kinds_in[@]+"${kinds_in[@]}"}; do
-  case "$kind" in rust | node | python | go) repo_kinds="$repo_kinds $kind" ;; esac
-done
-repo_kinds="${repo_kinds# }"
-unset kind kinds_in SKEIN_BOX_KINDS
-
-# Not a box's to pass on: the mount set names every repo on the host, which is the shape of the
-# fleet, and the box has no use for it after this point.
-unset SKEIN_BOX_STORE
-
-# --- The fleet agent's token is not a box's to hold ----------------------------------------------
-#
-# The agent is the HOST's channel into this sandbox: it takes a script on `/exec` and runs it at
-# fleet scope, outside any box's namespace, where `sudo` works (see `substrate.rs` — that is how a
-# package gets installed for the whole fleet). Nothing inside a box calls it; only the host does.
-#
-# But its token sat at a fixed path in the fleet root, mode 0600 and owned by uid 1000 — which every
-# box also is. Measured from a box: readable. So the shortest path out of a box was not an exploit
-# at all, it was `cat`: read the token, POST a script, and be root in the sandbox. That reaches every
-# other box's git tokens, its conversation history, and the credential helper itself.
-#
-# It is the `private/` cover above that closes this now, and the empty file that used to be bound
-# over this one name is gone with it. The reason for the swap is the second credential: the review
-# call's GitHub token was written into the same directory by the same argument — "beside the fleet
-# agent's token and for the same reason" — and got the path without the cover, because a cover
-# spelled as a file name protects only the file somebody remembered. `rm -f` below takes the empty
-# marker away rather than leaving a file whose only meaning was a mechanism that no longer exists.
-rm -f "$root/no-fleet-token" 2>/dev/null || true
-
-# The sentence a box that is not covered says at every start: the workshop box, and a box no
-# manifest reached (SKEIN-836). skein decides it, from the same workshop switch and mount manifest
-# the walls above are decided from (`fleet::walls::cover`), and puts it in front of whoever started
-# the box (`BoxSpec::notice`, src/fleet/spec.rs, SKEIN-1518). It is no longer printed on stdout for
-# skein to parse back: that stream also carries what the box's own login profile prints, so a line
-# there was one a box could forge (SKEIN-1498). Here it goes two places: the box's own pane (SURFACE
-# 1, below), and stderr, which a launcher that exits non-zero has turned into its error.
-announce="${SKEIN_BOX_NOTICE-}"
-unset SKEIN_BOX_NOTICE
-[ -z "$announce" ] || echo "skein: $announce" >&2
+# **What else `skein box-start --bwrap` does as it runs this start's last step** (`fleet::boxstart`):
+# it records which store is the box's in its checkout (`record_store`), decides which of the repo's
+# caches the box is pointed at (`repo_kinds`), and says the notice of a box that is not covered on
+# stderr and in the box's own pane (`session_words`).
 
 # How the box reaches GitHub is `skein box-start --bwrap`'s too (`fleet::boxgithub`): it sets
 # `SKEIN_GIT_TOKENS`, the proxy and CA names and `NO_PROXY` for the box, records its route in
@@ -1072,31 +959,10 @@ rm -f -- "$state/signals.state"
 open_new "$state" signals.state && printf '%s\n' "$signals" >&"$new_fd" && land_new =rw || drop_new
 unset signals
 
-# SURFACE 1 — the box's own terminal (SKEIN-846).
-#
-# The banner read above, from skein, has not been anywhere a person looks yet, and *this* is the pty
-# that belongs to the box rather than to the command that started it: the tmux pane below is what
-# `skein attach` attaches to and what anyone opening a shell in this box lands in. The `echo` up
-# there happens in the launcher, long before this namespace or this pty exist, so it could never
-# have reached here however it was redirected.
-#
-# Spelled as a wrapper around the pane's own command rather than a second tmux call, because tmux
-# has no way to write into a pane it is not running: `send-keys` would TYPE the sentence at the
-# shell, which executes it, and `display-message` is a status flash that is gone before anybody
-# attaches. Printing it as the pane's first act puts it at the top of that pane's scrollback, where
-# it stays for the life of the box.
-#
-# `sh -c SCRIPT NAME ARGS…` makes NAME `$0` and ARGS `$@`, so the sentence rides as `$0` and needs no
-# quoting into the single-quoted bwrap block below — which is why the array is built out here, where
-# apostrophes are still allowed, and passed through as ordinary positionals.
-pane_cmd=("$@")
-if [ -n "$announce" ]; then
-  pane_cmd=(sh -c 'printf "\n%s\n\n" "$0"; exec "$@"' "$announce" "$@")
-fi
-
 # bwrap is exec'd by `skein box-start --bwrap`, which builds the mount list and puts it in front of
 # what follows here (`fleet::boxstart::exec_bwrap`). The same process: the descriptors
-# are still open, and the pid skein started is bwrap's.
+# are still open, and the pid skein started is bwrap's. `--pane` stands before the pane's command; it
+# puts the repo's kinds there, the block's eighth word, and the notice in front of the command.
 exec "$skein_exec" box-start --bwrap "$box" "$root" "$state" \
   "${tmp_at##*/}" "${home_at##*/}" "${state_at##*/}" "${vartmp_at##*/}" "${bin_at##*/}" \
   "${tools_at##*/}" "${skeinbin_at##*/}" \
@@ -1329,4 +1195,4 @@ exec "$skein_exec" box-start --bwrap "$box" "$root" "$state" \
     printf "%s\n" "$anchor" > "$pidfile"
     printf "SKEIN_ANCHOR %s\n" "$anchor"
   ' bash "$tmux_bin" "$session" "$sock" "$pidfile" "$tree" "$box_path" "${repo_tools-}" \
-    "${repo_kinds-}" "${pane_cmd[@]}"
+    --pane "$@"

@@ -1153,7 +1153,9 @@ pub fn run_os(args: &[std::ffi::OsString]) -> ! {
 /// `skein box-start --bwrap <box> <root> <state> <tmp-fd> <home-fd> <state-fd> <vartmp-fd>
 /// <bin-fd> <tools-fd> <skeinbin-fd> <rest…>`, as the launcher runs it last
 /// (SKEIN-1518, slice 9 step 4): bwrap exec'd with the mount list built here, then `rest`: `--` and
-/// the session. Built in order: the box's own binds ([`binds::own_binds`]), the `sudo` shim written
+/// the session's words, with the pane's command in them after `--pane` ([`session_words`]). First
+/// the notice is said, the box's store recorded ([`record_store`]) and its repo's kinds read
+/// ([`repo_kinds`]). The mount list is built in order: the box's own binds ([`binds::own_binds`]), the `sudo` shim written
 /// into its `bin` and bound over the sandbox's ([`sudo_binds`]), its walls ([`binds::wall_binds`],
 /// from `SKEIN_BOX_WALLS`, which the box is not handed), what it is given of its repo's and the
 /// fleet's ([`fleet_binds`]), and the commands it runs in place of the sandbox's
@@ -1214,6 +1216,24 @@ fn exec_bwrap(args: &[String]) -> ! {
     let bin = Held::adopt(held("bin", bin_fd), format!("{root}/bin"));
     let fleet_root = fleet_root_env();
     let mut tell = |line: &str| eprintln!("{line}");
+    let notice = std::env::var("SKEIN_BOX_NOTICE").unwrap_or_default();
+    // Said to whoever started the box, whose stderr a start that fails has turned into its error.
+    // Never on stdout, which carries what the box's own login profile prints too, so a line there
+    // is one a box could forge (SKEIN-1498).
+    if !notice.is_empty() {
+        tell(&format!("skein: {notice}"));
+    }
+    record_store(
+        box_name,
+        Path::new(root),
+        &std::env::var("SKEIN_BOX_STORE").unwrap_or_default(),
+        &mut tell,
+    );
+    let kinds = repo_kinds(std::env::var("SKEIN_BOX_KINDS").ok().as_deref());
+    let session = match session_words(rest, &kinds, &notice) {
+        Ok(words) => words,
+        Err(why) => fail(1, &format!("skein: {box_name} cannot start: {why}")),
+    };
     let words = match binds::own_binds(&own, &binds::overlay_probe, &mut tell) {
         Ok(w) => w,
         Err(why) => fail(1, &why),
@@ -1318,7 +1338,7 @@ fn exec_bwrap(args: &[String]) -> ! {
         .args(&walls)
         .args(&shared)
         .args(&commands)
-        .args(rest)
+        .args(&session)
         .envs(route);
     let broker_names = [boxgithub::BROKER_AT, boxgithub::BROKER_DIR];
     for removed in crate::place::BOX_START_REMOVES.iter().chain(&broker_names) {
@@ -1334,6 +1354,92 @@ fn exec_bwrap(args: &[String]) -> ! {
         127,
         &format!("skein: {box_name} cannot start: bwrap did not run ({err})"),
     )
+}
+
+/// **Which store is this box's, recorded in its checkout** (SKEIN-1174): `<tree>/.git/skein-store`,
+/// beside the kit's own markers, where every script skein ships into the box looks first
+/// (`skein_box_store` in box-self.sh). They used to work it out from `.claude/skein`, and a repo
+/// that tracks `.claude/` has no such link until the kit makes one, so they took the checkout's own
+/// `.claude` for the store and wrote into the clone.
+///
+/// A file in the checkout rather than a variable left set, and not because the path is a secret:
+/// the store is bound at this same path. A variable follows every process the box starts, and a test
+/// suite run in there would hand its fixtures' probes the box's live store; a record in this checkout
+/// answers for this checkout only. Made at every start, the workshop box's too. No store (a box
+/// skein cannot tie to a repo), or a checkout with no `.git` directory, leaves what is there.
+///
+/// The checkout is the box's to rearrange, so its git directory is opened a step at a time without
+/// following a link, and one that leads elsewhere is not written, with a sentence.
+pub fn record_store(box_name: &str, root: &Path, store: &str, tell: &mut dyn FnMut(&str)) {
+    let git = root.join("tree/.git");
+    if store.is_empty() || !Path::new(store).is_dir() || !git.is_dir() {
+        return;
+    }
+    let held = Held::open_path(root)
+        .map_err(|e| e.to_string())
+        .and_then(|root| hold(&root, "tree", None, box_name))
+        .and_then(|tree| hold(&tree, ".git", None, box_name));
+    let Ok(held) = held else {
+        tell(&format!(
+            "skein: {box_name}'s checkout has a .git that is not a directory of its own, so the \
+             record of its store was not written there"
+        ));
+        return;
+    };
+    let line = format!("{store}\n");
+    if let Err(why) = write_new(&held, "skein-store", line.as_bytes(), default_mode(), None) {
+        tell(&format!(
+            "skein: the record of {box_name}'s store was not written ({why}), so skein's scripts in \
+             the box may not find it"
+        ));
+    }
+}
+
+/// **Which of the repo's caches a box is pointed at** (SKEIN-1373), as the session's shell matches
+/// them, whole words with a space between. The owner's decision of 2026-11-06: a repo's kinds say
+/// which caches it gets, because a node repo has no use for the Rust cache and a rust repo none for
+/// npm's. skein reads them off the box's checkout, or takes the owner's choice for the repo, and
+/// hands them over in `SKEIN_BOX_KINDS` (`fleet::box_kinds`). Unset, from a skein that could not
+/// tell, is every kind; set to nothing is none. Only the words in [`crate::repos::KINDS`] are kept.
+pub fn repo_kinds(said: Option<&str>) -> String {
+    let known = || crate::repos::KINDS.iter().map(|(kind, _)| *kind);
+    let kinds: Vec<&str> = match said {
+        None => known().collect(),
+        Some(said) => said
+            .split_whitespace()
+            .filter(|word| known().any(|kind| kind == *word))
+            .collect(),
+    };
+    kinds.join(" ")
+}
+
+/// What stands in the launcher's words before the command of the box's pane.
+const PANE: &str = "--pane";
+
+/// The session's words as bwrap runs them: `rest` as the launcher gave it, with [`PANE`] replaced by
+/// `kinds`, the last word the session's shell takes for itself, and the pane's command after it.
+///
+/// **A box with a `notice` says it in its own terminal too** (SKEIN-846). What a start says on
+/// stderr has not been anywhere a person looks; the pane is what `skein attach` attaches to. So the
+/// sentence is printed as the pane's first act and stays at the top of its scrollback for the life
+/// of the box. A wrapper around the pane's own command, because tmux cannot write into a pane it is
+/// not running: `send-keys` would type the sentence at the shell, which runs it, and
+/// `display-message` is gone before anybody attaches. `sh -c SCRIPT NAME ARGS…` makes the sentence
+/// `$0`, so nothing in it is read as shell.
+fn session_words(rest: &[String], kinds: &str, notice: &str) -> Result<Vec<String>, String> {
+    let at = rest
+        .iter()
+        .position(|w| w == PANE)
+        .ok_or_else(|| format!("its launcher named no {PANE}, so there is no command to run"))?;
+    let (session, pane) = (&rest[..at], &rest[at + 1..]);
+    let mut words = session.to_vec();
+    words.push(kinds.to_string());
+    if !notice.is_empty() {
+        let say = "printf \"\\n%s\\n\\n\" \"$0\"; exec \"$@\"";
+        words.extend(["sh", "-c", say, notice].map(str::to_string));
+    }
+    words.extend(pane.iter().cloned());
+    Ok(words)
 }
 
 /// The fleet root the box's drop-boxes are under: `SKEIN_FLEET_ROOT`, else `/boxes`.
@@ -2227,6 +2333,113 @@ mod tests {
             want.extend(case.shim.clone());
             assert_eq!(read, want, "{what}");
         }
+    }
+
+    /// **The session is handed the repo's kinds, and a box with a notice says it in its own pane
+    /// before the pane's command** (SKEIN-1373, SKEIN-846). Read back by a shell, as bwrap runs it.
+    ///
+    /// What makes it fail: kinds other than every one when skein named none; a word that is not a
+    /// kind handed on, or a box told of no kinds given every cache; the notice read as shell; the
+    /// pane's command cut short, or its words split.
+    #[test]
+    fn the_sessions_words_carry_the_kinds_and_the_notice() {
+        assert_eq!(repo_kinds(None), "rust node python go");
+        assert_eq!(repo_kinds(Some("")), "");
+        assert_eq!(repo_kinds(Some(" node  rust; $(id) go ")), "node go");
+
+        // The session's block, which takes one word of its own and the kinds, then runs the pane.
+        let given: Vec<String> = [
+            "sh",
+            "-c",
+            "printf '%s,%s:' \"$1\" \"$2\"; shift 2; exec \"$@\"",
+            "sh",
+            "first",
+            PANE,
+            "printf",
+            "<%s>",
+            "a  b",
+            PANE,
+        ]
+        .map(str::to_string)
+        .to_vec();
+        let ran = |notice: &str| {
+            let words = session_words(&given, "node go", notice).unwrap();
+            let out = std::process::Command::new(&words[0])
+                .args(&words[1..])
+                .output()
+                .unwrap();
+            String::from_utf8(out.stdout).unwrap()
+        };
+        assert_eq!(ran(""), "first,node go:<a  b><--pane>");
+        assert_eq!(
+            ran("it's \"$HOME\" `id` %s"),
+            "first,node go:\nit's \"$HOME\" `id` %s\n\n<a  b><--pane>"
+        );
+        let why = session_words(&given[..5], "", "").unwrap_err();
+        assert!(why.contains("no command to run"), "{why}");
+    }
+
+    /// **The store is recorded in the box's own checkout, and nowhere a link leads** (SKEIN-1174,
+    /// SKEIN-1255).
+    ///
+    /// What makes it fail: the record not made, or not made again when the store moved; one made for
+    /// a box with no store, or a store that is not there; a link at the record written through; a
+    /// `.git` or a checkout that is a link followed; a linked worktree's `.git` file complained of.
+    #[test]
+    fn a_boxs_store_is_recorded_in_its_own_checkout_and_nowhere_else() {
+        let dir = tempdir();
+        let base = std::fs::canonicalize::<&Path>(dir.as_ref()).unwrap();
+        let store = |name: &str| {
+            let at = base.join(name);
+            std::fs::create_dir_all(&at).unwrap();
+            at.to_string_lossy().into_owned()
+        };
+        let (one, two) = (store("one"), store("two"));
+        let record = |root: &Path, store: &str| {
+            let mut said = Vec::new();
+            record_store("web-main", root, store, &mut |l| said.push(l.to_string()));
+            said
+        };
+        let root = base.join("web-main");
+        let at = root.join("tree/.git/skein-store");
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        let elsewhere = base.join("elsewhere");
+        std::fs::write(&elsewhere, "not the box's\n").unwrap();
+
+        for none in ["", "/nonexistent/store"] {
+            assert_eq!(record(&root, none), Vec::<String>::new());
+            assert!(!at.exists(), "a record of the store {none:?}");
+        }
+        std::os::unix::fs::symlink(&elsewhere, &at).unwrap();
+        for store in [&one, &two] {
+            assert_eq!(record(&root, store), Vec::<String>::new());
+            assert_eq!(std::fs::read_to_string(&at).unwrap(), format!("{store}\n"));
+        }
+        assert_eq!(
+            std::fs::read_to_string(&elsewhere).unwrap(),
+            "not the box's\n"
+        );
+
+        // A `.git` that is a link, then a checkout that is one.
+        let git = root.join("tree/.git");
+        let decoy = base.join("decoy");
+        std::fs::create_dir_all(decoy.join(".git")).unwrap();
+        std::fs::remove_dir_all(&git).unwrap();
+        std::os::unix::fs::symlink(decoy.join(".git"), &git).unwrap();
+        let said = record(&root, &one);
+        assert!(said[0].contains("not a directory of its own"), "{said:?}");
+        std::fs::remove_file(&git).unwrap();
+        std::fs::remove_dir(root.join("tree")).unwrap();
+        std::os::unix::fs::symlink(&decoy, root.join("tree")).unwrap();
+        let said = record(&root, &one);
+        assert!(said[0].contains("not a directory of its own"), "{said:?}");
+        assert!(!decoy.join(".git/skein-store").exists());
+
+        // A linked worktree: its `.git` is a file, and there is nowhere of its own to write.
+        std::fs::remove_file(root.join("tree")).unwrap();
+        std::fs::create_dir(root.join("tree")).unwrap();
+        std::fs::write(&git, "gitdir: elsewhere\n").unwrap();
+        assert_eq!(record(&root, &one), Vec::<String>::new());
     }
 
     /// **The `gh`, `git` and `docker` a box runs and the ssh-agent's cover, word for word, and the

@@ -436,7 +436,7 @@ fn stub(path: &Path, said: &str) {
 /// # What would make this fail
 ///
 ///   * The kind ifs dropped, every cache exported for every repo: the node box has `CARGO_HOME`.
-///   * The fleet-scope reading dropping `$SKEIN_BOX_KINDS`, which is every kind: the rust box gets
+///   * `fleet::boxstart::repo_kinds` not given `$SKEIN_BOX_KINDS`, which is every kind: the rust box gets
 ///     npm's.
 ///   * A `RUSTC_WRAPPER=sccache` export put back: the rust box has it.
 ///   * `CARGO_INSTALL_ROOT` moved into the rust if: the node box's `cargo install` root is `none`.

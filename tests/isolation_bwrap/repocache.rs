@@ -46,16 +46,6 @@ fn repo_tools_line() -> String {
     )
 }
 
-/// The launcher's reading of the repo's kinds at fleet scope (SKEIN-1373), lifted: from
-/// `$SKEIN_BOX_KINDS` to `$repo_kinds`, which it hands into the box.
-fn repo_kinds_block() -> String {
-    lift(
-        r#"repo_kinds="" kinds_in=()"#,
-        "unset kind kinds_in SKEIN_BOX_KINDS",
-        "repo-kinds block",
-    )
-}
-
 /// The session block's exports into the area, lifted: from the `has_kind` helper through the
 /// area's `if` and one `if` per kind, to the helper's `unset`. Run inside the
 /// box, as production runs them, with `$repo_tools`, `$repo_kinds` and `$tree` set as the launcher
@@ -110,20 +100,6 @@ fn in_repo_box_with(
     probe: &str,
     arg: &Path,
     extra: &str,
-) -> String {
-    in_repo_box_of_kinds(f, name, repo, probe, arg, extra, None)
-}
-
-/// [`in_repo_box_with`], with skein handing the launcher `kinds` in `SKEIN_BOX_KINDS`, or nothing
-/// for `None`, as `fleet::session_script` does when a box's kinds cannot be told.
-fn in_repo_box_of_kinds(
-    f: &Fleet,
-    name: &str,
-    repo: &str,
-    probe: &str,
-    arg: &Path,
-    extra: &str,
-    kinds: Option<&str>,
 ) -> String {
     let root = f.fleet_root.join(name);
     for p in [
@@ -197,11 +173,9 @@ fn in_repo_box_of_kinds(
          SKEIN_BOX_WALLS={walls} SKEIN_BOX_STORE={store} SKEIN_BOX_TOOLS={tools_id}\n\
          {iso}\n\
          {tools}\n\
-         {kinds_env}\
-         {kinds}\n\
          binds+=({given})\n\
          exec bwrap --dev-bind / / ${{binds[@]+\"${{binds[@]}}\"}} {extra} -- \
-           /bin/bash -c {inside} skein-probe \"$repo_tools\" {arg} \"$repo_kinds\"\n",
+           /bin/bash -c {inside} skein-probe \"$repo_tools\" {arg} {kinds}\n",
         name = skein::util::sh_quote(name),
         root = q(&root),
         state = q(&f.state_parent.join(name)),
@@ -213,11 +187,8 @@ fn in_repo_box_of_kinds(
         iso = applied_walls(),
         held = held_block(),
         tools = repo_tools_line(),
-        kinds_env = match kinds {
-            Some(k) => format!("export SKEIN_BOX_KINDS={}\n", skein::util::sh_quote(k)),
-            None => "unset SKEIN_BOX_KINDS\n".to_string(),
-        },
-        kinds = repo_kinds_block(),
+        // Every kind, which is what a box whose kinds skein could not tell is given.
+        kinds = skein::util::sh_quote(&skein::fleet::boxstart::repo_kinds(None)),
         given = given
             .iter()
             .map(|w| skein::util::sh_quote(w))

@@ -2076,8 +2076,8 @@ pub fn box_kinds(name: &Name) -> Option<Vec<String>> {
 }
 
 /// The kinds whose download caches the launcher points into the repo's tools area, when there is
-/// one: [`box_kinds`], or every kind in `repos::KINDS` when they cannot be told, which is how the
-/// launcher reads an unset `SKEIN_BOX_KINDS`. What a clean listing calls moved follows this
+/// one: [`box_kinds`], or every kind in `repos::KINDS` when they cannot be told, which is how
+/// `boxstart::repo_kinds` reads an unset `SKEIN_BOX_KINDS`. What a clean listing calls moved follows this
 /// (`tidy::facts`, SKEIN-1897), so it cannot call a cache moved that the box still uses.
 pub fn cache_kinds(name: &Name) -> Vec<String> {
     box_kinds(name).unwrap_or_else(|| {
