@@ -77,8 +77,8 @@ pub use crate::state::places::Purpose;
 /// A whole sandbox, addressed as itself — [`Where::SandboxItself`].
 ///
 /// **What every production caller passes is the fleet's own sandbox**, which is how [`crate::fleet`]
-/// provisions and heals the sandbox the boxes live in. The name is a hangover from skein's original
-/// model, where a box owned a sandbox named after it; nothing resolves a box that way now.
+/// provisions and heals the sandbox the boxes live in. A box is never addressed this way: skein
+/// once gave each box a sandbox named after it, and nothing resolves a box like that now.
 ///
 /// It is also what the argv builders use for a name `place_of` rejects: they used to interpolate
 /// the name directly and had no failure path, so refusing here would turn a bad name from a command

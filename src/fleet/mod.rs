@@ -27,8 +27,8 @@
 //! doctor`'s (`src/bin/skein.rs`), whose whole job is reporting on invariants and which says so in
 //! those words.
 //!
-//! Boxes already running as their own VM keep running that way: [`crate::place::place_of`] follows
-//! a box's own record, so turning this on never retroactively reinterprets one.
+//! Every box lives in the fleet's one sandbox: [`crate::place::place_of`] follows a box's own
+//! record, and nothing addresses a box as a sandbox named after itself any more.
 //!
 //! ## Layout
 //!
