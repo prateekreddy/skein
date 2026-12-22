@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {
   inboxAnswerSaid, inboxAnswers, inboxAnsweredToday, inboxDialog, inboxDialogAnswers, inboxDecided, inboxIdentityQuestion, inboxItems, inboxKeyFor, inboxPermission, inboxRecord, inboxRule,
   inboxReply, inboxSentence, inboxStep, inboxSteps, inboxWorkingNow, inboxWriteBlocked, inboxYourTurn,
-  INBOX_STILL_MS, inboxChanged, inboxRefused, inboxStale, inboxSuccessor,
+  INBOX_STILL_MS, inboxChanged, inboxRefused, inboxStale, inboxSuccessor, inboxPlan, inboxStuck, INBOX_STUCK,
 } from "../src/inbox.mjs";
 
 // Rows spelled the way `queue::Row` serialises them, each with the ref the server gives a row the
@@ -717,4 +717,41 @@ test("working now lists each working box with what it is doing in its own words"
     { box: "alpha-main", repo: "alpha", what: "Running the migration tests", secs: 720 },
     { box: "beta-main", repo: "beta", what: labelOf("working"), secs: null },
   ]);
+});
+
+// The agent's plan, as its permission row carries it (SKEIN-2028).
+const PLAN_INPUT = { plan: "# Move the cache\n\n1. Copy it.", planFilePath: "/home/agent/.claude/plans/move.md" };
+const planRow = () => prompt({
+  id: "toolu_p1", headline: "its plan: Move the cache",
+  permission: { tool: "ExitPlanMode", input: PLAN_INPUT, rules: [{ type: "setMode", mode: "acceptEdits", destination: "session" }], rule_lines: ["set the mode to acceptEdits"], agent: "" },
+});
+
+// What would make it fail: the plan drawn as a tool prompt (its JSON as a command, an "Always
+// allow" that would approve the plans to come), the plan itself not carried to the page, or a
+// send-back that does not carry the owner's words, or carries them as an approval.
+test("a plan is a Plan item, approved once or sent back with the owner's words", () => {
+  const item = inboxItems([planRow()])[0];
+  assert.equal(item.tag, "Plan");
+  assert.equal(inboxPermission(item), null);
+  assert.deepEqual(inboxPlan(item), { plan: PLAN_INPUT.plan, file: PLAN_INPUT.planFilePath });
+  const a = inboxAnswers(item, null);
+  const echo = { tool: "ExitPlanMode", input: PLAN_INPUT, rules: planRow().permission.rules };
+  assert.deepEqual(a.choices.map(c => [c.label, c.send.body]), [["Approve", { ...echo, decision: "allow" }]]);
+  assert.deepEqual(inboxReply(a, " Keep the old path too. ").body, { ...echo, decision: "deny", said: "Keep the old path too." });
+  assert.deepEqual(a.dismiss.send.body, { ...echo, decision: "deny" });
+  assert.ok(!JSON.stringify(a).includes('"always"'));
+});
+
+// What would make it fail: a box the Inbox cannot answer for not saying what it is stuck on or
+// where it stopped, a second row kind for it, or a button other than the one that opens the box.
+test("a box only its terminal can answer says what it is stuck on and its last message, and opens the box", () => {
+  const items = inboxItems([
+    row("box", { name: "web-two", blocked: "permission", headline: "Bash: rm -rf target", last_said: "I need to **clean** the build." }),
+    row("box", { name: "web-three", headline: "Done with the first half." }),
+  ]);
+  assert.deepEqual(items.map(i => [i.box, i.tag]), [["web-two", "Permission"], ["web-three", "Needs you"]]);
+  assert.deepEqual(inboxStuck(items[0]), { says: INBOX_STUCK.permission, last: "I need to **clean** the build." });
+  assert.deepEqual(inboxStuck(items[1]), { says: INBOX_STUCK[""], last: "" });
+  assert.deepEqual(inboxAnswers(items[0], null).choices.map(c => [c.label, c.open]), [["Open the box", "web-two"]]);
+  assert.equal(inboxStuck(inboxItems([planRow()])[0]), null);
 });
