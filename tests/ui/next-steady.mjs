@@ -22,10 +22,13 @@
 //
 // # How each check was made to fail
 //
-// - redraw.js not putting a scroller back (`n.scrollTop = top` gone): "the repo page holds still
-//   while its answers arrive" at 1280 and 820.
 // - next.css's `.psub` rule gone: "Memory holds still …" and "Settings: cost holds still …" at 390
 //   (Check again and Refresh pushed onto a row of their own, the cost page's period picker down).
+//
+// The scroll half has not been seen to fail here: with redraw.js not putting a scroller back
+// (`n.scrollTop = top` gone) every check here still passed, because in this fixture no place's
+// scroller is drawn again while its answers arrive. next-layout's "Move stays where it was first
+// drawn …" is the check that fails on it.
 //
 //   node tests/ui/next-steady.mjs
 import { chromium } from "playwright";
