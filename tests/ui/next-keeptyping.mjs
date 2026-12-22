@@ -20,7 +20,9 @@
 //   place behind a letter).
 // - `redraw` carrying values whatever the subject: "an answer typed for one question is not in
 //   the next one's field, and is there on going back".
-// - the `<select>` deferral gone: "a focused select is not rebuilt until it is left".
+// - the `<select>` deferral gone: "an opened select is not rebuilt until its list closes, ...";
+//   it held back for a select that only had the focus: "... and a select that only has the focus
+//   holds nothing back", and next-repo.mjs's add dialog, whose mode buttons stopped answering.
 //
 //   node tests/ui/next-keeptyping.mjs
 import { chromium } from "playwright";
@@ -327,23 +329,32 @@ await check("a name typed in the dialog while it is redrawn at every step of a k
 });
 
 console.log("\nan open menu");
-await check("a focused select is not rebuilt until it is left", async () => {
+await check("an opened select is not rebuilt until its list closes, and a select that only has the focus holds nothing back", async () => {
   const got = await page.evaluate(async () => {
     const part = document.createElement("div");
     document.body.appendChild(part);
     const menu = n => `<select data-pick="x"><option value="a">a</option><option value="b">b</option></select><span>${n}</span>`;
+    const said = () => part.querySelector("span").textContent;
     redraw(part, menu(1));
-    const first = part.querySelector("select");
-    first.focus();
+    // Focused only, as a dialog focuses its first control: the redraw goes ahead.
+    part.querySelector("select").focus();
     redraw(part, menu(2));
-    const kept = part.querySelector("select") === first && part.querySelector("span").textContent === "1";
-    first.blur();
-    const after = part.querySelector("span").textContent;
+    const focusedOnly = said();
+    // Pressed, so its list is open: held back until the list closes.
+    const opened = part.querySelector("select");
+    opened.focus();
+    opened.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+    redraw(part, menu(3));
+    const kept = part.querySelector("select") === opened && said() === "2";
+    opened.blur();
+    await new Promise(r => setTimeout(r, 50));
+    const after = said();
     part.remove();
-    return { kept, after };
+    return { focusedOnly, kept, after };
   });
-  if (!got.kept) throw new Error("the select was rebuilt while it had the focus");
-  if (got.after !== "2") throw new Error(`once left the part reads ${JSON.stringify(got.after)}, not the last redraw`);
+  if (got.focusedOnly !== "2") throw new Error(`a select with the focus alone held the redraw back: the part reads ${JSON.stringify(got.focusedOnly)}`);
+  if (!got.kept) throw new Error("the select was rebuilt while its list was open");
+  if (got.after !== "3") throw new Error(`once closed the part reads ${JSON.stringify(got.after)}, not the last redraw`);
 });
 
 await check("the page raised no errors", () => {

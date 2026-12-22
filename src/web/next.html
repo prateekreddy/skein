@@ -1224,10 +1224,13 @@ function go(place, box) {
 //   clears its field does. A checkbox, a radio or a `<select>` is not carried: a click or a
 //   choice in one is an act the page answers at once, and what it is drawn with is the page's
 //   record of that answer, a refusal included.
-// - **An open menu stays open.** A `<select>` with focus may have its list open, and nothing put
-//   back after a rebuild reopens it, so a part holding the focused `<select>` is redrawn when the
-//   focus leaves it, with the last markup asked for. Not once a choice is made in it: a choice
-//   closes the list, and the page's answer to it is drawn at once.
+// - **An open menu stays open.** Nothing put back after a rebuild reopens a `<select>`'s list, so a
+//   part holding one whose list was opened (pressed, or opened from the keyboard) is redrawn when
+//   the list closes: a choice, Escape, or the focus leaving it. Then with the last markup asked
+//   for. Only an opened one: a select that merely has the focus (a dialog focuses its first
+//   control) held back every redraw of its part until it was left, and that redraw then landed
+//   between the press and the release of the click that left it, so the click went nowhere (the
+//   add dialog's mode buttons, SKEIN-2030).
 // - **Focus and the caret stay in the field.** The field being typed in is the same element after
 //   the redraw (`rdAround`), so its focus, caret and any key half-way in are untouched; anything
 //   else that had focus (a button, a field the markup moved) has it again, with the same selection.
@@ -1319,6 +1322,27 @@ function rdAround(el, keep, html) {
   return true;
 }
 
+// The `<select>` whose list is open, as far as the page can tell (a browser does not say): from the
+// press or the key that opens it until a choice, Escape, Enter, Tab or the focus leaving it. What
+// was held back for it is drawn once it closes, after the events that closed it.
+let rdOpenMenu = null;
+const rdMenuClosed = [];
+function rdCloseMenu(e) {
+  if (!rdOpenMenu || (e && e.target !== rdOpenMenu)) return;
+  rdOpenMenu = null;
+  setTimeout(() => { for (const f of rdMenuClosed.splice(0)) f(); });
+}
+document.addEventListener("mousedown", e => {
+  if (e.target.tagName === "SELECT") rdOpenMenu = rdOpenMenu === e.target ? (rdCloseMenu(e), null) : e.target;
+}, true);
+document.addEventListener("keydown", e => {
+  if (e.target.tagName !== "SELECT") return;
+  if (["Escape", "Enter", "Tab"].includes(e.key)) rdCloseMenu(e);
+  else if (e.key === " " || e.key === "F4" || (e.altKey && (e.key === "ArrowDown" || e.key === "ArrowUp"))) rdOpenMenu = e.target;
+}, true);
+document.addEventListener("change", rdCloseMenu, true);
+document.addEventListener("blur", rdCloseMenu, true);
+
 const RD_SUBJECT = new WeakMap();
 const RD_LATER = new WeakMap();
 // Whether anything but `redraw` changed the part since it last drew it: a close that empties it,
@@ -1370,14 +1394,14 @@ function redraw(el, html, subject = "") {
     }
   }
   const at = document.activeElement;
-  if (same && at && at.tagName === "SELECT" && el.contains(at) && rdValue(at) === rdDrawnValue(at)) {
+  if (same && at && at === rdOpenMenu && el.contains(at)) {
     const waiting = RD_LATER.has(el);
     RD_LATER.set(el, [html, subject]);
-    if (!waiting) at.addEventListener("blur", () => {
+    if (!waiting) rdMenuClosed.push(() => {
       const later = RD_LATER.get(el);
       RD_LATER.delete(el);
       if (later) redraw(el, ...later);
-    }, { once: true });
+    });
     return;
   }
   RD_LATER.delete(el);
