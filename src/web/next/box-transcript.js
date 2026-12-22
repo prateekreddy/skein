@@ -49,13 +49,13 @@ async function showTranscript(name, want) {
   const back = txFindBack(d);
   // What is being typed survives the redraw: a re-read must not take the field from under a person.
   const typing = document.activeElement && document.activeElement.id === "txq" ? document.activeElement.selectionStart : null;
-  txPane.innerHTML = `<div class="txtop"><div class="txhead"><span class="mono">${esc((d.path || "").split("/").pop() || "record")}</span>`
+  redraw(txPane, `<div class="txtop"><div class="txhead"><span class="mono">${esc((d.path || "").split("/").pop() || "record")}</span>`
     + `<span class="dim" id="txmeta">${(d.messages || []).length} messages · ${kb(d.size || 0)} on disk${d.current === false ? " · an earlier session" : ""}</span>`
     + `<span class="grow"></span><button type="button" class="btn quiet" id="txagain" title="Read the record again">Read again</button></div>`
     + txFindRow(name) + `</div>`
     + `<div class="txresults" id="txresults" hidden></div>`
     + `<div class="txconv" id="txconv"><div class="txolder">${older}</div>${body}`
-    + (back ? `<div class="txlatest"><button type="button" class="btn" id="txback">${esc(back)}</button></div>` : "") + `</div>`;
+    + (back ? `<div class="txlatest"><button type="button" class="btn" id="txback">${esc(back)}</button></div>` : "") + `</div>`, name);
   for (const a of txPane.querySelectorAll(".txtext a")) { a.target = "_blank"; a.rel = "noopener"; }
   const q = txPane.querySelector("#txq");
   if (txFocus.delete(name)) { q.focus(); q.select(); }
