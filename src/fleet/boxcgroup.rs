@@ -50,6 +50,10 @@ pub const DIFFERENCES: &[&str] = &[
     //    wrote them died, which only `set -u` or an arithmetic error could do (2, above). Nothing
     //    here dies, so it is never said.
     "the shared ceilings' subshell cannot die, so its sentence is never said",
+    // 5. The launcher read `SKEIN_FLEET_GUARANTEES` in place and never unset it, so every box's
+    //    environment carried the fleet's floors. It now hands them to this verb and unsets them
+    //    with the cgroup root and tree, so no box sees them. Nothing in a box read them.
+    "a box's environment no longer carries the fleet's floors",
 ];
 
 /// What skein named for this call, read from the environment the launcher was given.
@@ -234,6 +238,11 @@ impl Kernel {
         }
     }
 
+    /// `sudo -n`, because nobody is watching: a box start comes from `skein-server`, detached, and
+    /// a `sudo` with no cached timestamp and no `-n` asks for a password on `/dev/tty`, which a
+    /// null stdin does not stop, so the start would never return until skein's own deadline. `-n`
+    /// refuses at once, and every caller here is written for a refusal: the box starts uncapped
+    /// and says so (SKEIN-555, once the launcher's own comment; `tests/fleet_launch/sudo.rs`).
     fn sudo(&self, args: &[&str]) -> bool {
         Command::new(&self.sudo)
             .arg("-n")
@@ -718,6 +727,16 @@ pub(crate) mod testing {
     /// `systemctl` that logs to `dir/systemctl.log` and succeeds, `dir/meminfo` holding `mem_kib`,
     /// and rootless Docker when `rootless`.
     pub fn kernel(dir: &Path, mem_kib: u64, rootless: bool) -> Kernel {
+        std::fs::write(
+            dir.join("meminfo"),
+            format!("MemTotal:       {mem_kib} kB\n"),
+        )
+        .unwrap();
+        kernel_as_laid_out(dir, rootless)
+    }
+
+    /// [`kernel`] with whatever `dir/meminfo` the test wrote.
+    pub fn kernel_as_laid_out(dir: &Path, rootless: bool) -> Kernel {
         let sudo = dir.join("sudo");
         program(
             &sudo,
@@ -735,11 +754,6 @@ pub(crate) mod testing {
                 crate::util::sh_quote(&dir.join("systemctl.log").to_string_lossy())
             ),
         );
-        std::fs::write(
-            dir.join("meminfo"),
-            format!("MemTotal:       {mem_kib} kB\n"),
-        )
-        .unwrap();
         let unit = dir.join("docker.service");
         if rootless {
             std::fs::write(&unit, "").unwrap();
@@ -753,6 +767,38 @@ pub(crate) mod testing {
             uid: unsafe { libc::getuid() },
             trace: Some(dir.join("direct.log")),
         }
+    }
+
+    /// The shared ceilings and floors written over `<dir>/cgroup`, a rootful fleet's, with the
+    /// `meminfo` the test wrote. Returns what was said.
+    pub fn ceilings(dir: &Path, fleet: &str, guarantees: &str) -> Vec<String> {
+        let mut k = kernel_as_laid_out(dir, false);
+        let named = Named::new(&dir.join("cgroup").to_string_lossy(), "", fleet, guarantees);
+        let mut work = Work::new(named, &mut k);
+        work.apply_fleet_ceilings();
+        std::mem::take(&mut work.said)
+    }
+
+    /// A start of box `demo` over `<dir>/cgroup` with `limits`, a rootful fleet's, without the
+    /// shared ceilings. Returns the state and what was said.
+    pub fn place(
+        dir: &Path,
+        mount: Option<&str>,
+        limits: &str,
+        fleet: &str,
+    ) -> (String, Vec<String>) {
+        if !dir.join("meminfo").exists() {
+            std::fs::write(dir.join("meminfo"), "MemTotal:       27262976 kB\n").unwrap();
+        }
+        let mut k = kernel_as_laid_out(dir, false);
+        let mount = match mount {
+            Some(m) => m.to_string(),
+            None => String::new(),
+        };
+        let named = Named::new(&mount, "", fleet, "docker=256M,boxes=512M");
+        let mut work = Work::new(named, &mut k);
+        let state = work.place("demo", &std::process::id().to_string(), limits);
+        (state, std::mem::take(&mut work.said))
     }
 }
 
@@ -816,7 +862,7 @@ mod tests {
 
     /// A fresh made-up machine for `case` under `dir`, its tree laid out and locked as asked.
     fn lay_out(dir: &Path, case: &Case) -> Kernel {
-        let mut k = kernel(dir, case.mem_kib, case.rootless);
+        let k = kernel(dir, case.mem_kib, case.rootless);
         let mount = dir.join("cgroup");
         std::fs::create_dir_all(&mount).unwrap();
         for c in &case.before {

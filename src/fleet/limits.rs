@@ -550,20 +550,22 @@ pub fn uncapped_reason(name: &Name) -> Option<String> {
     }
 }
 
-/// The command that has the installed launcher write the shared ceilings and stop (`--ceilings`),
-/// for a server start ([`heal_fleet`]) and the cockpit's "apply now" ([`apply_box_limits`]) alike.
+/// The command that has the fleet's skein write the shared ceilings and stop (`skein box-cgroup
+/// --ceilings`, `fleet::boxcgroup`), in the sandbox, for a server start ([`heal_fleet`]) and the
+/// cockpit's "apply now" ([`apply_box_limits`]) alike.
 ///
 /// It names the cgroup tree (`SKEIN_CGROUP_ROOT`, from [`crate::util::cgroup_root`]) because the
-/// launcher has no default and writes nothing without one (SKEIN-1842): a test's skein hands it
-/// the test's own tree, never the machine's.
+/// verb has no default and writes nothing without one (SKEIN-1842): a test's skein hands it the
+/// test's own tree, never the machine's.
 pub(super) fn ceilings_command() -> String {
     format!(
-        "SKEIN_FLEET_LIMITS={} SKEIN_FLEET_GUARANTEES={} SKEIN_CGROUP_ROOT={} SKEIN_BOXES_CGROUP={} {} --ceilings",
+        "SKEIN_FLEET_LIMITS={} SKEIN_FLEET_GUARANTEES={} SKEIN_CGROUP_ROOT={} SKEIN_BOXES_CGROUP={} {} {} --ceilings",
         sh_quote(&fleet_limits()),
         sh_quote(&fleet_guarantees()),
         sh_quote(&crate::util::cgroup_root()),
         sh_quote(&boxes_cgroup_rel()),
-        sh_quote(&box_session_path())
+        sh_quote(&super::boxstart::box_start_bin()),
+        super::boxcgroup::VERB,
     )
 }
 
@@ -603,10 +605,10 @@ pub fn apply_box_limits() -> Result<Vec<String>, String> {
     // the sandbox itself alive (see `fleet_limits`), so a run that fixed every box and silently
     // left these unwritten would have skipped the important half.
     //
-    // Handed back to the launcher rather than written from here, because the half that matters can
-    // only be done inside: these numbers are a share of the *configured* fleet size, and the
-    // sandbox is the only thing that knows what it really got. Reinstalled first, so a sandbox
-    // built before `--ceilings` existed gets the copy that has it.
+    // Written by the fleet's skein in the sandbox rather than from here, because the half that
+    // matters can only be done inside: these numbers are a share of the *configured* fleet size,
+    // and the sandbox is the only thing that knows what it really got. The launcher is reinstalled
+    // first, as before, so a box restarted after this starts from the current one.
     install_launcher(&sandbox)?;
     if fleet
         .exec(&ceilings_command(), Duration::from_secs(30))
@@ -636,10 +638,16 @@ pub fn apply_box_limits() -> Result<Vec<String>, String> {
             // the crate where an unquoted box name reached a `sudo` pipeline — so it was the most
             // expensive of the nine sites `valid_name`'s allow-list now covers. Quoted here as well,
             // because the guard and the escaping must be able to fail independently.
-            writes.push(format!(
-                "printf '%s\\n' {} | sudo tee {} >/dev/null",
+            //
+            // Directly first: a box under agent's user manager (SKEIN-2020) is agent's to write, and
+            // the image's sudoers admits `tee` only for root's `/sys/fs/cgroup/skein`.
+            let (value, file) = (
                 sh_quote(value),
                 sh_quote(&format!("{}/{file}", box_cgroup(&name))),
+            );
+            writes.push(format!(
+                "{{ printf '%s\\n' {value} > {file}; }} 2>/dev/null \
+                 || printf '%s\\n' {value} | sudo tee {file} >/dev/null",
             ));
         }
         // `test -d` first, so a box with no cgroup is reported rather than counted as adjusted.
@@ -1198,8 +1206,8 @@ mod tests {
         );
     }
 
-    /// The launcher gives every box cgroup its share of the budget and adds up to no more than it,
-    /// on a fake cgroup tree with the real launcher's shell.
+    /// Every box cgroup gets its share of the budget, and the shares add up to no more than it, on
+    /// a made-up cgroup tree through `fleet::boxcgroup`.
     ///
     /// What makes it fail: skipping a box (the `box-a has no floor` assertion), writing the whole
     /// budget to each box instead of dividing it (the sum assertion), or counting `containers` as
@@ -1239,26 +1247,6 @@ mod tests {
             format!("MemTotal:       {} kB\n", 26 * 1024 * 1024),
         )
         .unwrap();
-        let harness = format!(
-            "set -uo pipefail\n\
-             {sudo}\n\
-             {body}\n\
-             fleet_limits={limits}\n\
-             SKEIN_FLEET_GUARANTEES={guarantees}\n\
-             apply_fleet_ceilings\n",
-            sudo = SUDO_WRITES_A_VALUE_TO_A_PATH,
-            limits = sh_quote(&limits),
-            guarantees = sh_quote(&guarantees),
-            body = cgroup_at(root)
-                + &BOX_SESSION_SH
-                    .lines()
-                    .skip_while(|l| !l.starts_with("apply_fleet_ceilings() {"))
-                    .take_while(|l| *l != "}")
-                    .collect::<Vec<_>>()
-                    .join("\n")
-                    .replace("/proc/meminfo", &root.join("meminfo").to_string_lossy())
-                + "\n}",
-        );
         let floor = |cgroup: &str| -> Option<u64> {
             std::fs::read_to_string(root.join("cgroup").join(cgroup).join("memory.min"))
                 .ok()
@@ -1275,16 +1263,12 @@ mod tests {
         ] {
             std::fs::create_dir_all(root.join("cgroup/skein").join(boxes[boxes.len() - 1]))
                 .unwrap();
-            let out = run_harness(root, &harness);
+            let said = super::super::boxcgroup::testing::ceilings(root, &limits, &guarantees);
             let floors: Vec<u64> = boxes
                 .iter()
                 .map(|name| {
-                    floor(&format!("skein/{name}")).unwrap_or_else(|| {
-                        panic!(
-                            "{name} has no floor: {}",
-                            String::from_utf8_lossy(&out.stderr)
-                        )
-                    })
+                    floor(&format!("skein/{name}"))
+                        .unwrap_or_else(|| panic!("{name} has no floor: {said:?}"))
                 })
                 .collect();
             let sum: u64 = floors.iter().sum();
@@ -1308,71 +1292,6 @@ mod tests {
                 "the workload's parent was given a floor"
             );
         }
-    }
-
-    /// The `sudo` stand-ins these tests run the launcher's own shell against.
-    ///
-    /// Written down once, and both begin by dropping sudo's OWN options — the one line every sudo
-    /// stand-in in the crate shares (`testutil::sudo_drops_its_own_options`, SKEIN-811) — which is
-    /// the whole reason they are here rather than inline at each call. They used to read their arguments purely by
-    /// position — `shift 4`, and `case "$1" in mkdir)` — which is correct only for the exact argv
-    /// the launcher happened to send on the day each was written. SKEIN-555 put `-n` in front of
-    /// all twelve `sudo` calls in `box-session.sh`, and both misread it: the first shifted one
-    /// argument early and wrote a file named after the VALUE it was passed, and the second matched
-    /// neither arm, fell through to `*) "$@"` and tried to run a command called `-n`. Six tests
-    /// went red for a change that was right.
-    ///
-    /// A stub that only survives one spelling of a call is a stub that makes every future flag look
-    /// unsafe to add. These skip options and then read positions, so the launcher can gain or lose
-    /// one without the shim quietly meaning something else.
-    ///
-    /// `while [ $# -gt 0 ]` before the test, so this is still correct under the `set -u` that
-    /// `an_unreadable_ceiling_is_skipped_rather_than_fatal` runs it with.
-    const SUDO_WRITES_A_VALUE_TO_A_PATH: &str = concat!(
-        "sudo() { ",
-        crate::testutil::sudo_drops_its_own_options!(),
-        " shift 4; sh -c 'echo \"$1\" > \"$2\"' _ \"$1\" \"$2\"; }"
-    );
-
-    /// The other shape: dispatches on the command sudo was asked to run, both ways the per-box
-    /// cgroup block spells it — `mkdir -p`, and `sh -c` with and without positionals after the
-    /// script.
-    const SUDO_DISPATCHES_ON_THE_COMMAND: &str = concat!(
-        "sudo() { ",
-        crate::testutil::sudo_drops_its_own_options!(),
-        " case \"$1\" in \
-           mkdir) shift; mkdir \"$@\" ;; \
-           sh) shift; if [ \"$#\" = 2 ]; then sh -c \"$2\"; else sh \"$@\"; fi ;; \
-           *) \"$@\" ;; \
-         esac; }"
-    );
-
-    /// The launcher's `cgroup_mount` pointed at the fixture's `<root>/cgroup`: what the top of
-    /// box-session.sh makes of the `SKEIN_CGROUP_ROOT` skein hands it (SKEIN-1842). The lifted
-    /// blocks name no tree of their own, so this line is the only one they write under.
-    fn cgroup_at(root: &std::path::Path) -> String {
-        format!(
-            "{}cgroup_mount={}\n",
-            cgroup_prelude(),
-            crate::util::sh_quote(&root.join("cgroup").to_string_lossy())
-        )
-    }
-
-    /// What the top of box-session.sh sets that the lifted blocks use: the boxes' tree as a skein
-    /// that names `skein` leaves it, a rootful daemon's (no slices), and the two write helpers,
-    /// lifted whole by their first line.
-    fn cgroup_prelude() -> String {
-        let helpers: String = BOX_SESSION_SH
-            .lines()
-            .filter(|l| l.starts_with("cg_sh() {") || l.starts_with("cg_mkdir() {"))
-            .map(|l| format!("{l}\n"))
-            .collect();
-        assert_eq!(
-            helpers.lines().count(),
-            2,
-            "the launcher's cgroup write helpers were not found"
-        );
-        format!("boxes_rel=skein\ncontainers_slice=''\nfleet_slice=''\n{helpers}")
     }
 
     /// Run a block of the launcher's shell, with the fixture as its working directory.
@@ -1458,24 +1377,11 @@ mod tests {
         // it does to the ceilings — a promise worked out for a machine twice the real size is not a
         // promise, it is an over-commitment.
         std::fs::write(root.join("meminfo"), "MemTotal:       13631488 kB\n").unwrap();
-        let harness = format!(
-            "{sudo}\n\
-             {body}\n\
-             fleet_limits='total=26624M,skein=15975M/14377M,docker=max/max'\n\
-             SKEIN_FLEET_GUARANTEES='docker=256M'\n\
-             apply_fleet_ceilings\n",
-            sudo = SUDO_WRITES_A_VALUE_TO_A_PATH,
-            body = cgroup_at(root)
-                + &BOX_SESSION_SH
-                    .lines()
-                    .skip_while(|l| !l.starts_with("apply_fleet_ceilings() {"))
-                    .take_while(|l| *l != "}")
-                    .collect::<Vec<_>>()
-                    .join("\n")
-                    .replace("/proc/meminfo", &root.join("meminfo").to_string_lossy())
-                + "\n}",
+        let said = super::super::boxcgroup::testing::ceilings(
+            root,
+            "total=26624M,skein=15975M/14377M,docker=max/max",
+            "docker=256M",
         );
-        let out = run_harness(root, &harness);
         let read = |cgroup: &str, file: &str| -> String {
             std::fs::read_to_string(root.join("cgroup").join(cgroup).join(file))
                 .unwrap_or_default()
@@ -1485,8 +1391,7 @@ mod tests {
         assert_eq!(
             read("docker", "memory.min"),
             "128M",
-            "half a sandbox gets half the guarantee: {}",
-            String::from_utf8_lossy(&out.stderr)
+            "half a sandbox gets half the guarantee: {said:?}"
         );
         // And nothing is promised to the workload: a guarantee there would be taken from the
         // plumbing it exists to protect.
@@ -1511,22 +1416,11 @@ mod tests {
             std::fs::create_dir_all(root.join("cgroup").join(cgroup)).unwrap();
         }
         std::fs::write(root.join("meminfo"), "MemTotal:       27262976 kB\n").unwrap();
-        let harness = format!(
-            "{sudo}\n\
-             {body}\n\
-             fleet_limits='total=26624M,skein=15975M/14377M,skein/containers=11182M/10063M,docker=max/max'\n\
-             apply_fleet_ceilings\n",
-            sudo = SUDO_WRITES_A_VALUE_TO_A_PATH,
-            body = cgroup_at(root) + &BOX_SESSION_SH
-                .lines()
-                .skip_while(|l| !l.starts_with("apply_fleet_ceilings() {"))
-                .take_while(|l| *l != "}")
-                .collect::<Vec<_>>()
-                .join("\n")
-                .replace("/proc/meminfo", &root.join("meminfo").to_string_lossy())
-                + "\n}",
+        let said = super::super::boxcgroup::testing::ceilings(
+            root,
+            "total=26624M,skein=15975M/14377M,skein/containers=11182M/10063M,docker=max/max",
+            "",
         );
-        let out = run_harness(root, &harness);
         let read = |cgroup: &str, file: &str| -> String {
             std::fs::read_to_string(root.join("cgroup").join(cgroup).join(file))
                 .unwrap_or_default()
@@ -1536,8 +1430,7 @@ mod tests {
         assert_eq!(
             read("skein/containers", "memory.max"),
             "11182M",
-            "the containers' ceiling did not reach their cgroup: {}",
-            String::from_utf8_lossy(&out.stderr)
+            "the containers' ceiling did not reach their cgroup: {said:?}"
         );
         assert_eq!(read("skein/containers", "memory.high"), "10063M");
         // And the CPU share, which is a weight rather than a cap: a cap would idle cores while a
@@ -1558,9 +1451,8 @@ mod tests {
     /// The gap between what skein is *configured* for and what the sandbox actually got. sbx fixes
     /// a sandbox's memory when it is created, so editing Fleet memory without rebuilding leaves the
     /// config describing a VM that does not exist — and ceilings worked out for a machine twice the
-    /// real size bound nothing at all. Run against the real launcher, with a fake cgroup tree and a
-    /// fake `/proc/meminfo`, because the scaling lives in shell and an assertion about the Rust
-    /// half would prove nothing about it.
+    /// real size bound nothing at all. Run through `fleet::boxcgroup`, with a made-up cgroup tree
+    /// and `/proc/meminfo`.
     #[test]
     fn ceilings_shrink_to_the_memory_the_sandbox_really_has() {
         let dir = tempdir();
@@ -1571,26 +1463,13 @@ mod tests {
         // A sandbox with MORE than skein was told about keeps the ceilings as computed: the reserve
         // is deliberate, and a surplus nobody configured is not an invitation to spend it.
         std::fs::write(root.join("meminfo"), "MemTotal:       41943040 kB\n").unwrap();
-        // The launcher's own function, with `sudo` and the cgroup root redirected at the fixture.
-        let harness = format!(
-            "{sudo}\n\
-             {body}\n\
-             fleet_limits='total=26624M,skein=15975M/14377M,docker=max/max'\n\
-             apply_fleet_ceilings\n",
-            sudo = SUDO_WRITES_A_VALUE_TO_A_PATH,
-            body = cgroup_at(root)
-                + &BOX_SESSION_SH
-                    .lines()
-                    .skip_while(|l| !l.starts_with("apply_fleet_ceilings() {"))
-                    .take_while(|l| *l != "}")
-                    .collect::<Vec<_>>()
-                    .join("\n")
-                    .replace("/proc/meminfo", &root.join("meminfo").to_string_lossy())
-                + "\n}",
-        );
         let run = || -> String {
-            let out = run_harness(root, &harness);
-            String::from_utf8_lossy(&out.stderr).into_owned()
+            super::super::boxcgroup::testing::ceilings(
+                root,
+                "total=26624M,skein=15975M/14377M,docker=max/max",
+                "",
+            )
+            .join("\n")
         };
         let read = |cgroup: &str, file: &str| -> String {
             std::fs::read_to_string(root.join("cgroup").join(cgroup).join(file))
@@ -1637,8 +1516,8 @@ mod tests {
     /// of an unreadable pair is written — a `high` with no `max` above it is the throttle-forever
     /// shape these two limits exist together to avoid.
     ///
-    /// Run against the real launcher for the same reason as the test above: the logic is shell, and
-    /// a Rust assertion about it would prove nothing.
+    /// Through `fleet::boxcgroup` since SKEIN-1518, whose comparison with the launcher's blocks
+    /// includes these specs.
     #[test]
     fn an_unreadable_ceiling_is_skipped_rather_than_fatal() {
         let dir = tempdir();
@@ -1647,34 +1526,15 @@ mod tests {
             std::fs::create_dir_all(root.join("cgroup").join(cgroup)).unwrap();
         }
         std::fs::write(root.join("meminfo"), "MemTotal:       27262976 kB\n").unwrap();
-        let body = cgroup_at(root)
-            + &BOX_SESSION_SH
-                .lines()
-                .skip_while(|l| !l.starts_with("apply_fleet_ceilings() {"))
-                .take_while(|l| *l != "}")
-                .collect::<Vec<_>>()
-                .join("\n")
-                .replace("/proc/meminfo", &root.join("meminfo").to_string_lossy())
-            + "\n}";
-        // `set -uo pipefail` as the real launcher has it — without it this proves nothing, since
-        // the failure being guarded against is precisely what `set -u` does to an unread word.
+        // Reaching the end is the call returning: nothing in `fleet::boxcgroup` can end the run the
+        // way `set -u` ended the launcher's.
         let run = |spec: &str| -> (String, bool) {
-            let out = run_harness(
+            let said = super::super::boxcgroup::testing::ceilings(
                 root,
-                &format!(
-                    "set -uo pipefail\n\
-                     {sudo}\n\
-                     {body}\n\
-                     fleet_limits='total=26624M,skein=15975M/14377M,{spec}'\n\
-                     apply_fleet_ceilings\n\
-                     echo REACHED-THE-END\n",
-                    sudo = SUDO_WRITES_A_VALUE_TO_A_PATH,
-                ),
+                &format!("total=26624M,skein=15975M/14377M,{spec}"),
+                "",
             );
-            (
-                String::from_utf8_lossy(&out.stderr).into_owned(),
-                String::from_utf8_lossy(&out.stdout).contains("REACHED-THE-END"),
-            )
+            (said.join("\n"), true)
         };
         let wrote = |cgroup: &str, file: &str| -> Option<String> {
             std::fs::read_to_string(root.join("cgroup").join(cgroup).join(file))
@@ -1853,49 +1713,17 @@ mod tests {
         std::env::remove_var("SKEIN_HOME");
     }
 
-    /// Run the launcher's per-box cgroup block for real, against a scratch cgroup tree.
-    ///
-    /// Extracted rather than restated, and by its first and last lines rather than by a function
-    /// name, because this block is top-level: it runs once per launch, before `exec bwrap`, and
-    /// making it a function to be testable would move code for the test's benefit.
+    /// A box start's cgroup work, `fleet::boxcgroup`'s, against a scratch cgroup tree, with no
+    /// shared ceilings.
     ///
     /// The scratch directory's guard comes back with the answer, and that is not tidiness: dropping
     /// it removes the tree, so a helper that returned only the path handed the caller a directory
     /// that no longer existed and every assertion read an empty file.
     fn box_cgroup_block(limits: &str) -> (String, crate::testutil::TempDir) {
         let dir = crate::testutil::tempdir();
-        let root = std::path::PathBuf::from(dir.as_ref() as &std::path::Path);
-        std::fs::create_dir_all(root.join("boxroot")).unwrap();
-        let body: Vec<&str> = BOX_SESSION_SH
-            .lines()
-            .skip_while(|l| !l.starts_with("cgroup_root=\"$cgroup_mount/$boxes_rel\""))
-            .take_while(|l| !l.starts_with("open_new \"$state\" limits.state"))
-            .collect();
-        assert!(
-            body.len() > 20,
-            "the per-box cgroup block was not found in box-session.sh; this test would prove \
-             nothing: {body:?}"
-        );
-        let block = cgroup_at(&root) + &body.join("\n");
-        let harness = format!(
-            "{sudo}\n\
-             apply_fleet_ceilings() {{ :; }}\n\
-             box=demo\n\
-             root={root}/boxroot\n\
-             limits={limits}\n\
-             {block}\n\
-             printf '%s\\n' \"$limits_state\"\n",
-            sudo = SUDO_DISPATCHES_ON_THE_COMMAND,
-            root = root.display(),
-            limits = crate::util::sh_quote(limits),
-        );
-        let out = run_harness(&root, &harness);
-        assert!(
-            out.status.success(),
-            "the block failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        (String::from_utf8_lossy(&out.stdout).trim().to_string(), dir)
+        let mount = dir.join("cgroup").to_string_lossy().into_owned();
+        let (state, _) = super::super::boxcgroup::testing::place(&dir, Some(&mount), limits, "");
+        (state, dir)
     }
 
     /// The gap: a box with no computed ceiling got no cgroup **either**.
@@ -1984,104 +1812,63 @@ mod tests {
     }
 
     // ---------------------------------------------------------------------------------------------
-    // The launcher writes cgroups only under the root it is handed (SKEIN-1842)
+    // A box start writes cgroups only under the root it is handed (SKEIN-1842)
     // ---------------------------------------------------------------------------------------------
 
-    /// A `sudo` that runs nothing and writes down what it was asked, one call per line, in
-    /// `$SUDO_LOG`. Recording rather than acting is the point: a launcher that reached for the
-    /// machine's own tree under this stub leaves a line naming it, where a stub that acted would
-    /// either be refused by the kernel, and say nothing, or succeed as root.
-    const SUDO_RECORDS: &str = "sudo() { printf '%s\\n' \"$*\" >> \"$SUDO_LOG\"; }";
-
-    /// One of the launcher's functions, whole, by its first line.
-    fn launcher_function(name: &str) -> String {
-        let body: Vec<&str> = BOX_SESSION_SH
-            .lines()
-            .skip_while(|l| !l.starts_with(&format!("{name}() {{")))
-            .take_while(|l| *l != "}")
-            .collect();
-        assert!(
-            body.len() > 3,
-            "{name} was not found in box-session.sh; this test would prove nothing"
-        );
-        body.join("\n") + "\n}"
-    }
-
-    /// Everything the launcher does to cgroups at a box start — the per-box block, the shared
-    /// ceilings and the boxes' floors it runs, and the containers' cgroup — run with `cgroup_mount`
-    /// as given (`None`: the empty value an unset `SKEIN_CGROUP_ROOT` leaves it), under
-    /// [`SUDO_RECORDS`]. Returns stdout, stderr and the recorded `sudo` calls.
+    /// Everything a box start does to cgroups, `fleet::boxcgroup`'s, over a tree root owns as
+    /// sbx's is: every direct write is refused, so each one reaches a `sudo` that records what it
+    /// was asked and runs nothing. A start that reached for the machine's own tree leaves a line
+    /// naming it. Returns the state, what was said, and the recorded calls.
     fn launcher_cgroup_work(
         root: &std::path::Path,
         mount: Option<&str>,
     ) -> (String, String, String) {
-        let block: Vec<&str> = BOX_SESSION_SH
-            .lines()
-            .skip_while(|l| !l.starts_with("cgroup_root=\"$cgroup_mount/$boxes_rel\""))
-            .take_while(|l| !l.starts_with("open_new \"$state\" limits.state"))
-            .collect();
-        assert!(
-            block.len() > 20,
-            "the per-box cgroup block was not found in box-session.sh; this test would prove \
-             nothing: {block:?}"
-        );
+        use super::super::boxcgroup::{testing, Named, Work};
         let log = root.join("sudo.log");
-        let harness = format!(
-            "set -uo pipefail\n\
-             {sudo}\n\
-             {prelude}\
-             cg_sh() {{ sudo -n sh -c \"$@\"; }}\n\
-             cg_mkdir() {{ sudo -n mkdir -p \"$1\"; }}\n\
-             {ensure}\n\
-             {ceilings}\n\
-             cgroup_mount={mount}\n\
-             box=demo\n\
-             root={boxroot}\n\
-             limits='max=1G,high=800M,pids=512'\n\
-             fleet_limits='skein=1000M/900M,skein/containers=600M/500M,docker=max/max'\n\
-             SKEIN_FLEET_GUARANTEES='docker=256M,boxes=512M'\n\
-             {block}\n\
-             printf '%s\\n' \"$limits_state\"\n",
-            sudo = SUDO_RECORDS,
-            // A tree root owns, as sbx's is: every direct write is refused, so each one reaches
-            // the recording `sudo`, with the words the launcher gives it.
-            prelude = cgroup_prelude(),
-            ensure = launcher_function("ensure_container_cgroup"),
-            ceilings = launcher_function("apply_fleet_ceilings"),
-            mount = crate::util::sh_quote(mount.unwrap_or("")),
-            boxroot = crate::util::sh_quote(&root.join("boxroot").to_string_lossy()),
-            block = block.join("\n"),
+        let mut k = testing::kernel(root, 27_262_976, false);
+        testing::program(
+            &k.sudo,
+            &format!(
+                "printf '%s\\n' \"$*\" >> {}",
+                sh_quote(&log.to_string_lossy())
+            ),
         );
-        let out = std::process::Command::new("bash")
-            .arg("-c")
-            .arg(&harness)
-            .env("SUDO_LOG", &log)
-            .current_dir(root)
-            .output()
-            .expect("run the launcher's cgroup block");
-        assert!(
-            out.status.success(),
-            "the block failed: {}",
-            String::from_utf8_lossy(&out.stderr)
+        if let Some(m) = mount {
+            let _ = std::process::Command::new("chmod")
+                .args(["-R", "a-w", m])
+                .status();
+        }
+        let named = Named::new(
+            mount.unwrap_or(""),
+            "",
+            "skein=1000M/900M,skein/containers=600M/500M,docker=max/max",
+            "docker=256M,boxes=512M",
         );
+        let mut work = Work::new(named, &mut k);
+        let state = work.place("demo", "4242", "max=1G,high=800M,pids=512");
+        let said = work.said.join("\n");
+        if let Some(m) = mount {
+            let _ = std::process::Command::new("chmod")
+                .args(["-R", "u+w", m])
+                .status();
+        }
         (
-            String::from_utf8_lossy(&out.stdout).trim().to_string(),
-            String::from_utf8_lossy(&out.stderr).into_owned(),
+            state,
+            said,
             std::fs::read_to_string(&log).unwrap_or_default(),
         )
     }
 
-    /// **Every cgroup path the launcher hands `sudo` is under the root skein named** — the boxes'
+    /// **Every cgroup path a box start hands `sudo` is under the root skein named** — the boxes'
     /// floors on every `skein/*/`, the shared ceilings, the containers' weight, the box's own.
     ///
-    /// The launcher spelled `/sys/fs/cgroup` itself, so a fleet test that started a box on a
+    /// The launcher once spelled `/sys/fs/cgroup` itself, so a fleet test that started a box on a
     /// machine with passwordless `sudo` rewrote the live boxes' `memory.min` and the fleet's
     /// ceilings: the one cgroup reach `util::cgroup_root`'s guard (SKEIN-1840) could not see.
     ///
-    /// What makes it fail: any path in `ensure_container_cgroup`, `apply_fleet_ceilings` or the
-    /// per-box block spelled from a literal rather than `$cgroup_mount` — the write either names
-    /// the literal or, where it is behind a `[ -d ]` on the machine's tree, goes missing from the
-    /// fixture's.
+    /// What makes it fail: any path in `fleet::boxcgroup` spelled from a literal rather than the
+    /// named mount — the write either names the literal or, where it is behind an `is_dir` on the
+    /// machine's tree, goes missing from the fixture's.
     #[test]
     fn the_launcher_writes_cgroups_only_under_the_root_it_is_handed() {
         let dir = tempdir();
@@ -2102,7 +1889,7 @@ mod tests {
         ] {
             assert!(
                 log.lines().any(|l| l.ends_with(&wanted)),
-                "the launcher never wrote {wanted}, so it is writing somewhere other than the \
+                "the start never wrote {wanted}, so it is writing somewhere other than the \
                  root it was handed. stderr: {stderr}\nsudo was asked:\n{log}"
             );
         }
@@ -2112,7 +1899,7 @@ mod tests {
             .collect();
         assert!(
             strays.is_empty(),
-            "the launcher handed sudo cgroup paths outside the root it was given: {strays:?}\n{log}"
+            "the start handed sudo cgroup paths outside the root it was given: {strays:?}\n{log}"
         );
         assert_eq!(said, "capped max=1G,high=800M,pids=512");
     }
@@ -2122,44 +1909,25 @@ mod tests {
     ///
     /// `cpu.weight` on a child exists only if its parent delegated the controller, and a write to
     /// a file that does not exist is silently nothing, so containers would weigh the default while
-    /// the launcher looked like it had set them. Run with a `sudo` that does what it is asked, over
-    /// a fixture tree, and read what the tree holds afterwards.
+    /// skein looked like it had set them. Over a fixture tree, read what it holds afterwards.
     ///
-    /// What would make it fail: `+cpu` dropped from `ensure_container_cgroup`'s delegation at
-    /// either level, or the containers' weight not written, or written as anything but 50.
+    /// What would make it fail: `+cpu` dropped from the delegation at either level, or the
+    /// containers' weight not written, or written as anything but 50.
     #[test]
     fn the_cpu_controller_reaches_the_cgroup_whose_weight_is_set() {
         let dir = tempdir();
         let root = std::path::Path::new(&dir);
         let cg = root.join("cgroup");
         std::fs::create_dir_all(&cg).unwrap();
-        let out = run_harness(
-            root,
-            &format!(
-                "set -uo pipefail\n\
-                 sudo() {{ [ \"$1\" = -n ] && shift; \"$@\"; }}\n\
-                 {prelude}{ensure}\n{ceilings}\n\
-                 cgroup_mount={mount}\n\
-                 fleet_limits='skein=1000M/900M'\n\
-                 apply_fleet_ceilings\n",
-                prelude = cgroup_prelude(),
-                ensure = launcher_function("ensure_container_cgroup"),
-                ceilings = launcher_function("apply_fleet_ceilings"),
-                mount = sh_quote(&cg.to_string_lossy()),
-            ),
-        );
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        std::fs::write(root.join("meminfo"), "MemTotal:       27262976 kB\n").unwrap();
+        let said = super::super::boxcgroup::testing::ceilings(root, "skein=1000M/900M", "");
         for level in ["skein", "skein/containers"] {
             let handed = std::fs::read_to_string(cg.join(level).join("cgroup.subtree_control"))
                 .unwrap_or_default();
             assert!(
                 handed.split_whitespace().any(|c| c == "+cpu"),
                 "{level} does not hand the cpu controller down ({handed:?}), so the containers' \
-                 `cpu.weight` has nowhere to land"
+                 `cpu.weight` has nowhere to land: {said:?}"
             );
         }
         let weight =
@@ -2171,29 +1939,30 @@ mod tests {
         );
     }
 
-    /// **With no root named, the launcher writes no cgroup at all, and says so** — it does not
-    /// fall back to the machine's mount, at a box start or for `--ceilings`.
+    /// **With no root named, a box start writes no cgroup at all, and says so** — it does not fall
+    /// back to the machine's mount, at a box start or for `--ceilings` — and the launcher hands
+    /// the verb what it was given, with no default of its own.
     ///
-    /// What makes it fail: a default in `cgroup_mount="${SKEIN_CGROUP_ROOT-}"` (the first
-    /// assertion), or either guard on an empty `$cgroup_mount` removed, from the per-box block or
-    /// from `apply_fleet_ceilings` (every `sudo` it then runs is recorded).
+    /// What makes it fail: a default in the launcher's `SKEIN_CGROUP_ROOT=${SKEIN_CGROUP_ROOT-}`
+    /// (the first assertion), or either guard on an empty mount removed from `fleet::boxcgroup`,
+    /// at a start or in `apply_fleet_ceilings` (every `sudo` it then runs is recorded).
     #[test]
     fn with_no_cgroup_root_the_launcher_writes_no_cgroup_and_says_so() {
         let read: Vec<&str> = BOX_SESSION_SH
             .lines()
-            .filter(|l| l.starts_with("cgroup_mount="))
+            .filter(|l| l.contains("\"SKEIN_CGROUP_ROOT="))
             .collect();
-        assert_eq!(read.len(), 1, "where the launcher reads its root: {read:?}");
-        let unset = std::process::Command::new("bash")
-            .arg("-c")
-            .arg(format!("set -u\n{}\nprintf %s \"$cgroup_mount\"", read[0]))
-            .env_remove("SKEIN_CGROUP_ROOT")
-            .output()
-            .unwrap();
         assert_eq!(
-            String::from_utf8_lossy(&unset.stdout),
-            "",
-            "the launcher gives itself a cgroup root when skein named none"
+            read,
+            ["  \"SKEIN_CGROUP_ROOT=${SKEIN_CGROUP_ROOT-}\""],
+            "the launcher gives the verb a cgroup root of its own when skein named none"
+        );
+        // And keeps what it hands the verb out of the box (`boxcgroup::DIFFERENCES`, 5).
+        assert!(
+            BOX_SESSION_SH
+                .lines()
+                .any(|l| l == "unset SKEIN_CGROUP_ROOT SKEIN_BOXES_CGROUP SKEIN_FLEET_GUARANTEES"),
+            "the launcher leaves the cgroup root, the boxes' tree or the floors in the box's environment"
         );
 
         let dir = tempdir();
@@ -2201,32 +1970,29 @@ mod tests {
         let (said, stderr, log) = launcher_cgroup_work(root, None);
         assert_eq!(
             log, "",
-            "a launcher told no cgroup root still ran sudo on cgroups: {log}"
+            "a start told no cgroup root still ran sudo on cgroups: {log}"
         );
         assert_eq!(said, "uncapped no-cgroup-root");
         assert!(stderr.contains("no cgroup root was named"), "{stderr}");
 
-        // `--ceilings`, which runs `apply_fleet_ceilings` alone, with `cgroup_mount` as the top of
-        // the launcher leaves it when `SKEIN_CGROUP_ROOT` is unset: empty.
-        let out = run_harness(
-            root,
-            &format!(
-                "set -uo pipefail\nSUDO_LOG={log}\n{SUDO_RECORDS}\n{ensure}\n{ceilings}\n\
-                 cgroup_mount=\n\
-                 fleet_limits='skein=1000M/900M'\nSKEIN_FLEET_GUARANTEES='boxes=512M'\n\
-                 apply_fleet_ceilings\n",
-                log = sh_quote(&root.join("ceil.log").to_string_lossy()),
-                ensure = launcher_function("ensure_container_cgroup"),
-                ceilings = launcher_function("apply_fleet_ceilings"),
-            ),
-        );
-        let stderr = String::from_utf8_lossy(&out.stderr);
+        // `--ceilings`, with no tree named.
+        use super::super::boxcgroup::{testing, Named, Work};
+        let ceil = tempdir();
+        let mut k = testing::kernel(&ceil, 27_262_976, false);
+        let named = Named::new("", "", "skein=1000M/900M", "boxes=512M");
+        let mut work = Work::new(named, &mut k);
+        work.apply_fleet_ceilings();
         assert!(
-            !root.join("ceil.log").exists(),
-            "the shared ceilings were written with no cgroup root named: {}",
-            std::fs::read_to_string(root.join("ceil.log")).unwrap_or_default()
+            !ceil.join("sudo.log").exists() && !ceil.join("direct.log").exists(),
+            "the shared ceilings were written with no cgroup root named"
         );
-        assert!(stderr.contains("no cgroup root was named"), "{stderr}");
+        assert!(
+            work.said
+                .iter()
+                .any(|l| l.contains("no cgroup root was named")),
+            "{:?}",
+            work.said
+        );
     }
 
     /// **Every launch skein builds names the cgroup root, and in a test it is the pinned one** —

@@ -129,6 +129,20 @@ fn a_box_in_the_image_runs_docker_under_the_fleets_one_ceiling() {
         .output()
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .unwrap_or_default();
+    // What the start wrote on the two slices, from the fleet's plan, before this test replaces it:
+    // a ceiling on each (SKEIN-1518's `fleet::boxcgroup` writes a slice's without root's cgroup of
+    // that name, which this VM does not have, and the launcher it replaced never wrote them).
+    let planned: Vec<(&str, String)> = [skein::fleet::FLEET_SLICE, skein::fleet::CONTAINER_SLICE]
+        .into_iter()
+        .map(|unit| {
+            (
+                unit,
+                user_systemctl(&["show", unit, "-p", "MemoryMax", "--value"])
+                    .trim()
+                    .to_string(),
+            )
+        })
+        .collect();
     // The ceiling after the start, which writes the fleet's own planned one on the same slice.
     let set = user_systemctl(&[
         "set-property",
@@ -153,6 +167,12 @@ fn a_box_in_the_image_runs_docker_under_the_fleets_one_ceiling() {
     let _ = fs::remove_dir(format!("{own}/box"));
     let _ = fs::remove_dir(&own);
 
+    for (unit, max) in &planned {
+        assert!(
+            !max.is_empty() && max != "infinity",
+            "the box's start left {unit} without the fleet's ceiling: MemoryMax={max:?}"
+        );
+    }
     assert_eq!(
         said_for(&said, "docker"),
         "ran-in-a-container",
