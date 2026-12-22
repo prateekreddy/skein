@@ -1316,11 +1316,18 @@ mod tests {
         let route = crate::state::boxes::gh_broker_route(&home, "no-such-repo-box");
         std::fs::create_dir_all(route.parent().unwrap()).unwrap();
         std::fs::write(&route, "direct\n").unwrap();
+        // With no broker running, a restart would take the direct route again, so it is not a
+        // reason to restart (the board says why as `gh_broker` instead); with one, it is.
+        assert_eq!(decided(None, None, None), Vec::<&str>::new());
+        let listen = crate::ghbroker::listen_path(&home);
+        std::fs::create_dir_all(listen.parent().unwrap()).unwrap();
+        std::fs::write(&listen, format!("4321 {}\n", std::process::id())).unwrap();
         assert_eq!(decided(None, None, None), vec!["gh-broker"]);
         std::fs::write(&route, "broker\n").unwrap();
         assert_eq!(decided(None, None, None), Vec::<&str>::new());
         crate::ghbroker::set_for(&home, &box_name, false).unwrap();
         std::fs::remove_file(&route).unwrap();
+        std::fs::remove_file(&listen).unwrap();
 
         // SKEIN-1372: the versions it was born with, against a fleet with nothing rolled out. What
         // would make these fail: dropping the versions comparison (the second row reads empty), or
