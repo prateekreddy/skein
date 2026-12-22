@@ -10,11 +10,12 @@
 //
 // # How each check was made to fail
 //
-// - `redraw` writing `el.innerHTML = html` and nothing else: "a repo's setting being typed keeps
-//   its text and its caret while boxes arrive" (the field reads only the keys after the last
-//   redraw, and the focus is gone), and the Inbox's check the same way.
+// - `redraw` not putting back what was typed (its `f.value = was.now` gone), on CI: "a repo's
+//   setting being typed keeps its text and its caret while boxes arrive" and "an answer being
+//   typed keeps its text and its caret while questions arrive" (the field reads the keys typed
+//   after the last redraw).
 // - `redraw` carrying values whatever the subject: "an answer typed for one question is not in
-//   the next one's field".
+//   the next one's field, and is there on going back".
 // - the `<select>` deferral gone: "a focused select is not rebuilt until it is left".
 //
 //   node tests/ui/next-keeptyping.mjs
