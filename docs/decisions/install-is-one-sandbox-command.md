@@ -6,6 +6,11 @@ source on its first start and keeps its own clone and toolchain, because upgradi
 warden is optional, not removed: it audits and observes, and keeps a tunnel open; see
 [warden-audits-and-observes.md](warden-audits-and-observes.md).
 
+**Reversed in part, 2026-12-21.** For the fleet skein boots itself under libkrun, there is a skein
+program on the host, `skein-fleet`, installed by one readable curl line:
+[the-host-runs-skein-fleet.md](the-host-runs-skein-fleet.md). The rest of this record holds for the
+sbx install until sbx is retired.
+
 **Date.** 2026-08-25.
 
 **Decided by.** The project owner.

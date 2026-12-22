@@ -1,0 +1,21 @@
+# Starts the cockpit at every boot, as `agent`: /usr/lib/skein/skein-cockpit says how.
+#
+# Type=simple, so the boot does not wait on a first install's build: skein-ready (after
+# multi-user.target) says the VM is up, and the cockpit answering on its port says skein is.
+# RemainAfterExit, because what start-door.sh starts (the tmux session that holds the doorway)
+# outlives the script and must stay in this unit.
+[Unit]
+Description=Start skein's cockpit, installing it on the first boot
+After=network-online.target docker.service mnt-host-.skein.mount skein-grow.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+RemainAfterExit=yes
+User=agent
+ExecStart=/usr/lib/skein/skein-cockpit
+StandardOutput=journal+console
+StandardError=journal+console
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,54 @@
+# The host runs `skein-fleet`, installed by one readable curl line
+
+**Decision.** skein has a program on the host: `skein-fleet`, a POSIX shell script, with
+`skein-krun` and `skein-vmmjail` beside it. It is installed by
+`curl -fsSL <release>/install.sh | sh`, and it does seven things, each a command the person can run
+or do by hand: `create`, `start`, `stop`, `resize`, `update`, `rollback` and `uninstall`. Every
+command it runs is printed, prefixed with `+`, before it runs. On Linux the fleet is a systemd user
+service; on macOS a launch agent that starts at login, with `skein-krun` signed ad hoc and only the
+`com.apple.security.hypervisor` entitlement. skein itself is not on the host: the VM's first boot
+builds it with `bootstrap.sh`, as the sandbox's did. This reverses the part of
+[install-is-one-sandbox-command.md](install-is-one-sandbox-command.md) that says "no skein binary or
+service on the host", for the libkrun fleet; the sbx install keeps that record until sbx is retired.
+
+**Date.** 2026-12-21 (SKEIN-2000).
+
+**Decided by.** The project owner, 2026-12-21: "Host launcher: yes, but no notarized app", in the
+answers recorded in own-the-vm.md §12.
+
+**Why.**
+
+- *A VM needs a launcher.* skein owning its VM (SKEIN-1993) means something on the host starts it:
+  sbx was that program, and `skein-krun` replaces it. The record it reverses held because sbx was
+  already on the host; with sbx gone, "nothing of skein's on the host" would mean no fleet.
+- *Readable, and runnable by hand.* The owner's condition was that the person can see and trust what
+  happens. A shell script that prints each command is that, and a person who would rather not run it
+  can run its printed lines instead. No notarized app and no Apple account: a file curl fetched has
+  no quarantine attribute, so Gatekeeper does not check it, and Hypervisor.framework needs one
+  entitlement, which an ad hoc signature carries.
+- *Undone exactly.* What the install does outside its own directories it writes down, one line
+  each, in `~/.local/share/skein-fleet/installed` (root's files, AppArmor profiles, a package it
+  installed, directories it made), and `uninstall` takes away those and nothing else, so a directory
+  or a package that was there before stays.
+- *The open defaults are one line each*, at the head of `skein-fleet` and in the settings file the
+  install writes: 2 vCPUs, 4 GiB, 64 GiB a volume, and on Ubuntu installing
+  passt with skein's AppArmor profile (krunboot/apparmor/skein-passt says why Ubuntu's own profile
+  is not used). A different answer is a change to one line.
+
+**Rules out.**
+
+- A host program that does something it does not print, or an action with no command a person can
+  run instead.
+- An install step without its reversal in `uninstall`, and an uninstall that removes what the
+  install did not make.
+- A setting written in more than one place.
+
+**Enforced at.**
+
+- `.github/workflows/install.yml`, job `linux`: a fresh ubuntu-24.04 runner goes from the curl line
+  (a release built from the commit and served on 127.0.0.1) to the cockpit answering on
+  127.0.0.1:7878, through a resize, then `uninstall --delete-data`, and `krunboot/ci/leftovers.py`
+  fails on any file, link, unit, AppArmor profile or package left behind or taken away.
+- `.github/workflows/install.yml`, job `macos`: `skein-fleet sign` gives `skein-krun` exactly the
+  one entitlement. The macOS install itself is not run anywhere yet: hosted Mac runners have no
+  nested virtualisation, so it waits for the Mac trial (own-the-vm.md §10).
