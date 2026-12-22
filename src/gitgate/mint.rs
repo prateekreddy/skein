@@ -941,83 +941,79 @@ pub fn refresh_tokens(box_name: &str) -> Vec<String> {
         }
     }
 
+    // What this box should hold, decided by the access noun from what was decided about it and
+    // what is in its directory now (`state::access::reconcile`), and carried out here.
+    //
     // An archived repo's box keeps nothing (SKEIN-1667): its own repository's token, every granted
     // one, the read tokens and the reasons all go, and nothing is minted for it. Its grants stay on
     // record and are not served, so they run out on their own dates; unarchiving the repo makes
     // this false, and the box's next start places its tokens as any start does. Nothing is revoked
     // at GitHub: a token is shared by every box its identity covers, so a push the box had already
     // handed its token to finishes, and the next `git` or `gh` in it finds no file.
-    if box_repo_is_archived(box_name) {
-        let mut problems = withdraw_everything(box_name, &dir);
-        problems.extend(crate::ghbroker::book::sweep(&home, name));
-        return problems;
-    }
-
-    // A box still running unscoped, as it was started before the fleet-wide scope was removed
-    // (SKEIN-1643), keeps nothing: it holds the account-wide credential until it restarts, and a
-    // token left in its state directory would outlive the grant behind it. Every other box is
-    // scoped, and a box whose repository has no identity is given nothing below.
-    // Nor does a box of a repo that lives only on this machine and was given no identity
-    // (SKEIN-1660, SKEIN-1605): no token for a repository of its own, since it has none on GitHub,
-    // none for a repository it was granted, and no read token. Whatever its directory holds from
-    // before goes the same way. One given an identity is served below as that identity: never a
-    // token of its own repository (it has no slug), its grants only when the identity is in full,
-    // and the identity's read tokens either way.
-    if !box_takes_tokens(box_name) || box_lives_only_here_with_no_identity(box_name) {
-        // Everything goes, which is the largest withdrawal there is — so it is reported, and only
-        // when there was something to take: such a box is refreshed on every pass and has no
-        // tokens on all but the first.
-        let had = std::fs::read_dir(&dir)
-            .map(|e| e.flatten().count())
-            .unwrap_or(0);
-        if let Err(e) = discard_tokens(&dir) {
-            problems.push(e);
-        } else if had > 0 {
-            report(box_name, &[], &["every repository".to_string()]);
+    //
+    // Nor does a box still running unscoped, as it was started before the fleet-wide scope was
+    // removed (SKEIN-1643): it holds the account-wide credential until it restarts, and a token
+    // left in its state directory would outlive the grant behind it. Nor a box of a repo that
+    // lives only on this machine and was given no identity (SKEIN-1660, SKEIN-1605): no token for
+    // a repository of its own, since it has none on GitHub, none for a repository it was granted,
+    // and no read token. One given an identity is served below as that identity: never a token of
+    // its own repository (it has no slug), its grants only when the identity is in full, and the
+    // identity's read tokens either way.
+    let holds_none = box_repo_is_archived(box_name)
+        || !box_takes_tokens(box_name)
+        || box_lives_only_here_with_no_identity(box_name);
+    let own = box_repo_slug(box_name);
+    let wanted = crate::state::access::Wanted {
+        holds_none,
+        own: &own,
+        // A box given its identity for reading only is given write access to nothing, so a grant
+        // it holds from when that identity was in full is not served, and its token goes.
+        reads_only: !holds_none && box_reads_only(box_name),
+    };
+    // Every grant this box has on record, expired ones too: whether one is served is the noun's
+    // to say, from its expiry.
+    let on_record: Vec<Grant> = grants()
+        .into_iter()
+        .filter(|g| g.box_name == box_name)
+        .collect();
+    // The write tokens in the directory now, by repository. `read/`, `why/` and `app/` are each
+    // pruned against their own list.
+    let files: Vec<(String, std::path::PathBuf)> = std::fs::read_dir(&dir)
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter(|e| !["read", "why", "app"].iter().any(|d| e.file_name() == *d))
+                .map(|e| {
+                    (
+                        e.file_name().to_string_lossy().replace("%2F", "/"),
+                        e.path(),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let placed: Vec<String> = files.iter().map(|(slug, _)| slug.clone()).collect();
+    let now = chrono::Utc::now();
+    let (want, remove) = match crate::state::access::reconcile(&wanted, &on_record, &placed, now) {
+        // Everything goes, which is the largest withdrawal there is — so it is reported, and
+        // only when there was something to take: such a box is refreshed on every pass and has
+        // no tokens on all but the first.
+        crate::state::access::Plan::WithdrawAll => {
+            let mut problems = withdraw_everything(box_name, &dir);
+            problems.extend(crate::ghbroker::book::sweep(&home, name));
+            return problems;
         }
-        problems.extend(crate::ghbroker::book::sweep(&home, name));
-        return problems;
-    }
+        crate::state::access::Plan::Hold { hold, remove } => (hold, remove),
+    };
     if let Err(e) = std::fs::create_dir_all(&dir) {
         return vec![format!("{}: {e}", dir.display())];
     }
 
-    // The box's own repo, plus every repo its owner has granted and not yet had expire.
-    let now = chrono::Utc::now();
-    let mut want: Vec<String> = Vec::new();
-    let own = box_repo_slug(box_name);
-    if !own.is_empty() {
-        want.push(own);
-    }
-    // A box given its identity for reading only is given write access to nothing, so a grant it
-    // holds from when that identity was in full is not served, and its token goes in the prune.
-    let reads_only = box_reads_only(box_name);
-    for g in live_grants_for(box_name, now)
-        .into_iter()
-        .filter(|_| !reads_only)
-    {
-        if !want.iter().any(|w| same_repo(w, &g.repo)) {
-            want.push(g.repo);
-        }
-    }
-
     // Anything with a token file that is no longer wanted loses it now. Done before minting so a
     // revoke takes effect even if GitHub is unreachable this tick.
-    if let Ok(entries) = std::fs::read_dir(&dir) {
-        for entry in entries.flatten() {
-            if ["read", "why", "app"]
-                .iter()
-                .any(|d| entry.file_name() == *d)
-            {
-                continue; // each pruned against its own list
-            }
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let slug = name.replace("%2F", "/");
-            if !want.iter().any(|w| same_repo(w, &slug))
-                && std::fs::remove_file(entry.path()).is_ok()
-            {
-                withdrawn.push(slug.clone());
-            }
+    for (slug, path) in files.iter().filter(|(slug, _)| remove.contains(slug)) {
+        if std::fs::remove_file(path).is_ok() {
+            withdrawn.push(slug.clone());
         }
     }
 

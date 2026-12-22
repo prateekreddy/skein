@@ -6,6 +6,9 @@
 //! "granted" only for a token that is in the box and unexpired.
 //!
 //! Observing a token reads its file's metadata and never opens it ([`observe_token`]).
+//!
+//! [`reconcile`] is the other half: which tokens a box should hold, from the same grants, so a
+//! grant is served only while [`derive`] would call it live.
 
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
@@ -307,6 +310,64 @@ pub fn derive(repo: &str, record: &Record, now: DateTime<Utc>) -> Shown {
     }
 }
 
+/// What one box should hold, from what was decided about it: the half of a [`Record`] that does
+/// not depend on what is in the box, for every repository at once.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Wanted<'a> {
+    /// skein keeps no token in this box at all: its repo is archived (SKEIN-1667), it still runs
+    /// on the fleet-wide credential it was started with (SKEIN-1643), or its repo lives only on
+    /// this machine and was given no identity (SKEIN-1660).
+    pub holds_none: bool,
+    /// The box's own repository as `owner/name`, empty when it has none on GitHub. Held without a
+    /// grant.
+    pub own: &'a str,
+    /// The box's identity serves it for reading only, so no grant it holds is served.
+    pub reads_only: bool,
+}
+
+/// What [`reconcile`] says to do about one box's write tokens.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Plan {
+    /// Take every token out of the box, reads and reasons included.
+    WithdrawAll,
+    /// Hold a token for each repository in `hold`, and take out the one for each in `remove`.
+    Hold {
+        hold: Vec<String>,
+        remove: Vec<String>,
+    },
+}
+
+/// **The access noun's reconcile**: which repositories a box should hold a write token for, and
+/// which of the tokens it has (`placed`, by repository) go. `grants` is every grant on record for
+/// the box, expired ones included, so whether a grant is served is decided here, from its expiry
+/// at `now`, and never from its row being there. The token refresher
+/// (`gitgate::refresh_tokens`) carries the plan out, so what [`derive`] reads and what is placed
+/// are moved by the same answer.
+pub fn reconcile(wanted: &Wanted, grants: &[Grant], placed: &[String], now: DateTime<Utc>) -> Plan {
+    if wanted.holds_none {
+        return Plan::WithdrawAll;
+    }
+    let same = |a: &str, b: &str| !a.is_empty() && a.eq_ignore_ascii_case(b);
+    let mut hold: Vec<String> = Vec::new();
+    if !wanted.own.is_empty() {
+        hold.push(wanted.own.to_string());
+    }
+    for g in grants
+        .iter()
+        .filter(|g| !wanted.reads_only && g.is_live(now))
+    {
+        if !hold.iter().any(|h| same(h, &g.repo)) {
+            hold.push(g.repo.clone());
+        }
+    }
+    let remove = placed
+        .iter()
+        .filter(|p| !hold.iter().any(|h| same(h, p)))
+        .cloned()
+        .collect();
+    Plan::Hold { hold, remove }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -476,5 +537,122 @@ mod tests {
         std::fs::write(&empty, "").unwrap();
         std::fs::set_permissions(&empty, std::fs::Permissions::from_mode(0o600)).unwrap();
         assert_eq!(observe_token(&empty, None), Token::NotAsPlaced);
+    }
+
+    fn grant(repo: &str, expires: &str) -> Grant {
+        Grant {
+            box_name: "web".into(),
+            repo: repo.into(),
+            granted: "2026-11-20T12:00:00Z".into(),
+            expires: expires.into(),
+        }
+    }
+
+    fn wanted(own: &str) -> Wanted<'_> {
+        Wanted {
+            holds_none: false,
+            own,
+            reads_only: false,
+        }
+    }
+
+    /// **A grant whose row is still on record but whose expiry has passed is not served, and the
+    /// box is never shown `granted` for it.** The row stays in `git-grants.json` after it runs out
+    /// (the cockpit lists it as "had access until"), so a reconcile that read the row being there
+    /// would keep the token placed, and [`derive`] would read that token as live access.
+    ///
+    /// What would make it fail: [`reconcile`] serving a grant without asking `is_live`, so the
+    /// expired and the unreadable-date repositories are held and not removed; or [`derive`]
+    /// reading the token left in the box without the grant's expiry, so their rows come out
+    /// `granted` below.
+    #[test]
+    fn a_grant_whose_row_outlived_its_expiry_is_withdrawn_and_never_shown_granted() {
+        let grants = [
+            grant("acme/live", "2026-11-24T12:00:00Z"),
+            grant("acme/forever", ""),
+            grant("acme/ran-out", "2026-11-22T12:00:00Z"),
+            grant("acme/garbled", "next tuesday"),
+        ];
+        // Every grant's token is in the box from before, and one nobody granted.
+        let placed: Vec<String> = ["acme/web", "acme/live", "acme/forever", "acme/ran-out"]
+            .into_iter()
+            .chain(["acme/garbled", "acme/stray"])
+            .map(String::from)
+            .collect();
+        let Plan::Hold { hold, remove } = reconcile(&wanted("acme/web"), &grants, &placed, now())
+        else {
+            panic!("a scoped box with an identity holds tokens");
+        };
+        assert_eq!(hold, ["acme/web", "acme/live", "acme/forever"]);
+        assert_eq!(remove, ["acme/ran-out", "acme/garbled", "acme/stray"]);
+
+        // What is left in the box once the plan is carried out, read back through the noun's own
+        // derive: `granted` exactly where the grant is live now.
+        for g in &grants {
+            let left = placed.contains(&g.repo) && !remove.contains(&g.repo);
+            let record = Record {
+                declared: Declared::Granted {
+                    live: g.is_live(now()),
+                },
+                wanted: true,
+                archived: None,
+                observed: Observed {
+                    token: match left {
+                        true => Token::Placed { expires: None },
+                        false => Token::Missing,
+                    },
+                    why_none: None,
+                    turned_down: false,
+                },
+            };
+            let shown = derive(&g.repo, &record, now());
+            assert_eq!(
+                shown.status == "granted",
+                g.is_live(now()),
+                "{}: {shown:?}",
+                g.repo
+            );
+            assert_eq!(left, g.is_live(now()), "{}", g.repo);
+        }
+    }
+
+    /// A box skein keeps no token in is emptied whatever it was granted, and one whose identity
+    /// reads only holds its own repository and nothing granted.
+    ///
+    /// What would make it fail: `holds_none` not checked first, or `reads_only` not filtering
+    /// grants, either of which leaves a live grant's token in the box.
+    #[test]
+    fn a_box_that_may_hold_nothing_is_emptied_and_a_read_only_one_keeps_only_its_own() {
+        let grants = [grant("acme/live", "")];
+        let placed = vec!["acme/web".to_string(), "acme/live".to_string()];
+        let none = Wanted {
+            holds_none: true,
+            ..wanted("acme/web")
+        };
+        assert_eq!(reconcile(&none, &grants, &placed, now()), Plan::WithdrawAll);
+        let reads = Wanted {
+            reads_only: true,
+            ..wanted("acme/web")
+        };
+        assert_eq!(
+            reconcile(&reads, &grants, &placed, now()),
+            Plan::Hold {
+                hold: vec!["acme/web".into()],
+                remove: vec!["acme/live".into()],
+            }
+        );
+        // A grant for the box's own repository, in another case, is held once, as its own.
+        assert_eq!(
+            reconcile(
+                &wanted("Acme/Web"),
+                &[grant("acme/web", "")],
+                &placed[..1],
+                now()
+            ),
+            Plan::Hold {
+                hold: vec!["Acme/Web".into()],
+                remove: vec![],
+            }
+        );
     }
 }
