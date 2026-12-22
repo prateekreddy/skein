@@ -435,6 +435,10 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         .route("/api/repos/:id/kinds", get(api_repo_kinds))
         .route("/api/repos/:id/memory", get(api_memory))
         .route(
+            "/api/repos/:id/rules",
+            get(api_shared_rules).post(api_change_shared_rules),
+        )
+        .route(
             "/api/repos/:id/memory/file",
             get(api_memory_file)
                 .post(api_write_memory)

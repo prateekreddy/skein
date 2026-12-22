@@ -50,7 +50,8 @@ const OWN_READ_CAP: usize = 256 * 1024;
 /// One line of either log.
 ///
 /// `op` is one of `add`, `edit`, `retract`, `merge` (a new rule `id` that replaces every rule in
-/// `ids`), `propose` (the box asking: `change` is add/edit/retract/merge, `ids` what it is about)
+/// `ids`), `propose` (the box asking: `change` is add/edit/retract/merge/widen, `ids` what it is
+/// about, and for a widen `scope` the reach asked for)
 /// and `decline` (the owner saying no to `proposal`). An owner's record carried out for a proposal
 /// names it in `proposal`, which is the accept.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -114,13 +115,13 @@ pub struct Rule {
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Proposal {
     pub id: String,
-    /// `add`, `edit`, `retract` or `merge`.
+    /// `add`, `edit`, `retract`, `merge` or `widen`.
     pub change: String,
     /// The rules it is about (none for an add).
     pub ids: Vec<String>,
     /// The new text, for add, edit and merge.
     pub text: String,
-    /// For an add: `box` or `repo`.
+    /// For an add: `box`, `repo` or `person`; for a widen, the reach asked for.
     pub scope: String,
     pub reason: String,
     pub at: String,
@@ -263,7 +264,7 @@ pub fn fold(own: &[Record], owner: &[Record]) -> (Vec<Rule>, Vec<Proposal>) {
                     change: r.change.clone(),
                     ids: r.ids.clone(),
                     text: r.text.clone(),
-                    scope: if r.scope == "repo" { "repo" } else { "box" }.into(),
+                    scope: scope_of(&r.scope).into(),
                     reason: r.reason.clone(),
                     at: r.at.clone(),
                     state: "waiting".into(),
@@ -655,7 +656,10 @@ impl Filed {
             && self.id.starts_with("p-")
             && nameable(&self.id)
             && file == format!("{}.json", self.id)
-            && matches!(self.change.as_str(), "add" | "edit" | "retract" | "merge")
+            && matches!(
+                self.change.as_str(),
+                "add" | "edit" | "retract" | "merge" | "widen"
+            )
             && self.ids.len() <= 32
             && self.ids.iter().all(|id| nameable(id))
             && self.text.chars().count() <= RULE_MAX
@@ -935,7 +939,7 @@ fn filed_proposals(name: &str, owner: &[Record]) -> Vec<Proposal> {
 /// What the owner asks for, as `POST /api/boxes/:name/rules` takes it.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct Change {
-    /// `add`, `edit`, `retract`, `merge`, `accept` or `decline`.
+    /// `add`, `edit`, `retract`, `merge`, `widen`, `accept` or `decline`.
     pub action: String,
     /// The rule, for edit and retract; the proposal, for accept and decline.
     #[serde(default)]
@@ -946,7 +950,7 @@ pub struct Change {
     /// The new text, for add, edit and merge.
     #[serde(default)]
     pub text: String,
-    /// For add: `box` (the default), `repo` or `person`.
+    /// For add: `box` (the default), `repo` or `person`; for widen, `repo` or `person`.
     #[serde(default)]
     pub scope: String,
 }
@@ -1046,6 +1050,34 @@ pub(crate) fn plan(
             m.ids = set.into_iter().cloned().collect();
             Ok(vec![m])
         }
+        // A rule made to reach more boxes (SKEIN-1525): retracted where it was, and the same text
+        // added at the wider reach, so every box the wider one reaches keeps it once.
+        "widen" => {
+            let r = active(&c.id)?;
+            let to = match c.scope.as_str() {
+                "repo" if in_repo => "repo",
+                "repo" => {
+                    return Err("this box belongs to no repo, so a rule cannot be repo-wide".into())
+                }
+                "person" => "person",
+                other => return Err(format!("unknown scope {other:?} to widen a rule to")),
+            };
+            if !matches!((r.scope.as_str(), to), ("box", _) | ("repo", "person")) {
+                return Err(format!(
+                    "rule {} already reaches {}",
+                    r.id,
+                    if r.scope == "person" {
+                        "every box in every repo"
+                    } else {
+                        "every box of the repo"
+                    }
+                ));
+            }
+            Ok(vec![
+                rec("retract", r.id.clone(), r.text.clone(), &r.scope),
+                rec("add", mint()?, r.text.clone(), to),
+            ])
+        }
         "accept" | "decline" => {
             let p = asks
                 .iter()
@@ -1077,6 +1109,37 @@ pub(crate) fn plan(
         }
         other => Err(format!("unknown action {other:?}")),
     }
+}
+
+/// Append the owner's records a change came to, each to every record it reaches: a repo-wide one
+/// to the repo's record and every box of `repo`, one for every box to the person's record and
+/// every box, any other to `last` alone. Run under the rules lock.
+///
+/// `last`'s own record is written last: it is where the answer to its ask is read
+/// ([`answer_in`]), so a failure on the way leaves the ask unanswered rather than answered by a
+/// call that said it failed.
+fn write_records(
+    planned: &[Record],
+    repo: Option<&str>,
+    last: Option<&Name>,
+) -> Result<(), String> {
+    for r in planned {
+        let line = serde_json::to_string(r).map_err(|e| e.to_string())?;
+        let (record, reached) = match (r.scope.as_str(), repo) {
+            ("repo", Some(repo)) => (Some(repo_record(repo)), boxes_of(repo)),
+            ("person", _) => (Some(person_record()), every_box()),
+            _ => (None, Vec::new()),
+        };
+        if let Some(record) = record {
+            append(&record, std::slice::from_ref(&line))?;
+        }
+        let mut boxes: Vec<Name> = reached.into_iter().filter(|b| Some(b) != last).collect();
+        boxes.extend(last.cloned());
+        for b in boxes {
+            append(&owner_record(&b), std::slice::from_ref(&line))?;
+        }
+    }
+    Ok(())
 }
 
 /// For tests: run in [`change_box_rules`] after the change is planned against the rules as read
@@ -1131,32 +1194,86 @@ pub fn change_box_rules(name: &Name, c: &Change) -> Result<BoxRules, String> {
             return Err(first_answer(name.as_str(), &c.id)
                 .unwrap_or_else(|| format!("rule ask {} already has an answer", c.id)));
         }
-        for r in &planned {
-            let line = serde_json::to_string(r).map_err(|e| e.to_string())?;
-            let (record, reached) = match (r.scope.as_str(), &repo) {
-                ("repo", Some(repo)) => (Some(repo_record(repo)), boxes_of(repo)),
-                ("person", _) => (Some(person_record()), every_box()),
-                _ => (None, Vec::new()),
-            };
-            if let Some(record) = record {
-                append(&record, std::slice::from_ref(&line))?;
-            }
-            // This box's own record last: it is where the answer to its ask is read
-            // ([`answer_in`]), so a failure on the way leaves the ask unanswered rather than
-            // answered by a call that said it failed.
-            let mut boxes: Vec<Name> = reached.into_iter().filter(|b| b != name).collect();
-            boxes.push(name.clone());
-            for b in boxes {
-                append(&owner_record(&b), std::slice::from_ref(&line))?;
-            }
-        }
-        Ok(())
+        write_records(&planned, repo.as_deref(), Some(name))
     })?;
     let owner = read_owner(name);
     Ok(match own {
         Ok(own) => view(Some(own), &owner, ""),
         Err(why) => view(None, &owner, &why),
     })
+}
+
+// ─────────────────── the rules that reach past one box, for the Memory page ───────────────────
+//
+// **The Memory page is where the rules that reach more than one box are kept** (SKEIN-1525): the
+// rules for every box in every repo, and one repo's rules for every box of it, beside that repo's
+// memory files. They are read from their own records, the person's and the repo's, which hold
+// every record ever written at that reach and nothing else, so no box is entered and a repo with no
+// box yet is shown and changed all the same. A change is planned by [`plan`] and written by
+// [`write_records`], as one made from a box's Rules tab is, so both reach the same boxes.
+
+/// What `GET /api/repos/:id/rules` answers.
+#[derive(Debug, Serialize, PartialEq)]
+pub struct SharedRules {
+    pub repo: String,
+    /// Every rule for every box in every repo, active or not, with its history.
+    pub person: Vec<Rule>,
+    /// Every rule for every box of `repo`, active or not, with its history.
+    #[serde(rename = "repoRules")]
+    pub repo_rules: Vec<Rule>,
+    /// How many boxes skein keeps state for, which a rule for every box reaches.
+    pub boxes: usize,
+    /// How many of them are `repo`'s, which its rules reach.
+    #[serde(rename = "repoBoxes")]
+    pub repo_boxes: usize,
+}
+
+fn known_repo(repo: &str) -> Result<(), String> {
+    if !crate::repos::load_repos().iter().any(|r| r.id == repo) {
+        return Err(crate::repos::no_such_repo(repo));
+    }
+    Ok(())
+}
+
+/// The rules that reach every box, and every box of `repo`, as their own records hold them.
+pub fn read_shared_rules(repo: &str) -> Result<SharedRules, String> {
+    known_repo(repo)?;
+    let person = parse_log(&std::fs::read_to_string(person_record()).unwrap_or_default());
+    let of_repo = parse_log(&std::fs::read_to_string(repo_record(repo)).unwrap_or_default());
+    Ok(SharedRules {
+        repo: repo.to_string(),
+        person: fold(&[], &person).0,
+        repo_rules: fold(&[], &of_repo).0,
+        boxes: every_box().len(),
+        repo_boxes: boxes_of(repo).len(),
+    })
+}
+
+/// Make one change, as the owner, to a rule for every box or for every box of `repo`, and answer
+/// with the rules after it. An add names which of the two it is; an edit, retract or merge is of
+/// rules already at one of them. A box's ask is not answered here: it is answered where it is
+/// shown, the Inbox and that box's Rules tab, which read the box's own record.
+pub fn change_shared_rules(repo: &str, c: &Change) -> Result<SharedRules, String> {
+    let now = read_shared_rules(repo)?;
+    match (c.action.as_str(), c.scope.as_str()) {
+        ("accept" | "decline", _) => {
+            return Err("a box's ask is answered in the Inbox or on that box's Rules tab".into())
+        }
+        ("add" | "widen", "repo" | "person") | ("edit" | "retract" | "merge", _) => {}
+        ("add" | "widen", _) => {
+            return Err(
+                "a rule added here is for every box of the repo or for every box in every repo; \
+                 a rule for one box is added on that box's Rules tab"
+                    .into(),
+            )
+        }
+        (other, _) => return Err(format!("unknown action {other:?}")),
+    }
+    let rules: Vec<Rule> = now.person.into_iter().chain(now.repo_rules).collect();
+    let stamp = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let planned = plan(c, &rules, &[], true, &stamp, &mut || new_id("o"))?;
+    crate::state::locks::hold(&lock_path(), || write_records(&planned, Some(repo), None))?;
+    read_shared_rules(repo)
 }
 
 #[cfg(test)]
@@ -2001,5 +2118,184 @@ mod tests {
                 .is_err_and(|e| e.starts_with("rules that reach different boxes")),
             "{refused:?}"
         );
+    }
+
+    /// **The Memory page's rules are changed with no box entered, and reach the boxes a box's tab
+    /// would reach** (SKEIN-1525): one for every box reaches a box of another repo and of none, one
+    /// for the repo only its boxes; widening a repo rule moves it to every box; a box's ask and a
+    /// rule for one box are refused here.
+    ///
+    /// What would make it fail: [`change_shared_rules`] writing a record to the person's or the
+    /// repo's record without [`write_records`] (no box would read it); [`read_shared_rules`] folding
+    /// one record into the other's list; the `widen` arm of [`plan`] not retracting where the rule
+    /// was, or adding at the old reach.
+    #[test]
+    fn the_memory_pages_rules_reach_the_boxes_a_boxs_tab_would() {
+        let _lock = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &*home);
+        let _ = crate::repos::save_repos(&[crate::repos::Repo {
+            id: "web".into(),
+            source: "https://example.com/web.git".into(),
+            store: home.join("store").to_string_lossy().into_owned(),
+            ..Default::default()
+        }]);
+        let name = |n: &str| crate::util::Name::new(n).unwrap();
+        for b in ["web-main", "web-two", "other-main"] {
+            std::fs::create_dir_all(crate::state::boxes::of_box(&crate::config::skein_home(), b))
+                .unwrap();
+        }
+        let active = |rules: &[Rule]| -> Vec<String> {
+            rules
+                .iter()
+                .filter(|r| r.state == "active")
+                .map(|r| r.text.clone())
+                .collect()
+        };
+        let keeps = |b: &str| read_box_rules(&name(b)).unwrap().rules;
+        let add = |scope: &str, text: &str| Change {
+            action: "add".into(),
+            text: text.into(),
+            scope: scope.into(),
+            ..Default::default()
+        };
+
+        let after = change_shared_rules("web", &add("repo", "run clippy")).unwrap();
+        let after2 = change_shared_rules("web", &add("person", "narrate first")).unwrap();
+        assert_eq!(active(&after.repo_rules), vec!["run clippy"]);
+        assert_eq!(
+            (active(&after2.person), active(&after2.repo_rules)),
+            (
+                vec!["narrate first".to_string()],
+                vec!["run clippy".to_string()]
+            )
+        );
+        assert_eq!((after2.boxes, after2.repo_boxes), (3, 2));
+        assert_eq!(keeps("web-two"), vec!["run clippy", "narrate first"]);
+        assert_eq!(keeps("other-main"), vec!["narrate first"]);
+
+        let clippy = after2.repo_rules[0].id.clone();
+        let widened = change_shared_rules(
+            "web",
+            &Change {
+                action: "widen".into(),
+                id: clippy.clone(),
+                scope: "person".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(active(&widened.repo_rules).is_empty());
+        assert_eq!(active(&widened.person), vec!["narrate first", "run clippy"]);
+        assert_eq!(keeps("other-main"), vec!["narrate first", "run clippy"]);
+        assert_eq!(keeps("web-main"), vec!["narrate first", "run clippy"]);
+
+        let refused = |c: Change| change_shared_rules("web", &c).unwrap_err();
+        assert!(refused(add("box", "x")).contains("a rule for one box is added on that box's"));
+        assert!(refused(Change {
+            action: "accept".into(),
+            id: "p-1".into(),
+            ..Default::default()
+        })
+        .contains("answered in the Inbox"));
+        assert!(refused(Change {
+            action: "widen".into(),
+            id: clippy,
+            scope: "person".into(),
+            ..Default::default()
+        })
+        .starts_with("no active rule"));
+        assert!(change_shared_rules("nope", &add("repo", "x")).is_err());
+    }
+
+    /// **A box asks for a rule for every box, or that one of its rules reach more boxes, and
+    /// nothing spreads until the owner accepts** (SKEIN-1525, the owner's answers of 2026-12-22).
+    /// The ask is replayed with its reach, and its accept is the records that reach those boxes.
+    ///
+    /// What would make it fail: [`fold`] reading an ask's `person` as `box` (the accepted add would
+    /// be for the asking box alone); [`Filed::usable`] refusing a `widen`; the widen's accept not
+    /// retracting the box's own rule, so the box keeps it twice.
+    #[test]
+    fn a_box_asks_for_a_rule_to_reach_more_boxes_and_the_accept_spreads_it() {
+        let own = vec![
+            rec("add", "a-1", "keep lanes small", "2026-12-01T00:00:00Z"),
+            Record {
+                change: "add".into(),
+                scope: "person".into(),
+                ..rec("propose", "p-1", "narrate first", "2026-12-02T00:00:00Z")
+            },
+            Record {
+                change: "widen".into(),
+                ids: vec!["a-1".into()],
+                scope: "repo".into(),
+                ..rec("propose", "p-2", "keep lanes small", "2026-12-02T00:00:01Z")
+            },
+        ];
+        let (rules, asks) = fold(&own, &[]);
+        assert_eq!(rules.iter().filter(|r| r.state == "active").count(), 1);
+        assert_eq!(
+            asks.iter()
+                .map(|p| (
+                    p.id.as_str(),
+                    p.change.as_str(),
+                    p.scope.as_str(),
+                    p.state.as_str()
+                ))
+                .collect::<Vec<_>>(),
+            vec![
+                ("p-1", "add", "person", "waiting"),
+                ("p-2", "widen", "repo", "waiting")
+            ]
+        );
+        let accept = |id: &str| {
+            plan(
+                &Change {
+                    action: "accept".into(),
+                    id: id.into(),
+                    ..Default::default()
+                },
+                &rules,
+                &asks,
+                true,
+                "2026-12-03T00:00:00Z",
+                &mut || Ok("o-new".into()),
+            )
+            .unwrap()
+        };
+        let one = accept("p-1");
+        assert_eq!(
+            one.iter()
+                .map(|r| (r.op.as_str(), r.scope.as_str(), r.text.as_str()))
+                .collect::<Vec<_>>(),
+            vec![("add", "person", "narrate first")]
+        );
+        let two = accept("p-2");
+        assert_eq!(
+            two.iter()
+                .map(|r| (r.op.as_str(), r.id.as_str(), r.scope.as_str()))
+                .collect::<Vec<_>>(),
+            vec![("retract", "a-1", "box"), ("add", "o-new", "repo")]
+        );
+        assert!(two.iter().all(|r| r.proposal == "p-2"));
+        // Once accepted, the box keeps it once, as the owner's, for the repo.
+        let (after, after_asks) = fold(&own, &two);
+        let kept: Vec<(&str, &str)> = after
+            .iter()
+            .filter(|r| r.state == "active")
+            .map(|r| (r.text.as_str(), r.scope.as_str()))
+            .collect();
+        assert_eq!(kept, vec![("keep lanes small", "repo")]);
+        assert_eq!(after_asks[1].state, "accepted");
+
+        let filed = Filed {
+            shape: ASK_SHAPE.into(),
+            id: "p-2".into(),
+            change: "widen".into(),
+            ids: vec!["a-1".into()],
+            scope: "repo".into(),
+            ..Default::default()
+        };
+        assert!(filed.usable("p-2.json"));
     }
 }

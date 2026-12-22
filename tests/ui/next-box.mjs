@@ -373,7 +373,7 @@ await check("a long list of rules scrolls to its last rule, at desktop and lapto
 // drawn; the history shown before it is asked for; an edit, retract, merge, add or answer sending
 // another body than its own; a retract sent without its confirmation, or sent by Keep; a merge
 // allowed of one rule or of two scopes; a refusal dropping what was typed; no filter on a long list;
-// the add not starting at the box's repo, or not offering every box (SKEIN-1525).
+// the add not starting at the box's repo, or offering every box, which the Memory page keeps (SKEIN-1525).
 const ruleRows = () => page.locator("#ruleslist .rule").count();
 const lastSent = () => JSON.stringify(ruleSent.at(-1));
 await check("the owner edits, retracts, merges and adds rules, and answers the box's asks, from the Rules tab", async () => {
@@ -423,7 +423,7 @@ await check("the owner edits, retracts, merges and adds rules, and answers the b
   if (!(await page.locator("#rulego").isDisabled())) throw new Error("an empty rule can be added");
   // SKEIN-1525: a rule given to one box reaches its repo's other boxes unless the owner says not.
   const reach = await page.locator('#ruleform input[name="rulescope"]').evaluateAll(xs => xs.map(x => `${x.value}${x.checked ? "*" : ""}`));
-  if (JSON.stringify(reach) !== JSON.stringify(["box", "repo*", "person"])) throw new Error(`the add offers ${JSON.stringify(reach)}`);
+  if (JSON.stringify(reach) !== JSON.stringify(["box", "repo*"])) throw new Error(`the add offers ${JSON.stringify(reach)}`);
   await page.locator('#ruleform input[name="rulescope"][value="box"]').check();
   await page.locator("#ruledraft").fill("ask before deleting a branch");
   await page.locator("#ruledraft").press("Control+Enter");
