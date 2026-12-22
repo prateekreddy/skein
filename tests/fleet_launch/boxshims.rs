@@ -102,7 +102,7 @@ BASH_ENV="$w/bash-env" sudo apt-get install -y zlib1g 2> "$w/sudo-jq.err"; echo 
 /// Returns the box's root, where what the agent wrote is read.
 pub(super) fn start_and_end(name: &str, script: String, done: &str) -> PathBuf {
     let box_name = skein::util::Name::new(name).unwrap();
-    let launched = own_sandbox(FLEET)
+    let launched = sandbox_itself(FLEET)
         .exec(&script, Duration::from_secs(60))
         .unwrap_or_else(|e| panic!("start {name}: {e}"));
     let anchor = anchor_from_launch(&launched).expect("the launcher reports its anchor pid");

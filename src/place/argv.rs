@@ -111,7 +111,7 @@ impl Place {
     /// The tempting argument for leaving this unpinned is that `skein-server` is exec'd by
     /// `src/server-doorway.py`, which copies `dict(os.environ)` through untouched
     /// (its `spawn`), from a `tmux new-session` skein started at fleet scope:
-    /// [`crate::fleet::start_server`] does go through `own_sandbox(..).exec(..)`, so that one is
+    /// [`crate::fleet::start_server`] does go through `sandbox_itself(..).exec(..)`, so that one is
     /// under `env PATH={FLEET_PATH}`. A tmux session does take its
     /// environment from the **client** that asked for it, so that much survives contact — measured
     /// on tmux 3.6 here, a session created by a client holding a clean PATH got the clean one even
@@ -254,7 +254,7 @@ impl Place {
     ///
     /// That is not a corner case, it is most of [`crate::fleet`]: `ensure_substrate`,
     /// `ensure_fleet_root`, `install_launcher` and `install_docker_config` all address the fleet's
-    /// own sandbox through [`own_sandbox`], which is how a fleet provisions itself. Refusing there
+    /// own sandbox through [`sandbox_itself`], which is how a fleet provisions itself. Refusing there
     /// refused skein's own setup: every box start in-fleet printed this message instead of doing
     /// the work, and the fleet could not provision itself at all.
     ///
@@ -490,7 +490,7 @@ impl Place {
     ///
     /// **The tempting fix is to carry the caller's PATH across the hop instead of the pin, and it
     /// is wrong**: it makes what a box resolves depend on who spawned the crossing.
-    /// [`crate::fleet::start_server`] starts the server through `own_sandbox(..).exec(..)`,
+    /// [`crate::fleet::start_server`] starts the server through `sandbox_itself(..).exec(..)`,
     /// which is itself under `env PATH={FLEET_PATH}` — so on that start path
     /// the caller's PATH *is* `FLEET_PATH`, and carrying it would reproduce this same bug while
     /// looking like a fix. The box's PATH has to be derived from the box.
@@ -797,7 +797,7 @@ mod tests {
     /// sandbox, executed against this one's files at the same paths.
     ///
     /// The refusal caught the fleet's own sandbox once, and that is the reason for the first arm:
-    /// most of [`crate::fleet`] addresses it through [`own_sandbox`] (`ensure_substrate`,
+    /// most of [`crate::fleet`] addresses it through [`sandbox_itself`] (`ensure_substrate`,
     /// `ensure_fleet_root`, `install_launcher`, `install_docker_config`), so every box start
     /// in-fleet printed
     ///
@@ -1457,7 +1457,7 @@ mod tests {
         // unpinned test rather than answering with the real `~/.skein` (SKEIN-626).
         let skein_home = crate::testutil::tempdir();
         std::env::set_var("SKEIN_HOME", &skein_home);
-        let elsewhere = crate::place::own_sandbox("another-fleet");
+        let elsewhere = crate::place::sandbox_itself("another-fleet");
         for argv in [
             elsewhere.exec_argv("echo hello"),
             elsewhere.write_argv("cat > /tmp/x"),

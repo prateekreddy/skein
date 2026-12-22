@@ -581,7 +581,7 @@ pub fn apply_box_limits() -> Result<Vec<String>, String> {
     }
     let sandbox = fleet_sandbox();
     let limits = box_limits();
-    let fleet = own_sandbox(&sandbox);
+    let fleet = sandbox_itself(&sandbox);
     let mut failed = Vec::new();
     // **A census that failed is reported, not read as a fleet with nothing to adjust** (SKEIN-360):
     // an `Ok` with no failures would say every box had been corrected. Asked first, so a listing

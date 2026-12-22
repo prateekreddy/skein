@@ -45,7 +45,7 @@ use crate::config::*;
 use crate::kit::{KIT_LINK_BROWSERS_SH, KIT_STARTUP_SH};
 use crate::place::{anchor_probe, parse_anchor_probe};
 use crate::place::{
-    own_sandbox, place_of, placed_boxes, record_place, shared_record, Place, PlaceRecord,
+    place_of, placed_boxes, record_place, sandbox_itself, shared_record, Place, PlaceRecord,
 };
 use crate::repos::agent_for_box;
 use crate::repos::{launch_spec, load_repos, repo_for_box, write_launch_spec_for_agent, Repo};

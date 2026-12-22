@@ -74,7 +74,7 @@ pub fn ensure_substrate(sandbox: &str, step: &dyn Fn(&str)) -> Result<(), String
     // Read on the host, because the record of what was approved lives there — see
     // `substrate::manifest_path` for why keeping it in the sandbox would defeat the whole point.
     let (apt, npm) = crate::substrate::approved_packages();
-    own_sandbox(sandbox)
+    sandbox_itself(sandbox)
         .exec_steps(
             &substrate_script(&apt.join(" "), &npm.join(" ")),
             Duration::from_secs(900),

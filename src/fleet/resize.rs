@@ -226,7 +226,7 @@ pub fn save_boxes(only: &[String]) -> Result<Vec<SavedBox>, String> {
     if wanted.is_empty() {
         return Err(nothing_to_save(&sandbox));
     }
-    let fleet = own_sandbox(&sandbox);
+    let fleet = sandbox_itself(&sandbox);
     room_to_copy_out(&fleet, &wanted)?;
     // Milliseconds, not seconds. [`archive_script`] unlinks its output path before writing it, so
     // two saves that shared a run id would take turns writing one file and both report success —

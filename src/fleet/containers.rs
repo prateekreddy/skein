@@ -315,7 +315,7 @@ pub(super) fn install_docker_config(sandbox: &str) -> Result<(), String> {
         String::new()
     };
     let (script, path) = docker_config_script(docker_rootless(), &root);
-    own_sandbox(sandbox)
+    sandbox_itself(sandbox)
         .write(
             &script,
             DOCKER_CONFIG_PY.as_bytes(),

@@ -509,7 +509,7 @@ fn install_file(sandbox: &str, path: &str, body: &str) -> Result<(), String> {
         sh_quote(path)
     );
     // The fleet sandbox itself, not a box inside it — no namespace to enter.
-    own_sandbox(sandbox)
+    sandbox_itself(sandbox)
         .write(&script, body.as_bytes(), Duration::from_secs(30))
         .map_err(|why| install_failed(sandbox, path, dir, &why))
 }

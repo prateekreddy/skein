@@ -47,7 +47,7 @@ fn the_docker_a_box_runs_is_the_shim_built_from_its_static_body() {
 
     let agent = "{ docker system prune -f; echo \"exit $?\"; } > /tmp/dockershim.tmp 2>&1 \
                  && mv /tmp/dockershim.tmp /tmp/dockershim.report; exec sleep 300";
-    let launched = own_sandbox(FLEET)
+    let launched = sandbox_itself(FLEET)
         .exec(
             &session_script(&box_name, "skein-agent", agent),
             Duration::from_secs(60),

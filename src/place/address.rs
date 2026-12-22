@@ -12,7 +12,7 @@ pub enum Where {
     ///
     /// Every production caller names the **fleet's own sandbox**: `ensure_substrate`,
     /// `ensure_fleet_root`, `install_launcher` and `install_docker_config` all address the sandbox
-    /// the boxes live in, through [`own_sandbox`]. skein's original per-box microVMs had this shape
+    /// the boxes live in, through [`sandbox_itself`]. skein's original per-box microVMs had this shape
     /// too — a box that *was* a sandbox named after it — and nothing resolves to that any more
     /// (`place_of` returns `None` for such a name), which is why the one thing this variant still
     /// has to decide is [`Place::unreachable_from_fleet`]: whether the sandbox named is the one
@@ -85,7 +85,7 @@ pub use crate::state::places::Purpose;
 /// that fails in the box into a panic in the server. Such an address reaches
 /// [`Place::unreachable_from_fleet`], which refuses it in-band rather than aiming it at whatever
 /// sandbox skein happens to be standing in.
-pub fn own_sandbox(name: &str) -> Place {
+pub fn sandbox_itself(name: &str) -> Place {
     Place {
         name: name.to_string(),
         sandbox: name.to_string(),
@@ -101,7 +101,7 @@ pub fn own_sandbox(name: &str) -> Place {
 /// addressed to another sandbox is refused in-band; reading here instead must refuse it the same
 /// way, rather than read this sandbox's files under another one's name.
 pub fn standing_in(sandbox: &str) -> Result<(), String> {
-    match own_sandbox(sandbox).unreachable_from_fleet() {
+    match sandbox_itself(sandbox).unreachable_from_fleet() {
         None => Ok(()),
         Some(_) => Err(format!(
             "{sandbox} is not the sandbox this skein is running inside, so its files cannot be \

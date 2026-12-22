@@ -139,7 +139,7 @@ pub struct BoxLoad {
 /// the script is the measurement interval, not latency to hide.
 pub fn box_loads() -> Vec<BoxLoad> {
     let sandbox = fleet_sandbox();
-    let mut loads = own_sandbox(&sandbox)
+    let mut loads = sandbox_itself(&sandbox)
         .exec(&box_load_script(), Duration::from_secs(20))
         .map(|out| parse_box_loads(&out, BOX_LOAD_INTERVAL_US))
         .unwrap_or_default();
@@ -275,7 +275,7 @@ fn measured() -> Option<FleetResources> {
         Duration::from_secs(30)
     };
     RESOURCE_GATE.get(fresh, move || {
-        let out = own_sandbox(&sandbox)
+        let out = sandbox_itself(&sandbox)
             .exec(&resource_script(), Duration::from_secs(20))
             .ok()?;
         parse_resources(&out)
@@ -290,7 +290,7 @@ fn measured() -> Option<FleetResources> {
 /// on a sandbox made at another size bound a machine that does not exist. [`memory_plan`] divides
 /// this instead.
 ///
-/// Measured where skein runs, which is inside the sandbox: [`own_sandbox`] adds no hop, so this is
+/// Measured where skein runs, which is inside the sandbox: [`sandbox_itself`] adds no hop, so this is
 /// the process reading its own VM's `/proc/meminfo`, the server and a `skein start` alike. Behind
 /// the same 30-second gate as the gauge strip, so a box start costs at most one reading.
 #[cfg(not(test))]

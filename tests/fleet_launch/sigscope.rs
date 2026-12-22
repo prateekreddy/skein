@@ -127,7 +127,7 @@ fn a_scoped_box_keeps_its_signals_in_and_its_tmux_working() {
     std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_skein"), root.join("boxes/.skein/skein"))
         .expect("install skein in the fixture's fleet");
 
-    let place = own_sandbox(FLEET);
+    let place = sandbox_itself(FLEET);
     place
         .exec(
             &clone_script(&name, &remote, "main", "feat/wall", ""),

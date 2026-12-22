@@ -228,7 +228,7 @@ pub fn sync_fleet_login_saving_only(sandbox: &str) {
 /// So a file that could not be read is skipped entirely — neither direction moves — and named to
 /// the caller, which decides whether that is a warning or a reason to stop.
 fn sync_fleet_login_with(sandbox: &str, allow_restore: bool) -> Vec<(&'static str, String)> {
-    let fleet = own_sandbox(sandbox);
+    let fleet = sandbox_itself(sandbox);
     let dir = fleet_home_dir();
     let now_ms = chrono::Utc::now().timestamp_millis();
     let mut unread: Vec<(&'static str, String)> = Vec::new();
@@ -1188,7 +1188,7 @@ mod tests {
         // A sandbox that cannot exist.
         //
         // This used to be the whole reason the share failed, and it stopped being one: skein runs
-        // *inside* the fleet sandbox now (SKEIN-576), so `own_sandbox(name).exec` no longer hops
+        // *inside* the fleet sandbox now (SKEIN-576), so `sandbox_itself(name).exec` no longer hops
         // anywhere and the name it is given is never looked up. What made the share fail after that
         // was an accident in another test — a neighbour that leaves `$HOME` unset, which makes the
         // share script's `set -u` abort. Alone, with a real `$HOME`, this test ran the live share

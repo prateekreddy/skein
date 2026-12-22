@@ -502,7 +502,7 @@ fn fill_staged(
     fill: &Fill,
     stage: &Path,
 ) -> Result<(Staged, Vec<String>), String> {
-    let ran = crate::place::own_sandbox(sandbox).attempt(
+    let ran = crate::place::sandbox_itself(sandbox).attempt(
         &namespace_script(&stage.display().to_string(), fill, kind.deadline),
         &[],
         kind.deadline + Duration::from_secs(60),

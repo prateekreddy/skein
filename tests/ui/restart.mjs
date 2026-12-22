@@ -45,7 +45,7 @@ function makeFleet(name) {
   fs.mkdirSync(path.join(fleet, ".skein"), { recursive: true });
   fs.mkdirSync(path.join(home, "private"), { recursive: true, mode: 0o700 });
   fs.writeFileSync(path.join(home, "private", "api-token"), API_TOKEN, { mode: 0o600 });
-  // A sandbox name, because the doorway's stamp is read through `place::own_sandbox`, which runs
+  // A sandbox name, because the doorway's stamp is read through `place::sandbox_itself`, which runs
   // on this machine either way.
   fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({ fleet_sandbox: "example" }));
   fs.writeFileSync(path.join(home, "repos.json"), "[]");
