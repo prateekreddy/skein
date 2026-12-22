@@ -35,6 +35,18 @@ answers recorded in own-the-vm.md §12.
   passt with skein's AppArmor profile (krunboot/apparmor/skein-passt says why Ubuntu's own profile
   is not used). A different answer is a change to one line.
 
+- *A move from sbx is one command, and moves only the boxes* (SKEIN-2021). `skein-fleet migrate`
+  runs `skein migrate send --stop` inside the sbx sandbox (its boxes stop once idle and their
+  starts are held), copies the backup out of the sandbox into `~/.skein/.skein-move`, and restarts
+  the VM, whose next boot restores the boxes onto its `skein-boxes` volume, each in a project quota
+  of its own, takes the volume over with `skein fleet-owner claim`, and then opens the door
+  (`image/mkosi.extra/usr/lib/skein/skein-cockpit`). The volume is the one both fleets mount, so
+  skein's settings, repos, stores, rules, reports, conversations, logins and GitHub tokens never
+  move: they stay where the broker and everything else already find them, and a credential is
+  never copied, printed or put in a backup. The sandbox is left as it was, the way back; the
+  cutover's message gives the commands that stop or remove it, and runs neither. This is the
+  same-machine move `tests/migrate_fleetmove.rs` names, driven from the host.
+
 **Rules out.**
 
 - A host program that does something it does not print, or an action with no command a person can
@@ -49,6 +61,10 @@ answers recorded in own-the-vm.md §12.
   (a release built from the commit and served on 127.0.0.1) to the cockpit answering on
   127.0.0.1:7878, through a resize, then `uninstall --delete-data`, and `krunboot/ci/leftovers.py`
   fails on any file, link, unit, AppArmor profile or package left behind or taken away.
-- `.github/workflows/install.yml`, job `macos`: `skein-fleet sign` gives `skein-krun` exactly the
-  one entitlement. The macOS install itself is not run anywhere yet: hosted Mac runners have no
+- `.github/workflows/install.yml`, job `migrate`: a fixture sbx fleet on a fresh runner, moved by
+  `skein-fleet migrate`; `krunboot/ci/sbxmove.py` fails unless each class arrived (the box read
+  off the VM's disk image, with its project quota), no credential travelled or is readable by
+  others, and the sbx fleet's root is byte for byte as it was.
+- `.github/workflows/fleet-release.yml`, job `macos`: `skein-fleet sign` gives `skein-krun` exactly
+  the one entitlement. The macOS install itself is not run anywhere yet: hosted Mac runners have no
   nested virtualisation, so it waits for the Mac trial (own-the-vm.md §10).

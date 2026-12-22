@@ -12,37 +12,83 @@
 #   skein.ref=REF      a branch or tag; empty means the repository's default branch
 # With no skein.source the first boot installs nothing: a boot that did not ask for a cockpit (the
 # image's own boot test, krunboot/ci/boot.py) does not get a build running under it.
+#
+# A move onto this fleet (`skein-fleet migrate` on the host, which adds skein.move=1 for the boot
+# after it has put the backup in place): the backup an sbx fleet wrote of itself is in the volume
+# both fleets share, at .skein-move/move.bundle. This boot installs skein if it is not (in
+# bootstrap.sh's receive mode, which opens no door and writes nothing to the volume), restores the
+# backup's boxes into /boxes with `skein migrate receive --here`, takes the volume over with
+# `skein fleet-owner claim`, and only then opens the door. What each step said goes to
+# .skein-move/result for the host to show, and its exit status to .skein-move/status.
 set -eu
 
+home=/mnt/host/.skein
+move=$home/.skein-move
 door=/boxes/.skein/start-door.sh
+skein=/boxes/.skein/skein
+arg() { tr ' ' '\n' </proc/cmdline | sed -n "s/^$1=//p" | tail -n 1; }
+
+# Clone skein and run that commit's bootstrap.sh, with any environment given as arguments.
+bootstrap() {
+    url=$(arg skein.source)
+    if [ -z "$url" ]; then
+        echo "skein-cockpit: no cockpit is installed, and the kernel command line names no skein.source to build"
+        return 2
+    fi
+    ref=$(arg skein.ref)
+    echo "skein-cockpit: building $url at ${ref:-its default branch}"
+    work=$(mktemp -d)
+    # bootstrap.sh comes from the same commit it builds. Tried a few times: the network can come up
+    # a moment after network-online.target says it has.
+    n=0
+    until git clone -q --depth 1 ${ref:+--branch "$ref"} "$url" "$work/src"; do
+        n=$((n + 1))
+        [ "$n" -lt 5 ] || { echo "skein-cockpit: could not clone $url" >&2; return 1; }
+        rm -rf "$work/src"
+        sleep 5
+    done
+    # bootstrap.sh asks for the fleet's size to be stated, because sbx could give a sandbox other
+    # numbers than it was created with. Here the host's launcher fixed both before the kernel
+    # started, so the size the guest has is the size that was asked for.
+    mem=$(awk '/^MemTotal:/ { print int($2 / 1024) "m"; exit }' /proc/meminfo)
+    env SKEIN_SOURCE_URL="$url" SKEIN_SOURCE_REF="$ref" \
+        SKEIN_FLEET_MEMORY="$mem" SKEIN_FLEET_CPUS="$(nproc)" "$@" \
+        bash "$work/src/bootstrap.sh"
+}
+
+# The move, run once: its status file says it has been.
+receive() {
+    if [ ! -x "$skein" ]; then
+        bootstrap SKEIN_BOOTSTRAP_RECEIVE=1 || return 1
+    else
+        : > /boxes/.skein/receive-mode
+    fi
+    said=$(SKEIN_HOME=$home SKEIN_FLEET_ROOT=/boxes "$skein" migrate receive "$move/move.bundle" --here 2>&1) || {
+        printf '%s\n' "$said"
+        return 1
+    }
+    printf '%s\n' "$said"
+    from=$(printf '%s\n' "$said" | sed -n 's/.*skein fleet-owner claim \([^ ]*\)$/\1/p' | tail -n 1)
+    [ -n "$from" ] || { echo "skein-cockpit: the receive named no owner to claim the volume from"; return 1; }
+    SKEIN_HOME=$home SKEIN_FLEET_ROOT=/boxes "$skein" fleet-owner claim "$from" 2>&1
+}
+
+if [ "$(arg skein.move)" = 1 ] && [ -f "$move/move.bundle" ] && [ ! -f "$move/status" ]; then
+    echo "skein-cockpit: a move onto this fleet: receiving $move/move.bundle"
+    rc=0
+    receive > "$move/result.new" 2>&1 || rc=$?
+    mv "$move/result.new" "$move/result"
+    echo "$rc" > "$move/status"
+    sed 's/^/skein-cockpit: /' "$move/result"
+    [ "$rc" = 0 ] || exit "$rc"
+fi
+
 if [ -x "$door" ]; then
     exec "$door"
 fi
 
-arg() { tr ' ' '\n' </proc/cmdline | sed -n "s/^$1=//p" | tail -n 1; }
-url=$(arg skein.source)
-if [ -z "$url" ]; then
-    echo "skein-cockpit: no cockpit is installed, and the kernel command line names no skein.source to build"
-    exit 0
-fi
-ref=$(arg skein.ref)
-
-echo "skein-cockpit: no cockpit is installed; building $url at ${ref:-its default branch}"
-work=$(mktemp -d)
-# bootstrap.sh comes from the same commit it builds. Tried a few times: the network can come up a
-# moment after network-online.target says it has.
-n=0
-until git clone -q --depth 1 ${ref:+--branch "$ref"} "$url" "$work/src"; do
-    n=$((n + 1))
-    [ "$n" -lt 5 ] || { echo "skein-cockpit: could not clone $url" >&2; exit 1; }
-    rm -rf "$work/src"
-    sleep 5
-done
-
-# bootstrap.sh asks for the fleet's size to be stated, because sbx could give a sandbox other numbers
-# than it was created with. Here the host's launcher fixed both before the kernel started, so the
-# size the guest has is the size that was asked for.
-mem=$(awk '/^MemTotal:/ { print int($2 / 1024) "m"; exit }' /proc/meminfo)
-exec env SKEIN_SOURCE_URL="$url" SKEIN_SOURCE_REF="$ref" \
-    SKEIN_FLEET_MEMORY="$mem" SKEIN_FLEET_CPUS="$(nproc)" \
-    bash "$work/src/bootstrap.sh"
+rc=0
+bootstrap || rc=$?
+# No skein.source: nothing was asked for, which is not a failure.
+[ "$rc" = 2 ] && exit 0
+exit "$rc"

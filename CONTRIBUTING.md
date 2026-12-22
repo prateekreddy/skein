@@ -824,6 +824,13 @@ tag that disagrees with `Cargo.toml`, and a binary that reports a dirty tree. Th
 glibc from `ubuntu-24.04`, so they need 2.39 or newer. `skein-warden` is not in the archive: it runs
 on the host, not in a box, and building it stays `cargo build --release --workspace`.
 
+The same release carries **the fleet's**, which `skein-fleet install` fetches from
+`releases/latest/download` (docs/decisions/the-host-runs-skein-fleet.md): `install.sh`,
+`skein-fleet`, one `skein-fleet-<os>-<arch>.tar.gz` each for Linux x86_64, Linux aarch64 and Apple
+silicon (skein-krun, the jail and the image, and gvproxy on the Mac), and `SHA256SUMS` over the five.
+`.github/workflows/fleet-release.yml` builds them, and `install.yml` calls the same workflow on every
+push and installs from what it built, so a tag publishes the fleet release the install test proved.
+
 ### Trying one test on CI
 
 A sabotage proof, or a flake you want looped, runs on GitHub's runner — the machine the suite is
