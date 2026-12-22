@@ -521,12 +521,12 @@ pub(super) async fn api_git_probe() -> Json<Vec<skein::gitgate::ProbeResult>> {
 pub(super) async fn api_git_grant_revoke(Path((name, repo)): Path<(String, String)>) -> Response {
     // The repo arrives percent-encoded (`owner%2Fname`) because it is one path segment holding a
     // slash. axum decodes it before it reaches here.
-    match skein::gitgate::revoke(&name, &repo) {
+    let done = skein::gitgate::revoke(&name, &repo);
+    // Whatever it answered: a revoke can end the grant and still have something to say.
+    tokio::task::spawn_blocking(move || skein::gitgate::refresh_tokens(&name));
+    match done {
         Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
-        Ok(()) => {
-            tokio::task::spawn_blocking(move || skein::gitgate::refresh_tokens(&name));
-            StatusCode::NO_CONTENT.into_response()
-        }
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
     }
 }
 

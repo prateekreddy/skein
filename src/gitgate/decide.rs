@@ -296,8 +296,8 @@ pub fn judge(
 }
 
 /// When a write envelope's request has its final answer: when the owner denied it, when its grant
-/// was taken back, when skein closed it ([`close_unanswerable`]), or when the box withdrew or replaced it. `None` while it waits, and while its
-/// grant stands.
+/// was taken back, when skein closed it ([`close_unanswerable`]), or when the box withdrew or
+/// replaced it. `None` while it waits, and while its grant stands.
 pub fn settled(box_name: &str, env: &crate::outbox::Envelope) -> Option<String> {
     (env.kind == KIND).then_some(())?;
     match decision(box_name, &env.id) {
