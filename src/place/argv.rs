@@ -313,20 +313,27 @@ impl Place {
     /// command's.
     ///
     /// The path is spelled here rather than called from `fleet::box_cgroup`, as [`Self::scope`]
-    /// spells the skein path: `place` reaches into `fleet` for nothing (SKEIN-22). A test process
-    /// that has pinned no cgroup root joins nothing, for the reason [`Self::scope`] gives.
+    /// spells the skein path: `place` reaches into `fleet` for nothing (SKEIN-22). So it is both of
+    /// the places `fleet::boxes_tree` can put a box, agent's user manager's first (SKEIN-2020): a
+    /// box's cgroup is in one of them, wherever the launcher made it, so the one there is the one.
+    /// A test process that has pinned no cgroup root joins nothing, for the reason [`Self::scope`]
+    /// gives.
     fn join(&self) -> String {
         let pinned = std::env::var_os("SKEIN_TEST_CGROUP_ROOT").is_some_and(|v| !v.is_empty());
         if crate::util::in_test() && !pinned {
             return String::new();
         }
-        let cg = sh_quote(&format!(
-            "{}/skein/{}",
-            crate::util::cgroup_root(),
+        let root = crate::util::cgroup_root();
+        // SAFETY: getuid cannot fail and has no memory effects.
+        let uid = unsafe { libc::getuid() };
+        let managed = sh_quote(&format!(
+            "{root}/user.slice/user-{uid}.slice/user@{uid}.service/skein.slice/skein-boxes.service/boxes/{}",
             self.name
         ));
+        let cg = sh_quote(&format!("{root}/skein/{}", self.name));
         format!(
             "skein_cg={cg}\n\
+             [ -d {managed} ] && skein_cg={managed}\n\
              [ -d \"$skein_cg/box\" ] && skein_cg=\"$skein_cg/box\"\n\
              if [ -f \"$skein_cg/cgroup.procs\" ]; then\n\
              \x20 {{ echo $$ > \"$skein_cg/cgroup.procs\"; }} 2>/dev/null \\\n\

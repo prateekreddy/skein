@@ -5,7 +5,7 @@
 #
 # Its own containerd, inside rootlesskit's namespaces; slirp4netns for the network. The daemon's
 # settings are ~/.config/docker/daemon.json, which skein keeps (`fleet::install_docker_config`):
-# the systemd cgroup driver, every container under skein.slice, the data on the skein-docker
+# the systemd cgroup driver, every container under skein-containers.slice, the data on the skein-docker
 # volume. This file is skein's; `fleet::docker_rootless` reads its presence as "Docker is rootless
 # here". image/README.md, "Docker".
 [Unit]

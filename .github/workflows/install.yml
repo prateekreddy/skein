@@ -15,7 +15,9 @@ name: install
 #           1. snapshots what an install could touch (krunboot/ci/leftovers.py);
 #           2. runs the curl line, and waits for the cockpit to answer on 127.0.0.1:7878 — the VM's
 #              first boot builds skein from this commit's branch with bootstrap.sh, as any install's
-#              does from its source;
+#              does from its source; then has that cockpit make a box and start a container from
+#              its shell, and asks Health whether both are under agent's one skein.slice ceiling
+#              (krunboot/ci/one-ceiling.py, SKEIN-2020);
 #           3. resizes the fleet (a stop, a larger disk, a start) and waits for the cockpit again;
 #           4. uninstalls with --delete-data, snapshots again, and fails on any difference: files,
 #              links, unit files, units, AppArmor profiles or packages.
@@ -107,6 +109,10 @@ jobs:
       # slow boot (SKEIN-2034).
       - name: the cockpit answers on 127.0.0.1:7878
         run: ~/.local/bin/skein-fleet wait --timeout 900 --quiet 300
+      # skein-server runs under agent's user manager, so a box it starts shares one ceiling with
+      # its containers on agent's skein.slice, and skein says so (SKEIN-2020).
+      - name: a box and its containers share one ceiling
+        run: python3 krunboot/ci/one-ceiling.py
       - name: resize, and the cockpit answers again
         run: |
           ~/.local/bin/skein-fleet resize --disk 65

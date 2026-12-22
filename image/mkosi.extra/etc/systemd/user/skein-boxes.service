@@ -1,0 +1,18 @@
+# The cgroup every box's own is in when Docker is rootless (SKEIN-2020, `fleet::BOXES_UNIT`), inside
+# skein.slice beside the containers, so one ceiling covers both. Delegated, so the cgroup is
+# agent's to divide: the launcher makes `boxes/<box>` under it and moves the box there, which it
+# can do only from a process already under agent's user manager. The one process is a sleep, in
+# the `keeper` child, because a cgroup that holds processes cannot hand controllers to children.
+# A unit of its own rather than skein-server's, so a server restart ends no box.
+[Unit]
+Description=skein's boxes
+
+[Service]
+Slice=skein.slice
+ExecStart=/bin/sleep infinity
+Delegate=memory pids cpu
+DelegateSubgroup=keeper
+Restart=always
+
+[Install]
+WantedBy=default.target
