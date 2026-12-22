@@ -872,6 +872,23 @@ from its TAP with the same verdicts: a pattern that matches no test is refused, 
 test is a skip, and a file that fails to load — node's build error — is `broken`, which satisfies
 neither `expect`.
 
+One file of skein's plugin tests — `claude plugin test`, which the `plugin` job runs through
+`tools/plugin-check.sh` — is tried the same way, with `plugin` in place of `binary`:
+
+```toml
+plugin  = "src/plugin/tests/wake.test.ts" # one file of src/plugin/tests/*.test.ts(x)
+filter  = "wakes an idle"          # optional: a regex over the test names a run prints
+exact   = true                     # optional: the filter is one test's whole name, not a regex
+repeats = 3
+expect  = "fail"
+```
+
+`claude plugin test` takes a folder, so the plugin is copied with every other test file left out,
+and run with the pinned Claude Code on the `plugin` job's node. Each run is judged from the
+`(pass)` and `(fail)` line it prints for each test: a filter or file that names no test is
+refused, a `(skip)` or `(todo)` is a skip, and a run that failed with none of the named tests
+failing, such as a module that would not load, is `broken`.
+
 ## Licence
 
 skein is dual-licensed under [MIT](LICENSE-MIT) and [Apache 2.0](LICENSE-APACHE), at your option.
