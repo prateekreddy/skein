@@ -3,11 +3,18 @@
 # Type=simple, so the boot does not wait on a first install's build: skein-ready (after
 # multi-user.target) says the VM is up, and the cockpit answering on its port says skein is.
 # RemainAfterExit, because what start-door.sh starts (the tmux session that holds the doorway)
-# outlives the script and must stay in this unit.
+# outlives the script.
+#
+# It outlives it under agent's user manager, not here: the script moves itself into a scope of
+# that manager before it does anything (SKEIN-2020), so skein-server and every launcher it runs are
+# where a box can be moved into agent's skein.slice beside its containers. Hence the order after
+# user@1000.service, which lingering starts at boot with nobody logged in. A system unit still, so
+# its order after the volumes and the host's mount, and what it says on the console, are as they
+# were.
 [Unit]
 Description=Start skein's cockpit, installing it on the first boot
-After=network-online.target docker.service mnt-host-.skein.mount skein-grow.service
-Wants=network-online.target
+After=network-online.target docker.service mnt-host-.skein.mount skein-grow.service user@1000.service
+Wants=network-online.target user@1000.service
 
 [Service]
 Type=simple

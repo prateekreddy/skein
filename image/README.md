@@ -83,7 +83,8 @@ incus launch skein-fleet <name> -c security.nesting=true
   `/.skein`, which is how bootstrap.sh finds the fleet volume. In the VM that is
   `/mnt/host/.skein`, the virtio-fs tag `skein-home` (`mnt-host-.skein.mount`, which runs
   only under a hypervisor); in a container, Incus attaches the directory there instead.
-- **The cockpit at every boot** (`skein-cockpit.service`, as `agent`): on a fleet that has been
+- **The cockpit at every boot** (`skein-cockpit.service`, as `agent`, in a scope of `agent`'s user
+  manager; "Docker" says why): on a fleet that has been
   installed it runs bootstrap.sh's `start-door.sh`, which puts the cockpit's door back. On the first
   boot it clones the repository the kernel command line names (`skein.source=`, `skein.ref=`, which
   `skein-fleet` puts there) and runs that commit's bootstrap.sh, which builds skein and opens the
@@ -201,10 +202,12 @@ sudo, with a ceiling of their own beside the containers', and `skein doctor` say
 
 The launcher can move a box into `agent`'s cgroups only from a process already under `agent`'s
 user manager, since the kernel asks for write access at the common ancestor, so that is the fourth
-condition: a skein-server started anywhere else keeps its boxes in `/skein`, as before. **The
-image does not start skein-server yet**: bootstrap.sh starts it in a tmux session from wherever it
-is run, and nothing in the image runs bootstrap.sh or start-door.sh at boot. One ceiling needs a
-user unit that does.
+condition: a skein-server started anywhere else keeps its boxes in `/skein`, as before, and the
+memory line of Health and `skein doctor` say why (only where Docker is rootless). So
+`skein-cockpit.service`, a system unit for its order after the volumes and the host's mount and for
+the console, moves its script into a scope of `agent`'s user manager (`systemd-run --user --scope`,
+in `app.slice`, outside `skein.slice`) before it does anything; the door, the server and every
+launcher are in that scope, and a restart of the server ends no box.
 
 What still holds: each box's containers are in one cgroup of their own, which `agent` may write
 without sudo (systemd delegates the user manager's subtree to it), so a box's stop ends them with
@@ -241,9 +244,11 @@ With the system's dockerd enabled again and `agent` in `docker`, it fails.
 image/docker-check.sh image/mkosi.output    # needs sudo, systemd-nspawn, zstd, cargo and network
 ```
 
-Not proven: skein-server itself starting that box. The test starts it through the server's own
-launch (`fleet::session_script` and the installed launcher), because the image has no unit that
-runs the server (above).
+The test starts its box through the server's own launch (`fleet::session_script` and the
+installed launcher) rather than through a server. The server the image starts is `install.yml`'s,
+in the booted VM (`krunboot/ci/one-ceiling.py`): it has that cockpit make a box, starts a container
+from the box's shell, and reads Health's memory line, which names the boxes skein finds under
+`skein-boxes.service` and those with a container in their own slice of `skein-containers.slice`.
 
 ## WebKit
 
