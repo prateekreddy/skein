@@ -162,20 +162,6 @@ fn a_box_in_the_image_runs_docker_under_the_fleets_one_ceiling() {
         "ran-in-a-container",
         "the box's docker run failed.\nprobe said:\n{said}\nlaunch said:\n{launched}"
     );
-    let cgroup = said_for(&said, "cgroup");
-    assert!(
-        cgroup.starts_with(&format!("/{boxes}/{NAME}/")),
-        "the box is at {cgroup}, not under /{boxes}/{NAME}.\nprobe said:\n{said}"
-    );
-    assert!(
-        container.starts_with(&format!(
-            "/{}/",
-            skein::fleet::box_container_cgroup_for(true, NAME)
-                .strip_prefix(&format!("{}/", common::NO_CGROUP))
-                .expect("rooted at the pinned root")
-        )),
-        "the box's container is at {container}.\nprobe said:\n{said}"
-    );
     assert_eq!(
         said_for(&said, "hold-started"),
         "1",
@@ -196,5 +182,19 @@ fn a_box_in_the_image_runs_docker_under_the_fleets_one_ceiling() {
         after > before,
         "nothing was killed under {slice}'s ceiling ({before} kills before, {after} after).\nprobe \
          said:\n{said}"
+    );
+    let cgroup = said_for(&said, "cgroup");
+    assert!(
+        cgroup.starts_with(&format!("/{boxes}/{NAME}/")),
+        "the box is at {cgroup}, not under /{boxes}/{NAME}.\nprobe said:\n{said}"
+    );
+    assert!(
+        container.starts_with(&format!(
+            "/{}/",
+            skein::fleet::box_container_cgroup_for(true, NAME)
+                .strip_prefix(&format!("{}/", common::NO_CGROUP))
+                .expect("rooted at the pinned root")
+        )),
+        "the box's container is at {container}.\nprobe said:\n{said}"
     );
 }
