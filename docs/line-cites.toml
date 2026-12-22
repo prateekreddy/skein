@@ -1107,7 +1107,7 @@ cited_by = ["docs/recovery-survey.md"]
 line = "\"logged in, but could not hand it to the boxes already running ({why}) — they pick it \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/fleetlogin.rs:751"]
+["src/fleet/fleetlogin.rs:745"]
 line = "fn an_expired_credential_propagates_exactly_as_far_as_a_live_one() {"
 cited_by = ["docs/decisions/propagation-is-not-reporting.md"]
 
@@ -1147,15 +1147,15 @@ cited_by = ["docs/decisions/login-is-judged-by-its-last-refresh.md"]
 line = "/// One runtime's login as the host reports it. Reporting only — nothing that seeds or heals reads"
 cited_by = ["docs/decisions/propagation-is-not-reporting.md"]
 
-["src/fleet/login.rs:367"]
+["src/fleet/login.rs:353"]
 line = "# WHICH COPY IS THE FLEET'S LOGIN, and which of the others have to be given it."
 cited_by = ["docs/decisions/login-is-judged-by-its-last-refresh.md"]
 
-["src/fleet/login.rs:375"]
+["src/fleet/login.rs:361"]
 line = "# `expiresAt` decides WHICH CANDIDATE WINS, and that half was missing. It is the only evidence IN"
 cited_by = ["docs/decisions/login-is-judged-by-its-last-refresh.md"]
 
-["src/fleet/login.rs:1571"]
+["src/fleet/login.rs:1681"]
 line = "fn the_two_elections_agree_on_which_login_is_best() {"
 cited_by = ["docs/decisions/login-is-judged-by-its-last-refresh.md"]
 

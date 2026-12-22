@@ -343,26 +343,12 @@ pub fn stale_login_says(runtime: &str, ago: &str) -> String {
     )
 }
 
-/// The script that spreads one live login across the fleet — down and sideways freely, **up only
-/// into a vacuum**.
-///
-/// Separated from [`heal_logins`] so a test can drive it against a fixture of box roots rather than
-/// against a sandbox.
-pub(super) fn heal_logins_script() -> String {
+/// The judgement every heal script shares: what one copy of a login is worth (`rank()`), and that
+/// rank as one word (`stamp_of()`), which is all of a copy that leaves the sandbox.
+fn heal_prelude() -> String {
     let merge = LOGIN_MERGE_PY;
-    let root = sh_quote(&fleet_root());
-    let start = sh_quote(&super::boxstart::box_start_bin());
-    let files = LOGIN_FILES
-        .iter()
-        .map(|rel| sh_quote(rel))
-        .collect::<Vec<_>>()
-        .join(" ");
     format!(
-        r#"set -u
-command -v python3 >/dev/null 2>&1 || exit 0
-for rel in {files}; do
-  SKEIN_LOGIN_ROOT={root} SKEIN_BOX_START={start} python3 - "$HOME/$rel" {root}/*/home/"$rel" <<'SKEIN_HEAL'
-import json, os, sys, tempfile, time
+        r#"import json, os, sys, tempfile, time
 
 # WHICH COPY IS THE FLEET'S LOGIN, and which of the others have to be given it.
 #
@@ -428,55 +414,116 @@ def rank(path):
     return (worked, st.st_mtime)
 
 
+def stamp_of(key):
+    """A rank as one word: what the plan is made from and what the copy is checked against before
+    it is given anything."""
+    return "none" if key is None else "%d:%r" % (key[0], key[1])
+"#
+    )
+}
+
+/// **What each copy of the fleet's login is worth, and nothing of what is in it**: one line per
+/// copy, `rank<TAB><rel><TAB>fleet|box<TAB><stamp><TAB><path>`, the sandbox's `$HOME` copy first.
+/// [`heal_logins`] reads it ([`heal_copies`]), the login noun decides
+/// (`state::login::reconcile`), and [`heal_place_script`] carries the plan out.
+///
+/// Separated from [`heal_logins`] so a test can drive it against a fixture of box roots rather than
+/// against a sandbox.
+pub(super) fn heal_logins_script() -> String {
+    let prelude = heal_prelude();
+    let root = sh_quote(&fleet_root());
+    let files = LOGIN_FILES
+        .iter()
+        .map(|rel| sh_quote(rel))
+        .collect::<Vec<_>>()
+        .join(" ");
+    format!(
+        r#"set -u
+command -v python3 >/dev/null 2>&1 || exit 0
+for rel in {files}; do
+  SKEIN_LOGIN_ROOT={root} SKEIN_LOGIN_REL="$rel" python3 - "$HOME/$rel" {root}/*/home/"$rel" <<'SKEIN_HEAL'
+{prelude}
+
 # An unmatched glob arrives as its own pattern — a fleet whose boxes have no credentials yet
-# passes the literal `*/home/...`, and the loop below would cheerfully MAKE that path, `*` and all.
-# It cannot simply be dropped for not existing: the sandbox's own copy may legitimately be absent
-# and is the one path here that must be created.
+# passes the literal `*/home/...`, which is no copy. The sandbox's own copy may be absent and is
+# still listed: it is the one path here a heal may create.
 paths = [p for p in sys.argv[1:] if "*" not in p]
-home_path = sys.argv[1]
+rel = os.environ.get("SKEIN_LOGIN_REL", "")
+for p in paths:
+    whose = "fleet" if p == sys.argv[1] else "box"
+    print("\t".join(["rank", rel, whose, stamp_of(rank(p)), p]))
+SKEIN_HEAL
+done
+"#
+    )
+}
+
+/// One login file's copies, read from what [`heal_logins_script`] printed, by the file they are
+/// copies of. A line that does not read is not a copy.
+pub(super) fn heal_copies(ranks: &str) -> Vec<(String, Vec<(crate::state::login::Copy, String)>)> {
+    let mut by_rel: Vec<(String, Vec<(crate::state::login::Copy, String)>)> = Vec::new();
+    for line in ranks.lines() {
+        let mut f = line.splitn(5, '\t');
+        let (Some("rank"), Some(rel), Some(whose), Some(stamp), Some(path)) =
+            (f.next(), f.next(), f.next(), f.next(), f.next())
+        else {
+            continue;
+        };
+        let rank = match stamp {
+            "none" => None,
+            s => match s.split_once(':').map(|(w, m)| (w.parse(), m.parse())) {
+                Some((Ok(w), Ok(m))) => Some((w, m)),
+                _ => continue,
+            },
+        };
+        let copy = crate::state::login::Copy {
+            path: path.to_string(),
+            rank,
+            fleet: whose == "fleet",
+        };
+        match by_rel.iter_mut().find(|(r, _)| r == rel) {
+            Some((_, copies)) => copies.push((copy, stamp.to_string())),
+            None => by_rel.push((rel.to_string(), vec![(copy, stamp.to_string())])),
+        }
+    }
+    by_rel
+}
+
+/// **The plan carried out, inside the sandbox**: for each login file, `source`'s login given to
+/// each copy the plan names, each only while its rank, and the source's, are still what the plan
+/// was made from. A copy that refreshed in between is not overwritten with an older one; the next
+/// tick plans again. Prints each path written, and a `promoted<TAB><source>` line when the fleet's
+/// own copy was given a box's ([`heal_told`]).
+pub(super) fn heal_place_script(
+    plans: &[(String, String, String, Vec<(String, String)>)],
+) -> String {
+    let prelude = heal_prelude();
+    let root = sh_quote(&fleet_root());
+    let start = sh_quote(&super::boxstart::box_start_bin());
+    let mut script = String::from("set -u\ncommand -v python3 >/dev/null 2>&1 || exit 0\n");
+    for (home_path, source, source_stamp, give) in plans {
+        let args = give
+            .iter()
+            .flat_map(|(path, stamp)| [sh_quote(path), sh_quote(stamp)])
+            .collect::<Vec<_>>()
+            .join(" ");
+        script.push_str(&format!(
+            r#"SKEIN_LOGIN_ROOT={root} SKEIN_BOX_START={start} python3 - {home} {source} {stamp} {args} <<'SKEIN_HEAL'
+{prelude}
+
+home_path, source, planned = sys.argv[1], sys.argv[2], sys.argv[3]
+give = list(zip(sys.argv[4::2], sys.argv[5::2]))
 # What a box's copy of the login ends in, under its root; and the roots of the boxes given one.
 BOX_TAIL = "/home/.claude/.credentials.json"
 healed = []
-
-ranked = [(rank(p), p) for p in paths]
-best = max(((k, p) for k, p in ranked if k is not None), default=None)
-if best is None:
+if stamp_of(rank(source)) != planned:
     sys.exit(0)
-top, source = best
 try:
     _, stamp = own(source)
 except Exception:
     sys.exit(0)
-for key, path in ranked:
-    # STRICTLY WORSE, and not merely dead — which is the whole of SKEIN-488.
-    #
-    # "Heal only the dead" cannot converge a fleet whose copies all look alive, and that is every
-    # fleet sharing one rotating credential: each refresh mints a NEW refresh token and supersedes
-    # the one every other copy holds, and nothing in a superseded file says so. The boxes that lost
-    # the last rotation read as perfectly healthy and are logged out. Measured on a live fleet:
-    # three of its four boxes, none of which this loop would have touched. Replacing anything
-    # strictly worse is what carries a refresh in one box to the rest before they try to spend a
-    # token that is gone.
-    if path == source or (key is not None and key >= top):
-        continue
-    # AND THE FLEET'S OWN COPY IS NOT REPLACED ON A BOX'S SAY-SO (ISO-5).
-    #
-    # Everything above is the file's own claim about itself, and `$HOME`'s copy is the one that
-    # matters: it is what seeds every new box and what `sync_fleet_login_saving_only` carries up to
-    # the host a moment later, so a box that wins this election has handed skein its credential for
-    # every box and every future one. `box-session.sh` refuses that direction outright — "nothing in
-    # a file a box writes is evidence about that file" — and then defers to this tick, which is why
-    # the two comments read as one rule. This is the rule they name.
-    #
-    # One way past it: the fleet's copy carries no usable login at all (`key is None`), which is the
-    # vacuum clause: there is nothing to poison, and the alternative is a fleet where every box is
-    # logged out. A second way was evidence of skein's OWN that the copy did not work — a model call
-    # skein made with it, refused — and it went with skein's own model calls (SKEIN-1802).
-    #
-    # Box to box is untouched. Those are one trust domain (architecture §7) and a box that has
-    # just refreshed is how the others learn a rotation happened before they try to spend a token
-    # that is gone — which is SKEIN-488 and must keep working.
-    if path == home_path and key is not None:
+for path, was in give:
+    if stamp_of(rank(path)) != was:
         continue
     # The credential's own age travels with it, not the copy's — the same `utime` the launcher's
     # `merge_login` does. Without it a copy outranks its own source the instant it is written, the
@@ -505,9 +552,72 @@ if healed and start and os.access(start, os.X_OK):
     except Exception:
         pass
 SKEIN_HEAL
-done
-"#
-    )
+"#,
+            home = sh_quote(home_path),
+            source = sh_quote(source),
+            stamp = sh_quote(source_stamp),
+        ));
+    }
+    script
+}
+
+/// **One heal, through `run`**: the copies ranked, the login noun's plan made
+/// (`state::login::reconcile`), and the plan carried out. `run` executes a script in the fleet
+/// sandbox and answers its stdout. What the placing script printed is the answer, empty when the
+/// plan gives nothing.
+pub(super) fn heal_with(run: &dyn Fn(&str) -> Result<String, String>) -> Result<String, String> {
+    let ranks = run(&heal_logins_script())?;
+    let mut plans = Vec::new();
+    for (_, copies) in heal_copies(&ranks) {
+        let Some(home_path) = copies
+            .iter()
+            .find(|(c, _)| c.fleet)
+            .map(|(c, _)| c.path.clone())
+        else {
+            continue;
+        };
+        let only: Vec<_> = copies.iter().map(|(c, _)| c.clone()).collect();
+        let Some(heal) = crate::state::login::reconcile(&only) else {
+            continue;
+        };
+        let stamp_of = |path: &str| {
+            copies
+                .iter()
+                .find(|(c, _)| c.path == path)
+                .map(|(_, s)| s.clone())
+                .unwrap_or_default()
+        };
+        if heal.give.is_empty() {
+            continue;
+        }
+        let give = heal.give.iter().map(|p| (p.clone(), stamp_of(p))).collect();
+        plans.push((home_path, heal.source.clone(), stamp_of(&heal.source), give));
+    }
+    match plans.is_empty() {
+        true => Ok(String::new()),
+        false => run(&heal_place_script(&plans)),
+    }
+}
+
+/// [`heal_with`] run by `bash` on this machine, with `home` as `$HOME`: a test's sandbox.
+#[cfg(test)]
+pub(super) fn heal_by_bash(home: &std::path::Path) -> Result<String, String> {
+    heal_with(&|script| {
+        let out = std::process::Command::new("bash")
+            .arg("-c")
+            .arg(script)
+            .env("HOME", home)
+            .output()
+            .map_err(|e| e.to_string())?;
+        match out.status.success() {
+            true => Ok(String::from_utf8_lossy(&out.stdout).into_owned()),
+            false => Err(format!(
+                "{}: {}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr)
+            )),
+        }
+    })
 }
 
 /// Spread one still-working login across the fleet — the sandbox's copy and every box's — in both
@@ -555,7 +665,7 @@ done
 /// the two copies are already the same bytes, which is the ordinary case.
 pub fn heal_logins() -> Result<Vec<String>, String> {
     let sandbox = fleet_sandbox();
-    let told = own_sandbox(&sandbox).exec(&heal_logins_script(), Duration::from_secs(60))?;
+    let told = heal_with(&|script| own_sandbox(&sandbox).exec(script, Duration::from_secs(60)))?;
     // After the heal and not before: the copy worth keeping is the one the election above just
     // settled on, and reading `$HOME` first would save whatever it was about to replace.
     //
@@ -571,9 +681,9 @@ pub fn heal_logins() -> Result<Vec<String>, String> {
 /// **What one heal tick wrote, with every box login it promoted over the fleet's copy reported to
 /// the audit log** (SKEIN-516).
 ///
-/// The script prints each path it placed, and — after the fleet's own `$HOME` copy, the one that
+/// The placing script ([`heal_place_script`]) prints each path it placed, and — after the fleet's own `$HOME` copy, the one that
 /// seeds every box and is saved to the host — a `promoted<TAB><source>` line naming the box copy
-/// it came from, `{root}/<box>/home/<rel>`. That is the one direction [`heal_logins_script`] makes a
+/// it came from, `{root}/<box>/home/<rel>`. That is the one direction `state::login::reconcile` makes a
 /// box earn (ISO-5): a box's credential becoming the fleet's is a thing done with the owner's login,
 /// so it is in the host's log with the box it came from.
 ///
@@ -749,7 +859,7 @@ const CONFIG_CAP: u64 = 64 << 20;
 ///
 /// `fleet` is the state of the fleet's freshest copy anywhere ([`runtime_logins`]). A box whose own
 /// copy is stale is said to be only when no fresher copy exists anywhere the heal could give it:
-/// when one does, the heal hands it to the box ([`heal_logins_script`] replaces any copy strictly
+/// when one does, the heal hands it to the box (`state::login::reconcile` gives any copy strictly
 /// worse than its best), and the box is judged as if it held a live one.
 pub fn box_login(
     home: &std::path::Path,
@@ -1974,24 +2084,11 @@ for a in sys.argv[2:]:
 
         std::env::set_var("SKEIN_FLEET_ROOT", root);
         std::env::set_var("SKEIN_BOX_START_BIN", &stand_in);
-        let script = heal_logins_script();
+        let out = heal_by_bash(home);
         std::env::remove_var("SKEIN_FLEET_ROOT");
         std::env::remove_var("SKEIN_BOX_START_BIN");
-        let out = std::process::Command::new("bash")
-            .arg("-c")
-            .arg(&script)
-            .env("HOME", home)
-            .output()
-            .expect("bash");
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let placed: Vec<String> = String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .map(str::to_string)
-            .collect();
+        let out = out.unwrap_or_else(|e| panic!("the heal failed: {e}"));
+        let placed: Vec<String> = out.lines().map(str::to_string).collect();
         assert_eq!(placed.len(), cases.len(), "every box is healed: {placed:?}");
 
         let onboarded = |at: &std::path::Path| {
@@ -2106,21 +2203,7 @@ for a in sys.argv[2:]:
         // And something that is not a credential at all, in a box that has one.
         put(&boxes.join("deadA/home/.claude/settings.json"), "{\"x\":1}");
 
-        std::env::set_var("SKEIN_FLEET_ROOT", boxes);
-        let script = heal_logins_script();
-        std::env::remove_var("SKEIN_FLEET_ROOT");
-
-        let out = std::process::Command::new("bash")
-            .arg("-c")
-            .arg(&script)
-            .env("HOME", home)
-            .output()
-            .expect("bash");
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        run_heal(home, boxes);
 
         let read = |at: std::path::PathBuf| std::fs::read_to_string(at).unwrap_or_default();
         let parsed = |at: std::path::PathBuf| {
@@ -2200,23 +2283,12 @@ for a in sys.argv[2:]:
         assert!(strays.is_empty(), "left behind: {strays:?}");
     }
 
-    /// Run the heal script once over a fixture `$HOME` and fleet root, failing on a bad exit.
+    /// Run the heal once over a fixture `$HOME` and fleet root, failing on a bad exit.
     fn run_heal(home: &std::path::Path, boxes: &std::path::Path) -> String {
         std::env::set_var("SKEIN_FLEET_ROOT", boxes);
-        let script = heal_logins_script();
+        let out = heal_by_bash(home);
         std::env::remove_var("SKEIN_FLEET_ROOT");
-        let out = std::process::Command::new("bash")
-            .arg("-c")
-            .arg(&script)
-            .env("HOME", home)
-            .output()
-            .expect("bash");
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        String::from_utf8_lossy(&out.stdout).into_owned()
+        out.unwrap_or_else(|e| panic!("the heal failed: {e}"))
     }
 
     /// **A box's credentials file that is a link is no login at all** (SKEIN-1316).
@@ -2388,19 +2460,7 @@ for a in sys.argv[2:]:
             ),
         );
 
-        let run = || {
-            std::env::set_var("SKEIN_FLEET_ROOT", boxes);
-            let script = heal_logins_script();
-            std::env::remove_var("SKEIN_FLEET_ROOT");
-            let out = std::process::Command::new("bash")
-                .arg("-c")
-                .arg(&script)
-                .env("HOME", home)
-                .output()
-                .expect("bash");
-            assert!(out.status.success(), "the heal script failed: {out:?}");
-            String::from_utf8_lossy(&out.stdout).into_owned()
-        };
+        let run = || run_heal(home, boxes);
         let healed = run();
 
         let read = |p: &std::path::Path| std::fs::read_to_string(p).unwrap();
@@ -2487,22 +2547,7 @@ for a in sys.argv[2:]:
             std::fs::write(&at, body).unwrap();
             at
         };
-        let run = || {
-            std::env::set_var("SKEIN_FLEET_ROOT", boxes);
-            let script = heal_logins_script();
-            std::env::remove_var("SKEIN_FLEET_ROOT");
-            String::from_utf8_lossy(
-                &std::process::Command::new("bash")
-                    .arg("-c")
-                    .arg(&script)
-                    .env("HOME", home)
-                    .output()
-                    .expect("bash")
-                    .stdout,
-            )
-            .trim()
-            .to_string()
-        };
+        let run = || run_heal(home, boxes).trim().to_string();
 
         // Everything dead: there is nothing to spread, and spreading a corpse would make every box
         // look logged in and fail on the first call.

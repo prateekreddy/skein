@@ -23,7 +23,7 @@ pub(crate) fn fleet_home_dir() -> std::path::PathBuf {
 /// is read on the HOST, so this still answers the first question a new user has ("did `skein login`
 /// work?") with the fleet down, during setup, before any box exists. Each box's copy beside it is
 /// read where the fleet root can be reached: a box's refresh supersedes the fleet's own copy, and
-/// the heal never replaces that copy with a box's (`heal_logins_script`), so judged alone it would
+/// the heal never replaces that copy with a box's (`state::login::reconcile`), so judged alone it would
 /// read as stale on any fleet whose boxes are working.
 pub fn runtime_logins() -> Vec<RuntimeLogin> {
     let dir = fleet_home_dir();
@@ -650,8 +650,8 @@ mod tests {
     /// The whole journey a box-side `/login` has to walk, driven end to end.
     ///
     /// **This is SKEIN-294.** The two legs were each right and the second one did not run. Leg one
-    /// is [`heal_logins_script`], which elects the best credential among the sandbox's `$HOME` and
-    /// every box root and heals the dead ones — it already carried a box's login UP into the
+    /// is the heal ([`heal_logins`], deciding by `state::login::reconcile`), which elects the best
+    /// credential among the sandbox's `$HOME` and every box root and heals the dead ones — it already carried a box's login UP into the
     /// sandbox, every minute, on the host's authority rather than the box's. Leg two is
     /// [`sync_fleet_login`], which writes `fleet-home` — the ONLY file anything reporting a login
     /// reads ([`runtime_logins`] and everything built on it: `expired_logins`,
@@ -698,15 +698,9 @@ mod tests {
         }
 
         std::env::set_var("SKEIN_FLEET_ROOT", boxes);
-        let script = heal_logins_script();
+        let out = heal_by_bash(home);
         std::env::remove_var("SKEIN_FLEET_ROOT");
-        let out = std::process::Command::new("bash")
-            .arg("-c")
-            .arg(&script)
-            .env("HOME", home)
-            .output()
-            .expect("bash");
-        assert!(out.status.success(), "the heal script failed: {out:?}");
+        out.unwrap_or_else(|e| panic!("the heal failed: {e}"));
 
         // Leg one: the box's login is now the sandbox's. This part already worked.
         let in_sandbox = std::fs::read(&sandbox_home).unwrap();

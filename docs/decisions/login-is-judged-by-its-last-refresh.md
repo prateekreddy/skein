@@ -18,7 +18,7 @@ copy two boxes were already logged out of.
 
 `expiresAt` is the one usable signal. An access token can only be obtained by successfully using
 the refresh token, so a fresh `expiresAt` reports a refresh that happened, where
-`refreshTokenExpiresAt` is a claim about the future (`src/fleet/login.rs:375-379`). Evidence about
+`refreshTokenExpiresAt` is a claim about the future (`src/fleet/login.rs:361-365`). Evidence about
 the past beats a promise, the same distinction as
 [propagation-is-not-reporting.md](propagation-is-not-reporting.md).
 
@@ -35,9 +35,10 @@ hash reads a healthy fleet as orphaned.
 
 **Enforced at.**
 
-- `src/fleet/login.rs:367` — the host's election, in the heal script, with the two fields' jobs.
+- `src/fleet/login.rs:353` — the heal's judgement of each copy, with the two fields' jobs; the
+  election made from those judgements is `state::login::reconcile`.
 - `src/fleet/boxstart.rs:431` — `login_life`, the box's election at session start (`skein box-start`).
-- `src/fleet/login.rs:1571` — `the_two_elections_agree_on_which_login_is_best`, which asserts that
+- `src/fleet/login.rs:1681` — `the_two_elections_agree_on_which_login_is_best`, which asserts that
   they agree rather than what they answer.
 
 - `src/fleet/login.rs:265` — `login_state`, reporting's judgement: a copy whose refresh token has

@@ -151,7 +151,7 @@ the pass ends.
 | `outboxes` (`inbox::read_outboxes`), every two seconds | every outbox copied, each new request answered `received` or `refused` |
 | `inboxes` (`inbox::keep_every_box`), every ten seconds | every inbox holding every answer skein's records hold |
 | `grants` (`substrate::install_granted`) | every granted package installed |
-| `logins` (`fleet::heal_logins`), each minute | a working agent login in every place that has none |
+| `logins` (`fleet::heal_logins`, carrying out `state::login::reconcile`), each minute | a working agent login in every place that has none |
 | `tokens` (`gitgate::refresh_tokens`, carrying out `state::access::reconcile`), every twenty minutes | each running box's GitHub write token ahead of its expiry, and each stored token's reach and expiry |
 | `pairs` (`gitgate::answer_by_pairs`), every thirty seconds | a write request a standing pair grant covers, granted |
 | `browsers` (`fleet::browsers::serve`), every thirty seconds | a box's browser request fetched or refused |

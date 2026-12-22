@@ -39,6 +39,6 @@ which were the only thing that remembered a refusal (SKEIN-1802).
 - `src/fleet/fleetlogin.rs:400` — the move's one expiry guard counts a `Stale` copy as usable,
   exactly as it counts a `Live` one, so reporting's doubt about which copy refreshed last moves
   nothing (SKEIN-490).
-- `src/fleet/fleetlogin.rs:751` — `an_expired_credential_propagates_exactly_as_far_as_a_live_one`,
+- `src/fleet/fleetlogin.rs:745` — `an_expired_credential_propagates_exactly_as_far_as_a_live_one`,
   which runs the same moves live, stale and expired, so identical expectations are the assertion,
   and holds the guard to treating a stale copy as a live one.
