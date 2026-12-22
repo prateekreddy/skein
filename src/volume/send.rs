@@ -45,7 +45,7 @@ const SETTINGS: &[&str] = &[
     "asks",
 ];
 /// The parts of `<fleet root>/.skein` that travel.
-const FLEET_STATE: &[&str] = &["substrate", "gitgate", "asks"];
+pub(super) const FLEET_STATE: &[&str] = &["substrate", "gitgate", "asks"];
 /// Git-ignored directories `--leave-out-build-output` may drop.
 const BUILD_DIRS: &[&str] = &["target", ".target", "node_modules"];
 /// Directories of a git directory whose entries are named by the person: a branch called `tokens`
@@ -262,6 +262,12 @@ fn plan_units(options: &SendOptions, left: &mut LeftOut) -> Result<Vec<Unit>, St
     for name in sorted_names(&root)? {
         let text = name.to_string_lossy();
         let path = root.join(&name);
+        // ext4's own, on a fleet root that is a volume of its own (skein's VM): root's, unreadable
+        // to skein, and never a box. A fleet it lands on has its own (`receive`'s
+        // `FLEET_BEFORE_A_MOVE`).
+        if text == "lost+found" {
+            continue;
+        }
         if text.starts_with('.') {
             if text != ".skein" {
                 left.not_on_allow_list
