@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import {
-  RULES_TEXT_MAX, rulesAddScope, rulesReachSays, rulesShared, rulesSharedChoices, rulesChange, rulesClean, rulesDoneSays, rulesLists, rulesMatch, rulesMergeDraft, rulesMergeProblem,
+  RULES_TEXT_MAX, rulesAddScope, rulesGoneSays, rulesReachSays, rulesShared, rulesSharedChoices, rulesChange, rulesClean, rulesDoneSays, rulesLists, rulesMatch, rulesMergeDraft, rulesMergeProblem,
   rulesRetractSays, rulesScopeChoices, rulesWho,
 } from "../src/rules.mjs";
 import { inboxAnswers, inboxRule, inboxRuleNotes } from "../src/inbox.mjs";
@@ -157,10 +157,25 @@ test("the Memory page splits the rules by reach and says how many boxes keep eac
     repoRules: [{ id: "o-r", text: "run clippy", scope: "repo", setBy: "owner", setAt: "t", state: "active", history: [] }],
   };
   const { person, repo } = rulesShared(read);
-  assert.deepEqual([person.active.map(r => r.id), person.gone], [["o-p"], 1]);
-  assert.deepEqual([repo.active.map(r => [r.id, r.scope]), repo.gone], [[["o-r", "repo"]], 0]);
-  assert.deepEqual(rulesShared(null), { person: { active: [], gone: 0 }, repo: { active: [], gone: 0 } });
+  assert.deepEqual([person.active.map(r => r.id), person.gone], [["o-p"], "1 retracted"]);
+  assert.deepEqual([repo.active.map(r => [r.id, r.scope]), repo.gone], [[["o-r", "repo"]], ""]);
+  assert.deepEqual(rulesShared(null), { person: { active: [], gone: "" }, repo: { active: [], gone: "" } });
   assert.match(rulesReachSays("person", read, "web"), /^Every box in every repo keeps these, 5 boxes now/);
   assert.match(rulesReachSays("repo", read, "web"), /^Every box of web keeps these, 1 box now/);
   assert.deepEqual(rulesChange("widen", { id: "o-r", ids: ["x"], text: "t", scope: "person" }), { action: "widen", id: "o-r", scope: "person" });
+});
+
+// The coordinator's wording (SKEIN-1525): a widened rule's history says where it went, never
+// "retracted". Broken by: a widen read as a merge (its first step not looked at), or the reach
+// of the copy not read, or the repo not named.
+test("a widened rule is said to be widened, to every box or every box of its repo", () => {
+  const into = (scope, op) => ({ id: "o-w", text: "keep lanes small", scope, state: "active", history: [{ op }] });
+  const old = { id: "a-1", text: "keep lanes small", scope: "box", state: "replaced", replacedBy: "o-w" };
+  const past = (scope, op, repo) => rulesLists({ entries: [old, into(scope, op)] }, repo).past[0].how;
+  assert.equal(past("repo", "widen", "web"), "widened to every box of web");
+  assert.equal(past("person", "widen", "web"), "widened to every box");
+  assert.equal(past("box", "merge", "web"), "merged into: keep lanes small");
+  assert.equal(rulesGoneSays({ state: "retracted" }, null), "retracted");
+  const read = { repo: "web", person: [into("person", "widen")], repoRules: [{ ...old, scope: "repo" }] };
+  assert.equal(rulesShared(read).repo.gone, "1 widened to every box");
 });

@@ -5391,10 +5391,19 @@ function rulesScopeChoices(repo) {
 // (`box_rules::SharedRules`): the active ones for every box in every repo, and the active ones for
 // every box of the repo, each drawn as the box tab draws a rule, and how many have gone from each.
 function rulesShared(read) {
+  const repo = (read && read.repo) || "";
+  const all = [...((read && read.person) || []), ...((read && read.repoRules) || [])];
+  const byId = new Map(all.filter(e => e && e.id).map(e => [e.id, e]));
   const of = entries => {
-    const all = Array.isArray(entries) ? entries : [];
-    const { active } = rulesLists({ entries: all });
-    return { active, gone: all.filter(e => e && (e.state === "retracted" || e.state === "replaced")).length };
+    const mine = Array.isArray(entries) ? entries : [];
+    const { active } = rulesLists({ entries: mine });
+    // How each gone rule went, counted: "2 retracted · 1 widened to every box".
+    const counts = new Map();
+    for (const e of mine.filter(e => e && (e.state === "retracted" || e.state === "replaced"))) {
+      const how = rulesGoneSays(e, byId.get(e.replacedBy), repo).replace(/^merged into.*/, "merged");
+      counts.set(how, (counts.get(how) || 0) + 1);
+    }
+    return { active, gone: [...counts].map(([how, n]) => `${n} ${how}`).join(" · ") };
   };
   return { person: of(read && read.person), repo: of(read && read.repoRules) };
 }
@@ -5428,7 +5437,19 @@ function rulesWho(rule) {
 
 // The answer split for the tab: the active rules in the order they were set, the box's asks that
 // wait, and the history (retracted and replaced rules), most recently gone first.
-function rulesLists(read) {
+// What became of a rule that is gone, as its history says it: retracted, merged into another, or
+// widened (SKEIN-1525), which is a replacement by a copy at a wider reach whose first step is
+// `widen`. `repo` names the repo a widened rule now reaches every box of.
+function rulesGoneSays(e, into, repo = "") {
+  if (e.state === "retracted") return "retracted";
+  const first = into && Array.isArray(into.history) ? into.history[0] : null;
+  if (into && first && first.op === "widen") {
+    return into.scope === "person" ? "widened to every box" : `widened to every box of ${repo || "its repo"}`;
+  }
+  return into ? `merged into: ${into.text}` : "merged into another rule";
+}
+
+function rulesLists(read, repo = "") {
   const entries = (read && Array.isArray(read.entries) ? read.entries : [])
     .filter(e => e && typeof e.id === "string" && typeof e.text === "string");
   const byId = new Map(entries.map(e => [e.id, e]));
@@ -5441,7 +5462,7 @@ function rulesLists(read) {
     return {
       ...row(e),
       goneAt: String((last && last.at) || ""),
-      how: e.state === "retracted" ? "retracted" : into ? `merged into: ${into.text}` : "merged into another rule",
+      how: rulesGoneSays(e, into, repo),
     };
   });
   past.sort((a, b) => (a.goneAt < b.goneAt ? 1 : a.goneAt > b.goneAt ? -1 : 0));
