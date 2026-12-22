@@ -33,11 +33,11 @@ grep -q '^agent:' /etc/subuid 2>/dev/null || echo 'agent:100000:65536' >> /etc/s
 grep -q '^agent:' /etc/subgid 2>/dev/null || echo 'agent:100000:65536' >> /etc/subgid
 install -d -m 0755 /var/lib/systemd/linger
 : > /var/lib/systemd/linger/agent
-systemctl --global enable docker.service
+systemctl --global enable docker.service skein-boxes.service
 install -d -o agent -g agent -m 0755 /home/agent/.config /home/agent/.config/docker
 cat > /home/agent/.config/docker/daemon.json <<'JSON'
 {
-  "cgroup-parent": "skein.slice",
+  "cgroup-parent": "skein-containers.slice",
   "exec-opts": [
     "native.cgroupdriver=systemd"
   ],

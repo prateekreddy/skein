@@ -91,13 +91,21 @@ function repoMoveTargetHtml() {
     + `<span class="dim mvts">Sealed with a passphrase you type here and again on the other machine.</span></label></div>`;
 }
 function repoMoveGoesHtml() {
-  const p = MV.plan;
-  if (!p) return `<div class="mvsec"><div class="lab">What goes</div><div class="dim">Measuring the repo…</div></div>`;
+  // While the repo is measured its rows are drawn already, each size "measuring…", with the boxes
+  // this page knows and a line kept for each of the plan's two notes, so the answer fills them in
+  // rather than pushing Cancel and Move down under a press (SKEIN-2030).
+  const measuring = !MV.plan;
+  const unknown = { bytes: 0, size: "measuring…" };
+  const p = MV.plan || {
+    boxes: (NX.boxes || []).filter(b => b.repo === MV.id).map(b => ({ key: b.name, size: "…" })),
+    boxes_total: unknown, shared: unknown, memories: unknown, caches: unknown, total: unknown, total_with_caches: unknown,
+    free: null, never_sent: "\u00a0", not_moved: "\u00a0",
+  };
   const g = moveGoes(p, MV.caches);
-  return `<div class="mvsec" id="mvgoes"><div class="lab">What goes</div>`
+  return `<div class="mvsec" id="mvgoes"${measuring ? ` aria-busy="true"` : ""}><div class="lab">What goes</div>`
     + g.rows.map(r => `<label class="mvgo" data-go="${r.key}"><input type="checkbox"${r.on ? " checked" : ""}${r.fixed ? " disabled" : ` id="mvcaches"`}>`
       + `<span>${esc(r.label)}</span><span class="mono dim mvsz">${esc(r.size)}</span>${r.says ? `<span class="dim mvgs">${esc(r.says)}</span>` : ""}</label>`).join("")
-    + `<div id="mvtotal">About ${esc(g.total)} to write${g.free ? `, ${esc(g.free)} free here` : ""}.${g.tight ? " A file is written and then sealed beside it, which needs about twice that free." : ""}</div>`
+    + `<div id="mvtotal">${measuring ? "Measuring the repo…" : `About ${esc(g.total)} to write${g.free ? `, ${esc(g.free)} free here` : ""}.${g.tight ? " A file is written and then sealed beside it, which needs about twice that free." : ""}`}</div>`
     + `<div id="mvnever">${esc(p.never_sent)}</div>`
     + `<div class="dim" id="mvnotmoved">${esc(p.not_moved)}</div></div>`;
 }

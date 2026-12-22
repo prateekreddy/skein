@@ -856,7 +856,8 @@ impl Places {
             queue: queue_path(),
             // The cgroup root's guard, which a test must pin (SKEIN-1840): the tick writes job
             // cgroups and weights under this.
-            cgroups: PathBuf::from(crate::util::cgroup_root()).join("skein"),
+            cgroups: PathBuf::from(crate::util::cgroup_root())
+                .join(crate::fleet::boxes_cgroup_rel()),
         }
     }
 }

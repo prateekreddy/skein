@@ -501,15 +501,15 @@ leaving them to be discovered.
    reach when dockerd is the thing that has stopped answering, which a runaway container is one way
    to cause.
 
-   **Under the image's rootless daemon the parent is not shared with the boxes any more.** The
-   systemd cgroup driver, which a rootless daemon needs, puts containers under `agent`'s user
-   manager, so the shim's stamp there is the box's slice, `skein-<box>.slice` under `skein.slice`
-   (`fleet::container_cgroup_parent`). Each box's containers are still in one cgroup of their own,
-   and the stop's `cgroup.kill` still reaches them, now without sudo. But `skein.slice` is a
-   sibling of `/skein`, not a child, so the fleet's one ceiling is two: the boxes' and the
-   containers' share, each written on its own parent. `image/README.md`, "Docker", says what that
-   costs; putting skein-server under the same user manager would make it one pool again
-   (SKEIN-2020).
+   **Under the image's rootless daemon the parent is `agent`'s user manager's `skein.slice`.** The
+   systemd cgroup driver, which a rootless daemon needs, puts containers under that manager, so the
+   shim's stamp there is the box's slice, `skein-containers-<box>.slice` under
+   `skein-containers.slice` (`fleet::container_cgroup_parent`). Each box's containers are still in
+   one cgroup of their own, and the stop's `cgroup.kill` still reaches them, now without sudo. The
+   boxes are in the same `skein.slice`, under `skein-boxes.service` (SKEIN-2020), so the fleet's one
+   ceiling is that slice's and covers both again; on a cgroup2 mount without `nsdelegate` skein
+   keeps the boxes in root's `/skein` instead, with a ceiling each (`fleet::boxes_tree`,
+   `image/README.md`, "Docker").
 
    **That made the cgroups agent's, and every box is agent, so the cgroup tree is read-only in
    every box but the workshop one** (SKEIN-2026, `fleet::walls`'s `cgroup_cover`). systemd delegates
@@ -528,7 +528,9 @@ leaving them to be discovered.
    may write, and shows it no other box's. agent's user manager, which would answer
    `systemctl --user set-property` over all of it, is reached only through sockets under
    `/run/user/1000`, which the `/run` cover hides; `image/docker-check.sh` checks it has no abstract
-   one. Through the Docker socket all of this is still in reach, as everything else is (above).
+   one. Through the Docker socket all of this is still in reach, as everything else is (above), and
+   with the boxes' own cgroups now `agent`'s that includes a box's own ceiling and every other
+   box's `cgroup.kill`.
 
    `docker compose` makes its containers through the API rather than through the binary the shim
    stands in for, so for compose's `up`, `create`, `run`, `scale` and `watch` the shim adds one more

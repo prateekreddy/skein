@@ -366,7 +366,9 @@ fn stop_box_inner(name: &Name) -> Result<(), String> {
 pub(crate) fn destroy_script(name: &Name, rec: &crate::place::PlaceRecord) -> String {
     format!(
         "{look}; tmux -S {sock} kill-server 2>/dev/null; {kill}; {sweep}; {containers}; rm -rf {root}; \
-         for _ in 1 2 3 4 5; do sudo sh -c 'for c in \"$1\"/*/; do [ -d \"$c\" ] && rmdir \"$c\"; done; \
+         for _ in 1 2 3 4 5; do sh -c 'for c in \"$1\"/*/; do [ -d \"$c\" ] && rmdir \"$c\"; done; \
+         rmdir \"$1\"' _ {cgroup} 2>/dev/null && break; \
+         sudo sh -c 'for c in \"$1\"/*/; do [ -d \"$c\" ] && rmdir \"$c\"; done; \
          rmdir \"$1\"' _ {cgroup} 2>/dev/null && break; sleep 0.2; done; \
          rmdir {containers_cgroup} 2>/dev/null || sudo rmdir {containers_cgroup} 2>/dev/null; exit 0",
         look = crate::fleet::namespace_kill(rec.ns_pid, &rec.generation, rec.ns_start),

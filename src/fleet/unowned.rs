@@ -219,7 +219,8 @@ fn box_cgroups(cgroup_root: &Path) -> Vec<(String, PathBuf)> {
             .collect()
     };
     let skein = cgroup_root.join("skein");
-    let mut found: Vec<(String, PathBuf)> = dirs(skein.clone())
+    let boxes = cgroup_root.join(boxes_cgroup_rel());
+    let mut found: Vec<(String, PathBuf)> = dirs(boxes)
         .into_iter()
         .filter(|(name, _)| name != "containers")
         .chain(
@@ -229,14 +230,15 @@ fn box_cgroups(cgroup_root: &Path) -> Vec<(String, PathBuf)> {
         )
         .filter(|(name, _)| valid_name(name))
         .collect();
-    // A rootless daemon's: each box's slice under agent's user manager's skein.slice (SKEIN-2016),
-    // named for the box as `container_cgroup_parent` escapes it.
+    // A rootless daemon's: each box's slice under agent's user manager's skein-containers.slice
+    // (SKEIN-2016), named for the box as `container_cgroup_parent` escapes it.
     if docker_rootless() {
-        let slices = cgroup_root
-            .join(user_manager_cgroup_rel())
-            .join(CONTAINER_SLICE);
+        let slices = cgroup_root.join(containers_cgroup_rel_for(true));
         found.extend(dirs(slices).into_iter().filter_map(|(dir, path)| {
-            let name = systemd_unescape(dir.strip_prefix("skein-")?.strip_suffix(".slice")?)?;
+            let name = systemd_unescape(
+                dir.strip_prefix("skein-containers-")?
+                    .strip_suffix(".slice")?,
+            )?;
             valid_name(&name).then_some((name, path))
         }));
     }
@@ -623,7 +625,7 @@ fn real_rmdir(dir: &Path) -> bool {
 /// `rmdir` is a parameter so a test can watch what would be removed; the server passes the real one.
 fn live_pass(rmdir: Rmdir) -> Option<UnownedRow> {
     let root = PathBuf::from(crate::util::cgroup_root());
-    if !root.join("skein").is_dir() {
+    if !root.join(boxes_cgroup_rel()).is_dir() {
         return None;
     }
     reconcile_under(&root, Path::new("/proc"), &mut real_docker, rmdir)
