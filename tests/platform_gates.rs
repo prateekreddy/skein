@@ -59,6 +59,10 @@ const GATED: &[(&str, &str)] = &[
          which only Linux has",
     ),
     (
+        "a_credentials_file_that_cannot_be_read_is_not_a_missing_one",
+        "runs a start's login move and the heal's script in the sandbox, which is Linux",
+    ),
+    (
         "the_sweep_verifies_the_anchor_and_falls_back_only_when_it_cannot",
         "proves an anchor against /proc/<pid>",
     ),
