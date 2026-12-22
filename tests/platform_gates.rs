@@ -164,6 +164,10 @@ const GATED: &[(&str, &str)] = &[
          included — `flock` and `date -u -d` are GNU, and a box is Linux by construction",
     ),
     (
+        "a_process_that_has_a_dead_wrappers_pid_is_not_taken_for_it",
+        "reads when a process started from `/proc/<pid>/stat`, which only Linux has",
+    ),
+    (
         "without_a_job_cgroup_the_owners_stop_kills_what_is_under_the_wrapper",
         "walks `/proc/<pid>/stat` for parent links and reads `/proc/<pid>/environ`, which only Linux has",
     ),

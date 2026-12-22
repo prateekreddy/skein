@@ -641,6 +641,17 @@ fn run_bounded(
     })
 }
 
+/// `starttime` — field 22 of `/proc/<pid>/stat`, counted from after the final `)`.
+///
+/// Split on the last `)` rather than the first, and on `)` rather than on whitespace, because a
+/// process's `comm` is arbitrary bytes in parens: a box named `foo bar)baz` would break every
+/// simpler parse, and the failure would be a box reported dead while it ran.
+pub(crate) fn parse_proc_starttime(stat: &str) -> Option<u64> {
+    let after = stat.rsplit_once(')')?.1;
+    // Field 22 overall is field 20 of what follows the comm — the probe's `cut -d' ' -f20`.
+    after.split_whitespace().nth(19)?.parse().ok()
+}
+
 /// End the whole process group `child` leads, and reap `child`.
 ///
 /// **Only sound for a child spawned with `process_group(0)`**, as everything in [`run_bounded`] is.
