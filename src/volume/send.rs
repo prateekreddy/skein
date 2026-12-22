@@ -262,6 +262,12 @@ fn plan_units(options: &SendOptions, left: &mut LeftOut) -> Result<Vec<Unit>, St
     for name in sorted_names(&root)? {
         let text = name.to_string_lossy();
         let path = root.join(&name);
+        // ext4's own, on a fleet root that is a volume of its own (skein's VM): root's, unreadable
+        // to skein, and never a box. A fleet it lands on has its own (`receive`'s
+        // `FLEET_BEFORE_A_MOVE`).
+        if text == "lost+found" {
+            continue;
+        }
         if text.starts_with('.') {
             if text != ".skein" {
                 left.not_on_allow_list

@@ -574,8 +574,9 @@ fn an_sbx_fleet_moves_onto_its_own_volume_seen_at_the_vms_path_and_keeps_its_log
 /// Fails if the old fleet's copies from before the move stop the work done since from landing
 /// (make `set_aside_before` set nothing aside and the receive refuses a fleet that holds
 /// web-main), or are deleted rather than set aside, if the old fleet takes the volume before
-/// its claim (drop `mark_receiving` and its `fleet-owner check` passes early), or if a file or rule
-/// written on the VM does not come back.
+/// its claim (drop `mark_receiving` and its `fleet-owner check` passes early), if the VM's send
+/// reads its volume's `lost+found` (drop send's skip of it and the send refuses it as unreadable),
+/// or if a file or rule written on the VM does not come back.
 #[test]
 fn a_move_back_brings_the_vms_work_and_sets_the_old_copies_aside() {
     if !usable() {
@@ -609,11 +610,14 @@ fn a_move_back_brings_the_vms_work_and_sets_the_old_copies_aside() {
     );
     let vm_work = print_of(&vm_box);
 
+    // As mkfs leaves it on the VM's skein-boxes volume: root's, and unreadable to skein.
+    let lost = mv.new_fleet.join("lost+found");
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&lost, fs::Permissions::from_mode(0o000)).unwrap();
     let back = mv.base.join("out/back.bundle");
-    Move::must(
-        mv.new_fleet_runs(&["migrate", "send", back.to_str().unwrap(), "--stop"]),
-        "the VM's send --stop",
-    );
+    let sent = mv.new_fleet_runs(&["migrate", "send", back.to_str().unwrap(), "--stop"]);
+    fs::set_permissions(&lost, fs::Permissions::from_mode(0o700)).unwrap();
+    Move::must(sent, "the VM's send --stop");
     fs::rename(&mv.new_home, &mv.old_home).unwrap();
     let received = Move::must(
         mv.old(&["migrate", "receive", back.to_str().unwrap(), "--here"]),
