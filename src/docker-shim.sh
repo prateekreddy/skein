@@ -216,7 +216,7 @@ case "$verb" in
     labelled=''
     if [ "$piped" = 0 ]; then
       # The parent through the environment, not `-v`: awk reads escapes in a `-v` value, and a
-      # rootless box's slice has one (`skein-web\x2dmain.slice`).
+      # rootless box's slice has one (`skein-containers-web\x2dmain.slice`).
       body=$(project --profile '*' config 2>/dev/null </dev/null | parent="$skein_cgroup_parent" awk -v box="$skein_box" '
         /^services:/ { in_services = 1; next }
         /^[^ ]/ { in_services = 0 }

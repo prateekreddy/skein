@@ -16,9 +16,9 @@ name: image
 on:
   push:
     branches: ["**", "!try/**"]
-    paths: ["image/**", ".github/workflows/image.yml", "tests/disk_quota.rs", "src/fleet/quota.rs", "tests/image_docker.rs", "src/docker-shim.sh", "src/fleet/containers.rs", "src/fleet/binds.rs"]
+    paths: ["image/**", ".github/workflows/image.yml", "tests/disk_quota.rs", "src/fleet/quota.rs", "tests/image_docker.rs", "src/docker-shim.sh", "src/fleet/containers.rs", "src/fleet/binds.rs", "tests/fleet_launch/oneceiling.rs", "src/box-session.sh"]
   pull_request:
-    paths: ["image/**", ".github/workflows/image.yml", "tests/disk_quota.rs", "src/fleet/quota.rs", "tests/image_docker.rs", "src/docker-shim.sh", "src/fleet/containers.rs", "src/fleet/binds.rs"]
+    paths: ["image/**", ".github/workflows/image.yml", "tests/disk_quota.rs", "src/fleet/quota.rs", "tests/image_docker.rs", "src/docker-shim.sh", "src/fleet/containers.rs", "src/fleet/binds.rs", "tests/fleet_launch/oneceiling.rs", "src/box-session.sh"]
   workflow_dispatch:
 
 permissions:

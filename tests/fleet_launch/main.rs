@@ -112,6 +112,7 @@ mod ghbroker;
 mod homes;
 mod lifecycle;
 mod onboarding;
+mod oneceiling;
 mod realbox;
 mod repotools;
 mod sessionpath;

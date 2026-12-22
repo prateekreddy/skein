@@ -173,7 +173,11 @@ const BOX_LOAD_INTERVAL_US: f64 = 500_000.0;
 fn box_load_script() -> String {
     BOX_LOAD_SCRIPT.replace(
         "{cgroups}",
-        &crate::util::sh_quote(&format!("{}/skein", crate::util::cgroup_root())),
+        &crate::util::sh_quote(&format!(
+            "{}/{}",
+            crate::util::cgroup_root(),
+            boxes_cgroup_rel()
+        )),
     )
 }
 
@@ -326,9 +330,17 @@ fn resource_script() -> String {
          | awk 'NR==2{{print \"disk_dev\", $1; print \"disk_total\", $2; print \"disk_used\", $3; print \"disk_avail\", $4}}'; \
          {docker} 2>/dev/null \
          | awk 'NR==2{{print \"images_dev\", $1; print \"images_total\", $2; print \"images_used\", $3; print \"images_avail\", $4}}'; \
-         for c in skein skein/containers docker; do \
-         awk -v c=$c '/^anon /{{print c, int($2/1048576)}}' \
-         {cgroups}/$c/memory.stat 2>/dev/null || true; done",
+         for c in skein={fleet} skein/containers={containers} docker=docker; do \
+         awk -v c=${{c%%=*}} '/^anon /{{print c, int($2/1048576)}}' \
+         {cgroups}/${{c#*=}}/memory.stat 2>/dev/null || true; done",
+        // `skein` is the cgroup the fleet's ceiling is on, and `skein/containers` is read as part
+        // of it, so the containers' slice is named only where it is inside that one: with the
+        // boxes under agent's user manager (SKEIN-2020), both are in `skein.slice`.
+        fleet = crate::util::sh_quote(&fleet_cgroup_rel()),
+        containers = crate::util::sh_quote(&match boxes_tree() {
+            BoxesTree::UserManager => containers_cgroup_rel(),
+            _ => "skein/containers".to_string(),
+        }),
         root = crate::util::df_pm(&fleet_root()),
         // The guard's root (SKEIN-1840): a test reads its own scratch tree, not the machine's.
         cgroups = crate::util::sh_quote(&crate::util::cgroup_root()),

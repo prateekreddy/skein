@@ -160,19 +160,37 @@ and `/host/etc` and `/host/etc/shadow` are root's.
   all, so no ceiling and no `cgroup.kill`. On the systemd driver a container is a scope under
   `agent`'s user manager, and `--cgroup-parent` names a slice, not a path.
 
-**What changes in accounting, plainly.** A box's own processes stay where they were, in
-`/sys/fs/cgroup/skein/<box>`. Its containers do not: they are in
-`user.slice/user-1000.slice/user@1000.service/skein.slice/skein-<box>.slice` (the box's name
-escaped as systemd escapes it, so `web-main` is `skein-web\x2dmain.slice` and not a child of
-`web`'s), which the docker shim stamps on every `run`, `create` and compose service
-(`fleet::container_cgroup_parent`). Before, containers were in `/skein/containers`, inside the
-`skein` cgroup, and the fleet's one ceiling covered boxes and containers together. Now
-`skein.slice` is a sibling of `/skein`, not a child, so there are **two ceilings**: the boxes'
-on `/skein`, and the containers' share, the same numbers as before, written on `skein.slice`
-through `agent`'s user manager (`systemctl --user set-property --runtime`, in the launcher's
-`apply_fleet_ceilings`). Together they can use more than the one pool did, by up to the containers'
-share. Making them one pool again means running skein-server and the boxes under `agent`'s user
-manager too, so both sit under one slice (SKEIN-2020).
+**Where a box and its containers are, plainly (SKEIN-2020).** Everything is under
+`agent`'s user manager, in `user.slice/user-1000.slice/user@1000.service/skein.slice`:
+
+- a box's containers in `skein-containers.slice/skein-containers-<box>.slice` (the box's name
+  escaped as systemd escapes it, so `web-main` is `skein-containers-web\x2dmain.slice` and not a
+  child of `web`'s), which the docker shim stamps on every `run`, `create` and compose service
+  (`fleet::container_cgroup_parent`);
+- the box itself in `skein-boxes.service/boxes/<box>`, a delegated user unit whose one process, a
+  `sleep`, is in its `keeper` child (`fleet::BOXES_UNIT`). A unit of its own, so a skein-server
+  restart ends no box.
+
+So the fleet's one ceiling, `skein=` in the plan, is written on `skein.slice` and covers boxes and
+containers together, first come, as `/skein` did when containers were in `/skein/containers`; the
+containers' share is on `skein-containers.slice` inside it. Both go through `agent`'s user
+manager (`systemctl --user set-property --runtime`, the launcher's `apply_fleet_ceilings`).
+
+skein decides this in one place, `fleet::boxes_tree`, and hands the launcher its answer
+(`SKEIN_BOXES_CGROUP`). The boxes go under the user manager only when Docker is rootless,
+`skein-boxes.service`'s cgroup exists, the cgroup2 mount has `nsdelegate`, and skein is itself
+under the user manager (below): there a box's
+cgroup is `agent`'s, the read-only cgroup cover keeps a box from writing it, and `nsdelegate` is what
+keeps a box that mounts a cgroup2 of its own from writing the limits at that mount's root, its
+own cgroup. Without any one of them the boxes stay in root's `/sys/fs/cgroup/skein`, made through
+sudo, with a ceiling of their own beside the containers', and `skein doctor` says why.
+
+The launcher can move a box into `agent`'s cgroups only from a process already under `agent`'s
+user manager, since the kernel asks for write access at the common ancestor, so that is the fourth
+condition: a skein-server started anywhere else keeps its boxes in `/skein`, as before. **The
+image does not start skein-server yet**: bootstrap.sh starts it in a tmux session from wherever it
+is run, and nothing in the image runs bootstrap.sh or start-door.sh at boot. One ceiling needs a
+user unit that does.
 
 What still holds: each box's containers are in one cgroup of their own, which `agent` may write
 without sudo (systemd delegates the user manager's subtree to it), so a box's stop ends them with
@@ -196,6 +214,12 @@ under `systemd-nspawn --boot` and, as `agent`:
 4. runs `tests/image_docker.rs`, which starts containers through the box's own docker shim, by
    `run` and by compose, finds each in the box's slice where `fleet::box_container_cgroup` says
    it is, and ends them with `agent`'s own write to that slice's `cgroup.kill`.
+5. runs `tests/fleet_launch/oneceiling.rs` in the guest, from a unit of `agent`'s user manager as
+   skein-server would be: it finds `fleet::boxes_tree` putting the boxes under the user manager on
+   this mount table, starts a box with the installed launcher and real bwrap, and has the box run
+   `docker run` through its shim, then hold 100 MiB while its container holds another 100 MiB
+   under a 192 MiB ceiling on `skein.slice` with no swap. One of them is killed, and the kill is
+   counted on `skein.slice`.
 
 With the system's dockerd enabled again and `agent` in `docker`, it fails.
 
@@ -203,8 +227,9 @@ With the system's dockerd enabled again and `agent` in `docker`, it fails.
 image/docker-check.sh image/mkosi.output    # needs sudo, systemd-nspawn, zstd, cargo and network
 ```
 
-Not proven: a box started by skein-server inside the VM using it end to end (`krunboot.yml` boots
-the image but starts no box), and the containers' ceiling under real memory pressure.
+Not proven: skein-server itself starting that box. The test starts it through the server's own
+launch (`fleet::session_script` and the installed launcher), because the image has no unit that
+runs the server (above).
 
 ## WebKit
 

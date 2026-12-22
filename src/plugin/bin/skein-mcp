@@ -319,7 +319,9 @@ def own_cgroup():
     own processes are in its leaf `box`, and a granted heavy job's are in `job-<id>` beside it
     (`box-session.sh`, `src/jobs/cgroup.rs`). The box is the one two levels down whichever of those
     this process is in; a box started before the leaf is `0::/skein/<box>` itself. `skein/containers`
-    is Docker's, not a box's.
+    is Docker's, not a box's. Beside a rootless Docker the boxes may instead be under agent's user
+    manager, `0::/user.slice/.../skein.slice/skein-boxes.service/boxes/<box>/box`
+    (`fleet::boxes_cgroup_rel`, SKEIN-2020), and the box is the one under `boxes` there.
     """
     try:
         lines = read_text(real("/proc/self/cgroup")).splitlines()
@@ -333,6 +335,12 @@ def own_cgroup():
         bits = rel.strip("/").split("/")
         if len(bits) >= 2 and bits[0] == "skein" and bits[1] != "containers" and BOX_NAME.match(bits[1]):
             return real("/sys/fs/cgroup/skein/" + bits[1])
+        managed = "/skein.slice/skein-boxes.service/boxes/"
+        if bits[0] == "user.slice" and managed in rel:
+            head, rest = rel.split(managed, 1)
+            name = rest.split("/")[0]
+            if BOX_NAME.match(name):
+                return real("/sys/fs/cgroup" + head + managed + name)
     return None
 
 

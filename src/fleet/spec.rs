@@ -73,6 +73,8 @@ pub struct BoxSpec {
     pub guarantees: String,
     /// The cgroup tree every write the launcher makes is under (SKEIN-1842).
     pub cgroup_root: String,
+    /// The boxes' cgroup below it (`fleet::boxes_cgroup_rel`, SKEIN-2020).
+    pub boxes_cgroup: String,
     /// Where this box's agent keeps its model scratch: the sandbox user's `HOME` joined to
     /// [`MODEL_SCRATCH`], or empty when there is no `HOME` to join it to. See
     /// [`BoxSpec::identity_env`].
@@ -200,6 +202,7 @@ impl BoxSpec {
             fleet_limits: fleet_limits(),
             guarantees: fleet_guarantees(),
             cgroup_root: crate::util::cgroup_root(),
+            boxes_cgroup: super::boxes_cgroup_rel(),
             model_scratch: scratch_under(std::env::var("HOME").ok().as_deref()),
             inherits,
             gh_broker,
@@ -358,7 +361,7 @@ impl BoxSpec {
         format!(
             "[ -f {start_q} ] && [ -x {start_q} ] || {{ echo {missing_q} >&2; exit 1; }}\n\
              {filter}SKEIN_FLEET_LIMITS={fleet_q} SKEIN_FLEET_GUARANTEES={guard_q} \
-             SKEIN_CGROUP_ROOT={cgroup_q} SKEIN_BOX_REPO={repo_q} \
+             SKEIN_CGROUP_ROOT={cgroup_q} SKEIN_BOXES_CGROUP={boxes_q} SKEIN_BOX_REPO={repo_q} \
              SKEIN_BOX_PRIVILEGED={priv_q} \
              SKEIN_BOX_WALLS={walls_q} SKEIN_BOX_STORE={store_q} SKEIN_BOX_MASTER={master_q} \
              SKEIN_BOX_TELEMETRY={telemetry_q} SKEIN_BOX_NOTICE={notice_q} \
@@ -367,6 +370,7 @@ impl BoxSpec {
              env \"${{skein_odd[@]}}\" {start_q} {verb} --launch {launcher} {name_q} {root_q} {pid_q} {session_q} {state_q} {limits_q} bash -lc {cmd_q}",
             launcher = sh_quote(&box_session_path()),
             cgroup_q = sh_quote(&self.cgroup_root),
+            boxes_q = sh_quote(&self.boxes_cgroup),
             filter = crate::place::keep_only(&self.inherits),
             identity = self
                 .identity_env(name)
