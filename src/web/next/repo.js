@@ -189,7 +189,7 @@ function renderRepo() {
     const l = repoBoxLoss(RP.losses[r.name]);
     return `<div class="rprow" data-row="${esc(r.name)}"><button type="button" class="rpbn" data-box="${esc(r.name)}"><span class="dot ${r.dot}"></span>${esc(r.name)}</button>`
       + `<span class="rpst">${esc(r.label)}</span>`
-      + `<span class="rpbr"><span class="mono">${esc(r.branch || "—")}</span><span class="rploss ${l.tone}">${esc(l.says)}</span></span>`
+      + `<span class="rpbr"><span class="mono">${esc(r.branch || "—")}</span><span class="rploss ${l.tone}" title="${esc(l.says)}">${esc(l.says)}</span></span>`
       + `<span class="rpdisk mono">${esc(r.disk)}</span></div>`;
   }).join("") : `<div class="note">${NX.boxesAt ? "No boxes yet. New box makes one." : "Reading the fleet…"}</div>`;
   html += `</div><aside class="rpside" aria-label="Settings for this repo"><div class="rpshead">Settings for this repo</div>`;

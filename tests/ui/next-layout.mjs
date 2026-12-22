@@ -56,6 +56,10 @@
 //   switch and Move are on screen" at 390 and 1280. This one passed until `reachAll` refused a
 //   sideways scroll: `scrollIntoView` had scrolled the clipped row to show them.
 //
+// - `.rploss`'s fixed two-line height taken out, as it was: "Move stays where it was first drawn
+//   while the repo page's late answers arrive" at 390 (what each box has not pushed moved it from
+//   201,1030 to 201,1284), the box rows growing as each answer landed under a press on Move.
+//
 // - `#rail`'s `min-width:0` taken out (SKEIN-2010): "the rail keeps its 236px, …" at 1280 and 1600
 //   (340px), and "the rail is beside the work area, and the tab strip is one row …" at 1280 (52px).
 //
@@ -250,7 +254,50 @@ async function closeSettings(page) {
 
 /** The repo page, its move dialog, Fleet and Settings at `w` (SKEIN-1828): at each, no sideways
  *  scroll on the page or on the place's own scroller, and its primary controls reachable. */
+/** Where `sel` sits in the repo page's own scroller, so a scroll of it is not a move. */
+const placeOnPage = (page, sel) => page.evaluate(q => {
+  const e = document.querySelector(q), sc = document.querySelector(".rppage");
+  if (!e || !sc) return null;
+  const r = e.getBoundingClientRect(), b = sc.getBoundingClientRect();
+  return { x: Math.round(r.left - b.left + sc.scrollLeft), y: Math.round(r.top - b.top + sc.scrollTop) };
+}, sel);
+/** The repo page opened afresh with each answer it reads after its first full draw held back, then
+ *  let through one at a time: Move must stay where it was first drawn, since a person may be pressing
+ *  it as an answer lands. Each answer is waited for by what the page draws from it. */
+async function lateAnswersAt(page, w) {
+  const late = [
+    ["the identities", "**/api/fleet/git-grants", () => !!document.getElementById("rpgid") || !document.getElementById("rpgidreading")],
+    ["what each box has not pushed", "**/api/boxes/*/unpushed", () => !document.querySelector("#repopage .rploss.asking, #repopage [data-loss=\"asking\"]")],
+  ];
+  const gates = [];
+  for (const [, pat] of late) {
+    let open;
+    const held = new Promise(r => { open = r; });
+    gates.push(open);
+    await page.route(pat, async route => { await held; await route.continue().catch(() => {}); });
+  }
+  try {
+    await check(`Move stays where it was first drawn while the repo page's late answers arrive (${w})`, async () => {
+      await page.evaluate(() => { RP.id = ""; openRepo("alpha"); });
+      await page.locator("#rpmove").waitFor();
+      const first = await placeOnPage(page, "#rpmove");
+      const moved = [];
+      for (const [i, [what, , done]] of late.entries()) {
+        gates[i]();
+        await page.waitForFunction(done, null, { timeout: 8000 }).catch(() => {});
+        await page.waitForTimeout(300);
+        const now = await placeOnPage(page, "#rpmove");
+        if (!now || now.x !== first.x || now.y !== first.y) moved.push(`${what} moved it from ${first.x},${first.y} to ${now ? `${now.x},${now.y}` : "nowhere"}`);
+      }
+      if (moved.length) throw new Error(moved.join("; "));
+    });
+  } finally {
+    for (const g of gates) g();
+    for (const [, pat] of late) await page.unroute(pat);
+  }
+}
 async function placesAt(page, w) {
+  await lateAnswersAt(page, w);
   await page.evaluate(() => openRepo("alpha"));
   await page.locator("#rpleave").waitFor();
   await check(`the repo page does not scroll sideways, and New box, the jobs switch and Move are on screen (${w})`, async () => {
