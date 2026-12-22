@@ -87,17 +87,17 @@ impl Reconciler for Pairs {
         "pairs"
     }
     fn keeps(&self) -> &'static str {
-        "each write request a standing pair grant covers, granted"
+        "each write request a standing pair grant covers, granted, and each that can only be denied, closed"
     }
     fn every(&self) -> Duration {
         Duration::from_secs(30)
     }
     fn pass(&self) -> Result<Vec<String>, String> {
+        let mut said = skein::gitgate::close_unanswerable();
         let granted = skein::gitgate::answer_by_pairs();
-        if !granted.is_empty() {
+        if !granted.is_empty() || !said.is_empty() {
             skein::queue::forget_decisions();
         }
-        let mut said = Vec::new();
         for (box_name, what) in granted {
             said.push(what);
             let problems = skein::gitgate::refresh_tokens(&box_name);

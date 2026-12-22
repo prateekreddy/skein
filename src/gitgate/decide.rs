@@ -296,12 +296,12 @@ pub fn judge(
 }
 
 /// When a write envelope's request has its final answer: when the owner denied it, when its grant
-/// was taken back, or when the box withdrew or replaced it. `None` while it waits, and while its
+/// was taken back, when skein closed it ([`close_unanswerable`]), or when the box withdrew or replaced it. `None` while it waits, and while its
 /// grant stands.
 pub fn settled(box_name: &str, env: &crate::outbox::Envelope) -> Option<String> {
     (env.kind == KIND).then_some(())?;
     match decision(box_name, &env.id) {
-        Some(d) if d.state == "denied" => Some(d.decided),
+        Some(d) if matches!(d.state.as_str(), "denied" | "refused") => Some(d.decided),
         Some(d) if !d.revoked.is_empty() => Some(d.revoked),
         Some(_) => None,
         None => crate::outbox::ended(box_name, &env.id).map(|e| e.at),
@@ -487,6 +487,7 @@ pub fn recorded_answers(box_name: &crate::util::Name) -> Vec<(crate::mailbox::An
                     "granted" if !r.revoked.is_empty() => ("revoked", &r.revoked),
                     "granted" => ("granted", &r.decided),
                     "denied" => ("denied", &r.decided),
+                    "refused" => ("refused", &r.decided),
                     _ => return None,
                 };
                 // A grant the box gave back names its withdrawal, as `revoke_as` first wrote it.
@@ -534,6 +535,7 @@ pub fn told(r: &Request, state: &str, by: Option<String>) -> crate::mailbox::Ans
         by,
         question: Some(asked_for(r)),
         late: r.late && state != "revoked",
+        why: (state == "refused").then(|| r.why.clone()),
         ..crate::mailbox::answers_to(KIND, &r.id, state)
     }
 }
@@ -775,6 +777,73 @@ pub fn answer_by_pairs() -> Vec<(String, String)> {
             ))
         })
         .collect()
+}
+
+/// **Close every waiting request only the owner's Deny could end**: one from a box whose repository
+/// lives only on this machine and has no identity, a visiting box's included. [`judge`] refuses
+/// such a request as it is filed; this ends one that was waiting already. Each is recorded
+/// `refused`, once, under the lock and the exclusive create the owner's press takes, and its box
+/// told why in the words a new one is refused with. One line for each closed, for the log.
+///
+/// Not one from a box whose repository the owner set to no identity while it waited: its card
+/// offers choosing one, which lets it be granted.
+pub fn close_unanswerable() -> Vec<String> {
+    copy_every_box();
+    let mut said = Vec::new();
+    for r in decided_over(queued()) {
+        if !r.is_pending() || local_refusal(&r.box_name).is_none() {
+            continue;
+        }
+        let Ok(name) = crate::util::Name::checked(&r.box_name) else {
+            continue;
+        };
+        match crate::outbox::with_requests_lock(&name, || close_locked(&name, &r.id)) {
+            Ok(Some(line)) => said.push(line),
+            Ok(None) => {}
+            Err(e) => said.push(format!(
+                "{name}'s write request {} was not closed: {e}",
+                r.id
+            )),
+        }
+    }
+    said
+}
+
+/// [`close_unanswerable`] for one request, under the box's copy lock: read again, and closed only if
+/// it still waits and still cannot be granted.
+fn close_locked(name: &crate::util::Name, id: &str) -> Result<Option<String>, String> {
+    let Some(mut done) = copied_requests(name.as_str())
+        .into_iter()
+        .find(|r| r.id == id)
+    else {
+        return Ok(None);
+    };
+    if crate::outbox::ended(name.as_str(), id).is_some() || decision_or_why(name, id)?.is_some() {
+        return Ok(None);
+    }
+    let Some(why) = local_refusal(name) else {
+        return Ok(None);
+    };
+    let path = decision_path(name, id).ok_or("unusable request id")?;
+    done.state = "refused".into();
+    done.why = why;
+    done.decided = chrono::Utc::now().to_rfc3339();
+    done.late = crate::transcript::answered_late(name, &done.asked, &done.session);
+    crate::mailbox::with_inbox_lock(name, || {
+        if !commit_decision(&path, &done)? {
+            return Ok(None);
+        }
+        // Best effort, as in [`decide`]: `crate::inbox` puts a lost one back from the record.
+        if let Err(e) =
+            crate::mailbox::send_fields(name, &told(&done, "refused", None), &done.decided)
+        {
+            eprintln!("skein: the answer to write request {id} did not reach {name}'s inbox: {e}");
+        }
+        Ok(Some(format!(
+            "{name}'s write request {id} for {} is closed: {}",
+            done.repo, done.why
+        )))
+    })
 }
 
 /// Every write request the fleet has been asked for, for the cockpit.
@@ -1962,5 +2031,95 @@ mod tests {
         // Fails if a grants file skein cannot read is read as "withdrawn".
         std::fs::write(grants_path(), "not json").unwrap();
         assert_eq!(status(grants_on_record().as_deref()), "unknown");
+    }
+
+    /// **A request only a Deny could end is closed by itself, and its box told why**: one taken
+    /// before its machine-only repo lost its identity stops waiting, once, and one a GitHub repo's
+    /// box filed goes on waiting for the owner.
+    ///
+    /// What fails it: `close_unanswerable` closing nothing, or closing `web-main`'s; `told` leaving
+    /// the reason out; `recorded_answers` not reading `refused` (the inbox would go back to
+    /// `received`); or `settled` not (the box's file would stay for ever).
+    #[test]
+    fn a_waiting_request_from_a_machine_only_repo_is_closed_with_the_reason() {
+        let (_lock, _home, _env) = fresh_home();
+        web_main_has_an_identity();
+        tokens_for(&["acme/thing"]);
+        let mut repos = crate::repos::load_repos();
+        repos.push(crate::repos::Repo {
+            id: "notes".into(),
+            machine_only: true,
+            identity: repos[0].identity.clone(),
+            ..Default::default()
+        });
+        crate::repos::save_repos(&repos).unwrap();
+        for (id, b) in [("w-0000aaa1", "notes-main"), ("w-0000aaa2", "web-main")] {
+            filed(&Request {
+                id: id.into(),
+                box_name: b.into(),
+                repo: "acme/thing".into(),
+                reason: "a fix".into(),
+                asked: "2026-12-22T06:00:00Z".into(),
+                ..Default::default()
+            });
+        }
+        assert_eq!(close_unanswerable(), Vec::<String>::new());
+        let waiting = || {
+            decided_over(queued())
+                .into_iter()
+                .filter(|r| r.is_pending())
+                .map(|r| r.box_name)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(waiting().len(), 2);
+
+        set_local_identity("notes", Some(""), None).unwrap();
+        let said = close_unanswerable();
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert_eq!(waiting(), ["web-main"]);
+        assert_eq!(close_unanswerable(), Vec::<String>::new(), "closed twice");
+
+        let why = "notes-main cannot have it: its repo notes lives only on this machine and has \
+                   no GitHub identity, so its boxes get no GitHub access. Only the owner can \
+                   change that, by giving it one in the GitHub identity row on its page";
+        let name = crate::util::Name::new("notes-main").unwrap();
+        let (told, _) = recorded_answers(&name).pop().expect("the box is told");
+        assert_eq!(
+            (told.state.as_str(), told.why.as_deref()),
+            ("refused", Some(why))
+        );
+        assert_eq!(
+            crate::mailbox::answer_body(&told),
+            format!("write request w-0000aaa1, refused: {why}")
+        );
+        let copy = crate::outbox::copied("notes-main").pop().unwrap();
+        assert!(settled("notes-main", &copy.envelope).is_some());
+    }
+
+    /// **A visiting box is refused write access in words of its own**, with no page to look for:
+    /// its repository has none here.
+    ///
+    /// What fails it: `judge` taking the ask, or `local_without_identity` without its visiting arm
+    /// (the box would be sent to a page that does not exist).
+    #[test]
+    fn a_visiting_box_that_asks_for_write_access_is_told_it_is_visiting() {
+        let (_lock, home, _env) = fresh_home();
+        let v = crate::repos::visiting::ensure(&home, "F1EE7-abcdef", "m3-max", "web", "web-main")
+            .unwrap();
+        let text = serde_json::json!({
+            "schema": 1, "id": "w-0000bbb1", "kind": "write", "at": "2026-12-22T06:00:00Z",
+            "body": { "repo": "acme/web", "reason": "a fix" },
+        });
+        let ask = crate::outbox::read_envelope("w-0000bbb1", &text.to_string()).unwrap();
+        let refused = judge(&v.box_name, &ask).expect_err("a visiting box's ask was taken");
+        assert_eq!(refused.queue, KIND);
+        assert_eq!(
+            refused.why,
+            format!(
+                "{} cannot have it: it is visiting from another machine, and a visiting box gets \
+                 no GitHub access here",
+                v.box_name
+            )
+        );
     }
 }

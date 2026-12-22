@@ -76,13 +76,43 @@ fn settle(c: &mut WriteCredential) {
 /// Every identity, read fresh.
 ///
 /// `identities.json` once it exists. Before it does, the read token and the App in one identity,
-/// in memory only ([`first_identities`]). An unreadable file is an error, never "no identities": the
-/// callers that list credentials say so once and hand out nothing, and the writers refuse.
+/// in memory only ([`first_identities`]). An unreadable file is an error, a sentence naming the file,
+/// never "no identities": the pages, health and doctor say it ([`identities_unread`]), what boxes
+/// hold and what repositories record is left as it is ([`RepoIdentity::Unread`]), and the writers
+/// refuse.
 pub fn load_identities() -> Result<Identities, String> {
-    match crate::state::identities::read(&crate::config::skein_home())? {
-        Some(found) => Ok(found),
-        None => Ok(first_identities()),
+    match crate::state::identities::read(&crate::config::skein_home()) {
+        Ok(Some(found)) => Ok(found),
+        Ok(None) => first_identities(),
+        Err(why) => Err(why),
     }
+    .map_err(|why| format!("skein cannot read your GitHub identities ({why})"))
+}
+
+/// That skein cannot read its GitHub identities, for whoever has to mend it: what is wrong, naming
+/// the file, and what to do about it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct IdentitiesUnread {
+    pub says: String,
+    pub fix: String,
+}
+
+/// [`IdentitiesUnread`] while [`load_identities`] fails, and `None` when it reads, an empty list
+/// included. The one place the pages, health and doctor say it from.
+pub fn identities_unread() -> Option<IdentitiesUnread> {
+    let why = load_identities().err()?;
+    Some(IdentitiesUnread {
+        says: format!(
+            "{why}. Nothing about them has changed: skein leaves the file, and each repo's \
+             identity, as they are"
+        ),
+        fix:
+            "make that file readable by the user skein runs as (owned by it, mode 600), or if its \
+              contents are damaged, repair them or put back a copy. skein reads it again by \
+              itself, with no restart. Do not delete it: every repo would then need its identity \
+              chosen again"
+                .into(),
+    })
 }
 
 /// Read-modify-write `identities.json` under its lock, making it first (offline) if it does not
@@ -235,10 +265,11 @@ fn new_identity(taken: &[Identity], login: Option<&str>) -> Identity {
 
 /// Identities made from what skein keeps before they exist: `github-read-token` and the App in
 /// `config.json`, together in one identity named "GitHub". Reads the token only to tell its kind;
-/// writes nothing.
-fn first_identities() -> Identities {
+/// writes nothing. An error when either is there and cannot be read: what [`update_identities`]
+/// writes from this is the whole list, so one missing from it would be lost.
+fn first_identities() -> Result<Identities, String> {
     let mut credentials = Vec::new();
-    if let Some(token) = read_pat() {
+    if let Some(token) = crate::secret::read(&read_pat_path())? {
         credentials.push(WriteCredential {
             id: READ_CREDENTIAL_ID.into(),
             label: "read-only token".into(),
@@ -247,7 +278,8 @@ fn first_identities() -> Identities {
             ..Default::default()
         });
     }
-    let app_id = crate::config::load_config()
+    let app_id = crate::state::settings::read(&crate::config::skein_home())?
+        .unwrap_or_default()
         .github_app_id
         .trim()
         .to_string();
@@ -265,7 +297,7 @@ fn first_identities() -> Identities {
         one.credentials = credentials;
         ids.identities.push(one);
     }
-    ids
+    Ok(ids)
 }
 
 /// Whose repository `slug` is, as its registry entry says (`Repo::identity`).
@@ -284,6 +316,10 @@ pub enum RepoIdentity {
     /// hand-edited). Nothing is a candidate: acting with another identity's credential is exactly
     /// what the assignment rules out.
     Unknown(String),
+    /// An identity is recorded, and `identities.json` cannot be read, so whether skein still has it
+    /// is not known: why, as a sentence. Nothing new is given out, and nothing a box holds is
+    /// taken for it ([`refresh_tokens`]).
+    Unread(String),
 }
 
 impl RepoIdentity {
@@ -299,7 +335,9 @@ impl RepoIdentity {
     /// How a sentence names it: the owner's name for it, else its id.
     pub fn named(&self) -> String {
         match self {
-            RepoIdentity::Unassigned | RepoIdentity::Declined => String::new(),
+            RepoIdentity::Unassigned | RepoIdentity::Declined | RepoIdentity::Unread(_) => {
+                String::new()
+            }
             RepoIdentity::Assigned(i) if !i.name.trim().is_empty() => i.name.trim().to_string(),
             RepoIdentity::Assigned(i) => i.id.clone(),
             RepoIdentity::Unknown(id) => id.clone(),
@@ -309,9 +347,8 @@ impl RepoIdentity {
 
 /// The identity repository `slug` belongs to, read fresh: the first registered repository with
 /// this slug that has one, else [`RepoIdentity::Declined`] when the owner said none acts for one of
-/// them. An unreadable `identities.json` answers [`RepoIdentity::Unassigned`],
-/// because every caller then reads the credentials too, and [`write_credentials`] already says
-/// once that the file is unreadable and hands out nothing.
+/// them. An unreadable `identities.json` answers [`RepoIdentity::Unread`] for one that has an
+/// identity recorded.
 pub fn repo_identity(slug: &str) -> RepoIdentity {
     let mut declined = false;
     let mut recorded = None;
@@ -367,7 +404,7 @@ fn recorded_identity(recorded: Option<String>) -> RepoIdentity {
             Some(found) => RepoIdentity::Assigned(found),
             None => RepoIdentity::Unknown(id),
         },
-        Err(_) => RepoIdentity::Unassigned,
+        Err(why) => RepoIdentity::Unread(why),
     }
 }
 
@@ -391,14 +428,18 @@ pub struct BoxReads {
 /// [`BoxReads`] for `box_name`, read fresh. A box whose repository is in no identity, or in one
 /// skein no longer has, gets neither (the owner's decision of 2026-12-10, SKEIN-1643): no read is
 /// fleet-wide, and the Inbox asks which identity it belongs to
-/// ([`identity_questions`]).
+/// ([`identity_questions`]). Nor does one whose identity cannot be read, which keeps the read tokens
+/// it was given ([`refresh_tokens`]).
 pub fn box_reads(box_name: &str) -> BoxReads {
     match box_own_identity(box_name) {
         RepoIdentity::Assigned(i) => BoxReads {
             app: i.credentials.iter().any(|c| c.id == APP_CREDENTIAL_ID),
             read_token: i.credentials.iter().any(|c| c.id == READ_CREDENTIAL_ID),
         },
-        RepoIdentity::Unassigned | RepoIdentity::Declined | RepoIdentity::Unknown(_) => BoxReads {
+        RepoIdentity::Unassigned
+        | RepoIdentity::Declined
+        | RepoIdentity::Unknown(_)
+        | RepoIdentity::Unread(_) => BoxReads {
             app: false,
             read_token: false,
         },
@@ -428,7 +469,7 @@ pub(super) fn tokens_ticked_for(slug: &str, whose: &RepoIdentity) -> Vec<WriteCr
         RepoIdentity::Assigned(i) => flat_write_tokens(&Identities {
             identities: vec![i.clone()],
         }),
-        RepoIdentity::Declined | RepoIdentity::Unknown(_) => Vec::new(),
+        RepoIdentity::Declined | RepoIdentity::Unknown(_) | RepoIdentity::Unread(_) => Vec::new(),
     };
     let mut ticked: Vec<WriteCredential> = pool.into_iter().filter(|c| c.covers(slug)).collect();
     // The token the owner chose for the repo goes first (`Repo::token`); the rest keep their order.
@@ -462,6 +503,7 @@ pub fn set_repo_token(repo_id: &str, token: &str) -> Result<crate::repos::Repo, 
         .find(|r| r.id == repo_id)
         .ok_or_else(|| crate::repos::no_such_repo(repo_id))?;
     if !token.is_empty() {
+        load_identities()?;
         let slug = repo_slug(&repo).unwrap_or_default();
         let whose = recorded_identity(repo.identity.clone());
         let allowed = match &whose {
@@ -586,8 +628,8 @@ pub fn choose_identity(slug: &str) -> IdentityChoice {
         Ok(ids) => ids,
         Err(why) => {
             return IdentityChoice::Undecided(format!(
-                "skein cannot read your GitHub identities ({why}), so {slug} was added with no \
-                 identity"
+                "when {slug} was added, {why}, so it was added with no identity. Choose one \
+                 {CHOOSE_STEP}"
             ))
         }
     };
@@ -674,11 +716,8 @@ pub fn identity_on_arrival(repo: &mut crate::repos::Repo) {
     match load_identities() {
         Ok(ids) => arrive_with(repo, &slug, &ids, &mut identity_reaches),
         Err(why) => {
-            repo.identity_note = format!(
-                "skein cannot read your GitHub identities here ({why}), so none acts for \
-                 {}.",
-                repo.id
-            )
+            repo.identity_note =
+                format!("when it arrived here, {why}, so none acts for {}.", repo.id)
         }
     }
 }
@@ -781,7 +820,7 @@ pub struct IdentityQuestion {
 
 /// Every repository recorded under an identity skein no longer has, as `(repo, identity)`: its
 /// boxes are given nothing ([`RepoIdentity::Unknown`]) until another is chosen. Empty when the
-/// identities cannot be read, which is said where they are read.
+/// identities cannot be read: then nobody knows, and [`identities_unread`] is what is said.
 pub fn identities_gone() -> Vec<(String, String)> {
     let recorded: Vec<(String, String)> = crate::repos::load_repos()
         .into_iter()
@@ -1716,5 +1755,169 @@ mod tests {
         };
         identity_on_arrival(&mut local);
         assert_eq!((local.identity, local.identity_note), (None, String::new()));
+    }
+
+    /// **Identities skein cannot read are not "none"**: whatever is wrong with the file, no identity
+    /// is called gone, no repository's record moves, each box keeps the tokens it was given, every
+    /// writer refuses, and the bytes are left alone. Once the file reads again all is as it was,
+    /// and a token the owner forgets meanwhile still leaves the box.
+    ///
+    /// What fails it: `load_identities` or `Identities` reading any of these as an empty list,
+    /// `recorded_identity` answering `Unassigned` for a failed read (the tokens go, and the
+    /// machine-only repo's box is emptied), `box_reads` pruned without `still_given` (the read token
+    /// goes), `still_given` keeping a stored token whose own file is gone, or a writer that takes a
+    /// default.
+    #[test]
+    fn identities_that_cannot_be_read_are_not_none_and_nothing_is_lost_or_written() {
+        let (_lock, home, mut env) = fresh_home();
+        env.set("SKEIN_GITHUB_API", "http://127.0.0.1:1");
+        let _warden = crate::testutil::no_warden();
+        let ids = serde_json::json!({ "identities": [
+            { "id": "work", "name": "Work", "commit_name": "w", "commit_email": "w@example.org",
+              "credentials": [
+                { "id": "work-pat", "repos": ["acme/web", "acme/docs"] },
+                { "id": "read", "reads_only": true } ] },
+        ]});
+        let file = crate::state::home::identities(&home);
+        std::fs::write(&file, ids.to_string()).unwrap();
+        set_credential_token("work-pat", "skein-test-pat").unwrap();
+        set_read_pat("skein-test-read").unwrap();
+        let whole = std::fs::read(&file).unwrap();
+        crate::repos::save_repos(&[
+            crate::repos::Repo {
+                id: "web".into(),
+                source: "https://github.com/acme/web.git".into(),
+                identity: Some("work".into()),
+                ..Default::default()
+            },
+            crate::repos::Repo {
+                id: "notes".into(),
+                machine_only: true,
+                identity: Some("work".into()),
+                ..Default::default()
+            },
+        ])
+        .unwrap();
+        crate::state::access::update_grants(&grants_path(), |all| {
+            all.push(Grant {
+                box_name: "notes-main".into(),
+                repo: "acme/docs".into(),
+                ..Default::default()
+            });
+            Ok(())
+        })
+        .unwrap();
+        let held = |b: &str, slug: &str| {
+            let name = crate::util::Name::new(b).unwrap();
+            let token = std::path::PathBuf::from(token_file(&name, slug));
+            let read = token.parent().unwrap().join("read/_any");
+            (token.exists(), read.exists())
+        };
+        let boxes = [("web-main", "acme/web"), ("notes-main", "acme/docs")];
+        for (b, slug) in boxes {
+            assert_eq!(refresh_tokens(b), Vec::<String>::new());
+            assert_eq!(held(b, slug), (true, true), "{b} was not given its tokens");
+        }
+        let repos = std::fs::read(crate::state::home::repos(&home)).unwrap();
+        assert_eq!(identities_unread(), None);
+
+        let half = &whole[..whole.len() / 2];
+        for damaged in [&b""[..], half, b"not json", b"{}", b"[]", b"null"] {
+            std::fs::write(&file, damaged).unwrap();
+            let what = String::from_utf8_lossy(damaged).into_owned();
+            let unread = identities_unread().unwrap_or_else(|| panic!("{what:?} read as a list"));
+            assert!(
+                unread.says.contains(&file.display().to_string()),
+                "{unread:?}"
+            );
+            assert_eq!(identities_gone(), Vec::new(), "{what:?}: called gone");
+            for (b, slug) in boxes {
+                refresh_tokens(b);
+                assert_eq!(held(b, slug), (true, true), "{what:?}: {b} lost a token");
+                assert_eq!(identity_committer(b), Default::default());
+                assert!(grant_refusal_parts(b, slug).is_some_and(|r| r.by == "unread"));
+                assert_eq!(
+                    no_identity_refusal(b),
+                    None,
+                    "{what:?}: {b}'s ask is refused"
+                );
+            }
+            for wrote in [
+                create_identity(&IdentityEdit {
+                    name: Some("New".into()),
+                    ..Default::default()
+                })
+                .map(|_| ()),
+                set_write_credential("other", "", &["acme/web".into()]),
+                store_repo_token("acme/web", "skein-test-new").map(|_| ()),
+                set_read_pat("skein-test-new"),
+                set_repo_identity("web", "work").map(|_| ()),
+                set_local_identity("notes", Some("work"), None).map(|_| ()),
+                credential_removal_refused("work-pat", Some("work-pat")),
+            ] {
+                let why = wrote.expect_err("a change was taken while the identities were unread");
+                assert!(why.contains("identities.json"), "{why}");
+            }
+            assert_eq!(
+                std::fs::read(&file).unwrap(),
+                damaged,
+                "it was written over"
+            );
+            assert_eq!(
+                std::fs::read(crate::state::home::repos(&home)).unwrap(),
+                repos,
+                "{what:?}: a repository's record moved"
+            );
+        }
+
+        // Not a file skein can open, by the wrong kind or the wrong mode (which root ignores).
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert!(identities_unread().is_some());
+        std::fs::remove_dir(&file).unwrap();
+        std::fs::write(&file, &whole).unwrap();
+        // SAFETY: `geteuid` takes nothing, touches no memory and cannot fail.
+        if unsafe { libc::geteuid() } != 0 {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |m| std::fs::set_permissions(&file, std::fs::Permissions::from_mode(m));
+            mode(0o000).unwrap();
+            let unread = identities_unread();
+            mode(0o600).unwrap();
+            assert!(unread.is_some(), "a file it may not open read as a list");
+        }
+
+        // Read again, every box is as it was.
+        assert_eq!(identities_unread(), None);
+        for (b, slug) in boxes {
+            assert_eq!(refresh_tokens(b), Vec::<String>::new());
+            assert_eq!(held(b, slug), (true, true));
+        }
+
+        // Forgotten while they cannot be read: taken from the box all the same.
+        std::fs::write(&file, b"").unwrap();
+        set_credential_token("work-pat", "").unwrap();
+        refresh_tokens("web-main");
+        assert_eq!(held("web-main", "acme/web"), (false, true));
+    }
+
+    /// Before `identities.json` exists its first write takes in the App from `config.json`, so
+    /// settings that cannot be read stop that write rather than leaving the App out of it.
+    ///
+    /// What fails it: `first_identities` reading the settings through `load_config`.
+    #[test]
+    fn the_first_write_waits_for_the_settings_it_takes_the_app_from() {
+        let (_lock, home, _env) = fresh_home();
+        let settings = crate::state::home::config(&home);
+        std::fs::write(&settings, b"{\"github_app_id\": \"12").unwrap();
+        let new = IdentityEdit {
+            name: Some("New".into()),
+            ..Default::default()
+        };
+        let why = create_identity(&new).expect_err("identities were written without the App");
+        assert!(why.contains("config.json"), "{why}");
+        assert!(!crate::state::home::identities(&home).exists());
+        std::fs::write(&settings, b"{\"github_app_id\": \"123\"}").unwrap();
+        create_identity(&new).unwrap();
+        assert!(load_identities().unwrap().holding("app").is_some());
     }
 }

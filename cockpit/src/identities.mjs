@@ -593,6 +593,15 @@ export function idnHere(text) {
 // `none` is a repo the owner set to no identity (`Repo::no_identity`, SKEIN-2031), which is nothing
 // to fix: its Status is quiet, and Needs attention leaves it out.
 export const IDN_NONE = "__none";
+// What a page says while skein cannot read its identities (`git-grants`'s `identities_unread`, and
+// `identities` null beside it): the server's words, naming the file and what to do. "" while it can.
+// It is not the same as having none, so nothing drawn from the list may be said meanwhile.
+export function idnUnread(grants) {
+  const u = grants && grants.identities_unread;
+  if (!u || !u.says) return "";
+  const fix = String(u.fix || "").trim();
+  return `${idnCap(u.says)}.${fix ? ` To mend it, ${fix}.` : ""}`;
+}
 // A repo recorded under an identity that is not among `ids` any more: what its Status and its own
 // page both say. `null` for one whose identity is there, or that has none.
 export function idnRepoGone(rec, ids) {
@@ -602,6 +611,7 @@ export function idnRepoGone(rec, ids) {
 export function idnTable(grants, repos, boxes, now, probe) {
   const ids = (grants && grants.identities) || [];
   const details = new Map(((grants && grants.credentials) || []).map(c => [c.id, c]));
+  const unread = !!idnUnread(grants);
   const failed = new Map((Array.isArray(probe) ? probe : []).filter(p => !p.ok).map(p => [p.repo, p.detail]));
   const writes = i => (i.credentials || []).filter(c => c.kind !== "app" && !c.reads_only);
   const ticked = (i, slug) => writes(i).filter(c => (c.repos || []).some(s => idnSame(s, slug)));
@@ -618,6 +628,14 @@ export function idnTable(grants, repos, boxes, now, probe) {
     });
     const ok = { tone: "ok", short: "", says: "", fix: null };
     if (!slug) { row.status = { tone: "dim", short: "Not on GitHub", says: "", fix: null }; return row; }
+    // The identities cannot be read: the one recorded is named by its id, and whether it is there or
+    // works is not known. The page says why, once.
+    if (unread && r.identity) {
+      row.unread = true;
+      row.options = [{ id: r.identity, name: r.identity, allowed: true, label: r.identity }];
+      row.status = { tone: "dim", short: "Not known", says: "skein cannot read your GitHub identities, so it cannot say whether this works. The repo keeps its identity.", fix: null };
+      return row;
+    }
     const i = ids.find(x => x.id === r.identity);
     const pick = { kind: "pick", label: "Pick identity", repo: r.id };
     if (!i) {

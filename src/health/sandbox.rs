@@ -506,6 +506,13 @@ fn scope_line() -> HealthCheck {
             "not set up — {unserved}. Add a GitHub App, or a write token ticked for each repo, \
              to an identity under Settings → GitHub identities, to scope them"
         )),
+        Unread(unread) => HealthCheck::unsatisfied(
+            unread.says,
+            unread.fix,
+            "each box keeps the GitHub tokens it holds and none is renewed, so one from the GitHub \
+             App stops working within the hour, and no identity, token or repo's identity can be \
+             changed, until skein can read it",
+        ),
         Unusable { why, refused } => nothing_can_issue(&why, &refused),
         Active { app, tokens } => HealthCheck::satisfied(format!(
             "scoped — a box's own token writes only its own repo{}.{}{}{}",
@@ -1215,5 +1222,34 @@ mod tests {
             );
             assert!(said.contains("dedicated VM or machine"), "{said}");
         }
+    }
+
+    /// **Identities skein cannot read are a fault naming the file and what to do**, in the line the
+    /// health report and `skein doctor` both print: not "not set up", and no repo's identity gone.
+    ///
+    /// What fails it: `scope_status` without its `Unread` answer.
+    #[test]
+    fn identities_that_cannot_be_read_are_a_fault_naming_the_file() {
+        let _lock = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", home.as_ref() as &std::path::Path);
+        crate::repos::save_repos(&[crate::repos::Repo {
+            id: "acme".into(),
+            source: "https://github.com/o/acme.git".into(),
+            identity: Some("work".into()),
+            ..Default::default()
+        }])
+        .unwrap();
+        let file = crate::state::home::identities(&home);
+        std::fs::write(&file, b"{\"identities\": [").unwrap();
+        let row = health_report_gitgate();
+        assert_eq!(row.level, Level::Unsatisfied, "{row:?}");
+        assert!(row.detail.contains(&file.display().to_string()), "{row:?}");
+        assert!(
+            row.fix.contains("readable by the user skein runs as"),
+            "{row:?}"
+        );
+        assert!(!row.detail.contains("no longer has"), "{row:?}");
     }
 }

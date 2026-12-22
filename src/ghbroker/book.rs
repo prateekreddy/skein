@@ -151,6 +151,17 @@ pub fn place(
     crate::secret::write_for_box(box_file, &Secret::new(placeholder))
 }
 
+/// The token `box_file` in `box_name`'s token directory gives it: the one in it, or the one behind
+/// the placeholder in it. `None` when there is none, or it cannot be read.
+pub fn token_behind(home: &Path, box_name: &crate::util::Name, box_file: &Path) -> Option<Secret> {
+    let boxed = std::fs::read_to_string(box_file).ok()?;
+    let file = match is_placeholder(boxed.trim()) {
+        true => real_tokens(home, box_name).join(relative(home, box_name, box_file).ok()?),
+        false => box_file.to_path_buf(),
+    };
+    crate::secret::read(&file).ok().flatten()
+}
+
 /// Remove the host-side tokens whose box-side file is gone or no longer holds a placeholder, and
 /// with them everything of a box that has no token directory at all. Answers what could not be
 /// removed.

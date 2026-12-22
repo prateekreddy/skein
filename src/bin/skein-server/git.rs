@@ -48,9 +48,9 @@ pub(super) async fn api_git_grants() -> Json<serde_json::Value> {
     let on_record = skein::gitgate::grants_on_record();
     let now = chrono::Utc::now();
     // The identities the credentials below belong to (SKEIN-1599): names, logins and committers,
-    // never a token. Unreadable reads as none, as the credential list beside it does.
-    let identities = skein::gitgate::load_identities().unwrap_or_default();
-    let identity_of = |id: &str| identities.holding(id).map(|i| i.id.clone());
+    // never a token. Unreadable is `null`, with why in `identities_unread`, never an empty list.
+    let identities = skein::gitgate::load_identities().ok();
+    let identity_of = |id: &str| Some(identities.as_ref()?.holding(id)?.id.clone());
     Json(serde_json::json!({
         "identity": identity,
         "requests": requests,
@@ -92,7 +92,8 @@ pub(super) async fn api_git_grants() -> Json<serde_json::Value> {
         "read_pat_set": skein::gitgate::read_pat().is_some(),
         // Descriptions only. The tokens themselves live in 0600 files and are never served — the
         // cockpit learns whether one is set, never what it is.
-        "identities": identities.identities.iter().map(|i| serde_json::json!({
+        "identities_unread": skein::gitgate::identities_unread(),
+        "identities": identities.as_ref().map(|all| all.identities.iter().map(|i| serde_json::json!({
             "id": i.id,
             "name": i.name,
             "login": i.login,
@@ -101,7 +102,7 @@ pub(super) async fn api_git_grants() -> Json<serde_json::Value> {
             "credentials": i.credentials.iter().map(|c| serde_json::json!({
                 "id": c.id, "kind": c.kind, "repos": c.repos, "reads_only": c.reads_only,
             })).collect::<Vec<_>>(),
-        })).collect::<Vec<_>>(),
+        })).collect::<Vec<_>>()),
         "credentials": skein::gitgate::write_credentials().iter().map(|c| serde_json::json!({
             "id": c.id,
             "label": c.label,
@@ -184,6 +185,7 @@ pub(super) async fn api_git_credential(Json(r): Json<CredentialReq>) -> Response
         .to_string();
     let saved = tokio::task::spawn_blocking(move || {
         if r.repos.is_empty() {
+            skein::gitgate::load_identities()?;
             let known = skein::gitgate::write_credentials()
                 .iter()
                 .any(|c| c.id == r.id);
@@ -757,6 +759,38 @@ mod tests {
             Some("work".into())
         );
         assert!(!body.contains("credentials"), "{body}");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// **The pages are told the identities cannot be read, not that there are none.**
+    ///
+    /// What would make it fail: `api_git_grants` defaulting a failed read to an empty list.
+    #[test]
+    fn identities_that_cannot_be_read_are_null_with_why_and_never_an_empty_list() {
+        let _env = super::env_lock();
+        let home = super::scratch_dir("unread-identities");
+        let mut env = super::env_pins();
+        env.set("SKEIN_HOME", &home)
+            .set("SKEIN_FLEET_ROOT", home.join("fleet"))
+            .set("SKEIN_GITHUB_API", "http://127.0.0.1:1");
+        let read = || -> serde_json::Value {
+            tokio::runtime::Builder::new_current_thread()
+                .build()
+                .expect("a tokio runtime for this test's body")
+                .block_on(async {
+                    let answer = api_git_grants().await.into_response();
+                    let body = axum::body::to_bytes(answer.into_body(), 1 << 16).await;
+                    serde_json::from_slice(&body.unwrap()).unwrap()
+                })
+        };
+        let none = read();
+        assert_eq!(none["identities"], serde_json::json!([]));
+        assert!(none["identities_unread"].is_null(), "{none}");
+        std::fs::write(skein::state::home::identities(&home), b"").unwrap();
+        let unread = read();
+        assert!(unread["identities"].is_null(), "{unread}");
+        let says = unread["identities_unread"]["says"].as_str().unwrap();
+        assert!(says.contains("identities.json"), "{says}");
         let _ = std::fs::remove_dir_all(&home);
     }
 

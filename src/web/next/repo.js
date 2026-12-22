@@ -85,8 +85,10 @@ async function loadRepoPage(id) {
   if (RP.rec) {
     const grants = await readJson("/api/fleet/git-grants").catch(() => null);
     if (ticket !== repoTicket || RP.id !== id) return;
-    // Not read, an identity it has is not called gone: `RP.ids` stays unread for it.
-    RP.ids = grants && Array.isArray(grants.identities) ? grants.identities : RP.rec.identity && !RP.rec.machine_only ? null : [];
+    // Not read, an identity it has is not called gone: `RP.ids` stays unread for it, and for every
+    // repo when skein said it cannot read them, with what it said in `RP.idsUnread`.
+    RP.idsUnread = idnUnread(grants);
+    RP.ids = grants && Array.isArray(grants.identities) ? grants.identities : RP.idsUnread || (RP.rec.identity && !RP.rec.machine_only) ? null : [];
     renderRepo();
   }
   askRepoLosses(id);
@@ -135,6 +137,11 @@ function repoKindsControl() {
 // A repo that lives only on this machine: the identity it acts as on GitHub, if any, and whether
 // for reading only (`repoLocalIdentity`). Saved through its settings route.
 function repoLocalIdentityRow() {
+  if (RP.idsUnread) {
+    const id = RP.rec.identity || "";
+    return repoSettingRow("local_identity", "GitHub identity", id ? `<span class="mono">${esc(id)}</span>` : `<span class="dim">None</span>`,
+      `<span class="rphint bad" id="rplidsays">${esc(RP.idsUnread)}</span>`);
+  }
   if (!RP.ids) return repoSettingRow("local_identity", "GitHub identity", `<span class="dim">asking which identities there are…</span>`);
   const li = repoLocalIdentity(RP.rec, RP.ids);
   const pick = `<select id="rplid" aria-label="GitHub identity its boxes act as"><option value=""${li.id ? "" : " selected"}>None</option>`
@@ -626,7 +633,7 @@ async function saveRepoSetting(key, body) {
     if (rec && rec.id === id && key === "identity") {
       RP.rec = { ...RP.rec, identity: rec.identity || "", no_identity: !!rec.no_identity, identity_note: rec.identity_note || "", identity_candidates: rec.identity_candidates || [] };
       // The identities to pick from are read only for a repo with none (`loadRepoPage`).
-      if (!RP.ids && !rec.identity) loadRepoPage(id);
+      if (!RP.ids && !RP.idsUnread && !rec.identity) loadRepoPage(id);
     }
     // And the switch when it is off.
     if (rec && rec.id === id && key === "jobs_may_leave") RP.rec = { ...RP.rec, jobs_may_leave: !!rec.jobs_may_leave };

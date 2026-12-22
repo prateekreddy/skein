@@ -44,10 +44,10 @@ pub struct Identity {
     pub credentials: Vec<WriteCredential>,
 }
 
-/// The whole of `identities.json`.
+/// The whole of `identities.json`. The list is always written, so a file without one is not a file
+/// skein wrote, and reads as unreadable rather than as no identities.
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Identities {
-    #[serde(default)]
     pub identities: Vec<Identity>,
 }
 
@@ -178,16 +178,16 @@ pub fn read(home: &Path) -> Result<Option<Identities>, String> {
 
 /// Read, change and write the identities under their lock, refusing over a file that will not
 /// parse. A file nobody has written yet starts as `first()`, so the first write keeps what skein
-/// had before the file existed.
+/// had before the file existed; when that cannot be read either, nothing is written.
 pub fn update<R>(
     home: &Path,
-    first: impl FnOnce() -> Identities,
+    first: impl FnOnce() -> Result<Identities, String>,
     f: impl FnOnce(&mut Identities) -> Result<R, String>,
 ) -> Result<R, String> {
     super::locks::hold(&super::locks::identities(home), || {
         let mut ids = match read(home) {
             Ok(Some(found)) => found,
-            Ok(None) => first(),
+            Ok(None) => first()?,
             Err(why) => {
                 return Err(super::locks::unreadable_refusal(
                     &super::home::identities(home),

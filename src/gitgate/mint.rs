@@ -137,7 +137,7 @@ pub fn can_issue_write_tokens() -> bool {
 /// refused whatever credentials exist for it.
 pub fn token_blocker(box_name: &str, slug: &str) -> Option<String> {
     blocked(box_name, slug).map(|b| match b {
-        Blocked::Identity(why) | Blocked::Credential(why) => why,
+        Blocked::Identity(why) | Blocked::Credential(why) | Blocked::Unread(why) => why,
         Blocked::Unassigned(why) | Blocked::Declined(why) => {
             format!("{why}. {}", choose_identity_step(&box_repo_slug(box_name)))
         }
@@ -155,6 +155,8 @@ enum Blocked {
     /// The owner said no identity acts for the box's own repository (SKEIN-2031). Choosing one
     /// for it takes that back.
     Declined(String),
+    /// Whose the box is cannot be read ([`RepoIdentity::Unread`]). Mending the file does.
+    Unread(String),
 }
 
 fn blocked(box_name: &str, slug: &str) -> Option<Blocked> {
@@ -163,6 +165,7 @@ fn blocked(box_name: &str, slug: &str) -> Option<Blocked> {
         Err(why) => {
             let own = box_repo_slug(box_name);
             return Some(match box_own_identity(box_name) {
+                RepoIdentity::Unread(why) => Blocked::Unread(why),
                 _ if own.is_empty() => Blocked::Identity(why),
                 RepoIdentity::Unassigned => Blocked::Unassigned(unassigned_reason(box_name, &own)),
                 RepoIdentity::Declined => Blocked::Declined(declined_reason(box_name, &own)),
@@ -268,6 +271,7 @@ pub fn grant_identity(box_name: &str, slug: &str) -> Result<RepoIdentity, String
             declined_reason(box_name, &own),
             choose_identity_step(&own)
         )),
+        (RepoIdentity::Unread(why), _) => Err(why),
         // Its own repository: its identity, or one skein no longer has, which the mint refuses
         // with the sentence for that.
         (mine, _) if same_repo(&own, slug) => Ok(mine),
@@ -302,6 +306,7 @@ fn within_identity(
             ))
         }
         (mine, RepoIdentity::Unassigned | RepoIdentity::Declined) => Ok(mine),
+        (_, RepoIdentity::Unread(why)) => Err(why),
         (_, target) => Ok(target),
     }
 }
@@ -325,6 +330,7 @@ fn local_grant_identity(box_name: &str, slug: &str) -> Result<RepoIdentity, Stri
             "{box_name}'s repo {id} was given identity {which:?}, which skein no longer has, so \
              its boxes have no GitHub access until it is given an identity again on its page"
         )),
+        RepoIdentity::Unread(why) => Err(why),
         mine if box_reads_only(box_name) => Err(format!(
             "{box_name}'s repo {id} lives only on this machine and was given {} for reading only, \
              so its boxes may read GitHub but not write to it; give {id} that identity in full on \
@@ -372,11 +378,17 @@ pub(super) fn no_identity_refusal(box_name: &str) -> Option<String> {
             declined_reason(box_name, &own),
             only_the_owner_chooses(&own)
         )),
-        RepoIdentity::Unassigned => {
-            local_without_identity(box_name).map(|why| format!("{box_name} cannot have it: {why}"))
-        }
-        _ => None,
+        _ => local_refusal(box_name),
     }
+}
+
+/// [`no_identity_refusal`] for a box whose repository lives only on this machine and has no
+/// identity, or that is visiting; `None` for every other box.
+pub(super) fn local_refusal(box_name: &str) -> Option<String> {
+    (box_own_identity(box_name) == RepoIdentity::Unassigned)
+        .then(|| local_without_identity(box_name))
+        .flatten()
+        .map(|why| format!("{box_name} cannot have it: {why}"))
 }
 
 /// Who changes a repository set to no identity, and where, as a box is told it.
@@ -409,7 +421,8 @@ fn local_without_identity(box_name: &str) -> Option<String> {
 /// What a box with no GitHub identity is told when `git` asks for a token
 /// ([`crate::state::access::no_identity_path`]): whose choice that is and where it is made. A token
 /// added or ticked would not reach it, so it is not told to ask for one. `None` for a box whose
-/// repository has an identity, and for one holding no token for another reason.
+/// repository has an identity, and for one holding no token for another reason. One whose identity
+/// cannot be read is told that.
 fn no_identity_note(box_name: &str) -> Option<String> {
     let own = box_repo_slug(box_name);
     match box_own_identity(box_name) {
@@ -425,6 +438,12 @@ fn no_identity_note(box_name: &str) -> Option<String> {
              do it."
         )),
         RepoIdentity::Unassigned => local_without_identity(box_name).map(|why| format!("{why}.")),
+        RepoIdentity::Unread(_) => Some(
+            "skein cannot read the file it keeps the GitHub identities in, so it gives this box no \
+             new GitHub token until it can, and adding or ticking one does not change that. The \
+             person is told which file, and what to do, under Settings → GitHub identities."
+                .into(),
+        ),
         _ => None,
     }
 }
@@ -493,14 +512,15 @@ pub(super) fn grant_refusal(box_name: &str, slug: &str) -> Option<String> {
 
 /// Why a pending request cannot be granted, said in parts: whether it is the box's identity that
 /// cannot act for `slug` (no stored token fixes that), the box's own repository that has no
-/// identity, not chosen yet or none on purpose (choosing one does), or the identity that would act has no credential for it
+/// identity, not chosen yet or none on purpose (choosing one does), the identities that cannot be
+/// read (mending their file does), or the identity that would act has no credential for it
 /// (storing one does), and the reason as one sentence with no step after it.
 ///
 /// For a page that names its own next step, which [`grant_refusal`] ends with (SKEIN-1706:
 /// `/next`'s Inbox links to its identities page).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct GrantRefusal {
-    /// `identity`, `unassigned`, `declined` or `credential`.
+    /// `identity`, `unassigned`, `declined`, `unread` or `credential`.
     pub by: String,
     pub says: String,
 }
@@ -523,6 +543,10 @@ pub fn grant_refusal_parts(box_name: &str, slug: &str) -> Option<GrantRefusal> {
         Blocked::Declined(why) => GrantRefusal {
             by: "declined".into(),
             says: format!("{box_name} cannot be given write access to {slug}: {why}."),
+        },
+        Blocked::Unread(why) => GrantRefusal {
+            by: "unread".into(),
+            says: format!("{box_name} cannot be given write access to {slug} yet: {why}."),
         },
     })
 }
@@ -548,10 +572,20 @@ pub fn shown_access(
     // A stored token is placed as it is and has no lifetime skein knows; anything else is an App
     // token, good for an hour from when it was written. Asked of the descriptions, so no stored
     // token is read to answer it.
-    let stored = write_credentials()
+    // When the descriptions cannot be read, the refresher's own record of an App token says it.
+    let described = write_credentials_or_why();
+    let from_app = match &described {
+        Ok(all) => !all
+            .iter()
+            .any(|c| c.covers(repo) && credential_has_token(&c.id)),
+        Err(_) => crate::util::Name::new(box_name)
+            .is_some_and(|name| app_minted(&box_tokens_dir(&name), repo).is_file()),
+    };
+    let stored = described
+        .unwrap_or_default()
         .into_iter()
         .find(|c| c.covers(repo) && credential_has_token(&c.id));
-    let lifetime = stored.is_none().then_some(APP_TOKEN_LIFE);
+    let lifetime = from_app.then_some(APP_TOKEN_LIFE);
     let record = Record {
         declared,
         wanted: box_takes_tokens(box_name),
@@ -699,6 +733,7 @@ pub(super) fn mint_token_as(slug: &str, whose: &RepoIdentity) -> Result<(Secret,
         RepoIdentity::Declined => Err(format!(
             "{slug} is set to No identity, so skein gives out no token for it"
         )),
+        RepoIdentity::Unread(why) => Err(why.clone()),
         RepoIdentity::Unknown(id) => Err(format!(
             "{slug} belongs to identity {id:?}, which skein no longer has — choose its identity \
              again in the Identity column beside it, under Settings → GitHub identities"
@@ -1108,6 +1143,9 @@ pub fn refresh_tokens(box_name: &str) -> Vec<String> {
         || !box_takes_tokens(box_name)
         || box_goes_without_identity(box_name);
     let own = box_repo_slug(box_name);
+    // Whose the box is cannot be read: what it holds stays unless it was taken back by something
+    // skein can read ([`still_given`]), and nothing new is placed.
+    let unread = box_identity_unread(box_name);
     // Not said to an archived repo's box or an unscoped one, whose missing tokens have another cause.
     let note = (!box_repo_is_archived(box_name) && box_takes_tokens(box_name))
         .then(|| no_identity_note(box_name))
@@ -1251,7 +1289,9 @@ pub fn refresh_tokens(box_name: &str) -> Vec<String> {
         let from_app = app_minted(&dir, slug);
         // A token kept through GitHub being out of reach (SKEIN-1496) is a token the box still
         // has, so it is not told why it has none.
-        let kept = matches!(&minted, Err(e) if keeps_through(e, &from_app));
+        let given =
+            unread && minted.is_err() && still_given(&home, name, &path, from_app.is_file());
+        let kept = given || matches!(&minted, Err(e) if keeps_through(e, &from_app));
         let why = match &minted {
             Err(e) if !kept && !same_repo(slug, &own_slug) => {
                 Some(token_blocker(box_name, slug).unwrap_or(e.clone()))
@@ -1312,6 +1352,11 @@ pub fn refresh_tokens(box_name: &str) -> Vec<String> {
             // **Except an App token while GitHub cannot be reached** (SKEIN-1496): a network blip
             // or a rate limit must not take a working token away until the next tick. See
             // [`keeps_through`] for why that one is safe to keep and nothing else is.
+            // **And except while the identities cannot be read**: that no token could be chosen says
+            // nothing about whether this one was withdrawn.
+            Err(e) if given => {
+                problems.push(format!("{slug}: {e}; the box keeps the token it has"))
+            }
             Err(e) if kept => problems.push(format!(
                 "{slug}: {e}; the box keeps the App token it has, which GitHub expires within the \
                  hour on its own, and skein tries again at the next refresh"
@@ -1378,8 +1423,9 @@ pub fn refresh_tokens(box_name: &str) -> Vec<String> {
     }
     if let Ok(entries) = std::fs::read_dir(&read_dir) {
         for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if !want_read.contains(&name) {
+            let file = entry.file_name().to_string_lossy().into_owned();
+            let kept = unread && still_given(&home, name, &entry.path(), file != "_any");
+            if !want_read.contains(&file) && !kept {
                 let _ = std::fs::remove_file(entry.path());
             }
         }
@@ -1404,6 +1450,42 @@ pub fn refresh_tokens(box_name: &str) -> Vec<String> {
 /// through an outage can extend nothing past that hour.
 fn keeps_through(why: &str, from_app: &std::path::Path) -> bool {
     crate::github::unreachable_for_now(why) && from_app.is_file()
+}
+
+/// Whether the token at `path` in box `name`'s directory is still one skein gives out, asked while
+/// the identities that chose it cannot be read. One the App minted (`from_app`) is, until GitHub
+/// expires it. A stored one is while its own file is still there, so forgetting a token takes it
+/// from every box in this state too. A stored token that cannot be read either is not one that was
+/// forgotten.
+fn still_given(
+    home: &std::path::Path,
+    name: &crate::util::Name,
+    path: &std::path::Path,
+    from_app: bool,
+) -> bool {
+    use crate::state::access::{observe_token, Token, APP_TOKEN_LIFE};
+    if from_app {
+        return matches!(
+            observe_token(path, Some(APP_TOKEN_LIFE)),
+            Token::Placed { expires: Some(at) } if at > chrono::Utc::now()
+        );
+    }
+    let Some(held) = crate::ghbroker::book::token_behind(home, name, path) else {
+        return false;
+    };
+    let stored = match std::fs::read_dir(credential_tokens_dir()) {
+        Ok(entries) => entries.flatten().map(|e| e.path()).collect(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(_) => return true,
+    };
+    stored
+        .into_iter()
+        .chain([read_pat_path()])
+        .any(|file| match crate::secret::read(&file) {
+            Ok(Some(token)) => token.is(&held),
+            Ok(None) => false,
+            Err(_) => true,
+        })
 }
 
 /// Where refresh records that the token it placed for `slug` was minted by the App: an empty file

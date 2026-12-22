@@ -3,7 +3,7 @@ import { test } from "node:test";
 import {
   IDN_PAGE, idnAddBody, idnAddOffer, idnApp, idnAppInstall, idnAppSetupBody, idnCredential, idnIdentityBody, idnSlugs, idnGrants, idnNewId, idnPairs, idnOrgToAuthorise, idnProbe,
   idnReadToken, idnRefusal, idnRemoval, idnRemoveArmed, idnRemoveName, idnRows, idnTickBody, idnTicks,
-  idnTable, idnTableFilter, idnAttention, idnHealthRow, idnRepoGone, idnTickEffect, idnPickToken, idnRenameBody, idnTokenName, idnShortDate, idnHere, idnSwitchOffer,
+  idnTable, idnTableFilter, idnAttention, idnHealthRow, idnRepoGone, idnUnread, idnTickEffect, idnPickToken, idnRenameBody, idnTokenName, idnShortDate, idnHere, idnSwitchOffer,
   IDN_ASKS_AGAIN, IDN_WARN_DAYS, idnExpiryAt, idnMore, idnWithMore, idnExpiryOf, idnSsoLink, idnSsoUrl, idnOrgPending, idnTypedClassic,
 } from "../src/identities.mjs";
 
@@ -388,6 +388,21 @@ test("a repo not chosen for is a warning with both choices, one set to no identi
   assert.equal(idnRepoGone(repos[0], GRANTS.identities), null);
   assert.deepEqual(idnAttention(table, GRANTS, null, 0).map(x => [x.repos[0], x.tone, x.also.kind]), [["a", "wait", "none"], ["c", "bad", "none"]]);
   assert.equal(idnTickEffect("work", "o/b", repos, GRANTS).says, "b is set to No identity, so this tick does nothing until it uses work.");
+});
+
+// Broken by: `idnTable` reading null identities as an empty list ("Identity gone", and a row in
+// Needs attention for every repo), or the page's sentence leaving out the file or what to do.
+test("identities skein cannot read are said once, and no repo's identity is called gone", () => {
+  const g = { identities: null, credentials: [], identities_unread: { says: "skein cannot read your GitHub identities (parsing /x/identities.json: EOF)", fix: "make that file readable" } };
+  assert.equal(idnUnread(g), "Skein cannot read your GitHub identities (parsing /x/identities.json: EOF). To mend it, make that file readable.");
+  assert.equal(idnUnread(GRANTS), "");
+  assert.equal(idnUnread({ identities: [], identities_unread: null }), "");
+  const repos = [{ id: "a", slug: "o/a", identity: "work" }, { id: "b", slug: "o/b", no_identity: true }];
+  const [a, b] = idnTable(g, repos, [], 0, null);
+  assert.deepEqual([a.identity, a.unread, a.status.tone, a.status.short, a.status.fix], ["work", true, "dim", "Not known", null]);
+  assert.deepEqual(a.options.map(o => o.id), ["work"]);
+  assert.equal(b.status.short, "No GitHub access");
+  assert.deepEqual(idnAttention([a, b], g, null, 0), []);
 });
 
 // Broken by: the expiry counted in UTC days or said with "day(s)"; the warning starting before the

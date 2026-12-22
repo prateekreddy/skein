@@ -136,7 +136,22 @@ rather than to have a token added or ticked (`no_identity_note`, `src/gitgate/mi
 once that a repository is not chosen for, and again only after it had an identity
 (`unchosen_said_once`). A box of a repository that lives only on this machine with no identity has
 its ask for write access refused as it is read too (`no_identity_refusal`), since the owner could
-only deny it.
+only deny it. One already waiting is closed within thirty seconds, `refused` with the same reason
+(`close_unanswerable`, `src/gitgate/decide.rs`). A request that was waiting when a GitHub repository
+was set to No identity stays in the Inbox, where choosing an identity lets it be granted.
+
+**Identities that cannot be read are a state of their own, never an empty list.** When
+`identities.json` is there and skein cannot read it — it may not open it, or it is half-written or
+not what skein writes — nobody knows whose a repository is, so nothing is decided from it:
+
+- the GitHub scope check is a fault naming the file and what to do, and the GitHub identities page
+  and a repo's page say the same (`identities_unread`, `src/gitgate/identities.rs`). No identity is
+  called gone, and every change to one is refused before the file is touched;
+- each repository keeps the identity recorded for it. A box is given no new token and keeps those it
+  holds (`RepoIdentity::Unread`): a stored one while its own file is still stored, so forgetting a
+  token takes it back in this state too, and one the App made until GitHub expires it, within the
+  hour (`still_given`, `src/gitgate/mint.rs`). A box that starts keeps the committer it had;
+- it ends by itself when the file reads again.
 
 Only a choice the owner makes for the repository itself moves it between them (`set_repo_identity`).
 Adding it again, with a token or without, a token stored or ticked for it, and moving it to another
@@ -208,22 +223,22 @@ since 2026-10-15, SKEIN-1241).
 
 **Enforced at.**
 
-- `src/gitgate/mint.rs:687` — `mint_token_from`, which chooses a box's write token by the
-  repository's identity, the App first when the identity owns it; `src/gitgate/credentials.rs:137`
+- `src/gitgate/mint.rs:721` — `mint_token_from`, which chooses a box's write token by the
+  repository's identity, the App first when the identity owns it; `src/gitgate/credentials.rs:142`
   — `credential_for`, which answers only with a token of the repository's own identity;
   `src/gitgate/mint.rs:138` — `token_blocker`, which refuses a grant the same choice could not
-  serve; and `src/gitgate/mint.rs:254` — `grant_identity`, which keeps a grant, and the token the
+  serve; and `src/gitgate/mint.rs:257` — `grant_identity`, which keeps a grant, and the token the
   refresher places for it, within the box's own identity.
-- `src/gitgate/identities.rs:584` — `choose_identity`, which gives a repository added with no token
+- `src/gitgate/identities.rs:626` — `choose_identity`, which gives a repository added with no token
   the one identity that reaches it, and leaves it to the owner when several do.
-- `src/gitgate/identities.rs:395` — `box_reads`, which gives a box only the read credentials its
+- `src/gitgate/identities.rs:433` — `box_reads`, which gives a box only the read credentials its
   own repository's identity holds, and none when it has no identity; `refresh_tokens` places and
-  prunes by it. `src/gitgate/mint.rs:254` — `grant_identity`, which refuses every token to a box
-  whose own repository has no identity. `src/gitgate/identities.rs:754` — `identity_questions`,
+  prunes by it. `src/gitgate/mint.rs:257` — `grant_identity`, which refuses every token to a box
+  whose own repository has no identity. `src/gitgate/identities.rs:793` — `identity_questions`,
   which puts every GitHub repository with none chosen to the owner.
 - `src/fleet/boxgithub.rs` — how a box reaches GitHub, set up at every box's start with nothing
   that skips it.
-- `src/gitgate/credentials.rs:1756` — `credential_for_repo`, the one per-repository resolver. The
+- `src/gitgate/credentials.rs:1765` — `credential_for_repo`, the one per-repository resolver. The
   read token is reached only for `Need::Read`.
 - `src/gitgate/host.rs` — `host_token_source`, the host's own login, the one credential that
   names no repository. A GitHub App is not in it, because an installation token is not a person.
