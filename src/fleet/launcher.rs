@@ -100,6 +100,12 @@ pub fn why_cover_is_stale(name: &str, record: &crate::place::PlaceRecord) -> Vec
     {
         stale.push("kit");
     }
+    // The GitHub broker switch turned since the launcher chose the box's route (SKEIN-2024): the
+    // route is the namespace's, so only a whole start applies it, and until then the box is placed
+    // its tokens, not placeholders (`ghbroker::places_placeholders`).
+    if crate::ghbroker::awaits_restart(&crate::config::skein_home(), name) {
+        stale.push("gh-broker");
+    }
     stale
 }
 
@@ -1294,6 +1300,21 @@ mod tests {
             decided(Some(false), Some("workshop"), Some(true)),
             vec!["scope", "workshop", "telemetry"]
         );
+
+        // SKEIN-2024: the GitHub broker switch turned on after the box's launcher took the direct
+        // route, the case of SKEIN-2024, and then the launcher's route matching it. What would make
+        // these fail: dropping the comparison (the first reads empty), or comparing the switch with
+        // anything but the route the launcher left (the second reads `gh-broker`).
+        let box_name = crate::util::Name::new("no-such-repo-box").unwrap();
+        crate::ghbroker::set_for(&home, &box_name, true).unwrap();
+        let route = crate::state::boxes::gh_broker_route(&home, "no-such-repo-box");
+        std::fs::create_dir_all(route.parent().unwrap()).unwrap();
+        std::fs::write(&route, "direct\n").unwrap();
+        assert_eq!(decided(None, None, None), vec!["gh-broker"]);
+        std::fs::write(&route, "broker\n").unwrap();
+        assert_eq!(decided(None, None, None), Vec::<&str>::new());
+        crate::ghbroker::set_for(&home, &box_name, false).unwrap();
+        std::fs::remove_file(&route).unwrap();
 
         // SKEIN-1372: the versions it was born with, against a fleet with nothing rolled out. What
         // would make these fail: dropping the versions comparison (the second row reads empty), or

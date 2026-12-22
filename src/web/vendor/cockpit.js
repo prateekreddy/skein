@@ -940,6 +940,9 @@ const BOX_RESTART_REASONS = {
   "agent-cli": "a new agent CLI version was rolled out",
   "rust-toolchain": "a new Rust toolchain was rolled out",
   kit: "the box's setup scripts were updated",
+  // SKEIN-2024: the GitHub broker route is the box's namespace, so the switch applies only once the
+  // whole box starts again, and an agent-only restart leaves it on the route it had.
+  "gh-broker": "its \"GitHub through the broker\" setting was changed",
   // SKEIN-2012: a covered box born before skein's own home was walled off from it can read and
   // write it until it restarts.
   home: "a security fix that keeps skein's own files out of reach",

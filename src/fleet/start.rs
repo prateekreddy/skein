@@ -1191,6 +1191,20 @@ fn start_box_inner(
     // not fatal: a box that cannot push its own repo yet is recoverable, a box that will not start
     // is not.
     starting.reached(name, StartStep::Credentials);
+    // The route the launcher is about to be given, first, so the tokens placed for it are the kind
+    // that work on it (SKEIN-2024): placeholders only for a box about to run behind the broker. A
+    // box whose session is kept keeps the route its launcher left.
+    let home = crate::config::skein_home();
+    let expected_broker = match has_session {
+        true => None,
+        false => {
+            let spec = super::spec::gh_broker(name);
+            if let Err(why) = crate::ghbroker::expect_route(&home, name.as_str(), &spec) {
+                eprintln!("skein: {name}: could not record its GitHub route ({why})");
+            }
+            Some(crate::ghbroker::routed(&home, name.as_str()))
+        }
+    };
     for problem in crate::gitgate::refresh_tokens(name) {
         eprintln!("{}", no_write_token_yet(name, &problem));
     }
@@ -1225,6 +1239,16 @@ fn start_box_inner(
         spec.tell_notice(name, &mut say_on_stderr);
         born = Some(spec.born(name));
         launched = Some(out);
+        // The launcher's answer, against what the tokens were placed for: one that could not give
+        // the box the broker's key or CA routes it direct, and its placeholders are placed again as
+        // tokens now rather than at the next refresh.
+        if let Some(expected) = expected_broker {
+            if !crate::ghbroker::settle_route(&home, name.as_str(), expected) {
+                for problem in crate::gitgate::refresh_tokens(name) {
+                    eprintln!("{}", no_write_token_yet(name, &problem));
+                }
+            }
+        }
     }
 
     // Two different questions, and reading the anchor unconditionally answered the wrong one on the
