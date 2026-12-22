@@ -416,7 +416,7 @@ pub const REQUIREMENTS: &[(&str, &[Tool])] = &[
     ("fleet_move", &[TMUX, PYTHON3, RUSTUP]),
     // `mode-bits` because one test asks for a token in another box's name through a directory
     // that box cannot read (SKEIN-898).
-    ("git_write_request", &[JQ, MODE_BITS]),
+    ("git_write_request", &[MODE_BITS]),
     // `git` because the workshop-restart tests commit the checkout they restart from
     // (`startscripts.rs::restart_workshop`, SKEIN-1173) and skip without it (SKEIN-1192).
     // **`tmux` because `path.rs` starts a real box session** (SKEIN-851): it runs
@@ -443,9 +443,6 @@ pub const REQUIREMENTS: &[(&str, &[Tool])] = &[
     ("mail_provenance", &[JQ, FLOCK, GIT]),
     // A moved box's checkout is a real repository with a worktree (SKEIN-1746, SKEIN-1747).
     ("move_repo", &[GIT]),
-    // The launcher's package-request leg shells out through `jq` to file the request; a machine
-    // without it skips both tests that drive that leg.
-    ("plugin_tools", &[JQ]),
     // Every lane is a real worktree of a real repository (SKEIN-1374).
     ("plugin_lanes", &[GIT]),
     // **`tmux` was always needed here and was written down nowhere** (SKEIN-765). Every spawn in
@@ -471,7 +468,7 @@ pub const REQUIREMENTS: &[(&str, &[Tool])] = &[
     // The heavy-work wrapper is python, and one test wraps it in util-linux `flock` (SKEIN-1388).
     // `cgroups` because a granted job's own cgroup is made and measured for real (SKEIN-1419).
     ("skein_job", &[PYTHON3, FLOCK, CGROUPS]),
-    ("substrate_request", &[JQ, MODE_BITS]),
+    ("substrate_request", &[MODE_BITS]),
     ("turn_state_probe", &[JQ]),
     ("warden_roundtrip", &[CARGO]),
 ];

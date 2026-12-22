@@ -1119,22 +1119,22 @@ fn it_speaks_mcp_over_stdio() {
     assert!(replies[3]["result"].is_object());
 }
 
-/// **It makes no network call, and runs nothing but `du`, the launcher and a git that reaches no
+/// **It makes no network call, and runs nothing but `du`, `skein box-request` and a git that reaches no
 /// remote**, whichever tool is called.
 ///
 /// The server runs under a Python audit hook (`sys.addaudithook`) that records every socket the
 /// process makes or uses and every program it starts. Every tool it lists is called once with no
 /// arguments and once with arguments that reach its work: a question, a package and a write
 /// request, a disk ask, a withdrawal, a restart, a measure, the listings, a clean, a lane. The log
-/// is read back: no socket event at all, and every program started is `du`, `bash` running the
-/// launcher, or `git` with a subcommand that stays in the box.
+/// is read back: no socket event at all, and every program started is `du`, the fleet's own
+/// `skein box-request`, or `git` with a subcommand that stays in the box.
 ///
 /// What would make it fail: any network module used by any tool (`socket`, `urllib`, `http`,
 /// whatever imports them); a subprocess other than those three; a `git fetch`, `push`, `pull`,
 /// `clone` or `ls-remote`. A tool added later is called by name from `tools/list`, so it is covered
 /// without a line here.
 #[test]
-fn it_makes_no_network_call_and_runs_only_du_the_launcher_and_local_git() {
+fn it_makes_no_network_call_and_runs_only_du_the_request_verb_and_local_git() {
     let b = Box_::new("skein-tools-audit");
     let log = b.at("audit.log");
     // The harness runs whatever is at `skein-mcp`: the shipped bytes move beside it, and a wrapper
@@ -1252,9 +1252,14 @@ runpy.run_path({shipped:?}, run_name="__main__")
             "a tool started a program another way: {e}"
         );
     }
+    let asks = b.at("fleet/.skein/skein");
+    let asks = asks.to_string_lossy();
     for argv in &started {
         match argv.first().map(String::as_str) {
-            Some("du") | Some("bash") => {}
+            Some("du") => {}
+            Some(program)
+                if program == asks.as_ref()
+                    && argv.get(1).map(String::as_str) == Some(skein::fleet::boxrequest::VERB) => {}
             Some("git") => {
                 for remote in ["fetch", "push", "pull", "clone", "ls-remote"] {
                     assert!(
