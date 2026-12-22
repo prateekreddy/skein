@@ -924,6 +924,12 @@ mod tests {
     /// the fleet ends up with boxes nobody knows are uncovered — the state SKEIN-88 was filed from.
     #[test]
     fn a_box_that_cannot_say_which_cover_it_has_is_not_taken_to_have_the_current_one() {
+        // Pinned: the GitHub broker comparison reads the box's switch and route under the home
+        // (SKEIN-2024), and an unpinned `$SKEIN_HOME` is refused.
+        let _g = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &home);
         let current = launcher_revision();
         // A name no registered repo claims. What varies is the launcher revision, which is what
         // this test is about.
