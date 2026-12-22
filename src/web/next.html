@@ -5827,12 +5827,13 @@ function repoGithubIdentityRow(rec) {
   const says = none
     ? `<span class="rphint dim" id="rpgidsays">Its boxes get no GitHub token. They run and commit as usual, as the fleet's committer. Pick an identity to give them one.</span>`
     : `<span class="rphint wait" id="rpgidsays">${esc(`${ask.says} ${ask.stops}`)}</span>`;
-  if (!RP.ids) return repoSettingRow("identity", "GitHub identity", `<span class="dim">asking which identities there are…</span>`, says);
-  const pick = `<select id="rpgid" aria-label="GitHub identity its boxes act as">${none ? "" : `<option value="" selected>Not chosen yet</option>`}`
+  // One height before the identities are read, after, and with none to pick, so nothing below moves
+  // under a press.
+  const first = !RP.ids ? `<option value="" selected>Reading…</option>` : none ? "" : `<option value="" selected>Not chosen yet</option>`;
+  const pick = `<select id="${RP.ids ? "rpgid" : "rpgidreading"}" aria-label="GitHub identity its boxes act as"${RP.ids ? "" : " disabled"}>${first}`
     + ask.choices.map(c => `<option value="${esc(c.id)}">${esc(c.label)}</option>`).join("")
-    + `<option value="${IDN_NONE}"${none ? " selected" : ""}>No identity</option></select>`;
-  return repoSettingRow("identity", "GitHub identity", pick, says
-    + (ask.none ? `<span class="rphint dim" id="rpgidnone">${esc(ask.none)}</span>` : ""));
+    + `<option value="${IDN_NONE}"${none && RP.ids ? " selected" : ""}>No identity</option></select>`;
+  return repoSettingRow("identity", "GitHub identity", pick, says);
 }
 
 // Under the work tracking row: where a repo moved here was tracked, and the press that connects it.

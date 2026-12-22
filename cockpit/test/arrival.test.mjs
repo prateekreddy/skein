@@ -15,14 +15,13 @@ test("a repo on GitHub with no identity is asked to pick one, in its record's ow
   const none = repoIdentityAsk({ id: "synapse", identity_note: NOTE }, IDS);
   assert.equal(none.says, NOTE);
   assert.deepEqual(none.choices.map(c => c.label), ["Personal", "Work", "spare"]);
-  assert.equal(none.none, "");
 
   const two = repoIdentityAsk({ id: "synapse", identity_candidates: ["work", "spare"], identity_note: "two reach it" }, IDS);
   assert.deepEqual(two.choices.map(c => c.id), ["work", "spare", "me"], "the identities that reach it come first");
 
   const empty = repoIdentityAsk({ id: "synapse", identity_note: NOTE }, []);
   assert.deepEqual(empty.choices, []);
-  assert.match(empty.none, /Settings → GitHub identities/);
+  assert.match(empty.stops, /added under Settings → GitHub identities/);
   const bare = repoIdentityAsk({ id: "synapse" }, IDS);
   assert.equal(bare.says, "No GitHub identity is chosen for synapse.");
   assert.match(bare.stops, /no push, no gh and no private repos\. Choose No identity if they need/);

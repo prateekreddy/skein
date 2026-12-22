@@ -22,9 +22,8 @@ export function repoIdentityAsk(rec, ids) {
     || `No GitHub identity is chosen for ${rec.id}.`;
   return {
     says,
-    stops: "Until you choose, its boxes get no GitHub token: no push, no gh and no private repos. Choose No identity if they need no GitHub access.",
+    stops: "Until you choose, its boxes get no GitHub token: no push, no gh and no private repos. Choose No identity if they need no GitHub access. Identities are added under Settings → GitHub identities.",
     choices,
-    none: !all.length ? "You have no GitHub identity yet. Add one under Settings → GitHub identities." : "",
   };
 }
 
