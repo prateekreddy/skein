@@ -1699,7 +1699,7 @@ fn ci_step_line(job: &mut CiJob, line: &str) {
 /// failure rather than a comparison of nothing.
 ///
 /// **What makes it fail:** either suite job's apt line without `tmux`, which is how the one job
-/// was; or a workflow in which no job runs one of those two gates.
+/// was; or a workflow in which no job runs one of the gates named here.
 #[test]
 fn every_job_that_runs_the_suite_installs_every_package_the_coverage_job_does() {
     let jobs = ci_jobs();
@@ -1708,7 +1708,7 @@ fn every_job_that_runs_the_suite_installs_every_package_the_coverage_job_does() 
         .map(|j| &j.apt)
         .filter(|p| !p.is_empty())
         .expect("the coverage job installs nothing with apt, so this compares nothing");
-    for gate in ["test", "noskip-check"] {
+    for gate in ["test", "noskip-check", "alone-check"] {
         let running: Vec<(&String, &CiJob)> = jobs
             .iter()
             .filter(|(_, j)| j.gates.contains(gate))

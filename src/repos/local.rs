@@ -1232,9 +1232,10 @@ mod tests {
         fs::create_dir_all(Path::new(&stale).parent().unwrap()).unwrap();
         fs::write(&stale, "left-over").unwrap();
         crate::gitgate::refresh_tokens("notes-main");
+        // The one file left is the line saying it has no identity.
         assert_eq!(
             held("notes-main"),
-            Vec::<String>::new(),
+            ["identity"],
             "a machine-only repo's box holds a GitHub token"
         );
         assert!(crate::gitgate::identity_questions().is_empty());

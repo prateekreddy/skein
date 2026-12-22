@@ -26,7 +26,7 @@ that needs a neighbour is a test whose fixture is somebody else's leftovers, wha
   python3 tools/alone-check.py --bin PATH   against an already-built binary, skipping cargo
   python3 tools/alone-check.py --self-check only the self-check, and say what it proved
 
-**It is not in `.github/workflows/ci.yml`.** See the RUNTIME note below and CONTRIBUTING.md.
+In CI it is the `alone` job of `.github/workflows/ci.yml`.
 
 ## The environment is scrubbed, on purpose
 
@@ -49,6 +49,9 @@ Measured on the fleet box against `.target/debug`, 988 lib tests:
 The build is the same `cargo test --lib --no-run` the suite already needs, so on a machine that has
 just run the tests this costs only the sweep. The shared-process run that classifies a finding
 (green together, red alone) costs another ~70s and happens **only when something failed**.
+
+On GitHub's four-core runner, 1592 lib tests: **81s** at the default `--jobs 4`, 49s at `--jobs 8`,
+after a 70s build; the shared-process run there takes about three minutes.
 """
 
 import argparse

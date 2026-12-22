@@ -194,8 +194,8 @@ pub fn reads(box_name: &str, env: &crate::outbox::Envelope) -> bool {
 /// box's copy lock.
 ///
 /// A request is taken when it reads as one ([`request_of`]). One from a box whose repository the
-/// owner set to no identity is refused, with where that is changed: it could never be granted, and
-/// the owner has already answered it (SKEIN-2031). One that names a request in
+/// owner set to no identity, or whose repository lives only on this machine and has none, is
+/// refused with where that is changed: the owner could only deny it (SKEIN-2031). One that names a request in
 /// `supersedes` ends it while it still waits; once that one is answered, the new one is a request
 /// of its own. A `supersedes` that names no write request skein holds from this box is refused.
 ///
@@ -271,7 +271,7 @@ pub fn judge(
         };
     }
     request_of(box_name, env)?;
-    if let Some(why) = declined_refusal(box_name) {
+    if let Some(why) = no_identity_refusal(box_name) {
         return Err(Refusal {
             queue: KIND.into(),
             why,

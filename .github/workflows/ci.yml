@@ -12,7 +12,7 @@ on:
   pull_request:
   workflow_call:
 
-# **The shape: five jobs that run side by side, and nothing waits on anything (SKEIN-1228).**
+# **The shape: seven jobs that run side by side, and nothing waits on anything (SKEIN-1228).**
 #
 # Every gate used to run in one `check` job, one after another, and a push took thirty minutes to
 # answer: the test suite (456 s), the same suite again under `$SKEIN_TESTS_NO_SKIP` (395 s), and a
@@ -22,6 +22,7 @@ on:
 #   check     every gate that reads the tree rather than running it — fmt, clippy, the doc gates,
 #             gitleaks, the cockpit's node gates. No bubblewrap, no browser: nothing here needs one.
 #   test      `submodule-check`, then the suite — on the pinned bubblewrap, with tmux and chromium.
+#   alone     `alone-check`: every lib test in a process of its own, on the machine `test` has.
 #   plugin    skein's box plugin and its hooks module, checked by one pinned Claude Code build.
 #   citation  `citation-check`, the one gate that reads history, on a clone deepened to commits only.
 #   msrv      the declared MSRV, built at.
@@ -44,9 +45,9 @@ on:
 # out of a no-skip run would be a second definition of the gate — which is why SKEIN-1228 kept the
 # two runs apart, and why the switch went to the coverage run rather than into `test`.
 #
-# The machine both jobs run the suite on — tmux, the pinned bubblewrap built and proved, the npm
+# The machine those two and `alone` run tests on — tmux, the pinned bubblewrap built and proved, the npm
 # prefix, node, Playwright's chromium — is one composite action, `.github/actions/suite-machine`,
-# which `try.yml` uses as well, so the three cannot drift apart on what that machine is (SKEIN-1904).
+# which `try.yml` uses as well, so none of them can drift apart on what that machine is (SKEIN-1904).
 # It replaced a YAML anchor here that a second workflow could not reach. `tests/platform_gates.rs`
 # reads its apt line into each job that uses it, to hold every job that runs the suite to at least
 # what the `coverage` job installs.
@@ -329,6 +330,26 @@ jobs:
       # that one and still did not reach `queue_field_readers`, which was also broken. One run that
       # reports everything beats two that each report the first thing.
       - run: tools/gates.sh run test
+
+  # **Every lib test in a process of its own (SKEIN-2033).** `cargo test` runs them in one process,
+  # where a test that pins nothing passes on what a neighbour left in the environment. A job rather
+  # than a step after `test`, which is the longest job there is: beside it, this adds nothing to how
+  # long a push waits. It takes about three and a half minutes, the numbers in CONTRIBUTING.md,
+  # "Every test alone".
+  alone:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+      - uses: dtolnay/rust-toolchain@stable
+      # `test`'s cache, read and not saved: that job builds everything this one does and more.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: suite
+          save-if: false
+      - uses: ./.github/actions/suite-machine
+      - run: tools/gates.sh run alone-check
 
   # **skein's plugin, checked by the Claude Code build it is pinned to (SKEIN-1359).** The plugin
   # carries a hooks module, whose API is early access and changes between releases, so it is

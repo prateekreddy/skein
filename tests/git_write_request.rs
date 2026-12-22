@@ -357,6 +357,27 @@ fn a_github_repo_with_no_token_is_named_on_stderr_and_nothing_else_is() {
     assert_eq!(b.credential_said("gitlab.com", "a/b.git").1, "");
 }
 
+/// **A box whose own repository has no GitHub identity is told that, and not to add or tick a token**
+/// (SKEIN-2031): the host's line says whose choice it is and where it is made. What would make it
+/// fail: the helper not reading `identity`, or saying its usual step, or a grant's, beside it; or the
+/// line said where a token answered.
+#[test]
+fn a_box_with_no_identity_is_told_whose_choice_that_is() {
+    let b = Box_::new("noidentity");
+    let line = "the owner set this box's own repository, acme/thing, to No identity.";
+    fs::write(b.tokens.join("identity"), format!("{line}\n")).unwrap();
+    fs::create_dir_all(b.tokens.join("why")).unwrap();
+    fs::write(b.tokens.join("why/acme%2Fthing"), "no token\n").unwrap();
+    let (out, err) = b.credential_said("github.com", "acme/thing.git");
+    assert_eq!(out, "");
+    assert_eq!(
+        err,
+        format!("skein: this box has no GitHub token for acme/thing: {line}\n")
+    );
+    b.place_token("acme/held", "APP-TOKEN-FOR-HELD");
+    assert_eq!(b.credential_said("github.com", "acme/held.git").1, "");
+}
+
 /// **A box granted a repository the host could not mint for is told the grant exists and what the
 /// person must do**, in place of the line that sends it to ask for access it already has — and
 /// still told it when a read token answers, because a push with that is refused all the same.

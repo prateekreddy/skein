@@ -188,13 +188,15 @@ function renderAddRepo() {
     + `<span class="dim">If a step fails it says why, and Add carries on from that step.</span></aside>`;
   const summary = addRepoSummary({ slug: t ? t.slug : "", identity: ident ? ident.label : "", push: t ? t.push : true, box: AR.box, branch: AR.branch, local });
   const label = AR.failed ? "Carry on" : AR.busy ? "Adding…" : "Add repo and start box";
-  arEl.innerHTML = `<div class="rpcard arcard" role="dialog" aria-label="Add a repo">`
+  // Through the page's one redraw (redraw.js): a field being typed in, and the folder input a picker
+  // may be open on, stay the same elements through it.
+  redraw(arEl, `<div class="rpcard arcard" role="dialog" aria-label="Add a repo">`
     + `<div class="rpchead"><h2>Add a repo</h2><span class="grow"></span><span class="seg" id="arseg" role="group" aria-label="Where it comes from">${seg}</span>`
     + `<button type="button" class="btn quiet" data-ar="close" aria-label="Close"${AR.busy ? " disabled" : ""}>×</button></div>`
     + `<div class="arbody"><div class="armain">${body}</div>${side}</div>`
     + `<div class="rpcfoot"><span class="mono" id="arsummary">${esc(summary)}</span><span class="grow"></span>`
     + `<button type="button" class="btn quiet" data-ar="close"${AR.busy ? " disabled" : ""}>Cancel</button>`
-    + `<button type="button" class="btn primary" id="argo"${t && !AR.busy ? "" : " disabled"}>${label}</button></div></div>`;
+    + `<button type="button" class="btn primary" id="argo"${t && !AR.busy ? "" : " disabled"}>${label}</button></div></div>`);
 }
 
 // ---------- the add, a step at a time ----------
@@ -326,10 +328,10 @@ arEl.addEventListener("click", e => {
   }
   if (e.target.closest("#argo")) runAddRepo();
 });
-// Typing is kept in AR and only the parts that depend on it redrawn, so a field keeps its focus.
+// Typing is kept in AR and the dialog redrawn from it; `redraw` keeps the field being typed in.
 arEl.addEventListener("input", e => {
   const el = e.target;
-  if (el.id === "arq") { AR.query = el.value; redrawArKeeping(el); return; }
+  if (el.id === "arq") { AR.query = el.value; renderAddRepo(); return; }
   if (el.id === "arname") AR.create.name = el.value;
   else if (el.id === "arowner") AR.create.owner = el.value;
   else if (el.id === "arpaste") AR.paste = el.value;
@@ -339,14 +341,8 @@ arEl.addEventListener("input", e => {
   else if (el.id === "arbranch") AR.branch = el.value;
   else if (el.id === "artask") AR.task = el.value;
   else return;
-  redrawArKeeping(el);
-});
-function redrawArKeeping(el) {
-  const id = el.id, at = el.selectionStart;
   renderAddRepo();
-  const again = document.getElementById(id);
-  if (again) { again.focus(); try { again.setSelectionRange(at, at); } catch { /* a checkbox */ } }
-}
+});
 arEl.addEventListener("change", e => {
   if (e.target.id === "aras") { AR.identity = e.target.value; AR.pick = null; AR.listingFor = ""; renderAddRepo(); loadArListing(); }
   else if (e.target.id === "arprivate") { AR.create.private = e.target.checked; renderAddRepo(); }
@@ -354,6 +350,9 @@ arEl.addEventListener("change", e => {
   else if (e.target.id === "arfolder") {
     arForgetFolder();
     Object.assign(AR.local, { picked: addRepoFolderFiles(e.target.files), ticket: "", sent: 0, uploaded: false });
+    // The files are taken, and the input emptied: `redraw` keeps a file input rather than drawing
+    // a new empty one, and the same folder chosen again must still be a change.
+    e.target.value = "";
     renderAddRepo();
   }
 });

@@ -645,7 +645,12 @@
   .rpbn:hover { text-decoration:underline; }
   .rpst { font-size:12px; color:var(--text-2); }
   .rpbr { display:flex; flex-direction:column; gap:1px; min-width:0; font-size:12px; color:var(--text-2); }
-  .rploss { font-size:11px; color:var(--dim); }
+  /* What a box would lose arrives after the page is drawn, one box at a time, and its answer can be
+     a word or a sentence: two lines from the start, whatever it says, so the rows, and Move and
+     everything under them, do not move as answers land (the whole line is its title, and Remove
+     lists each in full). */
+  .rploss { font-size:11px; line-height:14px; height:28px; overflow:hidden; color:var(--dim);
+    display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; }
   .rploss.loss, .rploss.unknown { color:var(--waiting); }
   .rpdisk { font-size:11px; color:var(--text-2); text-align:right; }
   .rpside { flex:1 1 340px; max-width:440px; min-width:0; border-left:1px solid var(--line); display:flex; flex-direction:column; }
@@ -1224,10 +1229,13 @@ function go(place, box) {
 //   clears its field does. A checkbox, a radio or a `<select>` is not carried: a click or a
 //   choice in one is an act the page answers at once, and what it is drawn with is the page's
 //   record of that answer, a refusal included.
-// - **An open menu stays open.** A `<select>` with focus may have its list open, and nothing put
-//   back after a rebuild reopens it, so a part holding the focused `<select>` is redrawn when the
-//   focus leaves it, with the last markup asked for. Not once a choice is made in it: a choice
-//   closes the list, and the page's answer to it is drawn at once.
+// - **An open menu stays open.** Nothing put back after a rebuild reopens a `<select>`'s list, so a
+//   part holding one whose list was opened (pressed, or opened from the keyboard) is redrawn when
+//   the list closes: a choice, Escape, or the focus leaving it. Then with the last markup asked
+//   for. Only an opened one: a select that merely has the focus (a dialog focuses its first
+//   control) held back every redraw of its part until it was left, and that redraw then landed
+//   between the press and the release of the click that left it, so the click went nowhere (the
+//   add dialog's mode buttons, SKEIN-2030).
 // - **Focus and the caret stay in the field.** The field being typed in is the same element after
 //   the redraw (`rdAround`), so its focus, caret and any key half-way in are untouched; anything
 //   else that had focus (a button, a field the markup moved) has it again, with the same selection.
@@ -1264,36 +1272,98 @@ function rdValue(f) {
 }
 
 
-// Rebuild `el` from `html` around `field`, the field being typed in, keeping that element and each
-// element it sits in: everything else in the part is the new markup's, and each kept element takes
-// the new markup's attributes. Replacing the field with a copy, however carefully its value, focus
-// and caret were put back, lost keys: Chromium takes a key's keydown and the text it inserts as two
-// events, a stream message can run between them, and an edit begun on the element taken away
-// finished there, so a letter went missing or the caret came back one place behind it. Says false,
-// having changed nothing, when the new markup does not hold the field at the same depth.
-function rdAround(el, field, html, focusKey) {
+// Rebuild `el` from `html` around `keep`, the elements the person is acting in, keeping each of
+// them and every element it sits in: everything else in the part is the new markup's, and each kept
+// element takes the new markup's attributes and, inside it, the new markup's other children.
+//
+// Which elements: the field being typed in, and every file input. Replacing the field with a copy,
+// however carefully its value, focus and caret were put back, lost keys: Chromium takes a key's
+// keydown and the text it inserts as two events, a stream message can run between them, and an
+// edit begun on the element taken away finished there, so a letter went missing or the caret came
+// back one place behind it. A file input cannot be copied at all: its files cannot be set from a
+// script, and a picker opened from it hands the choice, and the change event that says so, to that
+// element and no other, so a copy left the person's folder on an element no longer on the page
+// (next-repo.mjs's "No folder chosen yet." on a busy machine, the add dialog redrawn as its listing
+// answered). An element the new markup does not hold, under the same key at the same depth, is let
+// go. Says false, having changed nothing, when none is kept.
+function rdAround(el, keep, html) {
   const tpl = document.createElement("template");
   tpl.innerHTML = html;
-  const twin = [...tpl.content.querySelectorAll("input, textarea")].find(f => rdKey(f) === focusKey);
-  if (!twin) return false;
   const chain = (n, top) => { const c = []; for (; n && n !== top; n = n.parentNode) c.unshift(n); return n === top ? c : null; };
-  const was = chain(field, el), now = chain(twin, tpl.content);
-  if (!was || !now || was.length !== now.length || was.some((n, i) => n.tagName !== now[i].tagName)) return false;
-  let into = el, from = tpl.content;
-  for (let i = 0; i < was.length; i++) {
-    const keep = was[i], put = now[i];
-    for (const c of [...into.childNodes]) if (c !== keep) c.remove();
-    const kids = [...from.childNodes];
-    const at = kids.indexOf(put);
-    for (const c of kids.slice(0, at)) into.insertBefore(c, keep);
-    for (const c of kids.slice(at + 1)) into.appendChild(c);
-    for (const a of [...keep.attributes]) if (!put.hasAttribute(a.name)) keep.removeAttribute(a.name);
-    for (const a of [...put.attributes]) if (keep.getAttribute(a.name) !== a.value) keep.setAttribute(a.name, a.value);
-    into = keep; from = put;
+  const twins = new Map();
+  for (const f of tpl.content.querySelectorAll("input, textarea, select")) {
+    const k = rdKey(f);
+    if (k) twins.set(k, twins.has(k) ? null : f);
   }
-  // A textarea's starting value is its text, which the loop above leaves alone.
-  if (field.tagName === "TEXTAREA" && field.defaultValue !== twin.defaultValue) field.defaultValue = twin.defaultValue;
+  // Old element to new, and new to old, along each kept element's chain.
+  const toNew = new Map(), toOld = new Map();
+  for (const f of keep) {
+    const twin = twins.get(rdKey(f));
+    const was = twin && chain(f, el), now = twin && chain(twin, tpl.content);
+    if (!was || !now || was.length !== now.length) continue;
+    if (was.some((n, i) => n.tagName !== now[i].tagName || (toNew.has(n) && toNew.get(n) !== now[i]) || (toOld.has(now[i]) && toOld.get(now[i]) !== n))) continue;
+    was.forEach((n, i) => { toNew.set(n, now[i]); toOld.set(now[i], n); });
+  }
+  if (!toNew.size) return false;
+  const place = (into, from) => {
+    const want = [...from.childNodes].map(c => toOld.get(c) || c);
+    for (const c of [...into.childNodes]) if (!toNew.has(c)) c.remove();
+    // What is left in `into` is kept, in the new order (the chains held the same tags at the same
+    // depth, so they are in it); the new nodes go in around them.
+    let at = into.firstChild;
+    for (const n of want) {
+      if (n === at) at = at.nextSibling;
+      else into.insertBefore(n, at);
+    }
+    for (const n of want) {
+      const put = toNew.get(n);
+      if (!put) continue;
+      for (const a of [...n.attributes]) if (!put.hasAttribute(a.name)) n.removeAttribute(a.name);
+      for (const a of [...put.attributes]) if (n.getAttribute(a.name) !== a.value) n.setAttribute(a.name, a.value);
+      place(n, put);
+    }
+  };
+  place(el, tpl.content);
   return true;
+}
+
+// The `<select>` whose list is open, as far as the page can tell (a browser does not say): from the
+// press or the key that opens it until a choice, Escape, Enter, Tab or the focus leaving it. What
+// was held back for it is drawn once it closes, after the events that closed it.
+let rdOpenMenu = null;
+const rdMenuClosed = [];
+function rdCloseMenu(e) {
+  if (!rdOpenMenu || (e && e.target !== rdOpenMenu)) return;
+  rdOpenMenu = null;
+  setTimeout(() => { for (const f of rdMenuClosed.splice(0)) f(); });
+}
+document.addEventListener("mousedown", e => {
+  if (e.target.tagName === "SELECT") rdOpenMenu = rdOpenMenu === e.target ? (rdCloseMenu(e), null) : e.target;
+}, true);
+document.addEventListener("keydown", e => {
+  if (e.target.tagName !== "SELECT") return;
+  if (["Escape", "Enter", "Tab"].includes(e.key)) rdCloseMenu(e);
+  else if (e.key === " " || e.key === "F4" || (e.altKey && (e.key === "ArrowDown" || e.key === "ArrowUp"))) rdOpenMenu = e.target;
+}, true);
+document.addEventListener("change", rdCloseMenu, true);
+document.addEventListener("blur", rdCloseMenu, true);
+
+// Where `n` is in `el`, as the tag and class of each element from `el` down to it with its place
+// among its parent's children, and the element at such a path: so a scroller is found again in a
+// rebuild that draws the same structure.
+function rdPath(n, el) {
+  const p = [];
+  for (; n && n !== el; n = n.parentElement) p.unshift(`${[...n.parentElement.children].indexOf(n)}:${n.tagName}.${n.className}`);
+  return p;
+}
+function rdAt(el, path) {
+  let n = el;
+  for (const step of path) {
+    const i = parseInt(step, 10);
+    n = n.children[i];
+    if (!n || `${i}:${n.tagName}.${n.className}` !== step) return null;
+  }
+  return n;
 }
 
 const RD_SUBJECT = new WeakMap();
@@ -1347,17 +1417,21 @@ function redraw(el, html, subject = "") {
     }
   }
   const at = document.activeElement;
-  if (same && at && at.tagName === "SELECT" && el.contains(at) && rdValue(at) === rdDrawnValue(at)) {
+  if (same && at && at === rdOpenMenu && el.contains(at)) {
     const waiting = RD_LATER.has(el);
     RD_LATER.set(el, [html, subject]);
-    if (!waiting) at.addEventListener("blur", () => {
+    if (!waiting) rdMenuClosed.push(() => {
       const later = RD_LATER.get(el);
       RD_LATER.delete(el);
       if (later) redraw(el, ...later);
-    }, { once: true });
+    });
     return;
   }
   RD_LATER.delete(el);
+  // Where each scroller in the part was scrolled to: a part that holds its own scroller (the repo
+  // page's `.rppage`) rebuilt it at the top on every redraw, so an answer landing while the person
+  // was scrolled down to Move threw the page back up under their press.
+  const scrolled = [...el.querySelectorAll("*")].filter(n => n.scrollTop || n.scrollLeft).map(n => [rdPath(n, el), n.scrollTop, n.scrollLeft]);
   // What the person typed, and where they are, before the part is rebuilt.
   const kept = new Map();
   if (same) for (const f of el.querySelectorAll("input, textarea")) {
@@ -1367,11 +1441,18 @@ function redraw(el, html, subject = "") {
   }
   const focusKey = same && at && at !== el && el.contains(at) ? rdKey(at) : "";
   const sel = focusKey && typeof at.selectionStart === "number" ? [at.selectionStart, at.selectionEnd, at.selectionDirection] : null;
-  // The field being typed in is never replaced: the part is rebuilt around it (`rdAround`), so the
-  // element under the caret stays on the page through the redraw.
+  // The field being typed in and every file input are never replaced: the part is rebuilt around
+  // them (`rdAround`), so the element under the caret, and one a picker will answer, stay on the
+  // page through the redraw.
   const typing = focusKey && rdTyped(at) ? at : null;
   const drawnBefore = typing ? rdDrawnValue(typing) : "";
-  if (!(typing && rdAround(el, typing, html, focusKey))) el.innerHTML = html;
+  const keep = same ? [...el.querySelectorAll('input[type="file"]')] : [];
+  if (typing) keep.push(typing);
+  if (!(keep.length && rdAround(el, keep, html))) el.innerHTML = html;
+  for (const [path, top, left] of scrolled) {
+    const n = rdAt(el, path);
+    if (n) { n.scrollTop = top; n.scrollLeft = left; }
+  }
   RD_DRAWN.set(el, key);
   RD_SUBJECT.set(el, subject);
   if (kept.size) {
@@ -4175,13 +4256,13 @@ async function showTranscript(name, want) {
   const back = txFindBack(d);
   // What is being typed survives the redraw: a re-read must not take the field from under a person.
   const typing = document.activeElement && document.activeElement.id === "txq" ? document.activeElement.selectionStart : null;
-  txPane.innerHTML = `<div class="txtop"><div class="txhead"><span class="mono">${esc((d.path || "").split("/").pop() || "record")}</span>`
+  redraw(txPane, `<div class="txtop"><div class="txhead"><span class="mono">${esc((d.path || "").split("/").pop() || "record")}</span>`
     + `<span class="dim" id="txmeta">${(d.messages || []).length} messages · ${kb(d.size || 0)} on disk${d.current === false ? " · an earlier session" : ""}</span>`
     + `<span class="grow"></span><button type="button" class="btn quiet" id="txagain" title="Read the record again">Read again</button></div>`
     + txFindRow(name) + `</div>`
     + `<div class="txresults" id="txresults" hidden></div>`
     + `<div class="txconv" id="txconv"><div class="txolder">${older}</div>${body}`
-    + (back ? `<div class="txlatest"><button type="button" class="btn" id="txback">${esc(back)}</button></div>` : "") + `</div>`;
+    + (back ? `<div class="txlatest"><button type="button" class="btn" id="txback">${esc(back)}</button></div>` : "") + `</div>`, name);
   for (const a of txPane.querySelectorAll(".txtext a")) { a.target = "_blank"; a.rel = "noopener"; }
   const q = txPane.querySelector("#txq");
   if (txFocus.delete(name)) { q.focus(); q.select(); }
@@ -5328,11 +5409,12 @@ async function loadRepoPage(id) {
   renderRepo();
   const mv = repoMove(RP.rec);
   if (mv && mv.kind === "moved") askCopyLeftBehind(id);
-  // The identities a repo that lives only on this machine can be given, for its identity row.
-  if (RP.rec && (RP.rec.machine_only || !RP.rec.identity)) {
+  // The identities it can be given, for its identity row, and whether the one it has is still there.
+  if (RP.rec) {
     const grants = await readJson("/api/fleet/git-grants").catch(() => null);
     if (ticket !== repoTicket || RP.id !== id) return;
-    RP.ids = (grants && grants.identities) || [];
+    // Not read, an identity it has is not called gone: `RP.ids` stays unread for it.
+    RP.ids = grants && Array.isArray(grants.identities) ? grants.identities : RP.rec.identity && !RP.rec.machine_only ? null : [];
     renderRepo();
   }
   askRepoLosses(id);
@@ -5423,7 +5505,7 @@ function renderRepo() {
   const mv = repoMove(rec);
   // A repo that lives only on this machine has no GitHub side: no identity to act as, and none to wait for.
   const local = !!(rec && rec.machine_only);
-  const sub = [`${rows.length} box${rows.length === 1 ? "" : "es"}`, local ? "only on this machine" : rec && rec.identity ? `acts as ${rec.identity}` : rec && rec.no_identity ? "no GitHub identity" : rec ? "no GitHub identity yet" : ""].filter(Boolean).join(" · ");
+  const sub = [`${rows.length} box${rows.length === 1 ? "" : "es"}`, local ? "only on this machine" : repoGone(rec) ? "its GitHub identity is gone" : rec && rec.identity ? `acts as ${rec.identity}` : rec && rec.no_identity ? "no GitHub identity" : rec ? "no GitHub identity yet" : ""].filter(Boolean).join(" · ");
   let html = `<div class="phead"><h1>${esc(id)}</h1>${slug ? `<span class="mono dim">${esc(slug)}</span>` : ""}<span class="dim" id="rpsub">${esc(sub)}</span><span class="pgrow"></span>`
     + (slug ? `<a class="btn quiet" href="https://github.com/${esc(slug)}" target="_blank" rel="noopener">Open on GitHub</a>` : "")
     + `<button type="button" class="btn quiet" id="rpmem" title="The files this repo's agents remember by">Memories</button>`
@@ -5436,7 +5518,7 @@ function renderRepo() {
     const l = repoBoxLoss(RP.losses[r.name]);
     return `<div class="rprow" data-row="${esc(r.name)}"><button type="button" class="rpbn" data-box="${esc(r.name)}"><span class="dot ${r.dot}"></span>${esc(r.name)}</button>`
       + `<span class="rpst">${esc(r.label)}</span>`
-      + `<span class="rpbr"><span class="mono">${esc(r.branch || "—")}</span><span class="rploss ${l.tone}">${esc(l.says)}</span></span>`
+      + `<span class="rpbr"><span class="mono">${esc(r.branch || "—")}</span><span class="rploss ${l.tone}" title="${esc(l.says)}">${esc(l.says)}</span></span>`
       + `<span class="rpdisk mono">${esc(r.disk)}</span></div>`;
   }).join("") : `<div class="note">${NX.boxesAt ? "No boxes yet. New box makes one." : "Reading the fleet…"}</div>`;
   html += `</div><aside class="rpside" aria-label="Settings for this repo"><div class="rpshead">Settings for this repo</div>`;
@@ -5977,20 +6059,27 @@ async function newBoxFromRepo(id) {
 // `GET /api/fleet/git-grants`, read by `loadRepoPage` into `RP.ids`.
 
 // The GitHub identity row of a repo on GitHub: the identity it acts as, with No identity a press
-// away, or the pick when it has none, whether not chosen yet or none on purpose (SKEIN-2031).
+// away, or the pick when it has none, whether not chosen yet or none on purpose (SKEIN-2031), or
+// when the one it has no longer exists (`repoGone`).
+function repoGone(rec) {
+  return rec && !rec.machine_only && RP.ids ? idnRepoGone(rec, RP.ids) : null;
+}
 function repoGithubIdentityRow(rec) {
-  if (rec.identity) {
+  const gone = repoGone(rec);
+  if (rec.identity && !gone) {
     return repoSettingRow("identity", "GitHub identity", `<span class="mono">${esc(rec.identity)}</span><button type="button" class="btn quiet" id="rpgidoff">Use no identity</button>`,
       `<span class="rphint dim">Another is chosen under Settings → GitHub identities, in the Identity column beside this repo. With none, its boxes get no GitHub token.</span>`);
   }
   const none = !!rec.no_identity;
-  const ask = repoIdentityAsk({ ...rec, no_identity: false }, RP.ids || []);
-  const says = none
+  const ask = repoIdentityAsk({ ...rec, identity: "", no_identity: false }, RP.ids || []);
+  const says = gone
+    ? `<span class="rphint bad" id="rpgidsays">${esc(gone.says)}</span>`
+    : none
     ? `<span class="rphint dim" id="rpgidsays">Its boxes get no GitHub token. They run and commit as usual, as the fleet's committer. Pick an identity to give them one.</span>`
     : `<span class="rphint wait" id="rpgidsays">${esc(`${ask.says} ${ask.stops}`)}</span>`;
   // One height before the identities are read, after, and with none to pick, so nothing below moves
   // under a press.
-  const first = !RP.ids ? `<option value="" selected>Reading…</option>` : none ? "" : `<option value="" selected>Not chosen yet</option>`;
+  const first = !RP.ids ? `<option value="" selected>Reading…</option>` : gone ? `<option value="" selected>${esc(gone.short)}</option>` : none ? "" : `<option value="" selected>Not chosen yet</option>`;
   const pick = `<select id="${RP.ids ? "rpgid" : "rpgidreading"}" aria-label="GitHub identity its boxes act as"${RP.ids ? "" : " disabled"}>${first}`
     + ask.choices.map(c => `<option value="${esc(c.id)}">${esc(c.label)}</option>`).join("")
     + `<option value="${IDN_NONE}"${none && RP.ids ? " selected" : ""}>No identity</option></select>`;
@@ -6200,10 +6289,10 @@ function renderRepoMove() {
         + `<button type="button" class="btn" id="mvcancel"${MV.busy ? " disabled" : ""}>${MV.busy ? "Stopping…" : "Cancel"}</button>`
       : `<button type="button" class="btn" data-mvd="close"${there ? " disabled" : ""}>Close</button>`;
   }
-  el.innerHTML = `<div class="rpcard mvcard" role="dialog" aria-label="Move ${esc(id)} to another machine">`
+  redraw(el, `<div class="rpcard mvcard" role="dialog" aria-label="Move ${esc(id)} to another machine">`
     + `<div class="rpchead"><h2>Move ${esc(id)} to another machine</h2><span class="grow"></span><button type="button" class="btn quiet" data-mvd="close" aria-label="Close">×</button></div>`
     + `<div class="rpcbody mvbody"><div class="mvleft">${left}</div><div class="mvright"><div class="lab">What happens</div>${repoMoveStepsHtml()}</div></div>`
-    + `<div class="rpcfoot"><span class="rpsaid bad" id="mvsaid" aria-live="polite">${esc(MV.phase === "choose" ? MV.said : "")}</span><span class="grow"></span>${foot}</div></div>`;
+    + `<div class="rpcfoot"><span class="rpsaid bad" id="mvsaid" aria-live="polite">${esc(MV.phase === "choose" ? MV.said : "")}</span><span class="grow"></span>${foot}</div></div>`, id);
 }
 
 // Start the move by file. Nothing has stopped until the server answers.
@@ -6329,7 +6418,7 @@ function drawRepoImport() {
   const el = document.getElementById("repoimport");
   if (!el) return;
   const chosen = RI.ticket ? `<div id="risent">${esc(RI.name)} is here, waiting for its passphrase.</div>` : "";
-  el.innerHTML = `<div class="phead"><h1>Import a repo from a file</h1></div>`
+  redraw(el, `<div class="phead"><h1>Import a repo from a file</h1></div>`
     + `<div class="note">A repo moved from another machine by file: choose the sealed file it saved, then type the passphrase it was sealed with. `
     + `The repo arrives archived and checked, and nothing of it starts until the machine it left records the code its import ends with.</div>`
     + `<div class="mvsec"><label class="rptype">The sealed file<input type="file" id="rifile"${RI.busy ? " disabled" : ""}></label>${chosen}`
@@ -6337,7 +6426,7 @@ function drawRepoImport() {
       + `<div class="rpmvbtns"><button type="button" class="btn primary" id="rigo"${RI.busy ? " disabled" : ""}>${esc(RI.busy === "import" ? "Importing…" : "Import")}</button></div>` : "")
     + `<div class="rpsaid${RI.tone ? ` ${RI.tone}` : ""}" id="risaid" aria-live="polite">${esc(RI.busy === "send" ? `Sending ${RI.name} to skein…` : RI.said)}</div>`
     + (RI.repo ? `<div class="rpmvbtns"><button type="button" class="btn" id="riopen" data-repo="${esc(RI.repo)}">Open ${esc(RI.repo)}'s page for its code</button></div>` : "")
-    + `<div class="dim" id="riifnot">If you do not import it, nothing of the repo is on this machine, and the machine it left keeps it archived, with its boxes stopped.</div></div>`;
+    + `<div class="dim" id="riifnot">If you do not import it, nothing of the repo is on this machine, and the machine it left keeps it archived, with its boxes stopped.</div></div>`);
 }
 async function repoImportForget() {
   if (!RI.ticket) return;
@@ -6383,7 +6472,9 @@ async function repoImportGo() {
   drawRepoImport();
 }
 document.addEventListener("change", e => {
-  if (e.target.id === "rifile" && e.target.files && e.target.files[0]) repoImportSend(e.target.files[0]);
+  // The file is taken, and the input emptied: `redraw` keeps a file input rather than drawing a new
+  // empty one, and the same file chosen again must still be a change.
+  if (e.target.id === "rifile" && e.target.files && e.target.files[0]) { const f = e.target.files[0]; e.target.value = ""; repoImportSend(f); }
 });
 document.addEventListener("input", e => { if (e.target.id === "ripass") RI.pass = e.target.value; });
 document.addEventListener("keydown", e => { if (e.key === "Enter" && e.target.id === "ripass") repoImportGo(); });
@@ -6582,13 +6673,15 @@ function renderAddRepo() {
     + `<span class="dim">If a step fails it says why, and Add carries on from that step.</span></aside>`;
   const summary = addRepoSummary({ slug: t ? t.slug : "", identity: ident ? ident.label : "", push: t ? t.push : true, box: AR.box, branch: AR.branch, local });
   const label = AR.failed ? "Carry on" : AR.busy ? "Adding…" : "Add repo and start box";
-  arEl.innerHTML = `<div class="rpcard arcard" role="dialog" aria-label="Add a repo">`
+  // Through the page's one redraw (redraw.js): a field being typed in, and the folder input a picker
+  // may be open on, stay the same elements through it.
+  redraw(arEl, `<div class="rpcard arcard" role="dialog" aria-label="Add a repo">`
     + `<div class="rpchead"><h2>Add a repo</h2><span class="grow"></span><span class="seg" id="arseg" role="group" aria-label="Where it comes from">${seg}</span>`
     + `<button type="button" class="btn quiet" data-ar="close" aria-label="Close"${AR.busy ? " disabled" : ""}>×</button></div>`
     + `<div class="arbody"><div class="armain">${body}</div>${side}</div>`
     + `<div class="rpcfoot"><span class="mono" id="arsummary">${esc(summary)}</span><span class="grow"></span>`
     + `<button type="button" class="btn quiet" data-ar="close"${AR.busy ? " disabled" : ""}>Cancel</button>`
-    + `<button type="button" class="btn primary" id="argo"${t && !AR.busy ? "" : " disabled"}>${label}</button></div></div>`;
+    + `<button type="button" class="btn primary" id="argo"${t && !AR.busy ? "" : " disabled"}>${label}</button></div></div>`);
 }
 
 // ---------- the add, a step at a time ----------
@@ -6720,10 +6813,10 @@ arEl.addEventListener("click", e => {
   }
   if (e.target.closest("#argo")) runAddRepo();
 });
-// Typing is kept in AR and only the parts that depend on it redrawn, so a field keeps its focus.
+// Typing is kept in AR and the dialog redrawn from it; `redraw` keeps the field being typed in.
 arEl.addEventListener("input", e => {
   const el = e.target;
-  if (el.id === "arq") { AR.query = el.value; redrawArKeeping(el); return; }
+  if (el.id === "arq") { AR.query = el.value; renderAddRepo(); return; }
   if (el.id === "arname") AR.create.name = el.value;
   else if (el.id === "arowner") AR.create.owner = el.value;
   else if (el.id === "arpaste") AR.paste = el.value;
@@ -6733,14 +6826,8 @@ arEl.addEventListener("input", e => {
   else if (el.id === "arbranch") AR.branch = el.value;
   else if (el.id === "artask") AR.task = el.value;
   else return;
-  redrawArKeeping(el);
-});
-function redrawArKeeping(el) {
-  const id = el.id, at = el.selectionStart;
   renderAddRepo();
-  const again = document.getElementById(id);
-  if (again) { again.focus(); try { again.setSelectionRange(at, at); } catch { /* a checkbox */ } }
-}
+});
 arEl.addEventListener("change", e => {
   if (e.target.id === "aras") { AR.identity = e.target.value; AR.pick = null; AR.listingFor = ""; renderAddRepo(); loadArListing(); }
   else if (e.target.id === "arprivate") { AR.create.private = e.target.checked; renderAddRepo(); }
@@ -6748,6 +6835,9 @@ arEl.addEventListener("change", e => {
   else if (e.target.id === "arfolder") {
     arForgetFolder();
     Object.assign(AR.local, { picked: addRepoFolderFiles(e.target.files), ticket: "", sent: 0, uploaded: false });
+    // The files are taken, and the input emptied: `redraw` keeps a file input rather than drawing
+    // a new empty one, and the same folder chosen again must still be a change.
+    e.target.value = "";
     renderAddRepo();
   }
 });

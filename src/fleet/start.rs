@@ -1205,7 +1205,7 @@ fn start_box_inner(
             Some(crate::ghbroker::routed(&home, name.as_str()))
         }
     };
-    for problem in crate::gitgate::refresh_tokens(name) {
+    for problem in tokens_placed(name) {
         eprintln!("{}", no_write_token_yet(name, &problem));
     }
 
@@ -1244,7 +1244,7 @@ fn start_box_inner(
         // tokens now rather than at the next refresh.
         if let Some(expected) = expected_broker {
             if !crate::ghbroker::settle_route(&home, name.as_str(), expected) {
-                for problem in crate::gitgate::refresh_tokens(name) {
+                for problem in tokens_placed(name) {
                     eprintln!("{}", no_write_token_yet(name, &problem));
                 }
             }
@@ -1363,6 +1363,12 @@ fn start_box_inner(
         .into_iter()
         .chain(no_committer)
         .collect())
+}
+
+/// Place a box's tokens as it starts, answering what the start says about them: a repository nobody
+/// has chosen an identity for is said once, however many of its boxes start.
+fn tokens_placed(name: &Name) -> Vec<String> {
+    crate::gitgate::unchosen_said_once(name, crate::gitgate::refresh_tokens(name))
 }
 
 /// The note for a box whose repository is set to no identity and whose fleet has no committer to
