@@ -326,6 +326,28 @@ cmd_start() {
     fi
 }
 
+# Whether the fleet starts at login: off after a move back to sbx, whose fleet then owns the
+# volume, and on again for a move onto this one.
+service_enable() {
+    if [ "$os" = Linux ]; then
+        run systemctl --user enable skein-fleet.service
+    else
+        run launchctl enable "gui/$(id -u)/$label"
+    fi
+}
+service_disable() {
+    if [ "$os" = Linux ]; then
+        run systemctl --user disable skein-fleet.service
+    else
+        run launchctl disable "gui/$(id -u)/$label"
+    fi
+}
+if [ "$os" = Linux ]; then
+    enable_line="systemctl --user enable skein-fleet.service"
+else
+    enable_line="launchctl enable gui/$(id -u)/$label"
+fi
+
 cmd_stop() {
     if [ "$os" = Linux ]; then
         run systemctl --user stop skein-fleet.service
@@ -574,6 +596,7 @@ cmd_migrate() {
     run chmod 600 "$move/move.bundle"
     run sbx exec "$sandbox" rm -f "$inside"
     cmd_stop
+    service_enable
     cmd_start
     say "the fleet is receiving the move; waiting for it ($move/result will say how it went)"
     n=0
@@ -656,9 +679,22 @@ and its boxes' work is in $move/back.bundle. Fix what it says above and run this
     fi
     run sbx exec "$sandbox" rm -f "$inside"
     cmd_stop
+    service_disable
     run rm -rf "$move"
-    say "moved back: the sbx fleet in $sandbox owns $share, with this VM's boxes; this VM is stopped."
-    say "skein-fleet migrate --sandbox $sandbox moves to this VM again."
+    say "moved back: the sbx fleet in $sandbox owns $share, with this VM's boxes."
+    say "this VM is stopped, and does not start at login any more; $enable_line"
+    say "turns that on again, and skein-fleet migrate --sandbox $sandbox, which moves to this VM"
+    say "again, turns it on itself."
+    # What the sandbox set aside of its own boxes from before the move: kept until a person deletes
+    # it, so they are told what it costs and why it is worth deleting.
+    # shellcheck disable=SC2016 # expanded inside the sandbox, where its fleet root is
+    aside=$(sbx exec "$sandbox" sh -c 'cd "${SKEIN_FLEET_ROOT:-/boxes}/.skein/set-aside" 2>/dev/null && du -sh "$PWD"/* 2>/dev/null' || true)
+    if [ -n "$aside" ]; then
+        say "the sandbox kept its copies of the boxes from before the move, set aside whole:"
+        printf '%s\n' "$aside" | while read -r size dir; do say "  $dir ($size)"; done
+        say "they still hold the boxes' own logins, which a move never carries. Once you are happy"
+        say "with the boxes that came back, delete them: sbx exec $sandbox rm -rf <the directory above>"
+    fi
 }
 
 cmd=${1:-}

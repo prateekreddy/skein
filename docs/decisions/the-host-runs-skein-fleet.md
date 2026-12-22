@@ -57,7 +57,10 @@ answers recorded in own-the-vm.md §12.
   sandbox's skein could not read before it changes anything. The volume has one owner throughout,
   the VM until that claim and the sandbox after it, and the claim checks that the VM stopped its
   boxes for this very backup. A kill at any step leaves `.skein-move/back.request`, and the rerun
-  finishes from where it stopped.
+  finishes from where it stopped. The VM's service is then disabled, so it does not boot at the
+  next login, and a later `skein-fleet migrate` enables it again. Nothing deletes the set-aside
+  copies by itself: the closing lines say how much space they take and that they still hold the
+  boxes' own logins, which a move never carries, so a person knows why to delete them.
 
 **Rules out.**
 
