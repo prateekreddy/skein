@@ -129,7 +129,7 @@ impl Reconciler for Revocations {
         Duration::ZERO
     }
     fn pass(&self) -> Result<Vec<String>, String> {
-        Ok(skein::tracking::retry_pending_revocations())
+        skein::tracking::retry_pending_revocations()
     }
 }
 

@@ -106,6 +106,25 @@ pub fn pair_grants() -> Vec<PairGrant> {
         .unwrap_or_default()
 }
 
+/// Why the pairs on record cannot be read, and `None` when they can, none at all included. The
+/// GitHub identities page says it where the pairs are listed, since [`pair_grants`] reads as none.
+pub fn pair_grants_unread() -> Option<Unread> {
+    let why = crate::util::read_json_or_why::<Vec<PairGrant>>(&pairs_path()).err()?;
+    Some(Unread {
+        says: format!(
+            "skein cannot read the standing access you gave to pairs of repos ({why}). Until it \
+             can, a box that asks under one waits for your answer in the Inbox. Boxes already let \
+             in keep their access"
+        ),
+        fix:
+            "make that file readable by the user skein runs as (owned by it, mode 600), or if its \
+              contents are damaged, repair them or put back a copy. skein reads it again by \
+              itself, with no restart. Deleting it ends every one of them, and each would have to \
+              be given again"
+                .into(),
+    })
+}
+
 /// Record that every box of `from` may push to `repo`, replacing an earlier record of the same
 /// pair. Refuses a file it cannot read rather than writing over it, as [`record`] does.
 pub(super) fn record_pair(from: &str, repo: &str) -> Result<(), String> {
