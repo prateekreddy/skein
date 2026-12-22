@@ -548,6 +548,7 @@ pub fn health_report() -> HealthReport {
     // then reaches GitHub through it, so one that does not is the same wall from the inside, and
     // the nearer one: it is said first.
     let broker_down = gh_broker_line(&crate::config::skein_home());
+    let broker_was_down = broker_down.is_some();
     let gh = match (crate::github::have_curl(), broker_down) {
         (false, _) => no_curl(),
         (true, Some(down)) => down,
@@ -673,12 +674,26 @@ pub fn health_report() -> HealthReport {
     }
     let mut probes = probes_line(repos.len(), &probe_errors);
     let mailbox = mailbox_line(&mailbox_errors);
+    let views = load_views();
+    // The running boxes whose broker switch is on while the broker is not running (SKEIN-2024),
+    // for the GitHub line: off the rows, which already asked.
+    let broker_absent: Vec<String> = views
+        .iter()
+        .filter(|view| view.gh_broker == "not-running")
+        .map(|view| view.name.clone())
+        .collect();
     let BoxFaults {
         dark_boxes,
         stale_boxes,
         uncovered_boxes,
         uncapped_boxes,
-    } = box_faults(load_views(), &mut probes, &mut memory);
+    } = box_faults(views, &mut probes, &mut memory);
+    // Said over the broker's "not answering", which is the same broker seen from its port, and
+    // under every other fault on the GitHub line (no curl, GitHub out of reach), which says more.
+    let gh = match gh.is_fault() && !broker_was_down {
+        true => gh,
+        false => broker_not_running_line(&broker_absent).unwrap_or(gh),
+    };
     // Deliberately NOT reported here: a box on hook-only turn state (its mod not loaded, the row's
     // `engine_health`) is not unhealthy — it degrades to exactly its pre-mod behaviour. Nagging in
     // the environment banner would be crying wolf; the caveat belongs on the row it applies to.
@@ -748,6 +763,27 @@ pub fn health_report() -> HealthReport {
     report.ok = report.first_counted_fault().is_none() && report.stale_boxes.is_empty();
     report.counted = report.counted_on_the_wire();
     report
+}
+
+/// **The GitHub line when boxes set to go through the broker are not, because it is not running**
+/// (SKEIN-2024), or `None` when no box is. Each such box uses its own token, which works, so this
+/// is the switch not doing what the person set it to do, not a box cut off; and a restart of the
+/// box does not change it, so it is not said as "restart to apply". It clears itself once the
+/// broker runs, when each box reads as needing a whole start to go behind it.
+pub(super) fn broker_not_running_line(boxes: &[String]) -> Option<HealthCheck> {
+    let said = match boxes {
+        [] => return None,
+        [one] => crate::ghbroker::not_running_sentence(one),
+        many => format!(
+            "skein's GitHub broker is not running, so {} are using their own tokens",
+            many.join(", ")
+        ),
+    };
+    Some(HealthCheck::unsatisfied(
+        said,
+        "skein-server starts the broker as it starts, so its log (server.log in skein's home)          says why it did not; restarting the fleet's server starts it, and each box named here then          needs a whole restart to go through it",
+        "each box named holds its GitHub token itself rather than a placeholder, which is what the          \"GitHub through the broker\" setting was turned on to stop; its git and gh keep working",
+    ))
 }
 
 /// The tools line for a program skein needs and cannot find on PATH.
@@ -993,6 +1029,27 @@ fn install_cure(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **Boxes set to go through the broker while it is not running are named on the GitHub line,
+    /// by name and as using their own tokens** (SKEIN-2024), and no box makes no line. Fails if the
+    /// line stops naming the box, or names it when there is none.
+    #[test]
+    fn boxes_on_their_own_tokens_for_want_of_a_broker_are_named() {
+        assert!(broker_not_running_line(&[]).is_none());
+        let one = broker_not_running_line(&["web-main".into()]).unwrap();
+        assert!(one.is_fault());
+        let said = serde_json::to_string(&one).unwrap();
+        assert!(
+            said.contains(
+                "skein's GitHub broker is not running, so web-main is using its own token"
+            ),
+            "{said}"
+        );
+        let many = broker_not_running_line(&["web-main".into(), "web-two".into()]).unwrap();
+        assert!(serde_json::to_string(&many)
+            .unwrap()
+            .contains("so web-main, web-two are using their own tokens"));
+    }
 
     /// **The memory fault names the box** (SKEIN-1504), with or without the fleet's count, since
     /// the two are read on different ticks. What makes it fail: `memory_fault` dropping `boxes`.

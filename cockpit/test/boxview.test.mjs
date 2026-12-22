@@ -130,6 +130,12 @@ test("a stopped box, and one under an older cover, say what to do under the word
     "It started before a security fix that keeps skein's own files out of reach, which only a restart "
       + "of the whole box picks up: Restart does that.");
   assert.equal(head({ state: "idle", cover: "" }).detail, "");
+  // SKEIN-2024: a box whose broker switch is on while the broker is not running says so, by name,
+  // and not as a restart. Fails if the row's `gh_broker` is not read, or is read as a stale key.
+  assert.equal(head({ name: "web-main", state: "idle", gh_broker: "not-running" }).detail,
+    "skein's GitHub broker is not running, so web-main is using its own token.");
+  assert.doesNotMatch(head({ name: "web-main", state: "idle", gh_broker: "not-running" }).detail, /Restart/);
+  assert.equal(head({ name: "web-main", state: "idle", gh_broker: "" }).detail, "");
 });
 
 // SKEIN-752: a box in `error` or `ended` says its row's headline, which carries the reason and the

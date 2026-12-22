@@ -113,6 +113,8 @@ HOME_USERS = {
     "src/bin/skein-server/repomove.rs": (2, "the peer a repo moves to is read from the home"),
     "src/bin/skein-server/update.rs": (2, "sealing an update seals the whole home"),
     "src/bin/skein.rs": (3, "`skein fence` and a move's hold, which act on the whole home"),
+    "src/board.rs": (1, "a running box's GitHub broker switch against whether the broker runs "
+                        "(`ghbroker::switched_on_without_broker`)"),
     "src/fleet/create.rs": (3, "the home is one of the sandbox's mounts, by its whole path"),
     "src/fleet/launcher.rs": (2, "the GitHub broker route a box runs against its switch; and the home a covered box's recorded manifest must name for the "
                               "box to have been walled off from it (SKEIN-2012)"),

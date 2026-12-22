@@ -88,21 +88,30 @@ pub struct BoxSpec {
 }
 
 /// [`BoxSpec::gh_broker`] for `name`, a box whose switch is on (`ghbroker::on_for`): the broker the
-/// server started (`ghbroker::configured`, whether or not it answers this second), with the box's
-/// key made if it had none. Empty when the switch is off. Empty too when the switch is on and no
-/// broker was started or the key cannot be made: the box then holds placeholders and no route to
-/// the broker, so its GitHub requests fail rather than its tokens coming back.
+/// server started (`ghbroker::configured`, whose server is alive, `ghbroker::running`, whether or
+/// not it answers this second), with the box's key made if it had none. Empty when the switch is
+/// off. Empty too when the switch is on and no broker is running or the key cannot be made: the
+/// launcher then takes the direct route and the box is placed its own token
+/// (`ghbroker::places_placeholders`, SKEIN-2024).
 pub fn gh_broker(name: &Name) -> String {
     let home = crate::config::skein_home();
     if !crate::ghbroker::on_for(&home, name.as_str()) {
         return String::new();
     }
     match crate::ghbroker::configured(&home) {
-        Some(at) if crate::ghbroker::book::box_key(&home, name).is_ok() => format!(
-            "{} {}",
-            at.port,
-            crate::ghbroker::book::dir(&home).display()
-        ),
+        // A listen file whose server is gone is no broker (SKEIN-2024): the box is started on the
+        // direct route with its own token, and its row says why, rather than given a route to a
+        // port nothing serves and placeholders nothing swaps.
+        Some(at)
+            if crate::ghbroker::running(&home)
+                && crate::ghbroker::book::box_key(&home, name).is_ok() =>
+        {
+            format!(
+                "{} {}",
+                at.port,
+                crate::ghbroker::book::dir(&home).display()
+            )
+        }
         _ => String::new(),
     }
 }
@@ -880,6 +889,16 @@ mod tests {
         assert_eq!(
             beside.inherits, INHERITED_ENV,
             "the box beside it lost what it inherits"
+        );
+
+        // A listen file left by a server that is gone (SKEIN-2024): no route to a port nothing
+        // serves. A pid above the largest a Linux kernel hands out is a process that cannot exist. Fails if the
+        // spec goes by the listen file alone (`ghbroker::configured` without `ghbroker::running`).
+        std::fs::write(&listen, "4321 2147483647\n").unwrap();
+        assert_eq!(
+            BoxSpec::for_box(&on, &mut |_| {}).gh_broker,
+            "",
+            "a box was sent to the broker of a server that is gone"
         );
 
         // No broker started: no route to one, and still nothing of the sandbox's GitHub routes.

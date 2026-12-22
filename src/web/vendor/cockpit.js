@@ -561,6 +561,12 @@ function boxHeadState(box, now, { groupOf, labelOf, railDot }) {
     lines.push(`It started before ${reasons.join(" and before ")}, which only a restart of the whole box `
       + `picks up: Restart does that.`);
   }
+  // SKEIN-2024: its broker switch is on and skein's broker is not running, so it went the direct
+  // way with its own token. Said as itself, since a restart would take the direct way again; it
+  // goes once the broker runs (`board::BoxView::gh_broker`).
+  if (box && box.gh_broker === "not-running") {
+    lines.push(`skein's GitHub broker is not running, so ${box.name || "this box"} is using its own token.`);
+  }
   const detail = lines.join(" ");
   return { dot, word: labelOf(state), tone: dot === "wait" || dot === "attn" ? "wait" : "", detail, step: "", todo: "" };
 }
