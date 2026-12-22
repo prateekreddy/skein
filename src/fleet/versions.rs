@@ -1202,7 +1202,7 @@ pub fn test_cli(sandbox: &str, entry: &str) -> Result<Tested, String> {
     } else {
         let source = skein_source_path();
         for check in checks_for(cli, version, &ts_dir) {
-            let ran = crate::place::own_sandbox(sandbox).attempt(
+            let ran = crate::place::sandbox_itself(sandbox).attempt(
                 &check_script(&dir.display().to_string(), &source, &check),
                 &[],
                 Duration::from_secs(660),
@@ -1276,7 +1276,9 @@ fn upstream_versions(sandbox: &str) -> BTreeMap<String, String> {
             "timeout 60 npm view {} version 2>/dev/null",
             sh_quote(c.package)
         );
-        if let Ok(out) = crate::place::own_sandbox(sandbox).exec(&script, Duration::from_secs(90)) {
+        if let Ok(out) =
+            crate::place::sandbox_itself(sandbox).exec(&script, Duration::from_secs(90))
+        {
             let v = out.trim();
             if version_is_nameable(v) {
                 found.insert(c.runtime.to_string(), v.to_string());
@@ -1464,7 +1466,7 @@ pub fn adopt_bootstrap_toolchain(sandbox: &str) -> Result<String, String> {
         "{}/rustup/toolchains/stable-{triple}",
         skein_toolchain_path()
     );
-    let said = crate::place::own_sandbox(sandbox)
+    let said = crate::place::sandbox_itself(sandbox)
         .exec(
             &format!("{}/bin/rustc --version", sh_quote(&from)),
             Duration::from_secs(30),

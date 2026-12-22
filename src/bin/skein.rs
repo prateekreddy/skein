@@ -1600,7 +1600,7 @@ fn cmd_doctor() -> Result<(), String> {
             }
         }
 
-        let place = skein::place::own_sandbox(&fleet);
+        let place = skein::place::sandbox_itself(&fleet);
         let probe = |script: &str| {
             place
                 .exec(script, std::time::Duration::from_secs(20))

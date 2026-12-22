@@ -44,7 +44,7 @@ pub fn start_visiting_box(v: &crate::repos::visiting::Visiting) -> Result<(), St
 fn start_visiting_box_inner(name: &Name) -> Result<(), String> {
     let sandbox = fleet_sandbox();
     ensure_fleet(&sandbox)?;
-    let fleet = own_sandbox(&sandbox);
+    let fleet = sandbox_itself(&sandbox);
     let (_, has_session) = box_progress(&fleet, name)?;
     if has_session && place_of(name).is_some() {
         return Ok(());
