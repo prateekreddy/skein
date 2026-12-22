@@ -1108,7 +1108,7 @@ fn start_box_inner(
     // The store is a HOST path used verbatim inside the sandbox, so this is the one precondition
     // worth paying a round-trip for: unreachable, every later step still "succeeds" and the box
     // comes up with no hooks and no probe — the failure this whole path is least able to see.
-    let fleet = own_sandbox(&sandbox);
+    let fleet = sandbox_itself(&sandbox);
     let probe = format!("test -d {} && echo ok", sh_quote(&repo.store));
     if fleet
         .exec(&probe, Duration::from_secs(20))
@@ -1780,7 +1780,7 @@ pub fn ensure_box_session_telling(name: &Name, tell: &mut dyn FnMut(&str)) -> Re
     let Some(record) = shared_record(name) else {
         return Ok(()); // not skein's to start — see `absent_box_reason`
     };
-    let fleet = own_sandbox(&record.sandbox);
+    let fleet = sandbox_itself(&record.sandbox);
     // "Alive" is the socket's answer, not the record's. For a record from an earlier boot the
     // sweep deliberately falls back to asking the socket (see `place::local_liveness`) — and a
     // session tmux answers for is exactly what a half-failed restart leaves behind: launched, then the

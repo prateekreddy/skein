@@ -6,7 +6,7 @@
 
 use crate::fleet::box_root;
 use crate::kit::ensure_store;
-use crate::place::{forget_place, own_sandbox, place_of, shared_record};
+use crate::place::{forget_place, place_of, sandbox_itself, shared_record};
 use crate::repos::{agent_for_box, repo_for_box, write_launch_spec_for_agent, Repo};
 use crate::runtime::*;
 use crate::sbx::{box_liveness, Liveness};
@@ -339,7 +339,7 @@ fn stop_box_inner(name: &Name) -> Result<(), String> {
         // rather than merely old — and the gate serves its last good answer while it refreshes.
         // Settled by the wrapper above, on this branch and on the one below it: the invalidation
         // used to live here, and the `sbx stop` path underneath returned without one.
-        return own_sandbox(&rec.sandbox)
+        return sandbox_itself(&rec.sandbox)
             .exec(
                 &crate::fleet::stop_script(name, &rec),
                 Duration::from_secs(30),
@@ -364,7 +364,9 @@ fn stop_box_inner(name: &Name) -> Result<(), String> {
 pub(crate) fn destroy_script(name: &Name, rec: &crate::place::PlaceRecord) -> String {
     format!(
         "{look}; tmux -S {sock} kill-server 2>/dev/null; {kill}; {sweep}; {containers}; rm -rf {root}; \
-         for _ in 1 2 3 4 5; do sudo sh -c 'for c in \"$1\"/*/; do [ -d \"$c\" ] && rmdir \"$c\"; done; \
+         for _ in 1 2 3 4 5; do sh -c 'for c in \"$1\"/*/; do [ -d \"$c\" ] && rmdir \"$c\"; done; \
+         rmdir \"$1\"' _ {cgroup} 2>/dev/null && break; \
+         sudo sh -c 'for c in \"$1\"/*/; do [ -d \"$c\" ] && rmdir \"$c\"; done; \
          rmdir \"$1\"' _ {cgroup} 2>/dev/null && break; sleep 0.2; done; \
          rmdir {containers_cgroup} 2>/dev/null || sudo rmdir {containers_cgroup} 2>/dev/null; exit 0",
         look = crate::fleet::namespace_kill(rec.ns_pid, &rec.generation, rec.ns_start),
@@ -529,7 +531,7 @@ pub fn destroy_loss(name: &Name) -> Loss {
             None => unknown(format!("{name} is running, but git in it did not answer")),
         },
         Some(Liveness::Stopped) => match shared_record(name).filter(|r| !r.tree.is_empty()) {
-            Some(rec) => match own_sandbox(&rec.sandbox)
+            Some(rec) => match sandbox_itself(&rec.sandbox)
                 .exec(
                     &crate::diff::checkout_unpushed_script(&rec.tree),
                     Duration::from_secs(30),
@@ -590,7 +592,7 @@ pub fn bundle_box(name: &Name) -> Result<Bundle, String> {
             crate::place::located(name)?.bytes(&crate::diff::bundle_script(), BUNDLE_TIMEOUT)
         }
         Some(Liveness::Stopped) => match shared_record(name).filter(|r| !r.tree.is_empty()) {
-            Some(rec) => own_sandbox(&rec.sandbox).bytes(
+            Some(rec) => sandbox_itself(&rec.sandbox).bytes(
                 &crate::diff::checkout_bundle_script(&rec.tree),
                 BUNDLE_TIMEOUT,
             ),
@@ -671,7 +673,7 @@ fn destroy_box_inner(name: &Name) -> Result<Option<String>, String> {
         // that shares the box's name would destroy someone else's work, which is why there is no
         // longer a default that could. Kill the server, then the tree: the checkout lives in the
         // box, so this is the destructive step, aimed at the right thing.
-        own_sandbox(&rec.sandbox).exec(&destroy_script(name, &rec), Duration::from_secs(120))?;
+        sandbox_itself(&rec.sandbox).exec(&destroy_script(name, &rec), Duration::from_secs(120))?;
         forget_place(name);
         // Same reason as `stop_box`, and worse here: the box is not merely stopped, it is gone, and
         // a sweep serving its last good answer would keep a destroyed box on the board.
@@ -3381,7 +3383,7 @@ mod tests {
         env::set_var("SKEIN_FLEET_ROOT", &root);
         let runtime = resolve_runtime("claude");
         let shell = agent_session_shell(
-            &own_sandbox("thing-x"),
+            &sandbox_itself("thing-x"),
             "thing-x",
             runtime,
             "skein-agent",
@@ -3480,7 +3482,7 @@ mod tests {
         env::set_var("SKEIN_FLEET_ROOT", &fleet);
         let runtime = resolve_runtime("claude");
         let shell = agent_session_shell(
-            &own_sandbox("thing-x"),
+            &sandbox_itself("thing-x"),
             "thing-x",
             runtime,
             "skein-agent",
@@ -3651,7 +3653,7 @@ mod tests {
             .into_iter()
             .map(|then| {
                 let shell = agent_session_shell(
-                    &own_sandbox("thing-x"),
+                    &sandbox_itself("thing-x"),
                     "thing-x",
                     runtime,
                     "skein-agent",
@@ -3814,7 +3816,7 @@ mod tests {
         let runtime = resolve_runtime("claude");
         let shell = || {
             agent_session_shell(
-                &own_sandbox("thing-x"),
+                &sandbox_itself("thing-x"),
                 "thing-x",
                 runtime,
                 "skein-agent",
@@ -3954,7 +3956,7 @@ mod tests {
         let runtime = resolve_runtime("claude");
         let shell = || {
             agent_session_shell(
-                &own_sandbox("thing-x"),
+                &sandbox_itself("thing-x"),
                 "thing-x",
                 runtime,
                 "skein-agent",

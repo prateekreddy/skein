@@ -50,7 +50,7 @@
 //! the shim writes the same file. The check that matters is the one on this side of the wire,
 //! immediately before the name is spliced into a command running as root.
 
-use crate::place::own_sandbox;
+use crate::place::sandbox_itself;
 use crate::util::sh_quote;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -1102,8 +1102,11 @@ fn install_leased(sandbox: &str, box_name: &str, id: &str) -> Result<Request, No
         crate::place::standing_in(sandbox).map_err(NotRun::Unreached)?;
         let deadline = Duration::from_secs(900);
         let started = std::time::Instant::now();
-        let ran =
-            own_sandbox(sandbox).attempt(&install_script(&req.kind, &req.packages), &[], deadline);
+        let ran = sandbox_itself(sandbox).attempt(
+            &install_script(&req.kind, &req.packages),
+            &[],
+            deadline,
+        );
         if let Err(why) = &ran {
             if started.elapsed() < deadline {
                 return Err(NotRun::Unreached(why.clone()));

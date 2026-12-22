@@ -1600,7 +1600,7 @@ fn cmd_doctor() -> Result<(), String> {
             }
         }
 
-        let place = skein::place::own_sandbox(&fleet);
+        let place = skein::place::sandbox_itself(&fleet);
         let probe = |script: &str| {
             place
                 .exec(script, std::time::Duration::from_secs(20))
@@ -1660,11 +1660,11 @@ fn cmd_doctor() -> Result<(), String> {
         // The cgroup root through its guard, which a test must pin (SKEIN-1840): this probe makes
         // a directory, and `doctor` is run by tests.
         let cgroups = skein::util::cgroup_root();
-        if probe(&format!(
-            "sudo -n mkdir -p {} 2>/dev/null && echo yes",
-            skein::util::sh_quote(&format!("{cgroups}/skein"))
-        )) == "yes"
-        {
+        // Where the boxes are is `fleet::boxes_tree`'s answer, and a rootless fleet that keeps them
+        // in root's `skein` says why (SKEIN-2020).
+        skein::fleet::boxes_kept_warning().inspect(|w| println!("{WARN} ceilings      {w}"));
+        let delegating = skein::fleet::boxes_mkdir_probe() + " 2>/dev/null && echo yes";
+        if probe(&delegating) == "yes" {
             println!(
                 "{OK} ceilings      cgroup delegation works {DIM}(per box: {}){RESET}",
                 skein::fleet::box_limits()

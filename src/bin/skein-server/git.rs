@@ -46,6 +46,7 @@ pub(super) async fn api_git_grants() -> Json<serde_json::Value> {
         .await
         .unwrap_or_default();
     let on_record = skein::gitgate::grants_on_record();
+    let pairs_unread = skein::gitgate::pair_grants_unread();
     let now = chrono::Utc::now();
     // The identities the credentials below belong to (SKEIN-1599): names, logins and committers,
     // never a token. Unreadable is `null`, with why in `identities_unread`, never an empty list.
@@ -66,8 +67,10 @@ pub(super) async fn api_git_grants() -> Json<serde_json::Value> {
             ),
         })).collect::<Vec<_>>(),
         // The standing grants for a pair of repositories (SKEIN-1634): every box of `from` that
-        // asks to push to `repo` is granted it as it asks.
-        "pairs": skein::gitgate::pair_grants(),
+        // asks to push to `repo` is granted it as it asks. Unreadable is `null`, with why in
+        // `pairs_unread`, never an empty list.
+        "pairs": pairs_unread.is_none().then(skein::gitgate::pair_grants),
+        "pairs_unread": pairs_unread,
         "app_ready": skein::gitgate::app_credentials().is_ok(),
         // Not a credential — the id is public, and the settings screen names it so "scoped" can say
         // *what by*. The key it pairs with is a path that never leaves the host.
@@ -762,11 +765,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
-    /// **The pages are told the identities cannot be read, not that there are none.**
+    /// **The pages are told the identities, and the standing grants for a pair of repos, cannot be
+    /// read, not that there are none.**
     ///
     /// What would make it fail: `api_git_grants` defaulting a failed read to an empty list.
     #[test]
-    fn identities_that_cannot_be_read_are_null_with_why_and_never_an_empty_list() {
+    fn identities_and_pairs_that_cannot_be_read_are_null_with_why_and_never_an_empty_list() {
         let _env = super::env_lock();
         let home = super::scratch_dir("unread-identities");
         let mut env = super::env_pins();
@@ -786,11 +790,17 @@ mod tests {
         let none = read();
         assert_eq!(none["identities"], serde_json::json!([]));
         assert!(none["identities_unread"].is_null(), "{none}");
+        assert_eq!(none["pairs"], serde_json::json!([]));
+        assert!(none["pairs_unread"].is_null(), "{none}");
+        std::fs::write(skein::state::access::pair_grants_path(&home), b"[{").unwrap();
         std::fs::write(skein::state::home::identities(&home), b"").unwrap();
         let unread = read();
         assert!(unread["identities"].is_null(), "{unread}");
         let says = unread["identities_unread"]["says"].as_str().unwrap();
         assert!(says.contains("identities.json"), "{says}");
+        assert!(unread["pairs"].is_null(), "{unread}");
+        let says = unread["pairs_unread"]["says"].as_str().unwrap();
+        assert!(says.contains("git-pair-grants.json"), "{says}");
         let _ = std::fs::remove_dir_all(&home);
     }
 

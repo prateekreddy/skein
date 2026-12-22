@@ -258,8 +258,8 @@ pub(super) async fn api_machine_doorstep() -> Json<serde_json::Value> {
 /// `spawn_blocking` for the same reason `api_events` uses it — behind this is an `sbx exec`, and
 /// running one on an async worker stalls every terminal websocket that worker is pumping.
 ///
-/// 204 rather than an error when there is no fleet: a board with each box in its own sandbox has no
-/// single machine to gauge, and that is a normal configuration rather than something to warn about.
+/// 204 rather than an error when there is no reading of the fleet's sandbox to give (none set up
+/// yet, or no answer from it): the page shows no gauges then, which is not something to warn about.
 pub(super) async fn api_fleet_resources() -> Response {
     match tokio::task::spawn_blocking(skein::fleet::fleet_resources).await {
         Ok(Some(r)) => Json(r).into_response(),

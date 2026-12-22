@@ -353,7 +353,11 @@ static LAST_PRESSURE: std::sync::Mutex<Option<(std::time::Instant, serde_json::V
 /// stopped being a state. A cgroup that is not there contributes nothing rather than failing the
 /// reading, which is the same tolerance the agent had.
 pub fn pressure() -> Pressure {
-    let now = crate::dockerd::reading(&crate::util::cgroup_root(), &containers_cgroup_rel());
+    let now = crate::dockerd::reading(
+        &crate::util::cgroup_root(),
+        &fleet_cgroup_rel(),
+        &containers_cgroup_rel(),
+    );
     let mut held = LAST_PRESSURE.lock().unwrap_or_else(|e| e.into_inner());
     let out = rate_between(
         held.as_ref()
@@ -554,10 +558,11 @@ pub fn uncapped_reason(name: &Name) -> Option<String> {
 /// the test's own tree, never the machine's.
 pub(super) fn ceilings_command() -> String {
     format!(
-        "SKEIN_FLEET_LIMITS={} SKEIN_FLEET_GUARANTEES={} SKEIN_CGROUP_ROOT={} {} --ceilings",
+        "SKEIN_FLEET_LIMITS={} SKEIN_FLEET_GUARANTEES={} SKEIN_CGROUP_ROOT={} SKEIN_BOXES_CGROUP={} {} --ceilings",
         sh_quote(&fleet_limits()),
         sh_quote(&fleet_guarantees()),
         sh_quote(&crate::util::cgroup_root()),
+        sh_quote(&boxes_cgroup_rel()),
         sh_quote(&box_session_path())
     )
 }
@@ -581,7 +586,7 @@ pub fn apply_box_limits() -> Result<Vec<String>, String> {
     }
     let sandbox = fleet_sandbox();
     let limits = box_limits();
-    let fleet = own_sandbox(&sandbox);
+    let fleet = sandbox_itself(&sandbox);
     let mut failed = Vec::new();
     // **A census that failed is reported, not read as a fleet with nothing to adjust** (SKEIN-360):
     // an `Ok` with no failures would say every box had been corrected. Asked first, so a listing
@@ -662,10 +667,11 @@ pub fn box_cgroup(name: &str) -> String {
     format!("{}{}", crate::util::cgroup_root(), box_cgroup_rel(name))
 }
 
-/// [`box_cgroup`] below the mount, as `/proc/<pid>/cgroup` names it (`0::/skein/<box>`). Reading
-/// that line is parsing text, not reaching a tree, so it needs no root and asks the guard nothing.
+/// [`box_cgroup`] below the mount, as `/proc/<pid>/cgroup` names it (`0::/skein/<box>`, or the
+/// box's cgroup under agent's user manager, `fleet::boxes_tree`). Reading that line is parsing
+/// text, not reaching a tree, so it needs no root and asks the guard nothing.
 pub fn box_cgroup_rel(name: &str) -> String {
-    format!("/skein/{name}")
+    format!("/{}/{name}", boxes_cgroup_rel())
 }
 
 /// Shell that ends every process in a box, reparented or not.
@@ -687,9 +693,10 @@ pub fn box_cgroup_rel(name: &str) -> String {
 /// before, and the `kill-server` before this is that path. Failing loudly here would turn a box that
 /// stops into a box that reports an error while stopping.
 pub fn box_cgroup_kill(name: &str) -> String {
+    // Directly first: a box under agent's user manager (`fleet::boxes_tree`) is agent's to end.
+    let kill = sh_quote(&format!("{}/cgroup.kill", box_cgroup(name)));
     format!(
-        "sudo sh -c 'echo 1 > \"$1\"' _ {} 2>/dev/null || true",
-        sh_quote(&format!("{}/cgroup.kill", box_cgroup(name)))
+        "sh -c 'echo 1 > \"$1\"' _ {kill} 2>/dev/null || sudo sh -c 'echo 1 > \"$1\"' _ {kill} 2>/dev/null || true"
     )
 }
 
@@ -1345,9 +1352,27 @@ mod tests {
     /// blocks name no tree of their own, so this line is the only one they write under.
     fn cgroup_at(root: &std::path::Path) -> String {
         format!(
-            "cgroup_mount={}\n",
+            "{}cgroup_mount={}\n",
+            cgroup_prelude(),
             crate::util::sh_quote(&root.join("cgroup").to_string_lossy())
         )
+    }
+
+    /// What the top of box-session.sh sets that the lifted blocks use: the boxes' tree as a skein
+    /// that names `skein` leaves it, a rootful daemon's (no slices), and the two write helpers,
+    /// lifted whole by their first line.
+    fn cgroup_prelude() -> String {
+        let helpers: String = BOX_SESSION_SH
+            .lines()
+            .filter(|l| l.starts_with("cg_sh() {") || l.starts_with("cg_mkdir() {"))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        assert_eq!(
+            helpers.lines().count(),
+            2,
+            "the launcher's cgroup write helpers were not found"
+        );
+        format!("boxes_rel=skein\ncontainers_slice=''\nfleet_slice=''\n{helpers}")
     }
 
     /// Run a block of the launcher's shell, with the fixture as its working directory.
@@ -1843,7 +1868,7 @@ mod tests {
         std::fs::create_dir_all(root.join("boxroot")).unwrap();
         let body: Vec<&str> = BOX_SESSION_SH
             .lines()
-            .skip_while(|l| !l.starts_with("cgroup_root=\"$cgroup_mount/skein\""))
+            .skip_while(|l| !l.starts_with("cgroup_root=\"$cgroup_mount/$boxes_rel\""))
             .take_while(|l| !l.starts_with("open_new \"$state\" limits.state"))
             .collect();
         assert!(
@@ -1992,7 +2017,7 @@ mod tests {
     ) -> (String, String, String) {
         let block: Vec<&str> = BOX_SESSION_SH
             .lines()
-            .skip_while(|l| !l.starts_with("cgroup_root=\"$cgroup_mount/skein\""))
+            .skip_while(|l| !l.starts_with("cgroup_root=\"$cgroup_mount/$boxes_rel\""))
             .take_while(|l| !l.starts_with("open_new \"$state\" limits.state"))
             .collect();
         assert!(
@@ -2004,6 +2029,9 @@ mod tests {
         let harness = format!(
             "set -uo pipefail\n\
              {sudo}\n\
+             {prelude}\
+             cg_sh() {{ sudo -n sh -c \"$@\"; }}\n\
+             cg_mkdir() {{ sudo -n mkdir -p \"$1\"; }}\n\
              {ensure}\n\
              {ceilings}\n\
              cgroup_mount={mount}\n\
@@ -2015,6 +2043,9 @@ mod tests {
              {block}\n\
              printf '%s\\n' \"$limits_state\"\n",
             sudo = SUDO_RECORDS,
+            // A tree root owns, as sbx's is: every direct write is refused, so each one reaches
+            // the recording `sudo`, with the words the launcher gives it.
+            prelude = cgroup_prelude(),
             ensure = launcher_function("ensure_container_cgroup"),
             ceilings = launcher_function("apply_fleet_ceilings"),
             mount = crate::util::sh_quote(mount.unwrap_or("")),
@@ -2107,10 +2138,11 @@ mod tests {
             &format!(
                 "set -uo pipefail\n\
                  sudo() {{ [ \"$1\" = -n ] && shift; \"$@\"; }}\n\
-                 {ensure}\n{ceilings}\n\
+                 {prelude}{ensure}\n{ceilings}\n\
                  cgroup_mount={mount}\n\
                  fleet_limits='skein=1000M/900M'\n\
                  apply_fleet_ceilings\n",
+                prelude = cgroup_prelude(),
                 ensure = launcher_function("ensure_container_cgroup"),
                 ceilings = launcher_function("apply_fleet_ceilings"),
                 mount = sh_quote(&cg.to_string_lossy()),

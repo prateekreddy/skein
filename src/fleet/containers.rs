@@ -17,8 +17,9 @@ pub const CONTAINER_LABEL: &str = "skein.box";
 /// applies to every box's containers together while each box's are separately reachable.
 ///
 /// Under rootless Docker ([`docker_rootless`]) that parent is [`CONTAINER_SLICE`] in agent's user
-/// manager, and the box's child is its slice there ([`container_cgroup_parent`]): the systemd driver
-/// rootless Docker needs puts a container's scope only under a slice of the manager that runs it.
+/// manager, inside [`FLEET_SLICE`], and the box's child is its slice there
+/// ([`container_cgroup_parent`]): the systemd driver rootless Docker needs puts a container's scope
+/// only under a slice of the manager that runs it.
 pub fn box_container_cgroup(name: &str) -> String {
     box_container_cgroup_for(docker_rootless(), name)
 }
@@ -28,9 +29,9 @@ pub fn box_container_cgroup_for(rootless: bool, name: &str) -> String {
     match rootless {
         false => format!("{}{CONTAINER_CGROUP}/{name}", crate::util::cgroup_root()),
         true => format!(
-            "{}/{}/{CONTAINER_SLICE}/{}",
+            "{}/{}/{}",
             crate::util::cgroup_root(),
-            user_manager_cgroup_rel(),
+            containers_cgroup_rel_for(true),
             container_cgroup_parent_for(true, name)
         ),
     }
@@ -41,9 +42,10 @@ pub fn box_container_cgroup_for(rootless: bool, name: &str) -> String {
 /// box's slice under [`CONTAINER_SLICE`] for a rootless one on the systemd driver, which refuses a
 /// path ("cgroup-parent for systemd cgroup should be a valid slice").
 ///
-/// The slice is `skein-<box>.slice` with the box's name escaped as systemd escapes a unit name
-/// ([`systemd_escape`]): a `-` in a slice's name makes a child, so `web-main`'s slice spelled
-/// bare would be a child of `web`'s, and stopping `web` would kill `web-main`'s containers.
+/// The slice is `skein-containers-<box>.slice`, which systemd places under
+/// `skein-containers.slice` because a `-` in a slice's name makes a child, with the box's name
+/// escaped as systemd escapes a unit name ([`systemd_escape`]): `web-main`'s slice spelled bare
+/// would be a child of `web`'s, and stopping `web` would kill `web-main`'s containers.
 pub fn container_cgroup_parent(name: &str) -> String {
     container_cgroup_parent_for(docker_rootless(), name)
 }
@@ -52,32 +54,209 @@ pub fn container_cgroup_parent(name: &str) -> String {
 pub fn container_cgroup_parent_for(rootless: bool, name: &str) -> String {
     match rootless {
         false => format!("{CONTAINER_CGROUP}/{name}"),
-        true => format!("skein-{}.slice", systemd_escape(name)),
+        true => format!("skein-containers-{}.slice", systemd_escape(name)),
     }
 }
 
-/// The slice every box's containers are under when Docker is rootless: agent's user manager's
-/// `skein.slice` (`image/mkosi.extra/etc/systemd/user/skein.slice`), where the fleet's containers'
-/// ceiling is written. A sibling of the boxes' own `/skein`, not a child of it (image/README.md,
-/// "Docker", says what that changes).
-pub const CONTAINER_SLICE: &str = "skein.slice";
+/// The slice in agent's user manager that holds the whole fleet when Docker is rootless
+/// (`image/mkosi.extra/etc/systemd/user/skein.slice`): every box's containers, under
+/// [`CONTAINER_SLICE`], and the boxes themselves, under [`BOXES_UNIT`], when [`boxes_tree`] puts
+/// them there. Its ceiling is then the fleet's one ceiling, as `/skein`'s is in a rootful fleet.
+pub const FLEET_SLICE: &str = "skein.slice";
+
+/// The slice every box's containers are under when Docker is rootless, inside [`FLEET_SLICE`]
+/// (`image/mkosi.extra/etc/systemd/user/skein-containers.slice`), where the containers' share is
+/// written: what `skein/containers` is in a rootful fleet.
+pub const CONTAINER_SLICE: &str = "skein-containers.slice";
+
+/// The user unit whose cgroup holds every box's when Docker is rootless (SKEIN-2020,
+/// `image/mkosi.extra/etc/systemd/user/skein-boxes.service`): a service with `Delegate=yes`, so its
+/// cgroup is agent's to divide, whose one process, a `sleep`, is in its `keeper` child. The boxes
+/// are in its `boxes` child ([`boxes_cgroup_rel`]). A service of its own rather than skein-server's,
+/// so a server restart, which systemd ends with every process in the unit's cgroup, ends no box.
+pub const BOXES_UNIT: &str = "skein-boxes.service";
 
 /// The containers' shared parent, below the cgroup mount: `skein/containers` for a rootful daemon,
 /// [`CONTAINER_SLICE`] in agent's user manager for a rootless one. What the ceilings, `doctor` and
 /// the pressure counters read and write as `skein/containers`.
 pub fn containers_cgroup_rel() -> String {
-    match docker_rootless() {
+    containers_cgroup_rel_for(docker_rootless())
+}
+
+/// [`containers_cgroup_rel`] for a daemon that is rootless or not, as asked.
+pub fn containers_cgroup_rel_for(rootless: bool) -> String {
+    match rootless {
         false => CONTAINER_CGROUP.trim_start_matches('/').to_string(),
-        true => format!("{}/{CONTAINER_SLICE}", user_manager_cgroup_rel()),
+        true => format!(
+            "{}/{FLEET_SLICE}/{CONTAINER_SLICE}",
+            user_manager_cgroup_rel()
+        ),
     }
 }
 
-/// A cgroup named as `skein/containers` by the ceilings and counters, as it is in this fleet:
-/// [`containers_cgroup_rel`] for that one, every other name as it is.
+/// A cgroup named as `skein` or `skein/containers` by the ceilings and counters, as it is in this
+/// fleet: [`fleet_cgroup_rel`] and [`containers_cgroup_rel`] for those two, every other name as it
+/// is.
 pub fn cgroup_rel_of(name: &str) -> String {
-    match name == CONTAINER_CGROUP.trim_start_matches('/') {
-        true => containers_cgroup_rel(),
-        false => name.to_string(),
+    match name {
+        "skein" => fleet_cgroup_rel(),
+        _ if name == CONTAINER_CGROUP.trim_start_matches('/') => containers_cgroup_rel(),
+        _ => name.to_string(),
+    }
+}
+
+/// Where this fleet's boxes' cgroups are, as [`boxes_tree`] decides.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BoxesTree {
+    /// `/skein`, root's, made through sudo: a fleet whose Docker is not rootless (sbx).
+    Root,
+    /// Under [`BOXES_UNIT`] in agent's user manager, beside the containers in [`FLEET_SLICE`], so
+    /// one ceiling on that slice covers both (SKEIN-2020).
+    UserManager,
+    /// `/skein`, root's, in a fleet whose Docker is rootless, so the boxes and the containers have
+    /// a ceiling each: putting the boxes in agent's hands is not safe here, for the reason given.
+    Kept(String),
+}
+
+/// Where the boxes' cgroups are in this fleet, which is decided here and only here: every path to
+/// a box's cgroup, the launcher's included (`SKEIN_BOXES_CGROUP`), comes from
+/// [`boxes_cgroup_rel`], which asks this.
+///
+/// Under agent's user manager only when all four hold, and in root's `/skein` otherwise:
+///
+/// * Docker is rootless ([`docker_rootless`]), so the containers are in [`FLEET_SLICE`] and that
+///   is where one ceiling over boxes and containers can be;
+/// * [`BOXES_UNIT`]'s cgroup is there, so the boxes have a delegated cgroup to go in rather than
+///   one made behind the user manager's back;
+/// * the cgroup2 mount has `nsdelegate`. A box's cgroup is agent's under the user manager, and
+///   every box runs as agent, so the read-only cover on `/sys/fs/cgroup` (`walls::cgroup_cover`)
+///   would be all that keeps a box from writing its own limits. A box can still mount a fresh
+///   cgroup2 in a cgroup namespace of its own, whose root is its own cgroup; `nsdelegate` is what
+///   refuses a write to that root's limits and `cgroup.kill`. Without it the cgroup stays root's,
+///   where the box's uid owns nothing (SKEIN-2026's proof, `tests/isolation_bwrap/cgroupwall.rs`);
+/// * this process is under agent's user manager. The launcher a server runs starts in the server's
+///   cgroup, and the kernel lets it move into agent's cgroups only from below a common ancestor
+///   agent may write, which outside the user manager it has not. A server started from a login
+///   shell keeps its boxes in `/skein`, as before, rather than starting them in no cgroup at all.
+///
+/// Read once in a server, which asks for every process it attributes; the launchers and scripts it
+/// runs are in its cgroup, so they read the same four facts and agree. A `skein` run by hand from
+/// a login shell may not, and says so (`skein doctor`). **In a test nothing is cached**, the rootless answer
+/// is the test's (`$SKEIN_TEST_DOCKER_ROOTLESS`), and the unit is looked for under the pinned
+/// cgroup root, where no mount lists `nsdelegate`, so a test process keeps `/skein`; the decision
+/// itself is [`boxes_tree_at`], which a test hands what it read.
+pub fn boxes_tree() -> BoxesTree {
+    // Before the cgroup root is asked for: a rootful fleet needs none of it, and a path to a box's
+    // cgroup below the mount is text that asks the guard nothing (`box_cgroup_rel`).
+    if !docker_rootless() {
+        return BoxesTree::Root;
+    }
+    let read = || {
+        boxes_tree_at(
+            docker_rootless(),
+            &crate::util::cgroup_root(),
+            &std::fs::read_to_string("/proc/self/mounts").unwrap_or_default(),
+            &std::fs::read_to_string("/proc/self/cgroup").unwrap_or_default(),
+        )
+    };
+    if crate::util::in_test() {
+        return read();
+    }
+    static TREE: std::sync::OnceLock<BoxesTree> = std::sync::OnceLock::new();
+    TREE.get_or_init(read).clone()
+}
+
+/// [`boxes_tree`] from what it reads: whether Docker is rootless, the cgroup mount `root`, the
+/// mount table (`/proc/self/mounts`) and this process's cgroup (`/proc/self/cgroup`).
+pub fn boxes_tree_at(rootless: bool, root: &str, mounts: &str, own: &str) -> BoxesTree {
+    if !rootless {
+        return BoxesTree::Root;
+    }
+    let unit = format!(
+        "{root}/{}/{FLEET_SLICE}/{BOXES_UNIT}",
+        user_manager_cgroup_rel()
+    );
+    if !std::path::Path::new(&unit).is_dir() {
+        return BoxesTree::Kept(format!(
+            "agent's user manager is not running {BOXES_UNIT}, so there is no cgroup of agent's \
+             for the boxes beside their containers ({unit} is missing)"
+        ));
+    }
+    let delegating = mounts.lines().any(|line| {
+        let f: Vec<&str> = line.split_whitespace().collect();
+        f.len() >= 4
+            && f[1] == root
+            && f[2] == "cgroup2"
+            && f[3].split(',').any(|o| o == "nsdelegate")
+    });
+    if !delegating {
+        return BoxesTree::Kept(format!(
+            "the cgroup2 mount at {root} is not mounted with nsdelegate, so a box that mounted a \
+             cgroup2 of its own could write the limits on its own cgroup if agent owned it"
+        ));
+    }
+    let manager = format!("/{}/", user_manager_cgroup_rel());
+    let here = own
+        .lines()
+        .find_map(|l| l.strip_prefix("0::"))
+        .unwrap_or("")
+        .trim();
+    if !format!("{here}/").starts_with(&manager) {
+        return BoxesTree::Kept(format!(
+            "this process is not under agent's user manager (its cgroup is {here}), so a box it \
+             starts could not be moved into agent's cgroups"
+        ));
+    }
+    BoxesTree::UserManager
+}
+
+/// The cgroup every box's own is a child of, below the cgroup mount: `skein`, or
+/// [`BOXES_UNIT`]'s `boxes` under agent's user manager ([`boxes_tree`]).
+pub fn boxes_cgroup_rel() -> String {
+    boxes_cgroup_rel_for(&boxes_tree())
+}
+
+/// [`boxes_cgroup_rel`] for a tree as given.
+pub fn boxes_cgroup_rel_for(tree: &BoxesTree) -> String {
+    match tree {
+        BoxesTree::UserManager => format!(
+            "{}/{FLEET_SLICE}/{BOXES_UNIT}/boxes",
+            user_manager_cgroup_rel()
+        ),
+        BoxesTree::Root | BoxesTree::Kept(_) => "skein".to_string(),
+    }
+}
+
+/// What `skein doctor` says when a rootless fleet keeps its boxes in `/skein`: why, and what it
+/// costs. `None` when the boxes are where this fleet means them to be.
+pub fn boxes_kept_warning() -> Option<String> {
+    match boxes_tree() {
+        BoxesTree::Kept(why) => Some(format!(
+            "boxes and containers have a ceiling each, not one between them: {why}"
+        )),
+        _ => None,
+    }
+}
+
+/// The shell `skein doctor` probes delegation with: make the boxes' parent, directly and then
+/// through `sudo -n`, under the cgroup root's guard (a test must pin it, SKEIN-1840).
+pub fn boxes_mkdir_probe() -> String {
+    let boxes = sh_quote(&format!(
+        "{}/{}",
+        crate::util::cgroup_root(),
+        boxes_cgroup_rel()
+    ));
+    format!("{{ mkdir -p {boxes} || sudo -n mkdir -p {boxes}; }}")
+}
+
+/// The cgroup the fleet's one ceiling is on, below the mount: `skein`, which holds the boxes and
+/// `skein/containers`, or [`FLEET_SLICE`] when the boxes are under agent's user manager. With the
+/// boxes kept in `skein` beside a rootless daemon, `skein` bounds only the boxes and
+/// [`CONTAINER_SLICE`] the containers.
+pub fn fleet_cgroup_rel() -> String {
+    match boxes_tree() {
+        BoxesTree::UserManager => format!("{}/{FLEET_SLICE}", user_manager_cgroup_rel()),
+        BoxesTree::Root | BoxesTree::Kept(_) => "skein".to_string(),
     }
 }
 
@@ -128,9 +307,12 @@ pub fn systemd_unescape(escaped: &str) -> Option<String> {
 }
 
 /// The box a container's `/proc/<pid>/cgroup` path puts it in under rootless Docker: the name in
-/// `.../skein.slice/skein-<escaped box>.slice/...`, or `None` for any other path.
+/// `.../skein-containers.slice/skein-containers-<escaped box>.slice/...`, or `None` for any other
+/// path.
 pub fn box_of_container_slice(path: &str) -> Option<String> {
-    let rest = path.split_once(&format!("/{CONTAINER_SLICE}/skein-"))?.1;
+    let rest = path
+        .split_once(&format!("/{CONTAINER_SLICE}/skein-containers-"))?
+        .1;
     let escaped = rest.split_once(".slice")?.0;
     let name = systemd_unescape(escaped)?;
     crate::util::valid_name(&name).then_some(name)
@@ -315,7 +497,7 @@ pub(super) fn install_docker_config(sandbox: &str) -> Result<(), String> {
         String::new()
     };
     let (script, path) = docker_config_script(docker_rootless(), &root);
-    own_sandbox(sandbox)
+    sandbox_itself(sandbox)
         .write(
             &script,
             DOCKER_CONFIG_PY.as_bytes(),
@@ -736,7 +918,8 @@ mod tests {
     /// Under a rootless daemon a box's container goes in the box's own slice of agent's user
     /// manager, named so systemd reads it as ONE slice (SKEIN-2016). What would make it fail: the
     /// rootful path stamped (the systemd driver refuses it and the run fails), or the box's `-` left
-    /// bare, which makes `skein-web-main.slice` a child of `skein-web.slice`, so ending `web` would
+    /// bare, which makes `skein-containers-web-main.slice` a child of
+    /// `skein-containers-web.slice`, so ending `web` would
     /// end `web-main`'s containers too. tests/image_docker.rs runs the same shim against the real
     /// daemon.
     #[test]
@@ -750,7 +933,7 @@ mod tests {
                 "--label",
                 "skein.box=web-main",
                 "--cgroup-parent",
-                "skein-web\\x2dmain.slice",
+                "skein-containers-web\\x2dmain.slice",
                 "-d",
                 "img",
             ]
@@ -762,7 +945,7 @@ mod tests {
                 .strip_prefix("/dev/null/cgroup")
                 .unwrap(),
             format!(
-                "/{}/skein.slice/skein-web\\x2dmain.slice",
+                "/{}/skein.slice/skein-containers.slice/skein-containers-web\\x2dmain.slice",
                 user_manager_cgroup_rel()
             )
         );
@@ -781,7 +964,7 @@ mod tests {
             );
             assert_eq!(systemd_unescape(&esc).as_deref(), Some(name));
             let path = format!(
-                "/user.slice/user-1000.slice/user@1000.service/skein.slice/skein-{esc}.slice/docker-ab.scope"
+                "/user.slice/user-1000.slice/user@1000.service/skein.slice/skein-containers.slice/skein-containers-{esc}.slice/docker-ab.scope"
             );
             assert_eq!(
                 box_of_container_slice(&path).as_deref(),
@@ -792,7 +975,8 @@ mod tests {
         for not in [
             "/skein/web-main",
             "/user.slice/user-1000.slice/user@1000.service/app.slice/x.service",
-            "/user.slice/user-1000.slice/user@1000.service/skein.slice/skein-\\xzz.slice/d.scope",
+            "/user.slice/user-1000.slice/user@1000.service/skein.slice/skein-containers.slice/skein-containers-\\xzz.slice/d.scope",
+            "/user.slice/user-1000.slice/user@1000.service/skein.slice/skein-boxes.service/boxes/web/box",
         ] {
             assert_eq!(box_of_container_slice(not), None, "{not}");
         }
@@ -1562,5 +1746,62 @@ exit 0
                 "{what} runs a `docker` other than the one the test named:\n{script}"
             );
         }
+    }
+    /// SKEIN-2020: the boxes go under agent's user manager only beside a rootless daemon, with the
+    /// boxes' unit running, on a cgroup2 mount with `nsdelegate`, and from a process under that
+    /// manager; any one missing keeps them in root's `skein`, with the reason. Fails if the
+    /// `nsdelegate` check is dropped or reads another mount's options, if a missing unit or a
+    /// login session's cgroup is not noticed, or if a rootful fleet (sbx) is moved.
+    #[test]
+    fn the_boxes_go_under_the_user_manager_only_on_a_mount_with_nsdelegate() {
+        let root = tempdir();
+        let root = root.to_string_lossy().into_owned();
+        let with = format!(
+            "proc /proc proc rw 0 0\ncgroup2 {root} cgroup2 rw,nosuid,nodev,noexec,relatime,nsdelegate,memory_recursiveprot 0 0\n"
+        );
+        let without = format!(
+            "cgroup2 /elsewhere cgroup2 rw,nsdelegate 0 0\ncgroup2 {root} cgroup2 rw,nosuid,nodev,noexec,relatime 0 0\n"
+        );
+        let managed = format!(
+            "0::/{}/app.slice/skein.service\n",
+            user_manager_cgroup_rel()
+        );
+        let session = "0::/user.slice/user-1000.slice/session-3.scope\n";
+        assert_eq!(
+            boxes_tree_at(false, &root, &with, &managed),
+            BoxesTree::Root
+        );
+        let missing = boxes_tree_at(true, &root, &with, &managed);
+        assert!(
+            matches!(&missing, BoxesTree::Kept(why) if why.contains(BOXES_UNIT)),
+            "{missing:?}"
+        );
+        std::fs::create_dir_all(format!(
+            "{root}/{}/{FLEET_SLICE}/{BOXES_UNIT}",
+            user_manager_cgroup_rel()
+        ))
+        .unwrap();
+        assert_eq!(
+            boxes_tree_at(true, &root, &with, &managed),
+            BoxesTree::UserManager
+        );
+        let outside = boxes_tree_at(true, &root, &with, session);
+        assert!(
+            matches!(&outside, BoxesTree::Kept(why) if why.contains("session-3.scope")),
+            "{outside:?}"
+        );
+        let kept = boxes_tree_at(true, &root, &without, &managed);
+        assert!(
+            matches!(&kept, BoxesTree::Kept(why) if why.contains("nsdelegate")),
+            "{kept:?}"
+        );
+        assert_eq!(boxes_cgroup_rel_for(&kept), "skein");
+        assert_eq!(
+            boxes_cgroup_rel_for(&BoxesTree::UserManager),
+            format!(
+                "{}/skein.slice/skein-boxes.service/boxes",
+                user_manager_cgroup_rel()
+            )
+        );
     }
 }

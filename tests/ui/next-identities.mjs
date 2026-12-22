@@ -182,7 +182,8 @@ const grantsBody = () => ({
   grants: held.grants,
   // The standing grants for a pair of repos, read from the real file the real withdraw route
   // writes (SKEIN-1702), so what the page shows after a withdrawal is what the server left.
-  pairs: pairsOnDisk(),
+  pairs: held.pairsUnread ? null : pairsOnDisk(),
+  pairs_unread: held.pairsUnread || null,
   read_pat_set: held.readSet,
 });
 let grantsAsks = 0;
@@ -936,6 +937,22 @@ await check("a reload comes back to the identities, and a repo's name there open
   if (await visible("#cost")) throw new Error("Cost is on screen");
   await page.locator('#idsuses [data-repo="alpha"]').click();
   if (!(await until(async () => await visible("#repopage")))) throw new Error("the repo's name did not open its page");
+});
+
+// Broken by: the page not drawing `pairs_unread`, or keeping the pairs it listed before.
+await check("standing grants skein cannot read are said where they are listed", async () => {
+  held.pairsUnread = { says: "skein cannot read the standing access you gave (parsing /x/git-pair-grants.json: EOF)", fix: "make that file readable" };
+  await page.evaluate(() => go("settings"));
+  await readAgain();
+  if (!(await until(async () => (await page.locator("#idspairsunread").count()) === 1))) throw new Error("the page does not say it");
+  const words = "Skein cannot read the standing access you gave (parsing /x/git-pair-grants.json: EOF). To mend it, make that file readable.";
+  if (await text("#idspairsunread") !== words) throw new Error(`it says ${await text("#idspairsunread")}`);
+  if (await page.locator("#idspairs").count()) throw new Error("it still lists pairs");
+  if (await page.locator("#idsunread").count()) throw new Error("it calls the identities unreadable too");
+  held.pairsUnread = null;
+  await readAgain();
+  if (!(await until(async () => (await page.locator("#idspairsunread").count()) === 0))) throw new Error("it still says it once the file reads again");
+  if (!(await page.locator("#idspairs").count())) throw new Error("the pairs did not come back");
 });
 
 // Broken by: either page reading `identities: null` as none (repo.js's `RP.ids`, identities.js's

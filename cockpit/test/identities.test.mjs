@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import {
-  IDN_PAGE, idnAddBody, idnAddOffer, idnApp, idnAppInstall, idnAppSetupBody, idnCredential, idnIdentityBody, idnSlugs, idnGrants, idnNewId, idnPairs, idnOrgToAuthorise, idnProbe,
+  IDN_PAGE, idnAddBody, idnAddOffer, idnApp, idnAppInstall, idnAppSetupBody, idnCredential, idnIdentityBody, idnSlugs, idnGrants, idnNewId, idnPairs, idnPairsUnread, idnOrgToAuthorise, idnProbe,
   idnReadToken, idnRefusal, idnRemoval, idnRemoveArmed, idnRemoveName, idnRows, idnTickBody, idnTicks,
   idnTable, idnTableFilter, idnAttention, idnHealthRow, idnRepoGone, idnUnread, idnTickEffect, idnPickToken, idnRenameBody, idnTokenName, idnShortDate, idnHere, idnSwitchOffer,
   IDN_ASKS_AGAIN, IDN_WARN_DAYS, idnExpiryAt, idnMore, idnWithMore, idnExpiryOf, idnSsoLink, idnSsoUrl, idnOrgPending, idnTypedClassic,
@@ -388,6 +388,15 @@ test("a repo not chosen for is a warning with both choices, one set to no identi
   assert.equal(idnRepoGone(repos[0], GRANTS.identities), null);
   assert.deepEqual(idnAttention(table, GRANTS, null, 0).map(x => [x.repos[0], x.tone, x.also.kind]), [["a", "wait", "none"], ["c", "bad", "none"]]);
   assert.equal(idnTickEffect("work", "o/b", repos, GRANTS).says, "b is set to No identity, so this tick does nothing until it uses work.");
+});
+
+// Broken by: the pairs' own field not read, or `pairs: null` breaking the list beside it.
+test("standing grants skein cannot read are said, and none is listed", () => {
+  const g = { pairs: null, pairs_unread: { says: "skein cannot read the standing access you gave (parsing /x/git-pair-grants.json: EOF)", fix: "make that file readable" } };
+  assert.equal(idnPairsUnread(g), "Skein cannot read the standing access you gave (parsing /x/git-pair-grants.json: EOF). To mend it, make that file readable.");
+  assert.deepEqual(idnPairs(g), []);
+  assert.equal(idnPairsUnread({ pairs: [], pairs_unread: null }), "");
+  assert.equal(idnUnread(g), "");
 });
 
 // Broken by: `idnTable` reading null identities as an empty list ("Identity gone", and a row in

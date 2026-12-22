@@ -29,6 +29,35 @@
 # .skein-move/back.result, and its exit status to .skein-move/back.status.
 set -eu
 
+# Under agent's user manager, in a scope of its own (SKEIN-2020): skein-server and the launchers it
+# runs start in this process's cgroup, and the kernel lets a launcher move a box into agent's
+# skein.slice only from below an ancestor agent may write, which this unit's system.slice is not.
+# A scope rather than a unit, so this script keeps the system unit's stdout (the console), its
+# environment and its arguments; and a restart of the server, inside the tmux session in the
+# scope, ends no box, whose cgroup is skein-boxes.service's. `fleet::boxes_tree` reads where the
+# server is: started outside the manager, the cockpit keeps its boxes in root's
+# /sys/fs/cgroup/skein with a ceiling apart from their containers', and Health says so. So a
+# manager that never answers, or a scope it will not make (tried first with `true`, so a failure
+# is never this script's own), starts the cockpit here rather than not at all.
+if [ -z "${SKEIN_COCKPIT_SCOPED-}" ]; then
+    uid=$(id -u)
+    export XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus"
+    scope() { systemd-run --user --scope --quiet --collect --slice=app.slice "$@"; }
+    n=0
+    until scope true >/dev/null 2>&1; do
+        n=$((n + 1))
+        if [ "$n" -ge 30 ]; then
+            echo "skein-cockpit: agent's user manager made no scope in 30 s, so the cockpit starts outside it and its boxes keep a ceiling apart from their containers'"
+            break
+        fi
+        sleep 1
+    done
+    if [ "$n" -lt 30 ]; then
+        SKEIN_COCKPIT_SCOPED=1 exec systemd-run --user --scope --quiet --collect --slice=app.slice \
+            --description="skein's cockpit" -- "$0" "$@"
+    fi
+fi
+
 home=/mnt/host/.skein
 move=$home/.skein-move
 door=/boxes/.skein/start-door.sh

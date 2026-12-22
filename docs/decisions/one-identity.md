@@ -153,6 +153,10 @@ not what skein writes — nobody knows whose a repository is, so nothing is deci
   hour (`still_given`, `src/gitgate/mint.rs`). A box that starts keeps the committer it had;
 - it ends by itself when the file reads again.
 
+The standing grants for a pair of repositories are the other way round, because they give access: while
+`git-pair-grants.json` cannot be read nobody is let in by one, each ask waits for the owner, and the
+GitHub identities page says so where they are listed (`pair_grants_unread`, `src/gitgate/grants.rs`).
+
 Only a choice the owner makes for the repository itself moves it between them (`set_repo_identity`).
 Adding it again, with a token or without, a token stored or ticked for it, and moving it to another
 machine each leave "No identity" as it is.
@@ -229,12 +233,12 @@ since 2026-10-15, SKEIN-1241).
   `src/gitgate/mint.rs:138` — `token_blocker`, which refuses a grant the same choice could not
   serve; and `src/gitgate/mint.rs:257` — `grant_identity`, which keeps a grant, and the token the
   refresher places for it, within the box's own identity.
-- `src/gitgate/identities.rs:626` — `choose_identity`, which gives a repository added with no token
+- `src/gitgate/identities.rs:627` — `choose_identity`, which gives a repository added with no token
   the one identity that reaches it, and leaves it to the owner when several do.
-- `src/gitgate/identities.rs:433` — `box_reads`, which gives a box only the read credentials its
+- `src/gitgate/identities.rs:434` — `box_reads`, which gives a box only the read credentials its
   own repository's identity holds, and none when it has no identity; `refresh_tokens` places and
   prunes by it. `src/gitgate/mint.rs:257` — `grant_identity`, which refuses every token to a box
-  whose own repository has no identity. `src/gitgate/identities.rs:793` — `identity_questions`,
+  whose own repository has no identity. `src/gitgate/identities.rs:794` — `identity_questions`,
   which puts every GitHub repository with none chosen to the owner.
 - `src/fleet/boxgithub.rs` — how a box reaches GitHub, set up at every box's start with nothing
   that skips it.

@@ -115,14 +115,19 @@ impl Ca {
         })
     }
 
+    /// The CA in `dir`: `None` when either file is missing or empty, `Err` when one is there and
+    /// cannot be read. A new CA in its place would be one no running box trusts.
     fn read(dir: &Path) -> Result<Option<Ca>, String> {
-        let (Ok(key), Ok(pem)) = (
-            std::fs::read(key_path(dir)),
-            std::fs::read_to_string(cert_path(dir)),
-        ) else {
+        let read = |path: PathBuf| {
+            crate::util::read_bytes_or_why(&path)
+                .map_err(|why| crate::state::locks::unreadable_refusal(&path, &why))
+        };
+        let (Some(key), Some(pem)) = (read(key_path(dir))?, read(cert_path(dir))?) else {
             return Ok(None);
         };
-        if key.is_empty() || pem.trim().is_empty() {
+        let pem =
+            String::from_utf8(pem).map_err(|e| format!("{}: {e}", cert_path(dir).display()))?;
+        if pem.trim().is_empty() {
             return Ok(None);
         }
         let key = rcgen::KeyPair::try_from(key.as_slice())
@@ -207,6 +212,25 @@ mod tests {
             "the CA key is readable beyond its owner: {mode:o}"
         );
         assert!(first.server_config("github.com").is_ok());
+    }
+
+    /// **A CA key that is there and cannot be read is refused, naming the file, and no new CA is
+    /// made over the certificate running boxes trust.** What would make it fail: `Ca::read` taking
+    /// a failed read as no CA. The unreadable key is a directory, which not even root reads.
+    #[test]
+    fn a_ca_that_cannot_be_read_is_never_replaced() {
+        let tmp = crate::testutil::tempdir();
+        let dir = crate::state::home::ghbroker(&tmp);
+        Ca::in_dir(&dir).unwrap();
+        let cert = std::fs::read(cert_path(&dir)).unwrap();
+        std::fs::remove_file(key_path(&dir)).unwrap();
+        std::fs::create_dir(key_path(&dir)).unwrap();
+        let said = Ca::in_dir(&dir).map(drop).unwrap_err();
+        assert!(
+            said.contains(&key_path(&dir).display().to_string()),
+            "{said}"
+        );
+        assert_eq!(std::fs::read(cert_path(&dir)).unwrap(), cert);
     }
 
     #[test]

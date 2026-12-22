@@ -454,19 +454,26 @@ fn effective_uid() -> Option<u32> {
 /// Everything here is a counter **since this boot**. Nothing is interpreted: a rate is
 /// `fleet::pressure`'s business, because only it knows when it last looked.
 pub fn counters(cgroup: &str, vmstat: &str) -> serde_json::Value {
-    counters_with(cgroup, vmstat, "skein/containers")
+    counters_with(cgroup, vmstat, "skein", "skein/containers")
 }
 
-/// [`counters`], with the containers' cgroup where this fleet has it: `containers` is read for
-/// `skein/containers`, and the reading keeps that key. Under rootless Docker the containers are in
-/// agent's user manager's `skein.slice` (`fleet::containers_cgroup_rel`), not under `skein`.
-pub fn counters_with(cgroup: &str, vmstat: &str, containers: &str) -> serde_json::Value {
+/// [`counters`], with the fleet's and the containers' cgroups where this fleet has them: `fleet`
+/// is read for `skein` and `containers` for `skein/containers`, and the reading keeps those keys.
+/// Under rootless Docker the containers are in agent's user manager's `skein-containers.slice`
+/// (`fleet::containers_cgroup_rel`), and the fleet's ceiling may be on its `skein.slice`
+/// (`fleet::fleet_cgroup_rel`, SKEIN-2020).
+pub fn counters_with(
+    cgroup: &str,
+    vmstat: &str,
+    fleet: &str,
+    containers: &str,
+) -> serde_json::Value {
     let mut out = serde_json::Map::new();
     for name in WATCHED {
-        let rel = if name == "skein/containers" {
-            containers
-        } else {
-            name
+        let rel = match name {
+            "skein" => fleet,
+            "skein/containers" => containers,
+            _ => name,
         };
         let base = format!("{cgroup}/{rel}");
         let mut here = serde_json::Map::new();
@@ -528,10 +535,10 @@ pub fn counters_with(cgroup: &str, vmstat: &str, containers: &str) -> serde_json
 /// `cgroups` is the cgroup mount, handed in by the caller from `util::cgroup_root`, whose guard a
 /// test must pin (SKEIN-1840) — handed in rather than asked for, so this module keeps its empty
 /// depends-on row. `containers` is the containers' cgroup below it, [`counters_with`]'s.
-pub fn reading(cgroups: &str, containers: &str) -> serde_json::Value {
+pub fn reading(cgroups: &str, fleet: &str, containers: &str) -> serde_json::Value {
     json!({
         "docker": snapshot(),
-        "pressure": counters_with(cgroups, "/proc/vmstat", containers),
+        "pressure": counters_with(cgroups, "/proc/vmstat", fleet, containers),
     })
 }
 

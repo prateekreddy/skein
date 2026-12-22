@@ -14,14 +14,20 @@
 #   3. `docker run`, `docker build` and `docker compose up` work, as a box runs them;
 #   4. a container started through the box's docker shim, by `docker run` and by `docker compose`,
 #      lands in the box's slice, where `fleet::box_container_cgroup` says it is, and agent's own
-#      write to that slice's cgroup.kill, with no sudo, ends them (tests/image_docker.rs).
+#      write to that slice's cgroup.kill, with no sudo, ends them (tests/image_docker.rs);
+#   5. a box started by the installed launcher, from a unit of agent's user manager as skein-server
+#      runs, is in skein-boxes.service under skein.slice, runs `docker run` through its shim, and
+#      shares skein.slice's one ceiling with its container: under a ceiling either fits alone and
+#      both do not, one of them is killed (tests/fleet_launch/oneceiling.rs, SKEIN-2020).
 #
 # Needs root through sudo, systemd-nspawn (systemd-container), zstd, cargo, network (Docker Hub,
 # for alpine) and unprivileged user namespaces on the runner. It changes nothing in OUTPUT_DIR. Exit 0
-# only if all four hold.
+# only if all five hold. This checkout is bound into the guest read-only at its own path, so the
+# test binaries cargo builds here, and the `skein` they name, run there as they are.
 set -eu
 
 out=$(cd "$1" && pwd)
+here=$(cd "$(dirname "$0")/.." && pwd)
 machine=skein-docker-check
 
 fail() { echo "docker-check: FAIL: $*" >&2; exit 1; }
@@ -63,6 +69,7 @@ sudo SYSTEMD_NSPAWN_API_VFS_WRITABLE=yes systemd-nspawn --quiet --boot --directo
   --resolv-conf=replace-host --bind=/dev/net/tun --property='DeviceAllow=/dev/net/tun rwm' \
   --system-call-filter='add_key keyctl request_key' \
   --bind=/proc:/run/skein-visible-proc --bind=/sys:/run/skein-visible-sys \
+  --bind-ro="$here" \
   --console=passive \
   systemd.mask=systemd-networkd.service systemd.mask=systemd-networkd.socket \
   systemd.mask=systemd-resolved.service >"$work/console.log" 2>&1 &
@@ -155,7 +162,23 @@ echo "docker-check:    docker run, docker build and docker compose up work"
 echo "docker-check: 4. a box's containers, through its shim, in its slice, and their kill"
 # tests/image_docker.rs: the shim and the slice are skein's own (`fleet::docker_shim`,
 # `fleet::box_container_cgroup`), so neither is spelled here.
-here=$(cd "$(dirname "$0")/.." && pwd)
 (cd "$here" && SKEIN_TEST_IMAGE_MACHINE="$machine" cargo test --locked --test image_docker -- --ignored) \
   || fail "a box's container is not where skein accounts for it, or its cgroup.kill did not end it"
+echo "docker-check: 5. a box skein starts uses Docker, and shares one ceiling with its containers"
+# Built here, run in the guest: as agent, in a unit of agent's user manager (not in skein.slice,
+# whose ceiling the test sets), which is where skein-server must run for the launcher to move a box
+# into agent's cgroups. `SKEIN_TEST` is the marker cargo would set (.cargo/config.toml).
+bin=$(cd "$here" && cargo test --locked --no-run --test fleet_launch --message-format=json 2>/dev/null \
+  | python3 -c 'import json,sys
+for l in sys.stdin:
+    m = json.loads(l)
+    if m.get("reason") == "compiler-artifact" and m["target"]["name"] == "fleet_launch" and m.get("executable"):
+        print(m["executable"])')
+[ -n "$bin" ] || fail "the fleet_launch test binary was not built"
+as_agent "systemd-run --user --pipe --wait --quiet --collect -p WorkingDirectory=$here \
+  -E SKEIN_TEST=1 -E SKEIN_HOME= -E SKEIN_FLEET_ROOT= -E XDG_RUNTIME_DIR=/run/user/1000 \
+  -E DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus -E HOME=/home/agent \
+  -E PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin \
+  $bin --ignored --exact oneceiling::a_box_in_the_image_runs_docker_under_the_fleets_one_ceiling --nocapture" \
+  || fail "a box skein started could not use Docker, or it and its containers are not under one ceiling"
 echo "docker-check: PASS"

@@ -777,7 +777,7 @@ pub fn ensure_fleet_steps(sandbox: &str, step: &dyn Fn(&str)) -> Result<(), Stri
         step("clearing old credentials");
     }
     for stale in stale {
-        let _ = own_sandbox(sandbox).exec(
+        let _ = sandbox_itself(sandbox).exec(
             &forget_credential_script(&sh_quote(&stale)),
             Duration::from_secs(30),
         );
@@ -814,7 +814,7 @@ pub fn ensure_fleet_root(sandbox: &str) -> Result<(), String> {
          mkdir -p {root} 2>/dev/null && [ -w {root} ] && exit 0; \
          sudo mkdir -p {root} && sudo chown \"$(id -u):$(id -g)\" {root} && chmod 755 {root}"
     );
-    own_sandbox(sandbox)
+    sandbox_itself(sandbox)
         .exec(&script, Duration::from_secs(60))
         .map(|_| ())
         .map_err(|e| format!("preparing the fleet root {root}: {e}"))

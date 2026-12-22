@@ -108,11 +108,6 @@ pub fn machine(home: &Path) -> Lock {
     Lock(super::home::machine(home).join(".lock"))
 }
 
-/// The lock the repos visiting this machine are changed under: `private/machine/.visiting.lock`.
-pub fn visiting(home: &Path) -> Lock {
-    Lock(super::home::machine(home).join(".visiting.lock"))
-}
-
 /// The lock every repo's memory history is looked at and changed under, given one repo's history
 /// directory (`memory-history/<repo>/`): `memory-history/.lock`, one for every repo.
 pub fn memory_history(repo_history: &Path) -> Lock {
@@ -211,10 +206,10 @@ fn lock_beside(path: &Path) -> Result<std::path::PathBuf, String> {
 /// gives for its two: the paths differ only in which file is about to be lost, and the sentence a
 /// person needs is the same one — what would have been destroyed, and that the file was left alone.
 ///
-/// Private: the only way to provoke it is to try the write and be refused, which is the shape a
-/// caller should be in anyway. A module wanting its own wording writes its own, as `repos` and
-/// `tracking` do — theirs name what is in the file, and a generic sentence cannot.
-pub(super) fn unreadable_refusal(path: &Path, why: &str) -> String {
+/// For [`read_to_change`], and for a file that is not JSON (`tracking`'s revocation queue). A module
+/// wanting its own wording writes its own, as `repos` and `tracking` do for their lists — theirs
+/// name what is in the file, and a generic sentence cannot.
+pub(crate) fn unreadable_refusal(path: &Path, why: &str) -> String {
     format!(
         "not writing over {} — skein cannot read it ({why}). Writing now would replace everything \
          in that file with a default nobody chose. The file is left alone; fix or move it, then \
@@ -231,6 +226,21 @@ enum OnUnreadable {
     /// Take `T::default()` and write over it. Only for a file whose whole content is disposable —
     /// see [`update_json_lossy`], which is the only way to ask for this.
     TakeTheDefault,
+}
+
+/// The JSON file at `path`, read in order to change it: empty when it is not there, and refused in
+/// [`unreadable_refusal`]'s words when it is there and cannot be read, a file that will not parse
+/// included.
+///
+/// What [`update_json`] starts from. On its own it is for a caller that must know the write would be
+/// refused before it does something that cannot be taken back, such as pairing with another machine.
+pub fn read_to_change<T>(path: &Path) -> Result<T, String>
+where
+    T: serde::de::DeserializeOwned + Default,
+{
+    crate::util::read_json_or_why::<T>(path)
+        .map(Option::unwrap_or_default)
+        .map_err(|why| unreadable_refusal(path, &why))
 }
 
 /// Read a JSON file, change it, write it back — with an exclusive lock held across all three, and
@@ -281,10 +291,10 @@ where
 /// [`update_json`], but an unreadable file is taken as `T::default()` and written over.
 ///
 /// **Named, so that choosing it is visible in the diff that chooses it.** Each caller argues it
-/// where it calls (`review`'s spend ledger and tried-notes); `attempt`'s lease file holds nothing durable: a
-/// lease is a claim with a deadline on it, a lease nobody can parse cannot be honoured, and
-/// refusing here would block that one operation for ever on a file no human ever looks at. Anything
-/// whose contents somebody would miss uses [`update_json`] and is told instead.
+/// where it calls: `ci`'s last reading of each repo's checks and `gitgate::mint`'s note of what an App
+/// was last told, both asked for again at the next pass. Refusing would stop those passes for ever on
+/// a file no person ever looks at. Anything whose contents somebody would miss uses [`update_json`]
+/// and is told instead.
 pub fn update_json_lossy<T, R>(
     path: &Path,
     f: impl FnOnce(&mut T) -> Result<R, String>,
@@ -309,10 +319,9 @@ where
         .ok_or("no directory to write into")?
         .to_path_buf();
     with_lock(lock, || {
-        let read = crate::util::read_json_or_why::<T>(path);
-        let mut current: T = match (read, &unreadable) {
-            (Ok(found), _) => found.unwrap_or_default(),
-            (Err(why), OnUnreadable::Refuse) => return Err(unreadable_refusal(path, &why)),
+        let mut current: T = match (read_to_change(path), &unreadable) {
+            (Ok(found), _) => found,
+            (Err(refusal), OnUnreadable::Refuse) => return Err(refusal),
             (Err(_), OnUnreadable::TakeTheDefault) => T::default(),
         };
         let out = f(&mut current)?;
@@ -409,7 +418,6 @@ mod tests {
             ),
             (at(repo_master(home, "web")), "repos/web/.master.lock"),
             (at(machine(home)), "private/machine/.lock"),
-            (at(visiting(home)), "private/machine/.visiting.lock"),
             (
                 at(memory_history(&super::super::home::repo_memory_history(
                     home, "web",
@@ -457,7 +465,7 @@ mod tests {
     /// SKEIN-359, and the inversion at the heart of it: `update_json` used to answer
     /// `T::default()` for a file that was merely unparseable and then write that default back, so a
     /// grants file corrupted by a crash lost every grant in it to the next approval. The default is
-    /// still available — `attempt`'s lease file genuinely wants it — but it is now the named,
+    /// still available — `ci`'s last readings are asked for again anyway — but it is now the named,
     /// argued form rather than what a caller gets for not thinking about it.
     ///
     /// Asserted on the BYTES on disk rather than on the returned error, for `repos`' reason: the
@@ -499,7 +507,7 @@ mod tests {
         assert_eq!(
             crate::util::read_json_or_why::<Vec<String>>(&path).unwrap(),
             Some(vec!["gamma".to_string()]),
-            "the lossy form has to still be able to take the default, or `attempt` blocks for ever"
+            "the lossy form has to still be able to take the default, or the CI watch stops for ever"
         );
     }
 
