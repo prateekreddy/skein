@@ -25,6 +25,7 @@ use std::time::{Duration, Instant};
 mod announce;
 mod asks;
 mod cliclient;
+mod dialog;
 mod door;
 mod fixture;
 mod fleet;

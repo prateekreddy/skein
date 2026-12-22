@@ -180,6 +180,13 @@ pub fn load_views() -> Vec<BoxView> {
             // message; pause classifies *why* it stopped so the inbox can rank and label it.
             let sig = session_signal(&name);
             let blocked = state == "needs-input";
+            let last_said = match blocked {
+                true => sig
+                    .as_ref()
+                    .map(|s| s.last_message.trim().chars().take(LAST_SAID_MAX).collect())
+                    .unwrap_or_default(),
+                false => String::new(),
+            };
             let signal_text = sig.as_ref().map(|s| {
                 if s.kind == "notification" && !s.prompt.trim().is_empty() {
                     s.prompt.clone()
@@ -323,6 +330,7 @@ pub fn load_views() -> Vec<BoxView> {
                 task,
                 pause,
                 blocked_kind: blocked_kind.to_string(),
+                last_said,
                 hook_health,
                 status_from: status_from.key().to_string(),
                 engine_health: engine_health.to_string(),
@@ -480,8 +488,12 @@ pub fn engine_watchers(name: &str) -> Vec<String> {
     crate::signals::engine_watchers(name)
 }
 
+/// The most of a box's last message [`BoxView::last_said`] carries, in characters.
+pub const LAST_SAID_MAX: usize = 4000;
+
 /// A registry entry enriched for display — what the CLI table and the web API both render.
 #[derive(Debug, Default, Clone, PartialEq, Serialize)]
+
 pub struct BoxView {
     pub name: String,
     pub state: String,
@@ -523,6 +535,11 @@ pub struct BoxView {
     /// you, so the row names it instead of saying "decision".
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub blocked_kind: String,
+    /// The agent's last message, whole up to [`LAST_SAID_MAX`] characters, while the box waits on
+    /// you (`needs-input`) and only then (SKEIN-2028): what the Inbox shows of a box it cannot
+    /// answer for, so the owner reads where it stopped before opening it. The box's own words.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub last_said: String,
     /// probe wiring health:
     /// "" = fine; "never" = the sandbox is Running but no probe has EVER reported (no heartbeat, no
     /// status file) — hooks dark for this box; "misfiled" = a signal IS there under this box's name

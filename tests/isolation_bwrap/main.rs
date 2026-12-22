@@ -37,6 +37,7 @@ fn script(name: &str) -> PathBuf {
 }
 
 mod agentclean;
+mod answers;
 mod boxself;
 mod cover;
 mod dropbox;

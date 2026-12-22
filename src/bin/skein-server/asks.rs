@@ -123,8 +123,14 @@ pub(super) struct PermissionAnswerReq {
     input: serde_json::Value,
     #[serde(default)]
     rules: Vec<serde_json::Value>,
-    /// `allow`, `always` or `deny`.
+    /// `allow`, `always` or `deny`; `answer` or `deny` for the agent's own question dialog.
     decision: skein::permask::Decision,
+    /// For `answer`: each question's text, and the words chosen for it (SKEIN-1369).
+    #[serde(default)]
+    answers: std::collections::BTreeMap<String, String>,
+    /// For `deny` of a plan: the owner's words sending it back, which the agent is told (SKEIN-2028).
+    #[serde(default)]
+    said: String,
 }
 
 /// Answer one permission prompt, once (`skein::permask`, SKEIN-1592). The terminal may have
@@ -139,8 +145,12 @@ pub(super) async fn answer_permission(id: String, r: PermissionAnswerReq) -> Res
         rules: r.rules,
         ..Default::default()
     };
-    let decision = r.decision;
-    match tokio::task::spawn_blocking(move || skein::permask::answer(&rendered, decision)).await {
+    let (decision, answers, said) = (r.decision, r.answers, r.said);
+    match tokio::task::spawn_blocking(move || {
+        skein::permask::answer_with(&rendered, decision, answers, said)
+    })
+    .await
+    {
         Ok(Ok(done)) => {
             skein::queue::forget_decisions();
             Json(done).into_response()

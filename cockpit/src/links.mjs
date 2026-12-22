@@ -141,3 +141,75 @@ export function safeHref(raw, base) {
   }
   return seen;
 }
+
+// ---------- Markdown a box wrote, in the Inbox (SKEIN-2028) ----------
+//
+// A question, a plan, a box's last message: every word is the box's, and the box may be wrong or
+// turned, so the Inbox renders it under rules stricter than a file's. Raw HTML is escaped (the
+// page's `html` renderer, as for files). A link is followed only when it is an absolute http,
+// https or mailto address — never relative, so a box cannot point a press at the cockpit's own
+// routes — and its real address is always drawn beside its words, since "the docs" may lead
+// anywhere. An image is never loaded: a remote image is a request the box chooses the moment the
+// row is drawn, so it is drawn as words, its address beside them, to open by hand.
+
+const INBOX_SCHEME = /^(https?:|mailto:)/i;
+
+function escHtml(s) {
+  return String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+}
+
+/** The address an Inbox link may lead to, decoded as the browser would, or null. */
+export function inboxHref(raw, base) {
+  const seen = safeHref(raw, base);
+  return seen !== null && INBOX_SCHEME.test(seen) ? seen : null;
+}
+
+/**
+ * An Inbox link: `textHtml` is its words as marked rendered them (escaped already), `raw` the
+ * address the box wrote. Followed in a new tab when [`inboxHref`] allows it, with the address
+ * beside the words unless the words are the address; otherwise the words and the address the
+ * box wrote, not followed.
+ */
+export function inboxLinkHtml(raw, textHtml, base) {
+  const href = inboxHref(raw, base);
+  const shown = escHtml(String(raw ?? "").trim());
+  if (href === null) return `${textHtml} <span class="mdaddr mdnot">(not followed: ${shown})</span>`;
+  const same = String(textHtml).trim() === escHtml(href) || String(textHtml).trim() === shown;
+  return `<a href="${escHtml(href)}" target="_blank" rel="noopener noreferrer nofollow">${textHtml}</a>`
+    + (same ? "" : ` <span class="mdaddr">(${escHtml(href)})</span>`);
+}
+
+/** An Inbox image: never loaded, drawn as its words and its address, a link to it when allowed. */
+export function inboxImageHtml(raw, alt, base) {
+  const words = `image${String(alt ?? "").trim() ? `: ${escHtml(String(alt).trim())}` : ""}`;
+  const href = inboxHref(raw, base);
+  const shown = escHtml(href ?? String(raw ?? "").trim());
+  return href === null
+    ? `<span class="mdimg">[${words}] <span class="mdaddr mdnot">(not followed: ${shown})</span></span>`
+    : `<span class="mdimg">[<a href="${escHtml(href)}" target="_blank" rel="noopener noreferrer nofollow">${words}</a>] <span class="mdaddr">(${shown})</span></span>`;
+}
+
+/**
+ * The options of the Inbox's own `marked` instance (`new marked.Marked(...)`), for text a box
+ * wrote: raw HTML escaped, links by [`inboxLinkHtml`], images by [`inboxImageHtml`]. Written for
+ * marked's v12 renderer (positional arguments) and its later one (a token).
+ */
+export function inboxMarkedOptions(base) {
+  return {
+    gfm: true,
+    breaks: true,
+    renderer: {
+      html(t) { return escHtml(typeof t === "string" ? t : (t.text ?? t.raw ?? "")); },
+      link(href, title, text) {
+        return typeof href === "object" && href !== null
+          ? inboxLinkHtml(href.href, this.parser.parseInline(href.tokens), base)
+          : inboxLinkHtml(href, text, base);
+      },
+      image(href, title, text) {
+        return typeof href === "object" && href !== null
+          ? inboxImageHtml(href.href, href.text, base)
+          : inboxImageHtml(href, text, base);
+      },
+    },
+  };
+}

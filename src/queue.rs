@@ -131,6 +131,10 @@ pub struct Row {
     /// question on its screen, which only its terminal can answer. Empty on every other row.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub blocked: String,
+    /// A box's last message while it waits on you ([`crate::board::BoxView::last_said`],
+    /// SKEIN-2028), for the Inbox's row of a box it cannot answer for. Empty on every other row.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub last_said: String,
     /// The box's own reason for a request, in its own words. Shown escaped, as plain text, and
     /// never as the cockpit's: nothing checked it.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -256,16 +260,27 @@ pub fn standing(rows: &[Row]) -> Standing {
 ///   (SKEIN-1589: "without boxes that are only working or finished").
 /// - A box blocked on a permission prompt is not counted beside the prompt's own row: it is the
 ///   same ask, which the prompt's row answers. Only its terminal does when the plugin's copy is
-///   missing, and then the box row is the item.
+///   missing, and then the box row is the item. The same for a box blocked on its own question
+///   dialog beside that dialog's row (SKEIN-1369).
 /// - Every other source is a request, a fault or an unread queue, each of which is [`Need::You`].
 fn is_an_item(row: &Row, rows: &[Row]) -> bool {
     match row.source {
         Source::Box => {
-            row.need == Need::You
-                && !(row.blocked == "permission"
-                    && rows
-                        .iter()
-                        .any(|p| p.source == Source::Permission && p.name == row.name))
+            let question = |p: &Row| {
+                p.permission
+                    .as_ref()
+                    .is_some_and(|q| q.tool == crate::permask::QUESTION_TOOL)
+            };
+            let answers_it = |p: &Row| {
+                p.source == Source::Permission
+                    && p.name == row.name
+                    && match row.blocked.as_str() {
+                        "permission" => !question(p),
+                        "question" => question(p),
+                        _ => false,
+                    }
+            };
+            row.need == Need::You && !rows.iter().any(answers_it)
         }
         _ => row.need == Need::You,
     }
@@ -326,6 +341,7 @@ pub fn who_needs_you_from(views: &[BoxView]) -> Vec<Row> {
             fix: check.fix.clone(),
             if_declined: check.if_declined.clone(),
             blocked: String::new(),
+            last_said: String::new(),
             disk: None,
             permission: None,
             rule: None,
@@ -629,6 +645,7 @@ pub(crate) fn unread_rows(unread: Vec<Unread>) -> Vec<Row> {
                               once a read succeeds."
                     .into(),
                 blocked: String::new(),
+                last_said: String::new(),
                 why: String::new(),
                 id: String::new(),
                 asked: String::new(),
@@ -663,6 +680,7 @@ pub(crate) fn disk_decisions(asks: Vec<DiskAsk>, repo_of: &HashMap<String, Strin
             fix: String::new(),
             if_declined: String::new(),
             blocked: String::new(),
+            last_said: String::new(),
             why: a.why,
             id: a.id.clone(),
             asked: a.asked,
@@ -686,7 +704,11 @@ pub(crate) fn permission_decisions(
         .map(|p| Row {
             source: Source::Permission,
             r#ref: String::new(),
-            says: crate::reply::says_permission(&p.box_name, &p.headline()),
+            says: match (p.is_question(), p.is_plan()) {
+                (true, _) => crate::reply::says_question(&p.box_name, &p.headline()),
+                (_, true) => crate::reply::says_plan(&p.box_name, &p.headline()),
+                _ => crate::reply::says_permission(&p.box_name, &p.headline()),
+            },
             need: Need::You,
             repo: repo_of.get(&p.box_name).cloned().unwrap_or_default(),
             headline: p.headline(),
@@ -696,6 +718,7 @@ pub(crate) fn permission_decisions(
             fix: String::new(),
             if_declined: String::new(),
             blocked: String::new(),
+            last_said: String::new(),
             why: String::new(),
             disk: None,
             permission: Some(PermissionRef {
@@ -739,6 +762,7 @@ pub(crate) fn rule_decisions(
                 fix: String::new(),
                 if_declined: String::new(),
                 blocked: String::new(),
+                last_said: String::new(),
                 why: p.reason,
                 disk: None,
                 permission: None,
@@ -847,6 +871,7 @@ pub(crate) fn ci_rows(alerts: Vec<crate::ci::Alert>) -> Vec<Row> {
             fix: a.fix,
             if_declined: String::new(),
             blocked: String::new(),
+            last_said: String::new(),
             why: String::new(),
             id: String::new(),
             asked: String::new(),
@@ -875,6 +900,7 @@ pub(crate) fn login_row(runtime: &str, expired_at: &str) -> Row {
         fix: "skein login".into(),
         if_declined: String::new(),
         blocked: String::new(),
+        last_said: String::new(),
         disk: None,
         permission: None,
         rule: None,
@@ -921,6 +947,7 @@ pub(crate) fn box_row(view: &BoxView) -> Row {
         fix: String::new(),
         if_declined: String::new(),
         blocked: view.blocked_kind.clone(),
+        last_said: view.last_said.clone(),
         disk: None,
         permission: None,
         rule: None,
@@ -973,6 +1000,7 @@ pub(crate) fn decisions(
                 fix: String::new(),
                 if_declined: String::new(),
                 blocked: String::new(),
+                last_said: String::new(),
                 disk: None,
                 permission: None,
                 rule: None,
@@ -1008,6 +1036,7 @@ pub(crate) fn decisions(
                 fix: String::new(),
                 if_declined: String::new(),
                 blocked: String::new(),
+                last_said: String::new(),
                 disk: None,
                 permission: None,
                 rule: None,
@@ -1030,6 +1059,7 @@ pub(crate) fn decisions(
         fix: String::new(),
         if_declined: String::new(),
         blocked: String::new(),
+        last_said: String::new(),
         disk: None,
         permission: None,
         rule: None,
@@ -1103,6 +1133,7 @@ mod tests {
             fix: String::new(),
             if_declined: String::new(),
             blocked: String::new(),
+            last_said: String::new(),
             disk: None,
             permission: None,
             rule: None,
@@ -1168,6 +1199,43 @@ mod tests {
         let mut asked = turn_ends.to_vec();
         asked.push(boxed("asking", 0, Some(1)));
         assert_eq!(standing(&asked), Standing::NeedsYou { rows: 1 });
+    }
+
+    /// **A box stopped on its own question dialog is the dialog's row once that row is there, and
+    /// a tool's prompt row does not stand in for it** (SKEIN-1369).
+    ///
+    /// What would make it fail: `is_an_item` leaving the box row in beside the dialog's row (the
+    /// Inbox counts one ask twice), or letting any prompt row of the box hide it, so a box asking a
+    /// question while an old tool prompt row lingers would vanish from the Inbox with nothing that
+    /// answers its question.
+    #[test]
+    fn a_box_on_its_question_dialog_is_the_dialogs_row() {
+        let mut asking = boxed("asking", 0, Some(1));
+        asking.blocked = "question".into();
+        let prompt_for = |tool: &str| {
+            let mut p = boxed("asking", 0, Some(1));
+            p.source = Source::Permission;
+            p.permission = Some(PermissionRef {
+                tool: tool.into(),
+                input: serde_json::Value::Null,
+                rules: Vec::new(),
+                rule_lines: Vec::new(),
+                agent: String::new(),
+            });
+            p
+        };
+        let tool_prompt = vec![asking.clone(), prompt_for("Bash")];
+        assert_eq!(
+            standing(&tool_prompt),
+            Standing::NeedsYou { rows: 2 },
+            "a tool's prompt row hid the box's question"
+        );
+        let dialog = vec![asking, prompt_for(crate::permask::QUESTION_TOOL)];
+        assert_eq!(
+            standing(&dialog),
+            Standing::NeedsYou { rows: 1 },
+            "a box's question counted beside the dialog row that answers it"
+        );
     }
 
     /// **The standing counts what the Inbox lists, not every row** (SKEIN-1961).

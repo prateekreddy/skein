@@ -189,6 +189,10 @@
   /* The box's recommendation, first among the answers (SKEIN-1375). */
   .opt.rec { border-color:var(--accent); background:var(--accent-bg); }
   .opt.rec .on { color:var(--accent-2); font-weight:600; }
+  .opt[aria-pressed="true"] { border-color:var(--accent); background:var(--accent-bg); }
+  .idq { display:flex; flex-direction:column; gap:8px; margin-bottom:14px; }
+  .idother { padding:8px 10px; border-radius:8px; border:1px solid var(--border-2); background:var(--inset); color:var(--text); font-family:inherit; font-size:13px; }
+  .idother:focus { outline:none; border-color:var(--accent); }
   .idreply { display:flex; gap:8px; }
   .idreply textarea { flex:1 1 0; min-width:0; height:58px; padding:8px 10px; border-radius:8px; border:1px solid var(--border-2);
                       background:var(--inset); color:var(--text); font-family:inherit; font-size:13px; resize:none; }
@@ -515,3 +519,13 @@
     #railbody { max-height:40vh; }
     #main { min-height:70vh; }
   }
+
+/* Markdown a box wrote, in the Inbox (SKEIN-2028): its real link addresses, and images as words. */
+.idmd { line-height: 1.5; overflow-wrap: anywhere; }
+.idmd > :first-child { margin-top: 0; }
+.idmd > :last-child { margin-bottom: 0; }
+.idmd pre { overflow-x: auto; }
+.idask code, .idmd code { font-family: var(--mono); }
+.mdaddr { color: var(--dim); font-size: 0.9em; overflow-wrap: anywhere; }
+.mdnot { font-style: italic; }
+.mdimg { color: var(--dim); }

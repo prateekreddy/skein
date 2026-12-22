@@ -116,11 +116,12 @@ export function boxEngineState(box, now) {
 // The trust and sign-in prompts come before a box's engine loads, so no `blocked_kind` names them: a
 // box held at one is `not-started`, which `boxEngineState` says (SKEIN-2005). What a box held by a
 // dialog on its own screen is waiting for, by the row's `blocked_kind` (the engine's word): "needs
-// you" alone does not say that only its terminal can take the answer, which is what the Inbox's
-// "Open its terminal" says of the same row.
+// you" alone does not say where it is answered. skein's plugin carries both dialogs out to the
+// Inbox, which answers them as well as the terminal does (SKEIN-1592, SKEIN-1369); a box with no
+// plugin has only its terminal, which the Inbox's "Open the box" says of the same row.
 export const BOX_BLOCKED = {
-  permission: "It is asking permission on its screen: answer it in its Agent tab.",
-  question: "It is asking a question on its screen: answer it in its Agent tab.",
+  permission: "It is asking permission on its screen: answer it in its Agent tab or the Inbox.",
+  question: "It is asking a question on its screen: answer it in its Agent tab or the Inbox.",
 };
 
 // The header's state: the dot, the word, its colour (`tone`), a line under it when the word alone
