@@ -15,6 +15,7 @@ const IB = {
   sending: "",          // the key of the item whose answer is on its way
   said: "",             // what the last answer's refusal said, shown on its item
   typed: new Map(),     // item key -> the reply being written, kept across redraws
+  picks: new Map(),     // item key -> { picks: {i: [labels]}, typed: {i: words} } of a question dialog's form
   restart: null,        // { key, name, plan, asking, busy }: a box's Restart asked or under way
   stillTimer: 0,        // a redraw for when a changed card has stood still (INBOX_STILL_MS)
 };
@@ -213,6 +214,13 @@ function renderInboxDetail(item) {
       + (cannot.setting ? `<span><button type="button" class="btn" data-setting-open="${esc(cannot.setting)}">Open GitHub identities</button></span>` : "")
       + `</div>`;
   }
+  const dialog = inboxDialog(item);
+  if (dialog) {
+    // The agent's own question dialog (SKEIN-1369). One question is the headline already; several
+    // are each said in the form below.
+    if (dialog.questions[0].header && !dialog.form) body += `<div class="idwhy idperm"><span class="lab">${esc(dialog.questions[0].header)}</span></div>`;
+    body += `<div class="dim">Its terminal is asking too. Whichever answers first is the answer.</div>`;
+  }
   const perm = inboxPermission(item);
   if (perm) {
     body += `<div class="idwhy idperm"><span class="lab">${esc(perm.tool)}${perm.agent ? ` · asked by its subagent ${esc(perm.agent)}` : ""}</span>`
@@ -225,7 +233,9 @@ function renderInboxDetail(item) {
   }
   body += ruleAskHtml(inboxRule(item));
   if (item.box && item.asked) body += ibStepsHtml(item);
-  if (answers.choices.length || answers.reply) {
+  if (answers.form) {
+    body += ibFormHtml(item, answers.form, busy);
+  } else if (answers.choices.length || answers.reply) {
     body += `<div class="idans"><span class="lab">Your answer</span><div class="idopts">`
       + answers.choices.map((c, i) => `<button type="button" class="opt${c.recommended ? " rec" : ""}" data-choice="${i}"${busy}>`
         + `<span class="ot">${i < 9 ? `<kbd>${i + 1}</kbd>` : ""}${esc(c.label)}</span>`
@@ -255,7 +265,8 @@ function renderInboxDetail(item) {
     + `</div>` : "";
   // Not redrawn under someone writing an answer: the stream redraws the page every few seconds,
   // and a redraw would take the caret out of the field.
-  const writing = document.activeElement && document.activeElement.id === "inboxreply";
+  const active = document.activeElement;
+  const writing = active && (active.id === "inboxreply" || (active.dataset && active.dataset.other !== undefined));
   if (writing && ibDetail.dataset.item === item.key && !IB.sending && !IB.said) return;
   ibPut(ibDetail, head + `<div class="idbody"><div class="idmain">${body}</div>`
     + (facts || past ? `<aside class="idside">${facts}${past}</aside>` : "") + `</div>`);
@@ -281,6 +292,43 @@ function ibPut(el, html) {
   }
   el.innerHTML = html;
   ibDrawn.set(el, key);
+}
+// A question dialog that asks several questions, or lets several options be picked, as a form with
+// one Send (SKEIN-1369): each question, its options to pick, and a line for its own words, which
+// stand in for the picks. What was picked and typed is kept per item across redraws.
+function ibFormHtml(item, form, busy) {
+  const kept = IB.picks.get(item.key) || { picks: {}, typed: {} };
+  const qs = form.questions.map((q, i) => {
+    const picked = kept.picks[i] || [];
+    return `<div class="idq"><span class="lab">${esc(q.header ? `${q.header} · ` : "")}${esc(q.question)}${q.multi ? ` <span class="dim">· pick any</span>` : ""}</span>`
+      + (q.options.length ? `<div class="idopts">` + q.options.map(o => `<button type="button" class="opt" data-pick="${i}" data-label="${esc(o.label)}" aria-pressed="${picked.includes(o.label)}"${busy}>`
+        + `<span class="ot">${esc(o.label)}</span>${o.note ? `<span class="on">${esc(o.note)}</span>` : ""}</button>`).join("") + `</div>` : "")
+      + `<input type="text" class="idother" data-other="${i}" aria-label="${esc(q.question)}: in your own words" placeholder="${q.options.length ? "Or in your own words…" : "Your answer…"}" value="${esc(kept.typed[i] || "")}"${busy}></div>`;
+  }).join("");
+  return `<div class="idans"><span class="lab">Your answer</span>${qs}`
+    + `<div><button type="button" class="btn primary" data-form-send${busy}>Send</button> `
+    + `<button type="button" class="btn quiet" data-dismiss${busy}>Dismiss</button></div></div>`;
+}
+function ibFormKept(key) {
+  if (!IB.picks.has(key)) IB.picks.set(key, { picks: {}, typed: {} });
+  return IB.picks.get(key);
+}
+function ibPick(item, i, label) {
+  const form = inboxDialog(item);
+  const q = form && form.questions[i];
+  if (!q) return;
+  const kept = ibFormKept(item.key);
+  const had = kept.picks[i] || [];
+  kept.picks[i] = had.includes(label) ? had.filter(l => l !== label) : q.multi ? [...had, label] : [label];
+  renderInbox();
+}
+function ibFormSend(item) {
+  const answers = inboxAnswers(item, null);
+  const kept = IB.picks.get(item.key) || { picks: {}, typed: {} };
+  const said = inboxDialogAnswers(answers.form, kept.picks, kept.typed);
+  if (!said) { IB.said = { key: item.key, text: "Pick or write an answer to at least one question first." }; renderInbox(); return; }
+  IB.picks.delete(item.key);
+  ibSend(item, answers.formSend(said));
 }
 const ibFact = (k, v) => v ? `<div class="idfact"><span class="k">${esc(k)}</span><span class="v">${esc(v)}</span></div>` : "";
 
@@ -462,10 +510,14 @@ ibDetail.addEventListener("click", e => {
   const c = t.closest("[data-choice]");
   if (c) { ibAct(item, Number(c.dataset.choice)); return; }
   if (t.closest("[data-reply]")) { ibAct(item, "reply"); return; }
+  const pick = t.closest("[data-pick]");
+  if (pick && item) { ibPick(item, Number(pick.dataset.pick), pick.dataset.label); return; }
+  if (t.closest("[data-form-send]") && item) { ibFormSend(item); return; }
   if (t.closest("[data-dismiss]")) ibAct(item, "dismiss");
 });
 ibDetail.addEventListener("input", e => {
   if (e.target.id === "inboxreply" && IB.sel) IB.typed.set(IB.sel, e.target.value);
+  if (e.target.dataset && e.target.dataset.other !== undefined && IB.sel) ibFormKept(IB.sel).typed[e.target.dataset.other] = e.target.value;
 });
 ibDetail.addEventListener("keydown", e => {
   // ⌘↵ / Ctrl+↵ sends the typed answer; a plain ↵ is a new line.

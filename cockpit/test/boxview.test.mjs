@@ -143,9 +143,9 @@ test("a box that stopped on an error, ended, or is held by a dialog says what to
   assert.equal(head({ state: "ended", headline: "Its session has ended: open the box's terminal to start it again." }).detail,
     "Its session has ended: open the box's terminal to start it again.");
   assert.equal(head({ state: "needs-input", blocked_kind: "permission" }).detail,
-    "It is asking permission on its screen: answer it in its Agent tab.");
+    "It is asking permission on its screen: answer it in its Agent tab or the Inbox.");
   assert.equal(head({ state: "needs-input", blocked_kind: "question" }).detail,
-    "It is asking a question on its screen: answer it in its Agent tab.");
+    "It is asking a question on its screen: answer it in its Agent tab or the Inbox.");
   // The two kinds the screen grammar wrote until SKEIN-1523, which nothing writes now.
   assert.equal(head({ state: "needs-input", blocked_kind: "trust" }).detail, "");
   assert.equal(head({ state: "needs-input", blocked_kind: "auth" }).detail, "");
