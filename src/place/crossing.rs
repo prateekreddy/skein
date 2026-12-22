@@ -783,6 +783,10 @@ mod tests {
 
     #[test]
     fn the_crossing_list_is_the_boxs_list() {
+        let _lock = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", home.as_ref() as &std::path::Path);
         assert_eq!(inherited_env(), INHERITED_ENV);
         let shell = keep_only_listed("web-main");
         for name in INHERITED_ENV.iter().chain(CROSSING_ALSO) {
