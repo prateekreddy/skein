@@ -6,11 +6,13 @@ name: try
 # a `.ci-try.toml`; `.github/try.py` says what goes in it, and CONTRIBUTING.md, "Trying one test on
 # CI", says how a lane uses it. A `node = "cockpit/test/<file>.test.mjs"` in place of `binary` runs
 # one of the cockpit's node unit tests instead — the `cockpit-tests` gate's, which `ci.yml` runs in
-# `check` — on that job's node, with no Rust built (SKEIN-1930). `ci.yml` does not run on `try/**`, and refuses `.ci-try.toml`
-# everywhere it does run, so a try file cannot reach master.
+# `check` — on that job's node, with no Rust built (SKEIN-1930). A `plugin =
+# "src/plugin/tests/<file>.test.ts"` runs one file of skein's plugin tests with `claude plugin test`,
+# on the `plugin` job's node and pinned Claude Code, with no Rust built either. `ci.yml` does not run
+# on `try/**`, and refuses `.ci-try.toml` everywhere it does run, so a try file cannot reach master.
 #
 # A `workflow_dispatch` takes the five cargo fields as inputs, on any branch, with no file; a node
-# test is tried from a file only.
+# or plugin test is tried from a file only.
 on:
   push:
     branches: ["try/**"]
@@ -69,10 +71,14 @@ jobs:
           TRY_EXPECT: ${{ inputs.expect }}
       # A node test's machine is `ci.yml`'s `check` job's, where the `cockpit-tests` gate runs: its
       # checkout and this node, and nothing of the suite's below, which a cargo try alone needs.
-      - if: steps.plan.outputs.kind == 'node'
+      - if: steps.plan.outputs.kind == 'node' || steps.plan.outputs.kind == 'plugin'
         uses: actions/setup-node@v7
         with:
           node-version: "22"
+      # A plugin test's machine is `ci.yml`'s `plugin` job's: that node, and the Claude Code the one
+      # pin names, installed the same way. No TypeScript: a try runs the tests, not the type check.
+      - if: steps.plan.outputs.kind == 'plugin'
+        run: npm install -g "@anthropic-ai/claude-code@$(tr -d '[:space:]' < src/claude-code.version)"
       - if: steps.plan.outputs.kind == 'cargo'
         uses: dtolnay/rust-toolchain@stable
       # The `test` job's cache key, so a try starts from master's build of the same targets. Never

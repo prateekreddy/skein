@@ -27,6 +27,23 @@ of `binary`, and `filter` optional:
     repeats = 3
     expect  = "fail"
 
+or, for one file of skein's plugin tests (`claude plugin test`, which `ci.yml`'s `plugin` job runs
+through `tools/plugin-check.sh`), `plugin` in place of `binary`, and `filter` optional:
+
+    plugin  = "src/plugin/tests/ci.test.ts"  # one file of src/plugin/tests/*.test.ts(x)
+    filter  = "wakes an idle box"       # optional: a regex over the test names the run prints
+    exact   = true                      # optional: the filter is one test's whole name, not a regex
+    repeats = 3
+    expect  = "fail"
+
+`claude plugin test` takes a folder and runs every test file in it, so the plugin is copied once and
+every test file but the one named is left out of the copy; the helpers beside it stay. Each run is
+judged from the lines it prints for each test, `(pass) <name>` and `(fail) <name>`: a filter, or a
+file, that names no test is refused; a `(skip)` or `(todo)` is a skip; and a run that failed with no
+named test failing (the module would not load, or only a test the filter leaves out failed) is
+`broken`. Either satisfies neither `expect`. The Claude Code is the pinned one, as the `plugin` job
+installs it.
+
 **A run's verdict is its exit status.** Output is read for one thing only: whether a failed run was a
 skip. The runs are made under `$SKEIN_TESTS_NO_SKIP`, so a guard that would have quietly returned
 panics instead, naming itself (`SKIPPED at …`, tests/common/mod.rs and src/testutil.rs). A skip is
@@ -141,15 +158,22 @@ def read_request():
 
 
 def check(source, req):
-    known = {"binary", "node", "filter", "exact", "repeats", "expect"}
+    known = {"binary", "node", "plugin", "filter", "exact", "repeats", "expect"}
     extra = sorted(set(req) - known)
     if extra:
         die(f"{source} has keys this does not read: {', '.join(extra)} (it reads {', '.join(sorted(known))})")
     binary = str(req.get("binary", "")).strip()
     node = str(req.get("node", "")).strip()
-    if binary and node:
-        die(f"{source} names both binary = {binary!r} and node = {node!r}: one test, so one of them")
-    if node:
+    plugin = str(req.get("plugin", "")).strip()
+    named = [f"{k} = {v!r}" for k, v in (("binary", binary), ("node", node), ("plugin", plugin)) if v]
+    if len(named) > 1:
+        die(f"{source} names {' and '.join(named)}: one test, so one of them")
+    if plugin:
+        if not re.fullmatch(r"src/plugin/tests/[A-Za-z0-9_.-]+\.test\.tsx?", plugin) or not os.path.isfile(plugin):
+            die(f"plugin = {plugin!r}: give one existing file of src/plugin/tests/, e.g. \"src/plugin/tests/wake.test.ts\"")
+        cargo = []
+        binary = plugin
+    elif node:
         if not re.fullmatch(r"cockpit/test/[A-Za-z0-9_.-]+\.test\.mjs", node) or not os.path.isfile(node):
             die(f"node = {node!r}: give one existing file of the cockpit-tests gate, e.g. \"cockpit/test/ago.test.mjs\"")
         cargo = []
@@ -164,7 +188,7 @@ def check(source, req):
     else:
         die(f"binary = {binary!r}: give \"lib\", or a tests/ binary's name such as \"cli_add_local\"")
     flt = str(req.get("filter", "")).strip()
-    if node and not flt:
+    if (node or plugin) and not flt:
         pass  # the whole file, as the gate runs it
     elif not flt or flt.startswith("-"):
         die(f"filter = {flt!r}: give a test name or part of one, not empty and not a flag")
@@ -182,7 +206,7 @@ def check(source, req):
     expect = str(req.get("expect", "")).strip()
     if expect not in ("pass", "fail"):
         die(f"expect = {expect!r}: \"pass\" or \"fail\"")
-    kind = "node" if node else "cargo"
+    kind = "node" if node else "plugin" if plugin else "cargo"
     return {"kind": kind, "binary": binary, "cargo": cargo, "filter": flt, "exact": exact, "repeats": repeats, "expect": expect}
 
 
@@ -197,6 +221,63 @@ def node_cmd(plan):
     return cmd + [plan["binary"]]
 
 
+PLUGIN_COPY = os.path.join(os.environ.get("RUNNER_TEMP", "/tmp"), "try-plugin")
+PLUGIN_HOME = os.path.join(os.environ.get("RUNNER_TEMP", "/tmp"), "try-plugin-home")
+
+
+def plugin_cmd(plan):
+    """`claude plugin test` on the copy that holds the one named test file (the head of this file)."""
+    return ["claude", "plugin", "test", os.path.join(PLUGIN_COPY, "plugin")]
+
+
+def plugin_copy(plan):
+    """src/plugin copied once, with every test file left out but the one named."""
+    import shutil
+
+    if os.path.exists(PLUGIN_COPY):
+        shutil.rmtree(PLUGIN_COPY)
+    dest = os.path.join(PLUGIN_COPY, "plugin")
+    shutil.copytree("src/plugin", dest, symlinks=True)
+    keep = os.path.basename(plan["binary"])
+    for top, _dirs, files in os.walk(dest):
+        for name in files:
+            if re.search(r"\.test\.tsx?$", name) and not (top == os.path.join(dest, "tests") and name == keep):
+                os.remove(os.path.join(top, name))
+    os.makedirs(PLUGIN_HOME, exist_ok=True)
+
+
+PLUGIN_RESULT = re.compile(r"(?m)^\((pass|fail|skip|todo)\) (.*?)(?: \[[\d.]+m?s\])?\s*$")
+
+
+def plugin_judge(plan, got, text):
+    """One plugin run's kind, and the names of the tests the filter chose, from the lines it prints."""
+    results = {}
+    for state, name in PLUGIN_RESULT.findall(text):
+        # A failing test is printed again in the summary: its worst state is its state.
+        if results.get(name) != "fail":
+            results[name] = state
+    if plan["filter"]:
+        pat = f"^{re.escape(plan['filter'])}$" if plan["exact"] else plan["filter"]
+        chosen = {n: st for n, st in results.items() if re.search(pat, n)}
+    else:
+        chosen = results
+    names = sorted(chosen)
+    if not chosen:
+        # Tests ran and none is the one asked for, or nothing ran and nothing failed: refused. Nothing
+        # printed by a run that failed is the module not loading.
+        return ("empty" if results or got == 0 else "broken"), []
+    if any(st in ("skip", "todo") for st in chosen.values()):
+        return "skipped", names
+    if got != 0 and any(st == "fail" for st in chosen.values()):
+        return "failed", names
+    if got == 0 and all(st == "pass" for st in chosen.values()):
+        return "passed", names
+    if got == 0:
+        return "broken", names
+    # A failed run with none of the chosen failing: another test of the file, or the module.
+    return "broken", names
+
+
 def do_plan():
     source, req = read_request()
     plan = check(source, req)
@@ -208,6 +289,10 @@ def do_plan():
             f.write(f"kind={plan['kind']}\n")
     if plan["kind"] == "node":
         what = f"`{' '.join(node_cmd(plan))}`"
+    elif plan["kind"] == "plugin":
+        what = f"`claude plugin test` on src/plugin with only `{plan['binary']}`" + (
+            f", the tests matching {plan['filter']!r}" if plan["filter"] else ""
+        )
     else:
         what = f"`cargo test {' '.join(plan['cargo'])} -- {plan['filter']}{' --exact' if plan['exact'] else ''}`"
     print(f"from {source}: {what}, {plan['repeats']} time(s), expecting every run to {plan['expect']}")
@@ -269,9 +354,14 @@ def do_run():
     with open(PLAN) as f:
         plan = json.load(f)
     node = plan.get("kind") == "node"
+    plugin = plan.get("kind") == "plugin"
     if node:
         names = []  # node has no --list: the first run's TAP says what the filter named
         cmd = node_cmd(plan)
+    elif plugin:
+        names = []  # nor has `claude plugin test`: the first run says what the filter named
+        plugin_copy(plan)
+        cmd = plugin_cmd(plan)
     else:
         names = listed(plan)
         if not names:
@@ -284,6 +374,10 @@ def do_run():
 
     os.makedirs(LOGS, exist_ok=True)
     env = dict(os.environ, SKEIN_TESTS_NO_SKIP="1")
+    if plugin:
+        # As tools/plugin-check.sh runs it: a home of its own, and a key that is visibly not one.
+        env.update(HOME=PLUGIN_HOME, CLAUDE_CODE_TMPDIR=PLUGIN_HOME, DISABLE_AUTOUPDATER="1",
+                   DISABLE_TELEMETRY="1", ANTHROPIC_API_KEY="skein-test-not-a-key")
     runs = []  # (number, kind, exit status, log path)
     for n in range(1, plan["repeats"] + 1):
         log = os.path.join(LOGS, f"run-{n:03}.log")
@@ -291,8 +385,8 @@ def do_run():
             got = subprocess.run(cmd, env=env, stdout=f, stderr=subprocess.STDOUT).returncode
         with open(log, errors="replace") as f:
             text = f.read()
-        if node:
-            kind, ran = node_judge(plan, got, text)
+        if node or plugin:
+            kind, ran = (node_judge if node else plugin_judge)(plan, got, text)
             if kind == "empty":
                 sys.stdout.write(text)
                 what = f"the filter {plan['filter']!r}" if plan["filter"] else "the file"
@@ -327,6 +421,8 @@ def do_run():
         + (
             f", {count['broken']} broken (a skipped or todo test is a skip; broken is a file that would not load, or a non-zero exit with no failing test)."
             if node
+            else f", {count['broken']} broken (a `(skip)` or `(todo)` is a skip; broken is a run that failed with no chosen test failing)."
+            if plugin
             else " (a skip is a `SKIPPED at` panic under `$SKEIN_TESTS_NO_SKIP`)."
         ),
         "",
