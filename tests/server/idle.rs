@@ -135,13 +135,20 @@ fn fleet(home: &Path) -> Vec<String> {
             "hook-log.jsonl",
             format!("{{\"ts\":\"{now}\",\"hook\":\"Stop\"}}\n").repeat(4000),
         );
-        // The checkout the disk walk measures.
+        // The checkout the disk walk measures. `$SKEIN_IDLE_TREE_DIRS` makes it as big as a real
+        // one, ten files a directory, for a try run that asks what a walk costs at the owner's
+        // two million entries.
         let tree = fleet_root.join(&name).join("tree");
-        for d in 0..20 {
+        let dirs = std::env::var("SKEIN_IDLE_TREE_DIRS")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(20);
+        for d in 0..dirs {
             let dir = tree.join(format!("src/m{d}"));
             std::fs::create_dir_all(&dir).unwrap();
             for f in 0..10 {
-                std::fs::write(dir.join(format!("f{f}.rs")), vec![b'x'; 2048]).unwrap();
+                let bytes = if d < 20 { 2048 } else { 0 };
+                std::fs::write(dir.join(format!("f{f}.rs")), vec![b'x'; bytes]).unwrap();
             }
         }
         // And a build folder, the largest thing in a real checkout and the one the clean list
@@ -248,10 +255,21 @@ fn listen(
     })
 }
 
+/// When box `name`'s disk figure was measured, as its resource signal file says, or `None` before
+/// the first tick writes it.
+fn measured_at(home: &Path, name: &str) -> Option<String> {
+    let text =
+        std::fs::read_to_string(home.join("boxes").join(name).join("signals/resources.json"))
+            .ok()?;
+    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+    v["disk"]["measured_at"].as_str().map(str::to_string)
+}
+
 /// **What makes it fail:** the server's `few_heap_arenas` dropped, so glibc keeps eight malloc
 /// heaps a core and RSS climbs about 2 MB a minute past the first; a timer that reads or walks
-/// more than it did, past [`CPU_BUDGET`]; or a pass that holds whole files, past
-/// [`PEAK_RSS_BUDGET`].
+/// more than it did, past [`CPU_BUDGET`]; a pass that holds whole files, past [`PEAK_RSS_BUDGET`];
+/// or one box's clean making the resource tick walk the whole fleet rather than that box, which the
+/// box left alone sees as its disk figure measured again every minute.
 #[test]
 fn an_idle_server_over_a_working_fleet_spends_little_cpu_and_memory() {
     if !Path::new("/proc/self/stat").exists() {
@@ -280,6 +298,20 @@ fn an_idle_server_over_a_working_fleet_spends_little_cpu_and_memory() {
     if let Some(path) = std::env::var_os("SKEIN_IDLE_PID_FILE") {
         std::fs::write(path, pid.to_string()).unwrap();
     }
+    // `$SKEIN_IDLE_PROCS` more processes on the machine, for a try run that asks how what reads
+    // `/proc` grows with a fleet's thousands.
+    let _crowd: Vec<Kid> = (0..std::env::var("SKEIN_IDLE_PROCS")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(0))
+        .map(|_| {
+            Kid(Command::new("sleep")
+                .arg("3600")
+                .stdin(Stdio::null())
+                .spawn()
+                .unwrap())
+        })
+        .collect();
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     // Three pages, as an owner with the cockpit open on a laptop and a phone has.
     let pages: Vec<_> = (0..3).map(|_| listen(&addr, stop.clone())).collect();
@@ -341,9 +373,16 @@ fn an_idle_server_over_a_working_fleet_spends_little_cpu_and_memory() {
     let mut settled_mb: Option<f64> = None;
     let mut said = Instant::now();
     let mut ticks_said = before;
+    // When the disk figure in each box's signal file was measured, every value the window saw: for
+    // one box at work, which removes an old build session every two seconds, and one left alone.
+    let (busy, still) = (&names[0], &names[BOXES - 1]);
+    let mut measured: [std::collections::BTreeSet<String>; 2] = Default::default();
     while began.elapsed() < length {
         work(&mut step);
         std::thread::sleep(Duration::from_secs(2));
+        for (seen, name) in measured.iter_mut().zip([busy, still]) {
+            seen.extend(measured_at(&home, name));
+        }
         if settled_mb.is_none() && began.elapsed() >= SETTLED {
             settled_mb = Some(status_kb(pid, "VmRSS") as f64 / 1024.0);
         }
@@ -400,6 +439,22 @@ fn an_idle_server_over_a_working_fleet_spends_little_cpu_and_memory() {
          {RSS_GROWTH_BUDGET} MB budget, which at that rate is gigabytes a day: {report}\n{}",
         window - SETTLED.as_secs_f64(),
         series.join("\n")
+    );
+    // A box that removed something is walked again on the next resource tick, once a minute; the
+    // rest of the fleet keeps the walk the five-minute gate made. The window is five minutes after
+    // the server's own first walk, so the box left alone may see that walk and its one refresh.
+    let [busy_at, still_at] = &measured;
+    assert!(
+        busy_at.len() >= 3,
+        "box {busy} removes an old build session every two seconds, and its disk figure was \
+         measured only at {busy_at:?} in {window:.0} s, so a box that cleans is not measured \
+         afresh: {report}"
+    );
+    assert!(
+        still_at.len() <= 2,
+        "box {still} changed nothing, and its disk figure was measured at {still_at:?} in \
+         {window:.0} s: the whole fleet is walked whenever one box cleans, which is 5-10 s of a \
+         core a minute on a fleet of two million entries (SKEIN-2029): {report}"
     );
     assert!(
         cpu <= CPU_BUDGET,
