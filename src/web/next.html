@@ -5214,6 +5214,20 @@ async function repoBackPost(what, send) {
 }
 
 // ---------- Remove (screen 11) ----------
+// Write `html` into `el` without taking the person out of a field they are typing in. Every
+// stream update redraws the repo page and its dialogs whole, so a typed-name field was replaced
+// under the caret: the next keystrokes went nowhere, and Remove stayed unarmed with the name
+// half typed (seen in next-repo.mjs on CI, run 50958496418).
+function rewriteKeepingFocus(el, html) {
+  const at = document.activeElement;
+  const id = at && at.id && el.contains(at) ? at.id : "";
+  const sel = id && typeof at.selectionStart === "number" ? [at.selectionStart, at.selectionEnd] : null;
+  el.innerHTML = html;
+  const back = id && document.getElementById(id);
+  if (!back) return;
+  back.focus();
+  if (sel && back.setSelectionRange) back.setSelectionRange(sel[0], sel[1]);
+}
 function renderRepoRemove() {
   let el = document.getElementById("rprmbox");
   if (!RP.rm.open) { if (el) el.remove(); return; }
@@ -5227,7 +5241,7 @@ function renderRepoRemove() {
   const rows = repoBoxRows(NX.boxes, id, { groupOf, labelOf, railDot });
   const r = repoRemoval(id, rows, RP.losses, { github: !!(RP.rec && RP.rec.slug), machineOnly: !!(RP.rec && RP.rec.machine_only) });
   const armed = repoRemoveArmed(id, RP.rm.typed) && !RP.rm.busy;
-  el.innerHTML = `<div class="rpcard" role="dialog" aria-label="Remove ${esc(id)} from skein">`
+  rewriteKeepingFocus(el, `<div class="rpcard" role="dialog" aria-label="Remove ${esc(id)} from skein">`
     + `<div class="rpchead"><h2>Remove ${esc(id)} from skein</h2><span class="grow"></span><button type="button" class="btn quiet" data-rm="close" aria-label="Close">×</button></div>`
     + `<div class="rpcbody"><div id="rprmsays">${esc(r.says)}</div>`
     + (r.lines.length ? `<div class="rplose">${r.lines.map(l => {
@@ -5248,7 +5262,7 @@ function renderRepoRemove() {
     + `<button type="button" class="btn quiet" data-rm="recheck">Check again</button>`
     + (RP.rec && !RP.rec.archived ? `<button type="button" class="btn" data-rm="archive" title="${esc(repoArchive(RP.rec, rows).says)}">Archive instead</button>` : "")
     + `<button type="button" class="btn" data-rm="close">Keep ${esc(id)}</button>`
-    + `<button type="button" class="btn danger" id="rprmgo"${armed ? "" : " disabled"}>${esc(RP.rm.busy ? "Removing…" : r.button)}</button></div></div>`;
+    + `<button type="button" class="btn danger" id="rprmgo"${armed ? "" : " disabled"}>${esc(RP.rm.busy ? "Removing…" : r.button)}</button></div></div>`);
 }
 function closeRepoRemove() { RP.rm = { open: false, typed: "", busy: false, said: "" }; repoSaves = {}; renderRepoRemove(); }
 async function repoSaveBox(name) {
@@ -5434,11 +5448,11 @@ function renderRepoMoveBox() {
   }
   body += `<label class="rptype">Type <span class="mono">${esc(id)}</span> to confirm<input type="text" id="rpmvtyped" value="${esc(repoMv.typed)}" spellcheck="false" autocomplete="off" aria-label="The repo's name"></label>`
     + `<div class="rpsaid bad" id="rpmvboxsaid" aria-live="polite">${esc(repoMv.dsaid)}</div>`;
-  el.innerHTML = `<div class="rpcard" role="dialog" aria-label="${esc(a.button)}">`
+  rewriteKeepingFocus(el, `<div class="rpcard" role="dialog" aria-label="${esc(a.button)}">`
     + `<div class="rpchead"><h2>${esc(a.button)}: ${esc(id)}</h2><span class="grow"></span><button type="button" class="btn quiet" data-mv="close" aria-label="Close">×</button></div>`
     + `<div class="rpcbody">${body}</div>`
     + `<div class="rpcfoot"><span class="grow"></span><button type="button" class="btn" data-mv="close">Keep it as it is</button>`
-    + `<button type="button" class="btn${del ? " danger" : ""}" id="rpmvboxgo"${armed ? "" : " disabled"}>${esc(repoMv.busy ? (del ? "Deleting…" : "Bringing it back…") : a.go)}</button></div></div>`;
+    + `<button type="button" class="btn${del ? " danger" : ""}" id="rpmvboxgo"${armed ? "" : " disabled"}>${esc(repoMv.busy ? (del ? "Deleting…" : "Bringing it back…") : a.go)}</button></div></div>`);
 }
 function closeRepoMoveBox() { repoMv.open = ""; repoMv.typed = ""; repoMv.dsaid = ""; renderRepoMoveBox(); }
 async function repoMoveBoxGo() {

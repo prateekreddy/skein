@@ -25,6 +25,8 @@
 // - `repoStillOld` listing stopped boxes too: "changing the kinds saves them alone and offers a
 //   restart for each running box still on the old caches".
 // - `repoRemoveArmed` arming on any text: "Remove is armed only by the repo's name typed".
+// - repo.js's `rewriteKeepingFocus` as a plain `el.innerHTML = html`: "the name being typed
+//   survives the page redrawing under it".
 // - repo.js sending `{}` as the DELETE body: "Remove sends the typed name and the server removes the
 //   repo and its box" (the server's 400 is then the page's message).
 // - repo.js saying the removal's warnings in `alert(...)` again: "what a removal left behind is
@@ -458,6 +460,14 @@ await check("Remove is armed only by the repo's name typed", async () => {
   if (!(await page.locator("#rprmgo").isDisabled())) throw new Error("armed by a wrong name");
   await page.locator("#rptyped").fill("alpha");
   if (await page.locator("#rprmgo").isDisabled()) throw new Error("not armed by the name");
+});
+await check("the name being typed survives the page redrawing under it", async () => {
+  // Every stream update redraws the dialog whole; the keystrokes after one must still land.
+  await page.locator("#rptyped").fill("alph");
+  await page.evaluate(() => renderRepoRemove());
+  await page.keyboard.type("a");
+  if (await page.locator("#rptyped").inputValue() !== "alpha") throw new Error(`the field reads ${JSON.stringify(await page.locator("#rptyped").inputValue())}`);
+  if (await page.locator("#rprmgo").isDisabled()) throw new Error("not armed by the name typed across a redraw");
 });
 await check("Save to this Mac is offered beside the box with work, downloads its bundle, says how to open it, and Remove does not wait on it", async () => {
   if (!(await visible(`#rprmbox [data-save="${BOX}"]`))) throw new Error("no Save to this Mac for the box with commits no remote has");
