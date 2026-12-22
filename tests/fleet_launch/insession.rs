@@ -110,6 +110,8 @@ fn a_session_says_its_servers_pid_and_gives_it_the_boxs_environment() {
         .split(|b| *b == 0)
         .filter(|v| !v.is_empty())
         .map(|v| String::from_utf8_lossy(v).to_string())
+        // A build measuring coverage marks its own environment.
+        .filter(|v| !v.starts_with("__LLVM_PROFILE_"))
         .collect();
     env.sort();
     let home = root.dir.join("home").display().to_string();

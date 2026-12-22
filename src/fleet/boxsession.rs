@@ -116,8 +116,9 @@ pub(super) fn run(args: &[String]) -> ! {
 /// long as the box does: `kill-server` drops the last process in the namespace, which frees it.
 fn start(spec: &SessionSpec, pane: &[String]) -> Result<u32, String> {
     let tree = PathBuf::from(format!("{}/tree", spec.root));
-    // Here and not with bwrap's `--chdir`, so that a checkout that cannot be entered is said.
-    std::env::set_current_dir(&tree)
+    // Here and not with bwrap's `--chdir`, so that a checkout that cannot be entered is said. tmux is
+    // started in it and this process is not: a build measuring coverage writes where it stands.
+    std::fs::metadata(tree.join("."))
         .map_err(|e| format!("its checkout {} cannot be entered ({e})", tree.display()))?;
     let env = environment(spec, &tree)?;
     close_on_exec();
@@ -126,6 +127,7 @@ fn start(spec: &SessionSpec, pane: &[String]) -> Result<u32, String> {
         .args(["-S", &sock, "new-session", "-d", "-s", spec.session, "--"])
         .args(pane)
         .envs(env)
+        .current_dir(&tree)
         // Decided here and not before bwrap, which would then be found through a directory the box
         // writes. The agent gets it from the server, and a crossing the same string from
         // `Place::wrap` (SKEIN-851).
