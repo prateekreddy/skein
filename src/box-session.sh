@@ -69,58 +69,9 @@ set -uo pipefail
 # including the ones a later edit adds; resolving one binary at a time against a fixed PATH covers
 # only the ones somebody thought of.
 #
-# It DOES reach inside a box, so the box's own PATH is decided here as well. An `export` is
-# inherited by the `bash` under `exec bwrap` at the end of this file like any other variable, and
-# nothing rebuilds it there:
-#
-#   $ ls ~/.profile ~/.bash_profile ~/.bash_login      # in the sandbox, and in every box
-#   (nothing: no box's private home under the fleet root has one, and nor does the sandbox's)
-#   $ grep -rn PATH /etc/profile /etc/profile.d/
-#   (nothing)
-#   $ env PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
-#       bash -lc 'echo $PATH; command -v claude'
-#   /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-#   /usr/local/bin/claude
-#
-# So a box runs on the PATH it is handed, and left at the fixed six it would have no `~/.local/bin`
-# and run the substrate's `claude` rather than the one the fleet installs and shares (SKEIN-851).
-# `Place::wrap` in `src/place/argv.rs` decides a crossing's PATH the same way (SKEIN-832).
-#
-# `box_path` below is what the session gets instead: the box's own `~/.local/bin`, then the shared
-# npm prefix, then exactly the six above. Three things about it are deliberate.
-#
-#   * It is DERIVED rather than spelled. Its tail is `$PATH` — the line right above it — so the
-#     fixed six is written once and both PATHs move together. Its head is `$HOME`, which is also
-#     what the box's private home is bound over (`fleet::binds::home_binds`), so
-#     `$HOME` names the same directory inside the namespace and outside it. An empty `$HOME` is
-#     already refused before any of this runs: the `case` that rejects a box root under `"$HOME"/*`
-#     collapses to `/*` and turns every absolute path away.
-#   * It is the same string a CROSSING carries, and that is not a coincidence to be trusted.
-#     `Place::wrap` builds `{home}/.local/bin:/usr/local/share/npm-global/bin:{FLEET_PATH}` from the
-#     placement record's `home`, which `fleet::sandbox_home` reads out of this same sandbox's
-#     `$HOME`. Two producers, one value — so a box would resolve one agent when skein enters it and
-#     another when it starts itself if they ever disagreed.
-#     `tests/fleet_launch/sessionpath.rs::a_box_session_and_a_crossing_into_it_agree_on_the_boxs_path`
-#     measures both and fails on the difference.
-#   * It is exported INSIDE the block `bwrap` runs, not here and not through `--setenv`. That block
-#     sources no profile (SKEIN-1492, at the foot of this file), so nothing a box writes runs
-#     before the export or before the box's tmux server starts. Exported here it would put a
-#     box-writable directory in front of `bwrap` itself, which is the whole of ISO-1.
-#
-# The export above keeps skein's own scripts out of what a box can decide. The `~/.local` overlay and
-# the npm prefix's `--ro-bind` (`fleet::binds::own_binds`) are the other half: neither entry of `box_path` is writable from inside a
-# box, so the agent one box runs is not a file another box can replace.
-# Boxes remain one trust domain for their STATE — docs/decisions/a-box-is-covered-not-enumerated.md §9.2 says so and it is still true — but the
-# domain's membership is no longer writable from inside it (SKEIN-963, SKEIN-968).
+# The box's own PATH is not this one: `skein box-start --session` sets it inside the namespace
+# (`place::box_path`), never here, where it would put a box-writable directory in front of `bwrap`.
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-# The third entry is the repo's tools area, bound at `~/.repo-tools` in every box of the repo (SKEIN-1431):
-# what an agent installs there lasts and reaches the repo's other boxes. It is AFTER the fleet's npm
-# prefix because the agent CLIs are skein's, not the repo's: an `npm i -g` of claude into the area
-# must not shadow the fleet's for every box of the repo. The fourth is `~/.cargo/bin`, where the
-# fleet's shared Rust toolchain is bound read-only (SKEIN-1337). The fifth is `~/.skein-bin`, skein's
-# own commands for every agent, bound read-only below (SKEIN-1436). Ahead of the fixed
-# six, which end it.
-box_path="$HOME/.local/bin:/usr/local/share/npm-global/bin:$HOME/.repo-tools/tools/bin:$HOME/.cargo/bin:$HOME/.skein-bin:$PATH"
 # --- Why every one of those twelve is `sudo -n` ---------------------------------------------------
 #
 # Nobody is watching when this runs. skein spawns it through `util::run_bounded`, which hands every
@@ -552,7 +503,7 @@ for held_pair in ${SKEIN_BOX_HELD-}; do
       printf -v "${held_pair%%=*}_at" '/proc/%s/fd/%s' "$$" "$held_fd" ;;
   esac
 done
-unset held_pair held_fd SKEIN_BOX_HELD SKEIN_BOX_TELEMETRY
+unset held_pair held_fd SKEIN_BOX_HELD
 if [ -z "$home_at" ] || [ -z "$tmp_at" ] || [ -z "$state_at" ] || [ -z "$bin_at" ]; then
   echo "skein: $box cannot start: it was not started through \`skein box-start\`, which makes and \
 checks the box's own directories, so there is nothing here to bind its home from. Starting it from \
@@ -826,28 +777,6 @@ fi
 # over its target like every file this launcher writes (SKEIN-1255).
 open_new "$state" limits.state && printf '%s\n' "$limits_state" >&"$new_fd" && land_new =rw || drop_new
 
-# No box is handed the sandbox's placeholder Anthropic key (SKEIN-1813).
-#
-# sbx puts `ANTHROPIC_API_KEY=proxy-managed` in the environment of every non-agent image, for its
-# credential proxy to swap a real key into, and the box's list (`place::INHERITED_ENV`) lets the
-# name through. With no such key given to the proxy the placeholder is simply an invalid key, and
-# the runtimes prefer an API key over a stored login, so an agent failed with "Invalid API key"
-# while a good login sat unused beside it. Measured both ways in a real box: with the variable set, `claude -p` fails;
-# with it unset, the same box answers.
-#
-# This used to be asked only when the box had a login at this moment. The box's tmux server keeps
-# what this line decides for its whole life, so a login that landed later (the fleet's own copy
-# absent when the box started, then healed down or made with `skein login`) never reached an agent
-# already running, the skein-shell pane, a new window or a crossing; typing `claude` in any of them
-# got the placeholder (SKEIN-543). The owner chose on 2026-12-14 never to hand it out at all.
-#
-# Only the placeholder value is removed, never whatever the name holds: a key that is not the
-# proxy's fixed string is somebody's own and stays, login or no login. The accepted cost, in
-# `docs/operating.md`: a fleet that runs only on the proxy's real key, with no login, loses it in
-# its boxes. `tests/fleet_launch/environment.rs::no_box_holds_the_placeholder_key_and_a_key_of_its_own_survives`
-# reads the key back from the pane, a new window, an agent session and a crossing.
-[ "${ANTHROPIC_API_KEY-}" = proxy-managed ] && unset ANTHROPIC_API_KEY
-
 # --- The walls: the spec's covers and binds, applied (SKEIN-1518, slices 8 and 9) ---------------
 #
 # skein decides the cover (`fleet::walls::cover`) and hands it over in `SKEIN_BOX_WALLS`, and
@@ -857,20 +786,10 @@ open_new "$state" limits.state && printf '%s\n' "$limits_state" >&"$new_fd" && l
 # every wall are beside it in `fleet::walls`; the reasons for the drop-boxes, in `fleet::binds`, with why a box is walled
 # off by a mount and not by a uid of its own.
 
-# --- This repo's tools and caches, shared by its boxes alone (SKEIN-1431) -------------------------
-#
-# `skein box-start` makes, checks and holds the area (`fleet::boxstart::tools_area`) and binds it at
-# `~/.repo-tools`, with skein's own commands at `~/.skein-bin` after it (`fleet::binds::tools_area`,
-# `fleet::binds::skein_bin`, with the reasons). What is left here is the area's path in the box, for
-# the session block below: empty when no area was held.
-repo_tools=""
-unset SKEIN_BOX_TOOLS
-[ -z "$tools_at" ] || repo_tools="$HOME/.repo-tools"
-
 # **What else `skein box-start --bwrap` does as it runs this start's last step** (`fleet::boxstart`):
 # it records which store is the box's in its checkout (`record_store`), decides which of the repo's
 # caches the box is pointed at (`repo_kinds`), and says the notice of a box that is not covered on
-# stderr and in the box's own pane (`session_words`).
+# stderr and in the box's own pane (`pane_words`).
 
 # How the box reaches GitHub is `skein box-start --bwrap`'s too (`fleet::boxgithub`): it sets
 # `SKEIN_GIT_TOKENS`, the proxy and CA names and `NO_PROXY` for the box, records its route in
@@ -882,269 +801,15 @@ unset SKEIN_BOX_TOOLS
 # it on this launcher's own command line, so it is in this environment from the first line and
 # reaches the agent, its hooks and everything they fork through the tmux server below.
 
-# --dev-bind / / keeps the sandbox's own filesystem visible (the repo, the toolchains, the store
-# mount) and then binds the box's private directories over the two paths that must not be shared.
-# No --unshare-pid: the pid recorded below has to be the pid skein sees from outside, or nsenter has
-# nothing to address.
-# The binary that reports the anchor, resolved here and by absolute path.
-#
-# The line that reports it runs in the shell inside the box, whose PATH begins with the box's own
-# `~/.local/bin`. That was shared read-write with every box in the fleet when this was written and
-# is a per-box overlay now (`fleet::binds::OVERLAY_PATHS`), so an unqualified `tmux` there is no longer
-# a binary ANY box can replace — but it is still one THIS box can, into its own upper layer, and
-# the pid skein addresses this box by would be whatever that binary chose to print. The overlay
-# narrows the blast radius and does not remove the reason. Resolved out here instead,
-# before any box's namespace exists, against this script's own PATH — which is fixed and
-# root-owned at the top of the file, so the one-line override that used to sit on this command is
-# now what every command here gets.
-#
-# **The `~/.local/bin` in the sentence above is `box_path`, not a profile.** It said "a LOGIN shell
-# … whose PATH includes `~/.local/bin`" and meant the profile, which puts nothing there on this
-# substrate (see the measurement at the top of the file) — so for as long as that was the reason,
-# the reason was false and the conclusion was right by accident. It is `export PATH="$box_path"` in
-# that block that makes it true, and this resolution is what stops a box choosing the tmux whose pid
-# skein would then address it by.
-tmux_bin="$(command -v tmux || true)"
-[ -n "$tmux_bin" ] || { echo "skein: no tmux on the sandbox's own PATH, so this box has no session" >&2; exit 1; }
-
 # Reported over the channel skein opened, beside the anchor below and for the same reason: this is
 # the only moment the answer exists. The namespace is about to be made, and afterwards nothing on
 # the host can ask which script made it — so it is said here and recorded in the placement.
 printf "SKEIN_LAUNCHER %s\n" "$launcher_revision"
-# bwrap is exec'd by `skein box-start --bwrap`, which builds the mount list and puts it in front of
-# what follows here (`fleet::boxstart::exec_bwrap`), with the wall that keeps the box's signals in
-# (`fleet::boxstart::signal_wall`). The same process: the descriptors
-# are still open, and the pid skein started is bwrap's. `--pane` stands before the pane's command; it
-# puts the repo's kinds there, the block's eighth word, and the notice in front of the command.
-exec "$skein_exec" box-start --bwrap "$box" "$root" "$state" \
+# bwrap is exec'd by `skein box-start --bwrap`, which builds the mount list, puts the wall that keeps
+# the box's signals in behind it, and has it run the box's session (`fleet::boxstart::exec_bwrap`,
+# `fleet::boxsession`). The same process: the descriptors are still open, and the pid skein started
+# is bwrap's.
+exec "$skein_exec" box-start --bwrap "$box" "$root" "$state" "$pidfile" "$session" \
   "${tmp_at##*/}" "${home_at##*/}" "${state_at##*/}" "${vartmp_at##*/}" "${bin_at##*/}" \
   "${tools_at##*/}" "${skeinbin_at##*/}" \
-  -- \
-  bash --noprofile --norc -c '
-    tmux_bin="$1"; session="$2"; sock="$3"; pidfile="$4"; tree="$5"; box_path="$6"; repo_tools="$7"
-    repo_kinds="$8"
-    shift 8
-    # The rustup home skein box-start gave this box, decided as it built the mounts, or empty. Not a
-    # name the box holds.
-    rustup_home="${SKEIN_BOX_RUSTUP_HOME-}"
-    unset SKEIN_BOX_RUSTUP_HOME
-    # NOT a login shell, and that is the point of the spelling above (SKEIN-1492). This block is the
-    # launcher talking: its stdout is the channel skein reads the anchor from. As bash -lc it
-    # sourced ~/.bash_profile out of the box own home first, a file the box writes, so the box had
-    # the first word on that channel and, with a trap on EXIT, the last. It sources nothing now:
-    # no profile, no rc file, and no BASH_ENV, which the list at the top no longer inherits. The
-    # agent still gets a login shell, because the pane command skein passes is itself bash -lc,
-    # and what that one prints goes to the pane.
-    #
-    # That is not what skein rests on. A process in this box can still write to this shell stdout
-    # through /proc, so skein checks at fleet scope that the pid named here is in this box
-    # (anchor_belongs_probe in src/place/record.rs) and records nothing if it is not.
-    #
-    # The box own PATH, decided at the top of this file and handed across as a positional.
-    #
-    # HERE and not before the exec, and not with bwrap --setenv: setting it before the exec would
-    # resolve bwrap itself through a box-writable directory.
-    #
-    # What it reaches is everything, which is the point. tmux inherits it, the server the next line
-    # starts inherits it from tmux, and the pane command -- the agent -- inherits it from the
-    # server. That chain is the box agent session, and before this line it ran on the fixed six
-    # with no ~/.local/bin in it (SKEIN-851).
-    export PATH="$box_path"
-    # The agent CLI does not update ITSELF in a box; skein updates it for every box at once.
-    #
-    # This is the half of SKEIN-968 that faces the person rather than the attacker. The `--ro-bind`
-    # of /usr/local/share/npm-global up in the bind list is what makes a box unable to replace the
-    # agent every other box runs; on its own it turns a silent background write into a silent
-    # background FAILURE, and Claude Code surfaces those — so every box would carry a red update
-    # line about a directory it is never again allowed to write. A guard that makes the tool
-    # complain is a guard people learn to read past.
-    #
-    # Both names, and both are read out of the binary rather than remembered. `strings` on
-    # `/usr/local/share/npm-global/lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe`
-    # (2.1.278) describes them in its own words: DISABLE_AUTOUPDATER "turns off BACKGROUND
-    # auto-updates only", and under DISABLE_UPDATES it will "report the stale version but propose
-    # nothing -- that is an admin decision (`claude update` refuses under DISABLE_UPDATES)". The
-    # first stops the unasked-for write; the second turns a hand-typed `claude update` into one
-    # clear refusal instead of an npm permission error nobody can act on. Neither hides the
-    # version: a box is still told when it is behind, which is what must stay true while the
-    # installing moves to skein.
-    #
-    # Exported HERE for the reason the paragraph above gives about PATH, and it reaches the agent
-    # down the same tmux chain.
-    export DISABLE_AUTOUPDATER=1 DISABLE_UPDATES=1
-    # How this box reaches GitHub, named again so a crossing carries it (SKEIN-1644). skein
-    # box-start set all three (src/fleet/boxgithub.rs) and they are already in this shell environment, so
-    # this export changes nothing for the session. What it changes is a crossing: a crossing takes
-    # from the anchor every name this block exports (place::session_exports), and these were
-    # exported only outside it, so a crossing into a box had no SKEIN_GIT_TOKENS (git asked
-    # the credential helper and got nothing, the git shim took its unscoped path, gh found no
-    # token) and the NO_PROXY of skein-server, which sends GitHub back through the sandbox proxy
-    # that never sees this box token. The values are the session own, read from the anchor.
-    export SKEIN_GIT_TOKENS NO_PROXY no_proxy
-    # The GitHub broker names (SKEIN-2002), named again for the same reason: a crossing into a box
-    # that goes through the broker goes through it too, known by the same key and trusting the same
-    # CA bundle, rather than taking the proxy and roots of skein-server. Set by skein box-start
-    # only for such a box; for any other box these are what it inherited, as before.
-    export HTTPS_PROXY https_proxy GIT_SSL_CAINFO SSL_CERT_FILE CURL_CA_BUNDLE REQUESTS_CA_BUNDLE NODE_EXTRA_CA_CERTS NODE_USE_ENV_PROXY
-    # Where the host writes for this box, and where its agent keeps model scratch, named again for
-    # the same reason (SKEIN-1663). Both reach the launcher from skein, outside this block, so a
-    # crossing had neither. Without SKEIN_STATE, skein-job in a crossing could not read the answer
-    # skein wrote for it, and the hooks, the mailbox and the status line of an agent run through one
-    # (sandbox::resume_box runs it headless that way) found no inbox and no signals. Without
-    # CLAUDE_CODE_TMPDIR that agent put its scratch at the /tmp path the CLI derives, which is the
-    # path the launcher moved the session off. The values are the session own, read from the
-    # anchor. A box whose spec had no home to put scratch under has no CLAUDE_CODE_TMPDIR, and
-    # naming an unset variable here puts nothing in the environment, so its crossings have none
-    # either.
-    #
-    # Every other name the launcher exports outside this block, and why this line does not name it:
-    #   PATH          This block exports it as box_path, and place::session_exports reads that
-    #                 export and does not carry it: the session PATH begins with a directory this
-    #                 box can write, and a crossing resolves env and nsenter in front of the hop.
-    #                 Place::wrap builds the same string past the hop.
-    #   SKEIN_BOX     Which box this is has to be what skein recorded, not what a process in the box
-    #                 holds: the anchor environment is the box own, and a crossing that took the
-    #                 name from it would file its signals under whatever name the box chose.
-    #                 Place::wrap sets it from the placement.
-    #   SANDBOX_VM_ID The same name as SKEIN_BOX, for hooks that read this one (SKEIN-329), and set
-    #                 by Place::wrap from the placement for the same reason.
-    #   SKEIN_IN_BOX  Place::enter sets it on the exec itself, so it holds when the anchor
-    #                 environment cannot be read. Taken from the anchor, a box that unset it in its
-    #                 own server would have crossings that do not count as in a box, and that is
-    #                 what apiauth reads.
-    #   GH_TOKEN      Carried, by the other route: skein box-start removes it from every box,
-    #                 which makes it one of place::session_decides, and a crossing takes those from the
-    #                 anchor too.
-    # SKEIN_GIT_ASKED is exported by the git shim to the git it runs, per call, and is no part of
-    # the session.
-    export SKEIN_STATE CLAUDE_CODE_TMPDIR
-    # The fleet shared Rust toolchain, whose bin is already on box_path (SKEIN-1337). Exported here
-    # for the same reason as the two above. CARGO_HOME is the box own, unless the repo download
-    # cache below takes it.
-    #
-    # CARGO_INSTALL_ROOT because `cargo install` writes into CARGO_HOME/bin by default, and that is
-    # the shared read-only bin, so every install failed (SKEIN-1349). ~/.local/bin is first on
-    # box_path. ~/.local is the per-box copy-on-write overlay, so an install lasts until the box
-    # restarts; the box guide (src/plugin/guide/box-guide.md) says so.
-    #
-    # Once a toolchain is rolled out (SKEIN-1372), RUSTUP_HOME is the read-only home skein box-start put
-    # together at ~/.rustup instead, and RUSTUP_AUTO_INSTALL=0 turns a toolchain it lacks into
-    # rustup saying it is not installed, where an install attempt failed on a read-only temp root.
-    #
-    # In a box with a repo tools area and no depot pin, RUSTUP_HOME is the area rustup instead
-    # (SKEIN-1431, "which home wins" in src/fleet/binds.rs), and writable. Auto-install is
-    # still off: the shim installs a missing toolchain itself, under the repo lock, and rustup
-    # installing one on its own would take no lock. What gets past the shim (the fleet toolchain
-    # proxies at their own path, which the box can see) then hears the toolchain is not installed,
-    # and does not install it unlocked. CARGO_INSTALL_ROOT is set with the area below, and CARGO_HOME
-    # too in a rust repo; a repo of other kinds leaves cargo its default, the box own ~/.cargo.
-    if [ -n "$rustup_home" ] && [ "$rustup_home" = "$repo_tools/rustup" ]; then
-      export RUSTUP_HOME="$rustup_home" RUSTUP_AUTO_INSTALL=0
-    elif [ -n "$rustup_home" ]; then
-      export RUSTUP_HOME="$rustup_home" CARGO_HOME="$HOME/.cargo" CARGO_INSTALL_ROOT="$HOME/.local" \
-        RUSTUP_AUTO_INSTALL=0
-    elif [ -d "${SKEIN_FLEET_ROOT:-/boxes}/.skein/toolchain/rustup" ]; then
-      export RUSTUP_HOME="${SKEIN_FLEET_ROOT:-/boxes}/.skein/toolchain/rustup" CARGO_HOME="$HOME/.cargo" \
-        CARGO_INSTALL_ROOT="$HOME/.local"
-    else
-      # No rustup home anywhere, yet the toolchain bin may still be bound read-only over
-      # ~/.cargo/bin, so cargo install needs ~/.local here too (SKEIN-1897). An area below moves it.
-      export CARGO_INSTALL_ROOT="$HOME/.local"
-    fi
-    # This repo tools area, shared by its boxes (SKEIN-1431, bound at ~/.repo-tools at fleet scope
-    # above): every download cache under cache/, and every tool manager pointed into it, so what an
-    # agent installs lasts across restarts and every box of the repo has it. Its bin, tools/bin, is
-    # on box_path after the fleet npm prefix, and cargo install, uv tool, pipx, go install and
-    # npm i -g all put their commands there.
-    #
-    # The caches are shared because what was measured on 2026-10-29 in two bwrap namespaces at once
-    # decides it (SKEIN-1350): cargo, npm with npx, pip, uv and pnpm each finished every round
-    # sharing one cache. cargo shares its whole CARGO_HOME and not only registry and git, because
-    # its download lock is the CARGO_HOME file .package-cache: with registry and git shared and the
-    # lock per box, two boxes fetching one git dependency at once failed in two rounds of three. The
-    # toolchain bin stays the read-only ~/.cargo/bin on box_path.
-    #
-    # Two things do not follow the caches into the area, because a hard link cannot cross from one
-    # mount to another even on one file system (link(2) answers EXDEV, measured with bwrap 0.11), and
-    # the area and the box checkout are two binds. pnpm builds node_modules by hard links from its
-    # store, and copies every file when it cannot, which made every worktree a full copy
-    # (SKEIN-1429). So its store is this box own, beside the checkout in the box root, which is one
-    # bind with every worktree under tree: hard links again, one copy per box. And uv still copies
-    # from its cache into a venv (UV_LINK_MODE=copy), where it would warn at every install before
-    # copying anyway.
-    #
-    # npm global prefix moves too, and the agent CLIs stay where they are: they are found on
-    # box_path in the fleet prefix, which nothing here changes.
-    #
-    # The caches follow the repo kinds, each kind in an if of its own (SKEIN-1373, the owner on
-    # 2026-11-06: no point giving a node repo the Rust cache, or a rust repo npm). Where the tool
-    # managers install does not: cargo install, npm i -g, uv tool, pipx and go install put their
-    # commands in the area for every repo, so a cargo tool an agent of a node repo installs is still
-    # on its PATH after a restart. A kind the repo lacks has its cache names not exported at all,
-    # rather than exported and left unmade: unexported, a tool that runs anyway uses the box own
-    # default (~/.cargo, ~/.npm, ~/.cache/pip, ~/go), which works and is counted against that box,
-    # where an export would quietly grow the shared cache for a kind the owner said the repo is not.
-    has_kind() { case " $repo_kinds " in *" $1 "*) return 0 ;; esac; return 1; }
-    if [ -n "$repo_tools" ] && [ -d "$repo_tools" ]; then
-      mkdir -p "$repo_tools/tools/bin" "$repo_tools/cache" 2>/dev/null
-      export SKEIN_REPO_TOOLS="$repo_tools" CARGO_INSTALL_ROOT="$repo_tools/tools" \
-        NPM_CONFIG_PREFIX="$repo_tools/tools" PNPM_HOME="$repo_tools/pnpm" \
-        pnpm_config_global_bin_dir="$repo_tools/tools/bin" NVM_DIR="$repo_tools/nvm" \
-        FNM_DIR="$repo_tools/fnm" VOLTA_HOME="$repo_tools/volta" \
-        UV_PYTHON_INSTALL_DIR="$repo_tools/uv/python" UV_TOOL_DIR="$repo_tools/uv/tools" \
-        UV_TOOL_BIN_DIR="$repo_tools/tools/bin" PIPX_HOME="$repo_tools/pipx" \
-        PIPX_BIN_DIR="$repo_tools/tools/bin" PYENV_ROOT="$repo_tools/pyenv" \
-        GOBIN="$repo_tools/tools/bin" MISE_DATA_DIR="$repo_tools/mise"
-    fi
-    if [ -n "$repo_tools" ] && [ -d "$repo_tools" ] && has_kind rust; then
-      export CARGO_HOME="$repo_tools/cache/cargo"
-    fi
-    if [ -n "$repo_tools" ] && [ -d "$repo_tools" ] && has_kind node; then
-      export npm_config_cache="$repo_tools/cache/npm" \
-        npm_config_store_dir="${tree%/*}/pnpm-store" pnpm_config_store_dir="${tree%/*}/pnpm-store"
-    fi
-    if [ -n "$repo_tools" ] && [ -d "$repo_tools" ] && has_kind python; then
-      export PIP_CACHE_DIR="$repo_tools/cache/pip" UV_CACHE_DIR="$repo_tools/cache/uv" UV_LINK_MODE=copy
-    fi
-    if [ -n "$repo_tools" ] && [ -d "$repo_tools" ] && has_kind go; then
-      export GOPATH="$repo_tools/go"
-    fi
-    # No compiler cache yet, and no RUSTC_WRAPPER for any box (SKEIN-1373). Two things come first.
-    # SKEIN-1479: sccache compiles in its own server, which outlives the job that started it, keeps
-    # that job cgroup from being removed, and charges every later compile there, outside the queue.
-    # SKEIN-1481: sccache 0.13 keys each entry by the target directory path, so a lane or box got 0
-    # hits of 101 from another (measured 2026-11-06), and 101 of 101 only at one path.
-    unset -f has_kind
-    # The browsers directory of this box alone, where the kit links the fleet browsers (SKEIN-1341).
-    # GC off, or Playwright removes the links to browsers the projects here do not use (measured).
-    export PLAYWRIGHT_BROWSERS_PATH="$HOME/.cache/ms-playwright" PLAYWRIGHT_SKIP_BROWSER_GC=1
-    # $TMUX is inherited from whatever session started skein, and when it is set tmux takes the
-    # socket path from it VERBATIM instead of computing one and creating its parent directory. That
-    # path names the OUTER /tmp, which does not exist in this box private one, so the server fails
-    # to start — while the client still exits 0. Silent, and it reads exactly like a namespace
-    # restriction. Unset it: this box session is not nested inside anything.
-    unset TMUX TMUX_TMPDIR
-    # cd here rather than relying on bwrap --chdir. This was a login shell once, and sourcing the
-    # profile moved it: the box started at / instead of its tree.
-    cd "$tree" || exit 1
-    "$tmux_bin" -S "$sock" new-session -d -s "$session" -- "$@" || exit 1
-    # The anchor. A namespace lives as long as some process is in it, and the tmux server
-    # double-forks away from this shell — so the shell exits while the box keeps running, and its
-    # pid would name a corpse. The server is the right anchor on its own terms: it is in the
-    # namespace, it lives exactly as long as the box does, and skein already treats it as the box life.
-    # Box alive <=> server alive <=> namespace joinable, and kill-server drops the last process in
-    # the namespace, which frees it.
-    #
-    # Reported on STDOUT, over the channel skein opened, and written to the pidfile only for the
-    # box to read. skein must never read that file: it lives under the box own root, which is bound
-    # read-write, so a box can put a SIBLING tmux server pid there — and the next provisioning,
-    # diff or upload skein runs for this box would run in that sibling namespace instead.
-    # A confused deputy walking straight through the file cover above.
-    #
-    # (No apostrophes and no single quotes in here: the whole block is one single-quoted argument
-    # to bash, so either one ends it early. Caught by a box that tried to cd to its pidfile.)
-    anchor="$("$tmux_bin" -S "$sock" display -p "#{pid}")" || exit 1
-    printf "%s\n" "$anchor" > "$pidfile"
-    printf "SKEIN_ANCHOR %s\n" "$anchor"
-  ' bash "$tmux_bin" "$session" "$sock" "$pidfile" "$tree" "$box_path" "${repo_tools-}" \
-    --pane "$@"
+  -- "$@"

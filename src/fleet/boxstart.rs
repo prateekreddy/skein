@@ -23,7 +23,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
-use super::{binds, boxgithub};
+use super::{binds, boxgithub, boxsession};
 
 /// The verb a start runs: `skein box-start --launch <launcher> <the launcher's arguments>` ([`run`]).
 pub const VERB: &str = "box-start";
@@ -1150,10 +1150,11 @@ pub fn run_os(args: &[std::ffi::OsString]) -> ! {
     run(&words)
 }
 
-/// `skein box-start --bwrap <box> <root> <state> <tmp-fd> <home-fd> <state-fd> <vartmp-fd>
-/// <bin-fd> <tools-fd> <skeinbin-fd> <rest…>`, as the launcher runs it last
-/// (SKEIN-1518, slice 9 step 4): bwrap exec'd with the mount list built here, then `rest`: `--` and
-/// the session's words, with the pane's command in them after `--pane` ([`session_words`]). First
+/// `skein box-start --bwrap <box> <root> <state> <pidfile> <session> <tmp-fd> <home-fd> <state-fd> <vartmp-fd>
+/// <bin-fd> <tools-fd> <skeinbin-fd> -- <pane command…>`, as the launcher runs it last
+/// (SKEIN-1518, slice 9 step 4): bwrap exec'd with the mount list built here, then `--`, the wall
+/// that keeps the box's signals in ([`signal_wall`]), and the session ([`boxsession`]) with the
+/// pane's command after it ([`pane_words`]). First
 /// the notice is said, the box's store recorded ([`record_store`]) and its repo's kinds read
 /// ([`repo_kinds`]). The mount list is built in order: the box's own binds ([`binds::own_binds`]), the `sudo` shim written
 /// into its `bin` and bound over the sandbox's ([`sudo_binds`]), its walls ([`binds::wall_binds`],
@@ -1172,18 +1173,21 @@ fn exec_bwrap(args: &[String]) -> ! {
         eprintln!("{why}");
         std::process::exit(code)
     };
-    let [box_name, root, state, tmp_fd, home_fd, state_fd, vartmp_fd, bin_fd, tools_fd, skeinbin_fd, rest @ ..] =
+    let [box_name, root, state, pidfile, session, tmp_fd, home_fd, state_fd, vartmp_fd, bin_fd, tools_fd, skeinbin_fd, dashes, pane @ ..] =
         args
     else {
         fail(
             2,
             &format!(
-                "skein: {VERB} --bwrap takes a box, its root and state, the descriptors of its \
-                 /tmp, home, state, /var/tmp, bin, tools area and skein commands, and the rest \
-                 of bwrap's arguments"
+                "skein: {VERB} --bwrap takes a box, its root, state, pid file and session, the \
+                 descriptors of its /tmp, home, state, /var/tmp, bin, tools area and skein \
+                 commands, --, and the command its pane runs"
             ),
         );
     };
+    if dashes != "--" || pane.is_empty() {
+        fail(2, "skein: no command to run");
+    }
     let held = |what: &str, n: &str| -> i32 {
         match n.parse::<i32>() {
             Ok(fd) if Path::new(&format!("/proc/self/fd/{fd}")).is_dir() => fd,
@@ -1238,10 +1242,6 @@ fn exec_bwrap(args: &[String]) -> ! {
         &crate::scope::support,
         &mut tell,
     );
-    let session = match session_words(rest, &wall, &kinds, &notice) {
-        Ok(words) => words,
-        Err(why) => fail(1, &format!("skein: {box_name} cannot start: {why}")),
-    };
     let words = match binds::own_binds(&own, &binds::overlay_probe, &mut tell) {
         Ok(w) => w,
         Err(why) => fail(1, &why),
@@ -1331,6 +1331,32 @@ fn exec_bwrap(args: &[String]) -> ! {
         Err(why) => fail(1, &why),
     };
     drop(bin);
+    let Some(tmux) = boxsession::fixed_path("tmux") else {
+        fail(
+            1,
+            "skein: no tmux on the sandbox's own PATH, so this box has no session",
+        )
+    };
+    let skein = match std::env::current_exe().map(|p| p.into_os_string().into_string()) {
+        Ok(Ok(at)) => at,
+        other => fail(
+            1,
+            &format!("skein: {box_name} cannot start: skein cannot tell where it is ({other:?})"),
+        ),
+    };
+    let session = boxsession::SessionSpec {
+        box_name,
+        root,
+        tmux: &tmux,
+        session,
+        pidfile,
+        tools: &tools_fd
+            .is_empty()
+            .then(String::new)
+            .unwrap_or_else(|| format!("{home}/.repo-tools")),
+        kinds: &kinds,
+        rustup_home: rustup_home.as_deref().unwrap_or_default(),
+    };
     use std::os::unix::process::CommandExt;
     let mut bwrap = std::process::Command::new("bwrap");
     bwrap
@@ -1347,17 +1373,18 @@ fn exec_bwrap(args: &[String]) -> ! {
         .args(&walls)
         .args(&shared)
         .args(&commands)
-        .args(&session)
+        .arg("--")
+        .args(&wall)
+        .args(session.words(&skein))
+        .args(pane_words(pane, &notice))
         .envs(route);
     let broker_names = [boxgithub::BROKER_AT, boxgithub::BROKER_DIR];
     for removed in crate::place::BOX_START_REMOVES.iter().chain(&broker_names) {
         bwrap.env_remove(removed);
     }
-    // Read and unset by the session's shell, which exports it as `RUSTUP_HOME` with what goes with it.
-    match rustup_home {
-        Some(at) => bwrap.env(RUSTUP_HOME_ENV, at),
-        None => bwrap.env_remove(RUSTUP_HOME_ENV),
-    };
+    if std::env::var("ANTHROPIC_API_KEY").as_deref() == Ok(crate::place::PLACEHOLDER_KEY) {
+        bwrap.env_remove("ANTHROPIC_API_KEY");
+    }
     let err = bwrap.exec();
     fail(
         127,
@@ -1488,12 +1515,7 @@ fn record_signals(state: &Held, signals: &str) {
     );
 }
 
-/// What stands in the launcher's words before the command of the box's pane.
-const PANE: &str = "--pane";
-
-/// The session's words as bwrap runs them: `rest` as the launcher gave it, with [`PANE`] replaced by
-/// `kinds`, the last word the session's shell takes for itself, and the pane's command after it;
-/// `wall` ([`signal_wall`]) goes right behind the `--`, so it is what bwrap runs.
+/// The pane's command, with the box's `notice` in front of it when it has one.
 ///
 /// **A box with a `notice` says it in its own terminal too** (SKEIN-846). What a start says on
 /// stderr has not been anywhere a person looks; the pane is what `skein attach` attaches to. So the
@@ -1502,33 +1524,18 @@ const PANE: &str = "--pane";
 /// not running: `send-keys` would type the sentence at the shell, which runs it, and
 /// `display-message` is gone before anybody attaches. `sh -c SCRIPT NAME ARGS…` makes the sentence
 /// `$0`, so nothing in it is read as shell.
-fn session_words(
-    rest: &[String],
-    wall: &[String],
-    kinds: &str,
-    notice: &str,
-) -> Result<Vec<String>, String> {
-    let at = rest
-        .iter()
-        .position(|w| w == PANE)
-        .ok_or_else(|| format!("its launcher named no {PANE}, so there is no command to run"))?;
-    let (session, pane) = (&rest[..at], &rest[at + 1..]);
-    let Some(("--", session)) = session.split_first().map(|(a, b)| (a.as_str(), b)) else {
-        return Err("its launcher named no --, so there is no session to run".to_string());
-    };
-    let mut words = vec!["--".to_string()];
-    words.extend(wall.iter().chain(session).cloned());
-    words.push(kinds.to_string());
+fn pane_words(pane: &[String], notice: &str) -> Vec<String> {
+    let mut words = Vec::new();
     if !notice.is_empty() {
         let say = "printf \"\\n%s\\n\\n\" \"$0\"; exec \"$@\"";
         words.extend(["sh", "-c", say, notice].map(str::to_string));
     }
     words.extend(pane.iter().cloned());
-    Ok(words)
+    words
 }
 
 /// The fleet root the box's drop-boxes are under: `SKEIN_FLEET_ROOT`, else `/boxes`.
-fn fleet_root_env() -> String {
+pub(super) fn fleet_root_env() -> String {
     std::env::var("SKEIN_FLEET_ROOT")
         .ok()
         .filter(|r| !r.is_empty())
@@ -1709,9 +1716,6 @@ fn first_lines(at: &str, n: usize) -> String {
     text.lines().take(n).collect::<Vec<_>>().join("\n")
 }
 
-/// How [`exec_bwrap`] tells the session's shell which rustup home the box was given.
-const RUSTUP_HOME_ENV: &str = "SKEIN_BOX_RUSTUP_HOME";
-
 /// What [`fleet_binds`] builds from: the box, the paths, the descriptors held for it, and the depot
 /// entries skein named (`SKEIN_BOX_VERSIONS`).
 pub struct FleetOf<'a> {
@@ -1868,6 +1872,7 @@ pub fn run(args: &[String]) -> ! {
     };
     match args.first().map(String::as_str) {
         Some("--bwrap") => exec_bwrap(&args[1..]),
+        Some(boxsession::MODE) => boxsession::run(&args[1..]),
         Some("--walls") => print_walls(&args[1..]),
         Some("--onboard") => {
             onboard_healed(&args[1..], &mut |line: &str| eprintln!("{line}"));
@@ -2420,49 +2425,32 @@ mod tests {
         }
     }
 
-    /// **The session is handed the repo's kinds, and a box with a notice says it in its own pane
+    /// **A repo's kinds are read as whole words, and a box with a notice says it in its own pane
     /// before the pane's command** (SKEIN-1373, SKEIN-846). Read back by a shell, as bwrap runs it.
     ///
     /// What makes it fail: kinds other than every one when skein named none; a word that is not a
     /// kind handed on, or a box told of no kinds given every cache; the notice read as shell; the
     /// pane's command cut short, or its words split.
     #[test]
-    fn the_sessions_words_carry_the_kinds_and_the_notice() {
+    fn a_boxs_kinds_are_read_and_its_pane_says_the_notice_first() {
         assert_eq!(repo_kinds(None), "rust node python go");
         assert_eq!(repo_kinds(Some("")), "");
         assert_eq!(repo_kinds(Some(" node  rust; $(id) go ")), "node go");
 
-        // The session's block, which takes one word of its own and the kinds, then runs the pane.
-        let given: Vec<String> = [
-            "--",
-            "sh",
-            "-c",
-            "printf '%s,%s:' \"$1\" \"$2\"; shift 2; exec \"$@\"",
-            "sh",
-            "first",
-            PANE,
-            "printf",
-            "<%s>",
-            "a  b",
-            PANE,
-        ]
-        .map(str::to_string)
-        .to_vec();
+        let pane = ["printf", "<%s>", "a  b", "--"].map(str::to_string);
         let ran = |notice: &str| {
-            let words = session_words(&given, &[], "node go", notice).unwrap();
-            let out = std::process::Command::new(&words[1])
-                .args(&words[2..])
+            let words = pane_words(&pane, notice);
+            let out = std::process::Command::new(&words[0])
+                .args(&words[1..])
                 .output()
                 .unwrap();
             String::from_utf8(out.stdout).unwrap()
         };
-        assert_eq!(ran(""), "first,node go:<a  b><--pane>");
+        assert_eq!(ran(""), "<a  b><-->");
         assert_eq!(
             ran("it's \"$HOME\" `id` %s"),
-            "first,node go:\nit's \"$HOME\" `id` %s\n\n<a  b><--pane>"
+            "\nit's \"$HOME\" `id` %s\n\n<a  b><-->"
         );
-        let why = session_words(&given[..6], &[], "", "").unwrap_err();
-        assert!(why.contains("no command to run"), "{why}");
     }
 
     /// **A box's signals are walled in by the fleet's own skein, and its state says how the start
@@ -2527,21 +2515,6 @@ mod tests {
             ask(true, &yes),
             (vec![], "workshop".to_string(), String::new())
         );
-        let rest = ["--", "session", PANE, "cmd"].map(str::to_string);
-        assert_eq!(
-            session_words(&rest, &wall, "go", "").unwrap(),
-            [
-                "--",
-                &wall[0],
-                "scope-signals",
-                "--",
-                "session",
-                "go",
-                "cmd"
-            ],
-            "the wall is not what bwrap runs"
-        );
-
         let state = dir.join("state");
         std::fs::create_dir_all(&state).unwrap();
         std::fs::write(dir.join("victim"), "whole").unwrap();

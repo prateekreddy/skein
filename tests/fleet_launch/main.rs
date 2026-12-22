@@ -110,6 +110,7 @@ mod environment;
 mod fixture;
 mod ghbroker;
 mod homes;
+mod insession;
 mod lifecycle;
 mod onboarding;
 mod realbox;

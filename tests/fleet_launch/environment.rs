@@ -2227,7 +2227,6 @@ fn cross_into_a_box_of_a_managed_store(tag: &str, linked: bool) -> CacheCrossing
     }
 
     let report: String = skein::place::session_cache_names()
-        .iter()
         .map(|n| format!("printf 'var {n} %s\\n' \"${{{n}-none}}\"; "))
         .collect();
     // The store and the tools area it names together, as the spec decides them from one store.
@@ -2588,7 +2587,6 @@ fn a_crossing_into_a_box_carries_its_sessions_tool_variables() {
     );
 
     let report: String = skein::place::session_exports()
-        .iter()
         .map(|n| format!("printf 'var {n} %s\\n' \"${{{n}-none}}\"; "))
         .chain(["printf 'path %s\\n' \"$PATH\"; ".to_string()])
         .collect();
