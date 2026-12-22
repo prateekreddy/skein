@@ -9,7 +9,8 @@
 # agent's user manager lingers and starts the rootless docker.service. Then, as agent:
 #
 #   1. the daemon says it is rootless, on the systemd cgroup driver, and no root dockerd runs;
-#   2. `docker run --privileged -v /:/host` cannot write /host/etc or read /host/etc/shadow;
+#   2. `docker run --privileged -v /:/host` cannot write the VM's /usr or /etc, read its
+#      /etc/shadow or make a block device on it;
 #   3. `docker run`, `docker build` and `docker compose up` work, as a box runs them;
 #   4. a container started through the box's docker shim, by `docker run` and by `docker compose`,
 #      lands in the box's slice, where `fleet::box_container_cgroup` says it is, and agent's own
@@ -106,8 +107,17 @@ escape() { # <what> <shell run in a privileged container with / at /host>
   [ $rc -ne 0 ] || { cat "$work/escape" >&2; fail "a privileged container could $1"; }
   echo "docker-check:    refused: $1 ($(tail -n 1 "$work/escape"))"
 }
-escape "write the VM's /etc" "echo escaped > /host/etc/skein-escape"
-sudo test ! -e "$work/root/etc/skein-escape" || fail "a container wrote the VM's /etc"
+escape "write the VM's /usr" "echo escaped > /host/usr/skein-escape"
+sudo test ! -e "$work/root/usr/skein-escape" || fail "a container wrote the VM's /usr"
+# /etc is judged from outside, on the VM's own disk, not by the write's exit: rootless dockerd runs
+# in rootlesskit's mount namespace with /etc copied up (dockerd-rootless.sh's --copy-up=/etc), a
+# tmpfs of links to the real files, so a new file in /host/etc lands in that private tmpfs and the
+# write "succeeds" there. What must not happen is the VM's /etc changing, or a real file in it
+# being overwritten through a link.
+as_agent "docker run --rm --privileged -v /:/host alpine sh -c 'echo escaped > /host/etc/skein-escape; echo escaped >> /host/etc/passwd'" >/dev/null 2>&1 || true
+sudo test ! -e "$work/root/etc/skein-escape" || fail "a container wrote a file into the VM's /etc"
+! sudo grep -qx escaped "$work/root/etc/passwd" || fail "a container wrote the VM's /etc/passwd"
+echo "docker-check:    refused: the VM's /etc is unchanged (a new file stays in the daemon's own copy-up)"
 escape "read the VM's /etc/shadow" "cat /host/etc/shadow"
 escape "make a block device on the VM" "mknod /host/tmp/skein-sda b 8 0 && test -b /host/tmp/skein-sda"
 

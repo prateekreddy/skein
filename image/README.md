@@ -187,8 +187,11 @@ above.
 under `systemd-nspawn --boot` and, as `agent`:
 
 1. finds the daemon rootless and on the systemd driver, with no `dockerd` running as root;
-2. starts `docker run --privileged -v /:/host` three times, each container saying it started,
-   and has each one fail to write the VM's `/etc`, read `/etc/shadow` and make a block device;
+2. starts `docker run --privileged -v /:/host`, each container saying it started, and has it
+   fail to write the VM's `/usr`, read `/etc/shadow` and make a block device, and finds the
+   VM's `/etc` unchanged after a container writes into `/host/etc`. That write "succeeds",
+   into the daemon's own copy of `/etc` (rootlesskit's `--copy-up=/etc`, a private tmpfs of
+   links to the real files), so it is judged on the VM's disk rather than by its exit;
 3. runs `docker run`, `docker build` and `docker compose up`;
 4. runs `tests/image_docker.rs`, which starts containers through the box's own docker shim, by
    `run` and by compose, finds each in the box's slice where `fleet::box_container_cgroup` says
