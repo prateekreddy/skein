@@ -131,6 +131,10 @@ pub struct Row {
     /// question on its screen, which only its terminal can answer. Empty on every other row.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub blocked: String,
+    /// A box's last message while it waits on you ([`crate::board::BoxView::last_said`],
+    /// SKEIN-2028), for the Inbox's row of a box it cannot answer for. Empty on every other row.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub last_said: String,
     /// The box's own reason for a request, in its own words. Shown escaped, as plain text, and
     /// never as the cockpit's: nothing checked it.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -337,6 +341,7 @@ pub fn who_needs_you_from(views: &[BoxView]) -> Vec<Row> {
             fix: check.fix.clone(),
             if_declined: check.if_declined.clone(),
             blocked: String::new(),
+            last_said: String::new(),
             disk: None,
             permission: None,
             rule: None,
@@ -640,6 +645,7 @@ pub(crate) fn unread_rows(unread: Vec<Unread>) -> Vec<Row> {
                               once a read succeeds."
                     .into(),
                 blocked: String::new(),
+                last_said: String::new(),
                 why: String::new(),
                 id: String::new(),
                 asked: String::new(),
@@ -674,6 +680,7 @@ pub(crate) fn disk_decisions(asks: Vec<DiskAsk>, repo_of: &HashMap<String, Strin
             fix: String::new(),
             if_declined: String::new(),
             blocked: String::new(),
+            last_said: String::new(),
             why: a.why,
             id: a.id.clone(),
             asked: a.asked,
@@ -697,9 +704,10 @@ pub(crate) fn permission_decisions(
         .map(|p| Row {
             source: Source::Permission,
             r#ref: String::new(),
-            says: match p.is_question() {
-                true => crate::reply::says_question(&p.box_name, &p.headline()),
-                false => crate::reply::says_permission(&p.box_name, &p.headline()),
+            says: match (p.is_question(), p.is_plan()) {
+                (true, _) => crate::reply::says_question(&p.box_name, &p.headline()),
+                (_, true) => crate::reply::says_plan(&p.box_name, &p.headline()),
+                _ => crate::reply::says_permission(&p.box_name, &p.headline()),
             },
             need: Need::You,
             repo: repo_of.get(&p.box_name).cloned().unwrap_or_default(),
@@ -710,6 +718,7 @@ pub(crate) fn permission_decisions(
             fix: String::new(),
             if_declined: String::new(),
             blocked: String::new(),
+            last_said: String::new(),
             why: String::new(),
             disk: None,
             permission: Some(PermissionRef {
@@ -753,6 +762,7 @@ pub(crate) fn rule_decisions(
                 fix: String::new(),
                 if_declined: String::new(),
                 blocked: String::new(),
+                last_said: String::new(),
                 why: p.reason,
                 disk: None,
                 permission: None,
@@ -861,6 +871,7 @@ pub(crate) fn ci_rows(alerts: Vec<crate::ci::Alert>) -> Vec<Row> {
             fix: a.fix,
             if_declined: String::new(),
             blocked: String::new(),
+            last_said: String::new(),
             why: String::new(),
             id: String::new(),
             asked: String::new(),
@@ -889,6 +900,7 @@ pub(crate) fn login_row(runtime: &str, expired_at: &str) -> Row {
         fix: "skein login".into(),
         if_declined: String::new(),
         blocked: String::new(),
+        last_said: String::new(),
         disk: None,
         permission: None,
         rule: None,
@@ -935,6 +947,7 @@ pub(crate) fn box_row(view: &BoxView) -> Row {
         fix: String::new(),
         if_declined: String::new(),
         blocked: view.blocked_kind.clone(),
+        last_said: view.last_said.clone(),
         disk: None,
         permission: None,
         rule: None,
@@ -987,6 +1000,7 @@ pub(crate) fn decisions(
                 fix: String::new(),
                 if_declined: String::new(),
                 blocked: String::new(),
+                last_said: String::new(),
                 disk: None,
                 permission: None,
                 rule: None,
@@ -1022,6 +1036,7 @@ pub(crate) fn decisions(
                 fix: String::new(),
                 if_declined: String::new(),
                 blocked: String::new(),
+                last_said: String::new(),
                 disk: None,
                 permission: None,
                 rule: None,
@@ -1044,6 +1059,7 @@ pub(crate) fn decisions(
         fix: String::new(),
         if_declined: String::new(),
         blocked: String::new(),
+        last_said: String::new(),
         disk: None,
         permission: None,
         rule: None,
@@ -1117,6 +1133,7 @@ mod tests {
             fix: String::new(),
             if_declined: String::new(),
             blocked: String::new(),
+            last_said: String::new(),
             disk: None,
             permission: None,
             rule: None,

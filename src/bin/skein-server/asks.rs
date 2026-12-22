@@ -128,6 +128,9 @@ pub(super) struct PermissionAnswerReq {
     /// For `answer`: each question's text, and the words chosen for it (SKEIN-1369).
     #[serde(default)]
     answers: std::collections::BTreeMap<String, String>,
+    /// For `deny` of a plan: the owner's words sending it back, which the agent is told (SKEIN-2028).
+    #[serde(default)]
+    said: String,
 }
 
 /// Answer one permission prompt, once (`skein::permask`, SKEIN-1592). The terminal may have
@@ -142,9 +145,9 @@ pub(super) async fn answer_permission(id: String, r: PermissionAnswerReq) -> Res
         rules: r.rules,
         ..Default::default()
     };
-    let (decision, answers) = (r.decision, r.answers);
+    let (decision, answers, said) = (r.decision, r.answers, r.said);
     match tokio::task::spawn_blocking(move || {
-        skein::permask::answer_with(&rendered, decision, answers)
+        skein::permask::answer_with(&rendered, decision, answers, said)
     })
     .await
     {
