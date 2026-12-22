@@ -106,7 +106,7 @@ jobs:
         run: |
           ~/.local/bin/skein-fleet resize --disk 65
           krunboot/ci/cockpit-answers.sh 600
-          journalctl --user -u skein-fleet --no-pager | grep -E 'skein-grow: grew skein-boxes to 65 GiB'
+          journalctl --user --no-pager -o cat | grep -E 'skein-grow: grew skein-boxes to 65 GiB'
       - name: uninstall
         if: ${{ !cancelled() }}
         run: ~/.local/bin/skein-fleet uninstall --delete-data
@@ -120,7 +120,7 @@ jobs:
           journalctl --user -u skein-fleet --no-pager | tail -n 300 || true
           sudo journalctl -b -k --no-pager | grep DENIED | tail -n 40 || true
       - if: ${{ !cancelled() }}
-        run: journalctl --user -u skein-fleet --no-pager > "$RUNNER_TEMP/skein-fleet.log" 2>&1 || true
+        run: journalctl --user --no-pager > "$RUNNER_TEMP/skein-fleet.log" 2>&1 || true
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
         with:

@@ -8,8 +8,8 @@ A snapshot holds what an install could add and an uninstall could forget:
 
 - files: every path under the home, /etc, /usr/local, /usr/bin and /usr/lib/systemd, with its type
   and, for a link, where it points. Links are files here, so a link left behind is a difference.
-  The runner's own work directory is left out: the job's checkout and build live there, and the
-  job writes its logs there while the install runs.
+  The runner's own directories are left out: its work directory, where the job's checkout and
+  build live, and the runner program itself, which writes its diagnostics while the job runs.
 - AppArmor profiles loaded in the kernel, which outlive their file in /etc/apparmor.d.
 - systemd units: the system's and the user's unit files, and the user's units the manager knows
   of, loaded or failed (a transient scope left behind is one of those).
@@ -32,7 +32,9 @@ def out(*cmd):
 
 def files():
     home = os.path.expanduser("~")
-    skip = {os.path.join(home, "work")}
+    # The runner's own: the job's work directory, and the runner program's diagnostics, which it
+    # writes while the job runs.
+    skip = {os.path.join(home, "work"), os.path.join(home, "actions-runner")}
     seen = {}
     for root in ROOTS + [home]:
         for d, dirs, names in os.walk(root, onerror=lambda e: None):
