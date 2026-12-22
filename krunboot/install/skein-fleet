@@ -11,6 +11,7 @@
 #   skein-fleet rollback                      go back to the release before the last update
 #   skein-fleet uninstall [--delete-data]     take everything away; the data only when asked
 #   skein-fleet migrate [--sandbox NAME]      move an sbx fleet onto this one; the sbx one is kept
+#   skein-fleet migrate --back [--sandbox NAME]   move the fleet back to that sbx sandbox
 #   skein-fleet run                           what the service runs: boot the VM in the foreground
 #   skein-fleet halt                          what the service runs to stop: power off, and wait
 #   skein-fleet sign FILE                     macOS: sign FILE ad hoc with the hypervisor entitlement
@@ -356,6 +357,10 @@ cmd_run() {
     if [ -f "$share/.skein-move/move.bundle" ] && [ ! -f "$share/.skein-move/status" ]; then
         cmdline="$cmdline skein.move=1"
     fi
+    # A move back asked for (`skein-fleet migrate --back`): this boot writes the boxes out, once.
+    if [ -f "$share/.skein-move/back.request" ] && [ ! -f "$share/.skein-move/back.status" ]; then
+        cmdline="$cmdline skein.back=1"
+    fi
     printf '+ exec %s\n' "$current/skein-krun up ..." >&2
     exec "$current/skein-krun" up --release "$current" --state "$state" --share "$share" \
         --cpus "$SKEIN_FLEET_CPUS" --memory "$SKEIN_FLEET_MEMORY_MIB" \
@@ -531,12 +536,14 @@ cmd_uninstall() {
 #      in a project quota of its own, and takes the volume over (image: skein-cockpit).
 #
 # The sandbox itself is not touched beyond that: its boxes' directories are as they were, so it is
-# the way back. The cutover's message says how to stop or remove it, and nothing here does either.
+# the way back (`skein-fleet migrate --back`, below). The cutover's message says how to stop or
+# remove it, and nothing here does either.
 cmd_migrate() {
-    sandbox=skein-fleet
+    sandbox=skein-fleet back=''
     while [ $# -gt 0 ]; do
         case $1 in
             --sandbox) sandbox=$2; shift 2 ;;
+            --back) back=yes; shift ;;
             *) die "unknown argument $1" ;;
         esac
     done
@@ -544,9 +551,18 @@ cmd_migrate() {
     [ -e "$current" ] || die "skein-fleet is not installed; run skein-fleet install first"
     command -v sbx >/dev/null 2>&1 || die "there is no sbx here, so there is no sbx fleet to move"
     move="$share/.skein-move"
+    if [ -n "$back" ]; then migrate_back; return; fi
+    if [ -f "$move/back.request" ]; then
+        die "a move back to sbx is under way; run skein-fleet migrate --back --sandbox $(cat "$move/back.request") to finish it"
+    fi
     if [ -f "$move/status" ]; then
         die "a move was already received here ($move/result says how it went); remove $move to move again"
     fi
+    say "moving the sbx fleet in sandbox $sandbox onto this VM:"
+    say "  1. the sandbox's skein stops its boxes once idle and writes them to a backup inside it;"
+    say "  2. the backup is copied into $move, and this VM restarts and restores the boxes;"
+    say "  3. this VM takes $share over, and the sandbox keeps its copies, stopped."
+    say "to go back afterwards: skein-fleet migrate --back --sandbox $sandbox"
     inside=/var/tmp/skein-move.bundle
     run sbx exec "$sandbox" skein migrate send "$inside" --stop
     run mkdir -p "$move"
@@ -572,6 +588,77 @@ directories are as they were; to call the move off and start them there again, d
 $share/moving-out.json (skein says the same when a box there is started)."
     run rm -f "$move/move.bundle"
     say "moved. The cockpit is at http://127.0.0.1:7878 once the fleet has opened its door."
+    say "skein-fleet migrate --back --sandbox $sandbox moves it back, with what is done here."
+}
+
+# Move the fleet back to the sbx sandbox it came from, through the same share (`migrate --back`):
+#
+#   1. this VM restarts, and before its door opens its skein stops its boxes, holds their starts,
+#      and writes them to ~/.skein/.skein-move/back.bundle (image: skein-cockpit). The volume is
+#      still this VM's, so its skein refuses anything it cannot carry, and nothing changed;
+#   2. this VM stops, and the backup is copied into the sandbox, whose skein checks it can read the
+#      volume, sets aside its own copies from before the move (kept whole, never deleted), places
+#      the VM's, which hold everything done here, and takes the volume over.
+#
+# The volume has one owner throughout: this VM until the sandbox's claim, the sandbox after it,
+# each named in ~/.skein/fleet-owner and changed only by that claim. A kill at any step leaves
+# .skein-move/back.request, and running this again finishes from where it stopped: step 1 is
+# redone until its status says it is done, and the restore in step 2 continues from its receipt.
+migrate_back() {
+    inside=/var/tmp/skein-back.bundle
+    sbx exec "$sandbox" true >/dev/null 2>&1 \
+        || die "there is no sbx sandbox $sandbox to move back to (name it with --sandbox), so nothing changed"
+    if sbx exec "$sandbox" skein fleet-owner check >/dev/null 2>&1; then
+        [ -f "$move/back.request" ] \
+            || die "the sbx fleet in $sandbox already owns $share, so there is nothing to move back"
+        say "the sbx fleet in $sandbox owns $share again; finishing the move back"
+    else
+        say "moving this VM's fleet back to the sbx fleet in sandbox $sandbox:"
+        say "  1. this VM restarts, and its skein stops its boxes and writes them to $move/back.bundle;"
+        say "  2. this VM stops, and the sandbox's skein sets aside its copies from before the move,"
+        say "     places these, and takes $share over."
+        say "a kill at any step leaves one owner of $share; run this again to finish."
+        say "to move to this VM again afterwards: skein-fleet migrate --sandbox $sandbox"
+        run mkdir -p "$move"
+        run chmod 700 "$move"
+        printf '+ echo %s > %s\n' "$sandbox" "$move/back.request" >&2
+        echo "$sandbox" > "$move/back.request"
+        if [ "$(cat "$move/back.status" 2>/dev/null)" != 0 ]; then
+            run rm -f "$move/back.status" "$move/back.result"
+            cmd_stop
+            cmd_start
+            say "this VM is writing its boxes out; waiting for it ($move/back.result will say how it went)"
+            n=0
+            while [ ! -f "$move/back.status" ]; do
+                n=$((n + 1))
+                [ "$n" -lt 3600 ] || die "this VM has not written its boxes out in an hour; run this again to keep waiting"
+                sleep 1
+            done
+            cat "$move/back.result" >&2
+            [ "$(cat "$move/back.status")" = 0 ] || die "this VM did not write its boxes out, so nothing moved: it still owns $share,
+and its boxes' work is where it was. Fix what it says above and run this again. To call the move
+back off, delete $move and $share/moving-out.json (the second lets this VM's boxes start again)."
+        fi
+        cmd_stop
+        # Copied as bytes through sbx: the backup holds every box's work, so it is never printed.
+        printf '+ sbx exec -i %s sh -c '\''cat > %s'\'' < %s\n' "$sandbox" "$inside" "$move/back.bundle" >&2
+        sbx exec -i "$sandbox" sh -c "cat > $inside" < "$move/back.bundle"
+        printf '+ sbx exec %s skein migrate receive %s --here\n' "$sandbox" "$inside" >&2
+        said=$(sbx exec "$sandbox" skein migrate receive "$inside" --here 2>&1) || {
+            printf '%s\n' "$said" >&2
+            die "the sandbox did not restore the boxes, so it did not take $share over: this VM still owns it,
+and its boxes' work is in $move/back.bundle. Fix what it says above and run this again."
+        }
+        printf '%s\n' "$said" >&2
+        from=$(printf '%s\n' "$said" | sed -n 's/.*skein fleet-owner claim \([^ ]*\)$/\1/p' | tail -n 1)
+        [ -n "$from" ] || die "the sandbox's restore named no owner to take $share over from; run this again"
+        run sbx exec "$sandbox" skein fleet-owner claim "$from"
+    fi
+    run sbx exec "$sandbox" rm -f "$inside"
+    cmd_stop
+    run rm -rf "$move"
+    say "moved back: the sbx fleet in $sandbox owns $share, with this VM's boxes; this VM is stopped."
+    say "skein-fleet migrate --sandbox $sandbox moves to this VM again."
 }
 
 cmd=${1:-}
@@ -590,5 +677,5 @@ case $cmd in
     run) cmd_run ;;
     halt) cmd_halt ;;
     sign) sign "$1" ;;
-    *) sed -n '3,15p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
+    *) sed -n '3,16p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
 esac
