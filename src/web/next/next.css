@@ -226,13 +226,19 @@
   .fscale { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 10px; font-size:12px; }
   .fscale b { font-family:var(--mono); font-weight:600; color:var(--text); }
   /* A box's colour is its hue (fleetBoxHue), at one lightness, so every box reads on the dark page. */
-  .fbar { display:flex; height:26px; border:1px solid var(--border-2); border-radius:var(--radius-sm); overflow:hidden; background:var(--inset); }
+  /* Scoped, and the gap, padding and wrap set, because the Files pane's own `.fbar` (its path bar,
+     below) is a different thing with the same name and would otherwise space these segments out. */
+  #fleetlist .fbar { flex:none; display:flex; flex-wrap:nowrap; align-items:stretch; gap:0; padding:0; height:26px;
+                     border:1px solid var(--border-2); border-radius:var(--radius-sm); overflow:hidden; background:var(--inset); }
   .fseg { min-width:3px; display:flex; align-items:center; overflow:hidden; box-sizing:border-box;
           background:hsl(var(--hue,210) 42% 34%); border-right:1px solid var(--bg); }
   .fseg:last-child { border-right:0; }
   .fseg.idle { background:repeating-linear-gradient(135deg, hsl(var(--hue,210) 42% 34%) 0 5px, hsl(var(--hue,210) 30% 20%) 5px 10px); }
   .fseg.spare { background:repeating-linear-gradient(90deg, hsl(var(--hue,210) 42% 34% / .55) 0 2px, transparent 2px 6px); }
   .fseg.free { background:transparent; }
+  .fseg.boxes { background:hsl(210 14% 34%); }
+  .fseg.docker { background:hsl(210 8% 26%); }
+  .fseg.other { background:repeating-linear-gradient(135deg, hsl(210 8% 24%) 0 4px, hsl(210 8% 18%) 4px 8px); }
   .fsegl { padding:0 7px; font-family:var(--mono); font-size:11px; color:#fff; white-space:nowrap; overflow:hidden; }
   .fsegl.tight { visibility:hidden; }
   .fkeys { display:flex; flex-wrap:wrap; gap:4px 14px; font-size:11px; color:var(--dim); }

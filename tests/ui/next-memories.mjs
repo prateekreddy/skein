@@ -316,6 +316,24 @@ await check("a repo's rule is widened to every box, and a retract asks first", a
   if (!(await text("#mrrepo")).includes("No longer kept: 1 widened to every box.")) throw new Error(`the repo's list says ${await text("#mrrepo")}`);
 });
 
+console.log("\nthe rail's Memory entry (SKEIN-2025)");
+await check("the rail's Memory entry opens the Memory page of the repo seen last, and is marked while it is open", async () => {
+  await page.locator("#nav-inbox").click();
+  if (!(await visible("#nav-memories"))) throw new Error("the rail has no Memory entry");
+  if ((await text("#memorynote")) !== "beta") throw new Error(`the entry names ${JSON.stringify(await text("#memorynote"))}, want beta, the repo open last`);
+  await page.locator("#nav-memories").click();
+  if (!(await until(async () => (await visible("#place-memories.on #memrepo")) && (await text("#memrepo")) === "beta"))) throw new Error("the entry did not open beta's Memory page");
+  if (!(await page.locator("#nav-memories").getAttribute("class")).includes("on")) throw new Error("the entry is not marked while its page is open");
+  if (!(await until(async () => (await visible("#mrperson")) && (await text("#mrperson")).includes("1 retracted or merged")))) throw new Error(`the rules for every box are not on the page it opened: ${await text("#memrules")}`);
+});
+await check("with no repo seen yet, the entry opens the first repo by name", async () => {
+  await page.locator("#nav-inbox").click();
+  await page.evaluate(() => { MM = memFresh(""); renderRail(); });
+  if ((await text("#memorynote")) !== "alpha") throw new Error(`the entry names ${JSON.stringify(await text("#memorynote"))}, want alpha`);
+  await page.locator("#nav-memories").click();
+  if (!(await until(async () => (await visible("#place-memories.on #memrepo")) && (await text("#memrepo")) === "alpha"))) throw new Error("the entry did not open alpha's Memory page");
+});
+
 await check("the page raised no errors", () => {
   page.seen.sayBlips();
   if (page.seen.errors.length) throw new Error(page.seen.errors.slice(0, 5).join(" | "));

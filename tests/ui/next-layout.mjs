@@ -19,7 +19,7 @@
 //   Cost's Refresh and period).
 //
 // - at 820, between 721px and 900px wide (screen 16, SKEIN-1985): the rail folded to a 52px strip
-//   with the Inbox's count, Fleet, a dot per open box, three gauges and Settings, each working; and
+//   with the Inbox's count, Fleet, Memory, a dot per open box, three gauges and Settings, each working; and
 //   the tab strip kept to one row of what fits, the open box among it, with "+N" for the rest.
 //
 // Restart asking when the agent is working is `next-box.mjs`'s, and is not repeated here.
@@ -378,7 +378,7 @@ try {
     await page.waitForFunction(n => document.querySelectorAll("#tabs .tab").length === n, open.length);
     // What would make it fail: the 721-900px media query not hiding the rail or not showing the
     // strip, the strip not 52px, or it drawing every box rather than one dot per open box.
-    await check("the rail folds to a 52px strip: the Inbox's count, Fleet, a dot per open box, three gauges and Settings", async () => {
+    await check("the rail folds to a 52px strip: the Inbox's count, Fleet, Memory, a dot per open box, three gauges and Settings", async () => {
       if (await page.locator("#rail").isVisible()) throw new Error("the full rail is still drawn");
       const strip = await rect(page, "#railstrip"), main = await rect(page, "#main");
       if (strip.width !== 52 || strip.left !== 0 || main.left !== 52 || main.right !== 820) {
@@ -394,7 +394,7 @@ try {
       if (JSON.stringify(dots) !== JSON.stringify(open)) throw new Error(`the dots are ${JSON.stringify(dots)}`);
       const gauges = await page.locator("#railstrip .sgauge").allInnerTexts();
       if (gauges.length !== 3 || !gauges.every(g => /^(\d{1,3}%|–)$/.test(g))) throw new Error(`the gauges read ${JSON.stringify(gauges)}`);
-      await hitAll(page, ['#railstrip [data-strip-place="inbox"]', '#railstrip [data-strip-place="fleet"]', '#railstrip [data-strip-place="settings"]',
+      await hitAll(page, ['#railstrip [data-strip-place="inbox"]', '#railstrip [data-strip-place="fleet"]', '#railstrip [data-strip-place="memories"]', '#railstrip [data-strip-place="settings"]',
         ...open.map(n => `#railstrip [data-strip-box="${n}"]`)]);
     });
     // What would make it fail: the strip's buttons not wired to the places and boxes they stand for.

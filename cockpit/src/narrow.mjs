@@ -3,15 +3,15 @@
 // the work area (next.css), and over it the rail is the full one.
 //
 // Leaf functions, like every module here: what a strip shows and which tabs fit, from numbers the
-// page measures and readings it already has. The CPU gauge is `fleetCpuGauge`'s (fleet.mjs) and the
-// dot is `railDot`'s (rail.mjs), both the caller's to pass, so the strip and the full rail cannot
-// disagree about either.
+// page measures and readings it already has. The CPU and memory gauges are `fleetCpuGauge`'s and
+// `fleetMemGauge`'s (fleet.mjs) and the dot is `railDot`'s (rail.mjs), all the caller's to pass, so
+// the strip and the full rail cannot disagree about any of them.
 
-// The strip, top to bottom: the Inbox's count, Fleet, one dot per open box in the tabs' order, the
-// machine's three gauges as whole percentages, and Settings. `state` is
-// `{ count, tabs, boxes, res, cpu, dotOf }`: `count` is what the Inbox lists, `tabs` the open boxes'
-// names, `res` `/api/fleet/resources`, `cpu` `fleetCpuGauge(res)`. A gauge with no reading says
-// "–" rather than 0%, which would be a reading.
+// The strip, top to bottom: the Inbox's count, Fleet, Memory (which rail.js draws), one dot per open
+// box in the tabs' order, the machine's three gauges as whole percentages, and Settings. `state` is
+// `{ count, tabs, boxes, res, cpu, mem, dotOf }`: `count` is what the Inbox lists, `tabs` the open
+// boxes' names, `res` `/api/fleet/resources`, `cpu` `fleetCpuGauge(res)` and `mem`
+// `fleetMemGauge(res)`. A gauge with no reading says "–" rather than 0%, which would be a reading.
 export function railStrip(state) {
   const s = state || {};
   const boxes = Array.isArray(s.boxes) ? s.boxes : [];
@@ -23,7 +23,7 @@ export function railStrip(state) {
   const pct = (used, total) => (total > 0 ? Math.max(0, Math.min(100, (used * 100) / total)) : null);
   const gb = mib => ((Number(mib) || 0) / 1024).toFixed(1).replace(/\.0$/, "");
   const cpu = s.cpu && !s.cpu.none ? s.cpu.pct : null;
-  const mem = pct(r.mem_used, r.mem_total);
+  const mem = s.mem && !s.mem.none ? s.mem.pct : null;
   const disk = pct(r.disk_used, r.disk_total);
   const gauge = (key, p, detail) => ({
     key,
@@ -36,7 +36,7 @@ export function railStrip(state) {
     dots,
     gauges: [
       gauge("CPU", cpu, s.cpu ? s.cpu.value : ""),
-      gauge("Mem", mem, `${gb(r.mem_used)}/${gb(r.mem_total)} GB`),
+      gauge("Mem", mem, s.mem ? s.mem.value : ""),
       gauge("Disk", disk, `${gb(r.disk_used)}/${gb(r.disk_total)} GB`),
     ],
   };

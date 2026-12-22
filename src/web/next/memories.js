@@ -32,9 +32,15 @@ function memoryCommands() {
   return [
     ...repos.map(id => ({ sec: "Repos", label: `${id} memories`, meta: "what its agents remember, and its rules", run: () => openMemories(id) })),
     // Shown on any repo's Memory page, so the one open last, else the first.
-    ...(repos.length ? [{ sec: "Repos", label: "Rules for every box", meta: "kept by every box in every repo", run: () => openMemories(repos.includes(MM.repo) ? MM.repo : repos[0]) }] : []),
+    ...(repos.length ? [{ sec: "Repos", label: "Rules for every box", meta: "kept by every box in every repo", run: openMemoryPlace }] : []),
   ];
 }
+// The repo the rail's Memory entry and the palette's "Rules for every box" open (`memoryRailRepo`).
+function memoryPlaceRepo() {
+  const box = NX.place === "box" ? NX.boxes.find(b => b.name === NX.box) : null;
+  return memoryRailRepo(NX.repos, MM.repo, box ? box.repo : "");
+}
+function openMemoryPlace() { openMemories(memoryPlaceRepo()); }
 function openMemories(repo) {
   if (!repo) { go("inbox"); return; }
   if (MM.repo !== repo) MM = memFresh(repo);
