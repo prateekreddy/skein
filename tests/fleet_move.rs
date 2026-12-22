@@ -2806,13 +2806,16 @@ fn silent_remote() -> (u16, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
 /// at "fetching" for as long as the connection stayed open — the pane said "updating…" and the
 /// button stayed disabled until somebody found the tmux session. `SKEIN_NET_STALL_SECS=3` shortens
 /// bootstrap's bound so the suite does not wait out the real minute; it is a skein variable that
-/// only bootstrap.sh reads, so git is bounded here only if bootstrap passes the bound on.
+/// only bootstrap.sh reads, so git is bounded here only if bootstrap passes the bound on. The fetch
+/// is tried 3 times, 3 and then 6 s apart (bootstrap.sh's source_git, SKEIN-2034), so the run ends
+/// in about 18 s and the remote has been asked 3 times.
 ///
 /// **What would make each assertion fail:** deleting `export GIT_HTTP_LOW_SPEED_TIME` (or `_LIMIT`)
 /// from bootstrap.sh leaves git waiting on the silent socket, the runner kills it at the deadline,
-/// and the first assertion fails with `finished` false. Deleting the `"Operation too slow"` arm of
-/// bootstrap.sh's remote_git leaves git's line alone in the log with no word of what it means or
-/// what to do, and the log assertion fails.
+/// and the first assertion fails with `finished` false. source_git trying once (`net_tries_left=0`)
+/// fails the count. Deleting the `"Operation too slow"` arm of bootstrap.sh's remote_git leaves
+/// git's line alone in the log with no word of what it means or what to do, and the log assertion
+/// fails.
 #[test]
 fn the_updates_fetch_from_a_remote_that_never_answers_ends_with_the_reason_in_the_log() {
     let _env = env_lock();
@@ -2837,10 +2840,17 @@ fn the_updates_fetch_from_a_remote_that_never_answers_ends_with_the_reason_in_th
          The log:\n{}",
         ran.log
     );
+    let asked = accepted.load(std::sync::atomic::Ordering::SeqCst);
     assert!(
-        accepted.load(std::sync::atomic::Ordering::SeqCst) > 0,
+        asked > 0,
         "the silent remote was never connected to, so nothing here waited on it — the fixture is \
          wrong, not the update:\n{}",
+        ran.log
+    );
+    assert!(
+        asked >= 3 && ran.log.contains("waiting 6 s before trying again"),
+        "the fetch asked the silent remote {asked} time(s), not 3 with growing pauses between, so \
+         one silence ends an update a try later could have finished:\n{}",
         ran.log
     );
     assert_eq!(

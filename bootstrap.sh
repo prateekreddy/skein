@@ -728,7 +728,10 @@ site_of() {
   printf '%s' "$1" | sed -E 's#^([a-z+]+://)([^/@]*@)?([^/]*).*#\1\3#'
 }
 
-# Run `git "$@"` against the remote `$1` with no credential; on failure, say why and stop.
+# Run `git "$@"` against the remote `$1` with no credential; on failure, say why and stop. A
+# failure of the network (the remote stopped answering, or could not be reached) is the one a try
+# again can mend: while source_git below has tries left, it says so and returns 75, and source_git
+# tries again.
 #
 # **No credential, ever** (SKEIN-1171). The source is public, so the fetch needs none, and the owner
 # decided on 2026-09-23 that the Update fetch gets no credential plumbing (SKEIN-1036). A helper that
@@ -774,27 +777,66 @@ remote_git() {
     # The bounds at the top of this file, in each program's words: curl's low-speed limit (git over
     # http) and curl's connect timeout.
     *"Operation too slow"* | *"timed out"* | *"not responding"*)
+      if [ "$net_tries_left" -gt 0 ]; then
+        say "$who stopped answering while the $what was fetching $slug; trying again"
+        return 75
+      fi
       say ""
       say "$who stopped answering while the $what was fetching $slug, so the $what gave up rather"
       say "than wait for ever. Nothing was installed. Check that this sandbox can reach $host, then"
       say "$again."
       ;;
+    # No route to the remote at all: no name, no connection, or one cut off part way.
+    *"Could not resolve host"* | *"Failed to connect"* | *"Connection reset"* | *"early EOF"* \
+      | *"unexpected disconnect"* | *"Network is unreachable"*)
+      if [ "$net_tries_left" -gt 0 ]; then
+        say "the $what could not reach $host to fetch $slug; trying again"
+        return 75
+      fi
+      say ""
+      say "the $what could not reach $host to fetch $slug, so it gave up. Nothing was installed."
+      say "Check that this sandbox can reach $host, then $again."
+      ;;
   esac
   exit 1
 }
 
+# Run remote_git, trying a network failure 3 times in all: after the first, a pause as long as the
+# stall bound, after the second twice that. Each try is bounded by the block at the top of this
+# file, so the whole is: a dead remote ends in about 6 × `$stall` seconds, not never. A failure of
+# any other kind ends the run at once, in remote_git's words.
+source_git() {
+  net_tries_left=2
+  pause=$stall
+  until remote_git "$@"; do
+    # remote_git returns only for a failure worth another try.
+    say "waiting $pause s before trying again"
+    sleep "$pause"
+    net_tries_left=$((net_tries_left - 1))
+    pause=$((pause * 2))
+  done
+}
+net_tries_left=0
+
+# A checkout with no commit in it is one a clone left part made, when the machine stopped under
+# it: fetching into it fails on its own state, at every try, so it is cloned again instead.
+if [ -d "$src/.git" ] && ! git -C "$src" rev-parse -q --verify HEAD >/dev/null 2>&1; then
+  say "$src is a clone that did not finish; cloning it again"
+  rm -rf "$src"
+  mkdir -p "$src"
+fi
 if [ -d "$src/.git" ]; then
   say "fetching ${ref:-the default branch}"
   # `HEAD` is a ref the remote always has, and it is the same thing a bare clone would take.
-  remote_git "$(git -C "$src" remote get-url origin 2>/dev/null || printf '%s' "$url")" \
+  source_git "$(git -C "$src" remote get-url origin 2>/dev/null || printf '%s' "$url")" \
     -C "$src" fetch --depth 1 origin "${ref:-HEAD}"
   git -C "$src" checkout -f FETCH_HEAD
 else
   say "cloning $url at ${ref:-the default branch}"
   if [ -n "$ref" ]; then
-    remote_git "$url" clone --depth 1 --branch "$ref" "$url" "$src"
+    source_git "$url" clone --depth 1 --branch "$ref" "$url" "$src"
   else
-    remote_git "$url" clone --depth 1 "$url" "$src"
+    source_git "$url" clone --depth 1 "$url" "$src"
   fi
 fi
 

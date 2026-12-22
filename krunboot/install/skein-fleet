@@ -344,6 +344,18 @@ cmd_status() {
         run launchctl print "gui/$(id -u)/$label" || true
     fi
     run "$current/skein-krun" status --sockets "$state/sockets"
+    # Since the VM's service last started, on Linux; the whole log on macOS, whose launch agent
+    # writes it afresh at each start.
+    since=0
+    if [ "$os" = Linux ]; then
+        t=$(systemctl --user show skein-fleet.service -p ActiveEnterTimestamp --value 2>/dev/null || true)
+        since=$(date -d "$t" +%s 2>/dev/null || echo 0)
+    fi
+    verdict=$(fleet_lines "$since" | install_verdict)
+    if [ -n "$verdict" ]; then
+        say "the VM's first install said:"
+        printf '%s\n' "$verdict" | sed 's/^/    /' >&2
+    fi
 }
 
 # The VM's console, and the lines skein-krun and the network helper write, since $1 (seconds since
@@ -368,6 +380,18 @@ cmd_log() {
         esac
     done
     fleet_lines 0 | tail -n "$n"
+}
+
+# What the VM's first install last said of itself, out of console lines on stdin (skein-cockpit
+# writes them; it says which): the two lines of a first install that stopped, or the line of one
+# that is trying again, and nothing once a cockpit's door has opened since.
+install_verdict() {
+    sed -n 's/.*skein-cockpit: \(the first install \(stopped\|tries again\).*\|to go on: .*\)$/\1/p
+            s/.*skein: the cockpit.s door is open.*/open/p' \
+        | awk '/^open$/ { n = 0; next }
+               /^the first install/ { n = 0 }
+               { line[++n] = $0 }
+               END { for (i = 1; i <= n; i++) print line[i] }'
 }
 
 # What the VMM says of its guest: `booting` until the guest's skein-ready has said it is up,
@@ -396,7 +420,7 @@ vm_running() {
 watch_vm() {
     check=$1 what=$2 limit=$3 quiet=$4
     start=$(date +%s)
-    heard=$start lines=-1 said=0 down=''
+    heard=$start seen=-1 said=0 down=''
     while :; do
         if "$check"; then
             return 0
@@ -404,8 +428,16 @@ watch_vm() {
         now=$(date +%s)
         log=$(fleet_lines "$start")
         n=$(printf '%s\n' "$log" | wc -l)
-        if [ "$n" != "$lines" ]; then lines=$n heard=$now; fi
+        if [ "$n" != "$seen" ]; then seen=$n heard=$now; fi
         last=$(printf '%s\n' "$log" | sed '/^[[:space:]]*$/d' | tail -n 1 | cut -c1-160)
+        verdict=$(printf '%s\n' "$log" | install_verdict)
+        case $verdict in
+            "the first install stopped"*)
+                printf '%s\n' "$log" | tail -n 40 >&2
+                die "the VM's first install has stopped, so $what will not happen. It said:
+$verdict"
+                ;;
+        esac
         if vm_running; then down=''; else down=${down:-$now}; fi
         if [ -n "$down" ] && [ $((now - down)) -ge 30 ]; then
             printf '%s\n' "$log" | tail -n 40 >&2
