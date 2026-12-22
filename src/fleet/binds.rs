@@ -1780,7 +1780,12 @@ drop_new() { :; }"#;
                 (
                     "docker",
                     docker_shim("web-main", &root, &fleet, super::super::kit::DOCKER_SHIM_SH),
-                    vec!["skein_box", "skein_docker", "skein_fleet"],
+                    vec![
+                        "skein_box",
+                        "skein_docker",
+                        "skein_fleet",
+                        "skein_cgroup_parent",
+                    ],
                     super::super::kit::DOCKER_SHIM_SH,
                 ),
             ];

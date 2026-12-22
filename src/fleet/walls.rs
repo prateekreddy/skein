@@ -1282,6 +1282,14 @@ mod tests {
         }
         let at = |m: &Mount| ordinary.iter().position(|w| &w.mount == m).unwrap();
         assert!(at(&run) < at(&peer(&socks)));
+        // A rootless daemon's socket, the one thing in the runtime directory every box shares, bound
+        // back after the cover and only where it is a socket (SKEIN-2016). Without it a box's docker
+        // finds nothing behind /run/docker.sock; bound before the cover, the tmpfs throws it away.
+        let rootless = "/run/user/1000/docker.sock".to_string();
+        assert!(at(&run) < at(&peer(&rootless)), "{ordinary:?}");
+        assert!(ordinary
+            .iter()
+            .any(|w| w.mount == peer(&rootless) && w.when == [Check::Socket(rootless.clone())]));
 
         let workshop = cover(&of(true, false));
         for m in [&run, &secrets, &shell] {
@@ -1291,6 +1299,7 @@ mod tests {
 
         let visiting = cover(&of(false, true));
         assert!(has(&visiting, &docker), "{visiting:?}");
+        assert!(!has(&visiting, &peer(&rootless)), "{visiting:?}");
         assert!(!has(&visiting, &peer(&socks)) && !has(&visiting, &peer(&sessions)));
         assert!(visiting
             .iter()

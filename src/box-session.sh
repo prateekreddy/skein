@@ -239,13 +239,11 @@ ensure_container_cgroup() {
 #
 # In the fleet image Docker is rootless: agent's own user manager runs it (docker.service in
 # /etc/systemd/user), and its systemd cgroup driver puts each box's containers in the box's slice
-# under the manager's skein.slice rather than under `skein/containers`. Asked of the manager, as
-# `dockerd::start_detached` asks it, so a sandbox whose user has no manager (sbx) or whose manager
-# runs no Docker keeps the rootful tree.
+# under the manager's skein.slice rather than under `skein/containers`. Decided by the same file
+# `fleet::docker_rootless` reads, so the launcher and skein never disagree about where a box's
+# containers are; a sandbox without it (sbx) keeps the rootful tree.
 containers_slice=""
-if XDG_RUNTIME_DIR="/run/user/$(id -u)" systemctl --user cat docker.service >/dev/null 2>&1; then
-  containers_slice=skein.slice
-fi
+[ -f /etc/systemd/user/docker.service ] && containers_slice=skein.slice
 
 # `slice_ceiling <slice> <high> <max>`: the containers' ceiling on a slice of agent's user manager,
 # scaled as `apply_fleet_ceilings` scales its own, with the same half-a-box CPU weight. `max` is
@@ -387,7 +385,7 @@ apply_fleet_ceilings() {
     # A rootless daemon's containers are not under `skein/containers` but in agent's user
     # manager's skein.slice (SKEIN-2016, image/README.md "Docker"), whose ceiling is the manager's
     # to write: the same two numbers, through it.
-    if [ "${pair%%=*}" = skein/containers ] && [ -n "$containers_slice" ]; then
+    if [ "${pair%%=*}" = skein/containers ] && [ -n "${containers_slice:-}" ]; then
       slice_ceiling "$containers_slice" "${spec##*/}" "${spec%%/*}"
       continue
     fi
@@ -2261,7 +2259,10 @@ unset browsers
 # it; the label goes on anyway.
 #
 # The shim's body is static and the same for every box: `docker-shim.sh`, beside this file. Only
-# the three values that are this box's own are written in front of it here.
+# the four values that are this box's own are written in front of it here. The fourth is where the
+# box's containers go, `fleet::container_cgroup_parent`'s answer: its path under /skein/containers
+# for a rootful daemon, or for a rootless one (`$containers_slice`, above) its slice, the box's name
+# escaped as systemd escapes a unit's, where a box name's only such character is `-`.
 docker_real=$(command -v docker 2>/dev/null || true)
 [ -n "$docker_real" ] && docker_real=$(readlink -e "$docker_real" 2>/dev/null || true)
 if [ -n "$docker_real" ] && [ -f "$docker_real" ]; then
@@ -2275,6 +2276,11 @@ if [ -n "$docker_real" ] && [ -f "$docker_real" ]; then
     printf 'skein_box=%q\n' "$box"
     printf 'skein_docker=%q\n' "$root/bin/docker.real"
     printf 'skein_fleet=%q\n' "${SKEIN_FLEET_ROOT:-/boxes}"
+    if [ -n "${containers_slice:-}" ]; then
+      printf 'skein_cgroup_parent=%q\n' "skein-${box//-/\\x2d}.slice"
+    else
+      printf 'skein_cgroup_parent=%q\n' "/skein/containers/$box"
+    fi
     cat -- "$launcher_dir/docker-shim.sh"
   } >&"$new_fd" && land_new 755 keep || { drop_new; exit 1; }
   binds+=(--ro-bind "$docker_real" "$root/bin/docker.real")

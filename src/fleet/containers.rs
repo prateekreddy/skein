@@ -20,13 +20,18 @@ pub const CONTAINER_LABEL: &str = "skein.box";
 /// manager, and the box's child is its slice there ([`container_cgroup_parent`]): the systemd driver
 /// rootless Docker needs puts a container's scope only under a slice of the manager that runs it.
 pub fn box_container_cgroup(name: &str) -> String {
-    match docker_rootless() {
+    box_container_cgroup_for(docker_rootless(), name)
+}
+
+/// [`box_container_cgroup`] for a daemon that is rootless or not, as asked rather than looked up.
+pub fn box_container_cgroup_for(rootless: bool, name: &str) -> String {
+    match rootless {
         false => format!("{}{CONTAINER_CGROUP}/{name}", crate::util::cgroup_root()),
         true => format!(
             "{}/{}/{CONTAINER_SLICE}/{}",
             crate::util::cgroup_root(),
             user_manager_cgroup_rel(),
-            container_cgroup_parent(name)
+            container_cgroup_parent_for(true, name)
         ),
     }
 }
@@ -40,7 +45,12 @@ pub fn box_container_cgroup(name: &str) -> String {
 /// ([`systemd_escape`]): a `-` in a slice's name makes a child, so `web-main`'s slice spelled
 /// bare would be a child of `web`'s, and stopping `web` would kill `web-main`'s containers.
 pub fn container_cgroup_parent(name: &str) -> String {
-    match docker_rootless() {
+    container_cgroup_parent_for(docker_rootless(), name)
+}
+
+/// [`container_cgroup_parent`] for a daemon that is rootless or not, as asked.
+pub fn container_cgroup_parent_for(rootless: bool, name: &str) -> String {
+    match rootless {
         false => format!("{CONTAINER_CGROUP}/{name}"),
         true => format!("skein-{}.slice", systemd_escape(name)),
     }
@@ -648,6 +658,11 @@ mod tests {
     /// in a test is a second thing to keep in step, and it would go on passing after the real one
     /// broke. The three lines in front are the ones the launcher writes for each box.
     fn docker_shim_argv(name: &str, args: &[&str]) -> Vec<String> {
+        docker_shim_argv_for(false, name, args)
+    }
+
+    /// [`docker_shim_argv`], for a box of a fleet whose daemon is rootless or not.
+    fn docker_shim_argv_for(rootless: bool, name: &str, args: &[&str]) -> Vec<String> {
         let dir = crate::testutil::tempdir();
         let real = dir.join("docker.real");
         let seen = dir.join("argv");
@@ -664,9 +679,11 @@ mod tests {
         crate::testutil::write_executable(
             &shim,
             format!(
-                "#!/bin/sh\nskein_box='{name}'\nskein_docker='{}'\nskein_fleet='{}'\n{block}\n",
+                "#!/bin/sh\nskein_box='{name}'\nskein_docker='{}'\nskein_fleet='{}'\n\
+                 skein_cgroup_parent='{}'\n{block}\n",
                 real.display(),
                 dir.join("fleet").display(),
+                container_cgroup_parent_for(rootless, name),
             ),
         );
 
@@ -708,6 +725,123 @@ mod tests {
                 // wrong command rather than an error anybody sees.
                 "a b",
             ]
+        );
+    }
+
+    /// Under a rootless daemon a box's container goes in the box's own slice of agent's user
+    /// manager, named so systemd reads it as ONE slice (SKEIN-2016). What would make it fail: the
+    /// rootful path stamped (the systemd driver refuses it and the run fails), or the box's `-` left
+    /// bare, which makes `skein-web-main.slice` a child of `skein-web.slice`, so ending `web` would
+    /// end `web-main`'s containers too. tests/image_docker.rs runs the same shim against the real
+    /// daemon.
+    #[test]
+    fn a_rootless_boxs_container_is_stamped_with_its_own_slice() {
+        let argv = docker_shim_argv_for(true, "web-main", &["run", "-d", "img"]);
+        assert_eq!(
+            argv,
+            vec![
+                "run",
+                "--label",
+                "skein.box=web-main",
+                "--cgroup-parent",
+                "skein-web\\x2dmain.slice",
+                "-d",
+                "img",
+            ]
+        );
+        let mut pins = crate::testutil::env_pins();
+        pins.set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
+        assert_eq!(
+            box_container_cgroup_for(true, "web-main")
+                .strip_prefix("/dev/null/cgroup")
+                .unwrap(),
+            format!(
+                "/{}/skein.slice/skein-web\\x2dmain.slice",
+                user_manager_cgroup_rel()
+            )
+        );
+    }
+
+    /// The slice name is read back to the box that owns it, so a container's cgroup line names its
+    /// box (`fleet::clean`, `fleet::unowned`). Fails if escape and unescape disagree, if a name
+    /// with no escape is read as some other box, or if a slice that is not a box's is read as one.
+    #[test]
+    fn a_box_slice_name_round_trips_and_nothing_else_reads_as_one() {
+        for name in ["web-main", "a", "x_y.z-1", "api-b--c"] {
+            let esc = systemd_escape(name);
+            assert!(
+                !esc.contains('-'),
+                "{esc} would nest in systemd's slice tree"
+            );
+            assert_eq!(systemd_unescape(&esc).as_deref(), Some(name));
+            let path = format!(
+                "/user.slice/user-1000.slice/user@1000.service/skein.slice/skein-{esc}.slice/docker-ab.scope"
+            );
+            assert_eq!(
+                box_of_container_slice(&path).as_deref(),
+                Some(name),
+                "{path}"
+            );
+        }
+        for not in [
+            "/skein/web-main",
+            "/user.slice/user-1000.slice/user@1000.service/app.slice/x.service",
+            "/user.slice/user-1000.slice/user@1000.service/skein.slice/skein-\\xzz.slice/d.scope",
+        ] {
+            assert_eq!(box_of_container_slice(not), None, "{not}");
+        }
+    }
+
+    /// SKEIN-2017: a rootless daemon's config is agent's own file, written with no sudo, with the
+    /// slice on the systemd driver; a rootful one's is still root's, through sudo. Run for real
+    /// through the same Python for the rootless arguments. Fails if the rootless script reaches for
+    /// sudo or `/etc/docker`, or the driver written is not the one the parent is for.
+    #[test]
+    fn a_rootless_daemon_config_is_agents_own_and_on_the_systemd_driver() {
+        let (rootless, path) = docker_config_script(true, "");
+        assert!(
+            !rootless.contains("sudo") && !rootless.contains("/etc/docker"),
+            "{rootless}"
+        );
+        assert!(
+            rootless.contains("$HOME/.config/docker/daemon.json"),
+            "{rootless}"
+        );
+        assert_eq!(path, "~/.config/docker/daemon.json");
+        let (rootful, _) = docker_config_script(false, "");
+        assert!(
+            rootful.starts_with("sudo mkdir -p /etc/docker && sudo python3 -"),
+            "{rootful}"
+        );
+
+        let dir = tempdir();
+        let file = std::path::Path::new(&dir).join("daemon.json");
+        use std::io::Write;
+        let mut child = std::process::Command::new("python3")
+            .args([
+                "-",
+                &file.to_string_lossy(),
+                CONTAINER_SLICE,
+                "",
+                "native.cgroupdriver=systemd",
+            ])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .expect("python3");
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(DOCKER_CONFIG_PY.as_bytes())
+            .unwrap();
+        assert!(child.wait().unwrap().success());
+        let read: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(read["cgroup-parent"], CONTAINER_SLICE);
+        assert_eq!(
+            read["exec-opts"],
+            serde_json::json!(["native.cgroupdriver=systemd"])
         );
     }
 
@@ -955,9 +1089,11 @@ exit 0
                 crate::testutil::write_executable(
                     &shim,
                     format!(
-                        "#!/bin/sh\nskein_box='{name}'\nskein_docker='{}'\nskein_fleet='{}'\n{block}\n",
+                        "#!/bin/sh\nskein_box='{name}'\nskein_docker='{}'\nskein_fleet='{}'\n\
+                         skein_cgroup_parent='{}'\n{block}\n",
                         dir.join("docker.real").display(),
                         dir.join("fleet").display(),
+                        container_cgroup_parent_for(false, name),
                     ),
                 );
             }

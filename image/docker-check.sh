@@ -11,12 +11,12 @@
 #   1. the daemon says it is rootless, on the systemd cgroup driver, and no root dockerd runs;
 #   2. `docker run --privileged -v /:/host` cannot write /host/etc or read /host/etc/shadow;
 #   3. `docker run`, `docker build` and `docker compose up` work, as a box runs them;
-#   4. the docker shim's container lands in the box's slice, where `fleet::box_container_cgroup`
-#      says it is, and writing that slice's cgroup.kill as agent, with no sudo, ends it
-#      (tests/image_docker.rs, which also checks the shim's stamp is the slice).
+#   4. a container started through the box's docker shim, by `docker run` and by `docker compose`,
+#      lands in the box's slice, where `fleet::box_container_cgroup` says it is, and agent's own
+#      write to that slice's cgroup.kill, with no sudo, ends them (tests/image_docker.rs).
 #
-# Needs root through sudo, systemd-nspawn (systemd-container), zstd, network (Docker Hub, for
-# alpine) and unprivileged user namespaces on the runner. It changes nothing in OUTPUT_DIR. Exit 0
+# Needs root through sudo, systemd-nspawn (systemd-container), zstd, cargo, network (Docker Hub,
+# for alpine) and unprivileged user namespaces on the runner. It changes nothing in OUTPUT_DIR. Exit 0
 # only if all four hold.
 set -eu
 
@@ -86,8 +86,8 @@ echo "docker-check: 2. a privileged container with / mounted is still only agent
 # Each container says it started, so a refusal is the write's or the read's, not a container that
 # never ran.
 escape() { # <what> <shell run in a privileged container with / at /host>
-  as_agent "docker run --rm --privileged -v /:/host alpine sh -c 'echo started; $2'" >"$work/escape" 2>&1
-  rc=$?
+  rc=0
+  as_agent "docker run --rm --privileged -v /:/host alpine sh -c 'echo started; $2'" >"$work/escape" 2>&1 || rc=$?
   grep -qx started "$work/escape" || { cat "$work/escape" >&2; fail "the container for '$1' did not start"; }
   [ $rc -ne 0 ] || { cat "$work/escape" >&2; fail "a privileged container could $1"; }
   echo "docker-check:    refused: $1 ($(tail -n 1 "$work/escape"))"
@@ -109,17 +109,10 @@ as_agent 'set -e; d=$(mktemp -d); cd $d
   docker compose -p skeincheck down -t 1 >/dev/null 2>&1' || fail "docker compose"
 echo "docker-check:    docker run, docker build and docker compose up work"
 
-echo "docker-check: 4. where a box's container is, and its kill"
-slice='skein-web\x2dmain.slice'
-as_agent "set -e; docker run -d --name skein-acc --label skein.box=web-main --cgroup-parent '$slice' alpine sleep 300 >/dev/null
-  pid=\$(docker inspect -f '{{.State.Pid}}' skein-acc); cat /proc/\$pid/cgroup" | tee "$work/cg"
-grep -q '^0::/user.slice/user-1000.slice/user@1000.service/skein.slice/skein-web\\x2dmain.slice/docker-.*\.scope$' "$work/cg" \
-  || fail "the container is not in the box's slice"
-as_agent "echo 1 > '/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/skein.slice/$slice/cgroup.kill'" \
-  || fail "agent could not write the box's cgroup.kill"
-i=0
-until [ "$(as_agent "docker inspect -f '{{.State.Running}}' skein-acc")" = false ]; do
-  i=$((i+1)); [ $i -lt 15 ] || fail "the box's cgroup.kill did not end its container"; sleep 1
-done
-echo "docker-check:    in the box's slice, and its cgroup.kill ends it"
+echo "docker-check: 4. a box's containers, through its shim, in its slice, and their kill"
+# tests/image_docker.rs: the shim and the slice are skein's own (`fleet::docker_shim`,
+# `fleet::box_container_cgroup`), so neither is spelled here.
+here=$(cd "$(dirname "$0")/.." && pwd)
+(cd "$here" && SKEIN_TEST_IMAGE_MACHINE="$machine" cargo test --locked --test image_docker -- --ignored) \
+  || fail "a box's container is not where skein accounts for it, or its cgroup.kill did not end it"
 echo "docker-check: PASS"
