@@ -90,6 +90,11 @@ pub enum Source {
     /// (SKEIN-1961). The page draws its "Sign in" item from this row (`loginItems`), the same read
     /// the headline counts, so the two agree while a login dies and comes back (SKEIN-1964).
     Login,
+    /// Which GitHub identity acts for a repository nobody has chosen one for
+    /// (`gitgate::identity_questions`, SKEIN-2031): the owner picks one or says none does, on the
+    /// row itself. A question and not a [`Source::Setup`] fault, because the repository's boxes run
+    /// without one.
+    Identity,
 }
 
 /// One thing waiting on you.
@@ -388,6 +393,7 @@ pub fn who_needs_you_from(views: &[BoxView]) -> Vec<Row> {
     // A red default branch: read from what the server's GitHub tick kept, so asking costs one small
     // file and no network. CI skein cannot read is no row (`crate::ci`'s module doc says why).
     rows.extend(ci_rows(crate::ci::alerts()));
+    rows.extend(identity_rows(crate::gitgate::identity_questions()));
     // Every row the owner answers gets the ref its answer is sent back by (`crate::reply`), and
     // when none can be given, a row says why rather than the answers going quietly (SKEIN-1947).
     let refs_unread = give_refs(&mut rows);
@@ -877,6 +883,41 @@ pub(crate) fn ci_rows(alerts: Vec<crate::ci::Alert>) -> Vec<Row> {
             last_said: String::new(),
             why: String::new(),
             id: String::new(),
+            asked: String::new(),
+            disk: None,
+            permission: None,
+            rule: None,
+        })
+        .collect()
+}
+
+/// A row for each repository waiting for its identity ([`Source::Identity`]), named and identified by
+/// the repository. Its answer goes to the repository's settings (`POST /api/repos/:id/settings`), so
+/// it has no ref.
+pub(crate) fn identity_rows(asked: Vec<crate::gitgate::IdentityQuestion>) -> Vec<Row> {
+    asked
+        .into_iter()
+        .map(|q| Row {
+            source: Source::Identity,
+            r#ref: String::new(),
+            says: String::new(),
+            need: Need::You,
+            repo: String::new(),
+            headline: crate::health::question_sentence(&q.says),
+            state: "unchosen".into(),
+            waiting_secs: None,
+            url: format!("/#repo={}", q.repo),
+            fix: "Pick the identity its boxes act as, or No identity if they need no GitHub \
+                  access. Either can be changed later"
+                .into(),
+            if_declined: "Until you choose, its boxes get no GitHub token: they cannot push, use \
+                          gh or reach a private repository. They start, run and commit as usual"
+                .into(),
+            blocked: String::new(),
+            last_said: String::new(),
+            why: String::new(),
+            id: q.repo.clone(),
+            name: q.repo,
             asked: String::new(),
             disk: None,
             permission: None,

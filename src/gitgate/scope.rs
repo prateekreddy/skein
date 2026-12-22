@@ -9,13 +9,23 @@ use super::*;
 // it on 2026-12-10 (SKEIN-1643): a box of a repository with no GitHub identity gets no GitHub access
 // at all until the owner chooses one, and the Inbox asks ([`identity_questions`]).
 
-/// Is this a box of a repo that lives only on this machine (`Repo::machine_only`) that has no
-/// GitHub identity to act as: none given on its page, or one skein no longer has? Such a box is
-/// given no GitHub token, of any kind, by any path. One given an identity acts as it
-/// ([`box_own_identity`], SKEIN-1605).
-pub(super) fn box_lives_only_here_with_no_identity(box_name: &str) -> bool {
-    crate::repos::repo_for_box(box_name).is_some_and(|r| r.machine_only)
-        && !matches!(box_own_identity(box_name), RepoIdentity::Assigned(_))
+/// Is having no GitHub identity what is meant for this box, so that it is given no GitHub token, of
+/// any kind, by any path, and nothing is wrong? A box of a repo the owner said no identity acts for
+/// ([`RepoIdentity::Declined`]), and one of a repo that lives only on this machine
+/// (`Repo::machine_only`) with none given on its page, or one skein no longer has. One given an
+/// identity acts as it ([`box_own_identity`], SKEIN-1605).
+pub(super) fn box_goes_without_identity(box_name: &str) -> bool {
+    match box_own_identity(box_name) {
+        RepoIdentity::Declined => true,
+        RepoIdentity::Assigned(_) => false,
+        _ => crate::repos::repo_for_box(box_name).is_some_and(|r| r.machine_only),
+    }
+}
+
+/// Does box `box_name` go without a GitHub identity because the owner said so of its repo
+/// ([`crate::repos::Repo::no_identity`])?
+pub fn box_identity_declined(box_name: &str) -> bool {
+    box_own_identity(box_name) == RepoIdentity::Declined
 }
 
 /// The GitHub repository a managed repo maps to, as `owner/name` — the one answer to that question.

@@ -59,6 +59,7 @@ async function loadInboxLists() {
   if (Array.isArray(disks)) IB.lists.disks = disks;
   if (Array.isArray(packages)) IB.lists.packages = packages;
   if (grants && Array.isArray(grants.requests)) IB.lists.writes = grants.requests;
+  if (grants && Array.isArray(grants.identities)) IB.lists.identities = grants.identities;
   IB.listsAt = Date.now();
   renderInbox();
 }

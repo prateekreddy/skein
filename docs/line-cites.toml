@@ -65,7 +65,7 @@ cited_by = ["docs/recovery-survey.md"]
 line = "exposure: \"its repository was added or removed\","
 cited_by = ["docs/recovery-survey.md"]
 
-["cockpit/src/inbox.mjs:372"]
+["cockpit/src/inbox.mjs:367"]
 line = "return { ...none, choices: [{ label: \"Open the box\", note: \"Only its terminal can take this answer\", open: item.box }] };"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -359,15 +359,15 @@ cited_by = ["docs/designs/move-a-repo.md"]
 line = "pub(super) async fn machine_repo_start("
 cited_by = ["docs/designs/move-a-repo.md"]
 
-["src/bin/skein-server/repos.rs:361"]
+["src/bin/skein-server/repos.rs:362"]
 line = "\"no folder was uploaded for {name}: choose the folder again\""
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/repos.rs:411"]
+["src/bin/skein-server/repos.rs:413"]
 line = "return Err(skein::repos::no_such_repo(&id));"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/repos.rs:740"]
+["src/bin/skein-server/repos.rs:742"]
 line = "return (StatusCode::NOT_FOUND, skein::repos::no_such_repo(&id)).into_response();"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1243,68 +1243,68 @@ cited_by = ["docs/recovery-survey.md"]
 line = "// Every start, not just a migration's. `migrate_box` used to be the only caller, and its call"
 cited_by = ["docs/prose-symbols.toml"]
 
-["src/fleet/start.rs:1379"]
+["src/fleet/start.rs:1405"]
 line = "\"{name} matches no repository skein knows, so it cannot be told which mounts are \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:1393"]
+["src/fleet/start.rs:1419"]
 line = "\"{mount:?} has a newline in it, so boxes cannot be told about it — it stays covered, \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:1482"]
+["src/fleet/start.rs:1508"]
 line = ".and_then(|at| crate::repos::guard_master_copy(&at))"
 distant = "the master copy's guard, `guard_master_copy`, is the call that refuses a `config` git cannot parse; the sentence's `config` is the file, not a symbol (SKEIN-1131)"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:1511"]
+["src/fleet/start.rs:1537"]
 line = "\"skein: {name} is cloning from a mirror that could not be refreshed: {why}. It starts from \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:1522"]
+["src/fleet/start.rs:1548"]
 line = "\"skein: {name} has no write token yet — {problem}. skein tries again every 20 minutes, so \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:1531"]
+["src/fleet/start.rs:1557"]
 line = "\"skein: could not set {name}'s git identity ({e}); its first commit will ask who you are. \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:1542"]
+["src/fleet/start.rs:1568"]
 line = "\"skein: {name} came up, but its conversation could not be located ({e}), so its agent may \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:1573"]
+["src/fleet/start.rs:1599"]
 line = "\"skein: {name} is running WITHOUT a memory ceiling ({why}); a runaway build in it can \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:1597"]
+["src/fleet/start.rs:1623"]
 line = "\"could not refresh the launcher in {sandbox} ({e}); {name} starts with whichever \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:1617"]
+["src/fleet/start.rs:1643"]
 line = "/// A box with no placement used to be assumed legacy — one that owns a sandbox named after itself,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:1662"]
+["src/fleet/start.rs:1688"]
 line = "\"box {name} does not exist: skein has no placement for it.\\r\\n\\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:1664"]
+["src/fleet/start.rs:1690"]
 line = "Starting it again is what would place it.\\r\\n\","
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:1781"]
+["src/fleet/start.rs:1807"]
 line = "\"{name} has a session nothing can enter — {why} — so it is being ended and \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:1883"]
+["src/fleet/start.rs:1909"]
 line = "\"{name} had no live session, so it was restarted (its work is untouched)\""
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:1953"]
+["src/fleet/start.rs:1979"]
 line = "\"box {name} has no checkout in {} and belongs to no registered repository, so there \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:2003"]
+["src/fleet/start.rs:2029"]
 line = "\"the fleet sandbox reported no usable HOME ({home:?}); every box command would run with \\"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1395,7 +1395,7 @@ line = "return Err(format!(\"not a credential id: {id:?}\"));"
 window = "if !valid_credential_id(id) {\u000breturn Err(format!(\"not a credential id: {id:?}\"));\u000b}"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/gitgate/credentials.rs:1752"]
+["src/gitgate/credentials.rs:1756"]
 line = "pub fn credential_for_repo(slug: &str, need: Need) -> (GhToken, Option<Secret>) {"
 cited_by = ["docs/decisions/one-identity.md"]
 
@@ -1403,19 +1403,19 @@ cited_by = ["docs/decisions/one-identity.md"]
 line = "\"there is no identity {id:?} any more: Settings → GitHub identities lists the ones skein \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/gitgate/identities.rs:374"]
+["src/gitgate/identities.rs:395"]
 line = "pub fn box_reads(box_name: &str) -> BoxReads {"
 cited_by = ["docs/decisions/one-identity.md"]
 
-["src/gitgate/identities.rs:563"]
+["src/gitgate/identities.rs:584"]
 line = "pub fn choose_identity(slug: &str) -> IdentityChoice {"
 cited_by = ["docs/decisions/one-identity.md", "docs/designs/move-a-repo.md"]
 
-["src/gitgate/identities.rs:728"]
-line = "pub fn identity_questions() -> Vec<String> {"
+["src/gitgate/identities.rs:754"]
+line = "pub fn identity_questions() -> Vec<IdentityQuestion> {"
 cited_by = ["docs/decisions/one-identity.md"]
 
-["src/gitgate/identities.rs:809"]
+["src/gitgate/identities.rs:872"]
 line = "\"{identity:?} is not one of your GitHub identities, so {repo_id} keeps the one it had. \\"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1427,27 +1427,27 @@ cited_by = ["docs/recovery-survey.md"]
 line = "pub fn token_blocker(box_name: &str, slug: &str) -> Option<String> {"
 cited_by = ["docs/decisions/one-identity.md"]
 
-["src/gitgate/mint.rs:249"]
+["src/gitgate/mint.rs:254"]
 line = "pub fn grant_identity(box_name: &str, slug: &str) -> Result<RepoIdentity, String> {"
 cited_by = ["docs/decisions/one-identity.md"]
 
-["src/gitgate/mint.rs:490"]
+["src/gitgate/mint.rs:525"]
 line = "\"no GitHub App configured: set one up on an identity under Settings → GitHub identities\""
 cited_by = ["docs/recovery-survey.md"]
 
-["src/gitgate/mint.rs:501"]
+["src/gitgate/mint.rs:536"]
 line = "\"the GitHub App ID must be the numeric id, not {id:?} — set the App up again on its identity \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/gitgate/mint.rs:507"]
+["src/gitgate/mint.rs:542"]
 line = "\"the GitHub App key is not at {key}: set the App up again on its identity under \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/gitgate/mint.rs:554"]
+["src/gitgate/mint.rs:590"]
 line = "pub fn mint_token_from(slug: &str) -> Result<(Secret, Minted), String> {"
 cited_by = ["docs/decisions/one-identity.md"]
 
-["src/gitgate/mint.rs:862"]
+["src/gitgate/mint.rs:901"]
 line = "\"could not withdraw {}. skein tries again each time it refreshes the box's tokens, \\"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1554,10 +1554,6 @@ cited_by = ["docs/recovery-survey.md"]
 line = "&format!(\"no signals from running boxes: {}\", dark_boxes.join(\", \")),"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/report.rs:1006"]
-line = "\"hook signals filed under the wrong box's name, so they are refused: {}\","
-cited_by = ["docs/recovery-survey.md"]
-
 ["src/health/report.rs:1029"]
 line = "format!(\"install {name} in a directory on the server's PATH: {path}\")"
 cited_by = ["docs/recovery-survey.md"]
@@ -1570,7 +1566,7 @@ cited_by = ["docs/recovery-survey.md"]
 line = "false => HealthCheck::unsatisfied("
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/sandbox.rs:444"]
+["src/health/sandbox.rs:472"]
 line = "pub(super) fn nothing_can_issue(why: &str, refused: &[String]) -> HealthCheck {"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1663,11 +1659,11 @@ line = "if !out.status.success() {"
 window = "let out = bounded_output(&mut command, \"the crossing\", timeout)?;\u000bif !out.status.success() {\u000blet detail = String::from_utf8_lossy(&out.stderr).trim().to_string();"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/queue.rs:375"]
+["src/queue.rs:380"]
 line = "let lists = lock_decision_lists().get(Instant::now(), DECISIONS_FRESH, || {"
 cited_by = ["docs/designs/one-outbox.md"]
 
-["src/queue.rs:938"]
+["src/queue.rs:979"]
 line = "pub(crate) fn box_row(view: &BoxView) -> Row {"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1691,11 +1687,11 @@ cited_by = ["docs/recovery-survey.md"]
 line = "\"{source} is a path, and skein registers repos by remote. skein runs inside the fleet \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/repos/add.rs:329"]
+["src/repos/add.rs:330"]
 line = "\"skein names a repo after the last part of its address, and {source:?} has none to name \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/repos/add.rs:342"]
+["src/repos/add.rs:343"]
 line = "\"{source} could not be set as where {id}'s mirror fetches from ({git}), so the repo was \\"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1904,11 +1900,11 @@ cited_by = ["docs/architecture.md"]
 line = "Err(e) => return Err(format!(\"reading {}: {e}\", path.display())),"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/state/repos.rs:120"]
+["src/state/repos.rs:129"]
 line = "pub archived: bool,"
 cited_by = ["docs/designs/move-a-repo.md"]
 
-["src/state/repos.rs:253"]
+["src/state/repos.rs:262"]
 line = "Err(e) => return Err(format!(\"reading {}: {e}\", path.display())),"
 cited_by = ["docs/recovery-survey.md"]
 

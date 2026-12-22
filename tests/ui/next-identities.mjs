@@ -782,7 +782,7 @@ await check("the GitHub App is put under another identity only after saying whic
 await check("the Identity menu moves a repo to another identity through the real route, and says so once", async () => {
   writes.length = 0;
   const offered = await page.locator('#idsuses select[data-pickid="alpha"] option').evaluateAll(els => els.map(e => `${e.value}=${e.textContent}`));
-  if (JSON.stringify(offered) !== JSON.stringify(["personal=personal — not allowed for alpha", "work=Day job", "lab=lab — not allowed for alpha", "client-a=Client A — not allowed for alpha"])) throw new Error(`it offers ${JSON.stringify(offered)}`);
+  if (JSON.stringify(offered) !== JSON.stringify(["personal=personal — not allowed for alpha", "work=Day job", "lab=lab — not allowed for alpha", "client-a=Client A — not allowed for alpha", "__none=No identity"])) throw new Error(`it offers ${JSON.stringify(offered)}`);
   // An identity with nothing allowed for the repo asks first, and sends nothing until answered.
   await page.locator('#idsuses select[data-pickid="alpha"]').selectOption("client-a");
   const offer = '#idsuses [data-offer="alpha"]';

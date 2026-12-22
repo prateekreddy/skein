@@ -35,7 +35,7 @@ export function repoBoxRows(boxes, id, { groupOf, labelOf, railDot }) {
 export const REPO_SETTING_WHEN = {
   base_branch: "From the next box. A box already made keeps the branch it was made on.",
   kinds: "From each box's next start. A running box keeps the caches it started with until it is restarted.",
-  identity: "Its boxes push as it from skein's next token refresh, and commit as it from their next start.",
+  identity: "A change reaches its boxes' GitHub tokens at skein's next token refresh, and who they commit as at each box's next start.",
   local_identity: "Its boxes' GitHub tokens change at skein's next token refresh, and who they commit as at each box's next start.",
   // Both read when a box is wired up (`tracking::sync_provision_box`, through `connection_for_box`
   // and the repo's `plane_project`). A change of connection also revokes, at once, the token each

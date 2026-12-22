@@ -1825,6 +1825,10 @@ mod tests {
             ),
             (
                 "gitgate",
+                identity_gone_row(&[("acme".into(), "work".into())]),
+            ),
+            (
+                "gitgate",
                 identity_row(&one("Which identity is acme/web's?")),
             ),
             (

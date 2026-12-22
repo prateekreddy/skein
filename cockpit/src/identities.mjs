@@ -587,7 +587,12 @@ export function idnHere(text) {
 // hands its boxes (`gitgate::tokens_ticked_for`).
 //
 // `status.fix.kind` is what the button does: "pick" an identity in the row, "add" a token for the
-// repo under its identity, "replace" a token, or "switch" the repo to identity `to`.
+// repo under its identity, "replace" a token, or "switch" the repo to identity `to`. `status.also` is
+// a second button beside it: "none", for a repo not chosen for, sets it to no identity.
+//
+// `none` is a repo the owner set to no identity (`Repo::no_identity`, SKEIN-2031), which is nothing
+// to fix: its Status is quiet, and Needs attention leaves it out.
+export const IDN_NONE = "__none";
 export function idnTable(grants, repos, boxes, now, probe) {
   const ids = (grants && grants.identities) || [];
   const details = new Map(((grants && grants.credentials) || []).map(c => [c.id, c]));
@@ -597,7 +602,7 @@ export function idnTable(grants, repos, boxes, now, probe) {
   return (repos || []).map(r => {
     const slug = r.slug || "";
     const count = (boxes || []).filter(b => b.repo === r.id).length;
-    const row = { repo: r.id, slug, boxes: count, identity: r.identity || "", identityName: "", app: false, token: "", tokenName: "", tokens: [], others: [], options: [], status: null };
+    const row = { repo: r.id, slug, boxes: count, identity: r.identity || "", identityName: "", app: false, token: "", tokenName: "", tokens: [], others: [], options: [], none: false, status: null };
     // Every identity, each marked when it has nothing allowed for this repo: a token's ticks are an
     // allow-list skein keeps, whatever GitHub would let the token reach.
     row.options = ids.map(x => {
@@ -611,10 +616,15 @@ export function idnTable(grants, repos, boxes, now, probe) {
     const pick = { kind: "pick", label: "Pick identity", repo: r.id };
     if (!i) {
       const asked = (r.identity_candidates || []).length;
+      const none = { kind: "none", label: "No identity", repo: r.id };
       row.identity = "";
-      row.status = { tone: "bad", short: "No identity", fix: pick,
-        says: r.identity ? `Its identity ${r.identity} no longer exists. Pick another.`
-          : asked ? `${asked} identities can reach it. Pick one.` : "Pick an identity, or its boxes have no GitHub access." };
+      row.none = !r.identity && !!r.no_identity;
+      row.status = r.identity
+        ? { tone: "bad", short: "Identity gone", fix: pick, also: none, says: `Its identity ${r.identity} no longer exists, so its boxes get no GitHub token. Pick another, or No identity.` }
+        : row.none
+        ? { tone: "dim", short: "No GitHub access", fix: null, says: "Set to No identity: its boxes get no GitHub token." }
+        : { tone: "wait", short: "Not chosen yet", fix: pick, also: none,
+          says: `${asked ? `${asked} identities can reach it. ` : ""}Until you choose, its boxes get no GitHub token: no push, no gh and no private repos. Pick an identity, or No identity if they need no GitHub access.` };
       return row;
     }
     row.identityName = (i.name || "").trim() || i.id;
@@ -692,7 +702,7 @@ export function idnAttention(table, grants, health, now) {
     const key = s.fix && s.fix.kind === "replace" ? `cred:${s.fix.cred}` : `repo:${r.repo}`;
     const had = out.find(o => o.key === key);
     if (had) { had.repos.push(r.repo); had.boxes += r.boxes; continue; }
-    out.push({ key, repos: [r.repo], boxes: r.boxes, tone: s.tone, says: s.says, fix: s.fix });
+    out.push({ key, repos: [r.repo], boxes: r.boxes, tone: s.tone, says: s.says, fix: s.fix, ...(s.also ? { also: s.also } : {}) });
   }
   const h = idnHealthRow(health, grants, now);
   if (h) out.push(h);
@@ -751,6 +761,7 @@ export function idnTickEffect(identity, slug, repos, grants) {
   return {
     repo: here.id, to: identity, button: `Switch ${here.id} to ${mine}`,
     says: known ? `${here.id} uses ${idnIdentityName(grants, here.identity)}, so this tick does nothing until ${here.id} switches to ${mine}.`
+      : here.no_identity && !here.identity ? `${here.id} is set to No identity, so this tick does nothing until it uses ${mine}.`
       : `${here.id} has no identity yet, so this tick does nothing until it uses ${mine}.`,
   };
 }

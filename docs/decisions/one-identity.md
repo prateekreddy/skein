@@ -61,9 +61,8 @@ measured to push there, when the GitHub App it holds is installed on it, or when
 endpoint lets one of its tokens in. Push, not read: every identity can read a public repository.
 
 - Exactly one identity reaches it, and every other was asked and does not: it is that identity's.
-- More than one does: it is given none, and the owner is asked. The question is a row in the Inbox,
-  carried by the GitHub scope check (`identity_questions`), and is answered by choosing a token for
-  the repository on its card, which records that token's identity and clears the question.
+- More than one does: it is given none, and the owner is asked. The question is a row in the Inbox
+  (`identity_questions`), answered there, on the repository's page or on GitHub identities.
 - None does, or GitHub could not be asked about one that might: it is given none, and the
   repository's record says why (`Repo::identity_note`).
 
@@ -111,11 +110,30 @@ repository was in no identity was given every read credential and the old token 
 - a box whose own repository has no identity — or no GitHub repository at all — is given no write
   token, no grant and no read credential (`grant_identity`, `box_reads`). It has no GitHub access
   until the owner chooses an identity for the repository;
-- the Inbox asks the owner about every GitHub repository with no identity
-  (`identity_questions`, the GitHub scope check), not only one that several identities reach;
+- the Inbox asks the owner about every GitHub repository with no identity chosen
+  (`identity_questions`), not only one that several identities reach;
 - a box still running as it was started at the fleet scope keeps that until it restarts, and says
   so: its row carries "restart" (`why_cover_is_stale`'s `scope`) and the refresher places it no
   token meanwhile.
+
+**A repository can be set to No identity, and one not chosen yet is a warning, not an error.**
+Decided 2026-12-22 by the owner, SKEIN-2031. A repository on GitHub is in one of three states:
+
+- *not chosen yet*: no identity acts for it and the owner has not said that none should. Its boxes
+  start, run and commit, and get no GitHub token. That is a warning on the GitHub scope check
+  (`git_scope_health`, `src/health/sandbox.rs`) and a question in the Inbox (`identity_rows`,
+  `src/queue.rs`), each saying what does not work until then and offering both answers;
+- *none, on purpose* (`Repo::no_identity`, `src/state/repos.rs`): the owner chose "No identity" on
+  its page, on GitHub identities or on the Inbox question. There is no warning, no question, no
+  token and nothing in the log. Its boxes commit as the fleet's committer, and an ask from one for
+  write access is refused as it is read, with where to change it (`judge`,
+  `src/gitgate/decide.rs`);
+- *chosen*: as above. An identity that no longer exists is a fault, because something the owner
+  set up stopped working.
+
+Only a choice the owner makes for the repository itself moves it between them (`set_repo_identity`).
+Adding it again, with a token or without, a token stored or ticked for it, and moving it to another
+machine each leave "No identity" as it is.
 
 The "Boxes push as this account" setting (`seed_gh_secret`) went with it: it described the
 credential an unscoped box held, and no box holds it now.
@@ -183,21 +201,21 @@ since 2026-10-15, SKEIN-1241).
 
 **Enforced at.**
 
-- `src/gitgate/mint.rs:554` — `mint_token_from`, which chooses a box's write token by the
+- `src/gitgate/mint.rs:590` — `mint_token_from`, which chooses a box's write token by the
   repository's identity, the App first when the identity owns it; `src/gitgate/credentials.rs:137`
   — `credential_for`, which answers only with a token of the repository's own identity;
   `src/gitgate/mint.rs:138` — `token_blocker`, which refuses a grant the same choice could not
-  serve; and `src/gitgate/mint.rs:249` — `grant_identity`, which keeps a grant, and the token the
+  serve; and `src/gitgate/mint.rs:254` — `grant_identity`, which keeps a grant, and the token the
   refresher places for it, within the box's own identity.
-- `src/gitgate/identities.rs:563` — `choose_identity`, which gives a repository added with no token
+- `src/gitgate/identities.rs:584` — `choose_identity`, which gives a repository added with no token
   the one identity that reaches it, and leaves it to the owner when several do.
-- `src/gitgate/identities.rs:374` — `box_reads`, which gives a box only the read credentials its
+- `src/gitgate/identities.rs:395` — `box_reads`, which gives a box only the read credentials its
   own repository's identity holds, and none when it has no identity; `refresh_tokens` places and
-  prunes by it. `src/gitgate/mint.rs:249` — `grant_identity`, which refuses every token to a box
-  whose own repository has no identity. `src/gitgate/identities.rs:728` — `identity_questions`,
-  which puts every GitHub repository with no identity to the owner.
+  prunes by it. `src/gitgate/mint.rs:254` — `grant_identity`, which refuses every token to a box
+  whose own repository has no identity. `src/gitgate/identities.rs:754` — `identity_questions`,
+  which puts every GitHub repository with none chosen to the owner.
 - `src/box-session.sh:1533` — the launcher's GitHub block, a group every box runs.
-- `src/gitgate/credentials.rs:1752` — `credential_for_repo`, the one per-repository resolver. The
+- `src/gitgate/credentials.rs:1756` — `credential_for_repo`, the one per-repository resolver. The
   read token is reached only for `Need::Read`.
 - `src/gitgate/host.rs` — `host_token_source`, the host's own login, the one credential that
   names no repository. A GitHub App is not in it, because an installation token is not a person.
@@ -213,6 +231,7 @@ since 2026-10-15, SKEIN-1241).
   `a_write_grant_is_refused_when_the_boxs_identity_cannot_reach_the_repo`,
   `a_box_reads_and_commits_only_as_its_own_identity`,
   `a_github_repo_with_no_identity_is_asked_about_and_a_local_one_is_not`,
+  `gitgate::identities::tests::no_identity_on_purpose_is_quiet_and_only_the_owners_choice_ends_it`,
   `gitgate::credentials::tests::a_box_whose_repository_has_no_identity_is_given_nothing`,
   `fleet_launch::sshagent::no_box_can_reach_the_forwarded_ssh_agent`,
   `fleet_launch::boxshims::a_push_or_a_sudo_inside_a_started_box_files_or_refuses_through_its_own_shims`,

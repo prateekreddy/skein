@@ -138,7 +138,7 @@ pub fn can_issue_write_tokens() -> bool {
 pub fn token_blocker(box_name: &str, slug: &str) -> Option<String> {
     blocked(box_name, slug).map(|b| match b {
         Blocked::Identity(why) | Blocked::Credential(why) => why,
-        Blocked::Unassigned(why) => {
+        Blocked::Unassigned(why) | Blocked::Declined(why) => {
             format!("{why}. {}", choose_identity_step(&box_repo_slug(box_name)))
         }
     })
@@ -152,6 +152,9 @@ enum Blocked {
     Credential(String),
     /// The box's own repository has no identity yet. Choosing one for it does (SKEIN-1717).
     Unassigned(String),
+    /// The owner said no identity acts for the box's own repository (SKEIN-2031). Choosing one
+    /// for it takes that back.
+    Declined(String),
 }
 
 fn blocked(box_name: &str, slug: &str) -> Option<Blocked> {
@@ -159,10 +162,12 @@ fn blocked(box_name: &str, slug: &str) -> Option<Blocked> {
         Ok(whose) => whose,
         Err(why) => {
             let own = box_repo_slug(box_name);
-            if !own.is_empty() && repo_identity(&own) == RepoIdentity::Unassigned {
-                return Some(Blocked::Unassigned(unassigned_reason(box_name, &own)));
-            }
-            return Some(Blocked::Identity(why));
+            return Some(match box_own_identity(box_name) {
+                _ if own.is_empty() => Blocked::Identity(why),
+                RepoIdentity::Unassigned => Blocked::Unassigned(unassigned_reason(box_name, &own)),
+                RepoIdentity::Declined => Blocked::Declined(declined_reason(box_name, &own)),
+                _ => Blocked::Identity(why),
+            });
         }
     };
     if tokens_ticked_for(slug, &whose)
@@ -239,7 +244,7 @@ fn reached_only_by(slug: &str, whose: &RepoIdentity) -> String {
 /// identity"):
 ///
 /// - the target belongs to another identity: refused, naming both;
-/// - the target belongs to no identity: the box's identity serves it, so only its App or its token
+/// - the target belongs to no identity, chosen or not: the box's identity serves it, so only its App or its token
 ///   ticked for the target can, and never a token another identity has ticked for it;
 /// - the box's own repository belongs to an identity skein no longer has: refused.
 ///
@@ -252,10 +257,15 @@ pub fn grant_identity(box_name: &str, slug: &str) -> Result<RepoIdentity, String
         return local_grant_identity(box_name, slug);
     }
     let target = repo_identity(slug);
-    match (repo_identity(&own), target) {
+    match (box_own_identity(box_name), target) {
         (RepoIdentity::Unassigned, _) => Err(format!(
             "{}. {}",
             unassigned_reason(box_name, &own),
+            choose_identity_step(&own)
+        )),
+        (RepoIdentity::Declined, _) => Err(format!(
+            "{}. {}",
+            declined_reason(box_name, &own),
             choose_identity_step(&own)
         )),
         // Its own repository: its identity, or one skein no longer has, which the mint refuses
@@ -291,7 +301,7 @@ fn within_identity(
                 RepoIdentity::Assigned(theirs).named(),
             ))
         }
-        (mine, RepoIdentity::Unassigned) => Ok(mine),
+        (mine, RepoIdentity::Unassigned | RepoIdentity::Declined) => Ok(mine),
         (_, target) => Ok(target),
     }
 }
@@ -307,7 +317,7 @@ fn local_grant_identity(box_name: &str, slug: &str) -> Result<RepoIdentity, Stri
     };
     let id = &repo.id;
     match box_own_identity(box_name) {
-        RepoIdentity::Unassigned => Err(format!(
+        RepoIdentity::Unassigned | RepoIdentity::Declined => Err(format!(
             "{box_name}'s repo {id} lives only on this machine and has no GitHub identity, so its \
              boxes have no GitHub access until one is given to it on its page"
         )),
@@ -342,6 +352,27 @@ fn unassigned_reason(box_name: &str, own: &str) -> String {
     )
 }
 
+/// Why a box whose own repository `own` the owner set to no identity is refused GitHub.
+fn declined_reason(box_name: &str, own: &str) -> String {
+    format!(
+        "{box_name}'s own repository {own} is set to No identity, so its boxes get no GitHub access"
+    )
+}
+
+/// Why box `box_name`'s ask for write access is turned down without the owner being asked: the
+/// owner already said its repository's boxes get no GitHub access. With where that is changed.
+/// `None` for every other box.
+pub(super) fn declined_refusal(box_name: &str) -> Option<String> {
+    box_identity_declined(box_name).then(|| {
+        let own = box_repo_slug(box_name);
+        format!(
+            "{}. Only the owner can change that, by choosing an identity in the Identity column \
+             beside {own}, under Settings → GitHub identities",
+            declined_reason(box_name, &own)
+        )
+    })
+}
+
 /// Where a repository's identity is chosen: the Identity column beside it in the GitHub identities
 /// page's table of repos.
 fn choose_identity_step(own: &str) -> String {
@@ -354,7 +385,7 @@ fn choose_identity_step(own: &str) -> String {
 pub(super) fn grant_refusal(box_name: &str, slug: &str) -> Option<String> {
     grant_refusal_parts(box_name, slug).map(|r| match r.by.as_str() {
         "credential" => format!("{} {}, then grant this.", r.says, store_token_step(slug)),
-        "unassigned" => format!(
+        "unassigned" | "declined" => format!(
             "{} {}, then grant this.",
             r.says,
             choose_identity_step(&box_repo_slug(box_name))
@@ -365,14 +396,14 @@ pub(super) fn grant_refusal(box_name: &str, slug: &str) -> Option<String> {
 
 /// Why a pending request cannot be granted, said in parts: whether it is the box's identity that
 /// cannot act for `slug` (no stored token fixes that), the box's own repository that has no
-/// identity yet (choosing one does), or the identity that would act has no credential for it
+/// identity, not chosen yet or none on purpose (choosing one does), or the identity that would act has no credential for it
 /// (storing one does), and the reason as one sentence with no step after it.
 ///
 /// For a page that names its own next step, which [`grant_refusal`] ends with (SKEIN-1706:
 /// `/next`'s Inbox links to its identities page).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct GrantRefusal {
-    /// `identity`, `unassigned` or `credential`.
+    /// `identity`, `unassigned`, `declined` or `credential`.
     pub by: String,
     pub says: String,
 }
@@ -390,6 +421,10 @@ pub fn grant_refusal_parts(box_name: &str, slug: &str) -> Option<GrantRefusal> {
         },
         Blocked::Unassigned(why) => GrantRefusal {
             by: "unassigned".into(),
+            says: format!("{box_name} cannot be given write access to {slug}: {why}."),
+        },
+        Blocked::Declined(why) => GrantRefusal {
+            by: "declined".into(),
             says: format!("{box_name} cannot be given write access to {slug}: {why}."),
         },
     })
@@ -549,6 +584,7 @@ pub fn mint_token(slug: &str) -> Result<Secret, String> {
 ///   token to fall back to, the App's failure is the error.
 /// - A repository whose identity has no App: that identity's token ticked for it, else an error
 ///   naming the identity and the missing tick. Another identity's App or token is never used.
+/// - A repository the owner said no identity acts for: an error, whatever is ticked for it.
 /// - A repository in no identity (not registered, or registered before identities and never
 ///   assigned): a stored token ticked for it first, then the App.
 pub fn mint_token_from(slug: &str) -> Result<(Secret, Minted), String> {
@@ -563,6 +599,9 @@ pub(super) fn mint_token_as(slug: &str, whose: &RepoIdentity) -> Result<(Secret,
     }
     let stored = credential_of(slug, whose);
     match whose {
+        RepoIdentity::Declined => Err(format!(
+            "{slug} is set to No identity, so skein gives out no token for it"
+        )),
         RepoIdentity::Unknown(id) => Err(format!(
             "{slug} belongs to identity {id:?}, which skein no longer has — choose its identity \
              again in the Identity column beside it, under Settings → GitHub identities"
@@ -953,7 +992,8 @@ pub fn refresh_tokens(box_name: &str) -> Vec<String> {
     //
     // Nor does a box still running unscoped, as it was started before the fleet-wide scope was
     // removed (SKEIN-1643): it holds the account-wide credential until it restarts, and a token
-    // left in its state directory would outlive the grant behind it. Nor a box of a repo that
+    // left in its state directory would outlive the grant behind it. Nor a box of a repo the owner
+    // said no identity acts for (SKEIN-2031), nor of one that
     // lives only on this machine and was given no identity (SKEIN-1660, SKEIN-1605): no token for
     // a repository of its own, since it has none on GitHub, none for a repository it was granted,
     // and no read token. One given an identity is served below as that identity: never a token of
@@ -961,7 +1001,7 @@ pub fn refresh_tokens(box_name: &str) -> Vec<String> {
     // identity's read tokens either way.
     let holds_none = box_repo_is_archived(box_name)
         || !box_takes_tokens(box_name)
-        || box_lives_only_here_with_no_identity(box_name);
+        || box_goes_without_identity(box_name);
     let own = box_repo_slug(box_name);
     let wanted = crate::state::access::Wanted {
         holds_none,
@@ -1959,12 +1999,11 @@ mod tests {
         }
     }
 
-    /// **The question goes to the owner as a row of the Inbox, and goes once it is answered**
-    /// (SKEIN-1638). A failing check is how the server puts something to the owner
-    /// (`queue::who_needs_you` makes a row of each); the GitHub scope check carries it.
+    /// **The question goes to the owner as a row of the Inbox and a warning on the scope check, and
+    /// goes once it is answered** (SKEIN-1638, SKEIN-2031).
     ///
-    /// What fails it: the scope check not reading [`identity_questions`] (the line is not a
-    /// fault); choosing a token on the repo's card not clearing the question (it stays asked).
+    /// What fails it: the scope check not reading [`identity_questions`] (the line does not ask), or
+    /// calling the question a fault; choosing a token on the repo's card not clearing the question (it stays asked).
     #[test]
     fn two_identities_reaching_a_repo_ask_the_owner_until_it_is_given_one() {
         let (_lock, _home, _env) = fresh_home();
@@ -1987,7 +2026,7 @@ mod tests {
 
         let line = crate::health::health_report_gitgate();
         assert!(
-            line.is_fault() && line.detail.contains(asked) && !line.fix.is_empty(),
+            !line.is_fault() && line.detail.contains(asked) && line.fix.contains("No identity"),
             "the owner is not asked: {line:?}"
         );
 
@@ -2000,7 +2039,9 @@ mod tests {
             "the answered question stayed on the repo: {repo:?}"
         );
         assert!(identity_questions().is_empty());
-        assert!(!crate::health::health_report_gitgate().is_fault());
+        assert!(!crate::health::health_report_gitgate()
+            .detail
+            .contains(asked));
     }
 
     /// **A GitHub repository with no identity is a question in the Inbox, because its boxes now get
@@ -2037,13 +2078,20 @@ mod tests {
         let asked = identity_questions();
         assert_eq!(asked.len(), 1, "{asked:?}");
         assert!(
-            asked[0].starts_with("lone has no GitHub identity, so its boxes have no GitHub access"),
+            asked[0].repo == "lone" && asked[0].says == "No GitHub identity is chosen for lone",
             "{asked:?}"
         );
         let line = crate::health::health_report_gitgate();
         assert!(
-            line.is_fault() && line.detail.contains("lone has no GitHub identity"),
-            "the owner is not asked: {line:?}"
+            !line.is_fault()
+                && line
+                    .detail
+                    .contains("No GitHub identity is chosen for lone"),
+            "the owner is not asked, or is told of a fault: {line:?}"
+        );
+        assert!(
+            line.if_declined.contains("cannot push") && line.fix.contains("or No identity"),
+            "it does not say what is lost and both choices: {line:?}"
         );
     }
 

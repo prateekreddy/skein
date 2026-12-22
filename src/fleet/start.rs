@@ -1341,6 +1341,7 @@ fn start_box_inner(
     // Same reasoning, same moment: a private HOME starts with no committer, and the box finds out
     // when it tries to commit rather than when it was built.
     let (who, email) = box_identity(name);
+    let no_committer = no_committer_note(name, &who, &email);
     let script = identity_script(&who, &email);
     if !script.is_empty() {
         if let Err(e) = boxed.exec(&script, Duration::from_secs(30)) {
@@ -1358,7 +1359,32 @@ fn start_box_inner(
     // so — and it is the one condition under which one box's runaway build can kill the others.
     // Handed back rather than printed (SKEIN-1937): through the server, a start's stderr is the
     // server's log, which the person who restarted the box never reads.
-    Ok(for_the_person(name))
+    Ok(for_the_person(name)
+        .into_iter()
+        .chain(no_committer)
+        .collect())
+}
+
+/// The note for a box whose repository is set to no identity and whose fleet has no committer to
+/// stand in (SKEIN-2031): the box is up, and only its commits want a name. Said once for each box
+/// while this process runs, and again only if it had a committer in between. `None` for every other
+/// box.
+fn no_committer_note(name: &Name, who: &str, email: &str) -> Option<String> {
+    static SAID: std::sync::Mutex<std::collections::BTreeSet<String>> =
+        std::sync::Mutex::new(std::collections::BTreeSet::new());
+    let lacks = who.trim().is_empty() || email.trim().is_empty();
+    let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+    if !lacks || !crate::gitgate::box_identity_declined(name) {
+        said.remove(name.as_str());
+        return None;
+    }
+    said.insert(name.to_string()).then(|| {
+        format!(
+            "note: {name} has nobody to commit as: its repo is set to No identity and the fleet \
+             has no git committer. Give it one under Commit as, in Settings on its page, or set \
+             user.name and user.email in the fleet's global git config"
+        )
+    })
 }
 
 /// What a start that brought `name` up hands its caller to put in front of the person
@@ -2066,6 +2092,31 @@ pub fn cache_kinds(name: &Name) -> Vec<String> {
 mod tests {
     use super::*;
     use crate::testutil::*;
+
+    /// **A box set to no identity, on a fleet with no committer, is told of once, as a note**
+    /// (SKEIN-2031). What would make this fail: it said at every start; said of a box whose fleet
+    /// has a committer; or said of one nobody has chosen an identity for, which the Inbox asks
+    /// about.
+    #[test]
+    fn a_box_with_no_identity_and_no_committer_is_noted_once() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &home);
+        crate::repos::save_repos(&[crate::repos::Repo {
+            id: "web".into(),
+            source: "https://github.com/acme/web.git".into(),
+            ..Default::default()
+        }])
+        .unwrap();
+        let name = Name::new("web-noted").unwrap();
+        assert_eq!(no_committer_note(&name, "", ""), None, "not chosen yet");
+        crate::gitgate::set_repo_identity("web", "").unwrap();
+        assert_eq!(no_committer_note(&name, "A", "a@example.invalid"), None);
+        let said = no_committer_note(&name, "", "").expect("nothing was said");
+        assert!(said.starts_with("note: web-noted has nobody"), "{said}");
+        assert_eq!(no_committer_note(&name, "", ""), None, "said twice");
+    }
 
     /// **A start hands an uncapped box's warning back to its caller, and nothing for a capped one**
     /// (SKEIN-1937): the launcher's `limits.state`, read from the box's host state directory
