@@ -1329,9 +1329,8 @@ pub struct FleetOf<'a> {
 /// made by name only when absent and used only when it is a real directory. A shim or a settings
 /// file that cannot be written stops the start.
 pub fn fleet_binds(of: &FleetOf) -> Result<(Vec<String>, Option<String>), String> {
-    let skein = format!("{}/.skein", of.fleet_root);
     let made = |dir: &str| std::fs::create_dir_all(dir).is_ok();
-    let depot = format!("{skein}/depot");
+    let depot = format!("{}/.skein/depot", of.fleet_root);
     let depot_words = binds::shared_dir(made(&depot).then_some(depot.as_str()));
     let rows = binds::cli_rows(of.versions, &depot, |at| {
         std::fs::read_link(at)
@@ -1340,7 +1339,7 @@ pub fn fleet_binds(of: &FleetOf) -> Result<(Vec<String>, Option<String>), String
             .into_string()
             .ok()
     });
-    let toolchain = format!("{skein}/toolchain");
+    let toolchain = format!("{}/.skein/toolchain", of.fleet_root);
     let toolchains_at = format!("{toolchain}/rustup/toolchains");
     let toolchains: Vec<String> = binds::names_in(&toolchains_at)
         .into_iter()
@@ -1379,7 +1378,7 @@ pub fn fleet_binds(of: &FleetOf) -> Result<(Vec<String>, Option<String>), String
                 })
         },
     )?;
-    let browsers = format!("{skein}/browsers");
+    let browsers = format!("{}/.skein/browsers", of.fleet_root);
     let words = [
         binds::tools_area(of.home, of.tools_fd),
         binds::skein_bin(of.home, of.skeinbin_fd),
