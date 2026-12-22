@@ -25,8 +25,7 @@
 
 use std::ffi::CString;
 
-/// The verb of `skein` that runs this: `skein scope-signals [--quiet] -- PROGRAM [ARG...]`, or
-/// `skein scope-signals --check`.
+/// The verb of `skein` that runs this: `skein scope-signals [--quiet] -- PROGRAM [ARG...]`.
 pub const VERB: &str = "scope-signals";
 
 /// `LANDLOCK_SCOPE_SIGNAL`, from `include/uapi/linux/landlock.h`.
@@ -115,33 +114,17 @@ fn restrict() -> Result<(), String> {
 /// On a kernel without scoping PROGRAM is run unscoped, with one line on stderr unless `--quiet`
 /// (the crossings pass it: the session has already said so, and a crossing's stderr is a
 /// command's). A kernel that offers scoping and refuses it runs nothing, and exits 126.
-///
-/// `--check` runs nothing: it prints what a start through here would be — `scoped`, or `unscoped`
-/// and this kernel's reason — and exits 0. The launcher asks it before the session exists and
-/// records the answer in the box's `signals.state`, which skein reads (`fleet::signals_said`),
-/// because the line on stderr above is dropped when a start succeeds (SKEIN-846) and a box that
-/// could signal skein looked like every other box (SKEIN-1901). The launcher says the other two
-/// answers itself: `unscoped no-skein` when there is no skein to ask, and `workshop` for the box
-/// that is given the sandbox as it is. Asked rather than printed by the run itself, because
-/// the run's stdout is the session's, and the session's output is not skein's to write into.
 pub fn run(args: &[String]) -> ! {
-    if args.first().map(String::as_str) == Some("--check") {
-        match support() {
-            Ok(_) => println!("scoped"),
-            Err(why) => println!("unscoped {why}"),
-        }
-        std::process::exit(0);
-    }
     let (quiet, rest) = match args.first().map(String::as_str) {
         Some("--quiet") => (true, &args[1..]),
         _ => (false, args),
     };
     let Some(("--", program)) = rest.split_first().map(|(a, b)| (a.as_str(), b)) else {
-        eprintln!("usage: skein {VERB} [--quiet] -- PROGRAM [ARG...] | --check");
+        eprintln!("usage: skein {VERB} [--quiet] -- PROGRAM [ARG...]");
         std::process::exit(2);
     };
     if program.is_empty() {
-        eprintln!("usage: skein {VERB} [--quiet] -- PROGRAM [ARG...] | --check");
+        eprintln!("usage: skein {VERB} [--quiet] -- PROGRAM [ARG...]");
         std::process::exit(2);
     }
     match support() {

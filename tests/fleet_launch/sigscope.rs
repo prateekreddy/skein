@@ -1,11 +1,11 @@
-//! The signal wall on a real box (SKEIN-1898): the launcher's own `exec bwrap` puts the session in
+//! The signal wall on a real box (SKEIN-1898): the start puts the session in
 //! a Landlock domain that scopes signals, every crossing puts itself in one after `nsenter`, and
 //! the box's tmux still works, from inside and through a crossing.
 //!
-//! The isolation suite proves the wall's shape on the launcher's lifted lines
+//! The isolation suite proves the wall's shape on the start's own words
 //! (`tests/isolation_bwrap/pids.rs`); this is the whole path, which is the only place the two
-//! restriction points themselves are exercised: the word in front of the session's `bash` on the
-//! launcher's last line, and the word after `nsenter` in `Place::enter`.
+//! restriction points themselves are exercised: the words `skein box-start --bwrap` puts in front
+//! of the session, and the word after `nsenter` in `Place::enter`.
 
 use super::*;
 use std::process::Stdio;
@@ -69,15 +69,15 @@ fn descends_from(pid: i32, ancestor: i32) -> bool {
 /// One box, started by the real launcher with this build's skein installed where the launcher looks
 /// for it, and one stand-in for skein, spawned by this test with no namespace. In order:
 ///
-/// * **the session** may not signal skein's stand-in — the launcher's `exec bwrap … --
-///   "${scope_cmd[@]}" bash …`;
+/// * **the session** may not signal skein's stand-in — the words `fleet::boxstart::signal_wall`
+///   puts in front of the session;
 /// * **a crossing** may not signal skein's stand-in, nor the session's process, and its `SIGUSR1`
 ///   to skein is refused — `Place::enter`'s `nsenter … -- "${skein_scope[@]}" "$@"`;
 /// * **skein** signals the session's process, and it lands;
 /// * **tmux**: an attach through a crossing, the path `skein attach` takes, reaches the session's
 ///   server, runs a command in it and detaches cleanly.
 ///
-/// **What would make this fail**: the scope word taken out of the launcher's `exec bwrap` line (the
+/// **What would make this fail**: `signal_wall`'s words not put in front of the session (the
 /// session line), or out of `Place::enter` (the crossing lines); and a wall that broke tmux between
 /// a crossing's client and the session's server.
 #[test]
@@ -160,8 +160,7 @@ fn a_scoped_box_keeps_its_signals_in_and_its_tmux_working() {
         .expect("start the box");
     let anchor = anchor_from_launch(&launched).expect("the launcher reports its anchor pid");
     // And says so where skein reads it (SKEIN-1901; SKEIN-1518, slice 5): `signals.state` in the
-    // box's host state, from the helper's answer to `--check`, since only the helper knows what
-    // the kernel offers.
+    // box's host state (`fleet::boxstart::signal_wall`).
     assert_eq!(
         skein::fleet::signals_said(&name).as_deref(),
         Some("scoped"),

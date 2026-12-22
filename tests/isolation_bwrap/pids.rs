@@ -6,7 +6,7 @@
 //! namespace of its own does not stop `kill(2)`, which compares uids as the kernel holds them. What
 //! stops it is the Landlock domain `skein scope-signals` puts the session in, scoped to
 //! `LANDLOCK_SCOPE_SIGNAL` (`src/scope.rs`): a process in it signals only its own domain. These
-//! tests run the launcher's own lines for it (`harness::scope_block`), send a signal, and watch it
+//! tests run the start's own words for it (`boxstart::signal_wall`), send a signal, and watch it
 //! refused or land. They skip on a kernel without scoping, where a box starts unscoped.
 //!
 //! **Only processes these tests start are signalled, each by the pid its own spawn reported.** The
@@ -239,8 +239,8 @@ fn refused(said: &[String]) -> bool {
 /// for it: it spawns `TARGET` itself, with no namespace, and a covered box sends it `SIGUSR1`. The
 /// box still sees it, the kernel refuses the signal with `EPERM`, and the stand-in runs on.
 ///
-/// **What would make this fail**: the launcher's signal wall taken out — `scope_cmd` left empty
-/// for a covered box, or `skein scope-signals` exec'ing without restricting itself.
+/// **What would make this fail**: the start's signal wall taken out — `signal_wall` giving no
+/// words for a covered box, or `skein scope-signals` exec'ing without restricting itself.
 #[test]
 fn a_box_cannot_signal_skeins_own_processes() {
     if !scoping_works("whether a box can signal skein") {

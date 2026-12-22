@@ -1230,7 +1230,15 @@ fn exec_bwrap(args: &[String]) -> ! {
         &mut tell,
     );
     let kinds = repo_kinds(std::env::var("SKEIN_BOX_KINDS").ok().as_deref());
-    let session = match session_words(rest, &kinds, &notice) {
+    let privileged = std::env::var("SKEIN_BOX_PRIVILEGED").as_deref() == Ok("1");
+    let (wall, signals) = signal_wall(
+        box_name,
+        privileged,
+        &fleet_root,
+        &crate::scope::support,
+        &mut tell,
+    );
+    let session = match session_words(rest, &wall, &kinds, &notice) {
         Ok(words) => words,
         Err(why) => fail(1, &format!("skein: {box_name} cannot start: {why}")),
     };
@@ -1284,6 +1292,7 @@ fn exec_bwrap(args: &[String]) -> ! {
             &format!("skein: {box_name} cannot start: its state {state} did not open ({e})"),
         ),
     };
+    record_signals(&state_at, &signals);
     let broker = (given(boxgithub::BROKER_AT), given(boxgithub::BROKER_DIR));
     let route = boxgithub::route(
         &boxgithub::RouteOf {
@@ -1413,11 +1422,78 @@ pub fn repo_kinds(said: Option<&str>) -> String {
     kinds.join(" ")
 }
 
+/// **The wall that keeps a box's signals in** (SKEIN-1898), as the words bwrap runs in front of the
+/// session, and what `signals.state` is to say of it (SKEIN-1901).
+///
+/// Every box shares the sandbox's PID namespace and uid, so without it any process in one could
+/// signal skein and every other box. `skein scope-signals` puts the session in a Landlock domain
+/// scoped to its own signals and then becomes it: a process in the domain signals only its own
+/// domain, and skein, outside every domain, still signals in. `scope` says what it restricts; each
+/// crossing (`Place::enter`) is put in a domain of its own the same way.
+///
+/// The program is the `skein` under the fleet root's `.skein`, which every covered box sees
+/// read-only, by absolute path because what runs it is inside the box, and resolved through its
+/// `current` link now, so an update that swaps the link mid-start cannot hand the box half of each.
+/// Not for the workshop box, which is given the sandbox as it is. A skein that is not there, or a
+/// kernel without scoping (`support`, [`crate::scope::support`]), starts the box unscoped with a
+/// sentence: a fleet whose every box refuses to start is the one failure a start must never have.
+///
+/// The state is `scoped`, `unscoped` and the reason, or `workshop`. It is recorded because the
+/// sentence on stderr is dropped when the start succeeds (SKEIN-846), and a box that can signal
+/// skein looked like every other box.
+pub fn signal_wall(
+    box_name: &str,
+    privileged: bool,
+    fleet_root: &str,
+    support: &dyn Fn() -> Result<i64, String>,
+    tell: &mut dyn FnMut(&str),
+) -> (Vec<String>, String) {
+    if privileged {
+        return (Vec::new(), "workshop".to_string());
+    }
+    let at = format!("{fleet_root}/.skein/skein");
+    let there = std::fs::canonicalize(&at)
+        .ok()
+        .filter(|p| boxgithub::is_executable(p))
+        .and_then(|p| p.to_str().map(str::to_string));
+    let Some(skein) = there else {
+        tell(&format!(
+            "skein: {box_name} starts with its signals unscoped, because there is no skein at {at} \
+             to scope them: what runs in it can signal processes outside it, skein's among them. \
+             Installing skein again puts it there."
+        ));
+        return (Vec::new(), "unscoped no-skein".to_string());
+    };
+    let state = match support() {
+        Ok(_) => "scoped".to_string(),
+        Err(why) => format!("unscoped {why}"),
+    };
+    let words = [skein.as_str(), crate::scope::VERB, "--"];
+    (words.map(str::to_string).to_vec(), state)
+}
+
+/// `signals.state` in the box's host state directory, beside `limits.state`, where skein reads it
+/// (`fleet::signals_said`): every box writes its root, so a file there is one a box could rewrite
+/// to read as scoped, and a covered box has its state read-only. Removed first, so a write that
+/// fails leaves no earlier start's answer to be read as this one's.
+fn record_signals(state: &Held, signals: &str) {
+    unlink_at(state, "signals.state");
+    let line = format!("{signals}\n");
+    let _ = write_new(
+        state,
+        "signals.state",
+        line.as_bytes(),
+        default_mode(),
+        None,
+    );
+}
+
 /// What stands in the launcher's words before the command of the box's pane.
 const PANE: &str = "--pane";
 
 /// The session's words as bwrap runs them: `rest` as the launcher gave it, with [`PANE`] replaced by
-/// `kinds`, the last word the session's shell takes for itself, and the pane's command after it.
+/// `kinds`, the last word the session's shell takes for itself, and the pane's command after it;
+/// `wall` ([`signal_wall`]) goes right behind the `--`, so it is what bwrap runs.
 ///
 /// **A box with a `notice` says it in its own terminal too** (SKEIN-846). What a start says on
 /// stderr has not been anywhere a person looks; the pane is what `skein attach` attaches to. So the
@@ -1426,13 +1502,22 @@ const PANE: &str = "--pane";
 /// not running: `send-keys` would type the sentence at the shell, which runs it, and
 /// `display-message` is gone before anybody attaches. `sh -c SCRIPT NAME ARGS…` makes the sentence
 /// `$0`, so nothing in it is read as shell.
-fn session_words(rest: &[String], kinds: &str, notice: &str) -> Result<Vec<String>, String> {
+fn session_words(
+    rest: &[String],
+    wall: &[String],
+    kinds: &str,
+    notice: &str,
+) -> Result<Vec<String>, String> {
     let at = rest
         .iter()
         .position(|w| w == PANE)
         .ok_or_else(|| format!("its launcher named no {PANE}, so there is no command to run"))?;
     let (session, pane) = (&rest[..at], &rest[at + 1..]);
-    let mut words = session.to_vec();
+    let Some(("--", session)) = session.split_first().map(|(a, b)| (a.as_str(), b)) else {
+        return Err("its launcher named no --, so there is no session to run".to_string());
+    };
+    let mut words = vec!["--".to_string()];
+    words.extend(wall.iter().chain(session).cloned());
     words.push(kinds.to_string());
     if !notice.is_empty() {
         let say = "printf \"\\n%s\\n\\n\" \"$0\"; exec \"$@\"";
@@ -2349,6 +2434,7 @@ mod tests {
 
         // The session's block, which takes one word of its own and the kinds, then runs the pane.
         let given: Vec<String> = [
+            "--",
             "sh",
             "-c",
             "printf '%s,%s:' \"$1\" \"$2\"; shift 2; exec \"$@\"",
@@ -2363,9 +2449,9 @@ mod tests {
         .map(str::to_string)
         .to_vec();
         let ran = |notice: &str| {
-            let words = session_words(&given, "node go", notice).unwrap();
-            let out = std::process::Command::new(&words[0])
-                .args(&words[1..])
+            let words = session_words(&given, &[], "node go", notice).unwrap();
+            let out = std::process::Command::new(&words[1])
+                .args(&words[2..])
                 .output()
                 .unwrap();
             String::from_utf8(out.stdout).unwrap()
@@ -2375,8 +2461,99 @@ mod tests {
             ran("it's \"$HOME\" `id` %s"),
             "first,node go:\nit's \"$HOME\" `id` %s\n\n<a  b><--pane>"
         );
-        let why = session_words(&given[..5], "", "").unwrap_err();
+        let why = session_words(&given[..6], &[], "", "").unwrap_err();
         assert!(why.contains("no command to run"), "{why}");
+    }
+
+    /// **A box's signals are walled in by the fleet's own skein, and its state says how the start
+    /// went** (SKEIN-1898, SKEIN-1901).
+    ///
+    /// What makes it fail: the wall left out for a box that is not the workshop box, or put round
+    /// that one; its program named through the `current` link an update swaps; a fleet with no
+    /// skein, one that cannot run, or a kernel without scoping read as scoped or not said; a state
+    /// written through a link the state directory holds.
+    #[test]
+    fn a_boxs_signals_are_walled_in_and_its_state_says_so() {
+        let dir = tempdir();
+        let fleet = dir.join("boxes");
+        let bin = fleet.join(".skein/v1/skein");
+        std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink("v1/skein", fleet.join(".skein/skein")).unwrap();
+        let yes = || Ok(crate::scope::SCOPE_ABI);
+        let ask = |privileged: bool, support: &dyn Fn() -> Result<i64, String>| {
+            let mut said = String::new();
+            let (words, state) = signal_wall(
+                "web-main",
+                privileged,
+                fleet.to_str().unwrap(),
+                support,
+                &mut |l| said.push_str(l),
+            );
+            (words, state, said)
+        };
+        let none = |(words, state, said): (Vec<String>, String, String)| {
+            assert_eq!((words, state), (vec![], "unscoped no-skein".to_string()));
+            assert!(
+                said.contains("web-main starts with its signals unscoped"),
+                "{said}"
+            );
+        };
+        // No skein at the far end of the link, then one nothing can run.
+        none(ask(false, &yes));
+        std::fs::write(&bin, "#!/bin/sh\n").unwrap();
+        none(ask(false, &yes));
+
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let real = std::fs::canonicalize(&bin).unwrap();
+        let wall = vec![
+            real.to_str().unwrap().to_string(),
+            "scope-signals".to_string(),
+            "--".to_string(),
+        ];
+        assert_eq!(
+            ask(false, &yes),
+            (wall.clone(), "scoped".to_string(), String::new())
+        );
+        assert_eq!(
+            ask(false, &|| Err("this kernel has none".to_string())),
+            (
+                wall.clone(),
+                "unscoped this kernel has none".to_string(),
+                String::new()
+            )
+        );
+        assert_eq!(
+            ask(true, &yes),
+            (vec![], "workshop".to_string(), String::new())
+        );
+        let rest = ["--", "session", PANE, "cmd"].map(str::to_string);
+        assert_eq!(
+            session_words(&rest, &wall, "go", "").unwrap(),
+            [
+                "--",
+                &wall[0],
+                "scope-signals",
+                "--",
+                "session",
+                "go",
+                "cmd"
+            ],
+            "the wall is not what bwrap runs"
+        );
+
+        let state = dir.join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(dir.join("victim"), "whole").unwrap();
+        std::os::unix::fs::symlink("../victim", state.join("signals.state")).unwrap();
+        record_signals(&Held::open_path(&state).unwrap(), "scoped");
+        let at = state.join("signals.state");
+        assert!(!at.is_symlink(), "the state was written through a link");
+        assert_eq!(std::fs::read_to_string(&at).unwrap(), "scoped\n");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("victim")).unwrap(),
+            "whole"
+        );
     }
 
     /// **The store is recorded in the box's own checkout, and nowhere a link leads** (SKEIN-1174,
