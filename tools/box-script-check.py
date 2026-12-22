@@ -122,11 +122,13 @@ def constants():
 
 
 def mention_pattern(plain, qualified, consts):
+    """What finds a mention of any of these, or None when there is nothing to find."""
     alts = [re.escape(n) for n in sorted(plain)]
     alts += [re.escape(q) for qs in qualified.values() for q in qs]
     words = [r"\b" + re.escape(c) + r"\b" for c in sorted(consts)]
     # A plain name must not be the tail of a longer one: `box-status.sh` inside `my-box-status.sh`.
-    return re.compile("|".join([r"(?<![A-Za-z0-9_.-])(?:" + "|".join(alts) + ")"] + words))
+    scripts = [r"(?<![A-Za-z0-9_.-])(?:" + "|".join(alts) + ")"] if alts else []
+    return re.compile("|".join(scripts + words)) if alts or words else None
 
 
 def functions(text, lo, hi):
@@ -177,13 +179,25 @@ def files():
         yield path, os.path.realpath(path) in wholly
 
 
+# The name of each call made bare or through `Self::`/`self.`; `Command::new(` is not a call of a
+# test's own `fn new`.
+CALLED = re.compile(r"(?:(?<![\w:.])|(?<=Self::)|(?<=self\.))(\w+)\s*\(")
+
+
 def scan(plain, qualified, consts):
     judged, findings = [], []
     for path, whole in files():
         raw = open(path, encoding="utf-8").read()
         own = {n for n, box in embedded(raw).items() if not box}
-        pat = mention_pattern(plain, qualified, consts - own)
         text = rustcut.blanked(raw)
+        # Only what the file spells at all: most name no script, and none of the rest can match.
+        pat = mention_pattern(
+            {n for n in plain if n in text},
+            {n: qs for n, qs in qualified.items() if any(q in text for q in qs)},
+            {c for c in consts - own if c in text},
+        )
+        if pat is None:
+            continue
         lines = raw.split("\n")
         rel = os.path.relpath(path, ROOT)
         regions = [(0, len(text))] if whole else rustcut.cfg_test_spans(text)
@@ -209,21 +223,17 @@ def scan(plain, qualified, consts):
                             named.setdefault(fn, f"{item.group('name')} ({m.group(0)})")
             # And a fn that calls one that names a script is judged too, to a fixpoint: a test's
             # `fn script() -> PathBuf` is called from the `fn fire` that spawns it.
+            calls = {}
             grew = True
             while grew:
                 grew = False
                 for callee in list(named):
-                    # Called bare or through `Self::`/`self.`; `Command::new(` is not a call of a
-                    # test's own `fn new`.
-                    name = re.escape(callee[0])
-                    call = re.compile(
-                        r"(?:(?<![\w:.])|(?<=Self::)|(?<=self\.))" + name + r"\s*\("
-                    )
                     for fn in fns:
                         if fn in named or fn == callee:
                             continue
-                        body = text[fn[1]:fn[2]]
-                        if call.search(body):
+                        if fn not in calls:
+                            calls[fn] = set(CALLED.findall(text[fn[1]:fn[2]]))
+                        if callee[0] in calls[fn]:
                             named[fn] = f"{named[callee]} via {callee[0]}()"
                             grew = True
             for fn, what in sorted(named.items(), key=lambda kv: kv[0][3]):

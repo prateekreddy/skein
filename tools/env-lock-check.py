@@ -133,7 +133,7 @@ debt: a finding not listed there fails the build, a row that no longer leaks fai
   python3 tools/env-lock-check.py --update-trailing prune docs/env-trailing.toml; it never adds
 """
 
-import collections, os, re, sys, tomllib
+import collections, functools, os, re, sys, tomllib
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import rustcut  # noqa: E402 — the one cutter every gate shares, self-checked at import
@@ -284,6 +284,8 @@ def through_provider(own, providers):
     """
     holds = dropped = False
     for name, slot in providers.items():
+        if name not in called(own):
+            continue
         call = re.compile(r"\blet\s+(?P<pat>[^=;]+?)\s*=\s*[^;]*?\b" + re.escape(name) + r"\s*\(")
         for m in call.finditer(own):
             pat = m.group("pat").strip()
@@ -353,33 +355,55 @@ def test_regions(text, whole_file):
 FN = re.compile(r"^(?P<indent>[ \t]*)(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+(?P<name>[A-Za-z_][A-Za-z0-9_]*)", re.M)
 
 
+def lines_above(text, at):
+    """The lines of `text` that end before `at`, nearest first."""
+    end = at
+    while end >= 0:
+        start = text.rfind("\n", 0, end) + 1
+        yield text[start:end]
+        end = start - 1
+
+
+@functools.lru_cache(maxsize=None)
 def functions(text, lo, hi):
-    """Every `fn` whose body lies inside [lo, hi), innermost last, with its attributes."""
-    out = []
+    """Every `fn` whose body lies inside [lo, hi), innermost last, with its attributes. Read by
+    every rule over the same text, so kept for the run; no caller changes what it is given."""
+    out, line, counted = [], 1, 0
     for m in FN.finditer(text, lo, hi):
         end = match_brace(text, m.end())
         if end < 0 or end > hi:
             continue
         # The attribute block immediately above: walk back over contiguous `#[...]` lines.
-        head = text[:m.start()].rstrip("\n").split("\n")
         attrs = []
-        for line in reversed(head):
-            s = line.strip()
+        for above in lines_above(text, m.start()):
+            s = above.strip()
             if s.startswith("#[") or s.startswith("#!["):
                 attrs.append(s)
             elif s == "" or s.startswith("///") or s.startswith("//"):
                 continue
             else:
                 break
+        line += text.count("\n", counted, m.start())
+        counted = m.start()
         out.append({
             "name": m.group("name"),
             "attrs": attrs,
             "start": m.start(),
             "body_start": text.find("{", m.end()),
             "end": end,
-            "line": text.count("\n", 0, m.start()) + 1,
+            "line": line,
         })
     return out
+
+
+# A call, by the last name before its `(`: what `\bname\s*\(` finds, for every name at once.
+CALLED = re.compile(r"\b(\w+)\s*\(")
+
+
+@functools.lru_cache(maxsize=None)
+def called(body):
+    """Every name `body` spells a call of."""
+    return frozenset(CALLED.findall(body))
 
 
 def unit_name(path, root=ROOT):
@@ -500,11 +524,10 @@ def callers_of(scope):
         if target in walked:
             continue
         walked.add(target)
-        call = re.compile(r"\b" + re.escape(target) + r"\s*\(")
         for fn in fns:
             if fn["name"] == target:
                 continue
-            if call.search(fn["body"]):
+            if target in called(fn["body"]):
                 reaching.add(fn["name"])
                 if not is_test_fn(fn):
                     frontier.add(fn["name"])
@@ -777,10 +800,11 @@ def _walk(body, helpers, union):
     seen, twice, frontier = set(), set(), [body]
     while frontier:
         b = frontier.pop()
-        for n, (call, defs) in helpers.items():
-            if n in seen or not call.search(b):
+        for n in called(b):
+            if n in seen or n not in helpers:
                 continue
             seen.add(n)
+            defs = helpers[n]
             if len(defs) > 1:
                 twice.add(n)
                 if not union:
@@ -790,7 +814,7 @@ def _walk(body, helpers, union):
 
 
 def module_helpers(sources, groups, root):
-    """{module: {name: (call regex, [body, …])}} and [(unit, module, [#[test] bodies])] per region.
+    """{module: {name: [body, …]}} and [(unit, module, [#[test] bodies])] per region.
 
     One pass over the tree for `restore_findings`, so a test can reach a fixture in any file of its
     module. Outermost fns only: a nested fn is part of the blob of the one that encloses it, not a
@@ -814,10 +838,7 @@ def module_helpers(sources, groups, root):
                 if is_test_fn(f):
                     tests.append((unit, module, f["name"], body))
                 else:
-                    n = f["name"]
-                    if n not in table:
-                        table[n] = (re.compile(r"\b" + re.escape(n) + r"\s*\("), [])
-                    table[n][1].append(body)
+                    table.setdefault(f["name"], []).append(body)
     return helpers, tests
 
 
@@ -879,7 +900,7 @@ def restore_findings(sources=None, groups=None, root=ROOT):
     for unit, module, name, body in tests:
         table = helpers.get(module, {})
         names, twice = reached(body, table)
-        blob = body + "".join(table[h][1][0] for h in sorted(names))
+        blob = body + "".join(table[h][0] for h in sorted(names))
         if "env_pins(" in blob:
             # Converted: `EnvPins` restores from `Drop`, so there is no pairing to check.
             # Counted rather than ignored, because a rule whose denominator shrinks as the
@@ -889,7 +910,7 @@ def restore_findings(sources=None, groups=None, root=ROOT):
         ambiguous = False
         if twice:
             every, _ = _walk(body, table, union=True)
-            wide = named_touches("".join(b for h in every for b in table[h][1]))
+            wide = named_touches("".join(b for h in every for b in table[h]))
             ambiguous = bool(set(wide) - set(touched))
         if not touched and not ambiguous:
             continue
@@ -1492,6 +1513,8 @@ def retired_reads_in(text, suffix, names=RETIRED):
         )
     found = []
     for name in names:
+        if name not in text:
+            continue
         n = re.escape(name)
         spellings = [
             rf'\b(?:var|var_os|env!|option_env!)\s*\(\s*"{n}"',
