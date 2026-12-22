@@ -442,6 +442,14 @@ outputs are excluded. Unreadable source files are skipped and reported without p
 Apply never overwrites or merges an existing destination and records imported names plus warnings in
 a receipt under `~/.skein/repos/<id>/runs/imports/`.
 
+## What a repo keeps of its past boxes
+
+`~/.skein/repos/<id>/runs/`, on the machine skein's home is on, is plain files to open or `jq`: each
+box's journal (`journals/<box>.md`) and token counts (`telemetry/<box>.jsonl`) as of its last stop, one
+line for each box destroyed (`destroyed.jsonl`, which was the store's `history.jsonl`), import
+receipts (`imports/`) and the hand-off briefs an old skein left (`handoffs/`). No box sees the
+directory, so give an agent a file from it by copying it into `~/shared` or the box.
+
 ## The store is `store/data`, not `store/.claude`
 
 Claude Code asks before every write to a path under a `.claude` directory, judging the path as

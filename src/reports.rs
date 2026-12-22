@@ -259,7 +259,8 @@ pub fn file_destroyed(home: &Path, repo: &str, name: &Name) -> Result<(), String
 
 /// Append `what` to `to`, a file in skein's home, made with its directory if missing, and all of it
 /// or none: `to` is cut back to what it was when the write fails partway, so a second try does not
-/// repeat a half.
+/// repeat a half. `what` is lines, and a last one without its end is given one, so what is appended
+/// next starts a line of its own.
 fn append(to: &Path, what: &[u8]) -> std::io::Result<()> {
     use std::io::Write as _;
     if let Some(dir) = to.parent() {
@@ -270,7 +271,13 @@ fn append(to: &Path, what: &[u8]) -> std::io::Result<()> {
         .append(true)
         .open(to)?;
     let before = out.metadata()?.len();
-    let wrote = out.write_all(what).and_then(|()| out.sync_all());
+    let end: &[u8] = match what.last() {
+        None | Some(b'\n') => b"",
+        Some(_) => b"\n",
+    };
+    let wrote = (out.write_all(what))
+        .and_then(|()| out.write_all(end))
+        .and_then(|()| out.sync_all());
     if wrote.is_err() {
         let _ = out.set_len(before);
     }
@@ -431,11 +438,20 @@ const OLD_PLACES: &[(&str, &[(&str, Old)])] = &[
     ),
     ("skein/boot", &[(".json", Old::Report(BOOT))]),
     ("telemetry/.turn-start", &[("", Old::Report(TURN_STARTED))]),
+    // The removed Codex runtime's own counters (SKEIN-1511).
+    (
+        "telemetry/.codex-turn",
+        &[
+            (".offset.json", Old::Dead),
+            (".tools", Old::Dead),
+            (".tools.lock", Old::Dead),
+        ],
+    ),
 ];
 
 /// The start of the temporary names each script gave a file it was still writing, in [`OLD_PLACES`]'
 /// directories and at the top of the store: what a script killed halfway left.
-const OLD_TEMPORARY: &[&str] = &[".st.", ".pane.", ".ss.", ".tk.", ".sbxreg."];
+const OLD_TEMPORARY: &[&str] = &[".st.", ".pane.", ".ss.", ".tk.", ".sbxreg.", ".codex-off."];
 
 /// What one start's [`clear_stores`] did.
 #[derive(Debug, Default, PartialEq)]
@@ -498,8 +514,9 @@ pub fn clear_stores(
         clear_counted(&store, &placed, &mut done);
         clear_runs(home, repo, &store, &mut done);
         clear_registry(home, repo, &store, &mut done);
-        // Deepest first: `telemetry/` holds two of these.
+        // Deepest first: `telemetry/` holds three of these.
         for dir in [
+            "telemetry/.codex-turn",
             "telemetry/.turn-start",
             "telemetry/.offsets",
             "telemetry",
@@ -626,12 +643,6 @@ fn clear_runs(home: &Path, repo: &str, store: &Held, done: &mut Cleared) {
             if let Some((name, ())) = box_of(file, &[(".jsonl", ())]) {
                 let to = runs::telemetry(home, repo, name.as_str());
                 dir.moved(file, append_kept(dir, file, &to), done);
-            } else if [".offset.json", ".tools", ".tools.lock"]
-                .iter()
-                .any(|end| file.ends_with(end))
-            {
-                // The removed Codex runtime's own counters (SKEIN-1511).
-                dir.remove(file, &mut done.left);
             }
         }
         for (dir, file) in each(handoffs) {
@@ -687,7 +698,11 @@ fn keep(from: &Held, file: &str, to: &Path) -> std::io::Result<()> {
 /// these, from a start that stopped before it removed the store's.
 fn append_kept(from: &Held, file: &str, to: &Path) -> std::io::Result<()> {
     let taken = from.take(file)?;
-    if !std::fs::read(to).is_ok_and(|kept| kept.ends_with(&taken.bytes)) {
+    let there = |kept: Vec<u8>| {
+        let lines = |b: &[u8]| b.strip_suffix(b"\n").unwrap_or(b).to_vec();
+        lines(&kept).ends_with(&lines(&taken.bytes))
+    };
+    if !std::fs::read(to).is_ok_and(there) {
         append(to, &taken.bytes)?;
     }
     from.drop(&taken)
@@ -1170,9 +1185,12 @@ mod tests {
             ("journals/web-gone.md", "gone did y"),
             ("telemetry/web-main.jsonl", "{\"n\":2}\n"),
             ("telemetry/web-gone.jsonl", "{\"n\":9}\n"),
-            ("telemetry/web-main.offset.json", "{}"),
-            ("telemetry/web-main.tools", "Bash"),
-            ("telemetry/web-main.tools.lock", ""),
+            ("telemetry/.codex-turn/web-main.offset.json", "{}"),
+            ("telemetry/.codex-turn/web-main.tools", "Bash"),
+            ("telemetry/.codex-turn/web-main.tools.lock", ""),
+            ("telemetry/.codex-turn/.codex-off.a1b2c3", "{}"),
+            // A script stopped mid-write left its last line without an end.
+            ("telemetry/web-torn.jsonl", "{\"n\":5}"),
             ("telemetry/.offsets/web-main.123", "40"),
             ("telemetry/.offsets/web-gone.123", "7"),
             ("telemetry/.turn-start/web-main", "1700000000"),
@@ -1209,6 +1227,11 @@ mod tests {
         assert_eq!(
             text(runs::telemetry(&s.home, "web", "web-gone")),
             "{\"n\":9}\n"
+        );
+        assert_eq!(
+            text(runs::telemetry(&s.home, "web", "web-torn")),
+            "{\"n\":5}\n",
+            "the next line appended would run into this one"
         );
         assert_eq!(
             text(runs::destroyed(&s.home, "web")),
@@ -1342,7 +1365,7 @@ mod tests {
         "sessions/web-main.json",
         "journals/web-main.md",
         "telemetry/web-main.jsonl",
-        "telemetry/web-main.tools",
+        "telemetry/.codex-turn/web-main.tools",
         "telemetry/.offsets/web-main.123",
         "telemetry/.turn-start/web-main",
         "handoffs/web-gone.md",
