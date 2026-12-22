@@ -555,8 +555,8 @@ fn toml_list(v: Option<&str>) -> Option<Vec<String>> {
 /// component with nothing rolled out is absent, and the box binds what it did before.
 ///
 /// **A repo's pin does not wait for a fleet default** (SKEIN-1415). With none rolled out, the
-/// launcher puts the box's rustup home together from the bootstrap's own toolchains, still the
-/// default, and the repo's entry beside them (`box-session.sh`, "Which toolchains").
+/// start puts the box's rustup home together from the bootstrap's own toolchains, still the
+/// default, and the repo's entry beside them (`fleet::binds::rust`).
 pub fn wanted_versions(name: &Name) -> BTreeMap<String, String> {
     wanted_with(&rollouts(), &Path::new(&box_root(name)).join("tree"))
 }
@@ -602,7 +602,7 @@ pub fn shown(r: &Rollouts, component: &str) -> crate::state::versions::Shown {
 
 /// **Whether a box can be given CLI entry `entry`**: published, and its command the link npm made
 /// into the entry's own package, `../lib/node_modules/<package>/…` with no `..` past that, with the
-/// package directory there. The launcher binds the package at the box's npm prefix and makes the
+/// package directory there. A start binds the package at the box's npm prefix and makes the
 /// command that same link, so an entry that fails this has no command a box could run. The
 /// launcher used to make this check itself and leave such an entry out of what it reported bound;
 /// now the spec never names one (SKEIN-1518 slice 4), so the record and "restart to apply" agree
@@ -1130,7 +1130,7 @@ fn check_script(entry_dir: &str, source: &str, check: &CliCheck) -> String {
     )
 }
 
-/// Does the entry look like the prefix the launcher projects: `bin/<command>` a link into
+/// Does the entry look like the prefix a start projects: `bin/<command>` a link into
 /// `lib/node_modules/<package>/`?
 fn cli_entry_shape(entry_dir: &Path, cli: &Cli) -> Result<(), String> {
     let link = entry_dir.join("bin").join(cli.command);
@@ -1378,7 +1378,7 @@ pub fn test_pass(sandbox: &str) -> Vec<String> {
 }
 
 /// Fill the toolchain any placed box's repo names that the depot lacks, one per pass, whether or
-/// not the fleet has a default rolled out: the launcher binds a repo's entry beside the
+/// not the fleet has a default rolled out: a start binds a repo's entry beside the
 /// bootstrap's toolchain as well as beside a default (SKEIN-1415). A fill that failed is not tried
 /// again; its reason is kept in [`Rollouts::failed`].
 pub fn serve_repo_toolchains(sandbox: &str) -> Vec<String> {
