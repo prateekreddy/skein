@@ -1008,7 +1008,7 @@ pub fn follow_job(
     lost_after: Duration,
 ) -> Option<End> {
     let dir = crate::jobs::remote::remote_dir(places, &job.box_name);
-    let alive = || crate::jobs::pid_in_box(&places.cgroups, &job.box_name, job.pid);
+    let alive = || crate::jobs::wrapper_alive(&places.cgroups, &job.box_name, job.pid, job.started);
     let stopped = || stopped_here(places, job);
     follow(
         &dir,
@@ -1491,6 +1491,7 @@ mod tests {
             box_name: "web-main".into(),
             on: "mini-01".into(),
             pid: 1,
+            started: None,
             state: "stopped".into(),
             sent: Some(crate::jobs::remote::Sent {
                 machine: "mini-01".into(),
@@ -1551,7 +1552,7 @@ mod tests {
         crate::jobs::merge(
             &mut queue,
             &crate::jobs::read_requests(&places.requests),
-            &|_, _| true,
+            &|_, _, _| true,
             &|b| b.to_string(),
             chrono::Utc::now(),
         );
@@ -1653,6 +1654,7 @@ mod tests {
             id: "j-1".into(),
             on: "mini-01".into(),
             pid: 1,
+            started: None,
             follow: false,
         };
         file_request(&places, "demo-one", "j-1");

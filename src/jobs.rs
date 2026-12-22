@@ -198,6 +198,10 @@ pub struct Request {
     /// The wrapper's pid. Its presence in the box's `cgroup.procs` is what holds a grant.
     #[serde(default)]
     pub pid: u32,
+    /// When that process started ([`started_at`]), as the wrapper read it. With it, a request left
+    /// behind by a wrapper that died is not taken for the process that has its pid now.
+    #[serde(default)]
+    pub started: Option<u64>,
     /// `waiting`, or the box's `cancelled` or `done`. Anything else reads as `waiting`.
     #[serde(default)]
     pub state: String,
@@ -237,6 +241,12 @@ pub struct Job {
     pub command: String,
     pub cwd: String,
     pub pid: u32,
+    /// When the process `pid` started ([`started_at`]). A pid is used again once its process is
+    /// gone, so the wrapper is this pid and this start together ([`wrapper_alive`]): a process
+    /// that only has the pid neither holds the job's grant nor is signalled by its stop. Filled in
+    /// by the tick when the request did not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started: Option<u64>,
     /// `waiting`, `granted`, or one of the ends: `done`, `cancelled`, `gone` (the wrapper left the
     /// box's cgroup, or its request was removed), `stopped` (the owner stopped it from the cockpit,
     /// [`ask_owner_stop`]; never from a box's file).
@@ -938,6 +948,29 @@ pub fn pid_in_box(cgroups: &Path, name: &str, pid: u32) -> bool {
         .unwrap_or_else(|| Path::new("/proc").join(pid.to_string()).exists())
 }
 
+/// When process `pid` started, in the kernel's clock ticks since boot. `None` when there is no such
+/// process.
+pub fn started_at(pid: u32) -> Option<u64> {
+    started_in(Path::new("/proc"), pid)
+}
+
+fn started_in(proc: &Path, pid: u32) -> Option<u64> {
+    let stat = std::fs::read_to_string(proc.join(pid.to_string()).join("stat")).ok()?;
+    crate::util::parse_proc_starttime(&stat)
+}
+
+/// Whether `pid` is still the process that started at `started`. `None` is a job whose start was
+/// never read, which only its pid names.
+fn still_the_same(proc: &Path, pid: u32, started: Option<u64>) -> bool {
+    started.is_none() || started_in(proc, pid) == started
+}
+
+/// Whether a job's wrapper is still in its box: its pid is ([`pid_in_box`]), and is still the
+/// process that started at `started`.
+pub fn wrapper_alive(cgroups: &Path, name: &str, pid: u32, started: Option<u64>) -> bool {
+    pid_in_box(cgroups, name, pid) && still_the_same(Path::new("/proc"), pid, started)
+}
+
 /// Whether skein has asked box `name` to free memory: a `memory` ask in its resource signal,
 /// `signals/resources.json`, which skein-server writes (`resource_signal`), read by `state`.
 fn memory_asked(states: &Path, name: &str) -> bool {
@@ -947,12 +980,12 @@ fn memory_asked(states: &Path, name: &str) -> bool {
 /// Bring the queue up to date with what the boxes wrote and which wrappers are still alive.
 ///
 /// An active job ends when its box marks it `cancelled` or `done`, when its request file is gone,
-/// or when its wrapper's pid has left the box's cgroup. A new request is appended, after every job
+/// or when its wrapper has left the box's cgroup: `alive` is given its box, pid and start. A new request is appended, after every job
 /// already queued, if its wrapper is alive and its box has fewer than [`PER_BOX`] active.
 pub fn merge(
     queue: &mut Queue,
     requests: &BTreeMap<String, BTreeMap<String, Request>>,
-    alive: &dyn Fn(&str, u32) -> bool,
+    alive: &dyn Fn(&str, u32, Option<u64>) -> bool,
     repo_of: &dyn Fn(&str) -> String,
     now: DateTime<Utc>,
 ) {
@@ -969,7 +1002,7 @@ pub fn merge(
             Some("done") => Some("done"),
             // The pid skein first saw, not whatever the file says now: a box cannot keep a grant
             // by naming another of its live processes.
-            Some(_) if !alive(&job.box_name, job.pid) => Some("gone"),
+            Some(_) if !alive(&job.box_name, job.pid, job.started) => Some("gone"),
             Some(_) => None,
         };
         if let Some(end) = end {
@@ -993,7 +1026,9 @@ pub fn merge(
             if known.contains(&(name.clone(), id.clone())) {
                 continue;
             }
-            if matches!(req.state.as_str(), "cancelled" | "done") || !alive(name, req.pid) {
+            if matches!(req.state.as_str(), "cancelled" | "done")
+                || !alive(name, req.pid, req.started)
+            {
                 continue;
             }
             if active >= PER_BOX {
@@ -1021,6 +1056,7 @@ pub fn merge(
                 command,
                 cwd: req.cwd.chars().take(1024).collect(),
                 pid: req.pid,
+                started: req.started,
                 state: "waiting".into(),
                 queued: stamp(now),
                 min: req.min.unwrap_or(0),
@@ -1701,7 +1737,9 @@ pub fn tick(
     let mut queue = read_queue(&places.queue);
     let requests = read_requests(&places.requests);
     let cgroups = places.cgroups.clone();
-    let alive = move |name: &str, pid: u32| pid_in_box(&cgroups, name, pid);
+    let alive = move |name: &str, pid: u32, started: Option<u64>| {
+        wrapper_alive(&cgroups, name, pid, started)
+    };
     let granted = |q: &Queue| -> BTreeSet<(String, String)> {
         q.jobs
             .iter()
@@ -1711,6 +1749,9 @@ pub fn tick(
     };
     let was_running = granted(&queue);
     merge(&mut queue, &requests, &alive, repo_of, now);
+    for job in queue.jobs.iter_mut().filter(|j| j.is_active()) {
+        job.started = job.started.or_else(|| started_at(job.pid));
+    }
     // A box's asks to move one of its own waiting jobs ahead of its others (SKEIN-1388).
     take_bumps(&places.requests, &mut queue, now);
     // The owner's moves to the front of the fleet, read from the host and never from a box's
@@ -1734,7 +1775,7 @@ pub fn tick(
         }
         let peak = rates.peak(&job.box_name, &job.id);
         rates.forget(&job.box_name, &job.id);
-        let wrapper_gone = !alive(&job.box_name, job.pid);
+        let wrapper_gone = !alive(&job.box_name, job.pid, job.started);
         // A running job the owner stopped: its processes are killed before it is measured, and
         // its wrapper is left to tell its caller who stopped it (SKEIN-1422).
         if job.state == "stopped" && !wrapper_gone {
@@ -1781,7 +1822,7 @@ pub fn tick(
         if !matches!(job.state.as_str(), "done" | "cancelled" | "stopped")
             || was_running.contains(&(job.box_name.clone(), job.id.clone()))
             || !cgroup::job_cgroup(&places.cgroups, &job.box_name, &job.id).is_dir()
-            || alive(&job.box_name, job.pid)
+            || alive(&job.box_name, job.pid, job.started)
         {
             continue;
         }
@@ -2325,6 +2366,7 @@ fn stop_running(places: &Places, job: &Job) -> Result<(), String> {
         &job.box_name,
         &job.id,
         job.pid,
+        job.started,
     )
 }
 
@@ -2335,34 +2377,46 @@ fn stop_running(places: &Places, job: &Job) -> Result<(), String> {
 /// queue only knows that some process has it. So it is first confirmed as this box's wrapper: in
 /// the box's cgroup, or, where the box has none, a process whose command is `skein-job` and whose
 /// environment says `SKEIN_BOX=<box>`, which the launcher sets and no other box can set on a
-/// process it did not start. Otherwise nothing is killed: a box must not be able to point the
+/// process it did not start; and it is the process the job recorded, which started at `started`,
+/// and not one given its pid since. Otherwise nothing is killed: a box must not be able to point the
 /// owner's stop at skein, or at another box's processes.
 ///
 /// **A process that left the tree is reached by the job's marks** (SKEIN-1443). A daemon that
 /// double-forked, or a `setsid` child, is no longer under the wrapper, and it has left the session
 /// and the process group the wrapper started its command in, so neither of those would find it
 /// either. What it keeps is its environment: the wrapper runs its command with `SKEIN_JOB_ID=<id>`
-/// beside the `SKEIN_BOX=<box>` the launcher set, and a fork inherits both ([`marked`]). A process
+/// and its own pid, `SKEIN_JOB_PID`, beside the `SKEIN_BOX=<box>` the launcher set, and a fork
+/// inherits them all ([`marked`]). A process
 /// that clears its environment as it leaves is still not reached; a job cgroup is what reaches
 /// that one.
+///
+/// Each process is signalled only while it is still the one that was found, by its start.
 pub fn kill_under(
     proc: &Path,
     cgroups: &Path,
     box_name: &str,
     id: &str,
     wrapper: u32,
+    started: Option<u64>,
 ) -> Result<(), String> {
     let in_its_cgroup = cgroup::pid_in_subtree(&cgroups.join(box_name), wrapper) == Some(true);
-    if wrapper <= 1 || !(in_its_cgroup || is_the_boxs_wrapper(proc, box_name, wrapper)) {
+    if wrapper <= 1
+        || !(in_its_cgroup || is_the_boxs_wrapper(proc, box_name, wrapper))
+        || !still_the_same(proc, wrapper, started)
+    {
         return Err(
             "its wrapper could not be confirmed as this box's, so nothing was killed".into(),
         );
     }
     let job_processes = || {
-        let mut all = descendants(proc, wrapper);
-        for pid in marked(proc, cgroups, box_name, id) {
-            if pid != wrapper && !all.contains(&pid) {
-                all.push(pid);
+        // The wrapper may end while its processes are killed, and its pid be another's.
+        let mut all = match still_the_same(proc, wrapper, started) {
+            true => descendants(proc, wrapper),
+            false => Vec::new(),
+        };
+        for found in marked(proc, cgroups, box_name, id, wrapper) {
+            if found.0 != wrapper && !all.contains(&found) {
+                all.push(found);
             }
         }
         all
@@ -2373,8 +2427,10 @@ pub fn kill_under(
         if under.is_empty() {
             return Ok(());
         }
-        for pid in under {
-            kill_pid(pid);
+        for (pid, started) in under {
+            if still_the_same(proc, pid, started) {
+                kill_pid(pid);
+            }
         }
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -2400,13 +2456,24 @@ fn is_the_boxs_wrapper(proc: &Path, box_name: &str, pid: u32) -> bool {
 }
 
 /// Every process whose environment says it is box `box_name`'s job `id`: both `SKEIN_BOX=<box>`
-/// and `SKEIN_JOB_ID=<id>`, which the wrapper's command and everything it forks inherit.
+/// and `SKEIN_JOB_ID=<id>`, which the wrapper's command and everything it forks inherit. Each with
+/// its start ([`started_at`]).
+///
+/// **An id is the wrapper's word** (`skein-job run --id`), so two wrappers of one box can run under
+/// the same one. `SKEIN_JOB_PID` says which wrapper a process came from: one that names another
+/// than `wrapper` is not this job's.
 ///
 /// **Neither mark lets a box reach past itself.** `SKEIN_BOX` is set by the launcher, and a box can
 /// put it on no process but its own, so a process carrying another box's name was put there by
 /// the box it runs in. Where the box has a cgroup that can be read, a marked process must be in it
 /// as well. The wrapper is never one of them: it is left alive, as under [`kill_under`].
-fn marked(proc: &Path, cgroups: &Path, box_name: &str, id: &str) -> Vec<u32> {
+fn marked(
+    proc: &Path,
+    cgroups: &Path,
+    box_name: &str,
+    id: &str,
+    wrapper: u32,
+) -> Vec<(u32, Option<u64>)> {
     if !id_is_nameable(id) {
         return Vec::new();
     }
@@ -2414,6 +2481,7 @@ fn marked(proc: &Path, cgroups: &Path, box_name: &str, id: &str) -> Vec<u32> {
         format!("SKEIN_BOX={box_name}").into_bytes(),
         format!("SKEIN_JOB_ID={id}").into_bytes(),
     ];
+    let from_it = format!("SKEIN_JOB_PID={wrapper}").into_bytes();
     let mut out = Vec::new();
     for entry in std::fs::read_dir(proc).into_iter().flatten().flatten() {
         let Some(pid) = entry
@@ -2424,6 +2492,8 @@ fn marked(proc: &Path, cgroups: &Path, box_name: &str, id: &str) -> Vec<u32> {
         else {
             continue;
         };
+        // Before its environment, so a process that takes the pid in between is not signalled.
+        let started = started_in(proc, pid);
         let Ok(environ) = std::fs::read(entry.path().join("environ")) else {
             continue;
         };
@@ -2431,17 +2501,24 @@ fn marked(proc: &Path, cgroups: &Path, box_name: &str, id: &str) -> Vec<u32> {
         if !want.iter().all(|w| words.contains(&w.as_slice())) {
             continue;
         }
+        if words
+            .iter()
+            .any(|w| w.starts_with(b"SKEIN_JOB_PID=") && *w != from_it.as_slice())
+        {
+            continue;
+        }
         if cgroup::pid_in_subtree(&cgroups.join(box_name), pid) == Some(false) {
             continue;
         }
-        out.push(pid);
+        out.push((pid, started));
     }
     out
 }
 
-/// Every process under `root`, by the parent pid each one's `stat` names.
-fn descendants(proc: &Path, root: u32) -> Vec<u32> {
-    let mut children: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+/// Every process under `root`, by the parent pid each one's `stat` names, with its start
+/// ([`started_at`]).
+fn descendants(proc: &Path, root: u32) -> Vec<(u32, Option<u64>)> {
+    let mut children: BTreeMap<u32, Vec<(u32, Option<u64>)>> = BTreeMap::new();
     for entry in std::fs::read_dir(proc).into_iter().flatten().flatten() {
         let Some(pid) = entry
             .file_name()
@@ -2459,16 +2536,19 @@ fn descendants(proc: &Path, root: u32) -> Vec<u32> {
             .and_then(|(_, rest)| rest.split_whitespace().nth(1))
             .and_then(|p| p.parse::<u32>().ok());
         if let Some(ppid) = ppid {
-            children.entry(ppid).or_default().push(pid);
+            children
+                .entry(ppid)
+                .or_default()
+                .push((pid, crate::util::parse_proc_starttime(&stat)));
         }
     }
     let mut out = Vec::new();
     let mut next = vec![root];
     while let Some(p) = next.pop() {
         for &c in children.get(&p).into_iter().flatten() {
-            if c != root && !out.contains(&c) {
+            if c.0 != root && !out.contains(&c) {
                 out.push(c);
-                next.push(c);
+                next.push(c.0);
             }
         }
     }
@@ -4949,7 +5029,14 @@ mod tests {
         let cgroups = root.join("no-cgroups");
 
         let (mut other, theirs) = start("api-main", &root.join("theirs"));
-        let refused = kill_under(Path::new("/proc"), &cgroups, "web-main", "j1", other.id());
+        let refused = kill_under(
+            Path::new("/proc"),
+            &cgroups,
+            "web-main",
+            "j1",
+            other.id(),
+            None,
+        );
         let survived: Vec<bool> = theirs.iter().map(alive).collect();
         for p in &theirs {
             kill_pid(*p);
@@ -4963,7 +5050,14 @@ mod tests {
         );
 
         let (mut wrapper, kids) = start("web-main", &root.join("ours"));
-        let stopped = kill_under(Path::new("/proc"), &cgroups, "web-main", "j1", wrapper.id());
+        let stopped = kill_under(
+            Path::new("/proc"),
+            &cgroups,
+            "web-main",
+            "j1",
+            wrapper.id(),
+            None,
+        );
         std::thread::sleep(Duration::from_millis(100));
         let survived: Vec<u32> = kids.iter().copied().filter(|p| alive(p)).collect();
         for p in &kids {
@@ -4979,6 +5073,128 @@ mod tests {
         );
     }
 
+    /// **A pid used again is not the job's wrapper**: the process that has it now does
+    /// not hold the job's grant, a request its dead wrapper left is not queued for it, and the
+    /// owner's stop kills nothing under it.
+    ///
+    /// Real processes, and the pid used again is made by recording another start for a wrapper that
+    /// runs: a stand-in `skein-job` of box `web-main` with a `sleep` under it, which is all that
+    /// confirms a wrapper but its start. With its own start, the same request is queued and the
+    /// same stop kills the `sleep`.
+    ///
+    /// What would make it fail: any of the three asking only for the pid ([`still_the_same`]
+    /// answering true, which is the sabotage that was run).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_process_that_has_a_dead_wrappers_pid_is_not_taken_for_it() {
+        let dir = crate::testutil::tempdir();
+        let root: &Path = dir.as_ref();
+        let places = Places {
+            requests: root.join("requests"),
+            states: root.join("states"),
+            queue: crate::state::home::jobs_queue(root),
+            cgroups: root.join("no-cgroups"),
+        };
+        let script = root.join("skein-job");
+        std::fs::write(&script, "sleep 300 & echo $! > \"$1\"; wait\n").unwrap();
+        let kid_file = root.join("kid");
+        let mut wrapper = std::process::Command::new("sh")
+            .arg(&script)
+            .arg(&kid_file)
+            .env("SKEIN_BOX", "web-main")
+            .env_remove("SKEIN_JOB_ID")
+            .spawn()
+            .unwrap();
+        let mut kid = None;
+        for _ in 0..200 {
+            kid = std::fs::read_to_string(&kid_file)
+                .ok()
+                .and_then(|t| t.trim().parse::<u32>().ok());
+            if kid.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let pid = wrapper.id();
+        let its_start = started_at(pid);
+        let another = its_start.map(|s| s - 1);
+
+        let request = |id: &str, started: Option<u64>| {
+            let drop = places.requests.join("web-main");
+            std::fs::create_dir_all(&drop).unwrap();
+            let body = serde_json::json!({"id": id, "argv": ["true"], "cwd": "/", "pid": pid,
+                                          "started": started, "state": "waiting", "cores": 1});
+            std::fs::write(drop.join(format!("{id}.json")), body.to_string()).unwrap();
+        };
+        request("held", another);
+        request("left", another);
+        request("live", its_start);
+        let held = Job {
+            id: "held".into(),
+            box_name: "web-main".into(),
+            pid,
+            started: another,
+            state: "granted".into(),
+            cores: 1,
+            granted_cores: 1,
+            ..Job::default()
+        };
+        let queue = Queue {
+            jobs: vec![held],
+            ..Queue::default()
+        };
+        write_json(&places.queue, &queue).unwrap();
+        let queue = tick(
+            &places,
+            Limits {
+                cores: 4,
+                max_cores_per_job: 4,
+                oversubscribe: 1.0,
+                mem_free_mib: None,
+            },
+            &|b| b.to_string(),
+            Utc::now(),
+            &mut cgroup::Rates::default(),
+            &machine::Busy::default(),
+        );
+        let stop = |started| {
+            kill_under(
+                Path::new("/proc"),
+                &places.cgroups,
+                "web-main",
+                "held",
+                pid,
+                started,
+            )
+        };
+        let runs = |p: u32| {
+            std::fs::read_to_string(format!("/proc/{p}/stat")).is_ok_and(|s| !s.contains(") Z "))
+        };
+        let refused = stop(another);
+        let survived = kid.is_some_and(runs);
+        let stopped = stop(its_start);
+        std::thread::sleep(Duration::from_millis(100));
+        let killed = kid.is_some_and(|k| !runs(k));
+        if let Some(k) = kid.filter(|&k| runs(k)) {
+            kill_pid(k);
+        }
+        let _ = wrapper.wait();
+
+        let states: BTreeMap<String, String> = queue
+            .unwrap()
+            .jobs
+            .into_iter()
+            .map(|j| (j.id, j.state))
+            .collect();
+        let want = [("held", "gone"), ("live", "granted")];
+        assert_eq!(
+            states,
+            want.map(|(id, s)| (id.to_string(), s.to_string())).into()
+        );
+        assert!(refused.is_err() && survived, "{refused:?}, {survived}");
+        assert!(stopped.is_ok() && killed, "{stopped:?}, {killed}");
+    }
+
     /// **Without a job cgroup, the owner's stop also kills what the job sent away with `setsid`,
     /// and nothing of the same name in another box or another job** (SKEIN-1443).
     ///
@@ -4987,7 +5203,8 @@ mod tests {
     /// wrapper does, and that command starts a `setsid -f` child: forked off, reparented away from
     /// the wrapper, in a session and process group of its own, writing its own pid. Three of them:
     /// web-main's job (the one stopped), api-main's job of the same id, and web-main's other job.
-    /// After the stop the first `setsid` child is gone and the other two run on.
+    /// And a fourth, of web-main and the same id, under another wrapper, which `SKEIN_JOB_PID` tells
+    /// apart. After the stop the first `setsid` child is gone and the other three run on.
     ///
     /// What would make it fail: the fallback walking parent links alone, as it did (the sabotage
     /// that was run: [`marked`] answering nothing, and web-main's `setsid` child survives); or
@@ -5010,7 +5227,7 @@ mod tests {
         // that sleeps.
         std::fs::write(
             &script,
-            "export SKEIN_JOB_ID=\"$2\"\n\
+            "export SKEIN_JOB_ID=\"$2\" SKEIN_JOB_PID=$$\n\
              setsid -f sh -c 'echo $$ >> \"$0\"; exec sleep 300' \"$1\"\n\
              sleep 300\n",
         )
@@ -5050,17 +5267,27 @@ mod tests {
         let (mut theirs, their_child) = start("api-main", &id, &root.join("theirs"));
         let other_id = format!("{id}-other");
         let (mut other_job, other_child) = start("web-main", &other_id, &root.join("other"));
+        let (mut same_id, same_id_child) = start("web-main", &id, &root.join("same-id"));
         // A presence before the absence: the `setsid` child really had left the wrapper's tree.
-        let left_the_tree = !descendants(Path::new("/proc"), ours.id()).contains(&sent_away);
+        let left_the_tree = !descendants(Path::new("/proc"), ours.id())
+            .iter()
+            .any(|d| d.0 == sent_away);
         let was_alive = alive(sent_away);
 
-        let stopped = kill_under(Path::new("/proc"), &cgroups, "web-main", &id, ours.id());
+        let stopped = kill_under(
+            Path::new("/proc"),
+            &cgroups,
+            "web-main",
+            &id,
+            ours.id(),
+            None,
+        );
         std::thread::sleep(Duration::from_millis(100));
-        let after = [alive(sent_away), alive(their_child), alive(other_child)];
-        for p in [sent_away, their_child, other_child] {
+        let after = [sent_away, their_child, other_child, same_id_child].map(alive);
+        for p in [sent_away, their_child, other_child, same_id_child] {
             kill_pid(p);
         }
-        for w in [&mut ours, &mut theirs, &mut other_job] {
+        for w in [&mut ours, &mut theirs, &mut other_job, &mut same_id] {
             // The wrapper's group: the wrapper and the `sleep` it runs. The `setsid` children left
             // it and were killed above.
             let group = i32::try_from(w.id()).unwrap();
@@ -5108,8 +5335,9 @@ mod tests {
         );
         assert_eq!(
             after,
-            [false, true, true],
-            "[the stopped job's setsid child, api-main's of the same id, web-main's other job's]"
+            [false, true, true, true],
+            "[the stopped job's setsid child, api-main's of the same id, web-main's other job's, \
+             the one of web-main's other wrapper of the same id]"
         );
         assert_eq!(left, Vec::<u32>::new(), "these outlived the test");
     }
