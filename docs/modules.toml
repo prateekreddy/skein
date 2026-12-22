@@ -556,7 +556,9 @@ depends_on = []
 # was; a repo is a remote now, no checkout is reachable from inside the fleet, and both functions
 # were already reduced to warning that the files had not arrived. `config` went with the per-VM
 # model's kit spec (SKEIN-1513), the one thing here that was written under `$SKEIN_HOME`.
-depends_on = ["probes"]
+# `util` for its stored hash, how a README skein wrote is told from an edited one, and `boxfile` to
+# replace it in a store every box can write (SKEIN-1083).
+depends_on = ["boxfile", "probes", "util"]
 
 [current.machine]
 # This answers questions about the MACHINE, and a module that also knew about boxes would drift
@@ -925,7 +927,8 @@ depends_on = ["boxfile", "config", "place", "repos", "state", "util"]
 # the directory says what it could not read (SKEIN-360).
 # `state` for where a box's placement record and declared state are, which a move counts, carries
 # and leaves behind (`state::places`, `state::declared`, SKEIN-1974).
-depends_on = ["apiauth", "config", "fence", "fleet", "gitgate", "kit", "operation", "place", "repos", "secret", "state", "tracking", "util", "warden_client"]
+# `boxfile` for `Beneath`, the held directory a job's files go into a box's checkout through.
+depends_on = ["apiauth", "boxfile", "config", "fence", "fleet", "gitgate", "kit", "operation", "place", "repos", "secret", "state", "tracking", "util", "warden_client"]
 
 [current.operation]
 # The primitive is a shape — desired, a tri-state check, a printable recipe, a class — and every

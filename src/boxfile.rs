@@ -17,6 +17,9 @@
 //! The flags come from `libc`, not from hand-written numbers: `O_NOFOLLOW` differs between
 //! architectures (see `secret::create_private`).
 
+mod beneath;
+pub(crate) use beneath::Beneath;
+
 use std::ffi::OsStr;
 use std::fs::{File, Metadata, OpenOptions};
 use std::io::{self, Read};

@@ -289,6 +289,16 @@ pub(crate) fn write_atomic(path: &Path, dir: &Path, bytes: &[u8]) -> Result<(), 
     placed(path, dir, bytes, true).map(|_| ())
 }
 
+/// Where FNV-1a starts.
+pub(crate) const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+
+/// FNV-1a of `bytes`, going on from `h` ([`FNV_OFFSET`] to start). For a hash that is stored: it is
+/// the same in every build, which `DefaultHasher` does not promise.
+pub(crate) fn fnv1a_bytes(h: u64, bytes: &[u8]) -> u64 {
+    let step = |h: u64, b: &u8| (h ^ *b as u64).wrapping_mul(0x0000_0100_0000_01b3);
+    bytes.iter().fold(h, step)
+}
+
 /// [`write_atomic`] that **never replaces anything**: the first writer of `path` wins, and every
 /// later one is told so with `Ok(false)` and leaves the file as the first wrote it (SKEIN-1564).
 ///

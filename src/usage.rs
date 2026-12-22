@@ -94,6 +94,7 @@
 //! documented as the cost of the models that *are* priced. The panel renders that list as a visible
 //! caveat. An empty `unpriced` is itself the useful answer, which is why it is always present.
 
+use crate::util::{fnv1a_bytes, FNV_OFFSET};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -796,23 +797,9 @@ fn fnv1a(parts: [&str; 2]) -> u64 {
     let mut h = FNV_OFFSET;
     for (i, s) in parts.iter().enumerate() {
         if i > 0 {
-            h = fnv1a_byte(h, 0xff);
+            h = fnv1a_bytes(h, &[0xff]);
         }
         h = fnv1a_bytes(h, s.as_bytes());
-    }
-    h
-}
-
-const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
-const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
-
-fn fnv1a_byte(h: u64, b: u8) -> u64 {
-    (h ^ b as u64).wrapping_mul(FNV_PRIME)
-}
-
-fn fnv1a_bytes(mut h: u64, bytes: &[u8]) -> u64 {
-    for b in bytes {
-        h = fnv1a_byte(h, *b);
     }
     h
 }

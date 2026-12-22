@@ -1,8 +1,8 @@
 //! What skein installs on the host so a box can exist: the store, and the kit's provisioning script.
 //!
 //! The **store** is the directory mounted into every box of a repo (`repos/<id>/store/data`), and
-//! it is shared, so scaffolding it is additive by rule: `write_if_absent` never overwrites a file the
-//! user owns, and the probe installer beside it (see [`crate::probes`]) is the only thing here that
+//! it is shared, so scaffolding it is additive by rule: `write_readme` never overwrites a README the
+//! user edited, and the probe installer beside it (see [`crate::probes`]) is the only thing here that
 //! rewrites anything. The **kit** is the script that provisions a box at every start; the fleet
 //! installs it under the fleet root (`fleet::box_provision_path`) and runs it inside the box
 //! ([`crate::fleet::provision_script`]).
@@ -24,6 +24,9 @@ pub(crate) const KIT_LINK_BROWSERS_SH: &str = include_str!("kit/skein-link-brows
 
 /// Documents the shared-store layout for the user — written into a fresh store only when absent.
 const STORE_README: &str = include_str!("store/README.md");
+/// Every text skein has written as a store's README, one a line, as its length in bytes and its
+/// FNV-1a: how [`write_readme`] knows one nobody edited. Today's is the last line.
+const STORE_README_TEXTS: &str = include_str!("store/README.texts");
 
 /// Provision a repo's shared-data folder at `store`: scaffold the directory
 /// structure (only what's missing — never clobbering data the user already put there), install skein's
@@ -85,8 +88,10 @@ fn store_freshly_created(store: &Path) -> Result<bool, String> {
         let p = store.join(d);
         fs::create_dir_all(&p).map_err(|e| format!("mkdir {}: {e}", p.display()))?;
     }
-    // Document the layout so the user knows what they can optionally add — written only if absent.
-    write_if_absent(&store.join("README.md"), STORE_README);
+    // Document the layout so the user knows what they can optionally add.
+    if let Err(e) = write_readme(store) {
+        eprintln!("skein: write {}: {e}", store.join("README.md").display());
+    }
     ensure_probe_in(store)?;
     // A refusal here costs the repo its shared download cache and nothing else, so it is asked
     // before the shared home and answered after it: each refusal is about its own directory.
@@ -254,15 +259,47 @@ fn make_dir_no_follow(path: &Path) -> Result<(), String> {
     }
 }
 
-/// Write `body` to `path` only when nothing is there yet — so scaffolding never overwrites the user's
-/// own files. Best-effort: a write failure is logged, not fatal.
-fn write_if_absent(path: &Path, body: &str) {
-    if path.exists() {
-        return;
-    }
-    if let Err(e) = fs::write(path, body) {
-        eprintln!("skein: write {}: {e}", path.display());
-    }
+/// Whether `text` is one skein wrote as a store's README, now or once.
+fn is_a_store_readme(text: &[u8]) -> bool {
+    use crate::util::{fnv1a_bytes, FNV_OFFSET};
+    let this = format!("{} {:016x}", text.len(), fnv1a_bytes(FNV_OFFSET, text));
+    STORE_README_TEXTS.lines().any(|line| line == this)
+}
+
+/// Give the store today's README when it has none, or has one skein wrote and nobody has touched
+/// since: it describes the layout, which moves on. One that was edited is the person's and stays, as
+/// does anything at the name that is not a plain file.
+///
+/// Every box of the repo can write the store, so it is held open and the file reached from it
+/// ([`crate::boxfile::Beneath`]): nothing is written through a link.
+fn write_readme(store: &Path) -> std::io::Result<()> {
+    use std::io::{ErrorKind, Read, Write};
+    const NAME: &str = "README.md";
+    const NEW: &str = ".README.md.skein";
+    let dir = crate::boxfile::Beneath::root(store)?;
+    let there = match dir.open_regular(NAME) {
+        Ok((file, _)) => {
+            let mut text = Vec::new();
+            file.take(1 << 20).read_to_end(&mut text)?;
+            if text == STORE_README.as_bytes() || !is_a_store_readme(&text) {
+                return Ok(());
+            }
+            true
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => false,
+        Err(_) => return Ok(()),
+    };
+    let _ = dir.unlink(NEW);
+    let mut file = dir.create_new(NEW)?;
+    use std::os::unix::fs::PermissionsExt;
+    let written = (file.write_all(STORE_README.as_bytes()))
+        .and_then(|()| file.set_permissions(fs::Permissions::from_mode(0o644)))
+        .and_then(|()| match there {
+            true => dir.rename(NEW, NAME),
+            false => dir.link(NEW, NAME),
+        });
+    let _ = dir.unlink(NEW);
+    written
 }
 
 #[cfg(test)]
@@ -2128,5 +2165,85 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The first README skein put in a store, as every store made then got it.
+    const OLD_STORE_README: &str = r#"# skein shared store
+
+This `.claude` folder is **one project's shared data**. Every sandbox skein launches
+for this repo mounts it live, so memory and the mailbox are shared across the
+project's parallel boxes — and stay scoped to *this* project.
+
+**You don't have to put anything here for it to work.** skein installs and maintains
+all the machinery itself (under `skein/`): the turn-state probe, a SessionStart
+bootstrap that bridges memory and surfaces mailbox hand-offs, the mailbox, and a
+default status line — all wired into `settings.json` automatically. An empty folder
+comes up fully working.
+
+What you *optionally* add is your own project content:
+
+    memory/        project memory. The bootstrap bridges ~/.claude/projects/<cwd>/memory
+                   → here, so it's live and shared across this project's boxes. Starts
+                   empty and accumulates as boxes work; drop in notes to seed it.
+    skills/        project skills (one dir per skill).
+    hooks/         your own hook scripts, if you reference them from settings.json.
+    settings.json  skein adds its probe hooks, SessionStart bootstrap, a statusLine,
+                   and fullscreen TUI. Add your own statusLine / enabledPlugins / hooks
+                   here — skein only fills what's missing and never clobbers yours.
+
+Managed by skein (don't edit):
+
+    skein/         the probe + machinery scripts + launch specs.
+    mailbox/  status/  tasks/   per-box runtime.
+"#;
+
+    /// **A store's README is brought up to date when it is exactly one skein wrote, and an edited one
+    /// or a link is left** (SKEIN-1083).
+    ///
+    /// What would make it fail: an edited README replaced; today's text not in
+    /// `store/README.texts`, so the next version will not know it (**add its line when you change
+    /// the README**: the message prints it); a README written through a link.
+    #[test]
+    fn a_readme_skein_wrote_is_brought_up_to_date_and_an_edited_one_is_not() {
+        use crate::util::{fnv1a_bytes, FNV_OFFSET};
+        let today = STORE_README.as_bytes();
+        assert!(
+            is_a_store_readme(today),
+            "src/store/README.md changed: add this line to the end of src/store/README.texts, and \
+             keep the others:\n{} {:016x}",
+            today.len(),
+            fnv1a_bytes(FNV_OFFSET, today)
+        );
+        let dir = tempdir();
+        let readme = dir.join("README.md");
+        let old = OLD_STORE_README.as_bytes();
+        assert!(is_a_store_readme(old) && old != today);
+        let read = || fs::read(&readme).unwrap();
+
+        write_readme(&dir).unwrap();
+        assert_eq!(read(), today, "a store with none was given none");
+        fs::write(&readme, old).unwrap();
+        write_readme(&dir).unwrap();
+        assert_eq!(read(), today, "an untouched old README stayed");
+        let edited = [old, b"and a note of mine\n"].concat();
+        fs::write(&readme, &edited).unwrap();
+        write_readme(&dir).unwrap();
+        assert_eq!(read(), edited, "an edited README was replaced");
+
+        let elsewhere = dir.join("elsewhere");
+        for there in [false, true] {
+            if there {
+                fs::write(&elsewhere, old).unwrap();
+            }
+            let _ = fs::remove_file(&readme);
+            std::os::unix::fs::symlink(&elsewhere, &readme).unwrap();
+            write_readme(&dir).unwrap();
+            assert_eq!(fs::read(&elsewhere).ok(), there.then(|| old.to_vec()));
+        }
+        assert_eq!(
+            fs::read_dir(&dir).unwrap().count(),
+            2,
+            "a temporary was left"
+        );
     }
 }
