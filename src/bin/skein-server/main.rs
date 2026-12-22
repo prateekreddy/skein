@@ -838,6 +838,7 @@ async fn listen(app: Router, handed: Result<Option<std::os::fd::RawFd>, String>,
 /// threads existed, and `heal_fleet`'s tmux and the watchers had already started with both in their
 /// environment. `doorway::from_environment` says why they are cleared at all.
 fn main() {
+    few_heap_arenas();
     skein::doorway::keep_from_children();
     // An answer is late once the session that asked has ended, which the box's engine says
     // (SKEIN-1566, `transcript::ENGINE_SESSION`).
@@ -851,6 +852,28 @@ fn main() {
             std::process::exit(1);
         });
     runtime.block_on(serve(handed));
+}
+
+/// How many heaps glibc's malloc may keep for this process.
+///
+/// Its default is eight per core, and every thread that allocates while the others' heaps are busy
+/// gets one of its own. The server's work runs on tokio's workers and its blocking pool, a few
+/// dozen threads that each take a turn at a tick, so each heap gets a share of every kind of
+/// allocation, and what one heap frees, no other can reuse. Measured over nine idle minutes on a
+/// 20-box fleet (`tests/server/idle.rs`): about 2 MB/min of RSS growth with the default and none
+/// past the first minute with two heaps, at no extra CPU. On the owner's fleet the same growth,
+/// about 3.5 MB/min, took the server to 3.8 GB (SKEIN-2022).
+#[cfg_attr(not(all(target_os = "linux", target_env = "gnu")), allow(dead_code))]
+const HEAP_ARENAS: libc::c_int = 2;
+
+/// Cap the process's malloc heaps at [`HEAP_ARENAS`]. First in `main`, before any thread exists to
+/// have made a heap of its own. glibc only: musl's malloc has no arenas, and no other libc is built.
+fn few_heap_arenas() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: `mallopt` takes two integers and touches no memory of ours; one thread runs here.
+    unsafe {
+        libc::mallopt(libc::M_ARENA_MAX, HEAP_ARENAS);
+    }
 }
 
 /// After how many consecutive failures to accept a connection the operator is told.
