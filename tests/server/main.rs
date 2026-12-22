@@ -30,6 +30,7 @@ mod fixture;
 mod fleet;
 mod floors;
 mod ghbroker;
+mod idle;
 mod limits;
 mod memories;
 mod movestream;
