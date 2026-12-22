@@ -350,6 +350,8 @@ impl Held {
     }
 
     /// Remove what [`Held::take`] read, unless its name is something else's by now.
+    // `stat`'s fields are not the same width on every platform.
+    #[allow(clippy::unnecessary_cast)]
     fn drop(&self, taken: &Taken) -> std::io::Result<()> {
         use std::os::unix::fs::MetadataExt;
         between("removing", &self.shown.join(&taken.name));
@@ -1400,6 +1402,7 @@ mod tests {
                         s.put(rel, "{}");
                         let at = outside.join("store").join(rel);
                         std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+                        std::fs::write(at.with_file_name(".DS_Store"), "outside").unwrap();
                         std::fs::write(at, "\"outside\"").unwrap();
                     }
                     // Empty, as a directory an `rmdir` would take is.
