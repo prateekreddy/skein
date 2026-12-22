@@ -208,6 +208,19 @@ await check("with no recent reading it says so rather than draw an idle machine"
   await page.evaluate(() => loadMachine());
 });
 
+console.log("\nthe rail's memory gauge (SKEIN-2025)");
+const memGauge = page.locator("#gauges .gauge").nth(1);
+await check("the rail's memory gauge, beside CPU, is what is in use and says plainly what it counts", async () => {
+  if (!(await until(async () => (await memGauge.innerText()).includes("11.7/32 GB")))) throw new Error(`the gauge says ${JSON.stringify(await memGauge.innerText())}`);
+  if (!(await memGauge.locator(".gk").innerText()).startsWith("Mem")) throw new Error(`the second gauge is ${JSON.stringify(await memGauge.innerText())}`);
+  const fill = await memGauge.locator(".gfill").evaluate(e => e.style.width);
+  if (fill !== "36.6%") throw new Error(`its bar is ${fill} wide, want 36.6% (12000 of 32768 MiB)`);
+  const hint = await memGauge.getAttribute("title");
+  for (const want of ["File cache the kernel can take back is not counted", "7.8 GB of it held by the boxes and 1 GB by Docker"]) {
+    if (!hint.includes(want)) throw new Error(`its hover says ${JSON.stringify(hint)}, without ${JSON.stringify(want)}`);
+  }
+});
+
 console.log("\nthe rail's Claude limits");
 const limitGauges = async () => (await page.locator("#gauges .gauge").allInnerTexts()).slice(3);
 await check("with no box's status line read, both limits say \"not read\"", async () => {
@@ -269,14 +282,14 @@ await check("every box is listed with its CPU, memory and disk", async () => {
   if (!sub.includes("4 boxes · 2 repos · sandbox of 8 cores, 32 GB, 100 GB disk")) throw new Error(`the subtitle says ${JSON.stringify(sub)}`);
 });
 console.log("\nthe heavy jobs (SKEIN-1996)");
-const seg = key => page.locator(`#fleetlist .fbar [data-seg="${key}"]`);
+const seg = key => page.locator(`#fleetlist .fbar:not(.fmembar) [data-seg="${key}"]`);
 await check("the cores bar has one segment per running job, as wide as its grant, with idle and free cores apart", async () => {
-  if (!(await until(async () => (await page.locator("#fleetlist .fbar .fseg").count()) === 3)))
-    throw new Error(`${await page.locator("#fleetlist .fbar .fseg").count()} segments, want 3`);
-  const drawn = await page.locator("#fleetlist .fbar .fseg").evaluateAll(els => els.map(e => [e.dataset.seg, e.className]));
+  if (!(await until(async () => (await page.locator("#fleetlist .fbar:not(.fmembar) .fseg").count()) === 3)))
+    throw new Error(`${await page.locator("#fleetlist .fbar:not(.fmembar) .fseg").count()} segments, want 3`);
+  const drawn = await page.locator("#fleetlist .fbar:not(.fmembar) .fseg").evaluateAll(els => els.map(e => [e.dataset.seg, e.className]));
   const want = [["alpha-main/j-run", "fseg job"], ["beta-docs/j-idle", "fseg idle"], ["free", "fseg free"]];
   if (JSON.stringify(drawn) !== JSON.stringify(want)) throw new Error(`the segments are ${JSON.stringify(drawn)}, want ${JSON.stringify(want)}`);
-  const bar = (await page.locator("#fleetlist .fbar").boundingBox()).width;
+  const bar = (await page.locator("#fleetlist .fbar:not(.fmembar)").boundingBox()).width;
   for (const [key, cores] of [["alpha-main/j-run", 4], ["beta-docs/j-idle", 2], ["free", 2]]) {
     const w = (await seg(key).boundingBox()).width;
     if (Math.abs(w / bar - cores / 8) > 0.02) throw new Error(`${key} is ${(w / bar * 100).toFixed(1)}% of the bar, want ${cores / 8 * 100}%`);
@@ -288,6 +301,30 @@ await check("the cores bar has one segment per running job, as wide as its grant
     throw new Error(`alpha-main's segment is labelled ${JSON.stringify(await label.innerText())}, visible ${await label.isVisible()}`);
   const tip = await seg("beta-docs/j-idle").getAttribute("title");
   if (!tip.includes("ci-wait --all") || !tip.includes("its cores are lent to waiting jobs")) throw new Error(`the idle segment's tooltip: ${JSON.stringify(tip)}`);
+});
+const mseg = key => page.locator(`#fleetlist .fmembar [data-mseg="${key}"]`);
+await check("the memory bar has a segment per box, as wide as what it holds, in its colour, then Docker, the rest and free (SKEIN-2025)", async () => {
+  const want = [["box:alpha-main", "fseg box"], ["box:alpha-fix", "fseg box"], ["box:beta-docs", "fseg box"],
+    ["docker", "fseg docker"], ["other", "fseg other"], ["free", "fseg free"]];
+  const drawn = () => page.locator("#fleetlist .fmembar .fseg").evaluateAll(els => els.map(e => [e.dataset.mseg, e.className]));
+  if (!(await until(async () => JSON.stringify(await drawn()) === JSON.stringify(want))))
+    throw new Error(`the segments are ${JSON.stringify(await drawn())}, want ${JSON.stringify(want)}`);
+  const bar = (await page.locator("#fleetlist .fmembar").boundingBox()).width;
+  for (const [key, mib] of [["box:alpha-main", 6144], ["box:beta-docs", 512], ["docker", 1000], ["free", 32768 - 12000]]) {
+    const w = (await mseg(key).boundingBox()).width;
+    if (Math.abs(w / bar - mib / 32768) > 0.02) throw new Error(`${key} is ${(w / bar * 100).toFixed(1)}% of the bar, want ${(mib / 32768 * 100).toFixed(1)}%`);
+  }
+  const hue = loc => loc.evaluate(e => getComputedStyle(e).getPropertyValue("--hue").trim());
+  const memHue = await hue(mseg("box:alpha-main"));
+  const jobHue = await hue(page.locator(`#fleetlist .fbar:not(.fmembar) [data-seg="alpha-main/j-run"]`));
+  if (!memHue || memHue !== jobHue) throw new Error(`alpha-main is hue ${JSON.stringify(memHue)} on the memory bar and ${JSON.stringify(jobHue)} on the cores bar`);
+  const scale = await page.locator("#fleetmemscale").innerText();
+  if (scale !== "11.7 of 32 GB in use") throw new Error(`the scale reads ${JSON.stringify(scale)}`);
+  const tip = await mseg("box:alpha-main").getAttribute("title");
+  if (!tip.includes("alpha-main holds 6 GB, and 1 GB of file cache the kernel can take back, not drawn")) throw new Error(`alpha-main's tooltip: ${JSON.stringify(tip)}`);
+  // Each box's row has its own memory bar beside its cores bar, as it did.
+  const cells = await page.locator('#fleetlist .frow[data-row="alpha-main"] .fuse .gbar').count();
+  if (cells !== 3) throw new Error(`alpha-main's row has ${cells} bars, want cores, memory and disk`);
 });
 await check("a segment is in its box's colour, the one its row's jobs carry", async () => {
   const hue = loc => loc.evaluate(e => getComputedStyle(e).getPropertyValue("--hue").trim());
@@ -444,9 +481,10 @@ await check("at 800 px and narrower the bar and the queue fit the window and sta
   for (const width of [800, 560, 420]) {
     await page.setViewportSize({ width, height: 900 });
     await page.evaluate(() => renderFleet());
-    const heavy = page.locator("#fleetlist .fheavy");
-    const sideways = await heavy.evaluate(e => e.scrollWidth - e.clientWidth);
-    if (sideways > 0) throw new Error(`at ${width} px the heavy jobs scroll ${sideways} px sideways`);
+    for (const sec of await page.locator("#fleetlist .fheavy").all()) {
+      const sideways = await sec.evaluate(e => e.scrollWidth - e.clientWidth);
+      if (sideways > 0) throw new Error(`at ${width} px ${await sec.getAttribute("aria-label")} scrolls ${sideways} px sideways`);
+    }
     // Read in one pass, so a redraw between two reads cannot mix two pages.
     const fit = await page.evaluate(() => {
       const right = document.getElementById("fleetlist").getBoundingClientRect().right;
@@ -465,8 +503,10 @@ await check("at 800 px and narrower the bar and the queue fit the window and sta
     if (fit.under.some(u => !u)) throw new Error(`at ${width} px a queue line's buttons are beside its words: ${JSON.stringify(fit.under)}`);
     if (fit.buttons !== 3 || fit.outside) throw new Error(`at ${width} px ${fit.outside} of ${fit.buttons} queue buttons are outside the page`);
     if (fit.words.some(w => w < 200)) throw new Error(`at ${width} px the queue's words have ${JSON.stringify(fit.words)} px`);
-    const bar = await page.locator("#fleetlist .fbar").boundingBox();
-    if (!bar || bar.width < 200) throw new Error(`at ${width} px the bar is ${JSON.stringify(bar)}`);
+    for (const sel of ["#fleetlist .fbar:not(.fmembar)", "#fleetlist .fmembar"]) {
+      const bar = await page.locator(sel).boundingBox();
+      if (!bar || bar.width < 200) throw new Error(`at ${width} px ${sel} is ${JSON.stringify(bar)}`);
+    }
     // A label that would not fit is hidden, and its segment still says it on hover.
     for (const l of await page.locator("#fleetlist .fsegl").all()) {
       const cut = await l.evaluate(e => getComputedStyle(e).visibility !== "hidden" && e.scrollWidth > e.parentElement.clientWidth);

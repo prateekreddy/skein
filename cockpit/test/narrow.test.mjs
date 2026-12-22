@@ -2,7 +2,7 @@ import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { groupOf } from "../src/groups.mjs";
 import { railDot } from "../src/rail.mjs";
-import { fleetCpuGauge } from "../src/fleet.mjs";
+import { fleetCpuGauge, fleetMemGauge } from "../src/fleet.mjs";
 import { railStrip, tabsThatFit } from "../src/narrow.mjs";
 
 // Screen 16: the rail folded to a 52px strip, and the one-row tab strip with "+N".
@@ -18,7 +18,7 @@ const RES = { cpus: 10, cpu_busy: 5.6, mem_used: 21 * 1024, mem_total: 32 * 1024
 // What would make it fail: a dot per box rather than per open tab, the tabs' order lost, a tab whose
 // box is gone dropped rather than drawn stopped, or the count not the one passed.
 test("the strip has the Inbox's count and one dot per open box, in the tabs' order", () => {
-  const s = railStrip({ count: 6, tabs: ["alpha-spike", "alpha-main", "gone"], boxes: BOXES, res: RES, cpu: fleetCpuGauge(RES), dotOf });
+  const s = railStrip({ count: 6, tabs: ["alpha-spike", "alpha-main", "gone"], boxes: BOXES, res: RES, cpu: fleetCpuGauge(RES), mem: fleetMemGauge(RES), dotOf });
   assert.equal(s.count, 6);
   assert.deepEqual(s.dots, [{ name: "alpha-spike", dot: "wait" }, { name: "alpha-main", dot: "work" }, { name: "gone", dot: "stop" }]);
 });
@@ -26,10 +26,11 @@ test("the strip has the Inbox's count and one dot per open box, in the tabs' ord
 // What would make it fail: the gauges read from the wrong fields, a fraction not rounded to a whole
 // percentage, a missing reading drawn as 0%, or the hot mark not at 85%.
 test("the three gauges are CPU, memory and disk as whole percentages, and a missing one says so", () => {
-  const s = railStrip({ count: 0, tabs: [], boxes: BOXES, res: RES, cpu: fleetCpuGauge(RES), dotOf });
+  const s = railStrip({ count: 0, tabs: [], boxes: BOXES, res: RES, cpu: fleetCpuGauge(RES), mem: fleetMemGauge(RES), dotOf });
   assert.deepEqual(s.gauges.map(g => [g.key, g.text, g.hot]), [["CPU", "56%", false], ["Mem", "66%", false], ["Disk", "95%", true]]);
   assert.equal(s.gauges[1].hint, "Mem: 21/32 GB");
-  const none = railStrip({ count: 0, tabs: [], boxes: [], res: null, cpu: fleetCpuGauge(null), dotOf });
+  assert.equal(s.gauges[1].text, `${Math.round(fleetMemGauge(RES).pct)}%`, "the strip's figure is the rail's gauge");
+  const none = railStrip({ count: 0, tabs: [], boxes: [], res: null, cpu: fleetCpuGauge(null), mem: fleetMemGauge(null), dotOf });
   assert.deepEqual(none.gauges.map(g => g.text), ["–", "–", "–"]);
   assert.equal(none.gauges[0].hint, "CPU: no reading");
 });

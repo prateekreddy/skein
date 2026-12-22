@@ -1283,6 +1283,80 @@ function fleetCpuGauge(r) {
   };
 }
 
+// The rail's memory gauge from `/api/fleet/resources`, beside CPU and drawn the same way: `mem_used`
+// against `mem_total`, which is `MemTotal - MemAvailable` (`FleetResources`), so file cache the
+// kernel hands back on demand is not counted and a quiet machine does not read as full. The hint
+// says that, and how much of it the boxes and Docker hold (each cgroup's anonymous memory), the
+// rest being skein, the sandbox's own services and the kernel. `none` when there is no machine.
+function fleetMemGauge(r) {
+  if (!r || !(r.mem_total > 0)) {
+    return { pct: 0, value: "no reading", hint: "the fleet sandbox has not answered", none: true };
+  }
+  const used = Math.max(0, Number(r.mem_used) || 0);
+  const parts = [
+    r.boxes > 0 && `${fleetGb(r.boxes)} GB of it held by the boxes`,
+    r.docker > 0 && `${fleetGb(r.docker)} GB by Docker`,
+  ].filter(Boolean);
+  return {
+    pct: flPct(used, r.mem_total),
+    value: `${fleetGb(used)}/${fleetGb(r.mem_total)} GB`,
+    hint: `${fleetGb(used)} of ${fleetGb(r.mem_total)} GB of the fleet sandbox's memory in use. File cache the kernel can take back is not counted`
+      + (parts.length ? `; ${parts.join(" and ")}, and the rest by skein, the sandbox's services and the kernel` : "")
+      + (r.stale ? ". The sandbox is not answering, so this is its last reading" : ""),
+    none: false,
+  };
+}
+
+// The memory bar across the Fleet page, under the cores bar: `null` with no machine, else
+// `{ text, detail, segments }`. `loads` is `/api/fleet/load` (`BoxLoad`, bytes), `res`
+// `/api/fleet/resources` (MiB). Segments, each `{ key, box, kind, mib, pct, hue, label, tip }`:
+//
+// * `box`: one per box measured, its anonymous memory (`BoxLoad::mem_anon`, what runs out, not its
+//   file cache), in its colour, largest first;
+// * `boxes`: the boxes together (`FleetResources::boxes`), drawn only before any box is measured;
+// * `docker`: what Docker's containers hold, which no box's limit reaches;
+// * `other`: the rest of what is in use, skein itself, the sandbox's services and the kernel;
+// * `free`: what is left.
+//
+// `pct` is against the machine, or against the parts' sum when the readings, taken at different
+// moments, add up past it.
+function fleetMemBar(res, loads) {
+  const r = flObj(res);
+  const total = r.mem_total > 0 ? r.mem_total : 0;
+  if (!total) return null;
+  const used = Math.max(0, Number(r.mem_used) || 0);
+  const measured = flList(loads).filter(l => l && l.name && flNum(l.mem_anon) && l.mem_anon > 0)
+    .map(l => ({ name: l.name, mib: l.mem_anon / 1048576, cache: flNum(l.mem_cache) ? l.mem_cache / 1048576 : 0 }))
+    .sort((a, b) => b.mib - a.mib || (a.name < b.name ? -1 : 1));
+  const segs = measured.map(b => ({
+    key: `box:${b.name}`, box: b.name, kind: "box", mib: b.mib, hue: fleetBoxHue(b.name), label: `${b.name} · ${fleetGb(b.mib)} GB`,
+    tip: `${b.name} holds ${fleetGb(b.mib)} GB` + (b.cache > 0 ? `, and ${fleetGb(b.cache)} GB of file cache the kernel can take back, not drawn` : ""),
+  }));
+  if (!segs.length && r.boxes > 0) {
+    segs.push({ key: "boxes", box: "", kind: "boxes", mib: r.boxes, hue: null, label: `boxes · ${fleetGb(r.boxes)} GB`,
+      tip: `the boxes hold ${fleetGb(r.boxes)} GB together; each box's share is drawn once the boxes are measured` });
+  }
+  const inBoxes = segs.reduce((a, s) => a + s.mib, 0);
+  const docker = r.docker > 0 ? r.docker : 0;
+  if (docker) segs.push({ key: "docker", box: "", kind: "docker", mib: docker, hue: null, label: `Docker · ${fleetGb(docker)} GB`,
+    tip: `Docker's containers hold ${fleetGb(docker)} GB, which no box's limit reaches` });
+  const other = Math.max(0, used - inBoxes - docker);
+  if (other > 0) segs.push({ key: "other", box: "", kind: "other", mib: other, hue: null, label: "",
+    tip: `${fleetGb(other)} GB held by skein, the sandbox's own services and the kernel` });
+  const free = Math.max(0, total - Math.max(used, inBoxes + docker));
+  if (free > 0) segs.push({ key: "free", box: "", kind: "free", mib: free, hue: null, label: "",
+    tip: `${fleetGb(free)} of ${fleetGb(total)} GB free, counting file cache the kernel can take back as free` });
+  const scale = Math.max(total, segs.reduce((a, s) => a + s.mib, 0));
+  for (const s of segs) s.pct = (s.mib * 100) / scale;
+  const n = measured.length;
+  const detail = [
+    n ? `${fleetGb(inBoxes)} GB held by ${n} box${n === 1 ? "" : "es"}` : r.boxes > 0 ? `${fleetGb(r.boxes)} GB held by the boxes` : "",
+    docker ? `${fleetGb(docker)} GB by Docker` : "",
+    r.workload_max > 0 ? `the boxes and Docker are meant to stay under ${fleetGb(r.workload_max)} GB together` : "",
+  ].filter(Boolean).join(" · ");
+  return { text: `${fleetGb(used)} of ${fleetGb(total)} GB in use`, detail, segments: segs };
+}
+
 // The page's subtitle: how many boxes and repos, and what the sandbox has.
 function fleetSummary(boxes, res) {
   const list = Array.isArray(boxes) ? boxes : [];
@@ -4497,6 +4571,16 @@ function memoryChanged(read, typed) {
   return typeof read === "string" && typeof typed === "string" && read !== typed;
 }
 
+// Which repo's Memory page the rail's Memory entry opens: the one open there last, else the repo of
+// the box on screen, else the first by name, so the rules for every box, shown on any repo's page,
+// are one click from anywhere. "" with no repo, when there is no page to open.
+function memoryRailRepo(repos, last = "", boxRepo = "") {
+  const list = (Array.isArray(repos) ? repos : []).filter(Boolean);
+  if (last && list.includes(last)) return last;
+  if (boxRepo && list.includes(boxRepo)) return boxRepo;
+  return [...list].sort()[0] || "";
+}
+
 // ── movedlg.mjs ──
 // The "Move to another machine" dialog's words (`docs/designs/move-a-repo.md`, screen 13, build
 // item 6): where it can go, what goes with its size, the warning when work is in flight, the five
@@ -4645,15 +4729,15 @@ const boxNameFor = (repoId, branch) => `${repoId}-${slug(branch)}`;
 // the work area (next.css), and over it the rail is the full one.
 //
 // Leaf functions, like every module here: what a strip shows and which tabs fit, from numbers the
-// page measures and readings it already has. The CPU gauge is `fleetCpuGauge`'s (fleet.mjs) and the
-// dot is `railDot`'s (rail.mjs), both the caller's to pass, so the strip and the full rail cannot
-// disagree about either.
+// page measures and readings it already has. The CPU and memory gauges are `fleetCpuGauge`'s and
+// `fleetMemGauge`'s (fleet.mjs) and the dot is `railDot`'s (rail.mjs), all the caller's to pass, so
+// the strip and the full rail cannot disagree about any of them.
 
-// The strip, top to bottom: the Inbox's count, Fleet, one dot per open box in the tabs' order, the
-// machine's three gauges as whole percentages, and Settings. `state` is
-// `{ count, tabs, boxes, res, cpu, dotOf }`: `count` is what the Inbox lists, `tabs` the open boxes'
-// names, `res` `/api/fleet/resources`, `cpu` `fleetCpuGauge(res)`. A gauge with no reading says
-// "–" rather than 0%, which would be a reading.
+// The strip, top to bottom: the Inbox's count, Fleet, Memory (which rail.js draws), one dot per open
+// box in the tabs' order, the machine's three gauges as whole percentages, and Settings. `state` is
+// `{ count, tabs, boxes, res, cpu, mem, dotOf }`: `count` is what the Inbox lists, `tabs` the open
+// boxes' names, `res` `/api/fleet/resources`, `cpu` `fleetCpuGauge(res)` and `mem`
+// `fleetMemGauge(res)`. A gauge with no reading says "–" rather than 0%, which would be a reading.
 function railStrip(state) {
   const s = state || {};
   const boxes = Array.isArray(s.boxes) ? s.boxes : [];
@@ -4665,7 +4749,7 @@ function railStrip(state) {
   const pct = (used, total) => (total > 0 ? Math.max(0, Math.min(100, (used * 100) / total)) : null);
   const gb = mib => ((Number(mib) || 0) / 1024).toFixed(1).replace(/\.0$/, "");
   const cpu = s.cpu && !s.cpu.none ? s.cpu.pct : null;
-  const mem = pct(r.mem_used, r.mem_total);
+  const mem = s.mem && !s.mem.none ? s.mem.pct : null;
   const disk = pct(r.disk_used, r.disk_total);
   const gauge = (key, p, detail) => ({
     key,
@@ -4678,7 +4762,7 @@ function railStrip(state) {
     dots,
     gauges: [
       gauge("CPU", cpu, s.cpu ? s.cpu.value : ""),
-      gauge("Mem", mem, `${gb(r.mem_used)}/${gb(r.mem_total)} GB`),
+      gauge("Mem", mem, s.mem ? s.mem.value : ""),
       gauge("Disk", disk, `${gb(r.disk_used)}/${gb(r.disk_total)} GB`),
     ],
   };

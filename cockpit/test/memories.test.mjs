@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import {
-  MEMORY_INDEX, memoryBytes, memoryChanged, memoryDeleteSays, memoryIsFor, memoryRows, memoryStepSays,
+  MEMORY_INDEX, memoryBytes, memoryChanged, memoryDeleteSays, memoryIsFor, memoryRailRepo, memoryRows, memoryStepSays,
 } from "../src/memories.mjs";
 
 const LISTING = {
@@ -80,4 +80,14 @@ test("Save is for a change, and text that was never read is not one", () => {
   assert.equal(memoryChanged("a", "b"), true);
   assert.equal(memoryChanged(null, "b"), false);
   assert.equal(memoryChanged("a", undefined), false);
+});
+
+// What would make it fail: the last repo kept after it is gone, the box's repo ignored, the first
+// taken in the order given rather than by name, or a page opened with no repo at all.
+test("the rail's Memory entry opens the repo seen last, else the box's, else the first by name", () => {
+  assert.equal(memoryRailRepo(["zeta", "acme", "beta"], "beta", "zeta"), "beta");
+  assert.equal(memoryRailRepo(["zeta", "acme", "beta"], "gone", "zeta"), "zeta");
+  assert.equal(memoryRailRepo(["zeta", "acme", "beta"], "", "nope"), "acme");
+  assert.equal(memoryRailRepo([], "beta", "zeta"), "");
+  assert.equal(memoryRailRepo(null), "");
 });

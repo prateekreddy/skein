@@ -252,13 +252,19 @@
   .fscale { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 10px; font-size:12px; }
   .fscale b { font-family:var(--mono); font-weight:600; color:var(--text); }
   /* A box's colour is its hue (fleetBoxHue), at one lightness, so every box reads on the dark page. */
-  .fbar { display:flex; height:26px; border:1px solid var(--border-2); border-radius:var(--radius-sm); overflow:hidden; background:var(--inset); }
+  /* Scoped, and the gap, padding and wrap set, because the Files pane's own `.fbar` (its path bar,
+     below) is a different thing with the same name and would otherwise space these segments out. */
+  #fleetlist .fbar { flex:none; display:flex; flex-wrap:nowrap; align-items:stretch; gap:0; padding:0; height:26px;
+                     border:1px solid var(--border-2); border-radius:var(--radius-sm); overflow:hidden; background:var(--inset); }
   .fseg { min-width:3px; display:flex; align-items:center; overflow:hidden; box-sizing:border-box;
           background:hsl(var(--hue,210) 42% 34%); border-right:1px solid var(--bg); }
   .fseg:last-child { border-right:0; }
   .fseg.idle { background:repeating-linear-gradient(135deg, hsl(var(--hue,210) 42% 34%) 0 5px, hsl(var(--hue,210) 30% 20%) 5px 10px); }
   .fseg.spare { background:repeating-linear-gradient(90deg, hsl(var(--hue,210) 42% 34% / .55) 0 2px, transparent 2px 6px); }
   .fseg.free { background:transparent; }
+  .fseg.boxes { background:hsl(210 14% 34%); }
+  .fseg.docker { background:hsl(210 8% 26%); }
+  .fseg.other { background:repeating-linear-gradient(135deg, hsl(210 8% 24%) 0 4px, hsl(210 8% 18%) 4px 8px); }
   .fsegl { padding:0 7px; font-family:var(--mono); font-size:11px; color:#fff; white-space:nowrap; overflow:hidden; }
   .fsegl.tight { visibility:hidden; }
   .fkeys { display:flex; flex-wrap:wrap; gap:4px 14px; font-size:11px; color:var(--dim); }
@@ -1031,6 +1037,7 @@
       <button type="button" class="navi" id="nav-inbox" data-place="inbox"><span class="t">Inbox</span><span class="count" id="inboxcount" hidden></span></button>
       <button type="button" class="navi" id="nav-setup" data-place="setup" hidden><span class="t">Set up</span><span class="dim" style="font-size:11px"></span></button>
       <button type="button" class="navi" id="nav-fleet" data-place="fleet"><span class="t">Fleet</span><span class="dim" id="fleetnote" style="font-size:11px"></span></button>
+      <button type="button" class="navi" id="nav-memories" data-place="memories" hidden title="Rules every box keeps, and the memory files each repo's agents share"><span class="t">Memory</span><span class="dim" id="memorynote" style="font-size:11px"></span></button>
     </nav>
     <div class="rboxes"><span class="lab">Boxes</span><button type="button" class="kb" id="addrepobtn" title="Add a repo">+ Repo</button></div>
     <div class="rfilter"><input id="rfilter" type="search" placeholder="Filter boxes  /" aria-label="Filter boxes" autocomplete="off" spellcheck="false" /></div>
@@ -1414,6 +1421,10 @@ function renderRail() {
   count.hidden = !n;
   // The heavy jobs running and waiting (`fleetRailCount`), from the list the stream says changed.
   document.getElementById("fleetnote").textContent = fleetRailCount(NX.jobs);
+  // Memory (SKEIN-2025): hidden with no repo, and naming the repo whose page it opens.
+  const memRepo = memoryPlaceRepo();
+  document.getElementById("nav-memories").hidden = !memRepo;
+  document.getElementById("memorynote").textContent = memRepo;
   renderStrip();
 }
 
@@ -1424,13 +1435,14 @@ function renderRail() {
 // made narrower has it ready.
 const stripEl = document.getElementById("railstrip");
 function renderStrip() {
-  const s = railStrip({ count: ibItems().length, tabs: NX.tabs, boxes: NX.boxes, res: NX.res, cpu: fleetCpuGauge(NX.res),
+  const s = railStrip({ count: ibItems().length, tabs: NX.tabs, boxes: NX.boxes, res: NX.res, cpu: fleetCpuGauge(NX.res), mem: fleetMemGauge(NX.res),
     dotOf: st => railDot(st, groupOf) });
   const place = (key, text, label, badge = "") => `<button type="button" class="sicon${NX.place === key ? " on" : ""}" data-strip-place="${key}" title="${esc(label)}" aria-label="${esc(label)}">`
     + `${esc(text)}${badge}</button>`;
   stripEl.innerHTML = `<span class="sword" aria-hidden="true">sk</span>`
     + place("inbox", "In", s.count ? `Inbox, ${s.count} waiting` : "Inbox", s.count ? `<span class="scount">${s.count}</span>` : "")
     + place("fleet", "Fl", "Fleet")
+    + (memoryPlaceRepo() ? place("memories", "Me", `Memory: ${memoryPlaceRepo()}`) : "")
     + (s.dots.length ? `<span class="ssep"></span>` : "")
     + s.dots.map(d => `<button type="button" class="sbox${NX.place === "box" && NX.box === d.name ? " on" : ""}" data-strip-box="${esc(d.name)}" title="${esc(d.name)}" aria-label="${esc(d.name)}"><span class="dot ${d.dot}"></span></button>`).join("")
     + `<span class="sgrow"></span>`
@@ -1441,7 +1453,7 @@ stripEl.addEventListener("click", e => {
   const box = e.target.closest("[data-strip-box]");
   if (box) { openBox(box.dataset.stripBox); return; }
   const p = e.target.closest("[data-strip-place]");
-  if (p) go(p.dataset.stripPlace);
+  if (p) (p.dataset.stripPlace === "memories" ? openMemoryPlace() : go(p.dataset.stripPlace));
 });
 railBody.addEventListener("click", e => {
   const box = e.target.closest("[data-box]");
@@ -1474,12 +1486,16 @@ railFilter.addEventListener("keydown", e => {
     if (first) openBox(first);
   }
 });
-for (const el of document.querySelectorAll(".navi[data-place]")) el.addEventListener("click", () => go(el.dataset.place));
+// Memory is a repo's page, so its entry picks the repo (`openMemoryPlace`) rather than only going.
+for (const el of document.querySelectorAll(".navi[data-place]")) {
+  el.addEventListener("click", () => (el.dataset.place === "memories" ? openMemoryPlace() : go(el.dataset.place)));
+}
 
 // ---------- the gauges at the foot of the rail ----------
 //
 // CPU, memory and disk are the fleet sandbox's (`FleetResources`). CPU is the cores in use now, the
-// reading the heavy-job queue starts jobs on (`fleetCpuGauge`, cockpit/src/fleet.mjs; SKEIN-1588).
+// reading the heavy-job queue starts jobs on (`fleetCpuGauge`, cockpit/src/fleet.mjs; SKEIN-1588);
+// memory is what is in use less the file cache the kernel takes back (`fleetMemGauge`; SKEIN-2025).
 // The two Claude limits are each window's highest figure across the boxes' status lines (`limGauge`,
 // cockpit/src/limits.mjs; SKEIN-1631, SKEIN-1984); no reading is "not read". All five arrive on the event
 // stream's `gauges` (`takeGauges`, boot.js; SKEIN-1523), which the server reads every ten seconds
@@ -1497,9 +1513,8 @@ function renderGauges() {
   const rows = [];
   const cpu = fleetCpuGauge(r);
   rows.push(gaugeLine("CPU", cpu.pct, cpu.value, cpu.hint, cpu.none ? "none" : ""));
-  if (r && r.mem_total) rows.push(gaugeLine("Mem", pct(r.mem_used, r.mem_total), `${GIB(r.mem_used)}/${GIB(r.mem_total)} GB`,
-    "the fleet sandbox's memory"));
-  else rows.push(gaugeLine("Mem", 0, "no reading", "the fleet sandbox has not answered", "none"));
+  const mem = fleetMemGauge(r);
+  rows.push(gaugeLine("Mem", mem.pct, mem.value, mem.hint, mem.none ? "none" : ""));
   if (r && r.disk_total) rows.push(gaugeLine("Disk", pct(r.disk_used, r.disk_total), `${GIB(r.disk_used)}/${GIB(r.disk_total)} GB`,
     "the filesystem holding every box's checkout"));
   else rows.push(gaugeLine("Disk", 0, "no reading", "the fleet sandbox has not answered", "none"));
@@ -2246,8 +2261,9 @@ document.getElementById("loginterm-close").addEventListener("click", closeLogin)
 // ---------- Fleet (SKEIN-1594) ----------
 //
 // Every box with what it uses now, and the heavy jobs: the machine's cores as one bar across the
-// top, the queue under it, each box's jobs on its row, and what finished folded at the foot
-// (SKEIN-1996). What each says is cockpit/src/fleet.mjs (`fleetCoresBar`, `fleetQueue`,
+// top, the queue under it, the machine's memory as one bar under that (SKEIN-2025), each box's jobs
+// on its row, and what finished folded at the foot (SKEIN-1996). What each says is
+// cockpit/src/fleet.mjs (`fleetCoresBar`, `fleetMemBar`, `fleetQueue`,
 // `fleetBoxJobs`, `fleetFinished`, `fleetRows`, `fleetSummary`, `fleetSandbox`); this draws it and
 // asks for it.
 //
@@ -2280,6 +2296,23 @@ function flBar(bar) {
   ].filter(Boolean).join("");
   return `<div class="fscale"><b id="fleetscale">${esc(bar.text)}</b><span class="dim">${esc(bar.detail)}</span></div>`
     + `<div class="fbar" role="img" aria-label="${esc(`${bar.text}; ${bar.detail}`)}">${segs}</div>`
+    + (key ? `<div class="fkeys">${key}</div>` : "");
+}
+// The memory bar (`fleetMemBar`, SKEIN-2025), drawn as the cores bar is: one segment per box, in its
+// colour, then Docker, the rest in use and what is free.
+function flMemBar(bar) {
+  if (!bar) return `<div class="note">The machine's memory is not known yet.</div>`;
+  const segs = bar.segments.map(s => `<span class="fseg ${s.kind}" data-mseg="${esc(s.key)}"${s.box ? ` data-box-of="${esc(s.box)}"` : ""}`
+    + ` style="flex:${s.mib.toFixed(0)} 1 0;${s.hue == null ? "" : `--hue:${s.hue};`}" title="${esc(s.tip)}">`
+    + (s.label ? `<span class="fsegl">${esc(s.label)}</span>` : "") + `</span>`).join("");
+  const has = kind => bar.segments.some(s => s.kind === kind);
+  const key = [
+    has("docker") && `<span class="fkey"><span class="fseg docker fsw"></span>Docker's containers</span>`,
+    has("other") && `<span class="fkey"><span class="fseg other fsw"></span>skein, the sandbox's services and the kernel</span>`,
+    has("free") && `<span class="fkey"><span class="fseg free fsw"></span>free</span>`,
+  ].filter(Boolean).join("");
+  return `<div class="fscale"><b id="fleetmemscale">${esc(bar.text)}</b><span class="dim">${esc(bar.detail)}</span></div>`
+    + `<div class="fbar fmembar" role="img" aria-label="${esc(`${bar.text}; ${bar.detail}`)}">${segs}</div>`
     + (key ? `<div class="fkeys">${key}</div>` : "");
 }
 // After drawing: a segment whose label is wider than it shows its colour alone.
@@ -2415,6 +2448,12 @@ function renderFleet() {
     + `<div class="fsub"><span class="lab">Waiting</span><span class="dim fcount">${q.lines.length}</span></div>`
     + flQueue(q) + `</section>`;
 
+  // Memory, the same way: what each box holds against the machine (SKEIN-2025).
+  const memory = `<section class="fheavy fmemory" aria-label="Memory">`
+    + `<div class="fhtitle"><span class="fjtitle">Memory</span>`
+    + `<span class="dim">What each box holds that the kernel cannot take back, which is the memory that runs out. File cache is not counted.</span></div>`
+    + flMemBar(fleetMemBar(NX.res, FL.loads)) + `</section>`;
+
   // The boxes, each with its own jobs under it; a job whose box is not in the list (another
   // machine's, run here in a visiting box) gets a row of its own, so nothing running is missed.
   const rows = fleetRows(NX.boxes, FL.loads || [], NX.res, { groupOf, labelOf, engineState: boxEngineState, now: Date.now(), by: FL.by });
@@ -2443,7 +2482,7 @@ function renderFleet() {
     + (FL.finishedOpen ? `<div class="ffinlist">${done.length ? done.map(flFinishedLine).join("") : `<div class="note">Nothing finished in the last hour.</div>`}</div>` : "")
     + `</div>`;
 
-  list.innerHTML = `<div class="fpage">${pulse}${heavy}<div class="fscroll">${head}${boxes}${strays}</div>${measuring}${finished}${flReconcilers()}</div>`;
+  list.innerHTML = `<div class="fpage">${pulse}${heavy}${memory}<div class="fscroll">${head}${boxes}${strays}</div>${measuring}${finished}${flReconcilers()}</div>`;
   flFitLabels();
 }
 
@@ -8014,9 +8053,15 @@ function memoryCommands() {
   return [
     ...repos.map(id => ({ sec: "Repos", label: `${id} memories`, meta: "what its agents remember, and its rules", run: () => openMemories(id) })),
     // Shown on any repo's Memory page, so the one open last, else the first.
-    ...(repos.length ? [{ sec: "Repos", label: "Rules for every box", meta: "kept by every box in every repo", run: () => openMemories(repos.includes(MM.repo) ? MM.repo : repos[0]) }] : []),
+    ...(repos.length ? [{ sec: "Repos", label: "Rules for every box", meta: "kept by every box in every repo", run: openMemoryPlace }] : []),
   ];
 }
+// The repo the rail's Memory entry and the palette's "Rules for every box" open (`memoryRailRepo`).
+function memoryPlaceRepo() {
+  const box = NX.place === "box" ? NX.boxes.find(b => b.name === NX.box) : null;
+  return memoryRailRepo(NX.repos, MM.repo, box ? box.repo : "");
+}
+function openMemoryPlace() { openMemories(memoryPlaceRepo()); }
 function openMemories(repo) {
   if (!repo) { go("inbox"); return; }
   if (MM.repo !== repo) MM = memFresh(repo);
