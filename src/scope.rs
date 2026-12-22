@@ -1,25 +1,25 @@
 //! The wall that keeps a box's signals in: a Landlock domain scoped to `LANDLOCK_SCOPE_SIGNAL`
 //! (SKEIN-1898).
 //!
-//! Every box shares the sandbox's PID namespace and its uid (no `--unshare-pid` on the launcher's
-//! `exec bwrap`, `src/box-session.sh`), so `kill(2)` alone let any box signal skein and every other
+//! Every box shares the sandbox's PID namespace and its uid (no `--unshare-pid` on the start's
+//! bwrap, `fleet::boxstart`), so `kill(2)` alone let any box signal skein and every other
 //! box (SKEIN-964). A Landlock domain with `scoped = LANDLOCK_SCOPE_SIGNAL` changes that one thing:
 //! a process in the domain may signal only processes in the same domain or one nested in it. A
 //! process outside every domain — skein — may still signal in. Nothing else is restricted: the
 //! ruleset handles no file system access and no network access.
 //!
 //! **Two places put a box in a domain, and they cannot share one.** A domain is made by the process
-//! that restricts itself, and is inherited, never joined. The box's session is restricted by the
-//! launcher (`"$scope_bin" scope-signals -- bash …` under its `exec bwrap`), and every crossing
+//! that restricts itself, and is inherited, never joined. The box's session is restricted by its
+//! start (`<skein> scope-signals -- <skein> box-start --session …` under its bwrap), and every crossing
 //! by [`crate::place`]'s `enter` (`nsenter … -- <skein> scope-signals --quiet -- "$@"`), after the
 //! hop. A crossing is therefore a sibling domain of the session: neither may signal the other, or
 //! read the other's `/proc/<pid>/environ` or `cwd`, since Landlock refuses ptrace access across
 //! domains too. Which is why the in-use scan belongs at fleet scope, outside every domain.
 //!
 //! **A kernel that cannot scope signals starts the box unscoped and says so**, rather than refusing
-//! it. That is how the launcher treats every isolation feature the machine lacks — the `~/.local`
+//! it. That is how a start treats every isolation feature the machine lacks — the `~/.local`
 //! overlay falls back to a read-only bind with a sentence — because a fleet whose every box refuses
-//! to start with no way in to fix it is the one failure the launcher must never have. A kernel that
+//! to start with no way in to fix it is the one failure a start must never have. A kernel that
 //! offers scoping and then refuses it is different: nothing is started, since that is not a
 //! missing feature but something wrong.
 

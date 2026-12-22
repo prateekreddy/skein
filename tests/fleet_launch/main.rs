@@ -101,8 +101,10 @@ fn write_remote(root: &Path) -> String {
 }
 
 mod anchor;
+mod beforelaunch;
 mod boxshims;
 mod browsers;
+mod carried;
 mod crosscg;
 mod crossprofile;
 mod dockershim;

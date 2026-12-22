@@ -616,21 +616,17 @@ mod tests {
     }
 
     /// The other direction, and the one that costs a cover rather than a restart: anything the
-    /// launcher *runs* has to move it, including the conditions around a bind rather than only the
-    /// binds. `/run` is covered for non-privileged boxes only, so a change to WHICH boxes are
-    /// covered moves no `--tmpfs` line — which is why the revision is not derived from those lines.
+    /// launcher *runs* has to move it, including a condition around what it does to a box and not only
+    /// the doing: WHICH boxes get a ceiling can change with no ceiling's own line changing.
     #[test]
-    fn a_change_to_who_gets_a_cover_moves_the_revision() {
+    fn a_change_to_who_gets_a_ceiling_moves_the_revision() {
         let before = revision_of(BOX_SESSION_SH);
-        let widened = BOX_SESSION_SH.replace(
-            "if [ \"${SKEIN_BOX_PRIVILEGED-}\" != \"1\" ]; then",
-            "if true; then",
-        );
+        let widened = BOX_SESSION_SH.replace("if [ -z \"$cgroup_mount\" ]; then", "if true; then");
         assert_ne!(widened, BOX_SESSION_SH, "the edit did not apply");
         assert_ne!(
             revision_of(&widened),
             before,
-            "the cover changed for a whole class of boxes and the revision did not notice"
+            "the ceiling changed for a whole class of boxes and the revision did not notice"
         );
     }
 

@@ -36,6 +36,7 @@ impl Root {
             .env_clear()
             .env("HOME", self.dir.join("home"))
             .env("SKEIN_FLEET_ROOT", self.dir.join("boxes"))
+            .env_remove("SKEIN_HOME")
             .stdin(Stdio::null());
         more(&mut cmd);
         cmd.output().expect("run skein box-start --session")

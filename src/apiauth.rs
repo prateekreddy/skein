@@ -108,7 +108,7 @@ fn under_the_fleets_doorway() -> bool {
 /// The variable the box launcher exports into every box's session, to say it is one.
 pub const IN_BOX: &str = "SKEIN_IN_BOX";
 
-/// Is this process inside a box — started from a box's session, which `src/box-session.sh` marks
+/// Is this process inside a box — started from a box's session, which `fleet::boxstart` marks
 /// with [`IN_BOX`] on purpose (SKEIN-1086)?
 ///
 /// **The deliberate replacement for a leak.** Until SKEIN-972 a server a box started carried the

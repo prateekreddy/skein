@@ -123,7 +123,7 @@ fn field(report: &str, key: &str) -> String {
 /// What would make each assertion fail:
 ///   * every refusal, in the workshop box: dropping the `--ro-bind` of the store from
 ///     `box-session.sh` (the workshop box then writes, chmods, renames and links).
-///   * `path` and `gc`: dropping the session block's `PLAYWRIGHT_*` export.
+///   * `path` and `gc`: dropping the session's `PLAYWRIGHT_*` export.
 #[test]
 fn the_browser_store_is_read_only_in_every_box() {
     let _env = env_lock();

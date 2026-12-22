@@ -1260,7 +1260,7 @@ fn bootstrap_toolchain(root: &Path, rustup_bytes: &[u8]) {
 /// link moves to it** (SKEIN-1431). Through the real rustup, which is what reads the link.
 ///
 /// What would make it fail: the shim not making the `fleet` link, or not writing `settings.toml`
-/// (rustup has no default and says so); the session block leaving `RUSTUP_HOME` at the bootstrap's
+/// (rustup has no default and says so); the session leaving `RUSTUP_HOME` at the bootstrap's
 /// home ("home"); a link made once and never remade (the second box still runs the bootstrap's);
 /// the launcher not reporting the default it linked as bound.
 #[test]

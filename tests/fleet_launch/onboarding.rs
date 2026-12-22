@@ -79,7 +79,7 @@ fn pane_once_it_speaks(name: &str, want: &str) -> String {
 ///     second and third starts fail and the first assertion goes on passing, which is the whole
 ///     reason this half is here.
 ///   * *surface 1, the box's own terminal* — deleting the notice's `sh -c` wrapper from
-///     `fleet::boxstart::session_words`. The banner is still written, still correct, and the pane is empty: exactly
+///     `fleet::boxstart::pane_words`. The banner is still written, still correct, and the pane is empty: exactly
 ///     the state this item found, reproduced.
 ///   * *surface 2, the command that started it* — deleting the `tell_notice` call from
 ///     `fleet::ensure_box_session_telling` (what `skein box-start` says on stderr reaches nobody on a

@@ -188,7 +188,7 @@ pub fn overlay_probe(at: &str) -> bool {
 //
 // Download caches are a repo's now, not the sandbox's: the owner's decision of 2026-10-29
 // (`docs/decisions/repos-are-the-trust-boundary.md`). The boxes of one repo share one cache beside
-// the repo's store, bound back below with the store and pointed at by the session block, and a box
+// the repo's store, bound back below with the store and pointed at by the session, and a box
 // of another repo cannot see it. A box with no such store keeps its own caches in its own home.
 //
 // Not `~/shared` either, though it is the most obviously shared thing here: it is the repo's, not
@@ -319,7 +319,7 @@ pub fn overlay_probe(at: &str) -> bool {
 // see. Two boxes could run two different agents while the cockpit reports one version. Read-only
 // makes the attempt fail instead, which costs nothing and leaves exactly one answer to "which agent
 // is this fleet running". The attempt is then stood down explicitly rather than left to fail — see
-// the `DISABLE_` exports in the session block at the end of this file.
+// the `DISABLE_` names of `place::SESSION_NAMES`.
 //
 // Conditional because it is an absolute path on a substrate that need not have it: a `--ro-bind` of
 // a missing source fails the whole launch.
@@ -713,7 +713,7 @@ pub fn skein_bin(home: &str, skeinbin_fd: Option<i32>) -> Vec<String> {
 // `.skein/browsers` (SKEIN-1341, `fleet::browsers`). Bound read-only into EVERY box, the workshop box
 // included, for the toolchain's reason. The box's own `~/.cache/ms-playwright` holds one link
 // per entry, made inside the box by `.skein/skein-link-browsers.sh`: the kit runs it as the box
-// starts, and skein runs it in each running box after a fill (SKEIN-1355). The session block
+// starts, and skein runs it in each running box after a fill (SKEIN-1355). The session
 // names that directory as `PLAYWRIGHT_BROWSERS_PATH`. A version the store lacks still downloads
 // there, privately.
 // Made here if missing, so a box started before the first fetch still sees the ones that come later.
@@ -911,10 +911,10 @@ pub fn agent_cli(
 // `bootstrap.sh` installs one toolchain under the fleet root's `.skein`, and every box used to say
 // "cargo: command not found" and grow a private `~/.rustup` of its own. Its `bin` is bound over the
 // box's own `~/.cargo/bin`, which `box_path` carries, so a crossing's PATH is still a function of
-// the box's home alone (`place::box_path`); the session block points `RUSTUP_HOME` at it; and
+// the box's home alone (`place::box_path`); the session points `RUSTUP_HOME` at it; and
 // `CARGO_HOME` is in the repo's tools area if the box has one (SKEIN-1431), else `~/.cargo`.
 // What a box cannot do is `cargo install` into `~/.cargo/bin`, which is the shared one, so the
-// session block points `CARGO_INSTALL_ROOT` at the area's `tools`, else `~/.local` (SKEIN-1349).
+// session points `CARGO_INSTALL_ROOT` at the area's `tools`, else `~/.local` (SKEIN-1349).
 //
 // Read-only in EVERY box: a covered box already sees `.skein` read-only, but the workshop box and an
 // uncovered one see the fleet root as the sandbox does, and one box changing the toolchain would
@@ -976,7 +976,7 @@ pub fn agent_cli(
 // In the area, rustup may change toolchains, so the shim's refusal is only for `rustup self`. An
 // agent's own change (`toolchain install|uninstall`, `update`, `component` or `target add|remove`)
 // runs under the same lock, and so does `run --install`; a read (`show`, `which`, `run`) never
-// takes it. rustup itself never installs here (`RUSTUP_AUTO_INSTALL=0`, the session block), so a proxy that
+// takes it. rustup itself never installs here (`RUSTUP_AUTO_INSTALL=0`, the session), so a proxy that
 // gets past the shim says the toolchain is missing rather than install it unlocked.
 //
 // **Which toolchains, once skein has rolled one out or the repo pins one (SKEIN-1372,

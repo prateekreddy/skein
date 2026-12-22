@@ -382,7 +382,6 @@ fi
 # A crossing keeps the same list. So everything read from the environment below is on that list or
 # was set by skein on this launcher's own command line.
 
-
 box="${1:?usage: box-session.sh <box> <root> <pidfile> <session> <state> <cmd…>}"
 root="${2:?missing box root}"
 pidfile="${3:?missing pidfile}"
@@ -406,110 +405,14 @@ shift 6
 fleet_limits="${SKEIN_FLEET_LIMITS-}"
 unset SKEIN_FLEET_LIMITS
 
-# --- A visiting box (SKEIN-1742, docs/designs/jobs-on-another-machine.md) --------------------------
+# --- What is decided before this file runs ---------------------------------------------------------
 #
-# A box skein made to run another machine's heavy job: code from another machine, so another repo's
-# code, and given nothing of this machine's but its namespace, its cgroup, its own tools area and the
-# sandbox's network (it may fetch crates and packages, as any box can). So no agent login (the seed
-# of `oauthAccount` and the login's move in `skein box-start` skip it), none of the credential proxy's
-# placeholder keys, no MCP gateway, no SSH agent or its gateway and no GitHub secret (skein never
-# lets those names in: `place::VISITING_REMOVES`), no peer network
-# (neither half of it, below) and no Docker socket (an empty file over it, beside the `/run` cover):
-# the owner's answer to question 5, which made "no Docker" an agreed exception to "Docker stays on
-# for every box". Its empty store already leaves it no store, no `~/shared` and no repo cache. It is
-# never the workshop box, whatever else was set. `tests/fleet_launch/visiting.rs` starts one and
-# looks for each of these from inside it.
-visiting=""
-[ "${SKEIN_BOX_VISITING-}" = "1" ] && visiting=1
-unset SKEIN_BOX_VISITING
-if [ -n "${visiting-}" ]; then
-  SKEIN_BOX_PRIVILEGED=0
-fi
-[ "$#" -gt 0 ] || { echo "skein: no command to run" >&2; exit 2; }
-
-case "$box" in
-  */*|*..*|"") echo "skein: refusing box name: $box" >&2; exit 2 ;;
-esac
-
-for p in "$root" "$pidfile" "$state"; do
-  case "$p" in
-    /tmp/*|"$HOME"/*)
-      echo "skein: $p is under a path this box binds over; it would be unreadable from outside" >&2
-      exit 2 ;;
-    /*) ;;
-    *) echo "skein: $p must be an absolute path" >&2; exit 2 ;;
-  esac
-done
-
-command -v bwrap >/dev/null 2>&1 || { echo "skein: bwrap is not installed in this sandbox" >&2; exit 3; }
-command -v tmux  >/dev/null 2>&1 || { echo "skein: tmux is not installed in this sandbox" >&2; exit 3; }
-
-home="$root/home"
-tmp="$root/tmp"
-tree="$root/tree"
-# The socket sits in the box root rather than in /tmp: /tmp is bound over, so a socket there would be
-# invisible outside, and skein wants to list and attach to boxes from the sandbox without entering
-# every namespace first. Same path inside and out.
-sock="$root/session.sock"
-
-mkdir -p "$root" "$tree" "$(dirname "$pidfile")" || exit 1
-
-# --- the box's own directories are the box's own directories (SKEIN-1254) ------------------------
+# This script is not the start's first program: `skein box-start --launch` is (`fleet::boxstart::run`).
+# It refuses a name or a path no box may have, a sandbox with no bwrap or tmux, and a box that is
+# already running; makes, checks and holds the box's own directories; writes the start's id; and
+# then execs this file, in the same process, with those directories open and their numbers in
+# `SKEIN_BOX_HELD`, which `--bwrap` below reads.
 #
-# Everything under `$root` is writable from inside the box (`--bind "$root" "$root"` below), and
-# this script runs at FLEET scope, where every other box's files and the fleet's own are whole. So
-# a name under `$root` is only a claim about where something is, made by the box: between one start
-# and the next it can become a link to anywhere this uid can reach. Two things here would then act
-# on the far end of it. bwrap resolves a bind source out here, so `--bind "$home" "$HOME"` would
-# mount whatever `home` points at as the box's HOME (and `tmp`, `vartmp`, `.local/state` likewise);
-# and every file the launcher writes below would land wherever its directory points.
-#
-# So each directory the launcher binds from or writes into is checked before anything uses it: a
-# real directory, not a link, owned by this uid. A start that fails it is refused, naming the path,
-# rather than repaired: nothing can know whether the real directory was moved aside or never
-# existed, and guessing wrong either loses the box's login or mounts the wrong thing.
-#
-# A check on a name is only as good as the moment it was made, and a box's processes need not stop
-# when the box does: nothing here unshares the pid namespace, so a `setsid` or `nohup` from inside
-# the box outlives its restart and can swap a checked directory for a link between the check and
-# the use. So the check is an open, and the descriptor that opened is what everything after uses: a
-# write through `/proc/$$/fd/<n>/<file>`, a bind through `bwrap --bind-fd`. Whatever is at the name
-# afterwards is no longer asked (SKEIN-1287). The box's own directories, its tools area and
-# `~/.skein-bin` are opened and checked by `skein box-start` before this script runs (below).
-# --- The box's own directories, made, checked and held by `skein box-start` (SKEIN-1518, slice 9) --
-#
-# This script is not the start's first program: skein runs `skein box-start --launch`, which makes
-# each of the box's own directories and checks it by opening it, `openat` from the one above with
-# `O_NOFOLLOW`, so a link at any of the names is refused before anything is written through it, and
-# asks the descriptor whether it is a directory of this uid's. It writes the home's files through
-# those descriptors: the seed (`fleet::boxstart::SEED_PATHS`), a new box's empty `.claude` and the
-# `oauthAccount` its login belongs to, the login's move in the one direction that cannot be poisoned
-# (`fleet::boxstart::sync_login`), the onboarding flag, the tree's trust, `crossSessionInbound` and
-# the telemetry setting. It holds the repo's tools area and skein's `~/.skein-bin` the same way. Then
-# it execs this script, in the same process, with every one of those descriptors still open and
-# their numbers in `SKEIN_BOX_HELD`. Each reason is beside its code in `src/fleet/boxstart.rs`.
-#
-# So nothing below opens one of these directories by name: `/proc/$$/fd/<n>` is the directory that
-# was checked, and bwrap binds it with `--bind-fd`. Whatever a box process left at the name since,
-# a link included, is never asked (SKEIN-1287). A start that did not come through `box-start` has
-# no such descriptors and is refused: its home would go unchecked and its login unshared.
-home_at="" tmp_at="" state_at="" bin_at="" vartmp_at="" tools_at="" skeinbin_at=""
-for held_pair in ${SKEIN_BOX_HELD-}; do
-  held_fd="${held_pair#*=}"
-  case "$held_fd" in "" | *[!0-9]*) continue ;; esac
-  [ -d "/proc/$$/fd/$held_fd" ] || continue
-  case "${held_pair%%=*}" in
-    home | tmp | state | bin | vartmp | tools | skeinbin)
-      printf -v "${held_pair%%=*}_at" '/proc/%s/fd/%s' "$$" "$held_fd" ;;
-  esac
-done
-unset held_pair held_fd SKEIN_BOX_HELD
-if [ -z "$home_at" ] || [ -z "$tmp_at" ] || [ -z "$state_at" ] || [ -z "$bin_at" ]; then
-  echo "skein: $box cannot start: it was not started through \`skein box-start\`, which makes and \
-checks the box's own directories, so there is nothing here to bind its home from. Starting it from \
-the cockpit or with skein does that." >&2
-  exit 1
-fi
 # What this file runs last, in place of bwrap: the `skein` that held those descriptors.
 skein_exec="${SKEIN_BOX_EXEC-}"
 unset SKEIN_BOX_EXEC
@@ -518,6 +421,7 @@ if [ ! -x "$skein_exec" ]; then
 start of its mount list and starts bwrap. Starting it from the cockpit or with skein does that." >&2
   exit 1
 fi
+
 # `open_new <held dir> <name>`: make a new file beside `<name>` in a directory held open, and
 # hold it open for writing in `new_fd`. Made and opened in one call, `set -C` being `O_CREAT|O_EXCL`,
 # so there is no moment at which the new name is in the directory and not yet open. `mktemp` and a
@@ -544,125 +448,6 @@ drop_new() {
   rm -f -- "${new_at-}"
   new_fd=''
 }
-# 0700: this holds the box's tracker token and its agent credentials. Other boxes here are not a
-# security boundary, but they are not entitled to read them by accident either.
-chmod 700 "$home_at" "$tmp_at" 2>/dev/null || true
-
-# Private by DEFAULT, with a short list of deliberate escapes.
-#
-# The earlier shape was the other way round — share $HOME, bind over the paths known to matter — and
-# that is unsafe for a reason no list can fix: an agent harness keeps state wherever it likes, and
-# anything unanticipated was silently SHARED, so two boxes corrupt each other quietly. This way
-# round, something unanticipated is merely private: it costs a re-download, not an identity two
-# boxes both claim work under.
-#
-# (A copy-on-write overlay is the honest version of this, and half of it is available here. The
-# paragraph that used to sit on this line said it was unavailable outright — "the sandbox root is
-# ITSELF overlayfs, and overlayfs refuses an overlayfs upperdir" — which is true of the UPPER layer
-# and was read as true of the mechanism. Re-measured on this substrate, bwrap 0.11.1:
-#
-#     $ bwrap --dev-bind / / --overlay-src LOWER --tmp-overlay DEST -- \
-#         sh -c 'echo x > DEST/bin/probe && echo wrote'
-#     wrote                                        # and LOWER/bin/probe does not exist outside
-#     $ bwrap --dev-bind / / --overlay-src LOWER --overlay /boxes/u/upper /boxes/u/work DEST -- true
-#     bwrap: Can't make overlay mount on ... upperdir=/oldroot/boxes/u/upper ...: Invalid argument
-#
-# The lower layer may live anywhere; the upper layer may not live on overlayfs, and every writable
-# filesystem here except tmpfs IS overlayfs — `stat -f -c %T` answers `overlayfs` for /, /boxes,
-# /var/tmp and /tmp alike. The one virtiofs mount accepts the upperdir, mounts, and then refuses
-# every write with EROFS, which is worse than refusing to mount. So `--tmp-overlay` is what is
-# left: bwrap makes the upper layer as a tmpfs INSIDE the namespace, which makes it private to the
-# box by construction and gives it exactly the box's lifetime.)
-#
-# Seeded into the box on first start by `skein box-start` and diverging from there: the person's
-# shell and git setup (`fleet::boxstart::SEED_PATHS`). Claude Code's two are not on the list, and the
-# next two paragraphs say what reaches a new box from them instead.
-#
-# **`.claude` and `.claude.json` used to be copied whole, and they were removed on purpose**
-# (SKEIN-1235; the owner, 2026-09-29: "Not just login but whatever default stuff added to boxes").
-# The sandbox's home is the privileged box's own, so the copy gave every new box that box's state:
-# its conversation history and sessions, the auto-memory under `projects/<tree-slug>/` for every tree
-# path it had worked in, its plugin installs and skein's markers about them, its own settings and
-# personal instructions, and in `.claude.json` its per-project records, device ids and tips. A new
-# box that reused an old tree path started with that path's memory. It also started believing its
-# sync-plugin question was settled, because the marker `sync-install.sh` keeps beside the plugin
-# arrived by copy (SKEIN-1233, one level up). So a new box's Claude Code home now holds what skein
-# gives every box and nothing else:
-#
-#   * the login, `.claude/.credentials.json`: the login keys only, by `fleet::boxstart::sync_login`,
-#     which creates the file in a box that has none. The file's `mcpOAuth` grants are per
-#     repo and stay where they are, as the login's move has always left them.
-#   * the account that login belongs to, `oauthAccount` in `.claude.json`, just after the seed.
-#     Claude Code writes it at the same `/login` that writes the credential, so it is part of the
-#     login rather than the privileged box's state. The only key copied from that file.
-#   * `hasCompletedOnboarding` and the tree's workspace trust in `.claude.json`, `crossSessionInbound`
-#     and the telemetry-plugin default in `.claude/settings.json` — all written by `skein box-start`, every start.
-#   * the tracker's `SYNC_MCP_URL` in `.claude/settings.json` (`sync-install.sh`), skein's block in
-#     `.claude/CLAUDE.md` (the kit's `agent-guide.sh`), and the memory link under `projects/` into the
-#     repo's store (`sandbox-bootstrap.sh`) — each written inside the box, by the kit as it starts or
-#     by skein's SessionStart hook.
-#
-# The status line, the hooks and the repo's skills are not in the home at all: they are in the
-# tree's `.claude`, from the kit and the plugin. Nothing else under the sandbox's `~/.claude` is
-# skein's to hand out. Existing boxes keep everything they have.
-#
-# **`.local/state` used to be seeded too, and it was removed on purpose** (SKEIN-1234; the owner
-# chose "stop copying it", 2026-09-29). It was added so that the boxes SKEIN-963 moved off a shared
-# `~/.local` kept the work-tracker stamps they already had. That was needed only once: every start
-# since makes the box's own `~/.local/state` (made by `skein box-start`, bound by
-# `fleet::binds::own_binds`), so a box that has started once never takes the seed again. After
-# that the copy reached only brand-new boxes, and there it did harm. The sandbox's `~/.local/state` belongs to the privileged box, about 660
-# files, including a `sync-<slug>.done` for every tree path any box has used. A new box that reused
-# an old box's name, and therefore its tree path, arrived "already set up": `sync-install.sh` stopped
-# at that stamp before writing its gateway URL or its CLAUDE.md block. SKEIN-1233 was the same leak
-# through the plugin marker. So a new box's `~/.local/state` now starts empty and holds only what
-# that box writes. Existing boxes keep what they have.
-# None of the box's mount list is built here. `skein box-start --bwrap`, which this file runs last in
-# place of bwrap, builds all of it (`fleet::boxstart::exec_bwrap`, SKEIN-1518 slice 9 step 4), and
-# the reasons for each part are beside it in `fleet::binds`: the box's own directories, the `sudo`
-# shim, the walls, what the repo and the fleet give, and the `gh`, `git` and `docker` it runs.
-
-# Starting a box is not the same as adding a session to one. This creates the namespace, so running
-# it twice would build a SECOND namespace and server for the same box: the new server takes over the
-# socket, the anchor pid moves to it, and the first namespace is stranded with no way left to address
-# it. So the test is whether ANY server answers, not whether this session exists — a later runtime
-# adds `skein-agent-<runtime>` through the running server, which places it in the namespace for free.
-if tmux -S "$sock" ls >/dev/null 2>&1; then
-  echo "skein: box $box is already running; add a session with: tmux -S $sock new-session -d -s $session …" >&2
-  exit 4
-fi
-# Only now is unlinking safe: kill-server leaves the socket behind, so a socket nothing answers on is
-# a dead box's litter. Unlinking one that IS answering is what strands a namespace.
-rm -f "$sock"
-
-# Which START this is, for the provisioning handshake. The box's /tmp is $tmp on disk, and a
-# restart keeps it — so the `skein-startup.ready` / `skein-startup.failed` markers the kit writes
-# there outlive the start that wrote them. Read bare, the previous start's `ready` satisfies the
-# next start's setup wait before its provisioning has done anything (a box whose provisioning timed
-# out came up "working"), and a leftover `failed` would refuse every later launch until someone
-# deleted a file by hand — which is also why the fix is NOT to delete markers here: the id makes a
-# stale marker inert without making a persistent one fatal. The kit suffixes its markers with this
-# id and the agent launch waits on the suffixed names, so "ready" can only mean ready for THIS
-# start. Written fresh on every launch, before anything that could read it: provisioning and the
-# setup wait both run inside the namespace this launcher is about to build.
-#
-# **And written only past the already-running refusal above, never before it** (SKEIN-1221). A
-# second launch of a box that is up is turned away there with exit 4, and the box it was turned
-# away from goes on running on the start it already has. Written earlier, the refused launch gave
-# that running box a new id: its kit's `skein-startup.ready.<old id>` stopped matching, and the
-# setup wait (`setup_wait_script` in src/fleet/start.rs, which reads this file) read a working box
-# as not ready.
-#
-# **Every file this launcher writes under `$root` is written beside its target and renamed over it**
-# (SKEIN-1255), here and at every other write in this file. The directory is the box's own (checked
-# above), but the NAME in it is the box's to choose: a link left at the target would make a plain `>`
-# write, and a `chmod` change, whatever the link points at, at fleet scope. A rename replaces the
-# link itself, and the temporary is made by `open_new`, which refuses a name that already exists and
-# holds what it made open (SKEIN-1287). `chmod =rw` gives the temporary the mode `>` would have: read
-# and write for all, less the umask. `mv -T`, because a link to a directory at the target would
-# otherwise take the file INTO that directory.
-start_id="$(date -u +%Y%m%d%H%M%S)-$$"
-open_new "$tmp_at" skein-start-id && printf '%s\n' "$start_id" >&"$new_fd" && land_new =rw || { drop_new; exit 1; }
 
 # The box's ceiling, applied HERE — before exec'ing bwrap — for two reasons that both matter.
 #
@@ -777,30 +562,6 @@ fi
 # over its target like every file this launcher writes (SKEIN-1255).
 open_new "$state" limits.state && printf '%s\n' "$limits_state" >&"$new_fd" && land_new =rw || drop_new
 
-# --- The walls: the spec's covers and binds, applied (SKEIN-1518, slices 8 and 9) ---------------
-#
-# skein decides the cover (`fleet::walls::cover`) and hands it over in `SKEIN_BOX_WALLS`, and
-# `skein box-start --bwrap` applies it, after the sudo shim and before the rest: the
-# box's drop-boxes, outbox and reports made, each wall's checks asked of the sandbox, and a box
-# with no walls, or walls it cannot read, refused (`fleet::binds::wall_binds`). The reasons for
-# every wall are beside it in `fleet::walls`; the reasons for the drop-boxes, in `fleet::binds`, with why a box is walled
-# off by a mount and not by a uid of its own.
-
-# **What else `skein box-start --bwrap` does as it runs this start's last step** (`fleet::boxstart`):
-# it records which store is the box's in its checkout (`record_store`), decides which of the repo's
-# caches the box is pointed at (`repo_kinds`), and says the notice of a box that is not covered on
-# stderr and in the box's own pane (`pane_words`).
-
-# How the box reaches GitHub is `skein box-start --bwrap`'s too (`fleet::boxgithub`): it sets
-# `SKEIN_GIT_TOKENS`, the proxy and CA names and `NO_PROXY` for the box, records its route in
-# `$state/ghbroker.route`, wires the credential helper into its gitconfig, and removes `GH_TOKEN` and
-# `SSH_AUTH_SOCK` from its environment.
-
-# Who this box is (SKEIN_BOX, SANDBOX_VM_ID, SKEIN_STATE, SKEIN_IN_BOX, CLAUDE_CODE_TMPDIR) is not
-# decided here: skein decides it (`BoxSpec::identity_env`, src/fleet/spec.rs, SKEIN-1518) and sets
-# it on this launcher's own command line, so it is in this environment from the first line and
-# reaches the agent, its hooks and everything they fork through the tmux server below.
-
 # Reported over the channel skein opened, beside the anchor below and for the same reason: this is
 # the only moment the answer exists. The namespace is about to be made, and afterwards nothing on
 # the host can ask which script made it — so it is said here and recorded in the placement.
@@ -808,8 +569,6 @@ printf "SKEIN_LAUNCHER %s\n" "$launcher_revision"
 # bwrap is exec'd by `skein box-start --bwrap`, which builds the mount list, puts the wall that keeps
 # the box's signals in behind it, and has it run the box's session (`fleet::boxstart::exec_bwrap`,
 # `fleet::boxsession`). The same process: the descriptors are still open, and the pid skein started
-# is bwrap's.
+# is bwrap's. So this file is what a start does to cgroups, and nothing else.
 exec "$skein_exec" box-start --bwrap "$box" "$root" "$state" "$pidfile" "$session" \
-  "${tmp_at##*/}" "${home_at##*/}" "${state_at##*/}" "${vartmp_at##*/}" "${bin_at##*/}" \
-  "${tools_at##*/}" "${skeinbin_at##*/}" \
   -- "$@"

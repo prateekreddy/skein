@@ -58,7 +58,7 @@ const SUBSTRATE_SCRIPT: &str = concat!(
 /// Install the tools a box needs in order to exist at all.
 ///
 /// Measured in a real sandbox: the `shell` image ships `bwrap` and `git` but **not `tmux`**, and a
-/// box without tmux cannot start — `box-session.sh` refuses, because the session *is* the box.
+/// box without tmux cannot start — `skein box-start` refuses, because the session *is* the box.
 ///
 /// skein's kit installs jq and tmux for ordinary boxes, but it cannot serve this one: its startup
 /// hook returns early in non-clone mode ("already has an in-repo .claude"), and a fleet sandbox is

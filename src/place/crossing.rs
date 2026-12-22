@@ -1,6 +1,6 @@
 //! What a crossing carries into a box: the fixed PATHs on either side of the hop, and the
 //! environment it keeps — the box's inherited list (`place::INHERITED_ENV`), the names the session
-//! decides per box, every name the session block exports for the box's tools, and the shell that
+//! decides per box, every name the session exports for the box's tools, and the shell that
 //! takes those two from the session's own environment (SKEIN-1085, SKEIN-1095, SKEIN-1354, SKEIN-1371).
 
 /// The PATH every fleet-scope script resolves against — root-owned directories and nothing else.
@@ -24,13 +24,13 @@ pub(crate) const FLEET_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/u
 /// which is `$HOME/.local/bin`, then this, then `FLEET_PATH` exactly. This is the one that matters:
 /// a box's launcher binds the rolled-out Claude Code from the depot at this prefix
 /// (`fleet::versions`), so the `claude` a box runs is the one here unless something sits in front
-/// of it in `~/.local/bin`. The header of `src/box-session.sh` says which copy and why.
+/// of it in `~/.local/bin`. `fleet::versions` says which copy and why.
 ///
 /// **Neither of the two is writable from inside a box any more** (SKEIN-963, SKEIN-968), and the
 /// name of this constant is why that had to be done twice. `~/.local` was the first entry of
-/// `box-session.sh`'s `share_paths` and is a per-box copy-on-write overlay now; this second entry
+/// the overlay paths (`fleet::binds`) and is a per-box copy-on-write overlay now; this second entry
 /// was never under `$HOME` at all, so making `~/.local` private did not touch it — and it is the
-/// one `which -a claude` answers with inside a real box. `box-session.sh` binds it `--ro-bind`.
+/// one `which -a claude` answers with inside a real box. `fleet::binds` binds it read-only.
 /// This constant is unchanged: a crossing lands in the box's own mount namespace, so it inherits
 /// both of those without having to know about either.
 ///
@@ -52,7 +52,7 @@ pub const SYSTEM_PROFILE: &str = "/etc/profile";
 /// check, where the row and the thing it checked were built from different sets, and the row
 /// reported healthy on the one fleet it existed to catch.
 ///
-/// The third entry is the `bin` of the repo's tools area, which `box-session.sh` binds at
+/// The third entry is the `bin` of the repo's tools area, which the start binds at
 /// `~/.repo-tools` in every box of the repo (SKEIN-1431). It is after [`BOX_PATH_HEAD`] because the
 /// agent CLIs are skein's, not the repo's: a `claude` an agent installs into the area must not
 /// shadow the fleet's for every box of the repo. The fourth is the box's `~/.cargo/bin`, where the

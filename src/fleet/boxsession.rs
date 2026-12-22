@@ -191,8 +191,9 @@ fn environment(spec: &SessionSpec, tree: &Path) -> Result<Vec<(&'static str, Str
     Ok(crate::place::session_env(&of))
 }
 
-/// Close every descriptor past stderr when tmux is exec'd: the start's held directories,
-/// which the box's server has no use for.
+/// Close every descriptor past stderr when tmux is exec'd: the start's held directories, and
+/// its lock on the box (`boxstart::one_start_at_a_time`), which ends with the start and not with the
+/// box.
 fn close_on_exec() {
     let Ok(open) = std::fs::read_dir("/proc/self/fd") else {
         return;

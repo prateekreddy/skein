@@ -74,9 +74,9 @@ fn wait_for(path: &Path) -> bool {
 /// What would make each assertion fail:
 ///   * the profile's own marker file: nothing in skein. It shows the profile ran, in the pane's
 ///     login shell, so the absences below are about a profile that did run.
-///   * the anchor read off the launch: spelling the launcher's session block `bash -lc` again.
+///   * the anchor read off the launch: running the session (`fleet::boxsession`) from a login shell again.
 ///     The profile's trap then prints last, and the pid read is the victim's.
-///   * the same after the profile that exits: the same change. That block is then ended by the
+///   * the same after the profile that exits: the same change. That shell is then ended by the
 ///     profile with status 0, and the profile's line is the only marked one.
 ///   * `stamp_anchor` on the victim's pid: dropping the verdict check from `stamp_anchor`, or the
 ///     `/tmp` comparison from `anchor_belongs_probe`.

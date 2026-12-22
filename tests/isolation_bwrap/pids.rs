@@ -1,7 +1,7 @@
 //! A box cannot signal skein's processes or another box's, though it shares their PID namespace
 //! and uid (SKEIN-964, SKEIN-1898).
 //!
-//! The launcher asks bwrap for no `--unshare-pid` (`src/box-session.sh`, above `exec bwrap`), so
+//! A start asks bwrap for no `--unshare-pid` (`fleet::boxstart`'s `exec_bwrap`), so
 //! every box sees every process in the sandbox, and every box runs as the same uid; a user
 //! namespace of its own does not stop `kill(2)`, which compares uids as the kernel holds them. What
 //! stops it is the Landlock domain `skein scope-signals` puts the session in, scoped to
