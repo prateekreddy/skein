@@ -1193,24 +1193,6 @@ fn the_clean_refuses_a_version_in_use() {
     }
 }
 
-/// **The launcher's table of CLIs is `fleet::versions::CLIS`, row for row.**
-///
-/// What would make it fail: a CLI added to one and not the other, or a package or command spelled
-/// differently in the two.
-#[test]
-fn the_launchers_cli_table_is_this_one() {
-    let script = include_str!("../../src/box-session.sh");
-    let line = script
-        .lines()
-        .find(|l| l.starts_with("skein_clis=("))
-        .expect("the launcher's CLI table");
-    let want: Vec<String> = versions::CLIS
-        .iter()
-        .map(|c| format!("\"{} {} {}\"", c.runtime, c.package, c.command))
-        .collect();
-    assert_eq!(line, format!("skein_clis=({})", want.join(" ")));
-}
-
 /// Start box `name` as [`start`] does, as a box of the repo whose managed store is `store`, so the
 /// launcher gives it the repo's tools area (SKEIN-1431).
 fn start_in_repo(

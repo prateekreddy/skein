@@ -21,8 +21,8 @@
 //!
 //! **How a box gets its versions.** skein computes the map ([`wanted_versions`]), which names only
 //! entries the depot holds in a shape a box can be given ([`cli_is_bindable`]); the box's spec
-//! carries it (`BoxSpec::versions`, SKEIN-1518 slice 4) and hands it to the launcher in
-//! `SKEIN_BOX_VERSIONS`, and the launcher binds each named entry read-only where the box's PATH or
+//! carries it (`BoxSpec::versions`, SKEIN-1518 slice 4) and hands it to the start in
+//! `SKEIN_BOX_VERSIONS`, and `skein box-start` binds each named entry read-only where the box's PATH or
 //! rustup already looks. The placement record keeps the spec's map: the launcher used to print what
 //! it bound on a `SKEIN_VERSIONS` line for skein to parse back, an echo of what skein had just
 //! told it, on a stream the box's own profile also writes. "Restart to apply" is then a diff of the
@@ -113,8 +113,8 @@ pub struct Cli {
     pub command: &'static str,
 }
 
-/// The CLIs skein fetches, the same table the launcher's projection carries (`box-session.sh`, "the
-/// fleet's agent CLIs"); `the_launchers_cli_table_is_this_one` holds the two together.
+/// The CLIs skein fetches, and the ones a box's npm prefix is projected with
+/// (`fleet::binds::cli_rows`).
 pub const CLIS: [Cli; 1] = [Cli {
     runtime: "claude",
     package: "@anthropic-ai/claude-code",
@@ -281,7 +281,7 @@ pub struct ToolchainEntry<'a> {
 /// `1.98.1-aarch64-unknown-linux-gnu+llvm-tools+rust-src@wasm32-unknown-unknown`. Two repos pinning
 /// one version with different targets are two entries, and two that ask for the same set are one.
 /// Neither `+` nor `@` can appear in a channel, component or target, so the split is unambiguous,
-/// and both are in the launcher's `box_version` shape check. Only the canonical spelling is an entry:
+/// and the name is cut at either to find the toolchain (`fleet::binds::rust`). Only the canonical spelling is an entry:
 /// each list sorted, without repeats, without a baseline component or the host target, so one set
 /// has one name.
 pub fn toolchain_entry_parts(entry: &str) -> Option<ToolchainEntry<'_>> {

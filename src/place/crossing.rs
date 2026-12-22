@@ -118,7 +118,7 @@ pub const INHERITED_ENV: &[&str] = &[
     "SKEIN_BOX_REPO",
     "SKEIN_BOX_PRIVILEGED",
     // The box's walls, the spec's mount cover (SKEIN-1518), applied by `skein box-start`, which
-    // removes them before the launcher runs ([`BOX_START_REMOVES`]).
+    // removes them before bwrap runs ([`BOX_START_REMOVES`]).
     "SKEIN_BOX_WALLS",
     "SKEIN_BOX_STORE",
     "SKEIN_FLEET_NAME",
@@ -202,12 +202,13 @@ pub const INHERITED_ENV: &[&str] = &[
 ];
 
 /// **What `skein box-start` consumes** of [`INHERITED_ENV`] and removes before it runs bwrap, so
-/// neither the launcher nor the box ever holds it (SKEIN-1518, slice 9): the box's walls, which
-/// `box-start --bwrap` applies itself (`fleet::boxstart`).
+/// the box never holds it (SKEIN-1518, slice 9): the box's walls, the depot entries it is given and
+/// the fleet tests' npm prefix, all of which `box-start --bwrap` binds itself (`fleet::boxstart`).
 ///
 /// A crossing carries none of them either: they are among the names a crossing takes from the
 /// box's session (`place::session_decides`), which does not hold them.
-pub const BOX_START_REMOVES: &[&str] = &["SKEIN_BOX_WALLS"];
+pub const BOX_START_REMOVES: &[&str] =
+    &["SKEIN_BOX_WALLS", "SKEIN_BOX_VERSIONS", "SKEIN_NPM_PREFIX"];
 
 /// **What a box that goes through the GitHub broker does not inherit** (SKEIN-2002,
 /// docs/decisions/github-through-one-interface.md): every other way to GitHub the sandbox hands in.
@@ -365,7 +366,7 @@ pub fn keep_only(keep: &[&str]) -> String {
 /// which the launcher consumes and no box holds. And what a visiting box does not inherit at all,
 /// [`VISITING_REMOVES`], which the box's spec removes in front of the launcher
 /// rather than the launcher unsetting it (SKEIN-1742, SKEIN-1518), and [`BOX_START_REMOVES`],
-/// which `skein box-start` consumes and removes before the launcher runs.
+/// which `skein box-start` consumes and removes before bwrap runs.
 ///
 /// **Read out of the launcher rather than listed here**: a list in Rust is a second copy that
 /// agrees until somebody adds an `unset` to the launcher. A name
@@ -996,12 +997,12 @@ mod tests {
                 "SKEIN_BOX_TELEMETRY",
                 // SKEIN-1742: a visiting box's tools area and its switch, consumed by the launcher.
                 "SKEIN_BOX_TOOLS",
-                // SKEIN-1372: the versions to bind, and the tests' npm prefix, both consumed by
-                // the launcher and held by no box.
+                // SKEIN-1372: the versions to bind, and below the tests' npm prefix, both consumed by
+                // `skein box-start` (`BOX_START_REMOVES`) and held by no box.
                 "SKEIN_BOX_VERSIONS",
                 "SKEIN_BOX_VISITING",
                 // SKEIN-1518, slice 9: the box's walls, which `skein box-start` applies and
-                // removes before the launcher runs (`BOX_START_REMOVES`).
+                // removes before bwrap runs (`BOX_START_REMOVES`).
                 "SKEIN_BOX_WALLS",
                 "SKEIN_FLEET_LIMITS",
                 "SKEIN_NPM_PREFIX",
