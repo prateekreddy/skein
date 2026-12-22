@@ -460,7 +460,7 @@ test("a box's ask to change a standing rule is one item, with the rule before an
   assert.deepEqual(items.map(i => [i.source, i.tag, i.box, i.id]), [["rule", "Standing rule", "web-two", "p-1"]]);
   assert.equal(items[0].why, "main is gone");
   assert.deepEqual(inboxRule(items[0]), {
-    change: "edit", what: "Change a rule", before: ["branch from main"], after: "branch from master", repoWide: false,
+    change: "edit", what: "Change a rule", before: ["branch from main"], after: "branch from master", repoWide: false, everyBox: false,
   });
   const retract = inboxItems([ruleAsk({ rule: { change: "retract", ids: ["o-1"], before: ["never push"], text: "", scope: "box" } })])[0];
   assert.deepEqual([inboxRule(retract).before, inboxRule(retract).after], [["never push"], ""]);

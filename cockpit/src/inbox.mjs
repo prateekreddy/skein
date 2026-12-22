@@ -181,6 +181,7 @@ const INBOX_RULE_CHANGES = {
   "edit": "Change a rule",
   "retract": "Retract a rule",
   "merge": "Merge rules into one",
+  "widen": "Keep a rule in more boxes",
 };
 export function inboxRule(item) {
   const r = item && item.rule;
@@ -191,16 +192,19 @@ export function inboxRule(item) {
     change,
     what: INBOX_RULE_CHANGES[change] || `Change its rules (${change})`,
     before: strings(r.before),
-    // A retract leaves nothing after it, which is said rather than drawn as an empty rule.
-    after: change === "retract" ? "" : String(r.text || ""),
-    repoWide: change === "add" && r.scope === "repo",
+    // A retract leaves nothing after it, which is said rather than drawn as an empty rule, and a
+    // widen leaves the rule's text as it is, so only where it reaches is said.
+    after: change === "retract" || change === "widen" ? "" : String(r.text || ""),
+    repoWide: (change === "add" || change === "widen") && r.scope === "repo",
+    everyBox: (change === "add" || change === "widen") && r.scope === "person",
   };
 }
 
 // What accepting and declining a rule ask does, under each answer: the Inbox's and the box's Rules
 // tab's (src/web/next/box-rules.js) words for the same two answers.
 export function inboxRuleNotes(r) {
-  const accept = !r ? "" : r.repoWide ? "Every box of its repo keeps the rule from now on"
+  const accept = !r ? "" : r.everyBox ? "Every box in every repo keeps the rule from now on"
+    : r.repoWide ? "Every box of its repo keeps the rule from now on"
     : r.change === "retract" ? "The rule is retracted, and no longer kept"
     : r.change === "add" ? "The box keeps the rule from now on"
     : "The rule reads as the box asked, from now on";

@@ -510,10 +510,12 @@ function ruleAskHtml(rule) {
   let html = rule.before.map((t, i) => `<div class="idwhy idrule"><span class="lab">${esc(rule.what)} · ${n > 1 ? `rule ${i + 1} of ${n} now` : "the rule now"}</span>`
     + `<pre class="idinput idbefore">${esc(t)}</pre></div>`).join("");
   if (rule.after) {
-    html += `<div class="idwhy idrule"><span class="lab">${n ? "As the box asks it to read" : esc(rule.what)}${rule.repoWide ? " · for every box of its repo" : ""}</span>`
+    html += `<div class="idwhy idrule"><span class="lab">${n ? "As the box asks it to read" : esc(rule.what)}${rule.repoWide ? " · for every box of its repo" : rule.everyBox ? " · for every box in every repo" : ""}</span>`
       + `<pre class="idinput idafter">${esc(rule.after)}</pre></div>`;
   } else if (rule.change === "retract") {
     html += `<div class="dim">If you accept, nothing replaces it.</div>`;
+  } else if (rule.change === "widen") {
+    html += `<div class="dim">If you accept, ${rule.everyBox ? "every box in every repo" : "every box of its repo"} keeps it, as it reads now.</div>`;
   }
   return html;
 }

@@ -126,7 +126,7 @@ function rulesRowHtml(r, n) {
   const pick = RL.mode === "merge";
   const when = r.setAt ? `<span class="dim" title="${esc(localStamp(r.setAt))}">${esc(ago((Date.now() - Date.parse(r.setAt)) / 1000))}</span>` : "";
   let html = `<li class="rule rlrow${RL.mode && RL.id === r.id ? " on" : ""}" data-rule="${esc(r.id)}">`
-    + (pick ? `<input type="checkbox" class="rlpick" data-pick="${esc(r.id)}" aria-label="Merge this rule"${RL.picked.has(r.id) ? " checked" : ""}>` : `<span class="rn mono">${n}</span>`)
+    + (pick && r.scope !== "person" ? `<input type="checkbox" class="rlpick" data-pick="${esc(r.id)}" aria-label="Merge this rule"${RL.picked.has(r.id) ? " checked" : ""}>` : `<span class="rn mono">${n}</span>`)
     + `<div class="rt">`;
   if (RL.mode === "edit" && RL.id === r.id) {
     html += rulesFormHtml("Save");
@@ -141,7 +141,11 @@ function rulesRowHtml(r, n) {
       + `<button type="button" class="btn danger" id="rulegone"${RL.busy ? " disabled" : ""}>${RL.busy ? "Retracting…" : "Retract"}</button></div></div>`;
   }
   html += `</div>`;
-  if (!RL.mode) {
+  // A rule for every box in every repo is kept on the Memory page (SKEIN-1525), so it is changed
+  // there, where every box it reaches is in view.
+  if (!RL.mode && r.scope === "person") {
+    html += `<span class="rlacts"><button type="button" class="btn quiet" data-memory="${esc(r.id)}" title="Rules for every box are changed on the Memory page">Change on the Memory page</button></span>`;
+  } else if (!RL.mode) {
     html += `<span class="rlacts"><button type="button" class="btn quiet" data-edit="${esc(r.id)}">Edit</button>`
       + `<button type="button" class="btn quiet" data-retract="${esc(r.id)}">Retract…</button></span>`;
   }
@@ -216,6 +220,7 @@ if (rulesPane) {
     if (on("#rulego")) { sendRuleChange(rulesSubmit()); return; }
     if (on("#rulegone")) { sendRuleChange(rulesChange("retract", { id: RL.id })); return; }
     if (on("#rulepast")) { RL.past = !RL.past; renderRules(); return; }
+    if (on("[data-memory]")) { const box = boxNamed(RL.box); openMemories((box && box.repo) || [...NX.repos].sort()[0] || ""); return; }
     const b = on("[data-edit],[data-retract],[data-accept],[data-decline]");
     if (!b) return;
     const d = b.dataset;
