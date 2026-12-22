@@ -2155,23 +2155,23 @@ cited_by = ["docs/designs/move-a-repo.md"]
 line = "let mut unit = Unit::new(format!(\"repo:{}\", plain(&name.to_string_lossy())));"
 cited_by = ["docs/designs/move-a-repo.md"]
 
-["src/volume/send.rs:271"]
+["src/volume/send.rs:277"]
 line = "let mut unit = Unit::new(format!(\"box:{}\", plain(&text)));"
 cited_by = ["docs/designs/move-a-repo.md"]
 
-["src/volume/send.rs:639"]
+["src/volume/send.rs:645"]
 line = "fn docker_note() -> DockerNote {"
 cited_by = ["docs/designs/move-a-repo.md"]
 
-["src/volume/send.rs:785"]
+["src/volume/send.rs:791"]
 line = "if !url_credentials.is_empty() {"
 cited_by = ["docs/designs/move-a-repo.md"]
 
-["src/volume/send.rs:909"]
+["src/volume/send.rs:915"]
 line = "pub fn migrate_send(file: &str, options: &SendOptions) -> Result<String, String> {"
 cited_by = ["docs/designs/move-a-repo.md"]
 
-["src/volume/send.rs:981"]
+["src/volume/send.rs:987"]
 line = "\"{} holds a half-finished move, so it is not a whole installation. Nothing was \\"
 cited_by = ["docs/recovery-survey.md"]
 
