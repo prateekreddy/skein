@@ -458,10 +458,22 @@ done
     )
 }
 
+/// Each copy of one login file as [`heal_logins_script`] ranked it, with its stamp as printed.
+pub(super) type Ranked = Vec<(crate::state::login::Copy, String)>;
+
+/// One login file's plan, as [`heal_place_script`] carries it out: the fleet's own copy's path,
+/// the source and its stamp, and each copy to give it to with the stamp it had.
+pub(super) struct HealPlan {
+    pub home: String,
+    pub source: String,
+    pub stamp: String,
+    pub give: Vec<(String, String)>,
+}
+
 /// One login file's copies, read from what [`heal_logins_script`] printed, by the file they are
 /// copies of. A line that does not read is not a copy.
-pub(super) fn heal_copies(ranks: &str) -> Vec<(String, Vec<(crate::state::login::Copy, String)>)> {
-    let mut by_rel: Vec<(String, Vec<(crate::state::login::Copy, String)>)> = Vec::new();
+pub(super) fn heal_copies(ranks: &str) -> Vec<(String, Ranked)> {
+    let mut by_rel: Vec<(String, Ranked)> = Vec::new();
     for line in ranks.lines() {
         let mut f = line.splitn(5, '\t');
         let (Some("rank"), Some(rel), Some(whose), Some(stamp), Some(path)) =
@@ -494,14 +506,18 @@ pub(super) fn heal_copies(ranks: &str) -> Vec<(String, Vec<(crate::state::login:
 /// was made from. A copy that refreshed in between is not overwritten with an older one; the next
 /// tick plans again. Prints each path written, and a `promoted<TAB><source>` line when the fleet's
 /// own copy was given a box's ([`heal_told`]).
-pub(super) fn heal_place_script(
-    plans: &[(String, String, String, Vec<(String, String)>)],
-) -> String {
+pub(super) fn heal_place_script(plans: &[HealPlan]) -> String {
     let prelude = heal_prelude();
     let root = sh_quote(&fleet_root());
     let start = sh_quote(&super::boxstart::box_start_bin());
     let mut script = String::from("set -u\ncommand -v python3 >/dev/null 2>&1 || exit 0\n");
-    for (home_path, source, source_stamp, give) in plans {
+    for HealPlan {
+        home: home_path,
+        source,
+        stamp: source_stamp,
+        give,
+    } in plans
+    {
         let args = give
             .iter()
             .flat_map(|(path, stamp)| [sh_quote(path), sh_quote(stamp)])
@@ -591,7 +607,12 @@ pub(super) fn heal_with(run: &dyn Fn(&str) -> Result<String, String>) -> Result<
             continue;
         }
         let give = heal.give.iter().map(|p| (p.clone(), stamp_of(p))).collect();
-        plans.push((home_path, heal.source.clone(), stamp_of(&heal.source), give));
+        plans.push(HealPlan {
+            home: home_path,
+            source: heal.source.clone(),
+            stamp: stamp_of(&heal.source),
+            give,
+        });
     }
     match plans.is_empty() {
         true => Ok(String::new()),
