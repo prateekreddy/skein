@@ -56,6 +56,11 @@
 //   switch and Move are on screen" at 390 and 1280. This one passed until `reachAll` refused a
 //   sideways scroll: `scrollIntoView` had scrolled the clipped row to show them.
 //
+// - redraw.js not putting a scroller's scroll back after a rebuild, as it was: "Move stays where it
+//   was first drawn while the repo page's late answers arrive" at 1280 (the identities moved it on
+//   screen from y 497 to 799 with its place in the page unchanged: `.rppage` is drawn inside the
+//   part, so each answer rebuilt it scrolled to the top), the cause of CI's "#rpmove: off screen at
+//   1177,813".
 // - `.rploss`'s fixed two-line height taken out, as it was: "Move stays where it was first drawn
 //   while the repo page's late answers arrive" at 390 (what each box has not pushed moved it from
 //   201,1030 to 201,1284), the box rows growing as each answer landed under a press on Move.
@@ -254,12 +259,14 @@ async function closeSettings(page) {
 
 /** The repo page, its move dialog, Fleet and Settings at `w` (SKEIN-1828): at each, no sideways
  *  scroll on the page or on the place's own scroller, and its primary controls reachable. */
-/** Where `sel` sits in the repo page's own scroller, so a scroll of it is not a move. */
+/** Where `sel` is on screen, and where it sits in the repo page's own scroller. Both: a control can
+ *  stay put in the page and still leave the window, when the page under it gets shorter and its
+ *  scroll is pulled back. */
 const placeOnPage = (page, sel) => page.evaluate(q => {
   const e = document.querySelector(q), sc = document.querySelector(".rppage");
   if (!e || !sc) return null;
   const r = e.getBoundingClientRect(), b = sc.getBoundingClientRect();
-  return { x: Math.round(r.left - b.left + sc.scrollLeft), y: Math.round(r.top - b.top + sc.scrollTop) };
+  return { x: Math.round(r.left), y: Math.round(r.top), inX: Math.round(r.left - b.left + sc.scrollLeft), inY: Math.round(r.top - b.top + sc.scrollTop) };
 }, sel);
 /** The repo page opened afresh with each answer it reads after its first full draw held back, then
  *  let through one at a time: Move must stay where it was first drawn, since a person may be pressing
@@ -280,6 +287,8 @@ async function lateAnswersAt(page, w) {
     await check(`Move stays where it was first drawn while the repo page's late answers arrive (${w})`, async () => {
       await page.evaluate(() => { RP.id = ""; openRepo("alpha"); });
       await page.locator("#rpmove").waitFor();
+      // Scrolled to, as a person about to press it would have it.
+      await page.evaluate(() => document.getElementById("rpmove").scrollIntoView({ block: "center" }));
       const first = await placeOnPage(page, "#rpmove");
       const moved = [];
       for (const [i, [what, , done]] of late.entries()) {
@@ -287,7 +296,9 @@ async function lateAnswersAt(page, w) {
         await page.waitForFunction(done, null, { timeout: 8000 }).catch(() => {});
         await page.waitForTimeout(300);
         const now = await placeOnPage(page, "#rpmove");
-        if (!now || now.x !== first.x || now.y !== first.y) moved.push(`${what} moved it from ${first.x},${first.y} to ${now ? `${now.x},${now.y}` : "nowhere"}`);
+        if (!now || ["x", "y", "inX", "inY"].some(k => now[k] !== first[k])) {
+          moved.push(`${what} moved it from ${JSON.stringify(first)} to ${JSON.stringify(now)}`);
+        }
       }
       if (moved.length) throw new Error(moved.join("; "));
     });
