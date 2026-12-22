@@ -20,6 +20,13 @@
 # backup's boxes into /boxes with `skein migrate receive --here`, takes the volume over with
 # `skein fleet-owner claim`, and only then opens the door. What each step said goes to
 # .skein-move/result for the host to show, and its exit status to .skein-move/status.
+#
+# A move back (`skein-fleet migrate --back`, which adds skein.back=1 for the boot after it has
+# written .skein-move/back.request): before the door opens, `skein migrate send --stop` stops this
+# fleet's boxes, holds their starts, and writes them to this VM's own disk (never into the volume,
+# which the backup reads), and the backup is moved to .skein-move/back.bundle for the sbx fleet to
+# restore. The volume stays this fleet's until that fleet takes it over. What it said goes to
+# .skein-move/back.result, and its exit status to .skein-move/back.status.
 set -eu
 
 home=/mnt/host/.skein
@@ -72,6 +79,26 @@ receive() {
     [ -n "$from" ] || { echo "skein-cockpit: the receive named no owner to claim the volume from"; return 1; }
     SKEIN_HOME=$home SKEIN_FLEET_ROOT=/boxes "$skein" fleet-owner claim "$from" 2>&1
 }
+
+# The move back, run once: its status file says it has been.
+back() {
+    [ -x "$skein" ] || { echo "skein-cockpit: skein is not installed here, so there is nothing to move back"; return 1; }
+    out=/var/tmp/skein-back.bundle
+    rm -f "$out"
+    SKEIN_HOME=$home SKEIN_FLEET_ROOT=/boxes "$skein" migrate send "$out" --stop --now 2>&1 || return 1
+    mv "$out" "$move/back.bundle.part"
+    chmod 600 "$move/back.bundle.part"
+    mv "$move/back.bundle.part" "$move/back.bundle"
+}
+
+if [ "$(arg skein.back)" = 1 ] && [ -f "$move/back.request" ] && [ ! -f "$move/back.status" ]; then
+    echo "skein-cockpit: a move back to sbx: writing this fleet's boxes to $move/back.bundle"
+    rc=0
+    back > "$move/back.result.new" 2>&1 || rc=$?
+    mv "$move/back.result.new" "$move/back.result"
+    echo "$rc" > "$move/back.status"
+    sed 's/^/skein-cockpit: /' "$move/back.result"
+fi
 
 if [ "$(arg skein.move)" = 1 ] && [ -f "$move/move.bundle" ] && [ ! -f "$move/status" ]; then
     echo "skein-cockpit: a move onto this fleet: receiving $move/move.bundle"

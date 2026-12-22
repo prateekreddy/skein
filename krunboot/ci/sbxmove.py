@@ -10,6 +10,13 @@
                                            exit 1 unless every class of thing arrived: BOX_COPY is
                                            the box as it is on the VM's skein-boxes volume (read
                                            off the disk image), BEFORE the sbx side's snapshot
+    sbxmove.py vmwork HOME BOX             work done while the VM owns the volume: a file and a
+                                           rule in BOX, the box on the VM's volume (mounted), and a
+                                           rule, a memory and a refreshed login on the volume
+    sbxmove.py back HOME FLEET BEFORE      after `skein-fleet migrate --back`: exit 1 unless the
+                                           box in FLEET is the VM's, with that work, the sbx copy
+                                           from BEFORE is set aside whole, and the volume holds the
+                                           VM's work and points where the sbx fleet sees it
 
 The classes, and where each is after the move. The volume (~/.skein) is shared by both fleets, so
 what is on it stays where it is and must be byte for byte what it was; the boxes move.
@@ -58,6 +65,17 @@ MOVED = {
     "the box's own rules": "home/.local/state/skein/rules.jsonl",
 }
 STAYS_BEHIND = "home/.claude/.credentials.json"
+# Work done while the VM owns the volume, appended to files the fixture plants: in the box, which
+# a move back must carry, and on the volume, which both fleets see.
+VM_WORK = {
+    "tree/notes.txt": "written on the VM\n",
+    "home/.local/state/skein/rules.jsonl": '{"rule":"set on the VM"}\n',
+}
+VOLUME_WORK = {
+    "rules/web.jsonl": '{"rule":"set while the VM owned the volume"}\n',
+    "repos/web/store/data/memory/MEMORY.md": "- remembered on the VM\n",
+}
+LOGIN_REFRESHED = '{"claudeAiOauth":{"accessToken":"skein-ci-sbxmove-claude-login-refreshed"}}'
 
 
 def git(cwd, *args):
@@ -246,6 +264,74 @@ def arrived(home, fleet, copy, before_file):
     return 1 if bad else 0
 
 
+def vmwork(home, box):
+    # Appended in place, so each file keeps its owner, mode and project.
+    for rel, line in VM_WORK.items():
+        with open(f"{box}/{rel}", "a") as f:
+            f.write(line)
+    for rel, line in VOLUME_WORK.items():
+        with open(f"{home}/{rel}", "a") as f:
+            f.write(line)
+    with open(f"{home}/private/fleet-home/.claude/.credentials.json", "w") as f:
+        f.write(LOGIN_REFRESHED)
+
+
+def back(home, fleet, before_file):
+    with open(before_file) as f:
+        before = json.load(f)
+    bad = []
+    was = {k[len(BOX) + 1 :]: v for k, v in before["fleet"].items() if k.startswith(BOX + "/")}
+    now = print_of(f"{fleet}/{BOX}")
+    asides = sorted(os.listdir(f"{fleet}/.skein/set-aside")) if os.path.isdir(f"{fleet}/.skein/set-aside") else []
+    if len(asides) != 1:
+        bad.append(f"expected one set-aside copy of the sbx fleet from before the move, found {asides}")
+    else:
+        aside = f"{fleet}/.skein/set-aside/{asides[0]}/{BOX}"
+        bad += differences(was, print_of(aside), "the sbx copy set aside")
+        for args in (["rev-parse", "--abbrev-ref", "HEAD"], ["for-each-ref", "--format=%(refname) %(objectname)"],
+                     ["stash", "list", "--format=%gs"], ["status", "--porcelain=v1", "--untracked-files=all"]):
+            if git(f"{aside}/tree", *args) != git(f"{fleet}/{BOX}/tree", *args):
+                bad.append(f"the box's git {' '.join(args)} differs from before the move")
+    for rel, line in VM_WORK.items():
+        expected = bytes.fromhex(was[rel][3]).decode() + line
+        if rel not in now or bytes.fromhex(now[rel][3]).decode() != expected:
+            bad.append(f"{rel}, written on the VM, did not come back as the VM wrote it")
+        was.pop(rel)
+        now.pop(rel, None)
+    if STAYS_BEHIND in now:
+        bad.append("the box's Claude login travelled in the backup")
+    was.pop(STAYS_BEHIND, None)
+    was.pop("tree/.git/config", None)
+    now.pop("tree/.git/config", None)
+    bad += differences(was, now, "the box come back")
+    with open(f"{fleet}/{BOX}/tree/.git/config") as f:
+        config = f.read()
+    if f"{home}/repos/web/mirror" not in config or VM_HOME in config:
+        bad.append("the box's `local` remote does not name the volume where the sbx fleet sees it")
+
+    for rel, line in VOLUME_WORK.items():
+        with open(f"{home}/{rel}") as f:
+            if not f.read().endswith(line):
+                bad.append(f"{rel}, written while the VM owned the volume, is not on it")
+    with open(f"{home}/private/fleet-home/.claude/.credentials.json") as f:
+        if f.read() != LOGIN_REFRESHED:
+            bad.append("the login refreshed while the VM owned the volume is not on it")
+    with open(f"{home}/repos.json") as f:
+        repos = json.load(f)
+    if repos[0]["store"] != f"{home}/repos/web/store/data":
+        bad.append(f"the repo's store names {repos[0]['store']}, not the volume where the sbx fleet sees it")
+    bad += readable_secrets(home)
+    for d, _, files in os.walk(f"{fleet}/{BOX}"):
+        for n in files:
+            if holds_secret(os.path.join(d, n)):
+                bad.append(f"a credential came back in the box at {os.path.relpath(os.path.join(d, n), fleet)}")
+
+    for line in bad:
+        print(line)
+    print(f"{len(VM_WORK) + len(VOLUME_WORK) + 1} pieces of the VM's work and {len(was)} files of the box checked: {len(bad)} problem(s)")
+    return 1 if bad else 0
+
+
 def main(argv):
     if len(argv) == 4 and argv[1] == "plant":
         plant(argv[2], argv[3])
@@ -268,6 +354,11 @@ def main(argv):
         return 1 if bad else 0
     if len(argv) == 6 and argv[1] == "arrived":
         return arrived(argv[2], argv[3], argv[4], argv[5])
+    if len(argv) == 4 and argv[1] == "vmwork":
+        vmwork(argv[2], argv[3])
+        return 0
+    if len(argv) == 5 and argv[1] == "back":
+        return back(argv[2], argv[3], argv[4])
     print(__doc__, file=sys.stderr)
     return 2
 

@@ -45,7 +45,7 @@ const SETTINGS: &[&str] = &[
     "asks",
 ];
 /// The parts of `<fleet root>/.skein` that travel.
-const FLEET_STATE: &[&str] = &["substrate", "gitgate", "asks"];
+pub(super) const FLEET_STATE: &[&str] = &["substrate", "gitgate", "asks"];
 /// Git-ignored directories `--leave-out-build-output` may drop.
 const BUILD_DIRS: &[&str] = &["target", ".target", "node_modules"];
 /// Directories of a git directory whose entries are named by the person: a branch called `tokens`

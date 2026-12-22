@@ -322,6 +322,10 @@ impl Move {
         )
     }
 
+    fn claim_on_old(&self, from: &str) -> String {
+        Move::must(self.old(&["fleet-owner", "claim", from]), "the claim back")
+    }
+
     fn old_fleet_id(&self) -> String {
         fs::read_to_string(self.old_fleet.join(".skein/fleet-id"))
             .unwrap()
@@ -561,5 +565,108 @@ fn an_sbx_fleet_moves_onto_its_own_volume_seen_at_the_vms_path_and_keeps_its_log
         before,
         mv.old_work(&mv.new_home),
         "the old fleet's box or the volume's work changed"
+    );
+}
+
+/// **A move back on one machine**: the fleet moves to skein's VM, work is done there, and the
+/// move back to sbx brings it, through the same verbs.
+///
+/// Fails if the old fleet's copies from before the move stop the work done since from landing
+/// (make `set_aside_before` set nothing aside and the receive refuses a fleet that holds
+/// web-main), or are deleted rather than set aside, if the old fleet takes the volume before
+/// its claim (drop `mark_receiving` and its `fleet-owner check` passes early), or if a file or rule
+/// written on the VM does not come back.
+#[test]
+fn a_move_back_brings_the_vms_work_and_sets_the_old_copies_aside() {
+    if !usable() {
+        return;
+    }
+    let mv = Move::new("back");
+    mv.send();
+    let old_id = mv.old_fleet_id();
+    fs::create_dir_all(mv.new_home.parent().unwrap()).unwrap();
+    fs::rename(&mv.old_home, &mv.new_home).unwrap();
+    mv.receive_here();
+    mv.claim(&old_id);
+    let new_id = fs::read_to_string(mv.new_fleet.join(".skein/fleet-id"))
+        .unwrap()
+        .trim()
+        .to_string();
+
+    // Work done on the VM: a file in the checkout, a rule in the box's home, a rule on the volume.
+    let vm_box = mv.new_fleet.join("web-main");
+    write(
+        &vm_box.join("tree/notes.txt"),
+        "untracked\nwritten on the VM\n",
+    );
+    write(
+        &vm_box.join("home/.local/state/skein/rules.jsonl"),
+        "{\"rule\":\"set on the VM\"}\n",
+    );
+    write(
+        &mv.new_home.join("rules/web.jsonl"),
+        "{\"rule\":\"run the gates\"}\n{\"rule\":\"set on the VM too\"}\n",
+    );
+    let vm_work = print_of(&vm_box);
+
+    let back = mv.base.join("out/back.bundle");
+    Move::must(
+        mv.new_fleet_runs(&["migrate", "send", back.to_str().unwrap(), "--stop"]),
+        "the VM's send --stop",
+    );
+    fs::rename(&mv.new_home, &mv.old_home).unwrap();
+    let received = Move::must(
+        mv.old(&["migrate", "receive", back.to_str().unwrap(), "--here"]),
+        "the old fleet's receive --here",
+    );
+    assert!(received.contains("set aside in"), "{received}");
+    assert!(
+        received.contains(&format!("fleet-owner claim {new_id}")),
+        "{received}"
+    );
+    assert!(
+        !mv.old(&["fleet-owner", "check"]).status.success(),
+        "the old fleet took the volume before its claim"
+    );
+    mv.claim_on_old(&new_id);
+
+    let came_back = print_of(&mv.old_fleet.join("web-main"));
+    for rel in ["tree/notes.txt", "home/.local/state/skein/rules.jsonl"] {
+        assert_eq!(
+            came_back.get(Path::new(rel)).map(|e| &e.3),
+            vm_work.get(Path::new(rel)).map(|e| &e.3),
+            "{rel} did not come back as the VM wrote it"
+        );
+    }
+    let asides: Vec<_> = fs::read_dir(mv.old_fleet.join(".skein/set-aside"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert_eq!(asides.len(), 1, "{asides:?}");
+    assert_eq!(
+        fs::read_to_string(asides[0].join("web-main/tree/notes.txt")).unwrap(),
+        "untracked\n",
+        "the old copy was not set aside whole"
+    );
+    assert!(fs::read_to_string(mv.old_home.join("rules/web.jsonl"))
+        .unwrap()
+        .contains("set on the VM too"));
+    let repos: serde_json::Value =
+        serde_json::from_slice(&fs::read(mv.old_home.join("repos.json")).unwrap()).unwrap();
+    assert_eq!(
+        repos[0]["store"],
+        mv.old_home
+            .join("repos/web/store/data")
+            .display()
+            .to_string(),
+        "the repo's store still names the VM's path"
+    );
+    Move::must(mv.old(&["fleet-owner", "check"]), "the old fleet's door");
+    assert_eq!(
+        git_in(
+            &mv.old_fleet.join("web-main/tree"),
+            &["rev-parse", "--abbrev-ref", "HEAD"]
+        ),
+        "parser\n"
     );
 }
