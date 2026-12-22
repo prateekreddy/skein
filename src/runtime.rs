@@ -390,6 +390,8 @@ pub(crate) const PLUGIN_FILES: &[(&str, &str)] = &[
     ("hooks/outbox.ts", include_str!("plugin/hooks/outbox.ts")),
     ("hooks/band.tsx", include_str!("plugin/hooks/band.tsx")),
     ("hooks/keeper.ts", include_str!("plugin/hooks/keeper.ts")),
+    // The agent searches its rules and the repo's memory files by words (SKEIN-1525).
+    ("hooks/recall.ts", include_str!("plugin/hooks/recall.ts")),
     ("hooks/guide.ts", include_str!("plugin/hooks/guide.ts")),
     (
         "hooks/housekeeping.ts",

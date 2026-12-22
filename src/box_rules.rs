@@ -78,7 +78,8 @@ pub struct Record {
 /// One step in a rule's history.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Step {
-    /// `add`, `edit`, `retract` or `merge`.
+    /// `add`, `edit`, `retract`, `merge`, or `widen` (the first step of a rule that replaced one at
+    /// a narrower reach).
     pub op: String,
     /// `owner` or `box`: which log it was found in.
     pub by: String,
@@ -335,7 +336,16 @@ pub fn fold(own: &[Record], owner: &[Record]) -> (Vec<Rule>, Vec<Proposal>) {
                     }
                 }
                 order.push(r.id.clone());
-                rules.insert(r.id.clone(), fresh("merge"));
+                // A widen is a merge of one rule into its copy at a wider reach, and its history
+                // says so (SKEIN-1525).
+                rules.insert(
+                    r.id.clone(),
+                    fresh(if r.change == "widen" {
+                        "widen"
+                    } else {
+                        "merge"
+                    }),
+                );
             }
             "decline" => {
                 if let Some(p) = asks.iter_mut().find(|p| p.id == r.proposal) {
@@ -1050,8 +1060,9 @@ pub(crate) fn plan(
             m.ids = set.into_iter().cloned().collect();
             Ok(vec![m])
         }
-        // A rule made to reach more boxes (SKEIN-1525): retracted where it was, and the same text
-        // added at the wider reach, so every box the wider one reaches keeps it once.
+        // A rule made to reach more boxes (SKEIN-1525): one owner's merge of the rule into its copy at
+        // the wider reach, marked `widen`, so every box the wider one reaches keeps it once and the
+        // history says it was widened, not retracted.
         "widen" => {
             let r = active(&c.id)?;
             let to = match c.scope.as_str() {
@@ -1073,10 +1084,10 @@ pub(crate) fn plan(
                     }
                 ));
             }
-            Ok(vec![
-                rec("retract", r.id.clone(), r.text.clone(), &r.scope),
-                rec("add", mint()?, r.text.clone(), to),
-            ])
+            let mut w = rec("merge", mint()?, r.text.clone(), to);
+            w.ids = vec![r.id.clone()];
+            w.change = "widen".into();
+            Ok(vec![w])
         }
         "accept" | "decline" => {
             let p = asks
@@ -1240,10 +1251,15 @@ pub fn read_shared_rules(repo: &str) -> Result<SharedRules, String> {
     known_repo(repo)?;
     let person = parse_log(&std::fs::read_to_string(person_record()).unwrap_or_default());
     let of_repo = parse_log(&std::fs::read_to_string(repo_record(repo)).unwrap_or_default());
+    // Folded together, the repo's first, so a repo rule widened to every box (a `person` record
+    // naming it) reads as replaced, then split by reach.
+    let (all, _) = fold(&[], &[of_repo, person].concat());
+    let (person, repo_rules): (Vec<Rule>, Vec<Rule>) =
+        all.into_iter().partition(|r| r.scope == "person");
     Ok(SharedRules {
         repo: repo.to_string(),
-        person: fold(&[], &person).0,
-        repo_rules: fold(&[], &of_repo).0,
+        person,
+        repo_rules,
         boxes: every_box().len(),
         repo_boxes: boxes_of(repo).len(),
     })
@@ -2215,7 +2231,7 @@ mod tests {
     ///
     /// What would make it fail: [`fold`] reading an ask's `person` as `box` (the accepted add would
     /// be for the asking box alone); [`Filed::usable`] refusing a `widen`; the widen's accept not
-    /// retracting the box's own rule, so the box keeps it twice.
+    /// replacing the box's own rule, so the box keeps it twice; its history not saying `widen`.
     #[test]
     fn a_box_asks_for_a_rule_to_reach_more_boxes_and_the_accept_spreads_it() {
         let own = vec![
@@ -2273,9 +2289,15 @@ mod tests {
         let two = accept("p-2");
         assert_eq!(
             two.iter()
-                .map(|r| (r.op.as_str(), r.id.as_str(), r.scope.as_str()))
+                .map(|r| (
+                    r.op.as_str(),
+                    r.id.as_str(),
+                    r.scope.as_str(),
+                    r.change.as_str(),
+                    r.ids.clone()
+                ))
                 .collect::<Vec<_>>(),
-            vec![("retract", "a-1", "box"), ("add", "o-new", "repo")]
+            vec![("merge", "o-new", "repo", "widen", vec!["a-1".to_string()])]
         );
         assert!(two.iter().all(|r| r.proposal == "p-2"));
         // Once accepted, the box keeps it once, as the owner's, for the repo.
@@ -2286,6 +2308,14 @@ mod tests {
             .map(|r| (r.text.as_str(), r.scope.as_str()))
             .collect();
         assert_eq!(kept, vec![("keep lanes small", "repo")]);
+        // The history says the box's rule was widened into the repo's, not retracted.
+        let old = after.iter().find(|r| r.id == "a-1").unwrap();
+        assert_eq!(
+            (old.state.as_str(), old.replaced_by.as_str()),
+            ("replaced", "o-new")
+        );
+        let new = after.iter().find(|r| r.id == "o-new").unwrap();
+        assert_eq!(new.history[0].op, "widen");
         assert_eq!(after_asks[1].state, "accepted");
 
         let filed = Filed {

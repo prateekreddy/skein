@@ -179,7 +179,8 @@ function rulesPastHtml(past) {
 function renderRules() {
   const r = rulesRead.get(RL.box);
   if (!r || !rulesShown(RL.box)) return;
-  const { active, past, asks } = rulesLists(r);
+  const box = boxNamed(RL.box);
+  const { active, past, asks } = rulesLists(r, (box && box.repo) || "");
   const shown = rulesMatch(active, RL.q);
   const focused = rulesPane.contains(document.activeElement) ? document.activeElement.id : "";
   let html = `<div class="rhd"><h2>Standing rules</h2><span class="dim">${active.length} active · kept across every compaction</span><span class="pgrow"></span>`;

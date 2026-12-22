@@ -137,7 +137,7 @@ function memRulesHtml() {
   if (!MR.read) return `<div class="note" id="mrnote">reading the rules for more than one box…</div>`;
   const { person, repo: ofRepo } = rulesShared(MR.read);
   const list = (title, id, scope, part) => `<div class="mrpart" id="${id}"><div class="lab">${esc(title)} (${part.active.length})</div>`
-    + `<div class="dim mrsays">${esc(rulesReachSays(scope, MR.read, repo))}${part.gone ? ` ${part.gone} retracted or merged.` : ""}</div>`
+    + `<div class="dim mrsays">${esc(rulesReachSays(scope, MR.read, repo))}${part.gone ? ` No longer kept: ${part.gone}.` : ""}</div>`
     + (part.active.length ? `<ol class="rules">${part.active.map(r => mrRowHtml(r, scope)).join("")}</ol>` : `<div class="dim">None yet.</div>`) + `</div>`;
   let html = `<div class="rhd"><h2>Rules for more than one box</h2><span class="pgrow"></span>`
     + (MR.mode ? "" : `<button type="button" class="btn" id="mradd">Add a rule</button>`) + `</div>`

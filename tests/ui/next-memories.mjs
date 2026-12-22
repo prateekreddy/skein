@@ -312,7 +312,8 @@ await check("a repo's rule is widened to every box, and a retract asks first", a
   await page.locator("#mrperson [data-mrretract]").first().click();
   await page.locator("#mrgone").click();
   if (!(await until(async () => (await rows()) === 1))) throw new Error(`after the retract the rules read ${await text("#mrperson")}`);
-  if (!(await text("#mrperson")).includes("1 retracted or merged")) throw new Error(`it says ${await text("#mrperson")}`);
+  if (!(await text("#mrperson")).includes("No longer kept: 1 retracted.")) throw new Error(`it says ${await text("#mrperson")}`);
+  if (!(await text("#mrrepo")).includes("No longer kept: 1 widened to every box.")) throw new Error(`the repo's list says ${await text("#mrrepo")}`);
 });
 
 await check("the page raised no errors", () => {

@@ -39,6 +39,7 @@ import { onStop as housekeepingStop } from './housekeeping'
 import { register as identity, onStart as identityStart } from './identity'
 import { register as keeper, onStart as keeperStart } from './keeper'
 import { onStopFailure as limitStopFailure } from './limit'
+import { register as recall, onStart as recallStart } from './recall'
 import {
   register as permask,
   onStart as permaskStart,
@@ -55,6 +56,7 @@ export const register: Register = on => {
   attention(on)
   band(on)
   keeper(on)
+  recall(on)
   permask(on)
   guide(on)
   tracker(on)
@@ -86,6 +88,7 @@ export const register: Register = on => {
     await quietly(attentionStart($, e))
     await quietly(bandStart($, e))
     await quietly(keeperStart($, e))
+    await quietly(recallStart($))
     await quietly(permaskStart($, e))
     await quietly(trackerStart($, e))
     await quietly(wakeStart($, e))
