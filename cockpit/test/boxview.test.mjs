@@ -5,7 +5,7 @@ import { railDot } from "../src/rail.mjs";
 import {
   BOX_PANES, BOX_SETTING_WHEN, boxEngineState, boxHeadState, boxPane, boxSettingRows, boxSettingWrite, fileKind,
   filesCrumbs, filesDir, filesJoin, filesPlaces, filesResolve, rulesCount,
-  boxCanStop, destroyArmed, destroyLoss, destroyNotice, boxRestartPlan,
+  boxCanStop, boxEndWait, boxNotUpWhy, destroyArmed, destroyLoss, destroyNotice, boxRestartPlan,
   SAVE_SAYS, saveOffered, savedFile, savedSays,
 } from "../src/boxview.mjs";
 
@@ -116,13 +116,19 @@ test("every other state is the rail's word and dot", () => {
 // SKEIN-752: a word that says nothing of what to do gets the line that does. Fails if either detail
 // goes back to "" (the word alone), or if a box under an older cover is not told its own reasons.
 test("a stopped box, and one under an older cover, say what to do under the word", () => {
-  assert.equal(head({ state: "stale" }).detail,
-    "It is not running. Opening its Agent or Shell tab starts it again, as it was left.");
+  // A stopped box says it beside Restart (`boxNotUpWhy`), and not twice (SKEIN-2011).
+  assert.equal(head({ state: "stale" }).detail, "");
+  assert.equal(boxRestartPlan({ name: "a", state: "stale" }, groupOf).why,
+    "It is not running, so there is nothing to restart. Opening its Agent or Shell tab starts it again, as it was left.");
   assert.equal(head({ state: "idle", cover: "older", stale: ["scope", "workshop"] }).detail,
     "It started before its GitHub access was changed and before its skein developer box setting was changed, "
       + "which only a restart of the whole box picks up: Restart does that.");
   assert.equal(head({ state: "working", cover: "older", stale: [] }).detail,
     "It started before the last update, which only a restart of the whole box picks up: Restart does that.");
+  // SKEIN-2012: a box born with skein's home open says which restart it is waiting for.
+  assert.equal(head({ state: "idle", cover: "older", stale: ["home"] }).detail,
+    "It started before a security fix that keeps skein's own files out of reach, which only a restart "
+      + "of the whole box picks up: Restart does that.");
   assert.equal(head({ state: "idle", cover: "" }).detail, "");
 });
 
@@ -273,13 +279,55 @@ test("the Rules tab counts the rules once read", () => {
   assert.equal(rulesCount({ rules: ["a", "b", "c"] }), "3");
 });
 
-// SKEIN-1596: Stop is offered only for a box that is up.
+// SKEIN-1596: Stop is offered only for a box that is up. SKEIN-2011: a box that is up with its agent
+// gone quiet (`not-reporting`) is up, and was refused Stop as if it were stopped, because the rail's
+// groups file that state under `stale`. Fails if `not-reporting` goes back to false, or Stop and
+// Restart are offered on different boxes.
 test("Stop is offered for a box that is up, and not for a stopped one or a failed start", () => {
   assert.equal(boxCanStop({ state: "working" }, groupOf), true);
   assert.equal(boxCanStop({ state: "idle" }, groupOf), true);
+  assert.equal(boxCanStop({ state: "not-reporting" }, groupOf), true);
   assert.equal(boxCanStop({ state: "stale" }, groupOf), false);
+  assert.equal(boxCanStop({ state: "unknown" }, groupOf), false);
+  assert.equal(boxCanStop({ state: "starting" }, groupOf), false);
   assert.equal(boxCanStop({ state: "failed" }, groupOf), false);
   assert.equal(boxCanStop(null, groupOf), false);
+  for (const state of ["working", "idle", "waiting", "not-reporting", "stale", "unknown", "starting", "failed", "error", "ended"]) {
+    assert.equal(boxCanStop({ name: "a", state }, groupOf), boxRestartPlan({ name: "a", state }, groupOf).can, state);
+  }
+});
+
+// SKEIN-2011: a disabled Stop or Restart says why beside it, and what works instead. The owner's
+// box was placed in an earlier boot with no session and no directory, which the board reads as
+// `unknown`: both buttons were disabled and the header said nothing. Fails if any state that
+// disables them answers "", if a box that is up is given a reason, or if a reason names no step.
+test("a box that is not up says why Stop and Restart are held back, and what to do instead", () => {
+  for (const state of ["stale", "unknown", "starting", "failed", "some-new-state"]) {
+    for (const verb of ["stop", "restart"]) {
+      const why = boxNotUpWhy({ name: "a", state }, groupOf, verb);
+      assert.match(why, new RegExp(`nothing (is running )?to ${verb}`), `${state} ${verb}: ${why}`);
+    }
+  }
+  assert.equal(boxNotUpWhy({ name: "a", state: "unknown" }, groupOf, "restart"),
+    "skein cannot see it running, so there is nothing to restart. Opening its Agent or Shell tab starts it, or reconnects to it if it is up after all.");
+  assert.equal(boxNotUpWhy({ name: "a", state: "failed" }, groupOf, "stop"),
+    "Its last start failed, so nothing is running to stop. Opening its Agent or Shell tab starts it again.");
+  assert.equal(boxNotUpWhy({ name: "a", state: "starting" }, groupOf, "restart"),
+    "It is still starting, so there is nothing to restart yet. Restart comes back once it is up.");
+  for (const state of ["stale", "unknown", "failed"]) assert.match(boxNotUpWhy({ state }, groupOf, "stop"), /Opening its Agent or Shell tab/);
+  for (const state of ["working", "idle", "not-reporting"]) assert.equal(boxNotUpWhy({ name: "a", state }, groupOf, "stop"), "");
+  assert.equal(boxNotUpWhy(null, groupOf, "stop"), "");
+  // The plan carries it, so the header's line and tooltip read the same words.
+  assert.equal(boxRestartPlan({ name: "a", state: "unknown" }, groupOf).why, boxNotUpWhy({ state: "unknown" }, groupOf, "restart"));
+  assert.equal(boxRestartPlan({ name: "a", state: "idle" }, groupOf).why, "");
+});
+
+// SKEIN-2011: Stop and Delete hold each other back while one is in flight, and say so. Fails if
+// either press in flight says nothing, or names the wrong one as waiting.
+test("while Stop or Delete runs, the other says it is waiting for it", () => {
+  assert.equal(boxEndWait("a", "stopping"), "Stopping a. Delete waits until the stop is done.");
+  assert.equal(boxEndWait("a", "deleting"), "Deleting a. Stop waits until the delete is done.");
+  assert.equal(boxEndWait("a", ""), "");
 });
 
 // SKEIN-1596: what goes with a deleted box, said before its name is asked for. Fails if a box that

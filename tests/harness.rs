@@ -1031,8 +1031,8 @@ fn a_red_on_a_starved_machine_says_so_and_is_still_a_red() {
 /// `tools/gates.sh run <name>` used to `exec` the gate, so the sentence `step` prints under a red
 /// never reached CI. Here the stub's `noskip-check` is run by name on a no-skip log holding a test
 /// that failed by an ordinary assertion, which it fails on, once with a fixture load far above any
-/// machine's line and once far below; and on the passing log once more, which must print nothing
-/// new. The machine is never made busy: `$SKEIN_LOADAVG_FILE` is the seam.
+/// machine's line and once far below; and on a log in which every test passed once more, which must
+/// print nothing new. The machine is never made busy: `$SKEIN_LOADAVG_FILE` is the seam.
 ///
 /// # What makes it fail
 ///
@@ -1047,7 +1047,20 @@ fn a_red_on_a_starved_machine_says_so_and_is_still_a_red() {
 #[test]
 fn a_gate_run_by_name_says_whether_the_machine_was_starved_under_its_red() {
     let scratch = Scratch::temp("skein-gates-starved-byname");
-    let (repo, skipped) = one_gate_repo(&scratch);
+    let (repo, _) = one_gate_repo(&scratch);
+    // Not the skipped log `one_gate_repo` writes: a skip in a run handed over by name fails it
+    // (SKEIN-2009), so the green below needs a run in which nothing skipped.
+    let passed = scratch.join("noskip-passed.log");
+    std::fs::write(
+        &passed,
+        "SKEIN_TESTS_NO_SKIP=1 — a run made for tests/harness.rs\n\
+         \n\
+         running 1 test\n\
+         test a_passing_test ... ok\n\
+         \n\
+         test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n",
+    )
+    .unwrap();
     let broken = scratch.join("noskip-broken.log");
     std::fs::write(
         &broken,
@@ -1110,7 +1123,7 @@ fn a_gate_run_by_name_says_whether_the_machine_was_starved_under_its_red() {
     let (code, said, _) = gate_run_loaded(
         &scratch,
         &repo,
-        &skipped,
+        &passed,
         "byname-green",
         by_name,
         None,
@@ -1129,12 +1142,14 @@ fn a_gate_run_by_name_says_whether_the_machine_was_starved_under_its_red() {
 }
 
 /// An allow that does not say why is refused before any gate runs — and `run noskip-check`, the
-/// form CI calls, judges the same skip as it always has, whatever a full run would make of it.
+/// form CI calls, fails on the skipped tier with no allow to consult: a run handed over by name
+/// fails on every skip (SKEIN-2009), where it used to report this one and pass.
 ///
 /// **What makes it fail:** accepting an entry with no reason (or no `:`) fails the first assertion;
-/// `run` keeping an inherited `$SKEIN_GATES_RECEIPT` fails the second.
+/// handed-over skips returned to report-only fails the second, which asks for exit 1 and the
+/// gate's own line naming the skip as one in a handed-over run.
 #[test]
-fn an_allow_without_a_reason_is_refused_and_a_gate_run_by_name_is_unchanged() {
+fn an_allow_without_a_reason_is_refused_and_a_gate_run_by_name_fails_on_a_skip() {
     let scratch = Scratch::temp("skein-gates-noskip-refused");
     let (repo, log) = one_gate_repo(&scratch);
 
@@ -1161,8 +1176,10 @@ fn an_allow_without_a_reason_is_refused_and_a_gate_run_by_name_is_unchanged() {
         None,
     );
     assert!(
-        code == Some(0) && said.contains("reported, not counted"),
-        "`tools/gates.sh run noskip-check`, which CI calls, no longer reports a skip in a tier \
-         this machine cannot host and passes (exit {code:?}): {said}"
+        code == Some(1)
+            && said.contains("tests/browser_suites.rs:10 skipped in a handed-over run")
+            && !said.contains("reported, not counted"),
+        "`tools/gates.sh run noskip-check`, which CI calls, did not fail on a skip in a tier this \
+         machine cannot host (exit {code:?}): {said}"
     );
 }

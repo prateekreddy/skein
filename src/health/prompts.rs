@@ -131,10 +131,31 @@ pub fn trust_health(asking: &[(String, TrustPrompt)]) -> HealthCheck {
 /// **The agent-login check**: the boxes whose Claude Code will open on a sign-in screen.
 /// `fleet_live` is the shared-login half: whether the fleet itself holds a login that works, which
 /// decides whether a restart can fix the box or the fleet's own login has to come first.
+///
+/// A box whose sign-in is only [`LoginPrompt::Stale`] may or may not be at that screen, so when
+/// every box named is one, the check is a warning ([`Level::Unknown`]): it is said, with the step
+/// that settles it, and turns nothing red. Beside a box that will certainly ask, it is named in
+/// the fault with the rest.
 pub fn login_health(asking: &[(String, LoginPrompt)], fleet_live: bool) -> HealthCheck {
     let Some((first, _)) = asking.first() else {
         return HealthCheck::satisfied("no box is waiting at Claude Code's sign-in screen");
     };
+    if !asking.iter().any(|(_, prompt)| prompt.is_certain()) {
+        let detail = asking
+            .iter()
+            .map(|(name, prompt)| format!("{name} {}", prompt.says()))
+            .collect::<Vec<_>>()
+            .join("; ");
+        return HealthCheck {
+            fix: format!("open {first}'s terminal and sign in if Claude Code asks"),
+            if_declined: format!(
+                "if it was replaced, {first} waits at Claude Code's sign-in screen and does no \
+                 work until someone signs it in"
+            ),
+            boxes: asking.iter().map(|(name, _)| name.clone()).collect(),
+            ..HealthCheck::unknown(detail)
+        };
+    }
     let detail = asking
         .iter()
         .map(|(name, prompt)| format!("{name} {}", prompt.says()))
@@ -170,6 +191,78 @@ pub fn login_health(asking: &[(String, LoginPrompt)], fleet_live: bool) -> Healt
     HealthCheck {
         boxes: asking.iter().map(|(name, _)| name.clone()).collect(),
         ..check
+    }
+}
+
+/// **The fleet's login, as `skein doctor` reports it**: one line per runtime, judged by the
+/// fleet's freshest copy anywhere ([`crate::fleet::runtime_logins`]).
+///
+/// Expired is a fault: no copy has a refresh token still alive, and one `skein login` heals the
+/// fleet. Stale is a warning ([`Level::Unknown`]): no copy has refreshed for longer than a working
+/// login goes without, so it may have been replaced by a sign-in made somewhere else, and skein
+/// cannot tell. None at all is a warning too: a fleet on API keys never has one.
+pub fn fleet_login_health(logins: &[crate::fleet::RuntimeLogin], now_ms: i64) -> HealthCheck {
+    use crate::fleet::LoginState;
+    let said = logins
+        .iter()
+        .map(|l| match l.state {
+            LoginState::Live => format!("{} signed in", l.runtime),
+            LoginState::Stale { refreshed_at_ms } => format!(
+                "{} last worked {} ago",
+                l.runtime,
+                crate::fleet::login_ago(refreshed_at_ms, now_ms)
+            ),
+            LoginState::Expired { at_ms } => format!(
+                "{} expired {}",
+                l.runtime,
+                chrono::DateTime::<chrono::Utc>::from_timestamp_millis(at_ms)
+                    .map(|t| t.format("%Y-%m-%d").to_string())
+                    .unwrap_or_else(|| format!("{at_ms}ms"))
+            ),
+            LoginState::Absent => format!("{} none", l.runtime),
+        })
+        .collect::<Vec<_>>()
+        .join(" · ");
+    let first = |want: fn(&LoginState) -> bool| logins.iter().find(|l| want(&l.state));
+    if let Some(dead) = first(|s| matches!(s, LoginState::Expired { .. })) {
+        return HealthCheck::unsatisfied(
+            said,
+            format!(
+                "every box holds the same dead token, so each one only LOOKS like it wants its \
+                 own sign-in; one `skein login {}` heals the whole fleet",
+                dead.runtime
+            ),
+            "every box that starts or restarts is handed the dead login and waits at its sign-in \
+             screen, doing no work, until the fleet is signed in again",
+        );
+    }
+    if let Some(stale) = first(|s| matches!(s, LoginState::Stale { .. })) {
+        let LoginState::Stale { refreshed_at_ms } = stale.state else {
+            unreachable!("found by being stale");
+        };
+        return HealthCheck {
+            fix: format!(
+                "`skein login {}` signs the fleet in again, and every box inherits it",
+                stale.runtime
+            ),
+            if_declined: "if it was replaced, every box that starts or restarts waits at its \
+                          sign-in screen until someone signs it in"
+                .to_string(),
+            ..HealthCheck::unknown(crate::fleet::stale_login_says(
+                stale.runtime,
+                &crate::fleet::login_ago(refreshed_at_ms, now_ms),
+            ))
+        };
+    }
+    if logins.iter().any(|l| matches!(l.state, LoginState::Live)) {
+        return HealthCheck::satisfied(format!("{said} — every new box inherits this"));
+    }
+    HealthCheck {
+        fix: "`skein login <runtime>` signs the fleet in once, and every box inherits it".into(),
+        if_declined: "each box opens on its agent's sign-in screen and does no work until it is \
+                      signed in by hand, one box at a time"
+            .into(),
+        ..HealthCheck::unknown("none (fine if the fleet runs on API keys)")
     }
 }
 
@@ -218,7 +311,7 @@ mod tests {
         let home = dir.join("home");
         std::fs::create_dir_all(&home).unwrap();
         let now = 1_000_000;
-        let said = || box_login(&home, now);
+        let said = || box_login(&home, now, crate::fleet::LoginState::Absent);
         let credential = |dies: i64| {
             std::fs::create_dir_all(home.join(".claude")).unwrap();
             std::fs::write(
@@ -266,6 +359,170 @@ mod tests {
         assert_eq!(said(), None, "a credential that is not JSON is no claim");
         std::fs::write(home.join(".claude/.credentials.json"), "").unwrap();
         assert_eq!(said(), Some(LoginPrompt::Absent), "an empty credential");
+    }
+
+    /// **A box whose sign-in last worked long ago is said to be stale, with how long, only when no
+    /// fresher copy exists anywhere the heal could give it** (SKEIN-490). What would make it fail:
+    /// [`box_login`] mapping `LoginState::Stale` to `Live` always (the box reads as fine when no
+    /// copy anywhere works) or never (a box the heal is about to hand a fresh copy is warned
+    /// about); the fleet's freshest copy not consulted; its hours counted from anything but the
+    /// copy's `expiresAt`.
+    #[test]
+    fn a_box_whose_sign_in_last_worked_long_ago_is_said_to_be_stale() {
+        use crate::fleet::LoginState;
+        const HOUR: i64 = 60 * 60 * 1000;
+        let dir = crate::testutil::tempdir();
+        let home = dir.join("home");
+        std::fs::create_dir_all(home.join(".claude")).unwrap();
+        std::fs::write(
+            home.join(".claude.json"),
+            r#"{"hasCompletedOnboarding": true}"#,
+        )
+        .unwrap();
+        let now = 1_700_000_000_000i64;
+        let worked = |at: i64, fleet: LoginState| {
+            std::fs::write(
+                home.join(".claude/.credentials.json"),
+                serde_json::json!({"claudeAiOauth": {
+                    "accessToken": "a", "refreshToken": "r",
+                    "refreshTokenExpiresAt": now + 24 * HOUR, "expiresAt": at,
+                }})
+                .to_string(),
+            )
+            .unwrap();
+            box_login(&home, now, fleet)
+        };
+        let own = now - 14 * HOUR - 1;
+        assert_eq!(
+            worked(now - 2 * HOUR, LoginState::Live),
+            None,
+            "a login that worked two hours ago"
+        );
+        assert_eq!(
+            worked(
+                own,
+                LoginState::Stale {
+                    refreshed_at_ms: own
+                }
+            ),
+            Some(LoginPrompt::Stale { hours_ago: 14 }),
+            "the box holds the freshest copy there is, and it is stale"
+        );
+        assert_eq!(
+            worked(
+                own,
+                LoginState::Stale {
+                    refreshed_at_ms: own - HOUR
+                }
+            ),
+            Some(LoginPrompt::Stale { hours_ago: 14 }),
+            "every other copy is older still"
+        );
+        assert_eq!(
+            worked(own, LoginState::Live),
+            None,
+            "the heal hands the box the fleet's working copy"
+        );
+        assert_eq!(
+            worked(
+                own,
+                LoginState::Stale {
+                    refreshed_at_ms: own + HOUR
+                }
+            ),
+            None,
+            "the heal hands the box a fresher copy, stale or not"
+        );
+        assert_eq!(
+            LoginPrompt::Stale { hours_ago: 14 }.says(),
+            "has a Claude sign-in that last worked 14 hours ago, and no box holds a newer one, so it \
+             may have been replaced by a sign-in made somewhere else"
+        );
+    }
+
+    /// **A box that is only stale is a warning, and beside a box that will certainly ask it is
+    /// part of the fault** (SKEIN-490). What would make it fail: a stale-only check that is a
+    /// fault (the banner goes red over a doubt), one that is calm (the doubt is said nowhere), or
+    /// a certain prompt demoted to a warning because a stale box was named first.
+    #[test]
+    fn a_stale_box_is_a_warning_unless_a_box_beside_it_will_certainly_ask() {
+        let stale = ("web-main".to_string(), LoginPrompt::Stale { hours_ago: 14 });
+        let only = login_health(std::slice::from_ref(&stale), true);
+        assert_eq!(only.level, Level::Unknown);
+        assert!(!only.is_fault());
+        assert_eq!(
+            only.detail,
+            "web-main has a Claude sign-in that last worked 14 hours ago, and no box holds a newer \
+             one, so it may have been replaced by a sign-in made somewhere else"
+        );
+        assert_eq!(
+            only.fix,
+            "open web-main's terminal and sign in if Claude Code asks"
+        );
+        assert!(!only.if_declined.is_empty());
+        assert_eq!(only.boxes, ["web-main".to_string()]);
+
+        let both = login_health(
+            &[stale, ("api-fix".to_string(), LoginPrompt::Expired)],
+            true,
+        );
+        assert!(both.is_fault());
+        assert!(
+            both.detail.contains("last worked 14 hours ago"),
+            "{}",
+            both.detail
+        );
+        assert!(both.detail.contains("api-fix holds"), "{}", both.detail);
+    }
+
+    /// **`skein doctor`'s login line: dead is a failure, stale a warning that says when it last
+    /// worked, live a pass** (SKEIN-490). What would make it fail: a stale login reported as
+    /// signed in or as a failure; the sentence not saying how long ago or that it may have been
+    /// replaced; a dead login beside a stale one reported as only a warning.
+    #[test]
+    fn the_fleets_login_line_warns_of_a_stale_login_and_fails_on_a_dead_one() {
+        use crate::fleet::{LoginState, RuntimeLogin};
+        const HOUR: i64 = 60 * 60 * 1000;
+        let now = 1_700_000_000_000i64;
+        let one = |state| {
+            [RuntimeLogin {
+                runtime: "claude",
+                state,
+            }]
+        };
+
+        let stale = fleet_login_health(
+            &one(LoginState::Stale {
+                refreshed_at_ms: now - 14 * HOUR,
+            }),
+            now,
+        );
+        assert_eq!(stale.level, Level::Unknown, "a stale login is a warning");
+        assert_eq!(
+            stale.detail,
+            "No copy of the fleet's claude sign-in has worked for 14 hours, so it may have been \
+             replaced by a sign-in made somewhere else."
+        );
+        assert_eq!(
+            stale.fix,
+            "`skein login claude` signs the fleet in again, and every box inherits it"
+        );
+        assert!(!stale.if_declined.is_empty());
+
+        let live = fleet_login_health(&one(LoginState::Live), now);
+        assert_eq!(live.level, Level::Satisfied);
+        assert_eq!(
+            live.detail,
+            "claude signed in — every new box inherits this"
+        );
+
+        let dead = fleet_login_health(&one(LoginState::Expired { at_ms: now - HOUR }), now);
+        assert!(dead.is_fault(), "a dead login is a failure");
+        assert!(dead.fix.contains("`skein login claude`"), "{}", dead.fix);
+
+        let none = fleet_login_health(&one(LoginState::Absent), now);
+        assert_eq!(none.level, Level::Unknown);
+        assert!(!none.is_fault());
     }
 
     /// **The agent's environment decides the trust question over the boot record** (SKEIN-1705):

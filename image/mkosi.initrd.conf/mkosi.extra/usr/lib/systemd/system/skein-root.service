@@ -13,3 +13,7 @@ Before=initrd-root-fs.target
 Type=oneshot
 RemainAfterExit=yes
 ExecStart=/usr/lib/skein/root-overlay
+# On the console too: when it fails, the root is the image alone, and a launcher's log is where
+# that is seen first.
+StandardOutput=journal+console
+StandardError=journal+console

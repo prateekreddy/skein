@@ -35,6 +35,7 @@ function takeBoxes(listed, at) {
   frAfterBoxes();
   termsWaiting("wait-box");   // a terminal refused for a box that was not there (box.js)
   boxWireOnBoard();           // Wire up held back for a box that was not running (box-settings.js)
+  boxEndOnBoard();            // Stop offered or held back as the box comes up or stops (box-settings.js)
   repoMoveWaitTick();         // a move waiting for the repo's boxes to settle (repo-move.js)
 }
 // As with the Inbox's lists (loadInboxLists): an answer older than one already drawn is dropped, so

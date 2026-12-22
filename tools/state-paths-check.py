@@ -114,6 +114,8 @@ HOME_USERS = {
     "src/bin/skein-server/update.rs": (2, "sealing an update seals the whole home"),
     "src/bin/skein.rs": (3, "`skein fence` and a move's hold, which act on the whole home"),
     "src/fleet/create.rs": (3, "the home is one of the sandbox's mounts, by its whole path"),
+    "src/fleet/launcher.rs": (1, "the home a covered box's recorded manifest must name for the "
+                              "box to have been walled off from it (SKEIN-2012)"),
     "src/fleet/server.rs": (3, "the server is started with `SKEIN_HOME` set to the home"),
     "src/fleet/start.rs": (1, "the fence's may-start check, given the home"),
     "src/fleet/visiting.rs": (1, "the fence's may-start check, given the home"),

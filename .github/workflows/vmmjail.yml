@@ -25,6 +25,8 @@ on:
     paths: ["vmmjail/**", "Cargo.lock", ".github/workflows/vmmjail.yml"]
   pull_request:
     paths: ["vmmjail/**", "Cargo.lock", ".github/workflows/vmmjail.yml"]
+  # By hand, on any branch: how a lane proves on a try/ branch that a test fails on sabotage.
+  workflow_dispatch:
 
 jobs:
   jail:

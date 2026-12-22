@@ -1,0 +1,33 @@
+[package]
+name = "skein-krun"
+version = "0.1.0"
+edition = "2021"
+# No rust-version: libkrun 2.0 uses `atomic_try_update`, which 1.92 refused as unstable, and the
+# toolchain proved is the one krunboot.yml pins.
+description = "Boots skein's fleet image under libkrun, inside skein-vmmjail"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# **A workspace of its own**, not a member of the repository's. Two reasons:
+# - It compiles libkrun and its dependencies, 88 packages in its Cargo.lock, and nothing in `skein` or the warden needs them: as a
+#   member, every `cargo build --all` in ci.yml would build a VMM it never runs.
+# - Where the host program that starts the VM lives is still open (own-the-vm.md §8 asks whether
+#   the launcher merges with the warden), so it stays a crate that can be moved whole.
+# `.github/workflows/krunboot.yml` builds, lints and tests it; its own Cargo.lock pins every crate.
+[workspace]
+
+[[bin]]
+name = "skein-krun"
+path = "src/main.rs"
+
+[dependencies]
+libc = "0.2"
+log = "0.4"
+
+# libkrun's own crate, linked in rather than loaded: the VMM is this one static binary, so the
+# jail's image is the binary and the fleet's files, and nothing is resolved at run time. Pinned
+# exactly; Cargo.lock pins its dependencies by checksum. `net` is virtio-net (to passt or gvproxy)
+# and `blk` is virtio-blk. Nothing else: no GPU, no TSI-only networking, no TEE. Its library is
+# named `krun`, which is what the code imports.
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+libkrun = { version = "=2.0.0", default-features = false, features = ["net", "blk"] }

@@ -1,0 +1,21 @@
+{
+  "note": "The tally of tests/data/usage-corpus, worked out by hand from the records, never by running the reader. Rules applied: one request per (message.id, requestId) across every file of a box, counted at its record with the largest output_tokens; the month is the UTC month of its timestamp; only type=assistant records with a model and a timestamp count, and <synthetic> counts nothing; transcripts are found at any depth. alpha: msg_a1 appears three times (output 5, then 50, then 50 again in the resumed session s2) and counts once at 10/50/100/20; msg_a2 is stamped 2026-09-01T00:30:00+02:00, which is 2026-08-31 in UTC, so it is August's; msg_a3 is in the conversation and again in its subagent's transcript and counts once; msg_a4 is only in subagents/; msg_a5 is <synthetic>, msg_a6 has no timestamp, and the last line of s1 is not JSON. So 2026-08 opus is msg_a1 + msg_a2 = 13/57/130/20. beta: two requests, one cell each. A box is keyed by usage::box_key of its directory name, as in usage-oracle.json. Fingerprints are null: git holds these bytes still, and their mtimes are the checkout's.",
+  "boxes": {
+    "8ac625bb85ed202b": {
+      "fingerprint": null,
+      "cells": [
+        {"month": "2026-08", "model": "claude-opus-5", "input": 13, "output": 57, "cache_read": 130, "cache_write": 20},
+        {"month": "2026-09", "model": "claude-haiku-4-5-20251001", "input": 20, "output": 8, "cache_read": 0, "cache_write": 40},
+        {"month": "2026-09", "model": "claude-opus-5", "input": 1, "output": 2, "cache_read": 3, "cache_write": 4}
+      ]
+    },
+    "7627619b954620a7": {
+      "fingerprint": null,
+      "cells": [
+        {"month": "2026-07", "model": "claude-opus-5", "input": 1, "output": 1, "cache_read": 1, "cache_write": 1},
+        {"month": "2026-07", "model": "claude-sonnet-5", "input": 100, "output": 200, "cache_read": 300, "cache_write": 400}
+      ]
+    }
+  },
+  "excluded": {}
+}

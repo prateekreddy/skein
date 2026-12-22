@@ -81,7 +81,7 @@ export function trkSaveBody(id, { label, gateway_url, token }) {
 export function trkBoxWire(cur, running) {
   const conn = (cur && cur.effective_connection) || "";
   if (!conn) return { disabled: true, label: "Wire up", says: "It claims work from nowhere: choose a connection above, or on its repo's page, first." };
-  if (!running) return { disabled: true, label: `Wire up ${conn}`, says: "It is not running. Its token is written inside it, so start it first." };
+  if (!running) return { disabled: true, label: `Wire up ${conn}`, says: "It is not running, and its token is written inside it, so start it first: opening its Agent or Shell tab starts it." };
   if (cur.wired) return { disabled: false, label: `Mint a new token at ${conn}`, says: `It holds a tracker token already. A new one from ${conn} replaces it.` };
   return { disabled: false, label: `Wire up ${conn}`, says: `Mints it its own token at ${conn} and registers the tracker inside it. Its agent sees the tracker from its next start.` };
 }

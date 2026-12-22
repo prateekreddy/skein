@@ -42,6 +42,7 @@ mod cover;
 mod dropbox;
 mod harness;
 mod homes;
+mod homewalls;
 mod hookscripts;
 mod mastercopy;
 mod network;

@@ -8,6 +8,10 @@ enable apparmor.service
 disable containerd.service
 disable docker.service
 disable docker.socket
-# A glob: presets are matched with fnmatch, where the unit name's `\x2e` escape is not literal.
-enable mnt-host-*skein.mount
+# The share's mount. systemd escapes a `.` only at the start of a whole path, so the unit for
+# /mnt/host/.skein is named with a plain dot; the `\x2e` name it once had was refused at boot.
+enable mnt-host-.skein.mount
+# The launcher's two: blank volumes formatted before mounting, and the ready signal.
+enable skein-volumes.service
+enable skein-ready.service
 enable skein-reapply.service

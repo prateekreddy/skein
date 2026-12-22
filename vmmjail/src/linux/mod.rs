@@ -7,7 +7,8 @@
 //!
 //! 1. forbids nested user namespaces;
 //! 2. builds a new root on a tmpfs: each image entry bound read-only, the share and the socket
-//!    directory bound read-write with nosuid, nodev and noexec, a `/dev` holding only `kvm`, and a
+//!    directory bound read-write with nosuid, nodev and noexec, each `--disk` file bound read-write
+//!    the same way under `/disks`, a `/dev` holding only `kvm`, and a
 //!    `/proc` of the new PID namespace with nothing but process directories in it;
 //! 3. `pivot_root`s into it, detaches the old root and makes the new one read-only;
 //! 4. sets rlimits, marks every inherited descriptor close-on-exec;
@@ -32,7 +33,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 /// Names in the jail's root that the jail itself owns, so no image entry may take them.
-const RESERVED: [&str; 4] = ["share", "sockets", "dev", "proc"];
+const RESERVED: [&str; 5] = ["share", "sockets", "disks", "dev", "proc"];
 
 fn errno() -> std::io::Error {
     std::io::Error::last_os_error()
@@ -50,6 +51,7 @@ pub fn run(cfg: &Config) -> Result<u8, String> {
     let sockets = check_dir(&cfg.sockets, "--sockets")?;
     check_socket_dir(&sockets)?;
     let entries = image_entries(&image)?;
+    let disks = disk_files(&cfg.disks)?;
     if cfg.kvm && !Path::new("/dev/kvm").exists() {
         return Err(
             "/dev/kvm does not exist on this machine (pass --no-kvm only for a stand-in)".into(),
@@ -79,7 +81,7 @@ pub fn run(cfg: &Config) -> Result<u8, String> {
         drop(go_w);
         drop(fail_r);
         let mut fail = fs::File::from(fail_w);
-        let err = child(cfg, &entries, &share, &sockets, go_r);
+        let err = child(cfg, &entries, &disks, &share, &sockets, go_r);
         let _ = fail.write_all(err.as_bytes());
         unsafe { libc::_exit(125) };
     }
@@ -170,6 +172,29 @@ fn image_entries(image: &Path) -> Result<Vec<Entry>, String> {
         out.push(Entry { name, kind });
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(out)
+}
+
+/// Each `--disk`: a regular file, by its canonical path, with a file name no other disk has.
+fn disk_files(disks: &[PathBuf]) -> Result<Vec<(String, PathBuf)>, String> {
+    let mut out: Vec<(String, PathBuf)> = Vec::new();
+    for d in disks {
+        let c = fs::canonicalize(d).map_err(|e| format!("--disk {}: {e}", d.display()))?;
+        if !fs::metadata(&c)
+            .map_err(|e| format!("--disk {}: {e}", d.display()))?
+            .is_file()
+        {
+            return Err(format!("--disk {} is not a regular file", d.display()));
+        }
+        let name = c
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .ok_or_else(|| format!("--disk {} has no file name", d.display()))?;
+        if out.iter().any(|(n, _)| *n == name) {
+            return Err(format!("two --disk files are named {name:?}"));
+        }
+        out.push((name, c));
+    }
     Ok(out)
 }
 
@@ -270,13 +295,20 @@ fn wait(pid: libc::pid_t) -> Result<u8, String> {
 // failure, with the reason.
 // ---------------------------------------------------------------------------------------------
 
-fn child(cfg: &Config, entries: &[Entry], share: &Path, sockets: &Path, go: OwnedFd) -> String {
+fn child(
+    cfg: &Config,
+    entries: &[Entry],
+    disks: &[(String, PathBuf)],
+    share: &Path,
+    sockets: &Path,
+    go: OwnedFd,
+) -> String {
     let mut byte = [0u8; 1];
     match fs::File::from(go).read(&mut byte) {
         Ok(1) => {}
         _ => return "the parent could not write the id maps".into(),
     }
-    match build(cfg, entries, share, sockets) {
+    match build(cfg, entries, disks, share, sockets) {
         Ok(never) => match never {},
         Err(e) => e,
     }
@@ -284,7 +316,13 @@ fn child(cfg: &Config, entries: &[Entry], share: &Path, sockets: &Path, go: Owne
 
 enum Never {}
 
-fn build(cfg: &Config, entries: &[Entry], share: &Path, sockets: &Path) -> Result<Never, String> {
+fn build(
+    cfg: &Config,
+    entries: &[Entry],
+    disks: &[(String, PathBuf)],
+    share: &Path,
+    sockets: &Path,
+) -> Result<Never, String> {
     // Nested user namespaces are how an unprivileged process gets capabilities back over new
     // namespaces of its own; this namespace may hold none. Written while /proc is still the
     // host's, and resolved against this process's own user namespace.
@@ -311,6 +349,10 @@ fn build(cfg: &Config, entries: &[Entry], share: &Path, sockets: &Path) -> Resul
             Kind::Symlink(_) => sources.push(None),
         }
     }
+    let disk_fds = disks
+        .iter()
+        .map(|(_, p)| open(p))
+        .collect::<Result<Vec<_>, _>>()?;
     let share_fd = open(share)?;
     let sockets_fd = open(sockets)?;
     let kvm_fd = if cfg.kvm {
@@ -362,6 +404,15 @@ fn build(cfg: &Config, entries: &[Entry], share: &Path, sockets: &Path) -> Resul
         mkdir(&target)?;
         bind(fd, &target, private)?;
     }
+    if !disks.is_empty() {
+        let dir = format!("{root}/disks");
+        mkdir(&dir)?;
+        for ((name, _), fd) in disks.iter().zip(&disk_fds) {
+            let target = format!("{dir}/{name}");
+            touch(&target)?;
+            bind(fd, &target, private)?;
+        }
+    }
     let dev = format!("{root}/dev");
     mkdir(&dev)?;
     mount(
@@ -396,7 +447,7 @@ fn build(cfg: &Config, entries: &[Entry], share: &Path, sockets: &Path) -> Resul
         None,
     )?;
     drop(sources);
-    drop((share_fd, sockets_fd, kvm_fd));
+    drop((disk_fds, share_fd, sockets_fd, kvm_fd));
 
     // pivot_root(".", ".") stacks the old root under the new one; detaching it leaves nothing of the
     // host's tree reachable by any path.
@@ -442,6 +493,7 @@ fn build(cfg: &Config, entries: &[Entry], share: &Path, sockets: &Path) -> Resul
             .iter()
             .filter(|e| !matches!(e.kind, Kind::Symlink(_)))
             .map(|e| e.name.as_str()),
+        disks.iter().map(|(n, _)| n.as_str()),
         cfg.kvm,
     )?;
 

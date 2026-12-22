@@ -398,7 +398,14 @@ fn not_started_line(name: &str, launch: Option<&crate::signals::AgentLaunch>) ->
     }
     let login = Name::new(name).and_then(|name| {
         let home = std::path::Path::new(&crate::fleet::box_root(&name)).join("home");
-        crate::fleet::box_login(&home, chrono::Utc::now().timestamp_millis())
+        // `Live` for the fleet: a copy that is only stale may still work, and this line says a
+        // box IS waiting for sign-in, so a doubt is no reason to say it (the agent-login check says
+        // the doubt, with the fleet's freshest copy).
+        crate::fleet::box_login(
+            &home,
+            chrono::Utc::now().timestamp_millis(),
+            crate::fleet::LoginState::Live,
+        )
     });
     if login.is_some() {
         return "Its agent is waiting for you to sign in: open its terminal and sign in to Claude \
