@@ -27,10 +27,14 @@ impl Root {
     /// fleet root and what `more` adds, and nothing of this test's own.
     fn start(&self, pane: &str, more: &dyn Fn(&mut Command)) -> Output {
         let tmux = sh("PATH=/usr/local/bin:/usr/bin:/bin command -v tmux");
+        self.start_with(&tmux, pane, more)
+    }
+
+    fn start_with(&self, tmux: &str, pane: &str, more: &dyn Fn(&mut Command)) -> Output {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_skein"));
         cmd.args(["box-start", "--session", "web-main"])
             .arg(&self.dir)
-            .args([&tmux, "skein-agent"])
+            .args([tmux, "skein-agent"])
             .arg(self.dir.join("pid"))
             .args(["", "rust", "", "--", "bash", "-c", pane])
             .env_clear()
@@ -167,4 +171,15 @@ fn a_session_that_cannot_start_says_why_and_leaves_no_server() {
     fs::create_dir(root.sock()).unwrap();
     let out = root.start("exec sleep 300", &|_| {});
     refused(&root, out, "its tmux server did not start");
+
+    // A server that is up and will not say its pid: skein has no address for it.
+    let root = Root::new("insession-nopid");
+    let real = sh("PATH=/usr/local/bin:/usr/bin:/bin command -v tmux");
+    let mute = root.dir.join("mute-tmux");
+    crate::common::write_executable(
+        &mute,
+        &format!("#!/bin/sh\n[ \"$3\" = display ] && exit 1\nexec {real} \"$@\"\n"),
+    );
+    let out = root.start_with(mute.to_str().unwrap(), "exec sleep 300", &|_| {});
+    refused(&root, out, "did not give its pid");
 }
