@@ -818,13 +818,6 @@ source_git() {
 }
 net_tries_left=0
 
-# A checkout with no commit in it is one a clone left part made, when the machine stopped under
-# it: fetching into it fails on its own state, at every try, so it is cloned again instead.
-if [ -d "$src/.git" ] && ! git -C "$src" rev-parse -q --verify HEAD >/dev/null 2>&1; then
-  say "$src is a clone that did not finish; cloning it again"
-  rm -rf "$src"
-  mkdir -p "$src"
-fi
 if [ -d "$src/.git" ]; then
   say "fetching ${ref:-the default branch}"
   # `HEAD` is a ref the remote always has, and it is the same thing a bare clone would take.

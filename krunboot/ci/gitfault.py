@@ -16,7 +16,7 @@ import urllib.error
 import urllib.request
 
 PASSED_ON = ("Content-Type", "Accept", "Git-Protocol", "Content-Encoding", "User-Agent")
-RETURNED = ("Content-Type", "Content-Encoding", "Cache-Control", "Expires", "Pragma")
+RETURNED = ("Content-Type", "Content-Encoding", "Cache-Control")
 
 
 def serve(address, port, stalls, upstream):

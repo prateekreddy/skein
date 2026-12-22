@@ -145,7 +145,7 @@ jobs:
   #               runner's own) that accepts the first 5 requests and sends nothing, then passes
   #               the rest to GitHub: the clone gives up on each silence within its bound, the
   #               first install tries again by itself, and the cockpit answers.
-  #   memory      a 1 GiB VM: the build is killed for memory, tried again one crate at a time and
+  #   memory      a 768 MiB VM: the build is killed for memory, tried again one crate at a time and
   #               killed again; `skein-fleet wait` gives up at once with the reason and the resize
   #               to run, `status` says the same, and after that resize the install goes on, with
   #               the toolchain it had.
@@ -198,7 +198,7 @@ jobs:
                 > "$RUNNER_TEMP/gitfault.log" 2>&1 &
               for _ in $(seq 50); do ss -ltn | grep -q '192.0.2.1:8780' && break; sleep 0.2; done
               echo "SKEIN_FLEET_SOURCE_URL=http://192.0.2.1:8780/$GITHUB_REPOSITORY.git" >> "$GITHUB_ENV" ;;
-            memory) echo "SKEIN_FLEET_MEMORY_MIB=1024" >> "$GITHUB_ENV" ;;
+            memory) echo "SKEIN_FLEET_MEMORY_MIB=768" >> "$GITHUB_ENV" ;;
             disk) echo "SKEIN_FLEET_DISK_GIB=2" >> "$GITHUB_ENV" ;;
           esac
       - name: the curl line
