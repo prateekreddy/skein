@@ -50,12 +50,14 @@ as_agent() {
 #   the keyring calls, which nspawn's seccomp filter refuses and runc makes for each container;
 #   a proc the kernel counts as fully visible. A container's runc mounts a fresh /proc, and in a
 #   user namespace the kernel allows that only if some proc already in the mount namespace has
-#   nothing locked over it (`mount_too_revealing`). nspawn masks parts of its /proc, so the
-#   runner's own proc is bound read-only somewhere nothing uses it.
+#   nothing locked over it and is no more read-only than the new one (the kernel's check is
+#   named mount_too_revealing). nspawn masks parts of its /proc, so the runner's own proc is
+#   bound, writable, somewhere nothing uses it. The guest's root is the runner's root here
+#   anyway: nspawn is run without a user namespace.
 sudo systemd-nspawn --quiet --boot --directory="$work/root" --machine="$machine" \
   --resolv-conf=replace-host --bind=/dev/net/tun --property='DeviceAllow=/dev/net/tun rwm' \
   --system-call-filter='add_key keyctl request_key' \
-  --bind-ro=/proc:/run/skein-visible-proc \
+  --bind=/proc:/run/skein-visible-proc \
   --console=passive \
   systemd.mask=systemd-networkd.service systemd.mask=systemd-networkd.socket \
   systemd.mask=systemd-resolved.service >"$work/console.log" 2>&1 &
