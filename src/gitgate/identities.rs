@@ -1368,7 +1368,27 @@ mod tests {
             "{why}"
         );
 
-        // A token stored for it is not a choice of identity.
+        // What git says in the box is that this is the owner's choice, and it survives a refresh.
+        let note = crate::state::access::no_identity_path(token.parent().unwrap());
+        let told = || std::fs::read_to_string(&note).unwrap_or_default();
+        assert!(
+            told().contains("the owner set this box's own repository, acme/web, to No identity"),
+            "{}",
+            told()
+        );
+
+        // An existing token ticked for it is not a choice of identity, shared from the add dialog
+        // or saved on the identities page.
+        set_write_credential_under(Some("work"), "second", "second", &["acme/first".into()])
+            .unwrap();
+        share_credential("second", "acme/web").unwrap();
+        set_write_credential_under(Some("work"), "work-pat", "work", &["acme/web".into()]).unwrap();
+        let repo = crate::repos::load_repos().remove(0);
+        assert!(repo.no_identity && repo.identity.is_none(), "{repo:?}");
+        assert_eq!(refresh_tokens("web-main"), Vec::<String>::new());
+        assert!(!token.exists(), "a ticked token was placed");
+
+        // Nor is a token stored for it.
         store_repo_token("acme/web", "skein-test-pat-web").unwrap();
         let repo = crate::repos::load_repos().remove(0);
         assert!(repo.no_identity && repo.identity.is_none(), "{repo:?}");
@@ -1380,6 +1400,76 @@ mod tests {
         assert!(!repo.no_identity, "{repo:?}");
         refresh_tokens("web-main");
         assert!(token.exists(), "choosing an identity again placed nothing");
+        assert_eq!(told(), "", "the box is still told it has no identity");
+    }
+
+    /// **The log says once that a repository has no identity chosen** (SKEIN-2031), for all its
+    /// boxes, and again only after it had one. What fails it: `unchosen_said_once` keeping no
+    /// memory, keeping it by box, never forgetting it, or dropping another problem with it.
+    #[test]
+    fn a_repo_waiting_for_its_identity_is_said_once_in_the_log() {
+        let (_lock, _home, _env) = fresh_home();
+        let web = crate::repos::Repo {
+            id: "once".into(),
+            source: "https://github.com/acme/once.git".into(),
+            ..Default::default()
+        };
+        crate::repos::save_repos(&[web.clone()]).unwrap();
+        let logged = |name: &str| {
+            let mut problems = refresh_tokens(name);
+            assert_eq!(problems.len(), 1, "{problems:?}");
+            problems.push("another problem".into());
+            unchosen_said_once(name, problems)
+        };
+        assert_eq!(logged("once-main").len(), 2, "it was not said");
+        assert_eq!(logged("once-main"), ["another problem"]);
+        assert_eq!(logged("once-two"), ["another problem"], "said for each box");
+        crate::repos::save_repos(&[crate::repos::Repo {
+            no_identity: true,
+            ..web.clone()
+        }])
+        .unwrap();
+        unchosen_said_once("once-main", Vec::new());
+        crate::repos::save_repos(&[web]).unwrap();
+        assert_eq!(logged("once-main").len(), 2, "not said again");
+    }
+
+    /// **A box of a repo that lives only on this machine with no identity has its ask for write
+    /// access refused as it is read** (SKEIN-2031), with where one is given; given one, it is taken.
+    /// What fails it: `no_identity_refusal` without its machine-only arm (the ask is taken, for an
+    /// owner who could only deny it).
+    #[test]
+    fn a_write_ask_from_a_local_repo_with_no_identity_is_refused_at_once() {
+        let (_lock, _home, _env) = fresh_home();
+        update_identities(|ids| {
+            ids.identities = vec![Identity {
+                id: "work".into(),
+                ..Default::default()
+            }];
+            Ok(())
+        })
+        .unwrap();
+        crate::repos::save_repos(&[crate::repos::Repo {
+            id: "notes".into(),
+            machine_only: true,
+            ..Default::default()
+        }])
+        .unwrap();
+        let ask = serde_json::json!({
+            "schema": 1, "id": "w-0000cccc", "kind": "write", "at": "2026-12-22T09:00:00Z",
+            "body": { "repo": "acme/other", "reason": "a fix" },
+        });
+        let ask = crate::outbox::read_envelope("w-0000cccc", &ask.to_string()).unwrap();
+        let why = judge("notes-main", &ask)
+            .expect_err("the ask was taken")
+            .why;
+        assert!(
+            why.contains("notes lives only on this machine and has no GitHub identity")
+                && why.contains("in the GitHub identity row on its page"),
+            "{why}"
+        );
+        set_local_identity("notes", Some("work"), None).unwrap();
+        assert!(judge("notes-main", &ask).is_ok());
     }
 
     /// **What each of a machine-only repo's three identity choices gives its box** (SKEIN-1605):
@@ -1459,8 +1549,8 @@ mod tests {
             found
         };
 
-        // None: nothing, and every grant refused.
-        assert_eq!(held(), Vec::<String>::new(), "none: the box holds a token");
+        // None: no token, only the line saying the box has no identity, and every grant refused.
+        assert_eq!(held(), ["identity"], "none: the box holds a token");
         assert_eq!(
             identity_committer("notes-main"),
             (String::new(), String::new())
@@ -1507,7 +1597,7 @@ mod tests {
         // None again clears reading only with the identity.
         let repo = set_local_identity("notes", Some(""), None).unwrap();
         assert_eq!((repo.identity, repo.identity_reads_only), (None, false));
-        assert_eq!(held(), Vec::<String>::new(), "none again");
+        assert_eq!(held(), ["identity"], "none again");
 
         // Refused, with nothing written: a repo on GitHub, and an identity that is not one.
         let why = set_local_identity("other", Some("work"), Some(true)).unwrap_err();

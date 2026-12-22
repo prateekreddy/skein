@@ -3,7 +3,7 @@ import { test } from "node:test";
 import {
   IDN_PAGE, idnAddBody, idnAddOffer, idnApp, idnAppInstall, idnAppSetupBody, idnCredential, idnIdentityBody, idnSlugs, idnGrants, idnNewId, idnPairs, idnOrgToAuthorise, idnProbe,
   idnReadToken, idnRefusal, idnRemoval, idnRemoveArmed, idnRemoveName, idnRows, idnTickBody, idnTicks,
-  idnTable, idnTableFilter, idnAttention, idnHealthRow, idnTickEffect, idnPickToken, idnRenameBody, idnTokenName, idnShortDate, idnHere, idnSwitchOffer,
+  idnTable, idnTableFilter, idnAttention, idnHealthRow, idnRepoGone, idnTickEffect, idnPickToken, idnRenameBody, idnTokenName, idnShortDate, idnHere, idnSwitchOffer,
   IDN_ASKS_AGAIN, IDN_WARN_DAYS, idnExpiryAt, idnMore, idnWithMore, idnExpiryOf, idnSsoLink, idnSsoUrl, idnOrgPending, idnTypedClassic,
 } from "../src/identities.mjs";
 
@@ -382,6 +382,10 @@ test("a repo not chosen for is a warning with both choices, one set to no identi
   assert.match(a.status.says, /no push, no gh and no private repos/);
   assert.deepEqual([b.none, b.status.tone, b.status.short, b.status.fix], [true, "dim", "No GitHub access", null]);
   assert.deepEqual([c.none, c.status.tone, c.status.short], [false, "bad", "Identity gone"]);
+  // Its own page says the same words, and says nothing of an identity that is there.
+  assert.equal(idnRepoGone(repos[2], GRANTS.identities).says, c.status.says);
+  assert.equal(idnRepoGone({ id: "d", identity: "work" }, GRANTS.identities), null);
+  assert.equal(idnRepoGone(repos[0], GRANTS.identities), null);
   assert.deepEqual(idnAttention(table, GRANTS, null, 0).map(x => [x.repos[0], x.tone, x.also.kind]), [["a", "wait", "none"], ["c", "bad", "none"]]);
   assert.equal(idnTickEffect("work", "o/b", repos, GRANTS).says, "b is set to No identity, so this tick does nothing until it uses work.");
 });

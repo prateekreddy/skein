@@ -126,6 +126,18 @@ done
 # usual line would send the agent to ask for access it already holds. This says the grant exists
 # and what the person has to do instead, whether or not a read token answers below it, because a
 # push with that read token is refused all the same.
+#
+# **And unless this box's own repository has no GitHub identity** (SKEIN-2031). Such a box is given no
+# token for anything, whatever is added or ticked, so the host leaves one line saying whose choice
+# that is and where it is made, at `identity` (`state::access::no_identity_path`), and that is said
+# in place of either line below.
+if [ -z "$token" ] && [ -r "${SKEIN_GIT_TOKENS}/identity" ]; then
+  identity="$(head -n 1 "${SKEIN_GIT_TOKENS}/identity" 2>/dev/null)"
+  if [ -n "$identity" ]; then
+    printf 'skein: this box has no GitHub token for %s/%s: %s\n' "$owner" "$name" "$identity" >&2
+    exit 0
+  fi
+fi
 why=''
 if [ ! -s "${SKEIN_GIT_TOKENS}/${owner}%2F${name}" ] && [ -r "${SKEIN_GIT_TOKENS}/why/${owner}%2F${name}" ]; then
   why="$(head -n 1 "${SKEIN_GIT_TOKENS}/why/${owner}%2F${name}" 2>/dev/null)"

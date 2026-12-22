@@ -593,6 +593,12 @@ export function idnHere(text) {
 // `none` is a repo the owner set to no identity (`Repo::no_identity`, SKEIN-2031), which is nothing
 // to fix: its Status is quiet, and Needs attention leaves it out.
 export const IDN_NONE = "__none";
+// A repo recorded under an identity that is not among `ids` any more: what its Status and its own
+// page both say. `null` for one whose identity is there, or that has none.
+export function idnRepoGone(rec, ids) {
+  if (!rec || !rec.identity || ids.some(i => i.id === rec.identity)) return null;
+  return { short: "Identity gone", says: `Its identity ${rec.identity} no longer exists, so its boxes get no GitHub token. Pick another, or No identity.` };
+}
 export function idnTable(grants, repos, boxes, now, probe) {
   const ids = (grants && grants.identities) || [];
   const details = new Map(((grants && grants.credentials) || []).map(c => [c.id, c]));
@@ -619,8 +625,9 @@ export function idnTable(grants, repos, boxes, now, probe) {
       const none = { kind: "none", label: "No identity", repo: r.id };
       row.identity = "";
       row.none = !r.identity && !!r.no_identity;
-      row.status = r.identity
-        ? { tone: "bad", short: "Identity gone", fix: pick, also: none, says: `Its identity ${r.identity} no longer exists, so its boxes get no GitHub token. Pick another, or No identity.` }
+      const gone = idnRepoGone(r, ids);
+      row.status = gone
+        ? { tone: "bad", short: gone.short, fix: pick, also: none, says: gone.says }
         : row.none
         ? { tone: "dim", short: "No GitHub access", fix: null, says: "Set to No identity: its boxes get no GitHub token." }
         : { tone: "wait", short: "Not chosen yet", fix: pick, also: none,

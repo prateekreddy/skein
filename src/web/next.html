@@ -5328,11 +5328,12 @@ async function loadRepoPage(id) {
   renderRepo();
   const mv = repoMove(RP.rec);
   if (mv && mv.kind === "moved") askCopyLeftBehind(id);
-  // The identities a repo that lives only on this machine can be given, for its identity row.
-  if (RP.rec && (RP.rec.machine_only || !RP.rec.identity)) {
+  // The identities it can be given, for its identity row, and whether the one it has is still there.
+  if (RP.rec) {
     const grants = await readJson("/api/fleet/git-grants").catch(() => null);
     if (ticket !== repoTicket || RP.id !== id) return;
-    RP.ids = (grants && grants.identities) || [];
+    // Not read, an identity it has is not called gone: `RP.ids` stays unread for it.
+    RP.ids = grants && Array.isArray(grants.identities) ? grants.identities : RP.rec.identity && !RP.rec.machine_only ? null : [];
     renderRepo();
   }
   askRepoLosses(id);
@@ -5423,7 +5424,7 @@ function renderRepo() {
   const mv = repoMove(rec);
   // A repo that lives only on this machine has no GitHub side: no identity to act as, and none to wait for.
   const local = !!(rec && rec.machine_only);
-  const sub = [`${rows.length} box${rows.length === 1 ? "" : "es"}`, local ? "only on this machine" : rec && rec.identity ? `acts as ${rec.identity}` : rec && rec.no_identity ? "no GitHub identity" : rec ? "no GitHub identity yet" : ""].filter(Boolean).join(" · ");
+  const sub = [`${rows.length} box${rows.length === 1 ? "" : "es"}`, local ? "only on this machine" : repoGone(rec) ? "its GitHub identity is gone" : rec && rec.identity ? `acts as ${rec.identity}` : rec && rec.no_identity ? "no GitHub identity" : rec ? "no GitHub identity yet" : ""].filter(Boolean).join(" · ");
   let html = `<div class="phead"><h1>${esc(id)}</h1>${slug ? `<span class="mono dim">${esc(slug)}</span>` : ""}<span class="dim" id="rpsub">${esc(sub)}</span><span class="pgrow"></span>`
     + (slug ? `<a class="btn quiet" href="https://github.com/${esc(slug)}" target="_blank" rel="noopener">Open on GitHub</a>` : "")
     + `<button type="button" class="btn quiet" id="rpmem" title="The files this repo's agents remember by">Memories</button>`
@@ -5977,20 +5978,27 @@ async function newBoxFromRepo(id) {
 // `GET /api/fleet/git-grants`, read by `loadRepoPage` into `RP.ids`.
 
 // The GitHub identity row of a repo on GitHub: the identity it acts as, with No identity a press
-// away, or the pick when it has none, whether not chosen yet or none on purpose (SKEIN-2031).
+// away, or the pick when it has none, whether not chosen yet or none on purpose (SKEIN-2031), or
+// when the one it has no longer exists (`repoGone`).
+function repoGone(rec) {
+  return rec && !rec.machine_only && RP.ids ? idnRepoGone(rec, RP.ids) : null;
+}
 function repoGithubIdentityRow(rec) {
-  if (rec.identity) {
+  const gone = repoGone(rec);
+  if (rec.identity && !gone) {
     return repoSettingRow("identity", "GitHub identity", `<span class="mono">${esc(rec.identity)}</span><button type="button" class="btn quiet" id="rpgidoff">Use no identity</button>`,
       `<span class="rphint dim">Another is chosen under Settings → GitHub identities, in the Identity column beside this repo. With none, its boxes get no GitHub token.</span>`);
   }
   const none = !!rec.no_identity;
-  const ask = repoIdentityAsk({ ...rec, no_identity: false }, RP.ids || []);
-  const says = none
+  const ask = repoIdentityAsk({ ...rec, identity: "", no_identity: false }, RP.ids || []);
+  const says = gone
+    ? `<span class="rphint bad" id="rpgidsays">${esc(gone.says)}</span>`
+    : none
     ? `<span class="rphint dim" id="rpgidsays">Its boxes get no GitHub token. They run and commit as usual, as the fleet's committer. Pick an identity to give them one.</span>`
     : `<span class="rphint wait" id="rpgidsays">${esc(`${ask.says} ${ask.stops}`)}</span>`;
   // One height before the identities are read, after, and with none to pick, so nothing below moves
   // under a press.
-  const first = !RP.ids ? `<option value="" selected>Reading…</option>` : none ? "" : `<option value="" selected>Not chosen yet</option>`;
+  const first = !RP.ids ? `<option value="" selected>Reading…</option>` : gone ? `<option value="" selected>${esc(gone.short)}</option>` : none ? "" : `<option value="" selected>Not chosen yet</option>`;
   const pick = `<select id="${RP.ids ? "rpgid" : "rpgidreading"}" aria-label="GitHub identity its boxes act as"${RP.ids ? "" : " disabled"}>${first}`
     + ask.choices.map(c => `<option value="${esc(c.id)}">${esc(c.label)}</option>`).join("")
     + `<option value="${IDN_NONE}"${none && RP.ids ? " selected" : ""}>No identity</option></select>`;

@@ -81,11 +81,12 @@ async function loadRepoPage(id) {
   renderRepo();
   const mv = repoMove(RP.rec);
   if (mv && mv.kind === "moved") askCopyLeftBehind(id);
-  // The identities a repo that lives only on this machine can be given, for its identity row.
-  if (RP.rec && (RP.rec.machine_only || !RP.rec.identity)) {
+  // The identities it can be given, for its identity row, and whether the one it has is still there.
+  if (RP.rec) {
     const grants = await readJson("/api/fleet/git-grants").catch(() => null);
     if (ticket !== repoTicket || RP.id !== id) return;
-    RP.ids = (grants && grants.identities) || [];
+    // Not read, an identity it has is not called gone: `RP.ids` stays unread for it.
+    RP.ids = grants && Array.isArray(grants.identities) ? grants.identities : RP.rec.identity && !RP.rec.machine_only ? null : [];
     renderRepo();
   }
   askRepoLosses(id);
@@ -176,7 +177,7 @@ function renderRepo() {
   const mv = repoMove(rec);
   // A repo that lives only on this machine has no GitHub side: no identity to act as, and none to wait for.
   const local = !!(rec && rec.machine_only);
-  const sub = [`${rows.length} box${rows.length === 1 ? "" : "es"}`, local ? "only on this machine" : rec && rec.identity ? `acts as ${rec.identity}` : rec && rec.no_identity ? "no GitHub identity" : rec ? "no GitHub identity yet" : ""].filter(Boolean).join(" · ");
+  const sub = [`${rows.length} box${rows.length === 1 ? "" : "es"}`, local ? "only on this machine" : repoGone(rec) ? "its GitHub identity is gone" : rec && rec.identity ? `acts as ${rec.identity}` : rec && rec.no_identity ? "no GitHub identity" : rec ? "no GitHub identity yet" : ""].filter(Boolean).join(" · ");
   let html = `<div class="phead"><h1>${esc(id)}</h1>${slug ? `<span class="mono dim">${esc(slug)}</span>` : ""}<span class="dim" id="rpsub">${esc(sub)}</span><span class="pgrow"></span>`
     + (slug ? `<a class="btn quiet" href="https://github.com/${esc(slug)}" target="_blank" rel="noopener">Open on GitHub</a>` : "")
     + `<button type="button" class="btn quiet" id="rpmem" title="The files this repo's agents remember by">Memories</button>`
