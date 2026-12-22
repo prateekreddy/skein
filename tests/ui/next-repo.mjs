@@ -910,6 +910,29 @@ await check("a repo moved here is asked its identity and offered the connection 
   if (!(await until(async () => !(await page.locator("#rptrackoffer").count())))) throw new Error("the page still offers a connection once one is chosen");
 });
 
+// SKEIN-2031. What would make this fail: the page going on saying it acts as the identity that is
+// gone (`RP.ids` read only for a repo with none), or words of its own rather than the identities
+// page's; or no other choice offered there.
+await check("a repo whose identity no longer exists says so on its page, in the identities page's words, and offers another", async () => {
+  // zeta acts as work, from the check above; the server's list of identities is read without it.
+  const without = async route => {
+    const res = await route.fetch();
+    const grants = await res.json();
+    await route.fulfill({ response: res, json: { ...grants, identities: grants.identities.filter(i => i.id !== "work") } });
+  };
+  await page.route("**/api/fleet/git-grants", without);
+  try {
+    await page.evaluate(() => openRepo("zeta"));
+    if (!(await until(async () => (await page.locator("#rpgidsays.bad").count()) === 1))) throw new Error(`the row says ${await text('#repopage [data-row="identity"]')}`);
+    if (await text("#rpgidsays") !== "Its identity work no longer exists, so its boxes get no GitHub token. Pick another, or No identity.") throw new Error(`it says ${await text("#rpgidsays")}`);
+    if ((await text("#rpsub")).includes("acts as")) throw new Error(`its header still says ${await text("#rpsub")}`);
+    await page.locator("#rpgid").selectOption("bot");
+    if (!(await until(async () => (await text("#rpsub")).includes("acts as bot")))) throw new Error(`once bot is chosen its header says ${await text("#rpsub")}`);
+  } finally {
+    await page.unroute("**/api/fleet/git-grants", without);
+  }
+});
+
 // A machine-only repo whose master copy moved a branch backwards (SKEIN-1695), against the real
 // server and real git: `second`, made by the check above. A box's clone pushes two branches, the
 // server fetches them, then the box rewrites one and deletes the other past the master copy's

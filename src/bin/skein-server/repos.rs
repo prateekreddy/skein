@@ -804,3 +804,46 @@ pub(super) async fn api_set_repo_ci_builds(
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// **An identity picked in the add dialog is not given to a repo set to no identity**
+    /// (SKEIN-2031), and is given to one with none chosen. What fails it: `record_picked_identity`
+    /// not asking `no_identity`, of the repo it is handed or, for a choice made while the add ran,
+    /// of the record under the lock.
+    #[test]
+    fn an_identity_picked_at_add_leaves_a_repo_set_to_no_identity_alone() {
+        let _env = super::super::env_lock();
+        let home = super::super::scratch_dir("2031");
+        let mut env = super::super::env_pins();
+        env.set("SKEIN_HOME", &home)
+            .set("SKEIN_FLEET_ROOT", home.join("fleet"));
+        let work = skein::gitgate::create_identity(
+            &serde_json::from_value(serde_json::json!({ "name": "Work" })).unwrap(),
+        )
+        .unwrap()
+        .id;
+        let unchosen = skein::repos::Repo {
+            id: "web".into(),
+            source: "https://github.com/acme/web.git".into(),
+            ..Default::default()
+        };
+        let declined = skein::repos::Repo {
+            no_identity: true,
+            ..unchosen.clone()
+        };
+        skein::repos::save_repos(std::slice::from_ref(&declined)).unwrap();
+        for handed in [&declined, &unchosen] {
+            let repo = record_picked_identity(handed.clone(), &work);
+            assert!(repo.no_identity && repo.identity.is_none(), "{repo:?}");
+            let kept = skein::repos::load_repos().remove(0);
+            assert!(kept.no_identity && kept.identity.is_none(), "{kept:?}");
+        }
+        skein::repos::save_repos(std::slice::from_ref(&unchosen)).unwrap();
+        let repo = record_picked_identity(unchosen, &work);
+        assert_eq!(repo.identity.as_deref(), Some(work.as_str()));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+}

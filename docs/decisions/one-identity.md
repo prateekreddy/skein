@@ -131,6 +131,13 @@ Decided 2026-12-22 by the owner, SKEIN-2031. A repository on GitHub is in one of
 - *chosen*: as above. An identity that no longer exists is a fault, because something the owner
   set up stopped working.
 
+A box of the first two is told which it is when `git` in it finds no token, and where that is changed,
+rather than to have a token added or ticked (`no_identity_note`, `src/gitgate/mint.rs`). The log says
+once that a repository is not chosen for, and again only after it had an identity
+(`unchosen_said_once`). A box of a repository that lives only on this machine with no identity has
+its ask for write access refused as it is read too (`no_identity_refusal`), since the owner could
+only deny it.
+
 Only a choice the owner makes for the repository itself moves it between them (`set_repo_identity`).
 Adding it again, with a token or without, a token stored or ticked for it, and moving it to another
 machine each leave "No identity" as it is.
@@ -201,7 +208,7 @@ since 2026-10-15, SKEIN-1241).
 
 **Enforced at.**
 
-- `src/gitgate/mint.rs:590` — `mint_token_from`, which chooses a box's write token by the
+- `src/gitgate/mint.rs:687` — `mint_token_from`, which chooses a box's write token by the
   repository's identity, the App first when the identity owns it; `src/gitgate/credentials.rs:137`
   — `credential_for`, which answers only with a token of the repository's own identity;
   `src/gitgate/mint.rs:138` — `token_blocker`, which refuses a grant the same choice could not

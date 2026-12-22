@@ -359,18 +359,115 @@ fn declined_reason(box_name: &str, own: &str) -> String {
     )
 }
 
-/// Why box `box_name`'s ask for write access is turned down without the owner being asked: the
-/// owner already said its repository's boxes get no GitHub access. With where that is changed.
-/// `None` for every other box.
-pub(super) fn declined_refusal(box_name: &str) -> Option<String> {
-    box_identity_declined(box_name).then(|| {
-        let own = box_repo_slug(box_name);
-        format!(
-            "{}. Only the owner can change that, by choosing an identity in the Identity column \
-             beside {own}, under Settings → GitHub identities",
-            declined_reason(box_name, &own)
-        )
-    })
+/// Why box `box_name`'s ask for write access is turned down without the owner being asked, with
+/// where that is changed: the owner already said its repository's boxes get no GitHub access, or
+/// its repository lives only on this machine and has no identity, so the owner could only deny it.
+/// `None` for every other box, one whose repository is waiting for its identity included: choosing
+/// one lets that ask be granted.
+pub(super) fn no_identity_refusal(box_name: &str) -> Option<String> {
+    let own = box_repo_slug(box_name);
+    match box_own_identity(box_name) {
+        RepoIdentity::Declined => Some(format!(
+            "{}. {}",
+            declined_reason(box_name, &own),
+            only_the_owner_chooses(&own)
+        )),
+        RepoIdentity::Unassigned => {
+            local_without_identity(box_name).map(|why| format!("{box_name} cannot have it: {why}"))
+        }
+        _ => None,
+    }
+}
+
+/// Who changes a repository set to no identity, and where, as a box is told it.
+fn only_the_owner_chooses(own: &str) -> String {
+    format!(
+        "Only the owner can change that, by choosing an identity in the Identity column beside \
+         {own}, under Settings → GitHub identities"
+    )
+}
+
+/// Why a box whose repository lives only on this machine, and has no identity, gets no GitHub
+/// access, with where one is given. A box visiting from another machine is said to be one: its
+/// repository has no page here. `None` for a box of any other repository.
+fn local_without_identity(box_name: &str) -> Option<String> {
+    if crate::repos::visiting::for_box(box_name).is_some() {
+        return Some(
+            "it is visiting from another machine, and a visiting box gets no GitHub access here"
+                .into(),
+        );
+    }
+    let repo = crate::repos::repo_for_box(box_name).filter(|r| r.machine_only)?;
+    Some(format!(
+        "its repo {} lives only on this machine and has no GitHub identity, so its boxes get no \
+         GitHub access. Only the owner can change that, by giving it one in the GitHub identity \
+         row on its page",
+        repo.id
+    ))
+}
+
+/// What a box with no GitHub identity is told when `git` asks for a token
+/// ([`crate::state::access::no_identity_path`]): whose choice that is and where it is made. A token
+/// added or ticked would not reach it, so it is not told to ask for one. `None` for a box whose
+/// repository has an identity, and for one holding no token for another reason.
+fn no_identity_note(box_name: &str) -> Option<String> {
+    let own = box_repo_slug(box_name);
+    match box_own_identity(box_name) {
+        RepoIdentity::Declined => Some(format!(
+            "the owner set this box's own repository, {own}, to No identity, so its boxes get no \
+             GitHub token, and adding or ticking one does not change that. {}.",
+            only_the_owner_chooses(&own)
+        )),
+        RepoIdentity::Unassigned if !own.is_empty() => Some(format!(
+            "no GitHub identity is chosen yet for this box's own repository, {own}, and its boxes \
+             get no GitHub token until one is. Ask the person to choose one in the Identity column \
+             beside {own}, under Settings → GitHub identities; adding or ticking a token does not \
+             do it."
+        )),
+        RepoIdentity::Unassigned => local_without_identity(box_name).map(|why| format!("{why}.")),
+        _ => None,
+    }
+}
+
+/// Leave [`no_identity_note`]'s line in the box's token directory, or take it away.
+fn place_identity_note(dir: &std::path::Path, note: Option<&str>) -> Result<(), String> {
+    let path = crate::state::access::no_identity_path(dir);
+    let Some(note) = note else {
+        return match std::fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                Err(format!("{}: {e}", path.display()))
+            }
+            _ => Ok(()),
+        };
+    };
+    let line = format!("{}\n", note.replace('\n', " "));
+    if std::fs::read_to_string(&path).is_ok_and(|was| was == line) {
+        return Ok(());
+    }
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    crate::util::write_atomic(&path, dir, line.as_bytes())
+}
+
+/// `problems`, what [`refresh_tokens`] answered for box `box_name`, as they go to the log: the
+/// refusal of a repository nobody has chosen an identity for is said once while this process runs,
+/// for all its boxes, and again only when the repository had one in between. The Inbox asks about
+/// it meanwhile. Every other problem is kept. Not for an answer a person is waiting on, which says
+/// what is so now.
+pub fn unchosen_said_once(box_name: &str, mut problems: Vec<String>) -> Vec<String> {
+    static SAID: std::sync::Mutex<std::collections::BTreeSet<String>> =
+        std::sync::Mutex::new(std::collections::BTreeSet::new());
+    let Some(repo) = crate::repos::repo_for_box(box_name) else {
+        return problems;
+    };
+    let own = box_repo_slug(box_name);
+    let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+    if box_own_identity(box_name) != RepoIdentity::Unassigned {
+        said.remove(&repo.id);
+        return problems;
+    }
+    let refusal = unassigned_reason(box_name, &own);
+    problems.retain(|p| !p.contains(&refusal) || said.insert(repo.id.clone()));
+    problems
 }
 
 /// Where a repository's identity is chosen: the Identity column beside it in the GitHub identities
@@ -877,7 +974,8 @@ pub fn app_cannot_read() -> std::collections::BTreeMap<String, Vec<String>> {
 /// Take every token out of a box's token directory.
 ///
 /// The files, not the directory: the box's launcher creates it either way, and removing it under a
-/// running box would leave the helper reading through a path that no longer exists.
+/// running box would leave the helper reading through a path that no longer exists. Nor the line
+/// saying the box has no identity, which is no token and is [`place_identity_note`]'s.
 fn discard_tokens(dir: &std::path::Path) -> Result<(), String> {
     let entries = match std::fs::read_dir(dir) {
         Ok(e) => e,
@@ -887,6 +985,9 @@ fn discard_tokens(dir: &std::path::Path) -> Result<(), String> {
     let mut failed = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
+        if path == crate::state::access::no_identity_path(dir) {
+            continue;
+        }
         let outcome = match path.is_dir() {
             true => std::fs::remove_dir_all(&path), // `read/`, one token per installation owner
             false => std::fs::remove_file(&path),
@@ -911,7 +1012,11 @@ fn discard_tokens(dir: &std::path::Path) -> Result<(), String> {
 /// refreshed on every pass and has nothing on all but the first, so an empty directory says nothing.
 fn withdraw_everything(box_name: &str, dir: &std::path::Path) -> Vec<String> {
     let had = std::fs::read_dir(dir)
-        .map(|e| e.flatten().count())
+        .map(|e| {
+            e.flatten()
+                .filter(|e| e.path() != crate::state::access::no_identity_path(dir))
+                .count()
+        })
         .unwrap_or(0);
     match discard_tokens(dir) {
         Err(e) => vec![e],
@@ -1003,6 +1108,13 @@ pub fn refresh_tokens(box_name: &str) -> Vec<String> {
         || !box_takes_tokens(box_name)
         || box_goes_without_identity(box_name);
     let own = box_repo_slug(box_name);
+    // Not said to an archived repo's box or an unscoped one, whose missing tokens have another cause.
+    let note = (!box_repo_is_archived(box_name) && box_takes_tokens(box_name))
+        .then(|| no_identity_note(box_name))
+        .flatten();
+    if let Err(e) = place_identity_note(&dir, note.as_deref()) {
+        problems.push(format!("could not tell the box it has no identity: {e}"));
+    }
     let wanted = crate::state::access::Wanted {
         holds_none,
         own: &own,
@@ -1022,7 +1134,11 @@ pub fn refresh_tokens(box_name: &str) -> Vec<String> {
         .map(|entries| {
             entries
                 .flatten()
-                .filter(|e| !["read", "why", "app"].iter().any(|d| e.file_name() == *d))
+                .filter(|e| {
+                    !["read", "why", "app", "identity"]
+                        .iter()
+                        .any(|d| e.file_name() == *d)
+                })
                 .map(|e| {
                     (
                         e.file_name().to_string_lossy().replace("%2F", "/"),
@@ -1039,7 +1155,7 @@ pub fn refresh_tokens(box_name: &str) -> Vec<String> {
         // only when there was something to take: such a box is refreshed on every pass and has
         // no tokens on all but the first.
         crate::state::access::Plan::WithdrawAll => {
-            let mut problems = withdraw_everything(box_name, &dir);
+            problems.extend(withdraw_everything(box_name, &dir));
             problems.extend(crate::ghbroker::book::sweep(&home, name));
             return problems;
         }

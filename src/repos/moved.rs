@@ -470,6 +470,43 @@ mod tests {
         .unwrap();
     }
 
+    /// **A repo set to no identity is still so once it is brought back here** (SKEIN-2031), though an
+    /// identity here holds a token ticked for it. What fails it: [`bring_back`] choosing an identity
+    /// as an arrival does, or dropping the owner's choice.
+    #[test]
+    fn a_repo_set_to_no_identity_comes_back_with_none() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &home);
+        let work = crate::gitgate::create_identity(
+            &serde_json::from_value(serde_json::json!({ "name": "Work" })).unwrap(),
+        )
+        .unwrap()
+        .id;
+        crate::gitgate::set_write_credential_under(
+            Some(&work),
+            "work-pat",
+            "work",
+            &["acme/acme".into()],
+        )
+        .unwrap();
+        save_repos(&[Repo {
+            id: "acme".into(),
+            source: "https://github.com/acme/acme.git".into(),
+            no_identity: true,
+            archived: true,
+            moving: Some(moving(true)),
+            ..Default::default()
+        }])
+        .unwrap();
+        bring_back("acme", Some("acme")).unwrap();
+        let back = load_repos().remove(0);
+        assert!(back.moving.is_none(), "it was not brought back: {back:?}");
+        assert!(back.no_identity && back.identity.is_none(), "{back:?}");
+        assert!(crate::gitgate::identity_questions().is_empty());
+    }
+
     /// **The two codes differ, are fixed by the bundle, and neither is made from the other.**
     ///
     /// What fails it: the answer being the arrival code (a person could start the target with the

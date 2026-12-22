@@ -336,6 +336,16 @@ pub(super) async fn api_github_app_setup(Json(r): Json<AppSetupReq>) -> Response
 /// nothing behind for longer than a tick. Skipping them here (SKEIN-1657) left the tokens already
 /// placed on disk until they expired, and a stored token does not expire.
 pub(super) fn refresh_every_box() -> Vec<String> {
+    refresh_boxes(|_, problems| problems)
+}
+
+/// [`refresh_every_box`] for the log: what a repository waiting for its identity is refused is said
+/// once, not at every refresh (`gitgate::unchosen_said_once`).
+pub(super) fn refresh_every_box_for_the_log() -> Vec<String> {
+    refresh_boxes(skein::gitgate::unchosen_said_once)
+}
+
+fn refresh_boxes(said: fn(&str, Vec<String>) -> Vec<String>) -> Vec<String> {
     let placed = match skein::place::placed_boxes(&skein::place::fleet_sandbox()) {
         Ok(placed) => placed,
         Err(why) => return vec![format!("skein cannot list its placement records: {why}")],
@@ -343,7 +353,7 @@ pub(super) fn refresh_every_box() -> Vec<String> {
     placed
         .names()
         .flat_map(|name| {
-            skein::gitgate::refresh_tokens(name)
+            said(name, skein::gitgate::refresh_tokens(name))
                 .into_iter()
                 .map(move |problem| format!("{name}: {problem}"))
         })
@@ -355,7 +365,7 @@ pub(super) fn refresh_every_box() -> Vec<String> {
 /// save has already been checked — so what went wrong is logged, as the tick logs it.
 pub(super) fn refresh_every_box_behind() {
     tokio::task::spawn_blocking(|| {
-        for problem in refresh_every_box() {
+        for problem in refresh_every_box_for_the_log() {
             eprintln!("skein: git token for {problem}");
         }
     });

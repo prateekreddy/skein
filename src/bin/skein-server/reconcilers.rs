@@ -100,7 +100,8 @@ impl Reconciler for Pairs {
         let mut said = Vec::new();
         for (box_name, what) in granted {
             said.push(what);
-            for problem in skein::gitgate::refresh_tokens(&box_name) {
+            let problems = skein::gitgate::refresh_tokens(&box_name);
+            for problem in skein::gitgate::unchosen_said_once(&box_name, problems) {
                 said.push(format!("git token for {box_name}: {problem}"));
             }
         }
@@ -325,7 +326,7 @@ impl Reconciler for Tokens {
         // only: a sandbox skein did not place has none of this mounted, so a token minted for it is
         // written to a host directory nothing will ever read. The same loop a stored or forgotten
         // token runs (SKEIN-1278).
-        let mut said: Vec<String> = refresh_every_box()
+        let mut said: Vec<String> = refresh_every_box_for_the_log()
             .into_iter()
             .map(|problem| format!("git token for {problem}"))
             .collect();

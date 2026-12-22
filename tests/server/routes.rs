@@ -919,7 +919,11 @@ fn archiving_a_repo_takes_the_tokens_out_of_its_boxes_before_it_answers() {
         std::thread::sleep(Duration::from_millis(50));
     }
     place_fake_tokens(&tokens);
-    assert_eq!(names_in(&tokens).len(), 4);
+    // Beside them, the pass's own line saying the box's repo has no identity chosen.
+    assert_eq!(
+        names_in(&tokens),
+        ["acme%2Fthing", "b%2Ftwo", "identity", "read", "why"]
+    );
 
     let (st, body) = http_post(
         &addr,
