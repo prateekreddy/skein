@@ -741,6 +741,7 @@ mod tests {
     /// daemon.
     #[test]
     fn a_rootless_boxs_container_is_stamped_with_its_own_slice() {
+        let _env = crate::testutil::env_lock();
         let argv = docker_shim_argv_for(true, "web-main", &["run", "-d", "img"]);
         assert_eq!(
             argv,

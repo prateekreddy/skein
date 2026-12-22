@@ -10,6 +10,8 @@
 //! with the box's `--cgroup-parent` it bakes in, and where the container must land is
 //! `fleet::box_container_cgroup`. So the test fails if either drifts from what the daemon does.
 
+mod common;
+
 use std::io::Write;
 use std::process::{Command, Stdio};
 
@@ -61,7 +63,6 @@ fn as_agent(script: &str, stdin: &[u8]) -> (bool, String) {
 /// The box's shim as the launcher writes it, with its real `docker` the image's: a box binds the
 /// real one at `<root>/bin/docker.real`, and here there is no box root.
 fn shim() -> String {
-    std::env::set_var("SKEIN_TEST_DOCKER_ROOTLESS", "1");
     let text = skein::fleet::binds::docker_shim(BOX, "/no-box-root", "/boxes", SHIM_BODY);
     let real = "skein_docker=/no-box-root/bin/docker.real";
     assert!(
@@ -73,8 +74,6 @@ fn shim() -> String {
 
 /// The box's slice below the cgroup mount, as `box_container_cgroup` says.
 fn slice() -> String {
-    std::env::set_var("SKEIN_TEST_DOCKER_ROOTLESS", "1");
-    std::env::set_var("SKEIN_TEST_CGROUP_ROOT", CGROUP_ROOT);
     // agent's, not this process's: the test runs as the runner's user, the container as agent.
     let ours = skein::fleet::user_manager_cgroup_rel();
     let at = skein::fleet::box_container_cgroup(BOX)
@@ -102,6 +101,10 @@ fn cgroup_of(container: &str) -> String {
 #[test]
 #[ignore = "needs the fleet image booted by image/docker-check.sh: run there with --ignored"]
 fn a_box_container_lands_in_its_slice_through_the_shim_and_agent_can_end_it() {
+    let _env = common::env_lock();
+    let mut pins = common::env_pins();
+    pins.set("SKEIN_TEST_DOCKER_ROOTLESS", "1");
+    pins.set("SKEIN_TEST_CGROUP_ROOT", CGROUP_ROOT);
     let shim = shim();
     let slice = slice();
     let (ok, said) = as_agent("cat > /tmp/skein-docker-shim", shim.as_bytes());
