@@ -110,6 +110,64 @@ pub fn derive(observed: &Observed) -> Option<LoginPrompt> {
     }
 }
 
+/// How good one copy of a login is, as the heal's `rank()` reads it inside the fleet sandbox: when
+/// it last refreshed (`expiresAt`, the only evidence in the file that it works) and the file's own
+/// mtime as the tiebreak. `None` is a copy nothing may be given from: no login in it, or a refresh
+/// token past its own expiry. Only these numbers leave the sandbox; the credential never does.
+pub type Rank = Option<(i64, f64)>;
+
+/// One copy of the fleet's login, for [`reconcile`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Copy {
+    /// Where it is, inside the fleet sandbox.
+    pub path: String,
+    pub rank: Rank,
+    /// The fleet's own copy, `$HOME`'s: what seeds every new box and is saved to the host.
+    pub fleet: bool,
+}
+
+/// What [`reconcile`] says to do: give `source`'s login to each of `give`, in order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Heal {
+    pub source: String,
+    pub give: Vec<String>,
+}
+
+/// **The login noun's reconcile**: which copy is the fleet's login, and which copies are given it.
+///
+/// The best copy is the one that refreshed last, ties broken by mtime and then by path; nothing
+/// when no copy ranks. Every copy strictly worse is given it, not only the dead ones, so a refresh
+/// in one box reaches the boxes whose copy it superseded before they spend a token that is gone
+/// (SKEIN-488). **Except the fleet's own copy, which is replaced only when it holds no login at
+/// all** (ISO-5): everything a rank says is the file's claim about itself, and a box that won on
+/// its own word would hand skein its credential for every box. `fleet::heal_logins` carries the
+/// plan out inside the sandbox, and gives a copy only if its rank and the source's are still what
+/// they were when the plan was made.
+pub fn reconcile(copies: &[Copy]) -> Option<Heal> {
+    use std::cmp::Ordering;
+    let order = |a: &(i64, f64), b: &(i64, f64)| {
+        a.0.cmp(&b.0)
+            .then(a.1.partial_cmp(&b.1).unwrap_or(Ordering::Equal))
+    };
+    let (top, source) = copies
+        .iter()
+        .filter_map(|c| c.rank.map(|r| (r, c.path.as_str())))
+        .max_by(|(a, pa), (b, pb)| order(a, b).then(pa.cmp(pb)))?;
+    let give = copies
+        .iter()
+        .filter(|c| c.path != source)
+        .filter(|c| match &c.rank {
+            None => true,
+            Some(r) => !c.fleet && order(r, &top) == Ordering::Less,
+        })
+        .map(|c| c.path.clone())
+        .collect();
+    Some(Heal {
+        source: source.to_string(),
+        give,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -144,5 +202,53 @@ mod tests {
             Some(LoginPrompt::Stale { hours_ago: 14 })
         );
         assert_eq!(seen(stale, Some(false)), Some(LoginPrompt::Onboarding));
+    }
+
+    fn copy(path: &str, rank: Rank, fleet: bool) -> Copy {
+        Copy {
+            path: path.into(),
+            rank,
+            fleet,
+        }
+    }
+
+    /// **The fleet's own copy, holding a login, is never replaced on a box's word; a box's copy
+    /// that only looks alive is.** A box that writes a later `expiresAt` into its own file ranks
+    /// best, and its claim is all that rank is, so the fleet's copy keeps what it holds. A box
+    /// whose copy was superseded by another's refresh still claims to be alive, and is given the
+    /// newer one. A fleet copy with no login at all is filled: there is nothing to poison.
+    ///
+    /// What would make it fail: [`reconcile`] replacing every copy strictly worse whoever holds
+    /// it (the fleet's copy is in `give`), or replacing only copies with no login (the superseded
+    /// box is left out).
+    #[test]
+    fn the_fleets_copy_is_replaced_only_in_a_vacuum_and_a_superseded_box_is_healed() {
+        let copies = [
+            copy("/sandbox/fleet", Some((1_000, 5.0)), true),
+            copy("/boxes/a", Some((9_000, 1.0)), false),
+            copy("/boxes/b", Some((2_000, 9.0)), false),
+            copy("/boxes/c", None, false),
+            copy("/boxes/d", Some((9_000, 1.0)), false),
+        ];
+        assert_eq!(
+            reconcile(&copies),
+            Some(Heal {
+                // A tie on rank goes to the later path, as the heal's own `max` breaks it.
+                source: "/boxes/d".into(),
+                give: vec!["/boxes/b".into(), "/boxes/c".into()],
+            })
+        );
+        let vacuum = [
+            copy("/sandbox/fleet", None, true),
+            copy("/boxes/a", Some((9_000, 1.0)), false),
+        ];
+        assert_eq!(
+            reconcile(&vacuum),
+            Some(Heal {
+                source: "/boxes/a".into(),
+                give: vec!["/sandbox/fleet".into()],
+            })
+        );
+        assert_eq!(reconcile(&[copy("/boxes/c", None, false)]), None);
     }
 }

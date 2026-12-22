@@ -372,12 +372,6 @@ pub fn kind_of(component: &str) -> Option<&'static Kind> {
 // What is rolled out, and what was tested
 // ------------------------------------------------------------------------------------------------
 
-#[cfg(test)]
-fn rollouts_path() -> std::path::PathBuf {
-    // state-paths: for tests that write the file by hand
-    crate::state::home::versions(&crate::config::skein_home())
-}
-
 /// The record, or an empty one when there is none yet or it does not parse: then nothing is rolled
 /// out, and every box binds what it bound before this existed.
 pub fn rollouts() -> Rollouts {
@@ -1977,27 +1971,42 @@ pub fn restart_onto_rollouts(
     memory: &IdleMemory,
     fleet: &impl Boxes,
 ) -> Vec<String> {
-    let idle = |b: &BoxNow| held_back(b, fleet).is_none();
+    let is_idle = |b: &BoxNow| held_back(b, fleet).is_none();
     let mut said = Vec::new();
     let mut since = memory.0.lock().unwrap_or_else(|e| e.into_inner());
     since.retain(|n, _| boxes.iter().any(|b| &b.name == n));
     for b in boxes {
+        use crate::state::versions::{reconcile, Running, Step};
         let behind = fleet
             .stale_of(&b.name)
             .into_iter()
             .any(|k| VERSION_KEYS.contains(&k));
-        if !behind || !idle(b) {
-            since.remove(&b.name);
-            continue;
-        }
-        let first = *since.entry(b.name.clone()).or_insert(now);
-        let asked = restart_requested(&b.name);
-        if !asked && now.saturating_duration_since(first) < IDLE_GRACE {
-            continue;
+        // Idleness and the box's own ask are read only for a box that is behind, as before.
+        let idle = behind && is_idle(b);
+        let idle_for = match idle {
+            true => now.saturating_duration_since(*since.entry(b.name.clone()).or_insert(now)),
+            false => std::time::Duration::ZERO,
+        };
+        let asked = idle && restart_requested(&b.name);
+        match reconcile(
+            &Running {
+                behind,
+                idle,
+                asked,
+                idle_for,
+            },
+            IDLE_GRACE,
+        ) {
+            Step::Forget => {
+                since.remove(&b.name);
+                continue;
+            }
+            Step::Wait => continue,
+            Step::Restart => {}
         }
         // Read again at the moment of the restart: the reading above is up to a minute old, and a
         // box that started working since is exactly the one this must not cut off.
-        if !idle(&fleet.now(&b.name)) {
+        if !is_idle(&fleet.now(&b.name)) {
             since.remove(&b.name);
             continue;
         }
@@ -2590,14 +2599,18 @@ mod tests {
         assert_eq!(let_go_of_unneeded(), None);
 
         std::fs::create_dir_all(dir.join("home")).unwrap();
-        std::fs::write(rollouts_path(), "{ not json").unwrap();
+        std::fs::write(
+            crate::state::home::versions(&crate::config::skein_home()),
+            "{ not json",
+        )
+        .unwrap();
         let why = unneeded_claude().expect_err("a broken record read as empty");
         assert!(why.contains("record of rollouts"), "{why}");
         let said = let_go_of_unneeded().expect("it says why it kept everything");
         assert!(said.starts_with("kept every"), "{said}");
         assert!(depot::is_published(&AGENT_CLI, &old));
 
-        std::fs::remove_file(rollouts_path()).unwrap();
+        std::fs::remove_file(crate::state::home::versions(&crate::config::skein_home())).unwrap();
         update_rollouts(|r| {
             r.current.insert(
                 "claude".into(),

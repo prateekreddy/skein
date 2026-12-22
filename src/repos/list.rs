@@ -1248,7 +1248,7 @@ mod tests {
         save_repos(&[established("alpha"), established("beta")]).unwrap();
 
         // The crash artifact, exactly: present, zero-length, unparseable.
-        let path = repos_json();
+        let path = crate::state::home::repos(&crate::config::skein_home());
         std::fs::write(&path, b"").unwrap();
 
         let added = update_repos(|repos| {
@@ -1301,7 +1301,7 @@ mod tests {
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
         assert!(
-            !repos_json().exists(),
+            !crate::state::home::repos(&crate::config::skein_home()).exists(),
             "the fixture already has a repo list"
         );
 
@@ -1334,7 +1334,11 @@ mod tests {
         env.set("SKEIN_HOME", &home);
 
         std::fs::create_dir_all(home.as_ref() as &std::path::Path).unwrap();
-        std::fs::write(repos_json(), b"not json at all").unwrap();
+        std::fs::write(
+            crate::state::home::repos(&crate::config::skein_home()),
+            b"not json at all",
+        )
+        .unwrap();
 
         let saved = save_repos(&[serde_json::from_value(serde_json::json!({
             "id": "whatever", "source": "", "source_tree": "", "store": "",
@@ -1345,7 +1349,8 @@ mod tests {
             "a whole-list save went over an unreadable file"
         );
         assert_eq!(
-            std::fs::read_to_string(repos_json()).unwrap(),
+            std::fs::read_to_string(crate::state::home::repos(&crate::config::skein_home()))
+                .unwrap(),
             "not json at all",
             "the unreadable repo list was replaced by a save"
         );

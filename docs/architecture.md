@@ -151,7 +151,7 @@ the pass ends.
 | `outboxes` (`inbox::read_outboxes`), every two seconds | every outbox copied, each new request answered `received` or `refused` |
 | `inboxes` (`inbox::keep_every_box`), every ten seconds | every inbox holding every answer skein's records hold |
 | `grants` (`substrate::install_granted`) | every granted package installed |
-| `logins` (`fleet::heal_logins`), each minute | a working agent login in every place that has none |
+| `logins` (`fleet::heal_logins`, carrying out `state::login::reconcile`), each minute | a working agent login in every place that has none |
 | `tokens` (`gitgate::refresh_tokens`, carrying out `state::access::reconcile`), every twenty minutes | each running box's GitHub write token ahead of its expiry, and each stored token's reach and expiry |
 | `pairs` (`gitgate::answer_by_pairs`), every thirty seconds | a write request a standing pair grant covers, granted |
 | `browsers` (`fleet::browsers::serve`), every thirty seconds | a box's browser request fetched or refused |
@@ -163,7 +163,7 @@ the pass ends.
 | `unowned` (`fleet::reconcile_unowned`) | containers no box owns reported, empty cgroups removed |
 | `tidy-facts`, `tool-caches` | what each box's git says about its clean items; tool caches pruned |
 | `usage`, hourly | the fleet's usage and each box's own spend |
-| `versions`, `rollout-restarts`, `memories` | new agent CLI and toolchain versions tested and rolled out to idle boxes; each repo's memory committed |
+| `versions`, `rollout-restarts` (`state::versions::reconcile`), `memories` | new agent CLI and toolchain versions tested and rolled out to idle boxes; each repo's memory committed |
 | `fleet-owner` (`fence::beat`), its own thread, every five seconds | this server still the owner of the volume, or stopped |
 | `docker` (`dockerd::look_once`), its own thread | the sandbox's Docker daemon alive |
 
