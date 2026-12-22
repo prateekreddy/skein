@@ -125,12 +125,17 @@ fn a_box_container_lands_in_its_slice_through_the_shim_and_agent_can_end_it() {
     let (ok, said) = as_agent(
         "set -e; d=$(mktemp -d); cd $d
          printf 'services:\\n  one:\\n    image: alpine\\n    command: sleep 300\\n' > compose.yaml
-         sh /tmp/skein-docker-shim compose -p skeinshim up -d --quiet-pull
+         sh /tmp/skein-docker-shim compose -p skeinshim up -d --quiet-pull >/dev/null 2>&1
          docker compose -p skeinshim ps -q",
         b"",
     );
     assert!(ok, "the shim's docker compose up failed: {said}");
-    let id = said.lines().last().unwrap_or_default().trim().to_string();
+    // Only `ps -q` prints: compose's own progress went to /dev/null above.
+    let id = said.trim().to_string();
+    assert!(
+        !id.is_empty() && !id.contains(char::is_whitespace),
+        "compose named no one container: {said}"
+    );
     let line = cgroup_of(&id);
     assert!(
         line.starts_with(&format!("0::{slice}/docker-")),

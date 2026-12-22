@@ -9,24 +9,33 @@ failed=0
 pass() { echo "PASS $1"; }
 fail() { echo "FAIL $1"; failed=1; }
 
-# ---- dockerd runs a container -------------------------------------------------------------------
-# systemd supervises dockerd; a static hello world compiled with the image's own C compiler is
-# imported as an image and run, so the check needs no registry.
-if systemctl is-active --quiet docker.service; then
+# ---- dockerd runs a container, rootless ----------------------------------------------------------
+# agent's user manager supervises a rootless dockerd (image/README.md, "Docker"), so it is asked
+# as agent. A static hello world compiled with the image's own C compiler is imported as an image
+# and run, so the check needs no registry. The daemon must say it is rootless: a root one is the
+# thing SKEIN-2016 took away.
+as_agent() { runuser -u agent -- env XDG_RUNTIME_DIR=/run/user/1000 HOME=/home/agent "$@"; }
+i=0
+until as_agent systemctl --user is-active --quiet docker.service && as_agent docker info >/dev/null 2>&1; do
+  i=$((i + 1)); [ $i -ge 30 ] && break; sleep 2
+done
+if as_agent systemctl --user is-active --quiet docker.service; then
   work=$(mktemp -d)
   printf '#include <stdio.h>\nint main(void){puts("hello from a container");return 0;}\n' > "$work/hello.c"
-  if cc -static -O2 -o "$work/hello" "$work/hello.c" 2>"$work/cc.log"; then
-    out=$(tar -C "$work" -cf - hello | docker import - skein-probe:hello >/dev/null 2>&1 &&
-      docker run --rm skein-probe:hello /hello 2>&1)
-    docker rmi -f skein-probe:hello >/dev/null 2>&1
-    [ "$out" = "hello from a container" ] && pass "dockerd runs a container" ||
+  if ! as_agent docker info --format '{{json .SecurityOptions}}' 2>&1 | grep -q name=rootless; then
+    fail "dockerd runs a container: the daemon is not rootless"
+  elif cc -static -O2 -o "$work/hello" "$work/hello.c" 2>"$work/cc.log"; then
+    out=$(tar -C "$work" -cf - hello | as_agent docker import - skein-probe:hello >/dev/null 2>&1 &&
+      as_agent docker run --rm skein-probe:hello /hello 2>&1)
+    as_agent docker rmi -f skein-probe:hello >/dev/null 2>&1
+    [ "$out" = "hello from a container" ] && pass "dockerd runs a container, rootless" ||
       fail "dockerd runs a container: $out"
   else
     fail "dockerd runs a container: cc -static failed: $(tail -n 3 "$work/cc.log")"
   fi
   rm -rf "$work"
 else
-  fail "dockerd runs a container: docker.service is $(systemctl is-active docker.service)"
+  fail "dockerd runs a container: agent's docker.service is $(as_agent systemctl --user is-active docker.service)"
 fi
 
 # ---- bwrap works as uid 1000 --------------------------------------------------------------------

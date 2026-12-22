@@ -381,8 +381,8 @@ the image for the same reason.
 
 ## Checking a built image
 
-`probe.sh` runs inside a booted image, as root, and prints a PASS or FAIL line for each of: dockerd
-runs a container (a static binary built with the image's own compiler, so no registry is needed),
+`probe.sh` runs inside a booted image, as root, and prints a PASS or FAIL line for each of: agent's
+rootless dockerd runs a container (a static binary built with the image's own compiler, so no registry is needed),
 bwrap makes a box's namespaces as uid 1000, the kernel offers Landlock ABI 6 or newer, and cgroup
 v2 takes a child with memory and pids limits. It exits non-zero if any failed.
 
