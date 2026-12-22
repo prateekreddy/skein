@@ -781,8 +781,11 @@ pub(super) fn broker_not_running_line(boxes: &[String]) -> Option<HealthCheck> {
     };
     Some(HealthCheck::unsatisfied(
         said,
-        "skein-server starts the broker as it starts, so its log (server.log in skein's home)          says why it did not; restarting the fleet's server starts it, and each box named here then          needs a whole restart to go through it",
-        "each box named holds its GitHub token itself rather than a placeholder, which is what the          \"GitHub through the broker\" setting was turned on to stop; its git and gh keep working",
+        "skein-server starts the broker as it starts, so its log (server.log in skein's home) \
+         says why it did not; restarting the fleet's server starts it, and each box named here then \
+         needs a whole restart to go through it",
+        "each box named holds its GitHub token itself rather than a placeholder, which is what the \
+         \"GitHub through the broker\" setting was turned on to stop; its git and gh keep working",
     ))
 }
 
