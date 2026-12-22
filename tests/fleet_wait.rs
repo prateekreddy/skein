@@ -23,7 +23,8 @@ fn script(path: &Path, body: &str) {
 }
 
 /// A home with skein-fleet installed in it, and the stand-ins on a PATH of their own. The console
-/// is `<home>/console`; `<home>/answers` makes the cockpit answer HTTP 200.
+/// is the file `console` returns, where macOS's launch agent writes it and where the stand-in
+/// `journalctl` reads it on Linux; `<home>/answers` makes the cockpit answer HTTP 200.
 fn host(root: &Path) -> std::path::PathBuf {
     let home = root.join("home");
     let current = home.join(".local/share/skein-fleet/current");
@@ -41,9 +42,17 @@ fn host(root: &Path) -> std::path::PathBuf {
         &format!("if [ -e {h}/answers ]; then printf 200; else printf 000; exit 7; fi"),
     );
     script(&bin.join("systemctl"), "exit 0");
-    script(&bin.join("journalctl"), &format!("cat {h}/console"));
-    fs::write(home.join("console"), "").unwrap();
+    script(
+        &bin.join("journalctl"),
+        &format!("cat {}", console(&home).display()),
+    );
+    fs::create_dir_all(console(&home).parent().unwrap()).unwrap();
+    fs::write(console(&home), "").unwrap();
     home
+}
+
+fn console(home: &Path) -> std::path::PathBuf {
+    home.join("Library/Logs/skein-fleet.log")
 }
 
 fn wait(root: &Path, home: &Path, args: &[&str]) -> (Output, Duration) {
@@ -74,14 +83,10 @@ fn wait(root: &Path, home: &Path, args: &[&str]) -> (Output, Duration) {
 /// files none of the VM's console under skein-fleet.service), so the last line is not shown.
 #[test]
 fn a_vm_that_says_nothing_is_given_up_on_with_its_last_line() {
-    if cfg!(not(target_os = "linux")) {
-        common::skip("the stand-ins are the Linux host's commands");
-        return;
-    }
     let root = Scratch::temp("skein-fleet-wait-quiet");
     let home = host(&root);
     fs::write(
-        home.join("console"),
+        console(&home),
         "[  OK  ] Started systemd-networkd.service - Network Configuration.\n\
          [ ***  ] A start job is running for docker.service (4min 10s / no limit)\n",
     )
@@ -105,13 +110,9 @@ fn a_vm_that_says_nothing_is_given_up_on_with_its_last_line() {
 /// given up on at `--quiet`); the cockpit's answer not checked first in each round.
 #[test]
 fn a_vm_that_keeps_writing_is_waited_on_until_its_cockpit_answers() {
-    if cfg!(not(target_os = "linux")) {
-        common::skip("the stand-ins are the Linux host's commands");
-        return;
-    }
     let root = Scratch::temp("skein-fleet-wait-writes");
     let home = host(&root);
-    let console = home.join("console");
+    let console = console(&home);
     let answers = home.join("answers");
     let writer = std::thread::spawn(move || {
         for i in 0..8 {
