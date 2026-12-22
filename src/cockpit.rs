@@ -207,9 +207,9 @@ mod tests {
     /// The risk of this one is not that somebody turns it on by accident — it is that they turn it
     /// on for a reason and then forget which box carries it. So the box says what it is at every
     /// start, and the assertion is that the wording keeps naming the grants rather than drifting
-    /// into "workshop box" and a shrug. Two of the three cannot be discovered by using the box: it
-    /// holds the fleet agent's token, and the mount cover is off for it — which is what the guards
-    /// on the git-token directory and the resize archive lean on.
+    /// into "workshop box" and a shrug. What cannot be discovered by using the box is that the mount
+    /// cover is off for it — which is what the guards on the git-token directory and the resize
+    /// archive lean on — and that, even so, nothing under `private/` is in its reach (SKEIN-2002).
     ///
     /// **This test is about WORDS, and it was read for years as though it were about delivery**
     /// (SKEIN-846). It reads the sentence a workshop box's spec decides (`fleet::BoxSpec::notice`,
@@ -236,7 +236,7 @@ mod tests {
             "debugging skein",
             "every box's files",
             "fleet scope",
-            "fleet agent token",
+            "nothing under private/",
             "mount cover is off",
         ] {
             assert!(
@@ -387,6 +387,11 @@ mod tests {
         let mut check = decision_row(Source::Setup, "sbx", "sbx is not installed.");
         check.need = Need::You;
         let login = crate::queue::login_row("claude", "2026-12-15T10:00:00Z");
+        let stale = crate::queue::stale_login_row(
+            "claude",
+            "The fleet's claude sign-in last worked …",
+            "2026-12-15T10:00:00Z",
+        );
         let with = |more: &[&crate::queue::Row]| {
             let mut rows = quiet.clone();
             rows.extend(more.iter().map(|r| (*r).clone()));
@@ -402,6 +407,9 @@ mod tests {
             with(&[&login]),
             with(&[&login, &question]),
             with(&[&question]),
+            // A stale login is an item the headline counts, as a dead one is.
+            with(&[&stale]),
+            with(&[&stale, &question]),
         ];
         for rows in cases {
             let said = standing(&rows);

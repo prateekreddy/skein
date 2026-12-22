@@ -1,8 +1,9 @@
 // ---------- a box's settings, beside its tabs (screen 12, SKEIN-1593) ----------
 //
 // The existing routes: `GET /api/boxes/<name>/settings` for what is set and what is in force, and
-// one POST per setting (`tracking`, `identity`, `disk`, `privileged`, and `uncovered`, the Start
-// uncovered switch drawn under Mount cover only for a box that matches no repo, SKEIN-863). Each change is
+// one POST per setting (`tracking`, `identity`, `disk`, `privileged`, `uncovered`, the Start
+// uncovered switch drawn under Mount cover only for a box that matches no repo, SKEIN-863, and
+// `gh-broker`, GitHub through the broker, SKEIN-2002). Each change is
 // saved as it is made, alone, and its row says whether it saved or the server's reason it did not.
 // Each setting says when it takes effect; which is which is cockpit/src/boxview.mjs's
 // `BOX_SETTING_WHEN`, from the code that reads each one.
@@ -169,6 +170,9 @@ async function restartWiredAgent(name) {
 }
 
 // ---------- Stop and Delete ----------
+// Whether Stop was last drawn offered, and why not, so the board's read redraws it when that changed.
+let boxEndDrawn = "";
+const boxEndKey = name => JSON.stringify([name, boxNotUpWhy(boxNamed(name), groupOf, "stop")]);
 function renderBoxEnd() {
   const el = document.getElementById("bsend");
   if (!el) return;
@@ -176,12 +180,16 @@ function renderBoxEnd() {
   const b = boxNamed(name);
   const canStop = boxCanStop(b, groupOf);
   const busy = !!boxEnd.busy;
+  boxEndDrawn = boxEndKey(name);
+  // Each disabled button says why (SKEIN-2011): Stop on a box that is not up by `boxNotUpWhy`
+  // beside it, and the one waiting on the other's press by `boxEndWait`, under them both.
+  const wait = boxEndWait(name, boxEnd.busy);
   let html = `<div class="bsrow" data-row="stop"><div class="bsk"><span class="bsl">Stop</span>`
-    + `<span class="bswhen">${esc(canStop ? BOX_STOP_SAYS : "It is not running, so there is nothing to stop.")}</span></div>`
-    + `<div class="bsv"><button type="button" class="btn" id="bsstop"${canStop && !busy ? "" : " disabled"}>${boxEnd.busy === "stopping" ? "Stopping…" : "Stop"}</button></div></div>`;
+    + `<span class="bswhen" id="bsstopwhen">${esc(canStop ? BOX_STOP_SAYS : boxNotUpWhy(b, groupOf, "stop"))}</span></div>`
+    + `<div class="bsv"><button type="button" class="btn" id="bsstop"${canStop && !busy ? "" : ` disabled title="${esc(canStop ? wait : boxNotUpWhy(b, groupOf, "stop"))}"`}>${boxEnd.busy === "stopping" ? "Stopping…" : "Stop"}</button></div></div>`;
   html += `<div class="bsrow" data-row="delete"><div class="bsk"><span class="bsl">Delete</span>`
     + `<span class="bswhen">Removes the box and its checkout. It cannot be undone.</span></div>`
-    + `<div class="bsv"><button type="button" class="btn danger" id="bsdel" aria-expanded="${boxEnd.open}"${busy ? " disabled" : ""}>Delete…</button></div>`;
+    + `<div class="bsv"><button type="button" class="btn danger" id="bsdel" aria-expanded="${boxEnd.open}"${busy ? ` disabled title="${esc(wait)}"` : ""}>Delete…</button></div>`;
   if (boxEnd.open) {
     if (boxEnd.loss === undefined) {
       html += `<div class="bsloss" id="bsloss">asking ${esc(name)} what it has not pushed…</div>`;
@@ -203,8 +211,18 @@ function renderBoxEnd() {
         + `${esc(boxEnd.busy === "deleting" ? "Deleting…" : l.button)}</button>`;
     }
   }
-  html += `<div class="bssaid${boxEnd.tone ? ` ${boxEnd.tone}` : ""}" id="bsendsaid" aria-live="polite">${esc(boxEnd.said)}</div></div>`;
+  html += `<div class="bssaid${boxEnd.tone ? ` ${boxEnd.tone}` : ""}" id="bsendsaid" aria-live="polite">${esc(boxEnd.said || wait)}</div></div>`;
   el.innerHTML = html;
+}
+// Every read of the box list (boot.js's `takeBoxes`): a box that stopped, or came up, while its
+// settings were open has Stop offered or held back, with its reason, without the panel being opened
+// again (SKEIN-2011). Not while a press is in flight, and only when it changed, so a tick never
+// takes a button, or the focus in the typed name, from under a person.
+function boxEndOnBoard() {
+  if (!boxSetOpen || !document.getElementById("bsend") || boxEnd.busy || boxEndKey(boxEnd.name) === boxEndDrawn) return;
+  const focused = document.getElementById("bsend").contains(document.activeElement) ? document.activeElement.id : "";
+  renderBoxEnd();
+  if (focused) document.getElementById(focused)?.focus();
 }
 function endSays(said, tone) { boxEnd.said = said; boxEnd.tone = tone || ""; }
 async function askLoss(name) {

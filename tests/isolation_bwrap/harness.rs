@@ -298,6 +298,15 @@ impl Fleet {
         // directory entry exists".
         fs::write(f.fleet_root.join(".skein/box-session.sh"), "launcher\n").unwrap();
         fs::write(f.fleet_root.join(".skein/src/Cargo.toml"), "[package]\n").unwrap();
+        // skein's home is the state parent's parent (`state::boxes::root`), and its `private/`
+        // holds what skein authenticates with, including the two credential files an older skein
+        // left at the top of the home and a start now moves in (SKEIN-2002). The home is not in
+        // the manifest, as it is not in the fleet's: only the two directories under it are.
+        let home_private = f.home_private();
+        fs::create_dir_all(&home_private).unwrap();
+        for name in skein::state::home::STRAY_CREDENTIALS {
+            fs::write(home_private.join(name), "skein-test-moved\n").unwrap();
+        }
         // The compiler itself. If a box can write this file it can choose what the fleet's own
         // server is built from, which is docs/decisions/a-box-is-covered-not-enumerated.md §9.2's rule with the stakes at their highest.
         fs::write(
@@ -409,6 +418,11 @@ impl Fleet {
             out.push_str(&format!("{}\n", m.display()));
         }
         out
+    }
+
+    /// `private/` in skein's home: `<state parent>/../private`.
+    pub(super) fn home_private(&self) -> PathBuf {
+        self.state_parent.parent().unwrap().join("private")
     }
 
     pub(super) fn store(&self) -> PathBuf {
@@ -670,6 +684,8 @@ done
             self.fleet_root.join(".skein/private"),
             self.fleet_root.join(".skein/private/fleet-agent.token"),
             self.fleet_root.join(".skein/private/review-github.token"),
+            self.home_private().join("github-pats.json"),
+            self.home_private().join("git-credential-pats"),
             self.state_parent.join("web-main"),
             self.state_parent.join("other-main"),
             self.fleet_root.join(".skein/substrate/requests"),

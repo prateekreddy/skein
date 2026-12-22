@@ -56,13 +56,15 @@ function renderBoxHead() {
     + `<span class="bstate${st.tone ? ` ${st.tone}` : ""}" id="boxstate">${esc(st.word)}</span>`
     + `<span class="grow"></span>`
     + `<button type="button" class="btn" id="boxattachbtn" title="Attach files to this box's agent (shift-click for a folder). Pasting or dropping a file does the same.">Attach</button>`
-    + `<button type="button" class="btn" id="boxrestartbtn" title="${esc(rs.can ? rs.title : "It is not running, so there is nothing to restart.")}"`
+    + `<button type="button" class="btn" id="boxrestartbtn" title="${esc(rs.can ? rs.title : rs.why)}"`
     + `${rs.can && !(mine && (mine.busy || mine.asking)) ? "" : " disabled"}>${mine && mine.busy ? "Restarting…" : "Restart"}</button>`
     + `<button type="button" class="btn${boxSetOpen ? " on" : ""}" id="boxsetbtn" aria-pressed="${boxSetOpen}" title="This box's settings">Settings</button>`
     + (st.detail ? `<div class="bdetail${st.tone === "attn" ? " bad" : ""}" id="boxdetail">${esc(st.detail)}</div>` : "")
     // Where a start is, or where a failed one stopped and what that leaves to do.
     + (st.step ? `<div class="bdetail" id="boxstep">${esc(st.step)}</div>` : "")
     + (st.todo ? `<div class="bdetail" id="boxtodo">${esc(st.todo)}</div>` : "")
+    // Why Restart is held back, in words beside it rather than only in its tooltip (SKEIN-2011).
+    + (!rs.can && rs.why ? `<div class="bdetail" id="boxrestartwhy">${esc(rs.why)}</div>` : "")
     + restartLine(mine)
     + termLine();
   if (focused) document.getElementById(focused)?.focus();

@@ -16,9 +16,13 @@
 // of it (`fleet::after_login`, or "login exited N — nothing changed"). The last of those that is not
 // the coaching is the outcome the page shows when the terminal closes.
 
-// The Inbox's items for the fleet's dead logins, one per runtime, ahead of the queue's other rows: a
-// login is what every box's next start depends on. `rows` is `/api/queue`'s `waiting`; a `login`
-// row names its runtime and carries when its login died as `asked`. `stamp` formats the server's
+// The Inbox's items for the fleet's dead or stale logins, one per runtime, ahead of the queue's other
+// rows: a login is what every box's next start depends on. `rows` is `/api/queue`'s `waiting`; a
+// `login` row names its runtime. A dead one (`state` "expired") carries when its login died as
+// `asked`; a stale one (`state` "stale", `fleet::stale_logins`) is a login no copy of which, on any
+// box, has refreshed for long, which may have been replaced, and its `headline` is the server's
+// sentence for it. A stale
+// item is not drawn as broken, because skein cannot tell that it is. `stamp` formats the server's
 // UTC moment in the reader's zone (`localStamp`). Every word the server or the runtime wrote is
 // escaped by the page.
 export function loginItems(rows, stamp = s => s) {
@@ -30,6 +34,27 @@ export function loginItems(rows, stamp = s => s) {
     if (!runtime || seen.has(runtime)) continue;
     seen.add(runtime);
     const at = l.asked ? stamp(l.asked) : "";
+    if (l.state === "stale") {
+      out.push({
+        key: `login/${runtime}`,
+        source: "login",
+        tag: "Sign in",
+        bad: false,
+        box: "",
+        check: `${runtime} login`,
+        repo: "",
+        text: typeof l.headline === "string" && l.headline ? l.headline : `The fleet's ${runtime} sign-in may have been replaced by a sign-in made somewhere else.`,
+        why: "",
+        stops: "Every box is handed the fleet's sign-in when it starts, and no box holds a newer one. If it was replaced, a box that starts or restarts waits at its sign-in screen.",
+        fix: `Log in to ${runtime}, below, signs the fleet in again, and every box inherits it.`,
+        blocked: "",
+        id: "",
+        asked: "",
+        secs: null,
+        login: runtime,
+      });
+      continue;
+    }
     const text = `The fleet's ${runtime} login expired${at ? ` ${at}` : ""}.`;
     out.push({
       key: `login/${runtime}`,

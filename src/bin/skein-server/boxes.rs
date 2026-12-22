@@ -702,7 +702,11 @@ pub(super) async fn api_restart_box(
     let branch = body.and_then(|Json(req)| req.branch);
     let result = tokio::task::spawn_blocking(move || {
         let _held = held;
-        skein::sandbox::restart_box(&name, branch.as_deref())
+        skein::sandbox::restart_box(
+            &name,
+            branch.as_deref(),
+            skein::reports::StopReason::Restart,
+        )
     })
     .await
     .unwrap_or_else(|e| Err(e.to_string()));
@@ -723,13 +727,27 @@ fn restart_answer(result: Result<skein::sandbox::Restarted, String>) -> serde_js
 
 /// Stop a box: halt the sandbox (frees compute; resume later via attach). Non-destructive — the box
 /// stays listed and goes stale until resumed. Returns {ok} or {ok:false, error}.
-pub(super) async fn api_stop(Path(name): Path<String>) -> Json<serde_json::Value> {
+///
+/// The body says who asked, for the box's row (SKEIN-2008): `{"by": "command"}` from `skein stop`,
+/// and anything else, the cockpit's empty body included, is the cockpit's Stop.
+pub(super) async fn api_stop(
+    Path(name): Path<String>,
+    body: axum::body::Bytes,
+) -> Json<serde_json::Value> {
     let Some(name) = skein::util::Name::new(&name) else {
         return Json(
             serde_json::json!({ "ok": false, "error": skein::util::box_name_refusal(&name) }),
         );
     };
-    let r = tokio::task::spawn_blocking(move || skein::sandbox::stop_box(&name)).await;
+    let why = match serde_json::from_slice::<serde_json::Value>(&body)
+        .ok()
+        .and_then(|v| v.get("by").and_then(|b| b.as_str()).map(str::to_string))
+        .as_deref()
+    {
+        Some("command") => skein::reports::StopReason::Command,
+        _ => skein::reports::StopReason::Cockpit,
+    };
+    let r = tokio::task::spawn_blocking(move || skein::sandbox::stop_box(&name, why)).await;
     Json(match r {
         Ok(Ok(())) => serde_json::json!({ "ok": true }),
         Ok(Err(e)) => serde_json::json!({ "ok": false, "error": e }),
@@ -1190,7 +1208,13 @@ mod tests {
             ),
             (
                 "stop",
-                Box::new(move || Box::pin(async move { api_stop(name()).await.into_response() })),
+                Box::new(move || {
+                    Box::pin(async move {
+                        api_stop(name(), axum::body::Bytes::new())
+                            .await
+                            .into_response()
+                    })
+                }),
                 page,
             ),
             (

@@ -69,14 +69,15 @@ incus launch skein-fleet <name> -c security.nesting=true
   `kernel.apparmor_restrict_unprivileged_userns=1`, a container's bwrap cannot make a box without
   it, and the sysctl is the host's to change, not the container's. Debian's kernel has no such
   restriction, so in the VM it changes nothing.
-- **User:** `agent`, uid 1000, in `sudo` and `docker`, with passwordless sudo
-  (`mkosi.extra/etc/sudoers.d/agent`). bootstrap.sh runs every escalation as `sudo -n`.
-  `mkosi.extra/etc/sudoers.d/skein-quota` grants `agent` `setquota -P … /boxes` alone, the one
-  thing skein-server needs root for on `/boxes`; while the ALL rule stands it adds nothing, and it
-  is the rule that stays when that one is narrowed.
+- **User:** `agent`, uid 1000, in `docker` and not in `sudo`. What it may run as root is listed
+  command by command, below ("sudo").
+- **Docker's config** (`mkosi.extra/etc/docker/daemon.json`): containers under
+  `/skein/containers`, the cgroup the boxes' ceiling covers, on the cgroupfs driver. It is the file
+  `fleet::install_docker_config` writes, which it can no longer write itself (its `sudo python3`
+  is left out, below), so the image ships it already written.
 - **Layout bootstrap.sh expects:** `/boxes` exists and belongs to `agent` (it is the fleet root,
-  and bootstrap.sh builds under `/boxes/.skein`); `/usr/local/bin` is root's, for the `skein` link
-  bootstrap.sh makes with `sudo -n`; and the host's skein state is mounted at a path ending in
+  and bootstrap.sh builds under `/boxes/.skein`); `/usr/local/bin/skein` is already the link to
+  `/boxes/.skein/skein` that bootstrap.sh would otherwise make with `sudo ln`; and the host's skein state is mounted at a path ending in
   `/.skein`, which is how bootstrap.sh finds the fleet volume. In the VM that is
   `/mnt/host/.skein`, the virtio-fs tag `skein-home` (`mnt-host-.skein.mount`, which runs
   only under a hypervisor); in a container, Incus attaches the directory there instead.
@@ -90,6 +91,56 @@ incus launch skein-fleet <name> -c security.nesting=true
   file larger while the VM is off, and this grows each mounted volume's ext4 to its disk.
 - **apt sources:** Debian's live mirror for trixie, trixie-updates and trixie-security
   (`mkosi.extra/etc/apt/sources.list.d/trixie.sources`), not the build's snapshot.
+
+## sudo
+
+`agent` is the user skein-server, the launcher and bootstrap.sh run as, and the uid every box runs
+as, so whatever escapes a box's jail is `agent`. Boxes themselves cannot use sudo (their jail sets
+`no_new_privs`), but `agent` once had `NOPASSWD: ALL`, which made any escape root on the VM. Now
+`mkosi.extra/etc/sudoers.d/agent` and `skein-quota` admit exactly the commands skein runs through
+sudo in a fleet, each with its arguments held by a regular expression to the shape skein gives them
+(SKEIN-2015, the owner's choice of 2026-12-21):
+
+| What | Run by | Admitted |
+|---|---|---|
+| skein's cgroups: make, write, kill, remove | `src/box-session.sh`, `fleet::apply_box_limits`, `fleet::box_cgroup_kill`, `src/sandbox.rs`'s destroy script, `jobs::cgroup`, `src/place/argv.rs`, `skein doctor` | `mkdir`, `rmdir`, `tee` and nine fixed `sh -c` scripts, every path under `/sys/fs/cgroup/skein` |
+| a job's process skein may not signal | `jobs::kill_pid` | `kill -KILL -- <pid>` |
+| packages | `src/package-install.sh` and bootstrap.sh's copy | `fuser` on apt's two locks, `apt-get update -qq`, `apt-get install -y -qq <names>` |
+| a box's disk limit | `src/fleet/quota.rs` | `setquota -P … /boxes` (`skein-quota`) |
+
+Read from every `sudo` in `src/`, `image/` and `bootstrap.sh` (`git grep -n -w sudo -- src image
+bootstrap.sh`). Left out, and what happens in the VM instead:
+
+- `sh -c 'echo -500 > /proc/<pid>/oom_score_adj'` (`dockerd::shield`): Debian's units already set
+  `OOMScoreAdjust=` to -500 for dockerd and -999 for containerd, so the shield finds them shielded.
+- `sudo <dockerd's argv>` (`dockerd.rs`, the watchdog's restart): systemd supervises dockerd here,
+  and dockerd with arguments of the caller's choosing is root.
+- `sudo mkdir -p /etc/docker && sudo python3 - …` (`fleet::install_docker_config`): python reading
+  its program from stdin is root; the image ships the file instead (above). It still tries, and
+  says it could not, at each heal.
+- `sudo ln -sfn …/skein /usr/local/bin/skein` (bootstrap.sh): the image ships the link.
+- `sudo mkdir -p /boxes` and `chown` (bootstrap.sh, `src/fleet/create.rs`): `/boxes` is `agent`'s.
+- `sudo npm install -g` and the `$_skein_as` lines around it (`src/package-install.sh`): npm runs
+  package scripts as root, so this cannot be held to anything. It is reached only when npm's prefix
+  is not writable; the image has no npm yet, and when it does its prefix should be `agent`'s.
+- `sudo tar`, `rm` and `chown` (`src/fleet/resize.rs`): sbx's resize, which the VM has no use for.
+- `sbx exec … sudo sh -c` (`src/fleet/unowned.rs`), `sudo iptables` (`src/health/sandbox.rs`):
+  commands printed for a person on the host, not run by skein.
+- `src/kit/skein-startup.sh` and `src/sudo-shim.sh`: they run inside a box, where sudo cannot work.
+
+Still root, and not closed by this: `agent` is in `docker`, and the Docker socket is root on the
+VM to anything that can reach it.
+
+`sudoers-check.sh`, which CI runs after the first build, is the proof. In the built root, under
+`systemd-nspawn` as `agent`, it asks sudo (`sudo -n -l <argv>`) about each use in the table as
+skein spells it, runs the cgroup, kill and apt ones for real, and asks about thirty commands
+beside them that must be refused (`id`, a shell, a write to `/etc/shadow`, a `..` out of the
+cgroup tree, a value that is a command, an apt option or a local `.deb`, and each use left out
+above). With `NOPASSWD: ALL` restored it fails.
+
+```sh
+image/sudoers-check.sh image/mkosi.output    # needs sudo, systemd-nspawn, zstd and network
+```
 
 ## WebKit
 

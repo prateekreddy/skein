@@ -1,5 +1,5 @@
 # What skein-server needs root for on /boxes and nothing more: the limit of a box's project
 # (src/fleet/quota.rs runs `sudo -n setquota -P <id> 0 <KiB> 0 0 <mount point>`). Writing a limit
-# needs CAP_SYS_ADMIN; reading the box's use does not. While `agent` also has the ALL rule in
-# ./agent this adds nothing; it is the rule that stays when that one goes.
+# needs CAP_SYS_ADMIN; reading the box's use does not. The rest of what `agent` may run as root is
+# in ./agent.
 agent ALL=(root) NOPASSWD: /usr/sbin/setquota -P * /boxes

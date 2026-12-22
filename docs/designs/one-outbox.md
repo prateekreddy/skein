@@ -45,14 +45,14 @@ package shim depends on this to merge the same package asked for by two boxes.
 | **claim**, `claims/requests/<box>/<hash>` | The file's presence and mtime, from `skein-claim` | **nothing in skein** (`src/claims.rs`). Other boxes read it | Synchronous, through the exit code | Not applicable, for the same reason |
 
 The owner's Inbox reads six of these lists at once: questions, packages, writes, disk, permission
-prompts and rule asks (`src/queue.rs:352`). Four modules each carry their own copy of one rule,
+prompts and rule asks (`src/queue.rs:359`). Four modules each carry their own copy of one rule,
 "the host's decision wins over whatever the box's file says": `decided_over` in `asks`, `diskask`,
 `substrate` and `gitgate::decide`.
 
 ### 1.2 The inbox, the mailbox and `signals/`
 
 * **The owner inbox** is `$SKEIN_STATE/inbox/`, which lives in the box's state directory and is
-  bound read-only into the box (`src/fleet/walls.rs:449`). That property is the whole mechanism:
+  bound read-only into the box (`src/fleet/walls.rs:485`). That property is the whole mechanism:
   nothing in a box can have written what is in it. It is a log of messages, one file per event,
   named by the nanosecond it was sent: `{from: skein, kind, body, ts}`. It has no schema field and
   no typed reference to a request. It has one writer, `mailbox::send_message`. Five production

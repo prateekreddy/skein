@@ -3,15 +3,16 @@
 // Pure: the page (src/web/next/repo.js) asks the routes and draws what these say.
 
 // The rows of the repo's box table: every box whose `repo` is this one, running ones first, then by
-// name. `running` is the box Stop would stop (`boxCanStop`'s rule): not stopped and not a failed
-// start, which is also the box a setting read at start is still waiting on.
+// name. `running` is the box Stop would stop (`boxCanStop`'s rule, cockpit/src/boxview.mjs): not
+// stopped and not a failed start, and a box up with its agent gone quiet counts (SKEIN-2011), which
+// is also the box a setting read at start is still waiting on.
 export function repoBoxRows(boxes, id, { groupOf, labelOf, railDot }) {
   const gib = mb => (mb / 1024).toFixed(mb >= 10240 ? 0 : 1);
   return (boxes || [])
     .filter(b => b && b.repo === id)
     .map(b => {
       const state = b.state || "";
-      const running = state !== "failed" && groupOf(state) !== "stale";
+      const running = state === "not-reporting" || (state !== "failed" && groupOf(state) !== "stale");
       const disk = b.disk_mb == null ? ""
         : b.disk_limit_mb ? `${gib(b.disk_mb)} / ${gib(b.disk_limit_mb)} GB` : `${gib(b.disk_mb)} GB`;
       return {

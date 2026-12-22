@@ -87,11 +87,16 @@ pub struct BoxSpec {
     pub gh_broker: String,
 }
 
-/// [`BoxSpec::gh_broker`] for `name`: the broker the fleet started (`ghbroker::configured`, whether
-/// or not it answers this second), with the box's key made if it had none. Empty when none was
-/// started or the key cannot be made, and the box then holds its tokens as it did before the broker.
+/// [`BoxSpec::gh_broker`] for `name`, a box whose switch is on (`ghbroker::on_for`): the broker the
+/// server started (`ghbroker::configured`, whether or not it answers this second), with the box's
+/// key made if it had none. Empty when the switch is off. Empty too when the switch is on and no
+/// broker was started or the key cannot be made: the box then holds placeholders and no route to
+/// the broker, so its GitHub requests fail rather than its tokens coming back.
 pub fn gh_broker(name: &Name) -> String {
     let home = crate::config::skein_home();
+    if !crate::ghbroker::on_for(&home, name.as_str()) {
+        return String::new();
+    }
     match crate::ghbroker::configured(&home) {
         Some(at) if crate::ghbroker::book::box_key(&home, name).is_ok() => format!(
             "{} {}",
@@ -155,7 +160,8 @@ impl BoxSpec {
     pub fn for_box(name: &Name, tell: &mut dyn FnMut(&str)) -> BoxSpec {
         let visiting = crate::repos::visiting::for_box(name);
         let gh_broker = gh_broker(name);
-        let inherits = inherits(visiting.is_some(), !gh_broker.is_empty());
+        let brokered = crate::ghbroker::on_for(&crate::config::skein_home(), name.as_str());
+        let inherits = inherits(visiting.is_some(), brokered);
         // A per-box size that does not parse is never handed over (`box_limits`); the start says
         // so rather than starting the box on a ceiling nobody chose without a word (SKEIN-1942).
         if let Some(why) = super::limits::box_limits_problem() {
@@ -308,7 +314,7 @@ impl BoxSpec {
             Exposure::Covered => None,
             Exposure::Workshop => Some(format!(
                 "{name} is skein's DEVELOPER box, for developing and debugging skein itself. It \
-                 sees every box's files, acts at fleet scope, and holds the fleet agent token; the \
+                 sees every box's files but nothing under private/, and acts at fleet scope; the \
                  mount cover is off for it. This box's own Box settings → skein developer box \
                  turns this off."
             )),
@@ -520,8 +526,15 @@ mod tests {
             covered.contains("tmpfs\t/repos\t/repos\tdir:/repos\n"),
             "{covered}"
         );
+        // The workshop box: only the two `private/` covers (SKEIN-2002).
         let workshop = spec(true, "/repos\n").render(&name, "skein-shell", "exec bash -l");
-        assert!(workshop.contains(" SKEIN_BOX_WALLS='' "), "{workshop}");
+        assert!(
+            workshop.contains(
+                " SKEIN_BOX_WALLS='tmpfs\t/boxes/.skein/private\t/boxes/.skein/private\tdir:/boxes/.skein/private\n\
+                 tmpfs\t/s/private\t/s/private\tdir:/s/private\n' "
+            ),
+            "{workshop}"
+        );
     }
 
     /// **The spec decides who the box is, and the rendered start hands the launcher exactly
@@ -828,5 +841,56 @@ mod tests {
                 .contains(" SKEIN_BOX_VERSIONS='' "));
         }
         depot::make_writable(&home);
+    }
+
+    /// **A box whose "GitHub through the broker" switch is on is started through the broker and
+    /// inherits neither `GH_TOKEN` nor the ssh-agent gateway, even with no broker started; the box
+    /// beside it with the switch off is started as before** (SKEIN-2002). Built by `for_box`, as a
+    /// start builds it.
+    ///
+    /// What would make it fail: the start deciding by anything but the box's own switch
+    /// (`ghbroker::on_for`): by the fleet's listen file (the box beside it loses its token, or the
+    /// box with the switch on gets it back once the broker is gone), or by nothing.
+    #[test]
+    fn only_the_box_whose_switch_is_on_starts_through_the_broker() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", home.join("home"))
+            .set("SKEIN_FLEET_ROOT", home.join("fleet"))
+            .set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
+        let skein_home = home.join("home");
+        let on = Name::new("web-main").unwrap();
+        let off = Name::new("web-beside").unwrap();
+        crate::ghbroker::set_for(&skein_home, &on, true).unwrap();
+        let listen = crate::ghbroker::listen_path(&skein_home);
+        std::fs::create_dir_all(listen.parent().unwrap()).unwrap();
+        std::fs::write(&listen, "4321 1\n").unwrap();
+
+        let spec = BoxSpec::for_box(&on, &mut |_| {});
+        assert!(spec.gh_broker.starts_with("4321 "), "{:?}", spec.gh_broker);
+        for gone in BROKERED_REMOVES {
+            assert!(!spec.inherits.contains(gone), "the box inherits {gone}");
+        }
+        let beside = BoxSpec::for_box(&off, &mut |_| {});
+        assert_eq!(
+            beside.gh_broker, "",
+            "the box beside it was sent to the broker"
+        );
+        assert_eq!(
+            beside.inherits, INHERITED_ENV,
+            "the box beside it lost what it inherits"
+        );
+
+        // No broker started: no route to one, and still nothing of the sandbox's GitHub routes.
+        std::fs::remove_file(&listen).unwrap();
+        let spec = BoxSpec::for_box(&on, &mut |_| {});
+        assert_eq!(spec.gh_broker, "");
+        for gone in BROKERED_REMOVES {
+            assert!(
+                !spec.inherits.contains(gone),
+                "with no broker started, the box inherits {gone}"
+            );
+        }
     }
 }

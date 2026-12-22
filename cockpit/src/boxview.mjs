@@ -129,8 +129,8 @@ export const BOX_BLOCKED = {
 // the rail's word and dot.
 //
 // Some of those words say nothing of what to do, and the line under them does (SKEIN-752). A box
-// that is `stale` is not running, and opening one of its terminals starts it again
-// (`fleet::ensure_box_session`, behind the terminal route). A box under an older cover started
+// that is not up (`stale`, `unknown`) gets that line beside Restart, from `boxNotUpWhy`, rather
+// than here as well (SKEIN-2011). A box under an older cover started
 // before something only its start picks up, which the row's `stale` keys name; Restart is the
 // whole-box restart then (`boxRestartPlan`), and the board stops reading `older` once it has run.
 // A box in `error` or `ended` says its row's headline, which carries the reason and the step, and
@@ -141,9 +141,9 @@ export function boxHeadState(box, now, { groupOf, labelOf, railDot }) {
   const e = boxEngineState(box, now);
   if (e) return { dot, word: e.word, tone: e.tone, detail: e.detail, step: e.step, todo: e.todo };
   const lines = [];
-  if (state === "stale") {
-    lines.push("It is not running. Opening its Agent or Shell tab starts it again, as it was left.");
-  } else if (state === "error" || state === "ended") {
+  // A box that is not up says so beside Restart, which reads `boxNotUpWhy` (the page's
+  // `#boxrestartwhy`), and not here too.
+  if (state === "error" || state === "ended") {
     // The row's headline is the reason and then the step (`board::outcome_line`, or the launch
     // record's or the usage limit's own line), so it is the line, said here as the Fleet page does.
     const said = String((box && box.headline) || "").trim();
@@ -254,6 +254,9 @@ export const BOX_SETTING_WHEN = {
   exposure: "From this box's next start.",
   // `fleet::refuse_if_uncovered` reads it as a box is started, so it is a start that it changes.
   uncovered: "From this box's next start.",
+  // The launcher reads it as the box comes up (`fleet::BoxSpec::for_box`), and its token files are
+  // placed by the same switch at the refresh that start runs (`gitgate::refresh_tokens`).
+  gh_broker: "From this box's next start.",
   agent: "From the agent's next start.",
 };
 
@@ -307,8 +310,8 @@ export function boxSettingRows(cur, connections = []) {
       // The mount cover is the one a person cannot discover by using the box: it is what keeps
       // other boxes' folders and the fleet agent's token out of an ordinary box.
       ? "For developing and debugging skein itself: it reads every other box's credentials and conversations, "
-        + "acts at fleet scope, holds the fleet agent token, and the mount cover is off for it, so nothing "
-        + "hides the other boxes' files from it. Keep it to the one box you develop skein in."
+        + "acts at fleet scope, and the mount cover is off for it, so nothing hides the other boxes' files "
+        + "from it. Keep it to the one box you develop skein in."
       // What the switch itself controls, and no more: whether the box gets the mount cover is the
       // Mount cover row's to say, and an unmatched box is uncovered with this switch off.
       : "Off: this box is not the skein developer box.",
@@ -336,6 +339,15 @@ export function boxSettingRows(cur, connections = []) {
             + "the box after one. On starts it anyway, reading and writing every repo's files.",
     });
   }
+  // SKEIN-2002: the box's GitHub tokens stay with skein, and the box holds placeholders.
+  rows.push({
+    key: "gh_broker", label: "GitHub through the broker", when: BOX_SETTING_WHEN.gh_broker, kind: "switch",
+    value: !!c.gh_broker,
+    hint: c.gh_broker
+      ? "On: this box holds placeholders, not its GitHub tokens. Its git and gh go through skein, which puts "
+        + "the token in on the way to GitHub. If that stops, its GitHub requests fail; the tokens do not come back."
+      : "Off: this box holds its GitHub tokens itself.",
+  });
   rows.push({ key: "agent", label: "Agent", when: BOX_SETTING_WHEN.agent, kind: "fact", value: c.agent || "claude" });
   return rows;
 }
@@ -358,6 +370,7 @@ export function boxSettingWrite(key, value) {
   }
   if (key === "privileged") return { path: "privileged", body: { on: !!value } };
   if (key === "uncovered") return { path: "uncovered", body: { on: !!value } };
+  if (key === "gh_broker") return { path: "gh-broker", body: { on: !!value } };
   return null;
 }
 
@@ -372,11 +385,38 @@ export function rulesCount(read) {
 // box's name, offers the safe step (pushing first) as a control of its own, and the delete is
 // still one typed name away for someone who knows their state.
 
-// Whether a box can be stopped: up, in the rail's terms. A stopped box (`stale`) and a start that
-// failed have nothing running to stop.
-export function boxCanStop(box, groupOf) {
+// Whether a box is up, so Stop and Restart have something to act on. A stopped box (`stale`), one
+// skein cannot see running (`unknown`: a placement from an earlier boot with no session answering
+// for it, SKEIN-2011), a start under way and a start that failed have nothing running. A box that is
+// up with its agent gone quiet (`not-reporting`) is running, though the rail's groups file it under
+// `stale`.
+export function boxIsUp(box, groupOf) {
   const state = (box && box.state) || "";
-  return !!box && state !== "failed" && groupOf(state) !== "stale";
+  return !!box && (state === "not-reporting" || (state !== "failed" && groupOf(state) !== "stale"));
+}
+export const boxCanStop = boxIsUp;
+
+// Why Stop or Restart (`verb`: "stop" | "restart") is held back on a box that is not up, and what
+// works instead, or "" for a box that is up (SKEIN-2011). A disabled button says why beside it: the
+// header's Restart and the panel's Stop both read this, so the two never give different reasons.
+// Opening the Agent or Shell tab is the step because the terminal route starts a box that has no
+// session (`fleet::ensure_box_session`).
+export function boxNotUpWhy(box, groupOf, verb) {
+  if (!box || boxIsUp(box, groupOf)) return "";
+  const state = box.state || "";
+  const Verb = verb.charAt(0).toUpperCase() + verb.slice(1);
+  if (state === "starting") return `It is still starting, so there is nothing to ${verb} yet. ${Verb} comes back once it is up.`;
+  if (state === "failed") return `Its last start failed, so nothing is running to ${verb}. Opening its Agent or Shell tab starts it again.`;
+  if (state === "stale") return `It is not running, so there is nothing to ${verb}. Opening its Agent or Shell tab starts it again, as it was left.`;
+  return `skein cannot see it running, so there is nothing to ${verb}. Opening its Agent or Shell tab starts it, or reconnects to it if it is up after all.`;
+}
+
+// What Stop and Delete say while the other's press is in flight, which is why the other is held
+// back (SKEIN-2011), or "" when neither is.
+export function boxEndWait(name, busy) {
+  if (busy === "stopping") return `Stopping ${name}. Delete waits until the stop is done.`;
+  if (busy === "deleting") return `Deleting ${name}. Stop waits until the delete is done.`;
+  return "";
 }
 
 // What Stop costs, which is nothing, said before it is pressed.
@@ -501,6 +541,9 @@ export const BOX_RESTART_REASONS = {
   "agent-cli": "a new agent CLI version was rolled out",
   "rust-toolchain": "a new Rust toolchain was rolled out",
   kit: "the box's setup scripts were updated",
+  // SKEIN-2012: a covered box born before skein's own home was walled off from it can read and
+  // write it until it restarts.
+  home: "a security fix that keeps skein's own files out of reach",
   // Not a `stale` key: a box at Claude Code's sign-in screen once the fleet holds a working login
   // (`loginRestarts`, cockpit/src/login.mjs). The launcher hands a box the fleet's login, and marks
   // its onboarding done, only as the box starts (`box-session.sh`), so the agent alone restarted
@@ -513,6 +556,7 @@ const boxAgentWord = id => ({ claude: "Claude" })[id] || "the agent";
 // What pressing Restart on `box` (an `/api/boxes` row) does, or null for no box. Each answer is
 //   can       whether there is anything running to restart (a stopped box, a start under way or a
 //             failed one has none; starting a box is not a restart);
+//   why       when it cannot, why, and what works instead (`boxNotUpWhy`); "" when it can;
 //   whole     the whole box (true) or the agent alone;
 //   ask       whether the page asks before sending;
 //   path      the route under `/api/boxes/<name>/`;  body   what it is sent (null for none);
@@ -525,9 +569,9 @@ const boxAgentWord = id => ({ claude: "Claude" })[id] || "the agent";
 export function boxRestartPlan(box, groupOf, also = []) {
   if (!box || !box.name) return null;
   const state = box.state || "";
-  // `not-reporting` is a box that is up with an agent gone quiet, which a restart is for, though
-  // the rail's groups file it under `stale`.
-  const can = state === "not-reporting" || (state !== "failed" && groupOf(state) !== "stale");
+  // `not-reporting` is a box that is up with an agent gone quiet, which a restart is for.
+  const can = boxIsUp(box, groupOf);
+  const why = boxNotUpWhy(box, groupOf, "restart");
   const name = box.name;
   const label = boxAgentWord(box.agent);
   const extra = (Array.isArray(also) ? also : []).map(k => BOX_RESTART_REASONS[k]).filter(Boolean);
@@ -535,7 +579,7 @@ export function boxRestartPlan(box, groupOf, also = []) {
     // Its kit is installed only as the whole box starts (SKEIN-1922), so the agent alone restarted
     // would come back as unfinished as it went.
     return {
-      can, whole: true, ask: true, path: "restart", body: null,
+      can, why, whole: true, ask: true, path: "restart", body: null,
       question: `Restart ${name}?`,
       says: `This box's last start did not finish, and restarting ${label} alone won't finish it. `
         + `Restarting the box stops everything running in it (${label}, its shell and anything left `
@@ -551,7 +595,7 @@ export function boxRestartPlan(box, groupOf, also = []) {
     const reasons = [...new Set([...older, ...extra])];
     const before = reasons.join(" and before ");
     return {
-      can, whole: true, ask: true, path: "restart", body: null,
+      can, why, whole: true, ask: true, path: "restart", body: null,
       question: `Restart ${name}?`,
       says: `This box started before ${before}, so restarting ${label} alone won't pick `
         + `${reasons.length > 1 ? "them" : "it"} up. Restarting the box stops everything running in it `
@@ -563,7 +607,7 @@ export function boxRestartPlan(box, groupOf, also = []) {
     };
   }
   return {
-    can, whole: false, ask: groupOf(state) === "working", path: "restart-agent", body: { runtime: box.agent || "claude" },
+    can, why, whole: false, ask: groupOf(state) === "working", path: "restart-agent", body: { runtime: box.agent || "claude" },
     question: `Restart ${label} in ${name}?`,
     says: "Restart cuts off what the agent is doing right now. Its conversation and the files it wrote "
       + "stay, and it picks up where it left off.",

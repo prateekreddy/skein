@@ -15,24 +15,89 @@ pub(crate) fn fleet_home_dir() -> std::path::PathBuf {
     crate::config::private_dir().join("fleet-home")
 }
 
-/// Every runtime the fleet could hold a login for, each with its [`LoginState`].
+/// Every runtime the fleet could hold a login for, each with the [`LoginState`] of the freshest
+/// copy the fleet holds anywhere ([`freshest_state`]).
 ///
-/// Read from the host's own copy under `fleet-home`, not from the sandbox: this answers the first
-/// question a new user has ("did `skein login` work?") and it must answer it with the fleet down,
-/// during setup, before any box exists.
+/// The question is "does the fleet hold a working sign-in for this runtime", and the answer is in
+/// whichever copy refreshed last. The fleet's own kept copy under `fleet-home` is read first and
+/// is read on the HOST, so this still answers the first question a new user has ("did `skein login`
+/// work?") with the fleet down, during setup, before any box exists. Each box's copy beside it is
+/// read where the fleet root can be reached: a box's refresh supersedes the fleet's own copy, and
+/// the heal never replaces that copy with a box's (`heal_logins_script`), so judged alone it would
+/// read as stale on any fleet whose boxes are working.
 pub fn runtime_logins() -> Vec<RuntimeLogin> {
     let dir = fleet_home_dir();
     let now_ms = chrono::Utc::now().timestamp_millis();
+    let root = std::path::PathBuf::from(fleet_root());
     LOGIN_FILES
         .iter()
-        .map(|rel| RuntimeLogin {
-            runtime: runtime_of(rel),
-            state: match std::fs::read(dir.join(rel)) {
-                Ok(bytes) => login_state(&bytes, now_ms),
-                Err(_) => LoginState::Absent,
-            },
+        .map(|rel| {
+            let mut copies: Vec<Vec<u8>> = std::fs::read(dir.join(rel)).into_iter().collect();
+            copies.extend(box_copies(&root, rel));
+            RuntimeLogin {
+                runtime: runtime_of(rel),
+                state: freshest_state(&copies, now_ms),
+            }
         })
         .collect()
+}
+
+/// The largest credentials file read from a box: a few hundred bytes in practice.
+const BOX_COPY_CAP: u64 = 1 << 20;
+
+/// Every box's copy of `rel` below its home, under `root`: the copies the heal elects from beside
+/// the fleet's own. Each is the box's to write, so every step is a held directory opened with
+/// `O_NOFOLLOW` and the file is read through the last one with a cap ([`crate::boxfile`]); a step
+/// that is a link, or a file that is not regular, is no copy.
+fn box_copies(root: &std::path::Path, rel: &str) -> Vec<Vec<u8>> {
+    let Ok(fleet) = crate::boxfile::Dir::open(root) else {
+        return Vec::new();
+    };
+    let Ok(entries) = std::fs::read_dir(fleet.path("")) else {
+        return Vec::new();
+    };
+    let steps: Vec<&str> = rel.split('/').collect();
+    let Some((file, dirs)) = steps.split_last() else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            if !crate::util::valid_name(&name) {
+                return None;
+            }
+            let mut at = crate::boxfile::Dir::open(&fleet.path(&name)).ok()?;
+            for step in std::iter::once("home").chain(dirs.iter().copied()) {
+                at = crate::boxfile::Dir::open(&at.path(step)).ok()?;
+            }
+            crate::boxfile::read(&at.path(file), BOX_COPY_CAP).ok()
+        })
+        .collect()
+}
+
+/// **The state of the freshest of `copies`, by the heal's own ranking** — so reporting and the heal
+/// never disagree about which copy is the fleet's best.
+///
+/// The ranking is [`super::boxstart::login_life`], the box's election, which
+/// `the_two_elections_agree_on_which_login_is_best` holds to the heal script's `rank()`: a copy
+/// whose refresh token is alive is a candidate, and the latest `expiresAt` among them wins. The
+/// winner's state is the answer, so the fleet is `Stale` only when even its freshest copy is. With
+/// no candidate at all, the first copy that carries a login says why (its refresh token died), and
+/// with none of those the fleet holds nothing.
+pub fn freshest_state(copies: &[Vec<u8>], now_ms: i64) -> LoginState {
+    let best = copies
+        .iter()
+        .filter_map(|c| super::boxstart::login_life(c, now_ms as f64).map(|life| (life, c)))
+        .max_by_key(|(life, _)| *life);
+    if let Some((_, copy)) = best {
+        return login_state(copy, now_ms);
+    }
+    copies
+        .iter()
+        .map(|c| login_state(c, now_ms))
+        .find(|s| !matches!(s, LoginState::Absent))
+        .unwrap_or(LoginState::Absent)
 }
 
 /// Whose credential one of [`LOGIN_FILES`] is.
@@ -40,28 +105,41 @@ pub(super) fn runtime_of(_rel: &str) -> &'static str {
     "claude"
 }
 
-/// Which runtimes have a login the fleet can hand to a new box **that still works**.
+/// Which runtimes have a login the fleet can hand to a new box **that still works**: the freshest
+/// copy anywhere in the fleet ([`runtime_logins`]) is [`LoginState::Live`].
 ///
-/// [`LoginState::Live`] only. An expired credential is deliberately not "signed in": reporting it
-/// as one is how a fleet-wide logout read as "each box needs a login". It is also not dropped from
-/// what flows — seeding and healing keep the dead token, which a heal can refresh where a void
-/// cannot be; [`expired_logins`] is where it is reported instead.
+/// `Live` only. An expired credential is deliberately not "signed in": reporting it
+/// as one is how a fleet-wide logout read as "each box needs a login". Nor is a stale one: no copy
+/// anywhere in the fleet has refreshed for longer than a working login goes without. Neither is dropped from
+/// what flows — seeding and healing keep the token, which a heal can replace where a void cannot
+/// be; [`expired_logins`] and [`stale_logins`] are where they are reported instead.
 pub fn signed_in_runtimes() -> Vec<String> {
-    runtime_logins()
-        .into_iter()
+    signed_in_runtimes_of(&runtime_logins())
+}
+
+/// [`signed_in_runtimes`] over logins already read.
+pub fn signed_in_runtimes_of(logins: &[RuntimeLogin]) -> Vec<String> {
+    logins
+        .iter()
         .filter(|l| matches!(l.state, LoginState::Live))
         .map(|l| l.runtime.to_string())
         .collect()
 }
 
-/// The runtimes whose kept credential has died, with when — see [`ExpiredLogin`].
+/// The runtimes whose credential has died, with when — see [`ExpiredLogin`].
 ///
-/// The credential file's own `refreshTokenExpiresAt`, already in the past. A second witness used
+/// No copy anywhere in the fleet has a refresh token still alive, and the first that carries a
+/// login has its `refreshTokenExpiresAt` already in the past ([`freshest_state`]). A second witness used
 /// to ride beside it — a model call skein made that came back refused — and went with skein's own
 /// model calls (SKEIN-1802): with no call, there is no refusal to report.
 pub fn expired_logins() -> Vec<ExpiredLogin> {
-    runtime_logins()
-        .into_iter()
+    expired_of(&runtime_logins())
+}
+
+/// [`expired_logins`] over logins already read.
+pub fn expired_of(logins: &[RuntimeLogin]) -> Vec<ExpiredLogin> {
+    logins
+        .iter()
         .filter_map(|l| match l.state {
             LoginState::Expired { at_ms } => Some(ExpiredLogin {
                 runtime: l.runtime.to_string(),
@@ -70,6 +148,31 @@ pub fn expired_logins() -> Vec<ExpiredLogin> {
                     // A timestamp outside chrono's range is still a death date, just not a sayable
                     // one; the raw milliseconds beat inventing a calendar date.
                     .unwrap_or_else(|| format!("{at_ms}ms")),
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The runtimes whose kept credential is [`LoginState::Stale`], with when it last worked — see
+/// [`StaleLogin`]. Reporting only, like everything built on [`runtime_logins`].
+pub fn stale_logins() -> Vec<StaleLogin> {
+    stale_of(&runtime_logins(), chrono::Utc::now().timestamp_millis())
+}
+
+/// [`stale_logins`] over logins already read.
+pub fn stale_of(logins: &[RuntimeLogin], now_ms: i64) -> Vec<StaleLogin> {
+    logins
+        .iter()
+        .filter_map(|l| match l.state {
+            LoginState::Stale { refreshed_at_ms } => Some(StaleLogin {
+                runtime: l.runtime.to_string(),
+                worked_until: chrono::DateTime::<chrono::Utc>::from_timestamp_millis(
+                    refreshed_at_ms,
+                )
+                .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+                .unwrap_or_else(|| format!("{refreshed_at_ms}ms")),
+                says: stale_login_says(l.runtime, &login_ago(refreshed_at_ms, now_ms)),
             }),
             _ => None,
         })
@@ -291,7 +394,13 @@ fn login_move(in_sandbox: &[u8], on_host: Option<&[u8]>, now_ms: i64) -> LoginMo
     // also seems to be failing while it was working earlier."
     let here = carries_login(in_sandbox);
     let there = on_host.is_some_and(carries_login);
-    let live = |bytes: &[u8]| matches!(login_state(bytes, now_ms), LoginState::Live);
+    // Whether the refresh token can still be spent, and nothing more. `Stale` is reporting's doubt
+    // about which copy refreshed last; a copy it doubts is as usable here as a `Live` one, so the
+    // match is written out rather than `matches!(_, Live)` (docs/decisions/propagation-is-not-reporting.md).
+    let live = |bytes: &[u8]| match login_state(bytes, now_ms) {
+        LoginState::Live | LoginState::Stale { .. } => true,
+        LoginState::Expired { .. } | LoginState::Absent => false,
+    };
     match (here, there) {
         // **The one thing expiry may still say**, and the concern that produced the wrong answer
         // first time round: at once a minute, an invalidated copy must not destroy a live one. Where
@@ -630,27 +739,50 @@ mod tests {
     /// change that swapped the question ("is there a credential" for "does it still work") was
     /// invisible until the owner's shared login stopped moving fleet-wide.
     ///
-    /// What it holds: an expired credential travels exactly as far as a live one. The direction may
-    /// only differ where the guard applies — a live copy is never overwritten by a dead one.
+    /// What it holds: an expired credential travels exactly as far as a live one, and a stale one
+    /// ([`LoginState::Stale`], reporting's doubt about who refreshed last) exactly as far as a live
+    /// one too. The direction may only differ where the guard applies — a copy whose refresh token
+    /// still works is never overwritten by a dead one.
+    ///
+    /// What would make it fail: the guard asking `matches!(_, LoginState::Live)`, which reads a
+    /// stale copy as dead, so a stale sandbox copy stops reaching a host holding a live one and a
+    /// dead sandbox copy overwrites a stale host one; or any move deciding on expiry.
     #[test]
     fn an_expired_credential_propagates_exactly_as_far_as_a_live_one() {
         let now = 1_700_000_000_000i64;
-        let cred = |tag: &str, dies: i64| {
+        let fresh = now + 60_000;
+        let long_ago = now - 13 * 60 * 60 * 1000;
+        let cred = |tag: &str, dies: i64, worked: i64| {
             format!(
-                r#"{{"claudeAiOauth":{{"accessToken":"skein-test-sk-{tag}","refreshToken":"r","refreshTokenExpiresAt":{dies}}}}}"#
+                r#"{{"claudeAiOauth":{{"accessToken":"skein-test-sk-{tag}","refreshToken":"r","refreshTokenExpiresAt":{dies},"expiresAt":{worked}}}}}"#
             )
         };
-        let live = |tag: &str| cred(tag, now + 60_000);
-        let dead = |tag: &str| cred(tag, now - 60_000);
-        // The same three moves, once for a credential that still works and once for one that does
-        // not. Identical expectations is the whole assertion.
-        for dies in [now + 60_000, now - 60_000] {
-            let a = cred("a", dies);
-            let b = cred("b", dies);
+        let live = |tag: &str| cred(tag, now + 60_000, fresh);
+        let stale = |tag: &str| cred(tag, now + 60_000, long_ago);
+        let dead = |tag: &str| cred(tag, now - 60_000, fresh);
+        // The three kinds are what they are named, or the moves below prove nothing about them.
+        assert_eq!(login_state(live("a").as_bytes(), now), LoginState::Live);
+        assert!(matches!(
+            login_state(stale("a").as_bytes(), now),
+            LoginState::Stale { .. }
+        ));
+        assert!(matches!(
+            login_state(dead("a").as_bytes(), now),
+            LoginState::Expired { .. }
+        ));
+        // The same three moves, once for a credential that works, once for one reporting doubts
+        // and once for one that is dead. Identical expectations is the whole assertion.
+        for (dies, worked) in [
+            (now + 60_000, fresh),
+            (now + 60_000, long_ago),
+            (now - 60_000, fresh),
+        ] {
+            let a = cred("a", dies, worked);
+            let b = cred("b", dies, worked);
             assert_eq!(
                 login_move(a.as_bytes(), None, now),
                 LoginMove::Save,
-                "a credential in the sandbox reaches the host whether or not it has expired"
+                "a credential in the sandbox reaches the host whatever reporting says of it"
             );
             assert_eq!(
                 login_move(b"", Some(a.as_bytes()), now),
@@ -669,11 +801,169 @@ mod tests {
             LoginMove::Restore,
             "and a working host copy is never overwritten by a dead sandbox one"
         );
-        // Not the other way round: a live sandbox credential still wins.
+        assert_eq!(
+            login_move(dead("x").as_bytes(), Some(stale("y").as_bytes()), now),
+            LoginMove::Restore,
+            "a stale host copy is guarded exactly as a live one is"
+        );
+        // Not the other way round: a live sandbox credential still wins, and so does a stale one.
         assert_eq!(
             login_move(live("x").as_bytes(), Some(dead("y").as_bytes()), now),
             LoginMove::Save
         );
+        assert_eq!(
+            login_move(stale("x").as_bytes(), Some(live("y").as_bytes()), now),
+            login_move(live("x").as_bytes(), Some(live("y").as_bytes()), now),
+            "a stale sandbox copy moves exactly as a live one would"
+        );
+    }
+
+    /// The fleet's stale login is reported with when it last worked, and an expired or live one is
+    /// not reported as stale. What would make it fail: `stale_logins` reading the wrong state, or
+    /// dating the report from anything but the copy's `expiresAt`.
+    #[test]
+    fn a_stale_login_is_reported_with_when_it_last_worked() {
+        let now = 1_700_000_000_000i64;
+        let worked = now - 14 * 60 * 60 * 1000;
+        let said = stale_of(
+            &[
+                RuntimeLogin {
+                    runtime: "claude",
+                    state: LoginState::Stale {
+                        refreshed_at_ms: worked,
+                    },
+                },
+                RuntimeLogin {
+                    runtime: "other",
+                    state: LoginState::Expired { at_ms: worked },
+                },
+                RuntimeLogin {
+                    runtime: "third",
+                    state: LoginState::Live,
+                },
+            ],
+            now,
+        );
+        assert_eq!(
+            said,
+            vec![StaleLogin {
+                runtime: "claude".into(),
+                worked_until: "2023-11-14T08:13:20Z".into(),
+                says: "No copy of the fleet's claude sign-in has worked for 14 hours, so it may \
+                       have been replaced by a sign-in made somewhere else."
+                    .into(),
+            }]
+        );
+        assert!(
+            signed_in_runtimes_of(&[RuntimeLogin {
+                runtime: "claude",
+                state: LoginState::Stale {
+                    refreshed_at_ms: worked
+                },
+            }])
+            .is_empty(),
+            "a stale login is reported as signed in"
+        );
+    }
+
+    /// **The fleet's login is its freshest copy's, by the heal's own ranking** (SKEIN-490). What
+    /// would make it fail: judging by the fleet's own copy (the first) instead of the freshest, so a
+    /// fleet whose own copy a box's refresh superseded reads as stale; ranking by anything but a
+    /// live refresh token and then `expiresAt`; a dead fleet reported as holding nothing.
+    #[test]
+    fn the_fleets_login_is_judged_by_its_freshest_copy_anywhere() {
+        const HOUR: i64 = 60 * 60 * 1000;
+        let now = 1_700_000_000_000i64;
+        let copy = |dies: i64, worked: i64| {
+            format!(
+                r#"{{"claudeAiOauth":{{"accessToken":"a","refreshToken":"r","refreshTokenExpiresAt":{dies},"expiresAt":{worked}}}}}"#
+            )
+            .into_bytes()
+        };
+        let alive = now + 24 * HOUR;
+        let superseded = copy(alive, now - 30 * HOUR);
+        let fresh = copy(alive, now + HOUR);
+        let dead = copy(now - 1, now + 2 * HOUR);
+        assert_eq!(
+            freshest_state(&[superseded.clone(), fresh.clone()], now),
+            LoginState::Live,
+            "the fleet's own copy was superseded by a box that refreshed since"
+        );
+        assert_eq!(
+            freshest_state(&[superseded.clone(), copy(alive, now - 13 * HOUR)], now),
+            LoginState::Stale {
+                refreshed_at_ms: now - 13 * HOUR
+            },
+            "no copy has refreshed for 13 hours: stale, as of the freshest"
+        );
+        assert_eq!(
+            freshest_state(&[dead.clone(), superseded.clone()], now),
+            LoginState::Stale {
+                refreshed_at_ms: now - 30 * HOUR
+            },
+            "a dead copy is no candidate, however recent its access token"
+        );
+        assert_eq!(
+            freshest_state(std::slice::from_ref(&dead), now),
+            LoginState::Expired { at_ms: now - 1 }
+        );
+        assert_eq!(freshest_state(&[], now), LoginState::Absent);
+        assert_eq!(freshest_state(&[b"{}".to_vec()], now), LoginState::Absent);
+    }
+
+    /// **`runtime_logins` reads every box's copy beside the fleet's own** — the copies the heal
+    /// elects from — so a fleet whose own kept copy is long superseded, with one box holding a
+    /// working one, is signed in and not stale. What would make it fail: `runtime_logins` reading
+    /// only `fleet-home` (it reports stale and not signed in), or a box's copy reached through a link.
+    #[test]
+    fn a_fleet_whose_own_copy_was_superseded_by_a_box_is_signed_in() {
+        const HOUR: i64 = 60 * 60 * 1000;
+        let _g = crate::testutil::env_lock();
+        let dir = crate::testutil::tempdir();
+        let dir = dir.as_ref() as &std::path::Path;
+        let mut pins = crate::testutil::env_pins();
+        pins.set("SKEIN_HOME", dir.join("skein"))
+            .set("SKEIN_FLEET_ROOT", dir.join("fleet"));
+        let now = chrono::Utc::now().timestamp_millis();
+        let copy = |worked: i64| {
+            format!(
+                r#"{{"claudeAiOauth":{{"accessToken":"a","refreshToken":"r","refreshTokenExpiresAt":{},"expiresAt":{worked}}}}}"#,
+                now + 24 * HOUR
+            )
+        };
+        let write = |path: std::path::PathBuf, body: &str| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, body).unwrap();
+        };
+        let rel = LOGIN_FILES[0];
+        write(fleet_home_dir().join(rel), &copy(now - 30 * HOUR));
+        let claude = || {
+            runtime_logins()
+                .into_iter()
+                .find(|l| l.runtime == "claude")
+                .unwrap()
+                .state
+        };
+        // Alone, the fleet's own copy is stale: this is what the boxes are about to change.
+        assert!(
+            matches!(claude(), LoginState::Stale { .. }),
+            "{:?}",
+            claude()
+        );
+        // A box's copy reached through a link is not the box's, and is not read.
+        let elsewhere = dir.join("elsewhere.json");
+        std::fs::write(&elsewhere, copy(now + HOUR)).unwrap();
+        std::fs::create_dir_all(dir.join("fleet/linked/home/.claude")).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, dir.join("fleet/linked/home").join(rel)).unwrap();
+        assert!(
+            matches!(claude(), LoginState::Stale { .. }),
+            "a link was followed"
+        );
+        // A box that refreshed since holds the working one.
+        write(dir.join("fleet/web-main/home").join(rel), &copy(now + HOUR));
+        assert_eq!(claude(), LoginState::Live);
+        assert_eq!(signed_in_runtimes(), ["claude".to_string()]);
+        assert!(stale_logins().is_empty());
     }
 
     /// Rewriting the same bytes is not free: [`heal_logins`] runs [`sync_fleet_login`] every

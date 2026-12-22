@@ -87,15 +87,19 @@ HOME_USERS = {
                           "the hostfloor branch, which owns this file now"),
     "src/fleet/client.rs": (1, "reads the API token through `apiauth::token_path_in`, as above"),
     "src/bin/skein-server/fenced.rs": (3, "the fence's standing, which reads the whole home"),
-    "src/bin/skein-server/main.rs": (3, "the fence check before serving, and the machine port "
-                                        "and the GitHub broker, which are given the home"),
-    "src/bin/skein-server/ghbroker.rs": (1, "a box's egress log is the GitHub broker's, which is "
-                                            "given the home"),
+    "src/bin/skein-server/main.rs": (4, "the fence check before serving, the machine port "
+                                        "and the GitHub broker, which are given the home, and "
+                                        "the move of stray credential files under `private/`, "
+                                        "which `secret` is given it for"),
+    "src/bin/skein-server/ghbroker.rs": (2, "a box's egress log and its switch are the GitHub "
+                                            "broker's, which is given the home"),
+    "src/bin/skein-server/settings.rs": (1, "a box's GitHub broker switch, read by the broker, "
+                                            "which is given the home"),
     "src/gitgate/mint.rs": (1, "the GitHub broker's half of a box's tokens reads the box's token "
                                "directory and the broker's own `private/ghbroker/`, so it is given "
                                "the home"),
-    "src/fleet/spec.rs": (1, "the GitHub broker a box goes through: its listen file and the box's "
-                             "key, which the broker is given the home for"),
+    "src/fleet/spec.rs": (2, "the GitHub broker a box goes through: its switch, its listen file "
+                             "and the box's key, which the broker is given the home for"),
     "src/health/report.rs": (1, "whether the GitHub broker the fleet started answers, from its "
                                 "listen file, which the broker is given the home for"),
     "src/place/crossing.rs": (1, "whether the fleet has started its GitHub broker, from its listen "
@@ -110,6 +114,8 @@ HOME_USERS = {
     "src/bin/skein-server/update.rs": (2, "sealing an update seals the whole home"),
     "src/bin/skein.rs": (3, "`skein fence` and a move's hold, which act on the whole home"),
     "src/fleet/create.rs": (3, "the home is one of the sandbox's mounts, by its whole path"),
+    "src/fleet/launcher.rs": (1, "the home a covered box's recorded manifest must name for the "
+                              "box to have been walled off from it (SKEIN-2012)"),
     "src/fleet/server.rs": (3, "the server is started with `SKEIN_HOME` set to the home"),
     "src/fleet/start.rs": (1, "the fence's may-start check, given the home"),
     "src/fleet/visiting.rs": (1, "the fence's may-start check, given the home"),

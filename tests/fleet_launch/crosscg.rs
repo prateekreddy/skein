@@ -141,7 +141,7 @@ fn a_crossing_writes_itself_into_its_boxs_cgroup_before_it_runs() {
     let written = fs::read_to_string(leaf.join("cgroup.procs")).unwrap_or_default();
     let wrongly = fs::read_to_string(own.join("cgroup.procs")).unwrap_or_default();
 
-    stop_box(&name).expect("stop the box");
+    stop_box(&name, skein::reports::StopReason::Cockpit).expect("stop the box");
     anchor_gone(anchor);
     forget_place(NAME);
 
@@ -382,7 +382,7 @@ fn a_process_a_crossing_starts_is_in_its_boxs_cgroup_held_by_the_scan_and_ended_
         // start time just above.
         unsafe { libc::kill(pid as i32, libc::SIGKILL) };
     }
-    let _ = stop_box(&name);
+    let _ = stop_box(&name, skein::reports::StopReason::Cockpit);
     anchor_gone(anchor);
     forget_place(NAME);
 

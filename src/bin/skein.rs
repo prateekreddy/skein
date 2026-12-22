@@ -545,7 +545,10 @@ fn archive_here(id: &str) -> Result<skein::repos::ArchivedRepo, String> {
         .collect();
     skein::repos::archive_repo(id, &boxes, &running, |name| {
         eprintln!("{DIM}skein:{RESET} stopping {name}…");
-        skein::sandbox::stop_box(&skein::util::Name::checked(name)?)
+        skein::sandbox::stop_box(
+            &skein::util::Name::checked(name)?,
+            skein::reports::StopReason::Archive,
+        )
     })
 }
 
@@ -757,7 +760,10 @@ impl skein::volume::RollbackBoxes for FleetBoxes {
     }
     fn stop(&self, name: &str) -> Result<(), String> {
         eprintln!("{DIM}skein:{RESET} stopping {name}…");
-        skein::sandbox::stop_box(&skein::util::Name::checked(name)?)
+        skein::sandbox::stop_box(
+            &skein::util::Name::checked(name)?,
+            skein::reports::StopReason::Move,
+        )
     }
     fn hold_starts(&self, to: &str) -> Result<(), String> {
         if self.for_move {
@@ -819,7 +825,10 @@ fn cmd_send_repo(args: &[String]) -> Result<(), String> {
     };
     let archived = skein::repos::archive_for_move(id, to, &boxes, &running, |name| {
         eprintln!("{DIM}skein:{RESET} stopping {name}…");
-        skein::sandbox::stop_box(&skein::util::Name::checked(name)?)
+        skein::sandbox::stop_box(
+            &skein::util::Name::checked(name)?,
+            skein::reports::StopReason::Move,
+        )
     })?;
     for warning in &archived.warnings {
         eprintln!("{DIM}skein:{RESET} {warning}");
@@ -1247,55 +1256,21 @@ fn cmd_doctor() -> Result<(), String> {
         }
     }
 
-    // Which agent logins the fleet holds, three-valued per runtime. "Expired" gets its own word
-    // because read as signed in, a fleet-wide logout would make the symptom read as "each box needs
-    // a login" instead of "the fleet's credential is dead".
+    // Which agent logins the fleet holds, per runtime: a dead one is a failure, a stale one or none
+    // a warning (`health::fleet_login_health` says why each is what it is).
     {
-        use skein::fleet::LoginState;
-        let logins = skein::fleet::runtime_logins();
-        let said = logins
-            .iter()
-            .map(|l| match l.state {
-                LoginState::Live => format!("{} signed in", l.runtime),
-                LoginState::Expired { at_ms } => format!(
-                    "{} expired {}",
-                    l.runtime,
-                    chrono::DateTime::<chrono::Utc>::from_timestamp_millis(at_ms)
-                        .map(|t| t.format("%Y-%m-%d").to_string())
-                        .unwrap_or_else(|| format!("{at_ms}ms"))
-                ),
-                LoginState::Absent => format!("{} none", l.runtime),
-            })
-            .collect::<Vec<_>>()
-            .join(" · ");
-        let expired = logins
-            .iter()
-            .filter(|l| matches!(l.state, LoginState::Expired { .. }))
-            .map(|l| l.runtime)
-            .collect::<Vec<_>>();
-        if !expired.is_empty() {
-            println!("{BAD} logins        {said}");
-            way_out(
-                &format!(
-                    "every box holds the same dead token, so each one only LOOKS like it wants its \
-                     own sign-in; one `skein login {}` heals the whole fleet",
-                    expired[0]
-                ),
-                "every box that starts or restarts is handed the dead login and waits at its \
-                 sign-in screen, doing no work, until the fleet is signed in again",
-            );
-        } else if logins.iter().any(|l| matches!(l.state, LoginState::Live)) {
-            println!("{OK} logins        {DIM}{said} — every new box inherits this{RESET}");
-        } else {
-            // Not a fault: all three model-credential paths are opt-in and a fleet on API keys
-            // never has a login here.
-            println!("{WARN} logins        none {DIM}(fine if the fleet runs on API keys){RESET}");
-            way_out(
-                "`skein login <runtime>` signs the fleet in once, and every box inherits it",
-                "each box opens on its agent's sign-in screen and does no work until it is \
-                 signed in by hand, one box at a time",
-            );
+        let check = skein::health::fleet_login_health(
+            &skein::fleet::runtime_logins(),
+            chrono::Utc::now().timestamp_millis(),
+        );
+        match check.level {
+            skein::health::Level::Satisfied => {
+                println!("{OK} logins        {DIM}{}{RESET}", check.detail)
+            }
+            skein::health::Level::Unsatisfied => println!("{BAD} logins        {}", check.detail),
+            skein::health::Level::Unknown => println!("{WARN} logins        {}", check.detail),
         }
+        check_way_out(&check);
     }
 
     // Which GitHub credential a box actually gets. Worth a line of its own because when this is
@@ -2018,10 +1993,11 @@ fn cmd_stop(name: &skein::util::Name) -> Result<(), String> {
             server.call::<serde_json::Value>(
                 "POST",
                 &format!("/api/boxes/{}/stop", skein::fleet::path_segment(name)),
-                serde_json::json!({}),
+                // Who asked, for the box's row (SKEIN-2008).
+                serde_json::json!({ "by": "command" }),
             )?;
         }
-        None => skein::sandbox::stop_box(name)?,
+        None => skein::sandbox::stop_box(name, skein::reports::StopReason::Command)?,
     }
     eprintln!(
         "{DIM}skein:{RESET} {name} is stopped — its checkout, branch and conversation are untouched"
@@ -2082,7 +2058,11 @@ fn cmd_restart(name: &skein::util::Name, opts: &[String]) -> Result<(), String> 
                 skein::fleet::allow_uncovered(name, true)?;
             }
             eprintln!("{DIM}skein:{RESET} starting {name} in the shared sandbox…");
-            skein::sandbox::restart_box(name, branch.as_deref())?
+            skein::sandbox::restart_box(
+                name,
+                branch.as_deref(),
+                skein::reports::StopReason::Restart,
+            )?
         }
     };
     say_up(name, &restarted.branch);

@@ -21,8 +21,8 @@ write — raising it is a one-line change a person makes, never something this s
 
 ONE RUN FOR TWO GATES (SKEIN-1273). `--no-skip-log L` runs the measurement with
 `$SKEIN_TESTS_NO_SKIP` set and keeps everything the suite printed in `L`, whose first line names the
-switch. CI's `coverage` job then hands `L` to `noskip-check`, which judges the skips in it AND the
-failures — so the job is red when a test fails, which `--ignore-run-fail` alone never made it, and
+switch. CI's `coverage` job then hands `L` to `noskip-check`, which fails on the skips in it AND
+the other failures — so the job is red when a test fails, which `--ignore-run-fail` alone never made it, and
 the suite runs once where it ran twice. Under the switch a skip is a panic rather than an early
 return, which leaves the number where it was: the lines after the guard ran in neither case.
 Beside the number this prints what the run passed and failed, because a number measured over a
@@ -112,7 +112,7 @@ def rust_measure(out, log=None):
     # floor check with a number far below it, so it cannot pass by accident — but one flaky test
     # lowers the number by what it would have covered and the step stays green, which is why CI
     # runs this with `--no-skip-log` and hands the log to `noskip-check`, which fails on any test
-    # that failed and was not a skip (SKEIN-1273). It also runs every
+    # that failed, a skip included (SKEIN-1273, SKEIN-2009). It also runs every
     # binary past a failing one, which is `--no-fail-fast` — and cargo-llvm-cov refuses the two
     # together, so that flag, which the `test` gate passes, is absent here on purpose.
     cmd = [
@@ -234,7 +234,7 @@ def main(argv):
                     f"coverage-check: measured over a run of {binaries} test binaries under "
                     f"{NO_SKIP_MARK}: {passed} passed, {failed} failed. A skip is a failure under "
                     f"the switch, so `noskip-check` on {log} says which failures are skips and "
-                    f"fails the job on any that are not.",
+                    f"fails the job on any of them, skips included (SKEIN-2009).",
                     flush=True,
                 )
         else:

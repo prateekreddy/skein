@@ -107,6 +107,8 @@ fn a_box_started_with_the_broker_reaches_github_holding_only_a_placeholder() {
     .expect("the broker starts");
 
     let box_name = skein::util::Name::new(name).unwrap();
+    // The box's own "GitHub through the broker" switch, which is what sends it there.
+    skein::ghbroker::set_for(&home, &box_name, true).unwrap();
     fs::create_dir_all(box_root(&box_name)).unwrap();
     let tokens = PathBuf::from(box_state(&box_name)).join("git-tokens");
     fs::create_dir_all(&tokens).unwrap();
