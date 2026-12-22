@@ -193,7 +193,9 @@ pub fn reads(box_name: &str, env: &crate::outbox::Envelope) -> bool {
 /// **The judge of a write envelope, or of a withdrawal of one** (SKEIN-1517, slice 8), under the
 /// box's copy lock.
 ///
-/// A request is taken when it reads as one ([`request_of`]). One that names a request in
+/// A request is taken when it reads as one ([`request_of`]). One from a box whose repository the
+/// owner set to no identity is refused, with where that is changed: it could never be granted, and
+/// the owner has already answered it (SKEIN-2031). One that names a request in
 /// `supersedes` ends it while it still waits; once that one is answered, the new one is a request
 /// of its own. A `supersedes` that names no write request skein holds from this box is refused.
 ///
@@ -269,6 +271,12 @@ pub fn judge(
         };
     }
     request_of(box_name, env)?;
+    if let Some(why) = declined_refusal(box_name) {
+        return Err(Refusal {
+            queue: KIND.into(),
+            why,
+        });
+    }
     let Some(old) = &env.supersedes else {
         return Ok(Take::New);
     };

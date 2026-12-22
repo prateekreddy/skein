@@ -18,7 +18,8 @@ pub(super) struct RepoSettingsReq {
     /// owner's choice, `[]` included
     #[serde(default, deserialize_with = "present")]
     kinds: Option<Option<Vec<String>>>,
-    /// The GitHub identity that acts for it: its Identity menu on the identities page (SKEIN-1668).
+    /// The GitHub identity that acts for it: its Identity menu on the identities page (SKEIN-1668),
+    /// its own page and its Inbox row. `""` is the owner's choice that none does (SKEIN-2031).
     #[serde(default)]
     identity: Option<String>,
     /// Which of its identity's tokens allowed for it it pushes with, by id; empty = the first one
@@ -390,9 +391,10 @@ async fn add_local_repo(local: AddLocalReq, r: &AddRepoReq) -> Response {
 
 /// Give a just-added repo the identity the owner picked, when the add gave it none (see
 /// [`AddRepoReq::identity`]). Best effort, as the add's own record of a chosen token is: the repo
-/// is added and cloned either way, and a record that could not be written is said in the log.
+/// is added and cloned either way, and a record that could not be written is said in the log. A repo
+/// already here that the owner set to no identity keeps that.
 fn record_picked_identity(repo: skein::repos::Repo, picked: &str) -> skein::repos::Repo {
-    if picked.is_empty() || repo.identity.is_some() {
+    if picked.is_empty() || repo.identity.is_some() || repo.no_identity {
         return repo;
     }
     let known = skein::gitgate::load_identities()
@@ -410,7 +412,7 @@ fn record_picked_identity(repo: skein::repos::Repo, picked: &str) -> skein::repo
         let Some(r) = repos.iter_mut().find(|r| r.id == id) else {
             return Err(skein::repos::no_such_repo(&id));
         };
-        if r.identity.is_none() {
+        if r.identity.is_none() && !r.no_identity {
             r.identity = Some(picked.to_string());
             r.identity_candidates.clear();
             r.identity_note.clear();

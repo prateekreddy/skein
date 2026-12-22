@@ -1480,6 +1480,10 @@ pub fn probe_credentials() -> Vec<ProbeResult> {
             });
             continue;
         };
+        // No identity acts for it by the owner's choice: no token is meant to be issued.
+        if repo_identity(&slug) == RepoIdentity::Declined {
+            continue;
+        }
         out.push(match mint_token_from(&slug) {
             // Minted by the App: GitHub answered a moment ago, and the token is good for an
             // hour. Nothing further to ask.

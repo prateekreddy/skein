@@ -721,6 +721,15 @@ mod tests {
             Some("work")
         );
 
+        // `""` is none, on purpose: recorded and answered as that, and an identity takes it back.
+        let (status, body) = settings(serde_json::json!({ "identity": "" }));
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body.contains("\"no_identity\":true"), "{body}");
+        assert_eq!(skein::repos::load_repos()[0].identity, None);
+        let (status, body) = settings(serde_json::json!({ "identity": "work" }));
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(!body.contains("no_identity"), "{body}");
+
         // The App, with none set up on this machine.
         let (status, why) = run(Box::pin(api_identity_app(Path("work".into()))));
         assert_eq!(status, StatusCode::BAD_REQUEST);

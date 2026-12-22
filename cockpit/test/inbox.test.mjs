@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  inboxAnswerSaid, inboxAnswers, inboxAnsweredToday, inboxDialog, inboxDialogAnswers, inboxDecided, inboxIdentityQuestion, inboxItems, inboxKeyFor, inboxPermission, inboxRecord, inboxRule,
+  inboxAnswerSaid, inboxAnswers, inboxAnsweredToday, inboxDialog, inboxDialogAnswers, inboxDecided, inboxItems, inboxKeyFor, inboxPermission, inboxRecord, inboxRule,
   inboxReply, inboxSentence, inboxStep, inboxSteps, inboxWorkingNow, inboxWriteBlocked, inboxYourTurn,
   INBOX_STILL_MS, inboxChanged, inboxRefused, inboxStale, inboxSuccessor, inboxPlan, inboxStuck, INBOX_STUCK,
 } from "../src/inbox.mjs";
@@ -246,6 +246,11 @@ test("a write request nothing can serve offers only Deny, says why, and says wha
   assert.equal(choose.setting, "identities", "choosing the repo's identity is done on GitHub identities");
   assert.match(choose.step, /Choose an identity for this box's own repo in the Identity column beside it/);
   assert.doesNotMatch(choose.step, /Add a token|Settings →/);
+
+  // One the owner set to no identity (SKEIN-2031): the same page, and the step says whose choice it was.
+  const declined = inboxWriteBlocked(item, { ...unassigned, refusal: { by: "declined", says: "acme/web is set to No identity." } });
+  assert.equal(declined.setting, "identities");
+  assert.match(declined.step, /^You set this box's own repo to No identity\./);
 
   // Without the parts, the host's whole sentence is shown rather than nothing.
   assert.equal(inboxWriteBlocked(item, { ...asked, blocked: noToken.blocked }).says, noToken.blocked);
@@ -494,21 +499,19 @@ test("several questions, or several picks, answer through one form", () => {
   assert.deepEqual(inboxAnswers(empty, null).choices, [], "a dialog with no question offered Allow");
 });
 
-// SKEIN-1638: which identity a repository belongs to reaches the Inbox as the `gitgate` check
-// failing. What would make it fail: it drawn as a failed check (a fault, in red) under the check's
-// wire name, or scoping's own failure ("ON but nothing is scoped") taken for the question.
-test("a repository's identity question reads as a question, not a failed check", () => {
-  const asked = row("setup", {
-    name: "gitgate", repo: "",
-    headline: "alice and acme-bot can each reach acme/web, so skein did not choose which of them acts for it. Choose one in the Identity column beside it, under Settings → GitHub identities",
-    fix: "under Settings → GitHub identities, choose one in the Identity column beside the repository",
-  });
-  const unusable = row("setup", { name: "gitgate", headline: "ON but nothing is scoped, so every box holds the identity token: no App", fix: "Settings" });
-  const [q, fault] = inboxItems([asked, unusable]);
-  assert.deepEqual([q.tag, q.bad, q.check], ["Choose an identity", false, "GitHub identity"]);
-  assert.match(q.text, /acts for it\. Choose one in the Identity column beside it, under Settings → GitHub identities\.$/);
+// SKEIN-2031: a repo nobody has chosen an identity for, as `queue::identity_rows` spells its row.
+// What would make it fail: it drawn as a fault or as a box; an answer missing (each identity, then
+// none), or sent anywhere but the repo's settings; or a failing scope check taken for the question.
+test("a repo waiting for its identity is a question answered with an identity or none", () => {
+  const asked = row("identity", { name: "web", id: "web", headline: "No GitHub identity is chosen for web.", if_declined: "no token" });
+  const [q, fault] = inboxItems([asked, row("setup", { name: "gitgate", headline: "web uses GitHub identity work, which skein no longer has" })]);
+  assert.deepEqual([q.tag, q.bad, q.box, q.check, q.stops], ["Choose an identity", false, "", "web", "no token"]);
   assert.deepEqual([fault.tag, fault.bad, fault.check], ["Failed check", true, "gitgate"]);
-  assert.equal(inboxIdentityQuestion(row("setup", { name: "login", headline: "identity" })), false);
+  assert.deepEqual(inboxAnswers(q, inboxRecord(q, {})).choices, [], "nothing to press until the identities are read");
+  const lists = { identities: [{ id: "me", name: "Personal" }, { id: "bot", name: "" }] };
+  const { choices } = inboxAnswers(q, inboxRecord(q, lists));
+  assert.deepEqual(choices.map(c => [c.label, c.send.body.identity]), [["Personal", "me"], ["bot", "bot"], ["No identity", ""]]);
+  assert.deepEqual([...new Set(choices.map(c => c.send.url))], ["/api/repos/web/settings"]);
 });
 
 // SKEIN-1646: a box's ask to change a standing rule, as `queue::rule_decisions` spells its row.

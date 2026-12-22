@@ -353,8 +353,8 @@ test("each repo's row says its identity and token, a ✓ when nothing is wrong, 
   assert.equal(t.skein.app, true);
   assert.equal(t.skein.status.tone, "ok");
   assert.equal(t.notes.status.short, "Not on GitHub");
-  assert.equal(t.oyster.status.short, "No identity");
-  assert.equal(t.oyster.status.says, "2 identities can reach it. Pick one.");
+  assert.equal(t.oyster.status.short, "Not chosen yet");
+  assert.match(t.oyster.status.says, /^2 identities can reach it\. Until you choose/);
   assert.equal(t.oyster.status.fix.kind, "pick");
   // A repo whose identity has no token for it: Add, or Switch where another identity has one.
   const extra = { identities: [...GRANTS.identities, { id: "side", name: "Side", credentials: [{ id: "side-pat", kind: "fine_grained", repos: ["o/x"] }] }], credentials: GRANTS.credentials };
@@ -369,6 +369,21 @@ test("each repo's row says its identity and token, a ✓ when nothing is wrong, 
   const probed = idnTable(GRANTS, REPOS, BOXES, now, [{ repo: "synapse", ok: false, detail: "work cannot write acme/synapse — tick one under Settings → GitHub identities" }]);
   assert.equal(probed[0].status.short, "Push check failed");
   assert.equal(probed[0].status.says, "work cannot write acme/synapse.");
+});
+
+// SKEIN-2031. Broken by: a repo not chosen for drawn as a fault, or offered only an identity; one set
+// to no identity drawn as something to fix, or under Needs attention; one whose identity is gone
+// drawn as either of them.
+test("a repo not chosen for is a warning with both choices, one set to no identity is quiet, and a gone identity is a fault", () => {
+  const repos = [{ id: "a", slug: "o/a" }, { id: "b", slug: "o/b", no_identity: true }, { id: "c", slug: "o/c", identity: "left" }];
+  const table = idnTable(GRANTS, repos, [], 0, null);
+  const [a, b, c] = table;
+  assert.deepEqual([a.none, a.status.tone, a.status.fix.kind, a.status.also.kind], [false, "wait", "pick", "none"]);
+  assert.match(a.status.says, /no push, no gh and no private repos/);
+  assert.deepEqual([b.none, b.status.tone, b.status.short, b.status.fix], [true, "dim", "No GitHub access", null]);
+  assert.deepEqual([c.none, c.status.tone, c.status.short], [false, "bad", "Identity gone"]);
+  assert.deepEqual(idnAttention(table, GRANTS, null, 0).map(x => [x.repos[0], x.tone, x.also.kind]), [["a", "wait", "none"], ["c", "bad", "none"]]);
+  assert.equal(idnTickEffect("work", "o/b", repos, GRANTS).says, "b is set to No identity, so this tick does nothing until it uses work.");
 });
 
 // Broken by: the expiry counted in UTC days or said with "day(s)"; the warning starting before the

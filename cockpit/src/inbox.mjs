@@ -34,6 +34,9 @@ const INBOX_KINDS = {
   // A request queue the server could not read (`queue::unread_rows`, SKEIN-1567): what is waiting
   // in it is missing from this list, so it is said here rather than read as nothing waiting.
   "unread": "Could not read",
+  // Which GitHub identity acts for a repo nobody has chosen one for (`queue::identity_rows`,
+  // SKEIN-2031): a question about a repo, not a box, and not a fault.
+  "identity": "Choose an identity",
 };
 
 // The rows that are the owner's to answer, in the server's order, each made an item.
@@ -92,7 +95,7 @@ export function inboxItems(rows) {
     } else if (r.source === "rule" && !(r.id && r.rule && typeof r.rule === "object")) {
       continue;
     }
-    const identity = r.source === "setup" && inboxIdentityQuestion(r);
+    const identity = r.source === "identity";
     if (r.source !== "setup" && r.source !== "box" && !r.name) continue;
     // A CI row is about a repository, not a box: its name is the repository's `owner/name`. An
     // unread row is about the queues it names, which are its name.
@@ -101,11 +104,10 @@ export function inboxItems(rows) {
     out.push({
       key: inboxKeyOf(r),
       source: r.source,
-      tag: identity ? "Choose an identity" : tag,
-      // A question is not a fault, so it is not drawn as one.
-      bad: (r.source === "setup" && !identity) || ci || unread,
-      box: r.source === "setup" || ci || unread ? "" : r.name,
-      check: r.source === "setup" ? (identity ? "GitHub identity" : r.name) : ci || unread ? r.name : "",
+      tag,
+      bad: r.source === "setup" || ci || unread,
+      box: r.source === "setup" || ci || unread || identity ? "" : r.name,
+      check: r.source === "setup" || ci || unread || identity ? r.name : "",
       // Where the failing job is on GitHub, when GitHub said.
       link: ci && /^https:\/\/github\.com\//.test(r.url || "") ? r.url : "",
       repo: r.repo || "",
@@ -155,15 +157,6 @@ export function inboxYourTurn(rows) {
     });
   }
   return out;
-}
-
-// Is a failed check the server asking which GitHub identity a repository belongs to
-// (`gitgate::identity_questions`, SKEIN-1638)? It reaches the Inbox as the `gitgate` check failing,
-// because a failing check is how the server puts something to the owner; that check's only other
-// failure is scoping switched on with nothing to scope with, whose diagnosis starts "ON but".
-export function inboxIdentityQuestion(r) {
-  return !!r && r.source === "setup" && r.name === "gitgate"
-    && !/^\s*ON\b/.test(r.headline || "") && /identit/i.test(r.headline || "");
 }
 
 // The tool whose dialog is the agent's own question to its person (`permask::QUESTION_TOOL`).
@@ -317,11 +310,13 @@ export function inboxKeyOf(r) {
 
 // The record a request row was drawn from, out of the lists the panels read, or null.
 //
-// `lists` is `{ asks, packages, writes }`: `/api/fleet/asks`, `/api/fleet/substrate`, and
-// `/api/fleet/git-grants`'s `requests`. By box and id together: an id is the box's choice, so two
+// `lists` is `{ asks, packages, writes, identities }`: `/api/fleet/asks`, `/api/fleet/substrate`, and
+// `/api/fleet/git-grants`'s `requests` and `identities`. By box and id together: an id is the box's choice, so two
 // boxes can file the same one.
 export function inboxRecord(item, lists) {
   if (!item || !lists) return null;
+  // The identities to pick from are the same for every repo waiting for one.
+  if (item.source === "identity") return Array.isArray(lists.identities) ? { identities: lists.identities } : null;
   const list = { "question": lists.asks, "package": lists.packages, "git-write": lists.writes }[item.source];
   if (!Array.isArray(list)) return null;
   return list.find(x => x && x.id === item.id && x.box === item.box) || null;
@@ -380,6 +375,19 @@ export function inboxAnswers(item, record) {
   // the box, and the page restarts it as the box view's Restart does, asking first.
   if (Array.isArray(item.restarts) && item.restarts.length) {
     return { ...none, choices: item.restarts.map(name => ({ label: `Restart ${name}`, note: "It is handed the fleet's login as it starts again", restart: name })) };
+  }
+  // A repo waiting for its identity: each identity there is, then none. Saved as the repo's own
+  // setting, where its page and GitHub identities save it (SKEIN-2031).
+  if (item.source === "identity") {
+    if (!record) return none;
+    const choose = identity => ({ url: `/api/repos/${enc(item.id)}/settings`, method: "POST", body: { identity } });
+    return { ...none, choices: [
+      ...record.identities.map(i => {
+        const name = (i.name || "").trim() || i.id;
+        return { label: name, note: `Its boxes act as ${name}, with the tokens allowed for this repo`, send: choose(i.id) };
+      }),
+      { label: "No identity", note: "Its boxes get no GitHub token, and you are not asked again", send: choose("") },
+    ] };
   }
   // Every answer below is sent to the one reply path, by the row's ref: the ref names the box and
   // the request, and the body is what the card showed and what was chosen (src/reply.rs). A row
@@ -500,7 +508,7 @@ export function inboxAnswers(item, record) {
 // only on this machine has none. `step` is the next step in this page's words, and `setting` the
 // Settings page it is taken on, when there is one: a missing token is added on GitHub identities,
 // and so is the identity of a box's own repository that has none yet (`unassigned`, SKEIN-1717),
-// in the Identity column beside it there; any other identity's refusal no token fixes, so Deny is all that is
+// in the Identity column beside it there, or that the owner set to none (`declined`); any other identity's refusal no token fixes, so Deny is all that is
 // left to do.
 export function inboxWriteBlocked(item, record) {
   if (!item || item.source !== "git-write" || !record) return null;
@@ -518,6 +526,10 @@ export function inboxWriteBlocked(item, record) {
   if (parts.by === "unassigned") {
     return { says, setting: "identities",
       step: "Choose an identity for this box's own repo in the Identity column beside it, on GitHub identities, then grant this. Until then it can only be denied." };
+  }
+  if (parts.by === "declined") {
+    return { says, setting: "identities",
+      step: "You set this box's own repo to No identity. To allow this, choose an identity for it in the Identity column beside it, on GitHub identities, then grant this. Until then it can only be denied." };
   }
   return { says, setting: "", step: "Adding a token does not change this, so denying it is the only answer it can take." };
 }

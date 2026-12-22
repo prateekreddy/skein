@@ -275,6 +275,9 @@ pub enum RepoIdentity {
     /// identity. On the host every credential is a candidate, in the order the file holds them, as
     /// before identities existed; a box of such a repository is given nothing (SKEIN-1643).
     Unassigned,
+    /// The owner said no identity acts for it ([`crate::repos::Repo::no_identity`]). Nothing is a
+    /// candidate, on the host or in a box, and nobody is asked.
+    Declined,
     /// The identity the owner assigned. Only its credentials are candidates.
     Assigned(Identity),
     /// An identity is recorded, but `identities.json` holds none with that id (removed, or the file
@@ -296,7 +299,7 @@ impl RepoIdentity {
     /// How a sentence names it: the owner's name for it, else its id.
     pub fn named(&self) -> String {
         match self {
-            RepoIdentity::Unassigned => String::new(),
+            RepoIdentity::Unassigned | RepoIdentity::Declined => String::new(),
             RepoIdentity::Assigned(i) if !i.name.trim().is_empty() => i.name.trim().to_string(),
             RepoIdentity::Assigned(i) => i.id.clone(),
             RepoIdentity::Unknown(id) => id.clone(),
@@ -305,16 +308,32 @@ impl RepoIdentity {
 }
 
 /// The identity repository `slug` belongs to, read fresh: the first registered repository with
-/// this slug that has one. An unreadable `identities.json` answers [`RepoIdentity::Unassigned`],
+/// this slug that has one, else [`RepoIdentity::Declined`] when the owner said none acts for one of
+/// them. An unreadable `identities.json` answers [`RepoIdentity::Unassigned`],
 /// because every caller then reads the credentials too, and [`write_credentials`] already says
 /// once that the file is unreadable and hands out nothing.
 pub fn repo_identity(slug: &str) -> RepoIdentity {
-    recorded_identity(
-        crate::repos::load_repos()
-            .into_iter()
-            .filter(|r| repo_slug(r).is_some_and(|s| same_repo(&s, slug)))
-            .find_map(|r| r.identity),
-    )
+    let mut declined = false;
+    let mut recorded = None;
+    for r in crate::repos::load_repos() {
+        if repo_slug(&r).is_some_and(|s| same_repo(&s, slug)) {
+            declined |= has_declined(&r);
+            recorded = recorded.or(r.identity);
+        }
+    }
+    match recorded_identity(recorded) {
+        RepoIdentity::Unassigned if declined => RepoIdentity::Declined,
+        found => found,
+    }
+}
+
+/// Did the owner say no identity acts for `r`? An identity recorded beside it wins.
+fn has_declined(r: &crate::repos::Repo) -> bool {
+    r.no_identity && !r.machine_only && is_unset(&r.identity)
+}
+
+fn is_unset(identity: &Option<String>) -> bool {
+    identity.as_deref().is_none_or(|id| id.trim().is_empty())
 }
 
 /// **The identity box `box_name` acts as**, from its own repository (SKEIN-1605): a GitHub
@@ -324,6 +343,8 @@ pub fn repo_identity(slug: &str) -> RepoIdentity {
 pub fn box_own_identity(box_name: &str) -> RepoIdentity {
     match crate::repos::repo_for_box(box_name) {
         Some(r) if r.machine_only => recorded_identity(r.identity),
+        // By its own record, so another registration of the same repository lends it nothing.
+        Some(r) if has_declined(&r) => RepoIdentity::Declined,
         _ => repo_identity(&box_repo_slug(box_name)),
     }
 }
@@ -377,7 +398,7 @@ pub fn box_reads(box_name: &str) -> BoxReads {
             app: i.credentials.iter().any(|c| c.id == APP_CREDENTIAL_ID),
             read_token: i.credentials.iter().any(|c| c.id == READ_CREDENTIAL_ID),
         },
-        RepoIdentity::Unassigned | RepoIdentity::Unknown(_) => BoxReads {
+        RepoIdentity::Unassigned | RepoIdentity::Declined | RepoIdentity::Unknown(_) => BoxReads {
             app: false,
             read_token: false,
         },
@@ -407,7 +428,7 @@ pub(super) fn tokens_ticked_for(slug: &str, whose: &RepoIdentity) -> Vec<WriteCr
         RepoIdentity::Assigned(i) => flat_write_tokens(&Identities {
             identities: vec![i.clone()],
         }),
-        RepoIdentity::Unknown(_) => Vec::new(),
+        RepoIdentity::Declined | RepoIdentity::Unknown(_) => Vec::new(),
     };
     let mut ticked: Vec<WriteCredential> = pool.into_iter().filter(|c| c.covers(slug)).collect();
     // The token the owner chose for the repo goes first (`Repo::token`); the rest keep their order.
@@ -636,10 +657,17 @@ pub(super) fn choose_identity_with(
 /// given to it; more than one, or none, leave it with none and the sentence its page and the Inbox
 /// put to the owner (`identity_note`, [`identity_questions`]), and its boxes run with no GitHub
 /// token until one is picked ([`set_repo_identity`]). A repo that lives only on that machine has
-/// no GitHub side to reach, so it is left for its page's own choice (`set_local_identity`). Asks
-/// GitHub, so the import calls it once, before the row is written.
+/// no GitHub side to reach, so it is left for its page's own choice (`set_local_identity`). One the
+/// owner said no identity acts for ([`crate::repos::Repo::no_identity`]) keeps that here: it names
+/// nothing of the other machine's. Asks GitHub, so the import calls it once, before the row is
+/// written.
 pub fn identity_on_arrival(repo: &mut crate::repos::Repo) {
+    let declined = has_declined(repo);
     forget_identity(repo);
+    if declined {
+        repo.no_identity = true;
+        return;
+    }
     let Some(slug) = slug_from_url(&repo.source) else {
         return;
     };
@@ -647,8 +675,8 @@ pub fn identity_on_arrival(repo: &mut crate::repos::Repo) {
         Ok(ids) => arrive_with(repo, &slug, &ids, &mut identity_reaches),
         Err(why) => {
             repo.identity_note = format!(
-                "skein cannot read your GitHub identities here ({why}), so none acts for {}. Pick \
-                 one; until then its boxes cannot push.",
+                "skein cannot read your GitHub identities here ({why}), so none acts for \
+                 {}.",
                 repo.id
             )
         }
@@ -658,6 +686,7 @@ pub fn identity_on_arrival(repo: &mut crate::repos::Repo) {
 /// What a repo's identity was on the machine it left, none of which holds here.
 fn forget_identity(repo: &mut crate::repos::Repo) {
     repo.identity = None;
+    repo.no_identity = false;
     repo.identity_candidates = Vec::new();
     repo.identity_reads_only = false;
     repo.identity_note = String::new();
@@ -699,21 +728,18 @@ pub(super) fn arrive_with(
         IdentityChoice::One(chosen) => answer_identity(repo, &chosen),
         IdentityChoice::Several { ids: reached, .. } => {
             repo.identity_note = format!(
-                "{} can each reach {id} here, so skein did not choose which of them acts for it. \
-                 Pick one; until then its boxes cannot push.",
+                "{} can each reach {id} here, so skein did not choose which of them acts for it.",
                 named(&reached)
             );
             repo.identity_candidates = reached;
         }
         IdentityChoice::Undecided(_) if unasked.is_empty() => {
-            repo.identity_note = format!(
-                "No identity here can reach {id}. Pick one; until then its boxes cannot push."
-            );
+            repo.identity_note = format!("No identity here can reach {id}.");
         }
         IdentityChoice::Undecided(_) => {
             repo.identity_note = format!(
                 "skein could not ask GitHub whether {} can reach {id}, so no identity here acts \
-                 for it. Pick one; until then its boxes cannot push.",
+                 for it.",
                 and_list(&unasked)
             );
         }
@@ -722,30 +748,55 @@ pub(super) fn arrive_with(
 
 /// **Every repository waiting for the owner to say which identity it belongs to**: a GitHub
 /// repository with none, whose boxes therefore get no GitHub access at all (SKEIN-1643) — each as
-/// the question to put, for the Inbox's health row. The note kept at add says why it has none when
-/// there is one; reached by more than one identity, the question names them. Reads `repos.json`
-/// only; no network.
-pub fn identity_questions() -> Vec<String> {
+/// the question to put, for its Inbox row and the health report. The note kept at add says why it
+/// has none when there is one; reached by more than one identity, the question names them. One the
+/// owner said no identity acts for is not waiting. Reads `repos.json` only; no network.
+pub fn identity_questions() -> Vec<IdentityQuestion> {
     crate::repos::load_repos()
         .into_iter()
-        .filter(|r| r.identity.as_deref().is_none_or(|id| id.trim().is_empty()))
+        .filter(|r| is_unset(&r.identity) && !has_declined(r))
         .filter(|r| r.identity_candidates.len() > 1 || repo_slug(r).is_some())
-        .map(
-            |r| match (r.identity_note.trim(), r.identity_candidates.len() > 1) {
+        .map(|r| {
+            let says = match (r.identity_note.trim(), r.identity_candidates.len() > 1) {
                 ("", true) => format!(
-                "{} can be reached by more than one of your GitHub identities ({}); choose which \
-                 acts for it",
-                r.id,
-                r.identity_candidates.join(", ")
-            ),
-                ("", false) => format!(
-                "{} has no GitHub identity, so its boxes have no GitHub access; choose which of \
-                 your identities acts for it",
-                r.id
-            ),
+                    "{} can be reached by more than one of your GitHub identities ({}); choose \
+                     which acts for it",
+                    r.id,
+                    r.identity_candidates.join(", ")
+                ),
+                ("", false) => format!("No GitHub identity is chosen for {}", r.id),
                 (note, _) => note.to_string(),
-            },
-        )
+            };
+            IdentityQuestion { repo: r.id, says }
+        })
+        .collect()
+}
+
+/// A repository waiting for its identity ([`identity_questions`]): its id, and the question.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IdentityQuestion {
+    pub repo: String,
+    pub says: String,
+}
+
+/// Every repository recorded under an identity skein no longer has, as `(repo, identity)`: its
+/// boxes are given nothing ([`RepoIdentity::Unknown`]) until another is chosen. Empty when the
+/// identities cannot be read, which is said where they are read.
+pub fn identities_gone() -> Vec<(String, String)> {
+    let recorded: Vec<(String, String)> = crate::repos::load_repos()
+        .into_iter()
+        .filter(|r| !is_unset(&r.identity))
+        .filter_map(|r| r.identity.map(|i| (r.id, i)))
+        .collect();
+    if recorded.is_empty() {
+        return recorded;
+    }
+    let Ok(ids) = load_identities() else {
+        return Vec::new();
+    };
+    recorded
+        .into_iter()
+        .filter(|(_, identity)| !ids.identities.iter().any(|i| i.id == *identity))
         .collect()
 }
 
@@ -756,7 +807,8 @@ pub fn identity_of_credential(id: &str) -> Option<String> {
 
 /// Record registered repository `slug` under the identity holding credential `id` — what a repo
 /// card's choice of token says about whose repository it is. Best effort: the token is already
-/// saved and works whatever this record says, so a failure is logged, not returned.
+/// saved and works whatever this record says, so a failure is logged, not returned. A repository
+/// the owner said no identity acts for stays so: storing a token for it does not take that back.
 pub(super) fn record_repo_identity(slug: &str, credential: &str) {
     let Some(identity) = identity_of_credential(credential) else {
         return;
@@ -764,7 +816,7 @@ pub(super) fn record_repo_identity(slug: &str, credential: &str) {
     let wrote = crate::repos::update_repos(|repos| {
         for r in repos
             .iter_mut()
-            .filter(|r| repo_slug(r).is_some_and(|s| same_repo(&s, slug)))
+            .filter(|r| repo_slug(r).is_some_and(|s| same_repo(&s, slug)) && !has_declined(r))
         {
             answer_identity(r, &identity);
         }
@@ -777,21 +829,30 @@ pub(super) fn record_repo_identity(slug: &str, credential: &str) {
 
 /// Write `identity` as the one that acts for `r`, which is also the answer to the Inbox's question
 /// about it ([`identity_questions`]): chosen now, so who reached it and whatever skein said at add
-/// about not choosing are no longer true. The one place this is written, for a token given to a
-/// repo ([`record_repo_identity`]) and for the owner's own choice on the identities page
-/// ([`set_repo_identity`]).
+/// about not choosing are no longer true, nor that none acts for it. For a token given to a repo
+/// ([`record_repo_identity`]) and for the owner's own choice ([`set_repo_identity`]).
 fn answer_identity(r: &mut crate::repos::Repo, identity: &str) {
     // The token chosen was one of the identity it had.
     if r.identity.as_deref() != Some(identity) {
         r.token = None;
     }
     r.identity = Some(identity.to_string());
+    r.no_identity = false;
     r.identity_candidates.clear();
     r.identity_note.clear();
 }
 
-/// Move registered repository `repo_id` to identity `identity`: the Identity menu beside a repo on
-/// the identities page (SKEIN-1668). Answers the repository as it is recorded now.
+/// Record that no identity acts for `r`, which answers the question about it as an identity does.
+fn decline_identity(r: &mut crate::repos::Repo) {
+    forget_identity(r);
+    r.token = None;
+    r.no_identity = true;
+}
+
+/// Move registered repository `repo_id` to identity `identity`, or, for an empty one, record that
+/// no identity acts for it (SKEIN-2031): the owner's choice on the identities page (SKEIN-1668), on
+/// the repo's page and on its Inbox row. Each replaces the other. Answers the repository as it is
+/// recorded now.
 ///
 /// Refused for an identity that does not exist, since a repository recorded under one is given
 /// nothing at all ([`RepoIdentity::Unknown`]). What follows is the caller's: the tokens in the
@@ -800,10 +861,12 @@ fn answer_identity(r: &mut crate::repos::Repo, identity: &str) {
 /// (`fleet::box_identity` is read when a box starts).
 pub fn set_repo_identity(repo_id: &str, identity: &str) -> Result<crate::repos::Repo, String> {
     let identity = identity.trim();
-    let known = load_identities()?
-        .identities
-        .iter()
-        .any(|i| i.id == identity);
+    // None needs no identity read, so it can be chosen when they cannot be.
+    let known = identity.is_empty()
+        || load_identities()?
+            .identities
+            .iter()
+            .any(|i| i.id == identity);
     if !known {
         return Err(format!(
             "{identity:?} is not one of your GitHub identities, so {repo_id} keeps the one it had. \
@@ -814,7 +877,10 @@ pub fn set_repo_identity(repo_id: &str, identity: &str) -> Result<crate::repos::
         let Some(r) = repos.iter_mut().find(|r| r.id == repo_id) else {
             return Err(crate::repos::no_such_repo(repo_id));
         };
-        answer_identity(r, identity);
+        match identity {
+            "" => decline_identity(r),
+            identity => answer_identity(r, identity),
+        }
         Ok(r.clone())
     })
 }
@@ -1216,6 +1282,106 @@ mod tests {
         );
     }
 
+    /// **A repo not chosen for, set to no identity and given one are three states** (SKEIN-2031). A
+    /// box whose repo is waiting is refused its token with the reason, and the owner is asked. Set
+    /// to no identity, the token it held goes, a refresh has nothing to say however often it runs,
+    /// nobody is asked, "Test credentials" does not report it, and the box's ask for write access is
+    /// refused as it is read, with where that is changed. Storing a token for the repo does not take
+    /// the choice back; choosing an identity does.
+    ///
+    /// What fails it: `box_goes_without_identity` without its `Declined` arm (the refresh says the
+    /// refusal every time), `identity_questions` without `has_declined` (it is asked about),
+    /// `record_repo_identity` without it (the stored token assigns an identity), `judge` taking the
+    /// ask, `tokens_ticked_for` serving a declined repo (a credential is handed out for it), or
+    /// `answer_identity` leaving `no_identity` set.
+    #[test]
+    fn no_identity_on_purpose_is_quiet_and_only_the_owners_choice_ends_it() {
+        let (_lock, home, mut env) = fresh_home();
+        env.set("SKEIN_GITHUB_API", "http://127.0.0.1:1").set(
+            "SKEIN_FLEET_ROOT",
+            crate::testutil::fleet_root_beside(&home),
+        );
+        let _warden = crate::testutil::no_warden();
+        update_identities(|ids| {
+            ids.identities = vec![Identity {
+                id: "work".into(),
+                name: "Work".into(),
+                commit_name: "work committer".into(),
+                ..Default::default()
+            }];
+            Ok(())
+        })
+        .unwrap();
+        crate::repos::save_repos(&[crate::repos::Repo {
+            id: "web".into(),
+            source: "https://github.com/acme/web.git".into(),
+            ..Default::default()
+        }])
+        .unwrap();
+        set_write_credential_under(Some("work"), "work-pat", "work", &["acme/web".into()]).unwrap();
+        set_credential_token("work-pat", "skein-test-pat").unwrap();
+        let name = crate::util::Name::new("web-main").unwrap();
+        let token = std::path::PathBuf::from(token_file(&name, "acme/web"));
+        let ask = |id: &str| -> crate::outbox::Envelope {
+            let text = serde_json::json!({
+                "schema": 1, "id": id, "kind": "write", "at": "2026-12-22T06:00:00Z",
+                "body": { "repo": "acme/other", "reason": "a fix" },
+            });
+            crate::outbox::read_envelope(id, &text.to_string()).unwrap()
+        };
+
+        // Not chosen: asked about, and the refresh says why the box has no token.
+        assert_eq!(identity_questions().len(), 1);
+        let said = refresh_tokens("web-main");
+        assert!(
+            said.iter().any(|p| p.contains("has no GitHub identity")),
+            "{said:?}"
+        );
+        assert!(judge("web-main", &ask("w-0000aaaa")).is_ok());
+
+        // Chosen: the box is given the identity's token.
+        set_repo_identity("web", "work").unwrap();
+        refresh_tokens("web-main");
+        assert!(token.exists(), "the chosen identity's token is not placed");
+
+        // None, on purpose.
+        let repo = set_repo_identity("web", "").unwrap();
+        assert!(repo.no_identity && repo.identity.is_none(), "{repo:?}");
+        for _ in 0..2 {
+            assert_eq!(refresh_tokens("web-main"), Vec::<String>::new());
+        }
+        assert!(!token.exists(), "a box set to no identity keeps a token");
+        assert_eq!(identity_questions(), Vec::new());
+        assert!(probe_credentials().is_empty());
+        assert!(credential_for("acme/web").is_none());
+        assert_eq!(identity_committer("web-main").0, "");
+        let refusal = grant_refusal_parts("web-main", "acme/other").unwrap();
+        assert_eq!(refusal.by, "declined");
+        assert!(
+            refusal.says.contains("is set to No identity"),
+            "{refusal:?}"
+        );
+        let why = judge("web-main", &ask("w-0000bbbb")).unwrap_err().why;
+        assert!(
+            why.contains("acme/web is set to No identity")
+                && why.contains("under Settings → GitHub identities"),
+            "{why}"
+        );
+
+        // A token stored for it is not a choice of identity.
+        store_repo_token("acme/web", "skein-test-pat-web").unwrap();
+        let repo = crate::repos::load_repos().remove(0);
+        assert!(repo.no_identity && repo.identity.is_none(), "{repo:?}");
+        assert_eq!(refresh_tokens("web-main"), Vec::<String>::new());
+        assert!(!token.exists(), "storing a token gave the box one");
+
+        // The owner's own choice is.
+        let repo = set_repo_identity("web", "work").unwrap();
+        assert!(!repo.no_identity, "{repo:?}");
+        refresh_tokens("web-main");
+        assert!(token.exists(), "choosing an identity again placed nothing");
+    }
+
     /// **What each of a machine-only repo's three identity choices gives its box** (SKEIN-1605):
     /// none, nothing; in full, the identity's read token, its committer and the write
     /// token of a repo of that identity it was granted, so it can push and open pull requests
@@ -1378,7 +1544,7 @@ mod tests {
     /// (`there`); choosing the first of two that reach it; a note that does not say none here
     /// reaches it in the design's words; saying none reaches it when GitHub could not be asked
     /// about one; or asking about a repo that lives only on that machine, which its page asks
-    /// about by its own rules.
+    /// about by its own rules; or forgetting that the owner set it to no identity (SKEIN-2031).
     #[test]
     fn a_repo_moved_here_is_given_the_identity_here_that_reaches_it_or_is_asked() {
         let ids = Identities {
@@ -1424,10 +1590,7 @@ mod tests {
 
         let none = arrive(&|_| Ok(false));
         assert_eq!(none.identity, None);
-        assert_eq!(
-            none.identity_note,
-            "No identity here can reach synapse. Pick one; until then its boxes cannot push."
-        );
+        assert_eq!(none.identity_note, "No identity here can reach synapse.");
 
         let unasked = arrive(&|id| match id {
             "me" => Err("GitHub did not answer".into()),
@@ -1440,6 +1603,19 @@ mod tests {
                 .starts_with("skein could not ask GitHub whether Personal can reach synapse"),
             "said none reaches it while one was not asked: {}",
             unasked.identity_note
+        );
+
+        // Set to no identity there, it is so here, whatever here reaches it: the choice is about the
+        // repo, and GitHub is not asked. The identities here are not read, so none need exist.
+        let mut none = crate::repos::Repo {
+            identity: None,
+            no_identity: true,
+            ..moved()
+        };
+        identity_on_arrival(&mut none);
+        assert!(
+            none.no_identity && none.identity.is_none() && none.identity_note.is_empty(),
+            "{none:?}"
         );
 
         // A repo with no GitHub side: nothing asked, and nothing carried over from there.

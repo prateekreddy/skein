@@ -378,25 +378,52 @@ pub fn uncovered_boxes() -> Vec<String> {
         .collect()
 }
 
-/// The GitHub scope line, or — when it is not itself a fault — the question of which identity a
-/// repository belongs to, when more than one could reach it at add (SKEIN-1638). A failing check is
-/// how the server puts something to the owner: it is a row in the Inbox
-/// ([`crate::queue::who_needs_you`]) carrying the step that answers it.
+/// The GitHub scope line, unless a repository's identity has more to say: one recorded and gone is a
+/// fault, and one not chosen yet a warning (SKEIN-2031). The question itself is a row of the Inbox
+/// of its own ([`crate::queue::identity_rows`]). A repository the owner set to no identity is
+/// neither.
 pub(super) fn git_scope_health() -> HealthCheck {
     let line = scope_line();
-    match crate::gitgate::identity_questions().as_slice() {
-        _ if line.is_fault() => line,
-        [] => line,
-        asked => identity_row(asked),
+    if line.is_fault() {
+        return line;
     }
+    let gone = crate::gitgate::identities_gone();
+    if !gone.is_empty() {
+        return identity_gone_row(&gone);
+    }
+    let asked: Vec<String> = crate::gitgate::identity_questions()
+        .into_iter()
+        .map(|q| q.says)
+        .collect();
+    match asked.is_empty() {
+        true => line,
+        false => identity_row(&asked),
+    }
+}
+
+/// The fault of repositories recorded under an identity skein no longer has, each `(repo, identity)`.
+pub(super) fn identity_gone_row(gone: &[(String, String)]) -> HealthCheck {
+    let said: Vec<String> = gone
+        .iter()
+        .map(|(repo, identity)| {
+            format!("{repo} uses GitHub identity {identity:?}, which skein no longer has")
+        })
+        .collect();
+    HealthCheck::unsatisfied(
+        said.join("; "),
+        "under Settings → GitHub identities, choose another in the Identity column beside each, or \
+         No identity",
+        "their boxes get no GitHub token until then: they cannot push, use gh or reach a private \
+         repository",
+    )
 }
 
 /// Where an identity is chosen, as a note kept at add says it. The row's fix says it, once, and a
 /// question that says it too has that sentence left out (SKEIN-1642).
 const CHOSEN_AT: &str = crate::gitgate::CHOOSE_STEP;
 
-/// The Inbox row for repositories waiting for an identity: each question its own sentence, and the
-/// place to answer them said once, in the fix.
+/// The warning ([`Level::Unknown`], as a stale login's is) for repositories waiting for an identity:
+/// each question its own sentence, and the place to answer them said once, in the fix.
 ///
 /// A question is either `gitgate::identity_questions`' own, which names no place, or the note kept
 /// at add, which ends "Choose one in the Identity column beside it, under Settings → GitHub identities".
@@ -408,21 +435,22 @@ pub(super) fn identity_row(asked: &[String]) -> HealthCheck {
         1 => "the repository",
         _ => "each repository",
     };
-    HealthCheck::unsatisfied(
-        questions.join(" "),
-        format!(
-            "under Settings → GitHub identities, choose one in the Identity column beside {whose}"
+    HealthCheck {
+        fix: format!(
+            "under Settings → GitHub identities, choose one in the Identity column beside {whose}, \
+             or No identity if its boxes need no GitHub access"
         ),
-        format!(
-            "the boxes of {whose} get no GitHub access at all: they cannot push, fetch or open a \
-             pull request until an identity is chosen"
+        if_declined: format!(
+            "the boxes of {whose} get no GitHub token: they cannot push, use gh or reach a private \
+             repository. They start, run and commit as usual"
         ),
-    )
+        ..HealthCheck::unknown(questions.join(" "))
+    }
 }
 
 /// One question as a sentence, closed with a full stop, without the sentence telling the owner
 /// where to choose — unless that is all it says.
-fn question_sentence(q: &str) -> String {
+pub(crate) fn question_sentence(q: &str) -> String {
     let q = q.trim();
     let kept: Vec<&str> = q
         .split_inclusive(". ")
@@ -979,7 +1007,8 @@ mod tests {
     ///
     /// What would make it fail: the questions joined bare again (no full stop between them, nor at
     /// the end), or the note's own "Choose one in the Identity column beside it, under Settings → GitHub
-    /// identities" kept beside the fix that says it.
+    /// identities" kept beside the fix that says it; an unanswered question reported as a fault, one
+    /// answered "No identity" still asked, or an identity that is gone not a fault (SKEIN-2031).
     #[test]
     fn two_identity_questions_are_two_sentences_and_the_place_is_said_once() {
         let _lock = crate::testutil::env_lock();
@@ -1007,7 +1036,7 @@ mod tests {
         .unwrap();
 
         let row = git_scope_health();
-        assert_eq!(row.level, Level::Unsatisfied, "{row:?}");
+        assert_eq!(row.level, Level::Unknown, "a question is a fault: {row:?}");
         assert_eq!(
             row.detail,
             "acme can be reached by more than one of your GitHub identities (me, work); choose \
@@ -1023,6 +1052,28 @@ mod tests {
         assert!(row.fix.starts_with(
             "under Settings → GitHub identities, choose one in the Identity column beside each"
         ));
+        assert!(row.fix.contains("or No identity"), "{}", row.fix);
+
+        // One set to no identity is not asked about, and with none left to ask the line is the
+        // scope's own. One whose identity is gone is a fault, over any question.
+        crate::gitgate::set_repo_identity("acme", "").unwrap();
+        let row = git_scope_health();
+        assert!(!row.detail.contains("acme"), "{row:?}");
+        crate::gitgate::set_repo_identity("other", "").unwrap();
+        let row = git_scope_health();
+        assert_eq!(row.level, Level::Satisfied, "{row:?}");
+        crate::repos::update_repos(|repos| {
+            repos[0].identity = Some("left".into());
+            repos[1].no_identity = false;
+            Ok(())
+        })
+        .unwrap();
+        let row = git_scope_health();
+        assert_eq!(row.level, Level::Unsatisfied, "{row:?}");
+        assert!(
+            row.detail.contains("\"left\", which skein no longer has"),
+            "{row:?}"
+        );
 
         // A question that is only the instruction is kept rather than emptied.
         assert_eq!(

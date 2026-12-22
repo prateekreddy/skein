@@ -657,6 +657,7 @@
   .rpwhen { font-size:11px; color:var(--text-2); }
   .rphint { font-size:11px; }
   .rphint.bad { color:var(--attn); }
+  .rphint.wait { color:var(--waiting); }
   .rpset input[type=text], .rpset select, .arfields input[type=text], .arline input, .arline select, .rptype input {
     height:26px; box-sizing:border-box; padding:0 8px; border-radius:6px; border:1px solid var(--border-2);
     background:var(--inset); color:var(--text); font-family:var(--mono); font-size:12px; }
@@ -1758,6 +1759,7 @@ async function loadInboxLists() {
   if (Array.isArray(disks)) IB.lists.disks = disks;
   if (Array.isArray(packages)) IB.lists.packages = packages;
   if (grants && Array.isArray(grants.requests)) IB.lists.writes = grants.requests;
+  if (grants && Array.isArray(grants.identities)) IB.lists.identities = grants.identities;
   IB.listsAt = Date.now();
   renderInbox();
 }
@@ -5246,7 +5248,7 @@ function renderRepo() {
   const mv = repoMove(rec);
   // A repo that lives only on this machine has no GitHub side: no identity to act as, and none to wait for.
   const local = !!(rec && rec.machine_only);
-  const sub = [`${rows.length} box${rows.length === 1 ? "" : "es"}`, local ? "only on this machine" : rec && rec.identity ? `acts as ${rec.identity}` : rec ? "no GitHub identity yet" : ""].filter(Boolean).join(" · ");
+  const sub = [`${rows.length} box${rows.length === 1 ? "" : "es"}`, local ? "only on this machine" : rec && rec.identity ? `acts as ${rec.identity}` : rec && rec.no_identity ? "no GitHub identity" : rec ? "no GitHub identity yet" : ""].filter(Boolean).join(" · ");
   let html = `<div class="phead"><h1>${esc(id)}</h1>${slug ? `<span class="mono dim">${esc(slug)}</span>` : ""}<span class="dim" id="rpsub">${esc(sub)}</span><span class="pgrow"></span>`
     + (slug ? `<a class="btn quiet" href="https://github.com/${esc(slug)}" target="_blank" rel="noopener">Open on GitHub</a>` : "")
     + `<button type="button" class="btn quiet" id="rpmem" title="The files this repo's agents remember by">Memories</button>`
@@ -5706,6 +5708,11 @@ async function saveRepoSetting(key, body) {
     // The record leaves out an identity it does not have and reading only when it is off, so the
     // merge above would keep the old ones.
     if (rec && rec.id === id && key === "local_identity") RP.rec = { ...RP.rec, identity: rec.identity || "", identity_reads_only: !!rec.identity_reads_only };
+    if (rec && rec.id === id && key === "identity") {
+      RP.rec = { ...RP.rec, identity: rec.identity || "", no_identity: !!rec.no_identity, identity_note: rec.identity_note || "", identity_candidates: rec.identity_candidates || [] };
+      // The identities to pick from are read only for a repo with none (`loadRepoPage`).
+      if (!RP.ids && !rec.identity) loadRepoPage(id);
+    }
     // And the switch when it is off.
     if (rec && rec.id === id && key === "jobs_may_leave") RP.rec = { ...RP.rec, jobs_may_leave: !!rec.jobs_may_leave };
     if (key === "kinds") RP.kinds = await readJson(`/api/repos/${encodeURIComponent(id)}/kinds`).catch(() => RP.kinds);
@@ -5808,19 +5815,24 @@ async function newBoxFromRepo(id) {
 // `{"identity"}` or `{"sync_connection"}`), as the rows around them are; the identities come from
 // `GET /api/fleet/git-grants`, read by `loadRepoPage` into `RP.ids`.
 
-// The GitHub identity row of a repo on GitHub: the identity it acts as, or the pick when it has none.
+// The GitHub identity row of a repo on GitHub: the identity it acts as, with No identity a press
+// away, or the pick when it has none, whether not chosen yet or none on purpose (SKEIN-2031).
 function repoGithubIdentityRow(rec) {
-  const ask = repoIdentityAsk(rec, RP.ids || []);
-  if (!ask) {
-    return repoSettingRow("identity", "GitHub identity", `<span class="mono">${esc(rec.identity || "none")}</span>`,
-      `<span class="rphint dim">Chosen under Settings → GitHub identities, in the Identity column beside this repo.</span>`);
+  if (rec.identity) {
+    return repoSettingRow("identity", "GitHub identity", `<span class="mono">${esc(rec.identity)}</span><button type="button" class="btn quiet" id="rpgidoff">Use no identity</button>`,
+      `<span class="rphint dim">Another is chosen under Settings → GitHub identities, in the Identity column beside this repo. With none, its boxes get no GitHub token.</span>`);
   }
-  const says = `<span class="rphint bad" id="rpgidsays">${esc(ask.says)}</span>`;
+  const none = !!rec.no_identity;
+  const ask = repoIdentityAsk({ ...rec, no_identity: false }, RP.ids || []);
+  const says = none
+    ? `<span class="rphint dim" id="rpgidsays">Its boxes get no GitHub token. They run and commit as usual, as the fleet's committer. Pick an identity to give them one.</span>`
+    : `<span class="rphint wait" id="rpgidsays">${esc(`${ask.says} ${ask.stops}`)}</span>`;
   if (!RP.ids) return repoSettingRow("identity", "GitHub identity", `<span class="dim">asking which identities there are…</span>`, says);
-  if (!ask.choices.length) return repoSettingRow("identity", "GitHub identity", `<span class="dim" id="rpgidnone">${esc(ask.none)}</span>`, says);
-  const pick = `<select id="rpgid" aria-label="GitHub identity its boxes act as"><option value="" selected>None yet</option>`
-    + ask.choices.map(c => `<option value="${esc(c.id)}">${esc(c.label)}</option>`).join("") + `</select>`;
-  return repoSettingRow("identity", "GitHub identity", pick, says);
+  const pick = `<select id="rpgid" aria-label="GitHub identity its boxes act as">${none ? "" : `<option value="" selected>Not chosen yet</option>`}`
+    + ask.choices.map(c => `<option value="${esc(c.id)}">${esc(c.label)}</option>`).join("")
+    + `<option value="${IDN_NONE}"${none ? " selected" : ""}>No identity</option></select>`;
+  return repoSettingRow("identity", "GitHub identity", pick, says
+    + (ask.none ? `<span class="rphint dim" id="rpgidnone">${esc(ask.none)}</span>` : ""));
 }
 
 // Under the work tracking row: where a repo moved here was tracked, and the press that connects it.
@@ -5835,11 +5847,12 @@ function repoTrackerOfferLine() {
 
 if (repoEl) {
   repoEl.addEventListener("change", e => {
-    if (e.target.id === "rpgid" && e.target.value) saveRepoSetting("identity", { identity: e.target.value });
+    if (e.target.id === "rpgid" && e.target.value) saveRepoSetting("identity", { identity: e.target.value === IDN_NONE ? "" : e.target.value });
   });
   repoEl.addEventListener("click", e => {
     const use = e.target.closest("[data-tracker-use]");
     if (use) { saveRepoSetting("sync_connection", { sync_connection: use.dataset.trackerUse }); return; }
+    if (e.target.closest("#rpgidoff")) { saveRepoSetting("identity", { identity: "" }); return; }
     if (e.target.closest("#rptrackopen")) { NX.setting = "tracking"; go("settings"); }
   });
 }
@@ -6901,7 +6914,7 @@ function drawIds() {
     html += `<section class="idsec" id="idsattn" aria-label="Needs attention"><div class="csub"><span class="lab">Needs attention</span></div>`
       + attn.map(a => `<div class="idatt ${a.tone}" data-attn="${esc(a.key)}">`
         + (a.repos.length ? `<span class="idattwho">${esc(a.repos.join(", "))}${a.boxes > 1 ? ` <span class="dim">· ${a.boxes} boxes</span>` : ""}</span>` : "")
-        + `<span class="idattsays">${esc(a.says)}</span>${idsFixButton(a.fix)}`
+        + `<span class="idattsays">${esc(a.says)}</span>${idsFixButton(a.fix)}${idsFixButton(a.also)}`
         + (a.fix && a.fix.kind === "recipe" && IDS.recipe ? `<span class="idattrecipe">${esc(a.fix.text)}</span>` : "") + `</div>`).join("") + `</section>`;
   }
   // The repos: which identity and token each uses, as menus, and a ✓ or what is wrong.
@@ -6912,8 +6925,9 @@ function drawIds() {
     const busy = IDS.busy === "move";
     const idSel = r.slug
       ? `<select data-pickid="${esc(r.repo)}" aria-label="The identity ${esc(r.repo)} uses"${busy ? " disabled" : ""}>`
-        + (r.identity ? "" : `<option value="" selected>Pick one…</option>`)
-        + r.options.map(o => `<option value="${esc(o.id)}"${o.id === r.identity ? " selected" : ""}>${esc(o.label)}</option>`).join("") + `</select>`
+        + (r.identity || r.none ? "" : `<option value="" selected>Pick one…</option>`)
+        + r.options.map(o => `<option value="${esc(o.id)}"${o.id === r.identity ? " selected" : ""}>${esc(o.label)}</option>`).join("")
+        + `<option value="${IDN_NONE}"${r.none ? " selected" : ""}>No identity</option></select>`
       : `<span class="dim">Not needed</span>`;
     const tokSel = r.slug && r.identity
       ? (r.app ? `<span class="idapp">App${r.tokens.length ? ", then" : ""}</span>` : "")
@@ -6925,7 +6939,7 @@ function drawIds() {
       : `<span class="dim">—</span>`;
     const st = r.status;
     const status = st.tone === "ok" ? `<span class="idok" aria-label="Working">✓</span>`
-      : `<span class="idstate ${st.tone}" title="${esc(st.says)}">${esc(st.short)}</span>${idsFixButton(st.fix)}`;
+      : `<span class="idstate ${st.tone}" title="${esc(st.says)}">${esc(st.short)}</span>${idsFixButton(st.fix)}${idsFixButton(st.also)}`;
     return `<div class="idtrow" data-use="${esc(r.repo)}"><span class="idtrepo"><button type="button" class="idur" data-repo="${esc(r.repo)}">${esc(r.repo)}</button>`
       + (r.slug && r.slug.toLowerCase() !== r.repo.toLowerCase() ? `<span class="mono dim idtslug">${esc(r.slug)}</span>` : "") + `</span>`
       + `<span class="idtid">${idSel}</span><span class="idttok">${tokSel}</span><span class="idtstat">${status}</span>`
@@ -7202,7 +7216,8 @@ function idsWatchInstall() {
     drawIds();
   }, IDS_INSTALL_EVERY);
 }
-// Switch repo `repo` to identity `to`, from its Identity menu or a button that offers it. Said once
+// Switch repo `repo` to identity `to`, or to none (`IDN_NONE`), from its Identity menu or a button
+// that offers it. Said once
 // it is done, at the top, and gone in a moment; a refusal is said on the repo's row.
 async function idsMoveRepo(repo, to) {
   const key = `move:${repo}`;
@@ -7213,8 +7228,10 @@ async function idsMoveRepo(repo, to) {
   for (const k of Object.keys(IDS.said)) if (IDS.said[k] && IDS.said[k].offer && IDS.said[k].offer.repo === repo) delete IDS.said[k];
   drawIds();
   try {
-    await idsSend(`/api/repos/${encodeURIComponent(repo)}/settings`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ identity: to }) });
-    idsOk("top", `${repo} now uses ${idnIdentityName(IDS.grants, to)}. New boxes get it now; running boxes keep committing as before until they restart.`);
+    const none = to === IDN_NONE;
+    await idsSend(`/api/repos/${encodeURIComponent(repo)}/settings`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ identity: none ? "" : to }) });
+    idsOk("top", none ? `${repo} is set to No identity. Its boxes get no GitHub token; running boxes keep committing as before until they restart.`
+      : `${repo} now uses ${idnIdentityName(IDS.grants, to)}. New boxes get it now; running boxes keep committing as before until they restart.`);
   } catch (e) {
     IDS.said[key] = { text: `Not switched: ${e.message}`, tone: "bad" };
   }
@@ -7361,6 +7378,7 @@ function idsFix(f) {
   const d = { ...f, identity: f.ident || f.identity };
   const into = sel => { const el = idsEl.querySelector(sel); if (el) { el.scrollIntoView({ block: "center" }); el.focus(); } return el; };
   if (d.fix === "switch") { idsMoveRepo(d.repo, d.to); return; }
+  if (d.fix === "none") { idsMoveRepo(d.repo, IDN_NONE); return; }
   if (d.fix === "allow") { idsAllow(d.repo, d.identity, d.slug, d.cred, false); return; }
   if (d.fix === "recipe") { IDS.recipe = !IDS.recipe; drawIds(); return; }
   if (d.fix === "pick") {
@@ -7457,6 +7475,7 @@ if (idsEl) {
   idsEl.addEventListener("change", e => {
     const t = e.target;
     if (t.dataset.pickid) {
+      if (t.value === IDN_NONE) { idsMoveRepo(t.dataset.pickid, IDN_NONE); return; }
       const row = idnTable(IDS.grants, IDS.repos, NX.boxes, Date.now(), IDS.probe).find(r => r.repo === t.dataset.pickid);
       const offer = t.value && row ? idnSwitchOffer(row, t.value, IDS.grants) : null;
       if (offer && offer.now) { IDS.offer = null; idsMoveRepo(t.dataset.pickid, t.value); }

@@ -9,19 +9,24 @@
 // `{"identity"}` or `{"sync_connection"}`), as the rows around them are; the identities come from
 // `GET /api/fleet/git-grants`, read by `loadRepoPage` into `RP.ids`.
 
-// The GitHub identity row of a repo on GitHub: the identity it acts as, or the pick when it has none.
+// The GitHub identity row of a repo on GitHub: the identity it acts as, with No identity a press
+// away, or the pick when it has none, whether not chosen yet or none on purpose (SKEIN-2031).
 function repoGithubIdentityRow(rec) {
-  const ask = repoIdentityAsk(rec, RP.ids || []);
-  if (!ask) {
-    return repoSettingRow("identity", "GitHub identity", `<span class="mono">${esc(rec.identity || "none")}</span>`,
-      `<span class="rphint dim">Chosen under Settings → GitHub identities, in the Identity column beside this repo.</span>`);
+  if (rec.identity) {
+    return repoSettingRow("identity", "GitHub identity", `<span class="mono">${esc(rec.identity)}</span><button type="button" class="btn quiet" id="rpgidoff">Use no identity</button>`,
+      `<span class="rphint dim">Another is chosen under Settings → GitHub identities, in the Identity column beside this repo. With none, its boxes get no GitHub token.</span>`);
   }
-  const says = `<span class="rphint bad" id="rpgidsays">${esc(ask.says)}</span>`;
+  const none = !!rec.no_identity;
+  const ask = repoIdentityAsk({ ...rec, no_identity: false }, RP.ids || []);
+  const says = none
+    ? `<span class="rphint dim" id="rpgidsays">Its boxes get no GitHub token. They run and commit as usual, as the fleet's committer. Pick an identity to give them one.</span>`
+    : `<span class="rphint wait" id="rpgidsays">${esc(`${ask.says} ${ask.stops}`)}</span>`;
   if (!RP.ids) return repoSettingRow("identity", "GitHub identity", `<span class="dim">asking which identities there are…</span>`, says);
-  if (!ask.choices.length) return repoSettingRow("identity", "GitHub identity", `<span class="dim" id="rpgidnone">${esc(ask.none)}</span>`, says);
-  const pick = `<select id="rpgid" aria-label="GitHub identity its boxes act as"><option value="" selected>None yet</option>`
-    + ask.choices.map(c => `<option value="${esc(c.id)}">${esc(c.label)}</option>`).join("") + `</select>`;
-  return repoSettingRow("identity", "GitHub identity", pick, says);
+  const pick = `<select id="rpgid" aria-label="GitHub identity its boxes act as">${none ? "" : `<option value="" selected>Not chosen yet</option>`}`
+    + ask.choices.map(c => `<option value="${esc(c.id)}">${esc(c.label)}</option>`).join("")
+    + `<option value="${IDN_NONE}"${none ? " selected" : ""}>No identity</option></select>`;
+  return repoSettingRow("identity", "GitHub identity", pick, says
+    + (ask.none ? `<span class="rphint dim" id="rpgidnone">${esc(ask.none)}</span>` : ""));
 }
 
 // Under the work tracking row: where a repo moved here was tracked, and the press that connects it.
@@ -36,11 +41,12 @@ function repoTrackerOfferLine() {
 
 if (repoEl) {
   repoEl.addEventListener("change", e => {
-    if (e.target.id === "rpgid" && e.target.value) saveRepoSetting("identity", { identity: e.target.value });
+    if (e.target.id === "rpgid" && e.target.value) saveRepoSetting("identity", { identity: e.target.value === IDN_NONE ? "" : e.target.value });
   });
   repoEl.addEventListener("click", e => {
     const use = e.target.closest("[data-tracker-use]");
     if (use) { saveRepoSetting("sync_connection", { sync_connection: use.dataset.trackerUse }); return; }
+    if (e.target.closest("#rpgidoff")) { saveRepoSetting("identity", { identity: "" }); return; }
     if (e.target.closest("#rptrackopen")) { NX.setting = "tracking"; go("settings"); }
   });
 }
