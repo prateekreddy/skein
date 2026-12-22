@@ -71,7 +71,7 @@ jobs:
         run: |
           shellcheck krunboot/install/install.sh krunboot/install/release.sh krunboot/install/skein-fleet \
             image/mkosi.extra/usr/lib/skein/skein-cockpit image/mkosi.extra/usr/lib/skein/skein-grow \
-            krunboot/ci/sbx-stub
+            krunboot/ci/sbx-stub krunboot/ci/bootlog.sh
       - uses: actions/download-artifact@v8
         with:
           name: fleet-release
@@ -102,13 +102,21 @@ jobs:
         run: python3 krunboot/ci/leftovers.py snapshot "$RUNNER_TEMP/before.json"
       - name: the curl line
         run: curl -fsSL "$RELEASE_URL/install.sh" | SKEIN_FLEET_SOURCE_REF="$GITHUB_REF_NAME" sh
+      # A first boot answers in 200-280 s here, and its longest silence is the build's last crate,
+      # about 110 s. A VM that has written nothing for five minutes has stalled; it is not just a
+      # slow boot (SKEIN-2034).
       - name: the cockpit answers on 127.0.0.1:7878
-        run: krunboot/ci/cockpit-answers.sh 3600
+        run: ~/.local/bin/skein-fleet wait --timeout 900 --quiet 300
       - name: resize, and the cockpit answers again
         run: |
           ~/.local/bin/skein-fleet resize --disk 65
-          krunboot/ci/cockpit-answers.sh 600
+          ~/.local/bin/skein-fleet wait --timeout 600 --quiet 300
           journalctl --user --no-pager -o cat | grep -E 'skein-grow: grew skein-boxes to 65 GiB'
+      # Before the uninstall, which takes the service and the VMM's state away. Kept whatever
+      # happened, a cancel included: a boot that stalled is the case it is for.
+      - name: what the boot left, with no credential in it
+        if: always()
+        run: krunboot/ci/bootlog.sh "$RUNNER_TEMP/boot-logs"
       - name: uninstall
         if: ${{ !cancelled() }}
         run: ~/.local/bin/skein-fleet uninstall --delete-data
@@ -119,16 +127,14 @@ jobs:
           python3 krunboot/ci/leftovers.py compare "$RUNNER_TEMP/before.json" "$RUNNER_TEMP/after.json"
       - if: failure()
         run: |
-          journalctl --user -u skein-fleet --no-pager | tail -n 300 || true
-          sudo journalctl -b -k --no-pager | grep DENIED | tail -n 40 || true
-      - if: ${{ !cancelled() }}
-        run: journalctl --user --no-pager > "$RUNNER_TEMP/skein-fleet.log" 2>&1 || true
+          tail -n 300 "$RUNNER_TEMP/boot-logs/console.txt" || true
+          cat "$RUNNER_TEMP/boot-logs/kernel.txt" || true
       - uses: actions/upload-artifact@v7
-        if: ${{ !cancelled() }}
+        if: always()
         with:
           name: install-logs
           path: |
-            ${{ runner.temp }}/skein-fleet.log
+            ${{ runner.temp }}/boot-logs
             ${{ runner.temp }}/http.log
           if-no-files-found: ignore
 
@@ -197,11 +203,11 @@ jobs:
       - name: the curl line, beside the sbx fleet
         run: |
           curl -fsSL "$RELEASE_URL/install.sh" | SKEIN_FLEET_SOURCE_REF="$GITHUB_REF_NAME" sh
-          krunboot/ci/cockpit-answers.sh 3600
+          ~/.local/bin/skein-fleet wait --timeout 900 --quiet 300
       - name: skein-fleet migrate
         run: |
           ~/.local/bin/skein-fleet migrate
-          krunboot/ci/cockpit-answers.sh 1200
+          ~/.local/bin/skein-fleet wait --timeout 1200 --quiet 300
       - name: the box is on the VM's volume, in a project quota of its own
         run: |
           ~/.local/bin/skein-fleet stop
@@ -263,15 +269,19 @@ jobs:
           ! systemctl --user is-enabled --quiet skein-fleet.service
           test ! -e ~/.skein/.skein-move
           python3 krunboot/ci/sbxmove.py back "$SBX_STUB_HOME" "$SBX_STUB_FLEET" "$RUNNER_TEMP/before.json"
+      - name: what the boots left, with no credential in it
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/boot-logs"
+          cp ~/.skein/.skein-move/result ~/.skein/.skein-move/back.result "$RUNNER_TEMP/boot-logs/" 2>/dev/null || true
+          krunboot/ci/bootlog.sh "$RUNNER_TEMP/boot-logs"
       - if: failure()
         run: |
-          journalctl --user --no-pager -o cat | grep -E 'skein-cockpit|skein:' | tail -n 120 || true
-          cat ~/.skein/.skein-move/result ~/.skein/.skein-move/back.result 2>/dev/null || true
-      - if: ${{ !cancelled() }}
-        run: journalctl --user --no-pager > "$RUNNER_TEMP/skein-fleet.log" 2>&1 || true
+          grep -E 'skein-cockpit|skein:' "$RUNNER_TEMP/boot-logs/console.txt" | tail -n 120 || true
+          cat "$RUNNER_TEMP/boot-logs/result" "$RUNNER_TEMP/boot-logs/back.result" 2>/dev/null || true
       - uses: actions/upload-artifact@v7
-        if: ${{ !cancelled() }}
+        if: always()
         with:
           name: migrate-logs
-          path: ${{ runner.temp }}/skein-fleet.log
+          path: ${{ runner.temp }}/boot-logs
           if-no-files-found: ignore
