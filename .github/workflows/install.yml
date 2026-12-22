@@ -20,14 +20,16 @@ name: install
 #           4. uninstalls with --delete-data, snapshots again, and fails on any difference: files,
 #              links, unit files, units, AppArmor profiles or packages.
 #
-# Not a gate of `tools/gates.sh`: it needs root and a hypervisor. Runs on `try/install-*` and
+# Not a gate of `tools/gates.sh`: it needs root and a hypervisor. Besides the host side and the
+# image, it runs when the move's own code changes (`src/volume`, `src/fence.rs`), which the
+# `migrate` job drives. Runs on `try/install-*` and
 # `try/fleetmove-*` pushes, so a sabotage can be proved there; never for a pull request from a fork.
 on:
   push:
     branches: ["**"]
-    paths: ["krunboot/**", "vmmjail/**", "image/**", "bootstrap.sh", ".github/workflows/install.yml", ".github/workflows/fleet-release.yml"]
+    paths: ["krunboot/**", "vmmjail/**", "image/**", "bootstrap.sh", "src/volume/**", "src/volume.rs", "src/fence.rs", ".github/workflows/install.yml", ".github/workflows/fleet-release.yml"]
   pull_request:
-    paths: ["krunboot/**", "vmmjail/**", "image/**", "bootstrap.sh", ".github/workflows/install.yml", ".github/workflows/fleet-release.yml"]
+    paths: ["krunboot/**", "vmmjail/**", "image/**", "bootstrap.sh", "src/volume/**", "src/volume.rs", "src/fence.rs", ".github/workflows/install.yml", ".github/workflows/fleet-release.yml"]
   workflow_dispatch:
 
 permissions:
