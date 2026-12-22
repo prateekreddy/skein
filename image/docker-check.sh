@@ -108,6 +108,12 @@ fi
 grep -q '/run/user/1000/systemd/private' "$work/sockets" \
   || { cat "$work/sockets" >&2; fail "the user manager's socket is not where the /run/user cover is"; }
 echo "docker-check:    agent's user manager is reachable only under /run/user/1000, which boxes have covered"
+# A box's fresh cgroup2, in a cgroup namespace of its own, is rooted at the box's own cgroup, and
+# what keeps that root's limits from the box is the kernel's nsdelegate on the tree's mount
+# (tests/isolation_bwrap/cgroupwall.rs). systemd sets it; this says the image's does.
+sudo systemd-run --machine="$machine" --pipe --wait --quiet /bin/sh -c 'grep " /sys/fs/cgroup cgroup2 " /proc/self/mounts' \
+  | grep -q nsdelegate || fail "the image's cgroup2 mount has no nsdelegate"
+echo "docker-check:    the cgroup tree is mounted with nsdelegate"
 as_agent 'docker pull -q alpine' >/dev/null || fail "alpine could not be pulled"
 
 echo "docker-check: 2. a privileged container with / mounted is still only agent"

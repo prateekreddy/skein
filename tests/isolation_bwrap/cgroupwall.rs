@@ -156,7 +156,8 @@ fn alive(pid: u32) -> bool {
 /// - a box made without a user namespace of its own: `via-root` and `via-cwd` land, as they do for
 ///   the process in no namespace this checks first. (The signal scope alone is not what refuses
 ///   them: a try run with `scope_cmd` emptied still refused both.)
-/// - a kernel cgroup mount without `nsdelegate`: `fresh-root-ceiling` lands, for both boxes.
+/// - a kernel cgroup mount without `nsdelegate` (the remount below left out, on a runner whose
+///   mount lacks it): `fresh-root-ceiling` and `fresh-root-kill` land, for both boxes.
 #[test]
 fn a_box_cannot_write_the_cgroup_tree_even_where_its_uid_owns_it() {
     if !bwrap_works() {
@@ -174,9 +175,17 @@ fn a_box_cannot_write_the_cgroup_tree_even_where_its_uid_owns_it() {
              route was NOT measured",
         );
     }
+    // The fresh-mount refusal is the kernel's `nsdelegate`, which systemd mounts the tree with, the
+    // fleet image's included (image/docker-check.sh asserts it there). Some runners' mounts lack it,
+    // and the test would then measure a machine unlike the one it is for; it is a mount option of
+    // the tree's root, set from the initial namespace, so it is put on here as systemd would.
+    if !nsdelegate() {
+        sudo("mount -o remount,nsdelegate /sys/fs/cgroup", &[]);
+    }
     assert!(
         nsdelegate(),
-        "the cgroup2 mount here has no nsdelegate, which the fresh-mount refusal rests on: {}",
+        "the cgroup2 mount here has no nsdelegate and could not be given it, and the fresh-mount \
+         refusal rests on it: {}",
         fs::read_to_string("/proc/self/mounts").unwrap_or_default()
     );
 
