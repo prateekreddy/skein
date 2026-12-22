@@ -244,36 +244,74 @@ pub struct GitconfigOf<'a> {
 /// Edited as a copy in a directory of skein's own, then renamed over the name (SKEIN-1255,
 /// SKEIN-1287): `git config --file` reopens its path on every call and follows a link there, so a
 /// file edited in place is one the box could swap for a link between two of them. Nothing here stops
-/// a start: with no git, no helper, or an edit that fails, the box keeps the file it had.
+/// a start: with no git or no helper there is nothing to wire, and a file that could not be read,
+/// edited or written is the one the box keeps, which `tell` says.
 pub fn gitconfig(of: &GitconfigOf, tell: &mut dyn FnMut(&str)) {
     if !is_executable(Path::new(of.helper)) || binds::on_path(of.path, "git").is_none() {
         return;
     }
     const NAME: &str = ".gitconfig";
-    let linked = lstat_at(of.home_at.raw(), NAME).is_ok_and(|st| is(&st, libc::S_IFLNK));
-    let inside = linked.then(|| linked_inside(of, NAME)).flatten();
-    if linked && inside.is_none() {
+    let leave = |tell: &mut dyn FnMut(&str), why: &str| {
         tell(&format!(
-            "skein: {}'s ~/.gitconfig is a link to something outside its own home; it is replaced \
-             by a file of its own, started from the sandbox's ~/.gitconfig",
+            "skein: {}'s {why} — it is left exactly as it is, so git in the box may ask for a \
+             password, or fail, where it should use the box's own GitHub access",
             of.box_name
-        ));
-    }
+        ))
+    };
+    const UNREADABLE: &str = "~/.gitconfig is there but could not be read as a file";
+    let linked = match lstat_at(of.home_at.raw(), NAME) {
+        Ok(st) => is(&st, libc::S_IFLNK),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(_) => return leave(tell, UNREADABLE),
+    };
+    let inside = match linked.then(|| leads_to(of, NAME)) {
+        None => None,
+        Some(Leads::Inside(dir, name)) => Some((dir, name)),
+        Some(Leads::Out) => None,
+        Some(Leads::Unusable) => return leave(tell, UNREADABLE),
+    };
+    let replaced = linked && inside.is_none();
     let (dir, name) = match &inside {
         Some((dir, name)) => (dir.as_ref().unwrap_or(of.home_at), name.as_str()),
         None => (of.home_at, NAME),
     };
-    let (body, mode) = if linked && inside.is_none() {
-        let from = std::fs::read(of.sandbox_home.join(NAME)).unwrap_or_default();
-        (from, default_mode())
-    } else {
-        match read_regular_stat(dir, name) {
-            Ok(Some((body, st))) => (body, st.st_mode & 0o7777),
-            _ => (Vec::new(), default_mode()),
-        }
+    // Only a file that is not there starts empty. One that is there and could not be read holds
+    // something of the person's, and a file of skein's settings alone in its place would lose it.
+    let (body, mode) =
+        if replaced {
+            match std::fs::read(of.sandbox_home.join(NAME)) {
+                Ok(body) => (body, default_mode()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Vec::new(), default_mode()),
+                Err(_) => return leave(
+                    tell,
+                    "~/.gitconfig is a link to something outside its own home, and the sandbox's \
+                     ~/.gitconfig, which would replace it, could not be read",
+                ),
+            }
+        } else {
+            match read_regular_stat(dir, name) {
+                Ok(Some((body, st))) => (body, st.st_mode & 0o7777),
+                Ok(None) => (Vec::new(), default_mode()),
+                Err(_) => return leave(tell, UNREADABLE),
+            }
+        };
+    let Some(edited) = edited(&body, of.helper) else {
+        return leave(
+            tell,
+            "~/.gitconfig could not be given skein's settings: git refused to edit it",
+        );
     };
-    if let Some(edited) = edited(&body, of.helper) {
-        let _ = write_new(dir, name, &edited, mode, None);
+    match write_new(dir, name, &edited, mode, None) {
+        Ok(()) if replaced => tell(&format!(
+            "skein: {}'s ~/.gitconfig is a link to something outside its own home; it is replaced \
+             by a file of its own, started from the sandbox's ~/.gitconfig",
+            of.box_name
+        )),
+        Ok(()) => {}
+        Err(_) => leave(
+            tell,
+            "~/.gitconfig could not be written with skein's settings",
+        ),
     }
 }
 
@@ -282,14 +320,35 @@ fn is_executable(at: &Path) -> bool {
     std::fs::metadata(at).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
-/// Where the link `name` in the box's home leads, when that is a regular file of this uid's inside
-/// the same home: its directory, held from the home down with no link followed (`None` is the home
-/// itself), and its name there.
-fn linked_inside(of: &GitconfigOf, name: &str) -> Option<(Option<Held>, String)> {
+/// Where a link in the box's home leads.
+enum Leads {
+    /// To a regular file of this uid's inside the same home: its directory, held from the home down
+    /// with no link followed (`None` is the home itself), and its name there.
+    Inside(Option<Held>, String),
+    /// Out of the home, or nowhere.
+    Out,
+    /// To something in the home that is not a file skein can edit, or it could not be asked.
+    Unusable,
+}
+
+fn leads_to(of: &GitconfigOf, name: &str) -> Leads {
     let home = PathBuf::from(format!("/proc/self/fd/{}", of.home_at.raw()));
-    let real = std::fs::read_link(&home).ok()?;
-    let target = std::fs::canonicalize(home.join(name)).ok()?;
-    let inside = target.strip_prefix(&real).ok()?;
+    let target = match std::fs::canonicalize(home.join(name)) {
+        Ok(target) => target,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Leads::Out,
+        Err(_) => return Leads::Unusable,
+    };
+    let Ok(real) = std::fs::read_link(&home) else {
+        return Leads::Unusable;
+    };
+    let Ok(inside) = target.strip_prefix(&real) else {
+        return Leads::Out;
+    };
+    held_down(of, inside).map_or(Leads::Unusable, |(dir, file)| Leads::Inside(dir, file))
+}
+
+/// The regular file of this uid's at `inside`, under the box's home: its directory and its name.
+fn held_down(of: &GitconfigOf, inside: &Path) -> Option<(Option<Held>, String)> {
     let mut parts: Vec<&str> = inside.iter().map(|c| c.to_str()).collect::<Option<_>>()?;
     let file = parts.pop()?.to_string();
     let mut dir: Option<Held> = None;
@@ -302,7 +361,7 @@ fn linked_inside(of: &GitconfigOf, name: &str) -> Option<(Option<Held>, String)>
 }
 
 /// `body` with the helper, `useHttpPath` and the two rewrites set by git itself, in a private
-/// directory. `None` when there is nowhere to edit it.
+/// directory. `None` when there is nowhere to edit it, or git refuses: a file it cannot parse.
 fn edited(body: &[u8], helper: &str) -> Option<Vec<u8>> {
     use std::os::unix::fs::DirBuilderExt;
     let now = std::time::SystemTime::now()
@@ -325,14 +384,19 @@ fn edited(body: &[u8], helper: &str) -> Option<Vec<u8>> {
             &["--add", rewrite, "git@github.com:"],
             &["--add", rewrite, "ssh://git@github.com/"],
         ] {
-            let _ = std::process::Command::new("git")
+            let did = std::process::Command::new("git")
                 .args(["config", "--file"])
                 .arg(&file)
                 .args(words)
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
-                .status();
+                .status()
+                .ok()?;
+            // 5 is git's answer for a name there was nothing of to clear.
+            if !did.success() && !(words[0] == "--unset-all" && did.code() == Some(5)) {
+                return None;
+            }
         }
         std::fs::read(&file).ok()
     });
@@ -707,6 +771,86 @@ mod tests {
                 std::fs::read_to_string(&decoy).unwrap(),
                 "[user]\n\tname = decoy\n",
                 "{what}: written through the box's link"
+            );
+        }
+    }
+
+    /// **A gitconfig that is there and cannot be read is left as it is, and the start says so**: the
+    /// box's own `~/.gitconfig`, the file its dotfiles link leads to, and something that is not a
+    /// file at either; the sandbox's, which a link out would be replaced by a copy of; and one git
+    /// itself cannot parse.
+    ///
+    /// What makes it fail: a read that failed taken for no file, which put a file holding only
+    /// skein's settings over the person's own (as the launcher did).
+    #[test]
+    fn a_gitconfig_that_cannot_be_read_is_left_as_it_is() {
+        let dir = tempdir();
+        let base = std::fs::canonicalize::<&Path>(dir.as_ref()).unwrap();
+        let helper = base.join("git-credential-skein");
+        write(&helper, "#!/bin/sh\n");
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = std::env::var("PATH").unwrap();
+        const OWN: &str = "[user]\n\tname = box\n";
+        let shut = |at: &Path| {
+            write(at, OWN);
+            std::fs::set_permissions(at, std::fs::Permissions::from_mode(0)).unwrap();
+        };
+        for what in [
+            "unreadable",
+            "unreadable behind a link",
+            "a directory",
+            "a directory behind a link",
+            "a sandbox copy it cannot read",
+            "not a gitconfig",
+        ] {
+            let home = base.join("homes").join(what);
+            let sandbox = base.join("sandboxes").join(what);
+            std::fs::create_dir_all(&home).unwrap();
+            std::fs::create_dir_all(&sandbox).unwrap();
+            let own = home.join(".gitconfig");
+            let mine = home.join("mine");
+            match what {
+                "unreadable" => shut(&own),
+                "unreadable behind a link" => {
+                    shut(&mine);
+                    symlink("mine", &own).unwrap();
+                }
+                "a directory" => std::fs::create_dir(&own).unwrap(),
+                "a directory behind a link" => {
+                    std::fs::create_dir(&mine).unwrap();
+                    symlink("mine", &own).unwrap();
+                }
+                "a sandbox copy it cannot read" => {
+                    shut(&sandbox.join(".gitconfig"));
+                    symlink(&helper, &own).unwrap();
+                }
+                _ => write(&own, "[user\nname = box\n"),
+            }
+            // What is at a name: its kind, its inode, and for a link where it leads.
+            let now = || {
+                [&own, &mine].map(|at| {
+                    use std::os::unix::fs::MetadataExt;
+                    let st = std::fs::symlink_metadata(at).ok()?;
+                    Some((st.mode(), st.ino(), st.len(), std::fs::read_link(at).ok()))
+                })
+            };
+            let before = now();
+            let mut told = Vec::new();
+            gitconfig(
+                &GitconfigOf {
+                    box_name: "web-main",
+                    home_at: &Held::open_path(&home).unwrap(),
+                    sandbox_home: &sandbox,
+                    helper: &helper.to_string_lossy(),
+                    path: &path,
+                },
+                &mut |s| told.push(s.to_string()),
+            );
+            assert_eq!(now(), before, "{what}: replaced or rewritten");
+            assert_eq!(told.len(), 1, "{what}: {told:?}");
+            assert!(
+                told[0].contains("left exactly as it is"),
+                "{what}: {told:?}"
             );
         }
     }

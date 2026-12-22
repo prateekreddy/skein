@@ -254,15 +254,20 @@ pub fn hold(
     Ok(held)
 }
 
-/// Something other than a regular file is at a name, or it could not be read.
-#[derive(Debug)]
-pub struct NotRegular;
+/// Why there is something at a name and no contents of it.
+#[derive(Debug, PartialEq, Eq)]
+pub enum NotRead {
+    /// Something other than a regular file: a link, a FIFO, a directory.
+    NotAFile,
+    /// It could not be opened or read. What it holds is unknown, so it is never written over.
+    Unreadable,
+}
 
 /// The contents of the regular file `name` in `dir`: `Ok(None)` when there is none, `Err` when
 /// something other than a regular file is at the name (a link is not followed, and a FIFO is not
 /// waited on), or it cannot be read. A file a box writes is read only if it is what it claims to
 /// be at that name (SKEIN-1303).
-pub fn read_regular(dir: &Held, name: &str) -> Result<Option<Vec<u8>>, NotRegular> {
+pub fn read_regular(dir: &Held, name: &str) -> Result<Option<Vec<u8>>, NotRead> {
     Ok(read_regular_stat(dir, name)?.map(|(body, _)| body))
 }
 
@@ -270,8 +275,8 @@ pub fn read_regular(dir: &Held, name: &str) -> Result<Option<Vec<u8>>, NotRegula
 pub(super) fn read_regular_stat(
     dir: &Held,
     name: &str,
-) -> Result<Option<(Vec<u8>, libc::stat)>, NotRegular> {
-    let c = name_c(name).map_err(|_| NotRegular)?;
+) -> Result<Option<(Vec<u8>, libc::stat)>, NotRead> {
+    let c = name_c(name).map_err(|_| NotRead::Unreadable)?;
     // SAFETY: a valid descriptor and NUL-terminated name; checked before it is owned.
     let fd = unsafe {
         libc::openat(
@@ -281,19 +286,23 @@ pub(super) fn read_regular_stat(
         )
     };
     if fd < 0 {
-        return match std::io::Error::last_os_error().kind() {
-            std::io::ErrorKind::NotFound => Ok(None),
-            _ => Err(NotRegular),
+        // `O_NOFOLLOW` answers `ELOOP` for a link, and a socket or a device with nothing behind it
+        // answers `ENXIO`.
+        return match std::io::Error::last_os_error().raw_os_error() {
+            Some(libc::ENOENT) => Ok(None),
+            Some(libc::ELOOP | libc::ENXIO) => Err(NotRead::NotAFile),
+            _ => Err(NotRead::Unreadable),
         };
     }
     // SAFETY: just opened, owned by nothing else.
     let mut file = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(fd) });
-    let st = fstat(file.as_raw_fd()).map_err(|_| NotRegular)?;
+    let st = fstat(file.as_raw_fd()).map_err(|_| NotRead::Unreadable)?;
     if !is(&st, libc::S_IFREG) {
-        return Err(NotRegular);
+        return Err(NotRead::NotAFile);
     }
     let mut out = Vec::new();
-    file.read_to_end(&mut out).map_err(|_| NotRegular)?;
+    file.read_to_end(&mut out)
+        .map_err(|_| NotRead::Unreadable)?;
     Ok(Some((out, st)))
 }
 
@@ -395,9 +404,10 @@ fn write_new_kept(
 }
 
 /// Is something at `name` in `dir`, a link counting as there even when it leads nowhere: a copy
-/// made onto it would be written wherever it points (SKEIN-1255).
+/// made onto it would be written wherever it points (SKEIN-1255). Only the answer that there is
+/// nothing is no: a name that could not be asked about is not one to write a new file at.
 fn there(dir: &Held, name: &str) -> bool {
-    lstat_at(dir.raw(), name).is_ok()
+    !lstat_at(dir.raw(), name).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
 }
 
 /// Copy `src`, as `cp -a` would, to `name` in `dir`: a link as a link, a file with its mode and
@@ -537,6 +547,12 @@ impl Copy<'_> {
         let st = lstat_at(self.dir.raw(), LOGIN_REL).ok()?;
         is(&st, libc::S_IFREG).then_some(st)
     }
+
+    /// Is there a file here whose contents could not be read? It may hold a login or a repo's MCP
+    /// grants, so it is neither judged as one without nor written over.
+    fn unreadable(&self) -> bool {
+        read_regular(self.dir, LOGIN_REL) == Err(NotRead::Unreadable)
+    }
 }
 
 /// Only the login moves, and it is merged rather than copied over: the agent's block is taken, and
@@ -544,7 +560,9 @@ impl Copy<'_> {
 /// `null` block is skipped for the reason a logout is: an absent credential must never overwrite a
 /// present one. The destination keeps the source's times, as `cp -p` gave it, or the two would take
 /// turns being newer and copy back and forth on every start. Both files are read only if they are
-/// regular files at their names (SKEIN-1303).
+/// regular files at their names (SKEIN-1303). A destination that is there and cannot be read is left
+/// as it is; one that is a link is replaced, and one that is not JSON holds no grant anything could
+/// use, so both start empty.
 pub fn merge_login(from: &Held, to: &Held) -> bool {
     let (from, to) = (Copy { dir: from }, Copy { dir: to });
     let Some(incoming) = from
@@ -559,8 +577,11 @@ pub fn merge_login(from: &Held, to: &Held) -> bool {
     if block.is_null() {
         return false;
     }
-    let mut merged = to
-        .bytes()
+    let held = match read_regular(to.dir, LOGIN_REL) {
+        Err(NotRead::Unreadable) => return false,
+        held => held.ok().flatten(),
+    };
+    let mut merged = held
         .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
         .filter(|v| v.is_object())
         .unwrap_or_else(|| serde_json::json!({}));
@@ -592,13 +613,29 @@ pub fn merge_login(from: &Held, to: &Held) -> bool {
 /// which is the vacuum case here. A fleet copy revoked while its refresh token still claims a future
 /// expiry reads exactly like a working one, and nothing skein holds can tell them apart (SKEIN-1819).
 ///
-/// `mine` is the box's agent home, held; `canon` the sandbox's. `tell` gets the one sentence this can
-/// say, about a box whose own login outlives the fleet's.
+/// A copy that is there and cannot be read is neither: nothing moves, in either direction, because a
+/// fleet copy nobody could read is not a fleet with no login.
+///
+/// `mine` is the box's agent home, held; `canon` the sandbox's. `tell` gets a sentence about a copy
+/// that could not be read, and one about a box whose own login outlives the fleet's.
 pub fn sync_login(mine: &Held, canon: &Held, box_name: &str, tell: &mut dyn FnMut(&str)) {
     let now = now_ms();
     let mine = Copy { dir: mine };
     let canon = Copy { dir: canon };
     let rel = format!(".claude/{LOGIN_REL}");
+    if mine.unreadable() {
+        return tell(&format!(
+            "skein: {box_name}'s ~/{rel} is there but could not be read — it is left exactly as it \
+             is, so the agent may ask you to sign in; removing that file lets the box take the \
+             fleet's login within the minute"
+        ));
+    }
+    if canon.unreadable() {
+        return tell(&format!(
+            "skein: the fleet's own ~/{rel} is there but could not be read — it is left exactly as \
+             it is, and {box_name} was given no login from it, so the agent may ask you to sign in"
+        ));
+    }
     match (canon.life(now), mine.life(now)) {
         (Some(c), Some(m)) => {
             let mtime = |st: Option<libc::stat>| st.map(|s| (s.st_mtime, s.st_mtime_nsec));
@@ -671,7 +708,7 @@ pub fn edit_json(
     let raw = match read_regular(dir, name) {
         Ok(Some(raw)) => raw,
         Ok(None) => Vec::new(),
-        Err(NotRegular) => return Edited::LeftAlone,
+        Err(_) => return Edited::LeftAlone,
     };
     let absent = !there(dir, name);
     let mut data = if (absent || !settings) && String::from_utf8_lossy(&raw).trim().is_empty() {

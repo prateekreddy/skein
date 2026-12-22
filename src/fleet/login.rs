@@ -28,7 +28,7 @@ use super::*;
 /// file: the launcher's `login_life` and `merge_login` read a box's copy the same way (SKEIN-1303),
 /// and `boxfile` is the host's spelling of the same rule.
 const LOGIN_MERGE_PY: &str = r#"
-import secrets, stat
+import errno, secrets, stat
 
 KEYS = ("accessToken", "refreshToken")
 # The directories a path is measured from: named by skein, never by a box. Below the longest one
@@ -102,11 +102,20 @@ def merged(source_path, dest_path):
     """The LOGIN blocks move; nothing else does.
 
     `mcpOAuth` in particular stays where it is: that block holds per-box grants for MCP servers, and
-    a box's work-tracking gateway belongs to its repository."""
+    a box's work-tracking gateway belongs to its repository.
+
+    A destination that is there and cannot be read raises, so it is left as it is: it may hold those
+    grants. Nothing at the name, a link or something else that is not a file (`own` refuses those
+    with ELOOP, ENXIO or no errno), and a file that is not JSON all start empty, as the start's
+    `merge_login` has it."""
     src, _ = own(source_path)
     try:
         dst, _ = own(dest_path)
-    except Exception:
+    except OSError as e:
+        if e.errno not in (None, errno.ENOENT, errno.ELOOP, errno.ENXIO):
+            raise
+        dst = {}
+    except ValueError:
         dst = {}
     if not isinstance(dst, dict):
         dst = {}
@@ -2302,6 +2311,83 @@ for a in sys.argv[2:]:
             .filter(|n| n != ".credentials.json" && n != "settings.json")
             .collect();
         assert!(strays.is_empty(), "left behind: {strays:?}");
+    }
+
+    /// **A credentials file that is there and cannot be read is given nothing, at a start and by the
+    /// heal**, whichever side it is on. It may hold per-repo MCP grants, and the fleet's may hold the
+    /// login every box is seeded from, so it is not a box with no login and not a fleet with none.
+    ///
+    /// The second half opens the file again and runs the same two, which then do give it the login
+    /// with its grant kept: so what was refused is the unreadable file and not the fixture.
+    ///
+    /// What makes it fail: a read that failed taken for no file. A start then put the fleet's login
+    /// alone over a box's grants, and a box's login over the fleet's own copy.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_credentials_file_that_cannot_be_read_is_not_a_missing_one() {
+        use std::os::unix::fs::PermissionsExt;
+        let _g = crate::testutil::env_lock();
+        let good = r#"{"claudeAiOauth":{"accessToken":"skein-test-good","refreshToken":"r","expiresAt":32503680000000}}"#;
+        let own = r#"{"claudeAiOauth":{"accessToken":"","refreshToken":""},"mcpOAuth":{"sync|a":{"accessToken":"skein-test-grant"}}}"#;
+        for by in ["the start", "the heal"] {
+            for shut in ["the box's", "the fleet's"] {
+                let home = crate::testutil::tempdir();
+                let home = home.as_ref() as &std::path::Path;
+                let boxes = crate::testutil::tempdir();
+                let boxes = boxes.as_ref() as &std::path::Path;
+                let mine = boxes.join("web-main/home/.claude");
+                let canon = home.join(".claude");
+                let (from, to) = match shut {
+                    "the box's" => (&canon, &mine),
+                    _ => (&mine, &canon),
+                };
+                for (at, body) in [(from, good), (to, own)] {
+                    std::fs::create_dir_all(at).unwrap();
+                    std::fs::write(at.join(".credentials.json"), body).unwrap();
+                }
+                let file = to.join(".credentials.json");
+                let mode = |m| {
+                    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(m)).unwrap()
+                };
+                let run = || {
+                    let mut said = Vec::new();
+                    if by == "the heal" {
+                        run_heal(home, boxes);
+                    } else {
+                        let hold = |p| super::super::boxstart::Held::open_path(p).unwrap();
+                        super::super::boxstart::sync_login(
+                            &hold(&mine),
+                            &hold(&canon),
+                            "web-main",
+                            &mut |s| said.push(s.to_string()),
+                        );
+                    }
+                    said
+                };
+                let what = format!("{by}, {shut} unreadable");
+                mode(0);
+                let said = run();
+                mode(0o600);
+                assert_eq!(
+                    std::fs::read_to_string(&file).unwrap(),
+                    own,
+                    "{what}: overwritten"
+                );
+                if by == "the start" {
+                    assert_eq!(said.len(), 1, "{what}: {said:?}");
+                    assert!(
+                        said[0].contains("left exactly as it is"),
+                        "{what}: {said:?}"
+                    );
+                }
+                assert_eq!(run(), Vec::<String>::new(), "{what}, then readable");
+                let now = std::fs::read_to_string(&file).unwrap();
+                assert!(
+                    now.contains("skein-test-good") && now.contains("skein-test-grant"),
+                    "{what}, then readable: the login or the grant is missing"
+                );
+            }
+        }
     }
 
     /// Run the heal once over a fixture `$HOME` and fleet root, failing on a bad exit.
