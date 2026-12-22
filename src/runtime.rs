@@ -1285,10 +1285,10 @@ mod tests {
         let probe = fleet.join(".skein/plugin-turn-state/probe");
         std::fs::create_dir_all(&probe).unwrap();
         crate::testutil::write_executable(
-            &probe.join("box-launch.sh"),
+            probe.join("box-launch.sh"),
             crate::probes::PROBE_LAUNCH_SH,
         );
-        crate::testutil::write_executable(&probe.join("box-self.sh"), crate::probes::BOX_SELF_SH);
+        crate::testutil::write_executable(probe.join("box-self.sh"), crate::probes::BOX_SELF_SH);
         let store = dir.join("store");
         std::fs::create_dir_all(store.join("skein")).unwrap();
         std::fs::create_dir_all(project.join(".claude")).unwrap();
