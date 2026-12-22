@@ -84,11 +84,18 @@ Every lock skein takes on a file is `state::locks`': it names each lock's path (
 `.repos.lock`, `rules/.lock`, `locks/` with each box's inbox and outbox lock and each install
 lease, the locks beside `identities.json`, `connections.json`, `versions.json` and
 `tracking-revocations`, `repos/<id>/` with its mirror, mirror-fetch and master locks,
-`private/machine/` with the pairing and visiting locks, `memory-history/.lock`, and a store's
+`private/machine/` with the pairing lock and one beside each record in it, `memory-history/.lock`, and a store's
 `.sandboxes.lock`), and `hold`, `hold_within`, `take` and `update_json` are the only ways to take
 one. `try_take` tests the lock on a file already open, for `volume::seal`'s partial files.
 `clippy.toml` refuses `File`'s lock methods anywhere else, and `state-paths-check` fails if it
 stops refusing them.
+
+A file that is read, changed and written back starts empty only when it is not there. One that is
+there and cannot be read is refused, naming the file, and left as it is: `update_json` does it for
+JSON, and `read_to_change` is its read alone, for a caller that must know before it does something it
+cannot take back. A file that is not JSON (`tracking-revocations`, `VERSION`, a key or certificate)
+refuses in the same words, `unreadable_refusal`. `update_json_lossy` is the named exception, for a
+file whose contents are asked for again at the next pass.
 
 A box's own directory, `boxes/<name>/`, is `state::boxes`'s path. Skein writes its `inbox/`
 (`mailbox`), its `rules.jsonl` (`box_rules`), its `permission/` answers (`permask`), its

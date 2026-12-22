@@ -71,7 +71,7 @@ pub enum ScopeStatus {
     /// Nothing set up to issue a token. Every fresh install — "not yet", never "broken".
     NotConfigured,
     /// The identities, which say what is set up, cannot be read ([`identities_unread`]).
-    Unread(IdentitiesUnread),
+    Unread(Unread),
     /// Something was configured, and it cannot issue a token.
     Unusable { why: String, refused: Vec<String> },
     /// In force. `app` is empty when only stored per-repo tokens are in use.

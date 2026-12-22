@@ -150,16 +150,7 @@ pub(crate) fn local_liveness(
     out
 }
 
-/// `starttime` — field 22 of `/proc/<pid>/stat`, counted from after the final `)`.
-///
-/// Split on the last `)` rather than the first, and on `)` rather than on whitespace, because a
-/// process's `comm` is arbitrary bytes in parens: a box named `foo bar)baz` would break every
-/// simpler parse, and the failure would be a box reported dead while it ran.
-pub(crate) fn parse_proc_starttime(stat: &str) -> Option<u64> {
-    let after = stat.rsplit_once(')')?.1;
-    // Field 22 overall is field 20 of what follows the comm — the probe's `cut -d' ' -f20`.
-    after.split_whitespace().nth(19)?.parse().ok()
-}
+pub(crate) use crate::util::parse_proc_starttime;
 
 /// Read what [`anchor_probe`] printed: `(generation, start)`, or `None` if either is missing.
 pub(crate) fn parse_anchor_probe(out: &str) -> Option<(String, u64)> {

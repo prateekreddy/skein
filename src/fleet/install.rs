@@ -411,7 +411,7 @@ pub fn skein_source_ref() -> String {
 /// those live in a file another piece of work is changing as this is written; the three are one
 /// family and belong together.
 pub fn stop_detached(sandbox: &str, session: &Name) -> Result<(), String> {
-    own_sandbox(sandbox)
+    sandbox_itself(sandbox)
         .exec(
             &stop_command_at(&detached_tmux_sock(), session),
             Duration::from_secs(30),

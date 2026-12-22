@@ -67,7 +67,7 @@ fn a_planted_binary_is_not_what_a_fleet_scope_script_runs() {
     pins.set("SKEIN_HOME", dir.join("skein-home"));
     pins.set("SKEIN_FLEET_ROOT", dir.join("boxes"));
     let argv_of = |script: &str| -> Vec<String> {
-        skein::place::own_sandbox(&skein::place::fleet_sandbox()).exec_argv(script)
+        skein::place::sandbox_itself(&skein::place::fleet_sandbox()).exec_argv(script)
     };
 
     let run = |argv: &[String]| {

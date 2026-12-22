@@ -81,7 +81,7 @@ fn a_box_can_neither_write_nor_run_the_sandboxs_shell_environment_file() {
     );
 
     // Fleet scope: the shell skein starts outside every box.
-    let fleet_scope = own_sandbox(FLEET)
+    let fleet_scope = sandbox_itself(FLEET)
         .exec(asks, Duration::from_secs(30))
         .expect("a fleet-scope command");
     // Every absence is collected and reported together, so one run says which of them hold: they
@@ -104,7 +104,7 @@ fn a_box_can_neither_write_nor_run_the_sandboxs_shell_environment_file() {
          printf 'size %s\\n' \"$(wc -c < {file})\"; }} > /tmp/shellenv.tmp \
          && mv /tmp/shellenv.tmp /tmp/shellenv.report; exec sleep 300"
     );
-    let launched = own_sandbox(FLEET)
+    let launched = sandbox_itself(FLEET)
         .exec(
             &format!(
                 "export BASH_ENV={file} ENV={file}; {}",

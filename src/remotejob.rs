@@ -551,10 +551,14 @@ pub fn receive(
 /// Remove every visiting box the paired machine `fleet_id` has here, and its record: what goes
 /// with its pairing (the design's "The visiting box", "removed with its pairing"). A box whose
 /// teardown fails keeps its record, so it is still known and can be removed again. Answers what
-/// could not be removed, each with why.
+/// could not be removed, each with why; one line for them all when the records cannot be read.
 pub fn forget_visiting(home: &Path, fleet_id: &str) -> Vec<String> {
     let mut kept = Vec::new();
-    for v in crate::repos::visiting::of_fleet(home, fleet_id) {
+    let boxes = match crate::repos::visiting::of_fleet(home, fleet_id) {
+        Ok(boxes) => boxes,
+        Err(why) => return vec![format!("its visiting boxes, if it has any here: {why}")],
+    };
+    for v in boxes {
         match crate::util::Name::checked(&v.box_name).and_then(|n| crate::sandbox::destroy_box(&n))
         {
             Ok(_) => {
@@ -615,6 +619,7 @@ fn visiting_of(
     from_box: &str,
 ) -> Result<crate::repos::visiting::Visiting, Refused> {
     crate::repos::visiting::of_fleet(home, &peer.fleet_id)
+        .map_err(|why| (500, why))?
         .into_iter()
         .find(|v| v.from_box == from_box)
         .ok_or_else(|| (404, format!("{from_box} has sent no job here")))
@@ -1008,7 +1013,7 @@ pub fn follow_job(
     lost_after: Duration,
 ) -> Option<End> {
     let dir = crate::jobs::remote::remote_dir(places, &job.box_name);
-    let alive = || crate::jobs::pid_in_box(&places.cgroups, &job.box_name, job.pid);
+    let alive = || crate::jobs::wrapper_alive(&places.cgroups, &job.box_name, job.pid, job.started);
     let stopped = || stopped_here(places, job);
     follow(
         &dir,
@@ -1491,6 +1496,7 @@ mod tests {
             box_name: "web-main".into(),
             on: "mini-01".into(),
             pid: 1,
+            started: None,
             state: "stopped".into(),
             sent: Some(crate::jobs::remote::Sent {
                 machine: "mini-01".into(),
@@ -1551,7 +1557,7 @@ mod tests {
         crate::jobs::merge(
             &mut queue,
             &crate::jobs::read_requests(&places.requests),
-            &|_, _| true,
+            &|_, _, _| true,
             &|b| b.to_string(),
             chrono::Utc::now(),
         );
@@ -1653,6 +1659,7 @@ mod tests {
             id: "j-1".into(),
             on: "mini-01".into(),
             pid: 1,
+            started: None,
             follow: false,
         };
         file_request(&places, "demo-one", "j-1");

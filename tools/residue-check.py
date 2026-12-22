@@ -279,15 +279,17 @@ BARE_HOST = re.compile(r"""(['"`])([a-z0-9][a-z0-9-]+(?:\.[a-z0-9][a-z0-9-]*)*\.
 
 # Credential shapes. Each is a prefix a provider assigns, so a match is a real credential or a
 # deliberate imitation of one — there is no third case, which is why this rule has no allow-list.
+# The look-behind is a `\b` before the prefix, written after it: `re` looks for a pattern that starts
+# with plain letters several times faster than for one that starts with `\b`.
 SECRETS = [
     # GitHub's own token prefixes, and its fine-grained personal access tokens.
-    (re.compile(r"\bgh[pousr]_[A-Za-z0-9]{16,}"), "a GitHub token"),
-    (re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}"), "a GitHub fine-grained token"),
-    (re.compile(r"\bsk-[A-Za-z0-9-]{6,}-[A-Za-z0-9_-]{20,}"), "a model-provider API key"),
-    (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "an AWS access key id"),
-    (re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}"), "a Slack token"),
+    (re.compile(r"gh(?<!\wgh)[pousr]_[A-Za-z0-9]{16,}"), "a GitHub token"),
+    (re.compile(r"github_pat_(?<!\wgithub_pat_)[A-Za-z0-9_]{20,}"), "a GitHub fine-grained token"),
+    (re.compile(r"sk-(?<!\wsk-)[A-Za-z0-9-]{6,}-[A-Za-z0-9_-]{20,}"), "a model-provider API key"),
+    (re.compile(r"AKIA(?<!\wAKIA)[0-9A-Z]{16}\b"), "an AWS access key id"),
+    (re.compile(r"xox(?<!\wxox)[abprs]-[A-Za-z0-9-]{10,}"), "a Slack token"),
     (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"), "a private key"),
-    (re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\."), "a JWT"),
+    (re.compile(r"eyJ(?<!\weyJ)[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\."), "a JWT"),
 ]
 
 # ---- the denylist, as the gate sees it ------------------------------------------------------
@@ -327,6 +329,7 @@ class Banned:
         self.hashes = set(hashes)
         self.register = register
         self.named = {digest(n.lower()): n for n in (register or {})}
+        self.runs = {}
 
     @classmethod
     def empty(cls):
@@ -344,18 +347,27 @@ class Banned:
         if not self.hashes:
             return []
         out, seen = [], set()
-        for match in RUN.finditer(text.lower()):
-            run = match.group().encode("ascii")
-            span = len(run)
-            for width in self.widths:
-                if width > span:
-                    break
-                for i in range(span - width + 1):
-                    h = digest(run[i : i + width])
-                    if h in self.hashes and h not in seen:
-                        seen.add(h)
-                        out.append(h)
+        for run in dict.fromkeys(RUN.findall(text.lower())):
+            for h in self.in_run(run):
+                if h not in seen:
+                    seen.add(h)
+                    out.append(h)
         return out
+
+    def in_run(self, run):
+        """The banned hashes in one run, in order. A tree repeats its words, so each run is hashed
+        once and its answer kept for this process."""
+        hits = self.runs.get(run)
+        if hits is None:
+            hits, sha256, hashes = [], hashlib.sha256, self.hashes
+            raw = run.encode("ascii")
+            for width in self.widths:
+                starts = range(len(raw) - width + 1)
+                found = [sha256(raw[i : i + width]).digest() for i in starts]
+                if not hashes.isdisjoint(found):
+                    hits += [h for h in found if h in hashes]
+            self.runs[run] = hits
+        return hits
 
     def describe(self, h):
         """What a report may call one finding. The needle when the register is reachable, and a
@@ -538,8 +550,13 @@ def scan_text(text, banned):
     places" instead of four findings that are one decision.
     """
     out = {r: {} for r in ("host", "home", "address", "secret", "banned")}
+    # None of these can match across a line break, so what the whole text does not hold no line does.
+    secrets = [(pattern, what) for pattern, what in SECRETS if pattern.search(text)]
+    any_banned = bool(banned.find(text))
     for n, line in enumerate(text.split("\n"), 1):
-        for host in URL_HOST.findall(line) + SCP_HOST.findall(line):
+        at = "@" in line
+        hosts = URL_HOST.findall(line) if "://" in line else []
+        for host in hosts + (SCP_HOST.findall(line) if at else []):
             if not reserved(host):
                 out["host"].setdefault(host, []).append(n)
         # Inside `scan_text` and not beside it, so there is one matcher and not two — the mistake
@@ -551,9 +568,9 @@ def scan_text(text, banned):
             host, tail = quoted_host.group(2), quoted_host.group(3)
             if tail in HOST_TLDS and not reserved(host):
                 out["host"].setdefault(host, []).append(n)
-        for home in HOME.findall(line):
+        for home in HOME.findall(line) if "/home/" in line or "/Users/" in line else ():
             out["home"].setdefault(home, []).append(n)
-        for addr in ADDRESS.findall(line):
+        for addr in ADDRESS.findall(line) if at else ():
             domain = addr.split("@", 1)[1]
             # `xterm@5.5.0` in a vendored bundle's banner is a package at a version, and every
             # minified dependency this tree ever vendors will carry one. A last label that is all
@@ -562,10 +579,10 @@ def scan_text(text, banned):
                 continue
             if not reserved(domain):
                 out["address"].setdefault(addr, []).append(n)
-        for pattern, what in SECRETS:
+        for pattern, what in secrets:
             if pattern.search(line):
                 out["secret"].setdefault(what, []).append(n)
-        for h in banned.find(line):
+        for h in banned.find(line) if any_banned else ():
             out["banned"].setdefault(h, []).append(n)
     return {r: v for r, v in out.items() if v}
 

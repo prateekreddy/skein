@@ -20,7 +20,7 @@ use std::io::Read;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -37,10 +37,26 @@ struct Fleet {
     ticking: Option<std::thread::JoinHandle<()>>,
 }
 
+/// A box name no other test here has, in this run or in another at the same time.
+///
+/// Every fleet here takes its name from this one place. A stop ends the processes marked with its
+/// job's box and id, wherever on the machine they run, and the tests run beside each other with ids
+/// they choose themselves (`j-hold`): the box is what keeps one test's stop off another's job.
+fn box_of_its_own() -> String {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    format!("web-{}-{n}", std::process::id())
+}
+
 impl Fleet {
-    /// Box `name`, whose cgroups are under `cgroups`, on a machine of `cores` cores with no
-    /// oversubscription and memory unread.
-    fn new(prefix: &str, name: &str, cgroups: PathBuf, cores: u32) -> Fleet {
+    /// A box of its own ([`box_of_its_own`]), whose cgroups are under `cgroups`, on a machine of
+    /// `cores` cores with no oversubscription and memory unread.
+    fn new(prefix: &str, cgroups: PathBuf, cores: u32) -> Fleet {
+        Fleet::of_box(prefix, &box_of_its_own(), cgroups, cores)
+    }
+
+    /// [`Fleet::new`] for a box that already has a name: one whose cgroup was made first.
+    fn of_box(prefix: &str, name: &str, cgroups: PathBuf, cores: u32) -> Fleet {
         let dir = Scratch::temp(prefix);
         fs::write(dir.path().join("skein-job"), WRAPPER).unwrap();
         let places = skein::jobs::Places {
@@ -215,7 +231,7 @@ fn a_job_runs_in_the_submitting_boxs_cgroup() {
             "{procs} cannot be read here, so the job's cgroup was NOT checked"
         ));
     }
-    let fleet = Fleet::new(
+    let fleet = Fleet::of_box(
         "skein-job-cgroup",
         name,
         PathBuf::from(format!("/sys/fs/cgroup{parent}")),
@@ -293,7 +309,6 @@ fn a_nested_skein_job_runs_without_waiting() {
     // No cgroup to read: liveness falls back to the pid existing, which is the real pid here.
     let fleet = Fleet::new(
         "skein-job-nested",
-        "web-main",
         PathBuf::from("/nonexistent-cgroup-root"),
         2,
     );
@@ -317,7 +332,7 @@ fn a_nested_skein_job_runs_without_waiting() {
         !err.contains("has not answered"),
         "the outer job was never granted, so nothing nested was tested:\n{err}"
     );
-    let filed = fs::read_dir(fleet.places.requests.join("web-main"))
+    let filed = fs::read_dir(fleet.places.requests.join(&fleet.name))
         .unwrap()
         .count();
     assert_eq!(filed, 1, "the inner call filed a job of its own:\n{err}");
@@ -335,7 +350,6 @@ fn a_nested_skein_job_runs_without_waiting() {
 fn a_skein_job_under_a_raw_flock_of_the_same_lock_does_not_wait_on_itself() {
     let fleet = Fleet::new(
         "skein-job-flock",
-        "web-main",
         PathBuf::from("/nonexistent-cgroup-root"),
         2,
     );
@@ -381,7 +395,6 @@ fn a_skein_job_under_a_raw_flock_of_the_same_lock_does_not_wait_on_itself() {
 fn a_granted_job_is_told_its_cores_unless_the_caller_set_fewer() {
     let fleet = Fleet::new(
         "skein-job-cores",
-        "web-main",
         PathBuf::from("/nonexistent-cgroup-root"),
         4,
     );
@@ -436,7 +449,6 @@ fn a_job_skein_never_answered_is_still_told_its_cores() {
                  printf '%s=%s\\n' \"$v\" \"$(printenv \"$v\")\"; done";
     let mut fleet = Fleet::new(
         "skein-job-fallback",
-        "web-main",
         PathBuf::from("/nonexistent-cgroup-root"),
         4,
     );
@@ -537,7 +549,6 @@ fn a_job_skein_never_scheduled_is_not_niced_below_its_caller() {
     );
     let fleet = Fleet::new(
         "skein-job-nice",
-        "web-main",
         PathBuf::from("/nonexistent-cgroup-root"),
         4,
     );
@@ -597,11 +608,10 @@ fn ran_with(fleet: &Fleet, edit: impl FnOnce(&mut Command)) -> (String, String) 
 fn a_box_with_no_drop_box_says_its_job_is_not_queued_and_why() {
     let fleet = Fleet::new(
         "skein-job-no-drop",
-        "web-main",
         PathBuf::from("/nonexistent-cgroup-root"),
         4,
     );
-    fs::remove_dir(fleet.places.requests.join("web-main")).unwrap();
+    fs::remove_dir(fleet.places.requests.join(&fleet.name)).unwrap();
     let (out, err) = ran_with(&fleet, |_| {});
     assert_eq!(out.trim(), "ran", "{err}");
     let lines: Vec<&str> = err.lines().collect();
@@ -637,11 +647,10 @@ fn a_box_with_no_drop_box_says_its_job_is_not_queued_and_why() {
 fn the_workshop_box_with_no_drop_box_says_its_own_reason() {
     let fleet = Fleet::new(
         "skein-job-no-drop-workshop",
-        "web-main",
         PathBuf::from("/nonexistent-cgroup-root"),
         4,
     );
-    fs::remove_dir(fleet.places.requests.join("web-main")).unwrap();
+    fs::remove_dir(fleet.places.requests.join(&fleet.name)).unwrap();
     let (out, err) = ran_with(&fleet, |c| {
         c.env("SKEIN_BOX_PRIVILEGED", "1");
     });
@@ -677,7 +686,6 @@ type Edit<'a> = Box<dyn FnOnce(&mut Command) + 'a>;
 fn each_way_a_job_skips_the_queue_says_its_own_reason() {
     let fleet = Fleet::new(
         "skein-job-skips",
-        "web-main",
         PathBuf::from("/nonexistent-cgroup-root"),
         4,
     );
@@ -712,7 +720,7 @@ fn each_way_a_job_skips_the_queue_says_its_own_reason() {
         );
         assert_eq!(err.matches(UNQUEUED).count(), 1, "not one reason:\n{err}");
     }
-    let filed = fs::read_dir(fleet.places.requests.join("web-main"))
+    let filed = fs::read_dir(fleet.places.requests.join(&fleet.name))
         .unwrap()
         .count();
     assert_eq!(filed, 0, "a job that skipped the queue filed in it");
@@ -727,7 +735,6 @@ fn each_way_a_job_skips_the_queue_says_its_own_reason() {
 fn a_queued_job_does_not_say_it_skipped_the_queue() {
     let fleet = Fleet::new(
         "skein-job-queued",
-        "web-main",
         PathBuf::from("/nonexistent-cgroup-root"),
         4,
     );
@@ -757,7 +764,6 @@ fn a_queued_job_does_not_say_it_skipped_the_queue() {
 fn a_job_that_asked_past_the_cap_says_what_it_asked_and_what_it_was_granted() {
     let fleet = Fleet::new(
         "skein-job-asked",
-        "web-main",
         PathBuf::from("/nonexistent-cgroup-root"),
         4,
     );
@@ -790,11 +796,10 @@ fn a_job_that_asked_past_the_cap_says_what_it_asked_and_what_it_was_granted() {
 fn a_nested_call_says_it_is_nested_and_nothing_about_the_queue() {
     let fleet = Fleet::new(
         "skein-job-nested-quiet",
-        "web-main",
         PathBuf::from("/nonexistent-cgroup-root"),
         4,
     );
-    fs::remove_dir(fleet.places.requests.join("web-main")).unwrap();
+    fs::remove_dir(fleet.places.requests.join(&fleet.name)).unwrap();
     let (out, err) = ran_with(&fleet, |c| {
         c.env("SKEIN_JOB_ID", "j-outer");
     });
@@ -821,7 +826,6 @@ fn a_nested_call_says_it_is_nested_and_nothing_about_the_queue() {
 fn a_second_job_in_a_box_is_filed_before_it_waits_for_the_boxs_lock() {
     let fleet = Fleet::new(
         "skein-job-box-lock",
-        "web-main",
         PathBuf::from("/nonexistent-cgroup-root"),
         4,
     );
@@ -886,17 +890,13 @@ fn a_second_job_in_a_box_is_filed_before_it_waits_for_the_boxs_lock() {
 #[test]
 fn a_job_ends_with_what_it_asked_for_and_what_it_used() {
     let cgroups = Scratch::temp("skein-job-used-cg");
-    let boxcg = cgroups.path().join("web-main");
+    let name = box_of_its_own();
+    let boxcg = cgroups.path().join(&name);
     fs::create_dir_all(boxcg.join("box")).unwrap();
     fs::write(boxcg.join("cgroup.subtree_control"), "cpu memory\n").unwrap();
     fs::write(boxcg.join("cgroup.procs"), "").unwrap();
     fs::write(boxcg.join("box/cgroup.procs"), "").unwrap();
-    let fleet = Fleet::new(
-        "skein-job-used",
-        "web-main",
-        cgroups.path().to_path_buf(),
-        4,
-    );
+    let fleet = Fleet::of_box("skein-job-used", &name, cgroups.path().to_path_buf(), 4);
     // The job writes what the kernel would have counted into its own cgroup, found by its job id.
     let probe = format!(
         "cg={}/job-$SKEIN_JOB_ID; printf 'usage_usec 6000000\\n' > \"$cg/cpu.stat\" && \
@@ -939,6 +939,8 @@ fn a_job_ends_with_what_it_asked_for_and_what_it_used() {
 /// which `sudo` cannot work), and on a host without passwordless `sudo`.
 struct OwnCgroups {
     root: PathBuf,
+    /// The one box in it.
+    name: String,
 }
 
 fn sudo_sh(script: &str, args: &[&str]) -> Result<(), String> {
@@ -970,9 +972,13 @@ impl OwnCgroups {
             }
         }
         let root = top.join(format!("skein-jobcg-test-{}", std::process::id()));
-        let boxcg = root.join("demo");
+        let name = box_of_its_own();
+        let boxcg = root.join(&name);
         // Made before the first write, so a make that fails half way is removed on the way out.
-        let made = OwnCgroups { root: root.clone() };
+        let made = OwnCgroups {
+            root: root.clone(),
+            name,
+        };
         sudo_sh(
             "mkdir -p \"$1/box\" && echo +cpu > \"$2/cgroup.subtree_control\" \
              && echo +memory > \"$2/cgroup.subtree_control\" \
@@ -985,7 +991,7 @@ impl OwnCgroups {
     }
 
     fn leaf(&self) -> PathBuf {
-        self.root.join("demo/box")
+        self.root.join(&self.name).join("box")
     }
 }
 
@@ -1033,7 +1039,7 @@ fn eventually<T>(bound: Duration, what: &str, mut ok: impl FnMut() -> Option<T>)
 /// wrapper gone, reads what the job used, and removes its cgroup.
 ///
 /// What would make it fail: no placement in the tick's grant path, or one after the view says
-/// `granted` (the command reports the leaf: `/…/demo/box`); a cap written for a job alone;
+/// `granted` (the command reports the leaf: `/…/<box>/box`); a cap written for a job alone;
 /// a job cgroup made outside the box's (the kill misses it and `sleep` survives); the end path not
 /// reading the job's cgroup or not removing it. **Not run inside a box**, which has no cgroup it
 /// can write: there it skips and says so, and CI's runner, which has `sudo`, is where it runs.
@@ -1051,7 +1057,12 @@ fn a_granted_job_has_its_own_cgroup_is_killed_with_its_box_and_is_measured_at_th
     let cgroups = OwnCgroups::make().unwrap_or_else(|why| {
         panic!("this machine can make a cgroup of its own and the fixture could not: {why}")
     });
-    let fleet = Fleet::new("skein-job-own-cgroup", "demo", cgroups.root.clone(), 1);
+    let fleet = Fleet::of_box(
+        "skein-job-own-cgroup",
+        &cgroups.name,
+        cgroups.root.clone(),
+        1,
+    );
     let said = fleet.dir.path().join("job-said");
     let probe = format!(
         "{{ echo \"pid $$\"; cat /proc/self/cgroup; }} > {}.tmp && mv {0}.tmp {0}; exec sleep 120",
@@ -1095,7 +1106,7 @@ fn a_granted_job_has_its_own_cgroup_is_killed_with_its_box_and_is_measured_at_th
         .find(|j| j.state == "granted")
         .map(|j| j.id.clone())
         .unwrap_or_else(|| panic!("no granted job: {:#?}", fleet.queue()));
-    let job_cg = skein::jobs::cgroup::job_cgroup(&cgroups.root, "demo", &id);
+    let job_cg = skein::jobs::cgroup::job_cgroup(&cgroups.root, &cgroups.name, &id);
     let rel = job_cg.strip_prefix("/sys/fs/cgroup").unwrap();
     assert!(
         report
@@ -1127,7 +1138,7 @@ fn a_granted_job_has_its_own_cgroup_is_killed_with_its_box_and_is_measured_at_th
     // (b) the box's cgroup killed, as a stop kills it.
     sudo_sh(
         "echo 1 > \"$1/cgroup.kill\"",
-        &[&cgroups.root.join("demo").to_string_lossy()],
+        &[&cgroups.root.join(&cgroups.name).to_string_lossy()],
     )
     .unwrap();
     eventually(
@@ -1209,7 +1220,6 @@ fn ended(child: std::process::Child, bound: Duration) -> (Option<i32>, String) {
 fn a_waiting_job_the_owner_stops_says_so_and_never_runs() {
     let fleet = Fleet::new(
         "skein-job-stop-waiting",
-        "web-main",
         PathBuf::from("/nonexistent-cgroup-root"),
         1,
     );
@@ -1234,7 +1244,7 @@ fn a_waiting_job_the_owner_stops_says_so_and_never_runs() {
     let second = job_in(&fleet, "waiting");
     assert_ne!(first.id, second.id);
 
-    skein::jobs::ask_owner_stop(&fleet.places, "web-main", &second.id).unwrap();
+    skein::jobs::ask_owner_stop(&fleet.places, &fleet.name, &second.id).unwrap();
     let (code, err) = ended(waiter, Duration::from_secs(15));
     assert_eq!(code, Some(137), "{err}");
     assert!(
@@ -1243,7 +1253,7 @@ fn a_waiting_job_the_owner_stops_says_so_and_never_runs() {
     );
     assert!(!ran.exists(), "the stopped job's command ran");
 
-    skein::jobs::ask_owner_stop(&fleet.places, "web-main", &first.id).unwrap();
+    skein::jobs::ask_owner_stop(&fleet.places, &fleet.name, &first.id).unwrap();
     let (code, err) = ended(holder, Duration::from_secs(20));
     assert_eq!(code, Some(137), "{err}");
 }
@@ -1268,7 +1278,6 @@ fn a_waiting_job_the_owner_stops_says_so_and_never_runs() {
 fn a_running_job_the_owner_stops_is_killed_and_its_wrapper_says_so() {
     let fleet = Fleet::new(
         "skein-job-stop-running",
-        "web-main",
         PathBuf::from("/nonexistent-cgroup-root"),
         2,
     );
@@ -1289,7 +1298,7 @@ fn a_running_job_the_owner_stops_is_killed_and_its_wrapper_says_so() {
     let job = job_in(&fleet, "granted");
     assert!(Path::new(&format!("/proc/{pid}")).exists());
 
-    skein::jobs::ask_owner_stop(&fleet.places, "web-main", &job.id).unwrap();
+    skein::jobs::ask_owner_stop(&fleet.places, &fleet.name, &job.id).unwrap();
     let (code, err) = ended(wrapper, Duration::from_secs(20));
     assert_eq!(code, Some(137), "{err}");
     assert!(
@@ -1312,6 +1321,51 @@ fn a_running_job_the_owner_stops_is_killed_and_its_wrapper_says_so() {
     assert_eq!(stopped.exit, None, "{q:#?}");
 }
 
+/// **A job is not run under an id another job of its box is running under**, since the two would
+/// share a request, a grant and a stop: it says so, exits 2, and the first runs on.
+///
+/// What would make it fail: the wrapper not looking (the second runs, and its request replaces the
+/// first's).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_job_is_not_run_under_the_id_of_one_still_running() {
+    let fleet = Fleet::new(
+        "skein-job-same-id",
+        PathBuf::from("/nonexistent-cgroup-root"),
+        4,
+    );
+    let first = fleet
+        .wrapper()
+        .args(["run", "--id", "j-one", "--cores", "1", "--", "sleep", "60"])
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let job = job_in(&fleet, "granted");
+    let again = || {
+        let out = fleet
+            .wrapper()
+            // Its own lock, so what stops it is the id and not the box's lock.
+            .env("SKEIN_JOB_LOCK", fleet.dir.path().join("again.lock"))
+            .args(["run", "--id", "j-one", "--cores", "1", "--", "echo", "ran"])
+            .output()
+            .unwrap();
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).trim().to_string(),
+            String::from_utf8_lossy(&out.stderr).to_string(),
+        )
+    };
+    let (code, said, err) = again();
+    let still = job_in(&fleet, "granted");
+
+    skein::jobs::ask_owner_stop(&fleet.places, &fleet.name, "j-one").unwrap();
+    let (stopped, first_err) = ended(first, Duration::from_secs(20));
+    assert_eq!((code, said.as_str()), (Some(2), ""), "{err}");
+    assert!(err.contains("job j-one is already running here"), "{err}");
+    assert_eq!((still.pid, still.started), (job.pid, job.started));
+    assert_eq!(stopped, Some(137), "{first_err}");
+}
+
 /// **A finished job's queue entry says the status its command exited with** (SKEIN-1633): `true`
 /// ends with 0, `exit 3` with 3, and a command that killed itself with SIGKILL with 137, as a
 /// shell says it, still `done`. That one is a failure of its command, not the owner's stop, which
@@ -1326,7 +1380,6 @@ fn a_running_job_the_owner_stops_is_killed_and_its_wrapper_says_so() {
 fn a_finished_job_says_the_status_its_command_exited_with() {
     let fleet = Fleet::new(
         "skein-job-exit",
-        "web-main",
         PathBuf::from("/nonexistent-cgroup-root"),
         4,
     );
@@ -1437,12 +1490,7 @@ fn a_job_asked_onto_another_machine_runs_here_with_the_reason_or_says_where_it_w
     if Command::new("git").arg("--version").output().is_err() {
         return skip("git is not here, so a checkout's files cannot be listed");
     }
-    let fleet = Fleet::new(
-        "skein-job-on",
-        "web-main",
-        PathBuf::from("/nonexistent-cgroup-root"),
-        2,
-    );
+    let fleet = Fleet::new("skein-job-on", PathBuf::from("/nonexistent-cgroup-root"), 2);
     let tree = fleet.dir.path().join("tree");
     fs::create_dir_all(&tree).unwrap();
     let git = |args: &[&str]| {
@@ -1631,7 +1679,6 @@ fn a_followed_job_whose_machine_goes_quiet_ends_75_with_its_output_so_far() {
     }
     let mut fleet = Fleet::new(
         "skein-job-lost",
-        "web-main",
         PathBuf::from("/nonexistent-cgroup-root"),
         2,
     );
@@ -1709,7 +1756,6 @@ fn a_job_with_its_output_kept_writes_its_output_then_its_status_in_its_drop_box(
         "skein-job-kept",
         // Not a visiting box's name: the tick's jobs list would then look up skein's record of
         // it under $SKEIN_HOME, which this process does not have. The wrapper reads no name.
-        "web-kept",
         PathBuf::from("/nonexistent-cgroup-root"),
         2,
     );
@@ -1861,13 +1907,12 @@ fn the_wait_line_offers_a_machine_with_the_cores_and_only_then() {
 fn a_waiting_job_says_when_it_is_likely_to_start() {
     let fleet = Fleet::new(
         "skein-job-eta",
-        "web-main",
         PathBuf::from("/nonexistent-cgroup-root"),
         1,
     );
     // The repo of a box is its own name here (`Fleet::new`'s `repo_of`).
     let history = serde_json::json!({"schema": 1, "commands": [{
-        "repo": "web-main", "command": "sleep 60",
+        "repo": fleet.name, "command": "sleep 60",
         "runs": [{"ended": "2026-12-15T09:00:00Z", "asked": 1, "avg_cores": 1.0, "secs": 600}],
     }]});
     fs::create_dir_all(fleet.places.queue.parent().unwrap()).unwrap();
@@ -1911,7 +1956,7 @@ fn a_waiting_job_says_when_it_is_likely_to_start() {
     );
     assert!(line.ends_with("; likely to start in about 10m"), "{line}");
 
-    skein::jobs::ask_owner_stop(&fleet.places, "web-main", "j-hold").unwrap();
+    skein::jobs::ask_owner_stop(&fleet.places, &fleet.name, "j-hold").unwrap();
     let (code, err) = ended(holder, Duration::from_secs(20));
     assert_eq!(code, Some(137), "{err}");
     // Its stderr is the file, not a pipe `ended` could read.
@@ -1941,13 +1986,11 @@ fn wait_lines(said: &Path) -> Vec<String> {
 /// A one-core fleet whose core `j-hold` has, and `j-wait` waiting on it, short of memory, with
 /// its stderr in the file returned.
 ///
-/// The box is named `prefix`, not `web-main`: a stop ends every process marked with its box and job
-/// id, and another test here running beside these stops a `j-hold` of `web-main`.
 fn a_job_short_of_memory(
     prefix: &str,
     say_again: Option<&str>,
 ) -> (Fleet, std::process::Child, std::process::Child, PathBuf) {
-    let fleet = Fleet::new(prefix, prefix, PathBuf::from("/nonexistent-cgroup-root"), 1);
+    let fleet = Fleet::new(prefix, PathBuf::from("/nonexistent-cgroup-root"), 1);
     let holder = fleet
         .wrapper()
         .args([
@@ -2121,7 +2164,6 @@ fn a_queued_job_says_its_reason_again_after_a_while_and_when_its_place_changes()
 fn a_bumped_job_says_its_new_place_and_runs_before_the_boxs_earlier_one() {
     let fleet = Fleet::new(
         "skein-job-bump",
-        "web-main",
         PathBuf::from("/nonexistent-cgroup-root"),
         1,
     );
@@ -2200,7 +2242,7 @@ fn a_bumped_job_says_its_new_place_and_runs_before_the_boxs_earlier_one() {
     assert_eq!(out.status.code(), Some(1), "{err}");
     assert!(err.contains("this box has no job j-zzz"), "{err}");
 
-    skein::jobs::ask_owner_stop(&fleet.places, "web-main", "j-hold").unwrap();
+    skein::jobs::ask_owner_stop(&fleet.places, &fleet.name, "j-hold").unwrap();
     let (code, err) = ended(holder, Duration::from_secs(20));
     assert_eq!(code, Some(137), "{err}");
     let (code, err) = ended(c, Duration::from_secs(20));
@@ -2223,7 +2265,6 @@ fn a_bumped_job_says_its_new_place_and_runs_before_the_boxs_earlier_one() {
 fn a_job_run_first_goes_ahead_of_the_boxs_waiting_ones() {
     let fleet = Fleet::new(
         "skein-job-first",
-        "web-main",
         PathBuf::from("/nonexistent-cgroup-root"),
         1,
     );
@@ -2269,7 +2310,7 @@ fn a_job_run_first_goes_ahead_of_the_boxs_waiting_ones() {
             .find(|j| j.id == "j-c" && j.state == "waiting" && !j.bumped.is_empty())
     });
 
-    skein::jobs::ask_owner_stop(&fleet.places, "web-main", "j-hold").unwrap();
+    skein::jobs::ask_owner_stop(&fleet.places, &fleet.name, "j-hold").unwrap();
     let (code, err) = ended(holder, Duration::from_secs(20));
     assert_eq!(code, Some(137), "{err}");
     let (code, err) = ended(c, Duration::from_secs(20));

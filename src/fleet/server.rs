@@ -46,7 +46,7 @@ const SERVER_SESSION: &str = "skein-server";
 /// wants "say so", because a person who pressed the button twice needs to be told the first press
 /// is still going rather than shown a session that ignores them.
 pub fn detach_named(sandbox: &str, session: &Name, script: &str) -> Result<(), String> {
-    let place = own_sandbox(sandbox);
+    let place = sandbox_itself(sandbox);
     let path = detached_script_path(session);
     // **The script goes to a file, never into tmux's argv** — see [`detached_script_path`]. Through
     // `Place::write`, which is the trick an in-sandbox install already uses and whose size problem is
@@ -78,7 +78,7 @@ pub fn detach_named(sandbox: &str, session: &Name, script: &str) -> Result<(), S
 /// ran and said no" as `Ok` — so "the session is gone" and "the sandbox never answered" would come
 /// back indistinguishable, which is exactly the distinction this function exists to make.
 pub fn detached_alive(sandbox: &str, session: &Name) -> Option<bool> {
-    let said = own_sandbox(sandbox)
+    let said = sandbox_itself(sandbox)
         .exec(
             &alive_command_at(&detached_tmux_sock(), session),
             Duration::from_secs(15),
@@ -206,7 +206,7 @@ pub(super) fn bootstrap_env() -> Vec<(&'static str, String)> {
 fn install_doorway(sandbox: &str) -> Result<(), String> {
     let doorway = server_doorway_path();
     let dir = doorway.rsplit_once('/').map(|(d, _)| d).unwrap_or("/boxes");
-    own_sandbox(sandbox)
+    sandbox_itself(sandbox)
         .write(
             // Renamed into place for the half-written half of the reason above: ETXTBSY does
             // not apply to a `#!` script (the kernel opens the interpreter, not this file), but the
@@ -275,7 +275,7 @@ pub fn door_holds_port(sandbox: &str, port: u16) -> bool {
 /// port when a reload does not take — and a pid it re-derived some other way would be a second
 /// answer to the question this function already answers.
 pub fn door_pid(sandbox: &str, port: u16) -> Option<u32> {
-    let said = own_sandbox(sandbox)
+    let said = sandbox_itself(sandbox)
         .exec(&door_pid_script(port), Duration::from_secs(20))
         .ok()?;
     said.trim().strip_prefix("up ")?.parse().ok()
@@ -322,7 +322,7 @@ fn door_settles(sandbox: &str, port: u16) -> bool {
 /// caller must start one.
 pub fn reload_server(sandbox: &str) -> bool {
     let script = format!("{} >/dev/null 2>&1 && echo reloaded", reload_command());
-    own_sandbox(sandbox)
+    sandbox_itself(sandbox)
         .exec(&script, Duration::from_secs(30))
         .map(|out| out.trim() == "reloaded")
         .unwrap_or(false)
@@ -362,7 +362,7 @@ pub fn doorway_pane_command() -> String {
 /// conditional. It was typed twice — here in Rust, and again in start-door.sh's shell — and held
 /// together by a test comparing the two, which is a guard on a copy rather than one source.
 pub fn start_server(sandbox: &str) -> Result<(), String> {
-    own_sandbox(sandbox)
+    sandbox_itself(sandbox)
         .exec(&start_server_script(), Duration::from_secs(30))
         .map(|_| ())
         .map_err(|e| format!("starting skein-server in {sandbox}: {e}"))
@@ -405,7 +405,7 @@ fn start_server_script() -> String {
 /// was ended with them, and nothing about the stop needed a guess: door.sh already names the
 /// doorway by pid for the reload.
 pub fn stop_server(sandbox: &str) {
-    let _ = own_sandbox(sandbox).exec(&stop_server_script(), Duration::from_secs(30));
+    let _ = sandbox_itself(sandbox).exec(&stop_server_script(), Duration::from_secs(30));
 }
 
 /// What [`stop_server`] runs in the sandbox, readable without one.
@@ -454,7 +454,7 @@ pub fn stop_serving(sandbox: &str) -> Result<String, String> {
         "was=stopped; [ -x {server} ] && was=running; rm -f {server}; echo \"$was\"",
         server = sh_quote(&server_path()),
     );
-    let was = own_sandbox(sandbox)
+    let was = sandbox_itself(sandbox)
         .exec(&script, Duration::from_secs(30))
         .map(|out| out.trim().to_string())
         .map_err(|e| format!("stopping the server in {sandbox}: {e}"))?;

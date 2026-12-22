@@ -96,23 +96,17 @@ RUN = re.compile(r" {2,}")
 def literals(text):
     """(body_start, body_end, is_raw) for every string literal in `text`.
 
-    Built on `rustcut.skip_token` rather than on a fourth private tokenizer: CONTRIBUTING says the
+    Built on `rustcut.tokens` rather than on a fourth private tokenizer: CONTRIBUTING says the
     Rust readers are one reader, and this gets that module's self-check on every invocation of this
     gate for free.
     """
-    i, n = 0, len(text)
-    while i < n:
-        past = rustcut.skip_token(text, i)
-        if past is None or past <= i:
-            i += 1
-            continue
+    for i, past in rustcut.tokens(text):
         m = OPEN.match(text, i)
         if m and m.end() <= past:
             close = 1 + len(m.group("hashes"))
             body_start, body_end = m.end(), past - close
             if body_end >= body_start:
                 yield body_start, body_end, bool(m.group("r"))
-        i = past
 
 
 SIMPLE_ESCAPES = {"n": "\n", "r": "\r", "t": "\t", "\\": "\\", "0": "\0", "'": "'", '"': '"'}

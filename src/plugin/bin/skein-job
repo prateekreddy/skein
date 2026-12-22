@@ -264,6 +264,31 @@ def drop_box():
     return d, None
 
 
+def started_at(pid):
+    """When process `pid` started, in the kernel's ticks: with the pid it names one process, which a
+    pid alone does not, since pids are used again. None where that cannot be read."""
+    try:
+        with open("/proc/%d/stat" % pid, "rb") as f:
+            # The name in parentheses may hold anything, so the fields are counted after its end.
+            return int(f.read().rsplit(b")", 1)[1].split()[19])
+    except (OSError, IndexError, ValueError):
+        return None
+
+
+def held_by(path):
+    """The pid of the wrapper whose job the request at `path` is, while that job has not ended and
+    the wrapper runs; else None."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            body = json.load(f)
+        pid, started = int(body["pid"]), body.get("started")
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return None
+    if body.get("state") != "waiting" or started is None or started_at(pid) != started:
+        return None
+    return pid
+
+
 def write_request(path, body, raw=None):
     tmp = "%s.%s.tmp" % (path, secrets.token_hex(4))
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
@@ -722,9 +747,10 @@ def make_flags(flags, cores):
 
 
 def grant_env(env, job_id, cores):
-    """The child's environment: its job id, and, once skein granted it `cores`, the parallelism of
+    """The child's environment: its job id and this wrapper's pid, which are how the owner's stop
+    knows the job's processes, and, once skein granted it `cores`, the parallelism of
     the tools a heavy job runs, each set to the grant unless the caller already set it lower."""
-    env = dict(env, SKEIN_JOB_ID=job_id)
+    env = dict(env, SKEIN_JOB_ID=job_id, SKEIN_JOB_PID=str(os.getpid()))
     if not isinstance(cores, int) or isinstance(cores, bool) or cores < 1:
         return env
     for name in THREAD_VARS:
@@ -832,6 +858,12 @@ def run(args):
     job_id = given or "j-" + secrets.token_hex(4)
     drop, unqueued = drop_box()
     exit_path = None
+    # Two jobs of one id would share a request, a grant and a stop.
+    holder = held_by(os.path.join(drop, job_id + ".json")) if given and drop is not None else None
+    if holder is not None:
+        say("job %s is already running here, under process %d; not run. Name another --id, or none"
+            % (job_id, holder))
+        return 2
     # Kept output is for the machine that sent the job: where it cannot be kept, or skein here gave
     # the job up before this wrapper started, the command is not run, so the sending machine's "it
     # was not run there" is true (SKEIN-1830).
@@ -877,7 +909,8 @@ def run(args):
 def run_job(argv, job_class, counts, on, job_id, drop, unqueued, first=False):
     granted = False
     body = dict({"id": job_id, "class": job_class, "argv": argv, "cwd": os.getcwd(),
-                 "pid": os.getpid(), "state": "waiting"}, **counts)
+                 "pid": os.getpid(), "started": started_at(os.getpid()), "state": "waiting"},
+                **counts)
     request = os.path.join(drop, job_id + ".json") if drop is not None else None
     on = (on or "").strip()
     if on and drop is None:

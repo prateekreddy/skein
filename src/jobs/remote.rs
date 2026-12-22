@@ -125,6 +125,8 @@ pub struct ToSend {
     pub on: String,
     /// Its wrapper's pid, as the queue first saw it: while it is in its box, someone is reading.
     pub pid: u32,
+    /// When that wrapper started ([`super::Job::started`]).
+    pub started: Option<u64>,
     /// Sent already: its output is to be brought back, not its files sent.
     pub follow: bool,
 }
@@ -148,6 +150,7 @@ pub fn to_send(queue: &Queue) -> Vec<ToSend> {
             id: j.id.clone(),
             on: j.on.clone(),
             pid: j.pid,
+            started: j.started,
             follow: j.state != "sending",
         })
         .collect()
@@ -209,7 +212,13 @@ pub(crate) mod tests {
         let requests = read_requests(&places.requests);
         let mut queue = Queue::default();
         let now = Utc::now();
-        merge(&mut queue, &requests, &|_, _| true, &|b| b.to_string(), now);
+        merge(
+            &mut queue,
+            &requests,
+            &|_, _, _| true,
+            &|b| b.to_string(),
+            now,
+        );
         assert!(queue
             .jobs
             .iter()

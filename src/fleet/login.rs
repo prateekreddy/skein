@@ -695,7 +695,7 @@ pub(super) fn heal_by_bash(home: &std::path::Path) -> Result<String, String> {
 /// the two copies are already the same bytes, which is the ordinary case.
 pub fn heal_logins() -> Result<Vec<String>, String> {
     let sandbox = fleet_sandbox();
-    let told = heal_with(&|script| own_sandbox(&sandbox).exec(script, Duration::from_secs(60)))?;
+    let told = heal_with(&|script| sandbox_itself(&sandbox).exec(script, Duration::from_secs(60)))?;
     // After the heal and not before: the copy worth keeping is the one the election above just
     // settled on, and reading `$HOME` first would save whatever it was about to replace.
     //
@@ -779,7 +779,7 @@ fn promoted_from(source: &str, root: &str) -> (String, String) {
 /// its next start will use, and the launcher's own reconciliation would take this copy anyway.
 pub fn share_login_with_boxes() -> Result<Vec<String>, String> {
     let sandbox = fleet_sandbox();
-    let told = own_sandbox(&sandbox).exec(&share_login_script(), Duration::from_secs(60))?;
+    let told = sandbox_itself(&sandbox).exec(&share_login_script(), Duration::from_secs(60))?;
     Ok(told
         .lines()
         .map(str::trim)

@@ -79,7 +79,7 @@ pub fn heal_fleet() -> Result<(), String> {
     //
     // The error names the skein it ran and the cgroup tree it writes, because that skein's
     // own words may name neither (SKEIN-1905).
-    own_sandbox(&sandbox)
+    sandbox_itself(&sandbox)
         .exec(&ceilings_command(), Duration::from_secs(30))
         .map(|_| ())
         .map_err(|e| {

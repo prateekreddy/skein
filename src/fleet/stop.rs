@@ -294,7 +294,7 @@ pub fn stamp_anchor(sandbox: &str, name: &Name, ns_pid: u32) -> Result<(String, 
         crate::place::anchor_belongs_probe(ns_pid, &format!("{}/tmp", box_root(name))),
         anchor_probe(ns_pid)
     );
-    let out = own_sandbox(sandbox).exec(&script, Duration::from_secs(10))?;
+    let out = sandbox_itself(sandbox).exec(&script, Duration::from_secs(10))?;
     let refused = |what: &str| {
         format!(
             "{name}'s launcher reported pid {ns_pid} as its anchor and {what}, so skein has \
@@ -333,7 +333,7 @@ pub fn stamp_anchor(sandbox: &str, name: &Name, ns_pid: u32) -> Result<(String, 
 /// No belonging check, unlike [`stamp_anchor`]: the pid here is skein's own record and not the
 /// box's word, and [`anchor_matches`] compares the answer with that record.
 fn recorded_anchor_now(sandbox: &str, name: &str, ns_pid: u32) -> Result<(String, u64), String> {
-    let out = own_sandbox(sandbox).exec(&anchor_probe(ns_pid), Duration::from_secs(10))?;
+    let out = sandbox_itself(sandbox).exec(&anchor_probe(ns_pid), Duration::from_secs(10))?;
     parse_anchor_probe(&out).ok_or_else(|| {
         format!("the sandbox could not say what pid {ns_pid} is, so {name} has no usable address")
     })

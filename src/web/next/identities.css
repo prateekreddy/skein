@@ -103,3 +103,7 @@
   .idur { border:0; background:transparent; color:var(--text); font-weight:600; font-size:12px; padding:0; cursor:pointer; }
   .idur:hover { text-decoration:underline; }
   .idfoot { padding:10px 16px; font-size:11px; }
+  /* The line under the title takes the room the head's controls leave and wraps inside it, so the
+     identities' count arriving lengthens it without pushing Check all now onto a row of its own
+     under a press (SKEIN-2030). */
+  #identities #idssub { flex:1 1 200px; min-width:0; }

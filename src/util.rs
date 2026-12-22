@@ -227,6 +227,18 @@ where
         .map_err(|e| format!("parsing {}: {e}", path.display()))
 }
 
+/// A file's bytes, with "not there" and "there and unreadable" kept apart, as [`read_json_or_why`]
+/// keeps them for JSON: `Ok(None)` for a file that is missing or empty, `Err` for one whose read
+/// failed. For a key or certificate made once, where making another over one that merely could not
+/// be read loses whatever trusts the first.
+pub fn read_bytes_or_why(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes).filter(|b| !b.is_empty())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("reading {}: {e}", path.display())),
+    }
+}
+
 /// Load a local `.env` (searched from the cwd upward) so the registry/repo paths and `*_CMD`
 /// templates needn't be passed on every invocation. Variables already set in the real
 /// environment win — dotenv never overrides — so a command-line `VAR=… skein …` still takes
@@ -639,6 +651,17 @@ fn run_bounded(
         stdout,
         stderr,
     })
+}
+
+/// `starttime` — field 22 of `/proc/<pid>/stat`, counted from after the final `)`.
+///
+/// Split on the last `)` rather than the first, and on `)` rather than on whitespace, because a
+/// process's `comm` is arbitrary bytes in parens: a box named `foo bar)baz` would break every
+/// simpler parse, and the failure would be a box reported dead while it ran.
+pub(crate) fn parse_proc_starttime(stat: &str) -> Option<u64> {
+    let after = stat.rsplit_once(')')?.1;
+    // Field 22 overall is field 20 of what follows the comm — the probe's `cut -d' ' -f20`.
+    after.split_whitespace().nth(19)?.parse().ok()
 }
 
 /// End the whole process group `child` leads, and reap `child`.

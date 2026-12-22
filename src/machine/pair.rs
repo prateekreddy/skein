@@ -483,14 +483,23 @@ fn write_json<T: Serialize>(dir: &Path, path: &Path, value: &T) -> Result<(), St
     crate::util::write_atomic(path, dir, text.as_bytes())
 }
 
+/// The pairings, for a reader: none while the record cannot be read, so nobody is let in by it.
+/// What changes them goes through `state::locks::update_json`, which refuses such a file.
 fn read_peers(dir: &Path) -> Vec<Peer> {
-    std::fs::read_to_string(peers_path(dir))
+    crate::util::read_json_or_why(&peers_path(dir))
         .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
+        .flatten()
         .unwrap_or_default()
 }
 
-/// Record `peer` and its pair secret, replacing any earlier pairing with the same fleet.
+/// Refuse while the pairings on record cannot be read: a new one could not be added to them. Asked
+/// before a code is made or an address called, so neither machine records half a pairing.
+fn may_record(dir: &Path) -> Result<(), String> {
+    crate::state::locks::read_to_change::<Vec<Peer>>(&peers_path(dir)).map(drop)
+}
+
+/// Record `peer` and its pair secret, replacing any earlier pairing with the same fleet. Refuses,
+/// changing neither, while the pairings on record cannot be read.
 fn record(dir: &Path, peer: Peer, secret: &Secret) -> Result<(), String> {
     use std::os::unix::fs::DirBuilderExt;
     let pairs = pair_dir(dir);
@@ -499,17 +508,23 @@ fn record(dir: &Path, peer: Peer, secret: &Secret) -> Result<(), String> {
         .mode(0o700)
         .create(&pairs)
         .map_err(|e| format!("making {}: {e}", pairs.display()))?;
-    crate::secret::write(&pairs.join(&peer.fleet_id), secret)?;
-    let mut peers = read_peers(dir);
-    peers.retain(|p| p.fleet_id != peer.fleet_id);
     let fleet_id = peer.fleet_id.clone();
-    peers.push(peer);
-    write_json(dir, &peers_path(dir), &peers)?;
-    // Paired again: a note that this fleet forgot this machine is over.
-    let mut notes = read_notes(dir);
-    if notes.iter().any(|n| n.fleet_id == fleet_id) {
-        notes.retain(|n| n.fleet_id != fleet_id);
-        write_json(dir, &notes_path(dir), &notes)?;
+    crate::state::locks::update_json(&peers_path(dir), |peers: &mut Vec<Peer>| {
+        crate::secret::write(&pairs.join(&peer.fleet_id), secret)?;
+        peers.retain(|p| p.fleet_id != peer.fleet_id);
+        peers.push(peer);
+        Ok(())
+    })?;
+    // Paired again: a note that this fleet forgot this machine is over. The pairing is made by now,
+    // so notes that cannot be read are said and left, and it stands.
+    let noted = crate::state::locks::read_to_change::<Vec<ForgottenBy>>(&notes_path(dir))
+        .map(|notes| notes.iter().any(|n| n.fleet_id == fleet_id));
+    let dropped = match noted {
+        Ok(true) => change_notes(dir, |notes| notes.retain(|n| n.fleet_id != fleet_id)),
+        said => said.map(drop),
+    };
+    if let Err(why) = dropped {
+        eprintln!("skein: {fleet_id} is paired again, but the note that it forgot this machine may still be shown: {why}");
     }
     Ok(())
 }
@@ -615,13 +630,12 @@ fn forget_in(dir: &Path, fleet_id: &str) -> Result<Option<Peer>, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(format!("removing {}: {e}", secret.display())),
     }
-    let mut peers = read_peers(dir);
-    let Some(at) = peers.iter().position(|p| p.fleet_id == fleet_id) else {
-        return Ok(None);
-    };
-    let peer = peers.remove(at);
-    write_json(dir, &peers_path(dir), &peers)?;
-    Ok(Some(peer))
+    // After the secret, which ends the pairing whatever the record says: a record that cannot be
+    // read is an error, never "not paired", and the person can forget it again once it is mended.
+    crate::state::locks::update_json(&peers_path(dir), |peers: &mut Vec<Peer>| {
+        let at = peers.iter().position(|p| p.fleet_id == fleet_id);
+        Ok(at.map(|at| peers.remove(at)))
+    })
 }
 
 /// Send `peer` the notice that this machine forgets it, over both pins.
@@ -666,10 +680,15 @@ fn notes_path(dir: &Path) -> PathBuf {
 }
 
 fn read_notes(dir: &Path) -> Vec<ForgottenBy> {
-    std::fs::read_to_string(notes_path(dir))
+    crate::util::read_json_or_why(&notes_path(dir))
         .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
+        .flatten()
         .unwrap_or_default()
+}
+
+/// Change the notes, refusing over a file that cannot be read.
+fn change_notes<T>(dir: &Path, f: impl FnOnce(&mut Vec<ForgottenBy>) -> T) -> Result<T, String> {
+    crate::state::locks::update_json(&notes_path(dir), |notes| Ok(f(notes)))
 }
 
 /// The machines that forgot this one, oldest first.
@@ -701,10 +720,16 @@ pub fn was_forgotten_by(home: &Path, peer: &Peer, now: u64) -> Result<Option<For
             name: gone.name,
             at: now,
         };
-        let mut notes = read_notes(dir);
-        notes.retain(|n| n.fleet_id != note.fleet_id);
-        notes.push(note.clone());
-        write_json(dir, &notes_path(dir), &notes)?;
+        // The pairing is over by now, so a note that cannot be kept is said and that stands.
+        if let Err(why) = change_notes(dir, |notes| {
+            notes.retain(|n| n.fleet_id != note.fleet_id);
+            notes.push(note.clone());
+        }) {
+            eprintln!(
+                "skein: {} forgot this machine, and the Fleet page will not say so: {why}",
+                note.name
+            );
+        }
         Ok(Some(note))
     })
 }
@@ -716,13 +741,10 @@ pub fn dismiss(home: &Path, fleet_id: &str) -> Result<Option<ForgottenBy>, Strin
         return Ok(None);
     }
     locked(home, |dir| {
-        let mut notes = read_notes(dir);
-        let Some(at) = notes.iter().position(|n| n.fleet_id == fleet_id) else {
-            return Ok(None);
-        };
-        let note = notes.remove(at);
-        write_json(dir, &notes_path(dir), &notes)?;
-        Ok(Some(note))
+        change_notes(dir, |notes| {
+            let at = notes.iter().position(|n| n.fleet_id == fleet_id);
+            at.map(|at| notes.remove(at))
+        })
     })
 }
 
@@ -737,6 +759,7 @@ pub fn offer(here: &Here, address: &str, now: u64) -> Result<Offered, String> {
     let code = Secret::new(random_code()?);
     let expires_at = now + CODE_GOOD_FOR.as_secs();
     locked(&here.home, |dir| {
+        may_record(dir)?;
         withdraw(dir);
         crate::secret::write(&offer_code_path(dir), &code)?;
         write_json(
@@ -810,6 +833,7 @@ pub fn answer(
             }
             return Ok(Err(Refusal::NotThisCode));
         }
+        may_record(dir)?;
         // One pairing per code: it is gone before anything is recorded, so a second caller with the
         // same proof finds nothing open.
         withdraw(dir);
@@ -848,6 +872,7 @@ pub fn answer(
 pub fn join(here: &Here, address: &str, typed: &str, now: u64) -> Result<Peer, String> {
     let way = Way::typed(&here.home, address)?;
     let code = normalise_code(typed)?;
+    may_record(&dir(&here.home))?;
     let at = way.reach();
     only_loopback_in_a_test(&at)?;
     let id = identity(&here.home)?;
@@ -1717,6 +1742,72 @@ mod tests {
             "a dismissed note is still there"
         );
         assert_eq!(dismiss(&a, "fleet-bbbb").unwrap(), None);
+    }
+
+    /// **Pairings skein cannot read are never written over, and nothing half-happens beside them**:
+    /// no code is made, a right proof pairs nobody and leaves its code open, joining is refused
+    /// before the other machine is called, and forgetting says so rather than "not paired".
+    ///
+    /// What would make it fail: the pairings changed from an unreadable file read as none (the
+    /// machine paired before is then gone), or `may_record` dropped from any of the three (the
+    /// other machine would record a pairing this one could not).
+    #[test]
+    fn pairings_skein_cannot_read_are_never_written_over() {
+        let _g = env_lock();
+        let a = tempdir();
+        let mini = here(&a, "fleet-aaaa", "mini-01");
+        let pair_with = |fleet: &str, at: u64| {
+            let offered = offer(&mini, "127.0.0.1", at)?;
+            let (asked, _) = asked_for(&here(&a, fleet, "m3-max"), &offered.code_for_the_page());
+            Ok::<_, String>((asked, at + 1))
+        };
+        let (asked, at) = pair_with("fleet-bbbb", 1_000).unwrap();
+        answer(&mini, &asked, &seen(), at).unwrap();
+        let (asked, at) = pair_with("fleet-cccc", 1_100).unwrap();
+
+        let file = peers_path(&dir(&a));
+        let whole = std::fs::read_to_string(&file).unwrap();
+        let torn = whole.replace(']', "");
+        std::fs::write(&file, &torn).unwrap();
+        let named = |why: String| assert!(why.contains("peers.json"), "{why}");
+
+        match answer(&mini, &asked, &seen(), at) {
+            Err(Refusal::Failed(why)) => named(why),
+            other => panic!("{other:?}"),
+        }
+        assert!(pair_secret(&a, "fleet-cccc").is_none(), "half a pairing");
+        named(offer(&mini, "127.0.0.1", 1_200).map(drop).unwrap_err());
+        // Nothing listens there: a refusal that names the file came before the call.
+        named(join(&mini, "127.0.0.1:9", "7KQ2-M0P1-ABCD-EFGH-9XYZ", 1_200).unwrap_err());
+        named(forget(&a, "fleet-dddd").unwrap_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), torn);
+
+        // Mended, the pairing made before is still there and the code still open.
+        std::fs::write(&file, &whole).unwrap();
+        answer(&mini, &asked, &seen(), at).expect("the code was spent on a refused pairing");
+        let paired: Vec<String> = peers(&a).into_iter().map(|p| p.fleet_id).collect();
+        assert_eq!(paired, ["fleet-bbbb", "fleet-cccc"]);
+    }
+
+    /// **Notes skein cannot read never stop a pairing or the end of one, and are left alone.** What
+    /// would make it fail: `record` or `was_forgotten_by` failing on them after the pairing has
+    /// changed, or writing one note over all of them.
+    #[test]
+    fn notes_skein_cannot_read_are_left_and_the_pairing_still_changes() {
+        let _g = env_lock();
+        let a = tempdir();
+        let mini = here(&a, "fleet-aaaa", "mini-01");
+        let file = notes_path(&ensure_dir(&a).unwrap());
+        std::fs::write(&file, "[{").unwrap();
+        let offered = offer(&mini, "127.0.0.1", 1_000).unwrap();
+        let max = here(&a, "fleet-bbbb", "m3-max");
+        let (asked, _) = asked_for(&max, &offered.code_for_the_page());
+        answer(&mini, &asked, &seen(), 1_001).expect("notes stopped a pairing");
+        let peer = peers(&a).remove(0);
+        assert!(was_forgotten_by(&a, &peer, 2_000).unwrap().is_some());
+        assert!(peers(&a).is_empty());
+        assert!(dismiss(&a, "fleet-bbbb").is_err(), "it read as no notes");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "[{");
     }
 
     /// **No secret is in a peer record or under a path a box is given.** The records are what a

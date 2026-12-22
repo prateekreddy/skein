@@ -388,10 +388,26 @@ fn box_minted_path(name: &str) -> Option<PathBuf> {
 
 /// The id of the connection that minted the token this box holds, when skein minted one.
 pub fn box_minted_at(name: &str) -> Option<String> {
-    fs::read_to_string(box_minted_path(name)?)
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
+    minted_or_why(name).ok().flatten()
+}
+
+/// [`box_minted_at`], refusing while the record is there and cannot be read. For whatever is about
+/// to replace the token or the record: taken as "no token", the one the box holds would never be
+/// revoked, and the record naming its tracker would be written over.
+fn minted_or_why(name: &str) -> Result<Option<String>, String> {
+    let Some(path) = box_minted_path(name) else {
+        return Ok(None);
+    };
+    match fs::read_to_string(&path) {
+        Ok(s) => Ok(Some(s.trim().to_string()).filter(|s| !s.is_empty())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!(
+            "skein cannot read which tracker gave {name} its work-tracking token ({}: {e}), so it \
+             could not revoke that token. Nothing is changed; make that file readable by the user \
+             skein runs as, then try again",
+            path.display()
+        )),
+    }
 }
 
 fn record_minted(name: &str, connection: &str) -> Result<(), String> {
@@ -457,13 +473,26 @@ fn pending_revocations_path() -> PathBuf {
 }
 
 /// Every revocation still waiting, as `(box, connection)`, in the order they were queued.
-pub fn pending_revocations() -> Vec<(String, String)> {
-    fs::read_to_string(pending_revocations_path())
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|l| {
-            let (b, c) = l.trim().split_once(' ')?;
-            (valid_name(b) && valid_connection_id(c)).then(|| (b.to_string(), c.to_string()))
+///
+/// `Err` when the file is there and cannot be read, a line that is not an entry included: each entry
+/// is a token still live at its tracker, and one dropped here is never revoked.
+pub fn pending_revocations() -> Result<Vec<(String, String)>, String> {
+    let path = pending_revocations_path();
+    let refuse = |why: &str| crate::state::locks::unreadable_refusal(&path, why);
+    let text = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(refuse(&e.to_string())),
+    };
+    text.lines()
+        .map(str::trim)
+        .enumerate()
+        .filter(|(_, l)| !l.is_empty())
+        .map(|(n, l)| {
+            l.split_once(' ')
+                .filter(|(b, c)| valid_name(b) && valid_connection_id(c))
+                .map(|(b, c)| (b.to_string(), c.to_string()))
+                .ok_or_else(|| refuse(&format!("line {} is not a box and a connection", n + 1)))
         })
         .collect()
 }
@@ -475,7 +504,7 @@ fn update_pending<T>(f: impl FnOnce(&mut Vec<(String, String)>) -> T) -> Result<
     fs::create_dir_all(&dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
     let lock = crate::state::locks::tracking_revocations(&skein_home());
     crate::state::locks::hold(&lock, || {
-        let mut list = pending_revocations();
+        let mut list = pending_revocations()?;
         let out = f(&mut list);
         let body: String = list.iter().map(|(b, c)| format!("{b} {c}\n")).collect();
         write_atomic(&path, &dir, body.as_bytes())?;
@@ -502,10 +531,11 @@ fn drop_pending(name: &str, connection: &str) -> Result<(), String> {
 /// A failure is silent and blocks nothing: the person was told when the change was made, and the
 /// entry stays for the next pass. An entry for a box that holds a token from that same connection
 /// again (it was wired up there since) is dropped untried, because the gateway names a token by
-/// its agent, and the revocation would retire the token the box is using now.
-pub fn retry_pending_revocations() -> Vec<String> {
+/// its agent, and the revocation would retire the token the box is using now. `Err` while the queue
+/// cannot be read.
+pub fn retry_pending_revocations() -> Result<Vec<String>, String> {
     let mut said = Vec::new();
-    for (name, connection) in pending_revocations() {
+    for (name, connection) in pending_revocations()? {
         if box_minted_at(&name).as_deref() == Some(connection.as_str()) {
             let _ = drop_pending(&name, &connection);
             continue;
@@ -519,7 +549,7 @@ pub fn retry_pending_revocations() -> Vec<String> {
             ));
         }
     }
-    said
+    Ok(said)
 }
 
 /// Before a connection or its Plane token is forgotten, try the revocations still waiting there
@@ -531,7 +561,7 @@ pub fn retry_pending_revocations() -> Vec<String> {
 /// that fail are dropped from the queue, and the warning names each box, so the person can revoke
 /// it by hand, which is all skein could still have done.
 fn settle_pending_before_forgetting(id: &str, because: &str) -> Result<Option<String>, String> {
-    let waiting: Vec<String> = pending_revocations()
+    let waiting: Vec<String> = pending_revocations()?
         .into_iter()
         .filter(|(_, c)| c == id)
         .map(|(b, _)| b)
@@ -747,7 +777,7 @@ pub fn set_box_tracking(name: &Name, choice: Option<&str>) -> Result<Option<Stri
         check_box_tracking_choice(choice)?;
     }
     let mut warning = None;
-    if let Some(minted) = box_minted_at(name) {
+    if let Some(minted) = minted_or_why(name)? {
         let after = match choice {
             Some(chosen) => Some(chosen.trim().to_string()).filter(|c| !c.is_empty()),
             None => inherited_connection(name).map(|c| c.id),
@@ -1015,7 +1045,7 @@ pub fn sync_provision_box(name: &Name) -> Result<String, String> {
     // would retire the new one (SKEIN-1333). At this gateway, not only by this connection: two
     // connections can name one gateway, and a revocation queued for the other would land on the
     // token minted now just the same.
-    for (_, queued) in pending_revocations()
+    for (_, queued) in pending_revocations()?
         .into_iter()
         .filter(|(b, _)| b == name.as_str())
     {
@@ -1040,7 +1070,7 @@ pub fn sync_provision_box(name: &Name) -> Result<String, String> {
     // first. Before the mint, for the reason above; and refused rather than queued when the old
     // connection names this gateway, since the retry would then retire the token minted now.
     let mut retired = String::new();
-    if let Some(old) = box_minted_at(name).filter(|m| *m != conn.id) {
+    if let Some(old) = minted_or_why(name)?.filter(|m| *m != conn.id) {
         let at_this_gateway = load_connections()
             .into_iter()
             .find(|c| c.id == old)
@@ -3366,6 +3396,57 @@ exit 0
         }
     }
 
+    /// **A queue of revocations skein cannot read is never written over**, and a change that would
+    /// have to queue one is refused with the file named, the box's record of its token kept.
+    ///
+    /// What would make it fail: `pending_revocations` taking a failed read, or a line it cannot
+    /// make out, as nothing waiting. The write after it would drop `web-two`'s entry, and that
+    /// token would stay live at its tracker with nothing to revoke it.
+    #[test]
+    fn revocations_skein_cannot_read_are_never_written_over() {
+        let _g = env_lock();
+        let dir = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &dir);
+        let gone = format!("http://127.0.0.1:{}", nobody_listening());
+        upsert_connection(Some("old"), "old", &gone, Some("skein-test-old-plane")).unwrap();
+        queue_revocation("web-two", "old").unwrap();
+        let file = pending_revocations_path();
+        let damaged = format!("{}web-thr", fs::read_to_string(&file).unwrap());
+        fs::write(&file, &damaged).unwrap();
+
+        let worker = crate::util::Name::new("worker").unwrap();
+        record_minted("worker", "old").unwrap();
+        for why in [
+            set_box_tracking(&worker, Some("")).unwrap_err(),
+            retry_pending_revocations().unwrap_err(),
+            settle_pending_before_forgetting("old", "it is removed").unwrap_err(),
+        ] {
+            assert!(why.contains(&file.display().to_string()), "{why}");
+        }
+        assert_eq!(fs::read_to_string(&file).unwrap(), damaged);
+        assert_eq!(box_minted_at("worker").as_deref(), Some("old"));
+        assert_eq!(box_tracking(&worker), None, "the change went through");
+    }
+
+    /// **A box whose record of its token cannot be read keeps its tracking, and says which file.**
+    /// What would make it fail: `set_box_tracking` reading the record as "no token": the change
+    /// goes through, and the token the box holds is neither revoked nor queued.
+    #[test]
+    fn a_token_record_skein_cannot_read_refuses_the_change() {
+        let _g = env_lock();
+        let dir = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &dir);
+        let worker = crate::util::Name::new("worker").unwrap();
+        // A directory at the name: no user reads one as a file, root included.
+        let record = box_minted_path("worker").unwrap();
+        fs::create_dir_all(&record).unwrap();
+        let why = set_box_tracking(&worker, Some("")).unwrap_err();
+        assert!(why.contains(&record.display().to_string()), "{why}");
+        assert_eq!(box_tracking(&worker), None, "the change went through");
+    }
+
     /// **When the old token cannot be revoked, the change goes through, says so, and the
     /// revocation is tried again until the tracker answers** (SKEIN-1333, the owner's decision of
     /// 2026-10-26: save and warn).
@@ -3407,23 +3488,23 @@ exit 0
         );
         assert_eq!(box_minted_at("worker"), None);
         let queued = vec![("worker".to_string(), "old".to_string())];
-        assert_eq!(pending_revocations(), queued);
+        assert_eq!(pending_revocations().unwrap(), queued);
 
         // The tracker still down: the retry says nothing, and the entry stays.
-        assert!(retry_pending_revocations().is_empty());
-        assert_eq!(pending_revocations(), queued);
+        assert!(retry_pending_revocations().unwrap().is_empty());
+        assert_eq!(pending_revocations().unwrap(), queued);
 
         // It answers: the next retry revokes there, with that connection's Plane token.
         let (port, seen) = one_revocation();
         old_at(port);
-        assert_eq!(retry_pending_revocations().len(), 1);
+        assert_eq!(retry_pending_revocations().unwrap().len(), 1);
         let request = seen.join().unwrap();
         assert!(
             request.starts_with("DELETE /v1/agent-tokens/worker ")
                 && request.contains("Authorization: Bearer skein-test-old-plane"),
             "{request:?}"
         );
-        assert!(pending_revocations().is_empty());
+        assert!(pending_revocations().unwrap().is_empty());
 
         // An entry for a box wired up at that connection again is dropped, never sent: the
         // gateway names a token by its agent, so it would retire the box's new one.
@@ -3431,8 +3512,8 @@ exit 0
         old_at(port);
         queue_revocation("worker", "old").unwrap();
         record_minted("worker", "old").unwrap();
-        assert!(retry_pending_revocations().is_empty());
-        assert!(pending_revocations().is_empty());
+        assert!(retry_pending_revocations().unwrap().is_empty());
+        assert!(pending_revocations().unwrap().is_empty());
         assert_eq!(
             seen.join().unwrap(),
             "",
@@ -3480,7 +3561,7 @@ exit 0
             "{warning}"
         );
         assert!(!load_connections().iter().any(|c| c.id == "down"));
-        assert!(pending_revocations().is_empty());
+        assert!(pending_revocations().unwrap().is_empty());
     }
 
     /// **A connection, or its Plane token, cannot be forgotten while a box holds a token only it
@@ -3767,9 +3848,9 @@ exit 0
         );
         assert_eq!(box_minted_at("web-worker").as_deref(), Some("b"));
         assert!(
-            pending_revocations().is_empty(),
+            pending_revocations().unwrap().is_empty(),
             "{:?}",
-            pending_revocations()
+            pending_revocations().unwrap()
         );
         assert!(
             said.contains("The token a gave it before is revoked."),
@@ -3825,7 +3906,7 @@ exit 0
             "{said}"
         );
         assert_eq!(
-            pending_revocations(),
+            pending_revocations().unwrap(),
             vec![("web-worker".to_string(), "a".to_string())]
         );
         assert_eq!(box_minted_at("web-worker").as_deref(), Some("b"));
@@ -3846,9 +3927,9 @@ exit 0
         );
         assert!(refused.contains("same gateway"), "{refused}");
         assert!(
-            pending_revocations().is_empty(),
+            pending_revocations().unwrap().is_empty(),
             "{:?}",
-            pending_revocations()
+            pending_revocations().unwrap()
         );
         assert_eq!(
             box_minted_at("web-worker").as_deref(),
@@ -3958,7 +4039,7 @@ exit 0
             retired.warnings
         );
         assert_eq!(
-            pending_revocations(),
+            pending_revocations().unwrap(),
             vec![("web-one".to_string(), "b".to_string())]
         );
         assert_eq!(box_minted_at("web-one"), None);
