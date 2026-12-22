@@ -929,15 +929,15 @@ cited_by = ["docs/threat-model.md"]
 line = "pub fn hold("
 cited_by = ["docs/threat-model.md"]
 
-["src/fleet/boxstart.rs:466"]
+["src/fleet/boxstart.rs:476"]
 line = "pub fn login_life(bytes: &[u8], now_ms: f64) -> Option<i64> {"
 cited_by = ["docs/decisions/login-is-judged-by-its-last-refresh.md"]
 
-["src/fleet/boxstart.rs:622"]
+["src/fleet/boxstart.rs:659"]
 line = "merge_login(mine.dir, canon.dir);"
 cited_by = ["docs/threat-model.md"]
 
-["src/fleet/boxstart.rs:787"]
+["src/fleet/boxstart.rs:824"]
 line = "data.insert(\"crossSessionInbound\".into(), \"accept\".into());"
 cited_by = ["docs/threat-model.md"]
 
@@ -1103,35 +1103,35 @@ cited_by = ["docs/recovery-survey.md"]
 line = "\"skein: could not point dockerd at the workload cgroup ({e}); containers in {sandbox} stay \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/login.rs:186"]
+["src/fleet/login.rs:195"]
 line = "pub(super) fn carries_login(bytes: &[u8]) -> bool {"
 cited_by = ["docs/decisions/propagation-is-not-reporting.md"]
 
-["src/fleet/login.rs:206"]
+["src/fleet/login.rs:215"]
 line = "/// it, where nothing can replace a void) and the wrong one for reporting: on a fleet-wide logout"
 cited_by = ["docs/decisions/propagation-is-not-reporting.md"]
 
-["src/fleet/login.rs:239"]
+["src/fleet/login.rs:248"]
 line = "pub const STALE_AFTER_MS: i64 = 12 * 60 * 60 * 1000;"
 cited_by = ["docs/decisions/login-is-judged-by-its-last-refresh.md"]
 
-["src/fleet/login.rs:265"]
+["src/fleet/login.rs:274"]
 line = "pub fn login_state(bytes: &[u8], now_ms: i64) -> LoginState {"
 cited_by = ["docs/decisions/login-is-judged-by-its-last-refresh.md"]
 
-["src/fleet/login.rs:309"]
+["src/fleet/login.rs:318"]
 line = "/// One runtime's login as the host reports it. Reporting only — nothing that seeds or heals reads"
 cited_by = ["docs/decisions/propagation-is-not-reporting.md"]
 
-["src/fleet/login.rs:353"]
+["src/fleet/login.rs:362"]
 line = "# WHICH COPY IS THE FLEET'S LOGIN, and which of the others have to be given it."
 cited_by = ["docs/decisions/login-is-judged-by-its-last-refresh.md"]
 
-["src/fleet/login.rs:361"]
+["src/fleet/login.rs:370"]
 line = "# `expiresAt` decides WHICH CANDIDATE WINS, and that half was missing. It is the only evidence IN"
 cited_by = ["docs/decisions/login-is-judged-by-its-last-refresh.md"]
 
-["src/fleet/login.rs:1702"]
+["src/fleet/login.rs:1711"]
 line = "fn the_two_elections_agree_on_which_login_is_best() {"
 cited_by = ["docs/decisions/login-is-judged-by-its-last-refresh.md"]
 

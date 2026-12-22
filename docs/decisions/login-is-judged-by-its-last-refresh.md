@@ -18,7 +18,7 @@ copy two boxes were already logged out of.
 
 `expiresAt` is the one usable signal. An access token can only be obtained by successfully using
 the refresh token, so a fresh `expiresAt` reports a refresh that happened, where
-`refreshTokenExpiresAt` is a claim about the future (`src/fleet/login.rs:361-365`). Evidence about
+`refreshTokenExpiresAt` is a claim about the future (`src/fleet/login.rs:370-374`). Evidence about
 the past beats a promise, the same distinction as
 [propagation-is-not-reporting.md](propagation-is-not-reporting.md).
 
@@ -35,16 +35,16 @@ hash reads a healthy fleet as orphaned.
 
 **Enforced at.**
 
-- `src/fleet/login.rs:353` — the heal's judgement of each copy, with the two fields' jobs; the
+- `src/fleet/login.rs:362` — the heal's judgement of each copy, with the two fields' jobs; the
   election made from those judgements is `state::login::reconcile`.
-- `src/fleet/boxstart.rs:466` — `login_life`, the box's election at session start (`skein box-start`).
-- `src/fleet/login.rs:1702` — `the_two_elections_agree_on_which_login_is_best`, which asserts that
+- `src/fleet/boxstart.rs:476` — `login_life`, the box's election at session start (`skein box-start`).
+- `src/fleet/login.rs:1711` — `the_two_elections_agree_on_which_login_is_best`, which asserts that
   they agree rather than what they answer.
 
-- `src/fleet/login.rs:265` — `login_state`, reporting's judgement: a copy whose refresh token has
+- `src/fleet/login.rs:274` — `login_state`, reporting's judgement: a copy whose refresh token has
   not expired but whose `expiresAt` is more than `STALE_AFTER_MS` (12 hours) past is `Stale`, and
   no surface built on it calls a stale copy signed in (SKEIN-490).
-- `src/fleet/login.rs:239` — `STALE_AFTER_MS`, with why 12 hours: an access token lives about 8,
+- `src/fleet/login.rs:248` — `STALE_AFTER_MS`, with why 12 hours: an access token lives about 8,
   and the heal carries the freshest copy every 60 seconds.
 - `src/fleet/login.rs` — `a_login_is_stale_only_once_its_last_refresh_is_past_twelve_hours`, the
   edges of that threshold.
