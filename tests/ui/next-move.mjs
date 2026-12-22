@@ -35,7 +35,7 @@ import { chromium } from "playwright";
 import fs from "node:fs";
 import path from "node:path";
 import { fixtureRoot, freshFixture, openDoor, streamFromRoutes } from "./lift.mjs";
-import { erring, ledger } from "./harness/browser.mjs";
+import { closeBrowser, erring, ledger } from "./harness/browser.mjs";
 import { startServer } from "./harness/server.mjs";
 import { stopThenRemove } from "./harness/teardown.mjs";
 import { noCloneAsked, refuseClones } from "./harness/refusing-git.mjs";
@@ -318,6 +318,6 @@ if (failed.length) {
   await page.screenshot({ path: path.join(root, "next-move-failure.png") }).catch(() => {});
   console.log(`fixture kept for inspection: ${root}\nthe other machine's server:\n${logs.to()}`);
 }
-await browser.close();
+await closeBrowser(browser);
 const leftRunning = stopThenRemove([root], { keep: failed.length > 0 || !!process.env.SKEIN_KEEP });
 process.exit(failed.length || leftRunning.length ? 1 : 0);

@@ -25,11 +25,12 @@ search first.
 - A restart empties `~/.local`, except `~/.local/state`; the rest of your home is kept and private.
 - `$SKEIN_REPO_TOOLS`, when set, lasts and is shared by the repo's boxes: `cargo install`, `npm i
   -g`, uv, pipx, pnpm, nvm, mise and `go install` install there. Run an install as
-  `skein-lock -- <cmd>` so boxes take turns. `skein_clean` lists versions unused for a while; remove
+  `skein-lock -- <cmd>` so boxes take turns. `skein_clean` lists unused versions; remove
   those you no longer need. Without it, `cargo install` uses `~/.local/bin`. `~/.cargo/bin` is
   skein's, read-only.
-- Record a lasting rule from the owner with `remember_rule` (scope `repo` only when it is for every
-  box of the repo), and edit or retract one with `change_rule`. skein repeats them each session.
+- Record a lasting rule from the owner with `remember_rule` (scope `repo` for every box of the
+  repo), and edit or retract one with `change_rule`. skein repeats them each session. `recall`
+  searches them and memory files.
 
 ## Shared folders
 
@@ -47,8 +48,7 @@ Run builds, tests and browser runs as `skein-job run -- <cmd>`: it waits for cor
 command here and exits with its status.
 
 - Leave `--cores` off: the job starts once what this command used before is free, and gets more if
-  more is free. `--cores N` waits for all N, so asking too much waits longer; `--min M` starts sooner
-  with M.
+  more is free. `--cores N` waits for all N; `--min M` starts sooner with M.
 - Its last line says what it used, as `granted 4 cores, used 1.3 avg (peak 3.8), 1.4 GB peak,
   6m12s`, and skein starts the next run from it.
 - Wrap the outermost command once, not something that mostly waits. Do not hard-code
@@ -57,9 +57,10 @@ command here and exits with its status.
 - Boxes share one network, so a fixed port may be another box's: serve on `PORT=$(skein-port 4173)`
   with `--strictPort`, and point the test runner at `$PORT`.
 
-## Asking the owner
+## Waiting
 
-An answer to `skein_ask_person` comes later as mail; check one marked `answered late` still applies.
+skein wakes you for mail, answers, finished CI and reset usage limits; schedule no `/loop` for
+them. Recheck answers `answered late`.
 
 ## Git
 

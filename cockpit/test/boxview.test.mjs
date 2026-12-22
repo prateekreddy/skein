@@ -130,6 +130,12 @@ test("a stopped box, and one under an older cover, say what to do under the word
     "It started before a security fix that keeps skein's own files out of reach, which only a restart "
       + "of the whole box picks up: Restart does that.");
   assert.equal(head({ state: "idle", cover: "" }).detail, "");
+  // SKEIN-2024: a box whose broker switch is on while the broker is not running says so, by name,
+  // and not as a restart. Fails if the row's `gh_broker` is not read, or is read as a stale key.
+  assert.equal(head({ name: "web-main", state: "idle", gh_broker: "not-running" }).detail,
+    "skein's GitHub broker is not running, so web-main is using its own token.");
+  assert.doesNotMatch(head({ name: "web-main", state: "idle", gh_broker: "not-running" }).detail, /Restart/);
+  assert.equal(head({ name: "web-main", state: "idle", gh_broker: "" }).detail, "");
 });
 
 // SKEIN-752: a box in `error` or `ended` says its row's headline, which carries the reason and the
@@ -143,9 +149,9 @@ test("a box that stopped on an error, ended, or is held by a dialog says what to
   assert.equal(head({ state: "ended", headline: "Its session has ended: open the box's terminal to start it again." }).detail,
     "Its session has ended: open the box's terminal to start it again.");
   assert.equal(head({ state: "needs-input", blocked_kind: "permission" }).detail,
-    "It is asking permission on its screen: answer it in its Agent tab.");
+    "It is asking permission on its screen: answer it in its Agent tab or the Inbox.");
   assert.equal(head({ state: "needs-input", blocked_kind: "question" }).detail,
-    "It is asking a question on its screen: answer it in its Agent tab.");
+    "It is asking a question on its screen: answer it in its Agent tab or the Inbox.");
   // The two kinds the screen grammar wrote until SKEIN-1523, which nothing writes now.
   assert.equal(head({ state: "needs-input", blocked_kind: "trust" }).detail, "");
   assert.equal(head({ state: "needs-input", blocked_kind: "auth" }).detail, "");

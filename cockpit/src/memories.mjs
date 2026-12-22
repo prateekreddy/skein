@@ -72,3 +72,13 @@ export function memoryDeleteSays(repo, entry) {
 export function memoryChanged(read, typed) {
   return typeof read === "string" && typeof typed === "string" && read !== typed;
 }
+
+// Which repo's Memory page the rail's Memory entry opens: the one open there last, else the repo of
+// the box on screen, else the first by name, so the rules for every box, shown on any repo's page,
+// are one click from anywhere. "" with no repo, when there is no page to open.
+export function memoryRailRepo(repos, last = "", boxRepo = "") {
+  const list = (Array.isArray(repos) ? repos : []).filter(Boolean);
+  if (last && list.includes(last)) return last;
+  if (boxRepo && list.includes(boxRepo)) return boxRepo;
+  return [...list].sort()[0] || "";
+}

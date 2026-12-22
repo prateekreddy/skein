@@ -143,7 +143,8 @@ fn clone_mirror(
             "{} has nothing to mirror from: its record in {} has no address. Put the repository's \
              address back as its `source` there, and the next box start makes the mirror from it",
             repo.id,
-            crate::config::repos_json().display()
+            // state-paths: to name the file to the person; `state::repos` reads and writes it
+            crate::state::home::repos(&crate::config::skein_home()).display()
         ));
     }
     // A half-made mirror from an interrupted clone: git refuses to clone into a non-empty directory,

@@ -1191,14 +1191,28 @@ fn start_box_inner(
     // not fatal: a box that cannot push its own repo yet is recoverable, a box that will not start
     // is not.
     starting.reached(name, StartStep::Credentials);
+    // The route the launcher is about to be given, first, so the tokens placed for it are the kind
+    // that work on it (SKEIN-2024): placeholders only for a box about to run behind the broker. A
+    // box whose session is kept keeps the route its launcher left.
+    let home = crate::config::skein_home();
+    let expected_broker = match has_session {
+        true => None,
+        false => {
+            let spec = super::spec::gh_broker(name);
+            if let Err(why) = crate::ghbroker::expect_route(&home, name.as_str(), &spec) {
+                eprintln!("skein: {name}: could not record its GitHub route ({why})");
+            }
+            Some(crate::ghbroker::routed(&home, name.as_str()))
+        }
+    };
     for problem in crate::gitgate::refresh_tokens(name) {
         eprintln!("{}", no_write_token_yet(name, &problem));
     }
 
     // Before the session, for the reason the token is: the keeper reads `$SKEIN_STATE/rules.jsonl`
-    // when its first session starts, and a box made after a repo-wide rule was set has none of the
-    // repo's rules there until something copies them in (SKEIN-1645). Not fatal: a box missing a
-    // rule is still worth starting, and a read of its rules catches it up again — but only a read
+    // when its first session starts, and a box made after a repo-wide rule, or one for every box,
+    // was set has none of them there until something copies them in (SKEIN-1645). Not fatal: a box
+    // missing a rule is still worth starting, and a read of its rules catches it up again — but only a read
     // somebody makes, the box's Rules tab, so the sentence names it.
     if let Err(why) = crate::box_rules::catch_up(name) {
         eprintln!("{}", rules_not_caught_up(name, &why));
@@ -1225,6 +1239,16 @@ fn start_box_inner(
         spec.tell_notice(name, &mut say_on_stderr);
         born = Some(spec.born(name));
         launched = Some(out);
+        // The launcher's answer, against what the tokens were placed for: one that could not give
+        // the box the broker's key or CA routes it direct, and its placeholders are placed again as
+        // tokens now rather than at the next refresh.
+        if let Some(expected) = expected_broker {
+            if !crate::ghbroker::settle_route(&home, name.as_str(), expected) {
+                for problem in crate::gitgate::refresh_tokens(name) {
+                    eprintln!("{}", no_write_token_yet(name, &problem));
+                }
+            }
+        }
     }
 
     // Two different questions, and reading the anchor unconditionally answered the wrong one on the
@@ -1582,9 +1606,9 @@ fn launcher_not_refreshed(sandbox: &str, name: &str, e: &str) -> String {
 /// start. Nothing makes it on a tick, so the sentence names both.
 fn rules_not_caught_up(name: &str, why: &str) -> String {
     format!(
-        "skein: {name} starts without its repo's standing rules ({why}). Opening its Rules tab in \
-         the cockpit copies them in, and so does `skein restart {name}`; until then its agent \
-         works without them."
+        "skein: {name} starts without the standing rules you set for its repo or for every box \
+         ({why}). Opening its Rules tab in the cockpit copies them in, and so does `skein restart \
+         {name}`; until then its agent works without them."
     )
 }
 
@@ -2159,9 +2183,9 @@ mod tests {
     fn a_start_without_the_repos_rules_says_what_copies_them_in() {
         assert_eq!(
             rules_not_caught_up("web-main", "mkdir /x: denied"),
-            "skein: web-main starts without its repo's standing rules (mkdir /x: denied). Opening \
-             its Rules tab in the cockpit copies them in, and so does `skein restart web-main`; \
-             until then its agent works without them."
+            "skein: web-main starts without the standing rules you set for its repo or for every \
+             box (mkdir /x: denied). Opening its Rules tab in the cockpit copies them in, and so \
+             does `skein restart web-main`; until then its agent works without them."
         );
     }
 

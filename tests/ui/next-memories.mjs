@@ -29,6 +29,9 @@
 // - `valid_file_name` without its separator and `..` clauses (src/memories.rs): "the route refuses
 //   a name that leaves the memory directory". The answer was then a 404, not the file: the name is
 //   still opened through the directory without following a link, which the Rust tests assert.
+// - the Memory page's add sending no `scope`, or `rulesSharedChoices` starting at every box: "the
+//   Memory page sets a rule for every box and one for the repo, and each reaches its boxes"
+//   (SKEIN-1525), sabotaged on CI.
 //
 //   node tests/ui/next-memories.mjs
 import { chromium } from "playwright";
@@ -63,6 +66,11 @@ fs.writeFileSync(mem("alpha", "MEMORY.md"), "- [Gates](gates.md) — run them be
 fs.writeFileSync(mem("alpha", "gates.md"), "Run the gates before every push.\n");
 fs.writeFileSync(mem("alpha", "Aside.md"), "A note the index does not name.\n");
 fs.writeFileSync(mem("beta", "beta-only.md"), "This is beta's and nobody else's.\n");
+// A box of each repo, as skein keeps its state: the rules the Memory page sets are copied into each
+// one's `rules.jsonl`, which the box reads (SKEIN-1525).
+const boxRules = b => path.join(home, "boxes", b, "rules.jsonl");
+for (const b of ["alpha-main", "beta-main"]) fs.mkdirSync(path.join(home, "boxes", b), { recursive: true });
+const keeps = (b, words) => { try { return fs.readFileSync(boxRules(b), "utf8").includes(words); } catch { return false; } };
 // Beside the memory directory, where a name with `..` in it would reach.
 fs.writeFileSync(path.join(storeOf("alpha"), "secret"), "the token\n");
 // The history skein keeps for a repo, read with git itself: `<who> <subject>`, newest first.
@@ -269,6 +277,61 @@ await check("a reload comes back to the same repo's memories", async () => {
   await page.reload({ waitUntil: "domcontentloaded" });
   if (!(await until(async () => (await visible("#place-memories.on #memrepo")) && (await text("#memrepo")) === "beta"))) throw new Error("the page did not come back to beta's memories");
   if (!(await until(async () => JSON.stringify(await listed()) === JSON.stringify(["beta-only.md"])))) throw new Error(`the list is ${JSON.stringify(await listed())}`);
+});
+
+console.log("\nthe rules for more than one box");
+await check("the Memory page sets a rule for every box and one for the repo, and each reaches its boxes", async () => {
+  if (!(await until(async () => (await visible("#mrperson")) && (await text("#mrperson")).includes("None yet")))) throw new Error(`the rules read ${await text("#memrules")}`);
+  const reach = async () => page.locator('#mrform input[name="mrscope"]').evaluateAll(xs => xs.map(x => `${x.value}${x.checked ? "*" : ""}`));
+  await page.locator("#mradd").click();
+  if (JSON.stringify(await reach()) !== JSON.stringify(["repo*", "person"])) throw new Error(`the add offers ${JSON.stringify(await reach())}`);
+  await page.locator("#mrdraft").fill("run clippy before a push");
+  await page.locator("#mrgo").click();
+  if (!(await until(async () => (await text("#mrrepo")).includes("run clippy before a push")))) throw new Error(`the repo's rules read ${await text("#mrrepo")}: ${await text("#mrsaid")}`);
+  if (!keeps("beta-main", "run clippy before a push")) throw new Error("beta's box was not given beta's rule");
+  if (keeps("alpha-main", "run clippy before a push")) throw new Error("alpha's box was given beta's rule");
+
+  await page.locator("#mradd").click();
+  await page.locator('#mrform input[name="mrscope"][value="person"]').check();
+  await page.locator("#mrdraft").fill("narrate before acting");
+  await page.locator("#mrdraft").press("Control+Enter");
+  if (!(await until(async () => (await text("#mrperson")).includes("narrate before acting")))) throw new Error(`every box's rules read ${await text("#mrperson")}: ${await text("#mrsaid")}`);
+  if (!keeps("alpha-main", "narrate before acting") || !keeps("beta-main", "narrate before acting")) throw new Error("a rule for every box did not reach both boxes");
+  if (!fs.readFileSync(path.join(home, "rules", ".person.jsonl"), "utf8").includes("narrate before acting")) throw new Error("the person's record does not hold it");
+});
+await check("a repo's rule is widened to every box, and a retract asks first", async () => {
+  await page.locator("#mrrepo [data-mrwiden]").click();
+  if (!(await until(async () => (await text("#mrperson")).includes("run clippy before a push")))) throw new Error(`every box's rules read ${await text("#mrperson")}`);
+  if (!(await text("#mrrepo")).includes("None yet")) throw new Error(`the repo's rules still read ${await text("#mrrepo")}`);
+  if (!keeps("alpha-main", "run clippy before a push")) throw new Error("the widened rule did not reach alpha's box");
+  const rows = () => page.locator("#mrperson .rule").count();
+  await page.locator("#mrperson [data-mrretract]").first().click();
+  if (!(await text('#mrperson [role="alertdialog"]')).includes("Every box, in every repo, stops keeping it")) throw new Error(`the confirmation reads ${await text("#mrperson")}`);
+  await page.locator("#mrkeep").click();
+  if ((await rows()) !== 2) throw new Error("Keep it retracted the rule");
+  await page.locator("#mrperson [data-mrretract]").first().click();
+  await page.locator("#mrgone").click();
+  if (!(await until(async () => (await rows()) === 1))) throw new Error(`after the retract the rules read ${await text("#mrperson")}`);
+  if (!(await text("#mrperson")).includes("No longer kept: 1 retracted.")) throw new Error(`it says ${await text("#mrperson")}`);
+  if (!(await text("#mrrepo")).includes("No longer kept: 1 widened to every box.")) throw new Error(`the repo's list says ${await text("#mrrepo")}`);
+});
+
+console.log("\nthe rail's Memory entry (SKEIN-2025)");
+await check("the rail's Memory entry opens the Memory page of the repo seen last, and is marked while it is open", async () => {
+  await page.locator("#nav-inbox").click();
+  if (!(await visible("#nav-memories"))) throw new Error("the rail has no Memory entry");
+  if ((await text("#memorynote")) !== "beta") throw new Error(`the entry names ${JSON.stringify(await text("#memorynote"))}, want beta, the repo open last`);
+  await page.locator("#nav-memories").click();
+  if (!(await until(async () => (await visible("#place-memories.on #memrepo")) && (await text("#memrepo")) === "beta"))) throw new Error("the entry did not open beta's Memory page");
+  if (!(await page.locator("#nav-memories").getAttribute("class")).includes("on")) throw new Error("the entry is not marked while its page is open");
+  if (!(await until(async () => (await visible("#mrperson")) && (await text("#mrperson")).includes("No longer kept: 1 retracted.")))) throw new Error(`the rules for every box are not on the page it opened: ${await text("#memrules")}`);
+});
+await check("with no repo seen yet, the entry opens the first repo by name", async () => {
+  await page.locator("#nav-inbox").click();
+  await page.evaluate(() => { MM = memFresh(""); renderRail(); });
+  if ((await text("#memorynote")) !== "alpha") throw new Error(`the entry names ${JSON.stringify(await text("#memorynote"))}, want alpha`);
+  await page.locator("#nav-memories").click();
+  if (!(await until(async () => (await visible("#place-memories.on #memrepo")) && (await text("#memrepo")) === "alpha"))) throw new Error("the entry did not open alpha's Memory page");
 });
 
 await check("the page raised no errors", () => {

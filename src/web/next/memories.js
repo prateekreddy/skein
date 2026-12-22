@@ -10,6 +10,12 @@
 //
 // What is drawn is only ever the answer for the repo and the file on screen (`memoryIsFor`): a late
 // answer for a repo the owner has left is dropped.
+//
+// Above the files, the rules that reach more than one box (SKEIN-1525): those for every box in
+// every repo, which are changed only here, and those for every box of this repo. `GET` and `POST
+// /api/repos/<id>/rules` (`box_rules::SharedRules` and `box_rules::Change`); a change is written to
+// every box it reaches, which reads it from its next session start or compaction. A box's own
+// rules, and its asks, stay on its Rules tab and in the Inbox.
 const memEl = document.getElementById("mempage");
 const memFresh = repo => ({
   repo, list: null, err: "", sel: "", file: null, fileErr: "", past: null, draft: null, theirs: null,
@@ -17,10 +23,24 @@ const memFresh = repo => ({
 });
 let MM = memFresh("");
 let memTicket = 0;
+// The rules on the page: `mode` is "", "add", "edit" (of `id`) or "retract" (of `id`).
+const mrFresh = repo => ({ repo, read: null, err: "", mode: "", id: "", scope: "repo", draft: "", said: null, busy: false });
+let MR = mrFresh("");
 
 function memoryCommands() {
-  return [...NX.repos].sort().map(id => ({ sec: "Repos", label: `${id} memories`, meta: "what its agents remember", run: () => openMemories(id) }));
+  const repos = [...NX.repos].sort();
+  return [
+    ...repos.map(id => ({ sec: "Repos", label: `${id} memories`, meta: "what its agents remember, and its rules", run: () => openMemories(id) })),
+    // Shown on any repo's Memory page, so the one open last, else the first.
+    ...(repos.length ? [{ sec: "Repos", label: "Rules for every box", meta: "kept by every box in every repo", run: openMemoryPlace }] : []),
+  ];
 }
+// The repo the rail's Memory entry and the palette's "Rules for every box" open (`memoryRailRepo`).
+function memoryPlaceRepo() {
+  const box = NX.place === "box" ? NX.boxes.find(b => b.name === NX.box) : null;
+  return memoryRailRepo(NX.repos, MM.repo, box ? box.repo : "");
+}
+function openMemoryPlace() { openMemories(memoryPlaceRepo()); }
 function openMemories(repo) {
   if (!repo) { go("inbox"); return; }
   if (MM.repo !== repo) MM = memFresh(repo);
@@ -41,9 +61,112 @@ async function memAsk(url, opts) {
 }
 const memDirty = () => !!MM.file && memoryChanged(MM.file.text, MM.draft);
 
+async function loadSharedRules() {
+  const repo = MM.repo;
+  if (MR.repo !== repo) MR = mrFresh(repo);
+  let read = null, err = "";
+  try { read = await memAsk(`/api/repos/${encodeURIComponent(repo)}/rules`); } catch (e) { err = e.message; }
+  if (MM.repo !== repo || MR.repo !== repo) return;
+  if (read && read.repo !== repo) { read = null; err = "skein answered for another repo, so nothing is shown."; }
+  MR.read = read; MR.err = err;
+  renderMemRules();
+}
+// One change, as the owner. The answer is the rules after it; a refusal keeps what was typed.
+async function sendSharedRule(body) {
+  const repo = MR.repo;
+  if (!body || MR.busy) return;
+  MR.busy = true; MR.said = { text: "saving…", tone: "" };
+  renderMemRules();
+  let after = null, err = "";
+  try {
+    after = await memAsk(`/api/repos/${encodeURIComponent(repo)}/rules`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    });
+  } catch (e) { err = e.message; }
+  if (MR.repo !== repo) return;
+  MR.busy = false;
+  if (after && after.repo === repo) {
+    MR.read = after; MR.mode = ""; MR.id = ""; MR.draft = ""; MR.scope = "repo";
+    MR.said = { text: body.action === "widen" ? "Every box in every repo keeps it from its next session start or compaction." : rulesDoneSays(body.action).replace("The box reads", "Every box it reaches reads"), tone: "ok" };
+  } else {
+    MR.said = { text: `Not changed: ${err || "skein answered for another repo"}`, tone: "bad" };
+  }
+  renderMemRules();
+  if (!after) document.getElementById("mrdraft")?.focus();
+}
+function mrSubmit() {
+  const c = rulesClean(MR.draft);
+  if (c.problem) return null;
+  if (MR.mode === "add") return rulesChange("add", { text: c.text, scope: MR.scope });
+  if (MR.mode === "edit") return rulesChange("edit", { id: MR.id, text: c.text });
+  return null;
+}
+function mrFormState() {
+  const go = document.getElementById("mrgo");
+  if (go) go.disabled = MR.busy || !mrSubmit();
+  const p = document.getElementById("mrproblem");
+  if (p) p.textContent = MR.draft.trim() ? rulesClean(MR.draft).problem : "";
+}
+function mrFormHtml(label) {
+  return `<div class="rlform" id="mrform">`
+    + `<textarea id="mrdraft" class="rldraft" rows="2" aria-label="${esc(label)}" placeholder="One rule, in one line"${MR.busy ? " disabled" : ""}>${esc(MR.draft)}</textarea>`
+    + (MR.mode === "add" ? `<div class="rlscope" role="radiogroup" aria-label="Which boxes keep it">`
+      + rulesSharedChoices(MR.repo).map(c => `<label><input type="radio" name="mrscope" value="${esc(c.scope)}"${MR.scope === c.scope ? " checked" : ""}> ${esc(c.label)}</label>`).join("")
+      + `</div>` : "")
+    + `<div class="rlproblem" id="mrproblem">${esc(MR.draft.trim() ? rulesClean(MR.draft).problem : "")}</div>`
+    + `<div class="rlbtns"><button type="button" class="btn primary" id="mrgo"${MR.busy || !mrSubmit() ? " disabled" : ""}>${esc(label)}</button>`
+    + `<button type="button" class="btn quiet" id="mrcancel">Cancel</button></div></div>`;
+}
+function mrRowHtml(r, scope) {
+  let html = `<li class="rule rlrow${MR.mode && MR.id === r.id ? " on" : ""}" data-mrule="${esc(r.id)}"><div class="rt">`;
+  html += MR.mode === "edit" && MR.id === r.id ? mrFormHtml("Save") : `<div class="rltext">${esc(r.text)}</div>`;
+  const when = r.setAt ? `<span class="dim" title="${esc(localStamp(r.setAt))}">${esc(ago((Date.now() - Date.parse(r.setAt)) / 1000))}</span>` : "";
+  html += `<div class="rlmeta">${when}<span class="mono dim">${esc(r.id)}</span></div>`;
+  if (MR.mode === "retract" && MR.id === r.id) {
+    html += `<div class="rldel" role="alertdialog" aria-label="Retract this rule">`
+      + rulesRetractSays(r).map(l => `<div>${esc(l)}</div>`).join("")
+      + `<div class="rlbtns"><button type="button" class="btn" id="mrkeep">Keep it</button>`
+      + `<button type="button" class="btn danger" id="mrgone"${MR.busy ? " disabled" : ""}>${MR.busy ? "Retracting…" : "Retract"}</button></div></div>`;
+  }
+  html += `</div>`;
+  if (!MR.mode) {
+    html += `<span class="rlacts"><button type="button" class="btn quiet" data-mredit="${esc(r.id)}">Edit</button>`
+      + `<button type="button" class="btn quiet" data-mrretract="${esc(r.id)}">Retract…</button>`
+      + (scope === "repo" ? `<button type="button" class="btn quiet" data-mrwiden="${esc(r.id)}" title="Every box in every repo keeps it instead">For every box</button>` : "")
+      + `</span>`;
+  }
+  return html + `</li>`;
+}
+function memRulesHtml() {
+  const repo = MR.repo;
+  if (MR.err) return `<div class="note" id="mrnote">The rules for more than one box could not be read: ${esc(MR.err)}</div>`;
+  if (!MR.read) return `<div class="note" id="mrnote">reading the rules for more than one box…</div>`;
+  const { person, repo: ofRepo } = rulesShared(MR.read);
+  const list = (title, id, scope, part) => `<div class="mrpart" id="${id}"><div class="lab">${esc(title)} (${part.active.length})</div>`
+    + `<div class="dim mrsays">${esc(rulesReachSays(scope, MR.read, repo))}${part.gone ? ` No longer kept: ${part.gone}.` : ""}</div>`
+    + (part.active.length ? `<ol class="rules">${part.active.map(r => mrRowHtml(r, scope)).join("")}</ol>` : `<div class="dim">None yet.</div>`) + `</div>`;
+  let html = `<div class="rhd"><h2>Rules for more than one box</h2><span class="pgrow"></span>`
+    + (MR.mode ? "" : `<button type="button" class="btn" id="mradd">Add a rule</button>`) + `</div>`
+    + `<div class="rlsaid${MR.said && MR.said.tone ? ` ${MR.said.tone}` : ""}" id="mrsaid" role="status">${MR.said ? esc(MR.said.text) : ""}</div>`;
+  if (MR.mode === "add") html += `<div class="rlbox">${mrFormHtml("Add")}</div>`;
+  html += list("For every box, in every repo", "mrperson", "person", person) + list(`For every box of ${repo}`, "mrrepo", "repo", ofRepo);
+  return html + `<div class="rfoot2 dim">A rule for one box is on that box's Rules tab, and a box's asks are in the Inbox.</div>`;
+}
+function renderMemRules() {
+  redraw(document.getElementById("memrules"), memRulesHtml(), `${MR.repo}:${MR.mode}:${MR.id}`);
+}
+function mrStart(mode, id = "") {
+  const { person, repo } = rulesShared(MR.read);
+  MR.mode = mode; MR.id = id; MR.said = null; MR.scope = "repo";
+  MR.draft = mode === "edit" ? ([...person.active, ...repo.active].find(r => r.id === id) || {}).text || "" : "";
+  renderMemRules();
+  document.getElementById(mode === "retract" ? "mrkeep" : "mrdraft")?.focus();
+}
+
 async function loadMemories() {
   const repo = MM.repo;
   renderMemories();
+  loadSharedRules();
   let list = null, err = "";
   try { list = await memAsk(`/api/repos/${encodeURIComponent(repo)}/memory`); } catch (e) { err = e.message; }
   if (MM.repo !== repo) return;
@@ -164,7 +287,7 @@ function memListHtml() {
 }
 function renderMemoryList() {
   const el = document.getElementById("memlist");
-  if (el) el.innerHTML = memListHtml();
+  if (el) redraw(el, memListHtml(), `${MM.repo}:${MM.sel}`);
 }
 function memHistoryHtml(f) {
   if (!f.history.length) return "";
@@ -215,14 +338,37 @@ function renderMemories() {
   const repo = MM.repo;
   if (!repo) { memEl.innerHTML = ""; return; }
   const n = MM.list ? MM.list.files.length : 0;
+  const at = document.activeElement;
+  const rule = at && at.id === "mrdraft" ? [at.selectionStart, at.selectionEnd] : null;
   const note = MM.list && MM.list.historyNote ? `<div class="note mmwarn" id="memhistnote">${esc(MM.list.historyNote)}</div>` : "";
-  memEl.innerHTML = `<div class="phead"><h1>Memories</h1><button type="button" class="btn quiet mono" id="memrepo" title="Open ${esc(repo)}'s page">${esc(repo)}</button>`
+  redraw(memEl, `<div class="phead"><h1>Memory</h1><button type="button" class="btn quiet mono" id="memrepo" title="Open ${esc(repo)}'s page">${esc(repo)}</button>`
     + `<span class="dim" id="memsub">${MM.list ? `${n} file${n === 1 ? "" : "s"} its agents share. Every box of ${esc(repo)} reads and writes them.` : ""}</span>`
     + `<span class="pgrow"></span><button type="button" class="btn quiet" id="memagain">Check again</button></div>${note}`
-    + `<div class="mmpage"><div class="mmlist" id="memlist">${memListHtml()}</div><div class="mmfile" id="memfile">${memFileHtml()}</div></div>`;
+    + `<section class="mrrules" id="memrules" aria-label="Rules for more than one box">${MR.repo === repo ? memRulesHtml() : ""}</section>`
+    + `<h2 class="mmfiles">Memory files</h2><div class="mmpage"><div class="mmlist" id="memlist">${memListHtml()}</div><div class="mmfile" id="memfile">${memFileHtml()}</div></div>`, `${repo}:${MM.sel}`);
+  // A rule being typed keeps its caret when a file's answer changes what the page shows: `redraw`
+  // carries nothing from one file to the next, and the rule form belongs to neither.
+  if (rule && document.activeElement?.id !== "mrdraft") {
+    const f = document.getElementById("mrdraft");
+    if (f) { f.focus({ preventScroll: true }); f.setSelectionRange(rule[0], rule[1]); }
+  }
 }
 if (memEl) {
   memEl.addEventListener("click", e => {
+    const t = e.target;
+    if (t.closest("#memrules")) {
+      if (MR.busy) return;
+      if (t.closest("#mradd")) { mrStart("add"); return; }
+      if (t.closest("#mrcancel") || t.closest("#mrkeep")) { MR.mode = ""; MR.id = ""; MR.draft = ""; renderMemRules(); return; }
+      if (t.closest("#mrgo")) { sendSharedRule(mrSubmit()); return; }
+      if (t.closest("#mrgone")) { sendSharedRule(rulesChange("retract", { id: MR.id })); return; }
+      const b = t.closest("[data-mredit],[data-mrretract],[data-mrwiden]");
+      if (!b) return;
+      if (b.dataset.mredit) mrStart("edit", b.dataset.mredit);
+      else if (b.dataset.mrretract) mrStart("retract", b.dataset.mrretract);
+      else if (b.dataset.mrwiden) sendSharedRule(rulesChange("widen", { id: b.dataset.mrwiden, scope: "person" }));
+      return;
+    }
     const row = e.target.closest("[data-mem]");
     if (row) { pickMemory(row.dataset.mem); return; }
     const step = e.target.closest("[data-at]");
@@ -235,7 +381,14 @@ if (memEl) {
       return;
     }
     if (e.target.closest("#memsave")) { saveMemory(MM.draft, "Saved."); return; }
-    if (e.target.closest("#memdiscard")) { MM.draft = MM.file.text; MM.theirs = null; MM.said = null; renderMemories(); return; }
+    if (e.target.closest("#memdiscard")) {
+      // The field is set back too: a redraw keeps what a field holds when the page draws the same
+      // value again (redraw.js), and Discard draws the same file text.
+      MM.draft = MM.file.text; MM.theirs = null; MM.said = null;
+      const field = document.getElementById("memtext");
+      if (field) field.value = MM.file.text;
+      renderMemories(); return;
+    }
     if (e.target.closest("#memdel")) { MM.del = true; renderMemories(); document.getElementById("memdelkeep")?.focus(); return; }
     if (e.target.closest("#memdelkeep")) { MM.del = false; renderMemories(); return; }
     if (e.target.closest("#memdelgo")) { deleteMemory(); return; }
@@ -244,13 +397,19 @@ if (memEl) {
   });
   // The text typed is kept as it is typed and the page is not redrawn under the caret: only the two
   // buttons that depend on it are.
+  memEl.addEventListener("change", e => {
+    if (e.target.name === "mrscope") { MR.scope = rulesScope(e.target.value); mrFormState(); }
+  });
   memEl.addEventListener("input", e => {
+    if (e.target.id === "mrdraft") { MR.draft = e.target.value; mrFormState(); return; }
     if (e.target.id !== "memtext") return;
     MM.draft = e.target.value;
     const dirty = memDirty() && !MM.busy;
     for (const id of ["memsave", "memdiscard"]) { const b = document.getElementById(id); if (b) b.disabled = !dirty; }
   });
   memEl.addEventListener("keydown", e => {
+    if (e.key === "Escape" && MR.mode && !MR.busy && e.target.closest("#memrules")) { e.preventDefault(); MR.mode = ""; MR.id = ""; MR.draft = ""; renderMemRules(); return; }
+    if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && e.target.id === "mrdraft") { e.preventDefault(); sendSharedRule(mrSubmit()); return; }
     if (e.key === "Escape" && MM.del) { e.preventDefault(); MM.del = false; renderMemories(); }
   });
 }

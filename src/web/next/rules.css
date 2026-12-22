@@ -9,7 +9,8 @@
   .rldraft { width:100%; box-sizing:border-box; padding:6px 8px; border:1px solid var(--border-3); border-radius:6px;
     background:var(--inset); color:var(--text); font:inherit; resize:vertical; }
   .rldraft:focus { outline:1px solid var(--accent); outline-offset:-1px; }
-  .rlscope { display:flex; align-items:center; gap:6px; font-size:12px; color:var(--text-2); }
+  .rlscope { display:flex; flex-wrap:wrap; align-items:center; gap:6px 14px; font-size:12px; color:var(--text-2); }
+  .rlscope label { display:inline-flex; align-items:center; gap:5px; }
   .rlproblem { font-size:12px; color:var(--attn); }
   .rlproblem:empty { display:none; }
   .rlbtns { display:flex; flex-wrap:wrap; gap:8px; }

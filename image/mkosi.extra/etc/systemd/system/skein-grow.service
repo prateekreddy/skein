@@ -1,0 +1,14 @@
+# Grows the data volumes' file systems to their disks after a resize; /usr/lib/skein/skein-grow.
+[Unit]
+Description=Grow the fleet's data volumes to their disks
+ConditionVirtualization=vm
+After=local-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/skein/skein-grow
+StandardOutput=journal+console
+
+[Install]
+WantedBy=multi-user.target

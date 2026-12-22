@@ -15,6 +15,7 @@ const IB = {
   sending: "",          // the key of the item whose answer is on its way
   said: "",             // what the last answer's refusal said, shown on its item
   typed: new Map(),     // item key -> the reply being written, kept across redraws
+  picks: new Map(),     // item key -> { picks: {i: [labels]}, typed: {i: words} } of a question dialog's form
   restart: null,        // { key, name, plan, asking, busy }: a box's Restart asked or under way
   stillTimer: 0,        // a redraw for when a changed card has stood still (INBOX_STILL_MS)
 };
@@ -23,6 +24,14 @@ const ibWhen = iso => localStamp(iso, true);
 const ibEl = document.getElementById("inbox");
 const ibList = document.getElementById("inboxlist");
 const ibDetail = document.getElementById("inboxdetail");
+
+// Markdown a box wrote — a question, a plan, its last message — under the Inbox's own rules
+// (SKEIN-2028, cockpit/src/links.mjs): raw HTML escaped, a link followed only to an absolute http,
+// https or mailto address and drawn with that address beside it, an image never loaded. A marked
+// instance of its own, so the files pane's rules and these never mix.
+const ibMarked = new marked.Marked(inboxMarkedOptions(document.baseURI));
+const ibMd = text => `<div class="idmd">${ibMarked.parse(String(text || ""))}</div>`;
+const ibMdLine = text => ibMarked.parseInline(String(text || ""));
 
 // Reads overlap: an answer sent reads the lists again while the stream's next read is already on
 // its way, and under load the older one can answer last. Each read takes a number as it is sent,
@@ -190,7 +199,9 @@ function renderInboxDetail(item) {
     + `<span class="grow"></span>`
     + (item.box ? `<button type="button" class="btn" data-open="${esc(item.box)}">Open box</button>` : "")
     + `<button type="button" class="btn quiet idclose" data-close>Close <kbd>esc</kbd></button></div>`;
-  let body = `<h2 class="idask">${esc(item.text)}</h2>`;
+  // A box's own words read as it wrote them, markdown and all; skein's own lines stay plain.
+  const theirs = item.source === "question" || (item.source === "permission" && inboxDialog(item));
+  let body = theirs ? `<h2 class="idask">${ibMdLine(item.text)}</h2>` : `<h2 class="idask">${esc(item.text)}</h2>`;
   if (changed) {
     const b4 = changed.before;
     body += `<div class="idwhy idchanged"><span class="lab">${esc(changed.text)}</span>`
@@ -213,6 +224,26 @@ function renderInboxDetail(item) {
       + (cannot.setting ? `<span><button type="button" class="btn" data-setting-open="${esc(cannot.setting)}">Open GitHub identities</button></span>` : "")
       + `</div>`;
   }
+  const dialog = inboxDialog(item);
+  if (dialog) {
+    // The agent's own question dialog (SKEIN-1369). One question is the headline already; several
+    // are each said in the form below.
+    if (dialog.questions[0].header && !dialog.form) body += `<div class="idwhy idperm"><span class="lab">${esc(dialog.questions[0].header)}</span></div>`;
+    body += `<div class="dim">Its terminal is asking too. Whichever answers first is the answer.</div>`;
+  }
+  const plan = inboxPlan(item);
+  if (plan) {
+    // The agent's plan (SKEIN-2028), whole: approving it lets the agent leave plan mode and act.
+    body += plan.plan
+      ? `<div class="idwhy idplan"><span class="lab">The plan${plan.file ? ` · <span class="mono">${esc(plan.file)}</span>` : ""}</span>${ibMd(plan.plan)}</div>`
+      : `<div class="idwhy idplan"><span class="lab">The plan</span><span>The engine sent no plan with it: read it in its terminal before you approve it.</span></div>`;
+    body += `<div class="dim">Its terminal is asking too. Whichever answers first is the answer.</div>`;
+  }
+  const stuck = inboxStuck(item);
+  if (stuck) {
+    body += `<div class="idwhy idstuck"><span class="lab">What it is stuck on</span><span>${esc(stuck.says)}</span></div>`;
+    if (stuck.last) body += `<div class="idwhy idstuck"><span class="lab">Its last message</span>${ibMd(stuck.last)}</div>`;
+  }
   const perm = inboxPermission(item);
   if (perm) {
     body += `<div class="idwhy idperm"><span class="lab">${esc(perm.tool)}${perm.agent ? ` · asked by its subagent ${esc(perm.agent)}` : ""}</span>`
@@ -225,15 +256,18 @@ function renderInboxDetail(item) {
   }
   body += ruleAskHtml(inboxRule(item));
   if (item.box && item.asked) body += ibStepsHtml(item);
-  if (answers.choices.length || answers.reply) {
+  if (answers.form) {
+    body += ibFormHtml(item, answers.form, busy);
+  } else if (answers.choices.length || answers.reply) {
     body += `<div class="idans"><span class="lab">Your answer</span><div class="idopts">`
       + answers.choices.map((c, i) => `<button type="button" class="opt${c.recommended ? " rec" : ""}" data-choice="${i}"${busy}>`
         + `<span class="ot">${i < 9 ? `<kbd>${i + 1}</kbd>` : ""}${esc(c.label)}</span>`
         + (c.note ? `<span class="on">${esc(c.note)}</span>` : "") + `</button>`).join("")
       + `</div>`;
     if (answers.reply) {
-      body += `<div class="idreply"><textarea id="inboxreply" aria-label="Answer in your own words" placeholder="${answers.choices.length ? "Or answer in your own words…" : "Answer in your own words…"}"${busy}>${esc(IB.typed.get(item.key) || "")}</textarea>`
-        + `<button type="button" class="btn primary" data-reply${busy}>Send</button></div>`;
+      const hint = answers.replyHint || (answers.choices.length ? "Or answer in your own words…" : "Answer in your own words…");
+      body += `<div class="idreply"><textarea id="inboxreply" aria-label="${esc(answers.replyLabel ? `${answers.replyLabel}, in your own words` : "Answer in your own words")}" placeholder="${esc(hint)}"${busy}>${esc(IB.typed.get(item.key) || "")}</textarea>`
+        + `<button type="button" class="btn primary" data-reply${busy}>${esc(answers.replyLabel || "Send")}</button></div>`;
     }
     if (answers.dismiss) body += `<div><button type="button" class="btn quiet" data-dismiss${busy}>${esc(answers.dismiss.label)}</button></div>`;
     body += `</div>`;
@@ -253,34 +287,50 @@ function renderInboxDetail(item) {
   const past = earlier.length ? `<div class="idfacts"><span class="lab">Earlier answers to this box</span>`
     + earlier.map(d => `<span class="idpast">${esc(d.what)} · ${esc(d.text)} <span class="dim">· ${esc(localStamp(new Date(d.at).toISOString()))}</span></span>`).join("")
     + `</div>` : "";
-  // Not redrawn under someone writing an answer: the stream redraws the page every few seconds,
-  // and a redraw would take the caret out of the field.
-  const writing = document.activeElement && document.activeElement.id === "inboxreply";
-  if (writing && ibDetail.dataset.item === item.key && !IB.sending && !IB.said) return;
   ibPut(ibDetail, head + `<div class="idbody"><div class="idmain">${body}</div>`
-    + (facts || past ? `<aside class="idside">${facts}${past}</aside>` : "") + `</div>`);
+    + (facts || past ? `<aside class="idside">${facts}${past}</aside>` : "") + `</div>`, item.key);
   ibDetail.dataset.item = item.key;
 }
-// Only when it changed, so a redraw that says the same thing leaves the hover and focus alone.
-// An age is not a change: every read of the queue stamps its own arrival into each age (agedSpan),
-// so a redraw compared whole replaced every row on every read, losing focus and a menu, and setting
-// each age back to what that read said. Where only the ages differ, the drawn spans take the new
-// stamps in place and the tick says them.
-const ibDrawn = new WeakMap();
-const IB_AGED = /<span class="[^"]*" data-age-secs="([^"]*)" data-age-at="([^"]*)">[^<]*<\/span>/g;
-function ibPut(el, html) {
-  const key = html.replace(IB_AGED, "<age>");
-  if (ibDrawn.get(el) === key) {
-    const stamps = [...html.matchAll(IB_AGED)];
-    const drawn = el.querySelectorAll("[data-age-at]");
-    if (drawn.length === stamps.length) {
-      drawn.forEach((d, i) => { d.dataset.ageSecs = stamps[i][1]; d.dataset.ageAt = stamps[i][2]; });
-      tickAges();
-      return;
-    }
-  }
-  el.innerHTML = html;
-  ibDrawn.set(el, key);
+// Through the page's one redraw (redraw.js): only what changed is rebuilt, an age is not a change,
+// and a field being written keeps its text and its caret. The detail's subject is the item, so text
+// typed for one never lands in the next one's field.
+function ibPut(el, html, subject = "") { redraw(el, html, subject); }
+// A question dialog that asks several questions, or lets several options be picked, as a form with
+// one Send (SKEIN-1369): each question, its options to pick, and a line for its own words, which
+// stand in for the picks. What was picked and typed is kept per item across redraws.
+function ibFormHtml(item, form, busy) {
+  const kept = IB.picks.get(item.key) || { picks: {}, typed: {} };
+  const qs = form.questions.map((q, i) => {
+    const picked = kept.picks[i] || [];
+    return `<div class="idq"><span class="lab">${esc(q.header ? `${q.header} · ` : "")}${ibMdLine(q.question)}${q.multi ? ` <span class="dim">· pick any</span>` : ""}</span>`
+      + (q.options.length ? `<div class="idopts">` + q.options.map(o => `<button type="button" class="opt" data-pick="${i}" data-label="${esc(o.label)}" aria-pressed="${picked.includes(o.label)}"${busy}>`
+        + `<span class="ot">${esc(o.label)}</span>${o.note ? `<span class="on">${esc(o.note)}</span>` : ""}</button>`).join("") + `</div>` : "")
+      + `<input type="text" class="idother" data-other="${i}" aria-label="${esc(q.question)}: in your own words" placeholder="${q.options.length ? "Or in your own words…" : "Your answer…"}" value="${esc(kept.typed[i] || "")}"${busy}></div>`;
+  }).join("");
+  return `<div class="idans"><span class="lab">Your answer</span>${qs}`
+    + `<div><button type="button" class="btn primary" data-form-send${busy}>Send</button> `
+    + `<button type="button" class="btn quiet" data-dismiss${busy}>Dismiss</button></div></div>`;
+}
+function ibFormKept(key) {
+  if (!IB.picks.has(key)) IB.picks.set(key, { picks: {}, typed: {} });
+  return IB.picks.get(key);
+}
+function ibPick(item, i, label) {
+  const form = inboxDialog(item);
+  const q = form && form.questions[i];
+  if (!q) return;
+  const kept = ibFormKept(item.key);
+  const had = kept.picks[i] || [];
+  kept.picks[i] = had.includes(label) ? had.filter(l => l !== label) : q.multi ? [...had, label] : [label];
+  renderInbox();
+}
+function ibFormSend(item) {
+  const answers = inboxAnswers(item, null);
+  const kept = IB.picks.get(item.key) || { picks: {}, typed: {} };
+  const said = inboxDialogAnswers(answers.form, kept.picks, kept.typed);
+  if (!said) { IB.said = { key: item.key, text: "Pick or write an answer to at least one question first." }; renderInbox(); return; }
+  IB.picks.delete(item.key);
+  ibSend(item, answers.formSend(said));
 }
 const ibFact = (k, v) => v ? `<div class="idfact"><span class="k">${esc(k)}</span><span class="v">${esc(v)}</span></div>` : "";
 
@@ -323,13 +373,13 @@ async function ibSend(item, send) {
       // The box withdrew or replaced the question before the press (SKEIN-1517), or another
       // answer got there first (SKEIN-1564): either way a line typed on the card has nowhere to go.
       const refused = inboxRefused(r.status, await r.text().catch(() => ""), ibWhen);
-      if (refused.withdrawn || refused.answered) IB.typed.delete(item.key);
+      if (refused.withdrawn || refused.answered) ibForgetTyped(item.key);
       IB.said = { key: item.key, text: refused.text };
     } else {
       // Where a question's answer went, said once it is there (SKEIN-1375).
       const said = inboxAnswerSaid(item.box, (await r.json().catch(() => null) || {}).posted);
       if (said) notice(said.text, said.ok ? undefined : "warn");
-      IB.typed.delete(item.key);
+      ibForgetTyped(item.key);
       // The next item takes the selection, so answering down the list is one key after another.
       const items = ibItems();
       const i = items.findIndex(x => x.key === item.key);
@@ -346,6 +396,13 @@ async function ibSend(item, send) {
   // to be said on, so it goes in a notice: it is how the person learns the item was stale.
   if (IB.said && !ibItems().some(x => x.key === IB.said.key)) { notice(IB.said.text, "warn"); IB.said = ""; }
   renderInbox();
+}
+
+// What was typed for an item, forgotten once it has gone or has nowhere to go: from the page's
+// record and from the fields themselves, since a redraw keeps what a field holds (redraw.js).
+function ibForgetTyped(key) {
+  IB.typed.delete(key);
+  if (ibDetail.dataset.item === key) for (const f of ibDetail.querySelectorAll("textarea, input[type=text]")) f.value = "";
 }
 
 function ibAct(item, what) {
@@ -462,10 +519,14 @@ ibDetail.addEventListener("click", e => {
   const c = t.closest("[data-choice]");
   if (c) { ibAct(item, Number(c.dataset.choice)); return; }
   if (t.closest("[data-reply]")) { ibAct(item, "reply"); return; }
+  const pick = t.closest("[data-pick]");
+  if (pick && item) { ibPick(item, Number(pick.dataset.pick), pick.dataset.label); return; }
+  if (t.closest("[data-form-send]") && item) { ibFormSend(item); return; }
   if (t.closest("[data-dismiss]")) ibAct(item, "dismiss");
 });
 ibDetail.addEventListener("input", e => {
   if (e.target.id === "inboxreply" && IB.sel) IB.typed.set(IB.sel, e.target.value);
+  if (e.target.dataset && e.target.dataset.other !== undefined && IB.sel) ibFormKept(IB.sel).typed[e.target.dataset.other] = e.target.value;
 });
 ibDetail.addEventListener("keydown", e => {
   // ⌘↵ / Ctrl+↵ sends the typed answer; a plain ↵ is a new line.
@@ -510,10 +571,12 @@ function ruleAskHtml(rule) {
   let html = rule.before.map((t, i) => `<div class="idwhy idrule"><span class="lab">${esc(rule.what)} · ${n > 1 ? `rule ${i + 1} of ${n} now` : "the rule now"}</span>`
     + `<pre class="idinput idbefore">${esc(t)}</pre></div>`).join("");
   if (rule.after) {
-    html += `<div class="idwhy idrule"><span class="lab">${n ? "As the box asks it to read" : esc(rule.what)}${rule.repoWide ? " · for every box of its repo" : ""}</span>`
+    html += `<div class="idwhy idrule"><span class="lab">${n ? "As the box asks it to read" : esc(rule.what)}${rule.repoWide ? " · for every box of its repo" : rule.everyBox ? " · for every box in every repo" : ""}</span>`
       + `<pre class="idinput idafter">${esc(rule.after)}</pre></div>`;
   } else if (rule.change === "retract") {
     html += `<div class="dim">If you accept, nothing replaces it.</div>`;
+  } else if (rule.change === "widen") {
+    html += `<div class="dim">If you accept, ${rule.everyBox ? "every box in every repo" : "every box of its repo"} keeps it, as it reads now.</div>`;
   }
   return html;
 }

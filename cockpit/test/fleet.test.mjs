@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { fleetBoxHue, fleetBoxJobs, fleetCoresBar, fleetCpuGauge, fleetEnd, fleetFinished, fleetGb, fleetQueue, fleetRailCount, fleetReconcilers, fleetRoughly, fleetRows, fleetSandbox, fleetSpan, fleetSummary } from "../src/fleet.mjs";
+import { fleetBoxHue, fleetBoxJobs, fleetCoresBar, fleetCpuGauge, fleetMemBar, fleetMemGauge, fleetEnd, fleetFinished, fleetGb, fleetQueue, fleetRailCount, fleetReconcilers, fleetRoughly, fleetRows, fleetSandbox, fleetSpan, fleetSummary } from "../src/fleet.mjs";
 import { boxEngineState } from "../src/boxview.mjs";
 import { groupOf, labelOf } from "../src/groups.mjs";
 import { railDot } from "../src/rail.mjs";
@@ -21,6 +21,52 @@ test("the rail's CPU gauge is the cores in use now, and says so when there is no
   assert.equal(unread.value, "no reading");
   assert.equal(fleetCpuGauge(null).none, true);
   assert.equal(fleetCpuGauge({ cpus: 4, cpu_busy: 9 }).pct, 100, "a bar never runs past its end");
+});
+
+// What would make it fail: the gauge drawn from the boxes' or Docker's figure in place of `mem_used`,
+// the hint not saying file cache is left out or not naming what the boxes and Docker hold, a stale
+// reading not said, or no machine drawn as an empty one rather than "no reading".
+test("the rail's memory gauge is what is in use against the machine, and says what it counts", () => {
+  const g = fleetMemGauge({ mem_total: 32768, mem_used: 12288, boxes: 8192, docker: 1024 });
+  assert.equal(g.value, "12.0/32.0 GB");
+  assert.equal(g.pct, 37.5);
+  assert.equal(g.none, false);
+  assert.match(g.hint, /File cache the kernel can take back is not counted/);
+  assert.match(g.hint, /8 GB of it held by the boxes and 1 GB by Docker, and the rest by skein, the sandbox's services and the kernel/);
+  assert.doesNotMatch(g.hint, /last reading/);
+  assert.match(fleetMemGauge({ mem_total: 1024, mem_used: 512, stale: true }).hint, /this is its last reading/);
+  assert.equal(fleetMemGauge(null).none, true);
+  assert.equal(fleetMemGauge({ mem_total: 0, mem_used: 5 }).value, "no reading");
+  assert.equal(fleetMemGauge({ mem_total: 100, mem_used: 900 }).pct, 100, "a bar never runs past its end");
+});
+
+// What would make it fail: a box drawn from its file cache (`mem_cache`) or `memory.current` rather
+// than `mem_anon`; a box not in its own colour; the boxes counted twice, once each and once as
+// `boxes`; Docker left out; what is in use but no box's not drawn; free taken as total less the
+// boxes rather than total less what is in use.
+test("the memory bar is one segment per box, in its colour, then Docker, the rest in use and what is free", () => {
+  const res = { mem_total: 32768, mem_used: 12288, boxes: 7168, docker: 1024, workload_max: 24576 };
+  const loads = [
+    { name: "small", mem_anon: GIB, mem_cache: 4 * GIB },
+    { name: "big", mem_anon: 6 * GIB, mem_cache: 0 },
+    { name: "stopped" },
+  ];
+  const bar = fleetMemBar(res, loads);
+  assert.deepEqual(bar.segments.map(s => [s.key, s.kind, s.mib]), [
+    ["box:big", "box", 6144], ["box:small", "box", 1024], ["docker", "docker", 1024], ["other", "other", 4096], ["free", "free", 20480],
+  ]);
+  assert.equal(bar.segments[0].hue, fleetBoxHue("big"));
+  assert.equal(bar.segments[0].pct, 18.75);
+  assert.match(bar.segments[1].tip, /small holds 1 GB, and 4 GB of file cache the kernel can take back, not drawn/);
+  assert.equal(bar.text, "12 of 32 GB in use");
+  assert.equal(bar.detail, "7 GB held by 2 boxes · 1 GB by Docker · the boxes and Docker are meant to stay under 24 GB together");
+  // Before any box is measured, the boxes are one segment, from the machine's own figure.
+  const early = fleetMemBar(res, null);
+  assert.deepEqual(early.segments.map(s => [s.key, s.mib]), [["boxes", 7168], ["docker", 1024], ["other", 4096], ["free", 20480]]);
+  assert.equal(fleetMemBar({ mem_total: 0 }, loads), null);
+  // Readings taken at different moments that add past the machine are drawn against their sum.
+  const over = fleetMemBar({ mem_total: 1024, mem_used: 1024, docker: 512 }, [{ name: "a", mem_anon: GIB }]);
+  assert.equal(Math.round(over.segments.reduce((a, s) => a + s.pct, 0)), 100);
 });
 
 // The loops skein runs by itself (SKEIN-1523), as `reconcile::Status` sends them. Fails on: a

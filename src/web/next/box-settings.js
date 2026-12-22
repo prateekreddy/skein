@@ -89,14 +89,14 @@ function settingControl(r) {
   return `<span class="mono">${esc(r.value)}</span>`;
 }
 function renderBoxSettings(name, rows) {
-  boxSetEl.innerHTML = `<div class="bshead"><h2>Settings</h2><span class="dim mono">${esc(name)}</span><span class="grow"></span>`
+  redraw(boxSetEl, `<div class="bshead"><h2>Settings</h2><span class="dim mono">${esc(name)}</span><span class="grow"></span>`
     + `<button type="button" class="btn quiet" id="bsclose" aria-label="Close the settings">×</button></div>`
     + `<div class="bsrows">${rows.map(r => `<div class="bsrow" data-row="${r.key}"><div class="bsk"><span class="bsl">${esc(r.label)}</span>`
       + `<span class="bswhen">${esc(r.when)}</span></div><div class="bsv">${settingControl(r)}</div>`
       + (r.hint ? `<div class="bshint dim">${esc(r.hint)}</div>` : "")
       + `<div class="bssaid" data-said="${r.key}" aria-live="polite"></div>${r.key === "tracking" ? `<div id="bswire"></div>` : ""}</div>`).join("")}</div>`
     + `<div class="bsfoot dim">Each change is saved as you make it.</div>`
-    + `<div class="bsend" id="bsend"></div>`;
+    + `<div class="bsend" id="bsend"></div>`, name);
   renderBoxEnd();
   renderBoxWire();
 }
@@ -111,12 +111,12 @@ function renderBoxWire() {
   const w = trkBoxWire(boxSetCur, boxCanStop(boxNamed(name), groupOf));
   const busy = boxWiring.busy;
   boxWireDrawn = JSON.stringify([name, w, busy, boxWiring.said, boxWiring.restart]);
-  el.innerHTML = `<div class="bsv"><button type="button" class="btn" id="bswirego"${w.disabled || busy ? " disabled" : ""}>`
+  redraw(el, `<div class="bsv"><button type="button" class="btn" id="bswirego"${w.disabled || busy ? " disabled" : ""}>`
     + `${esc(busy === "wiring" ? "Wiring…" : w.label)}</button></div>`
     + `<div class="bshint dim" id="bswiresays">${esc(w.says)}</div>`
     + `<div class="bssaid${boxWiring.tone ? ` ${boxWiring.tone}` : ""}" id="bswiresaid" aria-live="polite">${esc(boxWiring.said)}</div>`
     + (boxWiring.restart ? `<div class="bsv"><button type="button" class="btn" id="bsrestartagent"${busy ? " disabled" : ""}>`
-      + `${esc(busy === "restarting" ? "Restarting…" : "Restart its agent now")}</button><span class="dim">It stops what it is doing.</span></div>` : "");
+      + `${esc(busy === "restarting" ? "Restarting…" : "Restart its agent now")}</button><span class="dim">It stops what it is doing.</span></div>` : ""), name);
 }
 // Every read of the box list (boot.js's `loadBoxes`): a box that was not running when the panel
 // was drawn says "start it first" with Wire up held back, and once the board reads it running the
@@ -212,7 +212,7 @@ function renderBoxEnd() {
     }
   }
   html += `<div class="bssaid${boxEnd.tone ? ` ${boxEnd.tone}` : ""}" id="bsendsaid" aria-live="polite">${esc(boxEnd.said || wait)}</div></div>`;
-  el.innerHTML = html;
+  redraw(el, html, name);
 }
 // Every read of the box list (boot.js's `takeBoxes`): a box that stopped, or came up, while its
 // settings were open has Stop offered or held back, with its reason, without the panel being opened

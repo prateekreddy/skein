@@ -54,7 +54,7 @@ import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { boxlikeNamespace, fixtureRoot, freshFixture, openDoor } from "./lift.mjs";
-import { erring, ledger } from "./harness/browser.mjs";
+import { closeBrowser, erring, ledger } from "./harness/browser.mjs";
 import { startServer } from "./harness/server.mjs";
 import { stopThenRemove } from "./harness/teardown.mjs";
 
@@ -372,7 +372,8 @@ await check("a long list of rules scrolls to its last rule, at desktop and lapto
 // SKEIN-1995: the owner's hand on the rules. What would make each step fail: who set a rule not
 // drawn; the history shown before it is asked for; an edit, retract, merge, add or answer sending
 // another body than its own; a retract sent without its confirmation, or sent by Keep; a merge
-// allowed of one rule or of two scopes; a refusal dropping what was typed; no filter on a long list.
+// allowed of one rule or of two scopes; a refusal dropping what was typed; no filter on a long list;
+// the add not starting at the box's repo, or offering every box, which the Memory page keeps (SKEIN-1525).
 const ruleRows = () => page.locator("#ruleslist .rule").count();
 const lastSent = () => JSON.stringify(ruleSent.at(-1));
 await check("the owner edits, retracts, merges and adds rules, and answers the box's asks, from the Rules tab", async () => {
@@ -420,6 +421,10 @@ await check("the owner edits, retracts, merges and adds rules, and answers the b
 
   await page.locator("#ruleadd").click();
   if (!(await page.locator("#rulego").isDisabled())) throw new Error("an empty rule can be added");
+  // SKEIN-1525: a rule given to one box reaches its repo's other boxes unless the owner says not.
+  const reach = await page.locator('#ruleform input[name="rulescope"]').evaluateAll(xs => xs.map(x => `${x.value}${x.checked ? "*" : ""}`));
+  if (JSON.stringify(reach) !== JSON.stringify(["box", "repo*"])) throw new Error(`the add offers ${JSON.stringify(reach)}`);
+  await page.locator('#ruleform input[name="rulescope"][value="box"]').check();
   await page.locator("#ruledraft").fill("ask before deleting a branch");
   await page.locator("#ruledraft").press("Control+Enter");
   if (!(await until(async () => (await ruleRows()) === 3))) throw new Error(`after the add the list says ${await text("#ruleslist")}`);
@@ -998,7 +1003,7 @@ if (failed.length) {
   await page.screenshot({ path: shot }).catch(() => {});
   console.log(`fixture kept for inspection: ${root} (screenshot ${shot})`);
 }
-await browser.close();
+await closeBrowser(browser);
 for (const srv of listeners) srv.close();
 const leftRunning = stopThenRemove([root], { keep: failed.length > 0 || !!process.env.SKEIN_KEEP });
 process.exit(failed.length || leftRunning.length ? 1 : 0);

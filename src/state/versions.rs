@@ -13,7 +13,9 @@
 //! The record itself, its type and its one read and one write, is here too ([`Rollouts`]).
 //!
 //! The wanted half, per box, is `fleet::versions::wanted_versions`, built from this derive; the
-//! per-box "restart to apply" is its diff against the box's placement record.
+//! per-box "restart to apply" is its diff against the box's placement record. [`reconcile`] is
+//! what is done about a box that is behind: the restart rule, which `rollout-restarts`
+//! (`fleet::versions::restart_onto_rollouts`) carries out.
 
 use serde::Serialize;
 
@@ -68,6 +70,46 @@ pub fn derive(record: &Record) -> Shown {
             starts_on: None,
             missing: None,
         },
+    }
+}
+
+/// What the restart rule reads about one running box at one pass.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Running {
+    /// A restart would give it another entry than it was started with: its placement record
+    /// against what new boxes start on now ([`derive`]), never against the rollout record alone.
+    pub behind: bool,
+    /// Truly idle by its engine's own facts, with nothing of the owner's waiting and nothing of
+    /// its own running (`fleet::versions::held_back`).
+    pub idle: bool,
+    /// It asked to be restarted (`fleet::versions::restart_requested`). A request the box filed
+    /// is not a reason on its own: it hurries a restart that being behind already calls for.
+    pub asked: bool,
+    /// How long it has been idle without a break, as the pass has watched it.
+    pub idle_for: std::time::Duration,
+}
+
+/// What [`reconcile`] says to do about one box.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Step {
+    /// Nothing, and its idle stretch starts again: it is not behind, or it is not idle.
+    Forget,
+    /// Nothing yet: idle and behind, but not idle for long enough and it did not ask.
+    Wait,
+    /// Restart it onto what new boxes start on.
+    Restart,
+}
+
+/// **The versions noun's reconcile**: a running box is restarted onto the rolled-out versions
+/// only while it is behind and idle, at once when it asked and after `grace` of idleness when it
+/// did not.
+pub fn reconcile(box_now: &Running, grace: std::time::Duration) -> Step {
+    if !box_now.behind || !box_now.idle {
+        return Step::Forget;
+    }
+    match box_now.asked || box_now.idle_for >= grace {
+        true => Step::Restart,
+        false => Step::Wait,
     }
 }
 
@@ -188,5 +230,37 @@ mod tests {
             ("missing", None, Some("claude@2.1.330"))
         );
         assert_eq!(derive(&record(None, false)).status, "none");
+    }
+
+    /// **A box that is not behind is never restarted, however it asked.** Its request to be
+    /// restarted is a file it wrote, and it stays after the store loses the entry that put the box
+    /// behind, or after the box was started onto it some other way; read alone it would restart a
+    /// box for nothing. Idle and behind, a box that asked goes at once and one that did not after
+    /// the grace.
+    ///
+    /// What would make it fail: [`reconcile`] restarting on `asked` before asking `behind` (the
+    /// first case reads `Restart`), or not waiting out the grace for a box that did not ask.
+    #[test]
+    fn a_box_is_restarted_only_while_it_is_behind_and_idle() {
+        use std::time::Duration;
+        let grace = Duration::from_secs(600);
+        let at = |behind, idle, asked, secs| Running {
+            behind,
+            idle,
+            asked,
+            idle_for: Duration::from_secs(secs),
+        };
+        let cases = [
+            (at(false, true, true, 3600), Step::Forget),
+            (at(false, true, false, 3600), Step::Forget),
+            (at(true, false, true, 3600), Step::Forget),
+            (at(true, true, true, 0), Step::Restart),
+            (at(true, true, false, 0), Step::Wait),
+            (at(true, true, false, 599), Step::Wait),
+            (at(true, true, false, 600), Step::Restart),
+        ];
+        for (running, want) in cases {
+            assert_eq!(reconcile(&running, grace), want, "{running:?}");
+        }
     }
 }

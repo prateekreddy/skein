@@ -1,9 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  inboxAnswerSaid, inboxAnswers, inboxAnsweredToday, inboxDecided, inboxIdentityQuestion, inboxItems, inboxKeyFor, inboxPermission, inboxRecord, inboxRule,
+  inboxAnswerSaid, inboxAnswers, inboxAnsweredToday, inboxDialog, inboxDialogAnswers, inboxDecided, inboxIdentityQuestion, inboxItems, inboxKeyFor, inboxPermission, inboxRecord, inboxRule,
   inboxReply, inboxSentence, inboxStep, inboxSteps, inboxWorkingNow, inboxWriteBlocked, inboxYourTurn,
-  INBOX_STILL_MS, inboxChanged, inboxRefused, inboxStale, inboxSuccessor,
+  INBOX_STILL_MS, inboxChanged, inboxRefused, inboxStale, inboxSuccessor, inboxPlan, inboxStuck, INBOX_STUCK,
 } from "../src/inbox.mjs";
 
 // Rows spelled the way `queue::Row` serialises them, each with the ref the server gives a row the
@@ -428,6 +428,72 @@ test("a permission prompt is answered with what it showed, and always only when 
   assert.equal(inboxPermission(odd).what, '{\n  "a": 1\n}');
 });
 
+// The agent's own question dialog, carried out as a permission row whose tool is AskUserQuestion
+// (SKEIN-1369).
+const QS = [{ question: "Which database?", header: "Database", multiSelect: false,
+  options: [{ label: "Postgres", description: "as production" }, { label: "SQLite", description: "no server" }] }];
+const dialogRow = (questions = QS, extra = {}) => prompt({
+  id: "toolu_q1", headline: "Which database?",
+  permission: { tool: "AskUserQuestion", input: { questions }, rules: [], rule_lines: [], agent: "" }, ...extra,
+});
+
+// What would make it fail: the dialog drawn as a tool to Allow (its answer would answer nothing),
+// the box's terminal-only row kept beside it, or a tool prompt row hiding a box that asks a question.
+test("a question dialog is a Question item, and the box's terminal-only row for it is left out", () => {
+  const items = inboxItems([
+    row("box", { name: "web-two", blocked: "question", headline: "Which database?" }),
+    dialogRow(),
+    row("box", { name: "web-three", blocked: "question", headline: "Which port?" }),
+    prompt({ name: "web-three", id: "toolu_b1" }),
+  ]);
+  assert.deepEqual(items.map(i => [i.source, i.tag, i.box]), [
+    ["permission", "Question", "web-two"],
+    ["box", "Question", "web-three"],
+    ["permission", "Permission", "web-three"],
+  ]);
+  assert.equal(inboxPermission(items[0]), null);
+});
+
+// What would make it fail: the answer not naming the question it answers word for word (the server
+// and the plugin refuse any other), the questions not echoed back as they came, a choice that
+// sends "allow", or no Dismiss.
+test("one question is answered on the press, in its own words, or dismissed, never allowed", () => {
+  const item = inboxItems([dialogRow()])[0];
+  const a = inboxAnswers(item, null);
+  const echo = { tool: "AskUserQuestion", input: { questions: QS }, rules: [] };
+  assert.deepEqual(a.choices.map(c => [c.label, c.note]), [["Postgres", "as production"], ["SQLite", "no server"]]);
+  assert.deepEqual(a.choices[1].send, { url: BY_REF, method: "POST",
+    body: { ...echo, decision: "answer", answers: { "Which database?": "SQLite" } } });
+  assert.deepEqual(inboxReply(a, "  the stub, for now "), { url: BY_REF, method: "POST",
+    body: { ...echo, decision: "answer", answers: { "Which database?": "the stub, for now" } } });
+  assert.deepEqual(a.dismiss.send.body, { ...echo, decision: "deny" });
+  assert.ok(![...a.choices.map(c => c.send.body.decision)].includes("allow"));
+  assert.equal(a.form, undefined);
+});
+
+// What would make it fail: several questions or a multi-select answered on the first press, picks
+// joined in the order they were pressed rather than the box's (the engine's own order), a typed
+// line not standing in for the picks, or an empty form sending an answer.
+test("several questions, or several picks, answer through one form", () => {
+  const two = [
+    { question: "Which database?", header: "Database", multiSelect: false, options: QS[0].options },
+    { question: "Which suites?", header: "Suites", multiSelect: true,
+      options: [{ label: "unit" }, { label: "browser" }, { label: "fleet" }] },
+  ];
+  const item = inboxItems([dialogRow(two)])[0];
+  const a = inboxAnswers(item, null);
+  assert.deepEqual(a.choices, []);
+  assert.equal(a.form.form, true);
+  assert.deepEqual(a.form.questions.map(q => [q.question, q.multi]), [["Which database?", false], ["Which suites?", true]]);
+  assert.equal(inboxDialogAnswers(a.form, {}, {}), null);
+  const said = inboxDialogAnswers(a.form, { 1: ["fleet", "unit"] }, { 0: " MySQL " });
+  assert.deepEqual(said, { "Which database?": "MySQL", "Which suites?": "unit, fleet" });
+  assert.deepEqual(a.formSend(said).body, { tool: "AskUserQuestion", input: { questions: two }, rules: [], decision: "answer", answers: said });
+  const empty = inboxItems([dialogRow([{ question: "  " }])])[0];
+  assert.equal(inboxDialog(empty), null);
+  assert.deepEqual(inboxAnswers(empty, null).choices, [], "a dialog with no question offered Allow");
+});
+
 // SKEIN-1638: which identity a repository belongs to reaches the Inbox as the `gitgate` check
 // failing. What would make it fail: it drawn as a failed check (a fault, in red) under the check's
 // wire name, or scoping's own failure ("ON but nothing is scoped") taken for the question.
@@ -460,7 +526,7 @@ test("a box's ask to change a standing rule is one item, with the rule before an
   assert.deepEqual(items.map(i => [i.source, i.tag, i.box, i.id]), [["rule", "Standing rule", "web-two", "p-1"]]);
   assert.equal(items[0].why, "main is gone");
   assert.deepEqual(inboxRule(items[0]), {
-    change: "edit", what: "Change a rule", before: ["branch from main"], after: "branch from master", repoWide: false,
+    change: "edit", what: "Change a rule", before: ["branch from main"], after: "branch from master", repoWide: false, everyBox: false,
   });
   const retract = inboxItems([ruleAsk({ rule: { change: "retract", ids: ["o-1"], before: ["never push"], text: "", scope: "box" } })])[0];
   assert.deepEqual([inboxRule(retract).before, inboxRule(retract).after], [["never push"], ""]);
@@ -651,4 +717,41 @@ test("working now lists each working box with what it is doing in its own words"
     { box: "alpha-main", repo: "alpha", what: "Running the migration tests", secs: 720 },
     { box: "beta-main", repo: "beta", what: labelOf("working"), secs: null },
   ]);
+});
+
+// The agent's plan, as its permission row carries it (SKEIN-2028).
+const PLAN_INPUT = { plan: "# Move the cache\n\n1. Copy it.", planFilePath: "/home/agent/.claude/plans/move.md" };
+const planRow = () => prompt({
+  id: "toolu_p1", headline: "its plan: Move the cache",
+  permission: { tool: "ExitPlanMode", input: PLAN_INPUT, rules: [{ type: "setMode", mode: "acceptEdits", destination: "session" }], rule_lines: ["set the mode to acceptEdits"], agent: "" },
+});
+
+// What would make it fail: the plan drawn as a tool prompt (its JSON as a command, an "Always
+// allow" that would approve the plans to come), the plan itself not carried to the page, or a
+// send-back that does not carry the owner's words, or carries them as an approval.
+test("a plan is a Plan item, approved once or sent back with the owner's words", () => {
+  const item = inboxItems([planRow()])[0];
+  assert.equal(item.tag, "Plan");
+  assert.equal(inboxPermission(item), null);
+  assert.deepEqual(inboxPlan(item), { plan: PLAN_INPUT.plan, file: PLAN_INPUT.planFilePath });
+  const a = inboxAnswers(item, null);
+  const echo = { tool: "ExitPlanMode", input: PLAN_INPUT, rules: planRow().permission.rules };
+  assert.deepEqual(a.choices.map(c => [c.label, c.send.body]), [["Approve", { ...echo, decision: "allow" }]]);
+  assert.deepEqual(inboxReply(a, " Keep the old path too. ").body, { ...echo, decision: "deny", said: "Keep the old path too." });
+  assert.deepEqual(a.dismiss.send.body, { ...echo, decision: "deny" });
+  assert.ok(!JSON.stringify(a).includes('"always"'));
+});
+
+// What would make it fail: a box the Inbox cannot answer for not saying what it is stuck on or
+// where it stopped, a second row kind for it, or a button other than the one that opens the box.
+test("a box only its terminal can answer says what it is stuck on and its last message, and opens the box", () => {
+  const items = inboxItems([
+    row("box", { name: "web-two", blocked: "permission", headline: "Bash: rm -rf target", last_said: "I need to **clean** the build." }),
+    row("box", { name: "web-three", headline: "Done with the first half." }),
+  ]);
+  assert.deepEqual(items.map(i => [i.box, i.tag]), [["web-two", "Permission"], ["web-three", "Needs you"]]);
+  assert.deepEqual(inboxStuck(items[0]), { says: INBOX_STUCK.permission, last: "I need to **clean** the build." });
+  assert.deepEqual(inboxStuck(items[1]), { says: INBOX_STUCK[""], last: "" });
+  assert.deepEqual(inboxAnswers(items[0], null).choices.map(c => [c.label, c.open]), [["Open the box", "web-two"]]);
+  assert.equal(inboxStuck(inboxItems([planRow()])[0]), null);
 });

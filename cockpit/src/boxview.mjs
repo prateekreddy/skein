@@ -116,11 +116,12 @@ export function boxEngineState(box, now) {
 // The trust and sign-in prompts come before a box's engine loads, so no `blocked_kind` names them: a
 // box held at one is `not-started`, which `boxEngineState` says (SKEIN-2005). What a box held by a
 // dialog on its own screen is waiting for, by the row's `blocked_kind` (the engine's word): "needs
-// you" alone does not say that only its terminal can take the answer, which is what the Inbox's
-// "Open its terminal" says of the same row.
+// you" alone does not say where it is answered. skein's plugin carries both dialogs out to the
+// Inbox, which answers them as well as the terminal does (SKEIN-1592, SKEIN-1369); a box with no
+// plugin has only its terminal, which the Inbox's "Open the box" says of the same row.
 export const BOX_BLOCKED = {
-  permission: "It is asking permission on its screen: answer it in its Agent tab.",
-  question: "It is asking a question on its screen: answer it in its Agent tab.",
+  permission: "It is asking permission on its screen: answer it in its Agent tab or the Inbox.",
+  question: "It is asking a question on its screen: answer it in its Agent tab or the Inbox.",
 };
 
 // The header's state: the dot, the word, its colour (`tone`), a line under it when the word alone
@@ -161,6 +162,12 @@ export function boxHeadState(box, now, { groupOf, labelOf, railDot }) {
     const reasons = [...new Set(said.length ? said : [BOX_RESTART_REASONS.launcher])];
     lines.push(`It started before ${reasons.join(" and before ")}, which only a restart of the whole box `
       + `picks up: Restart does that.`);
+  }
+  // SKEIN-2024: its broker switch is on and skein's broker is not running, so it went the direct
+  // way with its own token. Said as itself, since a restart would take the direct way again; it
+  // goes once the broker runs (`board::BoxView::gh_broker`).
+  if (box && box.gh_broker === "not-running") {
+    lines.push(`skein's GitHub broker is not running, so ${box.name || "this box"} is using its own token.`);
   }
   const detail = lines.join(" ");
   return { dot, word: labelOf(state), tone: dot === "wait" || dot === "attn" ? "wait" : "", detail, step: "", todo: "" };
@@ -541,6 +548,9 @@ export const BOX_RESTART_REASONS = {
   "agent-cli": "a new agent CLI version was rolled out",
   "rust-toolchain": "a new Rust toolchain was rolled out",
   kit: "the box's setup scripts were updated",
+  // SKEIN-2024: the GitHub broker route is the box's namespace, so the switch applies only once the
+  // whole box starts again, and an agent-only restart leaves it on the route it had.
+  "gh-broker": "its \"GitHub through the broker\" setting was changed",
   // SKEIN-2012: a covered box born before skein's own home was walled off from it can read and
   // write it until it restarts.
   home: "a security fix that keeps skein's own files out of reach",

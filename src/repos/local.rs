@@ -1086,7 +1086,8 @@ mod tests {
             .unwrap()
             .repo;
         assert_eq!(repo.copied_from, "", "an empty start says it was copied");
-        let written = fs::read_to_string(crate::config::repos_json()).unwrap();
+        let written =
+            fs::read_to_string(crate::state::home::repos(&crate::config::skein_home())).unwrap();
         assert!(
             !written.contains("copied_from"),
             "an empty record is written: {written}"

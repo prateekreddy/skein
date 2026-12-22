@@ -18,7 +18,7 @@
 // Settings → GitHub identities (SKEIN-1683); this step opens it.
 const FR = {
   health: null, grants: null, listing: null, asked: false, error: "",
-  skipped: false, said: {}, busy: "", timer: 0, ticket: 0, opened: false, drawn: "",
+  skipped: false, said: {}, busy: "", timer: 0, ticket: 0, opened: false,
 };
 const frEl = document.getElementById("setup");
 const FR_SKIP = "skein.next.readonly";
@@ -206,20 +206,9 @@ function drawFirstRun() {
     + `<span>A <b>box</b> is one agent with its own checkout and branch. A repo can have many.</span>`
     + `<span>The <b>Inbox</b> gathers everything an agent needs from you.</span>`
     + `<span class="lab">Checks</span>${frChecks()}</aside></div>`;
-  // Drawn only when it changed, and what was typed into the identity form is put back after, so a
-  // re-read or a refusal does not wipe it.
-  if (html !== FR.drawn) {
-    const typed = ["frmachine", "frname", "frcommit"].map(id => [id, document.getElementById(id)]).filter(([, el]) => el)
-      .map(([id, el]) => [id, el.value, document.activeElement === el]);
-    frEl.innerHTML = html;
-    FR.drawn = html;
-    for (const [id, value, focused] of typed) {
-      const el = document.getElementById(id);
-      if (!el) continue;
-      el.value = value;
-      if (focused) el.focus();
-    }
-  }
+  // Through the page's one redraw (redraw.js): only when it changed, and what was typed into the
+  // identity form stays, with the caret, so a re-read or a refusal does not wipe it.
+  redraw(frEl, html);
   const nav = document.getElementById("nav-setup");
   if (nav) nav.querySelector(".dim").textContent = walk.left ? `${walk.steps.length - walk.left} of ${walk.steps.length}` : "";
 }
@@ -250,12 +239,12 @@ frEl && frEl.addEventListener("click", e => {
   if (what === "machine") {
     const name = document.getElementById("frmachine").value.trim();
     const problem = firstRunMachineProblem(name);
-    if (problem) { FR.said.machine = { text: problem, tone: "bad" }; FR.drawn = ""; drawFirstRun(); return; }
+    if (problem) { FR.said.machine = { text: problem, tone: "bad" }; drawFirstRun(); return; }
     frDo("machine", () => saveMachineName(name));
   } else if (what === "signin") openLogin(b.dataset.runtime, () => loadFirstRun());   // login.js
   else if (what === "identity") {
     const made = firstRunIdentityBody(document.getElementById("frname").value, document.getElementById("frcommit").value);
-    if (made.problem) { FR.said.identity = { text: made.problem, tone: "bad" }; FR.drawn = ""; drawFirstRun(); return; }
+    if (made.problem) { FR.said.identity = { text: made.problem, tone: "bad" }; drawFirstRun(); return; }
     frDo("identity", () => frAnswer(fetch("/api/fleet/identities", { method: "POST", ...frJson(made.body) })));
   } else if (what === "useapp") {
     const id = firstRunIdentity(FR.grants);

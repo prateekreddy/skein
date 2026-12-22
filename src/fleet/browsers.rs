@@ -13,8 +13,8 @@
 //!
 //!   * **The store**, [`store_dir`]: `<fleet root>/.skein/browsers/<entry>`, one directory per
 //!     browser revision exactly as Playwright lays it out (`chromium-1234`, `ffmpeg-1011`). The
-//!     launcher binds it read-only into every box, the workshop box included, beside the fleet's
-//!     Rust toolchain (`box-session.sh`, "the fleet's Playwright browsers"). It is a kind of the
+//!     start binds it read-only into every box, the workshop box included, beside the fleet's
+//!     Rust toolchain (`fleet::boxstart::fleet_binds`). It is a kind of the
 //!     fleet depot ([`KIND`], `fleet::depot`, SKEIN-1383) that keeps its own path, so the fill, the
 //!     check, the publish and the staging are the depot's, and this module holds what is
 //!     Playwright's: which browsers and versions, the fetch, the request pass and the links.

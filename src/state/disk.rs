@@ -127,6 +127,28 @@ pub fn derive(record: &Record) -> Shown {
     }
 }
 
+/// What [`reconcile`] says to do about one ask.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Step {
+    /// Close it `covered` and tell the box: nobody answered it, and the allowance gives what it
+    /// asked for.
+    Close,
+    /// Nothing: it is answered or withdrawn, or the allowance does not cover it.
+    Leave,
+}
+
+/// **The disk noun's reconcile**: an ask is closed `covered` only while nobody has answered it,
+/// the box has not withdrawn it (`ended`), and the allowance in force covers it. [`derive`] also
+/// says `covered` for an ask the owner denied and the allowance has since come to cover, and for
+/// one closed `covered` already, so the shown word alone would answer an answered ask a second
+/// time. `diskask::settle_covered` carries it out, and asks again under the box's lock.
+pub fn reconcile(record: &Record, ended: bool) -> Step {
+    match record.declared == Declared::Unanswered && !ended && record.covered() {
+        true => Step::Close,
+        false => Step::Leave,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -169,5 +191,35 @@ mod tests {
             "The owner approved 20 GB, but the allowance has since been set to 10 GB. Ask again \
              if it still needs more."
         );
+    }
+
+    /// **Only an ask nobody answered is closed `covered`, and only while the allowance covers
+    /// it.** An ask the owner denied, approved or that was closed already reads `covered` once the
+    /// allowance comes to give what it asked for, and a withdrawn one may too; none of them is
+    /// answered again.
+    ///
+    /// What would make it fail: [`reconcile`] reading `derive`'s word, which closes the denied,
+    /// approved and already-covered asks a second time, or not asking `ended`, which closes the
+    /// withdrawn one.
+    #[test]
+    fn only_an_unanswered_ask_the_allowance_covers_is_closed() {
+        let twenty = 20 * 1024;
+        let cases = [
+            (Declared::Unanswered, Some(30 * 1024), false, Step::Close),
+            (Declared::Unanswered, None, false, Step::Close),
+            (Declared::Unanswered, Some(10 * 1024), false, Step::Leave),
+            (Declared::Unanswered, Some(30 * 1024), true, Step::Leave),
+            (Declared::Denied, Some(30 * 1024), false, Step::Leave),
+            (Declared::Approved, Some(30 * 1024), false, Step::Leave),
+            (Declared::Covered, Some(30 * 1024), false, Step::Leave),
+        ];
+        for (declared, allowance, ended, want) in cases {
+            let r = record(declared, twenty, allowance);
+            assert_eq!(
+                reconcile(&r, ended),
+                want,
+                "{declared:?} {allowance:?} {ended}"
+            );
+        }
     }
 }

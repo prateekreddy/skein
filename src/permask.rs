@@ -23,14 +23,23 @@
 //! * **The answer is the host's, where no box writes.** [`answer_path`] is under the box's state
 //!   directory, which is bound read-only into the box (`mailbox::owner_inbox`'s reason), and the
 //!   plugin waits on it there. It is also the record: an ask is answered once, and the box's inbox
-//!   is told it as well, `received`, `granted`, `denied` or `withdrawn` ([`recorded_answers`]).
+//!   is told it as well, `received`, `granted`, `denied`, `answered` or `withdrawn`
+//!   ([`recorded_answers`]).
 //! * **The answer names what the owner was shown.** It echoes the tool, input and rules the page
 //!   drew, and is refused unless they are what skein's copy says; the plugin then applies it only
 //!   when they are what the engine is asking about. So an ask the agent rewrote in its own
 //!   outbox, before or after the owner looked, never answers the call that is waiting.
+//! * **The agent's own question dialog is a prompt too** (SKEIN-1369). The engine draws an
+//!   `AskUserQuestion` call as a dialog only the person answers, and the plugin carries it out the
+//!   same way (`src/plugin/hooks/dialog.ts`), as a `permission` envelope whose tool is
+//!   [`QUESTION_TOOL`]. It is answered with [`Decision::Answer`] and the words chosen for each
+//!   question, or dismissed with [`Decision::Deny`]; it is never "allowed", since allowing a
+//!   question answers nothing. Each answer must name one of the questions the ask holds
+//!   ([`check_answers`]), and the plugin checks the same again before the agent reads it.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 /// The shape tag of a prompt. A prompt read from an envelope is of this shape by its kind, and one
 /// of another shape is refused.
@@ -38,6 +47,18 @@ pub const SHAPE: &str = "permask-1";
 
 /// The kind of the envelope a permission prompt is filed as (`crate::outbox`).
 pub const KIND: &str = "permission";
+
+/// The tool whose dialog is the agent's own question to its person: its ask is answered with
+/// words, not allowed (SKEIN-1369).
+pub const QUESTION_TOOL: &str = "AskUserQuestion";
+
+/// The tool whose dialog asks the person to approve the agent's plan (SKEIN-2028): approved, which
+/// lets the agent leave plan mode and act on it, or sent back, with the owner's words for the agent.
+pub const PLAN_TOOL: &str = "ExitPlanMode";
+
+/// The longest answer to one question skein records, in characters: a paragraph typed under the
+/// dialog's "Other", not a document.
+pub const ANSWER_MAX: usize = 4000;
 
 /// How many asks one box may have offered at once, the oldest: `asks::CAP`'s reason. The engine
 /// opens one dialog at a time, so a real box has one, or a few from parallel calls.
@@ -80,8 +101,32 @@ pub enum Decision {
     Allow,
     /// Run it, and save the rules the engine offered.
     Always,
-    /// Do not run it.
+    /// Do not run it. For a question, dismiss it unanswered.
     Deny,
+    /// A question's answer: the words chosen for each of its questions, carried in
+    /// [`Answer::answers`]. Only a [`QUESTION_TOOL`] ask takes it.
+    Answer,
+}
+
+impl Decision {
+    /// The decision in the words a record and a refusal use: "allowed once", "denied", ...
+    pub fn said(self) -> &'static str {
+        match self {
+            Decision::Allow => "allowed once",
+            Decision::Always => "always allowed",
+            Decision::Deny => "denied",
+            Decision::Answer => "answered",
+        }
+    }
+}
+
+/// One question of a [`QUESTION_TOOL`] ask, as the box wrote it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Question {
+    pub question: String,
+    pub header: String,
+    pub options: Vec<String>,
+    pub multi: bool,
 }
 
 /// The answer as the plugin reads it, at [`answer_path`].
@@ -94,6 +139,13 @@ pub struct Answer {
     pub input: Value,
     pub rules: Vec<Value>,
     pub decision: Decision,
+    /// For [`Decision::Answer`]: each question's text, and the answer to it. Empty otherwise.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub answers: BTreeMap<String, String>,
+    /// For a [`PLAN_TOOL`] ask sent back ([`Decision::Deny`]): the owner's words to the agent, which
+    /// may be empty. Empty for every other ask.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub said: String,
     pub decided: String,
 }
 
@@ -118,8 +170,98 @@ impl Prompt {
         None
     }
 
-    /// One line saying what is asked: the tool and the part of its input a person decides on.
+    /// Whether this ask is the agent's own question dialog rather than a tool to allow.
+    pub fn is_question(&self) -> bool {
+        self.tool == QUESTION_TOOL
+    }
+
+    /// Whether this ask is the agent's plan, put to its person for approval.
+    pub fn is_plan(&self) -> bool {
+        self.tool == PLAN_TOOL
+    }
+
+    /// The plan a [`PLAN_TOOL`] ask holds, as the engine gave it (`input.plan`), or empty.
+    pub fn plan(&self) -> String {
+        match self.is_plan() {
+            true => self
+                .input
+                .get("plan")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            false => String::new(),
+        }
+    }
+
+    /// The questions a [`QUESTION_TOOL`] ask holds, as its input spells them; none for any other
+    /// tool. A question with no text is left out: nothing could answer it.
+    pub fn questions(&self) -> Vec<Question> {
+        if !self.is_question() {
+            return Vec::new();
+        }
+        let text = |v: &Value, k: &str| {
+            v.get(k)
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string()
+        };
+        self.input
+            .get("questions")
+            .and_then(Value::as_array)
+            .map(|qs| {
+                qs.iter()
+                    .map(|q| Question {
+                        question: text(q, "question"),
+                        header: text(q, "header"),
+                        options: q
+                            .get("options")
+                            .and_then(Value::as_array)
+                            .map(|os| {
+                                os.iter()
+                                    .map(|o| text(o, "label"))
+                                    .filter(|l| !l.is_empty())
+                                    .collect()
+                            })
+                            .unwrap_or_default(),
+                        multi: q
+                            .get("multiSelect")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false),
+                    })
+                    .filter(|q| !q.question.trim().is_empty())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// One line saying what is asked: the tool and the part of its input a person decides on, or
+    /// for a question, the question.
     pub fn headline(&self) -> String {
+        if self.is_plan() {
+            let plan = self.plan();
+            // A plan's first line is usually its title, written as a markdown heading.
+            let title = plan
+                .lines()
+                .map(|l| l.trim().trim_start_matches('#').trim())
+                .find(|l| !l.is_empty())
+                .unwrap_or_default()
+                .to_string();
+            return match title.is_empty() {
+                true => "its plan (the plan is in its terminal)".into(),
+                false => format!("its plan: {}", clip(&title, 200)),
+            };
+        }
+        if self.is_question() {
+            let qs = self.questions();
+            let first = qs
+                .first()
+                .map(|q| q.question.lines().next().unwrap_or_default().to_string());
+            return match (first, qs.len()) {
+                (None, _) => "a question with nothing in it".into(),
+                (Some(q), 1) => clip(&q, 200),
+                (Some(q), n) => format!("{} (and {} more)", clip(&q, 200), n - 1),
+            };
+        }
         let field = |k: &str| {
             self.input
                 .get(k)
@@ -324,11 +466,7 @@ pub fn judge(
             why: format!(
                 "it withdraws permission prompt {target}, which was already {} from the Inbox at \
                  {}, before skein read the withdrawal; that answer stands",
-                match a.decision {
-                    Decision::Allow => "allowed",
-                    Decision::Always => "always allowed",
-                    Decision::Deny => "denied",
-                },
+                a.decision.said(),
                 crate::mailbox::stamp_of(&a.decided)
             ),
         });
@@ -353,7 +491,8 @@ pub fn settled(box_name: &str, env: &crate::outbox::Envelope) -> Option<String> 
 }
 
 /// The answer this box's inbox should hold for each permission prompt skein copied from it, each
-/// with when (SKEIN-1517, slice 5): `granted` or `denied` once the owner answered it, `withdrawn`
+/// with when (SKEIN-1517, slice 5): `granted`, `denied` or, for a question, `answered` once the
+/// owner answered it, `withdrawn`
 /// once the box settled it, and `received` until then. The owner's answer is still written where
 /// the plugin waits on it ([`answer_path`]); this is the same answer, told where every other one is.
 pub fn recorded_answers(box_name: &crate::util::Name) -> Vec<(crate::mailbox::Answers, String)> {
@@ -370,6 +509,7 @@ pub fn recorded_answers(box_name: &crate::util::Name) -> Vec<(crate::mailbox::An
                         &id,
                         match a.decision {
                             Decision::Deny => "denied",
+                            Decision::Answer => "answered",
                             _ => "granted",
                         },
                     ),
@@ -483,6 +623,17 @@ pub fn fleet_prompts() -> (Vec<Prompt>, Vec<(String, String)>) {
 /// check and the answer are written under the lock a withdrawal is copied under, so of the two the
 /// first wins and the other is refused (§4 of `docs/designs/one-outbox.md`).
 pub fn answer(rendered: &Prompt, decision: Decision) -> Result<Answer, String> {
+    answer_with(rendered, decision, BTreeMap::new(), String::new())
+}
+
+/// [`answer`], with the words chosen for each question of a [`QUESTION_TOOL`] ask, or the owner's
+/// words sending a [`PLAN_TOOL`] ask back (`said`).
+pub fn answer_with(
+    rendered: &Prompt,
+    decision: Decision,
+    answers: BTreeMap<String, String>,
+    said: String,
+) -> Result<Answer, String> {
     if !id_is_nameable(&rendered.id) || !crate::util::valid_name(&rendered.box_name) {
         return Err("refusing to act on this permission prompt: unusable box or id".into());
     }
@@ -494,32 +645,130 @@ pub fn answer(rendered: &Prompt, decision: Decision) -> Result<Answer, String> {
         let now = offered(prompts_of(name.as_str()), beating)
             .into_iter()
             .find(|p| p.id == rendered.id);
-        answer_against(rendered, now.as_ref(), decision)
+        answer_against_with(rendered, now.as_ref(), decision, answers, said)
     })
 }
 
 /// [`answer`] against what the ask says now (`None`: no longer offered), so the rule can be tested
 /// without a fleet.
+#[cfg(test)]
 pub(crate) fn answer_against(
     rendered: &Prompt,
     now: Option<&Prompt>,
     decision: Decision,
 ) -> Result<Answer, String> {
+    answer_against_with(rendered, now, decision, BTreeMap::new(), String::new())
+}
+
+/// Why `answers` cannot be the answer to `p` with `decision`, or `None`.
+///
+/// A question ([`QUESTION_TOOL`]) is answered or dismissed, never allowed: allowing the dialog
+/// answers nothing, and the engine counts a hook's allow of it as no answer. Its answer names one
+/// of the questions the ask holds for each answer, at least one, each a non-empty line of at most
+/// [`ANSWER_MAX`] characters; a dismissal carries none. Every other tool is allowed or denied, and
+/// carries no answers. A plan ([`PLAN_TOOL`]) is approved once or sent back, with the owner's words
+/// for the agent or none, of at most [`ANSWER_MAX`] characters; "always" would save a rule for a
+/// plan nobody has seen yet, so it is refused. No other ask carries words.
+pub fn check_answers(
+    p: &Prompt,
+    decision: Decision,
+    answers: &BTreeMap<String, String>,
+    said: &str,
+) -> Option<String> {
+    if p.is_plan() {
+        return match decision {
+            _ if !answers.is_empty() => {
+                Some("a plan is approved or sent back, not answered".into())
+            }
+            Decision::Answer => Some("a plan is approved or sent back, not answered".into()),
+            Decision::Always => {
+                Some("a plan is approved once: no rule can approve the plans to come".into())
+            }
+            Decision::Allow if !said.is_empty() => {
+                Some("an approval carries no words; send the plan back to say something".into())
+            }
+            Decision::Deny if said.chars().count() > ANSWER_MAX => Some(format!(
+                "the words sending it back are over {ANSWER_MAX} characters"
+            )),
+            Decision::Allow | Decision::Deny => None,
+        };
+    }
+    if !said.is_empty() {
+        return Some("only a plan sent back carries words of the owner's own".into());
+    }
+    if !p.is_question() {
+        return match (decision, answers.is_empty()) {
+            (Decision::Answer, _) => Some(format!(
+                "{} is a tool to allow or deny; only a question is answered with words",
+                p.tool
+            )),
+            (_, false) => Some("an allow or a deny carries no answers".into()),
+            _ => None,
+        };
+    }
+    match decision {
+        Decision::Allow | Decision::Always => {
+            return Some("a question is answered or dismissed, not allowed".into())
+        }
+        Decision::Deny if answers.is_empty() => return None,
+        Decision::Deny => return Some("a dismissal carries no answers".into()),
+        Decision::Answer => {}
+    }
+    if answers.is_empty() {
+        return Some("an answer names at least one question and what was chosen for it".into());
+    }
+    let asked: Vec<String> = p.questions().into_iter().map(|q| q.question).collect();
+    for (question, said) in answers {
+        if !asked.contains(question) {
+            return Some(format!("{question:?} is not one of the questions it asked"));
+        }
+        if said.trim().is_empty() {
+            return Some(format!("the answer to {question:?} is empty"));
+        }
+        if said.chars().count() > ANSWER_MAX {
+            return Some(format!(
+                "the answer to {question:?} is over {ANSWER_MAX} characters"
+            ));
+        }
+    }
+    None
+}
+
+/// [`answer_against`], with a question's answers.
+pub(crate) fn answer_against_with(
+    rendered: &Prompt,
+    now: Option<&Prompt>,
+    decision: Decision,
+    answers: BTreeMap<String, String>,
+    said: String,
+) -> Result<Answer, String> {
     let Some(now) = now else {
         return Err(format!(
-            "{}'s permission prompt {} is no longer waiting: it was answered, in the terminal or \
-             here, or its session ended",
-            rendered.box_name, rendered.id
+            "{}'s {} {} is no longer waiting: it was answered, in the terminal or here, or its \
+             session ended",
+            rendered.box_name,
+            what_it_is(rendered),
+            rendered.id
         ));
     };
     if now.tool != rendered.tool || now.input != rendered.input || now.rules != rendered.rules {
         return Err(format!(
-            "{}'s permission prompt {} changed since it was shown; look at it again",
-            rendered.box_name, rendered.id
+            "{}'s {} {} changed since it was shown; look at it again",
+            rendered.box_name,
+            what_it_is(rendered),
+            rendered.id
         ));
     }
     if decision == Decision::Always && now.rules.is_empty() {
         return Err("this prompt offers no rule to save; allow it once instead".into());
+    }
+    if let Some(why) = check_answers(now, decision, &answers, &said) {
+        return Err(format!(
+            "{}'s {} {}: {why}",
+            now.box_name,
+            what_it_is(now),
+            now.id
+        ));
     }
     let path = answer_path(&now.box_name, &now.id).ok_or("unusable box or id")?;
     let dir = path.parent().ok_or("no answers directory")?;
@@ -538,6 +787,8 @@ pub(crate) fn answer_against(
         input: now.input.clone(),
         rules: now.rules.clone(),
         decision,
+        answers,
+        said,
         decided: chrono::Utc::now().to_rfc3339(),
     };
     let body = serde_json::to_vec_pretty(&done).map_err(|e| e.to_string())?;
@@ -553,17 +804,37 @@ pub(crate) fn answer_against(
 /// first decided, and when.
 pub fn first_answer(box_name: &str, id: &str) -> Option<String> {
     let a = answered(box_name, id)?;
-    let said = match a.decision {
-        Decision::Allow => "allowed once",
-        Decision::Always => "always allowed",
-        Decision::Deny => "denied",
+    let what = match a.tool.as_str() {
+        QUESTION_TOOL => "question",
+        PLAN_TOOL => "plan",
+        _ => "permission prompt",
+    };
+    let said = match (a.decision, a.answers.len()) {
+        (Decision::Answer, 1) => format!(
+            "answered \"{}\"",
+            a.answers
+                .values()
+                .next()
+                .map(String::as_str)
+                .unwrap_or_default()
+        ),
+        (Decision::Deny, _) if a.tool == QUESTION_TOOL => "dismissed".to_string(),
+        (Decision::Allow, _) if a.tool == PLAN_TOOL => "approved".to_string(),
+        (Decision::Deny, _) if a.tool == PLAN_TOOL => "sent back".to_string(),
+        (d, _) => d.said().to_string(),
     };
     Some(crate::mailbox::answered_first(
-        box_name,
-        "permission prompt",
-        said,
-        &a.decided,
+        box_name, what, &said, &a.decided,
     ))
+}
+
+/// What an ask is called where a person reads it: a question, or a permission prompt.
+fn what_it_is(p: &Prompt) -> &'static str {
+    match p.tool.as_str() {
+        QUESTION_TOOL => "question",
+        PLAN_TOOL => "plan",
+        _ => "permission prompt",
+    }
 }
 
 #[cfg(test)]
@@ -906,6 +1177,189 @@ mod tests {
             ("permission", "refused"),
             "told outside the permission queue, wake.ts's toldRefusal wakes the agent: {moot:?}"
         );
+    }
+
+    /// The agent's own question dialog `id`, as the plugin files it (`dialog.ts`).
+    fn dialog(id: &str) -> Prompt {
+        Prompt {
+            tool: QUESTION_TOOL.into(),
+            input: json!({"questions": [
+                {"question": "Which database?", "header": "DB", "multiSelect": false,
+                 "options": [{"label": "Postgres"}, {"label": "SQLite"}]},
+                {"question": "Run the slow tests?", "header": "Tests", "multiSelect": false,
+                 "options": [{"label": "Yes"}, {"label": "No"}]}]}),
+            rules: Vec::new(),
+            ..prompt("web-main", id, "2026-12-22T10:00:00Z")
+        }
+    }
+
+    fn said(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(q, a)| (q.to_string(), a.to_string()))
+            .collect()
+    }
+
+    /// **A question dialog is answered with words for its own questions, or dismissed, and never
+    /// allowed; a tool's prompt is never "answered".** The answer is written once, with the words.
+    ///
+    /// What would make it fail, one per assertion: `check_answers` letting a question be allowed
+    /// (the engine counts a mod's allow of the dialog as no answer, so the agent would wait on);
+    /// letting an answer through that names a question the box never asked, or an empty one;
+    /// letting a Bash prompt be "answered" (a chat surface, whose floor admits `answer`, would
+    /// then run a tool); the answers not written where the plugin reads them; a second answer
+    /// taken.
+    #[test]
+    fn a_question_is_answered_with_words_for_its_own_questions_and_never_allowed() {
+        let _g = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &*home);
+        let q = dialog("toolu_q1");
+        let none = BTreeMap::new();
+
+        for d in [Decision::Allow, Decision::Always] {
+            assert!(
+                answer_against_with(&q, Some(&q), d, none.clone(), String::new()).is_err(),
+                "a question was {d:?}-ed"
+            );
+        }
+        let stray = said(&[("Shall I push to main?", "Yes")]);
+        assert!(answer_against_with(&q, Some(&q), Decision::Answer, stray, String::new()).is_err());
+        let blank = said(&[("Which database?", "  ")]);
+        assert!(answer_against_with(&q, Some(&q), Decision::Answer, blank, String::new()).is_err());
+        assert!(
+            answer_against_with(&q, Some(&q), Decision::Answer, none.clone(), String::new())
+                .is_err()
+        );
+        let bash = prompt("web-main", "toolu_b1", "2026-12-22T10:00:00Z");
+        let words = said(&[("Which database?", "Postgres")]);
+        assert!(
+            answer_against_with(
+                &bash,
+                Some(&bash),
+                Decision::Answer,
+                words.clone(),
+                String::new()
+            )
+            .is_err(),
+            "a tool's prompt was answered with words"
+        );
+        assert!(!answer_path("web-main", "toolu_q1").unwrap().exists());
+        assert!(!answer_path("web-main", "toolu_b1").unwrap().exists());
+
+        let both = said(&[
+            ("Which database?", "Postgres"),
+            ("Run the slow tests?", "No, skip them"),
+        ]);
+        answer_against_with(&q, Some(&q), Decision::Answer, both.clone(), String::new())
+            .expect("answered");
+        let read: Value = serde_json::from_slice(
+            &std::fs::read(answer_path("web-main", "toolu_q1").unwrap()).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(read["decision"], "answer");
+        assert_eq!(read["answers"], json!(both));
+        assert_eq!(read["input"], q.input);
+        assert!(
+            answer_against_with(&q, Some(&q), Decision::Deny, none.clone(), String::new()).is_err(),
+            "answered twice"
+        );
+        assert!(first_answer("web-main", "toolu_q1")
+            .unwrap()
+            .contains("question"));
+
+        let d = dialog("toolu_q2");
+        answer_against_with(&d, Some(&d), Decision::Deny, none, String::new()).expect("dismissed");
+        assert!(first_answer("web-main", "toolu_q2")
+            .unwrap()
+            .contains("dismissed"));
+    }
+
+    /// **A question dialog reads as its question**, and its row as a question a chat can send.
+    #[test]
+    fn a_question_dialog_reads_as_its_question() {
+        let q = dialog("toolu_q1");
+        assert!(q.is_question());
+        assert_eq!(q.headline(), "Which database? (and 1 more)");
+        let qs = q.questions();
+        assert_eq!(qs.len(), 2);
+        assert_eq!(qs[0].options, ["Postgres", "SQLite"]);
+        let rows = crate::queue::permission_decisions(vec![q], &Default::default());
+        assert_eq!(
+            rows[0].says,
+            "web-main asks you: Which database? (and 1 more)."
+        );
+    }
+
+    fn plan(id: &str) -> Prompt {
+        Prompt {
+            tool: PLAN_TOOL.into(),
+            input: json!({"plan": "# Move the cache\n\n1. Copy it.\n2. Point the tools at it.",
+                          "planFilePath": "/home/agent/.claude/plans/move.md"}),
+            rules: vec![
+                json!({"type": "setMode", "mode": "acceptEdits", "destination": "session"}),
+            ],
+            ..prompt("web-main", id, "2026-12-22T10:00:00Z")
+        }
+    }
+
+    /// **A plan is approved once or sent back with the owner's words, and nothing else**, and it
+    /// reads as a plan with its title.
+    ///
+    /// What would make it fail, one per assertion: `check_answers` letting a plan be "always"
+    /// allowed (a rule would approve the plans to come, unseen), answered as a question, approved
+    /// with words the agent would never be told, or sent back with a book; the words not carried
+    /// to the file the plugin reads; another ask carrying words of the owner's own; the second
+    /// answer not told that the plan was sent back.
+    #[test]
+    fn a_plan_is_approved_once_or_sent_back_with_words() {
+        let _g = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &*home);
+        let p = plan("toolu_p1");
+        assert!(p.is_plan());
+        assert_eq!(p.headline(), "its plan: Move the cache");
+        let none = BTreeMap::new;
+        let w = |s: &str| s.to_string();
+
+        assert!(answer_against_with(&p, Some(&p), Decision::Always, none(), w("")).is_err());
+        assert!(
+            answer_against_with(&p, Some(&p), Decision::Answer, said(&[("x", "y")]), w(""))
+                .is_err()
+        );
+        assert!(
+            answer_against_with(&p, Some(&p), Decision::Allow, none(), w("but faster")).is_err()
+        );
+        let book = "w".repeat(ANSWER_MAX + 1);
+        assert!(answer_against_with(&p, Some(&p), Decision::Deny, none(), book).is_err());
+        let bash = prompt("web-main", "toolu_b1", "2026-12-22T10:00:00Z");
+        assert!(answer_against_with(&bash, Some(&bash), Decision::Deny, none(), w("no")).is_err());
+
+        let back = answer_against_with(
+            &p,
+            Some(&p),
+            Decision::Deny,
+            none(),
+            w("Keep the old path too."),
+        )
+        .expect("sent back");
+        assert_eq!(back.said, "Keep the old path too.");
+        let file: Answer = serde_json::from_slice(
+            &std::fs::read(answer_path("web-main", "toolu_p1").unwrap()).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(file.said, "Keep the old path too.");
+        assert!(first_answer("web-main", "toolu_p1")
+            .unwrap()
+            .contains("sent back"));
+
+        let q = plan("toolu_p2");
+        answer_against_with(&q, Some(&q), Decision::Allow, none(), w("")).expect("approved");
+        assert!(first_answer("web-main", "toolu_p2")
+            .unwrap()
+            .contains("approved"));
     }
 
     /// **The headline is the part a person decides on**, and the rules read as settings spell them.

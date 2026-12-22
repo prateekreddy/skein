@@ -1,5 +1,9 @@
-// An idle agent is woken with the owner's answer to its question (SKEIN-1467), and with mail
-// another box sent it (SKEIN-1468).
+// An idle agent is woken with the owner's answer to its question (SKEIN-1467), with mail another
+// box sent it (SKEIN-1468), when CI finishes on a commit it pushed (ci.ts), and when the usage limit
+// its last turn stopped on resets (limit.ts), each told in the prompt as what woke it (SKEIN-1368).
+// A window near its limit holds the wakes nothing is waiting on (limit.ts, "Pacing"). What a
+// subagent (a lane) reports needs nothing here: the engine delivers it and wakes the session with
+// it, as the Stop hook's `background_tasks` says ("paused waiting for background work to wake it").
 //
 // The owner answers a `skein_ask_person` question in the cockpit, and skein puts one answer in the
 // box's owner inbox (`mailbox::send_question_answer`). It is read by its fields (`answers`: the
@@ -66,6 +70,9 @@
 
 import type { EngineInterface, SessionStartInput, Timer, TurnCompleteInput, TurnStartInput } from 'claude-code'
 
+import { finished as ciFinished, onStart as ciStart, onTurnComplete as ciTurnComplete, onTurnStart as ciTurnStart } from './ci'
+import { PACE_PERCENT, fullest, onTurnStart as limitTurnStart, reset as limitReset } from './limit'
+
 type Engine = EngineInterface
 
 /** How often the owner's inbox and the shared mailbox are read while the session is idle. */
@@ -123,18 +130,22 @@ export async function onStart($: Engine, e: SessionStartInput): Promise<void> {
   stop()
   isBusy = false
   isWatched = e.isInteractive
+  await ciStart($, e.cwd)
   start($)
 }
 
 export async function onTurnStart($: Engine, e: TurnStartInput): Promise<void> {
   if (e.agentId !== undefined) return
   isBusy = true
+  await ciTurnStart($)
+  await limitTurnStart($)
   start($)
 }
 
 export async function onTurnComplete($: Engine, e: TurnCompleteInput): Promise<void> {
   if (e.agentId !== undefined) return
   isBusy = false
+  await ciTurnComplete($)
   start($)
 }
 
@@ -159,10 +170,16 @@ export async function tick($: Engine): Promise<void> {
   if (!isWatched || isBusy || isLooking) return
   isLooking = true
   try {
-    // The owner's answers are told last, after the boxes' mail, as `mailbox.sh inbox` tells them:
-    // last is where the eye ends.
+    // A window at its limit holds every wake, and takes nothing: a woken turn would end on it at
+    // once. One near it holds CI's (limit.ts, "Pacing").
+    const full = await fullest($)
+    if (full >= 100) return
+    // What reset the limit is said first, as what the turn is for; the owner's answers last, after
+    // the boxes' mail and CI, as `mailbox.sh inbox` tells them: last is where the eye ends.
+    const reset = await limitReset($)
+    const ci = full >= PACE_PERCENT ? [] : await ciFinished($)
     const owner = await ownerAnswers($)
-    const fresh = [...(await mail($)), ...owner]
+    const fresh = [...reset, ...(await mail($)), ...ci, ...owner]
     const said = [...(await strings($, UNTOLD_KEY)), ...fresh]
     if (said.length === 0) return
     // Kept until a prompt carrying them is accepted: they are marked delivered, so a refused or

@@ -59,7 +59,9 @@ State comes in four kinds, and each has its own rule:
 rather than read from the environment. Each noun keeps what was decided, what should hold and what
 is observed, and derives the one status people see from the three. A box's git
 write access (`src/state/access.rs`): "granted" is never stored, and `access::derive`
-(`src/state/access.rs:182`) says it only for a token that is in the box and unexpired. A box's disk
+(`src/state/access.rs:185`) says it only for a token that is in the box and unexpired, and
+`access::reconcile` says which tokens a box should hold, serving a grant only while its expiry has
+not passed; the `tokens` reconciler carries that out. A box's disk
 allowance (`src/state/disk.rs`): an ask reads "approved" only while the allowance in force covers
 what was asked. A box's status (`src/state/box_status.rs`): the word a board row shows is
 derived from the box's turn state, whether its process is up, its start records and its registry
@@ -149,11 +151,11 @@ the pass ends.
 | `outboxes` (`inbox::read_outboxes`), every two seconds | every outbox copied, each new request answered `received` or `refused` |
 | `inboxes` (`inbox::keep_every_box`), every ten seconds | every inbox holding every answer skein's records hold |
 | `grants` (`substrate::install_granted`) | every granted package installed |
-| `logins` (`fleet::heal_logins`), each minute | a working agent login in every place that has none |
-| `tokens`, every twenty minutes | each running box's GitHub write token ahead of its expiry, and each stored token's reach and expiry |
+| `logins` (`fleet::heal_logins`, carrying out `state::login::reconcile`), each minute | a working agent login in every place that has none |
+| `tokens` (`gitgate::refresh_tokens`, carrying out `state::access::reconcile`), every twenty minutes | each running box's GitHub write token ahead of its expiry, and each stored token's reach and expiry |
 | `pairs` (`gitgate::answer_by_pairs`), every thirty seconds | a write request a standing pair grant covers, granted |
 | `browsers` (`fleet::browsers::serve`), every thirty seconds | a box's browser request fetched or refused |
-| `disk-asks` (`diskask::settle_covered`), each minute | no disk ask left waiting once the allowance covers it |
+| `disk-asks` (`diskask::settle_covered`, carrying out `state::disk::reconcile`), each minute | no disk ask left waiting once the allowance covers it |
 | `revocations`, `moves`, `uploads`, every five minutes | a revocation retried, a finished move's sealed file and an abandoned upload removed |
 | `heavy-jobs` (`jobs::watch_jobs`), its own clock | the fleet's heavy-work queue |
 | `paired-machines` (`machine::look::look_once`) | each paired machine told this one's status, and its own heard |
@@ -161,7 +163,7 @@ the pass ends.
 | `unowned` (`fleet::reconcile_unowned`) | containers no box owns reported, empty cgroups removed |
 | `tidy-facts`, `tool-caches` | what each box's git says about its clean items; tool caches pruned |
 | `usage`, hourly | the fleet's usage and each box's own spend |
-| `versions`, `rollout-restarts`, `memories` | new agent CLI and toolchain versions tested and rolled out to idle boxes; each repo's memory committed |
+| `versions`, `rollout-restarts` (`state::versions::reconcile`), `memories` | new agent CLI and toolchain versions tested and rolled out to idle boxes; each repo's memory committed |
 | `fleet-owner` (`fence::beat`), its own thread, every five seconds | this server still the owner of the volume, or stopped |
 | `docker` (`dockerd::look_once`), its own thread | the sandbox's Docker daemon alive |
 

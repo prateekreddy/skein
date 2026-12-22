@@ -21,8 +21,8 @@
 //!
 //! **How a box gets its versions.** skein computes the map ([`wanted_versions`]), which names only
 //! entries the depot holds in a shape a box can be given ([`cli_is_bindable`]); the box's spec
-//! carries it (`BoxSpec::versions`, SKEIN-1518 slice 4) and hands it to the launcher in
-//! `SKEIN_BOX_VERSIONS`, and the launcher binds each named entry read-only where the box's PATH or
+//! carries it (`BoxSpec::versions`, SKEIN-1518 slice 4) and hands it to the start in
+//! `SKEIN_BOX_VERSIONS`, and `skein box-start` binds each named entry read-only where the box's PATH or
 //! rustup already looks. The placement record keeps the spec's map: the launcher used to print what
 //! it bound on a `SKEIN_VERSIONS` line for skein to parse back, an echo of what skein had just
 //! told it, on a stream the box's own profile also writes. "Restart to apply" is then a diff of the
@@ -113,8 +113,8 @@ pub struct Cli {
     pub command: &'static str,
 }
 
-/// The CLIs skein fetches, the same table the launcher's projection carries (`box-session.sh`, "the
-/// fleet's agent CLIs"); `the_launchers_cli_table_is_this_one` holds the two together.
+/// The CLIs skein fetches, and the ones a box's npm prefix is projected with
+/// (`fleet::binds::cli_rows`).
 pub const CLIS: [Cli; 1] = [Cli {
     runtime: "claude",
     package: "@anthropic-ai/claude-code",
@@ -281,7 +281,7 @@ pub struct ToolchainEntry<'a> {
 /// `1.98.1-aarch64-unknown-linux-gnu+llvm-tools+rust-src@wasm32-unknown-unknown`. Two repos pinning
 /// one version with different targets are two entries, and two that ask for the same set are one.
 /// Neither `+` nor `@` can appear in a channel, component or target, so the split is unambiguous,
-/// and both are in the launcher's `box_version` shape check. Only the canonical spelling is an entry:
+/// and the name is cut at either to find the toolchain (`fleet::binds::rust`). Only the canonical spelling is an entry:
 /// each list sorted, without repeats, without a baseline component or the host target, so one set
 /// has one name.
 pub fn toolchain_entry_parts(entry: &str) -> Option<ToolchainEntry<'_>> {
@@ -371,12 +371,6 @@ pub fn kind_of(component: &str) -> Option<&'static Kind> {
 // ------------------------------------------------------------------------------------------------
 // What is rolled out, and what was tested
 // ------------------------------------------------------------------------------------------------
-
-#[cfg(test)]
-fn rollouts_path() -> std::path::PathBuf {
-    // state-paths: for tests that write the file by hand
-    crate::state::home::versions(&crate::config::skein_home())
-}
 
 /// The record, or an empty one when there is none yet or it does not parse: then nothing is rolled
 /// out, and every box binds what it bound before this existed.
@@ -561,8 +555,8 @@ fn toml_list(v: Option<&str>) -> Option<Vec<String>> {
 /// component with nothing rolled out is absent, and the box binds what it did before.
 ///
 /// **A repo's pin does not wait for a fleet default** (SKEIN-1415). With none rolled out, the
-/// launcher puts the box's rustup home together from the bootstrap's own toolchains, still the
-/// default, and the repo's entry beside them (`box-session.sh`, "Which toolchains").
+/// start puts the box's rustup home together from the bootstrap's own toolchains, still the
+/// default, and the repo's entry beside them (`fleet::binds::rust`).
 pub fn wanted_versions(name: &Name) -> BTreeMap<String, String> {
     wanted_with(&rollouts(), &Path::new(&box_root(name)).join("tree"))
 }
@@ -608,7 +602,7 @@ pub fn shown(r: &Rollouts, component: &str) -> crate::state::versions::Shown {
 
 /// **Whether a box can be given CLI entry `entry`**: published, and its command the link npm made
 /// into the entry's own package, `../lib/node_modules/<package>/…` with no `..` past that, with the
-/// package directory there. The launcher binds the package at the box's npm prefix and makes the
+/// package directory there. A start binds the package at the box's npm prefix and makes the
 /// command that same link, so an entry that fails this has no command a box could run. The
 /// launcher used to make this check itself and leave such an entry out of what it reported bound;
 /// now the spec never names one (SKEIN-1518 slice 4), so the record and "restart to apply" agree
@@ -1136,7 +1130,7 @@ fn check_script(entry_dir: &str, source: &str, check: &CliCheck) -> String {
     )
 }
 
-/// Does the entry look like the prefix the launcher projects: `bin/<command>` a link into
+/// Does the entry look like the prefix a start projects: `bin/<command>` a link into
 /// `lib/node_modules/<package>/`?
 fn cli_entry_shape(entry_dir: &Path, cli: &Cli) -> Result<(), String> {
     let link = entry_dir.join("bin").join(cli.command);
@@ -1384,7 +1378,7 @@ pub fn test_pass(sandbox: &str) -> Vec<String> {
 }
 
 /// Fill the toolchain any placed box's repo names that the depot lacks, one per pass, whether or
-/// not the fleet has a default rolled out: the launcher binds a repo's entry beside the
+/// not the fleet has a default rolled out: a start binds a repo's entry beside the
 /// bootstrap's toolchain as well as beside a default (SKEIN-1415). A fill that failed is not tried
 /// again; its reason is kept in [`Rollouts::failed`].
 pub fn serve_repo_toolchains(sandbox: &str) -> Vec<String> {
@@ -1977,27 +1971,42 @@ pub fn restart_onto_rollouts(
     memory: &IdleMemory,
     fleet: &impl Boxes,
 ) -> Vec<String> {
-    let idle = |b: &BoxNow| held_back(b, fleet).is_none();
+    let is_idle = |b: &BoxNow| held_back(b, fleet).is_none();
     let mut said = Vec::new();
     let mut since = memory.0.lock().unwrap_or_else(|e| e.into_inner());
     since.retain(|n, _| boxes.iter().any(|b| &b.name == n));
     for b in boxes {
+        use crate::state::versions::{reconcile, Running, Step};
         let behind = fleet
             .stale_of(&b.name)
             .into_iter()
             .any(|k| VERSION_KEYS.contains(&k));
-        if !behind || !idle(b) {
-            since.remove(&b.name);
-            continue;
-        }
-        let first = *since.entry(b.name.clone()).or_insert(now);
-        let asked = restart_requested(&b.name);
-        if !asked && now.saturating_duration_since(first) < IDLE_GRACE {
-            continue;
+        // Idleness and the box's own ask are read only for a box that is behind, as before.
+        let idle = behind && is_idle(b);
+        let idle_for = match idle {
+            true => now.saturating_duration_since(*since.entry(b.name.clone()).or_insert(now)),
+            false => std::time::Duration::ZERO,
+        };
+        let asked = idle && restart_requested(&b.name);
+        match reconcile(
+            &Running {
+                behind,
+                idle,
+                asked,
+                idle_for,
+            },
+            IDLE_GRACE,
+        ) {
+            Step::Forget => {
+                since.remove(&b.name);
+                continue;
+            }
+            Step::Wait => continue,
+            Step::Restart => {}
         }
         // Read again at the moment of the restart: the reading above is up to a minute old, and a
         // box that started working since is exactly the one this must not cut off.
-        if !idle(&fleet.now(&b.name)) {
+        if !is_idle(&fleet.now(&b.name)) {
             since.remove(&b.name);
             continue;
         }
@@ -2590,14 +2599,18 @@ mod tests {
         assert_eq!(let_go_of_unneeded(), None);
 
         std::fs::create_dir_all(dir.join("home")).unwrap();
-        std::fs::write(rollouts_path(), "{ not json").unwrap();
+        std::fs::write(
+            crate::state::home::versions(&crate::config::skein_home()),
+            "{ not json",
+        )
+        .unwrap();
         let why = unneeded_claude().expect_err("a broken record read as empty");
         assert!(why.contains("record of rollouts"), "{why}");
         let said = let_go_of_unneeded().expect("it says why it kept everything");
         assert!(said.starts_with("kept every"), "{said}");
         assert!(depot::is_published(&AGENT_CLI, &old));
 
-        std::fs::remove_file(rollouts_path()).unwrap();
+        std::fs::remove_file(crate::state::home::versions(&crate::config::skein_home())).unwrap();
         update_rollouts(|r| {
             r.current.insert(
                 "claude".into(),

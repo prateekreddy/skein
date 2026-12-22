@@ -4383,8 +4383,9 @@ fn a_box_over_its_share_that_removes_files_and_asks_is_released_on_the_next_tick
     };
 
     // The gate warmed on this fleet, as a tick five minutes ago would have left it.
-    let (walked, _) =
-        skein::fleet::fleet_disk_measured(Some(chrono::Utc::now())).expect("the fleet walked");
+    let walked = skein::fleet::fleet_disk_measured(Some(chrono::Utc::now()), &[])
+        .expect("the fleet walked")["example"]
+        .0;
     assert!(
         skein::fleet::fleet_resources().is_some(),
         "the fleet's disk cannot be read, so its band never moves and this proves nothing"

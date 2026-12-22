@@ -144,7 +144,7 @@ try {
   }, { code: 137, signal: null, said: true });
   check("its command is gone", await until(async () => !alive(pid), 5000), true);
   check("with nothing left running or waiting, the page says so and how a box queues work", {
-    running: (await list.locator(".fscale .dim").textContent()).trim(),
+    running: (await list.locator(".fheavy:not(.fmemory) .fscale .dim").textContent()).trim(),
     waiting: (await list.locator(".note", { hasText: /^Nothing waiting\.$/ }).count()),
     how: (await list.locator(".fhtitle", { hasText: "skein-job run" }).count()),
   }, { running: "no heavy job is running", waiting: 1, how: 1 });

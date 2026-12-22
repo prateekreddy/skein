@@ -168,7 +168,7 @@ function renderRepo() {
   if (!id) { repoEl.innerHTML = ""; return; }
   const rec = RP.rec;
   if (rec === false) {
-    repoEl.innerHTML = `<div class="phead"><h1>${esc(id)}</h1></div><div class="note" id="rpnote">skein has no repo called ${esc(id)} any more.</div>`;
+    redraw(repoEl, `<div class="phead"><h1>${esc(id)}</h1></div><div class="note" id="rpnote">skein has no repo called ${esc(id)} any more.</div>`, id);
     return;
   }
   const rows = repoBoxRows(NX.boxes, id, { groupOf, labelOf, railDot });
@@ -232,7 +232,7 @@ function renderRepo() {
       + `<span class="rpwhen">First lists the boxes it deletes and the unpushed work they would lose.</span></div>`;
   }
   html += `</aside></div>`;
-  repoEl.innerHTML = html;
+  redraw(repoEl, html, id);
   renderRepoRemove();
   renderRepoMoveBox();
 }
@@ -304,7 +304,7 @@ function renderRepoRemove() {
   const rows = repoBoxRows(NX.boxes, id, { groupOf, labelOf, railDot });
   const r = repoRemoval(id, rows, RP.losses, { github: !!(RP.rec && RP.rec.slug), machineOnly: !!(RP.rec && RP.rec.machine_only) });
   const armed = repoRemoveArmed(id, RP.rm.typed) && !RP.rm.busy;
-  el.innerHTML = `<div class="rpcard" role="dialog" aria-label="Remove ${esc(id)} from skein">`
+  redraw(el, `<div class="rpcard" role="dialog" aria-label="Remove ${esc(id)} from skein">`
     + `<div class="rpchead"><h2>Remove ${esc(id)} from skein</h2><span class="grow"></span><button type="button" class="btn quiet" data-rm="close" aria-label="Close">×</button></div>`
     + `<div class="rpcbody"><div id="rprmsays">${esc(r.says)}</div>`
     + (r.lines.length ? `<div class="rplose">${r.lines.map(l => {
@@ -325,7 +325,7 @@ function renderRepoRemove() {
     + `<button type="button" class="btn quiet" data-rm="recheck">Check again</button>`
     + (RP.rec && !RP.rec.archived ? `<button type="button" class="btn" data-rm="archive" title="${esc(repoArchive(RP.rec, rows).says)}">Archive instead</button>` : "")
     + `<button type="button" class="btn" data-rm="close">Keep ${esc(id)}</button>`
-    + `<button type="button" class="btn danger" id="rprmgo"${armed ? "" : " disabled"}>${esc(RP.rm.busy ? "Removing…" : r.button)}</button></div></div>`;
+    + `<button type="button" class="btn danger" id="rprmgo"${armed ? "" : " disabled"}>${esc(RP.rm.busy ? "Removing…" : r.button)}</button></div></div>`, RP.id);
 }
 function closeRepoRemove() { RP.rm = { open: false, typed: "", busy: false, said: "" }; repoSaves = {}; renderRepoRemove(); }
 async function repoSaveBox(name) {
@@ -511,11 +511,11 @@ function renderRepoMoveBox() {
   }
   body += `<label class="rptype">Type <span class="mono">${esc(id)}</span> to confirm<input type="text" id="rpmvtyped" value="${esc(repoMv.typed)}" spellcheck="false" autocomplete="off" aria-label="The repo's name"></label>`
     + `<div class="rpsaid bad" id="rpmvboxsaid" aria-live="polite">${esc(repoMv.dsaid)}</div>`;
-  el.innerHTML = `<div class="rpcard" role="dialog" aria-label="${esc(a.button)}">`
+  redraw(el, `<div class="rpcard" role="dialog" aria-label="${esc(a.button)}">`
     + `<div class="rpchead"><h2>${esc(a.button)}: ${esc(id)}</h2><span class="grow"></span><button type="button" class="btn quiet" data-mv="close" aria-label="Close">×</button></div>`
     + `<div class="rpcbody">${body}</div>`
     + `<div class="rpcfoot"><span class="grow"></span><button type="button" class="btn" data-mv="close">Keep it as it is</button>`
-    + `<button type="button" class="btn${del ? " danger" : ""}" id="rpmvboxgo"${armed ? "" : " disabled"}>${esc(repoMv.busy ? (del ? "Deleting…" : "Bringing it back…") : a.go)}</button></div></div>`;
+    + `<button type="button" class="btn${del ? " danger" : ""}" id="rpmvboxgo"${armed ? "" : " disabled"}>${esc(repoMv.busy ? (del ? "Deleting…" : "Bringing it back…") : a.go)}</button></div></div>`, RP.id);
 }
 function closeRepoMoveBox() { repoMv.open = ""; repoMv.typed = ""; repoMv.dsaid = ""; renderRepoMoveBox(); }
 async function repoMoveBoxGo() {

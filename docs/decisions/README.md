@@ -41,7 +41,7 @@ not deleted: a reversed decision says what replaced it and why.
 | [one-identity.md](one-identity.md) | what skein does on GitHub it does as you, never as a second actor |
 | [https-only.md](https-only.md) | skein speaks only HTTPS to git hosts: SSH refused at add, existing SSH repos moved at start |
 | [github-through-one-interface.md](github-through-one-interface.md) | once the GitHub broker is on, a box reaches GitHub only through it, holding placeholders, and the old routes are absent |
-| [install-is-one-sandbox-command.md](install-is-one-sandbox-command.md) | the install is one file handed to `sbx`, with nothing built or run on the host |
+| [install-is-one-sandbox-command.md](install-is-one-sandbox-command.md) | the install is one file handed to `sbx`, with nothing built or run on the host; reversed in part for the libkrun fleet by the-host-runs-skein-fleet.md |
 | [pr-summary-calibration.md](pr-summary-calibration.md) | the depth of a pull request summary, and saying what was not read |
 | [propagation-is-not-reporting.md](propagation-is-not-reporting.md) | the shared login moves on presence and is reported on liveness |
 | [login-is-judged-by-its-last-refresh.md](login-is-judged-by-its-last-refresh.md) | which copy of a rotating login is the working one |
@@ -59,6 +59,7 @@ not deleted: a reversed decision says what replaced it and why.
 | [skein-is-a-mod.md](skein-is-a-mod.md) | skein's plugin carries a Claude Code hooks module beside its command hooks, and how a feature is added to it |
 | [the-vmm-is-jailed.md](the-vmm-is-jailed.md) | the process that runs the fleet's VM starts in a jail skein builds: namespaces, a read-only root, Landlock, seccomp and cgroup limits on Linux, a Seatbelt profile on macOS |
 | [the-vmm-is-booted-by-skein-krun.md](the-vmm-is-booted-by-skein-krun.md) | the fleet VM is booted by `skein-krun` with libkrun 2.0's crate, inside the jail: passt, a virtio-fs share with cache timeouts 0, five data volumes, loopback-only ports, a unix control socket |
+| [the-host-runs-skein-fleet.md](the-host-runs-skein-fleet.md) | the host runs `skein-fleet`, installed by one readable curl line; every action it takes is a printed command, and uninstall undoes exactly what install did |
 | [a-box-has-a-disk-of-its-own.md](a-box-has-a-disk-of-its-own.md) | disk limits are soft: a box is told and asked, never held while the fleet has disk; past the fleet's floor its next command is held; each box's use is read from its own project quota where `/boxes` keeps them, walked where it does not |
 | [harness-as-a-plugin.md](harness-as-a-plugin.md) | research, parked and superseded by skein-is-a-mod.md: which part of the box harness could be a Claude Code plugin |
 | [less-structure-around-the-agent.md](less-structure-around-the-agent.md) | structure around the agents is kept for accidents, resources, credentials and the person's attention; otherwise the agent has control |

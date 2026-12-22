@@ -824,6 +824,13 @@ tag that disagrees with `Cargo.toml`, and a binary that reports a dirty tree. Th
 glibc from `ubuntu-24.04`, so they need 2.39 or newer. `skein-warden` is not in the archive: it runs
 on the host, not in a box, and building it stays `cargo build --release --workspace`.
 
+The same release carries **the fleet's**, which `skein-fleet install` fetches from
+`releases/latest/download` (docs/decisions/the-host-runs-skein-fleet.md): `install.sh`,
+`skein-fleet`, one `skein-fleet-<os>-<arch>.tar.gz` each for Linux x86_64, Linux aarch64 and Apple
+silicon (skein-krun, the jail and the image, and gvproxy on the Mac), and `SHA256SUMS` over the five.
+`.github/workflows/fleet-release.yml` builds them, and `install.yml` calls the same workflow on every
+push and installs from what it built, so a tag publishes the fleet release the install test proved.
+
 ### Trying one test on CI
 
 A sabotage proof, or a flake you want looped, runs on GitHub's runner — the machine the suite is
@@ -871,6 +878,23 @@ It runs `node --test` on that file on the `check` job's node, builds no Rust, an
 from its TAP with the same verdicts: a pattern that matches no test is refused, a skipped or todo
 test is a skip, and a file that fails to load — node's build error — is `broken`, which satisfies
 neither `expect`.
+
+One file of skein's plugin tests — `claude plugin test`, which the `plugin` job runs through
+`tools/plugin-check.sh` — is tried the same way, with `plugin` in place of `binary`:
+
+```toml
+plugin  = "src/plugin/tests/wake.test.ts" # one file of src/plugin/tests/*.test.ts(x)
+filter  = "wakes an idle"          # optional: a regex over the test names a run prints
+exact   = true                     # optional: the filter is one test's whole name, not a regex
+repeats = 3
+expect  = "fail"
+```
+
+`claude plugin test` takes a folder, so the plugin is copied with every other test file left out,
+and run with the pinned Claude Code on the `plugin` job's node. Each run is judged from the
+`(pass)` and `(fail)` line it prints for each test: a filter or file that names no test is
+refused, a `(skip)` or `(todo)` is a skip, and a run that failed with none of the named tests
+failing, such as a module that would not load, is `broken`.
 
 ## Licence
 

@@ -1,8 +1,8 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import {
-  RULES_TEXT_MAX, rulesChange, rulesClean, rulesDoneSays, rulesLists, rulesMatch, rulesMergeDraft, rulesMergeProblem,
-  rulesRetractSays, rulesWho,
+  RULES_TEXT_MAX, rulesAddScope, rulesGoneSays, rulesReachSays, rulesShared, rulesSharedChoices, rulesChange, rulesClean, rulesDoneSays, rulesLists, rulesMatch, rulesMergeDraft, rulesMergeProblem,
+  rulesRetractSays, rulesScopeChoices, rulesWho,
 } from "../src/rules.mjs";
 import { inboxAnswers, inboxRule, inboxRuleNotes } from "../src/inbox.mjs";
 
@@ -60,7 +60,7 @@ test("each rule says who set it: you, the box, or repo-wide", () => {
 test("an ask is described as the Inbox describes it, with the rules it is about as they read now", () => {
   const { asks } = rulesLists(READ);
   const edit = inboxRule(asks[0].item);
-  assert.deepEqual(edit, { change: "edit", what: "Change a rule", before: ["never push to main"], after: "never push to main or release", repoWide: false });
+  assert.deepEqual(edit, { change: "edit", what: "Change a rule", before: ["never push to main"], after: "never push to main or release", repoWide: false, everyBox: false });
   assert.equal(asks[0].reason, "releases too");
   assert.deepEqual(inboxRule(asks[1].item).before, ["never push to main"]);
   assert.equal(inboxRuleNotes(edit).accept, "The rule reads as the box asked, from now on");
@@ -89,7 +89,8 @@ test("a rule's text is cleaned and refused as the server would", () => {
 test("a merge takes two rules or more of one scope, and starts from their texts in list order", () => {
   const { active } = rulesLists(READ);
   assert.equal(rulesMergeProblem(new Set(["o-1"]), active), "Pick two rules or more to merge.");
-  assert.equal(rulesMergeProblem(new Set(["o-1", "o-3"]), active), "A repo-wide rule and a rule for this box alone cannot be merged.");
+  assert.equal(rulesMergeProblem(new Set(["o-1", "o-3"]), active),
+    "Rules that reach different boxes cannot be merged: pick ones that are all for this box, all repo-wide, or all for every box.");
   assert.equal(rulesMergeProblem(new Set(["a-2", "o-1"]), active), "");
   assert.equal(rulesMergeDraft(new Set(["a-2", "o-1"]), active), "never push to main run the gates");
 });
@@ -123,4 +124,58 @@ test("the filter keeps the rules with every word typed, by text or id", () => {
   assert.deepEqual(rulesMatch(active, "a-2").map(r => r.id), ["a-2"]);
   assert.equal(rulesMatch(active, "  ").length, 3);
   assert.deepEqual(rulesMatch(active, "never gates"), []);
+});
+
+// SKEIN-1525, the owner's decision 12 at the November 2026 checkpoint. Broken by: the Add form
+// starting at "this box" for a box with a repo; the repo offered for a box with none; a rule for
+// every box offered on the box's tab rather than the Memory page, or sent, kept or drawn as the
+// box's own; its retraction said to reach one box or repo.
+test("a rule reaches the box's repo by default, and can reach every box in every repo", () => {
+  assert.equal(rulesAddScope("web"), "repo");
+  assert.equal(rulesAddScope(""), "box");
+  assert.deepEqual(rulesScopeChoices("web").map(c => c.scope), ["box", "repo"]);
+  assert.deepEqual(rulesScopeChoices("").map(c => c.scope), ["box"]);
+  assert.deepEqual(rulesSharedChoices("web").map(c => c.scope), ["repo", "person"]);
+  assert.deepEqual(rulesChange("add", { text: "t", scope: "person" }), { action: "add", text: "t", scope: "person" });
+  const read = { entries: [{ id: "o-p", text: "narrate first", scope: "person", setBy: "owner", setAt: "t", state: "active", history: [] }] };
+  const [row] = rulesLists(read).active;
+  assert.equal(row.scope, "person");
+  assert.equal(row.who.label, "every box");
+  assert.match(rulesRetractSays(row)[1], /^Every box, in every repo, stops keeping it/);
+});
+
+// The Memory page's rules (SKEIN-1525). Broken by: the two reaches swapped or mixed; a retracted
+// rule listed as active, or not counted as gone; the box counts read from the wrong field; a widen
+// sending more than the rule and the reach.
+test("the Memory page splits the rules by reach and says how many boxes keep each", () => {
+  const read = {
+    repo: "web", boxes: 5, repoBoxes: 1,
+    person: [
+      { id: "o-p", text: "narrate first", scope: "person", setBy: "owner", setAt: "t", state: "active", history: [] },
+      { id: "o-q", text: "old", scope: "person", setBy: "owner", setAt: "t", state: "retracted", history: [] },
+    ],
+    repoRules: [{ id: "o-r", text: "run clippy", scope: "repo", setBy: "owner", setAt: "t", state: "active", history: [] }],
+  };
+  const { person, repo } = rulesShared(read);
+  assert.deepEqual([person.active.map(r => r.id), person.gone], [["o-p"], "1 retracted"]);
+  assert.deepEqual([repo.active.map(r => [r.id, r.scope]), repo.gone], [[["o-r", "repo"]], ""]);
+  assert.deepEqual(rulesShared(null), { person: { active: [], gone: "" }, repo: { active: [], gone: "" } });
+  assert.match(rulesReachSays("person", read, "web"), /^Every box in every repo keeps these, 5 boxes now/);
+  assert.match(rulesReachSays("repo", read, "web"), /^Every box of web keeps these, 1 box now/);
+  assert.deepEqual(rulesChange("widen", { id: "o-r", ids: ["x"], text: "t", scope: "person" }), { action: "widen", id: "o-r", scope: "person" });
+});
+
+// The coordinator's wording (SKEIN-1525): a widened rule's history says where it went, never
+// "retracted". Broken by: a widen read as a merge (its first step not looked at), or the reach
+// of the copy not read, or the repo not named.
+test("a widened rule is said to be widened, to every box or every box of its repo", () => {
+  const into = (scope, op) => ({ id: "o-w", text: "keep lanes small", scope, state: "active", history: [{ op }] });
+  const old = { id: "a-1", text: "keep lanes small", scope: "box", state: "replaced", replacedBy: "o-w" };
+  const past = (scope, op, repo) => rulesLists({ entries: [old, into(scope, op)] }, repo).past[0].how;
+  assert.equal(past("repo", "widen", "web"), "widened to every box of web");
+  assert.equal(past("person", "widen", "web"), "widened to every box");
+  assert.equal(past("box", "merge", "web"), "merged into: keep lanes small");
+  assert.equal(rulesGoneSays({ state: "retracted" }, null), "retracted");
+  const read = { repo: "web", person: [into("person", "widen")], repoRules: [{ ...old, scope: "repo" }] };
+  assert.equal(rulesShared(read).repo.gone, "1 widened to every box");
 });

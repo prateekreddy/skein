@@ -515,11 +515,12 @@ function boxEngineState(box, now) {
 // The trust and sign-in prompts come before a box's engine loads, so no `blocked_kind` names them: a
 // box held at one is `not-started`, which `boxEngineState` says (SKEIN-2005). What a box held by a
 // dialog on its own screen is waiting for, by the row's `blocked_kind` (the engine's word): "needs
-// you" alone does not say that only its terminal can take the answer, which is what the Inbox's
-// "Open its terminal" says of the same row.
+// you" alone does not say where it is answered. skein's plugin carries both dialogs out to the
+// Inbox, which answers them as well as the terminal does (SKEIN-1592, SKEIN-1369); a box with no
+// plugin has only its terminal, which the Inbox's "Open the box" says of the same row.
 const BOX_BLOCKED = {
-  permission: "It is asking permission on its screen: answer it in its Agent tab.",
-  question: "It is asking a question on its screen: answer it in its Agent tab.",
+  permission: "It is asking permission on its screen: answer it in its Agent tab or the Inbox.",
+  question: "It is asking a question on its screen: answer it in its Agent tab or the Inbox.",
 };
 
 // The header's state: the dot, the word, its colour (`tone`), a line under it when the word alone
@@ -560,6 +561,12 @@ function boxHeadState(box, now, { groupOf, labelOf, railDot }) {
     const reasons = [...new Set(said.length ? said : [BOX_RESTART_REASONS.launcher])];
     lines.push(`It started before ${reasons.join(" and before ")}, which only a restart of the whole box `
       + `picks up: Restart does that.`);
+  }
+  // SKEIN-2024: its broker switch is on and skein's broker is not running, so it went the direct
+  // way with its own token. Said as itself, since a restart would take the direct way again; it
+  // goes once the broker runs (`board::BoxView::gh_broker`).
+  if (box && box.gh_broker === "not-running") {
+    lines.push(`skein's GitHub broker is not running, so ${box.name || "this box"} is using its own token.`);
   }
   const detail = lines.join(" ");
   return { dot, word: labelOf(state), tone: dot === "wait" || dot === "attn" ? "wait" : "", detail, step: "", todo: "" };
@@ -940,6 +947,9 @@ const BOX_RESTART_REASONS = {
   "agent-cli": "a new agent CLI version was rolled out",
   "rust-toolchain": "a new Rust toolchain was rolled out",
   kit: "the box's setup scripts were updated",
+  // SKEIN-2024: the GitHub broker route is the box's namespace, so the switch applies only once the
+  // whole box starts again, and an agent-only restart leaves it on the route it had.
+  "gh-broker": "its \"GitHub through the broker\" setting was changed",
   // SKEIN-2012: a covered box born before skein's own home was walled off from it can read and
   // write it until it restarts.
   home: "a security fix that keeps skein's own files out of reach",
@@ -1281,6 +1291,84 @@ function fleetCpuGauge(r) {
     hint: `${busy.toFixed(1)} of ${r.cpus} cores in use over the last 2 seconds — the reading the heavy-job queue starts jobs on`,
     none: false,
   };
+}
+
+// GB from MiB as the rail's gauge lines say it, Disk's too (rail.js `GIB`): one decimal, kept when it
+// is `.0` so the figures in the column line up, and whole from 100 GB.
+const flRailGb = mib => (mib >= 102400 ? String(Math.round(mib / 1024)) : (mib / 1024).toFixed(1));
+
+// The rail's memory gauge from `/api/fleet/resources`, beside CPU and drawn the same way: `mem_used`
+// against `mem_total`, which is `MemTotal - MemAvailable` (`FleetResources`), so file cache the
+// kernel hands back on demand is not counted and a quiet machine does not read as full. The hint
+// says that, and how much of it the boxes and Docker hold (each cgroup's anonymous memory), the
+// rest being skein, the sandbox's own services and the kernel. `none` when there is no machine.
+function fleetMemGauge(r) {
+  if (!r || !(r.mem_total > 0)) {
+    return { pct: 0, value: "no reading", hint: "the fleet sandbox has not answered", none: true };
+  }
+  const used = Math.max(0, Number(r.mem_used) || 0);
+  const parts = [
+    r.boxes > 0 && `${fleetGb(r.boxes)} GB of it held by the boxes`,
+    r.docker > 0 && `${fleetGb(r.docker)} GB by Docker`,
+  ].filter(Boolean);
+  return {
+    pct: flPct(used, r.mem_total),
+    value: `${flRailGb(used)}/${flRailGb(r.mem_total)} GB`,
+    hint: `${fleetGb(used)} of ${fleetGb(r.mem_total)} GB of the fleet sandbox's memory in use. File cache the kernel can take back is not counted`
+      + (parts.length ? `; ${parts.join(" and ")}, and the rest by skein, the sandbox's services and the kernel` : "")
+      + (r.stale ? ". The sandbox is not answering, so this is its last reading" : ""),
+    none: false,
+  };
+}
+
+// The memory bar across the Fleet page, under the cores bar: `null` with no machine, else
+// `{ text, detail, segments }`. `loads` is `/api/fleet/load` (`BoxLoad`, bytes), `res`
+// `/api/fleet/resources` (MiB). Segments, each `{ key, box, kind, mib, pct, hue, label, tip }`:
+//
+// * `box`: one per box measured, its anonymous memory (`BoxLoad::mem_anon`, what runs out, not its
+//   file cache), in its colour, largest first;
+// * `boxes`: the boxes together (`FleetResources::boxes`), drawn only before any box is measured;
+// * `docker`: what Docker's containers hold, which no box's limit reaches;
+// * `other`: the rest of what is in use, skein itself, the sandbox's services and the kernel;
+// * `free`: what is left.
+//
+// `pct` is against the machine, or against the parts' sum when the readings, taken at different
+// moments, add up past it.
+function fleetMemBar(res, loads) {
+  const r = flObj(res);
+  const total = r.mem_total > 0 ? r.mem_total : 0;
+  if (!total) return null;
+  const used = Math.max(0, Number(r.mem_used) || 0);
+  const measured = flList(loads).filter(l => l && l.name && flNum(l.mem_anon) && l.mem_anon > 0)
+    .map(l => ({ name: l.name, mib: l.mem_anon / 1048576, cache: flNum(l.mem_cache) ? l.mem_cache / 1048576 : 0 }))
+    .sort((a, b) => b.mib - a.mib || (a.name < b.name ? -1 : 1));
+  const segs = measured.map(b => ({
+    key: `box:${b.name}`, box: b.name, kind: "box", mib: b.mib, hue: fleetBoxHue(b.name), label: `${b.name} · ${fleetGb(b.mib)} GB`,
+    tip: `${b.name} holds ${fleetGb(b.mib)} GB` + (b.cache > 0 ? `, and ${fleetGb(b.cache)} GB of file cache the kernel can take back, not drawn` : ""),
+  }));
+  if (!segs.length && r.boxes > 0) {
+    segs.push({ key: "boxes", box: "", kind: "boxes", mib: r.boxes, hue: null, label: `boxes · ${fleetGb(r.boxes)} GB`,
+      tip: `the boxes hold ${fleetGb(r.boxes)} GB together; each box's share is drawn once the boxes are measured` });
+  }
+  const inBoxes = segs.reduce((a, s) => a + s.mib, 0);
+  const docker = r.docker > 0 ? r.docker : 0;
+  if (docker) segs.push({ key: "docker", box: "", kind: "docker", mib: docker, hue: null, label: `Docker · ${fleetGb(docker)} GB`,
+    tip: `Docker's containers hold ${fleetGb(docker)} GB, which no box's limit reaches` });
+  const other = Math.max(0, used - inBoxes - docker);
+  if (other > 0) segs.push({ key: "other", box: "", kind: "other", mib: other, hue: null, label: "",
+    tip: `${fleetGb(other)} GB held by skein, the sandbox's own services and the kernel` });
+  const free = Math.max(0, total - Math.max(used, inBoxes + docker));
+  if (free > 0) segs.push({ key: "free", box: "", kind: "free", mib: free, hue: null, label: "",
+    tip: `${fleetGb(free)} of ${fleetGb(total)} GB free, counting file cache the kernel can take back as free` });
+  const scale = Math.max(total, segs.reduce((a, s) => a + s.mib, 0));
+  for (const s of segs) s.pct = (s.mib * 100) / scale;
+  const n = measured.length;
+  const detail = [
+    n ? `${fleetGb(inBoxes)} GB held by ${n} box${n === 1 ? "" : "es"}` : r.boxes > 0 ? `${fleetGb(r.boxes)} GB held by the boxes` : "",
+    docker ? `${fleetGb(docker)} GB by Docker` : "",
+    r.workload_max > 0 ? `the boxes and Docker are meant to stay under ${fleetGb(r.workload_max)} GB together` : "",
+  ].filter(Boolean).join(" · ");
+  return { text: `${fleetGb(used)} of ${fleetGb(total)} GB in use`, detail, segments: segs };
 }
 
 // The page's subtitle: how many boxes and repos, and what the sandbox has.
@@ -3200,7 +3288,9 @@ const INBOX_KINDS = {
 //
 // A box stopped on a permission prompt is two rows on the wire: the box, whose dialog only its
 // terminal can take, and the prompt skein's plugin carried out (`source: "permission"`), which the
-// Inbox answers. They are one ask, so while the prompt's row is there the box's is left out.
+// Inbox answers. They are one ask, so while the prompt's row is there the box's is left out. The
+// same for a box stopped on its own question dialog, which the plugin carries out as a permission
+// row whose tool is `AskUserQuestion` (SKEIN-1369): that row is a Question, and the box's goes.
 // The Inbox's headline from the server's standing (`queue::Standing`, beside the rows on `/api/queue`
 // and the stream's `queue` event), and nothing else (SKEIN-1961). The page counted the rows itself,
 // and every box in the fleet is a row, so a fleet owing nothing could read as needing you; the
@@ -3223,19 +3313,27 @@ function inboxHeadline(standing) {
 function inboxItems(rows) {
   const out = [];
   const list = Array.isArray(rows) ? rows : [];
-  const prompted = new Set(list.filter(r => r && r.source === "permission" && r.name).map(r => r.name));
+  const carried = r => r && r.source === "permission" && r.name;
+  const asked = r => !!(r.permission && r.permission.tool === INBOX_QUESTION_TOOL);
+  const prompted = new Set(list.filter(r => carried(r) && !asked(r)).map(r => r.name));
+  const questioned = new Set(list.filter(r => carried(r) && asked(r)).map(r => r.name));
   for (const r of list) {
     if (!r || !r.source) continue;
     let tag = INBOX_KINDS[r.source];
     if (r.source === "box") {
       if (r.need !== "you" || !r.name) continue;
       if (r.blocked === "permission" && prompted.has(r.name)) continue;
+      if (r.blocked === "question" && questioned.has(r.name)) continue;
       tag = r.blocked === "permission" ? "Permission" : r.blocked === "question" ? "Question" : "Needs you";
     } else if (!tag) {
       continue;
     } else if (r.source === "permission" && !(r.id && r.permission && typeof r.permission === "object")) {
       // Nothing to echo back, so nothing an answer could be built from.
       continue;
+    } else if (r.source === "permission" && asked(r)) {
+      tag = "Question";
+    } else if (r.source === "permission" && r.permission.tool === INBOX_PLAN_TOOL) {
+      tag = "Plan";
     } else if (r.source === "rule" && !(r.id && r.rule && typeof r.rule === "object")) {
       continue;
     }
@@ -3266,6 +3364,8 @@ function inboxItems(rows) {
       // "What it stops" as a dead login's is: the third part of what a fix line proposes.
       stops: r.if_declined || "",
       blocked: r.blocked || "",
+      // A box's last message while it waits on you (SKEIN-2028): its own words, as markdown.
+      last: r.source === "box" && typeof r.last_said === "string" ? r.last_said : "",
       id: r.id || (r.disk && r.disk.id) || "",
       // The short ref every answer to it is sent back by (`POST /api/queue/:ref`, src/reply.rs).
       ref: typeof r.ref === "string" ? r.ref : "",
@@ -3311,12 +3411,88 @@ function inboxIdentityQuestion(r) {
     && !/^\s*ON\b/.test(r.headline || "") && /identit/i.test(r.headline || "");
 }
 
+// The tool whose dialog is the agent's own question to its person (`permask::QUESTION_TOOL`).
+const INBOX_QUESTION_TOOL = "AskUserQuestion";
+
+// The tool whose dialog puts the agent's plan to its person (`permask::PLAN_TOOL`, SKEIN-2028).
+const INBOX_PLAN_TOOL = "ExitPlanMode";
+
+// The agent's plan, as its permission row carries it, or null for a row that is no plan: the
+// plan's markdown as the engine gave it (empty when it gave none, and the plan is then in its
+// terminal) and where the engine keeps it.
+function inboxPlan(item) {
+  const p = item && item.permission;
+  if (!p || p.tool !== INBOX_PLAN_TOOL) return null;
+  const input = p.input && typeof p.input === "object" ? p.input : {};
+  return {
+    plan: typeof input.plan === "string" ? input.plan : "",
+    file: typeof input.planFilePath === "string" ? input.planFilePath : "",
+  };
+}
+
+// The agent's own question dialog, as its permission row carries it (SKEIN-1369), or null for a
+// row that is no such dialog: each question with its header, its options' labels and notes, and
+// whether several may be picked. `form` is whether it takes a form with one Send, because it asks
+// more than one question or lets several options be picked; one question with one pick answers on
+// the press, as a box's question does. Every word is the box's, escaped by the page.
+function inboxDialog(item) {
+  const p = item && item.permission;
+  if (!p || p.tool !== INBOX_QUESTION_TOOL) return null;
+  const text = v => (typeof v === "string" ? v : "");
+  const qs = p.input && Array.isArray(p.input.questions) ? p.input.questions : [];
+  const questions = qs
+    .filter(q => q && text(q.question).trim())
+    .map(q => ({
+      question: q.question,
+      header: text(q.header),
+      options: (Array.isArray(q.options) ? q.options : [])
+        .filter(o => o && text(o.label))
+        .map(o => ({ label: o.label, note: text(o.description) })),
+      multi: q.multiSelect === true,
+    }));
+  if (!questions.length) return null;
+  return { questions, form: questions.length > 1 || questions.some(q => q.multi || !q.options.length) };
+}
+
+// What a dialog's form answers, from what the owner picked and typed, or null when it answers
+// nothing yet. `picks[i]` is the labels picked for question i, `typed[i]` the words typed under it,
+// which stand in for its picks, as the dialog's "Other" does. Several labels are joined with ", ",
+// in the order the box wrote them, as the engine joins a multi-select answer. A question left with
+// neither is left unanswered.
+function inboxDialogAnswers(dialog, picks, typed) {
+  if (!dialog) return null;
+  const answers = {};
+  dialog.questions.forEach((q, i) => {
+    const words = String((typed && typed[i]) || "").trim();
+    const picked = (picks && Array.isArray(picks[i])) ? picks[i] : [];
+    const said = words || q.options.map(o => o.label).filter(l => picked.includes(l)).join(", ");
+    if (said) answers[q.question] = said;
+  });
+  return Object.keys(answers).length ? answers : null;
+}
+
 // What a permission prompt asks, for its panel: the tool, what it would run or touch (the command,
 // or the input as the box wrote it), the subagent whose call it is, and what "Always allow" would
-// save. Every one of these is the box's words, escaped by the page.
+// save. Every one of these is the box's words, escaped by the page. A question dialog is
+// `inboxDialog`'s, and none of this.
+// What a box the Inbox cannot answer for is stuck on (SKEIN-2028): a box row is listed only while
+// the box waits on you and no question, prompt or plan row of its own can take the answer (a
+// dialog its mod did not carry out, or a stop with no dialog at all), so each line says its
+// terminal is the place. With the agent's last message, so the owner reads where it stopped.
+const INBOX_STUCK = {
+  permission: "It is asking permission on its screen, and the ask did not reach the Inbox: answer it in its terminal.",
+  question: "It is asking a question on its screen that did not reach the Inbox: answer it in its terminal.",
+  "": "It stopped, and is waiting for you: only its terminal can take what it needs.",
+};
+function inboxStuck(item) {
+  if (!item || item.source !== "box") return null;
+  const says = Object.hasOwn(INBOX_STUCK, item.blocked || "") ? INBOX_STUCK[item.blocked || ""] : INBOX_STUCK[""];
+  return { says, last: String(item.last || "") };
+}
+
 function inboxPermission(item) {
   const p = item && item.permission;
-  if (!p) return null;
+  if (!p || p.tool === INBOX_QUESTION_TOOL || p.tool === INBOX_PLAN_TOOL) return null;
   const input = p.input && typeof p.input === "object" ? p.input : {};
   const one = ["command", "file_path", "url", "path", "pattern"].find(k => typeof input[k] === "string");
   let what = one ? input[one] : "";
@@ -3338,6 +3514,7 @@ const INBOX_RULE_CHANGES = {
   "edit": "Change a rule",
   "retract": "Retract a rule",
   "merge": "Merge rules into one",
+  "widen": "Keep a rule in more boxes",
 };
 function inboxRule(item) {
   const r = item && item.rule;
@@ -3348,16 +3525,19 @@ function inboxRule(item) {
     change,
     what: INBOX_RULE_CHANGES[change] || `Change its rules (${change})`,
     before: strings(r.before),
-    // A retract leaves nothing after it, which is said rather than drawn as an empty rule.
-    after: change === "retract" ? "" : String(r.text || ""),
-    repoWide: change === "add" && r.scope === "repo",
+    // A retract leaves nothing after it, which is said rather than drawn as an empty rule, and a
+    // widen leaves the rule's text as it is, so only where it reaches is said.
+    after: change === "retract" || change === "widen" ? "" : String(r.text || ""),
+    repoWide: (change === "add" || change === "widen") && r.scope === "repo",
+    everyBox: (change === "add" || change === "widen") && r.scope === "person",
   };
 }
 
 // What accepting and declining a rule ask does, under each answer: the Inbox's and the box's Rules
 // tab's (src/web/next/box-rules.js) words for the same two answers.
 function inboxRuleNotes(r) {
-  const accept = !r ? "" : r.repoWide ? "Every box of its repo keeps the rule from now on"
+  const accept = !r ? "" : r.everyBox ? "Every box in every repo keeps the rule from now on"
+    : r.repoWide ? "Every box of its repo keeps the rule from now on"
     : r.change === "retract" ? "The rule is retracted, and no longer kept"
     : r.change === "add" ? "The box keeps the rule from now on"
     : "The rule reads as the box asked, from now on";
@@ -3434,7 +3614,7 @@ function inboxAnswers(item, record) {
   if (!item) return none;
   const enc = encodeURIComponent;
   if (item.source === "box") {
-    return { ...none, choices: [{ label: "Open its terminal", note: "Only its terminal can take this answer", open: item.box }] };
+    return { ...none, choices: [{ label: "Open the box", note: "Only its terminal can take this answer", open: item.box }] };
   }
   // A login only the agent's own sign-in can renew (cockpit/src/login.mjs): `login` is the runtime,
   // and the page opens its terminal rather than sending anything.
@@ -3454,6 +3634,39 @@ function inboxAnswers(item, record) {
   if (item.source === "permission") {
     const p = item.permission;
     if (!p || !item.id) return none;
+    const dialog = inboxDialog(item);
+    if (dialog) {
+      // The agent's own question: answered with what was chosen for each question, or dismissed;
+      // never allowed. The questions are echoed back as they came, as a prompt's input is.
+      const say = body => answer({ tool: p.tool, input: p.input, rules: p.rules, ...body });
+      const answering = answers => say({ decision: "answer", answers });
+      const dismiss = { label: "Dismiss", send: say({ decision: "deny" }) };
+      if (dialog.form) return { ...none, dismiss, form: dialog, formSend: answering };
+      const one = dialog.questions[0];
+      return {
+        choices: one.options.map(o => ({ label: o.label, note: o.note, send: answering({ [one.question]: o.label }) })),
+        reply: true,
+        dismiss,
+        // The typed line's answer (`inboxReply`), the dialog's "Other".
+        send: ({ answer: line }) => answering({ [one.question]: line }),
+      };
+    }
+    // A question dialog with no question in it has nothing to answer, and is never a tool to allow.
+    if (p.tool === INBOX_QUESTION_TOOL) return none;
+    if (p.tool === INBOX_PLAN_TOOL) {
+      // The agent's plan (SKEIN-2028): approved once, which lets it leave plan mode and act, or
+      // sent back, with words for the agent or without. Never "always": a rule would approve the
+      // plans to come, unseen. Only the cockpit approves; a chat may send it back.
+      const say = body => answer({ tool: p.tool, input: p.input, rules: p.rules, ...body });
+      return {
+        choices: [{ label: "Approve", note: "It leaves plan mode and starts on this plan", send: say({ decision: "allow" }) }],
+        reply: true,
+        replyLabel: "Send back",
+        replyHint: "Send it back with what to change…",
+        dismiss: { label: "Send back without a word", send: say({ decision: "deny" }) },
+        send: ({ answer: line }) => say({ decision: "deny", said: line }),
+      };
+    }
     // Echoed back unchanged: the route refuses the answer unless they are what the ask says now.
     const send = decision => answer({ tool: p.tool, input: p.input, rules: p.rules, decision });
     const saves = Array.isArray(p.rule_lines) ? p.rule_lines.filter(Boolean) : [];
@@ -4193,6 +4406,78 @@ function safeHref(raw, base) {
   return seen;
 }
 
+// ---------- Markdown a box wrote, in the Inbox (SKEIN-2028) ----------
+//
+// A question, a plan, a box's last message: every word is the box's, and the box may be wrong or
+// turned, so the Inbox renders it under rules stricter than a file's. Raw HTML is escaped (the
+// page's `html` renderer, as for files). A link is followed only when it is an absolute http,
+// https or mailto address — never relative, so a box cannot point a press at the cockpit's own
+// routes — and its real address is always drawn beside its words, since "the docs" may lead
+// anywhere. An image is never loaded: a remote image is a request the box chooses the moment the
+// row is drawn, so it is drawn as words, its address beside them, to open by hand.
+
+const INBOX_SCHEME = /^(https?:|mailto:)/i;
+
+function escHtml(s) {
+  return String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+}
+
+/** The address an Inbox link may lead to, decoded as the browser would, or null. */
+function inboxHref(raw, base) {
+  const seen = safeHref(raw, base);
+  return seen !== null && INBOX_SCHEME.test(seen) ? seen : null;
+}
+
+/**
+ * An Inbox link: `textHtml` is its words as marked rendered them (escaped already), `raw` the
+ * address the box wrote. Followed in a new tab when [`inboxHref`] allows it, with the address
+ * beside the words unless the words are the address; otherwise the words and the address the
+ * box wrote, not followed.
+ */
+function inboxLinkHtml(raw, textHtml, base) {
+  const href = inboxHref(raw, base);
+  const shown = escHtml(String(raw ?? "").trim());
+  if (href === null) return `${textHtml} <span class="mdaddr mdnot">(not followed: ${shown})</span>`;
+  const same = String(textHtml).trim() === escHtml(href) || String(textHtml).trim() === shown;
+  return `<a href="${escHtml(href)}" target="_blank" rel="noopener noreferrer nofollow">${textHtml}</a>`
+    + (same ? "" : ` <span class="mdaddr">(${escHtml(href)})</span>`);
+}
+
+/** An Inbox image: never loaded, drawn as its words and its address, a link to it when allowed. */
+function inboxImageHtml(raw, alt, base) {
+  const words = `image${String(alt ?? "").trim() ? `: ${escHtml(String(alt).trim())}` : ""}`;
+  const href = inboxHref(raw, base);
+  const shown = escHtml(href ?? String(raw ?? "").trim());
+  return href === null
+    ? `<span class="mdimg">[${words}] <span class="mdaddr mdnot">(not followed: ${shown})</span></span>`
+    : `<span class="mdimg">[<a href="${escHtml(href)}" target="_blank" rel="noopener noreferrer nofollow">${words}</a>] <span class="mdaddr">(${shown})</span></span>`;
+}
+
+/**
+ * The options of the Inbox's own `marked` instance (`new marked.Marked(...)`), for text a box
+ * wrote: raw HTML escaped, links by [`inboxLinkHtml`], images by [`inboxImageHtml`]. Written for
+ * marked's v12 renderer (positional arguments) and its later one (a token).
+ */
+function inboxMarkedOptions(base) {
+  return {
+    gfm: true,
+    breaks: true,
+    renderer: {
+      html(t) { return escHtml(typeof t === "string" ? t : (t.text ?? t.raw ?? "")); },
+      link(href, title, text) {
+        return typeof href === "object" && href !== null
+          ? inboxLinkHtml(href.href, this.parser.parseInline(href.tokens), base)
+          : inboxLinkHtml(href, text, base);
+      },
+      image(href, title, text) {
+        return typeof href === "object" && href !== null
+          ? inboxImageHtml(href.href, href.text, base)
+          : inboxImageHtml(href, text, base);
+      },
+    },
+  };
+}
+
 // ── login.mjs ──
 // The fleet's agent login, as the Inbox lists it and as its terminal reports it (SKEIN-1725).
 //
@@ -4493,6 +4778,16 @@ function memoryChanged(read, typed) {
   return typeof read === "string" && typeof typed === "string" && read !== typed;
 }
 
+// Which repo's Memory page the rail's Memory entry opens: the one open there last, else the repo of
+// the box on screen, else the first by name, so the rules for every box, shown on any repo's page,
+// are one click from anywhere. "" with no repo, when there is no page to open.
+function memoryRailRepo(repos, last = "", boxRepo = "") {
+  const list = (Array.isArray(repos) ? repos : []).filter(Boolean);
+  if (last && list.includes(last)) return last;
+  if (boxRepo && list.includes(boxRepo)) return boxRepo;
+  return [...list].sort()[0] || "";
+}
+
 // ── movedlg.mjs ──
 // The "Move to another machine" dialog's words (`docs/designs/move-a-repo.md`, screen 13, build
 // item 6): where it can go, what goes with its size, the warning when work is in flight, the five
@@ -4641,15 +4936,15 @@ const boxNameFor = (repoId, branch) => `${repoId}-${slug(branch)}`;
 // the work area (next.css), and over it the rail is the full one.
 //
 // Leaf functions, like every module here: what a strip shows and which tabs fit, from numbers the
-// page measures and readings it already has. The CPU gauge is `fleetCpuGauge`'s (fleet.mjs) and the
-// dot is `railDot`'s (rail.mjs), both the caller's to pass, so the strip and the full rail cannot
-// disagree about either.
+// page measures and readings it already has. The CPU and memory gauges are `fleetCpuGauge`'s and
+// `fleetMemGauge`'s (fleet.mjs) and the dot is `railDot`'s (rail.mjs), all the caller's to pass, so
+// the strip and the full rail cannot disagree about any of them.
 
-// The strip, top to bottom: the Inbox's count, Fleet, one dot per open box in the tabs' order, the
-// machine's three gauges as whole percentages, and Settings. `state` is
-// `{ count, tabs, boxes, res, cpu, dotOf }`: `count` is what the Inbox lists, `tabs` the open boxes'
-// names, `res` `/api/fleet/resources`, `cpu` `fleetCpuGauge(res)`. A gauge with no reading says
-// "–" rather than 0%, which would be a reading.
+// The strip, top to bottom: the Inbox's count, Fleet, Memory (which rail.js draws), one dot per open
+// box in the tabs' order, the machine's three gauges as whole percentages, and Settings. `state` is
+// `{ count, tabs, boxes, res, cpu, mem, dotOf }`: `count` is what the Inbox lists, `tabs` the open
+// boxes' names, `res` `/api/fleet/resources`, `cpu` `fleetCpuGauge(res)` and `mem`
+// `fleetMemGauge(res)`. A gauge with no reading says "–" rather than 0%, which would be a reading.
 function railStrip(state) {
   const s = state || {};
   const boxes = Array.isArray(s.boxes) ? s.boxes : [];
@@ -4661,7 +4956,7 @@ function railStrip(state) {
   const pct = (used, total) => (total > 0 ? Math.max(0, Math.min(100, (used * 100) / total)) : null);
   const gb = mib => ((Number(mib) || 0) / 1024).toFixed(1).replace(/\.0$/, "");
   const cpu = s.cpu && !s.cpu.none ? s.cpu.pct : null;
-  const mem = pct(r.mem_used, r.mem_total);
+  const mem = s.mem && !s.mem.none ? s.mem.pct : null;
   const disk = pct(r.disk_used, r.disk_total);
   const gauge = (key, p, detail) => ({
     key,
@@ -4674,7 +4969,7 @@ function railStrip(state) {
     dots,
     gauges: [
       gauge("CPU", cpu, s.cpu ? s.cpu.value : ""),
-      gauge("Mem", mem, `${gb(r.mem_used)}/${gb(r.mem_total)} GB`),
+      gauge("Mem", mem, s.mem ? s.mem.value : ""),
       gauge("Disk", disk, `${gb(r.disk_used)}/${gb(r.disk_total)} GB`),
     ],
   };
@@ -5362,9 +5657,70 @@ const RULES_TEXT_MAX = 500;
 // From this many active rules the tab offers a filter: a list that no longer fits a screen.
 const RULES_FILTER_AT = 12;
 
-// Who set a rule, as the tab says it: a repo-wide rule is said so whoever set it, since that is
-// what reaches past this box; otherwise the owner or the box.
+// How far a rule reaches: `box_rules::Rule::scope`. Anything not named is this box's alone.
+function rulesScope(s) {
+  return s === "repo" || s === "person" ? s : "box";
+}
+
+// The scope the Add form starts at: the repo, when the box has one. The owner decided at the
+// November 2026 checkpoint (its question 12) that a rule given to one box reaches its siblings by
+// default, with "this box only" the exception.
+function rulesAddScope(repo) {
+  return repo ? "repo" : "box";
+}
+
+// The box tab's Add form's choices of reach, in order: every box of the repo only when the box has
+// one. A rule for every box in every repo is added on the Memory page, which keeps those.
+function rulesScopeChoices(repo) {
+  return [
+    { scope: "box", label: "This box" },
+    ...(repo ? [{ scope: "repo", label: `Every box of ${repo}` }] : []),
+  ];
+}
+
+// The Memory page's rules (SKEIN-1525), as `GET /api/repos/:id/rules` answers them
+// (`box_rules::SharedRules`): the active ones for every box in every repo, and the active ones for
+// every box of the repo, each drawn as the box tab draws a rule, and how many have gone from each.
+function rulesShared(read) {
+  const repo = (read && read.repo) || "";
+  const all = [...((read && read.person) || []), ...((read && read.repoRules) || [])];
+  const byId = new Map(all.filter(e => e && e.id).map(e => [e.id, e]));
+  const of = entries => {
+    const mine = Array.isArray(entries) ? entries : [];
+    const { active } = rulesLists({ entries: mine });
+    // How each gone rule went, counted: "2 retracted · 1 widened to every box".
+    const counts = new Map();
+    for (const e of mine.filter(e => e && (e.state === "retracted" || e.state === "replaced"))) {
+      const how = rulesGoneSays(e, byId.get(e.replacedBy), repo).replace(/^merged into.*/, "merged");
+      counts.set(how, (counts.get(how) || 0) + 1);
+    }
+    return { active, gone: [...counts].map(([how, n]) => `${n} ${how}`).join(" · ") };
+  };
+  return { person: of(read && read.person), repo: of(read && read.repoRules) };
+}
+
+// The line under each of the Memory page's two lists: which boxes keep them, and how many that is now.
+function rulesReachSays(scope, read, repo) {
+  const n = Number((read && (scope === "person" ? read.boxes : read.repoBoxes)) || 0);
+  const boxes = `${n} box${n === 1 ? "" : "es"} now`;
+  return scope === "person"
+    ? `Every box in every repo keeps these, ${boxes}, and any box made later. Only you set them; a box asks you in the Inbox.`
+    : `Every box of ${repo} keeps these, ${boxes}, and any box of it made later.`;
+}
+
+// The Memory page's Add form's choices, in order: the repo first, as a rule given to a repo's box
+// reaches its siblings by default (decision 12).
+function rulesSharedChoices(repo) {
+  return [
+    { scope: "repo", label: `Every box of ${repo}` },
+    { scope: "person", label: "Every box, in every repo" },
+  ];
+}
+
+// Who set a rule, as the tab says it: a rule that reaches past this box is said so whoever set it,
+// since that is what matters about it; otherwise the owner or the box.
 function rulesWho(rule) {
+  if (rule && rule.scope === "person") return { key: "repo", label: "every box", title: "Kept by every box in every repo, set by you" };
   if (rule && rule.scope === "repo") return { key: "repo", label: "repo-wide", title: "Kept by every box of this box's repo" };
   if (rule && rule.setBy === "owner") return { key: "owner", label: "you", title: "Set by you" };
   return { key: "box", label: "the box", title: "Set in the box, by its agent or at its terminal" };
@@ -5372,12 +5728,24 @@ function rulesWho(rule) {
 
 // The answer split for the tab: the active rules in the order they were set, the box's asks that
 // wait, and the history (retracted and replaced rules), most recently gone first.
-function rulesLists(read) {
+// What became of a rule that is gone, as its history says it: retracted, merged into another, or
+// widened (SKEIN-1525), which is a replacement by a copy at a wider reach whose first step is
+// `widen`. `repo` names the repo a widened rule now reaches every box of.
+function rulesGoneSays(e, into, repo = "") {
+  if (e.state === "retracted") return "retracted";
+  const first = into && Array.isArray(into.history) ? into.history[0] : null;
+  if (into && first && first.op === "widen") {
+    return into.scope === "person" ? "widened to every box" : `widened to every box of ${repo || "its repo"}`;
+  }
+  return into ? `merged into: ${into.text}` : "merged into another rule";
+}
+
+function rulesLists(read, repo = "") {
   const entries = (read && Array.isArray(read.entries) ? read.entries : [])
     .filter(e => e && typeof e.id === "string" && typeof e.text === "string");
   const byId = new Map(entries.map(e => [e.id, e]));
   const steps = e => (Array.isArray(e.history) ? e.history : []);
-  const row = e => ({ id: e.id, text: e.text, scope: e.scope === "repo" ? "repo" : "box", setAt: String(e.setAt || ""), who: rulesWho(e) });
+  const row = e => ({ id: e.id, text: e.text, scope: rulesScope(e.scope), setAt: String(e.setAt || ""), who: rulesWho(e) });
   const active = entries.filter(e => e.state === "active").map(row);
   const past = entries.filter(e => e.state === "retracted" || e.state === "replaced").map(e => {
     const last = steps(e).at(-1);
@@ -5385,7 +5753,7 @@ function rulesLists(read) {
     return {
       ...row(e),
       goneAt: String((last && last.at) || ""),
-      how: e.state === "retracted" ? "retracted" : into ? `merged into: ${into.text}` : "merged into another rule",
+      how: rulesGoneSays(e, into, repo),
     };
   });
   past.sort((a, b) => (a.goneAt < b.goneAt ? 1 : a.goneAt > b.goneAt ? -1 : 0));
@@ -5416,7 +5784,7 @@ function rulesClean(text) {
 function rulesMergeProblem(picked, active) {
   const rows = (Array.isArray(active) ? active : []).filter(r => picked && picked.has(r.id));
   if (rows.length < 2) return "Pick two rules or more to merge.";
-  if (rows.some(r => r.scope !== rows[0].scope)) return "A repo-wide rule and a rule for this box alone cannot be merged.";
+  if (rows.some(r => r.scope !== rows[0].scope)) return "Rules that reach different boxes cannot be merged: pick ones that are all for this box, all repo-wide, or all for every box.";
   return "";
 }
 
@@ -5429,10 +5797,11 @@ function rulesMergeDraft(picked, active) {
 // The body of one change, with only the fields that change uses (CONTRIBUTING rule 4).
 function rulesChange(action, { id = "", ids = [], text = "", scope = "" } = {}) {
   switch (action) {
-    case "add": return { action, text, scope: scope === "repo" ? "repo" : "box" };
+    case "add": return { action, text, scope: rulesScope(scope) };
     case "edit": return { action, id, text };
     case "retract": return { action, id };
     case "merge": return { action, ids: [...ids], text };
+    case "widen": return { action, id, scope: rulesScope(scope) };
     case "accept": case "decline": return { action, id };
     default: return null;
   }
@@ -5440,7 +5809,9 @@ function rulesChange(action, { id = "", ids = [], text = "", scope = "" } = {}) 
 
 // What a retract takes away, said before it is sent.
 function rulesRetractSays(rule) {
-  const who = rule && rule.scope === "repo" ? "Every box of this repo stops keeping it" : "The box stops keeping it";
+  const scope = rulesScope(rule && rule.scope);
+  const who = scope === "person" ? "Every box, in every repo, stops keeping it"
+    : scope === "repo" ? "Every box of this repo stops keeping it" : "The box stops keeping it";
   return [`Retract “${rule ? rule.text : ""}”?`, `${who} from its next session start or compaction. It stays in the history below.`];
 }
 

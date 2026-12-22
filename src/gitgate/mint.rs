@@ -941,83 +941,79 @@ pub fn refresh_tokens(box_name: &str) -> Vec<String> {
         }
     }
 
+    // What this box should hold, decided by the access noun from what was decided about it and
+    // what is in its directory now (`state::access::reconcile`), and carried out here.
+    //
     // An archived repo's box keeps nothing (SKEIN-1667): its own repository's token, every granted
     // one, the read tokens and the reasons all go, and nothing is minted for it. Its grants stay on
     // record and are not served, so they run out on their own dates; unarchiving the repo makes
     // this false, and the box's next start places its tokens as any start does. Nothing is revoked
     // at GitHub: a token is shared by every box its identity covers, so a push the box had already
     // handed its token to finishes, and the next `git` or `gh` in it finds no file.
-    if box_repo_is_archived(box_name) {
-        let mut problems = withdraw_everything(box_name, &dir);
-        problems.extend(crate::ghbroker::book::sweep(&home, name));
-        return problems;
-    }
-
-    // A box still running unscoped, as it was started before the fleet-wide scope was removed
-    // (SKEIN-1643), keeps nothing: it holds the account-wide credential until it restarts, and a
-    // token left in its state directory would outlive the grant behind it. Every other box is
-    // scoped, and a box whose repository has no identity is given nothing below.
-    // Nor does a box of a repo that lives only on this machine and was given no identity
-    // (SKEIN-1660, SKEIN-1605): no token for a repository of its own, since it has none on GitHub,
-    // none for a repository it was granted, and no read token. Whatever its directory holds from
-    // before goes the same way. One given an identity is served below as that identity: never a
-    // token of its own repository (it has no slug), its grants only when the identity is in full,
-    // and the identity's read tokens either way.
-    if !box_takes_tokens(box_name) || box_lives_only_here_with_no_identity(box_name) {
-        // Everything goes, which is the largest withdrawal there is — so it is reported, and only
-        // when there was something to take: such a box is refreshed on every pass and has no
-        // tokens on all but the first.
-        let had = std::fs::read_dir(&dir)
-            .map(|e| e.flatten().count())
-            .unwrap_or(0);
-        if let Err(e) = discard_tokens(&dir) {
-            problems.push(e);
-        } else if had > 0 {
-            report(box_name, &[], &["every repository".to_string()]);
+    //
+    // Nor does a box still running unscoped, as it was started before the fleet-wide scope was
+    // removed (SKEIN-1643): it holds the account-wide credential until it restarts, and a token
+    // left in its state directory would outlive the grant behind it. Nor a box of a repo that
+    // lives only on this machine and was given no identity (SKEIN-1660, SKEIN-1605): no token for
+    // a repository of its own, since it has none on GitHub, none for a repository it was granted,
+    // and no read token. One given an identity is served below as that identity: never a token of
+    // its own repository (it has no slug), its grants only when the identity is in full, and the
+    // identity's read tokens either way.
+    let holds_none = box_repo_is_archived(box_name)
+        || !box_takes_tokens(box_name)
+        || box_lives_only_here_with_no_identity(box_name);
+    let own = box_repo_slug(box_name);
+    let wanted = crate::state::access::Wanted {
+        holds_none,
+        own: &own,
+        // A box given its identity for reading only is given write access to nothing, so a grant
+        // it holds from when that identity was in full is not served, and its token goes.
+        reads_only: !holds_none && box_reads_only(box_name),
+    };
+    // Every grant this box has on record, expired ones too: whether one is served is the noun's
+    // to say, from its expiry.
+    let on_record: Vec<Grant> = grants()
+        .into_iter()
+        .filter(|g| g.box_name == box_name)
+        .collect();
+    // The write tokens in the directory now, by repository. `read/`, `why/` and `app/` are each
+    // pruned against their own list.
+    let files: Vec<(String, std::path::PathBuf)> = std::fs::read_dir(&dir)
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter(|e| !["read", "why", "app"].iter().any(|d| e.file_name() == *d))
+                .map(|e| {
+                    (
+                        e.file_name().to_string_lossy().replace("%2F", "/"),
+                        e.path(),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let placed: Vec<String> = files.iter().map(|(slug, _)| slug.clone()).collect();
+    let now = chrono::Utc::now();
+    let (want, remove) = match crate::state::access::reconcile(&wanted, &on_record, &placed, now) {
+        // Everything goes, which is the largest withdrawal there is — so it is reported, and
+        // only when there was something to take: such a box is refreshed on every pass and has
+        // no tokens on all but the first.
+        crate::state::access::Plan::WithdrawAll => {
+            let mut problems = withdraw_everything(box_name, &dir);
+            problems.extend(crate::ghbroker::book::sweep(&home, name));
+            return problems;
         }
-        problems.extend(crate::ghbroker::book::sweep(&home, name));
-        return problems;
-    }
+        crate::state::access::Plan::Hold { hold, remove } => (hold, remove),
+    };
     if let Err(e) = std::fs::create_dir_all(&dir) {
         return vec![format!("{}: {e}", dir.display())];
     }
 
-    // The box's own repo, plus every repo its owner has granted and not yet had expire.
-    let now = chrono::Utc::now();
-    let mut want: Vec<String> = Vec::new();
-    let own = box_repo_slug(box_name);
-    if !own.is_empty() {
-        want.push(own);
-    }
-    // A box given its identity for reading only is given write access to nothing, so a grant it
-    // holds from when that identity was in full is not served, and its token goes in the prune.
-    let reads_only = box_reads_only(box_name);
-    for g in live_grants_for(box_name, now)
-        .into_iter()
-        .filter(|_| !reads_only)
-    {
-        if !want.iter().any(|w| same_repo(w, &g.repo)) {
-            want.push(g.repo);
-        }
-    }
-
     // Anything with a token file that is no longer wanted loses it now. Done before minting so a
     // revoke takes effect even if GitHub is unreachable this tick.
-    if let Ok(entries) = std::fs::read_dir(&dir) {
-        for entry in entries.flatten() {
-            if ["read", "why", "app"]
-                .iter()
-                .any(|d| entry.file_name() == *d)
-            {
-                continue; // each pruned against its own list
-            }
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let slug = name.replace("%2F", "/");
-            if !want.iter().any(|w| same_repo(w, &slug))
-                && std::fs::remove_file(entry.path()).is_ok()
-            {
-                withdrawn.push(slug.clone());
-            }
+    for (slug, path) in files.iter().filter(|(slug, _)| remove.contains(slug)) {
+        if std::fs::remove_file(path).is_ok() {
+            withdrawn.push(slug.clone());
         }
     }
 
@@ -1070,7 +1066,13 @@ pub fn refresh_tokens(box_name: &str) -> Vec<String> {
     // switch and not by whether the broker answers this second, so a broker that is down fails the
     // box's GitHub requests rather than putting the tokens back in it. Asked once a refresh, so one
     // refresh never mixes the two; a box with the switch off is given its tokens as before.
-    let brokered = crate::ghbroker::on_for(&home, name.as_str());
+    //
+    // **And only once the box runs behind the broker** (SKEIN-2024, `ghbroker::places_placeholders`):
+    // the switch applies from the box's next whole start, and until its launcher has given it the
+    // broker's route, its requests go straight to GitHub, where a placeholder is refused. Going by
+    // the switch alone, turning it on made every running box's next refresh break its `gh` and its
+    // pushes, an agent-only restart did not mend it, and nothing said why.
+    let brokered = crate::ghbroker::places_placeholders(&home, name.as_str());
     let write = |path: &std::path::Path, token: &Secret| -> Result<(), String> {
         let parent = path.parent().unwrap_or(&dir).to_path_buf();
         std::fs::create_dir_all(&parent).map_err(|e| e.to_string())?;
@@ -2300,8 +2302,9 @@ mod tests {
     /// token, and the box beside it with the switch off is placed the token** (SKEIN-2002); the
     /// broker resolves the placeholder to that token, **even while nothing answers on the broker's
     /// port**: a broker that is down is a box whose GitHub requests fail, not one handed its tokens.
-    /// Fails if `refresh_tokens` goes by anything but the box's own switch (`ghbroker::on_for`): the
-    /// fleet's listen file, or the broker answering.
+    /// Fails if `refresh_tokens` goes by anything but the box's own switch (`ghbroker::on_for`)
+    /// and the route its launcher gave it (`ghbroker::routed`, SKEIN-2024): the fleet's listen
+    /// file, or the broker answering.
     #[test]
     fn a_box_with_the_broker_switch_on_is_placed_a_placeholder_and_one_beside_it_the_token() {
         let (_lock, home, _env) = fresh_home();
@@ -2331,6 +2334,32 @@ mod tests {
         std::fs::create_dir_all(listen.parent().unwrap()).unwrap();
         std::fs::write(&listen, format!("{port} 1\n")).unwrap();
         crate::ghbroker::set_for(&home, &worker, true).unwrap();
+
+        // **SKEIN-2024, 2026-12-22**: the switch turned on while the box runs the
+        // namespace its launcher made before it, on the direct route. Its next refresh must leave
+        // it the token: a placeholder there goes straight to GitHub, which answered `gh api user`
+        // with 401 Bad credentials and `git push` with "Invalid username or token". Fails if
+        // `refresh_tokens` goes by the switch alone.
+        let route = crate::state::boxes::gh_broker_route(&home, "worker");
+        std::fs::create_dir_all(route.parent().unwrap()).unwrap();
+        std::fs::write(&route, "direct\n").unwrap();
+        assert_eq!(refresh_tokens("worker"), Vec::<String>::new());
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "skein-test-pat-BROKERED",
+            "a box running on the direct route was given a placeholder nothing will swap back"
+        );
+        // A box whose launcher left no word at all, and no broker CA bundle: the same.
+        std::fs::remove_file(&route).unwrap();
+        assert_eq!(refresh_tokens("worker"), Vec::<String>::new());
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "skein-test-pat-BROKERED",
+            "a box with no route on record was given a placeholder"
+        );
+
+        // Its launcher put it behind the broker: from then on, a placeholder.
+        std::fs::write(&route, "broker\n").unwrap();
         assert_eq!(refresh_tokens("worker"), Vec::<String>::new());
         let held = std::fs::read_to_string(&file).unwrap();
         assert!(

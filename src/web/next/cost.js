@@ -113,7 +113,7 @@ function drawCost() {
   if (!u) {
     const body = CO.error ? `<div class="note cerr" id="costerr">${esc(CO.error)}</div>`
       : `<div class="note">${CO.reading ? "Asking for the cost…" : ""}</div>`;
-    coEl.innerHTML = head + picker + body;
+    redraw(coEl, head + picker + body);
     return;
   }
 
@@ -191,8 +191,8 @@ function drawCost() {
 
   const showing = pending ? `<div class="note cpending" id="costpending">${CO.reading ? `Asking for ${esc(costLabel(sel, year))}. ` : ""}Below is still ${esc(costLabel(shown, year))}.</div>` : "";
   const err = CO.error ? `<div class="note cerr" id="costerr">${esc(CO.error)}</div>` : "";
-  coEl.innerHTML = head + picker + err + showing
-    + `<div class="cbody${pending ? " pending" : ""}">${stats}<div class="cwrap"><div class="cmain">${chart}${dayList}${boxList}</div>${aside}</div></div>`;
+  redraw(coEl, head + picker + err + showing
+    + `<div class="cbody${pending ? " pending" : ""}">${stats}<div class="cwrap"><div class="cmain">${chart}${dayList}${boxList}</div>${aside}</div></div>`);
 }
 
 coEl.addEventListener("click", e => {

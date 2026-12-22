@@ -530,12 +530,17 @@ const FLEET_BEFORE_A_MOVE: &[&str] = &[".skein", WORK_DIR, "lost+found"];
 /// `skein migrate receive <file> --here`: a move landing on this fleet, whatever it runs on.
 ///
 /// The fleet's half lands in this fleet's root, beside the install bootstrap left there, which
-/// must hold no box. skein's half lands in this fleet's volume, which is one of two things:
+/// must hold no box, except on the volume the bundle was written from, where a fleet that held
+/// the volume before has its boxes from then set aside ([`set_aside_before`]). skein's half lands
+/// in this fleet's volume, which is one of two things:
 ///
 /// - **the volume the bundle was written from**, seen by both fleets, as on one Mac when sbx gives
 ///   way to skein's own VM: it holds the record its source wrote when it stopped for this move
 ///   (`fence::record_move_backup`) naming this very bundle. Then skein's half is checked and
-///   dropped, because the volume already holds it, and so keeps every login and token it held;
+///   dropped, because the volume already holds it, and so keeps every login and token it held.
+///   This fleet is put in receive mode first ([`crate::fence::mark_receiving`]), so the cutover
+///   checks the source stopped for this very backup, and the volume is refused if this fleet's
+///   skein could not read it;
 /// - **an empty volume**, as on another machine: skein's half lands there, waiting for a take-over
 ///   like any restore, and credentials, which a bundle never holds, are signed in again.
 ///
@@ -576,6 +581,114 @@ impl Landing for Here {
     fn discards(&self, top: &str) -> bool {
         self.shared && top == "home"
     }
+}
+
+/// Give each box that arrived in `fleet` its project quota now (`fleet::quota::adopt_box`), as its
+/// first start would, so the fleet reads its disk use from the volume from the moment it lands
+/// rather than walking it. The sentence for the receive's report: empty where the volume keeps no
+/// projects (a fleet root on sbx's or a test's disk), and the reason where a box could not be given
+/// one, which its start tries again.
+fn adopt_boxes(fleet: &Path) -> Result<String, String> {
+    let mut placed = Vec::new();
+    let mut walked = Vec::new();
+    let listing = fs::read_dir(fleet).map_err(|e| format!("listing {}: {e}", fleet.display()))?;
+    for entry in listing.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let dir = entry.path();
+        if FLEET_BEFORE_A_MOVE.contains(&name.as_str())
+            || !fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir())
+        {
+            continue;
+        }
+        let name = plain(&name);
+        match crate::fleet::quota::adopt_box(&dir) {
+            crate::fleet::quota::Adopted::Quota { .. } => placed.push(name),
+            crate::fleet::quota::Adopted::Unsupported => {}
+            crate::fleet::quota::Adopted::Walked(why) => walked.push(format!("{name}: {why}")),
+        }
+    }
+    let mut said = String::new();
+    if !placed.is_empty() {
+        said.push_str(&format!(
+            "Each is in a project quota of its own: {}. ",
+            super::send::listed(&placed)
+        ));
+    }
+    if !walked.is_empty() {
+        said.push_str(&format!(
+            "These could not be given a project quota, and are measured by walking them until \
+             their next start tries again: {}. ",
+            walked.join("; ")
+        ));
+    }
+    Ok(said)
+}
+
+/// Inside a fleet's `.skein`: what a move onto it set aside of what the fleet held before, one
+/// directory per backup, named by the backup.
+const SET_ASIDE: &str = "set-aside";
+
+/// **A move back onto a fleet that held this volume before** (`skein-fleet migrate --back`) finds
+/// that fleet's boxes from before the volume left it: copies that stopped when the move away
+/// stopped them, older than the ones arriving, which hold everything done since. They are set
+/// aside whole into `aside`, by rename, as is the fleet state the backup brings a newer copy of,
+/// so the newer copies land where they were and nothing of the old ones is deleted. Each moves by
+/// one rename, so a kill leaves every name either still in place or set aside, and the rerun sets
+/// aside what is left.
+fn set_aside_before(fleet: &Path, aside: &Path) -> Result<(), String> {
+    let dot = fleet.join(".skein");
+    let mut moving = Vec::new();
+    let listing = match fs::read_dir(fleet) {
+        Ok(listing) => listing,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("listing {}: {e}", fleet.display())),
+    };
+    for entry in listing.flatten() {
+        let name = entry.file_name();
+        if !FLEET_BEFORE_A_MOVE.contains(&name.to_string_lossy().as_ref()) {
+            moving.push((fleet.join(&name), aside.join(&name)));
+        }
+    }
+    for name in super::send::FLEET_STATE {
+        if fs::symlink_metadata(dot.join(name)).is_ok() {
+            moving.push((dot.join(name), aside.join(".skein").join(name)));
+        }
+    }
+    for (from, to) in moving {
+        let parent = to.parent().unwrap_or(aside);
+        fs::create_dir_all(parent).map_err(|e| format!("creating {}: {e}", parent.display()))?;
+        if fs::symlink_metadata(&to).is_ok() {
+            return Err(format!(
+                "{} and {} are both here, so nothing more was set aside or restored. Keep the one \
+                 you want, move the other away, and run this again.",
+                from.display(),
+                to.display()
+            ));
+        }
+        fs::rename(&from, &to)
+            .map_err(|e| format!("setting {} aside as {}: {e}", from.display(), to.display()))?;
+    }
+    Ok(())
+}
+
+/// The receive's sentence for what [`set_aside_before`] set aside: empty when it set aside nothing.
+fn set_aside_text(aside: &Path) -> Result<String, String> {
+    let names = other_names(aside, &[".skein"])?;
+    if names.is_empty() && !aside.join(".skein").exists() {
+        return Ok(String::new());
+    }
+    let what = if names.is_empty() {
+        "its fleet state".to_string()
+    } else {
+        format!("its copies of {}", super::send::listed(&names))
+    };
+    Ok(format!(
+        "This fleet held the volume before, and {what} from then are set aside in {}, whole: \
+         the ones placed now are newer and hold everything done since. Delete it once you no \
+         longer want them: rm -rf {}\n",
+        aside.display(),
+        aside.display()
+    ))
 }
 
 /// Names in `dir` other than `allowed`, sorted; none for a directory that is not there.
@@ -620,6 +733,10 @@ pub fn migrate_receive_here(file: &str) -> Result<String, String> {
         shared,
     };
     let receipt_file = landing.work().join("receipt.json");
+    let aside = fleet
+        .join(".skein")
+        .join(SET_ASIDE)
+        .join(id.get(..16).unwrap_or(&id));
     let mut receipt = match fs::read(&receipt_file) {
         Ok(text) => {
             let receipt: Receipt = serde_json::from_slice(&text).map_err(|_| {
@@ -640,6 +757,13 @@ pub fn migrate_receive_here(file: &str) -> Result<String, String> {
             receipt
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if shared {
+                // Before anything of this fleet changes: a volume the fleet's own skein cannot
+                // read would be no use to it once it owns it.
+                crate::volume::refuse_unusable(&home)?;
+                crate::fence::mark_receiving(&home)?;
+                set_aside_before(&fleet, &aside)?;
+            }
             let boxes = other_names(&fleet, FLEET_BEFORE_A_MOVE)?;
             if !boxes.is_empty() {
                 return Err(format!(
@@ -689,6 +813,8 @@ pub fn migrate_receive_here(file: &str) -> Result<String, String> {
         &mut finished,
     ) {
         Ok(outcome) => {
+            let quotas = adopt_boxes(&fleet)?;
+            let before = set_aside_text(&aside)?;
             record_written_at(&home, &manifest.source_home, shared)?;
             super::rollback::record_arrival(
                 &fleet,
@@ -726,9 +852,9 @@ pub fn migrate_receive_here(file: &str) -> Result<String, String> {
             Ok(format!(
                 "Moved onto this fleet: {total} of {total} unit(s) verified by SHA-256 ({} placed \
                  now, {} already done).\nEvery box is in {} at the path it had, with its branch, \
-                 uncommitted work and worktrees. Nothing was started, and nothing of the fleet it \
-                 came from was changed.\n{volume}\n\nTo finish the move, take the volume over: \
-                 skein fleet-owner claim {claim}",
+                 uncommitted work and worktrees. {quotas}Nothing was started, and nothing of the \
+                 fleet it came from was changed.\n{before}{volume}\n\nTo finish the move, take the volume \
+                 over: skein fleet-owner claim {claim}",
                 outcome.taken,
                 outcome.skipped,
                 fleet.display(),

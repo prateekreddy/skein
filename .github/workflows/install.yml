@@ -1,0 +1,271 @@
+name: install
+
+# **The host side of skein installs with one readable curl line, and uninstalls to nothing
+# (SKEIN-2000).** `krunboot/install/` is that side: install.sh fetches `skein-fleet`, which fetches
+# a release (skein-krun, the jail, the image), does root's part, and runs the fleet as a user
+# service; docs/decisions/the-host-runs-skein-fleet.md says why.
+#
+# Three jobs, and the `migrate` job below, which says what it proves:
+#   release fleet-release.yml, the jobs a `v*` tag publishes a release with (release.yml), built
+#           from this commit with install.sh pointing at 127.0.0.1:8765. Its macOS job is where
+#           skein-krun is built and signed for a Mac; the Mac install itself is not run: hosted
+#           macOS runners have no nested virtualisation.
+#   linux   ubuntu-24.04, x86_64 with /dev/kvm: serves that release on 127.0.0.1, then on that one
+#           fresh runner
+#           1. snapshots what an install could touch (krunboot/ci/leftovers.py);
+#           2. runs the curl line, and waits for the cockpit to answer on 127.0.0.1:7878 — the VM's
+#              first boot builds skein from this commit's branch with bootstrap.sh, as any install's
+#              does from its source;
+#           3. resizes the fleet (a stop, a larger disk, a start) and waits for the cockpit again;
+#           4. uninstalls with --delete-data, snapshots again, and fails on any difference: files,
+#              links, unit files, units, AppArmor profiles or packages.
+#
+# Not a gate of `tools/gates.sh`: it needs root and a hypervisor. Besides the host side and the
+# image, it runs when the move's own code changes (`src/volume`, `src/fence.rs`), which the
+# `migrate` job drives. Runs on `try/install-*`, `try/fleetmove-*` and `try/fleetback-*` pushes,
+# so a sabotage can be proved there; never for a pull request from a fork.
+on:
+  push:
+    branches: ["**"]
+    paths: ["krunboot/**", "vmmjail/**", "image/**", "bootstrap.sh", "src/volume/**", "src/volume.rs", "src/fence.rs", ".github/workflows/install.yml", ".github/workflows/fleet-release.yml"]
+  pull_request:
+    paths: ["krunboot/**", "vmmjail/**", "image/**", "bootstrap.sh", "src/volume/**", "src/volume.rs", "src/fence.rs", ".github/workflows/install.yml", ".github/workflows/fleet-release.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: install-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RUST_TOOLCHAIN: "1.98.0"
+
+jobs:
+  release:
+    if: >-
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+      && (!startsWith(github.ref_name, 'try/') || startsWith(github.ref_name, 'try/install-') || startsWith(github.ref_name, 'try/fleetmove-') || startsWith(github.ref_name, 'try/fleetback-'))
+    uses: ./.github/workflows/fleet-release.yml
+    with:
+      url: http://127.0.0.1:8765
+      version: ${{ github.sha }}
+
+  linux:
+    needs: release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      RELEASE_URL: http://127.0.0.1:8765
+    steps:
+      - uses: actions/checkout@v7
+      # Not passt: the install puts it there, and the uninstall must take it away. The runner
+      # image carries it, so it goes first.
+      - run: |
+          sudo apt-get update -qq || true
+          sudo apt-get install -y -qq shellcheck >/dev/null
+          if dpkg -s passt >/dev/null 2>&1; then sudo apt-get purge -y -qq passt >/dev/null; fi
+          ! dpkg -s passt >/dev/null 2>&1
+      - name: the scripts pass shellcheck
+        run: |
+          shellcheck krunboot/install/install.sh krunboot/install/release.sh krunboot/install/skein-fleet \
+            image/mkosi.extra/usr/lib/skein/skein-cockpit image/mkosi.extra/usr/lib/skein/skein-grow \
+            krunboot/ci/sbx-stub
+      - uses: actions/download-artifact@v8
+        with:
+          name: fleet-release
+          path: ${{ runner.temp }}/release
+      - name: a release, served on 127.0.0.1
+        run: |
+          ls -l "$RUNNER_TEMP/release"
+          nohup python3 -m http.server 8765 --bind 127.0.0.1 --directory "$RUNNER_TEMP/release" \
+            > "$RUNNER_TEMP/http.log" 2>&1 &
+          for _ in $(seq 50); do curl -fsS -o /dev/null "$RELEASE_URL/SHA256SUMS" && break; sleep 0.2; done
+      # Room for the release, the VM's volumes and the build inside it: the runner's preinstalled
+      # SDKs go, before the snapshot, so they are not part of what is compared.
+      - run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h / "$HOME"
+      # What a person's machine has before they install: a user manager, and /dev/kvm they can open.
+      - name: the machine, as a person's is
+        run: |
+          sudo loginctl enable-linger "$(id -un)"
+          uid=$(id -u)
+          for _ in $(seq 50); do test -S "/run/user/$uid/bus" && break; sleep 0.2; done
+          echo "XDG_RUNTIME_DIR=/run/user/$uid" >> "$GITHUB_ENV"
+          echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus" >> "$GITHUB_ENV"
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: snapshot before the install
+        run: python3 krunboot/ci/leftovers.py snapshot "$RUNNER_TEMP/before.json"
+      - name: the curl line
+        run: curl -fsSL "$RELEASE_URL/install.sh" | SKEIN_FLEET_SOURCE_REF="$GITHUB_REF_NAME" sh
+      - name: the cockpit answers on 127.0.0.1:7878
+        run: krunboot/ci/cockpit-answers.sh 3600
+      - name: resize, and the cockpit answers again
+        run: |
+          ~/.local/bin/skein-fleet resize --disk 65
+          krunboot/ci/cockpit-answers.sh 600
+          journalctl --user --no-pager -o cat | grep -E 'skein-grow: grew skein-boxes to 65 GiB'
+      - name: uninstall
+        if: ${{ !cancelled() }}
+        run: ~/.local/bin/skein-fleet uninstall --delete-data
+      - name: nothing is left
+        if: ${{ !cancelled() }}
+        run: |
+          python3 krunboot/ci/leftovers.py snapshot "$RUNNER_TEMP/after.json"
+          python3 krunboot/ci/leftovers.py compare "$RUNNER_TEMP/before.json" "$RUNNER_TEMP/after.json"
+      - if: failure()
+        run: |
+          journalctl --user -u skein-fleet --no-pager | tail -n 300 || true
+          sudo journalctl -b -k --no-pager | grep DENIED | tail -n 40 || true
+      - if: ${{ !cancelled() }}
+        run: journalctl --user --no-pager > "$RUNNER_TEMP/skein-fleet.log" 2>&1 || true
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: install-logs
+          path: |
+            ${{ runner.temp }}/skein-fleet.log
+            ${{ runner.temp }}/http.log
+          if-no-files-found: ignore
+
+
+  # **An sbx fleet moves onto skein's own VM (SKEIN-2021).** The sbx fleet is a fixture on this
+  # runner, laid out as sbx lays one out (krunboot/ci/sbxmove.py): its volume at the host's own
+  # ~/.skein, its fleet root on what would be the sandbox's disk, and an `sbx` that runs a command
+  # "inside" it as sbx would, with this commit's skein. Then the curl line, `skein-fleet migrate`,
+  # and the checks: every class of thing arrived (the box on the VM's skein-boxes volume, read off
+  # the disk image, in a project quota of its own; the rest where it was on the shared volume),
+  # no credential travelled or is readable by anyone else, and the sbx fleet's root is byte for
+  # byte as it was. Then the way back: work done on the VM, `skein-fleet migrate --back` killed
+  # once the VM has written its boxes out (the VM is still the volume's one owner) and run again,
+  # and the checks: the box on the sbx fleet is the VM's, with that work, the sbx fleet's copy from
+  # before the move is set aside whole, and the sbx fleet owns the volume, which holds the VM's
+  # rules, memory and login and points where the sbx fleet sees it.
+  migrate:
+    needs: release
+    if: >-
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+      && (!startsWith(github.ref_name, 'try/') || startsWith(github.ref_name, 'try/install-') || startsWith(github.ref_name, 'try/fleetmove-') || startsWith(github.ref_name, 'try/fleetback-'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      RELEASE_URL: http://127.0.0.1:8765
+      SBX_STUB_NAME: skein-fleet
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - name: skein, for the sbx fleet
+        run: |
+          cargo build --locked --release --bin skein
+          mkdir -p "$RUNNER_TEMP/bin"
+          install -m 0755 target/release/skein "$RUNNER_TEMP/bin/skein"
+          install -m 0755 krunboot/ci/sbx-stub "$RUNNER_TEMP/bin/sbx"
+          echo "SBX_STUB_HOME=$HOME/.skein" >> "$GITHUB_ENV"
+          echo "SBX_STUB_FLEET=$RUNNER_TEMP/sbx/boxes" >> "$GITHUB_ENV"
+          echo "SBX_STUB_BIN=$RUNNER_TEMP/bin" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - uses: actions/download-artifact@v8
+        with:
+          name: fleet-release
+          path: ${{ runner.temp }}/release
+      - run: |
+          nohup python3 -m http.server 8765 --bind 127.0.0.1 --directory "$RUNNER_TEMP/release" \
+            > "$RUNNER_TEMP/http.log" 2>&1 &
+          for _ in $(seq 50); do curl -fsS -o /dev/null "$RELEASE_URL/SHA256SUMS" && break; sleep 0.2; done
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo loginctl enable-linger "$(id -un)"
+          uid=$(id -u)
+          for _ in $(seq 50); do test -S "/run/user/$uid/bus" && break; sleep 0.2; done
+          echo "XDG_RUNTIME_DIR=/run/user/$uid" >> "$GITHUB_ENV"
+          echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus" >> "$GITHUB_ENV"
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: the sbx fleet, running
+        run: |
+          python3 krunboot/ci/sbxmove.py plant "$SBX_STUB_HOME" "$SBX_STUB_FLEET"
+          sbx exec skein-fleet skein fleet-owner check
+          python3 krunboot/ci/sbxmove.py snapshot "$SBX_STUB_HOME" "$SBX_STUB_FLEET" "$RUNNER_TEMP/before.json"
+      # The VM's first boot finds the volume owned by the sbx fleet: it builds skein and opens a
+      # fenced door, writing nothing to the volume.
+      - name: the curl line, beside the sbx fleet
+        run: |
+          curl -fsSL "$RELEASE_URL/install.sh" | SKEIN_FLEET_SOURCE_REF="$GITHUB_REF_NAME" sh
+          krunboot/ci/cockpit-answers.sh 3600
+      - name: skein-fleet migrate
+        run: |
+          ~/.local/bin/skein-fleet migrate
+          krunboot/ci/cockpit-answers.sh 1200
+      - name: the box is on the VM's volume, in a project quota of its own
+        run: |
+          ~/.local/bin/skein-fleet stop
+          img=$HOME/.local/share/skein-fleet/state/volumes/boxes.img
+          debugfs -R "stat /web-main" "$img" 2>/dev/null | head -n 3
+          inode=$(debugfs -R "stat /web-main" "$img" 2>/dev/null | sed -n 's/^Inode: \([0-9]*\).*/\1/p')
+          project=$(debugfs -R "stat /web-main" "$img" 2>/dev/null | sed -n 's/.*Project: *\([0-9]*\).*/\1/p')
+          echo "web-main: inode $inode, project ${project:-none}"
+          test -n "$project" && test "$project" = "$inode"
+          tree_project=$(debugfs -R "stat /web-main/tree/parser.rs" "$img" 2>/dev/null | sed -n 's/.*Project: *\([0-9]*\).*/\1/p')
+          test "$tree_project" = "$project"
+          mkdir -p "$RUNNER_TEMP/arrived"
+          debugfs -R "rdump /web-main $RUNNER_TEMP/arrived" "$img" 2>/dev/null
+      - name: every class arrived, no credential travelled or is open, and the sbx fleet is as it was
+        run: |
+          python3 krunboot/ci/sbxmove.py snapshot "$SBX_STUB_HOME" "$SBX_STUB_FLEET" "$RUNNER_TEMP/after.json"
+          rc=0
+          python3 krunboot/ci/sbxmove.py same "$RUNNER_TEMP/before.json" "$RUNNER_TEMP/after.json" || rc=1
+          python3 krunboot/ci/sbxmove.py arrived "$SBX_STUB_HOME" "$SBX_STUB_FLEET" \
+            "$RUNNER_TEMP/arrived/web-main" "$RUNNER_TEMP/before.json" || rc=1
+          exit $rc
+      # Work done while the VM owns the volume, on its disk while it is stopped, as a box in it
+      # would write it: a file and a rule in the box. And on the volume, a rule, a memory and a
+      # refreshed login.
+      - name: work on the VM
+        run: |
+          img=$HOME/.local/share/skein-fleet/state/volumes/boxes.img
+          sudo mkdir -p /mnt/vm-boxes
+          sudo mount -o loop "$img" /mnt/vm-boxes
+          sudo python3 krunboot/ci/sbxmove.py vmwork "$SBX_STUB_HOME" /mnt/vm-boxes/web-main
+          sudo umount /mnt/vm-boxes
+      # Killed once the VM has written its boxes out and before the sbx fleet takes the volume:
+      # the VM must still be its one owner, and the rerun must finish the move.
+      - name: skein-fleet migrate --back, killed half way
+        run: |
+          setsid ~/.local/bin/skein-fleet migrate --back > "$RUNNER_TEMP/back-killed.log" 2>&1 &
+          pid=$!
+          for _ in $(seq 9000); do test -f ~/.skein/.skein-move/back.status && break; sleep 0.2; done
+          kill -9 -- "-$pid" 2>/dev/null || kill -9 "$pid" || true
+          cat "$RUNNER_TEMP/back-killed.log"
+          test "$(cat ~/.skein/.skein-move/back.status)" = 0
+          rc=0
+          sbx exec skein-fleet skein fleet-owner check || rc=$?
+          echo "the sbx fleet's fleet-owner check, killed half way: exit $rc"
+          test "$rc" = 3
+      - name: skein-fleet migrate --back, run again
+        run: ~/.local/bin/skein-fleet migrate --back
+      - name: the VM's work is back on the sbx fleet, which owns the volume and can read it
+        run: |
+          sbx exec skein-fleet skein fleet-owner check
+          sbx exec skein-fleet skein repoint | tee "$RUNNER_TEMP/repoint.txt"
+          grep -q 'nothing to repoint' "$RUNNER_TEMP/repoint.txt"
+          ! systemctl --user is-active --quiet skein-fleet.service
+          test ! -e ~/.skein/.skein-move
+          python3 krunboot/ci/sbxmove.py back "$SBX_STUB_HOME" "$SBX_STUB_FLEET" "$RUNNER_TEMP/before.json"
+      - if: failure()
+        run: |
+          journalctl --user --no-pager -o cat | grep -E 'skein-cockpit|skein:' | tail -n 120 || true
+          cat ~/.skein/.skein-move/result ~/.skein/.skein-move/back.result 2>/dev/null || true
+      - if: ${{ !cancelled() }}
+        run: journalctl --user --no-pager > "$RUNNER_TEMP/skein-fleet.log" 2>&1 || true
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: migrate-logs
+          path: ${{ runner.temp }}/skein-fleet.log
+          if-no-files-found: ignore

@@ -50,7 +50,7 @@ function renderRail() {
   const empty = railEmpty({ filter: NX.filter, boxesRead: !!NX.boxesAt, reposRead: !!NX.reposAt, repos: NX.repos,
     archived: NX.archived, boxes: NX.boxes, listed: !!html });
   if (empty) html = `<div class="rempty" id="railempty">${esc(empty)}</div>` + html;
-  railBody.innerHTML = html;
+  redraw(railBody, html);
   // What the Inbox lists, not every row of the queue: a working box is a row there too.
   const n = ibItems().length;   // inbox.js: the queue's items and the fleet's dead logins
   const count = document.getElementById("inboxcount");
@@ -58,6 +58,10 @@ function renderRail() {
   count.hidden = !n;
   // The heavy jobs running and waiting (`fleetRailCount`), from the list the stream says changed.
   document.getElementById("fleetnote").textContent = fleetRailCount(NX.jobs);
+  // Memory (SKEIN-2025): hidden with no repo, and naming the repo whose page it opens.
+  const memRepo = memoryPlaceRepo();
+  document.getElementById("nav-memories").hidden = !memRepo;
+  document.getElementById("memorynote").textContent = memRepo;
   renderStrip();
 }
 
@@ -68,24 +72,25 @@ function renderRail() {
 // made narrower has it ready.
 const stripEl = document.getElementById("railstrip");
 function renderStrip() {
-  const s = railStrip({ count: ibItems().length, tabs: NX.tabs, boxes: NX.boxes, res: NX.res, cpu: fleetCpuGauge(NX.res),
+  const s = railStrip({ count: ibItems().length, tabs: NX.tabs, boxes: NX.boxes, res: NX.res, cpu: fleetCpuGauge(NX.res), mem: fleetMemGauge(NX.res),
     dotOf: st => railDot(st, groupOf) });
   const place = (key, text, label, badge = "") => `<button type="button" class="sicon${NX.place === key ? " on" : ""}" data-strip-place="${key}" title="${esc(label)}" aria-label="${esc(label)}">`
     + `${esc(text)}${badge}</button>`;
-  stripEl.innerHTML = `<span class="sword" aria-hidden="true">sk</span>`
+  redraw(stripEl, `<span class="sword" aria-hidden="true">sk</span>`
     + place("inbox", "In", s.count ? `Inbox, ${s.count} waiting` : "Inbox", s.count ? `<span class="scount">${s.count}</span>` : "")
     + place("fleet", "Fl", "Fleet")
+    + (memoryPlaceRepo() ? place("memories", "Me", `Memory: ${memoryPlaceRepo()}`) : "")
     + (s.dots.length ? `<span class="ssep"></span>` : "")
     + s.dots.map(d => `<button type="button" class="sbox${NX.place === "box" && NX.box === d.name ? " on" : ""}" data-strip-box="${esc(d.name)}" title="${esc(d.name)}" aria-label="${esc(d.name)}"><span class="dot ${d.dot}"></span></button>`).join("")
     + `<span class="sgrow"></span>`
     + s.gauges.map(g => `<span class="sgauge${g.hot ? " hot" : ""}" title="${esc(g.hint)}">${esc(g.text)}</span>`).join("")
-    + place("settings", "⚙", "Settings");
+    + place("settings", "⚙", "Settings"));
 }
 stripEl.addEventListener("click", e => {
   const box = e.target.closest("[data-strip-box]");
   if (box) { openBox(box.dataset.stripBox); return; }
   const p = e.target.closest("[data-strip-place]");
-  if (p) go(p.dataset.stripPlace);
+  if (p) (p.dataset.stripPlace === "memories" ? openMemoryPlace() : go(p.dataset.stripPlace));
 });
 railBody.addEventListener("click", e => {
   const box = e.target.closest("[data-box]");
@@ -118,12 +123,16 @@ railFilter.addEventListener("keydown", e => {
     if (first) openBox(first);
   }
 });
-for (const el of document.querySelectorAll(".navi[data-place]")) el.addEventListener("click", () => go(el.dataset.place));
+// Memory is a repo's page, so its entry picks the repo (`openMemoryPlace`) rather than only going.
+for (const el of document.querySelectorAll(".navi[data-place]")) {
+  el.addEventListener("click", () => (el.dataset.place === "memories" ? openMemoryPlace() : go(el.dataset.place)));
+}
 
 // ---------- the gauges at the foot of the rail ----------
 //
 // CPU, memory and disk are the fleet sandbox's (`FleetResources`). CPU is the cores in use now, the
-// reading the heavy-job queue starts jobs on (`fleetCpuGauge`, cockpit/src/fleet.mjs; SKEIN-1588).
+// reading the heavy-job queue starts jobs on (`fleetCpuGauge`, cockpit/src/fleet.mjs; SKEIN-1588);
+// memory is what is in use less the file cache the kernel takes back (`fleetMemGauge`; SKEIN-2025).
 // The two Claude limits are each window's highest figure across the boxes' status lines (`limGauge`,
 // cockpit/src/limits.mjs; SKEIN-1631, SKEIN-1984); no reading is "not read". All five arrive on the event
 // stream's `gauges` (`takeGauges`, boot.js; SKEIN-1523), which the server reads every ten seconds
@@ -141,9 +150,8 @@ function renderGauges() {
   const rows = [];
   const cpu = fleetCpuGauge(r);
   rows.push(gaugeLine("CPU", cpu.pct, cpu.value, cpu.hint, cpu.none ? "none" : ""));
-  if (r && r.mem_total) rows.push(gaugeLine("Mem", pct(r.mem_used, r.mem_total), `${GIB(r.mem_used)}/${GIB(r.mem_total)} GB`,
-    "the fleet sandbox's memory"));
-  else rows.push(gaugeLine("Mem", 0, "no reading", "the fleet sandbox has not answered", "none"));
+  const mem = fleetMemGauge(r);
+  rows.push(gaugeLine("Mem", mem.pct, mem.value, mem.hint, mem.none ? "none" : ""));
   if (r && r.disk_total) rows.push(gaugeLine("Disk", pct(r.disk_used, r.disk_total), `${GIB(r.disk_used)}/${GIB(r.disk_total)} GB`,
     "the filesystem holding every box's checkout"));
   else rows.push(gaugeLine("Disk", 0, "no reading", "the fleet sandbox has not answered", "none"));
@@ -152,7 +160,7 @@ function renderGauges() {
     const g = limGauge(NX.limits, which, now);
     rows.push(gaugeLine(g.key, g.pct, g.value, g.hint, g.none ? "none" : "limit"));
   }
-  document.getElementById("gauges").innerHTML = rows.join("");
+  redraw(document.getElementById("gauges"), rows.join(""));
   renderStrip();
 }
 // Asked with the machine (`loadMachine`, when the stream says the page fell behind). 204 is "no box

@@ -154,6 +154,7 @@ mod tests {
             fix: String::new(),
             if_declined: String::new(),
             blocked: String::new(),
+            last_said: String::new(),
             disk: None,
             permission: None,
             rule: None,

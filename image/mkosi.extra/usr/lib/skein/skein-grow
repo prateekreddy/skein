@@ -1,0 +1,16 @@
+#!/bin/sh
+# Grow each data volume's file system to its disk. The host grows a volume by making its file
+# larger while the VM is off (`skein-fleet resize --disk`); this makes the space usable at the next
+# boot. ext4 grows while mounted, so this runs after the mounts. A volume already its disk's size
+# is left as it is (resize2fs says "Nothing to do").
+set -eu
+for label in skein-root skein-boxes skein-docker skein-apt skein-local; do
+    dev=/dev/disk/by-id/virtio-$label
+    [ -b "$dev" ] || continue
+    findmnt -rn -S "$dev" >/dev/null 2>&1 || findmnt -rn -S "LABEL=$label" >/dev/null 2>&1 || continue
+    out=$(resize2fs "$dev" 2>&1) || { echo "skein-grow: $label: $out" >&2; continue; }
+    case $out in
+        *"Nothing to do"*) ;;
+        *) echo "skein-grow: grew $label to $(($(blockdev --getsize64 "$dev") >> 30)) GiB" ;;
+    esac
+done

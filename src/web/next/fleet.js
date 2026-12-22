@@ -1,8 +1,9 @@
 // ---------- Fleet (SKEIN-1594) ----------
 //
 // Every box with what it uses now, and the heavy jobs: the machine's cores as one bar across the
-// top, the queue under it, each box's jobs on its row, and what finished folded at the foot
-// (SKEIN-1996). What each says is cockpit/src/fleet.mjs (`fleetCoresBar`, `fleetQueue`,
+// top, the queue under it, the machine's memory as one bar under that (SKEIN-2025), each box's jobs
+// on its row, and what finished folded at the foot (SKEIN-1996). What each says is
+// cockpit/src/fleet.mjs (`fleetCoresBar`, `fleetMemBar`, `fleetQueue`,
 // `fleetBoxJobs`, `fleetFinished`, `fleetRows`, `fleetSummary`, `fleetSandbox`); this draws it and
 // asks for it.
 //
@@ -26,7 +27,7 @@ function flBar(bar) {
   if (!bar) return `<div class="note">The machine's cores are not known yet.</div>`;
   const segs = bar.segments.map(s => `<span class="fseg ${s.kind}" data-seg="${esc(s.key)}"${s.box ? ` data-box-of="${esc(s.box)}"` : ""}`
     + ` style="flex:${s.cores} 1 0;${s.hue == null ? "" : `--hue:${s.hue};`}" title="${esc(s.tip)}">`
-    + (s.label ? `<span class="fsegl">${esc(s.label)}</span>` : "") + `</span>`).join("");
+    + (s.label ? `<span class="fsegl" data-fit>${esc(s.label)}</span>` : "") + `</span>`).join("");
   const has = kind => bar.segments.some(s => s.kind === kind);
   const key = [
     has("idle") && `<span class="fkey"><span class="fseg idle fsw"></span>idle job, its cores lent to waiting ones</span>`,
@@ -37,7 +38,26 @@ function flBar(bar) {
     + `<div class="fbar" role="img" aria-label="${esc(`${bar.text}; ${bar.detail}`)}">${segs}</div>`
     + (key ? `<div class="fkeys">${key}</div>` : "");
 }
+// The memory bar (`fleetMemBar`, SKEIN-2025), drawn as the cores bar is: one segment per box, in its
+// colour, then Docker, the rest in use and what is free.
+function flMemBar(bar) {
+  if (!bar) return `<div class="note">The machine's memory is not known yet.</div>`;
+  const segs = bar.segments.map(s => `<span class="fseg ${s.kind}" data-mseg="${esc(s.key)}"${s.box ? ` data-box-of="${esc(s.box)}"` : ""}`
+    + ` style="flex:${s.mib.toFixed(0)} 1 0;${s.hue == null ? "" : `--hue:${s.hue};`}" title="${esc(s.tip)}">`
+    + (s.label ? `<span class="fsegl" data-fit>${esc(s.label)}</span>` : "") + `</span>`).join("");
+  const has = kind => bar.segments.some(s => s.kind === kind);
+  const key = [
+    has("docker") && `<span class="fkey"><span class="fseg docker fsw"></span>Docker's containers</span>`,
+    has("other") && `<span class="fkey"><span class="fseg other fsw"></span>skein, the sandbox's services and the kernel</span>`,
+    has("free") && `<span class="fkey"><span class="fseg free fsw"></span>free</span>`,
+  ].filter(Boolean).join("");
+  return `<div class="fscale"><b id="fleetmemscale">${esc(bar.text)}</b><span class="dim">${esc(bar.detail)}</span></div>`
+    + `<div class="fbar fmembar" role="img" aria-label="${esc(`${bar.text}; ${bar.detail}`)}">${segs}</div>`
+    + (key ? `<div class="fkeys">${key}</div>` : "");
+}
 // After drawing: a segment whose label is wider than it shows its colour alone.
+// The labels carry `data-fit`, so this is not a change that makes the next `redraw` rebuild the
+// list (redraw.js): what it sets follows from the layout, which the same markup lays out the same.
 function flFitLabels() {
   for (const l of document.querySelectorAll("#fleetlist .fsegl")) l.classList.toggle("tight", l.scrollWidth > l.parentElement.clientWidth);
 }
@@ -109,7 +129,7 @@ function drawFleetMachine() {
       + (m.name ? `<b id="fmname">${esc(m.name)}</b><span class="dim">Another machine taking this fleet over is told this name.</span>`
         : `<span id="fmname" class="dim">No name yet, so another machine taking this fleet over is told the sandbox's own: ${esc(m.hostname)}.</span>`)
       + `<button type="button" class="fbtn" data-machine="edit">${m.name ? "Rename" : "Name it"}</button>${said}`;
-  if (el.innerHTML !== html) el.innerHTML = html;
+  redraw(el, html);
 }
 function editFleetMachine() {
   const el = document.getElementById("fleetmachine");
@@ -170,6 +190,12 @@ function renderFleet() {
     + `<div class="fsub"><span class="lab">Waiting</span><span class="dim fcount">${q.lines.length}</span></div>`
     + flQueue(q) + `</section>`;
 
+  // Memory, the same way: what each box holds against the machine (SKEIN-2025).
+  const memory = `<section class="fheavy fmemory" aria-label="Memory">`
+    + `<div class="fhtitle"><span class="fjtitle">Memory</span>`
+    + `<span class="dim">What each box holds that the kernel cannot take back, which is the memory that runs out. File cache is not counted.</span></div>`
+    + flMemBar(fleetMemBar(NX.res, FL.loads)) + `</section>`;
+
   // The boxes, each with its own jobs under it; a job whose box is not in the list (another
   // machine's, run here in a visiting box) gets a row of its own, so nothing running is missed.
   const rows = fleetRows(NX.boxes, FL.loads || [], NX.res, { groupOf, labelOf, engineState: boxEngineState, now: Date.now(), by: FL.by });
@@ -198,7 +224,7 @@ function renderFleet() {
     + (FL.finishedOpen ? `<div class="ffinlist">${done.length ? done.map(flFinishedLine).join("") : `<div class="note">Nothing finished in the last hour.</div>`}</div>` : "")
     + `</div>`;
 
-  list.innerHTML = `<div class="fpage">${pulse}${heavy}<div class="fscroll">${head}${boxes}${strays}</div>${measuring}${finished}${flReconcilers()}</div>`;
+  redraw(list, `<div class="fpage">${pulse}${heavy}${memory}<div class="fscroll">${head}${boxes}${strays}</div>${measuring}${finished}${flReconcilers()}</div>`);
   flFitLabels();
 }
 

@@ -214,6 +214,11 @@ pub fn mark_answered(r: &str) {
 /// `false` (for disk, which defaults it to `false`, absent too), a permission's `decision` must be
 /// `deny`, a rule ask's `action` must be `decline`. A kind not named here is the cockpit's.
 ///
+/// The agent's own question dialog is a `permission` row (`permask::QUESTION_TOOL`), and its
+/// `answer` is a question's answer, so chat may send it (SKEIN-1369). `permask::check_answers`
+/// refuses an `answer` to any prompt that is not a question, so this floor never lets chat allow a
+/// tool.
+///
 /// What the floor is checked against comes from the credential the call used
 /// (`apiauth::surface`), never from this body.
 pub fn floor(
@@ -227,7 +232,10 @@ pub fn floor(
         "question" => true,
         "package" | "git-write" => field("approve") == Some(&no),
         "disk" => field("approve").is_none_or(|a| *a == no),
-        "permission" => field("decision").and_then(|d| d.as_str()) == Some("deny"),
+        "permission" => matches!(
+            field("decision").and_then(|d| d.as_str()),
+            Some("deny" | "answer")
+        ),
         "rule" => field("action").and_then(|a| a.as_str()) == Some("decline"),
         _ => false,
     };
@@ -309,6 +317,12 @@ pub fn says_permission(box_name: &str, headline: &str) -> String {
     closed(format!("{box_name} asks to use {headline}"))
 }
 
+/// A plan's `says` (SKEIN-2028): who asks, and the plan's title. Only the cockpit approves one; a
+/// chat may send it back, which is a deny.
+pub fn says_plan(box_name: &str, headline: &str) -> String {
+    closed(format!("{box_name} asks you to approve {headline}"))
+}
+
 /// A rule ask's `says`: what it would change, with the rule's text, which is the box's words.
 pub fn says_rule(
     box_name: &str,
@@ -322,7 +336,14 @@ pub fn says_rule(
         "add" if scope == "repo" => {
             format!("{box_name} asks to add a rule for every box of its repo: {text}")
         }
+        "add" if scope == "person" => {
+            format!("{box_name} asks to add a rule for every box in every repo: {text}")
+        }
         "add" => format!("{box_name} asks to add a standing rule: {text}"),
+        "widen" if scope == "person" => {
+            format!("{box_name} asks that every box in every repo keep a rule: {was}")
+        }
+        "widen" => format!("{box_name} asks that every box of its repo keep a rule: {was}"),
         "edit" => format!("{box_name} asks to change a standing rule to: {text}"),
         "retract" if !was.is_empty() => {
             format!("{box_name} asks to retract a standing rule: {was}")

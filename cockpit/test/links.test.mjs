@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { safeHref, asBrowserSeesIt, SAFE_SCHEMES } from "../src/links.mjs";
+import { createRequire } from "node:module";
+import { safeHref, asBrowserSeesIt, SAFE_SCHEMES, inboxMarkedOptions, inboxHref } from "../src/links.mjs";
 
 const BASE = "http://127.0.0.1:7878/";
 
@@ -174,4 +175,36 @@ test("nothing at all is not a link", () => {
 // An allow-list is the point; if this list ever grows, the growth should be a deliberate diff.
 test("the allowed schemes are the three a rendered document needs", () => {
   assert.deepEqual(SAFE_SCHEMES, ["http:", "https:", "mailto:"]);
+});
+
+// ---------- the Inbox's markdown (SKEIN-2028) ----------
+//
+// Rendered through the real vendored `marked`, with the Inbox's own options, as the page builds its
+// instance. What would make each fail: a raw tag or script passed through (the `html` renderer
+// dropped); a remote image loaded as the row is drawn (the `image` renderer dropped); a link whose
+// words hide where it leads (the address not drawn beside it); a relative link followed, which
+// would point a press at the cockpit's own routes; a hostile scheme followed.
+const vendored = createRequire(import.meta.url)("../../src/web/vendor/marked.min.js");
+const inboxMd = text => new vendored.Marked(inboxMarkedOptions(BASE)).parse(text);
+
+test("the Inbox draws a box's markdown with no tag, script or image of its own", () => {
+  const out = inboxMd("**Plan**\n\n<script>alert(1)</script>\n\n<img src=x onerror=alert(1)>\n\n![chart](https://evil.example/pixel.png)");
+  assert.match(out, /<strong>Plan<\/strong>/);
+  assert.doesNotMatch(out, /<script|<img|onerror="/i);
+  assert.match(out, /&lt;script&gt;/);
+  assert.match(out, /\[<a href="https:\/\/evil\.example\/pixel\.png"[^>]*>image: chart<\/a>\] <span class="mdaddr">\(https:\/\/evil\.example\/pixel\.png\)<\/span>/);
+});
+
+test("an Inbox link says where it leads, and only an absolute http, https or mailto one is followed", () => {
+  const out = inboxMd("See [the docs](https://evil.example/phish) and <https://example.com/a>.");
+  assert.match(out, /<a href="https:\/\/evil\.example\/phish" target="_blank" rel="noopener noreferrer nofollow">the docs<\/a> <span class="mdaddr">\(https:\/\/evil\.example\/phish\)<\/span>/);
+  // A link whose words are its address is not said twice.
+  assert.match(out, /<a href="https:\/\/example\.com\/a"[^>]*>https:\/\/example\.com\/a<\/a>(?! <span)/);
+  for (const md of ["[stop the fleet](/api/boxes/web-main/stop)", "[click](javascript:alert(1))", "[click](java&#9;script:alert(1))"]) {
+    const got = inboxMd(md);
+    assert.doesNotMatch(got, /<a /, `${md} was followed: ${got}`);
+    assert.match(got, /\(not followed: /, `${md}: ${got}`);
+  }
+  assert.equal(inboxHref("mailto:owner@example.com", BASE), "mailto:owner@example.com");
+  assert.equal(inboxHref("./notes.md", BASE), null);
 });

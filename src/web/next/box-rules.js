@@ -69,7 +69,8 @@ async function sendRuleChange(body) {
 
 function rulesStart(mode, id = "") {
   const lists = rulesLists(rulesRead.get(RL.box));
-  RL.mode = mode; RL.id = id; RL.said = null; RL.scope = "box";
+  const box = boxNamed(RL.box);
+  RL.mode = mode; RL.id = id; RL.said = null; RL.scope = rulesAddScope(box && box.repo);
   RL.picked = new Set();
   RL.draft = mode === "edit" ? ((lists.active.find(r => r.id === id) || {}).text || "") : "";
   renderRules();
@@ -113,7 +114,9 @@ function rulesFormHtml(label) {
   const repo = RL.mode === "add" && box && box.repo ? box.repo : "";
   return `<div class="rlform" id="ruleform">`
     + `<textarea id="ruledraft" class="rldraft" rows="${RL.mode === "merge" ? 4 : 2}" aria-label="${esc(label)}" placeholder="One rule, in one line"${RL.busy ? " disabled" : ""}>${esc(RL.draft)}</textarea>`
-    + (repo ? `<label class="rlscope"><input type="checkbox" id="rulerepo"${RL.scope === "repo" ? " checked" : ""}> For every box of <span class="mono">${esc(repo)}</span></label>` : "")
+    + (RL.mode === "add" ? `<div class="rlscope" role="radiogroup" aria-label="Which boxes keep it">`
+      + rulesScopeChoices(repo).map(c => `<label><input type="radio" name="rulescope" value="${esc(c.scope)}"${RL.scope === c.scope ? " checked" : ""}> ${esc(c.label)}</label>`).join("")
+      + `</div>` : "")
     + `<div class="rlproblem" id="ruleproblem">${esc(rulesProblem())}</div>`
     + `<div class="rlbtns"><button type="button" class="btn primary" id="rulego"${RL.busy || !rulesSubmit() ? " disabled" : ""}>${esc(label)}</button>`
     + `<button type="button" class="btn quiet" id="rulecancel">Cancel</button></div></div>`;
@@ -123,7 +126,7 @@ function rulesRowHtml(r, n) {
   const pick = RL.mode === "merge";
   const when = r.setAt ? `<span class="dim" title="${esc(localStamp(r.setAt))}">${esc(ago((Date.now() - Date.parse(r.setAt)) / 1000))}</span>` : "";
   let html = `<li class="rule rlrow${RL.mode && RL.id === r.id ? " on" : ""}" data-rule="${esc(r.id)}">`
-    + (pick ? `<input type="checkbox" class="rlpick" data-pick="${esc(r.id)}" aria-label="Merge this rule"${RL.picked.has(r.id) ? " checked" : ""}>` : `<span class="rn mono">${n}</span>`)
+    + (pick && r.scope !== "person" ? `<input type="checkbox" class="rlpick" data-pick="${esc(r.id)}" aria-label="Merge this rule"${RL.picked.has(r.id) ? " checked" : ""}>` : `<span class="rn mono">${n}</span>`)
     + `<div class="rt">`;
   if (RL.mode === "edit" && RL.id === r.id) {
     html += rulesFormHtml("Save");
@@ -138,7 +141,11 @@ function rulesRowHtml(r, n) {
       + `<button type="button" class="btn danger" id="rulegone"${RL.busy ? " disabled" : ""}>${RL.busy ? "Retracting…" : "Retract"}</button></div></div>`;
   }
   html += `</div>`;
-  if (!RL.mode) {
+  // A rule for every box in every repo is kept on the Memory page (SKEIN-1525), so it is changed
+  // there, where every box it reaches is in view.
+  if (!RL.mode && r.scope === "person") {
+    html += `<span class="rlacts"><button type="button" class="btn quiet" data-memory="${esc(r.id)}" title="Rules for every box are changed on the Memory page">Change on the Memory page</button></span>`;
+  } else if (!RL.mode) {
     html += `<span class="rlacts"><button type="button" class="btn quiet" data-edit="${esc(r.id)}">Edit</button>`
       + `<button type="button" class="btn quiet" data-retract="${esc(r.id)}">Retract…</button></span>`;
   }
@@ -172,9 +179,9 @@ function rulesPastHtml(past) {
 function renderRules() {
   const r = rulesRead.get(RL.box);
   if (!r || !rulesShown(RL.box)) return;
-  const { active, past, asks } = rulesLists(r);
+  const box = boxNamed(RL.box);
+  const { active, past, asks } = rulesLists(r, (box && box.repo) || "");
   const shown = rulesMatch(active, RL.q);
-  const focused = rulesPane.contains(document.activeElement) ? document.activeElement.id : "";
   let html = `<div class="rhd"><h2>Standing rules</h2><span class="dim">${active.length} active · kept across every compaction</span><span class="pgrow"></span>`;
   if (!RL.mode) {
     html += `<button type="button" class="btn" id="ruleadd">Add a rule</button>`
@@ -195,11 +202,7 @@ function renderRules() {
   if (r.note) html += `<div class="note" id="rulesnote">${esc(r.note)}</div>`;
   html += rulesPastHtml(past);
   html += `<div class="rfoot2 dim">The box's own record is <span class="mono">${esc(r.path)}</span>. Its agent may tidy the rules it set with change_rule, and asks you about yours.</div>`;
-  rulesPane.innerHTML = html;
-  if (focused) {
-    const el = document.getElementById(focused);
-    if (el) { el.focus(); if (el.id === "rulefilter" || el.id === "ruledraft") { const n = el.value.length; el.setSelectionRange(n, n); } }
-  }
+  redraw(rulesPane, html, RL.box);
 }
 
 if (rulesPane) {
@@ -213,6 +216,7 @@ if (rulesPane) {
     if (on("#rulego")) { sendRuleChange(rulesSubmit()); return; }
     if (on("#rulegone")) { sendRuleChange(rulesChange("retract", { id: RL.id })); return; }
     if (on("#rulepast")) { RL.past = !RL.past; renderRules(); return; }
+    if (on("[data-memory]")) { const box = boxNamed(RL.box); openMemories((box && box.repo) || [...NX.repos].sort()[0] || ""); return; }
     const b = on("[data-edit],[data-retract],[data-accept],[data-decline]");
     if (!b) return;
     const d = b.dataset;
@@ -223,7 +227,7 @@ if (rulesPane) {
   });
   rulesPane.addEventListener("change", e => {
     const t = e.target;
-    if (t.id === "rulerepo") { RL.scope = t.checked ? "repo" : "box"; rulesFormState(); return; }
+    if (t.name === "rulescope") { RL.scope = rulesScope(t.value); rulesFormState(); return; }
     if (t.dataset && t.dataset.pick) {
       const { active } = rulesLists(rulesRead.get(RL.box));
       const was = rulesMergeDraft(RL.picked, active);

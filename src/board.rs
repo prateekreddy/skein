@@ -180,6 +180,13 @@ pub fn load_views() -> Vec<BoxView> {
             // message; pause classifies *why* it stopped so the inbox can rank and label it.
             let sig = session_signal(&name);
             let blocked = state == "needs-input";
+            let last_said = match blocked {
+                true => sig
+                    .as_ref()
+                    .map(|s| s.last_message.trim().chars().take(LAST_SAID_MAX).collect())
+                    .unwrap_or_default(),
+                false => String::new(),
+            };
             let signal_text = sig.as_ref().map(|s| {
                 if s.kind == "notification" && !s.prompt.trim().is_empty() {
                     s.prompt.clone()
@@ -302,6 +309,13 @@ pub fn load_views() -> Vec<BoxView> {
                     .collect(),
                 _ => Vec::new(),
             };
+            // Only of a running box, for `stale`'s reason: a stopped one has no route to report.
+            let gh_broker = match live == Some(Liveness::Running)
+                && crate::fleet::broker_switch_without_broker(&name)
+            {
+                true => "not-running".to_string(),
+                false => String::new(),
+            };
             // A new conversation where `--continue` failed (SKEIN-1892): this runtime's record only.
             let resume_failed = launch
                 .as_ref()
@@ -323,6 +337,7 @@ pub fn load_views() -> Vec<BoxView> {
                 task,
                 pause,
                 blocked_kind: blocked_kind.to_string(),
+                last_said,
                 hook_health,
                 status_from: status_from.key().to_string(),
                 engine_health: engine_health.to_string(),
@@ -347,6 +362,7 @@ pub fn load_views() -> Vec<BoxView> {
                     false => "older".to_string(),
                 },
                 stale,
+                gh_broker,
                 scoped: record
                     .as_ref()
                     .filter(|_| live == Some(Liveness::Running))
@@ -480,8 +496,12 @@ pub fn engine_watchers(name: &str) -> Vec<String> {
     crate::signals::engine_watchers(name)
 }
 
+/// The most of a box's last message [`BoxView::last_said`] carries, in characters.
+pub const LAST_SAID_MAX: usize = 4000;
+
 /// A registry entry enriched for display — what the CLI table and the web API both render.
 #[derive(Debug, Default, Clone, PartialEq, Serialize)]
+
 pub struct BoxView {
     pub name: String,
     pub state: String,
@@ -523,6 +543,11 @@ pub struct BoxView {
     /// you, so the row names it instead of saying "decision".
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub blocked_kind: String,
+    /// The agent's last message, whole up to [`LAST_SAID_MAX`] characters, while the box waits on
+    /// you (`needs-input`) and only then (SKEIN-2028): what the Inbox shows of a box it cannot
+    /// answer for, so the owner reads where it stopped before opening it. The box's own words.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub last_said: String,
     /// probe wiring health:
     /// "" = fine; "never" = the sandbox is Running but no probe has EVER reported (no heartbeat, no
     /// status file) — hooks dark for this box; "misfiled" = a signal IS there under this box's name
@@ -583,11 +608,18 @@ pub struct BoxView {
     /// Why [`Self::cover`] reads `"older"`: the start-time decisions this box was born with that are
     /// not the ones skein would make now — `fleet::why_cover_is_stale`'s keys (`"launcher"`,
     /// `"scope"`, `"workshop"`, `"exposure"`, `"telemetry"`, `"agent-cli"`, `"rust-toolchain"`,
-    /// `"kit"`), and `["launcher"]` for a running box with no placement record. Empty exactly when
+    /// `"kit"`, `"gh-broker"`), and `["launcher"]` for a running box with no placement record. Empty exactly when
     /// `cover` is. The cockpit's Restart restarts the whole box for a non-empty one and says which
     /// reason it is (SKEIN-1326).
     #[serde(default)]
     pub stale: Vec<String>,
+    /// `"not-running"` when the box's "GitHub through the broker" switch is on and skein's broker
+    /// is not running, so the box went the direct way with its own token
+    /// (`ghbroker::switched_on_without_broker`, SKEIN-2024); empty otherwise. Its own field and not
+    /// a [`Self::stale`] key, because a restart does not clear it: the broker running does, and
+    /// then the box reads `gh-broker` there until it is restarted whole behind it.
+    #[serde(default)]
+    pub gh_broker: String,
     /// What bounds this box's memory — `capped <limits>`, `uncapped <reason>`, or empty for a box
     /// that is not running or whose launcher never said.
     ///

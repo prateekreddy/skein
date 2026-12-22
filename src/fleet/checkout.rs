@@ -28,9 +28,13 @@ use super::*;
 /// from.
 ///
 /// So: clone locally, which is fast and carries commits that have not reached the remote, then
-/// point `origin` at where the repo actually lives ([`crate::repos::repo_origin_url`]) and keep the
-/// mirror as `local`. Empty only for a repo with no upstream anywhere — an adopted checkout with no
-/// origin — where the mirror is the only thing there is to push to.
+/// point `origin` at where the repo actually lives ([`crate::repos::repo_origin_url`]). Empty only
+/// for a repo with no upstream anywhere — an adopted checkout with no origin — where the mirror is
+/// the only thing there is to push to.
+///
+/// The mirror is not kept as a second remote. Every box is covered from it (`fleet::walls`), so a
+/// `local` naming it could never be fetched, and `git fetch --all` failed on it in every box
+/// (SKEIN-2023).
 pub fn clone_script(name: &Name, url: &str, base: &str, branch: &str, upstream: &str) -> String {
     let root = box_root(name);
     let tree = format!("{root}/tree");
@@ -63,8 +67,7 @@ pub fn clone_script(name: &Name, url: &str, base: &str, branch: &str, upstream: 
         String::new()
     } else {
         format!(
-            "; git remote add local {url_q} 2>/dev/null || true; \
-             git remote set-url origin {up_q} || \
+            "; git remote set-url origin {up_q} || \
              echo 'skein: could not point origin at {upstream}; this box pushes to the mirror' >&2",
             up_q = sh_quote(upstream),
         )
@@ -90,20 +93,28 @@ pub fn clone_script(name: &Name, url: &str, base: &str, branch: &str, upstream: 
     )
 }
 
-/// Point an existing box's `origin` at the repo's remote, if it is still where it cloned from.
+/// Point an existing box's `origin` at the repo's remote, if it is still where it cloned from, and
+/// remove the `local` remote an older skein added, if it still names the mirror.
 ///
 /// The clone-time version of this ([`clone_script`]) only helps boxes cloned after it landed. This
 /// is the same repair for the ones already on disk, and it runs on every start because there is no
 /// other moment that would notice.
 ///
-/// The equality test is the whole safety argument: it rewrites only the URL skein itself put there.
-/// An origin someone re-pointed by hand — at a fork, at a mirror — is left exactly alone.
+/// Each half is an equality test, and that is the whole safety argument: it changes only what skein
+/// itself put there. An origin someone re-pointed by hand — at a fork, at a mirror — is left exactly
+/// alone, and so is a `local` someone made for anything but the mirror. The URL is read as written
+/// in the config (`git config`, not `git remote get-url`), so no `insteadOf` rewrite can make a
+/// hand-made one read as skein's. The removal comes first, because almost every box on disk has
+/// had its origin repaired already, and the origin half ends the script there (SKEIN-2023).
 pub fn origin_repair_script(name: &Name, source: &str, upstream: &str) -> String {
     format!(
         "cd {tree_q} 2>/dev/null || exit 0; \
+         if [ \"$(git config --get remote.local.url 2>/dev/null || true)\" = {src_q} ]; then \
+           git remote remove local && \
+           echo 'skein: {name} had a remote, local, naming the mirror it cannot reach; removed it' >&2; \
+         fi; \
          cur=\"$(git remote get-url origin 2>/dev/null || true)\"; \
          [ \"$cur\" = {src_q} ] || exit 0; \
-         git remote add local {src_q} 2>/dev/null || true; \
          git remote set-url origin {up_q} && \
          echo 'skein: {name} pushed at what it cloned from; origin now points at {upstream}' >&2",
         tree_q = sh_quote(&format!("{}/tree", box_root(name))),
@@ -249,10 +260,6 @@ mod tests {
         assert!(
             script.contains("git remote set-url origin 'git@github.com:o/r.git'"),
             "origin must be the remote the repo actually pushes to: {script}"
-        );
-        assert!(
-            script.contains("git remote add local '/Users/you/work/web'"),
-            "the host clone stays reachable by name; re-pointing origin must not lose it: {script}"
         );
         let after_checkout = script.split("git checkout -B").nth(1).unwrap_or_default();
         assert!(
@@ -429,6 +436,138 @@ mod tests {
             head("web-named"),
             "feat/x",
             "a named branch is still honoured"
+        );
+    }
+
+    /// **No box keeps a `local` remote naming the mirror, and a `local` someone made stays**
+    /// (SKEIN-2023). The mirror is under every box's cover, so such a remote can never be fetched,
+    /// and `git fetch --all` failed on it. Run, not read: the scripts go through `sh` against real
+    /// repositories, because the property is which remotes the checkout ends with.
+    ///
+    /// What would make it fail: `clone_script` adding `local` again (the new box's remotes); the
+    /// removal put after origin's early exit, so a box whose origin was already repaired keeps it
+    /// (the repaired box's); the equality test dropped, so a hand-made `local` goes too (the last).
+    #[test]
+    fn no_box_keeps_a_local_remote_naming_the_mirror_and_a_hand_made_one_stays() {
+        let _g = env_lock();
+        let dir = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_FLEET_ROOT", crate::testutil::fleet_root_beside(&dir));
+        let run = |script: &str| {
+            std::process::Command::new("sh")
+                .arg("-c")
+                .arg(script)
+                .output()
+                .expect("sh")
+        };
+        let git = "git -c user.email=t@example.com -c user.name=test -c init.defaultBranch=main";
+        let mirror = dir.join("mirror.git");
+        let upstream = dir.join("upstream.git");
+        let seed = dir.join("seed");
+        let made = run(&format!(
+            "set -e; git init --bare -q -b main {m}; git init --bare -q -b main {u}; \
+             {git} init -q {s}; cd {s}; echo hello > README.md; {git} add -A; \
+             {git} commit -qm seed; {git} push -q {m} main",
+            m = mirror.display(),
+            u = upstream.display(),
+            s = seed.display(),
+        ));
+        if !made.status.success() {
+            crate::testutil::skip("no usable git here");
+            return;
+        }
+        let source = mirror.to_string_lossy().into_owned();
+        let up = upstream.to_string_lossy().into_owned();
+        let tree = |name: &str| format!("{}/tree", box_root(&Name::new(name).unwrap()));
+        let in_tree = |name: &str, args: &str| {
+            let out = run(&format!("cd {} && git {args}", sh_quote(&tree(name))));
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        let remotes = |name: &str| {
+            in_tree(name, "remote")
+                .lines()
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        };
+        let clone = |name: &str| {
+            let out = run(&clone_script(
+                &Name::new(name).unwrap(),
+                &source,
+                "main",
+                "",
+                &up,
+            ));
+            assert!(
+                out.status.success(),
+                "the clone script failed for {name}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        let repair = |name: &str| {
+            let out = run(&origin_repair_script(
+                &Name::new(name).unwrap(),
+                &source,
+                &up,
+            ));
+            assert!(
+                out.status.success(),
+                "the repair failed for {name}: {out:?}"
+            );
+        };
+
+        // A box made now.
+        clone("web-new");
+        assert_eq!(remotes("web-new"), ["origin"], "a new box has no `local`");
+        assert_eq!(in_tree("web-new", "remote get-url origin"), up);
+
+        // A box an older skein made: origin repaired long ago, `local` naming the mirror.
+        clone("web-old");
+        in_tree(
+            "web-old",
+            &format!("remote add local {}", sh_quote(&source)),
+        );
+        assert_eq!(
+            remotes("web-old"),
+            ["local", "origin"],
+            "the old box, as it was left"
+        );
+        repair("web-old");
+        assert_eq!(
+            remotes("web-old"),
+            ["origin"],
+            "skein's own `local` is removed at start"
+        );
+
+        // One older still, whose origin was never repaired: both halves at one start.
+        clone("web-older");
+        in_tree(
+            "web-older",
+            &format!("remote set-url origin {}", sh_quote(&source)),
+        );
+        in_tree(
+            "web-older",
+            &format!("remote add local {}", sh_quote(&source)),
+        );
+        repair("web-older");
+        assert_eq!(remotes("web-older"), ["origin"]);
+        assert_eq!(in_tree("web-older", "remote get-url origin"), up);
+
+        // A `local` someone made for something else is theirs.
+        clone("web-theirs");
+        let theirs = seed.to_string_lossy().into_owned();
+        in_tree(
+            "web-theirs",
+            &format!("remote add local {}", sh_quote(&theirs)),
+        );
+        repair("web-theirs");
+        assert_eq!(
+            remotes("web-theirs"),
+            ["local", "origin"],
+            "a hand-made `local` stays"
+        );
+        assert_eq!(
+            in_tree("web-theirs", "config --get remote.local.url"),
+            theirs
         );
     }
 
