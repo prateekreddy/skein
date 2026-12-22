@@ -324,7 +324,7 @@ await check("the rail's Memory entry opens the Memory page of the repo seen last
   await page.locator("#nav-memories").click();
   if (!(await until(async () => (await visible("#place-memories.on #memrepo")) && (await text("#memrepo")) === "beta"))) throw new Error("the entry did not open beta's Memory page");
   if (!(await page.locator("#nav-memories").getAttribute("class")).includes("on")) throw new Error("the entry is not marked while its page is open");
-  if (!(await until(async () => (await visible("#mrperson")) && (await text("#mrperson")).includes("1 retracted or merged")))) throw new Error(`the rules for every box are not on the page it opened: ${await text("#memrules")}`);
+  if (!(await until(async () => (await visible("#mrperson")) && (await text("#mrperson")).includes("No longer kept: 1 retracted.")))) throw new Error(`the rules for every box are not on the page it opened: ${await text("#memrules")}`);
 });
 await check("with no repo seen yet, the entry opens the first repo by name", async () => {
   await page.locator("#nav-inbox").click();
