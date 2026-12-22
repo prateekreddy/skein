@@ -793,7 +793,7 @@ mod tests {
         const OWN: &str = "[user]\n\tname = box\n";
         let shut = |at: &Path| {
             write(at, OWN);
-            std::fs::set_permissions(at, std::fs::Permissions::from_mode(0)).unwrap();
+            std::fs::set_permissions(at, std::fs::Permissions::from_mode(0o000)).unwrap();
         };
         for what in [
             "unreadable",
