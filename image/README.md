@@ -91,7 +91,10 @@ incus launch skein-fleet <name> -c security.nesting=true
   `skein-ready`: the VM is ready when it has booted, and skein is ready when the cockpit answers.
   On the boot after `skein-fleet migrate` (`skein.move=1`), it first receives the move the host put
   at `.skein-move/move.bundle` on the share: the boxes into `/boxes`, each in its project quota,
-  then `skein fleet-owner claim`, writing what each step said to `.skein-move/result`.
+  then `skein fleet-owner claim`, writing what each step said to `.skein-move/result`. On the boot
+  after `skein-fleet migrate --back` (`skein.back=1`), it first runs `skein migrate send --stop`
+  and moves the backup to `.skein-move/back.bundle` for the sbx fleet, writing
+  `.skein-move/back.result`.
 - **Volumes grown at boot** (`skein-grow.service`): `skein-fleet resize --disk` makes a volume's
   file larger while the VM is off, and this grows each mounted volume's ext4 to its disk.
 - **apt sources:** Debian's live mirror for trixie, trixie-updates and trixie-security

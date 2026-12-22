@@ -663,6 +663,28 @@ pub fn ensure_may_start(home: &Path) -> Result<(), String> {
     }
 }
 
+/// Put this fleet in receive mode for a move landing on it (`skein migrate receive --here`), as
+/// `bootstrap.sh` does for a fleet installed to receive one: it does not use the volume until the
+/// move's cutover makes it the owner, and that cutover checks the fleet the move came from stopped
+/// its boxes for the backup this fleet was restored from ([`ensure_moved_out`]). Refused on the
+/// volume's owner, which has nothing to take over.
+pub fn mark_receiving(home: &Path) -> Result<(), String> {
+    let dot = fleet_dir().ok_or("no fleet root is set")?;
+    let mine = fleet_id_in(&dot);
+    if let Some(owner) = read_owner(home)? {
+        if mine.as_deref() == Some(owner.fleet_id.as_str()) {
+            return Err(format!(
+                "this fleet ({}) owns {}, so a move has nothing to land on here. Nothing changed. \
+                 Receive the backup on the fleet the move goes to.",
+                owner.fleet_id,
+                home.display()
+            ));
+        }
+    }
+    fs::create_dir_all(&dot).map_err(|e| format!("creating {}: {e}", dot.display()))?;
+    write_atomic(&dot.join(RECEIVE_MARKER), &dot, b"")
+}
+
 /// VM-local, in `.skein`: this fleet is giving the volume back to the fleet it names, so no box
 /// starts here (`skein migrate rollback`).
 const ROLLING_BACK: &str = "rolling-back";

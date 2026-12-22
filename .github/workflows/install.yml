@@ -22,8 +22,8 @@ name: install
 #
 # Not a gate of `tools/gates.sh`: it needs root and a hypervisor. Besides the host side and the
 # image, it runs when the move's own code changes (`src/volume`, `src/fence.rs`), which the
-# `migrate` job drives. Runs on `try/install-*` and
-# `try/fleetmove-*` pushes, so a sabotage can be proved there; never for a pull request from a fork.
+# `migrate` job drives. Runs on `try/install-*`, `try/fleetmove-*` and `try/fleetback-*` pushes,
+# so a sabotage can be proved there; never for a pull request from a fork.
 on:
   push:
     branches: ["**"]
@@ -46,7 +46,7 @@ jobs:
   release:
     if: >-
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-      && (!startsWith(github.ref_name, 'try/') || startsWith(github.ref_name, 'try/install-') || startsWith(github.ref_name, 'try/fleetmove-'))
+      && (!startsWith(github.ref_name, 'try/') || startsWith(github.ref_name, 'try/install-') || startsWith(github.ref_name, 'try/fleetmove-') || startsWith(github.ref_name, 'try/fleetback-'))
     uses: ./.github/workflows/fleet-release.yml
     with:
       url: http://127.0.0.1:8765
@@ -140,12 +140,16 @@ jobs:
   # and the checks: every class of thing arrived (the box on the VM's skein-boxes volume, read off
   # the disk image, in a project quota of its own; the rest where it was on the shared volume),
   # no credential travelled or is readable by anyone else, and the sbx fleet's root is byte for
-  # byte as it was.
+  # byte as it was. Then the way back: work done on the VM, `skein-fleet migrate --back` killed
+  # once the VM has written its boxes out (the VM is still the volume's one owner) and run again,
+  # and the checks: the box on the sbx fleet is the VM's, with that work, the sbx fleet's copy from
+  # before the move is set aside whole, and the sbx fleet owns the volume, which holds the VM's
+  # rules, memory and login and points where the sbx fleet sees it.
   migrate:
     needs: release
     if: >-
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-      && (!startsWith(github.ref_name, 'try/') || startsWith(github.ref_name, 'try/install-') || startsWith(github.ref_name, 'try/fleetmove-'))
+      && (!startsWith(github.ref_name, 'try/') || startsWith(github.ref_name, 'try/install-') || startsWith(github.ref_name, 'try/fleetmove-') || startsWith(github.ref_name, 'try/fleetback-'))
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
@@ -219,10 +223,44 @@ jobs:
           python3 krunboot/ci/sbxmove.py arrived "$SBX_STUB_HOME" "$SBX_STUB_FLEET" \
             "$RUNNER_TEMP/arrived/web-main" "$RUNNER_TEMP/before.json" || rc=1
           exit $rc
+      # Work done while the VM owns the volume, on its disk while it is stopped, as a box in it
+      # would write it: a file and a rule in the box. And on the volume, a rule, a memory and a
+      # refreshed login.
+      - name: work on the VM
+        run: |
+          img=$HOME/.local/share/skein-fleet/state/volumes/boxes.img
+          sudo mkdir -p /mnt/vm-boxes
+          sudo mount -o loop "$img" /mnt/vm-boxes
+          sudo python3 krunboot/ci/sbxmove.py vmwork "$SBX_STUB_HOME" /mnt/vm-boxes/web-main
+          sudo umount /mnt/vm-boxes
+      # Killed once the VM has written its boxes out and before the sbx fleet takes the volume:
+      # the VM must still be its one owner, and the rerun must finish the move.
+      - name: skein-fleet migrate --back, killed half way
+        run: |
+          setsid ~/.local/bin/skein-fleet migrate --back > "$RUNNER_TEMP/back-killed.log" 2>&1 &
+          pid=$!
+          for _ in $(seq 9000); do test -f ~/.skein/.skein-move/back.status && break; sleep 0.2; done
+          kill -9 -- "-$pid" 2>/dev/null || kill -9 "$pid" || true
+          cat "$RUNNER_TEMP/back-killed.log"
+          test "$(cat ~/.skein/.skein-move/back.status)" = 0
+          rc=0
+          sbx exec skein-fleet skein fleet-owner check || rc=$?
+          echo "the sbx fleet's fleet-owner check, killed half way: exit $rc"
+          test "$rc" = 3
+      - name: skein-fleet migrate --back, run again
+        run: ~/.local/bin/skein-fleet migrate --back
+      - name: the VM's work is back on the sbx fleet, which owns the volume and can read it
+        run: |
+          sbx exec skein-fleet skein fleet-owner check
+          sbx exec skein-fleet skein repoint | tee "$RUNNER_TEMP/repoint.txt"
+          grep -q 'nothing to repoint' "$RUNNER_TEMP/repoint.txt"
+          ! systemctl --user is-active --quiet skein-fleet.service
+          test ! -e ~/.skein/.skein-move
+          python3 krunboot/ci/sbxmove.py back "$SBX_STUB_HOME" "$SBX_STUB_FLEET" "$RUNNER_TEMP/before.json"
       - if: failure()
         run: |
           journalctl --user --no-pager -o cat | grep -E 'skein-cockpit|skein:' | tail -n 120 || true
-          cat ~/.skein/.skein-move/result 2>/dev/null || true
+          cat ~/.skein/.skein-move/result ~/.skein/.skein-move/back.result 2>/dev/null || true
       - if: ${{ !cancelled() }}
         run: journalctl --user --no-pager > "$RUNNER_TEMP/skein-fleet.log" 2>&1 || true
       - uses: actions/upload-artifact@v7

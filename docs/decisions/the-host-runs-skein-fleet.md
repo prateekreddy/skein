@@ -45,7 +45,19 @@ answers recorded in own-the-vm.md §12.
   move: they stay where the broker and everything else already find them, and a credential is
   never copied, printed or put in a backup. The sandbox is left as it was, the way back; the
   cutover's message gives the commands that stop or remove it, and runs neither. This is the
-  same-machine move `tests/migrate_fleetmove.rs` names, driven from the host.
+  same-machine move `tests/migrate_fleetmove.rs` names, driven from the host. `skein-fleet
+  migrate` says all of this, and how to go back, before it stops anything.
+
+- *The way back is the same move the other way* (SKEIN-2021). `skein-fleet migrate --back`
+  restarts the VM, whose boot runs `skein migrate send --stop` before the door opens and puts the
+  backup at `~/.skein/.skein-move/back.bundle`; then it stops the VM and runs `skein migrate
+  receive --here` and `skein fleet-owner claim` inside the sandbox. Every box comes back as the VM
+  had it, so none returns to its old copy: the sandbox's copies from before the move are set aside
+  whole under its `/boxes/.skein/set-aside`, never deleted, and the receive refuses a volume the
+  sandbox's skein could not read before it changes anything. The volume has one owner throughout,
+  the VM until that claim and the sandbox after it, and the claim checks that the VM stopped its
+  boxes for this very backup. A kill at any step leaves `.skein-move/back.request`, and the rerun
+  finishes from where it stopped.
 
 **Rules out.**
 
@@ -64,7 +76,9 @@ answers recorded in own-the-vm.md §12.
 - `.github/workflows/install.yml`, job `migrate`: a fixture sbx fleet on a fresh runner, moved by
   `skein-fleet migrate`; `krunboot/ci/sbxmove.py` fails unless each class arrived (the box read
   off the VM's disk image, with its project quota), no credential travelled or is readable by
-  others, and the sbx fleet's root is byte for byte as it was.
+  others, and the sbx fleet's root is byte for byte as it was; then, after work on the VM and a
+  `skein-fleet migrate --back` killed half way and run again, fails unless the sandbox owns the
+  volume, the VM's file, rule, memory and login are back, and the old copy is set aside whole.
 - `.github/workflows/fleet-release.yml`, job `macos`: `skein-fleet sign` gives `skein-krun` exactly
   the one entitlement. The macOS install itself is not run anywhere yet: hosted Mac runners have no
   nested virtualisation, so it waits for the Mac trial (own-the-vm.md §10).
