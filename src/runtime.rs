@@ -1070,8 +1070,8 @@ mod tests {
     /// session's process group without SIGHUP ignored (the hangup that ends the agent ends it too);
     /// `closed` not checking that the record is still `started` (it writes over the `exited 0`);
     /// or not checking that it is the same shell's (it writes over the restarted session's start
-    /// when the first session's watcher notices after it, which is run by hand, since how soon a
-    /// watcher notices is `tail`'s to decide).
+    /// when the first session's watcher notices after it, which is run by hand, since a watcher
+    /// notices only at its next once-a-second poll).
     #[test]
     fn an_agent_whose_session_is_killed_is_recorded_as_closed() {
         use std::path::Path;
@@ -1155,7 +1155,7 @@ mod tests {
             }
             read()
         };
-        // Longer than the watcher's own poll of a shell (`tail --pid`'s second) and its write.
+        // Longer than the watcher's own poll of a shell (its once-a-second `kill -0`) and its write.
         let settle = || std::thread::sleep(Duration::from_millis(2500));
         let alive = |pid: &str| {
             Command::new("kill")
@@ -1189,8 +1189,8 @@ mod tests {
                      second start (first {first}, second {second})"
                 ));
             }
-            // How soon the first session's watcher notices its shell gone is `tail`'s to decide
-            // (a second's poll, or at once), so the order above is not the test's to choose. A
+            // The first session's watcher notices its shell gone at its next poll, up to a second
+            // later, so the order above is not the test's to choose. A
             // watcher that noticed only now, after the second start, is run by hand.
             let late = crate::testutil::box_shell(dir)
                 .arg("-c")
@@ -1254,6 +1254,146 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// **A watcher waiting on a shell costs no CPU, and says `closed` once the shell goes**
+    /// (SKEIN-2022).
+    ///
+    /// The plugin's own `box-launch.sh watch`, started as a child of the test against a `sleep`
+    /// the test owns, with a `started` record by that pid in place. Its CPU, its own and that of
+    /// every process under it (`utime + stime + cutime + cstime` from `/proc/<pid>/stat`, in the
+    /// kernel's fixed 100 Hz clock ticks), is read before and after three seconds of waiting. Then the shell is
+    /// killed, and the record must read `closed` and the watcher must exit.
+    ///
+    /// **What makes it fail:** the wait put back as `tail --pid="$pid" -f /dev/null`, which uutils
+    /// tail 0.8 serves with a busy poll, about seven ticks in the three seconds (measured);
+    /// the loop's `read -rt 1` dropped, so it spins on `kill -0`; or the loop not ending when the
+    /// shell does, so `closed` never arrives.
+    #[test]
+    fn a_waiting_watcher_costs_no_cpu_and_still_says_closed() {
+        use std::path::Path;
+        use std::process::{Command, Stdio};
+        use std::time::{Duration, Instant};
+        if !Path::new("/proc/self/stat").exists() {
+            crate::testutil::skip("no /proc here, so a process's CPU cannot be read");
+            return;
+        }
+        let dir = crate::testutil::tempdir();
+        let dir: &Path = dir.as_ref();
+        let fleet = dir.join(".box-script/fleet");
+        let project = dir.join(".box-script/project");
+        let probe = fleet.join(".skein/plugin-turn-state/probe");
+        std::fs::create_dir_all(&probe).unwrap();
+        crate::testutil::write_executable(
+            &probe.join("box-launch.sh"),
+            crate::probes::PROBE_LAUNCH_SH,
+        );
+        crate::testutil::write_executable(&probe.join("box-self.sh"), crate::probes::BOX_SELF_SH);
+        let store = dir.join("store");
+        std::fs::create_dir_all(store.join("skein")).unwrap();
+        std::fs::create_dir_all(project.join(".claude")).unwrap();
+        std::os::unix::fs::symlink(store.join("skein"), project.join(".claude/skein")).unwrap();
+        let record = fleet.join(".skein/reports/thing-x/agent.json");
+        std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+
+        // The test's own processes, killed however it ends.
+        struct Reap(Vec<std::process::Child>);
+        impl Drop for Reap {
+            fn drop(&mut self) {
+                for child in &mut self.0 {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+            }
+        }
+        let mut reap = Reap(Vec::new());
+        reap.0
+            .push(Command::new("sleep").arg("300").spawn().unwrap());
+        let shell = reap.0[0].id();
+        std::fs::write(
+            &record,
+            format!(
+                "{{\"box\":\"thing-x\",\"from\":\"launch\",\"agent\":\"claude\",\
+                 \"event\":\"started\",\"code\":null,\"pid\":{shell},\
+                 \"ts\":\"2026-12-22T00:00:00Z\"}}\n"
+            ),
+        )
+        .unwrap();
+        reap.0.push(
+            crate::testutil::box_shell(dir)
+                .arg(probe.join("box-launch.sh"))
+                .args(["watch", "claude", &shell.to_string()])
+                .env("SKEIN_BOX", "thing-x")
+                .env("PATH", "/usr/local/bin:/usr/bin:/bin")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        let watcher = reap.0[1].id();
+        // A process's CPU and that of every process under it: a child still running is not in
+        // its parent's `cutime` until it is reaped, and a `tail` the watcher waits in is one.
+        fn ticks(pid: u32) -> u64 {
+            let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+                return 0;
+            };
+            // After the `)` that ends the command name: state is field 3, utime field 14.
+            let rest = &stat[stat.rfind(')').unwrap() + 2..];
+            let fields: Vec<&str> = rest.split_whitespace().collect();
+            let own: u64 = fields[11..15]
+                .iter()
+                .map(|f| f.parse::<u64>().unwrap())
+                .sum();
+            let tasks = std::fs::read_dir(format!("/proc/{pid}/task"))
+                .into_iter()
+                .flatten();
+            let children = tasks
+                .flatten()
+                .filter_map(|task| std::fs::read_to_string(task.path().join("children")).ok())
+                .collect::<String>();
+            own + children
+                .split_whitespace()
+                .filter_map(|child| child.parse::<u32>().ok())
+                .map(ticks)
+                .sum::<u64>()
+        }
+        assert!(
+            Path::new(&format!("/proc/{watcher}/task/{watcher}/children")).exists(),
+            "this kernel does not list a process's children, so the CPU of what the watcher \
+             runs cannot be counted"
+        );
+        let ticks = || ticks(watcher);
+
+        std::thread::sleep(Duration::from_millis(500));
+        let before = ticks();
+        std::thread::sleep(Duration::from_secs(3));
+        let spent = ticks() - before;
+        assert!(
+            spent <= 2,
+            "a watcher waiting three seconds on a live shell spent {spent} clock ticks of CPU, \
+             where waiting should cost none"
+        );
+
+        reap.0[0].kill().unwrap();
+        reap.0[0].wait().unwrap();
+        let until = Instant::now() + Duration::from_secs(10);
+        let read = || std::fs::read_to_string(&record).unwrap_or_default();
+        while !read().contains("\"event\":\"closed\"") && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let now = read();
+        assert!(
+            now.contains("\"agent\":\"claude\",\"event\":\"closed\",\"code\":null"),
+            "the shell was killed and the watcher left {now}"
+        );
+        while reap.0[1].try_wait().unwrap().is_none() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(
+            reap.0[1].try_wait().unwrap().is_some(),
+            "the watcher still runs after saying closed"
+        );
     }
 
     /// **A resume that failed at once is on the launch record while the new conversation runs,

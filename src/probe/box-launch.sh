@@ -37,7 +37,7 @@
 # agent, never signalled while the shell lives, runs on with no terminal. Measured on tmux 3.6 with
 # dash and bash. Instead a `started` that names its shell leaves a watcher behind, out of the
 # session's process group (setsid, SIGHUP ignored) so the hangup does not reach it, which waits for
-# that shell to go (`tail --pid`, no fork while it waits) and then says `closed` — only if the
+# that shell to go (a once-a-second `kill -0`, no fork while it waits) and then says `closed` — only if the
 # record still says `started` by that same shell. A shell that returned wrote `exited` first, and
 # a session started since wrote its own `started`, so neither is written over; every write holds
 # one box-local lock, so the check and the write are one step. Where the store is and which box this is are box-self.sh's answers, as for every
@@ -92,11 +92,19 @@ name="$(skein_box_name)" || exit 0
 dir="$(skein_box_reports)" || exit 0
 record="$dir/agent.json"
 
-# The watcher a `started` leaves: wait for the shell to go, then say `closed` as below.
+# The watcher a `started` leaves: wait for the shell to go, then say `closed` as below. It asks
+# once a second with the `kill -0` builtin and waits between asks in a `read -t` on a fifo of its
+# own that nothing writes, so a waiting watcher forks nothing and costs no measurable CPU; `sleep`
+# stands in where no fifo can be made. Not `tail --pid`: uutils tail polls the pid in a busy loop,
+# about 2.5% of a core for each waiting watcher (SKEIN-2022).
 if [ "$event" = watch ]; then
   trap '' HUP
-  tail --pid="$pid" -f /dev/null 2>/dev/null ||
-    while kill -0 "$pid" 2>/dev/null; do sleep 2; done
+  nap='sleep 1'
+  d="$(mktemp -d "${TMPDIR:-/tmp}/skein-watch.XXXXXX" 2>/dev/null)" &&
+    mkfifo "$d/w" 2>/dev/null && exec 8<>"$d/w" && nap='read -rt 1 -u 8'
+  [ -z "$d" ] || rm -rf "$d" 2>/dev/null
+  while kill -0 "$pid" 2>/dev/null; do $nap || :; done
+  exec 8<&- 2>/dev/null
   exec bash "$0" closed "$agent" "$pid"
 fi
 
