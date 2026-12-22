@@ -6,8 +6,8 @@
 # Not a script on its own. `skein box-start` writes each box's shim as `#!/bin/sh`, then the two
 # values that are the box's own, then this file, which it carries (`SUDO_SHIM_SH`):
 #
-#   skein_box       the box's name, which a package request is filed under
-#   skein_launcher  the launcher, which `--request-package` files the request through
+#   skein_box   the box's name, which a package request is filed under
+#   skein_asks  the `skein` whose `box-request package` files the request
 #
 # Run by /bin/sh, so POSIX shell only. Static, so the same bytes serve every box;
 # `fleet::launcher_revision` hashes it with the launcher.
@@ -17,8 +17,8 @@
 # fails, because nothing has been installed yet; what changes is that the ask now goes somewhere.
 out=''
 rc=9
-if [ -x "$skein_launcher" ]; then
-  out=$("$skein_launcher" --request-package "$skein_box" "$@" 2>&1)
+if [ -x "$skein_asks" ]; then
+  out=$("$skein_asks" box-request package "$skein_box" "$@" 2>&1)
   rc=$?
 fi
 # 0 filed, 3 refused for the name. Both have already said the useful thing; anything else means

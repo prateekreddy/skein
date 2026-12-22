@@ -116,7 +116,7 @@ pub use crate::state::access::Grant;
 /// A whitelist of shapes rather than a blacklist of tricks, the same way [`slug_is_nameable`] and
 /// [`crate::substrate`]'s package check are, and for the same reason: a blacklist is a list of the
 /// attacks somebody thought of. Every id this fleet files is `w-` and eight hex digits
-/// (`box-session.sh`, `request_write`), or `date -u +%Y%m%d-%H%M%S-$$` in an older record, both
+/// (`fleet::boxrequest`), or `date -u +%Y%m%d-%H%M%S-$$` in an older record, both
 /// of which this admits with room to spare.
 pub(super) fn id_is_nameable(id: &str) -> bool {
     !id.is_empty()
@@ -133,7 +133,7 @@ pub(super) fn id_is_nameable(id: &str) -> bool {
 /// GitHub's own rules are narrower than this; the shapes refused here are the ones that would stop
 /// the string being a repository at all — an empty side, a path escape, or anything that could end
 /// the path and start something else.
-pub(super) fn slug_is_nameable(slug: &str) -> bool {
+pub fn slug_is_nameable(slug: &str) -> bool {
     let Some((owner, name)) = slug.split_once('/') else {
         return false;
     };

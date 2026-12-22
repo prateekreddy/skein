@@ -13,7 +13,7 @@
 //! constrain, and it had unauthenticated write access to the API that governs the constraint. The
 //! whole of gitgate could be undone through it without touching a token:
 //!
-//! 1. `box-session.sh --request-write <self> <any repo> "…"` files a request.
+//! 1. `skein box-request write <self> <any repo> "…"` files a request.
 //! 2. `POST /api/fleet/git-grants/<id> {"approve":true,"hours":0}` approves it, permanently.
 //! 3. The host mints a write token for that repository and places it in the box.
 //!

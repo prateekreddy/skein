@@ -128,7 +128,7 @@ puts it.
   `the_caches_are_on_the_trees_file_system_and_pnpm_hard_links_into_a_worktree` and
   `a_link_where_the_area_should_be_is_refused` (`tests/fleet_launch/repotools.rs`), each run in
   started boxes; its bind is
-  `fleet::binds::tools_area` and the tools are pointed at it by the session block's `SKEIN_REPO_TOOLS` export (`src/box-session.sh:1753`). Which
+  `fleet::binds::tools_area` and the tools are pointed at it by the session block's `SKEIN_REPO_TOOLS` export (`src/box-session.sh:1272`). Which
   caches follow which kind, and no box gets a compiler wrapper: fleet test
   `a_repos_kinds_decide_its_caches_and_no_box_gets_a_compiler_wrapper`; the kinds a box is handed:
   tests `a_checkouts_kinds_are_read_off_its_files` (`src/repos/kinds.rs`) and

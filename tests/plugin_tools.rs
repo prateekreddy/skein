@@ -9,7 +9,7 @@
 
 mod common;
 
-use common::{have, skip, Scratch};
+use common::Scratch;
 use serde_json::{json, Value};
 use std::fs;
 use std::io::Write;
@@ -114,13 +114,20 @@ impl Box_ {
         self.dir.path().join(rel)
     }
 
+    /// The fleet's own `skein`, where a box's tools find it (skein-mcp's `box_request()`).
+    fn with_skein(&self) {
+        fs::create_dir_all(self.at("fleet/.skein")).unwrap();
+        std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_skein"), self.at("fleet/.skein/skein"))
+            .unwrap();
+    }
+
     fn put(&self, rel: &str, body: &str) {
         let p = self.at(rel);
         fs::create_dir_all(p.parent().unwrap()).unwrap();
         fs::write(p, body).unwrap();
     }
 
-    /// A `package` request, filed as the launcher files one.
+    /// A `package` request, filed as the verb files one.
     fn package(&self, box_name: &str, id: &str, at: &str, manager: &str, packages: &[&str]) {
         self.file(
             box_name,
@@ -129,7 +136,7 @@ impl Box_ {
         );
     }
 
-    /// A `write` request, filed as the launcher files one.
+    /// A `write` request, filed as the verb files one.
     fn write_request(&self, box_name: &str, id: &str, at: &str, repo: &str) {
         self.file(
             box_name,
@@ -2117,25 +2124,19 @@ fn the_answer_skein_delivers_is_the_one_skein_requests_reads() {
     );
 }
 
-/// **`skein_request_package` files through the launcher's own entry point, one `package` envelope
+/// **`skein_request_package` files through the verb's own entry point, one `package` envelope
 /// in this box's own outbox (SKEIN-1517, slice 7), with the agent's `why` in its body, and answers
-/// with the id and the launcher's sentence**; and it is capped at five waiting, with the ending the owner chose for this queue:
+/// with the id and the verb's sentence**; and it is capped at five waiting, with the ending the owner chose for this queue:
 /// "granted or denied", where a question's is "answered or dismissed".
 ///
 /// What would make it fail: the tool writing the file itself (no launcher sentence, and a second
-/// copy of the package-name rules); the id not parsed from what the launcher said; `--why` not
-/// passed, or not written into the request by `request_package`; the cap not applied to this
+/// copy of the package-name rules); the id not parsed from what the verb said; `--why` not
+/// passed, or not written into the request by the verb; the cap not applied to this
 /// queue, or its sentence ending as a question's does.
 #[test]
 fn a_package_request_goes_through_the_launcher_and_is_capped() {
-    if !have("jq") {
-        return skip("no jq, so the launcher cannot file a package request");
-    }
     let b = Box_::new("skein-tools-it-askpkg");
-    b.put(
-        "fleet/.skein/box-session.sh",
-        include_str!("../src/box-session.sh"),
-    );
+    b.with_skein();
     fs::create_dir_all(b.at("fleet/.skein/outbox/example")).unwrap();
     let (got, said) = b.call_said(
         "example",
@@ -2167,7 +2168,7 @@ fn a_package_request_goes_through_the_launcher_and_is_capped() {
     );
     let id = id.to_string();
 
-    // Four more waiting, filed by hand in the launcher's shape, make five.
+    // Four more waiting, filed by hand in the verb's shape, make five.
     for n in 1..5 {
         let rid = format!("2026010{n}-000000-1");
         b.put(
@@ -2197,19 +2198,13 @@ fn a_package_request_goes_through_the_launcher_and_is_capped() {
 /// **A package request without a `why` is refused, and nothing is filed**: missing, blank, not
 /// text, or more than one line.
 ///
-/// What would make it fail: the tool not checking `why` before it calls the launcher — the
-/// launcher files a request with or without one, because the sudo shim never has one, so only the
+/// What would make it fail: the tool not checking `why` before it calls the verb — the
+/// verb files a request with or without one, because the sudo shim never has one, so only the
 /// tool can require it.
 #[test]
 fn a_package_request_without_a_why_is_refused() {
-    if !have("jq") {
-        return skip("no jq, so the launcher cannot file a package request");
-    }
     let b = Box_::new("skein-tools-it-askwhy");
-    b.put(
-        "fleet/.skein/box-session.sh",
-        include_str!("../src/box-session.sh"),
-    );
+    b.with_skein();
     fs::create_dir_all(b.at("fleet/.skein/outbox/example")).unwrap();
     for (what, args) in [
         (
@@ -4950,29 +4945,23 @@ fn five_lost_answers_come_back_and_a_sixth_question_goes_through() {
 /// **A package answer lost from a box's inbox does not strand the ask: one pass puts it back, and
 /// the same ask files again** (SKEIN-1517, §2.5 of `docs/designs/one-outbox.md`).
 ///
-/// The box asks for a package through the shipped tool and the real launcher, skein copies it, and
-/// the owner denies it. Then the answer is deleted from the box's inbox, so the launcher, which
+/// The box asks for a package through the shipped tool and the real verb, skein copies it, and
+/// the owner denies it. Then the answer is deleted from the box's inbox, so the verb, which
 /// reads only the inbox, takes the ask as still open and files nothing new: the loss alone has
 /// stranded it, which is the failure. One pass of `inbox::keep_every_box` writes the denial back
 /// from skein's record, and the same ask is filed again as a new request.
 ///
 /// What would make it fail: the pass returning before it writes, or not reading the package
 /// records (the third ask is swallowed as "already asked"); an answer written back in a shape the
-/// launcher does not read as closing the ask (the same).
+/// verb does not read as closing the ask (the same).
 #[test]
 fn a_lost_package_answer_comes_back_and_the_same_ask_files_again() {
-    if !have("jq") {
-        return skip("no jq, so the launcher cannot file a package request");
-    }
     let _lock = common::env_lock();
     let b = Box_::new("skein-tools-it-lostpkg");
     let mut env = common::env_pins();
     env.set("SKEIN_HOME", b.at("home"));
     env.set("SKEIN_FLEET_ROOT", b.at("fleet"));
-    b.put(
-        "fleet/.skein/box-session.sh",
-        include_str!("../src/box-session.sh"),
-    );
+    b.with_skein();
     fs::create_dir_all(b.at("fleet/.skein/outbox/example")).unwrap();
     fs::create_dir_all(b.at("home/boxes/example/inbox")).unwrap();
     let state = b.at("home/boxes/example");

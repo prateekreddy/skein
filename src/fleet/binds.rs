@@ -115,13 +115,13 @@ pub fn sudo(shim_fd: i32, sudo: Option<&str>) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// The shim's text: the box's name and the launcher's path baked in, then `body`, `sudo-shim.sh`.
+/// The shim's text: the box's name and the `skein` it files through ([`asks_through`]) baked in, then `body`, `sudo-shim.sh`.
 /// Baked in because the shim runs in whatever shell an agent has, and an attach shell enters the
 /// namespace without `$SKEIN_BOX`.
-pub fn sudo_shim(box_name: &str, launcher: &str, body: &str) -> String {
+pub fn sudo_shim(box_name: &str, asks: &str, body: &str) -> String {
     shim_text(
         "#!/bin/sh",
-        &[&[("skein_box", box_name)], &[("skein_launcher", launcher)]],
+        &[&[("skein_box", box_name)], &[("skein_asks", asks)]],
         body,
     )
 }
@@ -474,16 +474,19 @@ pub fn on_path(path: &str, name: &str) -> Option<String> {
     real.is_file().then(|| real.to_str().map(str::to_string))?
 }
 
-/// The launcher the shim files a package request through: `launcher`, the path it was started
-/// as, resolved, when that is a file; else where the launcher is installed, the path
-/// `fleet::box_session_path` builds. A launcher started some other way (sourced, piped, through a
-/// wrapper) would otherwise leave the shim no launcher, and asking would quietly stop working.
-pub fn shim_launcher(launcher: &str, fleet_root: &str) -> String {
-    std::fs::canonicalize(launcher)
+/// The `skein` a shim files a request through (`fleet::boxrequest`): the fleet's own, under its
+/// root's `.skein`, which every covered box sees read-only and an update replaces in place. Where
+/// there is none, a fixture fleet or a `skein` run from somewhere else, the one that is running,
+/// or the shim would have nothing to ask through and asking would quietly stop working.
+pub fn asks_through(fleet_root: &str) -> String {
+    let installed = format!("{fleet_root}/.skein/skein");
+    if std::path::Path::new(&installed).is_file() {
+        return installed;
+    }
+    std::env::current_exe()
         .ok()
-        .filter(|p| p.is_file())
         .and_then(|p| p.to_str().map(str::to_string))
-        .unwrap_or_else(|| format!("{fleet_root}/.skein/box-session.sh"))
+        .unwrap_or(installed)
 }
 
 // --- Every box's drop-boxes, the workshop box's too (SKEIN-1463) -------------------------------
@@ -494,7 +497,7 @@ pub fn shim_launcher(launcher: &str, fleet_root: &str) -> String {
 // measure asks and git writes go into its outbox instead (SKEIN-1517), so `asks`, `substrate` and
 // `gitgate` are not made or bound for a box started now. skein reads those from the outbox alone,
 // and a box with no outbox of its own is refused, with the way out, rather than filing where
-// nobody reads (`no_outbox` in the launcher). The directories are made HERE, at fleet scope and
+// nobody reads (`fleet::boxrequest`). The directories are made HERE, at fleet scope and
 // before bwrap, for every box. They used to be made inside the cover, which the workshop box
 // skips, so the workshop box never had one: its `skein-job` always ran unqueued, and its
 // questions and requests had nowhere to land.
@@ -1287,21 +1290,15 @@ pub fn gh_shim(root: &str, fleet_root: &str, own_repo: &str, body: &str) -> Stri
     )
 }
 
-/// The `git` shim's text: the box, the launcher it files the ask through ([`shim_launcher`]), the
+/// The `git` shim's text: the box, the `skein` it files the ask through ([`asks_through`]), the
 /// real `git`, and the sandbox's name, for the network-policy command it prints when GitHub is
 /// blocked (empty when skein was not told it, which the shim says), then `body`, `git-shim.sh`.
-pub fn git_shim(
-    box_name: &str,
-    launcher: &str,
-    root: &str,
-    fleet_name: &str,
-    body: &str,
-) -> String {
+pub fn git_shim(box_name: &str, asks: &str, root: &str, fleet_name: &str, body: &str) -> String {
     shim_text(
         "#!/bin/sh",
         &[
             &[("skein_box", box_name)],
-            &[("skein_launcher", launcher)],
+            &[("skein_asks", asks)],
             &[("skein_git", &format!("{root}/bin/git.real"))],
             &[("skein_fleet", fleet_name)],
         ],

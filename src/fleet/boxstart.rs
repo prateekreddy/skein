@@ -1151,7 +1151,7 @@ pub fn run_os(args: &[std::ffi::OsString]) -> ! {
 }
 
 /// `skein box-start --bwrap <box> <root> <state> <tmp-fd> <home-fd> <state-fd> <vartmp-fd>
-/// <bin-fd> <tools-fd> <skeinbin-fd> <launcher> <rest…>`, as the launcher runs it last
+/// <bin-fd> <tools-fd> <skeinbin-fd> <rest…>`, as the launcher runs it last
 /// (SKEIN-1518, slice 9 step 4): bwrap exec'd with the mount list built here, then `rest`: `--` and
 /// the session. Built in order: the box's own binds ([`binds::own_binds`]), the `sudo` shim written
 /// into its `bin` and bound over the sandbox's ([`sudo_binds`]), its walls ([`binds::wall_binds`],
@@ -1161,8 +1161,7 @@ pub fn run_os(args: &[std::ffi::OsString]) -> ! {
 /// in its home written ([`boxgithub`]).
 ///
 /// The descriptors are the ones [`run`] held and the launcher kept; `<vartmp-fd>`, `<tools-fd>` and
-/// `<skeinbin-fd>` are empty when none was held. `<launcher>` is the path the launcher was started
-/// as, which the `sudo` and `git` shims file requests through.
+/// `<skeinbin-fd>` are empty when none was held.
 ///
 /// The same process throughout, so the descriptors are still open and the pid skein started is
 /// bwrap's. Nothing is written to stdout, which is the channel the anchor comes back on.
@@ -1171,15 +1170,15 @@ fn exec_bwrap(args: &[String]) -> ! {
         eprintln!("{why}");
         std::process::exit(code)
     };
-    let [box_name, root, state, tmp_fd, home_fd, state_fd, vartmp_fd, bin_fd, tools_fd, skeinbin_fd, launcher, rest @ ..] =
+    let [box_name, root, state, tmp_fd, home_fd, state_fd, vartmp_fd, bin_fd, tools_fd, skeinbin_fd, rest @ ..] =
         args
     else {
         fail(
             2,
             &format!(
                 "skein: {VERB} --bwrap takes a box, its root and state, the descriptors of its \
-                 /tmp, home, state, /var/tmp, bin, tools area and skein commands, the launcher's \
-                 path, and the rest of bwrap's arguments"
+                 /tmp, home, state, /var/tmp, bin, tools area and skein commands, and the rest \
+                 of bwrap's arguments"
             ),
         );
     };
@@ -1220,7 +1219,7 @@ fn exec_bwrap(args: &[String]) -> ! {
         Err(why) => fail(1, &why),
     };
     let path = std::env::var("PATH").unwrap_or_default();
-    let sudo = match sudo_binds(box_name, launcher, &bin, &fleet_root, &path) {
+    let sudo = match sudo_binds(box_name, &bin, &fleet_root, &path) {
         Ok(w) => w,
         Err(why) => fail(1, &why),
     };
@@ -1296,7 +1295,6 @@ fn exec_bwrap(args: &[String]) -> ! {
         fleet_root: &fleet_root,
         fleet_name: &given("SKEIN_FLEET_NAME").unwrap_or_default(),
         own_repo: &given("SKEIN_BOX_REPO").unwrap_or_default(),
-        launcher,
         path: &path,
         agent_sock: given("SSH_AUTH_SOCK").as_deref(),
     }) {
@@ -1404,14 +1402,13 @@ fn kept_open(fd: OwnedFd) -> i32 {
 }
 
 /// **The `sudo` shim, written and bound** (SKEIN-1518, slice 9 step 4): when the sandbox has a
-/// `sudo` ([`binds::on_path`] over `path`, the launcher's `PATH`), the shim ([`binds::sudo_shim`]: the box, the
-/// launcher it files through, then `sudo-shim.sh`) is written into the box's `bin` through the
+/// `sudo` ([`binds::on_path`] over `path`, the launcher's `PATH`), the shim ([`binds::sudo_shim`]: the
+/// box, the `skein` it files through, then `sudo-shim.sh`) is written into the box's `bin` through the
 /// descriptor held for it, mode 755, and bound read-only over the resolved `sudo` from the file's
 /// own descriptor ([`binds::sudo`]). No `sudo`, no shim and no words. A shim that cannot be written
 /// stops the start, as the launcher's `|| exit 1` did.
 pub fn sudo_binds(
     box_name: &str,
-    launcher: &str,
     bin: &Held,
     fleet_root: &str,
     path: &str,
@@ -1421,7 +1418,7 @@ pub fn sudo_binds(
     };
     let text = binds::sudo_shim(
         box_name,
-        &binds::shim_launcher(launcher, fleet_root),
+        &binds::asks_through(fleet_root),
         super::kit::SUDO_SHIM_SH,
     );
     let fd = write_new_kept(bin, "sudo", text.as_bytes(), 0o755, None).map_err(|e| {
@@ -1440,8 +1437,6 @@ pub struct CommandsOf<'a> {
     pub fleet_name: &'a str,
     /// The box's own repository, `<owner>/<name>`, or empty.
     pub own_repo: &'a str,
-    /// The path the launcher was started as.
-    pub launcher: &'a str,
     /// The `PATH` the commands are looked for on.
     pub path: &'a str,
     /// `$SSH_AUTH_SOCK`, when it is set.
@@ -1497,7 +1492,7 @@ pub fn command_binds(of: &CommandsOf) -> Result<Vec<String>, String> {
     if let Some(real) = binds::on_path(of.path, "git") {
         let text = binds::git_shim(
             of.box_name,
-            &binds::shim_launcher(of.launcher, of.fleet_root),
+            &binds::asks_through(of.fleet_root),
             of.root,
             of.fleet_name,
             super::kit::GIT_SHIM_SH,
@@ -2253,9 +2248,11 @@ mod tests {
         let dir = tempdir();
         let base = std::fs::canonicalize::<&Path>(dir.as_ref()).unwrap();
         let link = |to: &Path, at: &Path| std::os::unix::fs::symlink(to, at).unwrap();
-        let launcher = base.join("a box's launcher.sh");
-        std::fs::write(&launcher, "").unwrap();
-        let launcher = launcher.to_string_lossy().into_owned();
+        // The fleet's own skein, which the `git` shim asks through.
+        let fleet = base.join("a fleet's root").to_string_lossy().into_owned();
+        let asks = format!("{fleet}/.skein/skein");
+        std::fs::create_dir_all(format!("{fleet}/.skein")).unwrap();
+        std::fs::write(&asks, "").unwrap();
         let sock = base.join("agent.sock");
         let _agent = std::os::unix::net::UnixListener::bind(&sock).unwrap();
         let decoy = base.join("decoy");
@@ -2291,10 +2288,9 @@ mod tests {
                 box_name: "web-main",
                 root: &root,
                 bin: &bin,
-                fleet_root: "/a fleet",
+                fleet_root: &fleet,
                 fleet_name: "o'fleet",
                 own_repo: "acme/web app",
-                launcher: &launcher,
                 path: &path,
                 agent_sock: sock,
             };
@@ -2368,7 +2364,7 @@ mod tests {
                         ("skein_gh", real("gh")),
                         (
                             "skein_gh_helper",
-                            "/a fleet/.skein/git-credential-skein".into(),
+                            format!("{fleet}/.skein/git-credential-skein"),
                         ),
                         ("skein_gh_own", "acme/web app".into()),
                     ],
@@ -2378,7 +2374,7 @@ mod tests {
                     "git",
                     vec![
                         ("skein_box", "web-main".into()),
-                        ("skein_launcher", launcher.clone()),
+                        ("skein_asks", asks.clone()),
                         ("skein_git", real("git")),
                         ("skein_fleet", "o'fleet".into()),
                     ],
@@ -2389,7 +2385,7 @@ mod tests {
                     vec![
                         ("skein_box", "web-main".into()),
                         ("skein_docker", real("docker")),
-                        ("skein_fleet", "/a fleet".into()),
+                        ("skein_fleet", fleet.clone()),
                         ("skein_cgroup_parent", parent.into()),
                     ],
                     super::super::kit::DOCKER_SHIM_SH,

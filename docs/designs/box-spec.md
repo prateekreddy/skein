@@ -15,7 +15,7 @@ drift with every edit; the landmark in the third column is what to search for.
 |---|---|---|---|---|
 | A | 55–180 | `export PATH=`, `box_path=` | the launcher's own PATH and the box's | fixed paths, `$HOME` |
 | B | 180–390 | `cgroup_mount=`, `apply_fleet_ceilings` | where the cgroup tree is; the fleet's shared ceilings | `SKEIN_CGROUP_ROOT`, `SKEIN_FLEET_LIMITS`, `SKEIN_FLEET_GUARANTEES` |
-| C | 387–898 | `request_package`, `request_write`, `--ceilings` | box-side request helpers (not part of a start) | the request queues |
+| C | 387–898 | `fleet::boxrequest`, `--ceilings` | the request helpers are `skein box-request`; the launcher only passes on the words a box started before that still uses, and applies the fleet's ceilings on `--ceilings` | the request queues |
 | D | 899–912 | `What a box inherits` | nothing now: the spec's filter runs in front of the launcher (slice 3) | none |
 | E | 913–960 | `box="${1:?`, `visiting=""` | positionals; whether the box is visiting (its removals are the spec's, slice 3) | argv, `SKEIN_BOX_VISITING` |
 | F | 1098–1306 | `SKEIN_BOX_HELD` | the box's own directories: made, checked and held by `skein box-start`, which runs the start and execs the launcher with the descriptors (slice 9) | box root |

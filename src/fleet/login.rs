@@ -2365,7 +2365,7 @@ for a in sys.argv[2:]:
                     said
                 };
                 let what = format!("{by}, {shut} unreadable");
-                mode(0);
+                mode(0o000);
                 let said = run();
                 mode(0o600);
                 assert_eq!(

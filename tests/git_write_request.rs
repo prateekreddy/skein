@@ -15,14 +15,15 @@
 //! The helper sits on a path every box takes constantly, so it is driven here as git drives it,
 //! over git's own protocol on stdin, rather than as a Rust re-implementation of what it is believed
 //! to do. The `git` shim in front of it is run inside a started box, in
-//! `tests/fleet_launch/boxshims.rs`, and `--request-write`, which the shim files through, here.
+//! `tests/fleet_launch/boxshims.rs`, and `skein box-request write`, which the shim files through,
+//! here.
 //!
 //! The cases that matter most are the refusals. A helper handing the write token to the wrong
 //! repository has quietly rebuilt the blast radius all of this exists to remove.
 
 mod common;
 
-use common::{have, mode_bits_bind, skip, Scratch};
+use common::{mode_bits_bind, skip, Scratch};
 use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -132,12 +133,12 @@ impl Box_ {
         )
     }
 
-    /// Run `box-session.sh --request-write` the way the git shim runs it: the box's own name baked
+    /// Run `skein box-request write` the way the git shim runs it: the box's own name baked
     /// into argument 1, and **no `SKEIN_BOX` in the environment at all**.
     ///
     /// Removed rather than left alone, because this test process runs inside a box and would
-    /// otherwise hand the launcher that box's name. Not *set* either: set to the same name that was
-    /// passed, it would make every assertion here blind to which of the two the launcher read,
+    /// otherwise hand the verb that box's name. Not *set* either: set to the same name that was
+    /// passed, it would make every assertion here blind to which of the two the verb read,
     /// which is the property these tests pin.
     fn ask(&self, box_name: &str, argv: &[&str]) -> (i32, String) {
         self.ask_as(box_name, None, argv)
@@ -179,7 +180,7 @@ impl Box_ {
         master: Option<&str>,
         argv: &[&str],
     ) -> (i32, String) {
-        let mut cmd = Command::new("bash");
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_skein"));
         match master {
             Some(m) => cmd.env("SKEIN_BOX_MASTER", m),
             None => cmd.env_remove("SKEIN_BOX_MASTER"),
@@ -189,9 +190,7 @@ impl Box_ {
         } else {
             cmd.env_remove("SKEIN_GIT_TOKENS");
         }
-        cmd.arg(script("box-session.sh"))
-            .arg("--request-write")
-            .arg(arg_box)
+        cmd.args(["box-request", "write", arg_box])
             .args(argv)
             .env("SKEIN_FLEET_ROOT", &self.fleet)
             .env("SKEIN_STATE", self.state(arg_box))
@@ -200,7 +199,7 @@ impl Box_ {
             Some(b) => cmd.env("SKEIN_BOX", b),
             None => cmd.env_remove("SKEIN_BOX"),
         };
-        let out = cmd.output().expect("bash to run the launcher");
+        let out = cmd.output().expect("skein to run");
         let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
         text.push_str(&String::from_utf8_lossy(&out.stderr));
         (out.status.code().unwrap_or(-1), text)
@@ -461,9 +460,6 @@ fn a_host_that_is_not_github_is_left_entirely_alone() {
 
 #[test]
 fn asking_to_write_another_repo_files_one_request_however_often_it_is_asked() {
-    if !have("jq") {
-        return skip("jq is not installed");
-    }
     let b = Box_::new("ask");
     let (code, out) = b.ask("web-main", &["acme/thing", "fix", "the", "shared", "type"]);
     assert_eq!(code, 0, "{out}");
@@ -520,15 +516,12 @@ fn granted_ask(b: &Box_, id: &str) {
 /// request cannot be answered twice. The grant is live in the box exactly when the host keeps a
 /// token file for the repository there, or the line saying why a live grant has none.
 ///
-/// What would make it fail: `request_write` counting `granted` whatever the token directory holds
+/// What would make it fail: the verb counting `granted` whatever the token directory holds
 /// (the first ask files nothing, "already asked"); it ignoring the token file (the second ask
 /// files again); it ignoring the reason file (the third files again); or it not saying the old
 /// grant ended (the line is missing).
 #[test]
 fn a_granted_ask_whose_grant_has_ended_is_asked_again_and_a_live_one_is_not() {
-    if !have("jq") {
-        return skip("jq is not installed");
-    }
     let b = Box_::new("ask-again");
     granted_ask(&b, "20261115-100000-1");
 
@@ -586,21 +579,17 @@ fn a_granted_ask_whose_grant_has_ended_is_asked_again_and_a_live_one_is_not() {
 /// **A box's own envelope cannot stop a real ask by saying it was granted** (SKEIN-1517, slice 8).
 ///
 /// The box writes its outbox, so every byte of an envelope is its own word, a `state` included.
-/// skein's answer is in the box's read-only inbox, and that is the only thing the launcher's
+/// skein's answer is in the box's read-only inbox, and that is the only thing the verb's
 /// "already asked" reads. Here the envelope says `granted`, at the top and in its body, and skein
 /// answered it `denied`: a push retried after that must file a fresh request, or the owner is never
 /// asked again. And while skein has not answered at all, the ask is open and collapses, whatever
 /// the envelope says. From an unscoped box, where a `granted` ask counts with no token to check,
-/// so a launcher believing the envelope would say "already asked".
+/// so a verb believing the envelope would say "already asked".
 ///
-/// What would make it fail: the launcher reading `state` from the request file rather than the
-/// inbox (the sabotage run: `state="$(settled_jq '.state // .body.state // ""' "$f")"` in place of
-/// the inbox read, and the denied ask reads `granted` and files nothing).
+/// What would make it fail: the verb reading `state` from the request file rather than the
+/// inbox: the denied ask then reads `granted` and files nothing.
 #[test]
 fn an_envelope_saying_granted_does_not_stop_a_real_ask() {
-    if !have("jq") {
-        return skip("jq is not installed");
-    }
     let b = Box_::new("self-granted");
     answered_ask(&b, "w-0000aaaa", "denied");
     let (code, out) = b.ask("web-main", &["acme/thing", "pushing main"]);
@@ -641,9 +630,6 @@ fn an_envelope_saying_granted_does_not_stop_a_real_ask() {
 /// through to the pending check (the second ask here would file a third request).
 #[test]
 fn a_fresh_ask_after_an_ended_grant_still_dedupes_while_it_is_pending() {
-    if !have("jq") {
-        return skip("jq is not installed");
-    }
     let b = Box_::new("ask-again-dedupe");
     granted_ask(&b, "20261115-100000-1");
     let (code, out) = b.ask_scoped("web-main", &["acme/thing", "pushing main"]);
@@ -665,15 +651,17 @@ fn a_fresh_ask_after_an_ended_grant_still_dedupes_while_it_is_pending() {
 
 #[test]
 fn a_repository_name_that_could_address_something_else_never_reaches_the_queue() {
-    if !have("jq") {
-        return skip("jq is not installed");
-    }
     let b = Box_::new("badname");
     for bad in [
         "../../.skein/fleet-agent.token",
         "a/b/c",
         "-flag/x",
         "nameonly",
+        "acme/..",
+        "acme/a..b",
+        "acme/",
+        "/thing",
+        "acme/th ing",
     ] {
         let (code, out) = b.ask("web-main", &[bad]);
         assert_eq!(code, 3, "{bad:?} was not refused: {out}");
@@ -687,13 +675,10 @@ fn a_repository_name_that_could_address_something_else_never_reaches_the_queue()
 ///
 /// Its own repo has no GitHub name, so what it names for it is the repo's id or the master copy's
 /// path. The control is the same name from a box with a remote, which is refused as a name.
-/// Planted and watched to fail it: the launcher without its `SKEIN_BOX_MASTER` check (the id reads
+/// Planted and watched to fail it: the verb without its `SKEIN_BOX_MASTER` check (the id reads
 /// "not a repository name"), and the check made to refuse every name (`acme/thing` is not filed).
 #[test]
 fn a_machine_only_box_is_told_it_already_pushes_to_its_own_repo_and_asks_for_others() {
-    if !have("jq") {
-        return skip("jq is not installed");
-    }
     let b = Box_::new("machineonly");
     let master = b.fleet.join("home/.skein/repos/notes/master");
     let master = master.to_string_lossy();
@@ -733,9 +718,6 @@ fn a_machine_only_box_is_told_it_already_pushes_to_its_own_repo_and_asks_for_oth
 /// — and the middle one was skipped.
 #[test]
 fn a_write_request_is_filed_in_its_own_boxs_drop_box() {
-    if !have("jq") {
-        return skip("jq is not installed");
-    }
     let b = Box_::new("perbox");
     let (code, said) = b.ask("web-main", &["someone-else/private", "why"]);
     assert_eq!(code, 0, "{said}");
@@ -757,12 +739,9 @@ fn a_write_request_is_filed_in_its_own_boxs_drop_box() {
 /// skein reads write requests from the outbox alone, so filing one in the old queue would leave it
 /// waiting forever. The refusal is "could not file" (4), the git shim's cue to send the agent to
 /// `skein_ask_person`, and it names the way out. The old queue root is left **writable**, so a
-/// launcher that still fell back to it would file there and fail this.
+/// verb that still fell back to it would file there and fail this.
 #[test]
 fn a_box_with_no_outbox_is_refused_a_write_request_and_told_why() {
-    if !have("jq") {
-        return skip("jq is not installed");
-    }
     let b = Box_::new("oldbox");
     fs::remove_dir_all(b.outbox().join("web-main")).unwrap();
     fs::create_dir_all(b.queue()).unwrap();
@@ -787,13 +766,13 @@ fn a_box_with_no_outbox_is_refused_a_write_request_and_told_why() {
 /// fleet keeps deliberately.
 ///
 /// The mount is stood in for by mode bits: `web-main`'s outbox is writable, `api-main`'s is not,
-/// and the old queue root is left **writable** on purpose — with it read-only a launcher that fell
+/// and the old queue root is left **writable** on purpose — with it read-only a verb that fell
 /// back to it would fail for the wrong reason and this would pass while proving nothing.
 #[test]
 fn a_box_cannot_ask_for_write_access_in_another_boxs_name() {
     // Mode bits are how the box's mount namespace is stood in for here, and root ignores them.
-    if !have("jq") || !mode_bits_bind() {
-        return skip("needs jq and a user that mode bits bind");
+    if !mode_bits_bind() {
+        return skip("needs a user that mode bits bind");
     }
     use std::os::unix::fs::PermissionsExt;
     let b = Box_::new("impersonate");
@@ -837,16 +816,13 @@ fn a_box_cannot_ask_for_write_access_in_another_boxs_name() {
 /// the namespace, and the directory the request lands in is what actually decides.
 #[test]
 fn the_environment_does_not_decide_which_box_asked_for_write_access() {
-    if !have("jq") {
-        return skip("jq is not installed");
-    }
     let b = Box_::new("envbox");
     let (code, said) = b.ask_as("web-main", Some("api"), &["someone-else/private", "why"]);
     assert_eq!(code, 0, "{said}");
     assert_eq!(
         b.filed_under("web-main").len(),
         1,
-        "the launcher's own argument names the box, not the box's environment"
+        "the verb's own argument names the box, not the box's environment"
     );
     assert!(
         b.filed_under("api").is_empty(),
@@ -857,9 +833,6 @@ fn the_environment_does_not_decide_which_box_asked_for_write_access() {
 /// A box name that is not a name is refused before it becomes a path.
 #[test]
 fn a_box_name_that_is_not_a_name_never_becomes_a_write_queue_directory() {
-    if !have("jq") {
-        return skip("jq is not installed");
-    }
     let b = Box_::new("badbox");
     for bad in ["../../.skein", "a/b", "-flag", "a;touch /tmp/x", ".."] {
         let (code, said) = b.ask(bad, &["someone-else/private", "why"]);
@@ -892,18 +865,15 @@ fn a_missing_argument_says_so_instead_of_aborting_the_shell_it_ran_in() {
 // asserted against a real namespace in
 // `tests/isolation_bwrap/private.rs::a_box_cannot_read_what_skein_keeps_under_private` (ISO-2).
 
-/// **A token or a request the host is replacing is looked at twice before it is believed gone**
+/// **A token the host is replacing is looked at twice before it is believed gone**
 /// (SKEIN-1553). On the shared mount a file being renamed into place can briefly fail to open. The
 /// fake `sleep` places the file during the wait, as the rename finishing would.
 ///
 /// What would make it fail: the helper's second `cat` removed (no token, so the push would fail or
-/// the agent ask for access it has); any of the launcher's `settled_` helpers reduced to one look
-/// (that helper's line answers nothing).
+/// the agent ask for access it has). The verb's own second look is
+/// `fleet::boxrequest`'s `a_file_that_arrives_during_the_second_look_is_found`.
 #[test]
-fn a_token_or_request_that_arrives_during_the_second_look_is_found() {
-    if !have("jq") {
-        return skip("jq is not installed");
-    }
+fn a_token_that_arrives_during_the_second_look_is_found() {
     let b = Box_::new("settled-token");
     let token = b.tokens.join("acme%2Fthing");
     b.arrives_during_the_wait(&token, "APP-TOKEN-FOR-THING");
@@ -912,58 +882,20 @@ fn a_token_or_request_that_arrives_during_the_second_look_is_found() {
         said.contains("password=APP-TOKEN-FOR-THING"),
         "a token placed between two looks was passed over: {said:?}"
     );
-
-    // The launcher pins its own `PATH`, so its looks are held by lifting its three helpers and
-    // giving them a `sleep` that places the file, as a bash function does ahead of any command.
-    let launcher = fs::read_to_string(script("box-session.sh")).unwrap();
-    let helpers: String = launcher
-        .lines()
-        .filter(|l| l.starts_with("settled_"))
-        .map(|l| format!("{l}\n"))
-        .collect();
-    assert_eq!(
-        helpers.lines().count(),
-        3,
-        "the launcher's settled_ helpers moved: {helpers}"
-    );
-    assert!(
-        launcher.contains("! settled_exists \"$tokens/$token_name\""),
-        "the grant check no longer looks twice at the token"
-    );
-    let at = b.root.join("late");
-    let run = |what: &str| {
-        let out = Command::new("bash")
-            .arg("-c")
-            .arg(format!(
-                "sleep() {{ printf '{{\\\"state\\\":\\\"granted\\\"}}' > '{f}'; }}\n{helpers}{what}",
-                f = at.display()
-            ))
-            .output()
-            .unwrap();
-        let _ = fs::remove_file(&at);
-        String::from_utf8_lossy(&out.stdout).trim().to_string()
-    };
-    let f = at.display();
-    assert_eq!(run(&format!("settled_exists '{f}' && echo there")), "there");
-    assert_eq!(run(&format!("settled_file '{f}' && echo there")), "there");
-    assert_eq!(run(&format!("settled_jq .state '{f}'")), "granted");
 }
 
-/// **A box's request, filed through the real launcher, is granted by a pair the owner allowed for
+/// **A box's request, filed through the real verb, is granted by a pair the owner allowed for
 /// another box of its repository** — and only that one (SKEIN-1634). The owner grants `web-main`'s
 /// ask for `acme/thing` "always for this pair of repos"; then `web-two`, of the same repository,
-/// asks through `box-session.sh --request-write` as its git shim does, and the host's pass answers
+/// asks through `skein box-request write` as its git shim does, and the host's pass answers
 /// it: granted, told so in its own inbox, and a grant on record for it. `api-main`'s ask for the
 /// same repository waits for its owner.
 ///
-/// What would make it fail: the pass not reading the queue the launcher writes (`web-two` waits);
+/// What would make it fail: the pass not reading the queue the verb writes (`web-two` waits);
 /// the pair keyed by the target alone (`api-main` is granted) or not recorded at all; the grant
 /// made without `gitgate::decide` (nothing in the inbox).
 #[test]
 fn a_pair_grant_answers_the_next_box_of_that_repo_as_it_asks() {
-    if !have("jq") {
-        return skip("jq is not installed");
-    }
     let _lock = common::env_lock();
     let b = Box_::new("pair");
     let home = b.fleet.join("home");

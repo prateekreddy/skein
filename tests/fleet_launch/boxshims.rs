@@ -87,15 +87,12 @@ for _ in $(seq 100); do [ -s "$w/port" ] && break; sleep 0.1; done
 kill "$srv" 2>/dev/null
 
 # sudo: an install is filed, anything else is explained, and an install that cannot be filed says
-# so, including when the jq the launcher finds will not run.
+# so.
 sudo apt-get install -y libnss3 2> "$w/sudo-install.err"; echo $? > "$w/sudo-install.rc"
 sudo systemctl restart nginx 2> "$w/sudo-other.err"; echo $? > "$w/sudo-other.rc"
 chmod 555 "$outbox"
 sudo apt-get install -y ripgrep 2> "$w/sudo-unfiled.err"; echo $? > "$w/sudo-unfiled.rc"
 chmod 755 "$outbox"
-printf '#!/bin/sh\nexit 0\n' > "$w/jq-without-an-execute-bit"
-printf "jq() { '%s' \"\$@\"; }\n" "$w/jq-without-an-execute-bit" > "$w/bash-env"
-BASH_ENV="$w/bash-env" sudo apt-get install -y zlib1g 2> "$w/sudo-jq.err"; echo $? > "$w/sudo-jq.rc"
 "#;
 
 /// Start box `name` with `agent` as its agent, wait for `/tmp/<done>` in it, and end the box.
@@ -167,7 +164,7 @@ fn filed(name: &str) -> Vec<serde_json::Value> {
 /// What would make it fail, case by case:
 ///   * the git shim not bound over git, or `sudo`'s over sudo — the `.shim` reads, then everything;
 ///   * the shim doing anything but exec for a verb that is not a push — `version`, `revparse`;
-///   * the `--request-write` filing gone, or the push refused instead of run — `foreign`;
+///   * the `skein box-request write` filing gone, or the push refused instead of run — `foreign`;
 ///   * a token for the repository not silencing the shim — `own`;
 ///   * a host other than github.com read as one, or `SKEIN_GIT_TOKENS` unset not passing through
 ///     — `gitlab`, `unscoped`;
@@ -176,9 +173,8 @@ fn filed(name: &str) -> Vec<serde_json::Value> {
 ///   * `skein_reach_hint` printing always, never, or without the sandbox's name — `blocked`,
 ///     `answered`;
 ///   * the GitHub hosts no longer put in `NO_PROXY` — `no_proxy`;
-///   * the sudo shim not reaching `--request-package`, explaining an install as if it were not
-///     one, sending an unfiled install round the loop, or hiding why jq would not run — the four
-///     `sudo-*` cases.
+///   * the sudo shim not reaching `skein box-request package`, explaining an install as if it were not
+///     one, or sending an unfiled install round the loop — the three `sudo-*` cases.
 #[test]
 fn a_push_or_a_sudo_inside_a_started_box_files_or_refuses_through_its_own_shims() {
     let _env = env_lock();
@@ -189,9 +185,9 @@ fn a_push_or_a_sudo_inside_a_started_box_files_or_refuses_through_its_own_shims(
              box with git in it",
         );
     }
-    if !have("jq") || !have("sudo") || !have("curl") || !have("python3") {
+    if !have("sudo") || !have("curl") || !have("python3") {
         return skip(
-            "this machine lacks jq, sudo, curl or python3, which the shims or this test's probe \
+            "this machine lacks sudo, curl or python3, which the shims or this test's probe \
              run, so what a box's git and sudo file was NOT checked",
         );
     }
@@ -368,14 +364,6 @@ fn a_push_or_a_sudo_inside_a_started_box_files_or_refuses_through_its_own_shims(
         !said.contains("Ask for it by running the install you wanted")
             && !said.contains("whoever runs this fleet"),
         "an install that could not be filed sends the agent round the loop, or to nobody: {said}"
-    );
-    let said = read("sudo-jq.err");
-    assert!(
-        said.contains("could NOT file")
-            && said.contains("jq is found here")
-            && said.contains("but will not run")
-            && said.contains("Permission denied"),
-        "the shim says it could not file and not why: {said}"
     );
 
     // What was filed, all of it: one envelope for each case that should file, and nothing else.
