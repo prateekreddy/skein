@@ -309,6 +309,13 @@ pub fn load_views() -> Vec<BoxView> {
                     .collect(),
                 _ => Vec::new(),
             };
+            // Only of a running box, for `stale`'s reason: a stopped one has no route to report.
+            let gh_broker = match live == Some(Liveness::Running)
+                && crate::fleet::broker_switch_without_broker(&name)
+            {
+                true => "not-running".to_string(),
+                false => String::new(),
+            };
             // A new conversation where `--continue` failed (SKEIN-1892): this runtime's record only.
             let resume_failed = launch
                 .as_ref()
@@ -355,6 +362,7 @@ pub fn load_views() -> Vec<BoxView> {
                     false => "older".to_string(),
                 },
                 stale,
+                gh_broker,
                 scoped: record
                     .as_ref()
                     .filter(|_| live == Some(Liveness::Running))
@@ -605,6 +613,13 @@ pub struct BoxView {
     /// reason it is (SKEIN-1326).
     #[serde(default)]
     pub stale: Vec<String>,
+    /// `"not-running"` when the box's "GitHub through the broker" switch is on and skein's broker
+    /// is not running, so the box went the direct way with its own token
+    /// (`ghbroker::switched_on_without_broker`, SKEIN-2024); empty otherwise. Its own field and not
+    /// a [`Self::stale`] key, because a restart does not clear it: the broker running does, and
+    /// then the box reads `gh-broker` there until it is restarted whole behind it.
+    #[serde(default)]
+    pub gh_broker: String,
     /// What bounds this box's memory — `capped <limits>`, `uncapped <reason>`, or empty for a box
     /// that is not running or whose launcher never said.
     ///
