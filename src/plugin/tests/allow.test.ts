@@ -26,6 +26,8 @@ const DISK: Record<string, { real: string; kind: 'file' | 'dir' }> = {
   // A link in the checkout to another box's checkout.
   [`${TREE}/other`]: { real: '/boxes/web-two/tree', kind: 'dir' },
   [`${TREE}/other/lib.rs`]: { real: '/boxes/web-two/tree/lib.rs', kind: 'file' },
+  // A sibling whose name begins with the checkout's: not in it.
+  [`${TREE}-old/lib.rs`]: { real: `${TREE}-old/lib.rs`, kind: 'file' },
   [CARGO]: { real: CARGO, kind: 'dir' },
   [`${CARGO}/registry/src/serde/lib.rs`]: { real: `${CARGO}/registry/src/serde/lib.rs`, kind: 'file' },
   '/home/agent': { real: '/home/agent', kind: 'dir' },
@@ -105,6 +107,7 @@ test('everything else stays an ask', async ($, on) => {
   expect(await verdict($, 'Read', { file_path: '/home/agent/.ssh/id_ed25519' })).toBe('ask')
   expect(await verdict($, 'Read', { file_path: `${TREE}/../web-two/tree/lib.rs` })).toBe('ask')
   expect(await verdict($, 'Edit', { file_path: `${TREE}/other/lib.rs`, old_string: 'a', new_string: 'b' })).toBe('ask')
+  expect(await verdict($, 'Edit', { file_path: `${TREE}-old/lib.rs`, old_string: 'a', new_string: 'b' })).toBe('ask')
   expect(await verdict($, 'Edit', { file_path: `${TREE}/.git/config`, old_string: 'a', new_string: 'b' })).toBe('ask')
   expect(await verdict($, 'Write', { file_path: `${TREE}/.git/hooks/pre-commit`, content: '' })).toBe('ask')
   expect(
