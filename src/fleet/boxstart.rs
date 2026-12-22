@@ -1969,7 +1969,7 @@ pub fn onboard_healed(roots: &[String], tell: &mut dyn FnMut(&str)) {
 /// `/proc/$$/fd/<n>` in the launcher is the descriptor opened here.
 ///
 /// `HOME` is the sandbox's home; `SKEIN_BOX_VISITING`, `SKEIN_BOX_TELEMETRY` and `SKEIN_BOX_TOOLS`
-/// are read as the launcher reads them, and left for it to unset. Exits 1 with the reason on stderr
+/// are read here, and removed before bwrap (`place::BOX_START_REMOVES`). Exits 1 with the reason on stderr
 /// when the box may not start, 2 for arguments no start could have.
 pub fn run(args: &[String]) -> ! {
     let fail = |code: i32, why: &str| -> ! {

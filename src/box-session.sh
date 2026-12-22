@@ -17,10 +17,10 @@
 # (`skein box-start`, `fleet::boxstart::sync_login`).
 #
 # The `claude` a box runs is the first file of that name on the box's PATH.
-# `box_path` below puts the box's own `~/.local/bin` first and the npm prefix
+# `place::box_path` puts the box's own `~/.local/bin` first and the npm prefix
 # `/usr/local/share/npm-global/bin` second (`BOX_PATH_HEAD`, src/place/crossing.rs), and that
 # prefix's `claude` is the depot's copy at the version skein rolled out (`SKEIN_BOX_VERSIONS`, the
-# agent CLI section below; nothing installs one into the sandbox's own prefix since SKEIN-1382). So
+# `fleet::binds`; nothing installs one into the sandbox's own prefix since SKEIN-1382). So
 # the copy a box runs is that one, unless something sits in front of it in `~/.local/bin`. A box
 # can write neither: `~/.local` is a copy-on-write overlay per box and the prefix is bound
 # read-only (SKEIN-963, SKEIN-968). The root-owned
@@ -33,7 +33,7 @@
 # usage: [SKEIN_FLEET_LIMITS=…] box-session.sh <box> <root> <pidfile> <session> <state> <limits> <cmd…>
 #
 # Starts the box and RETURNS; the box keeps running. <cmd…> becomes the agent inside tmux session
-# <session>, and that tmux server is what holds the namespace open (see "the anchor" below).
+# <session>, and that tmux server is what holds the namespace open (`fleet::boxsession`).
 #
 # One server per box, on the box's own socket — matching skein's existing rule that a box has one
 # Skein-owned tmux server. Later runtimes add their own session (`skein-agent-<runtime>`) to this
@@ -65,7 +65,7 @@ set -uo pipefail
 # either today (`.local` is a copy-on-write overlay per box and the npm prefix is read-only in a box,
 # `fleet::binds::OVERLAY_PATHS`, SKEIN-963/968), and this export holds regardless: a fleet-scope script does
 # not resolve its commands through anything a box can reach, by construction rather than because of
-# today's mounts. One export covers every `sudo`, `python3`, `bwrap` and `tmux` this script runs,
+# today's mounts. One export covers every command this script runs,
 # including the ones a later edit adds; resolving one binary at a time against a fixed PATH covers
 # only the ones somebody thought of.
 #
