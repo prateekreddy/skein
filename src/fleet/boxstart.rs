@@ -1161,10 +1161,18 @@ fn exec_bwrap(args: &[String]) -> ! {
         Err(why) => fail(1, &why),
     };
     let given = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
-    let from_fleet = fleet_binds(&FleetOf {
+    // Opened again rather than adopted, because bwrap binds the descriptor that was handed over.
+    let home_held = match Held::open_path(Path::new(&format!("/proc/self/fd/{home_at}"))) {
+        Ok(h) => h,
+        Err(e) => fail(
+            1,
+            &format!("skein: {box_name} cannot start: its home did not open ({e})"),
+        ),
+    };
+    let fleet_of = FleetOf {
         box_name,
         home: &home,
-        home_at: Path::new(&format!("/proc/self/fd/{home_at}")),
+        home_at: &home_held,
         bin: &bin,
         root,
         fleet_root: &fleet_root,
@@ -1172,8 +1180,8 @@ fn exec_bwrap(args: &[String]) -> ! {
         npm_prefix: &given("SKEIN_NPM_PREFIX").unwrap_or_else(|| binds::NPM_PREFIX.to_string()),
         tools_fd: (!tools_fd.is_empty()).then(|| held("repo tools area", tools_fd)),
         skeinbin_fd: (!skeinbin_fd.is_empty()).then(|| held("~/.skein-bin", skeinbin_fd)),
-    });
-    let (shared, rustup_home) = match from_fleet {
+    };
+    let (shared, rustup_home) = match fleet_binds(&fleet_of, &mut tell) {
         Ok(w) => w,
         Err(why) => fail(1, &why),
     };
@@ -1310,8 +1318,8 @@ pub struct FleetOf<'a> {
     pub box_name: &'a str,
     /// The box's `$HOME`, as the box names it.
     pub home: &'a str,
-    /// The box's home through the descriptor held for it, where its mount points are made.
-    pub home_at: &'a Path,
+    /// The box's home, held, where its mount points are made.
+    pub home_at: &'a Held,
     pub bin: &'a Held,
     pub root: &'a str,
     pub fleet_root: &'a str,
@@ -1326,9 +1334,14 @@ pub struct FleetOf<'a> {
 /// the Rust toolchain and the browsers, in that order, each builder in [`binds`] with what the
 /// sandbox answers asked here. The depot and the browsers are made when absent, so a box started
 /// before the first fill sees what comes later, and left out when they cannot be. `~/.rustup` is
-/// made by name only when absent and used only when it is a real directory. A shim or a settings
-/// file that cannot be written stops the start.
-pub fn fleet_binds(of: &FleetOf) -> Result<(Vec<String>, Option<String>), String> {
+/// made only when absent and used only when it is a real directory. So is `~/.cargo/bin`, where the
+/// toolchain's commands are mounted: a box whose `.cargo` or `.cargo/bin` is anything else, a link
+/// included, gets no toolchain, and `tell` says so; nothing is made at the far end of the link. A
+/// shim or a settings file that cannot be written stops the start.
+pub fn fleet_binds(
+    of: &FleetOf,
+    tell: &mut dyn FnMut(&str),
+) -> Result<(Vec<String>, Option<String>), String> {
     let made = |dir: &str| std::fs::create_dir_all(dir).is_ok();
     let depot = format!("{}/.skein/depot", of.fleet_root);
     let depot_words = binds::shared_dir(made(&depot).then_some(depot.as_str()));
@@ -1348,6 +1361,19 @@ pub fn fleet_binds(of: &FleetOf) -> Result<(Vec<String>, Option<String>), String
         })
         .collect();
     let repo_tools = format!("{}/.repo-tools", of.home);
+    let cargo_bin = Path::new(&format!("{toolchain}/cargo/bin")).is_dir() && {
+        let held = hold(of.home_at, ".cargo", Some(0o777), of.box_name)
+            .and_then(|cargo| hold(&cargo, "bin", Some(0o777), of.box_name));
+        if held.is_err() {
+            tell(&format!(
+                "skein: {} gets no Rust toolchain from the fleet: its ~/.cargo, or ~/.cargo/bin, \
+                 is not a directory of its own, so there is nowhere to put the toolchain's \
+                 commands. Move it aside and start the box again, and an empty one is made.",
+                of.box_name
+            ));
+        }
+        held.is_ok()
+    };
     let rust = binds::rust(
         &binds::RustIn {
             home: of.home,
@@ -1356,17 +1382,12 @@ pub fn fleet_binds(of: &FleetOf) -> Result<(Vec<String>, Option<String>), String
             repo_tools: of.tools_fd.map(|_| repo_tools.as_str()),
             versions: of.versions,
             tree: &format!("{}/tree", of.root),
-            cargo_bin: Path::new(&format!("{toolchain}/cargo/bin")).is_dir()
-                && std::fs::create_dir_all(of.home_at.join(".cargo/bin")).is_ok(),
+            cargo_bin,
             rustup: Path::new(&format!("{toolchain}/cargo/bin/rustup")).is_file(),
             toolchains: &toolchains,
         },
         super::kit::RUSTUP_SHIM_SH,
-        &mut || {
-            let at = of.home_at.join(".rustup");
-            let _ = std::fs::create_dir(&at);
-            std::fs::symlink_metadata(&at).is_ok_and(|m| m.is_dir())
-        },
+        &mut || hold(of.home_at, ".rustup", Some(0o777), of.box_name).is_ok(),
         &mut |name, text, mode| {
             write_new_kept(of.bin, name, text.as_bytes(), mode, None)
                 .map(kept_open)
@@ -1674,7 +1695,7 @@ mod tests {
     /// What makes it fail: a managed command or package shared from the sandbox as well as bound
     /// from the depot; an item of the prefix missed, or the prefix left writable; a toolchain under
     /// the wrong name, or the `stable-` alias missed; a link among the toolchains, or at the box's
-    /// `.rustup`, followed; a `~/.rustup` composed where the tools area holds the toolchain; the
+    /// `.rustup`, `.cargo` or `.cargo/bin`, followed; a `~/.rustup` composed where the tools area holds the toolchain; the
     /// missing toolchain's channel cut at the wrong length.
     #[test]
     fn a_box_is_given_its_repos_and_the_fleets_directories_word_for_word() {
@@ -1714,7 +1735,8 @@ mod tests {
             what: &'static str,
             versions: String,
             held: bool,
-            linked_rustup: bool,
+            /// What in the box's home is a link out of it, or empty.
+            linked: &'static str,
             toolchain: bool,
             words: String,
             rustup_home: Option<&'static str>,
@@ -1732,7 +1754,7 @@ mod tests {
                      rust-repo-missing=nightly-2026-02-03-{t}+abc"
                 ),
                 held: false,
-                linked_rustup: false,
+                linked: "",
                 toolchain: true,
                 words: format!(
                     "--ro-bind S/depot S/depot {cli_words} {bootstrap} {composed} \
@@ -1754,7 +1776,7 @@ mod tests {
                 what: "a pinned toolchain and no default: the bootstrap's stay",
                 versions: format!("rust-repo=1.80.0-{t}@x rust-repo-missing=beta-2026-01-02-{t}"),
                 held: false,
-                linked_rustup: false,
+                linked: "",
                 toolchain: true,
                 words: format!(
                     "--ro-bind S/depot S/depot --ro-bind P P {bootstrap} {composed} \
@@ -1776,7 +1798,7 @@ mod tests {
                 what: "a tools area and skein's commands held, and a default",
                 versions: format!("rust=1.85.0-{t} rust-repo-missing=1.70.0-{t}"),
                 held: true,
-                linked_rustup: false,
+                linked: "",
                 toolchain: true,
                 words: format!(
                     "--bind-fd 9001 H/.repo-tools --ro-bind-fd 9002 H/.skein-bin \
@@ -1795,7 +1817,7 @@ mod tests {
                 what: "a tools area and no default: the bootstrap's stable is the area's",
                 versions: String::new(),
                 held: true,
-                linked_rustup: false,
+                linked: "",
                 toolchain: true,
                 words: format!(
                     "--bind-fd 9001 H/.repo-tools --ro-bind-fd 9002 H/.skein-bin \
@@ -1809,7 +1831,7 @@ mod tests {
                 what: "a .rustup that is a link out of the box",
                 versions: format!("rust=1.85.0-{t}"),
                 held: false,
-                linked_rustup: true,
+                linked: ".rustup",
                 toolchain: true,
                 words: format!(
                     "--ro-bind S/depot S/depot --ro-bind P P {bootstrap} --ro-bind S/browsers S/browsers"
@@ -1819,10 +1841,34 @@ mod tests {
                 shim: shim("", "", "", ""),
             },
             Case {
+                what: "a .cargo that is a link out of the box: no toolchain, and a sentence",
+                versions: format!("rust=1.85.0-{t}"),
+                held: false,
+                linked: ".cargo",
+                toolchain: true,
+                words: "--ro-bind S/depot S/depot --ro-bind P P --ro-bind S/browsers S/browsers"
+                    .to_string(),
+                rustup_home: None,
+                default: None,
+                shim: shim("", "", "", ""),
+            },
+            Case {
+                what: "a .cargo/bin that is a link out of the box: the same",
+                versions: format!("rust=1.85.0-{t}"),
+                held: false,
+                linked: ".cargo/bin",
+                toolchain: true,
+                words: "--ro-bind S/depot S/depot --ro-bind P P --ro-bind S/browsers S/browsers"
+                    .to_string(),
+                rustup_home: None,
+                default: None,
+                shim: shim("", "", "", ""),
+            },
+            Case {
                 what: "no toolchain on the fleet",
                 versions: format!("rust=1.85.0-{t}"),
                 held: false,
-                linked_rustup: false,
+                linked: "",
                 toolchain: false,
                 words: "--ro-bind S/depot S/depot --ro-bind P P --ro-bind S/browsers S/browsers"
                     .to_string(),
@@ -1874,14 +1920,15 @@ mod tests {
             for d in [&home_at, &bin_at, &at("elsewhere")] {
                 std::fs::create_dir_all(d).unwrap();
             }
-            if case.linked_rustup {
-                link(&at("elsewhere"), format!("{home_at}/.rustup"));
+            if !case.linked.is_empty() {
+                link(&at("elsewhere"), format!("{home_at}/{}", case.linked));
             }
             let bin = Held::open_path(Path::new(&bin_at)).unwrap();
-            let (words, rustup_home) = fleet_binds(&FleetOf {
+            let mut told: Vec<String> = Vec::new();
+            let of = FleetOf {
                 box_name: "web-main",
                 home: &home,
-                home_at: Path::new(&home_at),
+                home_at: &Held::open_path(Path::new(&home_at)).unwrap(),
                 bin: &bin,
                 root: &root,
                 fleet_root: &fleet,
@@ -1889,8 +1936,14 @@ mod tests {
                 npm_prefix: &prefix,
                 tools_fd: case.held.then_some(9001),
                 skeinbin_fd: case.held.then_some(9002),
-            })
-            .unwrap_or_else(|e| panic!("{what}: {e}"));
+            };
+            let (words, rustup_home) = fleet_binds(&of, &mut |s| told.push(s.to_string()))
+                .unwrap_or_else(|e| panic!("{what}: {e}"));
+            assert_eq!(
+                told.iter().filter(|s| s.contains("~/.cargo/bin")).count(),
+                usize::from(case.linked.starts_with(".cargo")),
+                "{what}: {told:?}"
+            );
 
             let short = |w: &str| {
                 w.replace(&skein, "S")
@@ -1934,7 +1987,10 @@ mod tests {
                 "{what}: something was written through the box's link"
             );
             let Ok(text) = std::fs::read_to_string(format!("{bin_at}/rustup")) else {
-                assert!(!case.toolchain, "{what}: no rustup shim was written");
+                assert!(
+                    !case.words.contains("<rustup>"),
+                    "{what}: no rustup shim was written"
+                );
                 continue;
             };
             let body = text.split_once("skein_area_tc=").unwrap().1;
