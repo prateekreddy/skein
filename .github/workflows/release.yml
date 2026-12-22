@@ -1,10 +1,10 @@
 name: release
 
 # A `v*` tag becomes a GitHub release carrying the `skein` and `skein-server` Linux binaries — and
-# only after every job in `ci.yml` has passed on the tagged commit. Linux only, deliberately: skein
-# runs inside an sbx sandbox, which is a Linux machine whatever the host is, so that is the platform
-# its binaries execute on. There is no macOS build and nothing is published to crates.io; see
-# "Releases" in CONTRIBUTING.md.
+# only after every job in `ci.yml` has passed on the tagged commit. Those two are Linux only,
+# deliberately: skein runs inside the fleet, which is a Linux machine whatever the host is. Beside
+# them, the fleet's own release (fleet-release.yml): what `skein-fleet install` fetches, for Linux
+# and Apple silicon hosts. Nothing is published to crates.io; see "Releases" in CONTRIBUTING.md.
 #
 # Nothing here pushes a tag. Cutting one is the owner's decision; this workflow is what happens
 # after it.
@@ -88,16 +88,30 @@ jobs:
             dist/*.tar.gz.sha256
           if-no-files-found: error
 
+  # The fleet's release, which `skein-fleet install` fetches from releases/latest/download
+  # (krunboot/install/skein-fleet), built by the same jobs install.yml installs from on every push.
+  fleet:
+    needs: gates
+    uses: ./.github/workflows/fleet-release.yml
+    with:
+      url: https://github.com/${{ github.repository }}/releases/latest/download
+      version: ${{ github.ref_name }}
+
   publish:
-    needs: build
+    needs: [build, fleet]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v8
         with:
+          pattern: "*-unknown-linux-gnu"
           path: dist
           merge-multiple: true
+      - uses: actions/download-artifact@v8
+        with:
+          name: fleet-release
+          path: dist
       # `gh` is preinstalled on hosted runners and authenticates with this job's own token, so no
       # secret is added. `--verify-tag` refuses to create a tag if the pushed one is somehow absent.
       #
