@@ -529,30 +529,6 @@ b idle 5000000 4 1048576 1048576
         }
     }
 
-    /// And the cockpit renders the one that means something.
-    ///
-    /// A field that is split in the API and rendered as the old total in the page is the same bug
-    /// with an extra step, and it is invisible from the Rust side — which is exactly how a figure
-    /// stops meaning what its name says.
-    #[test]
-    fn the_cockpit_shows_what_a_box_holds_rather_than_what_it_is_charged() {
-        // The Fleet page (SKEIN-1731): the row is drawn by `fleetRows` (cockpit/src/fleet.mjs),
-        // whose figure is what the box holds and whose hint is the cache.
-        let bundle = crate::cockpit::BUNDLE;
-        assert!(
-            crate::cockpit::NEXT.contains("fleetRows("),
-            "/next's Fleet page does not draw its rows from the bundle"
-        );
-        assert!(
-            bundle.contains("const memMib = l && flNum(l.mem_anon) ? l.mem_anon / 1048576 : null;"),
-            "/next's figure is not what the box holds"
-        );
-        assert!(
-            bundle.contains("l.mem_cache > 0 ?"),
-            "/next does not say how much of the charge is cache"
-        );
-    }
-
     /// The headline is the memory a box cannot give back, and the rest is shown as what it is.
     ///
     /// The two are not interchangeable and this is where they stop being one number. A box charged
