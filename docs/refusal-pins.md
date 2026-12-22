@@ -403,11 +403,10 @@ Each finding was made real and read, rather than taken from section 5.
   `/rate_limit` could not be read, and the refusal says the re-check was tried and why it failed.
   `a_re_check_that_cannot_read_the_quota_says_so_and_why` makes `/rate_limit` answer 502. Without
   `curl` the cause is `NO_CURL`'s words, so the stale-hold pin is now a `pinned_refusal`.
-- **The sudo shim's silent 4: a defect, fixed.** The launcher's `jq_will_run` runs `jq` once and
-  prints what it said when it will not run. The two request writes and their `mv` no longer send
-  their stderr to /dev/null. `tests/fleet_launch/boxshims.rs`'s
-  `a_push_or_a_sudo_inside_a_started_box_files_or_refuses_through_its_own_shims` hands the launcher, from inside a started box, a `jq` that runs a
-  file with no execute bit, through `$BASH_ENV`.
+- **The sudo shim's silent 4: a defect, fixed.** A request is filed by `skein box-request`, which
+  runs no `jq`, and a write that fails says what failed. `tests/fleet_launch/boxshims.rs`'s
+  `a_push_or_a_sudo_inside_a_started_box_files_or_refuses_through_its_own_shims` takes the box's
+  write permission on its outbox away and reads the sentence.
 - **`run_bounded`'s fused sentence: a defect, fixed.** It was `util::bounded_output`'s and
   `Place::exec_steps`'s, which both threw away the why that `run_bounded` already gave. Both now
   pass it on behind their label.

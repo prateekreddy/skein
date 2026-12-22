@@ -22,7 +22,7 @@
 
 [exempt."tests/git_write_request::ask_from"]
 missing = ["SKEIN_HOME"]
-reason = """Spawns `bash src/box-session.sh --request-write`, and **no shell script under `src/` reads `$SKEIN_HOME` at all** (`grep -rn 'SKEIN_HOME' src --include=*.sh` -> 0). The child resolves `${SKEIN_FLEET_ROOT:-/boxes}` and nothing else, so pinning the fleet root alone is the complete answer for it and a home pin would be a ritual. Permanent, and an argument rather than an apology: this is the callee-cannot-read-it category."""
+reason = """Spawns `skein box-request write`, which runs in a box, is dispatched before anything that asks for a home, and reads no `$SKEIN_HOME` (`src/fleet/boxrequest.rs`: its fleet root is `$SKEIN_FLEET_ROOT`, or `/boxes`). So pinning the fleet root alone is the complete answer for it and a home pin would be a ritual. Permanent, and an argument rather than an apology: this is the callee-cannot-read-it category."""
 
 [exempt."tests/harness::an_unpinned_home_is_refused_rather_than_answered"]
 missing = ["SKEIN_FLEET_ROOT"]

@@ -393,6 +393,11 @@ mod tests {
             "The fleet's claude sign-in last worked …",
             "2026-12-15T10:00:00Z",
         );
+        let identity = crate::queue::identity_rows(vec![crate::gitgate::IdentityQuestion {
+            repo: "web".into(),
+            says: "No GitHub identity is chosen for web".into(),
+        }])
+        .remove(0);
         let with = |more: &[&crate::queue::Row]| {
             let mut rows = quiet.clone();
             rows.extend(more.iter().map(|r| (*r).clone()));
@@ -411,6 +416,9 @@ mod tests {
             // A stale login is an item the headline counts, as a dead one is.
             with(&[&stale]),
             with(&[&stale, &question]),
+            // A repo waiting for its identity is an item, and never a failed check.
+            with(&[&identity]),
+            with(&[&identity, &question]),
         ];
         for rows in cases {
             let said = standing(&rows);

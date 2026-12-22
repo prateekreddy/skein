@@ -8,7 +8,8 @@ name: image
 # bytes. Some Rust files are named too, because the last steps run them against the built image:
 # the box disk reading (`src/fleet/quota.rs`) and its test (`tests/disk_quota.rs`), and a box's
 # docker shim and where its containers go (`src/docker-shim.sh`, `src/fleet/binds.rs`,
-# `src/fleet/containers.rs`) and their test (`tests/image_docker.rs`).
+# `src/fleet/containers.rs`) and their test (`tests/image_docker.rs`), and skein's package install
+# (`src/package-install.sh`), which image/npm-check.sh runs.
 #
 # Never on `try/**`, for `ci.yml`'s reason: a try branch asks `try.yml` to run one test, and nothing
 # else should spend minutes beside it. Never for a pull request from a fork either (the `if:` on the
@@ -16,9 +17,9 @@ name: image
 on:
   push:
     branches: ["**", "!try/**"]
-    paths: ["image/**", ".github/workflows/image.yml", "tests/disk_quota.rs", "src/fleet/quota.rs", "tests/image_docker.rs", "src/docker-shim.sh", "src/fleet/containers.rs", "src/fleet/binds.rs", "tests/fleet_launch/oneceiling.rs", "src/box-session.sh"]
+    paths: ["image/**", ".github/workflows/image.yml", "tests/disk_quota.rs", "src/fleet/quota.rs", "tests/image_docker.rs", "src/docker-shim.sh", "src/fleet/containers.rs", "src/fleet/binds.rs", "tests/fleet_launch/oneceiling.rs", "src/box-session.sh", "src/package-install.sh"]
   pull_request:
-    paths: ["image/**", ".github/workflows/image.yml", "tests/disk_quota.rs", "src/fleet/quota.rs", "tests/image_docker.rs", "src/docker-shim.sh", "src/fleet/containers.rs", "src/fleet/binds.rs", "tests/fleet_launch/oneceiling.rs", "src/box-session.sh"]
+    paths: ["image/**", ".github/workflows/image.yml", "tests/disk_quota.rs", "src/fleet/quota.rs", "tests/image_docker.rs", "src/docker-shim.sh", "src/fleet/containers.rs", "src/fleet/binds.rs", "tests/fleet_launch/oneceiling.rs", "src/box-session.sh", "src/package-install.sh"]
   workflow_dispatch:
 
 permissions:
@@ -66,6 +67,11 @@ jobs:
       # "sudo"). visudo checks the files first.
       - name: sudo admits what skein runs, and nothing else
         run: image/sudoers-check.sh "$RUNNER_TEMP/out1"
+      # The image's own node and npm install an approved npm package through skein's one install
+      # path (src/package-install.sh) into agent's prefix, with a `sudo` on the PATH that fails the
+      # check if it is called (SKEIN-2018).
+      - name: an approved npm package installs with no sudo
+        run: image/npm-check.sh "$RUNNER_TEMP/out1"
       # A second build from nothing — tools tree included — into a different directory. Every
       # output must come out byte for byte the same, or the pins in image/mkosi.conf are not
       # holding something still.

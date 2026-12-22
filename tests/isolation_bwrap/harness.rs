@@ -91,51 +91,6 @@ pub(super) fn applied_walls() -> String {
     )
 }
 
-/// The launcher's write helpers, lifted the same way: `pin_dir`, which holds a directory of the
-/// box's own open, and `open_new`/`land_new`/`drop_new`, which write a file into one (SKEIN-1287).
-/// Followed by the `root_real` they measure against, so `$root` must be set before it runs.
-pub(super) fn launcher_helpers() -> String {
-    let src = fs::read_to_string(script("box-session.sh")).unwrap();
-    let lines: Vec<&str> = src.lines().collect();
-    let lift = |name: &str| -> String {
-        let from = lines
-            .iter()
-            .position(|l| l.starts_with(&format!("{name}() {{")))
-            .unwrap_or_else(|| panic!("the launcher has no `{name}` any more"));
-        let to = from + lines[from..].iter().position(|l| *l == "}").unwrap();
-        lines[from..=to].join("\n")
-    };
-    format!(
-        "{}\n{}\n{}\n{}\n{}\nroot_real=\"$(cd -P -- \"$root\" && pwd -P)\"",
-        lift("real_name"),
-        lift("pin_dir"),
-        lift("open_new"),
-        lift("land_new"),
-        lift("drop_new"),
-    )
-}
-
-/// The launcher's record of which store is this box's (SKEIN-1174), lifted the same way: the `if`
-/// that writes `<tree>/.git/skein-store` from `$SKEIN_BOX_STORE`, which runs straight after the
-/// isolation block and before the variable is unset. [`Fleet::in_box_mounting`] runs it in that
-/// order, so a box whose checkout is a git repository starts with the record production gives it.
-pub(super) fn store_record_block() -> String {
-    let src = fs::read_to_string(script("box-session.sh")).unwrap();
-    let lines: Vec<&str> = src.lines().collect();
-    let from = lines
-        .iter()
-        .position(|l| {
-            l.starts_with(r#"if [ -n "${SKEIN_BOX_STORE-}" ] && [ -d "$SKEIN_BOX_STORE" ]"#)
-        })
-        .expect("the launcher's store record moved");
-    let to = lines[from..]
-        .iter()
-        .position(|l| *l == "fi")
-        .map(|i| from + i)
-        .expect("the store record has no end");
-    format!("{}\n{}", launcher_helpers(), lines[from..=to].join("\n"))
-}
-
 /// The launcher's signal wall (SKEIN-1898), lifted the same way: from `scope_cmd=()` to its `fi`,
 /// which decides the words the launcher's `exec bwrap` puts in front of the session. The runner
 /// puts them in front of the probe the same way, so the probe runs where the session would.
@@ -151,26 +106,6 @@ pub(super) fn scope_block() -> String {
         .position(|l| *l == "fi")
         .map(|i| from + i)
         .expect("the signal wall has no end");
-    lines[from..=to].join("\n")
-}
-
-/// The launcher's start-up notice, lifted the same way: from the line that takes the sentence
-/// skein decided (`SKEIN_BOX_NOTICE`, `fleet::BoxSpec::notice`) to the line that writes it on
-/// stderr. Since SKEIN-1518 the launcher decides nothing here; what is left to test of it is that
-/// it says the spec's sentence where it says it, and nothing on stdout, the stream a box's own
-/// login profile can also write to (SKEIN-1498).
-fn notice_block() -> String {
-    let src = fs::read_to_string(script("box-session.sh")).unwrap();
-    let lines: Vec<&str> = src.lines().collect();
-    let from = lines
-        .iter()
-        .position(|l| *l == r#"announce="${SKEIN_BOX_NOTICE-}""#)
-        .expect("the start-up notice block moved");
-    let to = lines[from..]
-        .iter()
-        .position(|l| l.starts_with(r#"[ -z "$announce" ]"#))
-        .map(|i| from + i)
-        .expect("the notice block has no end");
     lines[from..=to].join("\n")
 }
 
@@ -584,7 +519,15 @@ impl Fleet {
         args: &[String],
     ) -> String {
         let block = applied_walls();
-        let store_record = store_record_block();
+        // The box's store recorded in its checkout, by the start's own code (SKEIN-1174).
+        let mut said = String::new();
+        skein::fleet::boxstart::record_store(
+            "web-main",
+            &self.fleet_root.join("web-main"),
+            &self.store_env(born),
+            &mut |line| said.push_str(line),
+        );
+        assert_eq!(said, "", "the box's store could not be recorded");
         let scope = scope_block();
         let quoted: Vec<String> = args.iter().map(|a| skein::util::sh_quote(a)).collect();
         let record_bind = format!(
@@ -624,10 +567,8 @@ impl Fleet {
              root={root}\n\
              state={state}\n\
              export SKEIN_FLEET_ROOT={fleet} SKEIN_BOX_PRIVILEGED={priv} \
-             SKEIN_BOX_WALLS={walls} SKEIN_BOX_STORE={store} TMPDIR={tmp}\n\
+             SKEIN_BOX_WALLS={walls} TMPDIR={tmp}\n\
              {block}\n\
-             tree=\"$root/tree\"\n\
-             {store_record}\n\
              {scope}\n\
              exec bwrap --dev-bind / / ${{binds[@]+\"${{binds[@]}}\"}} -- \
              ${{scope_cmd[@]+\"${{scope_cmd[@]}}\"}} /bin/sh -c {probe} skein-probe {args}\n",
@@ -638,7 +579,6 @@ impl Fleet {
             fleet = skein::util::sh_quote(self.fleet_root.to_string_lossy().as_ref()),
             priv = born.privileged(),
             walls = self.walls("web-main", born, &self.store_env(born), ""),
-            store = skein::util::sh_quote(&self.store_env(born)),
             probe = skein::util::sh_quote(probe),
             args = quoted.join(" "),
         )
@@ -779,35 +719,6 @@ done
             String::from_utf8_lossy(&out.stderr)
         );
         String::from_utf8_lossy(&out.stdout).to_string()
-    }
-
-    /// What the launcher SAYS about this box at start, `(stdout, stderr)`: its notice block run
-    /// with the sentence the box's spec decided, as `BoxSpec::render` hands it over. No namespace,
-    /// so no `bwrap_works()` gate: what a box is TOLD is shell logic.
-    pub(super) fn announced(&self, born: Born) -> (String, String) {
-        let notice = self.spec(born).notice("web-main").unwrap_or_default();
-        let runner = format!(
-            "set -uo pipefail\n\
-             export SKEIN_BOX_NOTICE={notice}\n\
-             {block}\n\
-             printf 'left %s\\n' \"${{SKEIN_BOX_NOTICE-unset}}\"\n",
-            notice = skein::util::sh_quote(&notice),
-            block = notice_block(),
-        );
-        let out = box_runner("bash")
-            .arg("-c")
-            .arg(&runner)
-            .output()
-            .expect("bash");
-        assert!(
-            out.status.success(),
-            "the launcher's notice block did not run: {}\n--- script ---\n{runner}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        (
-            String::from_utf8_lossy(&out.stdout).to_string(),
-            String::from_utf8_lossy(&out.stderr).to_string(),
-        )
     }
 }
 

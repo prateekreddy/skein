@@ -372,8 +372,8 @@ fn mount_cover(of: &CoverOf) -> Vec<Wall> {
     // --- the three drop-boxes a box may WRITE into, inside the read-only `.skein` ----------------
     //
     // Read-only `.skein` is right for everything in it except the one thing a box is supposed to
-    // put there: a request for its owner to approve. `--request-package` (which the sudo shim calls
-    // on every `sudo apt-get install`) and `--request-write` (which the git shim calls on a refused
+    // put there: a request for its owner to approve. `box-request package` (which the sudo shim runs
+    // on every `sudo apt-get install`) and `box-request write` (which the git shim runs on a refused
     // push, and which the handoff brief tells the agent to run by hand) both begin with `mkdir -p
     // .../requests` — under a read-only mount. Both therefore failed, always, and said so politely:
     // "skein could not file the request from here". Measured on a fleet of eleven boxes running for

@@ -235,7 +235,7 @@ fn run_hops(fleet: &Fleet, born: Born, workspace: bool, kit: bool) -> Option<Str
 }
 
 /// **A box whose repo tracks `.claude/` and has no `.claude/skein` link writes nothing into its
-/// checkout, and reports into its store when the launcher recorded it** (SKEIN-1174).
+/// checkout, and reports into its store when its start recorded it** (SKEIN-1174).
 ///
 /// Two starts of the same checkout, before the kit has linked anything:
 /// - from a launcher that was handed the box's store ([`Born::Covered`]): it records the store in
@@ -249,7 +249,7 @@ fn run_hops(fleet: &Fleet, born: Born, workspace: bool, kit: bool) -> Option<Str
 /// - one script given back its own inline hop (`store="$root/.claude"; if [ -L "$store/skein" ] …;
 ///   [ -d "$store" ]`): with no link it takes the checkout's `.claude`, and writes there (the
 ///   checkout changed, in both starts);
-/// - the launcher's record deleted from `box-session.sh`, or box-self.sh no longer reading it: the
+/// - `fleet::boxstart::record_store` recording nothing, or box-self.sh no longer reading it: the
 ///   first start's scripts find no store and write nothing (a signal is missing from the store);
 /// - box-self.sh falling back to the checkout's `.claude` instead of refusing: the second start
 ///   writes into the checkout;
@@ -273,12 +273,12 @@ fn a_box_whose_repo_tracks_claude_never_reports_into_its_checkout() {
             assert_eq!(
                 fs::read_to_string(tree.join(".git/skein-store")).ok(),
                 Some(format!("{}\n", store.display())),
-                "the launcher did not record the store"
+                "the start did not record the store"
             );
             for rel in PER_BOX {
                 assert!(
                     store.join(rel).exists(),
-                    "{rel} is not in the store the launcher recorded:\n{said}"
+                    "{rel} is not in the store the start recorded:\n{said}"
                 );
             }
             for rel in REPORTS {
@@ -474,7 +474,7 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -f "$own" >/dev/null || break; sleep 1; 
     let said = String::from_utf8_lossy(&said).into_owned();
     assert!(
         fs::read_link(tree.join(".claude/skein")).ok() == Some(fleet.store().join("skein")),
-        "the kit did not find the store the launcher recorded, so the name was never the \
+        "the kit did not find the store the start recorded, so the name was never the \
          question:\n{said}"
     );
     // Wherever a boot report could go: the reports of every box (SKEIN-1954), and the store's old

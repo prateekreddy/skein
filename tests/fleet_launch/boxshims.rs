@@ -20,10 +20,10 @@ export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_TERMINAL_PROM
   GIT_ASKPASS=/bin/false GIT_SSH_COMMAND=false GIT_AUTHOR_NAME=shims \
   GIT_AUTHOR_EMAIL=shims@example.invalid GIT_COMMITTER_NAME=shims \
   GIT_COMMITTER_EMAIL=shims@example.invalid
-# The real git, where the launcher bound it behind the shim and baked its path into it.
+# The real git, where the start bound it behind the shim and baked its path into it.
 real="$(sed -n "s/^skein_git=//p" "$(command -v git)" | tr -d "'")"
 
-# Whether the `git` and `sudo` on this box's PATH are the shims the launcher wrote.
+# Whether the `git` and `sudo` on this box's PATH are the shims the start wrote.
 grep -c '^skein_box=' "$(command -v git)" > "$w/git.shim" 2>&1
 grep -c '^skein_box=' "$(command -v sudo)" > "$w/sudo.shim" 2>&1
 printf '%s' "${NO_PROXY-}" > "$w/no_proxy"
@@ -55,7 +55,7 @@ push_case foreign git@github.com:someone-else/private.git git
 push_case own https://github.com/acme/thing.git git
 push_case gitlab git@gitlab.com:a/b.git git
 push_case unscoped git@github.com:someone-else/unscoped.git env -u SKEIN_GIT_TOKENS git
-# A shim in front of this box's shim, as a box started from a box has: the bytes the launcher wrote,
+# A shim in front of this box's shim, as a box started from a box has: the bytes the start wrote,
 # with the git they run pointed at the shim on this PATH.
 mkdir -p "$w/outer"
 sed "s|^skein_git=.*|skein_git=$(command -v git)|" "$(command -v git)" > "$w/outer/git"
@@ -87,15 +87,12 @@ for _ in $(seq 100); do [ -s "$w/port" ] && break; sleep 0.1; done
 kill "$srv" 2>/dev/null
 
 # sudo: an install is filed, anything else is explained, and an install that cannot be filed says
-# so, including when the jq the launcher finds will not run.
+# so.
 sudo apt-get install -y libnss3 2> "$w/sudo-install.err"; echo $? > "$w/sudo-install.rc"
 sudo systemctl restart nginx 2> "$w/sudo-other.err"; echo $? > "$w/sudo-other.rc"
 chmod 555 "$outbox"
 sudo apt-get install -y ripgrep 2> "$w/sudo-unfiled.err"; echo $? > "$w/sudo-unfiled.rc"
 chmod 755 "$outbox"
-printf '#!/bin/sh\nexit 0\n' > "$w/jq-without-an-execute-bit"
-printf "jq() { '%s' \"\$@\"; }\n" "$w/jq-without-an-execute-bit" > "$w/bash-env"
-BASH_ENV="$w/bash-env" sudo apt-get install -y zlib1g 2> "$w/sudo-jq.err"; echo $? > "$w/sudo-jq.rc"
 "#;
 
 /// Start box `name` with `agent` as its agent, wait for `/tmp/<done>` in it, and end the box.
@@ -153,7 +150,7 @@ fn filed(name: &str) -> Vec<serde_json::Value> {
     out
 }
 
-/// **The `git` and `sudo` a started box runs are the shims its launcher wrote, and what a push or a
+/// **The `git` and `sudo` a started box runs are the shims its start wrote, and what a push or a
 /// `sudo` inside it files, says and still does is read from the box** (SKEIN-1529).
 ///
 /// One box, started through `fleet::session_script` and the installed launcher, under real bwrap,
@@ -167,7 +164,7 @@ fn filed(name: &str) -> Vec<serde_json::Value> {
 /// What would make it fail, case by case:
 ///   * the git shim not bound over git, or `sudo`'s over sudo — the `.shim` reads, then everything;
 ///   * the shim doing anything but exec for a verb that is not a push — `version`, `revparse`;
-///   * the `--request-write` filing gone, or the push refused instead of run — `foreign`;
+///   * the `skein box-request write` filing gone, or the push refused instead of run — `foreign`;
 ///   * a token for the repository not silencing the shim — `own`;
 ///   * a host other than github.com read as one, or `SKEIN_GIT_TOKENS` unset not passing through
 ///     — `gitlab`, `unscoped`;
@@ -176,9 +173,8 @@ fn filed(name: &str) -> Vec<serde_json::Value> {
 ///   * `skein_reach_hint` printing always, never, or without the sandbox's name — `blocked`,
 ///     `answered`;
 ///   * the GitHub hosts no longer put in `NO_PROXY` — `no_proxy`;
-///   * the sudo shim not reaching `--request-package`, explaining an install as if it were not
-///     one, sending an unfiled install round the loop, or hiding why jq would not run — the four
-///     `sudo-*` cases.
+///   * the sudo shim not reaching `skein box-request package`, explaining an install as if it were not
+///     one, or sending an unfiled install round the loop — the three `sudo-*` cases.
 #[test]
 fn a_push_or_a_sudo_inside_a_started_box_files_or_refuses_through_its_own_shims() {
     let _env = env_lock();
@@ -189,9 +185,9 @@ fn a_push_or_a_sudo_inside_a_started_box_files_or_refuses_through_its_own_shims(
              box with git in it",
         );
     }
-    if !have("jq") || !have("sudo") || !have("curl") || !have("python3") {
+    if !have("sudo") || !have("curl") || !have("python3") {
         return skip(
-            "this machine lacks jq, sudo, curl or python3, which the shims or this test's probe \
+            "this machine lacks sudo, curl or python3, which the shims or this test's probe \
              run, so what a box's git and sudo file was NOT checked",
         );
     }
@@ -208,7 +204,7 @@ fn a_push_or_a_sudo_inside_a_started_box_files_or_refuses_through_its_own_shims(
         ..Config::default()
     })
     .expect("configure the fleet this test is standing in");
-    install_launcher(FLEET).expect("install box-session.sh and the shims beside it");
+    install_launcher(FLEET).expect("install box-session.sh");
     let box_name = skein::util::Name::new(name).unwrap();
     fs::create_dir_all(box_root(&box_name)).unwrap();
     let tokens = PathBuf::from(box_state(&box_name)).join("git-tokens");
@@ -233,12 +229,12 @@ fn a_push_or_a_sudo_inside_a_started_box_files_or_refuses_through_its_own_shims(
     assert_eq!(
         read("git.shim").trim(),
         "1",
-        "the git on the box's PATH is not the shim its launcher wrote: {log}"
+        "the git on the box's PATH is not the shim its start wrote: {log}"
     );
     assert_eq!(
         read("sudo.shim").trim(),
         "1",
-        "the sudo on the box's PATH is not the shim its launcher wrote: {log}"
+        "the sudo on the box's PATH is not the shim its start wrote: {log}"
     );
 
     // Not a push: git, unchanged.
@@ -369,14 +365,6 @@ fn a_push_or_a_sudo_inside_a_started_box_files_or_refuses_through_its_own_shims(
             && !said.contains("whoever runs this fleet"),
         "an install that could not be filed sends the agent round the loop, or to nobody: {said}"
     );
-    let said = read("sudo-jq.err");
-    assert!(
-        said.contains("could NOT file")
-            && said.contains("jq is found here")
-            && said.contains("but will not run")
-            && said.contains("Permission denied"),
-        "the shim says it could not file and not why: {said}"
-    );
 
     // What was filed, all of it: one envelope for each case that should file, and nothing else.
     let mut got: Vec<String> = envelopes
@@ -402,7 +390,7 @@ fn a_push_or_a_sudo_inside_a_started_box_files_or_refuses_through_its_own_shims(
 /// **A box started with no sandbox name says so, rather than print half a command** (SKEIN-1529).
 ///
 /// `fleet::session_script` hands the launcher `SKEIN_FLEET_NAME`; started with it empty, the shim
-/// the launcher writes has no name to put in the network-policy command, and an empty
+/// the start writes has no name to put in the network-policy command, and an empty
 /// `--sandbox ` reads as a finished command that fails on the host. A second box, because the
 /// name is baked in at the start.
 ///
@@ -430,7 +418,7 @@ fn a_box_started_with_no_sandbox_name_says_so_instead_of_writing_half_a_command(
         ..Config::default()
     })
     .expect("configure the fleet this test is standing in");
-    install_launcher(FLEET).expect("install box-session.sh and the shims beside it");
+    install_launcher(FLEET).expect("install box-session.sh");
     let box_name = skein::util::Name::new(name).unwrap();
     fs::create_dir_all(box_root(&box_name)).unwrap();
 

@@ -36,18 +36,9 @@ everything.
 
 ### 1.2 Sandbox root — used constantly, in normal operation
 
-Measured 2026-09-06. `grep -c "sudo " src/box-session.sh` → **27**; tree-wide (`grep -rn "sudo "
-src/ | wc -l`) it is **85 lines across 11 files** (`grep -rc "sudo " src/ | grep -v ':0$'` names
-them: `box-session.sh` 27, `fleet.rs` 40, `substrate.rs` 5, `kit/skein-startup.sh` 4, `sandbox.rs` 2,
-`web/index.html` 2, and one each in `bin/skein.rs`, `fleet-agent.py`, `place.rs`, `takeover.rs`,
-`util.rs`).
-
-**That grep counts comments, and four of those files are comments only** — `place.rs`,
-`util.rs`, `fleet-agent.py` and both hits in `web/index.html` are prose *about* the sudo path, not a
-call. `grep -n "sudo " <file> | grep -vE ':\s*(#|//|\*)'` separates them: 16 of `box-session.sh`'s 27
-and 28 of `fleet.rs`'s 40 are code. The table below is the call sites, which is the claim this
-section actually makes; the totals are here so the section can be re-derived, and they have moved
-every time anyone has checked. The distinct call sites:
+The table is the call sites. It gives no totals: a count of `sudo ` lines was here, it counted
+comments as well as calls, and it was wrong again after every change to those files. To look for one
+the table lacks: `grep -rnE "sudo (-n )?[a-z]" src --include=*.rs --include=*.sh`.
 
 **Cited by enclosing function, not by line.** Every line number this table gave had drifted — one
 pointed at `lib.rs:1489` in a file that is now 78 lines long — and a citation nobody can follow
@@ -57,8 +48,8 @@ wherever it moves next.
 | when | what | where |
 |---|---|---|
 | **every box start** | create the box's cgroup, enable `+memory +pids +cpu` on the parent | `box-session.sh`, `ensure_container_cgroup` |
-| **every box start** | enable `+memory +pids` on the box's own cgroup root, then write `memory.max`, `memory.high`, `pids.max` | `box-session.sh`, `merge_login` |
-| **every box start** | make the box's leaf, `<box>/box`, hand `+cpu` and `+memory` on from the box's cgroup, write the leaf's `cpu.weight` and `memory.min`, and move the session into the leaf (`cgroup.procs`) | `box-session.sh`, `merge_login` |
+| **every box start** | enable `+memory +pids` on the box's own cgroup root, then write `memory.max`, `memory.high`, `pids.max` | `box-session.sh`, the `cgroup_root=` block |
+| **every box start** | make the box's leaf, `<box>/box`, hand `+cpu` and `+memory` on from the box's cgroup, write the leaf's `cpu.weight` and `memory.min`, and move the session into the leaf (`cgroup.procs`) | `box-session.sh`, the `box_leaf=` block |
 | **every heavy-job grant** | make the job's cgroup, `<box>/job-<id>`, write its `cpu.weight` and `memory.min`, and move the wrapper into it; each tick, write every running job's `cpu.max` at its granted cores while another job runs or waits, and `max` while it is alone; at the job's end write its `cgroup.kill` if the wrapper is gone, read it and `rmdir` it | `jobs/cgroup.rs`, `place`, `cap`, `finish`, `sweep` |
 | **every queue tick** | write each box cgroup's `cpu.weight` from its running jobs' granted cores, and its leaf's `cpu.weight` at `BOX_LEAF_WEIGHT`, each when it changed | `jobs/cgroup.rs`, `weigh_boxes` |
 | **every server start** | write cgroup ceilings for every box — `heal_fleet` shells the launcher's `--ceilings` path, a *different* mechanism from the per-box writes above | `fleet/limits.rs`, `apply_box_limits` → `box-session.sh`, `apply_fleet_ceilings` |

@@ -45,7 +45,7 @@ async function loadFirstRun() {
     if (ticket !== FR.ticket) return;
     FR.health = health || FR.health;
     FR.grants = grants || FR.grants;
-    FR.error = grants ? "" : "skein did not answer about your GitHub identities.";
+    FR.error = grants ? idnUnread(grants) : "skein did not answer about your GitHub identities.";
   } catch (e) {
     if (ticket !== FR.ticket) return;
     FR.error = `skein could not be asked: ${e.message}`;
@@ -120,6 +120,8 @@ function frBody(step, walk) {
       + (FR.health ? "" : `<span class="dim">Asking skein who is signed in…</span>`);
   }
   if (step.key === "identity") {
+    // Whether there is one is not known (`FR.error` says why), so none is asked for.
+    if (walk.unread) return "";
     return `<div class="frform"><label>Name for this identity<input type="text" id="frname" value="personal" autocomplete="off" spellcheck="false"></label>`
       + `<label class="wide">Commits as<input type="text" id="frcommit" placeholder="Your Name &lt;you@example.com&gt;" autocomplete="off" spellcheck="false"></label>`
       + `<button type="button" class="btn primary" data-fr="identity"${busy ? " disabled" : ""}>${busy ? "Making it…" : "Make it"}</button></div>`

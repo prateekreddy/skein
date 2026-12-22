@@ -55,6 +55,8 @@ use chrono::Utc;
 use std::time::Duration;
 
 pub mod binds;
+pub mod boxgithub;
+pub mod boxrequest;
 pub mod boxstart;
 pub mod browsers;
 mod checkout;

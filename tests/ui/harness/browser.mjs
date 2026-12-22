@@ -278,13 +278,27 @@ export function erring(page, { say = (kind, text) => `[${kind}] ${text}`, expect
   };
 }
 
-/** Close `browser` with no route handler left to fail. A handler that forwards to the real server
- * (`await route.fetch()`, then reading the answer) can still be waiting when the suite closes the
- * browser; its answer is then disposed under it, and the rejection ("apiResponse.json: Response has
- * been disposed") exits the suite 1 after every check passed (CI run 50989282496, next-fleet's
- * `/api/boxes` handler). `unrouteAll` with `ignoreErrors` takes every handler away first and lets
- * one still running fail quietly. */
+/** Close `browser` with no route handler left to fail. The suite's checks have all reported by now, so
+ * what a fake reply still under way comes to says nothing about the page, and must not exit the suite
+ * 1 after every check passed. Two kinds are under way:
+ *
+ * - A handler still waiting on the real server (`await route.fetch()`), whose answer is disposed under
+ *   it (CI run 50989282496, next-fleet's `/api/boxes` handler). `unrouteAll` with `ignoreErrors` takes
+ *   every handler away first and lets one still running fail quietly.
+ * - A handler that calls `route.fulfill` without waiting for it, whose failure is nobody's: the process
+ *   ends on "Route is already handled!" (next-inbox's `/api/boxes` handler). The listener below takes
+ *   those, by the words Playwright gives a reply that has nowhere to go. Anything else goes on to the
+ *   listeners that were there (`leaks.mjs`'s `quiesceOnExit`, which ends what the suite started). */
+const REPLY_TOO_LATE = /^(route|apiResponse|apiRequestContext)\.[\w]+: (Route is already handled!|Response has been disposed|Target page, context or browser has been closed|Request context disposed)/;
 export async function closeBrowser(browser) {
+  const theirs = process.rawListeners("unhandledRejection");
+  process.removeAllListeners("unhandledRejection");
+  process.on("unhandledRejection", (e, p) => {
+    if (REPLY_TOO_LATE.test(String((e && e.message) || e))) return;
+    for (const l of theirs) l(e, p);
+    console.error(e);
+    process.exit(1);
+  });
   for (const context of browser.contexts()) {
     for (const page of context.pages()) await page.unrouteAll({ behavior: "ignoreErrors" }).catch(() => {});
     await context.unrouteAll({ behavior: "ignoreErrors" }).catch(() => {});

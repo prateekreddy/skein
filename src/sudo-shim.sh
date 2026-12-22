@@ -1,14 +1,13 @@
 # The body of the `sudo` shim every box is given in place of `sudo` (SKEIN-1518, slice 7): sudo
 # cannot work in a box, so an install is filed as a package request for the fleet and anything
 # else is told why, with what to do instead. Why it is bound only inside the box, and skipped
-# rather than allowed to fail, is said where the launcher writes it (`box-session.sh`, the sudo
-# shim).
+# rather than allowed to fail, is said where the start builds it (`fleet::binds`).
 #
-# Not a script on its own. The launcher writes each box's shim as `#!/bin/sh`, then the two values
-# that are the box's own, then this file, read from beside the launcher:
+# Not a script on its own. `skein box-start` writes each box's shim as `#!/bin/sh`, then the two
+# values that are the box's own, then this file, which it carries (`SUDO_SHIM_SH`):
 #
-#   skein_box       the box's name, which a package request is filed under
-#   skein_launcher  the launcher, which `--request-package` files the request through
+#   skein_box   the box's name, which a package request is filed under
+#   skein_asks  the `skein` whose `box-request package` files the request
 #
 # Run by /bin/sh, so POSIX shell only. Static, so the same bytes serve every box;
 # `fleet::launcher_revision` hashes it with the launcher.
@@ -18,8 +17,8 @@
 # fails, because nothing has been installed yet; what changes is that the ask now goes somewhere.
 out=''
 rc=9
-if [ -x "$skein_launcher" ]; then
-  out=$("$skein_launcher" --request-package "$skein_box" "$@" 2>&1)
+if [ -x "$skein_asks" ]; then
+  out=$("$skein_asks" box-request package "$skein_box" "$@" 2>&1)
   rc=$?
 fi
 # 0 filed, 3 refused for the name. Both have already said the useful thing; anything else means

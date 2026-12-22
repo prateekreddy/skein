@@ -122,8 +122,11 @@ pub fn set_up_app(app_id: &str, key: &str, identity: Option<&str>) -> Result<App
         ));
     }
     let identity = identity.map(str::trim).filter(|i| !i.is_empty());
+    // Read whether or not one is named: the App's line in them is written last, after the key that
+    // was here has been replaced.
+    let known = load_identities()?;
     if let Some(id) = identity {
-        if !load_identities()?.identities.iter().any(|i| i.id == id) {
+        if !known.identities.iter().any(|i| i.id == id) {
             return Err(super::identities::identity_gone(id));
         }
     }

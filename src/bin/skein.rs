@@ -33,6 +33,20 @@ fn main() {
         let rest: Vec<std::ffi::OsString> = std::env::args_os().skip(2).collect();
         skein::fleet::boxstart::run_os(&rest);
     }
+    // What a box asks for, filed from inside it by its shims and its tools: before anything below,
+    // because it runs in the box, where skein's home and the fleet are not.
+    if std::env::args_os()
+        .nth(1)
+        .as_deref()
+        .and_then(std::ffi::OsStr::to_str)
+        == Some(skein::fleet::boxrequest::VERB)
+    {
+        let rest: Vec<String> = std::env::args_os()
+            .skip(2)
+            .map(|word| word.to_string_lossy().into_owned())
+            .collect();
+        skein::fleet::boxrequest::run(&rest);
+    }
     // **Ctrl-C has to reach the command, and this is the only `main` where that is true.**
     // `util::run_bounded` puts every child it spawns in a process group of its own so that a
     // deadline ends the work and not the shell in front of it (SKEIN-912) — which also takes that
@@ -1468,6 +1482,10 @@ fn cmd_doctor() -> Result<(), String> {
     // proxy answers a request carrying no credential as the account
     // (SKEIN-548, open; `gitgate`'s module note has the measurement).
     match skein::gitgate::box_credential() {
+        // Its file and what to do are the GitHub scope line's, further down.
+        _ if skein::gitgate::identities_unread().is_some() => {
+            println!("{WARN} boxes push    not known — skein cannot read your GitHub identities");
+        }
         skein::gitgate::BoxCredential::None => {
             println!(
                 "{WARN} boxes push    nothing chosen — no GitHub credential is placed in a box"

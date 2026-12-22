@@ -81,11 +81,14 @@ async function loadRepoPage(id) {
   renderRepo();
   const mv = repoMove(RP.rec);
   if (mv && mv.kind === "moved") askCopyLeftBehind(id);
-  // The identities a repo that lives only on this machine can be given, for its identity row.
-  if (RP.rec && (RP.rec.machine_only || !RP.rec.identity)) {
+  // The identities it can be given, for its identity row, and whether the one it has is still there.
+  if (RP.rec) {
     const grants = await readJson("/api/fleet/git-grants").catch(() => null);
     if (ticket !== repoTicket || RP.id !== id) return;
-    RP.ids = (grants && grants.identities) || [];
+    // Not read, an identity it has is not called gone: `RP.ids` stays unread for it, and for every
+    // repo when skein said it cannot read them, with what it said in `RP.idsUnread`.
+    RP.idsUnread = idnUnread(grants);
+    RP.ids = grants && Array.isArray(grants.identities) ? grants.identities : RP.idsUnread || (RP.rec.identity && !RP.rec.machine_only) ? null : [];
     renderRepo();
   }
   askRepoLosses(id);
@@ -134,6 +137,11 @@ function repoKindsControl() {
 // A repo that lives only on this machine: the identity it acts as on GitHub, if any, and whether
 // for reading only (`repoLocalIdentity`). Saved through its settings route.
 function repoLocalIdentityRow() {
+  if (RP.idsUnread) {
+    const id = RP.rec.identity || "";
+    return repoSettingRow("local_identity", "GitHub identity", id ? `<span class="mono">${esc(id)}</span>` : `<span class="dim">None</span>`,
+      `<span class="rphint bad" id="rplidsays">${esc(RP.idsUnread)}</span>`);
+  }
   if (!RP.ids) return repoSettingRow("local_identity", "GitHub identity", `<span class="dim">asking which identities there are…</span>`);
   const li = repoLocalIdentity(RP.rec, RP.ids);
   const pick = `<select id="rplid" aria-label="GitHub identity its boxes act as"><option value=""${li.id ? "" : " selected"}>None</option>`
@@ -176,7 +184,7 @@ function renderRepo() {
   const mv = repoMove(rec);
   // A repo that lives only on this machine has no GitHub side: no identity to act as, and none to wait for.
   const local = !!(rec && rec.machine_only);
-  const sub = [`${rows.length} box${rows.length === 1 ? "" : "es"}`, local ? "only on this machine" : rec && rec.identity ? `acts as ${rec.identity}` : rec ? "no GitHub identity yet" : ""].filter(Boolean).join(" · ");
+  const sub = [`${rows.length} box${rows.length === 1 ? "" : "es"}`, local ? "only on this machine" : repoGone(rec) ? "its GitHub identity is gone" : rec && rec.identity ? `acts as ${rec.identity}` : rec && rec.no_identity ? "no GitHub identity" : rec ? "no GitHub identity yet" : ""].filter(Boolean).join(" · ");
   let html = `<div class="phead"><h1>${esc(id)}</h1>${slug ? `<span class="mono dim">${esc(slug)}</span>` : ""}<span class="dim" id="rpsub">${esc(sub)}</span><span class="pgrow"></span>`
     + (slug ? `<a class="btn quiet" href="https://github.com/${esc(slug)}" target="_blank" rel="noopener">Open on GitHub</a>` : "")
     + `<button type="button" class="btn quiet" id="rpmem" title="The files this repo's agents remember by">Memories</button>`
@@ -189,7 +197,7 @@ function renderRepo() {
     const l = repoBoxLoss(RP.losses[r.name]);
     return `<div class="rprow" data-row="${esc(r.name)}"><button type="button" class="rpbn" data-box="${esc(r.name)}"><span class="dot ${r.dot}"></span>${esc(r.name)}</button>`
       + `<span class="rpst">${esc(r.label)}</span>`
-      + `<span class="rpbr"><span class="mono">${esc(r.branch || "—")}</span><span class="rploss ${l.tone}">${esc(l.says)}</span></span>`
+      + `<span class="rpbr"><span class="mono">${esc(r.branch || "—")}</span><span class="rploss ${l.tone}" title="${esc(l.says)}">${esc(l.says)}</span></span>`
       + `<span class="rpdisk mono">${esc(r.disk)}</span></div>`;
   }).join("") : `<div class="note">${NX.boxesAt ? "No boxes yet. New box makes one." : "Reading the fleet…"}</div>`;
   html += `</div><aside class="rpside" aria-label="Settings for this repo"><div class="rpshead">Settings for this repo</div>`;
@@ -622,6 +630,11 @@ async function saveRepoSetting(key, body) {
     // The record leaves out an identity it does not have and reading only when it is off, so the
     // merge above would keep the old ones.
     if (rec && rec.id === id && key === "local_identity") RP.rec = { ...RP.rec, identity: rec.identity || "", identity_reads_only: !!rec.identity_reads_only };
+    if (rec && rec.id === id && key === "identity") {
+      RP.rec = { ...RP.rec, identity: rec.identity || "", no_identity: !!rec.no_identity, identity_note: rec.identity_note || "", identity_candidates: rec.identity_candidates || [] };
+      // The identities to pick from are read only for a repo with none (`loadRepoPage`).
+      if (!RP.ids && !RP.idsUnread && !rec.identity) loadRepoPage(id);
+    }
     // And the switch when it is off.
     if (rec && rec.id === id && key === "jobs_may_leave") RP.rec = { ...RP.rec, jobs_may_leave: !!rec.jobs_may_leave };
     if (key === "kinds") RP.kinds = await readJson(`/api/repos/${encodeURIComponent(id)}/kinds`).catch(() => RP.kinds);

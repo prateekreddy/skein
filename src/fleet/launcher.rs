@@ -279,9 +279,9 @@ pub fn launcher_revision() -> String {
         .clone()
 }
 
-/// Everything [`launcher_revision`] hashes: the launcher, then the static bodies it writes into
-/// every box's shims, each read from beside it at start (`launcher_dir`). A body left out of this
-/// is one a box can be started on a different copy of with nothing asking for a restart.
+/// Everything [`launcher_revision`] hashes: the launcher, then the static bodies of
+/// every box's shims, which `skein box-start` writes. A body left out of this is one a running box
+/// can hold an older copy of with nothing asking for a restart.
 fn launcher_parts() -> [&'static str; 6] {
     [
         BOX_SESSION_SH,
@@ -463,11 +463,6 @@ pub fn install_launcher(sandbox: &str) -> Result<(), String> {
         (box_provision_path(), KIT_STARTUP_SH),
         (box_link_browsers_path(), KIT_LINK_BROWSERS_SH),
         (git_credential_helper_path(), GIT_CREDENTIAL_SH),
-        (docker_shim_path(), DOCKER_SHIM_SH),
-        (gh_shim_path(), GH_SHIM_SH),
-        (git_shim_path(), GIT_SHIM_SH),
-        (sudo_shim_path(), SUDO_SHIM_SH),
-        (rustup_shim_path(), RUSTUP_SHIM_SH),
     ] {
         install_file(sandbox, &path, body)?;
     }
@@ -477,13 +472,46 @@ pub fn install_launcher(sandbox: &str) -> Result<(), String> {
     for (path, body) in crate::probes::plugin_install() {
         install_file(sandbox, &path, &body)?;
     }
+    remove_old_shims(sandbox);
     Ok(())
+}
+
+/// The shim bodies an older skein installed beside the launcher, removed (SKEIN-1518): the launcher
+/// read them there, and `skein box-start` carries its own.
+///
+/// No running box needs them. The launcher copied each body into the box's own `bin` as the box
+/// started and bound that copy, so a box started before this keeps what it has. Only a regular file
+/// whose first line is a shim body's is removed, and after the new launcher is in place, so no start
+/// after this looks for one. One that could not be removed is only a file nothing reads.
+fn remove_old_shims(sandbox: &str) {
+    const SHIMS: [&str; 5] = ["docker", "gh", "git", "sudo", "rustup"];
+    let dir = format!("{}/.skein", fleet_root());
+    let at = |name: &str| format!("{dir}/{name}-shim.sh");
+    // Asked first where this process can see them, because a script is a shell of its own.
+    let none = || {
+        SHIMS
+            .iter()
+            .all(|n| std::fs::symlink_metadata(at(n)).is_err())
+    };
+    if crate::place::standing_in(sandbox).is_ok() && none() {
+        return;
+    }
+    let files: Vec<String> = SHIMS.iter().map(|n| sh_quote(&at(n))).collect();
+    let script = format!(
+        "for f in {}; do [ -f \"$f\" ] && [ ! -L \"$f\" ] && \
+         IFS= read -r first <\"$f\" && case \"$first\" in '# The body of the '*' shim every box is given '*) \
+         rm -f -- \"$f\" ;; esac; done; true",
+        files.join(" ")
+    );
+    if let Err(why) = own_sandbox(sandbox).write(&script, b"", Duration::from_secs(30)) {
+        eprintln!("skein: the old shim files in {dir} were not removed ({why})");
+    }
 }
 
 /// Put one of [`install_launcher`]'s files in place, unless the sandbox already has exactly it.
 ///
 /// **A file already holding these bytes at mode 755 is left alone** (SKEIN-1322). Each write is a
-/// shell of its own, and the install is 66 files today (nine scripts and both plugin variants), run
+/// shell of its own, and the install is 69 files today (four scripts and both plugin variants), run
 /// at server start and again at every box start, heal and relaunch. Timed in
 /// `tests/ui/onboarding.mjs`'s first box start on a dev box, that was 3.5 s of a 4.8 s start, about
 /// 57 ms a file, spent rewriting bytes the server's own start had just written. It is
@@ -608,7 +636,7 @@ mod tests {
 
     /// **A change to what a box's `sudo`, `rustup`, `gh`, `git` or `docker` runs asks for a
     /// restart, as it did when their bodies were heredocs in the launcher** (SKEIN-1518, slice 7).
-    /// Each body is a file beside the launcher now, so the revision has to hash it as well as
+    /// Each body is a file of its own now, so the revision has to hash it as well as
     /// `box-session.sh`; a body left out would let a box run one copy of its shim while the board
     /// called it current.
     ///
@@ -750,6 +778,43 @@ mod tests {
         }
     }
 
+    /// **The shim bodies an older skein installed go when skein updates, and nothing else does**
+    /// (SKEIN-1518). Three are what it installed; a fourth is a person's file at one of the names, a
+    /// fifth a link there, and beside them a body under a name that was never one.
+    ///
+    /// What makes it fail: the install leaving them; a file removed for its name alone, or the
+    /// link's far end judged and the link taken.
+    #[test]
+    fn an_older_skeins_shim_files_are_removed_and_nothing_else_is() {
+        let _g = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", home.as_ref() as &std::path::Path);
+        env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
+        let _stood_in = crate::place::seam::install(Box::new(|argv: &[String]| {
+            let script = argv.last().cloned().unwrap_or_default();
+            Some(vec!["sh".to_string(), "-c".into(), script])
+        }));
+        let at = |name: &str| home.join("fleet/.skein").join(name);
+        std::fs::create_dir_all(at("")).unwrap();
+        for (name, body) in [
+            ("docker-shim.sh", DOCKER_SHIM_SH),
+            ("gh-shim.sh", GH_SHIM_SH),
+            ("rustup-shim.sh", RUSTUP_SHIM_SH),
+            ("git-shim.sh", "#!/bin/sh\n# mine\n"),
+            ("other-shim.sh", GIT_SHIM_SH),
+        ] {
+            std::fs::write(at(name), body).unwrap();
+        }
+        std::os::unix::fs::symlink("other-shim.sh", at("sudo-shim.sh")).unwrap();
+        install_launcher("skein-fleet").expect("the install");
+        let left: Vec<&str> = ["docker", "gh", "rustup", "git", "sudo", "other"]
+            .into_iter()
+            .filter(|n| std::fs::symlink_metadata(at(&format!("{n}-shim.sh"))).is_ok())
+            .collect();
+        assert_eq!(left, ["git", "sudo", "other"]);
+    }
+
     /// **A second install writes only what changed** (SKEIN-1322): a file whose bytes and mode
     /// already match is not rewritten, and one that differs in either is.
     ///
@@ -784,7 +849,7 @@ mod tests {
 
         install_launcher("skein-fleet").expect("the first install");
         let all = writes();
-        let files = 9 + crate::probes::plugin_install().len();
+        let files = 4 + crate::probes::plugin_install().len();
         assert_eq!(
             all, files,
             "the first install did not write every file once"

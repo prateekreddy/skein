@@ -1,15 +1,15 @@
 # The body of the `git` shim every box is given in place of `git` (SKEIN-1518, slice 7): a push to
 # a repository this box holds no write token for files the ask and still runs, and a GitHub call
 # that cannot connect says which network policy blocks it. Why, and what it is not, is said where
-# the launcher binds it (`box-session.sh`, the GitHub block).
+# the start builds it (`fleet::binds`).
 #
-# Not a script on its own. The launcher writes each box's shim as `#!/bin/sh`, then the four
-# values that are the box's own, then this file, read from beside the launcher:
+# Not a script on its own. `skein box-start` writes each box's shim as `#!/bin/sh`, then the
+# four values that are the box's own, then this file, which it carries (`GIT_SHIM_SH`):
 #
-#   skein_box       the box's name
-#   skein_launcher  the launcher, which `--request-write` files the ask through
-#   skein_git       the real `git`, bound into the box at `<box root>/bin/git.real`
-#   skein_fleet     the sandbox's name, for the network-policy command (empty when not told)
+#   skein_box   the box's name
+#   skein_asks  the `skein` whose `box-request write` files the ask
+#   skein_git   the real `git`, bound into the box at `<box root>/bin/git.real`
+#   skein_fleet the sandbox's name, for the network-policy command (empty when not told)
 #
 # Static, so the same bytes serve every box; `fleet::launcher_revision` hashes it with the
 # launcher.
@@ -18,7 +18,7 @@
 [ -n "${SKEIN_GIT_TOKENS-}" ] || exec "$skein_git" "$@"
 
 # Blocked egress vs an auth answer (SKEIN-548, SKEIN-926). A scoped box reaches GitHub DIRECT (the
-# launcher put the GitHub hosts in NO_PROXY), so if the host's deny-by-default network policy blocks
+# box's start puts the GitHub hosts in NO_PROXY), so if the host's deny-by-default network policy blocks
 # GitHub the connection never lands and git fails with a bare transport error — which an agent reads
 # as "retry", not "ask the person to change a policy". `skein_reach_hint` says the one thing that
 # fixes it, and ONLY on a real block: a DIRECT probe that comes back with any HTTP status means
@@ -124,14 +124,14 @@ case "$name" in '' | *[!A-Za-z0-9._-]* | -*) exec "$skein_git" "$@" ;; esac
 # blocked-egress hint if the direct push cannot reach GitHub at all).
 [ -r "$SKEIN_GIT_TOKENS/${owner}%2F${name}" ] && skein_git_run "$@"
 
-# **One push files one ask, however many shims it passes through** (SKEIN-956). `git_real` is
-# whatever `command -v git` found when this box started, and inside a box that is the box's OWN
+# **One push files one ask, however many shims it passes through** (SKEIN-956). `skein_git` is
+# whatever `git` this box's start found on its `PATH`, and inside a box that is the box's OWN
 # shim — so a box started from a box, or skein's tests run in one, wrap this shim around another,
 # and each filed an ask under its own box name: two cockpit rows for one push. The shim further out
 # has already asked for this repo and named it below, so the one further in is only git.
 [ "${SKEIN_GIT_ASKED-}" = "$owner/$name" ] && exec "$skein_git" "$@"
 
-# No token. File the ask — `--request-write` collapses repeats, so a retrying agent does not grow
+# No token. File the ask — `skein box-request write` collapses repeats, so a retrying agent does not grow
 # the queue — then run the push anyway so GitHub gives its own answer alongside this one. A scoped
 # box now reaches GitHub DIRECT (SKEIN-548 closed for the token's own path), so this push is bounded
 # by the token: with none for this repo GitHub answers 403/404 against whatever credential the box
@@ -139,9 +139,9 @@ case "$name" in '' | *[!A-Za-z0-9._-]* | -*) exec "$skein_git" "$@" ;; esac
 # particular outcome — a repo the box's read token can see still fetches — only that no WRITE grant
 # for it exists here.
 filed=1
-if [ -x "$skein_launcher" ]; then
+if [ -x "$skein_asks" ]; then
   branch="$("$skein_git" rev-parse --abbrev-ref HEAD 2>/dev/null || echo '?')"
-  out=$("$skein_launcher" --request-write "$skein_box" "$owner/$name" "pushing $branch" 2>&1)
+  out=$("$skein_asks" box-request write "$skein_box" "$owner/$name" "pushing $branch" 2>&1)
   filed=$?
   [ -n "$out" ] && printf '%s\n' "$out" >&2
 fi

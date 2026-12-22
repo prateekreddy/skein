@@ -169,7 +169,12 @@ pub fn revoke(box_name: &str, repo: &str) -> Result<(), String> {
 /// which it cannot know until told (one-outbox.md §2.7).
 pub(crate) fn revoke_as(box_name: &str, repo: &str, by: Option<&str>) -> Result<(), String> {
     let from = box_repo_slug(box_name);
-    if !from.is_empty() && pair_grants().iter().any(|p| pair_covers(p, &from, repo)) {
+    // Pairs that cannot be read may hold this one, which would grant the box again once they can.
+    // The box's own grant is still ended below, and the caller told the rest.
+    let pairs = crate::util::read_json_or_why::<Vec<PairGrant>>(&pairs_path());
+    let pairs_unread = pairs.as_ref().err().cloned().filter(|_| !from.is_empty());
+    let pairs = pairs.ok().flatten().unwrap_or_default();
+    if !from.is_empty() && pairs.iter().any(|p| pair_covers(p, &from, repo)) {
         crate::state::locks::update_json(&pairs_path(), |all: &mut Vec<PairGrant>| {
             all.retain(|p| !pair_covers(p, &from, repo));
             Ok(())
@@ -210,7 +215,14 @@ pub(crate) fn revoke_as(box_name: &str, repo: &str, by: Option<&str>) -> Result<
             .map_err(|e| eprintln!("skein: write request {id} was not recorded as revoked: {e}"));
         }
     }
-    Ok(())
+    match pairs_unread {
+        None => Ok(()),
+        Some(why) => Err(format!(
+            "{box_name}'s access to {repo} is ended, but skein cannot read the grants for pairs of \
+             repos ({why}), so if one covers it, {box_name} is granted it again when it next asks. \
+             Mend that file, then revoke this again"
+        )),
+    }
 }
 
 /// The live grants for one box, which is what the token refresher acts on.
@@ -284,5 +296,27 @@ mod tests {
             b"",
             "the unreadable grants file was replaced by a revoke"
         );
+    }
+
+    /// **A revoke says when it cannot tell whether a standing grant would undo it**: the box's own
+    /// grant ends, and pairs nobody could read are neither taken for none nor written over.
+    ///
+    /// What fails it: `revoke_as` reading the pairs through `pair_grants` (it answers `Ok`).
+    #[test]
+    fn a_revoke_says_when_the_pairs_cannot_be_read() {
+        let (_lock, _home, _env) = fresh_home();
+        web_main_has_an_identity();
+        let req = Request {
+            id: "w-0000ccc1".into(),
+            box_name: "web-main".into(),
+            repo: "acme/api".into(),
+            ..Default::default()
+        };
+        record(&req, None).unwrap();
+        std::fs::write(pairs_path(), b"[{").unwrap();
+        let why = revoke("web-main", "acme/api").expect_err("the pairs were taken for none");
+        assert!(why.contains("access to acme/api is ended"), "{why}");
+        assert_eq!(grants(), Vec::new());
+        assert_eq!(std::fs::read(pairs_path()).unwrap(), b"[{");
     }
 }

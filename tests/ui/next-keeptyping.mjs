@@ -20,7 +20,9 @@
 //   place behind a letter).
 // - `redraw` carrying values whatever the subject: "an answer typed for one question is not in
 //   the next one's field, and is there on going back".
-// - the `<select>` deferral gone: "a focused select is not rebuilt until it is left".
+// - the `<select>` deferral gone: "an opened select is not rebuilt until its list closes, ...";
+//   it held back for a select that only had the focus: "... and a select that only has the focus
+//   holds nothing back", and next-repo.mjs's add dialog, whose mode buttons stopped answering.
 //
 //   node tests/ui/next-keeptyping.mjs
 import { chromium } from "playwright";
@@ -233,24 +235,126 @@ await check("a rule being typed on the Memory page keeps its text and its caret 
   await page.keyboard.press("Escape");
 });
 
+console.log("\nthe add dialog");
+// The dialog is drawn again when a listing answers, a mode or start is chosen, or a field is typed
+// in, and none of those waits for the person. Here it is redrawn on purpose at the worst moments: with
+// the folder picker open, inside the file input's own input event (between the files being set and
+// the change event that says so), and at every step of a key. Each redraw marks the dialog first so
+// it is rebuilt, and counts one only if the dialog's header was replaced, so a redraw that did
+// nothing cannot pass.
+const picked = path.join(root, "pick", "site");
+fs.mkdirSync(path.join(picked, "src"), { recursive: true });
+fs.writeFileSync(path.join(picked, "README.md"), "hello\n");
+fs.writeFileSync(path.join(picked, "src", "main.rs"), "fn main() {}\n");
+const redrawAdd = () => page.evaluate(() => {
+  const head = document.querySelector("#addrepo .rpchead");
+  head.setAttribute("data-poke", String(Math.random()));
+  renderAddRepo();
+  return !head.isConnected;
+});
+const openLocalFolder = async () => {
+  await page.locator("#addrepobtn").click();
+  await page.locator('#arseg [data-armode="local"]').click();
+  await page.locator('#arstart [data-arstart="folder"]').click();
+  if (!(await until(async () => (await page.locator("#arfolderbtn").count()) === 1))) throw new Error("no Choose a folder");
+};
+const folderSays = () => page.locator("#arfoldersays").innerText();
+const closeAdd = async () => {
+  await page.keyboard.press("Escape");
+  await until(async () => (await page.locator("#addrepo .rpcard").count()) === 0);
+};
+await check("a folder chosen while the dialog was redrawn under the open picker is the folder", async () => {
+  await openLocalFolder();
+  const chooser = page.waitForEvent("filechooser");
+  await page.locator("#arfolderbtn").click();
+  const picker = await chooser;
+  if (!(await redrawAdd())) throw new Error("the dialog was not rebuilt, so this proves nothing");
+  await picker.setFiles(picked);
+  if (!(await until(async () => (await folderSays()).startsWith("2 files")))) throw new Error(`the folder reads ${JSON.stringify(await folderSays())}`);
+  await closeAdd();
+});
+await check("a folder whose files land while the dialog is redrawn inside their input event is the folder", async () => {
+  await openLocalFolder();
+  await page.evaluate(() => {
+    window.__redrawn = 0;
+    window.__onPick = e => {
+      if (e.target.id !== "arfolder") return;
+      const head = document.querySelector("#addrepo .rpchead");
+      head.setAttribute("data-poke", "1");
+      renderAddRepo();
+      if (!head.isConnected) window.__redrawn++;
+    };
+    document.addEventListener("input", window.__onPick, true);
+  });
+  try {
+    await page.locator("#arfolder").setInputFiles(picked);
+  } finally {
+    await page.evaluate(() => document.removeEventListener("input", window.__onPick, true));
+  }
+  if (!(await page.evaluate(() => window.__redrawn))) throw new Error("the dialog was not rebuilt inside the input event, so this proves nothing");
+  if (!(await until(async () => (await folderSays()).startsWith("2 files")))) throw new Error(`the folder reads ${JSON.stringify(await folderSays())}`);
+  await closeAdd();
+});
+await check("a name typed in the dialog while it is redrawn at every step of a key keeps its text and its caret", async () => {
+  await page.locator("#addrepobtn").click();
+  await page.locator('#arseg [data-armode="local"]').click();
+  await page.locator("#arlname").click();
+  await page.evaluate(() => {
+    window.__redrawn = 0;
+    const again = () => {
+      for (let i = 0; i < 2; i++) {
+        const head = document.querySelector("#addrepo .rpchead");
+        head.setAttribute("data-poke", String(Math.random()));
+        renderAddRepo();
+        if (!head.isConnected) window.__redrawn++;
+      }
+    };
+    window.__pokes = ["keydown", "keypress", "beforeinput", "input", "keyup"].map(t => [t, again]);
+    for (const [t, f] of window.__pokes) document.addEventListener(t, f, true);
+  });
+  const text = "my-site";
+  try {
+    for (const ch of text) await page.keyboard.type(ch);
+  } finally {
+    await page.evaluate(() => { for (const [t, f] of window.__pokes) document.removeEventListener(t, f, true); });
+  }
+  const times = await page.evaluate(() => window.__redrawn);
+  if (times < text.length) throw new Error(`the dialog was rebuilt only ${times} time(s), so this proves little`);
+  const got = await page.locator("#arlname").inputValue();
+  if (got !== text) throw new Error(`after ${times} rebuilds the name reads ${JSON.stringify(got)}`);
+  if ((await focusedId()) !== "arlname") throw new Error(`the focus is on ${JSON.stringify(await focusedId())}`);
+  const [a, b] = await caret();
+  if (a !== text.length || b !== text.length) throw new Error(`the caret is at ${a}-${b}`);
+  await closeAdd();
+});
+
 console.log("\nan open menu");
-await check("a focused select is not rebuilt until it is left", async () => {
+await check("an opened select is not rebuilt until its list closes, and a select that only has the focus holds nothing back", async () => {
   const got = await page.evaluate(async () => {
     const part = document.createElement("div");
     document.body.appendChild(part);
     const menu = n => `<select data-pick="x"><option value="a">a</option><option value="b">b</option></select><span>${n}</span>`;
+    const said = () => part.querySelector("span").textContent;
     redraw(part, menu(1));
-    const first = part.querySelector("select");
-    first.focus();
+    // Focused only, as a dialog focuses its first control: the redraw goes ahead.
+    part.querySelector("select").focus();
     redraw(part, menu(2));
-    const kept = part.querySelector("select") === first && part.querySelector("span").textContent === "1";
-    first.blur();
-    const after = part.querySelector("span").textContent;
+    const focusedOnly = said();
+    // Pressed, so its list is open: held back until the list closes.
+    const opened = part.querySelector("select");
+    opened.focus();
+    opened.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+    redraw(part, menu(3));
+    const kept = part.querySelector("select") === opened && said() === "2";
+    opened.blur();
+    await new Promise(r => setTimeout(r, 50));
+    const after = said();
     part.remove();
-    return { kept, after };
+    return { focusedOnly, kept, after };
   });
-  if (!got.kept) throw new Error("the select was rebuilt while it had the focus");
-  if (got.after !== "2") throw new Error(`once left the part reads ${JSON.stringify(got.after)}, not the last redraw`);
+  if (got.focusedOnly !== "2") throw new Error(`a select with the focus alone held the redraw back: the part reads ${JSON.stringify(got.focusedOnly)}`);
+  if (!got.kept) throw new Error("the select was rebuilt while its list was open");
+  if (got.after !== "3") throw new Error(`once closed the part reads ${JSON.stringify(got.after)}, not the last redraw`);
 });
 
 await check("the page raised no errors", () => {

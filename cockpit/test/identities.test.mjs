@@ -3,7 +3,7 @@ import { test } from "node:test";
 import {
   IDN_PAGE, idnAddBody, idnAddOffer, idnApp, idnAppInstall, idnAppSetupBody, idnCredential, idnIdentityBody, idnSlugs, idnGrants, idnNewId, idnPairs, idnOrgToAuthorise, idnProbe,
   idnReadToken, idnRefusal, idnRemoval, idnRemoveArmed, idnRemoveName, idnRows, idnTickBody, idnTicks,
-  idnTable, idnTableFilter, idnAttention, idnHealthRow, idnTickEffect, idnPickToken, idnRenameBody, idnTokenName, idnShortDate, idnHere, idnSwitchOffer,
+  idnTable, idnTableFilter, idnAttention, idnHealthRow, idnRepoGone, idnUnread, idnTickEffect, idnPickToken, idnRenameBody, idnTokenName, idnShortDate, idnHere, idnSwitchOffer,
   IDN_ASKS_AGAIN, IDN_WARN_DAYS, idnExpiryAt, idnMore, idnWithMore, idnExpiryOf, idnSsoLink, idnSsoUrl, idnOrgPending, idnTypedClassic,
 } from "../src/identities.mjs";
 
@@ -353,8 +353,8 @@ test("each repo's row says its identity and token, a ✓ when nothing is wrong, 
   assert.equal(t.skein.app, true);
   assert.equal(t.skein.status.tone, "ok");
   assert.equal(t.notes.status.short, "Not on GitHub");
-  assert.equal(t.oyster.status.short, "No identity");
-  assert.equal(t.oyster.status.says, "2 identities can reach it. Pick one.");
+  assert.equal(t.oyster.status.short, "Not chosen yet");
+  assert.match(t.oyster.status.says, /^2 identities can reach it\. Until you choose/);
   assert.equal(t.oyster.status.fix.kind, "pick");
   // A repo whose identity has no token for it: Add, or Switch where another identity has one.
   const extra = { identities: [...GRANTS.identities, { id: "side", name: "Side", credentials: [{ id: "side-pat", kind: "fine_grained", repos: ["o/x"] }] }], credentials: GRANTS.credentials };
@@ -369,6 +369,40 @@ test("each repo's row says its identity and token, a ✓ when nothing is wrong, 
   const probed = idnTable(GRANTS, REPOS, BOXES, now, [{ repo: "synapse", ok: false, detail: "work cannot write acme/synapse — tick one under Settings → GitHub identities" }]);
   assert.equal(probed[0].status.short, "Push check failed");
   assert.equal(probed[0].status.says, "work cannot write acme/synapse.");
+});
+
+// SKEIN-2031. Broken by: a repo not chosen for drawn as a fault, or offered only an identity; one set
+// to no identity drawn as something to fix, or under Needs attention; one whose identity is gone
+// drawn as either of them.
+test("a repo not chosen for is a warning with both choices, one set to no identity is quiet, and a gone identity is a fault", () => {
+  const repos = [{ id: "a", slug: "o/a" }, { id: "b", slug: "o/b", no_identity: true }, { id: "c", slug: "o/c", identity: "left" }];
+  const table = idnTable(GRANTS, repos, [], 0, null);
+  const [a, b, c] = table;
+  assert.deepEqual([a.none, a.status.tone, a.status.fix.kind, a.status.also.kind], [false, "wait", "pick", "none"]);
+  assert.match(a.status.says, /no push, no gh and no private repos/);
+  assert.deepEqual([b.none, b.status.tone, b.status.short, b.status.fix], [true, "dim", "No GitHub access", null]);
+  assert.deepEqual([c.none, c.status.tone, c.status.short], [false, "bad", "Identity gone"]);
+  // Its own page says the same words, and says nothing of an identity that is there.
+  assert.equal(idnRepoGone(repos[2], GRANTS.identities).says, c.status.says);
+  assert.equal(idnRepoGone({ id: "d", identity: "work" }, GRANTS.identities), null);
+  assert.equal(idnRepoGone(repos[0], GRANTS.identities), null);
+  assert.deepEqual(idnAttention(table, GRANTS, null, 0).map(x => [x.repos[0], x.tone, x.also.kind]), [["a", "wait", "none"], ["c", "bad", "none"]]);
+  assert.equal(idnTickEffect("work", "o/b", repos, GRANTS).says, "b is set to No identity, so this tick does nothing until it uses work.");
+});
+
+// Broken by: `idnTable` reading null identities as an empty list ("Identity gone", and a row in
+// Needs attention for every repo), or the page's sentence leaving out the file or what to do.
+test("identities skein cannot read are said once, and no repo's identity is called gone", () => {
+  const g = { identities: null, credentials: [], identities_unread: { says: "skein cannot read your GitHub identities (parsing /x/identities.json: EOF)", fix: "make that file readable" } };
+  assert.equal(idnUnread(g), "Skein cannot read your GitHub identities (parsing /x/identities.json: EOF). To mend it, make that file readable.");
+  assert.equal(idnUnread(GRANTS), "");
+  assert.equal(idnUnread({ identities: [], identities_unread: null }), "");
+  const repos = [{ id: "a", slug: "o/a", identity: "work" }, { id: "b", slug: "o/b", no_identity: true }];
+  const [a, b] = idnTable(g, repos, [], 0, null);
+  assert.deepEqual([a.identity, a.unread, a.status.tone, a.status.short, a.status.fix], ["work", true, "dim", "Not known", null]);
+  assert.deepEqual(a.options.map(o => o.id), ["work"]);
+  assert.equal(b.status.short, "No GitHub access");
+  assert.deepEqual(idnAttention([a, b], g, null, 0), []);
 });
 
 // Broken by: the expiry counted in UTC days or said with "day(s)"; the warning starting before the

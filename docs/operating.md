@@ -395,11 +395,11 @@ repo the box holds nothing for is refused by GitHub itself (SKEIN-548, closed fo
 shim also adds the `sbx policy allow network` hint if the direct connection is blocked outright.
 
 ```
-$ /boxes/.skein/box-session.sh --request-write "$SKEIN_BOX" acme/thing "fix the shared type"
+$ /boxes/.skein/skein box-request write "$SKEIN_BOX" acme/thing "fix the shared type"
 skein: asked to write acme/thing. Request 20260815-101122-4711 is pending approval in the cockpit.
 ```
 
-The ask lands in `$SKEIN_FLEET_ROOT/.skein/gitgate/requests`, the cockpit's Inbox lists it, and
+The ask lands in the box's outbox, `$SKEIN_FLEET_ROOT/.skein/outbox/<box>`, the cockpit's Inbox lists it, and
 approving mints a token for that repo within a tick. The approver picks how long: **For 1 hour**,
 **For a day**, **With no expiry**, or **Always for this pair of repos**, which lets in any box of this
 repo that asks to push there — unlike an approved package, which should survive a rebuild, write

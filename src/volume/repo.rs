@@ -1010,10 +1010,16 @@ fn arrival_settled(row: &Repo) -> String {
         (Some(chosen), _) => {
             format!("It acts as {chosen} here, the one identity here that reaches it.")
         }
+        (None, "") if row.no_identity => {
+            "It is set to No identity, as it was there, so its boxes get no GitHub token."
+                .to_string()
+        }
         (None, "") => {
             "It acts as no GitHub identity here until one is given it on its page.".to_string()
         }
-        (None, note) => note.to_string(),
+        (None, note) => format!(
+            "{note} Pick one on its page, or No identity; until then its boxes get no GitHub token."
+        ),
     };
     let tracker = match (row.sync_connection.trim(), row.tracker_gateway.trim()) {
         ("", "") => String::new(),
@@ -1411,10 +1417,7 @@ mod tests {
             ("ours", "")
         );
         assert_eq!(matched.identity, None);
-        assert_eq!(
-            matched.identity_note,
-            "No identity here can reach web. Pick one; until then its boxes cannot push."
-        );
+        assert_eq!(matched.identity_note, "No identity here can reach web.");
 
         let unmatched = row_for_here(&note("https://elsewhere.example"), &here, "b");
         assert_eq!(

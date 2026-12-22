@@ -302,6 +302,21 @@ image/webkit-check.sh image/mkosi.output     # needs sudo, systemd-nspawn, zstd 
 To move to a newer Playwright, read the new `debian13-x64` lists from `playwright-core`, change
 `Packages=` and the version in `webkit-check.sh` together, and let CI run the check.
 
+## node and npm
+
+Debian's `nodejs` and `npm` (SKEIN-2018), from the same snapshot as every other package, so they
+are verified by the archive's signatures and the image still builds byte for byte the same on both
+architectures. At this snapshot that is Node 20.19.2 (`+dfsg-1+deb13u3`, from trixie's security
+updates) and npm 9.2.0; claude-code, the npm package every box runs, needs Node 18 or later. Node
+20 has left upstream's support, but Debian's security team keeps trixie's for the release's life,
+and a fleet's `apt-get` reaches those updates on the live mirror.
+
+npm's global prefix is `agent`'s (above, "What is in it"), so an approved npm request installs
+through `src/package-install.sh` as `agent`, with no sudo. `npm-check.sh` proves it in CI: as
+`agent`, with a `sudo` on the PATH that fails the check if it is called, it runs the script an
+approved request runs and checks the package's command runs from the prefix and `npm ls -g` lists
+it.
+
 ## Read-only root, and what is kept
 
 The root partition is mounted read-only (`ro` on the kernel command line) and the image itself is

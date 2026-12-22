@@ -21,7 +21,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const WRAPPER: &str = include_str!("../src/plugin/bin/skein-job");
@@ -31,6 +31,8 @@ struct Fleet {
     dir: Scratch,
     name: String,
     places: skein::jobs::Places,
+    /// The memory the scheduler reads as free, in MiB; `None`, as made, for unread.
+    mem_free: Arc<Mutex<Option<u64>>>,
     stop: Arc<AtomicBool>,
     ticking: Option<std::thread::JoinHandle<()>>,
 }
@@ -50,18 +52,19 @@ impl Fleet {
         fs::create_dir_all(places.requests.join(name)).unwrap();
         fs::create_dir_all(places.states.join(name).join("signals")).unwrap();
         let stop = Arc::new(AtomicBool::new(false));
+        let mem_free = Arc::new(Mutex::new(None));
         let ticking = {
-            let (places, stop) = (places.clone(), stop.clone());
+            let (places, stop, mem_free) = (places.clone(), stop.clone(), mem_free.clone());
             std::thread::spawn(move || {
-                let limits = skein::jobs::Limits {
-                    cores,
-                    max_cores_per_job: skein::jobs::DEFAULT_MAX_CORES_PER_JOB,
-                    oversubscribe: 1.0,
-                    mem_free_mib: None,
-                };
                 // Held across ticks, as skein-server's loop holds it.
                 let mut rates = skein::jobs::cgroup::Rates::default();
                 while !stop.load(Ordering::Relaxed) {
+                    let limits = skein::jobs::Limits {
+                        cores,
+                        max_cores_per_job: skein::jobs::DEFAULT_MAX_CORES_PER_JOB,
+                        oversubscribe: 1.0,
+                        mem_free_mib: *mem_free.lock().unwrap(),
+                    };
                     let _ = skein::jobs::tick(
                         &places,
                         limits,
@@ -78,6 +81,7 @@ impl Fleet {
             dir,
             name: name.to_string(),
             places,
+            mem_free,
             stop,
             ticking: Some(ticking),
         }
@@ -1921,6 +1925,181 @@ fn a_waiting_job_says_when_it_is_likely_to_start() {
         "{}",
         fs::read_to_string(&said).unwrap_or_default()
     );
+}
+
+/// The place and reason lines a waiting wrapper has written to `said` so far, each cut before the
+/// jobs running now.
+fn wait_lines(said: &Path) -> Vec<String> {
+    fs::read_to_string(said)
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| l.contains("in the fleet's heavy-work queue"))
+        .map(|l| l.split("; running now").next().unwrap().to_string())
+        .collect()
+}
+
+/// A one-core fleet whose core `j-hold` has, and `j-wait` waiting on it, short of memory, with
+/// its stderr in the file returned.
+///
+/// The box is named `prefix`, not `web-main`: a stop ends every process marked with its box and job
+/// id, and another test here running beside these stops a `j-hold` of `web-main`.
+fn a_job_short_of_memory(
+    prefix: &str,
+    say_again: Option<&str>,
+) -> (Fleet, std::process::Child, std::process::Child, PathBuf) {
+    let fleet = Fleet::new(prefix, prefix, PathBuf::from("/nonexistent-cgroup-root"), 1);
+    let holder = fleet
+        .wrapper()
+        .args([
+            "run", "--id", "j-hold", "--cores", "1", "--", "sleep", "120",
+        ])
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    job_in(&fleet, "granted");
+    *fleet.mem_free.lock().unwrap() = Some(1024);
+    let said = fleet.dir.path().join("waiter.err");
+    let mut waiter = fleet.wrapper();
+    waiter
+        // A lock of its own, or it waits behind the holder before it reaches the queue.
+        .env("SKEIN_JOB_LOCK", fleet.dir.path().join("j-wait.lock"))
+        .env_remove("SKEIN_JOB_SAY_AGAIN_SECONDS")
+        .args(["run", "--id", "j-wait", "--cores", "1", "--", "true"])
+        .stderr(fs::File::create(&said).unwrap())
+        .process_group(0);
+    if let Some(secs) = say_again {
+        waiter.env("SKEIN_JOB_SAY_AGAIN_SECONDS", secs);
+    }
+    let waiter = waiter.spawn().unwrap();
+    (fleet, holder, waiter, said)
+}
+
+/// Stop `j-hold`, and wait for `j-wait` to be granted and to end 0.
+fn let_the_waiter_run(
+    fleet: &Fleet,
+    holder: std::process::Child,
+    mut waiter: std::process::Child,
+    said: &Path,
+) {
+    *fleet.mem_free.lock().unwrap() = None;
+    skein::jobs::ask_owner_stop(&fleet.places, &fleet.name, "j-hold").unwrap();
+    let (code, err) = ended(holder, Duration::from_secs(20));
+    assert_eq!(code, Some(137), "{err}");
+    let status = eventually(Duration::from_secs(20), "the waiting job never ran", || {
+        waiter.try_wait().unwrap()
+    });
+    let err = fs::read_to_string(said).unwrap();
+    assert_eq!(status.code(), Some(0), "{err}");
+    assert!(err.contains("skein-job: granted 1 core; starting"), "{err}");
+}
+
+/// **A queued job says why it waits once, however the free memory moves, and again when it comes
+/// to wait for cores instead** (SKEIN-2032).
+///
+/// The free memory takes four values, and each is left standing until the box's view gives it as
+/// the reason and the wrapper, which looks once a second, has had time to read it. What would make
+/// it fail: the reason compared with its figures in it (a line for each value), the kind of
+/// reason not compared (no second line), or a kind already said said again as soon as the reason
+/// goes back to it (a third line), as it does by the second for a job short of both.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_queued_job_says_why_it_waits_once_until_the_kind_of_reason_changes() {
+    let (fleet, holder, waiter, said) = a_job_short_of_memory("skein-job-quiet", None);
+    let view = fleet
+        .places
+        .states
+        .join(&fleet.name)
+        .join("signals/jobs.json");
+    let mut reasons = Vec::new();
+    for free in [1024, 512, 1536, 205] {
+        *fleet.mem_free.lock().unwrap() = Some(free);
+        let reason = eventually(
+            Duration::from_secs(20),
+            "the view never gave the new free memory as the reason",
+            || {
+                let v: serde_json::Value =
+                    serde_json::from_str(&fs::read_to_string(&view).ok()?).ok()?;
+                let job = v["jobs"].as_array()?.iter().find(|j| j["id"] == "j-wait")?;
+                let reason = job["reason"].as_str()?.to_string();
+                (reason.starts_with("memory: ") && !reasons.contains(&reason)).then_some(reason)
+            },
+        );
+        reasons.push(reason);
+        std::thread::sleep(Duration::from_millis(2500));
+    }
+    let lines = wait_lines(&said);
+    assert_eq!(
+        lines,
+        [format!(
+            "skein-job: 1st in the fleet's heavy-work queue: {}",
+            reasons[0]
+        )],
+        "the reasons it was given in turn: {reasons:#?}"
+    );
+
+    *fleet.mem_free.lock().unwrap() = Some(64 * 1024);
+    let lines = eventually(
+        Duration::from_secs(20),
+        "no second line once the job waited for cores",
+        || Some(wait_lines(&said)).filter(|l| l.len() > 1),
+    );
+    assert_eq!(
+        lines[1..],
+        ["skein-job: 1st in the fleet's heavy-work queue: waiting for 1 core (0 free)"],
+    );
+    // Back to memory, and to cores.
+    for free in [1024, 64 * 1024] {
+        *fleet.mem_free.lock().unwrap() = Some(free);
+        std::thread::sleep(Duration::from_millis(2500));
+    }
+    let_the_waiter_run(&fleet, holder, waiter, &said);
+    let lines = wait_lines(&said);
+    assert_eq!(lines.len(), 2, "{lines:#?}");
+}
+
+/// **A job still waiting for the same reason says so again after a while, and says its new place
+/// at once** (SKEIN-2032).
+///
+/// Said again after 3 s here, where a box waits five minutes. Then a job filed with `--first`
+/// takes its place, with the wait set past the test's length. What would make it fail: the time
+/// or the place left out of what a line is said again for.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_queued_job_says_its_reason_again_after_a_while_and_when_its_place_changes() {
+    let (fleet, holder, waiter, said) = a_job_short_of_memory("skein-job-again", Some("3"));
+    let lines = eventually(
+        Duration::from_secs(20),
+        "the line was not said again",
+        || Some(wait_lines(&said)).filter(|l| l.len() > 1),
+    );
+    assert_eq!(lines[0], lines[1]);
+    let_the_waiter_run(&fleet, holder, waiter, &said);
+
+    let (fleet, holder, waiter, said) = a_job_short_of_memory("skein-job-place", None);
+    eventually(Duration::from_secs(20), "no first line", || {
+        wait_lines(&said).pop()
+    });
+    let first = fleet
+        .wrapper()
+        .env("SKEIN_JOB_LOCK", fleet.dir.path().join("j-first.lock"))
+        .args(["run", "--first", "--id", "j-first", "--cores", "1", "--"])
+        .arg("true")
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let lines = eventually(
+        Duration::from_secs(20),
+        "its new place was not said",
+        || Some(wait_lines(&said)).filter(|l| l.len() > 1),
+    );
+    assert!(
+        lines[1].starts_with("skein-job: 2nd in the fleet's heavy-work queue: memory: "),
+        "{lines:#?}"
+    );
+    skein::jobs::ask_owner_stop(&fleet.places, &fleet.name, "j-first").unwrap();
+    let (code, err) = ended(first, Duration::from_secs(20));
+    assert_eq!(code, Some(137), "{err}");
+    let_the_waiter_run(&fleet, holder, waiter, &said);
 }
 
 /// **`skein-job bump ID` moves the box's waiting job ahead of its other one, says its new place,

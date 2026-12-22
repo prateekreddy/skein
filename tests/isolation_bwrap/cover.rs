@@ -370,61 +370,6 @@ fn a_box_with_no_mount_manifest_is_uncovered_and_a_matched_box_is_not() {
     );
 }
 
-/// **The box that is uncovered by accident says so, and says something different from the box that
-/// is uncovered on purpose** (SKEIN-836).
-///
-/// Two boxes can run without the mount cover and only one of them was chosen. The workshop box has
-/// announced itself at every start for as long as the switch has existed; the box no manifest
-/// reached announced nothing. Since SKEIN-1518 the sentence is the box's spec's
-/// (`fleet::BoxSpec::notice`, whose own tests pin the four cases); what this asserts is the
-/// launcher's half, run as it is: the sentence it was handed reaches stderr, which a failed start
-/// turns into its error, and it is the spec's sentence and no other.
-///
-/// **And nothing reaches stdout** (SKEIN-1498). The launch's stdout is also where the box's own login
-/// profile prints, so a notice skein read off it was one a box could forge; skein now tells the
-/// person the spec's sentence itself, and the launcher must not put one back on that stream.
-/// `SKEIN_BOX_NOTICE` is unset once read, so it does not follow the agent into the box.
-///
-/// **What would make this fail.** The launcher choosing a sentence of its own again (stderr would
-/// stop matching the spec's), printing it on stdout (a `SKEIN_NOTICE` line), or not unsetting the
-/// variable (`left` would show the sentence).
-#[test]
-fn an_unmatched_box_announces_that_it_is_uncovered_and_a_covered_box_says_nothing() {
-    let fleet = Fleet::make("announce");
-    for born in [
-        Born::Covered,
-        Born::Unmatched,
-        Born::Workshop,
-        Born::WorkshopUnmatched,
-    ] {
-        let (stdout, stderr) = fleet.announced(born);
-        let notice = fleet.spec(born).notice("web-main");
-        match &notice {
-            None => assert!(
-                stderr.is_empty(),
-                "a {born:?} box, whose spec says nothing, said something:\n{stderr}"
-            ),
-            Some(said) => assert_eq!(
-                stderr.trim_end(),
-                format!("skein: {said}"),
-                "a {born:?} box's launcher said something other than its spec's sentence"
-            ),
-        }
-        assert_eq!(
-            stdout, "left unset\n",
-            "a {born:?} box's notice reached the stream a box can also write to, or followed the \
-             agent into the box"
-        );
-    }
-    assert!(
-        fleet
-            .announced(Born::Unmatched)
-            .1
-            .contains("came up UNCOVERED"),
-        "the unmatched box's launcher is not handed the uncovered sentence"
-    );
-}
-
 /// **The cover a box's spec names is the cover bwrap builds** (SKEIN-1518, slice 1).
 ///
 /// The spec now decides what a box is born as — `covered`, `uncovered` or `workshop` — and the

@@ -122,7 +122,7 @@ fn yes() -> bool {
 /// box's own tree and `npm install -g /path` ran that path's lifecycle scripts — both as root, both
 /// then written into the manifest and replayed at every launch. `/` is legitimate in exactly one
 /// place, an npm scope, so that is the only place it is allowed.
-fn package_is_nameable(kind: &str, p: &str) -> bool {
+pub fn package_is_nameable(kind: &str, p: &str) -> bool {
     if p.is_empty() || p.starts_with('-') || p.starts_with('.') || p.contains("..") {
         return false;
     }
@@ -160,8 +160,8 @@ fn package_is_nameable(kind: &str, p: &str) -> bool {
 ///
 /// A whitelist of shapes, like [`package_is_nameable`] above it and for the same stated reason: a
 /// blacklist is a list of the attacks somebody thought of. Every id this fleet files is
-/// `p-<8 hex>`, or `date -u +%Y%m%d-%H%M%S-$$` from before the outbox (`box-session.sh`,
-/// `request_package`), which this admits with room to spare.
+/// `p-<8 hex>`, or `date -u +%Y%m%d-%H%M%S-$$` from before the outbox
+/// (`fleet::boxrequest`), which this admits with room to spare.
 ///
 /// **Its own copy rather than [`crate::gitgate`]'s**, deliberately. The two queues are separate
 /// gates with separate id spaces, and a shared check would mean one of them could not tighten

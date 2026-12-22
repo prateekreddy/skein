@@ -211,8 +211,7 @@ fn listing(p: &Path) -> Vec<String> {
 /// directory's open. The open then follows the link to the decoy, which is a directory this uid
 /// owns and passes the rest of the check, and the start writes through it: for `home`,
 /// `.claude/` and `.claude.json` land in the decoy, which the listing assertion catches. The
-/// launcher's later `pin_dir` still refuses the start, so it is the decoy's listing and the
-/// refusal's wording (a link, named) that tell the two checks apart.
+/// refusal's wording, a link and where it leads, is checked too.
 #[test]
 fn a_box_whose_own_directory_was_swapped_for_a_link_is_refused() {
     if !can_host_a_box() {

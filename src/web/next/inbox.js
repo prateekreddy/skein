@@ -59,6 +59,9 @@ async function loadInboxLists() {
   if (Array.isArray(disks)) IB.lists.disks = disks;
   if (Array.isArray(packages)) IB.lists.packages = packages;
   if (grants && Array.isArray(grants.requests)) IB.lists.writes = grants.requests;
+  if (grants && Array.isArray(grants.identities)) IB.lists.identities = grants.identities;
+  // Ones read before cannot be chosen while skein cannot read them, so none is offered.
+  else if (idnUnread(grants)) IB.lists.identities = null;
   IB.listsAt = Date.now();
   renderInbox();
 }

@@ -27,6 +27,8 @@ use super::*;
 ///   * `SANDBOX_NAME`: a filter that removes everything, which would also take the proxy and the
 ///     credential placeholders every box needs.
 ///   * `SKEIN_BOX`: running the filter after the spec's identity is set rather than before it.
+///   * what `skein box-start` consumes: a name dropped from `place::BOX_START_REMOVES`, or not
+///     removed by `fleet::boxstart::exec_bwrap`; and its notice said on stdout.
 ///   * `SKEIN_IN_BOX`: `BoxSpec::identity_env` no longer setting `SKEIN_IN_BOX=1` (SKEIN-1086).
 ///
 /// Only names and two chosen values leave the box: the fixture is kept when a test fails, and the
@@ -159,6 +161,20 @@ fn a_box_session_inherits_only_its_allow_list() {
         .lines()
         .filter_map(|l| l.strip_prefix("name "))
         .collect();
+    let held: Vec<&&str> = skein::place::BOX_START_REMOVES
+        .iter()
+        .filter(|n| names.contains(*n) || server_env.iter().any(|s| s == *n))
+        .collect();
+    assert!(
+        held.is_empty(),
+        "the box holds what `skein box-start` was to consume: {held:?}"
+    );
+    // This box is uncovered, so its start has a notice to say; what the start prints is also where
+    // the box's own login profile prints, so a notice there is one a box could forge (SKEIN-1498).
+    assert!(
+        !launched.contains("UNCOVERED"),
+        "the start said its notice on stdout: {launched}"
+    );
     assert!(
         !names.contains(&"SKEIN_TEST_LEAK_CANARY") && field("canary") == "0",
         "a variable on no list reached the box from the process that started it, so a box still \

@@ -127,9 +127,9 @@ pub const INHERITED_ENV: &[&str] = &[
     "SKEIN_BOX_TELEMETRY",
     "SKEIN_BOX_VERSIONS",
     "SKEIN_BOX_KINDS",
-    // The sentence this box says at start when it is not covered (`fleet::BoxSpec::notice`); the
-    // launcher prints it into the box's own pane and onto stderr, which a failed start turns into
-    // its error.
+    // The sentence this box says at start when it is not covered (`fleet::BoxSpec::notice`);
+    // `skein box-start` prints it into the box's own pane and onto stderr, which a failed start
+    // turns into its error.
     "SKEIN_BOX_NOTICE",
     // A visiting box, and its tools area by name (SKEIN-1742, `repos::visiting`).
     "SKEIN_BOX_VISITING",
@@ -174,15 +174,16 @@ pub const INHERITED_ENV: &[&str] = &[
     "SBX_CRED_NEBIUS_MODE",
     "SBX_CRED_OPENROUTER_MODE",
     "SBX_CRED_XAI_MODE",
-    // The sandbox's `github` secret. Every box has it removed in the launcher's GitHub block
-    // (SKEIN-1643), and reads its own-repo token from a file on every call instead.
+    // The sandbox's `github` secret. `skein box-start` removes it from every box
+    // ([`BOX_START_REMOVES`], SKEIN-1643), and reads its own-repo token from a file on every call
+    // instead.
     "GH_TOKEN",
     // The sandbox's MCP gateway, which the runtimes' MCP servers are reached through.
     "MCP_GATEWAY_URL",
     "MCP_SENTINEL_TOKEN_NAME",
-    // The forwarded ssh-agent and its gateway. Every box has a file bound over the socket in the
-    // launcher's GitHub block (SKEIN-1643); the gateway stays reachable from every box by owner
-    // decision (SKEIN-929, docs/threat-model.md).
+    // The forwarded ssh-agent and its gateway. Every box has a file bound over the socket and is not
+    // told where it is ([`BOX_START_REMOVES`], SKEIN-1643); the gateway stays reachable from every
+    // box by owner decision (SKEIN-929, docs/threat-model.md).
     "SSH_AUTH_SOCK",
     "SSH_AUTH_SOCK_GATEWAY",
     // Which sandbox this is. Not SANDBOX_VM_ID: a box's is its own name (`fleet::BoxSpec::identity_env`).
@@ -201,19 +202,36 @@ pub const INHERITED_ENV: &[&str] = &[
     "XDG_RUNTIME_DIR",
 ];
 
-/// **What `skein box-start` consumes** of [`INHERITED_ENV`] and removes before it runs bwrap, so
-/// the box never holds it (SKEIN-1518, slice 9): the box's walls, the depot entries it is given and
-/// the fleet tests' npm prefix, all of which `box-start --bwrap` binds itself (`fleet::boxstart`).
+/// **What `skein box-start` removes** of [`INHERITED_ENV`] before it runs bwrap, so the box never
+/// holds it (SKEIN-1518, slice 9). Six it consumes (`fleet::boxstart`): the box's walls, the depot
+/// entries it is given and the fleet tests' npm prefix, which it binds; the box's store, which it
+/// records in the checkout and which is a path on the host; and the repo's kinds and the notice,
+/// which it puts into the session's words.
+///
+/// Two are the sandbox's whole account, and removing them is what the box's GitHub boundary rests
+/// on (SKEIN-1643, `fleet::boxgithub`). `GH_TOKEN` is whatever the sandbox's `github` secret was set
+/// to; it goes whoever set it to what, because a boundary that held only while its owner kept that
+/// secret narrow would be a manual step nobody is reminded of. `SSH_AUTH_SOCK` is the forwarded
+/// ssh-agent, which signs for every repository the host's key reaches, and which has a file bound
+/// over its socket as well (`fleet::binds::ssh_agent`).
 ///
 /// A crossing carries none of them either: they are among the names a crossing takes from the
 /// box's session (`place::session_decides`), which does not hold them.
-pub const BOX_START_REMOVES: &[&str] =
-    &["SKEIN_BOX_WALLS", "SKEIN_BOX_VERSIONS", "SKEIN_NPM_PREFIX"];
+pub const BOX_START_REMOVES: &[&str] = &[
+    "SKEIN_BOX_WALLS",
+    "SKEIN_BOX_VERSIONS",
+    "SKEIN_NPM_PREFIX",
+    "SKEIN_BOX_STORE",
+    "SKEIN_BOX_KINDS",
+    "SKEIN_BOX_NOTICE",
+    "GH_TOKEN",
+    "SSH_AUTH_SOCK",
+];
 
 /// **What a box that goes through the GitHub broker does not inherit** (SKEIN-2002,
 /// docs/decisions/github-through-one-interface.md): every other way to GitHub the sandbox hands in.
 ///
-/// `GH_TOKEN` is the sandbox's `github` secret. Every box's launcher unsets it, but a process's
+/// `GH_TOKEN` is the sandbox's `github` secret. Every box's start removes it, but a process's
 /// starting environment is what `/proc/<pid>/environ` shows for as long as it runs, whatever it
 /// unsets later, and the launcher runs as the box's own uid in the box's own domain. So for a
 /// brokered box it is removed in front of the launcher, with the rest of what the spec does not
@@ -223,8 +241,8 @@ pub const BOX_START_REMOVES: &[&str] =
 /// skein reaches git hosts over HTTPS only (docs/decisions/https-only.md), and every box's git
 /// config rewrites a GitHub ssh address onto HTTPS, so a brokered box is not told where the gateway
 /// is. That removes the pointer and not the route: the gateway still answers on the sandbox's
-/// network, which is the substrate's and leaves with it. `SSH_AUTH_SOCK` stays, because the launcher
-/// needs the path to bind a file over the forwarded socket.
+/// network, which is the substrate's and leaves with it. `SSH_AUTH_SOCK` stays, because
+/// `skein box-start` needs the path to bind a file over the forwarded socket.
 ///
 /// A crossing into such a box drops them the same way ([`keep_only_listed`]).
 pub const BROKERED_REMOVES: &[&str] = &["GH_TOKEN", "SSH_AUTH_SOCK_GATEWAY"];
@@ -355,24 +373,23 @@ pub fn keep_only(keep: &[&str]) -> String {
 }
 
 /// **The names the launcher decides per box** — every name on [`inherited_env`] that
-/// `src/box-session.sh` goes on to `unset`, read out of the launcher's text (SKEIN-1095).
+/// `src/box-session.sh` goes on to `unset`, read out of the launcher's text (SKEIN-1095), and every
+/// name the rest of the start removes.
 ///
-/// The allow-list says which names a box may inherit at all. For these the launcher then decides,
-/// box by box, whether the box keeps the inherited value, gets its own, or gets none. `GH_TOKEN`
-/// is the one that matters: a scoped box has the fleet's token removed and its own-repo token put
-/// in its place, and a `fleet`-scoped box keeps the fleet's. `ANTHROPIC_API_KEY` goes from every
-/// box that was handed the sandbox's placeholder (SKEIN-1813), and `SSH_AUTH_SOCK` when it is
-/// scoped. The rest are skein's channels to the launcher (`SKEIN_FLEET_LIMITS` and the like),
-/// which the launcher consumes and no box holds. And what a visiting box does not inherit at all,
-/// [`VISITING_REMOVES`], which the box's spec removes in front of the launcher
-/// rather than the launcher unsetting it (SKEIN-1742, SKEIN-1518), and [`BOX_START_REMOVES`],
-/// which `skein box-start` consumes and removes before bwrap runs.
+/// The allow-list says which names a box may inherit at all. For these the start then decides, box
+/// by box, whether the box keeps the inherited value, gets its own, or gets none.
+/// `ANTHROPIC_API_KEY` goes from every box that was handed the sandbox's placeholder (SKEIN-1813).
+/// The launcher's others are skein's channels to it (`SKEIN_FLEET_LIMITS` and the like), which it
+/// consumes and no box holds. Beside them, what a visiting box does not inherit at all,
+/// [`VISITING_REMOVES`], which the box's spec removes in front of the launcher (SKEIN-1742,
+/// SKEIN-1518), and [`BOX_START_REMOVES`], which `skein box-start` removes before bwrap runs:
+/// `GH_TOKEN` is the one that matters there, since a crossing that kept skein-server's would hand
+/// the box the whole account.
 ///
-/// **Read out of the launcher rather than listed here**: a list in Rust is a second copy that
-/// agrees until somebody adds an `unset` to the launcher. A name
-/// the launcher starts removing is a name a crossing starts taking from the session, with nothing
-/// else to edit. `the_names_the_session_decides_are_the_launchers_unsets` pins what this reads
-/// today.
+/// **The launcher's are read out of it rather than listed here**: a list in Rust is a second copy
+/// that agrees until somebody adds an `unset` to the launcher. A name the launcher starts removing
+/// is a name a crossing starts taking from the session, with nothing else to edit.
+/// `the_names_the_session_decides_are_the_launchers_unsets` pins what this reads today.
 ///
 /// `PATH` and `HOME` are refused outright. The launcher REPLACES both rather than unsetting them,
 /// so they are never read here. But if an `unset PATH` were ever added, taking the session's value
@@ -528,7 +545,7 @@ fn parse_session_cache_names(script: &str) -> Vec<String> {
 /// on a condition (the toolchain, the cache) reaches a crossing exactly when the session has it.
 ///
 /// **A name the launcher sets outside the block is carried only if the block exports it again.**
-/// `SKEIN_GIT_TOKENS`, `NO_PROXY` and `no_proxy` are set in the launcher's GitHub block, and the
+/// `SKEIN_GIT_TOKENS`, `NO_PROXY` and `no_proxy` are set by `fleet::boxgithub::route`, and the
 /// session block re-exports them by name for this parse (SKEIN-1644): without that, git in a
 /// crossing into a scoped box had no token and went through the sandbox proxy.
 /// `SKEIN_STATE` and `CLAUDE_CODE_TMPDIR` are set beside `SKEIN_BOX` and re-exported the same way
@@ -764,11 +781,6 @@ pub(super) fn as_the_session_holds(ns_pid: u32) -> String {
 mod tests {
     use super::*;
 
-    /// **A crossing keeps the box's list, and the cockpit's own names are on neither**
-    /// (SKEIN-1085, SKEIN-972).
-    ///
-    /// What would make it fail: a crossing given a list of its own again, or the cockpit's own
-    /// variables put on the box's list or on [`CROSSING_ALSO`].
     /// **A crossing into a fleet with the GitHub broker started carries no `GH_TOKEN` and no ssh-agent
     /// gateway, and keeps the rest** (SKEIN-2002). Fails if [`crossing_keeps`] ignores the broker, which hands the
     /// sandbox's GitHub secret to the first processes of every crossing.
@@ -781,8 +793,21 @@ mod tests {
         assert!(brokered.contains(&"HTTPS_PROXY") && brokered.contains(&"TERM"));
     }
 
+    /// **A crossing keeps the box's list, and the cockpit's own names are on neither**
+    /// (SKEIN-1085, SKEIN-972).
+    ///
+    /// What would make it fail: a crossing given a list of its own again, or the cockpit's own
+    /// variables put on the box's list or on [`CROSSING_ALSO`].
     #[test]
     fn the_crossing_list_is_the_boxs_list() {
+        let _lock = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let mut pins = crate::testutil::env_pins();
+        // `keep_only_listed` reads whether the box goes through the broker from the home.
+        pins.set("SKEIN_HOME", &home).set(
+            "SKEIN_FLEET_ROOT",
+            crate::testutil::fleet_root_beside(&home),
+        );
         assert_eq!(inherited_env(), INHERITED_ENV);
         let shell = keep_only_listed("web-main");
         for name in INHERITED_ENV.iter().chain(CROSSING_ALSO) {
@@ -960,9 +985,9 @@ mod tests {
     ///
     /// Pinned by name, so that a launcher edit which changes the set is seen here and read, rather
     /// than silently changing what every crossing carries. What would make it fail: the parse
-    /// missing the `[ … ] && unset ANTHROPIC_API_KEY` form, or an indented `unset GH_TOKEN`; a parse
-    /// that reads the filter's own `unset -v "$name"` as a name; the launcher dropping its
-    /// `unset GH_TOKEN`, which is the whole of the scoped boundary.
+    /// missing the `[ … ] && unset ANTHROPIC_API_KEY` form, or an indented `unset`; a parse that
+    /// reads the filter's own `unset -v "$name"` as a name; `GH_TOKEN` leaving `BOX_START_REMOVES`,
+    /// which is the whole of the box's GitHub boundary.
     #[test]
     fn the_names_the_session_decides_are_the_launchers_unsets() {
         let mut got: Vec<&str> = session_decides().iter().map(String::as_str).collect();
@@ -988,9 +1013,10 @@ mod tests {
                 "SBX_CRED_OPENAI_MODE",
                 "SBX_CRED_OPENROUTER_MODE",
                 "SBX_CRED_XAI_MODE",
-                // SKEIN-1373: the repo's kinds, consumed by the launcher and held by no box.
+                // SKEIN-1373: the repo's kinds, consumed by `skein box-start` and held by no box.
                 "SKEIN_BOX_KINDS",
-                // SKEIN-1518: the start-up notice the box's spec decided, consumed by the launcher.
+                // SKEIN-1518: the start-up notice the box's spec decided, consumed by
+                // `skein box-start`.
                 "SKEIN_BOX_NOTICE",
                 "SKEIN_BOX_STORE",
                 // SKEIN-1225: the telemetry switch, consumed by the launcher and held by no box.

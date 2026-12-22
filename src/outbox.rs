@@ -91,7 +91,7 @@ pub fn id_is_nameable(id: &str) -> bool {
 
 /// A session id as an envelope may name one: `transcript::valid_session`'s shape, a file stem that
 /// a path separator or a dot is not, spelled here so this module depends on none of the kinds'.
-fn session_is_nameable(id: &str) -> bool {
+pub fn session_is_nameable(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 128
         && id

@@ -122,6 +122,11 @@ impl Secret {
         diff == 0
     }
 
+    /// Are these the same credential? [`Secret::same`], for one that is already held as a [`Secret`].
+    pub fn is(&self, other: &Secret) -> bool {
+        self.same(&other.0)
+    }
+
     /// Overwrite the buffer in place. What [`Drop`] does, factored out so a test can watch it.
     ///
     /// In place, through the existing allocation — assigning a fresh `String` would drop the old

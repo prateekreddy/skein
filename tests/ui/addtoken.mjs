@@ -33,7 +33,7 @@ import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import { fixtureRoot, freshFixture, openDoor } from "./lift.mjs";
-import { erring, ledger } from "./harness/browser.mjs";
+import { closeBrowser, erring, ledger } from "./harness/browser.mjs";
 import { startServer } from "./harness/server.mjs";
 import { stopThenRemove } from "./harness/teardown.mjs";
 import { writeExecutable } from "./harness/executable.mjs";
@@ -355,7 +355,7 @@ try {
   check("the suite could run at all", String((e && e.message) || e), "it ran");
 }
 
-await browser.close();
+await closeBrowser(browser);
 host.server.close();
 api.server.close();
 const failed = report();
