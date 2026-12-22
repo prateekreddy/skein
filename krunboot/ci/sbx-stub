@@ -1,0 +1,19 @@
+#!/bin/sh
+# `sbx`, as far as `skein-fleet migrate` uses it, for the fixture sbx fleet install.yml's `migrate`
+# job lays out on the runner. `sbx exec NAME CMD...` runs CMD as sbx runs a command in a sandbox:
+# with the sandbox's name in SANDBOX_NAME, and skein's volume and fleet root where that sandbox
+# has them ($SBX_STUB_HOME, $SBX_STUB_FLEET). `sbx ls` lists the one sandbox, running.
+set -eu
+case ${1:-} in
+    exec)
+        shift
+        [ "${1:-}" != -i ] || shift
+        name=$1
+        shift
+        [ "$name" = "$SBX_STUB_NAME" ] || { echo "sbx: no sandbox $name" >&2; exit 1; }
+        exec env SANDBOX_NAME="$name" SKEIN_HOME="$SBX_STUB_HOME" SKEIN_FLEET_ROOT="$SBX_STUB_FLEET" \
+            PATH="$SBX_STUB_BIN:$PATH" "$@"
+        ;;
+    ls) printf 'SANDBOX  STATUS\n%s  running\n' "$SBX_STUB_NAME" ;;
+    *) echo "sbx (stub): $* is not something skein-fleet migrate runs" >&2; exit 2 ;;
+esac

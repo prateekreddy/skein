@@ -10,6 +10,7 @@
 #   skein-fleet update [--release-url URL]    fetch a newer release and restart on it
 #   skein-fleet rollback                      go back to the release before the last update
 #   skein-fleet uninstall [--delete-data]     take everything away; the data only when asked
+#   skein-fleet migrate [--sandbox NAME]      move an sbx fleet onto this one; the sbx one is kept
 #   skein-fleet run                           what the service runs: boot the VM in the foreground
 #   skein-fleet halt                          what the service runs to stop: power off, and wait
 #   skein-fleet sign FILE                     macOS: sign FILE ad hoc with the hypervisor entitlement
@@ -351,6 +352,10 @@ cmd_run() {
         set -- --jail "$current/skein-vmmjail" --gvproxy "$current/gvproxy"
     fi
     cmdline="skein.source=$SKEIN_FLEET_SOURCE_URL${SKEIN_FLEET_SOURCE_REF:+ skein.ref=$SKEIN_FLEET_SOURCE_REF}"
+    # A move waiting to be received (`skein-fleet migrate`): this boot receives it, once.
+    if [ -f "$share/.skein-move/move.bundle" ] && [ ! -f "$share/.skein-move/status" ]; then
+        cmdline="$cmdline skein.move=1"
+    fi
     printf '+ exec %s\n' "$current/skein-krun up ..." >&2
     exec "$current/skein-krun" up --release "$current" --state "$state" --share "$share" \
         --cpus "$SKEIN_FLEET_CPUS" --memory "$SKEIN_FLEET_MEMORY_MIB" \
@@ -514,6 +519,61 @@ cmd_uninstall() {
     done
 }
 
+# Move a fleet running in an sbx sandbox onto this one (docs/decisions/the-host-runs-skein-fleet.md,
+# "A move"). Both share the volume, ~/.skein, so skein's settings, repos, stores, rules, reports,
+# conversations, logins and GitHub tokens stay exactly where they are, and only the boxes move:
+#
+#   1. inside the sandbox, `skein migrate send --stop` stops its boxes once idle, holds their
+#      starts, and writes a backup of the fleet to the sandbox's own disk (never into the volume,
+#      which the backup reads); a backup never holds a credential;
+#   2. the backup is copied out of the sandbox into ~/.skein/.skein-move, and deleted inside it;
+#   3. this fleet restarts, and its next boot restores the boxes onto its skein-boxes volume, each
+#      in a project quota of its own, and takes the volume over (image: skein-cockpit).
+#
+# The sandbox itself is not touched beyond that: its boxes' directories are as they were, so it is
+# the way back. The cutover's message says how to stop or remove it, and nothing here does either.
+cmd_migrate() {
+    sandbox=skein-fleet
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --sandbox) sandbox=$2; shift 2 ;;
+            *) die "unknown argument $1" ;;
+        esac
+    done
+    load_settings
+    [ -e "$current" ] || die "skein-fleet is not installed; run skein-fleet install first"
+    command -v sbx >/dev/null 2>&1 || die "there is no sbx here, so there is no sbx fleet to move"
+    move="$share/.skein-move"
+    if [ -f "$move/status" ]; then
+        die "a move was already received here ($move/result says how it went); remove $move to move again"
+    fi
+    inside=/var/tmp/skein-move.bundle
+    run sbx exec "$sandbox" skein migrate send "$inside" --stop
+    run mkdir -p "$move"
+    run chmod 700 "$move"
+    # Copied as bytes through sbx: the backup holds every box's work, so it is never printed.
+    printf '+ sbx exec %s cat %s > %s\n' "$sandbox" "$inside" "$move/move.bundle" >&2
+    sbx exec "$sandbox" cat "$inside" > "$move/move.bundle.part"
+    run mv "$move/move.bundle.part" "$move/move.bundle"
+    run chmod 600 "$move/move.bundle"
+    run sbx exec "$sandbox" rm -f "$inside"
+    cmd_stop
+    cmd_start
+    say "the fleet is receiving the move; waiting for it ($move/result will say how it went)"
+    n=0
+    while [ ! -f "$move/status" ]; do
+        n=$((n + 1))
+        [ "$n" -lt 3600 ] || die "the fleet has not finished receiving the move in an hour; $move/result will say when it has"
+        sleep 1
+    done
+    cat "$move/result" >&2
+    [ "$(cat "$move/status")" = 0 ] || die "the move was not received. The sbx fleet stopped its boxes for it, and their
+directories are as they were; to call the move off and start them there again, delete
+$share/moving-out.json (skein says the same when a box there is started)."
+    run rm -f "$move/move.bundle"
+    say "moved. The cockpit is at http://127.0.0.1:7878 once the fleet has opened its door."
+}
+
 cmd=${1:-}
 [ $# -eq 0 ] || shift
 case $cmd in
@@ -526,6 +586,7 @@ case $cmd in
     update) cmd_update "$@" ;;
     rollback) cmd_rollback ;;
     uninstall) cmd_uninstall "$@" ;;
+    migrate) cmd_migrate "$@" ;;
     run) cmd_run ;;
     halt) cmd_halt ;;
     sign) sign "$1" ;;

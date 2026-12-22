@@ -578,6 +578,47 @@ impl Landing for Here {
     }
 }
 
+/// Give each box that arrived in `fleet` its project quota now (`fleet::quota::adopt_box`), as its
+/// first start would, so the fleet reads its disk use from the volume from the moment it lands
+/// rather than walking it. The sentence for the receive's report: empty where the volume keeps no
+/// projects (a fleet root on sbx's or a test's disk), and the reason where a box could not be given
+/// one, which its start tries again.
+fn adopt_boxes(fleet: &Path) -> Result<String, String> {
+    let mut placed = Vec::new();
+    let mut walked = Vec::new();
+    let listing = fs::read_dir(fleet).map_err(|e| format!("listing {}: {e}", fleet.display()))?;
+    for entry in listing.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let dir = entry.path();
+        if FLEET_BEFORE_A_MOVE.contains(&name.as_str())
+            || !fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir())
+        {
+            continue;
+        }
+        let name = plain(&name);
+        match crate::fleet::quota::adopt_box(&dir) {
+            crate::fleet::quota::Adopted::Quota { .. } => placed.push(name),
+            crate::fleet::quota::Adopted::Unsupported => {}
+            crate::fleet::quota::Adopted::Walked(why) => walked.push(format!("{name}: {why}")),
+        }
+    }
+    let mut said = String::new();
+    if !placed.is_empty() {
+        said.push_str(&format!(
+            "Each is in a project quota of its own: {}. ",
+            super::send::listed(&placed)
+        ));
+    }
+    if !walked.is_empty() {
+        said.push_str(&format!(
+            "These could not be given a project quota, and are measured by walking them until \
+             their next start tries again: {}. ",
+            walked.join("; ")
+        ));
+    }
+    Ok(said)
+}
+
 /// Names in `dir` other than `allowed`, sorted; none for a directory that is not there.
 fn other_names(dir: &Path, allowed: &[&str]) -> Result<Vec<String>, String> {
     let listing = match fs::read_dir(dir) {
@@ -689,6 +730,7 @@ pub fn migrate_receive_here(file: &str) -> Result<String, String> {
         &mut finished,
     ) {
         Ok(outcome) => {
+            let quotas = adopt_boxes(&fleet)?;
             record_written_at(&home, &manifest.source_home, shared)?;
             super::rollback::record_arrival(
                 &fleet,
@@ -726,9 +768,9 @@ pub fn migrate_receive_here(file: &str) -> Result<String, String> {
             Ok(format!(
                 "Moved onto this fleet: {total} of {total} unit(s) verified by SHA-256 ({} placed \
                  now, {} already done).\nEvery box is in {} at the path it had, with its branch, \
-                 uncommitted work and worktrees. Nothing was started, and nothing of the fleet it \
-                 came from was changed.\n{volume}\n\nTo finish the move, take the volume over: \
-                 skein fleet-owner claim {claim}",
+                 uncommitted work and worktrees. {quotas}Nothing was started, and nothing of the \
+                 fleet it came from was changed.\n{volume}\n\nTo finish the move, take the volume \
+                 over: skein fleet-owner claim {claim}",
                 outcome.taken,
                 outcome.skipped,
                 fleet.display(),
