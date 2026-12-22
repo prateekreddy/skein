@@ -5362,9 +5362,31 @@ const RULES_TEXT_MAX = 500;
 // From this many active rules the tab offers a filter: a list that no longer fits a screen.
 const RULES_FILTER_AT = 12;
 
-// Who set a rule, as the tab says it: a repo-wide rule is said so whoever set it, since that is
-// what reaches past this box; otherwise the owner or the box.
+// How far a rule reaches: `box_rules::Rule::scope`. Anything not named is this box's alone.
+function rulesScope(s) {
+  return s === "repo" || s === "person" ? s : "box";
+}
+
+// The scope the Add form starts at: the repo, when the box has one. The owner decided at the
+// November 2026 checkpoint (its question 12) that a rule given to one box reaches its siblings by
+// default, with "this box only" the exception.
+function rulesAddScope(repo) {
+  return repo ? "repo" : "box";
+}
+
+// The Add form's choices of reach, in order: every box of the repo only when the box has one.
+function rulesScopeChoices(repo) {
+  return [
+    { scope: "box", label: "This box" },
+    ...(repo ? [{ scope: "repo", label: `Every box of ${repo}` }] : []),
+    { scope: "person", label: "Every box, in every repo" },
+  ];
+}
+
+// Who set a rule, as the tab says it: a rule that reaches past this box is said so whoever set it,
+// since that is what matters about it; otherwise the owner or the box.
 function rulesWho(rule) {
+  if (rule && rule.scope === "person") return { key: "repo", label: "every box", title: "Kept by every box in every repo, set by you" };
   if (rule && rule.scope === "repo") return { key: "repo", label: "repo-wide", title: "Kept by every box of this box's repo" };
   if (rule && rule.setBy === "owner") return { key: "owner", label: "you", title: "Set by you" };
   return { key: "box", label: "the box", title: "Set in the box, by its agent or at its terminal" };
@@ -5377,7 +5399,7 @@ function rulesLists(read) {
     .filter(e => e && typeof e.id === "string" && typeof e.text === "string");
   const byId = new Map(entries.map(e => [e.id, e]));
   const steps = e => (Array.isArray(e.history) ? e.history : []);
-  const row = e => ({ id: e.id, text: e.text, scope: e.scope === "repo" ? "repo" : "box", setAt: String(e.setAt || ""), who: rulesWho(e) });
+  const row = e => ({ id: e.id, text: e.text, scope: rulesScope(e.scope), setAt: String(e.setAt || ""), who: rulesWho(e) });
   const active = entries.filter(e => e.state === "active").map(row);
   const past = entries.filter(e => e.state === "retracted" || e.state === "replaced").map(e => {
     const last = steps(e).at(-1);
@@ -5416,7 +5438,7 @@ function rulesClean(text) {
 function rulesMergeProblem(picked, active) {
   const rows = (Array.isArray(active) ? active : []).filter(r => picked && picked.has(r.id));
   if (rows.length < 2) return "Pick two rules or more to merge.";
-  if (rows.some(r => r.scope !== rows[0].scope)) return "A repo-wide rule and a rule for this box alone cannot be merged.";
+  if (rows.some(r => r.scope !== rows[0].scope)) return "Rules that reach different boxes cannot be merged: pick ones that are all for this box, all repo-wide, or all for every box.";
   return "";
 }
 
@@ -5429,7 +5451,7 @@ function rulesMergeDraft(picked, active) {
 // The body of one change, with only the fields that change uses (CONTRIBUTING rule 4).
 function rulesChange(action, { id = "", ids = [], text = "", scope = "" } = {}) {
   switch (action) {
-    case "add": return { action, text, scope: scope === "repo" ? "repo" : "box" };
+    case "add": return { action, text, scope: rulesScope(scope) };
     case "edit": return { action, id, text };
     case "retract": return { action, id };
     case "merge": return { action, ids: [...ids], text };
@@ -5440,7 +5462,9 @@ function rulesChange(action, { id = "", ids = [], text = "", scope = "" } = {}) 
 
 // What a retract takes away, said before it is sent.
 function rulesRetractSays(rule) {
-  const who = rule && rule.scope === "repo" ? "Every box of this repo stops keeping it" : "The box stops keeping it";
+  const scope = rulesScope(rule && rule.scope);
+  const who = scope === "person" ? "Every box, in every repo, stops keeping it"
+    : scope === "repo" ? "Every box of this repo stops keeping it" : "The box stops keeping it";
   return [`Retract “${rule ? rule.text : ""}”?`, `${who} from its next session start or compaction. It stays in the history below.`];
 }
 

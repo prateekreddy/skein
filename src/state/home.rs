@@ -155,6 +155,12 @@ pub fn repo_rules(home: &Path, repo: &str) -> PathBuf {
     rules(home).join(format!("{repo}.jsonl"))
 }
 
+/// The owner's record of the rules for every box in every repo: `rules/.person.jsonl`. Dotted, so
+/// it is never a repo's: a repo id cannot start with a dot (`util::valid_name`).
+pub fn person_rules(home: &Path) -> PathBuf {
+    rules(home).join(".person.jsonl")
+}
+
 /// The folders a person handed skein to make repos of, while they are staged: `repo-folders/`.
 pub fn repo_folders(home: &Path) -> PathBuf {
     home.join("repo-folders")
@@ -357,6 +363,7 @@ mod tests {
             (at(warden_secret(home)), "warden/secret"),
             (at(rules(home)), "rules"),
             (at(repo_rules(home, "web")), "rules/web.jsonl"),
+            (at(person_rules(home)), "rules/.person.jsonl"),
             (at(repo_folders(home)), "repo-folders"),
             (at(memory_history(home)), "memory-history"),
             (at(repo_memory_history(home, "web")), "memory-history/web"),

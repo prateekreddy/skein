@@ -26,6 +26,12 @@
 //! the owner's record of every box of the repo when it is written and whenever a box's rules are
 //! read ([`catch_up`]). The copy is what the box can see; the repo file is what a box created later
 //! is caught up from.
+//!
+//! **A rule for every box, in every repo** (scope `person`, SKEIN-1525) is the same again one level
+//! up: one record in `skein_home()/rules/.person.jsonl`, written only from the cockpit, copied into
+//! the owner's record of every box skein keeps state for, and caught up the same way. It is the
+//! owner's alone, as decided at the November 2026 checkpoint (its question 12): a box cannot add
+//! one, and a box that finds one wrong asks, as it asks about any rule the owner set.
 
 use crate::place::located;
 use crate::sbx::{box_liveness, Liveness};
@@ -87,7 +93,7 @@ pub struct Step {
 pub struct Rule {
     pub id: String,
     pub text: String,
-    /// `box` (this box only) or `repo` (every box of its repo).
+    /// `box` (this box only), `repo` (every box of its repo) or `person` (every box, every repo).
     pub scope: String,
     /// `owner` once the owner has set or touched it, else `box`. Only a `box` rule is one the box
     /// may change itself.
@@ -148,6 +154,15 @@ fn is_owner_id(id: &str) -> bool {
 
 fn is_box_id(id: &str) -> bool {
     id.starts_with("a-")
+}
+
+/// A record's scope as a rule keeps it: anything not named is the box's alone.
+fn scope_of(s: &str) -> &'static str {
+    match s {
+        "repo" => "repo",
+        "person" => "person",
+        _ => "box",
+    }
 }
 
 /// Replay both logs into rules and asks. Pure, and mirrored by the keeper's `fold`.
@@ -266,7 +281,7 @@ pub fn fold(own: &[Record], owner: &[Record]) -> (Vec<Rule>, Vec<Proposal>) {
             at: r.at.clone(),
             proposal: r.proposal.clone(),
         };
-        let scope = if r.scope == "repo" { "repo" } else { "box" };
+        let scope = scope_of(&r.scope);
         let fresh = |op: &str| Rule {
             id: r.id.clone(),
             text: r.text.clone(),
@@ -374,6 +389,11 @@ pub fn repo_record(repo: &str) -> PathBuf {
     crate::state::home::repo_rules(&crate::config::skein_home(), repo)
 }
 
+/// The owner's record of the rules for every box in every repo. Host-only, as a repo's is.
+pub fn person_record() -> PathBuf {
+    crate::state::home::person_rules(&crate::config::skein_home())
+}
+
 fn lock_path() -> crate::state::locks::Lock {
     crate::state::locks::rules(&crate::config::skein_home())
 }
@@ -411,8 +431,8 @@ fn repo_of(name: &str) -> Option<String> {
     crate::repos::repo_for_box(name).map(|r| r.id)
 }
 
-/// Every box skein keeps state for that belongs to `repo`.
-fn boxes_of(repo: &str) -> Vec<Name> {
+/// Every box skein keeps state for.
+fn every_box() -> Vec<Name> {
     let Ok(dirs) = std::fs::read_dir(crate::state::boxes::root(&crate::config::skein_home()))
     else {
         return Vec::new();
@@ -421,17 +441,25 @@ fn boxes_of(repo: &str) -> Vec<Name> {
         .filter(|d| d.path().is_dir())
         .filter_map(|d| d.file_name().into_string().ok())
         .filter_map(|n| Name::new(&n))
+        .collect()
+}
+
+/// Every box skein keeps state for that belongs to `repo`.
+fn boxes_of(repo: &str) -> Vec<Name> {
+    every_box()
+        .into_iter()
         .filter(|n| repo_of(n).as_deref() == Some(repo))
         .collect()
 }
 
-/// Copy into one box's owner record every repo-wide record it does not yet have. Lines are copied
-/// whole, so one already there is recognised as itself.
+/// Copy into one box's owner record every record for every box, and every repo-wide record of its
+/// repo, that it does not yet have. Lines are copied whole, so one already there is recognised as
+/// itself.
 pub fn catch_up(name: &Name) -> Result<(), String> {
-    let Some(repo) = repo_of(name) else {
-        return Ok(());
-    };
-    let wanted = read_lines(&repo_record(&repo));
+    let mut wanted = read_lines(&person_record());
+    if let Some(repo) = repo_of(name) {
+        wanted.extend(read_lines(&repo_record(&repo)));
+    }
     if wanted.is_empty() {
         return Ok(());
     }
@@ -918,7 +946,7 @@ pub struct Change {
     /// The new text, for add, edit and merge.
     #[serde(default)]
     pub text: String,
-    /// For add: `box` (the default) or `repo`.
+    /// For add: `box` (the default), `repo` or `person`.
     #[serde(default)]
     pub scope: String,
 }
@@ -984,6 +1012,7 @@ pub(crate) fn plan(
                 "repo" => {
                     return Err("this box belongs to no repo, so a rule cannot be repo-wide".into())
                 }
+                "person" => "person",
                 other => return Err(format!("unknown scope {other:?}")),
             };
             Ok(vec![rec("add", mint()?, clean(&c.text)?, scope)])
@@ -1007,7 +1036,11 @@ pub(crate) fn plan(
                 .collect::<Result<Vec<_>, _>>()?;
             let scope = found[0].scope.clone();
             if found.iter().any(|r| r.scope != scope) {
-                return Err("a box rule and a repo-wide rule cannot be merged".into());
+                return Err(
+                    "rules that reach different boxes cannot be merged: one for this box, one for \
+                     its repo and one for every box are each kept apart"
+                        .into(),
+                );
             }
             let mut m = rec("merge", mint()?, clean(&c.text)?, &scope);
             m.ids = set.into_iter().cloned().collect();
@@ -1060,7 +1093,7 @@ pub(crate) static WHILE_ANSWERING: std::sync::Mutex<
 ///
 /// A change to a rule the box set needs the box's own record, so it needs the box running; a
 /// change to one the owner set does not. A repo-wide record goes to the repo's record and to every
-/// box of the repo.
+/// box of the repo; a record for every box goes to the person's record and to every box.
 pub fn change_box_rules(name: &Name, c: &Change) -> Result<BoxRules, String> {
     known_box(name)?;
     let _ = catch_up(name);
@@ -1100,20 +1133,21 @@ pub fn change_box_rules(name: &Name, c: &Change) -> Result<BoxRules, String> {
         }
         for r in &planned {
             let line = serde_json::to_string(r).map_err(|e| e.to_string())?;
-            match (r.scope.as_str(), &repo) {
-                ("repo", Some(repo)) => {
-                    append(&repo_record(repo), std::slice::from_ref(&line))?;
-                    // This box's own record last: it is where the answer to its ask is read
-                    // ([`answer_in`]), so a failure on the way leaves the ask unanswered rather
-                    // than answered by a call that said it failed.
-                    let mut boxes: Vec<Name> =
-                        boxes_of(repo).into_iter().filter(|b| b != name).collect();
-                    boxes.push(name.clone());
-                    for b in boxes {
-                        append(&owner_record(&b), std::slice::from_ref(&line))?;
-                    }
-                }
-                _ => append(&owner_record(name), std::slice::from_ref(&line))?,
+            let (record, reached) = match (r.scope.as_str(), &repo) {
+                ("repo", Some(repo)) => (Some(repo_record(repo)), boxes_of(repo)),
+                ("person", _) => (Some(person_record()), every_box()),
+                _ => (None, Vec::new()),
+            };
+            if let Some(record) = record {
+                append(&record, std::slice::from_ref(&line))?;
+            }
+            // This box's own record last: it is where the answer to its ask is read
+            // ([`answer_in`]), so a failure on the way leaves the ask unanswered rather than
+            // answered by a call that said it failed.
+            let mut boxes: Vec<Name> = reached.into_iter().filter(|b| b != name).collect();
+            boxes.push(name.clone());
+            for b in boxes {
+                append(&owner_record(&b), std::slice::from_ref(&line))?;
             }
         }
         Ok(())
@@ -1797,5 +1831,175 @@ mod tests {
             &add("box", "x")
         )
         .is_err());
+    }
+
+    /// **A rule for every box reaches every box of every repo, a box with no repo, and a box made
+    /// after it, and is corrected for all of them from any one box's tab** (SKEIN-1525).
+    ///
+    /// What would make it fail: a `person` add written only to the box it was sent from (the
+    /// `"person"` arm gone from [`change_box_rules`]); [`catch_up`] returning before the person's
+    /// record for a box in no repo, as it did for repo-wide rules; [`fold`] reading `person` as
+    /// `box`; or an edit from another box's tab written to that box alone.
+    #[test]
+    fn a_rule_for_every_box_reaches_every_repo_and_is_corrected_from_any_box() {
+        let _lock = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &*home);
+        let _ = crate::repos::save_repos(&[crate::repos::Repo {
+            id: "web".into(),
+            source: "https://example.com/web.git".into(),
+            store: home.join("store").to_string_lossy().into_owned(),
+            ..Default::default()
+        }]);
+        let name = |n: &str| crate::util::Name::new(n).unwrap();
+        for b in ["web-main", "other-main"] {
+            std::fs::create_dir_all(crate::state::boxes::of_box(&crate::config::skein_home(), b))
+                .unwrap();
+        }
+        assert!(
+            repo_of("other-main").is_none(),
+            "the fixture needs a box in no repo"
+        );
+        let rules_of = |n: &str| read_box_rules(&name(n)).unwrap();
+
+        change_box_rules(
+            &name("web-main"),
+            &Change {
+                action: "add".into(),
+                text: "narrate before acting".into(),
+                scope: "person".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        // In the file the other box reads, before anything on the host reads its rules again.
+        assert!(
+            std::fs::read_to_string(owner_record(&name("other-main")))
+                .unwrap_or_default()
+                .contains("narrate before acting"),
+            "the rule for every box did not reach a box of no repo"
+        );
+        let other = rules_of("other-main");
+        assert_eq!(other.rules, vec!["narrate before acting"]);
+        assert_eq!(
+            (
+                other.entries[0].scope.as_str(),
+                other.entries[0].set_by.as_str()
+            ),
+            ("person", "owner")
+        );
+
+        // A box made afterwards, in no repo, is caught up on its first read.
+        std::fs::create_dir_all(crate::state::boxes::of_box(
+            &crate::config::skein_home(),
+            "late-main",
+        ))
+        .unwrap();
+        assert!(!owner_record(&name("late-main")).exists());
+        assert_eq!(rules_of("late-main").rules, vec!["narrate before acting"]);
+
+        // Corrected from another box's tab: every box reads the correction.
+        let id = other.entries[0].id.clone();
+        change_box_rules(
+            &name("other-main"),
+            &Change {
+                action: "edit".into(),
+                id: id.clone(),
+                text: "say what you will do before you do it".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        for b in ["web-main", "other-main", "late-main"] {
+            assert_eq!(
+                rules_of(b).rules,
+                vec!["say what you will do before you do it"],
+                "{b} did not get the correction"
+            );
+        }
+        change_box_rules(
+            &name("late-main"),
+            &Change {
+                action: "retract".into(),
+                id,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        for b in ["web-main", "other-main", "late-main"] {
+            assert!(
+                rules_of(b).rules.is_empty(),
+                "{b} still keeps the retracted rule"
+            );
+        }
+    }
+
+    /// **A box that finds a rule for every box wrong asks, and the owner's accept corrects it for
+    /// every box**: the accepted retraction is a `person` record, which [`change_box_rules`] writes
+    /// to every box. And it cannot be merged with a rule of another reach.
+    ///
+    /// What would make it fail: [`fold`] reading the owner's `person` add as `box`, so the accept
+    /// is planned as a retraction for the asking box alone; or the merge check dropped.
+    #[test]
+    fn a_boxs_ask_about_a_rule_for_every_box_is_answered_for_every_box() {
+        let owner = vec![
+            Record {
+                scope: "person".into(),
+                ..rec(
+                    "add",
+                    "o-p",
+                    "narrate before acting",
+                    "2026-12-01T00:00:00Z",
+                )
+            },
+            rec("add", "o-b", "only here", "2026-12-01T00:00:01Z"),
+        ];
+        let own = vec![Record {
+            change: "retract".into(),
+            ids: vec!["o-p".into()],
+            reason: "the owner said it is no longer wanted".into(),
+            ..rec("propose", "p-1", "", "2026-12-02T00:00:00Z")
+        }];
+        let (rules, asks) = fold(&own, &owner);
+        assert_eq!(rules[0].scope, "person");
+        let accept = Change {
+            action: "accept".into(),
+            id: "p-1".into(),
+            ..Default::default()
+        };
+        let out = plan(
+            &accept,
+            &rules,
+            &asks,
+            false,
+            "2026-12-03T00:00:00Z",
+            &mut || Ok("o-new".into()),
+        )
+        .unwrap();
+        assert_eq!(out.len(), 1);
+        assert_eq!(
+            (
+                out[0].op.as_str(),
+                out[0].id.as_str(),
+                out[0].scope.as_str()
+            ),
+            ("retract", "o-p", "person")
+        );
+        assert_eq!(out[0].proposal, "p-1");
+
+        let merge = Change {
+            action: "merge".into(),
+            ids: vec!["o-p".into(), "o-b".into()],
+            text: "both".into(),
+            ..Default::default()
+        };
+        let refused = plan(&merge, &rules, &asks, false, "t", &mut || Ok("o-m".into()));
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|e| e.starts_with("rules that reach different boxes")),
+            "{refused:?}"
+        );
     }
 }

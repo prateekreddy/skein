@@ -69,7 +69,8 @@ async function sendRuleChange(body) {
 
 function rulesStart(mode, id = "") {
   const lists = rulesLists(rulesRead.get(RL.box));
-  RL.mode = mode; RL.id = id; RL.said = null; RL.scope = "box";
+  const box = boxNamed(RL.box);
+  RL.mode = mode; RL.id = id; RL.said = null; RL.scope = rulesAddScope(box && box.repo);
   RL.picked = new Set();
   RL.draft = mode === "edit" ? ((lists.active.find(r => r.id === id) || {}).text || "") : "";
   renderRules();
@@ -113,7 +114,9 @@ function rulesFormHtml(label) {
   const repo = RL.mode === "add" && box && box.repo ? box.repo : "";
   return `<div class="rlform" id="ruleform">`
     + `<textarea id="ruledraft" class="rldraft" rows="${RL.mode === "merge" ? 4 : 2}" aria-label="${esc(label)}" placeholder="One rule, in one line"${RL.busy ? " disabled" : ""}>${esc(RL.draft)}</textarea>`
-    + (repo ? `<label class="rlscope"><input type="checkbox" id="rulerepo"${RL.scope === "repo" ? " checked" : ""}> For every box of <span class="mono">${esc(repo)}</span></label>` : "")
+    + (RL.mode === "add" ? `<div class="rlscope" role="radiogroup" aria-label="Which boxes keep it">`
+      + rulesScopeChoices(repo).map(c => `<label><input type="radio" name="rulescope" value="${esc(c.scope)}"${RL.scope === c.scope ? " checked" : ""}> ${esc(c.label)}</label>`).join("")
+      + `</div>` : "")
     + `<div class="rlproblem" id="ruleproblem">${esc(rulesProblem())}</div>`
     + `<div class="rlbtns"><button type="button" class="btn primary" id="rulego"${RL.busy || !rulesSubmit() ? " disabled" : ""}>${esc(label)}</button>`
     + `<button type="button" class="btn quiet" id="rulecancel">Cancel</button></div></div>`;
@@ -223,7 +226,7 @@ if (rulesPane) {
   });
   rulesPane.addEventListener("change", e => {
     const t = e.target;
-    if (t.id === "rulerepo") { RL.scope = t.checked ? "repo" : "box"; rulesFormState(); return; }
+    if (t.name === "rulescope") { RL.scope = rulesScope(t.value); rulesFormState(); return; }
     if (t.dataset && t.dataset.pick) {
       const { active } = rulesLists(rulesRead.get(RL.box));
       const was = rulesMergeDraft(RL.picked, active);
