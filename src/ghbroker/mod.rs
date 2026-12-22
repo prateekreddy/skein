@@ -97,8 +97,9 @@ pub fn places_placeholders(home: &Path, box_name: &str) -> bool {
 /// the switch was turned after its launcher ran, and only a whole start applies it. The board's
 /// `gh-broker` reason for "restart to apply" (`fleet::why_cover_is_stale`), so the cockpit's
 /// Restart restarts the whole box rather than its agent alone, which leaves the route as it was.
+/// Not while the broker is not running: a whole start would take the direct route again.
 pub fn awaits_restart(home: &Path, box_name: &str) -> bool {
-    on_for(home, box_name) != routed(home, box_name)
+    on_for(home, box_name) != routed(home, box_name) && !switched_on_without_broker(home, box_name)
 }
 
 /// Before a start's credentials are placed: the route the launcher is about to be given, so the
@@ -152,6 +153,29 @@ pub fn configured(home: &Path) -> Option<Listening> {
     let port: u16 = words.next()?.parse().ok()?;
     let pid: u32 = words.next()?.parse().ok()?;
     Some(Listening { port, pid })
+}
+
+/// **Whether the fleet's broker is running**: the server its listen file names is alive. Not
+/// whether it answers this second ([`answers`], a network round trip the board cannot make for
+/// every box on every tick): a server that has died leaves its listen file behind with the pid of a
+/// process that is gone, and that is the broker that is not running (SKEIN-2024).
+pub fn running(home: &Path) -> bool {
+    configured(home).is_some_and(|at| Path::new(&format!("/proc/{}", at.pid)).exists())
+}
+
+/// **Whether `box_name`'s switch is on, the fleet's broker is not running, and the box is on the
+/// direct route** (SKEIN-2024): it then holds its own token ([`places_placeholders`]), and
+/// a restart does not change that, so it is said as itself (the board's `gh_broker`, the `github
+/// reach` line) and never as "restart to apply". It goes once the broker runs: the box then
+/// needs a whole start to go behind it, which is [`awaits_restart`]'s. A box already behind a
+/// broker that has stopped holds placeholders and is the `github reach` line's "not answering".
+pub fn switched_on_without_broker(home: &Path, box_name: &str) -> bool {
+    on_for(home, box_name) && !routed(home, box_name) && !running(home)
+}
+
+/// What the box and the health line say of a box [`switched_on_without_broker`].
+pub fn not_running_sentence(box_name: &str) -> String {
+    format!("skein's GitHub broker is not running, so {box_name} is using its own token")
 }
 
 /// Whether the broker at `at` answers: a request sent to it gets an HTTP status line back within
@@ -241,6 +265,26 @@ mod tests {
 
         std::fs::write(&route, "direct\n").unwrap();
         assert!(!places_placeholders(&home, "web-main"));
+        // No broker running (SKEIN-2024): the box is on its own token, said as that, and not as
+        // a restart, which would take the direct route again. Fails if `awaits_restart` ignores
+        // whether the broker runs, or `running` reads a listen file whose server is gone as one.
+        assert!(switched_on_without_broker(&home, "web-main"));
+        assert!(
+            !awaits_restart(&home, "web-main"),
+            "a restart asked for with no broker"
+        );
+        let listen = listen_path(&home);
+        std::fs::create_dir_all(listen.parent().unwrap()).unwrap();
+        std::fs::write(&listen, "4321 2147483647\n").unwrap();
+        assert!(
+            !running(&home),
+            "a gone server's listen file read as a running broker"
+        );
+        assert!(switched_on_without_broker(&home, "web-main"));
+        // The broker running: now a restart puts the box behind it.
+        std::fs::write(&listen, format!("4321 {}\n", std::process::id())).unwrap();
+        assert!(running(&home));
+        assert!(!switched_on_without_broker(&home, "web-main"));
         assert!(awaits_restart(&home, "web-main"), "no restart asked for");
         std::fs::remove_file(&route).unwrap();
         assert!(!routed(&home, "web-main"), "no word read as the broker");
