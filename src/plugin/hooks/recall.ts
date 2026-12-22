@@ -26,7 +26,7 @@ export const RECALL_MAX = 20
 /** The most lines of one file shown with its match. */
 export const LINES_MAX = 3
 
-/** The most of one memory file read, and the most files looked at. */
+/** The largest memory file read, by the size the directory lists, and the most files looked at. */
 const FILE_MAX = 256 * 1024
 const FILES_MAX = 500
 
@@ -95,13 +95,13 @@ export async function recall($: Engine, query: string): Promise<string> {
     unread = "This checkout's settings name no memory directory, so only the standing rules were searched."
   } else {
     try {
-      const entries = (await $.fs.list(dir)).filter(f => f.kind === 'file').slice(0, FILES_MAX)
+      const entries = (await $.fs.list(dir)).filter(f => f.kind === 'file' && f.size <= FILE_MAX).slice(0, FILES_MAX)
       entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
       for (const f of entries) {
         const path = `${dir}/${f.name}`
         let text: string
         try {
-          text = await $.fs.read(path, { length: FILE_MAX })
+          text = await $.fs.read(path)
         } catch {
           continue
         }

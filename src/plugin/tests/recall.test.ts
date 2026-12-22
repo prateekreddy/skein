@@ -12,9 +12,6 @@ function line(r: Record<string, unknown>): string {
   return `${JSON.stringify(r)}\n`
 }
 
-const call = ($: { tool: { call: (e: Record<string, unknown>) => Promise<{ result?: unknown }> } }, query: string) =>
-  $.tool.call({ tool: 'mcp__skein__recall', query }).then(r => String(r.result))
-
 // Fails if a file MEMORY.md does not name is not searched (the directory not listed); if a match is
 // not told where it came from (the rule's id and who set it, the file's path and line); if a
 // retracted rule is recalled; if a word matched alone counts (every word must be present); or if
@@ -29,9 +26,10 @@ test('recall finds rules and memory files holding every word, and says where eac
   w.files.set(OWN_RULES, line({ op: 'add', id: 'a-1', text: 'clippy push, the old way', at: 't1' }) + line({ op: 'retract', id: 'a-1', at: 't2' }))
 
   await start($)
+  const call = async (query: string) => String((await $.tool.call({ tool: 'mcp__skein__recall', query })).result)
   expect(w.registered).toContain('mcp__skein__recall')
 
-  const got = await call($, 'Clippy  PUSH')
+  const got = await call('Clippy  PUSH')
   expect(got).toBe(
     '3 matches for "clippy push":\n' +
       '- standing rule o-1 (set by the owner, kept by every box of the repo): run clippy before a push\n' +
@@ -39,8 +37,8 @@ test('recall finds rules and memory files holding every word, and says where eac
       `- memory file ${MEMORY}/gates.md:\n    1: Run the gates before every push.\n    2: clippy is one of them.`,
   )
 
-  expect(await call($, 'clippy tuesday')).toBe('nothing this box remembers holds every word of "clippy tuesday".')
-  expect(await call($, '  ')).toBe('nothing to look for: give recall a few words.')
+  expect(await call('clippy tuesday')).toBe('nothing this box remembers holds every word of "clippy tuesday".')
+  expect(await call('  ')).toBe('nothing to look for: give recall a few words.')
 })
 
 // Fails if a checkout with no memory directory in its settings is searched as if it had one, or
@@ -50,7 +48,8 @@ test('with no memory directory named, recall searches the rules and says so', as
   w.files.set(OWNER_RULES, line({ op: 'add', id: 'o-1', text: 'never push to main', at: 't0' }))
 
   await start($)
-  expect(await call($, 'main')).toBe(
+  const call = async (query: string) => String((await $.tool.call({ tool: 'mcp__skein__recall', query })).result)
+  expect(await call('main')).toBe(
     '1 match for "main":\n- standing rule o-1 (set by the owner, kept by this box): never push to main\n' +
       "This checkout's settings name no memory directory, so only the standing rules were searched.",
   )
