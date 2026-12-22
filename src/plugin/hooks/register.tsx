@@ -36,6 +36,7 @@ import { register as guide, onTurnComplete as guideTurnComplete } from './guide'
 import { onStop as housekeepingStop } from './housekeeping'
 import { register as identity, onStart as identityStart } from './identity'
 import { register as keeper, onStart as keeperStart } from './keeper'
+import { onStopFailure as limitStopFailure } from './limit'
 import {
   register as permask,
   onStart as permaskStart,
@@ -66,6 +67,12 @@ export const register: Register = on => {
 
     // One block reason: a settings hook's beneath (the mailbox's stop-check) is said first.
     return list === null ? stopped : { ...stopped, block: stopped.block ? `${stopped.block}\n\n${list}` : list }
+  })
+
+  on('classic.StopFailure', async ($, e, next) => {
+    await quietly(limitStopFailure($, e))
+
+    return next(e)
   })
 
   on('session.start', async ($, e, next) => {

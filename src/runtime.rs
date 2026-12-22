@@ -398,6 +398,10 @@ pub(crate) const PLUGIN_FILES: &[(&str, &str)] = &[
     ("hooks/tracker.ts", include_str!("plugin/hooks/tracker.ts")),
     // An idle agent woken with the owner's answer to its question (SKEIN-1467).
     ("hooks/wake.ts", include_str!("plugin/hooks/wake.ts")),
+    // What else wakes it (SKEIN-1368): CI finishing on a commit it pushed, and the usage limit its
+    // last turn stopped on resetting, with the pacing that holds wakes back as a limit nears.
+    ("hooks/ci.ts", include_str!("plugin/hooks/ci.ts")),
+    ("hooks/limit.ts", include_str!("plugin/hooks/limit.ts")),
     // A failed tool result that hit one of skein's walls says which, in one line (SKEIN-1620).
     ("hooks/walls.ts", include_str!("plugin/hooks/walls.ts")),
     // What `hooks/guide.ts` puts in the system prompt (SKEIN-1365): the box guide, whose one
