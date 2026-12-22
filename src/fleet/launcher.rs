@@ -109,6 +109,13 @@ pub fn why_cover_is_stale(name: &str, record: &crate::place::PlaceRecord) -> Vec
     stale
 }
 
+/// Whether `name`'s "GitHub through the broker" switch is on while skein's broker is not running,
+/// so it is on its own token (`ghbroker::switched_on_without_broker`, SKEIN-2024): the board row's
+/// `gh_broker`, beside the stale reasons it is kept out of.
+pub fn broker_switch_without_broker(name: &str) -> bool {
+    crate::ghbroker::switched_on_without_broker(&crate::config::skein_home(), name)
+}
+
 /// Was a covered box born with skein's home left open to it (SKEIN-2012)? Its manifest names
 /// neither the home nor anything holding it, so the launcher covered only the directories under it
 /// and the box can read and write the rest: `identities.json`, `private/`, `declared/`. Until it

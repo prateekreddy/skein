@@ -304,7 +304,7 @@ pub fn load_views() -> Vec<BoxView> {
             };
             // Only of a running box, for `stale`'s reason: a stopped one has no route to report.
             let gh_broker = match live == Some(Liveness::Running)
-                && crate::ghbroker::switched_on_without_broker(&crate::config::skein_home(), &name)
+                && crate::fleet::broker_switch_without_broker(&name)
             {
                 true => "not-running".to_string(),
                 false => String::new(),
