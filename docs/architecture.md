@@ -163,7 +163,7 @@ the pass ends.
 | `unowned` (`fleet::reconcile_unowned`) | containers no box owns reported, empty cgroups removed |
 | `tidy-facts`, `tool-caches` | what each box's git says about its clean items; tool caches pruned |
 | `usage`, hourly | the fleet's usage and each box's own spend |
-| `versions`, `rollout-restarts`, `memories` | new agent CLI and toolchain versions tested and rolled out to idle boxes; each repo's memory committed |
+| `versions`, `rollout-restarts` (`state::versions::reconcile`), `memories` | new agent CLI and toolchain versions tested and rolled out to idle boxes; each repo's memory committed |
 | `fleet-owner` (`fence::beat`), its own thread, every five seconds | this server still the owner of the volume, or stopped |
 | `docker` (`dockerd::look_once`), its own thread | the sandbox's Docker daemon alive |
 

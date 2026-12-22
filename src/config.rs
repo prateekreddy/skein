@@ -95,11 +95,6 @@ fn volume_marker() -> Option<PathBuf> {
     (!path.is_empty()).then(|| PathBuf::from(path))
 }
 
-pub(crate) fn repos_json() -> PathBuf {
-    // state-paths: to name the file to the person; `state::repos` reads and writes it
-    crate::state::home::repos(&crate::config::skein_home())
-}
-
 /// Why [`Config::holds_repos`] cannot be turned off while this machine holds `repos` (by id), with
 /// the two ways out: moving each to another machine, or removing it from skein.
 pub fn still_holding_said(repos: &[String]) -> String {
@@ -831,7 +826,7 @@ mod tests {
         )
         .unwrap();
         fs::write(
-            repos_json(),
+            crate::state::home::repos(&crate::config::skein_home()),
             r#"[{"id": "old", "source": "https://example.com/o.git", "store": "/s", "sync_connection": "kept", "sync_gateway_url": "https://old.example"}]"#,
         )
         .unwrap();
@@ -844,7 +839,10 @@ mod tests {
 
         save_config(&load_config()).unwrap();
         crate::repos::save_repos(&repos).unwrap();
-        for file in [config_json(), repos_json()] {
+        for file in [
+            config_json(),
+            crate::state::home::repos(&crate::config::skein_home()),
+        ] {
             let text = fs::read_to_string(&file).unwrap();
             assert!(
                 !text.contains("sync_gateway_url")
