@@ -17,7 +17,8 @@
 // a sentence about a box that never attaches anywhere.
 //
 // The third page is another local server's: the same host as the cockpit on another port, which the
-// browser gives the cockpit's cookie. It asks for a change and for a terminal, and gets neither.
+// browser gives the cockpit's cookie. It asks for a terminal and is refused; the same page's
+// changes are `a_change_is_taken_from_the_cockpits_own_page_and_no_other` (tests/server/door.rs).
 //
 // # How each check was made to fail
 //
@@ -27,8 +28,8 @@
 //   refusal as this page's origin, not as a dropped connection", "it is not tried again by itself".
 // - `refuse_page` answering a socket 403 too: "the server's own sentence is in the terminal", and
 //   the page reads a drop again.
-// - `gate` without its call to `from_the_cockpit`: "a change pressed here is refused", and both
-//   checks of the page on another port.
+// - `gate` without its call to `from_the_cockpit`: "a change pressed here is refused", and "a
+//   page on another port is refused a terminal".
 // - `termOriginSays` without the setting's name: "the box's header says the address is refused,
 //   names the setting and this page's host, and offers Try again".
 //
@@ -162,10 +163,8 @@ try {
   other = http.createServer((_, res) => res.setHeader("content-type", "text/html").end("<title>other</title>"));
   await new Promise(up => other.listen(0, "127.0.0.1", up));
   await control.goto(`http://127.0.0.1:${other.address().port}/`);
-  const tried = await control.evaluate(async at => {
-    // `no-cors`, the request a page may send another origin without asking first.
-    await fetch(`http://${at}/api/fleet/machine`, { method: "POST", mode: "no-cors", body: "{}" }).catch(() => {});
-    return await new Promise(done => {
+  const tried = await control.evaluate(at => {
+    return new Promise(done => {
       const ws = new WebSocket(`ws://${at}/api/boxes/origin-box/terminal?shell=1`);
       let said = "";
       ws.onmessage = e => { said += typeof e.data === "string" ? e.data : "(terminal bytes)"; };

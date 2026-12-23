@@ -477,10 +477,16 @@ mod tests {
         // A forwarded port: the browser's port is in both headers, whatever port is bound here.
         assert!(page("http://127.0.0.1:9000", "127.0.0.1:9000"));
         // `tailscale serve`: https outside, and `Host` as the browser sent it.
-        assert!(page("https://m.tnet.ts.net", "m.tnet.ts.net"));
-        assert!(page("https://m.tnet.ts.net", "m.tnet.ts.net:443"));
-        assert!(page("https://m.tnet.ts.net:8443", "m.tnet.ts.net:8443"));
-        assert!(page("http://m.tnet.ts.net:7878", "m.tnet.ts.net:7878"));
+        assert!(page("https://box.my-tnet.ts.net", "box.my-tnet.ts.net"));
+        assert!(page("https://box.my-tnet.ts.net", "box.my-tnet.ts.net:443"));
+        assert!(page(
+            "https://box.my-tnet.ts.net:8443",
+            "box.my-tnet.ts.net:8443"
+        ));
+        assert!(page(
+            "http://box.my-tnet.ts.net:7878",
+            "box.my-tnet.ts.net:7878"
+        ));
         assert!(page("http://100.64.0.30:7878", "100.64.0.30:7878"));
         assert!(page(
             "http://[fd7a:115c:a1e0::1]:7878",
@@ -496,9 +502,12 @@ mod tests {
         assert!(!page("http://localhost:3000", "localhost:7878"));
         assert!(!page("http://localhost", "localhost:7878"));
         assert!(!page("http://localhost:7878", "127.0.0.1:7878"));
-        assert!(!page("https://other.tnet.ts.net", "m.tnet.ts.net"));
-        assert!(!page("https://m.tnet.ts.net:8443", "m.tnet.ts.net"));
-        assert!(!page("http://100.64.0.31:7878", "100.64.0.30:7878"));
+        assert!(!page("https://other.my-tnet.ts.net", "box.my-tnet.ts.net"));
+        assert!(!page(
+            "https://box.my-tnet.ts.net:8443",
+            "box.my-tnet.ts.net"
+        ));
+        assert!(!page("http://100.64.0.1:7878", "100.64.0.30:7878"));
         assert!(!page("null", "127.0.0.1:7878"));
         assert!(!page("http://127.0.0.1:7878", "127.0.0.1:junk"));
         assert!(!taken(&[("origin", "http://127.0.0.1:7878")])); // no Host to be equal to
@@ -509,14 +518,16 @@ mod tests {
     #[test]
     fn a_host_skein_does_not_expect_is_refused_though_origin_and_host_agree() {
         let _env = super::env_lock();
-        for host in [
-            "example.com:7878",
-            "m.ts.net.example.com",
-            "100.128.0.1:7878", // outside 100.64.0.0/10
-            "192.168.1.10:7878",
-            "[2001:db8::1]:7878",
+        for origin in [
+            "https://evil.com",
+            "https://box.ts.net.evil.com", // only contains ts.net
+            "http://100.128.0.1:7878",     // outside 100.64.0.0/10
+            "http://192.168.1.10:7878",
+            "http://8.8.8.8",
+            "http://[2001:db8::1]:7878",
         ] {
-            assert!(!page(&format!("http://{host}"), host), "{host}");
+            let host = origin.split_once("://").unwrap().1;
+            assert!(!page(origin, host), "{origin}");
         }
     }
 
@@ -547,7 +558,7 @@ mod tests {
 
     /// **What would make this fail:** an entry with no port needing one, or letting every port in.
     #[test]
-    fn a_listed_proxy_is_taken_whether_or_not_it_passes_host_on() {
+    fn origin_guard_honours_allowlist() {
         let _env = super::env_lock();
         std::env::set_var(
             "SKEIN_ALLOWED_ORIGINS",
