@@ -31,6 +31,7 @@
 "100.64.0.1" = "the bottom of Tailscale's CGNAT /10, which the guard accepts"
 "100.64.0.30" = "an address inside that /10, in the same test — it stands in for a real box's tailnet address that the history rewrite removed, and stays inside the /10 because the test asserts a CGNAT origin is allowed and a public one is not, so a documentation address would have inverted it"
 "127.0.0.1" = "the cockpit binds loopback; the address appears in every doc that says so"
+"192.168.127.254" = "the address gvproxy gives the host in its own private network, which krunboot/ci/guest.sh checks leads nowhere"
 "192.168.1.10" = "an ordinary LAN address the guard must refuse"
 "8.8.8.8" = "a public address the guard must refuse"
 "golang.org" = "not reached: the directory in go's module cache where go keeps a toolchain it fetched, which `fleet::repo_tools` lists (SKEIN-1432)"

@@ -146,8 +146,8 @@ proxy, and GitHub through the sandbox proxy.
   and the fleet's `.skein/private/` (its tmux sockets). Those two covers stop it reading there, by
   accident or by looking; they are not a wall against it. It can write the rest of `.skein`, where
   the program every box start runs is, because installing a build of skein from it writes there. So
-  code run in it on purpose can become code run outside every box, which reads `private/`. That is route 5 of
-  [`github-through-one-interface.md`](decisions/github-through-one-interface.md), closed. It is the
+  code run in it on purpose can become code run outside every box, which reads `private/`. The covers are route 5 of
+  [`github-through-one-interface.md`](decisions/github-through-one-interface.md), closed. This box is the
   one deliberate escape hatch; `docs/decisions/a-box-is-covered-not-enumerated.md` §9.2 path 3
   states its terms. bwrap tests `the_workshop_box_sees_what_an_ordinary_box_cannot` and
   `no_box_reads_under_private_and_the_workshop_box_keeps_the_rest`.
@@ -182,7 +182,7 @@ socket too, except the one about memory.
 | root in the VM, from a box or a container it starts | **no.** Nothing in a box gains privileges, so sudo does nothing there. A container's root is the fleet's user, `agent`, or one of its subordinate ids. And `agent` may run as root only the commands skein needs, with their arguments fixed (`image/README.md`, "sudo"). Installing a Debian package by name is one of them | fleet test `a_scoped_box_keeps_its_signals_in_and_its_tmux_working` (`tests/fleet_launch/sigscope.rs`), for a crossing's `NoNewPrivs`, which bwrap sets for the session; VM checks `image/docker-check.sh`, step 2, and `image/sudoers-check.sh` |
 | more memory than the fleet's ceiling, by using containers | **not by accident**: a box and its containers are under one ceiling (SKEIN-2020). A container started by talking to the socket directly, and not through the box's `docker`, can ask for a cgroup outside it | fleet test `a_box_in_the_image_runs_docker_under_the_fleets_one_ceiling` (`tests/fleet_launch/oneceiling.rs`), which `image/docker-check.sh` runs in the image |
 | the host's files | **only `~/.skein`**, the one directory shared with the VM, through any name or link | VM check `krunboot/ci/boot.py`, which runs the escape suite `vmmjail/src/bin/escape.rs` in the guest and looks on the host for what it left; test `libkrun_boots_in_the_jail_and_nothing_outside_the_share_can_be_read_or_written` (`vmmjail/tests/krun.rs`) |
-| a file of the host's, through a link left where `skein-fleet migrate` looks | **no.** The host reads and writes the move's folder, `~/.skein/.skein-move`, through `skein-krun handoff`, which holds the folder open, reads only regular files and follows no link | tests in `krunboot/src/handoff.rs`; test `a_move_back_does_not_send_what_a_link_points_at` (`krunboot/tests/skein_fleet.rs`), which runs the shipped script |
+| a file of the host's, through a link left where `skein-fleet migrate` looks | **no.** The host reads and writes the move's folder, `~/.skein/.skein-move`, through `skein-krun handoff`, which holds the folder open, reads only regular files and follows no link | the tests in `krunboot/src/handoff.rs`, and those in `krunboot/tests/skein_fleet.rs`, which run the shipped script with links waiting |
 | the services on the host's own loopback | **no** | VM check `krunboot/ci/guest.sh`, "the host's loopback is out of reach through the gateway"; unit tests of the arguments passt is started with and of the configuration gvproxy is given (`krunboot/src/host.rs`) |
 | the host, by getting into the VMM | **a jail**: no file of the host's but the image, the disks and the share, no TCP, no other process, no capability, and limits on memory, processes and CPU ([`the-vmm-is-jailed.md`](decisions/the-vmm-is-jailed.md)) | the tests in `vmmjail/tests/jail.rs`, one for each, such as `a_path_outside_the_jail_cannot_be_read_or_written_by_any_name`, `tcp_connect_and_listen_are_refused` and `a_host_process_cannot_be_traced_or_signalled` |
 
@@ -193,8 +193,7 @@ passt parses every packet the VM sends, and on Ubuntu the fleet runs a root-owne
 system's updates do not reach. When the copy is not the system's passt any more, `skein-fleet` says
 so at each start and in `skein-fleet status`, with the command that refreshes it. It does not refuse
 to start: updates install themselves overnight, and a fleet that would not start the next morning
-costs more. Test `an_older_copy_of_passt_is_said_and_does_not_stop_the_start`
-(`krunboot/tests/skein_fleet.rs`).
+costs more. A test in `krunboot/tests/skein_fleet.rs` starts it with an older copy.
 
 **On a Mac almost none of this is tested.** There the VMM runs under a Seatbelt profile
 (`vmmjail/macos/vmm.sb`) and the network is gvproxy's. CI's hosted Macs cannot start a VM, so
@@ -214,8 +213,8 @@ costs more. Test `an_older_copy_of_passt_is_said_and_does_not_stop_the_start`
   guest cannot reach the host's loopback or change what is forwarded. gvproxy v0.9.1's own defaults
   allow both. skein's configuration sends the addresses that could mean the host nowhere, gives the
   host no name, and puts a token nobody keeps on the API that opens ports, which v0.9.1 always
-  serves to the guest on the gateway's port 80. Unit tests `gvproxy_gets_no_way_to_the_host_and_an_api_nobody_can_use`
-  and `gvproxy_starts_on_the_file_and_its_token_is_not_kept` (`krunboot/src/host.rs`);
+  serves to the guest on the gateway's port 80. Two unit
+  tests in `krunboot/src/host.rs` hold the configuration and how gvproxy is started on it;
   `krunboot/ci/guest.sh` asks from inside a guest, once a Mac runs it.
 * **Not there**: the namespaces, Landlock, seccomp and the memory, process and CPU limits of the
   jail's row have no counterpart on a Mac (`vmmjail/src/macos.rs`). That row is Linux's.
