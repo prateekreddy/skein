@@ -146,40 +146,102 @@ pub fn namespace_sweep() -> String {
 /// the kill. `namespace_sweep` still covers the three ways the launcher fails to make a cgroup at
 /// all. See [`box_cgroup_kill`].
 ///
-/// The socket is unlinked last, and only once nothing answers it (SKEIN-2062). It is all a start
-/// asks: [`session_socket_probe`] here and `boxstart`'s `already_running` in the launcher both
-/// connect to it, so a session left running without it had a second one started beside it, over the
-/// same checkout and home. A session outlives this script when its record names another process and
-/// the box has no cgroup to kill. A killed server takes a moment to go, so it is given five
-/// seconds, and one that still answers keeps its socket and is said ([`STILL_RUNNING`]). A socket
-/// nothing answers goes, and so does a link, which is not one tmux made and may lead to another
-/// server.
-///
 /// Run it through [`end_session`], which reads what it said.
 /// Lives here rather than in `sandbox` because it is built of this module's own pieces — the
 /// namespace look, the cgroup kill, the sweeps — and because [`ensure_box_session`] needs it to end
 /// an orphan session; `sandbox` already leans on `fleet`, and the reverse edge would be a cycle.
 pub(crate) fn stop_script(name: &str, rec: &crate::place::PlaceRecord) -> String {
     format!(
-        "{look}; {kill}; {sweep}; {containers}; {orphans}; \
-         tries=0; \
-         while [ ! -L {sock} ] && {answers}; do \
-           tries=$((tries + 1)); \
-           [ \"$tries\" -lt 25 ] || {{ echo {STILL_RUNNING}; exit 0; }}; \
-           sleep 0.2; \
-         done; \
-         rm -f {sock}; exit 0",
-        answers = session_socket_probe(&rec.sock),
-        look = namespace_kill(rec.ns_pid, &rec.generation, rec.ns_start),
-        sock = sh_quote(&rec.sock),
-        kill = box_cgroup_kill(name),
-        sweep = namespace_sweep(),
+        "{ending}; {containers}; {orphans}; exit 0",
+        ending = session_ending(name, rec),
         containers = box_containers_stop(name),
         orphans = unattributed_containers(),
     )
 }
 
-/// What [`stop_script`] prints when the box's session still answers after everything it did.
+/// The shell that ends a box's session and everything in its namespace, before a stop or a destroy
+/// touches anything else of the box's. When the session outlives all of it, this prints
+/// [`STILL_RUNNING`] and the script stops here, so nothing more of a running box is taken away.
+///
+/// The socket is unlinked last, and only once nothing answers it (SKEIN-2062). It is all a start
+/// asks: [`session_socket_probe`] here and `boxstart`'s `already_running` in the launcher both
+/// connect to it, so a session left running without it had a second one started beside it, over the
+/// same checkout and home. A session outlives the kill and the sweep when its record names another
+/// process and the box has no cgroup. A killed server takes a moment to go; one that still answers
+/// after a second is ended by what answers ([`server_end`]), and has four more to go in.
+///
+/// A socket nothing answers goes, and so does a link whatever answers it: tmux made no link, and
+/// one can lead to a server that is not the box's.
+pub(crate) fn session_ending(name: &str, rec: &crate::place::PlaceRecord) -> String {
+    format!(
+        "{look}; {kill}; {sweep}; \
+         tries=0; \
+         while {answers}; do \
+           tries=$((tries + 1)); \
+           if [ \"$tries\" -eq 5 ]; then {server}; fi; \
+           if [ \"$tries\" -ge 25 ]; then \
+             [ -L {sock} ] && break; \
+             echo {STILL_RUNNING}; exit 0; \
+           fi; \
+           sleep 0.2; \
+         done; \
+         rm -f {sock}",
+        look = namespace_kill(rec.ns_pid, &rec.generation, rec.ns_start),
+        kill = box_cgroup_kill(name),
+        sweep = namespace_sweep(),
+        answers = session_socket_probe(&rec.sock),
+        server = server_end(&rec.sock),
+        sock = sh_quote(&rec.sock),
+    )
+}
+
+/// End the server that answers at `sock`, and the rest of its namespace as [`namespace_sweep`]
+/// does, **only when it is a process of the box whose root `sock` is in** (SKEIN-2062). For a
+/// session no record addresses; the record, not the box, says where `sock` is.
+///
+/// The kernel says who listens there (`SO_PEERCRED`), and that is taken only as a pid to ask about:
+/// a box can put a link at its socket's name that leads to another box's server, or hand a listening
+/// socket on to another process. What decides is [`crate::place::anchor_belongs_probe`], asked of
+/// the process and not of the path: `own` is a process outside this script's mount namespace whose
+/// `/tmp` is this box's `tmp`, which a box cannot make true of a process that is not its own. Any
+/// other answer signals nothing. A box can make its own processes read as foreign, by moving its
+/// `tmp`, and then it is its own stop that fails.
+///
+/// **What was checked is what is swept.** The namespace is held open from before the check until
+/// after the sweep, so its number cannot be given to another one meanwhile. The probe reads the
+/// start time first and it is read again after, so every answer between was about one process, and
+/// that process's namespace is the one held. The sweep then reads each process's namespace again
+/// before each signal.
+fn server_end(sock: &str) -> String {
+    let root = std::path::Path::new(sock)
+        .parent()
+        .map(|root| root.to_string_lossy().into_owned())
+        .filter(|root| !root.is_empty())
+        .unwrap_or_else(|| "/dev/null".into());
+    format!(
+        "peer=\"$(python3 -c 'import socket,struct,sys; s=socket.socket(socket.AF_UNIX); \
+           s.connect(sys.argv[1]); print(struct.unpack(\"3i\", \
+           s.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[0])' {sock} 2>/dev/null)\"; \
+         case \"$peer\" in \"\"|0*|*[!0-9]*) ;; *) \
+           {{ \
+             said=\"$({belongs}\n)\"; \
+             held=\"$(readlink /proc/self/fd/9)\"; \
+             theirs=\"$(readlink \"/proc/$peer/ns/mnt\")\"; \
+             born=\"$(sed -n 's/.*) //p' \"/proc/$peer/stat\" | cut -d' ' -f20)\"; \
+             boxns=\"\"; \
+             if [ -n \"$born\" ] && [ \"$said\" = \"SKEIN_BELONGS own $born\" ] \
+               && [ -n \"$held\" ] && [ \"$held\" = \"$theirs\" ] \
+               && [ \"$held\" != \"$(readlink /proc/self/ns/mnt)\" ]; then boxns=\"$held\"; fi; \
+             {sweep}; \
+           }} 2>/dev/null 9<\"/proc/$peer/ns/mnt\" ;; \
+         esac",
+        sock = sh_quote(sock),
+        belongs = crate::place::anchor_belongs_probe("$peer", &format!("{root}/tmp")),
+        sweep = namespace_sweep(),
+    )
+}
+
+/// What [`session_ending`] prints when the box's session still answers after everything it did.
 const STILL_RUNNING: &str = "SKEIN_STILL_RUNNING";
 
 /// Run [`stop_script`] in the sandbox, failing when the session it was to end is still running.
@@ -188,7 +250,14 @@ pub(crate) fn end_session(
     name: &str,
     rec: &crate::place::PlaceRecord,
 ) -> Result<(), String> {
-    let said = fleet.exec(&stop_script(name, rec), Duration::from_secs(30))?;
+    ended(
+        name,
+        &fleet.exec(&stop_script(name, rec), Duration::from_secs(30))?,
+    )
+}
+
+/// Whether the script that said `said`, a stop's or a destroy's, ended the box's session.
+pub(crate) fn ended(name: &str, said: &str) -> Result<(), String> {
     match said.lines().any(|line| line.trim() == STILL_RUNNING) {
         true => Err(format!(
             "skein could not end {name}'s session, which still answers"
@@ -341,7 +410,7 @@ pub fn anchor_from_launch(out: &str) -> Result<u32, String> {
 pub fn stamp_anchor(sandbox: &str, name: &Name, ns_pid: u32) -> Result<(String, u64), String> {
     let script = format!(
         "{}\n{}",
-        crate::place::anchor_belongs_probe(ns_pid, &format!("{}/tmp", box_root(name))),
+        crate::place::anchor_belongs_probe(&ns_pid.to_string(), &format!("{}/tmp", box_root(name))),
         anchor_probe(ns_pid)
     );
     let out = sandbox_itself(sandbox).exec(&script, Duration::from_secs(10))?;

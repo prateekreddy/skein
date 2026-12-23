@@ -351,7 +351,9 @@ fn stop_box_inner(name: &Name) -> Result<(), String> {
 ///
 /// **The ending is the stop's, and like it runs no tmux client** (ISO-6, `fleet::stop`'s
 /// `stop_script`): the box's socket is in the box's own writable root, and its server and every
-/// pane are in the cgroup and the mount namespace that are ended here.
+/// pane are in the cgroup and the mount namespace that are ended here. A session that outlives
+/// that ends the script before anything of the box is deleted (SKEIN-2062): deleting its root would
+/// leave it running with no box, and nothing left to find it by.
 ///
 /// The cgroup is removed after the tree, and `rmdir` refuses one that still holds processes — which
 /// used to be a race it could simply lose, because nothing had killed them. It is retried briefly
@@ -361,15 +363,13 @@ fn stop_box_inner(name: &Name) -> Result<(), String> {
 /// processes are in and each job's (`jobs::cgroup`), because a cgroup with a child cannot be removed.
 pub(crate) fn destroy_script(name: &Name, rec: &crate::place::PlaceRecord) -> String {
     format!(
-        "{look}; {kill}; {sweep}; {containers}; rm -rf {root}; \
+        "{ending}; {containers}; rm -rf {root}; \
          for _ in 1 2 3 4 5; do sh -c 'for c in \"$1\"/*/; do [ -d \"$c\" ] && rmdir \"$c\"; done; \
          rmdir \"$1\"' _ {cgroup} 2>/dev/null && break; \
          sudo sh -c 'for c in \"$1\"/*/; do [ -d \"$c\" ] && rmdir \"$c\"; done; \
          rmdir \"$1\"' _ {cgroup} 2>/dev/null && break; sleep 0.2; done; \
          rmdir {containers_cgroup} 2>/dev/null || sudo rmdir {containers_cgroup} 2>/dev/null; exit 0",
-        look = crate::fleet::namespace_kill(rec.ns_pid, &rec.generation, rec.ns_start),
-        kill = crate::fleet::box_cgroup_kill(name),
-        sweep = crate::fleet::namespace_sweep(),
+        ending = crate::fleet::session_ending(name, rec),
         containers = crate::fleet::box_containers_remove(name),
         root = sh_quote(&box_root(name)),
         cgroup = sh_quote(&crate::fleet::box_cgroup(name)),
@@ -665,7 +665,9 @@ fn destroy_box_inner(name: &Name) -> Result<Option<String>, String> {
         // that shares the box's name would destroy someone else's work, which is why there is no
         // longer a default that could. End its processes, then the tree: the checkout lives in the
         // box, so this is the destructive step, aimed at the right thing.
-        sandbox_itself(&rec.sandbox).exec(&destroy_script(name, &rec), Duration::from_secs(120))?;
+        let said = sandbox_itself(&rec.sandbox)
+            .exec(&destroy_script(name, &rec), Duration::from_secs(120))?;
+        crate::fleet::ended(name, &said)?;
         forget_place(name);
         // Same reason as `stop_box`, and worse here: the box is not merely stopped, it is gone, and
         // a sweep serving its last good answer would keep a destroyed box on the board.
@@ -2518,6 +2520,7 @@ mod tests {
     /// What would make it fail: `start_box_inner` not comparing the session it keeps with the one
     /// from before the stop, where it sees one, or where the launcher refused it (a restart that
     /// restarted nothing answers success, or says only that the box is already running); or
+    /// handing on why the session has no address, which is what a start says of it; or
     /// comparing no anchor, so that any session found fails the restart.
     #[test]
     fn a_restart_that_could_not_stop_the_box_fails_while_the_same_session_runs() {
@@ -2540,11 +2543,17 @@ mod tests {
             launcher: "an-older-launcher".into(),
             ..made.clone()
         };
+        // A record that does not address the session, which is then adopted by no start.
+        let unaddressed = PlaceRecord {
+            ns_start: 800,
+            ..made.clone()
+        };
         for (unseen, record) in [
             (false, &made),
             (true, &made),
             (false, &older),
             (true, &older),
+            (false, &unaddressed),
         ] {
             record_place("thing-x", record).unwrap();
             fleet.unseen.store(unseen, Ordering::SeqCst);

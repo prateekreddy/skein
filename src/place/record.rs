@@ -51,9 +51,11 @@ pub(crate) fn anchor_probe(pid: u32) -> String {
 /// the box writes, and a link left there to a sibling's `tmp` would otherwise make the sibling's
 /// processes read as this box's.
 ///
+/// `pid` is a number, or a shell variable holding nothing but digits (`fleet::stop`'s `server_end`).
+///
 /// The start time is printed so the caller can require that the process it checked is the process
 /// [`anchor_probe`] then stamps.
-pub(crate) fn anchor_belongs_probe(pid: u32, box_tmp: &str) -> String {
+pub(crate) fn anchor_belongs_probe(pid: &str, box_tmp: &str) -> String {
     format!(
         "skein_p=/proc/{pid}; skein_t={tmp}\n\
          skein_s=\"$(sed -n 's/.*) //p' \"$skein_p/stat\" 2>/dev/null | cut -d' ' -f20)\"\n\
