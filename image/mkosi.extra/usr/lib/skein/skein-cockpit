@@ -222,8 +222,12 @@ first_install() {
         # Into a file, which tail copies to the console, rather than through a pipe: what a whole
         # install starts (the door's tmux session) can hold a pipe's end open for good, and the
         # wait here is for bootstrap.sh itself, not for everything it left running.
+        # Emptied here, before either starts: a log the try before (or the boot before) left would
+        # otherwise reach the console a second time, when tail read it before the redirection had
+        # truncated it (install run 51210636981).
+        : > "$log"
         # shellcheck disable=SC2086 # no word at all when $jobs is empty, not an empty one
-        bootstrap "$@" ${jobs:+CARGO_BUILD_JOBS=$jobs} > "$log" 2>&1 &
+        bootstrap "$@" ${jobs:+CARGO_BUILD_JOBS=$jobs} >> "$log" 2>&1 &
         pid=$!
         tail -n +1 -f --pid="$pid" "$log" &
         tailer=$!
