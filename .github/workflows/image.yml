@@ -8,7 +8,8 @@ name: image
 # bytes. Some Rust files are named too, because the last steps run them against the built image:
 # the box disk reading (`src/fleet/quota.rs`, `src/fleet/disk.rs`) and its test
 # (`tests/disk_quota.rs`); a box's docker shim and where its containers go (`src/docker-shim.sh`,
-# `src/fleet/binds.rs`, `src/fleet/containers.rs`) and their test (`tests/image_docker.rs`); a box
+# `src/fleet/binds.rs`, `src/fleet/boxstart.rs`, which binds it over `docker`, `src/fleet/kit.rs`,
+# which holds its body, `src/fleet/containers.rs`) and their test (`tests/image_docker.rs`); a box
 # started in the image (`src/box-session.sh`, `src/fleet/start.rs`, and `src/fleet/walls.rs`, which
 # binds it the rootless Docker) and its test (`tests/fleet_launch/oneceiling.rs`); and skein's
 # package install (`src/package-install.sh`), which image/npm-check.sh runs.
@@ -19,9 +20,9 @@ name: image
 on:
   push:
     branches: ["**", "!try/**"]
-    paths: ["image/**", ".github/workflows/image.yml", "tests/disk_quota.rs", "src/fleet/quota.rs", "src/fleet/disk.rs", "tests/image_docker.rs", "src/docker-shim.sh", "src/fleet/containers.rs", "src/fleet/binds.rs", "src/fleet/walls.rs", "src/fleet/start.rs", "tests/fleet_launch/oneceiling.rs", "src/box-session.sh", "src/package-install.sh"]
+    paths: ["image/**", ".github/workflows/image.yml", "tests/disk_quota.rs", "src/fleet/quota.rs", "src/fleet/disk.rs", "tests/image_docker.rs", "src/docker-shim.sh", "src/fleet/containers.rs", "src/fleet/binds.rs", "src/fleet/boxstart.rs", "src/fleet/kit.rs", "src/fleet/walls.rs", "src/fleet/start.rs", "tests/fleet_launch/oneceiling.rs", "src/box-session.sh", "src/package-install.sh"]
   pull_request:
-    paths: ["image/**", ".github/workflows/image.yml", "tests/disk_quota.rs", "src/fleet/quota.rs", "src/fleet/disk.rs", "tests/image_docker.rs", "src/docker-shim.sh", "src/fleet/containers.rs", "src/fleet/binds.rs", "src/fleet/walls.rs", "src/fleet/start.rs", "tests/fleet_launch/oneceiling.rs", "src/box-session.sh", "src/package-install.sh"]
+    paths: ["image/**", ".github/workflows/image.yml", "tests/disk_quota.rs", "src/fleet/quota.rs", "src/fleet/disk.rs", "tests/image_docker.rs", "src/docker-shim.sh", "src/fleet/containers.rs", "src/fleet/binds.rs", "src/fleet/boxstart.rs", "src/fleet/kit.rs", "src/fleet/walls.rs", "src/fleet/start.rs", "tests/fleet_launch/oneceiling.rs", "src/box-session.sh", "src/package-install.sh"]
   workflow_dispatch:
 
 permissions:
