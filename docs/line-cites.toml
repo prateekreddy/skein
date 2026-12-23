@@ -98,7 +98,7 @@ line = "|---|---|"
 window = "| architecture said | code says |\u000b|---|---|\u000b| no displayed state from an edge alone | …without saying so (§5) |"
 cited_by = ["docs/prose-symbols.toml"]
 
-["docs/modules.toml:538"]
+["docs/modules.toml:540"]
 line = "# (`seed_shared_paths`, `record_repo_source`) and for `write_atomic` to record where that checkout"
 cited_by = ["docs/prose-symbols.toml"]
 
@@ -895,40 +895,40 @@ cited_by = ["docs/recovery-survey.md"]
 line = "return Err(\"path escapes the workspace\".into());"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/files.rs:164"]
+["src/files.rs:175"]
 line = ".ok_or(\"the box did not answer with a listing\")?;"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/files.rs:167"]
+["src/files.rs:178"]
 line = "(\"ESCAPE\", _) => Err(\"path escapes the workspace\".into()),"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/files.rs:170"]
+["src/files.rs:181"]
 line = "(\"NOTDIR\", _) => Err("
 cited_by = ["docs/recovery-survey.md"]
 
-["src/files.rs:175"]
+["src/files.rs:186"]
 line = "(\"NOTFILE\", _) => Err("
 cited_by = ["docs/recovery-survey.md"]
 
-["src/files.rs:179"]
+["src/files.rs:190"]
 line = "(other, _) => Err(format!(\"the box could not read that ({other})\")),"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/files.rs:305"]
+["src/files.rs:316"]
 line = "return Err(\"not a directory\".into());"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/files.rs:345"]
+["src/files.rs:358"]
 line = "return Err(\"not a file\".into());"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/files.rs:393"]
+["src/files.rs:410"]
 line = "return Err(\"invalid path\".into());"
 window = "if path_leaves_the_workspace(rel) {\u000breturn Err(\"invalid path\".into());\u000b}"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/files.rs:452"]
+["src/files.rs:469"]
 line = "return Err(\"invalid path\".into());"
 window = "if path_leaves_the_workspace(rel) {\u000breturn Err(\"invalid path\".into());\u000b}"
 cited_by = ["docs/recovery-survey.md"]
@@ -1163,7 +1163,7 @@ cited_by = ["docs/decisions/login-is-judged-by-its-last-refresh.md"]
 line = "# `expiresAt` decides WHICH CANDIDATE WINS, and that half was missing. It is the only evidence IN"
 cited_by = ["docs/decisions/login-is-judged-by-its-last-refresh.md"]
 
-["src/fleet/login.rs:1358"]
+["src/fleet/login.rs:1365"]
 line = "fn the_two_elections_agree_on_which_login_is_best() {"
 cited_by = ["docs/decisions/login-is-judged-by-its-last-refresh.md"]
 
@@ -1630,7 +1630,7 @@ cited_by = ["docs/decisions/warden-audits-and-observes.md"]
 line = "fn a_tunnel_another_machine_rides_is_left_and_a_lone_one_is_asked_to_end() {"
 cited_by = ["docs/decisions/warden-audits-and-observes.md"]
 
-["src/mailbox.rs:776"]
+["src/mailbox.rs:783"]
 line = "format!(\"{} request {id}{asked}, {}\", a.queue, late(outcome))"
 cited_by = ["docs/designs/one-outbox.md"]
 
@@ -2107,31 +2107,31 @@ cited_by = ["docs/designs/move-a-repo.md"]
 line = "Git worktrees here still point at their original paths, so do not run git \\"
 cited_by = ["docs/designs/move-a-repo.md"]
 
-["src/volume/repo.rs:250"]
+["src/volume/repo.rs:251"]
 line = "\"this installation was moved to {moved}, so what is here is the old copy. Set \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume/repo.rs:256"]
+["src/volume/repo.rs:257"]
 line = "\"{} holds a half-finished move of the whole skein. Nothing was written. Delete it \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume/repo.rs:600"]
+["src/volume/repo.rs:601"]
 line = "fn discard(import: &Import, manifest: &Manifest, receipt: &Receipt) -> String {"
 cited_by = ["docs/designs/move-a-repo.md"]
 
-["src/volume/repo.rs:777"]
+["src/volume/repo.rs:778"]
 line = "\"{file} names the repo {:?}, which is not a usable id. Nothing was imported. Pack \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume/repo.rs:789"]
+["src/volume/repo.rs:790"]
 line = "\"{file} names the box {:?}, which is not a box of {id}. Nothing was imported. Pack \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume/repo.rs:879"]
+["src/volume/repo.rs:880"]
 line = "\"the free space at {} could not be read. Nothing was imported. \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume/repo.rs:954"]
+["src/volume/repo.rs:955"]
 line = "\"refused: {why}. {id} is not registered here. Pack it again on the machine it \\"
 cited_by = ["docs/designs/move-a-repo.md", "docs/recovery-survey.md"]
 
@@ -2155,19 +2155,19 @@ cited_by = ["docs/designs/move-a-repo.md"]
 line = "let mut unit = Unit::new(format!(\"box:{}\", plain(&text)));"
 cited_by = ["docs/designs/move-a-repo.md"]
 
-["src/volume/send.rs:639"]
+["src/volume/send.rs:651"]
 line = "fn docker_note() -> DockerNote {"
 cited_by = ["docs/designs/move-a-repo.md"]
 
-["src/volume/send.rs:785"]
+["src/volume/send.rs:797"]
 line = "if !url_credentials.is_empty() {"
 cited_by = ["docs/designs/move-a-repo.md"]
 
-["src/volume/send.rs:895"]
+["src/volume/send.rs:907"]
 line = "pub fn migrate_send(file: &str, options: &SendOptions) -> Result<String, String> {"
 cited_by = ["docs/designs/move-a-repo.md"]
 
-["src/volume/send.rs:967"]
+["src/volume/send.rs:979"]
 line = "\"{} holds a half-finished move, so it is not a whole installation. Nothing was \\"
 cited_by = ["docs/recovery-survey.md"]
 

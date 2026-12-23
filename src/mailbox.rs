@@ -326,7 +326,10 @@ pub fn mark() -> u64 {
     use std::hash::{Hash, Hasher};
     let mut seen: Vec<(PathBuf, u64, i128)> = Vec::new();
     let mut look = |dir: &Path| {
-        let Ok(entries) = fs::read_dir(dir) else {
+        let Ok(held) = crate::boxfile::Dir::open(dir) else {
+            return;
+        };
+        let Ok(entries) = fs::read_dir(held.path("")) else {
             return;
         };
         for e in entries.flatten() {
@@ -342,7 +345,7 @@ pub fn mark() -> u64 {
                 .ok()
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                 .map_or(-1, |d| d.as_nanos() as i128);
-            seen.push((p, meta.len(), at));
+            seen.push((dir.join(e.file_name()), meta.len(), at));
         }
     };
     for store in all_stores() {
@@ -394,7 +397,11 @@ fn mark_recipients_gone(messages: &mut [Message], registry: &BTreeMap<String, Sa
 /// The stamp is applied after parsing, so a `arrived` written into the file is overwritten rather
 /// than believed — which matters, because the shared mailbox is a directory every box can write.
 fn read_into(dir: &Path, arrived: &str, out: &mut Vec<Message>) {
-    let Ok(entries) = fs::read_dir(dir) else {
+    // Held open, so what is read is in this directory and not where a link in its place leads.
+    let Ok(dir) = crate::boxfile::Dir::open(dir) else {
+        return;
+    };
+    let Ok(entries) = fs::read_dir(dir.path("")) else {
         return;
     };
     for e in entries.flatten() {
@@ -1941,6 +1948,41 @@ mod tests {
         let bodies: Vec<&str> = listed.iter().map(|m| m.body.as_str()).collect();
         assert!(bodies.contains(&"control"), "{bodies:?}");
         assert!(!bodies.contains(&"HOST-SECRET"), "{bodies:?}");
+    }
+
+    /// **Only messages in the store's own mailbox are shown** (SKEIN-2039): one that is a link to
+    /// another directory is read as empty, and says nothing to the mark.
+    ///
+    /// **What would make it fail**: listing the mailbox by its path.
+    #[test]
+    fn a_mailbox_is_read_only_in_its_own_store() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
+        let store = crate::state::home::repos_dir(&home).join("a/store/data");
+        let beside = home.join("beside");
+        fs::create_dir_all(&store).unwrap();
+        fs::create_dir_all(&beside).unwrap();
+        save_repos(&[Repo {
+            id: "a".into(),
+            source: "a".into(),
+            store: store.to_string_lossy().into_owned(),
+            ..Default::default()
+        }])
+        .unwrap();
+        let message = r#"{"from":"boxA","to":"boxB","kind":"note","branch":"main","body":"x","ts":"1","seenBy":[]}"#;
+        std::os::unix::fs::symlink(&beside, store.join("mailbox")).unwrap();
+        let empty = mark();
+        fs::write(beside.join("1.json"), message).unwrap();
+        assert!(load_mailbox().is_empty());
+        assert_eq!(mark(), empty);
+        // The same message in the store's own is shown.
+        fs::remove_file(store.join("mailbox")).unwrap();
+        fs::rename(&beside, store.join("mailbox")).unwrap();
+        assert_eq!(load_mailbox().len(), 1);
+        assert_ne!(mark(), empty);
     }
 
     /// **What a box plants at `mailbox/.lock` is never followed, written or waited on** — by the

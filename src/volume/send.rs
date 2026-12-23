@@ -297,18 +297,21 @@ fn plan_units(options: &SendOptions, left: &mut LeftOut) -> Result<Vec<Unit>, St
 }
 
 /// Open a file for reading without following a link or moving its access time where that is
-/// allowed. `O_NOATIME` needs ownership, so a refusal falls back to a plain open.
-fn open_source(path: &Path) -> std::io::Result<fs::File> {
+/// allowed. `O_NOATIME` needs ownership, so a refusal falls back to a plain open. Only what is
+/// under `root` ([`crate::boxfile::inside`]): a running box can change what is on the way to it.
+fn open_source(root: &Path, path: &Path) -> std::io::Result<fs::File> {
     let open = |flags: i32| {
         fs::OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | flags)
             .open(path)
     };
-    match open(libc::O_NOATIME) {
+    crate::boxfile::between("reading", path);
+    let file = match open(libc::O_NOATIME) {
         Err(e) if e.raw_os_error() == Some(libc::EPERM) => open(0),
         other => other,
-    }
+    }?;
+    crate::boxfile::inside(root, file)
 }
 
 fn shown(tar: &[u8]) -> String {
@@ -323,6 +326,7 @@ fn mtime_of(meta: &fs::Metadata) -> u64 {
 trait Sink {
     fn item(
         &mut self,
+        root: &Path,
         source: &Path,
         tar: &[u8],
         meta: &fs::Metadata,
@@ -341,6 +345,7 @@ struct Scan {
 impl Sink for Scan {
     fn item(
         &mut self,
+        root: &Path,
         source: &Path,
         tar: &[u8],
         meta: &fs::Metadata,
@@ -352,7 +357,7 @@ impl Sink for Scan {
                 .map_err(|e| format!("reading the link {}: {e}", source.display()))?;
             (target.as_os_str().len(), 0)
         } else if kind.is_file() {
-            if open_source(source).is_err() {
+            if open_source(root, source).is_err() {
                 left.unreadable.push(shown(tar));
                 return Ok(());
             }
@@ -380,6 +385,7 @@ struct Emit<'a, 'w, W: Write> {
 impl<W: Write> Sink for Emit<'_, '_, W> {
     fn item(
         &mut self,
+        root: &Path,
         source: &Path,
         tar: &[u8],
         meta: &fs::Metadata,
@@ -408,7 +414,7 @@ impl<W: Write> Sink for Emit<'_, '_, W> {
                     return Ok(());
                 }
             }
-            let Ok(mut file) = open_source(source) else {
+            let Ok(mut file) = open_source(root, source) else {
                 left.unreadable.push(shown(tar));
                 return Ok(());
             };
@@ -463,6 +469,7 @@ impl Walk<'_> {
     fn go(
         &mut self,
         sink: &mut dyn Sink,
+        root: &Path,
         source: &Path,
         tar: &[u8],
         device: u64,
@@ -484,7 +491,7 @@ impl Walk<'_> {
             self.left.sockets_and_devices += 1;
             return Ok(());
         }
-        sink.item(source, tar, &meta, self.left)?;
+        sink.item(root, source, tar, &meta, self.left)?;
         if !kind.is_dir() {
             return Ok(());
         }
@@ -496,9 +503,7 @@ impl Walk<'_> {
         if git_dir {
             if let Some(found) = &mut self.url_credentials {
                 let config = source.join("config");
-                let small =
-                    fs::symlink_metadata(&config).is_ok_and(|m| m.is_file() && m.len() < 1 << 20);
-                if small && fs::read(&config).is_ok_and(|text| url_holds_credential(&text)) {
+                if crate::boxfile::read(&config, 1 << 20).is_ok_and(|t| url_holds_credential(&t)) {
                     found.push(format!("{}/config", shown(tar)));
                 }
             }
@@ -538,7 +543,7 @@ impl Walk<'_> {
                 self.left.other_filesystem.push(shown(&child_tar));
                 continue;
             }
-            self.go(sink, &child, &child_tar, device, named_by_git)?;
+            self.go(sink, root, &child, &child_tar, device, named_by_git)?;
         }
         Ok(())
     }
@@ -548,7 +553,14 @@ impl Walk<'_> {
             let Ok(meta) = fs::symlink_metadata(&root.source) else {
                 continue;
             };
-            self.go(sink, &root.source, &root.tar, meta.dev(), false)?;
+            self.go(
+                sink,
+                &root.source,
+                &root.source,
+                &root.tar,
+                meta.dev(),
+                false,
+            )?;
         }
         Ok(())
     }
@@ -1032,6 +1044,25 @@ mod tests {
         assert!(room(100, Some(FLOOR_KB + 100), true).is_ok());
         // Fails if an unreadable free figure is read as room.
         assert!(room(1, None, false).is_err());
+    }
+
+    /// **What goes into a bundle is what is under the directory being packed** (SKEIN-2039), when a
+    /// directory on the way to a file becomes a link after the walk looked at it.
+    ///
+    /// **What would make it fail**: not asking where what was opened is.
+    #[test]
+    fn a_file_is_only_ever_packed_from_under_its_root() {
+        let dir = crate::testutil::tempdir();
+        let (root, beside) = (dir.join("root"), dir.join("beside"));
+        for at in [root.join("d"), beside.clone()] {
+            fs::create_dir_all(&at).unwrap();
+            fs::write(at.join("f"), "x").unwrap();
+        }
+        assert!(open_source(&root, &root.join("d/f")).is_ok());
+        let swapping = crate::boxfile::swap::link_at("reading", root.join("d"), beside);
+        let opened = open_source(&root, &root.join("d/f"));
+        drop(swapping);
+        assert!(opened.is_err(), "a file beside the root was opened");
     }
 
     #[test]

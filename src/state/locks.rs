@@ -130,6 +130,13 @@ pub fn store_registry(store: &Path) -> Lock {
     Lock(store.join(".sandboxes.lock"))
 }
 
+/// The lock every repo's store `settings.json` is changed under: `locks/store-settings.lock`, one
+/// for all of them. Not beside the file, as [`update_json`] would have it: the store holds what a
+/// person or an agent wrote, and only skein takes this.
+pub fn store_settings(home: &Path) -> Lock {
+    Lock(per_box(home).join("store-settings.lock"))
+}
+
 #[allow(clippy::disallowed_methods)]
 fn with_lock<T>(lock_path: &Path, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
     if let Some(dir) = lock_path.parent() {
@@ -208,7 +215,7 @@ fn lock_beside(path: &Path) -> Result<std::path::PathBuf, String> {
 /// Private: the only way to provoke it is to try the write and be refused, which is the shape a
 /// caller should be in anyway. A module wanting its own wording writes its own, as `repos` and
 /// `tracking` do — theirs name what is in the file, and a generic sentence cannot.
-pub(super) fn unreadable_refusal(path: &Path, why: &str) -> String {
+pub(crate) fn unreadable_refusal(path: &Path, why: &str) -> String {
     format!(
         "not writing over {} — skein cannot read it ({why}). Writing now would replace everything \
          in that file with a default nobody chose. The file is left alone; fix or move it, then \

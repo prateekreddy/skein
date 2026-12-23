@@ -135,6 +135,10 @@ const GATED: &[(&str, &str)] = &[
         "the same script, in the two cases where it must write nothing at all",
     ),
     (
+        "a_login_shared_without_python_goes_only_into_the_boxs_own_home",
+        "runs a login's script in the sandbox, which is Linux, with GNU `mv -T`",
+    ),
+    (
         "a_copy_the_fleet_has_moved_past_is_replaced_even_though_it_claims_to_be_alive",
         "the same script again, on the fleet state that only rotation produces",
     ),

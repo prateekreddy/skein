@@ -64,42 +64,41 @@ pub fn carry_launch_specs_from(stores: &[PathBuf]) -> usize {
     let mut moved = 0;
     for store in stores {
         // state-paths: the store's own `skein/launch`, not the home's
-        let dir = store.join("skein").join("launch");
-        let Ok(entries) = fs::read_dir(&dir) else {
+        let shown = store.join("skein").join("launch");
+        let skein = (store.canonicalize())
+            .and_then(|at| crate::boxfile::Beneath::root(&at)?.dir("skein", false));
+        let Ok(skein) = skein else {
             continue;
         };
-        for entry in entries.flatten() {
+        let held = skein.dir("launch", false);
+        let Ok((held, entries)) = held.and_then(|held| held.entries().map(|all| (held, all)))
+        else {
+            continue;
+        };
+        for (from, plain) in entries {
             // A plain file only: a link in the store is a box's, and could name anything.
-            if !entry.file_type().is_ok_and(|t| t.is_file()) {
-                continue;
-            }
-            let Some(name) = entry
-                .file_name()
-                .to_str()
-                .and_then(|f| f.strip_suffix(".json"))
-                .filter(|stem| crate::util::valid_name(stem))
-                .map(str::to_string)
+            let Some(name) =
+                (from.strip_suffix(".json")).filter(|stem| plain && crate::util::valid_name(stem))
             else {
                 continue;
             };
-            let from = entry.path();
-            let to = launch_spec_path(&name);
+            crate::boxfile::between("moving", &shown.join(&from));
+            let to = launch_spec_path(name);
             // Read and written, not renamed: skein's home and a store need not share a filesystem.
             let carried = to.exists()
-                || crate::boxfile::read_text(&from, crate::boxfile::SIGNAL_CAP)
-                    .ok()
-                    .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+                || (held.read(&from, crate::boxfile::SIGNAL_CAP).ok().flatten())
+                    .and_then(|(text, _)| serde_json::from_slice::<serde_json::Value>(&text).ok())
                     .is_some_and(|spec| {
                         let dir = to.parent().expect("a launch spec has a directory");
                         fs::create_dir_all(dir).is_ok()
                             && serde_json::to_vec_pretty(&spec)
                                 .is_ok_and(|bytes| write_atomic(&to, dir, &bytes).is_ok())
                     });
-            if carried && fs::remove_file(&from).is_ok() {
+            if carried && held.unlink(&from).is_ok() {
                 moved += 1;
             }
         }
-        let _ = fs::remove_dir(&dir);
+        let _ = skein.rmdir("launch");
     }
     moved
 }

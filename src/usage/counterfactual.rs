@@ -932,7 +932,8 @@ fn replay_with(roots: &[PathBuf], params: Params, cap: usize) -> Counterfactual 
             what,
         };
         // A transcript is read a line at a time, so its size alone never leaves it out.
-        let read = Lines::open(path, cap).and_then(|mut lines| {
+        let root = roots.iter().find(|root| path.starts_with(root));
+        let read = Lines::open(root.unwrap_or(path), path, cap).and_then(|mut lines| {
             let r = replay_one(&mut lines, params, &mut notes)?;
             Ok((r, lines.over))
         });

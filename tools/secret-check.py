@@ -101,11 +101,11 @@ WRITERS = {
         "a restored file made private until its recorded mode is applied. A backup carries no "
         "credentials, so this is not a credential writer",
     ),
-    "src/volume/jobfiles.rs::place": (
+    "src/boxfile/beneath.rs::create_new": (
         1,
-        "a job's file placed into a visiting box's checkout, made private until the mode it was "
-        "sent with is applied (`set_permissions` a few lines on), as `bundle.rs::extract` does. "
-        "A job's files are a checkout's tracked files, not credentials",
+        "a new file in a directory a box can write, made private until its caller sets the mode it is "
+        "to have: a job's file in a visiting box's checkout, an old record moved out of a store, a "
+        "store's README. None is a credential",
     ),
     "src/volume/send.rs::write_bundle": (
         1,

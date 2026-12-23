@@ -243,8 +243,9 @@ depends_on = ["diff", "fleet", "jobs", "place", "registry", "repos", "runtime", 
 [current.boxfile]
 # Nothing: it opens a file a box wrote and reads it, and knowing whose file it is belongs to the
 # caller. Every module that reads the store or a box's `claude-projects/` depends on it instead of
-# calling `fs::read_to_string` there (SKEIN-1257).
-depends_on = []
+# calling `fs::read_to_string` there (SKEIN-1257). `util` for how long a file replaced by rename may
+# look missing, and for a temporary's name.
+depends_on = ["util"]
 
 [current.ci]
 # CI on each registered repo's default branch (SKEIN-1554). `repos` for the repos and `gitgate` for
@@ -295,7 +296,8 @@ depends_on = ["fleet", "mailbox", "outbox", "place", "state", "transcript", "uti
 [current.files]
 # `source` for the same reason as `diff`: a listing says whether it was read by entering the box or
 # off the host's copy, and those are two different docs/decisions/five-nouns-replace-the-primitives.md §2.3 reaches with two different failure modes.
-depends_on = ["answer", "place", "sbx", "source", "util"]
+# `boxfile` because a box writes the checkout: what is opened is asked where it is (SKEIN-2039).
+depends_on = ["answer", "boxfile", "place", "sbx", "source", "util"]
 
 [current.box_rules]
 # A box's standing rules, two logs (SKEIN-1614): the box's own, read inside the box through
@@ -609,7 +611,8 @@ depends_on = ["boxfile", "config", "state", "util"]
 # (SKEIN-1896): where each file is, and the one move out of the repo's store. `util` for the fleet
 # root and a box's name. A leaf, out of the knot: the move is handed its stores by `probes`, and
 # `signals`, which reads the files, depends on this, never the other way.
-depends_on = ["util"]
+# `boxfile` for `Beneath`: a report moves between two directories a box can write, both held.
+depends_on = ["boxfile", "util"]
 
 [current.place]
 # `secret` left with the fleet agent's token (SKEIN-521): the `Secret` wrapper was here to keep that
@@ -630,7 +633,9 @@ depends_on = ["util"]
 # `reports` for the one move of each box's reports out of every store (SKEIN-1896): `probes` holds
 # the list of stores and the scripts that wrote them there. `state` for `state::locks::update_json`,
 # the lock beside a box's Claude settings file that it changes (SKEIN-1516).
-depends_on = ["kit", "registry", "reports", "repos", "runtime", "state", "tracking", "util"]
+# `boxfile` for `Beneath`: skein's own files in a store are written through its held directory.
+# `config` for the home the lock on a store's settings is under.
+depends_on = ["boxfile", "config", "kit", "registry", "reports", "repos", "runtime", "state", "tracking", "util"]
 
 [current.queue]
 # `board` because its boxes are the queue's first rows. The merge is here rather than in `board`:
@@ -757,7 +762,8 @@ depends_on = [
 # `state` for the signal and spend files' paths in a box's state directory, which `state::boxes`
 # owns (SKEIN-1975).
 # `config` for skein's home, which `state::boxes::root` is given.
-depends_on = ["announce", "config", "diskask", "fleet", "health", "jobs", "repos", "state", "usage", "util"]
+# `boxfile` for `Beneath`: a box's checkout and lane records are read through held directories.
+depends_on = ["announce", "boxfile", "config", "diskask", "fleet", "health", "jobs", "repos", "state", "usage", "util"]
 
 [current.runtime]
 # `config` for one read: the fleet's box-plugin switch (SKEIN-1058). `for_box` is where every start
@@ -903,7 +909,9 @@ depends_on = ["boxfile", "config", "place", "repos", "state", "util"]
 # the directory says what it could not read (SKEIN-360).
 # `state` for where a box's placement record and declared state are, which a move counts, carries
 # and leaves behind (`state::places`, `state::declared`, SKEIN-1974).
-depends_on = ["apiauth", "config", "fence", "fleet", "gitgate", "kit", "operation", "place", "repos", "secret", "state", "tracking", "util", "warden_client"]
+# `boxfile` for `Beneath`: a job's files, a checkout's config and what is packed are reached
+# through directories held open.
+depends_on = ["apiauth", "boxfile", "config", "fence", "fleet", "gitgate", "kit", "operation", "place", "repos", "secret", "state", "tracking", "util", "warden_client"]
 
 [current.operation]
 # The primitive is a shape — desired, a tri-state check, a printable recipe, a class — and every

@@ -25,12 +25,11 @@
 //! directory's descriptor: there is no moment at which a link is followed.
 
 use super::bundle::{entry_cost, extract, write_entry_header, EntryKind, Stop};
+use crate::boxfile::Beneath;
 use serde::{Deserialize, Serialize};
-use std::ffi::{CString, OsStr};
+use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, Read, Write};
-use std::os::fd::{AsRawFd, FromRawFd};
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 /// The tar's entries are under this, because the bundle's extractor writes only under `fleet/` or
@@ -80,167 +79,6 @@ fn names(path: &str) -> Option<Vec<&str>> {
         return None;
     }
     Some(parts)
-}
-
-fn cstr(name: &str) -> io::Result<CString> {
-    CString::new(name).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))
-}
-
-fn check(rc: libc::c_int) -> io::Result<libc::c_int> {
-    if rc < 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(rc)
-    }
-}
-
-/// A directory, held open: what every name below it is resolved against, without following.
-pub struct Beneath(File);
-
-impl Beneath {
-    /// The checkout itself. Its own path is skein's (`<fleet root>/<box>/tree`), not the box's.
-    pub fn root(tree: &Path) -> io::Result<Beneath> {
-        let path = CString::new(tree.as_os_str().as_bytes())
-            .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
-        // SAFETY: `path` is NUL-terminated; the descriptor returned is owned by the File.
-        let fd = check(unsafe {
-            libc::open(
-                path.as_ptr(),
-                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-            )
-        })?;
-        // SAFETY: `fd` was just opened and is owned by nothing else.
-        Ok(Beneath(unsafe { File::from_raw_fd(fd) }))
-    }
-
-    /// The directory `name` under this one, never through a link; made first when `make` and it
-    /// is not there.
-    fn dir(&self, name: &str, make: bool) -> io::Result<Beneath> {
-        let c = cstr(name)?;
-        let open = || {
-            // SAFETY: as in `root`, relative to a descriptor this owns.
-            check(unsafe {
-                libc::openat(
-                    self.0.as_raw_fd(),
-                    c.as_ptr(),
-                    libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-                )
-            })
-        };
-        let fd = match open() {
-            Err(e) if make && e.kind() == io::ErrorKind::NotFound => {
-                // SAFETY: `c` is NUL-terminated.
-                let made = check(unsafe { libc::mkdirat(self.0.as_raw_fd(), c.as_ptr(), 0o755) });
-                match made {
-                    Ok(_) => {}
-                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-                    Err(e) => return Err(e),
-                }
-                open()?
-            }
-            other => other?,
-        };
-        // SAFETY: `fd` was just opened and is owned by nothing else.
-        Ok(Beneath(unsafe { File::from_raw_fd(fd) }))
-    }
-
-    /// The directory holding `parts`'s last name, and that name.
-    fn parent_of<'a>(&self, parts: &[&'a str], make: bool) -> io::Result<(Beneath, &'a str)> {
-        let (last, dirs) = parts
-            .split_last()
-            .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
-        let mut at = self.dir(".", false)?;
-        for d in dirs {
-            at = at.dir(d, make)?;
-        }
-        Ok((at, last))
-    }
-
-    /// `name`'s own status here, a link's and not what it leads to.
-    fn stat(&self, name: &str) -> io::Result<libc::stat> {
-        let c = cstr(name)?;
-        // SAFETY: `st` is written whole by a successful fstatat.
-        let mut st: libc::stat = unsafe { std::mem::zeroed() };
-        check(unsafe {
-            libc::fstatat(
-                self.0.as_raw_fd(),
-                c.as_ptr(),
-                &mut st,
-                libc::AT_SYMLINK_NOFOLLOW,
-            )
-        })?;
-        Ok(st)
-    }
-
-    fn read_link(&self, name: &str) -> io::Result<String> {
-        let c = cstr(name)?;
-        let mut buf = vec![0u8; 4096];
-        // SAFETY: `buf` is as long as said.
-        let n = check(unsafe {
-            libc::readlinkat(
-                self.0.as_raw_fd(),
-                c.as_ptr(),
-                buf.as_mut_ptr().cast(),
-                buf.len(),
-            ) as libc::c_int
-        })? as usize;
-        buf.truncate(n);
-        String::from_utf8(buf).map_err(|_| io::Error::from(io::ErrorKind::InvalidData))
-    }
-
-    /// The file `name` here, opened to read, never through a link.
-    fn open_file(&self, name: &str) -> io::Result<File> {
-        let c = cstr(name)?;
-        // SAFETY: as in `root`.
-        let fd = check(unsafe {
-            libc::openat(
-                self.0.as_raw_fd(),
-                c.as_ptr(),
-                libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
-            )
-        })?;
-        // SAFETY: just opened, owned by nothing else.
-        Ok(unsafe { File::from_raw_fd(fd) })
-    }
-
-    fn unlink(&self, name: &str) -> io::Result<()> {
-        let c = cstr(name)?;
-        // SAFETY: `c` is NUL-terminated.
-        check(unsafe { libc::unlinkat(self.0.as_raw_fd(), c.as_ptr(), 0) }).map(|_| ())
-    }
-
-    fn rename(&self, from: &str, to: &str) -> io::Result<()> {
-        let (f, t) = (cstr(from)?, cstr(to)?);
-        // SAFETY: both NUL-terminated, both relative to this directory.
-        check(unsafe {
-            libc::renameat(
-                self.0.as_raw_fd(),
-                f.as_ptr(),
-                self.0.as_raw_fd(),
-                t.as_ptr(),
-            )
-        })
-        .map(|_| ())
-    }
-
-    fn set_mtime(&self, name: &str, mtime: u64) -> io::Result<()> {
-        let c = cstr(name)?;
-        let stamp = libc::timespec {
-            tv_sec: mtime as libc::time_t,
-            tv_nsec: 0,
-        };
-        let times = [stamp, stamp];
-        // SAFETY: `times` holds the two entries utimensat reads.
-        check(unsafe {
-            libc::utimensat(
-                self.0.as_raw_fd(),
-                c.as_ptr(),
-                times.as_ptr(),
-                libc::AT_SYMLINK_NOFOLLOW,
-            )
-        })
-        .map(|_| ())
-    }
 }
 
 fn is_kind(st: &libc::stat, kind: libc::mode_t) -> bool {
@@ -487,24 +325,10 @@ fn place(root: &Beneath, staged: &Path, path: &str, meta: &std::fs::Metadata) ->
     }
     let temp = format!(".skein-incoming-{}", std::process::id());
     let _ = dir.unlink(&temp);
-    let ctemp = cstr(&temp)?;
     if meta.file_type().is_symlink() {
-        let to = CString::new(std::fs::read_link(staged)?.as_os_str().as_bytes())
-            .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
-        // SAFETY: both NUL-terminated, relative to the directory's descriptor.
-        check(unsafe { libc::symlinkat(to.as_ptr(), dir.0.as_raw_fd(), ctemp.as_ptr()) })?;
+        dir.symlink(std::fs::read_link(staged)?.as_os_str(), &temp)?;
     } else {
-        // SAFETY: as above; O_EXCL with O_NOFOLLOW makes a new file and never opens another.
-        let fd = check(unsafe {
-            libc::openat(
-                dir.0.as_raw_fd(),
-                ctemp.as_ptr(),
-                libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-                0o600 as libc::c_uint,
-            )
-        })?;
-        // SAFETY: just opened, owned by nothing else.
-        let mut file = unsafe { File::from_raw_fd(fd) };
+        let mut file = dir.create_new(&temp)?;
         io::copy(&mut File::open(staged)?, &mut file)?;
         use std::os::unix::fs::PermissionsExt;
         // The extractor already took set-uid and set-gid off; this keeps it so.

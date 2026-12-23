@@ -22,7 +22,9 @@
 //! Every file here is still *requested* state (architecture §2.1): the box says it about itself,
 //! and it decides only what the board shows. The readers are in `signals`.
 
+use crate::boxfile::{between, Beneath};
 use crate::util::Name;
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
 /// The plugin's command hooks' turn state, `box-status.sh`'s `{status, detail?, ts, box}`.
@@ -111,16 +113,15 @@ pub fn carry_old_reports_from(stores: &[PathBuf]) -> usize {
     let mut moved = 0;
     for store in stores {
         for (kind, suffix, file) in OLD_PLACES {
-            let dir = store.join(kind);
-            let Ok(entries) = std::fs::read_dir(&dir) else {
+            let held = (store.canonicalize().and_then(|at| Beneath::root(&at)))
+                .and_then(|at| kind.split('/').try_fold(at, |at, d| at.dir(d, false)));
+            let Ok((held, entries)) = held.and_then(|held| held.entries().map(|all| (held, all)))
+            else {
                 continue;
             };
-            for entry in entries.flatten() {
+            for (from, plain) in entries {
                 // A plain file only: a link in the store is a box's, and could name anything.
-                if !entry.file_type().is_ok_and(|t| t.is_file()) {
-                    continue;
-                }
-                let Some(name) = entry.file_name().to_str().and_then(|f| {
+                let Some(name) = Some(&from).filter(|_| plain).and_then(|f| {
                     let stem = f.strip_suffix(suffix)?;
                     // `<box>.json` must not take `<box>.mod.json` as a box named `<box>.mod`.
                     (!stem.contains('.')).then_some(stem)?;
@@ -128,13 +129,13 @@ pub fn carry_old_reports_from(stores: &[PathBuf]) -> usize {
                 }) else {
                     continue;
                 };
-                let to = report(name.as_str(), file);
-                let from = entry.path();
-                let carried = to.exists()
-                    || (std::fs::create_dir_all(box_reports_dir(name.as_str())).is_ok()
-                        && std::fs::rename(&from, &to).is_ok());
-                if carried {
-                    moved += usize::from(!from.exists() || std::fs::remove_file(&from).is_ok());
+                between("moving", &store.join(kind).join(&from));
+                match carry(&held, &from, &box_reports_dir(name.as_str()), file) {
+                    Ok(()) => moved += 1,
+                    Err(e) => eprintln!(
+                        "skein: {} was not moved into its box's reports: {e}",
+                        store.join(kind).join(&from).display()
+                    ),
                 }
             }
         }
@@ -142,9 +143,76 @@ pub fn carry_old_reports_from(stores: &[PathBuf]) -> usize {
     moved
 }
 
+/// Put the file `from` of `store` in the box's reports `to` as `file`, with its time, unless one is
+/// there already, and then remove it from `store`. Both are directories a box can write, so both
+/// are held.
+fn carry(store: &Beneath, from: &str, to: &Path, file: &str) -> std::io::Result<()> {
+    /// Far past any report; a hook log is the largest, and its script keeps it short.
+    const CAP: u64 = 64 << 20;
+    std::fs::create_dir_all(to)?;
+    let to = Beneath::root(to)?;
+    if !to.has(file) {
+        let gone = || std::io::Error::from(std::io::ErrorKind::NotFound);
+        let (bytes, meta) = store.read(from, CAP)?.ok_or_else(gone)?;
+        to.put(file, &bytes, None)?;
+        let _ = to.set_mtime(file, u64::try_from(meta.mtime()).unwrap_or(0));
+    }
+    store.unlink(from)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **What moves out of a store at a start is in that store** (SKEIN-2039): with each directory
+    /// it is moved from a link to one beside the store, from the start or from the first move on,
+    /// everything beside the store stays as it was.
+    ///
+    /// **What would make it fail**: listing, reading or removing by path.
+    #[test]
+    fn a_start_moves_nothing_that_is_beside_the_store() {
+        use crate::boxfile::swap::{link_at, tree};
+        let kinds: std::collections::BTreeSet<&str> = (OLD_PLACES.iter().map(|(kind, ..)| *kind))
+            .chain(["skein/launch", "telemetry/.offsets", "telemetry", "skein"])
+            .collect();
+        for kind in kinds {
+            for swapped in [false, true] {
+                let _g = crate::testutil::env_lock();
+                let dir = crate::testutil::tempdir();
+                let mut pins = crate::testutil::env_pins();
+                pins.set("SKEIN_FLEET_ROOT", dir.join("fleet"));
+                pins.set("SKEIN_HOME", dir.join("home"));
+                let (store, beside) = (dir.join("store"), dir.join("beside"));
+                crate::testutil::register_store(&store, &["web"]);
+                for at in [&store, &beside] {
+                    for (kind, suffix, _) in OLD_PLACES {
+                        std::fs::create_dir_all(at.join(kind)).unwrap();
+                        std::fs::write(at.join(kind).join(format!("web-main{suffix}")), "{}")
+                            .unwrap();
+                    }
+                    for file in ["skein/launch/web-main.json", "telemetry/.offsets/web-main"] {
+                        std::fs::create_dir_all(at.join(file).parent().unwrap()).unwrap();
+                        std::fs::write(at.join(file), "{}").unwrap();
+                    }
+                }
+                let before = tree(&beside);
+                let stage = match kind.starts_with("telemetry") {
+                    true => "removing",
+                    false => "moving",
+                };
+                let (from, to) = (store.join(kind), beside.join(kind));
+                let swapping = swapped.then(|| link_at(stage, from.clone(), to.clone()));
+                if !swapped {
+                    std::fs::rename(&from, dir.join("aside")).unwrap();
+                    std::os::unix::fs::symlink(&to, &from).unwrap();
+                }
+                crate::probes::carry_old_reports();
+                crate::probes::drop_old_usage_offsets();
+                drop(swapping);
+                assert_eq!(tree(&beside), before, "{kind}, swapped: {swapped}");
+            }
+        }
+    }
 
     /// The move takes each old report to its box's directory, keeps one the box already wrote
     /// there, and leaves a file that is not a box's report alone.
