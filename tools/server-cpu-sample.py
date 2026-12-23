@@ -6,12 +6,17 @@ cannot read them: SKEIN-2029). From the owner's host, the fleet sandbox being `s
 
     sbx exec -i skein-fleet sudo python3 - < tools/server-cpu-sample.py
 
-It only reads `/proc/<pid>/task/<tid>/{stat,syscall,wchan,stack}` for the one process named
-`skein-server`, and runs `perf` against that pid if `perf` is installed. Every 10 ms it reads each
+It only reads `/proc/<pid>/task/<tid>/{stat,comm,syscall,wchan,stack}` and the links in
+`/proc/<pid>/fd` for the one process named `skein-server`, and runs `perf` against that pid if `perf` is installed. Every 10 ms it reads each
 thread's `stat`. For a thread that is running or in an uninterruptible wait, it then records the
 syscall the thread is in, its wait channel and the functions on its kernel stack. It prints counts
-of syscall names and kernel function names, plus perf's top symbols. It prints no syscall
-arguments, paths, environment, file descriptors or memory. It signals nothing, attaches nothing
+of thread names, syscall names and kernel function names, plus perf's top symbols.
+
+And it says which directories the server lists: ten times a second it reads which directories the
+process has open, and for a thread stopped inside `getdents64` it reads that call's own directory
+from its descriptor. It prints their names cut to the first few levels and counted together, and
+leaves out every path with a `private` directory in it. It opens none of them, and prints no file
+names, file contents, environment or memory. It signals nothing, attaches nothing
 (perf samples the pid and does not stop it) and writes nothing except perf's data file, which it
 deletes.
 """
@@ -20,6 +25,7 @@ import collections
 import os
 import platform
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -28,6 +34,10 @@ import time
 
 SECONDS = 30
 EVERY = 0.01
+# How often the open directories are read, in looks: every tenth, so ten times a second.
+FDS_EVERY = 10
+# How many levels of a directory's name are printed: `/boxes/<box>/tree/target/debug`.
+LEVELS = 5
 
 # Syscall numbers to names for the two architectures skein is built for, for the calls a server
 # makes. A number not here is printed as `#<n>`.
@@ -100,9 +110,30 @@ def read(path):
         return None
 
 
+def cut(path):
+    """The first LEVELS levels of a directory's path, or None for one that is not to be printed."""
+    parts = path.split("/")[1:]
+    if not path.startswith("/") or any(p.lower() == "private" for p in parts):
+        return None
+    if parts[0] == "proc":
+        return "/proc"
+    return "/" + "/".join(parts[:LEVELS]) + ("/..." if len(parts) > LEVELS else "")
+
+
+def directory(pid, fd):
+    """The directory descriptor `fd` is open on, cut, or None when it is anything else."""
+    at = f"/proc/{pid}/fd/{fd}"
+    try:
+        path = os.readlink(at)
+        name = cut(path.removesuffix(" (deleted)"))
+        return name if name and stat.S_ISDIR(os.stat(at).st_mode) else None
+    except OSError:
+        return None
+
+
 def cpu_ticks(pid):
-    stat = read(f"/proc/{pid}/stat")
-    fields = stat.rsplit(")", 1)[1].split()
+    line = read(f"/proc/{pid}/stat")
+    fields = line.rsplit(")", 1)[1].split()
     return int(fields[11]), int(fields[12])
 
 
@@ -112,24 +143,37 @@ def sample(pid):
     stacks = collections.Counter()
     leaves = collections.Counter()
     states = collections.Counter()
+    threads = collections.Counter()
+    opened = collections.Counter()
+    listing = collections.Counter()
     unreadable = set()
     looks = 0
     end = time.monotonic() + SECONDS
     while time.monotonic() < end:
         looks += 1
+        if looks % FDS_EVERY == 1:
+            try:
+                fds = os.listdir(f"/proc/{pid}/fd")
+            except OSError:
+                fds = []
+                unreadable.add("fd")
+            for name in {directory(pid, fd) for fd in fds} - {None}:
+                opened[name] += 1
         try:
             tids = os.listdir(f"/proc/{pid}/task")
         except OSError:
             sys.exit("the server exited while it was being sampled")
         for tid in tids:
             at = f"/proc/{pid}/task/{tid}"
-            stat = read(f"{at}/stat")
-            if stat is None:
+            line = read(f"{at}/stat")
+            if line is None:
                 continue
-            state = stat.rsplit(")", 1)[1].split()[0]
+            state = line.rsplit(")", 1)[1].split()[0]
             if state not in ("R", "D"):
                 continue
             states[state] += 1
+            comm = (read(f"{at}/comm") or "?").strip()
+            threads[comm] += 1
             call = read(f"{at}/syscall")
             if call is None:
                 unreadable.add("syscall")
@@ -139,6 +183,10 @@ def sample(pid):
                     syscalls["(running in user space)"] += 1
                 elif first.lstrip("-").isdigit():
                     n = int(first)
+                    if NAMES.get(n) == "getdents64":
+                        name = directory(pid, int(call.split()[1], 16))
+                        if name:
+                            listing[f"{comm}: {name}"] += 1
                     syscalls["(none)" if n < 0 else NAMES.get(n, f"#{n}")] += 1
             wchan = read(f"{at}/wchan")
             if wchan is not None and wchan.strip() not in ("", "0"):
@@ -158,7 +206,7 @@ def sample(pid):
                 for name in set(frames):
                     stacks[name] += 1
         time.sleep(EVERY)
-    return looks, states, syscalls, wchans, leaves, stacks, unreadable
+    return looks, states, syscalls, wchans, leaves, stacks, unreadable, threads, opened, listing
 
 
 def perf(pid):
@@ -171,7 +219,7 @@ def perf(pid):
         rec = subprocess.run(
             [tool, "record", "-q", "-F", "199", "-g", "-p", pid, "-o", data, "--",
              "sleep", str(SECONDS)],
-            capture_output=True, text=True, timeout=SECONDS + 60,
+            capture_output=True, text=True, timeout=SECONDS + 5,
         )
         if rec.returncode != 0:
             said = rec.stderr.strip().splitlines()
@@ -179,10 +227,12 @@ def perf(pid):
         rep = subprocess.run(
             [tool, "report", "-i", data, "--stdio", "--no-children", "--sort", "sym",
              "-g", "none", "--percent-limit", "0.5"],
-            capture_output=True, text=True, timeout=120,
+            capture_output=True, text=True, timeout=5,
         )
         lines = [l for l in rep.stdout.splitlines() if l.strip() and not l.startswith("#")]
         return "\n".join(lines[:50])
+    except subprocess.TimeoutExpired:
+        return "perf took too long: skipped"
     finally:
         shutil.rmtree(out_dir, ignore_errors=True)
 
@@ -203,7 +253,7 @@ def main():
 
     worker = threading.Thread(target=lambda: perf_result.setdefault("out", perf(pid)))
     worker.start()
-    looks, states, syscalls, wchans, leaves, stacks, unreadable = sample(pid)
+    looks, states, syscalls, wchans, leaves, stacks, unreadable, names, opened, listing = sample(pid)
     worker.join()
     u1, s1 = cpu_ticks(pid)
     secs = time.monotonic() - t0
@@ -216,6 +266,10 @@ def main():
           f"{states['R']} R, {states['D']} D")
     if unreadable:
         print("not readable here (run as root): " + ", ".join(sorted(unreadable)))
+    top("busy threads, by name", names, busy)
+    top("directory a thread was stopped listing (thread: directory)", listing,
+        sum(listing.values()), 40)
+    top("directories open, by share of the times looked", opened, looks / FDS_EVERY, 40)
     top("syscall the busy threads were in", syscalls, busy)
     top("wait channel", wchans, busy, 15)
     top("innermost kernel function", leaves, busy)
