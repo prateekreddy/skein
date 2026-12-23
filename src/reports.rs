@@ -121,12 +121,15 @@ pub fn carry_old_reports_from(stores: &[PathBuf]) -> usize {
             };
             for (from, plain) in entries {
                 // A plain file only: a link in the store is a box's, and could name anything.
-                let Some(name) = Some(&from).filter(|_| plain).and_then(|f| {
-                    let stem = f.strip_suffix(suffix)?;
-                    // `<box>.json` must not take `<box>.mod.json` as a box named `<box>.mod`.
-                    (!stem.contains('.')).then_some(stem)?;
-                    Name::new(stem)
-                }) else {
+                let Some(name) = from
+                    .strip_suffix(suffix)
+                    .filter(|_| plain)
+                    .and_then(|stem| {
+                        // `<box>.json` must not take `<box>.mod.json` as a box named `<box>.mod`.
+                        (!stem.contains('.')).then_some(stem)?;
+                        Name::new(stem)
+                    })
+                else {
                     continue;
                 };
                 between("moving", &store.join(kind).join(&from));
@@ -175,6 +178,7 @@ mod tests {
         let kinds: std::collections::BTreeSet<&str> = (OLD_PLACES.iter().map(|(kind, ..)| *kind))
             .chain(["skein/launch", "telemetry/.offsets", "telemetry", "skein"])
             .collect();
+        let mut changed = Vec::new();
         for kind in kinds {
             for swapped in [false, true] {
                 let _g = crate::testutil::env_lock();
@@ -209,9 +213,12 @@ mod tests {
                 crate::probes::carry_old_reports();
                 crate::probes::drop_old_usage_offsets();
                 drop(swapping);
-                assert_eq!(tree(&beside), before, "{kind}, swapped: {swapped}");
+                if tree(&beside) != before {
+                    changed.push(format!("{kind}, swapped: {swapped}"));
+                }
             }
         }
+        assert!(changed.is_empty(), "changed beside the store: {changed:#?}");
     }
 
     /// The move takes each old report to its box's directory, keeps one the box already wrote
