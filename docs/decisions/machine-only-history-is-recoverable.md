@@ -17,7 +17,7 @@ before.
 `receive.denyNonFastForwards` and `receive.denyDeletes` in its `config` refuse a forced push made by
 mistake (SKEIN-1674), and a box cannot change that file. But the rest of the master copy is still the
 box's to write. A box that sets out to can name its own `--receive-pack`, or write `refs/` and
-`packed-refs` by hand, and rewrite or delete a branch anyway (`src/repos/local.rs:84`). Before this,
+`packed-refs` by hand, and rewrite or delete a branch anyway (`src/repos/local.rs:86`). Before this,
 the mirror then followed: it was fetched with `--prune` and `+refs/heads/*:refs/heads/*`, so the old
 tip left the mirror too, and `gc --auto` after the fetch counted down on its objects. The only copy
 of a branch could be lost with nothing said.
@@ -38,19 +38,20 @@ Two options were put to the owner:
 
 - `fetch_mirror` hands a machine-only repo to `fetch_machine_only` (`src/repos/mirror.rs:273`). That
   fetches with `refs/heads/*:refs/heads/*` and `refs/tags/*:refs/tags/*`, no `+`, and `--no-prune`
-  (`src/repos/backwards.rs:151`). git refuses each ref that would not fast-forward, and the mirror
+  (`src/repos/backwards.rs:155`). git refuses each ref that would not fast-forward, and the mirror
   keeps its old tip.
 - After the fetch, every branch the mirror has is compared with the master copy's. A branch the
   master copy no longer has, or whose tip there does not contain the mirror's, is written to
   `~/.skein/repos/<id>/moved-back.json`. That file sits beside the mirror, not in the master copy.
   The record is rebuilt from the refs on every fetch. So a branch put back in the master copy
   leaves it at the next fetch, with no step to clear it.
-- The command to put a tip back (`src/repos/backwards.rs:60`) pushes it from the mirror into the
+- The command to put a tip back (`src/repos/backwards.rs:59`) pushes it from the mirror into the
   master copy. It runs on the fleet. It lifts `receive.denyNonFastForwards` for that one push, since
-  putting back a rewritten branch is itself a rewrite. It also sets `core.hooksPath=/dev/null`
-  (`src/repos/backwards.rs:65`): a push to a path runs `receive-pack` in the master copy, and its
-  `hooks/` is the boxes' to write.
-- Accepting the new history (`src/repos/backwards.rs:229`) moves the mirror's branch to the master
+  putting back a rewritten branch is itself a rewrite. A push to a
+  path runs `receive-pack` in the master copy, which is the boxes' to write, so that half runs with
+  no hook and with nothing but the master copy in reach (`src/repos/backwards.rs:65`,
+  `boxgit::far_side`).
+- Accepting the new history (`src/repos/backwards.rs:233`) moves the mirror's branch to the master
   copy's tip, or drops it for a deleted branch, and fetches again. It accepts only the tip the page
   showed. If the master copy has moved on since, nothing is changed and the page reads the record
   again.
@@ -63,7 +64,7 @@ Two options were put to the owner:
   fetch sees, or the new history accepted.
 - Running git in the master copy with its own hooks, including in a command skein shows the person.
 
-**Enforced at.** `src/repos/backwards.rs:358`: a rewritten branch and a deleted one are kept and
-recorded, and a fast-forward still moves. `src/repos/backwards.rs:451`: the command shown puts the
+**Enforced at.** `src/repos/backwards.rs:362`: a rewritten branch and a deleted one are kept and
+recorded, and a fast-forward still moves. `src/repos/backwards.rs:502`: the command shown puts the
 old tip back without running a hook the box planted, and accepting moves the mirror and clears the
 record. `tests/ui/next-repo.mjs` drives the notice, Check again and Accept against a real server.

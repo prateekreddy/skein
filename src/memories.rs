@@ -221,10 +221,15 @@ impl Memory {
         }
     }
 
-    fn git(&self) -> Command {
+    /// git on the history, with the directory as its work tree. A box can write that directory, so
+    /// git is started in the one held open here and told its work tree is where it stands: what it
+    /// reads is never behind a link. The held directory is returned to be kept until git has started.
+    fn git(&self) -> Result<(Command, boxfile::Dir), String> {
+        let held = boxfile::Dir::open(&self.dir)
+            .map_err(|e| format!("{} could not be opened: {e}", self.dir.display()))?;
         let mut c = Command::new("git");
         c.arg(format!("--git-dir={}", self.history.display()))
-            .arg(format!("--work-tree={}", self.dir.display()))
+            .arg("--work-tree=.")
             .arg("--literal-pathspecs")
             .args(["-c", "core.hooksPath=/dev/null"])
             .args(["-c", "core.fsmonitor=false"])
@@ -236,14 +241,14 @@ impl Memory {
             .env_remove("GIT_DIR")
             .env_remove("GIT_WORK_TREE")
             .env_remove("GIT_INDEX_FILE")
-            .current_dir(&self.dir);
-        c
+            .current_dir(held.path(""));
+        Ok((c, held))
     }
 
     /// Run one git command and return what it printed.
     fn run(&self, args: &[&str]) -> Result<String, String> {
-        let out = self
-            .git()
+        let (mut git, _held) = self.git()?;
+        let out = git
             .args(args)
             .output()
             .map_err(|e| format!("git could not be run: {e}"))?;
@@ -267,8 +272,8 @@ impl Memory {
     fn commit(&self, by: &str, subject: &str) -> Result<bool, String> {
         // Forced, so a `.gitignore` written into the directory cannot keep a file out of it.
         self.run(&["add", "--all", "--force", "--", "."])?;
-        let clean = self
-            .git()
+        let (mut git, _held) = self.git()?;
+        let clean = git
             .args(["diff", "--cached", "--quiet"])
             .status()
             .map_err(|e| format!("git could not be run: {e}"))?
@@ -852,6 +857,27 @@ mod tests {
         ));
         assert!(m.delete("link.md", "").is_err());
         assert_eq!(std::fs::read_to_string(&secret).unwrap(), "the token\n");
+    }
+
+    /// **git reads the directory that was opened, whatever is at its name by then** (SKEIN-2039): a
+    /// box can put a link there while skein looks.
+    ///
+    /// What would make it fail: git given the directory by its path.
+    #[test]
+    fn the_history_is_of_the_directory_that_was_opened() {
+        let (root, m) = memory(&[("note.md", "a note\n")]);
+        m.list().unwrap();
+        let elsewhere = root.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::fs::write(elsewhere.join("other.md"), "another's\n").unwrap();
+        let (mut git, _held) = m.git().unwrap();
+        std::fs::rename(&m.dir, root.join("aside")).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &m.dir).unwrap();
+        let out = git
+            .args(["ls-files", "--cached", "--others"])
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "note.md\n", "{out:?}");
     }
 
     /// **A memory directory that is itself a link is not read**, so a box cannot point the

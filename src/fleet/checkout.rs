@@ -2,6 +2,9 @@
 //! repairing `origin`, and which branch is the base.
 
 use super::*;
+use crate::boxfile::Beneath;
+use crate::boxgit;
+use std::path::{Path, PathBuf};
 
 /// The shell that prepares a box's checkout inside the fleet sandbox.
 ///
@@ -90,6 +93,26 @@ pub fn clone_script(name: &Name, url: &str, base: &str, branch: &str, upstream: 
     )
 }
 
+/// [`clone_script`], run with nothing in reach but the box's own directory to write and the mirror to
+/// read. The clone is made outside the box, in a directory the box can write, and a start that keeps
+/// a live session can come here with the box running. A `source` that is not a path, which is a
+/// mirror that could not be made, needs the network and the fleet's credential, and runs as it is.
+pub(super) fn confined_clone(name: &Name, source: &str, script: &str) -> String {
+    if !source.starts_with('/') {
+        return script.to_string();
+    }
+    let root = PathBuf::from(box_root(name));
+    let holds = boxgit::Holds {
+        read: &[Path::new(source)],
+        write: &[&root],
+    };
+    format!(
+        "mkdir -p {} && {}",
+        sh_quote(&root.to_string_lossy()),
+        boxgit::confined_script(script, &holds)
+    )
+}
+
 /// Point an existing box's `origin` at the repo's remote, if it is still where it cloned from.
 ///
 /// The clone-time version of this ([`clone_script`]) only helps boxes cloned after it landed. This
@@ -98,20 +121,50 @@ pub fn clone_script(name: &Name, url: &str, base: &str, branch: &str, upstream: 
 ///
 /// The equality test is the whole safety argument: it rewrites only the URL skein itself put there.
 /// An origin someone re-pointed by hand — at a fork, at a mirror — is left exactly alone.
-pub fn origin_repair_script(name: &Name, source: &str, upstream: &str) -> String {
-    format!(
-        "[ ! -L {tree_q} ] && cd {tree_q} 2>/dev/null || exit 0; \
-         [ -d .git ] && [ ! -L .git ] && [ -f .git/config ] && [ ! -L .git/config ] || exit 0; \
-         git() {{ command git -c core.hooksPath=/dev/null -c core.fsmonitor=false \"$@\"; }}; \
-         cur=\"$(git remote get-url origin 2>/dev/null || true)\"; \
-         [ \"$cur\" = {src_q} ] || exit 0; \
-         git remote add local {src_q} 2>/dev/null || true; \
-         git remote set-url origin {up_q} && \
-         echo 'skein: {name} pushed at what it cloned from; origin now points at {upstream}' >&2",
-        tree_q = sh_quote(&format!("{}/tree", box_root(name))),
-        src_q = sh_quote(source),
-        up_q = sh_quote(upstream),
-    )
+///
+/// It runs outside the box on a checkout the box writes, and the box may be running, since a start
+/// that keeps a live session comes here too. So git is not run in the checkout: its `config` is
+/// read and put back through held directories, edited in between in a copy of skein's own
+/// ([`crate::boxgit`]), and one that is a link, or behind one, is passed over. git's own lock is
+/// held for it, so a `git config` in the box and this one do not lose each other's change. Answers
+/// what it did, a sentence each.
+pub fn repair_origin(name: &Name, source: &str, upstream: &str) -> Vec<String> {
+    let mut did = Vec::new();
+    let root = PathBuf::from(box_root(name));
+    let Some((git_dir, lock)) = Beneath::root(&root)
+        .and_then(|held| held.parent_of(&["tree", ".git", "config.lock"], false))
+        .ok()
+        .filter(|(git_dir, lock)| git_dir.create_new(lock).is_ok())
+    else {
+        return did;
+    };
+    let wrote = boxgit::rewrite_config(&root, boxgit::CHECKOUT_CONFIG, true, |text| {
+        let edited = boxgit::edit_config(text, |config| {
+            if config.get(&["--get", "remote.origin.url"]) == source
+                && config.set(&["remote.origin.url", upstream])
+            {
+                // The mirror is kept under a name of its own, as the clone leaves it.
+                if config.get(&["--get", "remote.local.url"]).is_empty() {
+                    let fetch = "+refs/heads/*:refs/remotes/local/*";
+                    config.set(&["remote.local.url", source]);
+                    config.set(&["remote.local.fetch", fetch]);
+                }
+                did.push(format!(
+                    "{name} pushed at what it cloned from; origin now points at {upstream}"
+                ));
+            }
+            !did.is_empty()
+        });
+        match edited {
+            Some(new) => (new, 1),
+            None => (text.to_string(), 0),
+        }
+    });
+    let _ = git_dir.unlink(lock);
+    match wrote {
+        Ok(1..) => did,
+        _ => Vec::new(),
+    }
 }
 
 /// What a box clones from: **the repo's mirror on the volume**, whatever the repo was registered as.
@@ -222,6 +275,7 @@ pub fn base_branch(repo: &Repo) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::boxfile::swap::link_at;
     use crate::testutil::*;
 
     /// A box pushes to the repo's remote. For an entry whose `source` is a path the clone came from
@@ -276,17 +330,23 @@ mod tests {
         );
 
         // And the same repair for the boxes already on disk, which will never be re-cloned.
-        let repair = origin_repair_script(
-            &crate::util::Name::new("web-main").unwrap(),
-            "/Users/you/work/web",
-            "git@github.com:o/r.git",
-        );
-        assert!(
-            repair.contains("[ \"$cur\" = '/Users/you/work/web' ] || exit 0"),
-            "only the URL skein put there may be rewritten; a hand-set origin is someone's \
-             deliberate choice: {repair}"
-        );
-        assert!(repair.contains("git remote set-url origin 'git@github.com:o/r.git'"));
+        let root = PathBuf::from(box_root(&Name::new("web-main").unwrap()));
+        std::fs::create_dir_all(root.join("tree/.git")).unwrap();
+        let config = root.join("tree/.git/config");
+        for (was, now) in [
+            ("/Users/you/work/web", "git@github.com:o/r.git"),
+            // Only the URL skein put there; a hand-set origin is someone's deliberate choice.
+            ("git@github.com:me/fork.git", "git@github.com:me/fork.git"),
+        ] {
+            std::fs::write(&config, format!("[remote \"origin\"]\n\turl = {was}\n")).unwrap();
+            repair_origin(
+                &Name::new("web-main").unwrap(),
+                "/Users/you/work/web",
+                "git@github.com:o/r.git",
+            );
+            let now = format!("[remote \"origin\"]\n\turl = {now}\n");
+            assert!(std::fs::read_to_string(&config).unwrap().starts_with(&now));
+        }
         std::env::remove_var("SKEIN_FLEET_ROOT");
     }
 
@@ -438,7 +498,8 @@ mod tests {
     /// (SKEIN-2039): it runs outside the box, on a repository the box writes.
     ///
     /// **What would make it fail**: git run there with the checkout's hooks; a `config` or a `.git`
-    /// that is a link written through.
+    /// that is a link written through; the config of the repository a `commondir` names, or a file
+    /// the config includes, taken for the checkout's own.
     #[test]
     fn the_origin_repair_runs_no_hook_and_follows_no_link() {
         use std::fs;
@@ -476,19 +537,15 @@ mod tests {
             std::path::PathBuf::from(format!("{}/tree", box_root(&Name::new(name).unwrap())))
         };
         let config = |at: &std::path::Path| fs::read_to_string(at.join(".git/config")).unwrap();
-        let repair = |name: &str| {
-            sh(&origin_repair_script(
-                &Name::new(name).unwrap(),
-                "/m",
-                "git@github.com:o/r.git",
-            ))
-        };
+        let repair =
+            |name: &str| repair_origin(&Name::new(name).unwrap(), "/m", "git@github.com:o/r.git");
 
         make(&tree("web-one"));
         repair("web-one");
         assert!(!ran.exists(), "the checkout's hook ran");
         let now = config(&tree("web-one"));
         assert!(now.contains("git@github.com:o/r.git"), "{now}");
+        assert!(now.contains("[remote \"local\"]"), "{now}");
 
         let beside = dir.join("beside");
         make(&beside);
@@ -509,7 +566,98 @@ mod tests {
             });
             assert_eq!(config(&beside), before, "{part} was written through");
         }
+        make(&tree("web-common"));
+        let common = tree("web-common").join(".git/commondir");
+        fs::write(&common, format!("{}\n", beside.join(".git").display())).unwrap();
+        assert_eq!(repair("web-common").len(), 1, "its own config is repaired");
+        assert_eq!(config(&beside), before, "another repository was changed");
+        assert!(config(&tree("web-common")).contains("git@github.com:o/r.git"));
+
+        make(&tree("web-include"));
+        let own = tree("web-include").join(".git/config");
+        let including = format!(
+            "[include]\n\tpath = {}\n",
+            beside.join(".git/config").display()
+        );
+        fs::write(&own, &including).unwrap();
+        assert_eq!(repair("web-include"), Vec::<String>::new());
+        assert_eq!(fs::read_to_string(&own).unwrap(), including);
+        assert_eq!(config(&beside), before, "an included file was changed");
+
+        // A box running meanwhile puts a link in place of what was looked at.
+        for stage in ["reading", "writing"] {
+            let name = format!("web-{stage}");
+            make(&tree(&name));
+            let own = tree(&name).join(".git");
+            let swapping = link_at(stage, own.clone(), beside.join(".git"));
+            repair(&name);
+            drop(swapping);
+            assert!(own.is_symlink(), "nothing was swapped at {stage}");
+            assert_eq!(config(&beside), before, "written through at {stage}");
+        }
+
         assert!(!ran.exists(), "a checkout's hook ran");
+        for name in ["web-one", "web-common", "web-include"] {
+            assert!(
+                !tree(name).join(".git/config.lock").exists(),
+                "{name}'s lock was left"
+            );
+        }
+    }
+
+    /// **A clone skein makes for a box writes in that box's directory and nowhere else**
+    /// (SKEIN-2039): the box can be running, and its directory is its own to write.
+    ///
+    /// **What would make it fail**: the script run with the rest of the disk in reach.
+    #[test]
+    fn a_confined_clone_writes_only_in_its_boxs_own_directory() {
+        use std::fs;
+        if !bwrap_works() {
+            crate::testutil::skip("no bwrap namespace here");
+            return;
+        }
+        let _g = env_lock();
+        let dir = tempdir();
+        let mut pins = env_pins();
+        pins.set("SKEIN_FLEET_ROOT", dir.join("fleet"));
+        let sh = |script: &str| {
+            std::process::Command::new("bash")
+                .args(["-c", script])
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .output()
+                .unwrap()
+        };
+        let mirror = dir.join("mirror");
+        let mirror = mirror.to_str().unwrap();
+        let seeded = sh(&format!(
+            "set -e; git init -q --bare -b main {mirror}; cd {mirror}; \
+             t=$(git hash-object -t tree -w /dev/null); \
+             c=$(git -c user.email=t@e.c -c user.name=t commit-tree $t -m x); \
+             git update-ref refs/heads/main $c"
+        ));
+        assert!(seeded.status.success(), "{seeded:?}");
+        let clone = |name: &str| {
+            let name = Name::new(name).unwrap();
+            let script = clone_script(&name, mirror, "main", "", "git@github.com:o/r.git");
+            sh(&confined_clone(&name, mirror, &script))
+        };
+
+        let made = clone("web-new");
+        assert!(made.status.success(), "{made:?}");
+        let root = |name: &str| PathBuf::from(box_root(&Name::new(name).unwrap()));
+        let config = fs::read_to_string(root("web-new").join("tree/.git/config")).unwrap();
+        assert!(config.contains("git@github.com:o/r.git"), "{config}");
+
+        let beside = dir.join("beside");
+        fs::create_dir_all(&beside).unwrap();
+        fs::create_dir_all(root("web-led")).unwrap();
+        std::os::unix::fs::symlink(&beside, root("web-led").join("tree")).unwrap();
+        clone("web-led");
+        assert_eq!(
+            fs::read_dir(&beside).unwrap().count(),
+            0,
+            "written beside the box"
+        );
     }
 
     // The base is a ladder, not a guess: the branch the user configured, then the local caches of

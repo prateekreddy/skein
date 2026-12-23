@@ -20,8 +20,6 @@ use std::time::Duration;
 pub(super) const FLOOR_KB: u64 = 10 * 1024 * 1024;
 const DOCKER_TIMEOUT: Duration = Duration::from_secs(60);
 const GIT_TIMEOUT: Duration = Duration::from_secs(120);
-/// Where the sandboxed git binary is mounted.
-const GIT_IN_SANDBOX: &str = "/.plan-git";
 /// Tool caches outside `home/.cache`, relative to a box directory. Those inside it come from
 /// [`DOWNLOAD_CACHES`], because the rest of `home/.cache` can hold an agent's own files.
 const TOOL_CACHES: &[&str] = &[
@@ -273,100 +271,6 @@ fn walk(start: &Path, links: &mut Links) -> Walked {
     walked
 }
 
-/// The git binary to mount: the first on `PATH`, or the one a box's wrapper script names.
-fn real_git() -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    let found = std::env::split_paths(&path)
-        .map(|dir| dir.join("git"))
-        .find(|candidate| candidate.is_file())?;
-    let mut head = [0u8; 512];
-    let read = fs::File::open(&found).ok()?.read(&mut head).ok()?;
-    if !head[..read].starts_with(b"#!") {
-        return found.canonicalize().ok();
-    }
-    String::from_utf8_lossy(&head[..read])
-        .lines()
-        .find_map(|line| line.strip_prefix("skein_git="))
-        .map(|named| PathBuf::from(named.trim()))
-        .filter(|named| named.is_file())
-}
-
-/// The arguments that run `git ls-files` in a namespace holding only the system directories and
-/// this tree, read-only, with no network.
-///
-/// A `-c` cannot cover a filter whose name the box chose, so the boundary is what holds. The `-c`
-/// and environment settings keep the box's config from redirecting what is asked.
-fn sandboxed_git_args(git: &Path, tree: &Path) -> Vec<std::ffi::OsString> {
-    let mut args: Vec<std::ffi::OsString> = [
-        "--unshare-all",
-        "--die-with-parent",
-        "--new-session",
-        "--clearenv",
-        "--setenv",
-        "PATH",
-        "/usr/bin:/bin",
-        "--setenv",
-        "HOME",
-        "/nonexistent",
-        "--setenv",
-        "GIT_CONFIG_NOSYSTEM",
-        "1",
-        "--setenv",
-        "GIT_CONFIG_GLOBAL",
-        "/dev/null",
-        "--setenv",
-        "GIT_OPTIONAL_LOCKS",
-        "0",
-        "--setenv",
-        "GIT_NO_LAZY_FETCH",
-        "1",
-        "--ro-bind",
-        "/usr",
-        "/usr",
-        "--dev",
-        "/dev",
-    ]
-    .iter()
-    .map(Into::into)
-    .collect();
-    for top in ["/bin", "/sbin", "/lib", "/lib32", "/lib64"] {
-        let Ok(meta) = fs::symlink_metadata(top) else {
-            continue;
-        };
-        if meta.file_type().is_symlink() {
-            if let Ok(target) = fs::read_link(top) {
-                args.extend(["--symlink".into(), target.into(), top.into()]);
-            }
-        } else {
-            args.extend(["--ro-bind".into(), top.into(), top.into()]);
-        }
-    }
-    args.extend(["--ro-bind".into(), git.into(), GIT_IN_SANDBOX.into()]);
-    args.extend(["--ro-bind".into(), tree.into(), tree.into()]);
-    args.extend(["--setenv".into(), "GIT_WORK_TREE".into(), tree.into()]);
-    args.extend(["--chdir".into(), tree.into(), "--".into()]);
-    args.extend(
-        [
-            GIT_IN_SANDBOX,
-            "-c",
-            "core.fsmonitor=false",
-            "-c",
-            "core.excludesFile=/dev/null",
-            "-c",
-            "safe.directory=*",
-            "ls-files",
-            "-z",
-            "--others",
-            "--ignored",
-            "--exclude-standard",
-            "--directory",
-        ]
-        .iter()
-        .map(std::ffi::OsString::from),
-    );
-    args
-}
-
 /// What this tree's own git reports as ignored, as paths relative to the tree.
 pub(super) fn ignored_by_own_git(tree: &Path) -> Result<Vec<PathBuf>, String> {
     if !tree.is_absolute() || fs::symlink_metadata(tree).map_or(true, |m| !m.is_dir()) {
@@ -375,11 +279,10 @@ pub(super) fn ignored_by_own_git(tree: &Path) -> Result<Vec<PathBuf>, String> {
     if fs::symlink_metadata(tree.join(".git")).is_err() {
         return Err("its tree is not a git repository".into());
     }
-    let git = real_git().ok_or("no git binary was found")?;
-    let mut command = Command::new("bwrap");
+    let mut command = crate::boxgit::reading(tree, tree)?;
     command
-        .args(sandboxed_git_args(&git, tree))
-        .stdin(Stdio::null());
+        .args(["-c", "core.excludesFile=/dev/null", "ls-files", "-z"])
+        .args(["--others", "--ignored", "--exclude-standard", "--directory"]);
     let out = crate::util::bounded_output(&mut command, "git", GIT_TIMEOUT)?;
     if !out.status.success() {
         return Err("its git did not answer".into());

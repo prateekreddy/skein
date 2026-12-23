@@ -29,7 +29,7 @@ use super::send::{
     tar_path, write_bundle, Root, Unit, Written,
 };
 use super::{available_kb, below, human, moved_to, schema_of, SCHEMA};
-use crate::boxfile::{between, Beneath};
+use crate::boxgit::{rewrite_config, CHECKOUT_CONFIG};
 use crate::config::skein_home;
 use crate::repos::{arrival_code, load_repos, repo_for_box, update_repos, Arrival, Repo};
 use crate::util::{bounded_output, fleet_root, resolved, valid_name};
@@ -1102,48 +1102,6 @@ fn rewrite_urls(text: &str, olds: &[String], here: &str) -> (String, usize) {
         })
         .collect();
     (out, count)
-}
-
-/// A box's checkout's git config, from the box's own directory.
-pub(super) const CHECKOUT_CONFIG: &str = "tree/.git/config";
-
-/// Rewrite the git config `file` under `from` with `how`, which answers the new text and how many
-/// values it changed; that count is the answer. With `apply` false, or nothing changed, nothing is
-/// written. A box can write its own checkout, so every directory on the way is held open and the
-/// file is read and put in place from there ([`Beneath`]); one that is not there, or is a link or
-/// behind one, is passed over.
-pub(super) fn rewrite_config(
-    from: &Path,
-    file: &str,
-    apply: bool,
-    how: impl Fn(&str) -> (String, usize),
-) -> Result<usize, String> {
-    let parts: Vec<&str> = file.split('/').collect();
-    let Ok(root) = Beneath::root(from) else {
-        return Ok(0);
-    };
-    let Ok((dir, name)) = root.parent_of(&parts, false) else {
-        return Ok(0);
-    };
-    let plain = |st: libc::stat| st.st_mode & libc::S_IFMT == libc::S_IFREG;
-    if !dir.stat(name).is_ok_and(plain) {
-        return Ok(0);
-    }
-    let shown = from.join(file);
-    let failed = |did: &str, e: std::io::Error| format!("{did} {}: {e}", shown.display());
-    between("reading", &shown);
-    let read = dir.read(name, 16 << 20).map_err(|e| failed("reading", e))?;
-    let Some((text, _)) = read else {
-        return Ok(0);
-    };
-    let text = String::from_utf8(text)
-        .map_err(|e| failed("reading", std::io::Error::other(e.to_string())))?;
-    let (new, count) = how(&text);
-    if count > 0 && apply {
-        between("writing", &shown);
-        (dir.put(name, new.as_bytes(), None)).map_err(|e| failed("rewriting", e))?;
-    }
-    Ok(count)
 }
 
 /// **Point the moved repo's git remotes at this home** (SKEIN-1755): each box's checkout names the

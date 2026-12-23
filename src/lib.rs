@@ -28,6 +28,7 @@ pub mod assets;
 pub mod board;
 pub mod box_rules;
 pub mod boxfile;
+mod boxgit;
 pub mod ci;
 pub mod claims;
 pub mod cockpit;

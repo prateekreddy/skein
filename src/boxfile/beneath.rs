@@ -305,18 +305,60 @@ impl Beneath {
         if had == Some(mode) && there.is_some_and(|(now, _)| now == bytes) {
             return Ok(false);
         }
+        self.place(name, bytes, mode, None).map(|()| true)
+    }
+
+    /// `bytes` in place of the plain file `name`, which is not skein's own, such as a checkout's git
+    /// config: the new one has its mode and owner, or the write fails and the old one stays. This
+    /// directory keeps its modified time, as it does when a file in it is edited in place: a box
+    /// that moves arrives with its folders dated as they were (`krunboot/ci/sbxmove.py`). A time
+    /// that cannot be put back does not fail the write, which is done by then.
+    pub(crate) fn rewrite(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
+        let was = self.stat(name)?;
+        if was.st_mode & libc::S_IFMT != libc::S_IFREG {
+            return Err(io::Error::from(io::ErrorKind::InvalidInput));
+        }
+        let dated = self.0.metadata().and_then(|m| m.modified());
+        // The width of a mode is not the same on every platform.
+        #[allow(clippy::unnecessary_cast)]
+        let mode = (was.st_mode & 0o7777) as u32;
+        self.place(name, bytes, mode, Some((was.st_uid, was.st_gid)))?;
+        if let Ok(dated) = dated {
+            let _ = self.0.set_modified(dated);
+        }
+        Ok(())
+    }
+
+    /// `bytes` as a new file of `mode`, and of `owner` when one is given, renamed over `name`.
+    fn place(
+        &self,
+        name: &str,
+        bytes: &[u8],
+        mode: u32,
+        owner: Option<(u32, u32)>,
+    ) -> io::Result<()> {
+        use std::os::unix::fs::MetadataExt as _;
         let temp = format!(".skein.tmp.{:016x}", crate::util::unguessable());
         let mut file = self.create_new(&temp)?;
-        let placed = (file.write_all(bytes))
-            .and_then(|()| file.set_permissions(Permissions::from_mode(mode)))
-            .and_then(|()| file.sync_all())
-            .and_then(|()| self.rename(&temp, name));
+        let placed = (|| {
+            file.write_all(bytes)?;
+            if let Some((uid, gid)) = owner {
+                let made = file.metadata()?;
+                // Before the mode: a change of owner clears set-id bits.
+                if (made.uid(), made.gid()) != (uid, gid) {
+                    std::os::unix::fs::fchown(&file, Some(uid), Some(gid))?;
+                }
+            }
+            file.set_permissions(Permissions::from_mode(mode))?;
+            file.sync_all()?;
+            self.rename(&temp, name)
+        })();
         if placed.is_err() {
             let _ = self.unlink(&temp);
         }
         placed?;
         let _ = self.0.sync_all();
-        Ok(true)
+        Ok(())
     }
 }
 
