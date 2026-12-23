@@ -318,8 +318,8 @@ fn box_write_script(dir: &str, path: &str) -> String {
 /// crossing with `place::seam`, so they run the path a person's Stop runs (SKEIN-1200).
 ///
 /// **`why` is said in the box's launch record once the stop has run** (SKEIN-2008,
-/// `reports::write_stopped`), so the row says who stopped it. A stop that did not run says
-/// nothing, and a record that could not be written does not make the stop fail: the box is
+/// `reports::write_stopped`), so the row says who stopped it. A stop that did not run, or that
+/// left the session running, says nothing, and a record that could not be written does not make the stop fail: the box is
 /// stopped either way, and the log says the record is missing.
 pub fn stop_box(name: &Name, why: crate::reports::StopReason) -> Result<(), String> {
     crate::fleet::performing(crate::operation::BoxLifecycle::Stop, || {
@@ -338,12 +338,7 @@ fn stop_box_inner(name: &Name) -> Result<(), String> {
         // rather than merely old — and the gate serves its last good answer while it refreshes.
         // Settled by the wrapper above, on this branch and on the one below it: the invalidation
         // used to live here, and the `sbx stop` path underneath returned without one.
-        return sandbox_itself(&rec.sandbox)
-            .exec(
-                &crate::fleet::stop_script(name, &rec),
-                Duration::from_secs(30),
-            )
-            .map(|_| ());
+        return crate::fleet::end_session(&sandbox_itself(&rec.sandbox), name, &rec);
     }
     // No placement record, and so no box of skein's to stop. The answer is the one
     // `absent_box_reason` gives every other surface asked about a name skein has not placed: it
@@ -356,7 +351,9 @@ fn stop_box_inner(name: &Name) -> Result<(), String> {
 ///
 /// **The ending is the stop's, and like it runs no tmux client** (ISO-6, `fleet::stop`'s
 /// `stop_script`): the box's socket is in the box's own writable root, and its server and every
-/// pane are in the cgroup and the mount namespace that are ended here.
+/// pane are in the cgroup and the mount namespace that are ended here. A session that outlives
+/// that ends the script before anything of the box is deleted (SKEIN-2062): deleting its root would
+/// leave it running with no box, and nothing left to find it by.
 ///
 /// The cgroup is removed after the tree, and `rmdir` refuses one that still holds processes — which
 /// used to be a race it could simply lose, because nothing had killed them. It is retried briefly
@@ -366,15 +363,13 @@ fn stop_box_inner(name: &Name) -> Result<(), String> {
 /// processes are in and each job's (`jobs::cgroup`), because a cgroup with a child cannot be removed.
 pub(crate) fn destroy_script(name: &Name, rec: &crate::place::PlaceRecord) -> String {
     format!(
-        "{look}; {kill}; {sweep}; {containers}; rm -rf {root}; \
+        "{ending}; {containers}; rm -rf {root}; \
          for _ in 1 2 3 4 5; do sh -c 'for c in \"$1\"/*/; do [ -d \"$c\" ] && rmdir \"$c\"; done; \
          rmdir \"$1\"' _ {cgroup} 2>/dev/null && break; \
          sudo sh -c 'for c in \"$1\"/*/; do [ -d \"$c\" ] && rmdir \"$c\"; done; \
          rmdir \"$1\"' _ {cgroup} 2>/dev/null && break; sleep 0.2; done; \
          rmdir {containers_cgroup} 2>/dev/null || sudo rmdir {containers_cgroup} 2>/dev/null; exit 0",
-        look = crate::fleet::namespace_kill(rec.ns_pid, &rec.generation, rec.ns_start),
-        kill = crate::fleet::box_cgroup_kill(name),
-        sweep = crate::fleet::namespace_sweep(),
+        ending = crate::fleet::session_ending(name, rec),
         containers = crate::fleet::box_containers_remove(name),
         root = sh_quote(&box_root(name)),
         cgroup = sh_quote(&crate::fleet::box_cgroup(name)),
@@ -670,7 +665,9 @@ fn destroy_box_inner(name: &Name) -> Result<Option<String>, String> {
         // that shares the box's name would destroy someone else's work, which is why there is no
         // longer a default that could. End its processes, then the tree: the checkout lives in the
         // box, so this is the destructive step, aimed at the right thing.
-        sandbox_itself(&rec.sandbox).exec(&destroy_script(name, &rec), Duration::from_secs(120))?;
+        let said = sandbox_itself(&rec.sandbox)
+            .exec(&destroy_script(name, &rec), Duration::from_secs(120))?;
+        crate::fleet::ended(name, &said)?;
         forget_place(name);
         // Same reason as `stop_box`, and worse here: the box is not merely stopped, it is gone, and
         // a sweep serving its last good answer would keep a destroyed box on the board.
@@ -1741,6 +1738,45 @@ mod tests {
         }
     }
 
+    /// **A stop takes away the box's socket only once nothing answers it** (SKEIN-2062), and says
+    /// so when something still does. A link is taken away whatever is at its other end: a box can
+    /// put one there, to a server that is not its own.
+    ///
+    /// What would make it fail: the script's `rm` with no question before it (the listening socket
+    /// goes and the stop answers success); the link followed.
+    #[test]
+    fn a_stop_keeps_a_socket_that_still_answers_and_says_so() {
+        let _g = env_lock();
+        let mut pins = crate::testutil::env_pins();
+        let dir = tempdir();
+        recording_docker(&dir, &mut pins);
+        pins.set("SKEIN_TEST_CGROUP_ROOT", dir.join("cgroup"));
+        let stop = |sock: &std::path::Path| {
+            let script = crate::fleet::stop_script("thing-x", &placed_at(sock));
+            let ran = std::process::Command::new("bash")
+                .arg("-c")
+                .arg(format!("sudo() {{ \"$@\"; }}\n{script}\n"))
+                .output()
+                .expect("run the stop script");
+            assert!(ran.status.success());
+            String::from_utf8_lossy(&ran.stdout).trim().to_string()
+        };
+        let sock = dir.join("session.sock");
+        let listening = std::os::unix::net::UnixListener::bind(&sock).expect("a listener");
+        let link = dir.join("link.sock");
+        std::os::unix::fs::symlink(&sock, &link).unwrap();
+
+        assert_eq!(stop(&sock), "SKEIN_STILL_RUNNING");
+        assert!(sock.exists(), "a live session lost its socket");
+        assert_eq!(stop(&link), "");
+        assert!(!link.is_symlink(), "a link kept the box from starting");
+
+        crate::testutil::close_listener(listening);
+        assert!(sock.exists());
+        assert_eq!(stop(&sock), "");
+        assert!(!sock.exists(), "a dead session's socket was kept");
+    }
+
     /// Destroying does the same and then some, and a cgroup that will not go away is not a failure.
     ///
     /// The scratch cgroup here holds a real file, so `rmdir` cannot succeed — which is the point:
@@ -2598,6 +2634,7 @@ mod tests {
     /// What would make it fail: `start_box_inner` not comparing the session it keeps with the one
     /// from before the stop, where it sees one, or where the launcher refused it (a restart that
     /// restarted nothing answers success, or says only that the box is already running); or
+    /// handing on why the session has no address, which is what a start says of it; or
     /// comparing no anchor, so that any session found fails the restart.
     #[test]
     fn a_restart_that_could_not_stop_the_box_fails_while_the_same_session_runs() {
@@ -2620,11 +2657,17 @@ mod tests {
             launcher: "an-older-launcher".into(),
             ..made.clone()
         };
+        // A record that does not address the session, which is then adopted by no start.
+        let unaddressed = PlaceRecord {
+            ns_start: 800,
+            ..made.clone()
+        };
         for (unseen, record) in [
             (false, &made),
             (true, &made),
             (false, &older),
             (true, &older),
+            (false, &unaddressed),
         ] {
             record_place("thing-x", record).unwrap();
             fleet.unseen.store(unseen, Ordering::SeqCst);
@@ -2639,6 +2682,11 @@ mod tests {
                 told(&shared_record("thing-x").unwrap()),
                 told(record),
                 "{case}: a restart that did nothing changed the box's record"
+            );
+            assert_eq!(
+                crate::fleet::last_start_failure("thing-x"),
+                None,
+                "{case}: kept as a failed start, which the row says once this session ends"
             );
         }
 

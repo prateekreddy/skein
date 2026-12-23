@@ -802,3 +802,255 @@ fn a_box_lives_and_dies_inside_the_fleet_sandbox() {
             .status();
     }
 }
+
+/// Two boxes with no cgroup to kill, `web-main`'s record from an earlier boot of the sandbox, so
+/// neither the kill nor the sweep of a stop reaches its session (SKEIN-2062). Whatever is left of
+/// them is ended by pid when this goes, since a session can be left without its socket.
+struct Unaddressed {
+    fleet: super::realbox::RealFleet,
+    name: skein::util::Name,
+    /// `web-main`'s server, and `web-other`'s.
+    server: u32,
+    other: u32,
+}
+
+impl Unaddressed {
+    fn in_fleet(fleet: super::realbox::RealFleet) -> Unaddressed {
+        let name = skein::util::Name::new("web-main").unwrap();
+        fleet
+            .start("web-other", None, &[], "true")
+            .place(&fleet.sandbox_home);
+        let other = shared_record("web-other").expect("placed").ns_pid;
+        // With a process that left the session and ignores a polite end.
+        fleet
+            .start(
+                "web-main",
+                None,
+                &[],
+                "setsid bash -c 'trap \"\" TERM; while :; do sleep 0.5; done; : strayed' \
+                 </dev/null >/dev/null 2>&1 &",
+            )
+            .place(&fleet.sandbox_home);
+        fleet.report("web-main");
+        let placed = shared_record("web-main").expect("placed");
+        let server = placed.ns_pid;
+        record_place(
+            "web-main",
+            &PlaceRecord {
+                generation: "an-earlier-boot".into(),
+                ..placed
+            },
+        )
+        .unwrap();
+        let made = Unaddressed {
+            fleet,
+            name,
+            server,
+            other,
+        };
+        assert_eq!(made.servers(), made.both(), "each box is one session");
+        assert!(made.strayed(), "nothing left the session");
+        made
+    }
+
+    fn both(&self) -> Vec<u32> {
+        let mut both = vec![self.server, self.other];
+        both.sort();
+        both
+    }
+
+    fn servers(&self) -> Vec<u32> {
+        let mut pids: Vec<u32> = common::processes_under(&self.fleet.root)
+            .into_iter()
+            .map(|p| p.0)
+            .filter(|pid| {
+                fs::read_to_string(format!("/proc/{pid}/comm"))
+                    .is_ok_and(|c| c.starts_with("tmux: server"))
+            })
+            .collect();
+        pids.sort();
+        pids
+    }
+
+    fn strayed(&self) -> bool {
+        common::processes_under(&self.fleet.root)
+            .iter()
+            .any(|p| p.1.contains(": strayed"))
+    }
+
+    fn stop(&self) -> Result<(), String> {
+        stop_box(&self.name, skein::reports::StopReason::Cockpit)
+    }
+
+    fn start(&self) -> Result<String, String> {
+        sandbox_itself(FLEET).exec(
+            &session_script(&self.name, "skein-agent", "exec sleep 300"),
+            Duration::from_secs(60),
+        )
+    }
+
+    fn sock(&self) -> PathBuf {
+        PathBuf::from(box_sock(&self.name))
+    }
+
+    /// The box moves its own `/tmp` aside, so no process can be shown to be its own.
+    fn hide_tmp(&self, hidden: bool) {
+        let tmp = self.fleet.box_root("web-main").join("tmp");
+        let aside = self.fleet.box_root("web-main").join("tmp.aside");
+        match hidden {
+            true => fs::rename(&tmp, &aside).unwrap(),
+            false => fs::rename(&aside, &tmp).unwrap(),
+        }
+    }
+}
+
+impl Drop for Unaddressed {
+    fn drop(&mut self) {
+        for (pid, argv) in common::processes_under(&self.fleet.root) {
+            let server = fs::read_to_string(format!("/proc/{pid}/comm"))
+                .is_ok_and(|c| c.starts_with("tmux: server"));
+            if server || argv.contains(": strayed") {
+                let _ = Command::new("kill")
+                    .args(["-KILL", &pid.to_string()])
+                    .status();
+            }
+        }
+    }
+}
+
+const NOT_ENDED: &str = "skein could not end web-main's session, which still answers";
+
+/// **A stop ends the box's session even when its record does not address it** (SKEIN-2062), with
+/// what left the session, and the start after it makes the one session there then is.
+///
+/// What would make it fail: the stop not ending the server that answers at the socket (it fails,
+/// and the start is refused); ending that server alone (what strayed goes on running).
+#[test]
+fn a_stop_ends_a_session_its_record_does_not_address() {
+    let _env = env_lock();
+    let _real = skein::place::seam::real_crossings();
+    if !bwrap_works() || !have("tmux") {
+        return skip("this machine cannot make a bwrap namespace, or lacks tmux");
+    }
+    let mut pins = env_pins();
+    pins.set("SKEIN_TEST_DOCKER", common::NO_DOCKER);
+    let b = Unaddressed::in_fleet(super::realbox::RealFleet::realbox("stop-unaddressed"));
+    b.stop().expect("the box's own session is ended");
+    anchor_gone(b.server);
+    assert!(!b.strayed(), "the stop left a process of the box running");
+    assert!(!b.sock().exists(), "an ended session's socket was kept");
+    let new = anchor_from_launch(&b.start().expect("the box starts again")).expect("an anchor");
+    let mut expected = vec![new, b.other];
+    expected.sort();
+    assert_eq!(
+        b.servers(),
+        expected,
+        "the box is not one session, the new one"
+    );
+}
+
+/// **A stop signals nothing it cannot show to be the box's own, says it ended nothing, and keeps
+/// the socket**, which is all a start asks, so there is no second session (SKEIN-2062). First the
+/// box's own session once the box has hidden what shows it; then another box's server, at the
+/// socket's own name and behind a link. A link is taken away; the server it led to stays. And a
+/// socket whose session died by itself stops as before.
+///
+/// What would make it fail: a server ended on the kernel's word for its pid alone (the other box
+/// dies); the socket removed whatever answers it (two sessions); the stop answering success.
+#[test]
+fn a_stop_signals_nothing_that_is_not_shown_to_be_the_boxs_own() {
+    let _env = env_lock();
+    let _real = skein::place::seam::real_crossings();
+    if !bwrap_works() || !have("tmux") {
+        return skip("this machine cannot make a bwrap namespace, or lacks tmux");
+    }
+    let mut pins = env_pins();
+    pins.set("SKEIN_TEST_DOCKER", common::NO_DOCKER);
+    let b = Unaddressed::in_fleet(super::realbox::RealFleet::realbox("stop-not-own"));
+    let theirs = PathBuf::from(box_sock(&skein::util::Name::new("web-other").unwrap()));
+
+    b.hide_tmp(true);
+    let stopped = b.stop();
+    let again = b.start();
+    assert_eq!(
+        b.servers(),
+        b.both(),
+        "a start after a stop that ended nothing made a second session: {again:?}"
+    );
+    assert_eq!(stopped, Err(NOT_ENDED.to_string()));
+    let refused = again.expect_err("the box is running, so its start is refused");
+    assert!(refused.contains("web-main is already running"), "{refused}");
+    assert_eq!(ensure_box_session(&b.name), Err(NOT_ENDED.to_string()));
+    b.hide_tmp(false);
+
+    let aside = b.sock().with_extension("aside");
+    fs::rename(b.sock(), &aside).unwrap();
+    fs::hard_link(&theirs, b.sock()).unwrap();
+    let stopped = b.stop();
+    assert_eq!(b.servers(), b.both(), "the stop ended another box's server");
+    assert_eq!(stopped, Err(NOT_ENDED.to_string()));
+    fs::remove_file(b.sock()).unwrap();
+    std::os::unix::fs::symlink(&theirs, b.sock()).unwrap();
+    let stopped = b.stop();
+    assert_eq!(
+        b.servers(),
+        b.both(),
+        "the stop followed a link to another box's server and ended it"
+    );
+    assert_eq!(stopped, Ok(()));
+    assert!(!b.sock().is_symlink(), "the link was kept");
+    fs::rename(&aside, b.sock()).unwrap();
+
+    // The session dies by itself and leaves its socket.
+    let _ = Command::new("kill")
+        .args(["-KILL", &b.server.to_string()])
+        .status();
+    anchor_gone(b.server);
+    assert!(b.sock().exists(), "a killed server leaves its socket");
+    b.stop().expect("there is nothing left to end");
+    assert!(!b.sock().exists(), "a dead session's socket was kept");
+    b.start().expect("a dead session's box starts again");
+}
+
+/// **A destroy ends the session before it deletes the box, and deletes nothing of a box whose
+/// session it cannot end** (SKEIN-2062): deleted under it, the session went on running with no box.
+///
+/// What would make it fail: the destroy deleting whatever the session's ending said (the root goes
+/// with the server running); `destroy_box` not reading what the script said (it answers success and
+/// forgets the box); the destroy not ending the server that answers (the second one fails).
+#[test]
+fn a_destroy_ends_the_session_first_and_deletes_nothing_while_it_runs() {
+    let _env = env_lock();
+    let _real = skein::place::seam::real_crossings();
+    if !bwrap_works() || !have("tmux") {
+        return skip("this machine cannot make a bwrap namespace, or lacks tmux");
+    }
+    let mut pins = env_pins();
+    pins.set("SKEIN_TEST_DOCKER", common::NO_DOCKER)
+        // A destroy is reported to the warden; nothing listens here.
+        .set("SKEIN_WARDEN", "127.0.0.1:1");
+    let b = Unaddressed::in_fleet(super::realbox::RealFleet::realbox("destroy-unaddressed"));
+    let root = b.fleet.box_root("web-main");
+
+    b.hide_tmp(true);
+    let destroyed = destroy_box(&b.name);
+    assert!(
+        root.join("home").is_dir() && b.sock().exists(),
+        "a box whose session still runs was deleted: {destroyed:?}"
+    );
+    assert_eq!(destroyed, Err(NOT_ENDED.to_string()));
+    assert!(
+        shared_record("web-main").is_some(),
+        "a box that is still there was forgotten"
+    );
+    b.hide_tmp(false);
+
+    let destroyed = destroy_box(&b.name);
+    assert_eq!(
+        b.servers(),
+        [b.other],
+        "the destroyed box's session is still running: {destroyed:?}"
+    );
+    destroyed.expect("the box is destroyed");
+    assert!(!root.exists() && !b.strayed());
+}
