@@ -795,7 +795,9 @@ fn a_server_restart_repairs_a_fleet_that_predates_it() {
         // And the warden, at an address where nothing listens, as the box-start test above pins
         // it. Nothing `heal_fleet` calls asks one today; pinned so that a change that makes it ask
         // meets a dead address rather than the default one, which is the owner's (SKEIN-762).
-        .set("SKEIN_WARDEN", "127.0.0.1:1");
+        .set("SKEIN_WARDEN", "127.0.0.1:1")
+        // The door this test watches, on a port of its own: with none named, none is opened.
+        .set("SKEIN_SERVER_PORT", common::free_port().to_string());
     save_config(&Config {
         fleet_sandbox: FLEET.into(),
         fleet_memory: "26g".into(),

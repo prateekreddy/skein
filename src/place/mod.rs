@@ -223,6 +223,21 @@ pub mod seam {
     }
 }
 
+/// **May this process change the machine it runs on, past the paths its caller named?** Its `/etc`,
+/// its packages, its Docker daemon, its filesystem's quotas, its cockpit's port, its person's home:
+/// what no `$SKEIN_HOME` or `$SKEIN_FLEET_ROOT` moves, so a test that has pinned both still reaches
+/// it (`docs/decisions/tests-never-reach-a-live-fleet.md`).
+///
+/// Yes in a skein that is not a test's. **A test's skein may not**: a test process, or a server or
+/// command one started, which [`seam::real_crossings`] says is real in every other way. A test that
+/// has installed a stand-in ([`seam::install`]) may, since what runs is then the test's own.
+///
+/// The one question for all of them, so a place that changes the machine asks it rather than
+/// deciding again what a test is.
+pub fn may_change_this_machine() -> bool {
+    !crate::util::in_test() || seam::installed()
+}
+
 /// The seam's absence, in a build that ships. Every call is compiled away.
 #[cfg(not(debug_assertions))]
 pub mod seam {
@@ -273,6 +288,23 @@ pub use session::*;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **A test's skein may not change the machine, even one that has said its crossings are real**,
+    /// as every server and command a test starts does; one whose crossings are stood in for may.
+    ///
+    /// What makes it fail: the question answered from [`seam::meant`], or not from
+    /// [`crate::util::in_test`].
+    #[test]
+    fn a_tests_skein_may_not_change_the_machine() {
+        let _g = crate::testutil::env_lock();
+        assert!(!may_change_this_machine());
+        {
+            let _real = seam::real_crossings();
+            assert!(!may_change_this_machine());
+        }
+        let _stood_in = seam::doing_nothing();
+        assert!(may_change_this_machine());
+    }
 
     /// The seam actually stands in — otherwise `tools/body-check.py`'s rules on it guard nothing.
     ///

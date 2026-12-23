@@ -800,6 +800,24 @@ fn write_decision(path: &std::path::Path, req: &Request) -> Result<(), String> {
 /// `bootstrap.sh` as byte-for-byte copies, which `tools/package-install-check.py` holds equal.
 pub(crate) const PACKAGE_INSTALL_SH: &str = include_str!("package-install.sh");
 
+/// Its two functions again, refusing: what [`as_this_machine_allows`] puts after them.
+const NO_INSTALL_SH: &str = r#"
+skein_apt_install() { echo "skein: $2 was not installed, because a test does not change the machine it runs on" >>"$1"; return 1; }
+skein_npm_install() { skein_apt_install "$@"; }
+"#;
+
+/// `script`, which begins with [`PACKAGE_INSTALL_SH`], as this process may run it: whole, or with
+/// its installs refused where [`crate::place::may_change_this_machine`] says no. The rest of it
+/// still runs, so a box start still checks what the sandbox has.
+pub(crate) fn as_this_machine_allows(script: &str) -> String {
+    match script.strip_prefix(PACKAGE_INSTALL_SH) {
+        Some(rest) if !crate::place::may_change_this_machine() => {
+            format!("{PACKAGE_INSTALL_SH}{NO_INSTALL_SH}{rest}")
+        }
+        _ => script.to_string(),
+    }
+}
+
 /// The install itself, as a script: [`PACKAGE_INSTALL_SH`], then one call to it.
 ///
 /// It prints the tail of apt's or npm's own output on every exit, success or failure, because
@@ -815,10 +833,10 @@ pub fn install_script(kind: &str, packages: &[String]) -> String {
     } else {
         "skein_apt_install"
     };
-    format!(
+    as_this_machine_allows(&format!(
         "{PACKAGE_INSTALL_SH}\nlog=$(mktemp); {install} \"$log\" {names}; rc=$?; \
          tail -n 25 \"$log\"; rm -f \"$log\"; exit $rc"
-    )
+    ))
 }
 
 /// What an install's outcome says to the box that asked, as an answer's state and reason:
@@ -1273,6 +1291,47 @@ pub fn approved_packages() -> (Vec<String>, Vec<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **An install in a test's skein installs nothing**: neither an approved request's script nor a
+    /// box start's reaches `sudo`, and the request's says why. The stand-in `sudo` would refuse.
+    ///
+    /// What makes it fail: `as_this_machine_allows` handing back the script as it was, or either
+    /// builder no longer asking it.
+    #[test]
+    fn a_tests_skein_installs_no_package() {
+        let _env = crate::testutil::env_lock();
+        let dir = crate::testutil::tempdir();
+        let log = dir.join("asked");
+        for tool in ["sudo", "ps", "npm", "dpkg-query"] {
+            let body = format!(
+                "#!/bin/sh\necho {tool} \"$@\" >> '{}'\nexit 1\n",
+                log.display()
+            );
+            crate::testutil::write_executable(dir.join(tool), body);
+        }
+        let path = format!("{}:{}", dir.display(), std::env::var("PATH").unwrap());
+        let ran = |script: &str| {
+            let out = std::process::Command::new("bash")
+                .args(["-c", script])
+                .env("PATH", &path)
+                .output()
+                .unwrap();
+            let asked = std::fs::read_to_string(&log).unwrap_or_default();
+            assert!(!asked.contains("sudo"), "it asked for root: {asked}");
+            (
+                out.status.success(),
+                String::from_utf8_lossy(&out.stdout).into_owned(),
+            )
+        };
+        for kind in ["apt", "npm"] {
+            let (ok, said) = ran(&install_script(kind, &["jq".into()]));
+            assert!(
+                !ok && said.contains("jq was not installed"),
+                "{kind}: {said}"
+            );
+        }
+        ran(&crate::fleet::substrate_script("libnss3", ""));
+    }
 
     /// Every message file in each box's owner inbox under `home`, as `(box, message)`.
     fn inbox_messages(home: &std::path::Path) -> Vec<(String, serde_json::Value)> {
@@ -2425,6 +2484,9 @@ mod tests {
 
     #[test]
     fn npm_installs_globally_or_it_has_not_installed_for_every_box() {
+        // Stood in for, so this is the script a fleet runs and not the one a test's skein does.
+        let _g = crate::testutil::env_lock();
+        let _stood_in = crate::place::seam::doing_nothing();
         let s = install_script("npm", &["prettier".into()]);
         let call = s
             .strip_prefix(PACKAGE_INSTALL_SH)

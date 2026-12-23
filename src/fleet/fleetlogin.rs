@@ -4,6 +4,56 @@
 
 use super::*;
 
+/// May this process move logins in and out of `$HOME`? In a fleet, always. **A test's skein only when
+/// `$HOME` is one the test gave it**: with none it is the home of the person running the suite, and
+/// a login found there would be copied into the fixture, or replaced by one of the fixture's.
+pub(super) fn home_logins_are_ours() -> bool {
+    crate::place::may_change_this_machine()
+        || is_not_the_persons(
+            std::env::var_os("HOME")
+                .as_deref()
+                .map(std::path::Path::new),
+            account_home().as_deref(),
+        )
+}
+
+/// Whether `home` is known to be another directory than `account`, the account's own home. Not
+/// known when either is missing.
+pub(super) fn is_not_the_persons(
+    home: Option<&std::path::Path>,
+    account: Option<&std::path::Path>,
+) -> bool {
+    matches!((home, account), (Some(home), Some(account)) if !same_place(home, account))
+}
+
+/// The home this process's account has in the user database, whatever `$HOME` says.
+fn account_home() -> Option<std::path::PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    // SAFETY: zeroed is a valid `passwd`; every pointer below is into `buf`, which outlives its use.
+    let mut entry: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut buf = vec![0 as libc::c_char; 16 * 1024];
+    let mut found = std::ptr::null_mut();
+    let rc = unsafe {
+        libc::getpwuid_r(
+            libc::getuid(),
+            &mut entry,
+            buf.as_mut_ptr(),
+            buf.len(),
+            &mut found,
+        )
+    };
+    if rc != 0 || found.is_null() || entry.pw_dir.is_null() {
+        return None;
+    }
+    let dir = unsafe { std::ffi::CStr::from_ptr(entry.pw_dir) };
+    Some(std::ffi::OsStr::from_bytes(dir.to_bytes()).into())
+}
+
+/// Whether two paths are one directory, by name or once links are followed.
+fn same_place(a: &std::path::Path, b: &std::path::Path) -> bool {
+    a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
+}
+
 /// Where the fleet's logins are kept on the HOST, so they outlive the sandbox.
 ///
 /// Not the shared project store — that is data the boxes read, and a credential has no business in
@@ -222,6 +272,9 @@ pub fn sync_fleet_login_saving_only(sandbox: &str) {
 /// So a file that could not be read is skipped entirely — neither direction moves — and named to
 /// the caller, which decides whether that is a warning or a reason to stop.
 fn sync_fleet_login_with(sandbox: &str, allow_restore: bool) -> Vec<(&'static str, String)> {
+    if !home_logins_are_ours() {
+        return Vec::new();
+    }
     let fleet = sandbox_itself(sandbox);
     let dir = fleet_home_dir();
     let now_ms = chrono::Utc::now().timestamp_millis();
@@ -1284,6 +1337,9 @@ mod tests {
         // that reached this machine's live fleet on 2026-09-05 were exactly the ones that minted a
         // token into their own `$SKEIN_HOME` first (SKEIN-530).
         std::env::set_var("SKEIN_FLEET_ROOT", home.join("fleet"));
+        // A home of the test's own, or the sync would move no login at all (`home_logins_are_ours`).
+        let mut pins = env_pins();
+        pins.set("HOME", &home);
 
         let kept = fleet_home_dir().join(LOGIN_FILES[0]);
         std::fs::create_dir_all(kept.parent().unwrap()).unwrap();

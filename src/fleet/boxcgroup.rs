@@ -226,6 +226,17 @@ impl Default for Kernel {
 }
 
 impl Kernel {
+    /// The machine whose cgroup tree is mounted at `mount`. The user manager's slices are in the
+    /// machine's own tree, so a run over another, which only a test names, has no manager to ask:
+    /// `set-property` would cap the live fleet's containers.
+    fn over(mount: &str) -> Kernel {
+        let mut kernel = Kernel::default();
+        if mount != crate::util::DEFAULT_CGROUP_ROOT {
+            kernel.systemctl = "/dev/null/systemctl".into();
+        }
+        kernel
+    }
+
     fn traced(&self, line: &str) {
         if let Some(trace) = &self.trace {
             if let Ok(mut f) = std::fs::OpenOptions::new()
@@ -680,8 +691,9 @@ impl<'h> Work<'h> {
 /// `skein box-cgroup`: `--ceilings`, or `<box> <pid> <limits>`. Always exits 0, having said on
 /// stderr whatever was not written, and for a box printed its state on stdout.
 pub fn run(args: &[String]) -> ! {
-    let mut kernel = Kernel::default();
-    let mut work = Work::new(Named::from_env(), &mut kernel);
+    let named = Named::from_env();
+    let mut kernel = Kernel::over(&named.mount);
+    let mut work = Work::new(named, &mut kernel);
     let state = match args {
         [flag] if flag == "--ceilings" => {
             work.apply_fleet_ceilings();
@@ -808,6 +820,15 @@ mod tests {
     use super::*;
     use std::collections::BTreeMap;
     use std::os::unix::fs::PermissionsExt;
+
+    /// **A run over a test's tree has no user manager to ask**: the slices it would cap are the
+    /// machine's. What makes it fail: `Kernel::over` answering the machine for any mount.
+    #[test]
+    fn a_run_over_another_tree_asks_no_user_manager() {
+        let of = |mount: &str| Kernel::over(mount).systemctl;
+        assert_eq!(of("/dev/null/cgroup"), Path::new("/dev/null/systemctl"));
+        assert_eq!(of(crate::util::DEFAULT_CGROUP_ROOT), Path::new("systemctl"));
+    }
 
     /// The launcher's blocks as they were (module doc).
     const BEFORE: &str = include_str!("../../tests/data/launcher-cgroup-5853aac1.sh");
