@@ -19,8 +19,14 @@
 const nxFetch = window.fetch.bind(window);
 window.fetch = (...args) => nxFetch(...args).then(res => {
   if (res.status === 401) wallUnauthorised();
+  if (res.status === 403 && res.headers.get("x-skein-refused") === "origin") res.clone().text().then(saysWrongAddress);
   return res;
 });
+// A change refused because this page is open at an address skein does not serve (`refuse_page`,
+// `src/bin/skein-server/door.rs`). Every press would meet it, so it is said once, as a notice.
+function saysWrongAddress(said) {
+  if (!notices.some(n => n.text === said)) notice(said, "warn");
+}
 const NOAUTH = { up: false, timer: 0, asking: false };
 // The same line `apiauth::OPEN_FROM_THE_HOST` gives; the "a visitor with no token" check in
 // `tests/ui/next.mjs` holds this page to it.
