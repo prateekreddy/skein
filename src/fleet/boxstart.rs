@@ -453,6 +453,8 @@ pub fn login_life(bytes: &[u8], now_ms: f64) -> Option<i64> {
         return None;
     }
     Some(match number(block.get("expiresAt")) {
+        // Later than a real one can expire, so no login that could seed anything.
+        Some(v) if v > now_ms + super::login::EXPIRY_LIMIT_MS as f64 => return None,
         Some(v) if v > 0.0 => v as i64,
         _ => 0,
     })
@@ -1470,7 +1472,7 @@ mod tests {
         std::fs::write(sandbox.join(".gitconfig"), "[user]\n\tname = skein-test\n").unwrap();
         std::fs::write(
             sandbox.join(".claude").join(LOGIN_REL),
-            r#"{"claudeAiOauth":{"accessToken":"skein-test-canon","expiresAt":9999999999999}}"#,
+            r#"{"claudeAiOauth":{"accessToken":"skein-test-canon"}}"#,
         )
         .unwrap();
         let mut names = vec![

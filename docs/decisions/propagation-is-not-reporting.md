@@ -33,8 +33,8 @@ which were the only thing that remembered a refusal (SKEIN-1802).
 **Enforced at.**
 
 - `src/fleet/login.rs:186` — `carries_login`, presence only, and never expiry.
-- `src/fleet/login.rs:266-267` — `RuntimeLogin` is reporting only: nothing that seeds or heals reads
+- `src/fleet/login.rs:282-283` — `RuntimeLogin` is reporting only: nothing that seeds or heals reads
   it.
 - `src/fleet/fleetlogin.rs:282` — the move, and the incident, where it is decided.
-- `src/fleet/fleetlogin.rs:636` — `an_expired_credential_propagates_exactly_as_far_as_a_live_one`,
+- `src/fleet/fleetlogin.rs:642` — `an_expired_credential_propagates_exactly_as_far_as_a_live_one`,
   which runs the same moves live and expired, so identical expectations are the assertion.

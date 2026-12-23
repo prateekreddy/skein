@@ -101,6 +101,7 @@ HOME_USERS = {
     "src/fleet/create.rs": (3, "the home is one of the sandbox's mounts, by its whole path"),
     "src/fleet/server.rs": (3, "the server is started with `SKEIN_HOME` set to the home"),
     "src/fleet/start.rs": (1, "the fence's may-start check, given the home"),
+    "src/fleet/login.rs": (1, "the visiting list is given the home"),
     "src/fleet/visiting.rs": (1, "the fence's may-start check, given the home"),
     "src/health/volume.rs": (1, "how full the disk the home is on is"),
     "src/machine/pair.rs": (1, "a pairing carries the home it was made in"),
