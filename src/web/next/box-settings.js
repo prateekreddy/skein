@@ -22,8 +22,8 @@
 // (`tracking::set_box_tracking` records the choice, and revokes a token minted elsewhere), so the
 // box is given its own token by `POST /api/boxes/<name>/sync`, a press of its own on a running box.
 // Its agent reads its MCP servers as it starts, so the answer offers
-// `POST /api/boxes/<name>/restart-agent`. What the button says is cockpit/src/tracking.mjs's
-// `trkBoxWire`.
+// `POST /api/boxes/<name>/restart-agent`; a box out of date is asked about whole (`askIfOlder`).
+// What the button says is cockpit/src/tracking.mjs's `trkBoxWire`.
 //
 // Not here yet: renaming a box (no route renames one), and starting the agent with the sandbox (no
 // setting holds it).
@@ -174,12 +174,21 @@ async function restartWiredAgent(name) {
     d = await r.json().catch(() => ({}));
     if (!d.ok) throw new Error(d.error || r.statusText || "no reason given");
   } catch (e) {
+    // Out of date: its page asks about the whole box, whose start loads the tracker's tools too.
+    if (!boxRestarts.get(name)?.busy) askIfOlder(name, d);
     if (boxWiring.name !== name) return;
     boxWiring = { ...boxWiring, busy: "", said: `Its agent was not restarted: ${e.message}`, tone: "bad" };
     renderBoxWire();
     return;
   }
   if (boxWiring.name !== name) return;
+  boxWiring = { name, busy: "", said: "Its agent restarted, with the tracker's tools.", tone: "ok", restart: false };
+  renderBoxWire();
+}
+
+// The whole box restarted, its agent with it, so the agent's restart is no longer offered.
+function wiredBoxRestarted(name) {
+  if (boxWiring.name !== name || !boxWiring.restart) return;
   boxWiring = { name, busy: "", said: "Its agent restarted, with the tracker's tools.", tone: "ok", restart: false };
   renderBoxWire();
 }

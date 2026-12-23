@@ -586,6 +586,23 @@ await check("a box under an older cover restarts whole, says why, and closes its
   if (!(await until(async () => (await page.locator("#boxrestartsaid").count()) && (await text("#boxrestartsaid")) === "alpha-main restarted."))) throw new Error(`the header says ${await text("#boxhead")}`);
   if (!(await until(() => agentSockets() === before + 1))) throw new Error("the agent's terminal did not come back");
 });
+// What would make this fail: box.js showing the refusal as words with nothing to press, or sending
+// the whole-box restart without asking.
+await check("a row that did not know the box is out of date: the server ends nothing, and the page asks about the whole box", async () => {
+  restarts.length = 0;
+  restartAnswer = { ok: false, stale: ["launcher"], error: "alpha-main started before the last update" };
+  await rowIs({ state: "idle" });
+  await page.locator("#boxrestartbtn").click();
+  if (!(await until(async () => (await page.locator("#boxrestartask").count()) === 1))) throw new Error(`no question: ${await text("#boxhead")}`);
+  const ask = await text("#boxrestartask");
+  if (!ask.includes("Restart alpha-main?") || !ask.includes("started before the last update") || !ask.includes("stops everything running in it")) throw new Error(`it asks ${JSON.stringify(ask)}`);
+  if ((await page.evaluate(() => document.activeElement?.id)) !== "boxrestartno") throw new Error("Cancel does not have the focus");
+  if (JSON.stringify(restarts.map(r => r.what)) !== JSON.stringify(["restart-agent"])) throw new Error(`sent ${JSON.stringify(restarts)}`);
+  restartAnswer = { ok: true };
+  await page.locator("#boxrestartyes").click();
+  if (!(await until(async () => (await page.locator("#boxrestartsaid").count()) && (await text("#boxrestartsaid")) === "alpha-main restarted."))) throw new Error(`the header says ${await text("#boxhead")}`);
+  if (JSON.stringify(restarts.map(r => r.what)) !== JSON.stringify(["restart-agent", "restart"])) throw new Error(`sent ${JSON.stringify(restarts)}`);
+});
 await check("a refused restart says the server's reason, and a stopped box has nothing to restart", async () => {
   restarts.length = 0;
   restartAnswer = { ok: false, error: "the box would not stop" };

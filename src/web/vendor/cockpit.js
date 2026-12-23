@@ -931,7 +931,8 @@ function destroyNotice(name, answer) {
 // `cover: "older"` (started before a decision skein would now make differently; `stale` says which,
 // `fleet::why_cover_is_stale`'s keys) is restarted whole, through `POST /api/boxes/<name>/restart`,
 // which is `skein restart`'s own path. Every other box gets `POST …/restart-agent`, which leaves a
-// dev server somebody left running alone.
+// dev server somebody left running alone, and which ends nothing in a box the server finds out of
+// date: that press is then asked about as the whole box's (`boxRestartOlder`).
 //
 // Restart ends the agent's process mid-turn, so an agent-only restart asks first only when the box
 // is working: an idle one has no turn to interrupt, and a question in front of the cheap case
@@ -1033,6 +1034,16 @@ function boxRestartPlan(box, groupOf, also = []) {
     doing: `Restarting ${label} in ${name}…`, done: `${label === "the agent" ? "The agent" : label} restarted in ${name}.`,
     failed: `${label === "the agent" ? "The agent" : label} not restarted in ${name}`,
   };
+}
+
+// The whole-box restart to ask about once `restart-agent` has answered that the box is out of date
+// (SKEIN-2061), or null for any other answer. The row the first plan was read from can be from
+// before an update; the server's `stale` is the same keys read as it answered, and it ended nothing.
+function boxRestartOlder(box, answer, groupOf, also = []) {
+  const stale = answer && !answer.ok && Array.isArray(answer.stale) ? answer.stale : [];
+  if (!stale.length) return null;
+  const plan = boxRestartPlan(box && { ...box, cover: "older", stale }, groupOf, also);
+  return plan && plan.can ? plan : null;
 }
 
 // ── firstrun.mjs ──

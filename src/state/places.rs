@@ -65,9 +65,10 @@ pub struct PlaceRecord {
     /// listed and a live `$SSH_AUTH_SOCK`, because it started the day before the cover did.
     ///
     /// Empty where no launcher answered — a record written before this field, a launcher older than
-    /// the line that prints it, or the adoption path, where no launcher runs. All three mean the
-    /// same thing and it is not "current": the honest reading is *unknown*, and unknown is reported
-    /// as an older cover, because the one direction that must never be guessed is this one.
+    /// the line that prints it, or a `skein start` of a box already running by a skein that wrote
+    /// this over as empty (until SKEIN-2061). All three mean the same thing and it is not
+    /// "current": the honest reading is *unknown*, and unknown is reported as an older cover,
+    /// because the one direction that must never be guessed is this one.
     #[serde(default)]
     pub launcher: String,
     /// What the launcher said about this box's memory ceiling — `capped <limits>`, or `uncapped`
@@ -131,9 +132,9 @@ pub struct PlaceRecord {
     /// record from before this field, read as neither answer, as [`Self::scoped`] is.
     #[serde(default)]
     pub kit: Option<String>,
-    /// What this box was started with ([`BornAs`], SKEIN-1518). `None` is a session no start made
-    /// (the adoption path) or a box started before this field; `fleet::why_cover_is_stale` then
-    /// reads the fields that were kept before it.
+    /// What this box was started with ([`BornAs`], SKEIN-1518). `None` is a box started before
+    /// this field, or one whose record a `skein start` wrote over while it ran (until SKEIN-2061);
+    /// `fleet::why_cover_is_stale` then reads the fields that were kept before it.
     #[serde(default)]
     pub born: Option<BornAs>,
     /// The walls of a box started before [`Self::born`]: what `fleet::walls::cover` was given, and

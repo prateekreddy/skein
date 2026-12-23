@@ -1346,8 +1346,7 @@ fn start_box_inner(
     }
     // Empty on the adoption branch, and correctly so: nothing launched, so nothing reported which
     // cover this namespace has, and the copy of `box-session.sh` on disk answers a different
-    // question. An adopted box reads as running an older cover until it is restarted, which is the
-    // only claim the evidence supports.
+    // question. The record of the start that made the box has that answer, and stands (below).
     let launcher = launched
         .as_deref()
         .map(launcher_from_launch)
@@ -1361,9 +1360,11 @@ fn start_box_inner(
     // The kit the box last finished provisioning with, until the provision below finishes
     // (SKEIN-1923): a restart keeps its last record's, a first start has none.
     let kit_before = crate::place::shared_record(name).and_then(|r| r.kit);
-    // Another start's record stands: it says which launcher and spec the box was started with, and
-    // this start would write it as unknown.
-    if started_by_another.is_none() {
+    // Only for a session this start launched. One it kept, found running or brought up by another
+    // start meanwhile, is the box its record names (`adopt_anchor` refuses any other), and that
+    // record says which launcher and spec the box was started with, which this start would write as
+    // unknown (SKEIN-2061).
+    if launched.is_some() {
         record_place(
             name,
             &PlaceRecord {
@@ -1376,9 +1377,6 @@ fn start_box_inner(
                 ns_start,
                 launcher,
                 ceiling,
-                // `None` on the adoption branch for the reason `launcher` is empty there: nothing
-                // launched, so nothing said what this namespace was born with. `None` is the third
-                // answer and not a guess at either position (SKEIN-1331).
                 scoped: born.as_ref().map(|_| true),
                 exposure: born
                     .as_ref()

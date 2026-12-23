@@ -967,7 +967,7 @@ await page.route(`**/api/boxes/*/restart*`, async route => {
   restarts.push({ path: new URL(req.url()).pathname, method: req.method(), body: req.postData() || null });
   const answer = restartAnswers.shift() || { ok: true, clears: false };
   if (answer.clears) { signIn.boxes = []; fakeQueue = []; }
-  route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: answer.ok, ...(answer.error ? { error: answer.error } : {}) }) });
+  route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: answer.ok, ...(answer.error ? { error: answer.error } : {}), ...(answer.stale ? { stale: answer.stale } : {}) }) });
 });
 const answerLabels = async () => (await detail.locator(".opt .ot").allInnerTexts()).map(t => t.replace(/\s+/g, " ").trim());
 signIn.live = true;
@@ -1018,6 +1018,22 @@ await check("a restart that leaves the box at the sign-in screen keeps the item,
   const said = await detail.locator(".idsaid").innerText();
   if (!said.startsWith(`${BOX} restarted. It still opens on Claude Code's sign-in screen`)) throw new Error(`said: ${said}`);
   if ((await rows()).length !== 1) throw new Error(`rows: ${JSON.stringify(await rows())}`);
+});
+
+// Health can stop naming the box while its item is still up, and the restart is then the agent's.
+// What would make this fail: inbox.js saying the refusal with nothing to press.
+await check("an agent's restart the server answers is out of date is asked about whole", async () => {
+  const before = restarts.length;
+  restartAnswers.push({ ok: false, error: "older", stale: ["launcher"] });
+  await page.evaluate(b => {
+    const plan = boxRestartPlan({ ...boxNamed(b), cover: "", stale: [] }, groupOf);
+    ibRestartNow(ibSelected(ibItems()), b, plan);
+  }, BOX);
+  if (!(await until(async () => (await page.locator("#ibrestartask").count()) === 1))) throw new Error("nothing was asked");
+  if (!(await page.locator("#ibrestartask").textContent()).includes("This box started before the last update")) throw new Error(`asked: ${await page.locator("#ibrestartask").textContent()}`);
+  if (JSON.stringify(restarts.slice(before).map(r => r.path)) !== JSON.stringify([`/api/boxes/${BOX}/restart-agent`])) throw new Error(`sent ${JSON.stringify(restarts.slice(before))}`);
+  await page.locator("#ibrestartno").click();
+  restarts.length = before;
 });
 
 // What would make this fail: the row left up once health no longer names the box, or the

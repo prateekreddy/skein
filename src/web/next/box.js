@@ -108,10 +108,22 @@ function pressBoxRestart(name) {
   const mine = boxRestarts.get(name);
   if (!plan || !plan.can || (mine && (mine.busy || mine.asking))) return;
   if (!plan.ask) { restartBoxNow(name, plan); return; }
+  askBoxRestart(name, plan);
+}
+function askBoxRestart(name, plan) {
   boxRestarts.set(name, { plan, asking: true, busy: false, said: "", tone: "" });
   renderBoxHead();
-  // Cancel has the focus, so a stray Enter costs nothing.
-  document.getElementById("boxrestartno")?.focus();
+  // Cancel has the focus, so a stray Enter costs nothing. Only on this box's own page: the server
+  // can be what makes it ask, after the person has gone to another.
+  if (NX.place === "box" && NX.box === name) document.getElementById("boxrestartno")?.focus();
+}
+// Ask about the whole box when `answer`, from `restart-agent`, says it is out of date. Whether it did.
+function askIfOlder(name, answer) {
+  const plan = boxRestartOlder(boxNamed(name), answer, groupOf, loginRestartAlso(name, NX.health));
+  if (!plan) return false;
+  askBoxRestart(name, plan);
+  loadBoxes();
+  return true;
 }
 function cancelBoxRestart(name) {
   boxRestarts.delete(name);
@@ -134,6 +146,8 @@ async function restartBoxNow(name, plan) {
       : { method: "POST" });
     d = await r.json().catch(() => ({ ok: false, error: r.statusText }));
   } catch (e) { d = { ok: false, error: e.message }; }
+  if (askIfOlder(name, d)) return;
+  if (d.ok && plan.whole) wiredBoxRestarted(name);
   boxRestarts.set(name, { plan: null, asking: false, busy: false,
     said: d.ok ? plan.done : `${plan.failed}: ${d.error || "no reason given"}`, tone: d.ok ? "ok" : "bad" });
   // The agent's terminal was attached to the session that just ended: drop it, so showing the box
