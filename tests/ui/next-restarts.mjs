@@ -54,18 +54,22 @@ await page.route("**/api/restarts/old", r => r.fulfill({ json: { boxes: [
   { name: "acme-api", work: ["a turn"], hears: false }, { name: "acme-web", work: [], hears: true },
 ] } }));
 const posts = [];
-let run = null;
+// `quiet`: the server stops answering, so what still moves is the page's own count.
+let run = null, due = 0, quiet = false;
 await page.route(/\/api\/restarts(\/now|\/cancel)?$/, r => {
   const q = r.request();
   if (q.method() === "POST") {
     posts.push([new URL(q.url()).pathname, q.postDataJSON()]);
     const over = q.url().endsWith("/cancel");
+    due = Date.now() + 100_000;
     run = { standing: !over, cancelled: over, boxes: [
-      over ? { name: "acme-api", state: "cancelled", worked: true } : { name: "acme-api", state: "waiting", left: 100, worked: true },
+      over ? { name: "acme-api", state: "cancelled", worked: true } : { name: "acme-api", state: "waiting", worked: true },
       { name: "acme-web", state: "restarted", worked: false },
     ] };
   }
-  return r.fulfill({ json: { run } });
+  if (quiet) return r.abort();
+  const left = Math.round((due - Date.now()) / 1000);
+  return r.fulfill({ json: { run: run && { ...run, boxes: run.boxes.map(b => (b.state === "waiting" ? { ...b, left } : b)) } } });
 });
 const archives = [];
 await page.route("**/api/repos/acme/archive", r => { archives.push(r.request().postDataJSON()); return r.fulfill({ json: { stopped: ["acme-api"], warnings: [] } }); });
@@ -101,9 +105,13 @@ await check("the confirmed press goes for the boxes it named, and the run is sho
 });
 await check("the time counts down there and at the top of the Inbox", async () => {
   const secs = async sel => { const m = /acme-api in (\d+):(\d\d)/.exec(await text(sel)); return m ? Number(m[1]) * 60 + Number(m[2]) : null; };
+  quiet = true;
+  await page.waitForTimeout(500);
   const was = await secs("#updrestarts");
   if (was === null) throw new Error(await text("#updrestarts"));
-  if (!(await until(async () => (await secs("#updrestarts")) < was))) throw new Error(`it stays at ${was}`);
+  const fell = await until(async () => { const now = await secs("#updrestarts"); return now !== null && now < was - 1; });
+  quiet = false;
+  if (!fell) throw new Error(`it stays at ${was}`);
   await inbox();
   if (!(await until(() => visible("#inboxrestarts")))) throw new Error("the Inbox says nothing");
   if ((await secs("#inboxrestarts")) === null) throw new Error(await text("#inboxrestarts"));
