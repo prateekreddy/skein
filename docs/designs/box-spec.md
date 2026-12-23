@@ -405,14 +405,16 @@ rendered from it, and the environment skein sets in the box, name and value.
 | `moved` | `fleet_root`, `root`, `state` |
 | `telemetry` | `telemetry` |
 | `agent-cli`, `rust-toolchain` | `versions` |
-| `kinds` | `kinds`, when both starts could tell them and the environment they give the box differs |
 | `cgroup` | `boxes_cgroup`, onto agent's user manager |
 | `broker-address` | `gh_broker`, when both name a broker |
 | `home` | `mounts` that left skein's home open (SKEIN-2012) |
 
 **No reason**, each because a restart is not what a change to it needs: the memory limits and
 guarantees, which are applied to running boxes; a mount taken away, which stays hidden; the paths of
-the sandbox's own user, which are read from whoever asks. Two directories are the same when they
+the sandbox's own user, which are read from whoever asks; and the project's kinds (`kinds`), which
+only say where its tools keep their caches. An agent adding a `package.json` is ordinary work, and a
+badge that comes up for that teaches people to ignore the badge, so the new caches wait for the next
+start, whenever it is. Two directories are the same when they
 resolve to the same one.
 
 **Three things stay beside the spec.** The launcher's text and the shims' bodies are a program and

@@ -548,7 +548,6 @@ export const BOX_RESTART_REASONS = {
   mounts: "a new folder was shared with the fleet",
   store: "where its repository is kept was changed",
   moved: "skein's own folder was moved",
-  kinds: "the kinds of project in its repository changed",
   cgroup: "the way a box's memory is limited was changed",
   "broker-address": "skein's GitHub broker moved",
   telemetry: "the telemetry setting was changed",

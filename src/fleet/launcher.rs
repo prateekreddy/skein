@@ -95,7 +95,6 @@ pub const RESTART_REASONS: &[(&str, &str)] = &[
     ("telemetry", "the telemetry setting was changed"),
     ("agent-cli", "a new agent CLI version was rolled out"),
     ("rust-toolchain", "a new Rust toolchain was rolled out"),
-    ("kinds", "the kinds of project in its repository changed"),
     ("cgroup", "the way a box's memory is limited was changed"),
     ("broker-address", "skein's GitHub broker moved"),
     ("kit", "the box's setup scripts were updated"),
@@ -157,7 +156,6 @@ fn respecified(born: &BoxSpec, now: &BoxSpec) -> Vec<&'static str> {
         telemetry,
         repo,
         versions,
-        kinds,
         fleet_root,
         root,
         state,
@@ -181,6 +179,10 @@ fn respecified(born: &BoxSpec, now: &BoxSpec) -> Vec<&'static str> {
         start_bin: _,
         pidfile: _,
         fleet_name: _,
+        // Where the box's tools keep their caches, by what is in its checkout. An agent adding a
+        // `package.json` is ordinary work, and a badge that comes up for that is one people learn to
+        // ignore. The next start uses the new caches, and until it the tools work with their own.
+        kinds: _,
         // The sandbox user's own, the same for every start in this sandbox. They are read from the
         // environment of whoever asks, so a doctor run as somebody else would call every box stale.
         home: _,
@@ -214,19 +216,6 @@ fn respecified(born: &BoxSpec, now: &BoxSpec) -> Vec<&'static str> {
         stale.push("telemetry");
     }
     stale.extend(super::versions::stale_keys(&born.versions, versions));
-    // Only what a kind changes in the box, which is where its tools keep their caches: nothing for a
-    // box with no tools area. A checkout that cannot be read says nothing, and neither does a box
-    // started before it had one, as a visiting box is: it was given every kind's caches, so a
-    // restart brings it none it lacks.
-    if born.kinds.is_some() && kinds.is_some() && born.kinds != *kinds {
-        let recast = BoxSpec {
-            kinds: kinds.clone(),
-            ..born.clone()
-        };
-        if recast.environment("") != born.environment("") {
-            stale.push("kinds");
-        }
-    }
     // Only onto agent's user manager, where the boxes and their containers have one ceiling. The
     // other way is what a `skein` run from a login shell works out for itself (`fleet::boxes_tree`).
     if born.boxes_cgroup != *boxes_cgroup && *boxes_cgroup != boxes_cgroup_rel_for(&BoxesTree::Root)
@@ -1439,11 +1428,6 @@ mod tests {
         let stale = || why_cover_is_stale("web-main", &record);
         assert_eq!(stale(), none, "nothing changed");
 
-        let tree = std::path::Path::new(&box_root(&name)).join("tree");
-        std::fs::write(tree.join("package.json"), "{}").unwrap();
-        assert_eq!(stale(), vec!["kinds"]);
-        std::fs::remove_file(tree.join("package.json")).unwrap();
-
         let set = |change: &dyn Fn(&mut crate::repos::Repo)| {
             let mut repos = load_repos();
             change(&mut repos[0]);
@@ -1528,20 +1512,6 @@ mod tests {
         assert_eq!(respecified(&wider, &now), none, "a mount was taken away");
         assert_eq!(respecified(&on("1 /d"), &on("")), none, "no broker runs");
         assert_eq!(
-            against(&|n| n.kinds = None),
-            none,
-            "the checkout did not read"
-        );
-        let unread = BoxSpec {
-            kinds: None,
-            ..born.clone()
-        };
-        assert_eq!(
-            respecified(&unread, &now),
-            none,
-            "started before its checkout was there, with every kind's caches"
-        );
-        assert_eq!(
             against(&|n| n.home = "/root".into()),
             none,
             "another user asks"
@@ -1557,6 +1527,38 @@ mod tests {
         assert_eq!(
             against(&|n| n.store = link.to_string_lossy().into_owned()),
             none
+        );
+    }
+
+    /// **A box whose project gains a kind is not asked to restart, and its next start gives it that
+    /// kind's caches** (SKEIN-1518): an agent adding a `package.json` is ordinary work.
+    ///
+    /// What would make it fail: `kinds` given a reason in `respecified` (the box reads stale), or
+    /// left out of what a start is given (the next start has no npm cache).
+    #[test]
+    fn a_box_whose_project_gains_a_kind_is_current_and_its_next_start_has_the_caches() {
+        let _g = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        pin(&mut env, &home);
+        let (name, record) = started_now(&home);
+        let sets_npm_cache = |record: &crate::place::PlaceRecord| {
+            let born = record.born.as_ref().unwrap();
+            born.environment.contains_key("npm_config_cache")
+        };
+        assert!(!sets_npm_cache(&record), "it had the kind already");
+        let tree = std::path::Path::new(&box_root(&name)).join("tree");
+        std::fs::write(tree.join("package.json"), "{}").unwrap();
+        assert_eq!(why_cover_is_stale("web-main", &record), Vec::<&str>::new());
+
+        let next = BoxSpec::for_box(&name, &mut |_| {});
+        let start = next.render(&name, "skein-shell", "exec bash -l");
+        assert!(start.contains(" SKEIN_BOX_KINDS='node' "), "{start}");
+        let restarted = record_of(&next);
+        assert!(sets_npm_cache(&restarted));
+        assert_eq!(
+            why_cover_is_stale("web-main", &restarted),
+            Vec::<&str>::new()
         );
     }
 
