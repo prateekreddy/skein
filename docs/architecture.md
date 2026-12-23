@@ -65,7 +65,10 @@ not passed; the `tokens` reconciler carries that out. A box's disk
 allowance (`src/state/disk.rs`): an ask reads "approved" only while the allowance in force covers
 what was asked. A box's status (`src/state/box_status.rs`): the word a board row shows is
 derived from the box's turn state, whether its process is up, its start records and its registry
-entry's age, in one function, and stored nowhere.
+entry's age, in one function, and stored nowhere. A record of a start or a session counts only
+while it is about the box's present one: a start by the process running it
+(`state::starts::Starting::runs`), and what a session last said until the next is launched
+(`fleet::start`'s `forget_turn_state`).
 
 ### 2.2 Request
 
