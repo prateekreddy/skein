@@ -18,6 +18,10 @@
 //! could otherwise write after its work was read and before the volume went back, and that work
 //! would be in neither place.
 //!
+//! **Each token is counted once** (SKEIN-2053): the conversations are on the volume, so the fleet it
+//! goes back to is left how far each box's were counted here ([`leave_counts`]), and goes on from
+//! there.
+//!
 //! **Safe to kill and run again.** The bundle is written beside its name and renamed into it, so a
 //! kill leaves nothing under the name and the rerun writes it again. Beside it is the reading it
 //! was written from; a rerun that reads the fleet differently writes it again, and the fleet is
@@ -553,6 +557,8 @@ pub fn migrate_rollback(
         );
         let json = serde_json::to_vec(&read).map_err(|e| e.to_string())?;
         let dir = read_from.parent().unwrap_or(Path::new("/"));
+        // Not there yet when nothing was set aside.
+        fs::create_dir_all(dir).map_err(|e| held(format!("creating {}: {e}", dir.display())))?;
         write_atomic(&read_from, dir, &json).map_err(held)?;
     }
     // The last reading before the flip: a write since the one set aside is refused, and the rerun
@@ -565,6 +571,8 @@ pub fn migrate_rollback(
             what_of(&boxes_since, &stores_since)
         )));
     }
+
+    said.extend(leave_counts(&home, &mine, back_to));
 
     let now = fence::flip(&home, Some(&owner), back_to, &from.machine).map_err(|e| {
         held(match e {
@@ -583,6 +591,36 @@ pub fn migrate_rollback(
         now.epoch
     ));
     Ok(said.join("\n"))
+}
+
+/// File each box's token counts in its repo's runs, and leave how far they go for fleet `back_to`
+/// ([`crate::reports::take_counts`]). A box stopped by [`quiesce`] has filed its own; one that
+/// ended with its machine has not. Counts that cannot be filed are said and not left, so the turns
+/// they are of are counted on the other fleet. Returns what the person is told.
+fn leave_counts(home: &Path, mine: &str, back_to: &str) -> Vec<String> {
+    let mut said = crate::reports::take_counts(&crate::state::home::counts_for(home, mine));
+    let at = crate::state::home::counts_for(home, back_to);
+    for name in sorted_names(Path::new(&crate::reports::reports_dir())).unwrap_or_default() {
+        let Some(name) = name.to_str().and_then(crate::util::Name::new) else {
+            continue;
+        };
+        let repo = crate::repos::repo_for_box(name.as_str()).filter(|r| !r.store.is_empty());
+        let filed = match repo {
+            Some(repo) => crate::reports::file_run(home, &repo.id, &name),
+            None => Ok(()),
+        };
+        if let Err(why) = filed.and_then(|()| crate::reports::leave_counts(&name, &at)) {
+            said.push(format!("{name}: {why}"));
+        }
+    }
+    said.iter()
+        .map(|why| {
+            format!(
+                "How far a box's tokens were counted could not be handed over, so fleet {back_to} \
+                 may count some of its turns twice. {why}"
+            )
+        })
+        .collect()
 }
 
 /// How to bring set-aside work back, for the person on the fleet it goes back to.

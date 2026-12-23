@@ -292,14 +292,11 @@ impl Rig {
         let shim_dir = self.tmp.join("bin");
         std::fs::create_dir_all(&shim_dir).unwrap();
         // The helper installed executable, as the fleet installs it beside the launcher.
-        use std::os::unix::fs::PermissionsExt as _;
         let helper = shim_dir.join("git-credential-skein");
-        std::fs::write(
+        common::write_executable(
             &helper,
             std::fs::read(repo.join("src/git-credential-skein.sh")).unwrap(),
-        )
-        .unwrap();
-        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         // The `gh` shim as the launcher writes it: the three values, then the static body.
         let real_gh = String::from_utf8(
             Command::new("sh")
@@ -317,8 +314,7 @@ impl Rig {
             std::fs::read_to_string(repo.join("src/gh-shim.sh")).unwrap()
         );
         let shim_path = shim_dir.join("gh");
-        std::fs::write(&shim_path, shim).unwrap();
-        std::fs::set_permissions(&shim_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        common::write_executable(&shim_path, shim);
         let gitconfig = self.tmp.join("gitconfig");
         std::fs::write(
             &gitconfig,

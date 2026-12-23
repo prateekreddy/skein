@@ -149,9 +149,7 @@ fn a_server_start_asks_sbx_nothing() {
         ),
     ] {
         let path = bin.join(name);
-        std::fs::write(&path, body).unwrap();
-        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-            .unwrap();
+        crate::common::write_executable(&path, body);
     }
     let path = format!(
         "{}:{}",

@@ -263,7 +263,6 @@ pub(crate) fn register_store(store: &std::path::Path, ids: &[&str]) {
 /// start would go and fetch one. The command answers `--version` as the real one does.
 pub(crate) fn plant_claude_rollout() {
     use crate::fleet::{depot, versions};
-    use std::os::unix::fs::PermissionsExt;
     let pin = versions::CLAUDE_CODE_PIN.trim();
     let entry = format!("claude@{pin}");
     let at = depot::kind_dir(&versions::AGENT_CLI).join(&entry);
@@ -273,8 +272,7 @@ pub(crate) fn plant_claude_rollout() {
         .join(cli.package)
         .join("bin/claude.exe");
     std::fs::create_dir_all(program.parent().unwrap()).unwrap();
-    std::fs::write(&program, format!("#!/bin/sh\necho '{pin} (Claude Code)'\n")).unwrap();
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    write_executable(&program, format!("#!/bin/sh\necho '{pin} (Claude Code)'\n"));
     std::fs::create_dir_all(at.join("bin")).unwrap();
     std::os::unix::fs::symlink(
         format!("../lib/node_modules/{}/bin/claude.exe", cli.package),

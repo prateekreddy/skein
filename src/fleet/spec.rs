@@ -638,25 +638,17 @@ mod tests {
         let launcher = home.join("fleet/.skein/box-session.sh");
         std::fs::create_dir_all(launcher.parent().unwrap()).unwrap();
         let seen = home.join("seen");
-        std::fs::write(
+        crate::testutil::write_executable(
             &launcher,
             format!(
                 "#!/bin/bash\nenv -0 > {}\n",
                 sh_quote(&seen.to_string_lossy())
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(
-            &launcher,
-            std::os::unix::fs::PermissionsExt::from_mode(0o755),
-        )
-        .unwrap();
+        );
         // A stand-in for `skein box-start --launch <launcher> …`, which execs the launcher with its
         // environment and nothing else of its own but `SKEIN_BOX_HELD`.
         let start = home.join("fleet/.skein/skein");
-        std::fs::write(&start, "#!/bin/bash\nshift 2\nexec \"$@\"\n").unwrap();
-        std::fs::set_permissions(&start, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-            .unwrap();
+        crate::testutil::write_executable(&start, "#!/bin/bash\nshift 2\nexec \"$@\"\n");
         let name = Name::new("web-main").unwrap();
         let run_as = |visiting: bool, brokered: bool| -> Vec<(String, String)> {
             let spec = BoxSpec {

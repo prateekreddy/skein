@@ -11,15 +11,13 @@ mod common;
 
 use common::Scratch;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Output};
 use std::time::{Duration, Instant};
 
 fn script(path: &Path, body: &str) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    common::write_executable(path, format!("#!/bin/sh\n{body}\n"));
 }
 
 /// A home with skein-fleet installed in it, and the stand-ins on a PATH of their own. The console
@@ -30,7 +28,7 @@ fn host(root: &Path) -> std::path::PathBuf {
     let current = home.join(".local/share/skein-fleet/current");
     fs::create_dir_all(&current).unwrap();
     let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("krunboot/install/skein-fleet");
-    fs::copy(&shipped, current.join("skein-fleet")).unwrap();
+    common::write_executable(current.join("skein-fleet"), fs::read(&shipped).unwrap());
     script(
         &current.join("skein-krun"),
         "[ \"$1\" = status ] && echo 'ok state=booting boot_ms=0 uptime_ms=1000'",

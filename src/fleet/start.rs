@@ -434,6 +434,14 @@ pub fn start_box(
 ) -> Result<Vec<String>, String> {
     // First, so a fenced fleet writes nothing to a volume that is not its own.
     crate::fence::ensure_may_start(&skein_home())?;
+    // Before any box runs here after a rollback gave this fleet its volume back.
+    if let Some(mine) = crate::fence::fleet_id_here() {
+        for why in
+            crate::reports::take_counts(&crate::state::home::counts_for(&skein_home(), &mine))
+        {
+            eprintln!("skein: some of a box's turns may be counted twice: {why}");
+        }
+    }
     // Whatever happened, the sweep's picture is now older than the act. On success there is a box
     // that was not there; on failure there may be a half-started one — and the caller is a person
     // who just pressed a button and is looking at the row.

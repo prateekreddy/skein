@@ -727,12 +727,10 @@ pub fn run(args: &[String]) -> ! {
 #[cfg(test)]
 pub(crate) mod testing {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     /// A stand-in program at `path`: `body` in a `sh` script.
     pub fn program(path: &Path, body: &str) {
-        std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::testutil::write_executable(path, format!("#!/bin/sh\n{body}\n"));
     }
 
     /// A machine under `dir`: `sudo` that logs its arguments to `dir/sudo.log` and runs them,
