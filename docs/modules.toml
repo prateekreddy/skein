@@ -590,7 +590,8 @@ depends_on = ["boxfile", "config", "registry", "reports", "state", "util"]
 # Inbox is sent anew at the event stream's next turn (SKEIN-1523).
 # `config` and `state` for the root of every box's state directory, `state::boxes::root` given
 # skein's home (SKEIN-1975).
-depends_on = ["asks", "box_rules", "config", "diskask", "fleet", "gitgate", "mailbox", "outbox", "permask", "queue", "state", "substrate", "util"]
+# `unmoved` so a pass reads nothing when no record and no inbox was written (SKEIN-2029).
+depends_on = ["asks", "box_rules", "config", "diskask", "fleet", "gitgate", "mailbox", "outbox", "permask", "queue", "state", "substrate", "unmoved", "util"]
 
 [current.outbox]
 # Each box's outbox (SKEIN-1517): envelopes read once, copied onto the host and refused with a
@@ -921,6 +922,10 @@ depends_on = ["signal"]
 # and the second is docs/decisions/five-nouns-replace-the-primitives.md §2.3's type rather than a string this module invents. Nothing else: provenance
 # that had to ask `config` or `fleet` anything would be provenance the subject could shape.
 depends_on = ["source"]
+
+[current.unmoved]
+# Nothing: whether what a loop reads was written since it last read it, by `lstat` (SKEIN-2029).
+depends_on = []
 
 [current.update]
 # Whether the skein you are running is the newest one, and the button that makes it so.

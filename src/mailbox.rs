@@ -922,6 +922,34 @@ fn same_answer(had: &Answers, a: &Answers) -> bool {
 }
 
 pub fn write_answer(box_name: &str, a: &Answers, ts: &str) -> Result<bool, String> {
+    let mut had = Name::new(box_name)
+        .map(|name| answers_in(&name))
+        .unwrap_or_default();
+    write_answer_among(&mut had, box_name, a, ts)
+}
+
+/// Every answer in one box's inbox, with its file.
+pub(crate) fn answers_in(box_name: &Name) -> Vec<(PathBuf, Message)> {
+    let Ok(entries) = fs::read_dir(owner_inbox(box_name)) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("json"))
+        .filter_map(|p| read_message(&p).ok().flatten().map(|m| (p, m)))
+        .filter(|(_, m)| m.kind == "answer" && m.answers.is_some())
+        .collect()
+}
+
+/// [`write_answer`] into an inbox whose answers the caller has read ([`answers_in`]), which is
+/// kept as the inbox now is: for a caller with many answers to put in one inbox.
+pub(crate) fn write_answer_among(
+    had: &mut Vec<(PathBuf, Message)>,
+    box_name: &str,
+    a: &Answers,
+    ts: &str,
+) -> Result<bool, String> {
     if box_name == "broadcast" {
         return Err(format!("unusable box name {box_name:?}"));
     }
@@ -941,33 +969,24 @@ pub fn write_answer(box_name: &str, a: &Answers, ts: &str) -> Result<bool, Strin
         return Err(format!("unusable request id {:?}", a.request));
     }
     let dir = owner_inbox(&name);
-    fs::create_dir_all(&dir).map_err(|e| format!("inbox dir: {e}"))?;
     let mut same = Vec::new();
     let mut kept = None;
-    if let Ok(entries) = fs::read_dir(&dir) {
-        for e in entries.flatten() {
-            let path = e.path();
-            if path.extension().and_then(|s| s.to_str()) != Some("json") {
-                continue;
-            }
-            let Ok(Some(m)) = read_message(&path) else {
-                continue;
-            };
-            let Some(f) = m.answers.as_ref().filter(|_| m.kind == "answer") else {
-                continue;
-            };
-            if f.queue != a.queue || f.request != a.request {
-                continue;
-            }
-            if kept.is_none() && same_answer(f, a) && m.to == box_name {
-                kept = Some(path);
-            } else {
-                same.push(path);
-            }
+    for (path, m) in had.iter() {
+        let Some(f) = &m.answers else {
+            continue;
+        };
+        if f.queue != a.queue || f.request != a.request {
+            continue;
+        }
+        if kept.is_none() && same_answer(f, a) && m.to == box_name {
+            kept = Some(path);
+        } else {
+            same.push(path.clone());
         }
     }
     let wrote = kept.is_none();
     if wrote {
+        fs::create_dir_all(&dir).map_err(|e| format!("inbox dir: {e}"))?;
         let msg = Message {
             from: "skein".into(),
             to: box_name.into(),
@@ -984,9 +1003,13 @@ pub fn write_answer(box_name: &str, a: &Answers, ts: &str) -> Result<bool, Strin
         let file = format!("answer.{}.{}.{}.json", a.queue, a.request, a.state);
         write_fresh(&dir, &file, &json)?;
         same.retain(|p| p.file_name().and_then(|n| n.to_str()) != Some(file.as_str()));
+        let path = dir.join(file);
+        had.retain(|(p, _)| *p != path);
+        had.push((path, msg));
     }
     for p in same {
-        let _ = fs::remove_file(p);
+        let _ = fs::remove_file(&p);
+        had.retain(|(q, _)| *q != p);
     }
     Ok(wrote)
 }

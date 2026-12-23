@@ -37,6 +37,10 @@ use std::path::Path;
 /// are deciding whether a green run on their machine means what they want it to mean.
 const GATED: &[(&str, &str)] = &[
     (
+        "a_pass_reads_an_inbox_once_and_a_quiet_one_not_at_all",
+        "counts the files a pass opens with inotify, which only Linux has",
+    ),
+    (
         "this_machines_proc_stat_reads_as_a_busy_count",
         "reads the kernel's own /proc/stat, which only Linux has",
     ),
