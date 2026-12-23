@@ -18,9 +18,19 @@ copy two boxes were already logged out of.
 
 `expiresAt` is the one usable signal. An access token can only be obtained by successfully using
 the refresh token, so a fresh `expiresAt` reports a refresh that happened, where
-`refreshTokenExpiresAt` is a claim about the future (`src/fleet/login.rs:370-374`). Evidence about
+`refreshTokenExpiresAt` is a claim about the future (`src/fleet/login.rs:384-388`). Evidence about
 the past beats a promise, the same distinction as
 [propagation-is-not-reporting.md](propagation-is-not-reporting.md).
+
+**An `expiresAt` later than a real token's is no evidence.** An access token lives about 8 hours, so
+a copy that expires more than 24 hours from now reports no refresh. It is no candidate, it is
+replaced like a copy with no login, and the tick says so. The login is shared by every box of every
+repo, since they share one account and one rotating token, except a visiting box, which takes no
+part. Which boxes there are comes from skein's records, not from the directories under the fleet root.
+
+**Which account a login is for is not known.** The credentials file does not name it. The box's
+`~/.claude.json` does (`oauthAccount`), but skein moves the login without that file, so it can name
+the account the box had before.
 
 **How to check a fleet without moving a token.** Compare an 8-character prefix of the sha256 of
 `claudeAiOauth.refreshToken` across the copies. More than one distinct prefix means boxes are
@@ -32,19 +42,22 @@ hash reads a healthy fleet as orphaned.
 
 - Ranking candidates by `refreshTokenExpiresAt`.
 - Changing one election without the other.
+- Limiting a refresh to the boxes of one repo.
 
 **Enforced at.**
 
-- `src/fleet/login.rs:362` — the heal's judgement of each copy, with the two fields' jobs; the
+- `src/fleet/login.rs:376` — the heal's judgement of each copy, with the two fields' jobs; the
   election made from those judgements is `state::login::reconcile`.
-- `src/fleet/boxstart.rs:481` — `login_life`, the box's election at session start (`skein box-start`).
-- `src/fleet/login.rs:1711` — `the_two_elections_agree_on_which_login_is_best`, which asserts that
+- `src/fleet/boxstart.rs:482` — `login_life`, the box's election at session start (`skein box-start`).
+- `src/fleet/login.rs:2077` — `the_two_elections_agree_on_which_login_is_best`, which asserts that
   they agree rather than what they answer.
 
-- `src/fleet/login.rs:274` — `login_state`, reporting's judgement: a copy whose refresh token has
+- `src/fleet/login.rs` — `EXPIRY_LIMIT_MS`, `login_boxes`, and the tests
+  `an_expiry_no_real_token_has_wins_nothing` and `a_visiting_box_takes_no_part_in_the_fleets_login`.
+- `src/fleet/login.rs:286` — `login_state`, reporting's judgement: a copy whose refresh token has
   not expired but whose `expiresAt` is more than `STALE_AFTER_MS` (12 hours) past is `Stale`, and
   no surface built on it calls a stale copy signed in (SKEIN-490).
-- `src/fleet/login.rs:248` — `STALE_AFTER_MS`, with why 12 hours: an access token lives about 8,
+- `src/fleet/login.rs:249` — `STALE_AFTER_MS`, with why 12 hours: an access token lives about 8,
   and the heal carries the freshest copy every 60 seconds.
 - `src/fleet/login.rs` — `a_login_is_stale_only_once_its_last_refresh_is_past_twelve_hours`, the
   edges of that threshold.

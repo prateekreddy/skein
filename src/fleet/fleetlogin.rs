@@ -29,11 +29,12 @@ pub fn runtime_logins() -> Vec<RuntimeLogin> {
     let dir = fleet_home_dir();
     let now_ms = chrono::Utc::now().timestamp_millis();
     let root = std::path::PathBuf::from(fleet_root());
+    let boxes = login_boxes().unwrap_or_default().boxes;
     LOGIN_FILES
         .iter()
         .map(|rel| {
             let mut copies: Vec<Vec<u8>> = std::fs::read(dir.join(rel)).into_iter().collect();
-            copies.extend(box_copies(&root, rel));
+            copies.extend(box_copies(&root, &boxes, rel));
             RuntimeLogin {
                 runtime: runtime_of(rel),
                 state: freshest_state(&copies, now_ms),
@@ -45,29 +46,22 @@ pub fn runtime_logins() -> Vec<RuntimeLogin> {
 /// The largest credentials file read from a box: a few hundred bytes in practice.
 const BOX_COPY_CAP: u64 = 1 << 20;
 
-/// Every box's copy of `rel` below its home, under `root`: the copies the heal elects from beside
-/// the fleet's own. Each is the box's to write, so every step is a held directory opened with
+/// The copy of `rel` below each of `boxes`' homes, under `root`: the copies the heal elects from
+/// beside the fleet's own ([`login_boxes`]). Each is the box's to write, so every step is a held directory opened with
 /// `O_NOFOLLOW` and the file is read through the last one with a cap ([`crate::boxfile`]); a step
 /// that is a link, or a file that is not regular, is no copy.
-fn box_copies(root: &std::path::Path, rel: &str) -> Vec<Vec<u8>> {
+fn box_copies(root: &std::path::Path, boxes: &[Name], rel: &str) -> Vec<Vec<u8>> {
     let Ok(fleet) = crate::boxfile::Dir::open(root) else {
-        return Vec::new();
-    };
-    let Ok(entries) = std::fs::read_dir(fleet.path("")) else {
         return Vec::new();
     };
     let steps: Vec<&str> = rel.split('/').collect();
     let Some((file, dirs)) = steps.split_last() else {
         return Vec::new();
     };
-    entries
-        .flatten()
-        .filter_map(|entry| {
-            let name = entry.file_name().into_string().ok()?;
-            if !crate::util::valid_name(&name) {
-                return None;
-            }
-            let mut at = crate::boxfile::Dir::open(&fleet.path(&name)).ok()?;
+    boxes
+        .iter()
+        .filter_map(|name| {
+            let mut at = crate::boxfile::Dir::open(&fleet.path(name.as_str())).ok()?;
             for step in std::iter::once("home").chain(dirs.iter().copied()) {
                 at = crate::boxfile::Dir::open(&at.path(step)).ok()?;
             }
@@ -526,7 +520,13 @@ pub fn after_login(runtime: &str) -> Vec<String> {
     // Into the boxes that already exist. Without this the story was "restart twelve boxes or sign
     // in twelve times" — which is what sharing a login exists to prevent. Best-effort: the login
     // itself succeeded, and failing now would report a working login as a failure.
-    vec![share_outcome(runtime, share_login_with_boxes())]
+    let (shared, left) = match share_login_with_boxes() {
+        Ok(Shared { reached, left }) => (Ok(reached), left),
+        Err(why) => (Err(why), Vec::new()),
+    };
+    let mut said = vec![share_outcome(runtime, shared)];
+    said.extend(left);
+    said
 }
 
 /// The one sentence [`after_login`] says about handing the login to running boxes. Split from the
@@ -938,6 +938,13 @@ mod tests {
                 .unwrap()
                 .state
         };
+        use crate::place::Purpose;
+        let place_box = crate::fleet::testkit::place_box;
+        // A visiting box's copy is no box's of this fleet, and is not read.
+        write(dir.join("fleet/guest/home").join(rel), &copy(now + HOUR));
+        place_box("guest", Purpose::Visiting);
+        place_box("linked", Purpose::Manual);
+        place_box("web-main", Purpose::Manual);
         // Alone, the fleet's own copy is stale: this is what the boxes are about to change.
         assert!(
             matches!(claude(), LoginState::Stale { .. }),

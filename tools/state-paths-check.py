@@ -118,6 +118,7 @@ HOME_USERS = {
                               "box to have been walled off from it (SKEIN-2012)"),
     "src/fleet/server.rs": (3, "the server is started with `SKEIN_HOME` set to the home"),
     "src/fleet/start.rs": (2, "the fence's may-start check, given the home; and the GitHub route a start expects and settles (`ghbroker::expect_route`)"),
+    "src/fleet/login.rs": (1, "the visiting list is given the home"),
     "src/fleet/stop.rs": (1, "a stopped box's run is filed in its repo's directory by `reports`, which is "
                              "given the home; its paths are `state::runs`"),
     "src/probes.rs": (1, "clearing the stores of old records files what outlives a box through "

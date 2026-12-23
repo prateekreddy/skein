@@ -468,7 +468,8 @@ fn copy_into(src: &Path, dir: &Held, name: &str) -> Result<(), String> {
 
 /// How long the login in a credentials file lives: the epoch-ms it was last renewed to, or 0 when
 /// it records no expiry. `None` when it carries no login that could seed anything: no token in the
-/// agent's block, a refresh token already past its expiry, or no such block at all. Both mean there
+/// agent's block, a refresh token already past its expiry, an access token that expires later than a
+/// real one can (`fleet::EXPIRY_LIMIT_MS`), or no such block at all. Each means there
 /// is nothing here to give away, and the vacuum clause of [`sync_login`] is free to fire.
 ///
 /// `refreshTokenExpiresAt` decides whether a copy may be seeded FROM; `expiresAt` decides which of
@@ -503,6 +504,7 @@ pub fn login_life(bytes: &[u8], now_ms: f64) -> Option<i64> {
         return None;
     }
     Some(match number(block.get("expiresAt")) {
+        Some(v) if v > now_ms + super::login::EXPIRY_LIMIT_MS as f64 => return None,
         Some(v) if v > 0.0 => v as i64,
         _ => 0,
     })
@@ -2182,7 +2184,7 @@ mod tests {
         std::fs::write(sandbox.join(".gitconfig"), "[user]\n\tname = skein-test\n").unwrap();
         std::fs::write(
             sandbox.join(".claude").join(LOGIN_REL),
-            r#"{"claudeAiOauth":{"accessToken":"skein-test-canon","expiresAt":9999999999999}}"#,
+            r#"{"claudeAiOauth":{"accessToken":"skein-test-canon"}}"#,
         )
         .unwrap();
         let mut names = vec![
