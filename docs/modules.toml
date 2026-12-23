@@ -255,6 +255,11 @@ depends_on = ["diff", "fleet", "jobs", "place", "registry", "repos", "runtime", 
 # look missing, and for a temporary's name.
 depends_on = ["util"]
 
+[current.boxgit]
+# git run outside the boxes on a repository one can write (SKEIN-2039). `boxfile` to put a checkout's
+# edited config back through held directories; `util` for quoting, a bounded run and a name.
+depends_on = ["boxfile", "util"]
+
 [current.ci]
 # CI on each registered repo's default branch (SKEIN-1554). `repos` for the repos and `gitgate` for
 # each one's GitHub slug and the credential that reads it as the person (`credential_for_repo`);
@@ -443,6 +448,9 @@ depends_on = [
   # whether this kernel can scope signals and spells the verb that does it. `scope` depends on
   # nothing.
   "scope",
+  # `boxgit` for git asked about a box's checkout from outside the box: what it ignores, its
+  # `origin` repaired, and its clone (SKEIN-2039).
+  "boxgit",
 ]
 
 [current.state]
@@ -749,6 +757,8 @@ depends_on = ["boxfile", "reports", "repos", "state", "util"]
 # `state` for where a removed repo's boxes keep their declared state and placement records
 # (`state::declared`, `state::places`, SKEIN-1974).
 depends_on = [
+  # `boxgit` for the far side of a fetch from a master copy, which its boxes write (SKEIN-2039).
+  "boxgit",
   "config",
   "fleet",
   "gitgate",
@@ -874,7 +884,7 @@ depends_on = ["config", "fleet", "mailbox", "outbox", "place", "state", "transcr
 # Nothing, and that is the claim rather than an accident — but the claim this row makes is a
 # different one from `assets`, `knock` or `doorway` above, and it is worth saying which.
 #
-# **This whole unit is test code.** `src/lib.rs:82` is `mod testutil;` under the `#[cfg(test)]` on
+# **This whole unit is test code.** `src/lib.rs:83` is `mod testutil;` under the `#[cfg(test)]` on
 # the line above it, so
 # not one byte of `src/testutil.rs` is in a release build. The other empty rows say "this module
 # reaches nothing"; this one says "this module is not in the architecture", which is the same rule
@@ -892,7 +902,7 @@ depends_on = ["config", "fleet", "mailbox", "outbox", "place", "state", "transcr
 # `#[cfg(test)] mod tests` block.
 #
 # Empty rather than deleted, so the argument stays where the module is and the failure stays loud:
-# take the `#[cfg(test)]` off `src/lib.rs:82`'s declaration and `place` and `registry` come back,
+# take the `#[cfg(test)]` off `src/lib.rs:83`'s declaration and `place` and `registry` come back,
 # with nothing here allowing them.
 depends_on = []
 
@@ -936,7 +946,8 @@ depends_on = ["boxfile", "config", "place", "repos", "state", "util"]
 # `state` for where a box's placement record and declared state are, which a move counts, carries
 # and leaves behind (`state::places`, `state::declared`, SKEIN-1974).
 # `boxfile` for `Beneath`, the held directory a job's files go into a box's checkout through.
-depends_on = ["apiauth", "boxfile", "config", "fence", "fleet", "gitgate", "kit", "operation", "place", "repos", "secret", "state", "tracking", "util", "warden_client"]
+# `boxgit` for what a checkout ignores, and its git config rewritten when a volume moves.
+depends_on = ["apiauth", "boxfile", "boxgit", "config", "fence", "fleet", "gitgate", "kit", "operation", "place", "repos", "secret", "state", "tracking", "util", "warden_client"]
 
 [current.operation]
 # The primitive is a shape — desired, a tri-state check, a printable recipe, a class — and every

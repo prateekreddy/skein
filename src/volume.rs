@@ -897,13 +897,13 @@ fn repoint_remotes(
             !e.file_name().to_string_lossy().starts_with('.')
                 && e.file_type().is_ok_and(|t| t.is_dir())
         });
-        files.extend(boxes.map(|e| (e.path(), repo::CHECKOUT_CONFIG)));
+        files.extend(boxes.map(|e| (e.path(), crate::boxgit::CHECKOUT_CONFIG)));
     }
     let old = old.trim_end_matches('/');
     let new = new.trim_end_matches('/');
     let mut count = 0;
     for (from, file) in files {
-        count += repo::rewrite_config(&from, file, apply, |text| {
+        count += crate::boxgit::rewrite_config(&from, file, apply, |text| {
             let mut text = text.to_string();
             let mut changed = 0;
             for id in ids {

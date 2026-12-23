@@ -1308,9 +1308,9 @@ fn old_build_copies(profile: &Path, dev: u64) -> Vec<std::path::PathBuf> {
 /// Whether `build` sits inside a git checkout that would keep it: true unless git says the path
 /// is ignored there. Outside every checkout this is false — nothing there is anybody's tracked work.
 ///
-/// git runs here at fleet scope over a checkout a box wrote, so it is told to read nothing from
-/// that checkout that could run a program: no fsmonitor, no hooks, and only `check-ignore`, which
-/// runs no filter, diff driver or credential helper. Any answer but "ignored" keeps the directory.
+/// git runs here at fleet scope over a checkout a box wrote, so it runs with nothing but that box's
+/// own directory to read ([`crate::boxgit`]). Any answer but "ignored" keeps the directory, and so
+/// does a git that could not be run.
 fn inside_a_checkout_and_kept(box_dir: &std::path::Path, build: &std::path::Path) -> bool {
     ignored_in_a_checkout(box_dir, build) == Some(false)
 }
@@ -1328,24 +1328,11 @@ fn ignored_in_a_checkout(box_dir: &std::path::Path, build: &std::path::Path) -> 
             let Ok(rel) = build.strip_prefix(dir) else {
                 return Some(false);
             };
-            let ignored = std::process::Command::new("git")
-                .args([
-                    "-c",
-                    "core.fsmonitor=false",
-                    "-c",
-                    "core.hooksPath=/dev/null",
-                    "--no-optional-locks",
-                    "-C",
-                ])
-                .arg(dir)
-                .args(["check-ignore", "-q", "--"])
-                .arg(rel)
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status()
-                .is_ok_and(|s| s.success());
-            return Some(ignored);
+            let ignored = crate::boxgit::reading(box_dir, dir).and_then(|mut git| {
+                git.args(["check-ignore", "-q", "--"]).arg(rel);
+                crate::util::bounded_output(&mut git, "git", std::time::Duration::from_secs(60))
+            });
+            return Some(ignored.is_ok_and(|out| out.status.success()));
         }
         at = dir.parent();
     }
@@ -1720,6 +1707,25 @@ mod tests {
             "the clean offered the wrong set: {offered:?}"
         );
         assert!(offered.iter().all(|c| c.bytes >= 16 * 1024), "{offered:?}");
+    }
+
+    /// **What a checkout ignores is answered from that box's own files** (SKEIN-2039), so an offer
+    /// tells a box nothing about a file outside it.
+    ///
+    /// What would make it fail: git asked with the rest of the disk in reach, where the checkout's
+    /// config can name a file of patterns anywhere.
+    #[test]
+    fn a_checkout_ignores_by_its_own_files_only() {
+        let _lock = env_lock();
+        let dir = tempdir();
+        let (_root, b, _pins) = planted(&dir);
+        let build = b.join("tree/web/node_modules");
+        for (patterns, ignored) in [(b.join("home/ignore"), true), (dir.join("ignore"), false)] {
+            std::fs::write(&patterns, "node_modules/\n").unwrap();
+            let named = patterns.to_str().unwrap();
+            git(&b.join("tree"), &["config", "core.excludesFile", named]);
+            assert_eq!(ignored_in_a_checkout(&b, &build), Some(ignored), "{named}");
+        }
     }
 
     /// **A tool the box installed and skein's browser links are never offered**, though one is
