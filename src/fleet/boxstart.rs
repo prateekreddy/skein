@@ -1003,17 +1003,21 @@ pub fn box_start_bin() -> String {
     }
 }
 
+/// Where a box's chats are kept, outside its home, and the time what is old is judged by.
+pub struct Chats {
+    pub at: std::path::PathBuf,
+    pub now: std::time::SystemTime,
+}
+
 /// Everything the start does to a box's own directories before bwrap is built, in the launcher's
-/// old order. `chats` is where the box's chats are kept, outside its home, and `now` the time what
-/// is old is judged by. Sentences go to `tell`; a refusal is the `Err`, and the start does not go on.
+/// old order. Sentences go to `tell`; a refusal is the `Err`, and the start does not go on.
 pub fn prepare(
     box_name: &str,
     root: &Path,
     sandbox_home: &Path,
     visiting: bool,
     telemetry: &str,
-    chats: &Path,
-    now: std::time::SystemTime,
+    chats: &Chats,
     tell: &mut dyn FnMut(&str),
 ) -> Result<Prepared, String> {
     let root_held = Held::open_path(root).map_err(|e| {
