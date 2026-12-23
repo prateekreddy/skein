@@ -33,7 +33,10 @@
 //!   working directory in this worktree, by the queue.
 //! * `job-waiting`: one waits in the queue with its working directory here; its place is on the job.
 //! * `in-use`: no job, and a process of the box runs from, works in or holds a file open in it.
-//! * `idle`: none of those.
+//! * `idle`: none of those. While the queue cannot be read, `unknown` instead: a job may be there.
+//!
+//! **While the queue cannot be read** the view says so ([`RepoView::unread`]) and each row's
+//! [`BoxRow::jobs_unread`] is true, so a row with no jobs is not read as a box with none.
 //!
 //! Writing, reviewing and waiting for CI are **not** derived: nothing skein reads tells an edit
 //! from a review, and CI's state is on GitHub, which this tick does not ask. A job's `class`
@@ -76,6 +79,10 @@ pub struct RepoView {
     /// The box this copy was written into.
     #[serde(rename = "box")]
     pub box_name: String,
+    /// Why no box's jobs are shown, while skein cannot read the queue
+    /// (`jobs::UNREAD_IN_A_BOX`), and empty while it can.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub unread: String,
     /// Every box of the repo with a state directory, by name.
     pub boxes: Vec<BoxRow>,
 }
@@ -96,6 +103,9 @@ pub struct BoxRow {
     pub worktrees: Vec<Worktree>,
     /// Its skein-jobs waiting or running, in the queue's order.
     pub jobs: Vec<JobRow>,
+    /// Skein cannot read the queue, so whether the box has a job is not known, and `jobs` is empty.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub jobs_unread: bool,
 }
 
 /// One worktree of a box's checkout.
@@ -165,13 +175,13 @@ pub(crate) struct Places<'a> {
 
 /// Write every member's view of its repo. `repo_of` names a box's repo, `None` for a box in none,
 /// whose file is removed. `procs` is the tick's process table; its queue jobs are not used here,
-/// since the queue is read whole from `queue`.
+/// since the queue is read whole from `queue`, `None` while it cannot be read.
 pub(crate) fn write_views(
     members: &[Member],
     repo_of: &dyn Fn(&str) -> Option<String>,
     places: &Places,
     liveness: &HashMap<String, bool>,
-    queue: &crate::jobs::Queue,
+    queue: Option<&crate::jobs::Queue>,
     procs: &crate::fleet::BoxProcesses,
     at: DateTime<Utc>,
 ) -> Result<usize, String> {
@@ -190,7 +200,7 @@ pub(crate) fn write_views(
             }
         }
     }
-    let order = crate::jobs::waiting_order(queue);
+    let order = queue.map(crate::jobs::waiting_order).unwrap_or_default();
     let mut written = 0;
     for (repo, boxes) in by_repo {
         let rows: Vec<BoxRow> = boxes
@@ -203,6 +213,10 @@ pub(crate) fn write_views(
                 at: super::stamp(at),
                 repo: repo.clone(),
                 box_name: m.name.to_string(),
+                unread: match queue {
+                    Some(_) => String::new(),
+                    None => crate::jobs::UNREAD_IN_A_BOX.into(),
+                },
                 boxes: rows.clone(),
             };
             match crate::jobs::write_json(&view_path(m.state), &view) {
@@ -221,7 +235,7 @@ fn box_row(
     m: &Member,
     places: &Places,
     liveness: &HashMap<String, bool>,
-    queue: &crate::jobs::Queue,
+    queue: Option<&crate::jobs::Queue>,
     order: &[usize],
     procs: &crate::fleet::BoxProcesses,
 ) -> BoxRow {
@@ -252,7 +266,8 @@ fn box_row(
             .start_secs
     };
     let jobs: Vec<JobRow> = queue
-        .jobs
+        .map(|q| q.jobs.as_slice())
+        .unwrap_or_default()
         .iter()
         .enumerate()
         .filter(|(_, j)| j.box_name == name && active(&j.state))
@@ -287,6 +302,7 @@ fn box_row(
                 Some(true) if here("granted") || here("sending") || here("sent") => "job-running",
                 Some(true) if here("waiting") => "job-waiting",
                 Some(true) if !held_by.is_empty() => "in-use",
+                Some(true) if queue.is_none() => "unknown",
                 Some(true) => "idle",
             };
             let (lane, item) = lanes.get(&f.seen).cloned().unwrap_or_default();
@@ -316,6 +332,7 @@ fn box_row(
         disk_limit_mb: signals.and_then(|s| s.disk.limit_mb),
         worktrees,
         jobs,
+        jobs_unread: queue.is_none(),
     }
 }
 
@@ -572,12 +589,12 @@ mod tests {
         }
 
         /// One tick over `boxes`, each in the repo `repos` names (absent: in none).
-        fn tick(
+        fn tick<'a>(
             &self,
             boxes: &[&str],
             repos: &[(&str, &str)],
             liveness: &[(&str, bool)],
-            queue: &crate::jobs::Queue,
+            queue: impl Into<Option<&'a crate::jobs::Queue>>,
             signals: &[(&str, Signals)],
         ) -> Result<usize, String> {
             let names: Vec<Name> = boxes.iter().map(|b| Name::new(b).unwrap()).collect();
@@ -609,7 +626,7 @@ mod tests {
                     home: &home,
                 },
                 &liveness,
-                queue,
+                queue.into(),
                 &crate::fleet::BoxProcesses::default(),
                 DateTime::parse_from_rfc3339("2026-12-15T10:00:00Z")
                     .unwrap()
@@ -869,6 +886,40 @@ mod tests {
         );
     }
 
+    /// **While the queue cannot be read, a view says so, never that a box has no jobs**
+    /// (SKEIN-2044): the view says why, each row is marked, and a worktree nothing is seen using
+    /// is `unknown`, since a job may be waiting or running in it.
+    ///
+    /// Fails if an unread queue is shown as an empty one. Watched: with `unwrap_or_default` in
+    /// place of the queue's absence, `unread` was empty and the worktree `idle`.
+    #[test]
+    fn a_queue_that_cannot_be_read_is_not_shown_as_no_jobs() {
+        let f = Fleet::new();
+        f.add("web-a");
+        let on = |queue: Option<&crate::jobs::Queue>| {
+            f.tick(
+                &["web-a"],
+                &[("web-a", "web")],
+                &[("web-a", true)],
+                queue,
+                &[],
+            )
+            .unwrap();
+            f.view("web-a").unwrap()
+        };
+        let v = on(None);
+        assert_eq!(v.unread, crate::jobs::UNREAD_IN_A_BOX);
+        assert!(
+            v.boxes[0].jobs_unread && v.boxes[0].jobs.is_empty(),
+            "{v:?}"
+        );
+        assert_eq!(v.boxes[0].worktrees[0].state, "unknown");
+
+        let v = on(Some(&crate::jobs::Queue::default()));
+        assert_eq!((v.unread.as_str(), v.boxes[0].jobs_unread), ("", false));
+        assert_eq!(v.boxes[0].worktrees[0].state, "idle");
+    }
+
     /// **A worktree or `.git` the box made a link to elsewhere is not followed**: the box's
     /// checkout and lane records are its own word, and a link is how one box's word would name
     /// another box's checkout, of another repo, into its repo's view.
@@ -1035,5 +1086,12 @@ mod tests {
                 assert!(!text.contains(other), "{b}'s view names {other}: {text}");
             }
         }
+
+        // The same tick with a queue it cannot read (SKEIN-2044).
+        std::fs::write(crate::jobs::queue_path(), "{\"jobs\": [").unwrap();
+        super::super::write_every_box().expect("the tick writes every box");
+        let (v, _) = view("web-a");
+        assert_eq!(v.unread, crate::jobs::UNREAD_IN_A_BOX, "{v:?}");
+        assert!(v.boxes.iter().all(|b| b.jobs_unread), "{v:?}");
     }
 }

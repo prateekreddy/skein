@@ -989,6 +989,18 @@ fn repo_returns_the_view_skein_wrote() {
                                 "jobs":[]}]});
     b.put("state/signals/repo.json", &file.to_string());
     assert_eq!(b.call("example", "skein_repo", json!({})), file);
+    // A queue skein cannot read is said, beside the view (SKEIN-2044). Watched: with the tool
+    // returning the view alone, nothing was said.
+    let mut unread = file.clone();
+    unread["unread"] = json!("skein cannot read the fleet's heavy-work queue");
+    unread["boxes"][0]["jobs_unread"] = json!(true);
+    b.put("state/signals/repo.json", &unread.to_string());
+    let (got, said) = b.call_said("example", "skein_repo", json!({}));
+    assert_eq!(got, unread);
+    assert!(
+        said.contains("no box's jobs are shown: skein cannot read the fleet's heavy-work queue"),
+        "{said}"
+    );
     b.put(
         "state/signals/repo.json",
         &json!({"schema": 2, "boxes": []}).to_string(),

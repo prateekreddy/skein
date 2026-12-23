@@ -1000,29 +1000,36 @@ impl Far for Live<'_> {
 }
 
 /// Whether the owner stopped `job` here, or its wrapper cancelled it: the queue says so, or, before
-/// the tick has read it, the wrapper's own request does.
-fn stopped_here(places: &Places, job: &ToSend) -> bool {
-    let queue = crate::jobs::queue_as_known(&places.queue);
-    if queue.jobs.iter().any(|j| {
-        j.box_name == job.box_name
-            && j.id == job.id
-            && (j.state == "stopped" || j.state == "cancelled")
-    }) {
-        return true;
-    }
-    crate::boxfile::read_in(
+/// the tick has read it, the wrapper's own request does. An error naming the queue when it cannot
+/// be read and the request does not say so: a Stop may stand in it, and this cannot tell.
+fn stopped_here(places: &Places, job: &ToSend) -> Result<bool, String> {
+    let queue = crate::jobs::read_queue(&places.queue);
+    let stopped = |q: &crate::jobs::Queue| {
+        q.jobs.iter().any(|j| {
+            j.box_name == job.box_name
+                && j.id == job.id
+                && (j.state == "stopped" || j.state == "cancelled")
+        })
+    };
+    let cancelled = crate::boxfile::read_in(
         &places.requests.join(&job.box_name),
         &format!("{}.json", job.id),
         crate::jobs::MAX_REQUEST_BYTES,
     )
     .ok()
     .and_then(|t| serde_json::from_str::<Request>(&t).ok())
-    .is_some_and(|r| r.state == "cancelled")
+    .is_some_and(|r| r.state == "cancelled");
+    match cancelled {
+        true => Ok(true),
+        false => queue.map(|q| stopped(&q)),
+    }
 }
 
 /// Follow one `sent` job, or one stopped or cancelled while it was ([`crate::jobs::remote::to_send`]),
 /// with `far` standing for the machine it went to: told to stop when the queue or its request says
-/// so ([`stopped_here`]), which a restart in between does not lose, since both are on disk.
+/// so ([`stopped_here`]), which a restart in between does not lose, since both are on disk. While
+/// the queue cannot be read the job is followed on, which skein's log says once, and a Stop in it
+/// is told as soon as it reads.
 pub fn follow_job(
     places: &Places,
     job: &ToSend,
@@ -1033,7 +1040,23 @@ pub fn follow_job(
 ) -> Option<End> {
     let dir = crate::jobs::remote::remote_dir(places, &job.box_name);
     let alive = || crate::jobs::wrapper_alive(&places.cgroups, &job.box_name, job.pid, job.started);
-    let stopped = || stopped_here(places, job);
+    let said = std::cell::Cell::new(false);
+    let stopped = || match stopped_here(places, job) {
+        Ok(stopped) => {
+            said.set(false);
+            stopped
+        }
+        Err(why) => {
+            if !said.replace(true) {
+                eprintln!(
+                    "skein: whether {}'s job {} on {machine} was stopped cannot be told, because \
+                     the queue of heavy jobs cannot be read ({why}). It is followed on until it can",
+                    job.box_name, job.id
+                );
+            }
+            false
+        }
+    };
     follow(
         &dir,
         &job.id,
@@ -1556,6 +1579,37 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![STOPPED]
         );
+    }
+
+    /// **A queue that cannot be read is not one that says the job runs on** (SKEIN-2044): whether
+    /// the owner stopped it is then an error naming the file, while a wrapper's own cancel is still
+    /// read from its request.
+    ///
+    /// What would make it fail: the queue read as empty while it cannot be read. Watched: with
+    /// `queue_as_known` in `stopped_here`, it answered `Ok(false)`.
+    #[test]
+    fn a_queue_that_cannot_be_read_does_not_say_a_job_was_not_stopped() {
+        let (_g, _env, home) = pinned();
+        let places = places(&home);
+        let job = ToSend {
+            box_name: "web-main".into(),
+            id: "j-1".into(),
+            on: "mini-01".into(),
+            pid: 1,
+            started: None,
+            follow: true,
+        };
+        assert_eq!(stopped_here(&places, &job), Ok(false), "no queue yet");
+        std::fs::create_dir_all(places.queue.parent().unwrap()).unwrap();
+        std::fs::write(&places.queue, "{\"jobs\": [").unwrap();
+        let why = stopped_here(&places, &job).expect_err("read as not stopped");
+        assert!(why.contains(&places.queue.display().to_string()), "{why}");
+
+        let drop = places.requests.join("web-main");
+        std::fs::create_dir_all(&drop).unwrap();
+        let request = serde_json::json!({"id": "j-1", "state": "cancelled"});
+        crate::jobs::write_json(&drop.join("j-1.json"), &request).unwrap();
+        assert_eq!(stopped_here(&places, &job), Ok(true));
     }
 
     /// **On the machine that ran it, a job whose output nobody read for [`UNREAD_STOP`] is asked to

@@ -186,6 +186,10 @@ def repo_view(_args):
         return reply({"error": "newer-schema", "schema": schema},
                      "skein: the repo view was written by a newer skein (schema %d; this one reads "
                      "%d). It is read again after this box restarts." % (schema, REPO_VIEW_SCHEMA))
+    # An empty list of jobs is then no word on whether there are any (SKEIN-2044).
+    unread = view.get("unread")
+    if isinstance(unread, str) and unread:
+        return reply(view, "skein: no box's jobs are shown: %s." % unread)
     return view
 
 
@@ -2868,7 +2872,8 @@ TOOLS = [
         "with each one's branch, the tracker item of a lane skein_lane made, and its state "
         "(job-running, job-waiting, in-use, idle, box-stopped), and its skein-jobs with their "
         "place in the queue and, for a waiting one, start_secs: roughly how many seconds until it "
-        "is likely to start, when skein can guess. Written each minute; boxes of other repos are "
+        "is likely to start, when skein can guess. While skein cannot read the queue, unread says so, "
+        "and a row's jobs_unread means its jobs are not known. Written each minute; boxes of other repos are "
         "never in it. Whether a lane is writing, reviewing or waiting for CI is not in it.",
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
         "annotations": {"readOnlyHint": True, "openWorldHint": False},
