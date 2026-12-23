@@ -51,6 +51,7 @@ mod linux {
             libc::EINVAL => "EINVAL",
             libc::EMFILE => "EMFILE",
             libc::ENOSPC => "ENOSPC",
+            libc::ENOTTY => "ENOTTY",
             libc::EROFS => "EROFS",
             libc::ENOSYS => "ENOSYS",
             libc::ELOOP => "ELOOP",

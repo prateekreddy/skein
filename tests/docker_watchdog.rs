@@ -288,7 +288,10 @@ fn made_up_proc(tag: &str, processes: &[(&str, &str, u32, &str, &str)]) -> std::
     dir
 }
 
-/// This process's uid, which is what a box's processes run as.
+/// What a box's processes run as here: skein's user, who is not root.
+const BOX_UID: u32 = 1000;
+
+/// This process's uid, whose user manager's unit is the one looked for.
 fn my_uid() -> u32 {
     use std::os::unix::fs::MetadataExt;
     std::fs::metadata("/proc/self").unwrap().uid()
@@ -326,18 +329,15 @@ fn only_the_numbered_entries_of_proc_are_pids() {
 #[test]
 fn the_daemon_is_known_by_who_started_it_and_not_by_its_name() {
     let me = my_uid();
-    if !common::mode_bits_bind() {
-        return common::skip("running as root, whose processes are not a box's");
-    }
     let manager = format!("/user.slice/user-{me}.slice/user@{me}.service");
     let a_box = format!("{manager}/skein.slice/skein-boxes.service/boxes/web-main");
     let nested = format!("{a_box}{manager}/app.slice/docker.service");
     let beside = format!("{manager}/app.slice/docker.service-of-mine");
     let boxes = [
-        ("50", "dockerd", me, "50", a_box.as_str()),
-        ("51", "containerd", me, "51", "/skein/web-main/box"),
-        ("52", "dockerd", me, "52", nested.as_str()),
-        ("53", "dockerd", me, "53", beside.as_str()),
+        ("50", "dockerd", BOX_UID, "50", a_box.as_str()),
+        ("51", "containerd", BOX_UID, "51", "/skein/web-main/box"),
+        ("52", "dockerd", BOX_UID, "52", nested.as_str()),
+        ("53", "dockerd", BOX_UID, "53", beside.as_str()),
         // Root's, inside a container: Docker run in Docker.
         ("60", "dockerd", 0, "60 1", "/skein/containers/abc"),
     ];
@@ -363,8 +363,8 @@ fn the_daemon_is_known_by_who_started_it_and_not_by_its_name() {
     let unit = format!("{manager}/app.slice/docker.service");
     let below = format!("{unit}/daemon");
     let mut with_unit = boxes.to_vec();
-    with_unit.push(("900", "dockerd", me, "900", unit.as_str()));
-    with_unit.push(("901", "containerd", me, "901", below.as_str()));
+    with_unit.push(("900", "dockerd", BOX_UID, "900", unit.as_str()));
+    with_unit.push(("901", "containerd", BOX_UID, "901", below.as_str()));
     let dir = made_up_proc("unit", &with_unit);
     let at = dir.to_string_lossy().into_owned();
     assert_eq!(skein::dockerd::pids_named(&names, &at), vec![900, 901]);
@@ -377,14 +377,10 @@ fn the_daemon_is_known_by_who_started_it_and_not_by_its_name() {
 /// What would make it fail: `find` or `kin` answering a box's process.
 #[test]
 fn a_restart_never_runs_a_command_line_from_a_box() {
-    let me = my_uid();
-    if !common::mode_bits_bind() {
-        return common::skip("running as root, whose processes are not a box's");
-    }
     let dir = made_up_proc(
         "restart",
         &[
-            ("50", "dockerd", me, "50", "/skein/web-main/box"),
+            ("50", "dockerd", BOX_UID, "50", "/skein/web-main/box"),
             ("900", "dockerd", 0, "900", "/docker"),
         ],
     );
