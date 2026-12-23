@@ -323,7 +323,7 @@ fn a_destroy_settles_what_its_declaration_names() {
     let held = listening.clone();
     let dir = root.join("boxes").join(DESTROYED);
     let _stood_in = skein::place::seam::install(Box::new(move |argv: &[String]| {
-        if argv.join(" ").contains("kill-server") {
+        if argv.join(" ").contains("; rm -rf ") {
             held.lock().unwrap().take();
             std::fs::remove_dir_all(&dir).unwrap();
         }
