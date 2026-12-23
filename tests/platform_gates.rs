@@ -139,8 +139,16 @@ const GATED: &[(&str, &str)] = &[
         "reads the doorway's listening address back from Linux's `/proc/net/tcp`",
     ),
     (
-        "a_login_shared_without_python_goes_only_into_the_boxs_own_home",
-        "runs a login's script in the sandbox, which is Linux, with GNU `mv -T`",
+        "without_python_nothing_is_shared_and_it_says_so",
+        "runs the script that shares a login in the sandbox, which is Linux",
+    ),
+    (
+        "a_visiting_box_takes_no_part_in_the_fleets_login",
+        "runs the heal's and the share's own scripts, as in the sandbox, which is Linux",
+    ),
+    (
+        "an_expiry_no_real_token_has_wins_nothing",
+        "runs the heal's own script, as in the sandbox, which is Linux",
     ),
     (
         "one_live_login_heals_every_box_whose_own_is_dead",
@@ -2113,7 +2121,7 @@ fn token_and_pin_faults(file: &str, text: &str, all: &[(String, String)]) -> Vec
         let rest = lines.take_while(|l| l.is_empty() || l.starts_with(' '));
         Some(
             std::iter::once(inline)
-                .chain(rest.map(|l| l.trim_start_matches("  ").to_string()))
+                .chain(rest.map(|l| l.strip_prefix("  ").unwrap_or(&l).to_string()))
                 .filter(|l| !l.trim().is_empty() && !l.trim().starts_with('#'))
                 .collect(),
         )

@@ -413,6 +413,9 @@ pub const REQUIREMENTS: &[(&str, &[Tool])] = &[
     // `project-quota` because a box's use is read from a real ext4 project quota, which needs a
     // loop-mounted volume (SKEIN-1521); `du` because that reading is held to du's.
     ("disk_quota", &[PROJECT_QUOTA, DU]),
+    // `mode-bits`, which root's runs do not have either: a box's process is told from the daemon by
+    // not being root's, so two tests skip as root.
+    ("docker_watchdog", &[MODE_BITS]),
     ("fleet_move", &[TMUX, PYTHON3, RUSTUP]),
     // `mode-bits` because one test asks for a token in another box's name through a directory
     // that box cannot read (SKEIN-898).
