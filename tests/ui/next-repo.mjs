@@ -254,7 +254,7 @@ await page.route("**/api/repos/alpha/settings", route => {
   if (body.kinds) chosenKinds = body.kinds;
   // As the record does: `jobs_may_leave` only when it is on.
   route.fulfill(json({ id: "alpha", source: "https://github.com/acme/alpha.git", base_branch: body.base_branch || "", kinds: body.kinds,
-    ...(body.jobs_may_leave ? { jobs_may_leave: true } : {}) }));
+    ...(body.jobs_may_leave ? { jobs_may_leave: true } : {}), ...("plane_project" in body ? { plane_project: body.plane_project } : {}) }));
 });
 const restarts = [];
 await page.route("**/api/boxes/*/restart", route => {
@@ -495,7 +495,9 @@ await check("Tab out of a changed setting lands on the next control, and Shift+T
       const before = settingPosts.length, typed = `typed-${before}`;
       await page.locator(`#${id}`).fill(typed);
       await page.locator(`#${id}`).press(press);
-      if (!(await until(async () => settingPosts.length > before && (await text(`#repopage [data-said="${key}"]`)) === "Saved."))) throw new Error(`${id} was not saved`);
+      // The answer is drawn once the field's own markup holds what was typed: the row says "Saved."
+      // from the save before until then.
+      if (!(await until(async () => (await page.locator(`#${id}`).getAttribute("value")) === typed && (await text(`#repopage [data-said="${key}"]`)) === "Saved."))) throw new Error(`${id} was not saved: sent ${JSON.stringify(settingPosts.slice(before))}`);
       if (JSON.stringify(settingPosts.slice(before)) !== JSON.stringify([{ [key]: typed }])) throw new Error(`it sent ${JSON.stringify(settingPosts.slice(before))}`);
       if (await focused() !== beside) throw new Error(`${press} from ${id} left the focus on ${await focused()}, not ${beside}`);
     }
