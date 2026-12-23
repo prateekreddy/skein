@@ -127,6 +127,7 @@ window.addEventListener("pointermove", e => {
   if (!tabDrag.moving) {
     if (Math.hypot(e.clientX - tabDrag.x0, e.clientY - tabDrag.y0) < 5) return;
     tabDrag.moving = true;
+    rdRelease();   // not a click any more, so no redraw keeps the tab under it (redraw.js)
     document.body.classList.add("tabdragging");
     window.getSelection()?.removeAllRanges();
   }

@@ -156,6 +156,7 @@ const RD_PRESSABLE = 'button, a, summary, [role="button"]';
 let rdPressed = null;
 const rdPlace = (n, top) => { const p = []; for (; n !== top; n = n.parentElement) p.unshift([...n.parentElement.children].indexOf(n)); return p; };
 const rdPress = e => { rdPressed = e.target.nodeType === 1 && e.target.closest(RD_PRESSABLE) ? e.target : null; };
+// The press is over, or has become something other than a click, as a dragged tab's has (tabs.js).
 const rdRelease = () => { rdPressed = null; };
 // A touch says its `mousedown` only when it is let go, and that is when a field is left; so both
 // begin a press. The click follows the `mouseup` at once, or never comes.
