@@ -683,6 +683,47 @@ pub fn shared_kernel_warning(root: &std::path::Path) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **`skein doctor` says what each box started before, in the page's words, and calls a box less
+    /// isolated only when it may be** (SKEIN-1518).
+    ///
+    /// What would make it fail: the boxes named without their reasons, as this line once did; one
+    /// sentence for every reason, which told a box waiting on a new CLI that its isolation was old;
+    /// or a box under no reason at all reading as current.
+    #[test]
+    fn the_isolation_line_says_what_each_box_started_before() {
+        let row = |name: &str, cover: &str, stale: &[&str]| crate::board::BoxView {
+            cover: cover.into(),
+            stale: stale.iter().map(|k| k.to_string()).collect(),
+            name: name.into(),
+            ..Default::default()
+        };
+        let line = |rows: &[crate::board::BoxView]| {
+            serde_json::to_string(&cover_health(&RestartToApply::of(rows))).unwrap()
+        };
+        let cli = row("api-main", "older", &["agent-cli"]);
+        let said = line(&[
+            cli.clone(),
+            row("web-main", "older", &["launcher", "store"]),
+            row("web-two", "older", &[]),
+            row("fresh", "", &[]),
+        ]);
+        for words in [
+            "api-main (started before a new agent CLI version was rolled out)",
+            "web-main (started before the last update and before where its repository is kept was changed)",
+            "web-two (started before the last update)",
+            "its isolation is the current one",
+        ] {
+            assert!(said.contains(words), "no {words:?} in {said}");
+        }
+        assert!(!said.contains("fresh"), "{said}");
+        let older = line(&[row("web-main", "older", &["mounts"]), cli]);
+        assert!(
+            older.contains("keeps the isolation it was started with"),
+            "{older}"
+        );
+        assert!(!cover_health(&RestartToApply::of(&[row("fresh", "", &[])])).is_fault());
+    }
     use crate::health::testkit::*;
 
     /// **A box outside the signal wall is a fault with its reason, and the workshop box is not**
