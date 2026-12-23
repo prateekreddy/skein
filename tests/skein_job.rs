@@ -2384,6 +2384,11 @@ fn a_waiting_job_is_told_the_queue_cannot_be_read_and_does_not_wait_for_ever() {
         err.contains("skein still cannot read the fleet's queue; running under this box's lock"),
         "{err}"
     );
+    // That it runs beside whatever the queue holds is said, not left to be worked out.
+    assert!(
+        err.contains("outside the queue: other boxes' jobs may be running at the same time"),
+        "{err}"
+    );
     assert_eq!(fs::read(&fleet.places.queue).unwrap(), damaged);
 
     fs::write(&fleet.places.queue, good).unwrap();

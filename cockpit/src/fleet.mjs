@@ -222,6 +222,10 @@ export function fleetUnattended(job, now) {
     : `${job.count} heavy jobs are still running though its agent's turn has ended; the longest-running is ${what}.`;
 }
 
+// The same line while skein cannot read the heavy-job queue (`jobs_unread`): whether one runs is not
+// known, which is not the same as none. Why, and what to do, is said once, above the Heavy jobs.
+export const FLEET_JOBS_UNREAD = "Skein cannot read the queue of heavy jobs, so it cannot say whether this box is running one. Heavy jobs, above, says what to do.";
+
 // One row per box, from `/api/boxes` joined with `/api/fleet/load` by name, in `by` order
 // ("state" or "repo"; ties by name). `res` is `/api/fleet/resources`, the denominators for memory
 // and for a disk with no share of its own. Each usage cell is `{ text, pct, hint }`, or null when
@@ -231,7 +235,8 @@ export function fleetUnattended(job, now) {
 // A box `engineState` says nothing of has `FLEET_MOD_NOT_LOADED` as its hint where its mod did not load,
 // and a running box whose last start did not finish has `fleetStartUnfinished` after that, any box
 // whose resume failed `fleetResumeFailed` after the rest of its hint, and one outside the signal
-// wall `fleetUnscoped` after that, and one whose heavy jobs run with no turn on `fleetUnattended` last.
+// wall `fleetUnscoped` after that, and one whose heavy jobs run with no turn on `fleetUnattended` last,
+// or `FLEET_JOBS_UNREAD` while the queue they are in cannot be read, unless the box is stopped.
 // `now` ages a quiet box's engine and those jobs, in milliseconds since the epoch.
 export function fleetRows(boxes, loads, res, { groupOf, labelOf, engineState, now = 0, by = "state" } = {}) {
   const r = res || {};
@@ -275,6 +280,7 @@ export function fleetRows(boxes, loads, res, { groupOf, labelOf, engineState, no
         Number.isInteger(b.resume_failed) ? fleetResumeFailed(b.resume_failed) : "",
         fleetUnscoped(b.signals),
         fleetUnattended(b.unattended_job, now),
+        b.jobs_unread && !stopped ? FLEET_JOBS_UNREAD : "",
       ].filter(Boolean).map((t, i, all) => (i < all.length - 1 && !/[.!?]$/.test(t) ? `${t}.` : t)).join(" "),
       cpu: stopped ? null : cpu,
       mem: stopped ? null : mem,
