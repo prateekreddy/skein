@@ -678,7 +678,7 @@ fn connection_is_gone(id: &str) -> bool {
 /// A destroyed box's work-tracking token that was not revoked: whose it is and why, for
 /// [`LeftToken::hand_on`] once the box is gone.
 #[derive(Debug)]
-pub(crate) struct LeftToken {
+struct LeftToken {
     /// The connection to try again at; `None` when skein cannot tell, or no longer has it.
     connection: Option<String>,
     /// skein has a record of minting it. Without one the token is a guess from the box's current
@@ -692,9 +692,7 @@ impl LeftToken {
     /// (SKEIN-1351): the record would block the connection's removal for ever, since a box that is
     /// gone cannot be moved to another. What is left to say to the person who destroyed it, if
     /// anything.
-    ///
-    /// Not before the box is gone: a teardown that fails leaves a box that still holds the token.
-    pub(crate) fn hand_on(self, name: &str) -> Option<String> {
+    fn hand_on(self, name: &str) -> Option<String> {
         let LeftToken {
             connection,
             recorded,
@@ -1407,26 +1405,87 @@ pub(crate) fn sync_refresh_in_box(force: bool) -> String {
 /// Never fatal to a destroy: refusing to finish one over a failed revocation would leave a box
 /// nobody could remove while its tracker is down ([`LeftToken::hand_on`] says what becomes of it).
 pub fn sync_revoke_token(agent: &str) -> Result<(), String> {
-    revoke_or_left(agent).map_err(|left| left.why.to_string())
+    held_token(agent)
+        .and_then(|held| held.map_or(Ok(()), |held| held.revoke(agent)))
+        .map_err(|left| left.why.to_string())
 }
 
-/// [`sync_revoke_token`], keeping what a destroy needs to hand the token on when it fails.
-pub(crate) fn revoke_or_left(agent: &str) -> Result<(), LeftToken> {
+/// The token a box holds: where it is revoked, and whether skein has a record of minting it.
+#[derive(Debug)]
+struct HeldToken {
+    conn: SyncConnection,
+    recorded: bool,
+}
+
+impl HeldToken {
+    fn revoke(self, agent: &str) -> Result<(), LeftToken> {
+        let HeldToken { conn, recorded } = self;
+        revoke_at(agent, &conn, recorded).map_err(|why| LeftToken {
+            connection: Some(conn.id.clone()),
+            recorded,
+            why,
+        })?;
+        forget_minted(agent);
+        Ok(())
+    }
+}
+
+/// The token of a box whose teardown has succeeded, to be revoked once skein's own records of the
+/// box are gone ([`DestroyedToken::revoke`]).
+#[must_use]
+#[derive(Debug)]
+pub(crate) struct DestroyedToken(Result<Option<HeldToken>, LeftToken>);
+
+/// Read which token a destroyed box held, while skein still knows the box, and leave a record of it.
+///
+/// Read now because a token skein has no record of minting is found through the box's repo, which
+/// the destroy goes on to forget. Such a token is recorded here, so one record says a token is still
+/// to be revoked whatever its age: a skein that dies before it is revoked leaves the record, and the
+/// server's next start queues it ([`queue_departed_tokens`]).
+pub(crate) fn destroyed_token(name: &str) -> DestroyedToken {
+    let held = held_token(name);
+    if let Ok(Some(HeldToken {
+        conn,
+        recorded: false,
+    })) = &held
+    {
+        // With no Plane token or gateway there is nothing to ask, and `revoke_at` asks nothing.
+        if connection_token(&conn.id).is_some() && !conn.gateway_url.trim().is_empty() {
+            // The token is revoked below all the same: only a skein that dies first needs this.
+            let _ = record_minted(name, &conn.id);
+        }
+    }
+    DestroyedToken(held)
+}
+
+impl DestroyedToken {
+    /// Revoke it, or hand it on to be tried again. What is left to say to the person who destroyed
+    /// the box, if anything.
+    pub(crate) fn revoke(self, name: &str) -> Option<String> {
+        self.0
+            .and_then(|held| held.map_or(Ok(()), |held| held.revoke(name)))
+            .err()
+            .and_then(|left| left.hand_on(name))
+    }
+}
+
+/// The token `agent` holds, `None` when it holds none, or why skein cannot tell where to revoke it.
+fn held_token(agent: &str) -> Result<Option<HeldToken>, LeftToken> {
     // The connection that MINTED the token (SKEIN-1333): a token is only revocable at the gateway
     // that issued it, with that connection's PAT. The box's current connection is the answer only
     // for a token minted before skein recorded where, and then silence is still the answer for a
     // box that was never tracked.
-    let left = |connection, recorded, why| LeftToken {
+    let left = |connection, why| LeftToken {
         connection,
-        recorded,
+        recorded: true,
         why,
     };
-    let minted = minted_or_why(agent).map_err(|why| left(None, true, NotRevoked::NotNow(why)))?;
+    let minted = minted_or_why(agent).map_err(|why| left(None, NotRevoked::NotNow(why)))?;
     let conn = match &minted {
         Some(id) => {
             let list = read_connections().map_err(|why| {
                 let why = format!("skein cannot read its work-tracking connections: {why}");
-                left(Some(id.clone()), true, NotRevoked::NotNow(why))
+                left(Some(id.clone()), NotRevoked::NotNow(why))
             })?;
             list.unwrap_or_default()
                 .into_iter()
@@ -1435,18 +1494,18 @@ pub(crate) fn revoke_or_left(agent: &str) -> Result<(), LeftToken> {
                     let why = format!(
                         "its token was minted at the {id} connection, which skein no longer has"
                     );
-                    left(None, true, NotRevoked::NotNow(why))
+                    left(None, NotRevoked::NotNow(why))
                 })?
         }
         None => match connection_for_box(agent) {
             Some(conn) => conn,
-            None => return Ok(()),
+            None => return Ok(None),
         },
     };
-    revoke_at(agent, &conn, minted.is_some())
-        .map_err(|why| left(Some(conn.id.clone()), minted.is_some(), why))?;
-    forget_minted(agent);
-    Ok(())
+    Ok(Some(HeldToken {
+        conn,
+        recorded: minted.is_some(),
+    }))
 }
 
 /// Ask `conn`'s gateway to retire the token named `agent`, with that connection's Plane token.
@@ -4066,6 +4125,142 @@ exit 0
             "the token still waiting was dropped without a word"
         );
         assert!(waiting().is_empty());
+    }
+
+    /// Every file under `root` with what it holds, but for the locks taken on the way.
+    fn everything_in(root: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+        let mut all = std::collections::BTreeMap::new();
+        let mut dirs = vec![root.to_path_buf()];
+        while let Some(dir) = dirs.pop() {
+            for entry in fs::read_dir(&dir).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path.extension().is_none_or(|e| e != "lock") {
+                    all.insert(path.clone(), fs::read(&path).unwrap());
+                }
+            }
+        }
+        all
+    }
+
+    /// **A box whose destroy is refused keeps everything it had, its tracker token included**
+    /// (SKEIN-2064): it goes on running, and with the token revoked it could claim no work.
+    ///
+    /// What would make it fail: `destroy_box_inner` revoking the token before the teardown answers
+    /// (the gateway is asked, and the record of the token goes), or forgetting anything of the box
+    /// there.
+    #[test]
+    fn a_box_whose_destroy_is_refused_keeps_its_token_and_everything_else() {
+        let _g = env_lock();
+        let _warden = crate::testutil::no_warden();
+        let (home, fleet) = (tempdir(), tempdir());
+        let mut env = env_pins();
+        destroyable(&mut env, &home, &fleet);
+        let gone = crate::util::Name::new("gone").unwrap();
+        let turn = crate::reports::report("gone", crate::reports::TURN);
+        fs::create_dir_all(turn.parent().unwrap()).unwrap();
+        fs::write(&turn, "{}").unwrap();
+        let declared = crate::state::declared::of_box(&home, &gone);
+        fs::create_dir_all(&declared).unwrap();
+        fs::write(declared.join("disk"), "20").unwrap();
+
+        // The session still answers, and the teardown could not be run at all.
+        for answer in ["echo SKEIN_STILL_RUNNING", "exit 1"] {
+            let gateway = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            gateway.set_nonblocking(true).unwrap();
+            // Taken and closed unanswered, so a revocation sent here fails at once.
+            let asked = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let port = gateway.local_addr().unwrap().port();
+            old_connection(port, "skein-test-old-plane");
+            let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let (heard, stop) = (asked.clone(), done.clone());
+            let listening = std::thread::spawn(move || loop {
+                use std::sync::atomic::Ordering::SeqCst;
+                let last = stop.load(SeqCst);
+                match gateway.accept() {
+                    Ok(_) => heard.store(true, SeqCst),
+                    Err(_) if last => return,
+                    Err(_) => std::thread::sleep(Duration::from_millis(10)),
+                }
+            });
+            let had = (everything_in(&home), everything_in(&fleet));
+            let _crossing = crate::place::seam::install(Box::new(move |_: &[String]| {
+                Some(vec!["sh".into(), "-c".into(), answer.into()])
+            }));
+
+            let refused = destroy_box(&gone);
+            done.store(true, std::sync::atomic::Ordering::SeqCst);
+            listening.join().unwrap();
+            assert!(
+                !asked.load(std::sync::atomic::Ordering::SeqCst),
+                "{answer}: the token of a box that is still there was revoked: {refused:?}"
+            );
+            assert!(refused.is_err(), "{answer}: {refused:?}");
+            assert_eq!(
+                (everything_in(&home), everything_in(&fleet)),
+                had,
+                "{answer}: a refused destroy took something away"
+            );
+        }
+    }
+
+    /// **A skein that dies while it revokes a destroyed box's token leaves it to the server's next
+    /// start** (SKEIN-2064), for a token it has a record of minting and for one it finds through the
+    /// box's connection alone. What skein has on disk is read as the tracker is asked, which is what
+    /// a skein that died there would leave.
+    ///
+    /// What would make it fail: `destroyed_token` not recording the second token (the start queues
+    /// nothing, and the token outlives its box), or the token asked about while the box is still on
+    /// record (its terminal, still open, would start it again, and it does not read as gone).
+    #[test]
+    fn a_token_not_yet_revoked_when_skein_dies_is_queued_at_the_next_start() {
+        for recorded in [true, false] {
+            let _g = env_lock();
+            let _warden = crate::testutil::no_warden();
+            let (home, fleet) = (tempdir(), tempdir());
+            let mut env = env_pins();
+            destroyable(&mut env, &home, &fleet);
+            if !recorded {
+                forget_minted("gone");
+                fs::write(
+                    crate::state::boxes::root(&home).join("gone/session-id"),
+                    "kept",
+                )
+                .unwrap();
+            }
+            // One other box, since with none at all skein does not call any record departed.
+            fs::create_dir_all(fleet.join("web-main/tree")).unwrap();
+            let _crossing = crate::place::seam::doing_nothing();
+            let gateway = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            old_connection(gateway.local_addr().unwrap().port(), "skein-test-old-plane");
+
+            let gone = crate::util::Name::new("gone").unwrap();
+            let destroying = std::thread::spawn(move || destroy_box(&gone));
+            gateway.set_nonblocking(true).unwrap();
+            let deadline = std::time::Instant::now() + Duration::from_secs(20);
+            let asking = loop {
+                match gateway.accept() {
+                    Ok((asking, _)) => break asking,
+                    Err(_) if std::time::Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(10))
+                    }
+                    Err(e) => panic!("recorded {recorded}: the tracker was not asked: {e}"),
+                }
+            };
+            let departed = crate::fleet::departed_box_names();
+            let left = box_minted_at("gone");
+            // Closed unanswered, so the destroy goes on to its end.
+            drop(asking);
+            drop(gateway);
+            destroying.join().unwrap().unwrap();
+            assert_eq!(
+                (departed, left),
+                (Ok(vec!["gone".to_string()]), Some("old".to_string())),
+                "recorded {recorded}: the next start would not queue it"
+            );
+            assert_eq!(waiting(), [("gone".to_string(), "old".to_string())]);
+        }
     }
 
     /// **A Plane token the tracker refuses is said once, and a new one is all it takes**
