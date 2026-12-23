@@ -1806,8 +1806,9 @@ pub struct CommandsOf<'a> {
 /// ([`binds::on_path`]); one the sandbox does not have gets no shim. The shim is written into the
 /// box's `bin` through the descriptor held for it, mode 755, and bound from the file's own over the
 /// resolved command, with the command itself bound at `<name>.real` for the shim to run
-/// ([`binds::wrapped`]). Where the sandbox's `gh` or `git` is itself a skein shim, the command itself
-/// is the one behind it ([`binds::behind_shim`]).
+/// ([`binds::wrapped`]). Where the sandbox's command is itself a skein shim, the command itself is
+/// the one behind it ([`binds::behind_shim`]), and `docker`'s shim speaks for the box that one does
+/// ([`binds::containers_of`]).
 ///
 /// The agent's cover is an empty file in the box's root, bound from the descriptor it was written
 /// through and not by name: the name is one the box can put a link at (SKEIN-1287). A shim or a
@@ -1862,8 +1863,11 @@ pub fn command_binds(of: &CommandsOf) -> Result<Vec<String>, String> {
     }
     if let Some(real) = binds::on_path(of.path, "docker") {
         let body = super::kit::DOCKER_SHIM_SH;
-        let text = binds::docker_shim(of.box_name, of.root, of.fleet_root, body);
-        words.extend(shim("docker", &real, &real, &text)?);
+        let own = (of.box_name, of.fleet_root);
+        let (owner, fleet) = binds::containers_of(own, &first_lines(&real, 4));
+        let text = binds::docker_shim(&owner, of.root, &fleet, body);
+        let runs = behind("skein_docker", &real, 3);
+        words.extend(shim("docker", &real, &runs, &text)?);
     }
     Ok(words)
 }
@@ -2942,6 +2946,103 @@ mod tests {
         std::fs::create_dir(root.join("tree")).unwrap();
         std::fs::write(&git, "gitdir: elsewhere\n").unwrap();
         assert_eq!(record(&root, &one), Vec::<String>::new());
+    }
+
+    /// **A box started inside a box makes the outer box's containers, and touches no others**: one
+    /// `docker run` in it reaches the daemon with the outer box's name and cgroup and no second pair,
+    /// it stops what it made, and it is refused the containers of a box of the outer fleet that has
+    /// its own name. A box inside that one is the same. The docker is a stub that writes down what
+    /// reaches it; what bwrap would mount at `docker.real` is linked there.
+    ///
+    /// What makes it fail: the shim put over the outer box's shim (both stamp, and each refuses what
+    /// the other made); the nested box's own name or fleet written into its shim.
+    #[test]
+    fn a_box_inside_a_box_makes_the_outer_boxs_containers_and_touches_no_others() {
+        let _lock = crate::testutil::env_lock();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_TEST_DOCKER_ROOTLESS", "0");
+        let dir = tempdir();
+        let base = std::fs::canonicalize::<&Path>(dir.as_ref()).unwrap();
+        let log = base.join("log");
+        std::fs::create_dir_all(base.join("path")).unwrap();
+        // Three containers: one made in `web-main`, one of a box named as the nested box is, and an
+        // unlabelled one compose started in `web-main`'s checkout.
+        let stub = r#"#!/bin/sh
+case "$1 $2" in
+  "container inspect")
+    for c in "$@"; do
+      case "$c" in
+        made) echo '/made|web-main|' ;;
+        other) echo '/other|inner|' ;;
+        stack) echo '/stack||@FLEET@/web-main/tree' ;;
+      esac
+    done ;;
+  *) printf '%s\n' "$*" >> '@LOG@' ;;
+esac
+"#;
+        let outer_fleet = base.join("outer fleet");
+        crate::testutil::write_executable(
+            base.join("path/docker"),
+            stub.replace("@LOG@", log.to_str().unwrap())
+                .replace("@FLEET@", outer_fleet.to_str().unwrap()),
+        );
+        let mut path = base.join("path");
+        for (name, fleet) in [
+            ("web-main", &outer_fleet),
+            ("inner", &base.join("nested")),
+            ("innermost", &base.join("nested again")),
+        ] {
+            let root = fleet.join(name);
+            let bin = root.join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            let words = command_binds(&CommandsOf {
+                box_name: name,
+                root: root.to_str().unwrap(),
+                bin: &Held::open_path(&bin).unwrap(),
+                fleet_root: fleet.to_str().unwrap(),
+                fleet_name: "a-fleet",
+                own_repo: "",
+                path: path.to_str().unwrap(),
+                agent_sock: None,
+            })
+            .unwrap();
+            let [_, runs, at, _, fd, _] = words.as_slice() else {
+                panic!("{name}: not one command, bound with its shim: {words:?}");
+            };
+            // SAFETY: a descriptor left open for bwrap, owned by nothing here.
+            drop(unsafe { OwnedFd::from_raw_fd(fd.parse().unwrap()) });
+            std::fs::remove_file(at).unwrap();
+            std::os::unix::fs::symlink(runs, at).unwrap();
+
+            // `docker <args>` in the box: whether it ran, what it said, and what reached the daemon.
+            let docker = |args: &str| {
+                std::fs::write(&log, "").unwrap();
+                let out = std::process::Command::new("sh")
+                    .arg(bin.join("docker"))
+                    .args(args.split(' '))
+                    .env_remove("SKEIN_DOCKER_ANY_BOX")
+                    .output()
+                    .unwrap();
+                let said = String::from_utf8(out.stderr).unwrap();
+                let reached = std::fs::read_to_string(&log).unwrap();
+                (out.status.success(), said, reached)
+            };
+            let ran = |reached: &str| (true, String::new(), format!("{reached}\n"));
+            assert_eq!(
+                docker("run -d img"),
+                ran("run --label skein.box=web-main --cgroup-parent /skein/containers/web-main -d img"),
+                "{name}"
+            );
+            for mine in ["stop made", "rm -f stack"] {
+                assert_eq!(docker(mine), ran(mine), "{name}");
+            }
+            let (ok, said, reached) = docker("stop other");
+            assert!(
+                !ok && reached.is_empty() && said.contains("other (box inner)"),
+                "{name}: another box's container was reached: {reached}{said}"
+            );
+            path = bin;
+        }
     }
 
     /// **The `gh`, `git` and `docker` a box runs and the ssh-agent's cover, word for word, and the

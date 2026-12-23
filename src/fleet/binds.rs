@@ -1264,11 +1264,29 @@ pub fn wrapped(root: &str, name: &str, real: &str, runs: &str, shim_fd: i32) -> 
 /// boxes: `gh` would be handed the outer one's token (SKEIN-1342), and `git` would say twice that
 /// GitHub is blocked (SKEIN-965). `head` is the first lines of `real`, down to that one.
 pub fn behind_shim(var: &str, real: &str, head: &str, is_file: impl Fn(&str) -> bool) -> String {
+    shim_says(var, head)
+        .filter(|inner| is_file(inner))
+        .unwrap_or_else(|| real.to_string())
+}
+
+/// The value the shim whose first lines are `head` was written with for `var`, when it has one.
+fn shim_says(var: &str, head: &str) -> Option<String> {
     head.lines()
         .filter_map(|l| l.strip_prefix(var)?.strip_prefix('='))
         .map(shell_word_read)
-        .find(|inner| !inner.is_empty() && is_file(inner))
-        .unwrap_or_else(|| real.to_string())
+        .find(|value| !value.is_empty())
+}
+
+/// Whose containers a box makes and may touch, as its box and that box's fleet root: `own`, or,
+/// where the sandbox's `docker` is already a skein shim (a box started inside a box), what that shim
+/// says, from its first four lines `head`. The daemon is the outer box's fleet's, and so are the
+/// names on its containers: the outer box is the one whose stop has to find them, and a nested
+/// box's name may be that of another box there, whose containers it would otherwise be let touch.
+pub fn containers_of(own: (&str, &str), head: &str) -> (String, String) {
+    match (shim_says("skein_box", head), shim_says("skein_fleet", head)) {
+        (Some(name), Some(fleet)) => (name, fleet),
+        _ => (own.0.to_string(), own.1.to_string()),
+    }
 }
 
 /// The `gh` shim's text: the real `gh`, the credential helper it asks, and the box's own repository
@@ -1306,9 +1324,10 @@ pub fn git_shim(box_name: &str, asks: &str, root: &str, fleet_name: &str, body: 
     )
 }
 
-/// The `docker` shim's text: the box, the real `docker`, the fleet root, and where the box's
-/// containers go (`fleet::container_cgroup_parent`: a path under `/skein/containers` for a rootful
-/// daemon, the box's slice for a rootless one), then `body`, `docker-shim.sh`.
+/// The `docker` shim's text: the box whose containers they are and its fleet root
+/// ([`containers_of`], which reads both back), the real `docker`, and where that box's containers
+/// go (`fleet::container_cgroup_parent`: a path under `/skein/containers` for a rootful daemon, the
+/// box's slice for a rootless one), then `body`, `docker-shim.sh`.
 pub fn docker_shim(box_name: &str, root: &str, fleet_root: &str, body: &str) -> String {
     shim_text(
         "#!/bin/sh",

@@ -29,6 +29,18 @@ fn the_docker_a_box_runs_is_the_shim_built_from_its_static_body() {
         return skip("this machine has no `docker`, so a box is given no docker shim");
     }
     let name = "dockershim-main";
+    // Whose containers they are: this box's, or, where the suite itself runs in a box, that box's.
+    let shown = Command::new("sh")
+        .args([
+            "-c",
+            "head -n 4 \"$(command -v docker)\" | sed -n 's/^skein_box=//p'",
+        ])
+        .output()
+        .expect("read what `docker` is here");
+    let owner = match String::from_utf8_lossy(&shown.stdout).trim() {
+        "" => name.to_string(),
+        outer => outer.to_string(),
+    };
     let root = scratch_named("dockershim");
     let sandbox_home = sandbox_home_with_agent(&root);
     let mut pins = env_pins();
@@ -76,10 +88,10 @@ fn the_docker_a_box_runs_is_the_shim_built_from_its_static_body() {
     assert!(
         report.contains(&format!(
             "skein: not run, because `docker system prune` reaches every box's Docker, not only \
-             this box's ({name})."
+             this box's ({owner})."
         )) && report.contains(&format!(
-            "docker container prune --filter label=skein.box={name}"
+            "docker container prune --filter label=skein.box={owner}"
         )) && report.lines().any(|l| l == "exit 1"),
-        "the box's `docker` is not the shim with this box's name in it: {report}"
+        "the box's `docker` is not the shim with {owner}'s name in it: {report}"
     );
 }
