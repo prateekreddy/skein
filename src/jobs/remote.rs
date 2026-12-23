@@ -34,6 +34,9 @@ pub struct Sent {
     /// The files deleted there, gone here since the last job.
     #[serde(default)]
     pub deleted: u64,
+    /// Why nothing was deleted there, when that machine could not tell what to; empty otherwise.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub not_deleted: String,
     /// The listed paths that did not travel, each with why.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub left_out: Vec<String>,

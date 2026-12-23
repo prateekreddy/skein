@@ -2151,8 +2151,17 @@ function fleetForgetLines(peer) {
 
 // What is said once `DELETE /api/machine/peers/:fleet_id` forgot a machine, from its answer's
 // `told` (`machine::pair::Told`: `{ told, why }`): whether the other machine was told, and when it
-// was not, what happens to its record of this one.
+// was not, what happens to its record of this one. Then what it had here that could not be removed
+// (`visiting_kept`, its visiting boxes), each with why.
 function fleetForgetDone(peer, answer) {
+  const kept = fleetForgetKept(answer);
+  return fleetForgetTold(peer, answer) + (kept.length ? ` Not everything it had here was removed: ${kept.join("; ")}.` : "");
+}
+function fleetForgetKept(answer) {
+  const kept = answer && answer.visiting_kept;
+  return (Array.isArray(kept) ? kept : []).filter(k => typeof k === "string" && k.trim()).map(k => k.trim().replace(/\.$/, ""));
+}
+function fleetForgetTold(peer, answer) {
   const p = peer || {};
   const name = typeof p.name === "string" && p.name ? p.name : "the other machine";
   const t = (answer && answer.told) || {};
@@ -2165,12 +2174,14 @@ function fleetForgetDone(peer, answer) {
   }
 }
 
-// The peers answer, `GET /api/machine/peers`: `{ peers, forgotten_by, fresh_for, protocol }`.
-// Anything else reads as no peers and no notes.
+// The peers answer, `GET /api/machine/peers`: `{ peers, peers_unread, forgotten_by, fresh_for,
+// protocol }`. Anything else reads as no peers and no notes. `unread` is the server's `{ says, fix }`
+// while it cannot read the pairings, with `peers` null, and null otherwise.
 function fleetPeersOf(answer) {
   const a = answer && typeof answer === "object" && !Array.isArray(answer) ? answer : {};
   return {
     peers: Array.isArray(a.peers) ? a.peers : [],
+    unread: a.peers_unread || null,
     forgottenBy: Array.isArray(a.forgotten_by) ? a.forgotten_by : [],
     freshFor: Number.isFinite(a.fresh_for) ? a.fresh_for : 30,
     protocol: Number.isFinite(a.protocol) ? a.protocol : null,
@@ -3043,10 +3054,14 @@ const IDN_NONE = "__none";
 // What a page says while skein cannot read its identities (`git-grants`'s `identities_unread`, and
 // `identities` null beside it): the server's words, naming the file and what to do. "" while it can.
 // It is not the same as having none, so nothing drawn from the list may be said meanwhile.
-const idnUnread = grants => idnCannotRead(grants && grants.identities_unread);
-// The same for the standing grants for a pair of repos (`pairs_unread`, with `pairs` null).
-const idnPairsUnread = grants => idnCannotRead(grants && grants.pairs_unread);
-function idnCannotRead(u) {
+const idnUnread = grants => cannotRead(grants && grants.identities_unread);
+// The same for the write access given to boxes (`grants_unread`, with `grants` null), and for the
+// standing grants for a pair of repos (`pairs_unread`, with `pairs` null).
+const idnGrantsUnread = grants => cannotRead(grants && grants.grants_unread);
+const idnPairsUnread = grants => cannotRead(grants && grants.pairs_unread);
+// What any page says of a file skein cannot read, from the server's `{ says, fix }`
+// (`state::locks::Unread`); "" for none.
+function cannotRead(u) {
   if (!u || !u.says) return "";
   const fix = String(u.fix || "").trim();
   return `${idnCap(u.says)}.${fix ? ` To mend it, ${fix}.` : ""}`;

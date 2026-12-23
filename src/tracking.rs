@@ -386,14 +386,9 @@ fn box_minted_path(name: &str) -> Option<PathBuf> {
     valid_name(name).then(|| crate::state::boxes::tracking_minted(&skein_home(), name))
 }
 
-/// The id of the connection that minted the token this box holds, when skein minted one.
-pub fn box_minted_at(name: &str) -> Option<String> {
-    minted_or_why(name).ok().flatten()
-}
-
-/// [`box_minted_at`], refusing while the record is there and cannot be read. For whatever is about
-/// to replace the token or the record: taken as "no token", the one the box holds would never be
-/// revoked, and the record naming its tracker would be written over.
+/// The id of the connection that minted the token this box holds, when skein minted one, refusing
+/// while the record is there and cannot be read: taken as "no token", the one the box holds would
+/// never be revoked, and the record naming its tracker would be written over or removed.
 fn minted_or_why(name: &str) -> Result<Option<String>, String> {
     let Some(path) = box_minted_path(name) else {
         return Ok(None);
@@ -402,12 +397,20 @@ fn minted_or_why(name: &str) -> Result<Option<String>, String> {
         Ok(s) => Ok(Some(s.trim().to_string()).filter(|s| !s.is_empty())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(format!(
-            "skein cannot read which tracker gave {name} its work-tracking token ({}: {e}), so it \
-             could not revoke that token. Nothing is changed; make that file readable by the user \
-             skein runs as, then try again",
+            "skein cannot read which tracker gave {name} its work-tracking token ({}: {e})",
             path.display()
         )),
     }
+}
+
+/// [`minted_or_why`] for a change that is refused while it fails, saying so.
+fn minted_to_change(name: &str) -> Result<Option<String>, String> {
+    minted_or_why(name).map_err(|why| {
+        format!(
+            "{why}, so it could not revoke that token. Nothing is changed; make that file readable \
+             by the user skein runs as, then try again"
+        )
+    })
 }
 
 fn record_minted(name: &str, connection: &str) -> Result<(), String> {
@@ -425,22 +428,27 @@ fn forget_minted(name: &str) {
 
 /// Every box holding a token minted at `connection`, by name and sorted — what a connection must
 /// not be forgotten under, because its Plane token is the only thing that can revoke theirs.
-pub fn boxes_holding_tokens_from(connection: &str) -> Vec<String> {
+/// `Err` while one box's record cannot be read, since that box may be one of them.
+fn boxes_holding_tokens_from(connection: &str) -> Result<Vec<String>, String> {
     let Ok(entries) = fs::read_dir(crate::state::boxes::root(&skein_home())) else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
-    let mut names: Vec<String> = entries
+    let mut names = Vec::new();
+    for name in entries
         .flatten()
         .filter_map(|e| e.file_name().to_str().map(str::to_string))
-        .filter(|name| box_minted_at(name).as_deref() == Some(connection))
-        .collect();
+    {
+        if minted_to_change(&name)?.as_deref() == Some(connection) {
+            names.push(name);
+        }
+    }
     names.sort();
-    names
+    Ok(names)
 }
 
 /// The refusal for forgetting a connection, or its Plane token, while boxes hold tokens from it.
 fn refuse_while_held(id: &str, what: &str) -> Result<(), String> {
-    let holders = boxes_holding_tokens_from(id);
+    let holders = boxes_holding_tokens_from(id)?;
     if holders.is_empty() {
         return Ok(());
     }
@@ -531,14 +539,19 @@ fn drop_pending(name: &str, connection: &str) -> Result<(), String> {
 /// A failure is silent and blocks nothing: the person was told when the change was made, and the
 /// entry stays for the next pass. An entry for a box that holds a token from that same connection
 /// again (it was wired up there since) is dropped untried, because the gateway names a token by
-/// its agent, and the revocation would retire the token the box is using now. `Err` while the queue
-/// cannot be read.
+/// its agent, and the revocation would retire the token the box is using now. One for a box whose
+/// record cannot be read is left for a later pass, for the same reason. `Err` while the queue cannot
+/// be read.
 pub fn retry_pending_revocations() -> Result<Vec<String>, String> {
     let mut said = Vec::new();
     for (name, connection) in pending_revocations()? {
-        if box_minted_at(&name).as_deref() == Some(connection.as_str()) {
-            let _ = drop_pending(&name, &connection);
-            continue;
+        match minted_or_why(&name) {
+            Ok(minted) if minted.as_deref() == Some(connection.as_str()) => {
+                let _ = drop_pending(&name, &connection);
+                continue;
+            }
+            Ok(_) => {}
+            Err(_) => continue,
         }
         let Some(conn) = load_connections().into_iter().find(|c| c.id == connection) else {
             continue;
@@ -638,21 +651,23 @@ pub struct TokensRetired {
 /// box's own change, and a repo's change revoked nothing (SKEIN-1753).
 ///
 /// Save and warn, as for a box's own change: a token that cannot be revoked now is queued
-/// ([`retire_minted`]) and named in a warning. `Err` only when one could not even be queued.
+/// ([`retire_minted`]) and named in a warning. `Err` when one could not even be queued, or a box's
+/// record of its token cannot be read, before any is retired.
 pub fn retire_tokens_for_repo_change(repo: &str, after: &str) -> Result<TokensRetired, String> {
     let after = after.trim();
-    let mut boxes: Vec<(String, String)> = fs::read_dir(crate::state::boxes::root(&skein_home()))
-        .map(|entries| {
-            entries
-                .flatten()
-                .filter_map(|e| e.file_name().to_str().and_then(Name::new))
-                .filter(|name| box_tracking(name).is_none())
-                .filter(|name| repo_for_box(name).is_some_and(|r| r.id == repo))
-                .filter_map(|name| box_minted_at(&name).map(|m| (name.to_string(), m)))
-                .filter(|(_, minted)| minted != after)
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut boxes: Vec<(String, String)> = Vec::new();
+    for name in fs::read_dir(crate::state::boxes::root(&skein_home()))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().to_str().and_then(Name::new))
+        .filter(|name| box_tracking(name).is_none())
+        .filter(|name| repo_for_box(name).is_some_and(|r| r.id == repo))
+    {
+        if let Some(minted) = minted_to_change(&name)?.filter(|m| m != after) {
+            boxes.push((name.to_string(), minted));
+        }
+    }
     boxes.sort();
     let mut out = TokensRetired::default();
     let mut revoked = Vec::new();
@@ -777,7 +792,7 @@ pub fn set_box_tracking(name: &Name, choice: Option<&str>) -> Result<Option<Stri
         check_box_tracking_choice(choice)?;
     }
     let mut warning = None;
-    if let Some(minted) = minted_or_why(name)? {
+    if let Some(minted) = minted_to_change(name)? {
         let after = match choice {
             Some(chosen) => Some(chosen.trim().to_string()).filter(|c| !c.is_empty()),
             None => inherited_connection(name).map(|c| c.id),
@@ -1070,7 +1085,7 @@ pub fn sync_provision_box(name: &Name) -> Result<String, String> {
     // first. Before the mint, for the reason above; and refused rather than queued when the old
     // connection names this gateway, since the retry would then retire the token minted now.
     let mut retired = String::new();
-    if let Some(old) = minted_or_why(name)?.filter(|m| *m != conn.id) {
+    if let Some(old) = minted_to_change(name)?.filter(|m| *m != conn.id) {
         let at_this_gateway = load_connections()
             .into_iter()
             .find(|c| c.id == old)
@@ -1196,7 +1211,7 @@ pub fn sync_revoke_token(agent: &str) -> Result<(), String> {
     // that issued it, with that connection's PAT. The box's current connection is the answer only
     // for a token minted before skein recorded where, and then silence is still the answer for a
     // box that was never tracked.
-    let minted = box_minted_at(agent);
+    let minted = minted_or_why(agent)?;
     let conn = match &minted {
         Some(id) => load_connections()
             .into_iter()
@@ -1376,6 +1391,10 @@ pub(crate) fn tool_outcome(body: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn box_minted_at(name: &str) -> Option<String> {
+        minted_or_why(name).unwrap()
+    }
     use crate::kit::ensure_store;
     use crate::repos::save_repos;
     use crate::repos::set_repo_settings;
@@ -1831,6 +1850,7 @@ mod tests {
     /// comparison. A box that finds its edits reverted has no reason to trust anything else here.
     #[test]
     fn a_refresh_replaces_what_skein_installed_and_keeps_what_the_box_wrote() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
         let _g = env_lock();
         let home = tempdir();
         let mut env = crate::testutil::env_pins();
@@ -1886,7 +1906,14 @@ mod tests {
         )
         .unwrap();
 
+        let file = project.join("CLAUDE.md");
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o640)).unwrap();
+        let was = fs::metadata(&file).unwrap().ino();
         let (report, _) = refresh_run(&store, &project, &boxhome, &[]);
+        // A new file under the old one's name, so a stop part way leaves the old one whole.
+        let now = fs::metadata(&file).unwrap();
+        assert_ne!(now.ino(), was, "CLAUDE.md was rewritten in place");
+        assert_eq!(now.permissions().mode() & 0o777, 0o640);
 
         assert!(
             report.contains("skill\tstale"),
@@ -1917,6 +1944,45 @@ mod tests {
                 && claude.contains("kept"),
             "rewriting the section ate the rest of the file: {claude}"
         );
+    }
+
+    /// **A record of what skein installed that is there and cannot be read stops the refresh**: with
+    /// `--force` too, nothing is rewritten and the record is left, and it says so.
+    ///
+    /// The skill is `unknown` without its record, which `--force` rewrites. A directory at the
+    /// record's name, since no user reads one as a file, root included.
+    ///
+    /// What would make it fail: an unreadable record read as none (the skill is rewritten, and its
+    /// new hash replaces every other entry).
+    #[test]
+    fn a_refresh_leaves_everything_while_its_record_cannot_be_read() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &home);
+        let store = home.join("store").join(".claude");
+        ensure_store(&store).unwrap();
+        let project = home.join("proj");
+        fs::create_dir_all(&project).unwrap();
+        let boxhome = home.join("boxhome");
+        let state = boxhome.join(".local/state/skein");
+        fs::create_dir_all(&state).unwrap();
+        let slug = project.display().to_string().replace('/', "-");
+        fs::write(state.join(format!("sync-{slug}.done")), "").unwrap();
+        let record = state.join(format!("sync-{slug}.manifest"));
+        fs::create_dir_all(&record).unwrap();
+        let skill = store.join("skills/work-tracking/SKILL.md");
+        fs::create_dir_all(skill.parent().unwrap()).unwrap();
+        fs::write(&skill, "BEFORE\n").unwrap();
+
+        let (_, said) = refresh_run(&store, &project, &boxhome, &["--force"]);
+        assert!(
+            said.contains("cannot read what skein installed here")
+                && said.contains(&record.display().to_string()),
+            "{said}"
+        );
+        assert_eq!(fs::read_to_string(&skill).unwrap(), "BEFORE\n");
+        assert_eq!(fs::read_dir(&record).unwrap().count(), 0);
     }
 
     /// A box wired up before the manifest existed. Neither state is knowable, so the refusal has to
@@ -2257,6 +2323,31 @@ mod tests {
             after.contains("## Work tracking") && after.starts_with("# proj\n"),
             "an untracked CLAUDE.md lacking the heading should get the section appended: {said}\n{after}"
         );
+    }
+
+    /// **A record of what skein installed that cannot be read is left, and the install says what it
+    /// could not record.** A directory at the record's name, as in the refresh's test. What would
+    /// make it fail: `note` reading it as none and writing its one line in its place.
+    #[test]
+    fn an_install_leaves_a_record_it_cannot_read_and_says_so() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &home);
+        let (_store, project, bin, _log, boxhome) =
+            token_box(&home, "sync_agent_0fake0test0token0");
+        let slug = project.display().to_string().replace('/', "-");
+        let record = boxhome.join(format!(".local/state/skein/sync-{slug}.manifest"));
+        fs::create_dir_all(&record).unwrap();
+        let out = token_box_start(&home, &project, &bin, &boxhome);
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "{said}");
+        assert!(said.contains("work tracking ready"), "{said}");
+        assert!(
+            said.contains("so the block it just installed is not recorded"),
+            "{said}"
+        );
+        assert_eq!(fs::read_dir(&record).unwrap().count(), 0);
     }
 
     // The ordering claim, which until this test was only a comment: rules are written only AFTER a
@@ -3445,6 +3536,58 @@ exit 0
         let why = set_box_tracking(&worker, Some("")).unwrap_err();
         assert!(why.contains(&record.display().to_string()), "{why}");
         assert_eq!(box_tracking(&worker), None, "the change went through");
+    }
+
+    /// **Nothing that a box's token depends on goes while its record cannot be read**: the
+    /// connection, its Plane token and the repo's choice of it are all kept, naming the file; the
+    /// box's revocation is not sent on a guess; and one waiting is left for a later pass.
+    ///
+    /// What would make it fail: any of them reading the record as "no token": the connection is
+    /// removed under a live token, the repo changes with no word about it, or the token the box may
+    /// be using is revoked.
+    #[test]
+    fn a_token_record_skein_cannot_read_keeps_what_could_revoke_it() {
+        let _g = env_lock();
+        let dir = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &dir);
+        upsert_connection(
+            Some("old"),
+            "old",
+            &format!("http://127.0.0.1:{}", nobody_listening()),
+            Some("skein-test-old-plane"),
+        )
+        .unwrap();
+        crate::repos::save_repos(&[crate::repos::Repo {
+            id: "web".into(),
+            source: "https://github.com/acme/web.git".into(),
+            sync_connection: "old".into(),
+            ..Default::default()
+        }])
+        .unwrap();
+        queue_revocation("web-worker", "old").unwrap();
+        let record = box_minted_path("web-worker").unwrap();
+        fs::create_dir_all(&record).unwrap();
+
+        for (what, refused) in [
+            ("the connection", remove_connection("old").map(drop)),
+            ("its Plane token", forget_connection_token("old").map(drop)),
+            (
+                "the repo's change",
+                retire_tokens_for_repo_change("web", "").map(drop),
+            ),
+            ("the revocation", sync_revoke_token("web-worker")),
+        ] {
+            let why = refused.expect_err(what);
+            assert!(why.contains(&record.display().to_string()), "{what}: {why}");
+        }
+        assert_eq!(load_connections().len(), 1);
+        assert!(connection_token("old").is_some());
+        assert_eq!(retry_pending_revocations().unwrap(), Vec::<String>::new());
+        assert_eq!(
+            pending_revocations().unwrap(),
+            [("web-worker".to_string(), "old".to_string())]
+        );
     }
 
     /// **When the old token cannot be revoked, the change goes through, says so, and the

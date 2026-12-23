@@ -1147,7 +1147,8 @@ fn rewrite_remotes(note: &RepoNote, import: &Import) -> Result<usize, String> {
             fs::read_to_string(&file).map_err(|e| format!("reading {}: {e}", file.display()))?;
         let (new, count) = rewrite_urls(&text, &olds, &here);
         if count > 0 {
-            fs::write(&file, new).map_err(|e| format!("rewriting {}: {e}", file.display()))?;
+            crate::util::rewrite_atomic(&file, new.as_bytes())
+                .map_err(|e| format!("rewriting {}: {e}", file.display()))?;
             changed += 1;
         }
     }

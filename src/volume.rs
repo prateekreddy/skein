@@ -925,7 +925,8 @@ fn repoint_remotes(
             changed += n;
         }
         if changed > 0 && apply {
-            fs::write(&file, text).map_err(|e| format!("rewriting {}: {e}", file.display()))?;
+            crate::util::rewrite_atomic(&file, text.as_bytes())
+                .map_err(|e| format!("rewriting {}: {e}", file.display()))?;
         }
         count += changed;
     }

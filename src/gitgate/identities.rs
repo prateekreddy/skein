@@ -89,14 +89,7 @@ pub fn load_identities() -> Result<Identities, String> {
     .map_err(|why| format!("skein cannot read your GitHub identities ({why})"))
 }
 
-/// That skein cannot read a file of the owner's, for whoever has to mend it: what is wrong, naming
-/// the file, and what to do about it. For the identities ([`identities_unread`]) and the standing
-/// grants for a pair of repos ([`pair_grants_unread`]).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Unread {
-    pub says: String,
-    pub fix: String,
-}
+pub use crate::state::locks::Unread;
 
 /// [`Unread`] while [`load_identities`] fails, and `None` when it reads, an empty list
 /// included. The one place the pages, health and doctor say it from.

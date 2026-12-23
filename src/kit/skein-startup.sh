@@ -436,7 +436,13 @@ else
     if [ -L "$rc/skein" ] && [ -r "$defaults" ] && command -v jq >/dev/null 2>&1; then
       shared="/dev/null"
       [ -f "$rc/settings.json" ] && shared="$rc/settings.json"
-      [ -f "$rc/settings.local.json" ] || echo '{}' > "$rc/settings.local.json"
+      # An empty one is made `{}` too: `jq -s` below takes its inputs by place, and one with nothing
+      # in it would put the defaults in its place.
+      local_settings="$rc/settings.local.json"
+      if [ ! -e "$local_settings" ] \
+          || { [ -r "$local_settings" ] && ! grep -q '[^[:space:]]' "$local_settings"; }; then
+        echo '{}' > "$local_settings"
+      fi
       # NOT the store's skills: a skill written there reaches every box of the repo, so a write to one
       # still asks (the owner, 2026-10-26). An entry an earlier start added for them is taken out.
       skills_dir="$store/skills"

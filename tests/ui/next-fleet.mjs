@@ -477,6 +477,18 @@ await check("Start first asks the queue to move that job ahead of every other, a
   if (await later.locator("button[data-front]").count()) throw new Error("Start first is still offered on the job it moved first");
   if (!(await page.locator('#fleetlist .fq[data-job="alpha-fix/j-wait"] button[data-front]').count())) throw new Error("the job it moved past is not offered Start first");
 });
+// Broken by: the page not drawing the jobs list's `unread`, which leaves the last list looking current.
+await check("a queue skein cannot read is said above the jobs, which stay listed", async () => {
+  jobs.unread = { says: "skein cannot read the queue of heavy jobs (parsing /x/queue.json: EOF)", fix: "make that file readable" };
+  await page.evaluate(() => loadFleet());
+  const words = "Skein cannot read the queue of heavy jobs (parsing /x/queue.json: EOF). To mend it, make that file readable.";
+  if (!(await until(async () => (await page.locator("#fqueueunread").count()) === 1))) throw new Error("the page does not say it");
+  if (flat(await page.locator("#fqueueunread").textContent()) !== words) throw new Error(`it says ${await page.locator("#fqueueunread").textContent()}`);
+  if (!(await page.locator("#fleetlist .fq").count())) throw new Error("the waiting jobs left the page");
+  delete jobs.unread;
+  await page.evaluate(() => loadFleet());
+  if (!(await until(async () => (await page.locator("#fqueueunread").count()) === 0))) throw new Error("it still says it once the queue reads again");
+});
 await check("at 800 px and narrower the bar and the queue fit the window and stay readable", async () => {
   for (const width of [800, 560, 420]) {
     await page.setViewportSize({ width, height: 900 });
