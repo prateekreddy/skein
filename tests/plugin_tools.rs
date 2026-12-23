@@ -3210,8 +3210,7 @@ fn with_terminal(b: &Box_) {
 /// folder is offered and goes, and so does the scratchpad of a session that has ended.
 ///
 /// What would make it fail: `skein_clean` counting every process it may not read, whatever skein
-/// says of it. Watched: with `is_terminal` answering `False`, the build folder read
-/// `safe_now: false`.
+/// says of it. Watched: with the tool passing over no unreadable process, the removal was refused.
 #[test]
 fn skeins_own_terminal_keeps_no_idle_build_folder() {
     let b = Box_::new("skein-tools-it-clean-terminal");
@@ -3249,8 +3248,8 @@ fn skeins_own_terminal_keeps_no_idle_build_folder() {
 /// stays, and the refusal says what to do.
 ///
 /// What would make it fail: a process known by its name, or by its pid alone. Watched: with
-/// `is_terminal` comparing only `comm`, the first two removed the folder; with it asking only
-/// whether the pid is listed, the last two did.
+/// the tool comparing only `comm`, the first two removed the folder; with it asking only whether
+/// the pid is listed, the last two did.
 #[test]
 fn a_process_that_only_looks_like_skeins_terminal_keeps_the_folder() {
     for (tag, pid, comm, started) in [
