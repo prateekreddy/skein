@@ -2067,3 +2067,170 @@ fn every_github_action_the_workflows_use_runs_on_node_24() {
         wrong.join("\n")
     );
 }
+
+/// What is wrong with the workflow or action `file`, one line each, by the two rules
+/// [`every_action_is_pinned_and_every_workflow_says_what_its_token_may_do`] holds. `all` is every
+/// file with its text, for the callers of a workflow that is only called.
+fn token_and_pin_faults(file: &str, text: &str, all: &[(String, String)]) -> Vec<String> {
+    let mut wrong = Vec::new();
+    let code = |line: &str| line.split(" #").next().unwrap_or("").trim_end().to_string();
+    for (n, line) in text.lines().enumerate() {
+        let step = line.trim_start().trim_start_matches("- ");
+        let Some(spec) = step.strip_prefix("uses: ") else {
+            continue;
+        };
+        let (action, note) = spec.split_once(" # ").unwrap_or((spec, ""));
+        let (name, rev) = action.trim().split_once('@').unwrap_or((action.trim(), ""));
+        // This repository's own, and GitHub's own, which run beside the token whatever we pin.
+        if name.starts_with("./") || name.starts_with("actions/") {
+            continue;
+        }
+        let pinned = rev.len() == 40 && rev.bytes().all(|b| b.is_ascii_hexdigit());
+        if !pinned || !note.starts_with('v') {
+            wrong.push(format!(
+                "{file}:{}: {spec}: write the full commit sha, and its version after it: \
+                 {name}@<sha> # v1.2.3",
+                n + 1
+            ));
+        }
+    }
+    if !file.starts_with("workflows/") {
+        return wrong;
+    }
+    // The lines under the top-level key `key`, without comments.
+    let under = |text: &str, key: &str| -> Option<Vec<String>> {
+        let mut lines = text.lines().map(code).skip_while(|l| !l.starts_with(key));
+        let first = lines.next()?;
+        let inline = first[key.len()..].trim().to_string();
+        let rest = lines.take_while(|l| l.is_empty() || l.starts_with(' '));
+        Some(
+            std::iter::once(inline)
+                .chain(rest.map(|l| l.trim_start_matches("  ").to_string()))
+                .filter(|l| !l.trim().is_empty() && !l.trim().starts_with('#'))
+                .collect(),
+        )
+    };
+    match under(text, "permissions:") {
+        Some(given) => {
+            for line in given.iter().filter(|l| l.contains("write")) {
+                wrong.push(format!(
+                    "{file}: its permissions give every job `{}`: give it to the job that needs it",
+                    line.trim()
+                ));
+            }
+        }
+        None => {
+            let starts: Vec<String> = under(text, "on:")
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|l| !l.starts_with(' '))
+                .collect();
+            let called = format!("uses: ./.github/{file}");
+            let callers: Vec<_> = all.iter().filter(|(_, t)| t.contains(&called)).collect();
+            let all_say = callers
+                .iter()
+                .all(|(_, t)| under(t, "permissions:").is_some());
+            if starts != ["workflow_call:"] || callers.is_empty() || !all_say {
+                wrong.push(format!(
+                    "{file}: it states no permissions. Add `permissions:` with `contents: read`. \
+                     Only a workflow that is only called may leave it out, where every caller \
+                     states its own"
+                ));
+            }
+        }
+    }
+    wrong
+}
+
+/// **Every action that is not GitHub's or this repository's is pinned to a commit, and every
+/// workflow says what its token may do.** A tag can be moved to other code, which would then run
+/// beside this repository's token; a commit cannot. A workflow that says nothing gets whatever the
+/// repository's settings give.
+///
+/// **What makes it fail:** any of the made-up files below in `.github/workflows/`.
+#[test]
+fn every_action_is_pinned_and_every_workflow_says_what_its_token_may_do() {
+    let github = Path::new(env!("CARGO_MANIFEST_DIR")).join(".github");
+    let mut all = Vec::new();
+    for entry in std::fs::read_dir(github.join("workflows")).expect("the workflows directory") {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        if name.ends_with(".yml") || name.ends_with(".yaml") {
+            let text = std::fs::read_to_string(&path).unwrap();
+            all.push((format!("workflows/{name}"), text));
+        }
+    }
+    for entry in std::fs::read_dir(github.join("actions")).expect("the actions directory") {
+        let entry = entry.unwrap();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let text = std::fs::read_to_string(entry.path().join("action.yml")).unwrap();
+        all.push((format!("actions/{name}/action.yml"), text));
+    }
+    let faults = |all: &[(String, String)]| -> Vec<String> {
+        all.iter()
+            .flat_map(|(file, text)| token_and_pin_faults(file, text, all))
+            .collect()
+    };
+    let wrong = faults(&all);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+
+    let read = "permissions:\n  contents: read\n";
+    let sha = "0123456789abcdef0123456789abcdef01234567";
+    let step =
+        |uses: &str| format!("on:\n  push:\n{read}jobs:\n  a:\n    steps:\n      - uses: {uses}\n");
+    let called = "on:\n  workflow_call:\n    inputs:\njobs:\n".to_string();
+    let calls = "on:\n  push:\njobs:\n  a:\n    uses: ./.github/workflows/b.yml\n";
+    let cases: [(&str, Vec<String>, usize); 11] = [
+        ("a tag", vec![step("o/a@v2")], 1),
+        ("a branch", vec![step("o/a@stable # v1")], 1),
+        (
+            "a commit with no version",
+            vec![step(&format!("o/a@{sha}"))],
+            1,
+        ),
+        ("a commit", vec![step(&format!("o/a@{sha} # v2.1.0"))], 0),
+        (
+            "GitHub's own, and ours",
+            vec![step("actions/checkout@v7"), step("./.github/actions/x")],
+            0,
+        ),
+        ("no permissions", vec!["on:\n  push:\njobs:\n".into()], 1),
+        (
+            "write for every job",
+            vec!["on:\n  push:\npermissions:\n  contents: write\njobs:\n".into()],
+            1,
+        ),
+        (
+            "write-all",
+            vec!["on:\n  push:\npermissions: write-all\njobs:\n".into()],
+            1,
+        ),
+        (
+            "only called, by one that says",
+            vec![format!("{read}{calls}"), called.clone()],
+            0,
+        ),
+        (
+            "only called, by one that does not",
+            vec![calls.into(), called.clone()],
+            2,
+        ),
+        (
+            "called and pushed",
+            vec![
+                format!("{read}{calls}"),
+                format!("on:\n  push:\n{}", &called[4..]),
+            ],
+            1,
+        ),
+    ];
+    for (what, files, want) in cases {
+        let files: Vec<(String, String)> = ["workflows/a.yml", "workflows/b.yml"]
+            .iter()
+            .zip(files)
+            .map(|(name, text)| (name.to_string(), text))
+            .collect();
+        let got = faults(&files);
+        assert_eq!(got.len(), want, "{what}: {got:?}");
+    }
+}
