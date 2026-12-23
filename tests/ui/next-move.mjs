@@ -315,6 +315,9 @@ await check("Settings, Import a repo takes the file, refuses a wrong passphrase 
   await other.locator("#rigo").click();
   if (!(await until(async () => (await text("#risaid", other)) === "That passphrase does not open this file. Nothing was imported.", 30000, other))) throw new Error(`a wrong passphrase says ${JSON.stringify(await text("#risaid", other))}`);
   if (await record("web", other)) throw new Error("a wrong passphrase imported web");
+  // Kept to be put right, and sent as it stands (SKEIN-2051).
+  const kept = await other.locator("#ripass").inputValue();
+  if (kept !== "wrong horse battery") throw new Error(`the refused passphrase's field reads ${JSON.stringify(kept)}`);
   await other.locator("#ripass").fill(PASS);
   await other.locator("#rigo").click();
   if (!(await until(() => visible("#riopen", other), 30000, other))) throw new Error(`the import says ${JSON.stringify(await text("#risaid", other))}`);
