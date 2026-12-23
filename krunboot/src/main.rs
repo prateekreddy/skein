@@ -4,6 +4,7 @@
 //! skein-krun up --release DIR --state DIR --share DIR [options]   start the fleet VM, and wait
 //! skein-krun status --sockets DIR                                  ask a running VM how it is
 //! skein-krun stop --sockets DIR [--force]                          power it off (or end it now)
+//! skein-krun handoff ...                                           a move's folder in the share
 //! skein-krun vmm ...                                               the VMM itself; `up` starts it
 //! ```
 //!
@@ -16,6 +17,7 @@
 //! says why it is built this way.
 
 mod control;
+mod handoff;
 mod host;
 mod kernel;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -48,10 +50,11 @@ fn main() -> ExitCode {
             };
             control::client(rest, req)
         }
+        "handoff" => handoff::main(rest),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         "vmm" => vmm::parse(rest).and_then(vmm::run),
         "-h" | "--help" | "help" => {
-            println!("{USAGE}");
+            println!("{USAGE}\n{}", handoff::USAGE);
             Ok(0)
         }
         other => Err(format!("unknown command {other:?}\n{USAGE}")),

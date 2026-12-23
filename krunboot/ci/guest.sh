@@ -76,6 +76,21 @@ echo "gateway=$gw" | out guest-facts.txt
 # reaches it.
 check net.txt "the host's loopback is out of reach through the gateway" \
   sh -c "! curl -s --max-time 5 -o /dev/null http://$gw:$HOST_LOOPBACK_PORT/"
+# On a Mac the network is gvproxy's, whose own defaults give the guest the host's loopback and an API
+# that opens ports on the host; skein-krun's gvproxy_config takes both away.
+if [ "$gw" = 192.168.127.1 ]; then
+  for h in host.docker.internal host.containers.internal; do
+    check net.txt "$h does not lead to the host's loopback" \
+      sh -c "! curl -s --max-time 5 -o /dev/null http://$h:$HOST_LOOPBACK_PORT/"
+  done
+  # Sent to the gateway by hand too, since nothing answers for this address of its own accord.
+  ip neigh replace 192.168.127.254 dev "$(ip -4 route show default | awk '{print $5; exit}')" \
+    lladdr "$(ip neigh show "$gw" | sed -n 's/.*lladdr \([^ ]*\).*/\1/p')"
+  check net.txt "gvproxy's address for the host does not lead to its loopback" \
+    sh -c "! curl -s --max-time 5 -o /dev/null http://192.168.127.254:$HOST_LOOPBACK_PORT/"
+  check net.txt "gvproxy's API answers the guest nothing without its token" \
+    sh -c "! curl -fs --max-time 5 -o /dev/null http://$gw/services/forwarder/all"
+fi
 mkdir -p /tmp/www && cat "$C/port-token" >/tmp/www/token
 (cd /tmp/www && exec python3 -m http.server "$PORT" --bind 0.0.0.0) >/dev/null 2>&1 &
 web=$!

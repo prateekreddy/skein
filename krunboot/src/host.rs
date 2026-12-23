@@ -12,8 +12,9 @@
 //!    - Linux: passt, forwarding each `--port` from host loopback only (`127.0.0.1/PORT`), with
 //!      `--no-map-gw`, so the guest cannot reach the host's own loopback through the gateway
 //!      address, and no UDP forward;
-//!    - macOS: gvproxy in vfkit mode, its API on a unix socket beside it, its default SSH forward
-//!      off (`-ssh-port -1`), and each `--port` exposed on 127.0.0.1 through that API.
+//!    - macOS: gvproxy in vfkit mode, on a configuration file of skein's own ([`gvproxy_config`])
+//!      that forwards each `--port` from 127.0.0.1 and gives the guest no way to the host's
+//!      loopback and none to change what is forwarded.
 //! 5. Start `skein-vmmjail` with this binary inside as `vmm`. On Linux it runs in a cgroup
 //!    `systemd-run --user --scope -p Delegate=yes` makes, with cpu, memory and pids limits.
 //! 6. Wait for the jail to end, end the helper, and exit with the jail's code.
@@ -28,10 +29,8 @@ use std::time::{Duration, Instant};
 
 #[cfg(not(target_os = "macos"))]
 pub const PASST_SOCK: &str = "passt.sock";
-#[cfg(target_os = "macos")]
+#[cfg(any(test, target_os = "macos"))]
 pub const GVPROXY_SOCK: &str = "gvproxy.sock";
-#[cfg(target_os = "macos")]
-pub const GVPROXY_API: &str = "gvproxy-api.sock";
 
 /// The release files `image/build.sh` writes, by the name the jail gives each one.
 const RELEASE: [(&str, &str); 3] = [
@@ -286,46 +285,142 @@ fn start_network(cfg: &Config) -> Result<Child, String> {
     Ok(child)
 }
 
-/// gvproxy, and each port exposed through its API socket. gvproxy's API is plain HTTP over that
-/// unix socket, so this speaks it directly rather than bringing an HTTP client in.
-#[cfg(target_os = "macos")]
-fn start_network(cfg: &Config) -> Result<Child, String> {
-    use std::io::{Read, Write};
-    let sock = cfg.sockets.join(GVPROXY_SOCK);
-    let api = cfg.sockets.join(GVPROXY_API);
-    let _ = fs::remove_file(&sock);
-    let _ = fs::remove_file(&api);
-    let mut c = Command::new(&cfg.gvproxy);
-    c.arg("-listen-vfkit")
-        .arg(format!("unixgram://{}", sock.display()))
-        .arg("-listen")
-        .arg(format!("unix://{}", api.display()))
-        .args(["-ssh-port", "-1"])
-        .stdin(Stdio::null());
-    let mut child = spawn(c, "gvproxy")?;
-    wait_for(&api, &mut child, "gvproxy")?;
-    wait_for(&sock, &mut child, "gvproxy")?;
-    for p in &cfg.ports {
-        let body =
-            format!(r#"{{"local":"127.0.0.1:{p}","remote":"192.168.127.2:{p}","protocol":"tcp"}}"#);
-        let req = format!(
-            "POST /services/forwarder/expose HTTP/1.1\r\nHost: gvproxy\r\n\
-             Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
-        );
-        let mut s = std::os::unix::net::UnixStream::connect(&api)
-            .map_err(|e| format!("{}: {e}", api.display()))?;
-        s.write_all(req.as_bytes()).map_err(|e| e.to_string())?;
-        let mut reply = String::new();
-        s.read_to_string(&mut reply).map_err(|e| e.to_string())?;
-        if !reply.starts_with("HTTP/1.1 200") {
-            return Err(format!(
-                "gvproxy refused to expose port {p}: {}",
-                reply.lines().next().unwrap_or("")
-            ));
+/// A YAML double-quoted string.
+#[cfg(any(test, target_os = "macos"))]
+fn yaml(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' | '\\' => out.extend(['\\', c]),
+            c if c.is_control() => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
         }
     }
-    Ok(child)
+    out.push('"');
+    out
+}
+
+/// The configuration gvproxy runs on (v0.9.1, the version fleet-release.yml pins). Without a file
+/// it gives the guest the host's loopback, at 192.168.127.254 and by the names
+/// `host.docker.internal` and `host.containers.internal`, and an API on the gateway's port 80 that
+/// opens and closes ports and unix sockets on the host. What the file does about each:
+///
+/// - **the names** (`dns`) are left out, and a file without them has none;
+/// - **the address translation** (`nat`) cannot be left out, because an empty one is filled in with
+///   the default. So it holds entries of skein's own, which send the two addresses that could mean
+///   the host to 192.0.2.1, an address reserved for documentation that no machine has. 0.0.0.0 is
+///   one of them because a connection to it is one to the host itself. A packet for 127.0.0.0/8
+///   needs no entry: gvproxy's network stack drops it on arrival;
+/// - **the gateway's further addresses** (`gatewayVirtualIPs`) are filled in the same way, so this
+///   names only the gateway's own;
+/// - **the API** on the gateway's port 80 is always served, but with `api-token-file` every request
+///   to it must carry the token. [`start_gvproxy`] makes one per start and tells nobody;
+/// - **the forwards** are in the file, so gvproxy gets no control socket (`listen`) on the host
+///   either.
+///
+/// gvproxy ignores a key it does not know, so a name misspelt here, or changed in a later version,
+/// brings the default back without a word: read its `config.go` again before moving the pin. The
+/// guest's own check is in ci/guest.sh.
+#[cfg(any(test, target_os = "macos"))]
+pub fn gvproxy_config(sock: &Path, token: &Path, ports: &[u16], search: &[String]) -> String {
+    const GATEWAY: &str = "192.168.127.1";
+    const GUEST: &str = "192.168.127.2";
+    const HOST: &str = "192.168.127.254";
+    const NOWHERE: &str = "192.0.2.1";
+    let mac = crate::vmm::MAC.map(|b| format!("{b:02x}")).join(":");
+    let list = |l: &[String]| {
+        let l: Vec<String> = l.iter().map(|s| yaml(s)).collect();
+        format!("[{}]", l.join(", "))
+    };
+    let mut c = format!(
+        "# gvproxy's configuration, written by `skein-krun up` at every start.\n\
+         api-token-file: {}\n\
+         interfaces:\n  vfkit: {}\n\
+         stack:\n  subnet: \"192.168.127.0/24\"\n  gatewayIP: \"{GATEWAY}\"\n  \
+         deviceIP: \"{GUEST}\"\n  hostIP: \"{HOST}\"\n  \
+         nat:\n    \"{HOST}\": \"{NOWHERE}\"\n    \"0.0.0.0\": \"{NOWHERE}\"\n  \
+         gatewayVirtualIPs: [\"{GATEWAY}\"]\n  \
+         dhcpStaticLeases:\n    \"{GUEST}\": \"{mac}\"\n  \
+         dnsSearchDomains: {}\n  forwards:\n",
+        yaml(&token.display().to_string()),
+        yaml(&format!("unixgram://{}", sock.display())),
+        list(search),
+    );
+    for p in ports {
+        c.push_str(&format!("    \"127.0.0.1:{p}\": \"{GUEST}:{p}\"\n"));
+    }
+    c
+}
+
+/// The search domains of the host's `resolv.conf`, which gvproxy reads for itself only when it has
+/// no configuration file.
+#[cfg(any(test, target_os = "macos"))]
+pub fn search_domains(resolv: &str) -> Vec<String> {
+    resolv
+        .lines()
+        .find_map(|l| l.strip_prefix("search "))
+        .unwrap_or_default()
+        .split_whitespace()
+        .map(str::to_string)
+        .collect()
+}
+
+/// Write `path` anew, readable by this user alone.
+#[cfg(any(test, target_os = "macos"))]
+fn write_private(path: &Path, text: &str) -> Result<(), String> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let _ = fs::remove_file(path);
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .and_then(|mut f| f.write_all(text.as_bytes()))
+        .map_err(|e| format!("write {}: {e}", path.display()))
+}
+
+/// gvproxy, on [`gvproxy_config`]. Its files are in the state directory, which the VMM's jail does
+/// not see, and the API's token is deleted once gvproxy has read it: nothing here uses that API.
+#[cfg(any(test, target_os = "macos"))]
+fn start_gvproxy(
+    gvproxy: &Path,
+    state: &Path,
+    sockets: &Path,
+    ports: &[u16],
+    search: &[String],
+) -> Result<Child, String> {
+    use std::io::Read;
+    let sock = sockets.join(GVPROXY_SOCK);
+    let token = state.join("gvproxy.token");
+    let config = state.join("gvproxy.yaml");
+    let _ = fs::remove_file(&sock);
+    let mut secret = [0u8; 32];
+    fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut secret))
+        .map_err(|e| format!("/dev/urandom: {e}"))?;
+    let secret: String = secret.iter().map(|b| format!("{b:02x}")).collect();
+    write_private(&token, &secret)?;
+    write_private(&config, &gvproxy_config(&sock, &token, ports, search))?;
+    let mut c = Command::new(gvproxy);
+    c.arg("-config").arg(&config).stdin(Stdio::null());
+    // It reads the token before it makes its socket.
+    let started = spawn(c, "gvproxy")
+        .and_then(|mut child| wait_for(&sock, &mut child, "gvproxy").map(|()| child));
+    let _ = fs::remove_file(&token);
+    started
+}
+
+#[cfg(target_os = "macos")]
+fn start_network(cfg: &Config) -> Result<Child, String> {
+    let resolv = fs::read_to_string("/etc/resolv.conf").unwrap_or_default();
+    start_gvproxy(
+        &cfg.gvproxy,
+        &cfg.state,
+        &cfg.sockets,
+        &cfg.ports,
+        &search_domains(&resolv),
+    )
 }
 
 /// Where the VMM finds a file: in the jail's root on Linux, at its real path on macOS, where the
@@ -468,6 +563,83 @@ mod tests {
         // A host whose own resolver is reachable needs nothing: passt hands it on.
         assert!(guest_dns("nameserver 10.0.0.2\n", Some(real)).is_empty());
         assert!(guest_dns(stub, None).is_empty());
+    }
+
+    /// **gvproxy gives the guest neither the host's loopback nor the forwarding API.** Its own
+    /// defaults come back for a key that is absent or empty, so the whole text is held here.
+    ///
+    /// What would make it fail: an entry of `nat` that leads to the host, `nat`,
+    /// `gatewayVirtualIPs` or `api-token-file` left out, a `dns` record or a `listen` socket added,
+    /// or a port forwarded from an address other than 127.0.0.1.
+    #[test]
+    fn gvproxy_gets_no_way_to_the_host_and_an_api_nobody_can_use() {
+        let c = gvproxy_config(
+            Path::new("/s/a \"b\"/gvproxy.sock"),
+            Path::new("/s/gvproxy.token"),
+            &[7878, 4173],
+            &search_domains("nameserver 10.0.0.2\nsearch corp.example  lan\n"),
+        );
+        let settings: Vec<&str> = c.lines().filter(|l| !l.starts_with('#')).collect();
+        assert_eq!(
+            settings,
+            [
+                r#"api-token-file: "/s/gvproxy.token""#,
+                "interfaces:",
+                r#"  vfkit: "unixgram:///s/a \"b\"/gvproxy.sock""#,
+                "stack:",
+                r#"  subnet: "192.168.127.0/24""#,
+                r#"  gatewayIP: "192.168.127.1""#,
+                r#"  deviceIP: "192.168.127.2""#,
+                r#"  hostIP: "192.168.127.254""#,
+                "  nat:",
+                r#"    "192.168.127.254": "192.0.2.1""#,
+                r#"    "0.0.0.0": "192.0.2.1""#,
+                r#"  gatewayVirtualIPs: ["192.168.127.1"]"#,
+                "  dhcpStaticLeases:",
+                r#"    "192.168.127.2": "5a:94:ef:e4:0c:ee""#,
+                r#"  dnsSearchDomains: ["corp.example", "lan"]"#,
+                "  forwards:",
+                r#"    "127.0.0.1:7878": "192.168.127.2:7878""#,
+                r#"    "127.0.0.1:4173": "192.168.127.2:4173""#,
+            ]
+        );
+    }
+
+    /// **gvproxy is started on that file alone, with a token only it has read.** A stand-in keeps
+    /// what it was given, then makes the socket.
+    ///
+    /// What would make it fail: another argument beside `-config`; a token gvproxy would refuse
+    /// (not 0600, or under 32 characters); one left on the disk once gvproxy is up; the same one
+    /// twice.
+    #[test]
+    fn gvproxy_starts_on_the_file_and_its_token_is_not_kept() {
+        let dir = std::env::temp_dir().join(format!("skein-gvproxy-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let stand_in = dir.join("gvproxy");
+        fs::write(
+            &stand_in,
+            "#!/bin/sh\nd=${0%/*}\necho \"$@\" > $d/args\nls -l $d/gvproxy.token > $d/mode\n\
+             cat $d/gvproxy.token > $d/token\n: > $d/gvproxy.sock\nexec sleep 60\n",
+        )
+        .unwrap();
+        fs::set_permissions(&stand_in, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut tokens = Vec::new();
+        for _ in 0..2 {
+            let mut child = start_gvproxy(&stand_in, &dir, &dir, &[7878], &[]).unwrap();
+            let _ = child.kill();
+            let _ = child.wait();
+            let read = |f: &str| fs::read_to_string(dir.join(f)).unwrap();
+            assert_eq!(
+                read("args"),
+                format!("-config {}/gvproxy.yaml\n", dir.display())
+            );
+            assert!(read("mode").starts_with("-rw-------"), "{}", read("mode"));
+            assert!(!dir.join("gvproxy.token").exists());
+            tokens.push(read("token"));
+        }
+        assert!(tokens[0].len() >= 32 && tokens[0] != tokens[1]);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
