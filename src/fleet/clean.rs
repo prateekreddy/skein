@@ -2637,8 +2637,8 @@ mod tests {
     /// may not read.
     ///
     /// What would make it fail: a process taken for a terminal by its `comm`, by its program
-    /// alone, or by its parent alone. Watched: with the `exe` check gone, 4246 was listed; with
-    /// the parent's cgroup check gone, 4243 was; with `process_paths` not asked, 4247 was.
+    /// alone, or by its parent alone. Watched: with the program, the parent's cgroup and
+    /// `process_paths` all left unasked, 4246, 4243 and 4247 were listed too.
     #[test]
     fn only_skeins_own_terminal_is_told_to_the_box_as_one() {
         use std::os::unix::fs::PermissionsExt;
