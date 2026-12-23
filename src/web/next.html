@@ -8552,6 +8552,8 @@ updEl.addEventListener("click", e => {
 // Its place in Settings is its row in `SETTING_PAGES` (settings.js), which makes its nav button and
 // its body and calls `showTracking` when it is chosen. Its own styles are added here.
 const TRK = { status: null, error: "", adding: false, blank: null, ask: null, said: {}, busy: "" };
+// Moved by each read as it starts and by each write as it is answered: a read answered after either
+// is older than what is on the page, and is dropped.
 let trkTicket = 0;
 const trkEl = document.getElementById("tracking");
 (() => {
@@ -8668,7 +8670,7 @@ async function trkSaveCard(to, sent, settle) {
   const before = new Set(((TRK.status && TRK.status.connections) || []).map(c => c.id));
   try {
     const s = await trkSend("/api/sync/connections", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-    TRK.status = s;
+    TRK.status = s; trkTicket++;
     let saved = id;
     if (!id) {
       saved = ((s.connections || []).find(c => !before.has(c.id)) || {}).id || "";
@@ -8697,7 +8699,7 @@ async function trkDrop(id, kind) {
   const url = kind === "forget" ? `/api/sync/connections/${encodeURIComponent(id)}/token` : `/api/sync/connections/${encodeURIComponent(id)}`;
   try {
     const s = await trkSend(url, { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: typed.trim() }) });
-    TRK.status = s; TRK.ask = null;
+    TRK.status = s; trkTicket++; TRK.ask = null;
     const said = kind === "forget" ? "Its token is forgotten." : `${id} is removed.`;
     if (kind === "forget") TRK.said[id] = { text: s.warning ? `${said} ${s.warning}` : said, tone: s.warning ? "bad" : "ok" };
     else TRK.said.top = { text: s.warning ? `${said} ${s.warning}` : said, tone: s.warning ? "bad" : "ok" };

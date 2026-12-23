@@ -536,6 +536,9 @@ await check("a Fleet setting typed in while its save is out keeps the text throu
 });
 const TRACK = "**/api/sync/connections";
 await check("a new connection's token begun while its URL is being saved stays in its card, and is saved to that connection", async () => {
+  // The real server's connections from here, not what the checks above stood in for them.
+  await page.unroute("**/api/sync");
+  await page.unroute(TRACK);
   await afresh();
   await openSetting("tracking");
   await page.locator("#trkadd").click();
@@ -557,22 +560,55 @@ await check("a new connection's token begun while its URL is being saved stays i
   if ((await page.locator("#tracking [data-conn]").count()) !== 1) throw new Error("a second connection was made");
   await save.end();
 });
-await check("a connection's name typed on while it is being saved stays, and is saved when it is left", async () => {
-  const sel = '#tracking [data-conn] [data-field="label"]';
+// Each field with what is sent first and what is typed after it.
+for (const [f, what, first, more] of [["gateway_url", "URL", "https://plane.example.net", ".au"], ["label", "name", "Team", " backlog"]]) await check(`a connection's ${what} typed on while it is being saved stays, and is saved when it is left`, async () => {
+  const sel = `#tracking [data-conn] [data-field="${f}"]`;
   const save = await holdPost(TRACK);
-  await page.locator(sel).fill("Team");
+  await page.locator(sel).fill(first);
   await page.locator(sel).press("Enter");
   if (!(await until(() => save.posts.length === 1))) throw new Error("nothing was saved");
   await page.keyboard.press("End");
-  await page.keyboard.type(" backlog");
+  await page.keyboard.type(more);
   save.release();
-  if (!(await drawnAs(sel, "Team"))) throw new Error("the answer was not drawn");
-  await holds(sel, null, "Team backlog");
+  if (!(await drawnAs(sel, first))) throw new Error("the answer was not drawn");
+  await holds(sel, null, first + more);
   await page.keyboard.press("Tab");
-  if (!(await until(() => save.posts.length === 2))) throw new Error("leaving the name saved nothing");
-  if (save.posts[1].label !== "Team backlog") throw new Error("the second save did not carry the name");
-  if (!(await drawnAs(sel, "Team backlog"))) throw new Error("the second answer was not drawn");
+  if (!(await until(() => save.posts.length === 2))) throw new Error("leaving it saved nothing");
+  if (save.posts[1][f] !== first + more) throw new Error("the second save did not carry it");
+  if (!(await drawnAs(sel, first + more))) throw new Error("the second answer was not drawn");
   await save.end();
+});
+await check("a read of the connections that began before a save or a Forget puts nothing old back when it lands after it", async () => {
+  const field = '#tracking [data-conn] [data-field="label"]', forget = '#tracking [data-conn] [data-trk="forget"]';
+  // The page's own read, answered with what the server had when it was asked and handed over later.
+  const oldRead = async () => {
+    let taken = null, open = null;
+    const has = new Promise(res => { taken = res; }), gate = new Promise(res => { open = res; });
+    const on = async route => {
+      const response = await route.fetch();
+      taken();
+      await gate;
+      await route.fulfill({ response });
+    };
+    await page.route("**/api/sync", on);
+    await page.evaluate(() => { window.__read = loadTracking(); });
+    await has;
+    return async () => { open(); await page.evaluate(() => window.__read); await page.unroute("**/api/sync", on); };
+  };
+  let land = await oldRead();
+  await page.locator(field).fill("Newer");
+  await page.locator(field).blur();
+  if (!(await drawnAs(field, "Newer"))) throw new Error("the save was not drawn");
+  await land();
+  if ((await page.locator(field).inputValue()) !== "Newer") throw new Error(`the name went back to ${JSON.stringify(await page.locator(field).inputValue())}`);
+  if ((await page.locator(forget).count()) !== 1) throw new Error("the connection has no token to forget");
+  land = await oldRead();
+  await page.locator(forget).click();
+  await page.locator("#tracking [data-trktyped]").fill("Newer");
+  await page.locator('#tracking [data-trk="forget-go"]').click();
+  if (!(await until(async () => (await page.locator("#tracking [data-said]").innerText()).startsWith("Its token is forgotten")))) throw new Error(`it says ${JSON.stringify(await page.locator("#tracking [data-said]").innerText())}`);
+  await land();
+  if (await page.locator(forget).count()) throw new Error("the forgotten token is shown as stored again");
 });
 await check("a box's setting typed in while its save is out keeps the text and saves it when it is left, and a refusal is said and loses nothing", async () => {
   // The server's side is stood in for: this box is a listening socket and nothing more.
