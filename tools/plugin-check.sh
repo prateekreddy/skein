@@ -11,7 +11,8 @@
 #   2. `claude plugin test src/plugin`: every `tests/*.test.ts`, against the engine.
 #   3. A headless `claude -p /skein` with the plugin, offline and on a throwaway home: the module
 #      loads under `-p` and answers, with `CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1` as skein's own
-#      headless start sets it (`src/runtime.rs`). With `CLAUDE_CODE_PLUGIN_DIR_WATCH=1` that run
+#      headless start sets it (`src/runtime.rs`). It runs without the files a box does not get, so a
+#      module that imports one of them fails here. With `CLAUDE_CODE_PLUGIN_DIR_WATCH=1` that run
 #      also lays this build's API declarations beside the plugin, in `.claude-plugin/types/`.
 #   4. `tsc` over the hooks module, its tests and its `$.state` contract, against those
 #      declarations: the types of the build that runs, not of the one the module was written on.
@@ -70,6 +71,7 @@ echo "plugin-check: test"
 claude plugin test "$plugin"
 
 echo "plugin-check: claude -p /skein"
+rm -rf "$work/plugin/tests" "$work/plugin/types" "$work/plugin/tsconfig.json"
 said=$(cd "$work/home" && SKEIN_BOX=plugin-check CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1 \
   CLAUDE_CODE_PLUGIN_DIR_WATCH=1 claude -p /skein --plugin-dir "$work/plugin" </dev/null 2>&1) || true
 echo "$said"
@@ -88,6 +90,7 @@ if ! head -n 1 "$declared" 2>/dev/null | grep -qF "Written by Claude Code $have.
 fi
 
 echo "plugin-check: tsc against Claude Code $have's declarations"
+cp -R "$plugin/tests" "$plugin/types" "$plugin/tsconfig.json" "$work/plugin/"
 # tsc exits 2 on a type error, which here would read as a missing tool: a failure is a 1.
 "$tsc" -p "$work/plugin" || exit 1
 

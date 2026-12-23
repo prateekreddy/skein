@@ -74,6 +74,44 @@ fn question_json(id: &str, said: Option<&str>) -> String {
 
 const SERVER: &str = include_str!("../src/plugin/bin/skein-mcp");
 
+/// **The installed plugin's own `.mcp.json` starts the server that has the tools**, by the name a
+/// box's agent calls them under. Every other test here starts the script itself.
+///
+/// What would make it fail: `.mcp.json` naming a file the plugin does not install, or registering
+/// no `skein` server.
+#[test]
+fn the_plugins_own_config_starts_the_tools_server() {
+    let dir = Scratch::temp("skein-tools-it-config");
+    let root = dir.path().to_str().unwrap();
+    for (path, body) in skein::probes::plugin_install_under(root) {
+        fs::create_dir_all(std::path::Path::new(&path).parent().unwrap()).unwrap();
+        fs::write(path, body).unwrap();
+    }
+    let plugin = format!("{root}/.skein/plugin");
+    let config: Value =
+        serde_json::from_str(&fs::read_to_string(format!("{plugin}/.mcp.json")).unwrap()).unwrap();
+    let server = &config["mcpServers"]["skein"];
+    let args = server["args"].as_array().expect("no `skein` server");
+    let mut child = Command::new(server["command"].as_str().unwrap())
+        .args(args.iter().map(|a| {
+            a.as_str()
+                .unwrap()
+                .replace("${CLAUDE_PLUGIN_ROOT}", &plugin)
+        }))
+        .env("SKEIN_FLEET_ROOT", root)
+        .env("SKEIN_HOME", root)
+        .env("SKEIN_STATE", root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let ask = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
+    writeln!(child.stdin.take().unwrap(), "{ask}").unwrap();
+    let out = child.wait_with_output().unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(said.contains("\"skein_ask_person\""), "{said}");
+}
+
 /// A fake machine: `root` stands in for `/`, `state` is the box's state directory, `fleet` its
 /// fleet root, and the server script sits beside them.
 struct Box_ {

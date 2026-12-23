@@ -349,8 +349,10 @@ fn a_push_or_a_sudo_inside_a_started_box_files_or_refuses_through_its_own_shims(
     );
     let said = read("sudo-other.err");
     assert!(
-        said.contains("does not work inside a box"),
-        "a sudo that is not an install lost its explanation: {said}"
+        said.contains("does not work inside a box")
+            && said.contains("pip install --user")
+            && said.contains("sudo apt-get install <package>"),
+        "a sudo that is not an install lost its explanation, or what to do instead: {said}"
     );
     let said = read("sudo-unfiled.err");
     assert_eq!(read("sudo-unfiled.rc").trim(), "1", "{said}");

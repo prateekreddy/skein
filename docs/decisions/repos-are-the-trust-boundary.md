@@ -153,7 +153,7 @@ puts it.
   (`tests/fleet_launch/repotools.rs`); the box's removal,
   `an_unused_tool_version_is_removed_only_while_nothing_has_it_open` (`tests/plugin_tools.rs`).
 - `skein-lock` and `skein-port` for every agent: fleet test
-  `every_agent_in_a_box_has_skein_lock_and_skein_port_and_cannot_change_them`
+  `every_agent_in_a_box_has_skeins_own_commands_and_cannot_change_them`
   (`tests/fleet_launch/repotools.rs`).
 - Only messages cross between repos: bwrap test
   `a_box_reaches_another_repos_running_box_by_message_and_nothing_else_of_that_repo`

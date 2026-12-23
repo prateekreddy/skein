@@ -153,7 +153,7 @@ work, and an agent between tasks knows better than a heuristic when it is free.
 facts and the watchers read from the mod's file in `tests/engine_signal.rs`; what the mod writes
 in `src/plugin/tests/attention.test.ts`, and the note waking the agent in
 `src/plugin/tests/wake.test.ts`.
-TypeScript: `the_ci_typescript_pin_is_the_fleets_pin`,
+TypeScript: `the_ci_pins_are_the_fleets_pins`,
 `only_typescript_and_a_plain_version_is_a_typescript_entry` and
 `the_mod_check_is_given_the_pinned_tsc` (`src/fleet/versions.rs`);
 `a_claude_entry_waits_for_its_typescript_and_is_retested_when_it_arrives` and the `tsc` the planted

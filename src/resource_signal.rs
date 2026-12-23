@@ -4286,12 +4286,12 @@ mod tests {
     // The plugin's hooks, run as a box runs them: the shipped script, fed a file `write_box` wrote.
     // --------------------------------------------------------------------------------------------
 
-    /// A box: its state directory, its home, and the plugin's script as the build carries it.
+    /// A box: its state directory, its home, and the plugin as the build carries it.
     struct Hooked {
         _dir: crate::testutil::TempDir,
         state: PathBuf,
         home: PathBuf,
-        script: PathBuf,
+        plugin: PathBuf,
     }
 
     fn hooked() -> Hooked {
@@ -4301,28 +4301,62 @@ mod tests {
         std::fs::create_dir_all(&state).unwrap();
         std::fs::create_dir_all(&home).unwrap();
         // The bytes `fleet::install_launcher` puts in `.skein/plugin`, not a copy of them.
-        let body = crate::runtime::PLUGIN_FILES
-            .iter()
-            .find(|(rel, _)| *rel == "bin/skein-resources")
-            .expect("the plugin ships no hook script")
-            .1;
-        let script = root.join("skein-resources");
-        std::fs::write(&script, body).unwrap();
+        let plugin = root.join("plugin");
+        for (rel, body) in crate::runtime::PLUGIN_FILES {
+            let at = plugin.join(rel);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, body).unwrap();
+        }
         Hooked {
             _dir: dir,
             state,
             home,
-            script,
+            plugin,
         }
     }
 
     impl Hooked {
-        /// Run one hook or a monitor pass, and return its stdout.
+        /// The command the plugin's own config has Claude Code run: its monitor's, or its hook's on
+        /// `what`'s event, for a `Bash` call where the event is a tool's.
+        fn command(&self, what: &str) -> String {
+            let config = |rel: &str| -> serde_json::Value {
+                serde_json::from_str(&std::fs::read_to_string(self.plugin.join(rel)).unwrap())
+                    .unwrap()
+            };
+            let event = match what {
+                "monitor" => {
+                    let monitors = config("monitors/monitors.json");
+                    return monitors[0]["command"].as_str().unwrap().to_string();
+                }
+                "session-start" => "SessionStart",
+                "pre-tool-use" => "PreToolUse",
+                "prompt" => "UserPromptSubmit",
+                "stop" => "Stop",
+                _ => panic!("the plugin has no hook for {what}"),
+            };
+            let hooks = config("hooks/hooks.json");
+            let group = &hooks["hooks"][event][0];
+            if let Some(matcher) = group["matcher"].as_str() {
+                assert!(
+                    matcher.split('|').any(|m| m == "Bash"),
+                    "{event} no longer reaches Bash: {matcher}"
+                );
+            }
+            group["hooks"][0]["command"]
+                .as_str()
+                .unwrap_or_else(|| panic!("the plugin hooks nothing on {event}"))
+                .to_string()
+        }
+
+        /// Run one hook or a monitor pass, as the plugin's config names it, and return its stdout.
+        /// `args` is which one, then what a monitor pass is given after it.
         fn run(&self, args: &[&str], stdin: &str, xdg: Option<&Path>) -> String {
             use std::io::Write;
-            let mut cmd = std::process::Command::new("python3");
-            cmd.arg(&self.script)
+            let mut cmd = std::process::Command::new("sh");
+            cmd.arg("-c")
+                .arg(format!("{} \"$@\"", self.command(args[0])))
                 .args(args)
+                .env("CLAUDE_PLUGIN_ROOT", &self.plugin)
                 .env("SKEIN_STATE", &self.state)
                 .env("HOME", &self.home)
                 .env_remove("XDG_STATE_HOME")
@@ -4752,7 +4786,7 @@ mod tests {
         let pass = |session: &str| {
             let mut cmd = std::process::Command::new("python3");
             let out = cmd
-                .arg(&h.script)
+                .arg(h.plugin.join("bin/skein-resources"))
                 .args(["monitor", "--passes", "1", "--state", keep])
                 .env("SKEIN_STATE", &h.state)
                 .env("HOME", &h.home)
@@ -4792,7 +4826,7 @@ mod tests {
         let keep = keep.to_str().unwrap();
         let pass = || {
             let out = std::process::Command::new("python3")
-                .arg(&h.script)
+                .arg(h.plugin.join("bin/skein-resources"))
                 .args(["monitor", "--passes", "1", "--state", keep])
                 .env("SKEIN_STATE", &h.state)
                 .env("HOME", &h.home)
@@ -4858,7 +4892,7 @@ mod tests {
         let keep = keep.to_str().unwrap();
         let pass = || {
             let out = std::process::Command::new("python3")
-                .arg(&h.script)
+                .arg(h.plugin.join("bin/skein-resources"))
                 .args(["monitor", "--passes", "1", "--state", keep])
                 .env("SKEIN_STATE", &h.state)
                 .env("HOME", &h.home)
@@ -4998,7 +5032,7 @@ mod tests {
         let pass = |session: &str| {
             let keep = h.home.join(format!("monitor-{session}.json"));
             let out = std::process::Command::new("python3")
-                .arg(&h.script)
+                .arg(h.plugin.join("bin/skein-resources"))
                 .args([
                     "monitor",
                     "--passes",

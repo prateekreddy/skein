@@ -192,60 +192,6 @@ mod tests {
         );
     }
 
-    /// `sudo` in a box explains itself instead of failing incomprehensibly — and only in a box.
-    ///
-    /// Two halves, and shipping either alone is worse than shipping neither:
-    ///
-    /// 1. **Written but never bound** is this repo's most-repeated bug — a thing installed on disk
-    ///    that nothing ever reaches. The shim would sit in `$root/bin` while every agent kept
-    ///    reading "owned by uid 65534, should be 0" and kept trying to chown it.
-    /// 2. **Bound too widely** would be far worse than the problem it fixes. The sandbox's own
-    ///    `sudo` is what `ensure_substrate` installs tmux and jq with — the very substrate this
-    ///    message tells people to ask for. Shadowing it fleet-wide would stop new sandboxes being
-    ///    provisioned at all, and the shim's own advice would become impossible to follow.
-    #[test]
-    fn sudo_in_a_box_says_why_rather_than_failing_in_hex() {
-        let launcher = BOX_SESSION_SH;
-        // The body the start writes after the box's own values (SKEIN-1518, slice 7).
-        let shim = SUDO_SHIM_SH;
-        assert!(
-            shim.contains("does not work inside a box"),
-            "the shim no longer says what happened"
-        );
-        assert!(
-            shim.contains("--user") && shim.contains("substrate"),
-            "a refusal with no way forward is the error message it replaced: {shim}"
-        );
-        // Written and bound, inside the namespace only, by `skein box-start --bwrap`
-        // (`boxstart::sudo_binds`): `a_sudo_it_cannot_shim_is_left_alone_rather_than_breaking_the_box`
-        // below runs it. The mount list is applied by the box's bwrap and by nothing else, so being
-        // in it is exactly the scope this needs.
-        assert!(
-            !launcher.contains("chmod 755 /usr/bin/sudo")
-                && !launcher.contains("rm -f /usr/bin/sudo"),
-            "the sandbox's real sudo must be left alone — ensure_substrate provisions with it"
-        );
-        // The launcher is bash (it uses arrays); a shim that only parses under bash would still be
-        // run by /bin/sh as `sudo`, so it is checked with the shell that will actually execute it.
-        let checked = std::process::Command::new("sh")
-            .arg("-n")
-            .arg("/dev/stdin")
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .and_then(|mut c| {
-                use std::io::Write;
-                c.stdin.take().unwrap().write_all(shim.as_bytes())?;
-                c.wait()
-            });
-        assert!(
-            checked.map(|s| s.success()).unwrap_or(false),
-            "the shim is not a valid POSIX shell script, so `sudo` would fail on a syntax error \
-             instead of explaining anything"
-        );
-    }
-
     /// The shim is skipped rather than allowed to fail, because failing here stops the box starting.
     ///
     /// bwrap cannot mount a file onto a symlink, and on Debian `sudo` is one

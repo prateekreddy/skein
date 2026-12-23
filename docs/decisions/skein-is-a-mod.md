@@ -138,8 +138,9 @@ twice, once in the MCP server and once in the module. A loop over a feature list
 - `tools/plugin-check.sh`, run by the `plugin` job in `.github/workflows/ci.yml`: `claude plugin
   validate --strict`, `claude plugin test`, an offline `claude -p /skein` that must answer, and
   `tsc` against the declarations that build lays.
-- `every_hooks_module_file_ships` in `src/runtime.rs`: every file under `src/plugin/hooks/` ships,
-  as it is on disk, and every value a shipped module imports ships too.
+- `every_plugin_file_ships` in `src/runtime.rs`: every file under `src/plugin/` ships, as it is on
+  disk, but for the tests, the types and the tsconfig. The offline `claude -p /skein` runs without
+  those three, so a shipped module that imports one of them does not answer.
 - `only_the_module_entry_hooks_an_event_bare` in `src/runtime.rs`: a feature file's every hook has
   a matcher; the shared events are hooked in `register.tsx` alone.
 - `turn_state_hooks_load_whichever_way_the_switch_is_set` in `src/probes.rs`: the installed
