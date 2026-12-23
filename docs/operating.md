@@ -72,12 +72,19 @@ It reads Claude's transcript format, the only one skein runs.
 
 **Chats are kept.** Claude Code by itself deletes a chat 30 days after anything last wrote it. Each
 time a box starts, skein sets `cleanupPeriodDays` in the box's `~/.claude/settings.json` to 36500
-(a hundred years) if it is not set, so nothing is deleted by age. The same setting covers what
-Claude Code keeps beside its chats, such as the file snapshots `/rewind` uses, and each chat's
-scratch files. They all count toward the box's disk; scratch files are among what a box's cleanup
-offers. To have old chats deleted, set `cleanupPeriodDays` in that file to the number of days you
-want, at least 1: skein leaves a value you set alone. Removing the key brings the hundred years back
-at the next start. A chat deleted before this was set is not brought back.
+(a hundred years) if it is not set, so no chat is deleted by age. The same setting covers what
+Claude Code keeps beside its chats, so skein clears the parts that are named for a session when the
+box starts, once nothing in them has changed for 30 days: its scratch files, the file snapshots
+`/rewind` uses, the environment its hooks set, its task list and its debug log. They stay while the
+session runs, while its chat was written in the last 30 days, and for the chat a restart continues.
+
+The rest is no longer cleared by age, and stays until you delete it: plans, large pastes, files you
+attached, reports from `/insights`, removed skills and plugins, and worktrees agents left behind.
+
+To have old chats deleted, set `cleanupPeriodDays` in that file to the number of days you want, at
+least 1: skein leaves a value you set alone, and Claude Code then clears everything by it. Removing
+the key brings the hundred years back at the next start. A chat deleted before this was set is not
+brought back.
 
 ## Per-repo settings
 

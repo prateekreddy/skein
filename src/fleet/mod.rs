@@ -91,6 +91,7 @@ mod resources;
 pub mod restarts;
 pub mod self_asks;
 mod server;
+mod sessionfiles;
 mod spec;
 mod start;
 mod stop;
