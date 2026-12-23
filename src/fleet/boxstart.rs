@@ -1424,6 +1424,7 @@ fn exec_bwrap(args: &[String]) -> ! {
         own_repo: &given("SKEIN_BOX_REPO").unwrap_or_default(),
         path: &path,
         agent_sock: given("SSH_AUTH_SOCK").as_deref(),
+        docker: given("SKEIN_BOX_DOCKER").as_deref(),
     }) {
         Ok(w) => w,
         Err(why) => fail(1, &why),
@@ -1741,6 +1742,9 @@ pub struct CommandsOf<'a> {
     pub path: &'a str,
     /// `$SSH_AUTH_SOCK`, when it is set.
     pub agent_sock: Option<&'a str>,
+    /// `$SKEIN_BOX_DOCKER`, which only a test sets: the `docker` the box runs in place of the one on
+    /// `path`, whose daemon is the machine's. Nothing it can run when no file is there.
+    pub docker: Option<&'a str>,
 }
 
 /// **The `gh`, `git` and `docker` a box runs, written and bound over the sandbox's, and the
@@ -1806,13 +1810,18 @@ pub fn command_binds(of: &CommandsOf) -> Result<Vec<String>, String> {
         );
         words.extend(shim("git", &real, &behind("skein_git", &real, 4), &text)?);
     }
-    if let Some(real) = binds::on_path(of.path, "docker") {
+    if let Some(over) = binds::on_path(of.path, "docker") {
+        let real = match of.docker {
+            Some(named) if Path::new(named).is_file() => named,
+            Some(_) => "/dev/null",
+            None => over.as_str(),
+        };
         let body = super::kit::DOCKER_SHIM_SH;
         let own = (of.box_name, of.fleet_root);
-        let (owner, fleet) = binds::containers_of(own, &first_lines(&real, 4));
+        let (owner, fleet) = binds::containers_of(own, &first_lines(real, 4));
         let text = binds::docker_shim(&owner, of.root, &fleet, body);
-        let runs = behind("skein_docker", &real, 3);
-        words.extend(shim("docker", &real, &runs, &text)?);
+        let runs = behind("skein_docker", real, 3);
+        words.extend(shim("docker", &over, &runs, &text)?);
     }
     Ok(words)
 }
@@ -2843,6 +2852,7 @@ esac
                 own_repo: "",
                 path: path.to_str().unwrap(),
                 agent_sock: None,
+                docker: None,
             })
             .unwrap();
             let [_, runs, at, _, fd, _] = words.as_slice() else {
@@ -2948,6 +2958,7 @@ esac
                 own_repo: "acme/web app",
                 path: &path,
                 agent_sock: sock,
+                docker: None,
             };
             let agent = if there { sock.to_str() } else { None };
             let words = command_binds(&of(agent)).unwrap_or_else(|e| panic!("{what}: {e}"));

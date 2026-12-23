@@ -281,7 +281,14 @@ pub fn snapshot() -> serde_json::Value {
 ///
 /// A stumble is reported and the next look runs: a watchdog that dies of one bad pass is no
 /// watchdog, which is the same reasoning the daemon's own restart is built on.
-pub fn look_once() -> Result<Vec<String>, String> {
+///
+/// **`ours` false, and it does not look**: the daemon it would shield, and start again when it is
+/// gone, is this machine's and not the caller's to keep. A server a test started says so. Handed in
+/// rather than asked for, so this module keeps its empty depends-on row.
+pub fn look_once(ours: bool) -> Result<Vec<String>, String> {
+    if !ours {
+        return Ok(Vec::new());
+    }
     let mut held = WATCH
         .lock()
         .map_err(|_| "the docker watchdog's state is poisoned".to_string())?;

@@ -379,6 +379,10 @@ export async function startServer({ door, env = {}, token = "", cwd = REPO, trie
   // own daemon is never this suite's. `/dev/null` is not a directory, so nothing can be there.
   // Before the spread: a suite with a fake docker of its own names it.
   childEnv.SKEIN_TEST_DOCKER = "/dev/null/docker";
+  // The same for whatever else the server runs that is not told which docker, as
+  // `.cargo/config.toml` has it for `cargo test`: a suite run by hand has no cargo to set these.
+  childEnv.DOCKER_HOST = "unix:///dev/null/docker.sock";
+  childEnv.SKEIN_BOX_DOCKER = "/dev/null/docker";
   // And the cgroup tree where nothing is (SKEIN-1840): the same unowned pass removes the empty
   // cgroups of boxes the fleet does not list, and this suite's fleet lists none of this machine's.
   // A stop writes the box's `cgroup.kill`. `util::cgroup_root` refuses a test process that names no

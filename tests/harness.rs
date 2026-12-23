@@ -223,6 +223,21 @@ fn an_inherited_home_or_fleet_root_never_reaches_a_test() {
     }
 }
 
+/// **No test process is left to find the machine's Docker daemon**, which on a fleet is the live one
+/// and which `docker` finds with nothing set: what a test runs, and what a box it starts runs behind
+/// its shim, name a place where nothing can be. `tests/fleet_launch/dockershim.rs` starts a box with
+/// the second.
+///
+/// **What makes it fail:** removing either line from `.cargo/config.toml`, or its `force` where the
+/// variable is already set.
+#[test]
+fn the_machines_docker_daemon_never_reaches_a_test() {
+    let _env = common::env_lock();
+    let of = |var: &str| std::env::var(var).unwrap_or_default();
+    assert_eq!(of("DOCKER_HOST"), "unix:///dev/null/docker.sock");
+    assert_eq!(of("SKEIN_BOX_DOCKER"), common::NO_DOCKER);
+}
+
 /// And what the marker buys: an unpinned `$SKEIN_HOME` is refused, not answered.
 ///
 /// On a developer box the fallback resolves through `/boxes/.skein/skein-home` to the fleet's real

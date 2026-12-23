@@ -353,7 +353,7 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
     std::thread::Builder::new()
         .name("docker-watchdog".into())
         .spawn(|| loop {
-            let _ = reconcilers::record("docker", skein::dockerd::look_once);
+            let _ = reconcilers::record("docker", reconcilers::look_after_docker);
             std::thread::sleep(skein::dockerd::POLL);
         })
         .map(|_| ())
