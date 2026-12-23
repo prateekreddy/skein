@@ -1252,18 +1252,35 @@ function go(place, box) {
 //   else that had focus (a button, a field the markup moved) has it again, with the same selection.
 //
 // A field is the same field when it has the same tag, `id` and `data-*` attributes
-// (`data-other="0"`, `data-set="name"`); one with no `id` and no `data-*` is not carried. And it is
+// (`data-other="0"`, `data-set="name"`); one with no `id` and no `data-*` is not carried, nor is one
+// of several that read alike. And it is
 // the same field only while the part shows the same thing: `subject` names what that is (the
 // repo on a repo page, the item in the Inbox's detail), and a redraw for another subject carries
 // nothing, so text typed for one repo or one question never lands in the next one's field.
+//
+// **A part inside a part** (the rules on the Memory page) is also drawn by the outer one's markup,
+// which makes it a new element `redraw` has not drawn. The markup says what it shows with
+// `data-subject`, the subject its own redraw passes; without it, the part's next redraw could not
+// tell it shows the same thing, and would take the field being typed in away.
+//
+// Any region of a part may carry `data-subject` too, when it shows less than the whole part does (one
+// memory file, one connection's card, an open form): a field in it is the same field only while the
+// region's subject is the same (`rdKey`). So a part's own subject names what all of it shows, and a
+// change to one region leaves a field being typed in elsewhere in the part alone.
+//
+// **A key typed into a field that is taken away is never a page key** (`keyIsTyped`, at the end).
 
 const RD_DRAWN = new WeakMap();
 const RD_AGED = /<span class="[^"]*" data-age-secs="([^"]*)" data-age-at="([^"]*)">[^<]*<\/span>/g;
 
-// The key a field is found by after a redraw, or "" for one that has none.
-function rdKey(f) {
+// The key a field in `part` is found by after a redraw, or "" for one that has none: its own names,
+// and the subject of the region of the part it is in.
+function rdKey(f, part) {
   const data = [...f.attributes].filter(a => a.name.startsWith("data-")).map(a => `${a.name}=${a.value}`).sort();
-  return f.id || data.length ? `${f.tagName}#${f.id}[${data.join(",")}]` : "";
+  if (!f.id && !data.length) return "";
+  const region = f.closest("[data-subject]");
+  const of = region && region !== part && part.contains(region) ? region.dataset.subject : "";
+  return `${f.tagName}#${f.id}[${data.join(",")}]${of}`;
 }
 // Whether a field is one the person types into, whose text a redraw carries.
 const RD_UNTYPED = new Set(["checkbox", "radio", "file", "button", "submit", "reset", "hidden", "range", "color", "image"]);
@@ -1303,13 +1320,13 @@ function rdAround(el, keep, html) {
   const chain = (n, top) => { const c = []; for (; n && n !== top; n = n.parentNode) c.unshift(n); return n === top ? c : null; };
   const twins = new Map();
   for (const f of tpl.content.querySelectorAll("input, textarea, select")) {
-    const k = rdKey(f);
+    const k = rdKey(f, tpl.content);
     if (k) twins.set(k, twins.has(k) ? null : f);
   }
   // Old element to new, and new to old, along each kept element's chain.
   const toNew = new Map(), toOld = new Map();
   for (const f of keep) {
-    const twin = twins.get(rdKey(f));
+    const twin = twins.get(rdKey(f, el));
     const was = twin && chain(f, el), now = twin && chain(twin, tpl.content);
     if (!was || !now || was.length !== now.length) continue;
     if (was.some((n, i) => n.tagName !== now[i].tagName || (toNew.has(n) && toNew.get(n) !== now[i]) || (toOld.has(now[i]) && toOld.get(now[i]) !== n))) continue;
@@ -1416,7 +1433,9 @@ function rdWatch(el) {
 function redraw(el, html, subject = "") {
   if (!el) return;
   const key = html.replace(RD_AGED, "<age>");
-  const same = RD_SUBJECT.has(el) && RD_SUBJECT.get(el) === subject;
+  const drawnFor = el.dataset.subject ?? RD_SUBJECT.get(el);
+  const same = drawnFor === subject;
+  if (el.dataset.subject !== undefined && !same) el.dataset.subject = subject;
   if (!rdTouched(el) && same && RD_DRAWN.get(el) === key) {
     const stamps = [...html.matchAll(RD_AGED)];
     const drawn = el.querySelectorAll("[data-age-at]");
@@ -1447,18 +1466,21 @@ function redraw(el, html, subject = "") {
   const kept = new Map();
   if (same) for (const f of el.querySelectorAll("input, textarea")) {
     if (!rdTyped(f)) continue;
-    const k = rdKey(f);
-    if (k && !kept.has(k) && rdValue(f) !== rdDrawnValue(f)) kept.set(k, { drawn: rdDrawnValue(f), now: rdValue(f) });
+    const k = rdKey(f, el);
+    // Two fields that read alike: neither can be told from the other, so neither is carried.
+    if (k) kept.set(k, kept.has(k) ? null : { drawn: rdDrawnValue(f), now: rdValue(f) });
   }
-  const focusKey = same && at && at !== el && el.contains(at) ? rdKey(at) : "";
+  const focusKey = same && at && at !== el && el.contains(at) ? rdKey(at, el) : "";
   const sel = focusKey && typeof at.selectionStart === "number" ? [at.selectionStart, at.selectionEnd, at.selectionDirection] : null;
   // The field being typed in and every file input are never replaced: the part is rebuilt around
   // them (`rdAround`), so the element under the caret, and one a picker will answer, stay on the
   // page through the redraw.
   const typing = focusKey && rdTyped(at) ? at : null;
-  const drawnBefore = typing ? rdDrawnValue(typing) : "";
-  const keep = same ? [...el.querySelectorAll('input[type="file"]')] : [];
-  if (typing) keep.push(typing);
+  // So is a field just pressed that the focus is on its way to: the press takes the focus from the
+  // field before, whose change may save and redraw here, before the pressed one has it.
+  const inHand = [...new Set([typing, rdTypingIn])].filter(f => f && same && rdTyped(f) && el.contains(f));
+  const drawnBefore = inHand.map(rdDrawnValue);
+  const keep = same ? [...el.querySelectorAll('input[type="file"]'), ...inHand] : [];
   if (!(keep.length && rdAround(el, keep, html))) el.innerHTML = html;
   for (const [path, top, left] of scrolled) {
     const n = rdAt(el, path);
@@ -1468,24 +1490,48 @@ function redraw(el, html, subject = "") {
   RD_SUBJECT.set(el, subject);
   if (kept.size) {
     for (const f of el.querySelectorAll("input, textarea")) {
-      if (f === typing) continue;
-      const k = rdTyped(f) && rdKey(f);
+      if (inHand.includes(f)) continue;
+      const k = rdTyped(f) && rdKey(f, el);
       const was = k && kept.get(k);
       // Drawn with what it was drawn with before: the page said nothing new, so the person's stands.
-      if (was && rdDrawnValue(f) === was.drawn) f.value = was.now;
+      if (was && was.now !== was.drawn && rdDrawnValue(f) === was.drawn) f.value = was.now;
     }
   }
-  // The field kept through it takes a new value only when the page draws it a new one.
-  if (typing && typing.isConnected && rdDrawnValue(typing) !== drawnBefore) typing.value = rdDrawnValue(typing);
+  // A field kept through it takes a new value only when the page draws it a new one.
+  inHand.forEach((f, i) => { if (f.isConnected && rdDrawnValue(f) !== drawnBefore[i]) f.value = rdDrawnValue(f); });
   rdWatch(el);
   if (!focusKey || (typing && document.activeElement === typing)) return;
-  const back = [...el.querySelectorAll("input, textarea, select, button, a, [tabindex]")].find(f => rdKey(f) === focusKey);
+  const back = [...el.querySelectorAll("input, textarea, select, button, a, [tabindex]")].find(f => rdKey(f, el) === focusKey);
   if (!back) return;
   back.focus({ preventScroll: true });
   if (sel && typeof back.setSelectionRange === "function") {
     try { back.setSelectionRange(sel[0], sel[1], sel[2]); } catch { /* not a text field */ }
   }
 }
+
+// ---------- a key typed into a field that has gone ----------
+//
+// A field can still go while it is typed in: the question it answers is withdrawn, a step is done
+// elsewhere, a read fails. The focus then falls to the page, and the rest of the word arrives there
+// as page keys: `n` opens the new-box palette, and in the Inbox a digit answers the next question.
+// So those keys stay the field's until the person does something that leaves it: a press, Tab,
+// Escape, the Enter that sends (a plain Enter in a textarea is a new line), or the focus going to
+// something else. A press on a field puts them in it. Every listener for plain keys asks
+// `keyIsTyped`, not where the key landed.
+const rdTakesText = t => !!t && t.nodeType === 1 && (rdTyped(t) || t.isContentEditable);
+let rdTypingIn = null;              // the field the person is in or pressed, on the page or taken off it
+const rdFieldKeys = new WeakSet();  // the keydowns that belong to a field that has gone
+window.addEventListener("focusin", e => { rdTypingIn = rdTakesText(e.target) ? e.target : null; }, true);
+window.addEventListener("pointerdown", e => { rdTypingIn = rdTakesText(e.target) ? e.target : null; }, true);
+window.addEventListener("keydown", e => {
+  if (rdTakesText(e.target)) rdTypingIn = e.target;
+  else if (rdTypingIn && !rdTypingIn.isConnected) rdFieldKeys.add(e);
+  else rdTypingIn = null;
+  const sends = e.key === "Enter" && rdTypingIn && (rdTypingIn.tagName === "INPUT" || e.metaKey || e.ctrlKey);
+  if (sends || e.key === "Escape" || e.key === "Tab") rdTypingIn = null;
+}, true);
+// Whether a keydown is text for a field: the one it landed in, or the one taken away under it.
+function keyIsTyped(e) { return rdTakesText(e.target) || rdFieldKeys.has(e); }
 // ---------- the wall a visitor without the fleet's token gets (SKEIN-1762) ----------
 //
 // Every /api route asks for the fleet's token, so a browser that has none gets a 401 from all of
@@ -2530,7 +2576,7 @@ ibDetail.addEventListener("keydown", e => {
 document.addEventListener("keydown", e => {
   if (NX.place !== "inbox") return;
   const t = e.target;
-  const inField = t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable;
+  const inField = t.tagName === "INPUT" || keyIsTyped(e);
   // Escape takes back a Restart being asked before it closes anything.
   if (e.key === "Escape" && IB.restart && IB.restart.asking) { e.preventDefault(); ibRestartCancel(); return; }
   const action = inboxKeyFor(e, { inField, dialogOpen: dlgOpen(), open: IB.open && ibNarrow() });
@@ -4803,7 +4849,7 @@ function renderBoxSettings(name, rows) {
       + (r.hint ? `<div class="bshint dim">${esc(r.hint)}</div>` : "")
       + `<div class="bssaid" data-said="${r.key}" aria-live="polite"></div>${r.key === "tracking" ? `<div id="bswire"></div>` : ""}</div>`).join("")}</div>`
     + `<div class="bsfoot dim">Each change is saved as you make it.</div>`
-    + `<div class="bsend" id="bsend"></div>`, name);
+    + `<div class="bsend" id="bsend" data-subject="${esc(name)}">${boxEndHtml()}</div>`, name);
   renderBoxEnd();
   renderBoxWire();
 }
@@ -4883,11 +4929,14 @@ const boxEndKey = name => JSON.stringify([name, boxNotUpWhy(boxNamed(name), grou
 function renderBoxEnd() {
   const el = document.getElementById("bsend");
   if (!el) return;
+  boxEndDrawn = boxEndKey(boxEnd.name);
+  redraw(el, boxEndHtml(), boxEnd.name);
+}
+function boxEndHtml() {
   const name = boxEnd.name;
   const b = boxNamed(name);
   const canStop = boxCanStop(b, groupOf);
   const busy = !!boxEnd.busy;
-  boxEndDrawn = boxEndKey(name);
   // Each disabled button says why (SKEIN-2011): Stop on a box that is not up by `boxNotUpWhy`
   // beside it, and the one waiting on the other's press by `boxEndWait`, under them both.
   const wait = boxEndWait(name, boxEnd.busy);
@@ -4919,7 +4968,7 @@ function renderBoxEnd() {
     }
   }
   html += `<div class="bssaid${boxEnd.tone ? ` ${boxEnd.tone}` : ""}" id="bsendsaid" aria-live="polite">${esc(boxEnd.said || wait)}</div></div>`;
-  redraw(el, html, name);
+  return html;
 }
 // Every read of the box list (boot.js's `takeBoxes`): a box that stopped, or came up, while its
 // settings were open has Stop offered or held back, with its reason, without the panel being opened
@@ -4927,9 +4976,7 @@ function renderBoxEnd() {
 // takes a button, or the focus in the typed name, from under a person.
 function boxEndOnBoard() {
   if (!boxSetOpen || !document.getElementById("bsend") || boxEnd.busy || boxEndKey(boxEnd.name) === boxEndDrawn) return;
-  const focused = document.getElementById("bsend").contains(document.activeElement) ? document.activeElement.id : "";
   renderBoxEnd();
-  if (focused) document.getElementById(focused)?.focus();
 }
 function endSays(said, tone) { boxEnd.said = said; boxEnd.tone = tone || ""; }
 async function askLoss(name) {
@@ -7044,20 +7091,20 @@ function idsForm(c) {
   if (!f || f.cred !== c.id) return "";
   const busy = IDS.busy === c.id;
   if (f.kind === "replace") {
-    return `<div class="idform" data-form="replace"><label>The new token<input type="password" id="idstoken" autocomplete="off" spellcheck="false" aria-label="The new token"></label>`
+    return `<div class="idform" data-form="replace" data-subject="${esc(idsFormKey())}"><label>The new token<input type="password" id="idstoken" autocomplete="off" spellcheck="false" aria-label="The new token"></label>`
       + `<span class="dim">GitHub is asked whether it can push to every repo ticked here before it is stored. Refused, nothing changes and the token before it goes on working.</span>`
       + `<div class="idacts"><button type="button" class="btn" data-ids="cancel"${busy ? " disabled" : ""}>Cancel</button>`
       + `<button type="button" class="btn primary" data-ids="replace-go"${busy ? " disabled" : ""}>${busy ? "Asking GitHub…" : "Store it"}</button></div></div>`;
   }
   if (f.kind === "rename") {
     const now = (idsDetail(c.id) || {}).label || "";
-    return `<div class="idform" data-form="rename"><label>Name it<input type="text" id="idsrename" value="${esc(now)}" placeholder="work-pat" autocomplete="off" spellcheck="false" aria-label="The token's name"></label>`
+    return `<div class="idform" data-form="rename" data-subject="${esc(idsFormKey())}"><label>Name it<input type="text" id="idsrename" value="${esc(now)}" placeholder="work-pat" autocomplete="off" spellcheck="false" aria-label="The token's name"></label>`
       + `<div class="idacts"><button type="button" class="btn" data-ids="cancel"${busy ? " disabled" : ""}>Cancel</button>`
       + `<button type="button" class="btn primary" data-ids="rename-go"${busy ? " disabled" : ""}>${busy ? "Saving…" : "Rename"}</button></div></div>`;
   }
   if (f.kind === "remove") {
     const r = idnRemoval(idsCred(c.id) || { id: c.id, repos: [] }, idsIdentity(IDS.open), IDS.repos, NX.boxes);
-    return `<div class="idform" data-form="remove"><div id="idsrmsays">${esc(r.says)}</div>`
+    return `<div class="idform" data-form="remove" data-subject="${esc(idsFormKey())}"><div id="idsrmsays">${esc(r.says)}</div>`
       + (r.lines.length ? `<div class="idlose">${r.lines.map(l => `<div class="idlrow" data-lose="${esc(l.box)}"><span class="mono">${esc(l.box)}</span><span class="mono dim">${esc(l.slug)}</span></div>`).join("")}</div>` : "")
       + r.notes.map(n => `<span class="dim">${esc(n)}</span>`).join("")
       + `<label class="rptype"><span>Type <span class="mono">${esc(idnRemoveName(c))}</span> to confirm</span><input type="text" id="idsrmtyped" value="${esc(f.typed || "")}" spellcheck="false" autocomplete="off" aria-label="The token's name"${busy ? " disabled" : ""}></label>`
@@ -7092,7 +7139,7 @@ function idsAddForm(row) {
   if (!f || f.kind !== "add") return "";
   const can = idnAddOffer(row.id, IDS.repos, IDS.listing[IDS.open]);
   const busy = IDS.busy === "add";
-  return `<div class="idform" data-form="add"><div class="idfields"><label>Name it<input type="text" id="idslabel" placeholder="work-pat" autocomplete="off" spellcheck="false" aria-label="A name for the token"></label>`
+  return `<div class="idform" data-form="add" data-subject="${esc(idsFormKey())}"><div class="idfields"><label>Name it<input type="text" id="idslabel" placeholder="work-pat" autocomplete="off" spellcheck="false" aria-label="A name for the token"></label>`
     + `<label>Token<input type="password" id="idstoken" autocomplete="off" spellcheck="false" aria-label="The token"></label></div>`
     + `<span class="dim">Tick the repos skein may use it for${can.length ? "" : `: no repo uses ${esc(row.name)} yet, so type the first`}. GitHub is asked whether it can push to each before it is stored.</span>`
     + `<div class="idgrid">${can.map(s => `<label class="idtick"><input type="checkbox" data-addrepo="${esc(s)}"${f.repos.includes(s) ? " checked" : ""}><span class="mono idslug">${esc(s)}</span></label>`).join("")}</div>`
@@ -7108,7 +7155,7 @@ function idsIdentityForm(was) {
   if (!f || f.kind !== kind) return "";
   const busy = IDS.busy === kind;
   const v = k => esc(was ? (k === "name" ? (was.name || "").trim() || was.id : was[k] || "") : "");
-  return `<div class="idform" data-form="${kind}"><div class="idfields"><label>Name<input type="text" id="idsname" value="${v("name")}" placeholder="work" autocomplete="off" spellcheck="false" aria-label="The identity's name"></label>`
+  return `<div class="idform" data-form="${kind}" data-subject="${esc(idsFormKey())}"><div class="idfields"><label>Name<input type="text" id="idsname" value="${v("name")}" placeholder="work" autocomplete="off" spellcheck="false" aria-label="The identity's name"></label>`
     + `<label>Commits as<input type="text" id="idscname" value="${v("commit_name")}" placeholder="Your name" autocomplete="off" spellcheck="false" aria-label="The name on its commits"></label>`
     + `<label>Commit email<input type="text" id="idscemail" value="${v("commit_email")}" placeholder="you@example.com" autocomplete="off" spellcheck="false" aria-label="The email on its commits"></label></div>`
     + `<span class="dim">${was ? "Its repos and its tokens stay with it under the new name. A box that is running commits as before until it restarts."
@@ -7122,7 +7169,7 @@ function idsAppForm(row) {
   const a = idnApp(row.id, IDS.grants);
   const busy = IDS.busy === "app";
   if (a.setup) {
-    return `<div class="idform" data-form="app"><div id="idsappsays">${esc(a.says)}</div>`
+    return `<div class="idform" data-form="app" data-subject="${esc(idsFormKey())}"><div id="idsappsays">${esc(a.says)}</div>`
       + `<div class="idfields"><label>App ID<input type="text" id="idsappid" inputmode="numeric" placeholder="123456" autocomplete="off" spellcheck="false" aria-label="The GitHub App's App ID"></label>`
       + `<label>Private key<input type="password" id="idsappkey" autocomplete="off" spellcheck="false" placeholder="the .pem file's contents" aria-label="The App's private key"></label>`
       + `<label>or its file<input type="file" data-appfile accept=".pem,application/x-pem-file" aria-label="The App's private key file"></label></div>`
@@ -7130,7 +7177,7 @@ function idsAppForm(row) {
       + `<div class="idacts"><button type="button" class="btn" data-ids="cancel"${busy ? " disabled" : ""}>Cancel</button>`
       + `<button type="button" class="btn primary" data-ids="app-go"${busy ? " disabled" : ""}>${busy ? "Asking GitHub…" : esc(a.button)}</button></div></div>`;
   }
-  return `<div class="idform" data-form="app"><div id="idsappsays">${esc(a.says)}</div>`
+  return `<div class="idform" data-form="app" data-subject="${esc(idsFormKey())}"><div id="idsappsays">${esc(a.says)}</div>`
     + `<div class="idacts"><button type="button" class="btn" data-ids="cancel"${busy ? " disabled" : ""}>${a.ready ? "Cancel" : "Close"}</button>`
     + (a.ready ? `<button type="button" class="btn primary" data-ids="app-go"${busy ? " disabled" : ""}>${busy ? "Saving…" : esc(a.button)}</button>` : "") + `</div></div>`;
 }
@@ -7140,11 +7187,11 @@ function idsReadForm() {
   if (!f || (f.kind !== "read" && f.kind !== "readforget")) return "";
   const busy = IDS.busy === "read";
   if (f.kind === "readforget") {
-    return `<div class="idform" data-form="readforget"><div id="idsreadsays">${esc(idnReadToken(IDS.grants).forget)}</div>`
+    return `<div class="idform" data-form="readforget" data-subject="${esc(idsFormKey())}"><div id="idsreadsays">${esc(idnReadToken(IDS.grants).forget)}</div>`
       + `<div class="idacts"><button type="button" class="btn" data-ids="cancel"${busy ? " disabled" : ""}>Keep it</button>`
       + `<button type="button" class="btn danger" data-ids="readforget-go"${busy ? " disabled" : ""}>${busy ? "Taking it back from the boxes…" : "Forget it"}</button></div></div>`;
   }
-  return `<div class="idform" data-form="read"><label>${idnReadToken(IDS.grants).set ? "The new token" : "Token"}<input type="password" id="idsreadtoken" autocomplete="off" spellcheck="false" aria-label="The read-only token"></label>`
+  return `<div class="idform" data-form="read" data-subject="${esc(idsFormKey())}"><label>${idnReadToken(IDS.grants).set ? "The new token" : "Token"}<input type="password" id="idsreadtoken" autocomplete="off" spellcheck="false" aria-label="The read-only token"></label>`
     + `<span class="dim">Give it read access only. It is kept on this machine, readable by skein alone, and is never shown again.</span>`
     + `<div class="idacts"><button type="button" class="btn" data-ids="cancel"${busy ? " disabled" : ""}>Cancel</button>`
     + `<button type="button" class="btn primary" data-ids="read-go"${busy ? " disabled" : ""}>${busy ? "Storing…" : "Store it"}</button></div></div>`;
@@ -7177,12 +7224,16 @@ function idsFixButton(fix) {
   return `<button type="button" class="btn${fix.kind === "recipe" ? " quiet" : ""}" data-fix="${esc(fix.kind)}"${data}>${esc(fix.label)}</button>`;
 }
 
+function idsFormKey() {
+  return IDS.form ? `${IDS.open}:${IDS.form.kind}:${IDS.form.cred}:${IDS.form.repo || ""}` : "";
+}
 function drawIds() {
   if (!idsEl || NX.setting !== "identities") return;
   // What is being typed survives a redraw, with the caret and the selection, through the page's one
-  // redraw (redraw.js). A token passes through the page's fields and nowhere else. The open form is
-  // the subject: a field of one token's form is never carried into another's.
-  const formKey = IDS.form ? `${IDS.open}:${IDS.form.kind}:${IDS.form.cred}:${IDS.form.repo || ""}` : "";
+  // redraw (redraw.js). A token passes through the page's fields and nowhere else. An open form is
+  // a region with a subject of its own (`idsFormKey`): a field of one token's form is never carried
+  // into another's, and a form opening or closing leaves the filter being typed in alone.
+  const formKey = idsFormKey();
   const same = !!formKey && formKey === idsFormDrawn;
   idsFormDrawn = formKey;
 
@@ -7300,7 +7351,7 @@ function drawIds() {
   // file chosen while a redraw lands (an answer arriving with the picker open) is otherwise chosen
   // on an element no longer on the page, whose change reaches nothing and the choice is lost.
   const file = same ? idsEl.querySelector(".idform input[data-appfile]") : null;
-  redraw(idsEl, html, formKey);
+  redraw(idsEl, html);
   if (file) idsEl.querySelector(".idform input[data-appfile]")?.replaceWith(file);
   idsWatchInstall();
 }
@@ -8276,7 +8327,7 @@ function trkCardHtml(c) {
   const busy = TRK.busy === id;
   const ask = TRK.ask && TRK.ask.id === id ? TRK.ask.kind : "";
   const said = TRK.said[id];
-  return `<div class="idcred" data-conn="${esc(id)}">`
+  return `<div class="idcred" data-conn="${esc(id)}" data-subject="${esc(id)}">`
     + `<div class="idcl"><input type="text" data-field="label" value="${esc(c.label)}" placeholder="name this backlog" spellcheck="false" aria-label="Its name">`
     + `<span class="idstate ${k.tone}" data-state>${esc(k.state)}</span><span class="dim mono">${esc(id)}</span></div>`
     + `<div class="idfields"><label>Gateway URL<input type="text" data-field="gateway_url" value="${esc(c.gateway_url)}" placeholder="https://plane.example.com" spellcheck="false"></label>`
@@ -8299,7 +8350,7 @@ function trkTypedHtml(c, busy) {
 const trkConn = id => ((TRK.status && TRK.status.connections) || []).find(c => c.id === id) || null;
 function trkNewHtml() {
   const said = TRK.said[""];
-  return `<div class="idcred" data-conn="">`
+  return `<div class="idcred" data-conn="" data-subject="">`
     + `<div class="idcl"><input type="text" data-field="label" placeholder="name this backlog" spellcheck="false" aria-label="Its name"><span class="idstate dim">new</span></div>`
     + `<div class="idfields"><label>Gateway URL<input type="text" data-field="gateway_url" placeholder="https://plane.example.com" spellcheck="false"></label>`
     + `<label>Plane personal token<input type="password" data-field="token" placeholder="plane_api_…" autocomplete="off" spellcheck="false"></label></div>`
@@ -8310,12 +8361,6 @@ function trkNewHtml() {
 
 function drawTracking() {
   if (!trkEl || NX.setting !== "tracking") return;
-  // What was typed and not yet saved survives a redraw, card by card; a token only in the DOM.
-  const typed = [...trkEl.querySelectorAll("[data-conn] input[data-field]")]
-    .filter(i => i.value !== i.defaultValue)
-    .map(i => ({ conn: i.closest("[data-conn]").dataset.conn, field: i.dataset.field, value: i.value }));
-  const focus = document.activeElement && trkEl.contains(document.activeElement) && document.activeElement.dataset.field
-    ? { conn: document.activeElement.closest("[data-conn]").dataset.conn, field: document.activeElement.dataset.field } : null;
   const conns = (TRK.status && TRK.status.connections) || [];
   const note = TRK.status ? trkNote(TRK.status) : null;
   let html = `<div class="phead"><h1>Work tracking</h1><span class="dim" id="trksub">${TRK.status ? `${conns.length} connection${conns.length === 1 ? "" : "s"}. ` : ""}Which backlog a box claims work from.</span></div>`;
@@ -8327,12 +8372,9 @@ function drawTracking() {
     html += `<div class="trkcards">${conns.map(trkCardHtml).join("")}${TRK.adding ? trkNewHtml() : ""}</div>`;
     html += `<div class="trkfoot">${TRK.adding ? "" : `<button type="button" class="btn" id="trkadd">Add a connection</button>`}</div>`;
   }
+  // What was typed and not yet saved survives it, card by card (redraw.js): each card's
+  // subject is its connection, so a token typed in one card is never put in another's field.
   redraw(trkEl, html);
-  for (const t of typed) {
-    const i = trkEl.querySelector(`[data-conn="${CSS.escape(t.conn)}"] input[data-field="${t.field}"]`);
-    if (i) i.value = t.value;
-  }
-  if (focus) trkEl.querySelector(`[data-conn="${CSS.escape(focus.conn)}"] input[data-field="${focus.field}"]`)?.focus();
 }
 
 // The answer of every write is the new `GET /api/sync`, with a `warning` when something is left
@@ -8345,7 +8387,8 @@ async function trkSend(url, init) {
 async function trkSave(card) {
   const id = card.dataset.conn;
   const val = f => card.querySelector(`[data-field="${f}"]`).value;
-  const body = trkSaveBody(id, { label: val("label"), gateway_url: val("gateway_url"), token: val("token") });
+  const sent = { label: val("label"), gateway_url: val("gateway_url"), token: val("token") };
+  const body = trkSaveBody(id, sent);
   if (!id && !body.gateway_url) return;
   // A new connection is made once: a second change while it is being saved would make another.
   if (!id && TRK.making) return;
@@ -8370,8 +8413,11 @@ async function trkSave(card) {
   }
   if (!id) TRK.making = false;
   // The card is drawn from the server's answer, not from what was typed: the token field is
-  // emptied, so a saved token is not left typed on the page.
-  for (const i of trkEl.querySelectorAll(`[data-conn="${CSS.escape(id)}"] input[data-field]`)) i.value = i.defaultValue;
+  // emptied, so a saved token is not left typed on the page. A field typed into since is left as it
+  // is: what it holds was not in this save.
+  for (const i of trkEl.querySelectorAll(`[data-conn="${CSS.escape(id)}"] input[data-field]`)) {
+    if (i.value === sent[i.dataset.field]) i.value = i.defaultValue;
+  }
   drawTracking();
 }
 // The connection's name as typed goes with the press, and the server refuses it without
@@ -8504,6 +8550,8 @@ async function loadSharedRules() {
   try { read = await memAsk(`/api/repos/${encodeURIComponent(repo)}/rules`); } catch (e) { err = e.message; }
   if (MM.repo !== repo || MR.repo !== repo) return;
   if (read && read.repo !== repo) { read = null; err = "skein answered for another repo, so nothing is shown."; }
+  // A rule being written stays on the page with the rules last read, and the failure is said above it.
+  if (err && MR.mode && MR.read) { MR.said = { text: `The rules could not be read again: ${err}`, tone: "bad" }; renderMemRules(); return; }
   MR.read = read; MR.err = err;
   renderMemRules();
 }
@@ -8588,8 +8636,9 @@ function memRulesHtml() {
   html += list("For every box, in every repo", "mrperson", "person", person) + list(`For every box of ${repo}`, "mrrepo", "repo", ofRepo);
   return html + `<div class="rfoot2 dim">A rule for one box is on that box's Rules tab, and a box's asks are in the Inbox.</div>`;
 }
+const memRulesSubject = () => `${MR.repo}:${MR.mode}:${MR.id}`;
 function renderMemRules() {
-  redraw(document.getElementById("memrules"), memRulesHtml(), `${MR.repo}:${MR.mode}:${MR.id}`);
+  redraw(document.getElementById("memrules"), memRulesHtml(), memRulesSubject());
 }
 function mrStart(mode, id = "") {
   const { person, repo } = rulesShared(MR.read);
@@ -8774,20 +8823,12 @@ function renderMemories() {
   const repo = MM.repo;
   if (!repo) { memEl.innerHTML = ""; return; }
   const n = MM.list ? MM.list.files.length : 0;
-  const at = document.activeElement;
-  const rule = at && at.id === "mrdraft" ? [at.selectionStart, at.selectionEnd] : null;
   const note = MM.list && MM.list.historyNote ? `<div class="note mmwarn" id="memhistnote">${esc(MM.list.historyNote)}</div>` : "";
   redraw(memEl, `<div class="phead"><h1>Memory</h1><button type="button" class="btn quiet mono" id="memrepo" title="Open ${esc(repo)}'s page">${esc(repo)}</button>`
     + `<span class="dim psub" id="memsub">${MM.list ? `${n} file${n === 1 ? "" : "s"} its agents share. Every box of ${esc(repo)} reads and writes them.` : ""}</span>`
     + `<span class="pgrow"></span><button type="button" class="btn quiet" id="memagain">Check again</button></div>${note}`
-    + `<section class="mrrules" id="memrules" aria-label="Rules for more than one box">${MR.repo === repo ? memRulesHtml() : ""}</section>`
-    + `<h2 class="mmfiles">Memory files</h2><div class="mmpage"><div class="mmlist" id="memlist">${memListHtml()}</div><div class="mmfile" id="memfile">${memFileHtml()}</div></div>`, `${repo}:${MM.sel}`);
-  // A rule being typed keeps its caret when a file's answer changes what the page shows: `redraw`
-  // carries nothing from one file to the next, and the rule form belongs to neither.
-  if (rule && document.activeElement?.id !== "mrdraft") {
-    const f = document.getElementById("mrdraft");
-    if (f) { f.focus({ preventScroll: true }); f.setSelectionRange(rule[0], rule[1]); }
-  }
+    + `<section class="mrrules" id="memrules" data-subject="${esc(memRulesSubject())}" aria-label="Rules for more than one box">${MR.repo === repo ? memRulesHtml() : ""}</section>`
+    + `<h2 class="mmfiles">Memory files</h2><div class="mmpage"><div class="mmlist" id="memlist">${memListHtml()}</div><div class="mmfile" id="memfile" data-subject="${esc(MM.sel)}">${memFileHtml()}</div></div>`, repo);
 }
 if (memEl) {
   memEl.addEventListener("click", e => {
@@ -9762,7 +9803,7 @@ document.addEventListener("keydown", e => {
 document.addEventListener("keydown", e => {
   const t = e.target;
   const inTerm = !!t.closest?.(".thost");
-  const inField = !inTerm && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable);
+  const inField = !inTerm && (t.tagName === "INPUT" || keyIsTyped(e));
   // Any popup, not only the palette (dialog.js): "/" behind Add a repo reached the rail filter.
   const dialogOpen = dlgOpen();
   const action = nextShortcutFor(e, { inTerm, inField, dialogOpen, boxOpen: NX.place === "box" });

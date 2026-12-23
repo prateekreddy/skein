@@ -52,7 +52,7 @@ function trkCardHtml(c) {
   const busy = TRK.busy === id;
   const ask = TRK.ask && TRK.ask.id === id ? TRK.ask.kind : "";
   const said = TRK.said[id];
-  return `<div class="idcred" data-conn="${esc(id)}">`
+  return `<div class="idcred" data-conn="${esc(id)}" data-subject="${esc(id)}">`
     + `<div class="idcl"><input type="text" data-field="label" value="${esc(c.label)}" placeholder="name this backlog" spellcheck="false" aria-label="Its name">`
     + `<span class="idstate ${k.tone}" data-state>${esc(k.state)}</span><span class="dim mono">${esc(id)}</span></div>`
     + `<div class="idfields"><label>Gateway URL<input type="text" data-field="gateway_url" value="${esc(c.gateway_url)}" placeholder="https://plane.example.com" spellcheck="false"></label>`
@@ -75,7 +75,7 @@ function trkTypedHtml(c, busy) {
 const trkConn = id => ((TRK.status && TRK.status.connections) || []).find(c => c.id === id) || null;
 function trkNewHtml() {
   const said = TRK.said[""];
-  return `<div class="idcred" data-conn="">`
+  return `<div class="idcred" data-conn="" data-subject="">`
     + `<div class="idcl"><input type="text" data-field="label" placeholder="name this backlog" spellcheck="false" aria-label="Its name"><span class="idstate dim">new</span></div>`
     + `<div class="idfields"><label>Gateway URL<input type="text" data-field="gateway_url" placeholder="https://plane.example.com" spellcheck="false"></label>`
     + `<label>Plane personal token<input type="password" data-field="token" placeholder="plane_api_…" autocomplete="off" spellcheck="false"></label></div>`
@@ -86,12 +86,6 @@ function trkNewHtml() {
 
 function drawTracking() {
   if (!trkEl || NX.setting !== "tracking") return;
-  // What was typed and not yet saved survives a redraw, card by card; a token only in the DOM.
-  const typed = [...trkEl.querySelectorAll("[data-conn] input[data-field]")]
-    .filter(i => i.value !== i.defaultValue)
-    .map(i => ({ conn: i.closest("[data-conn]").dataset.conn, field: i.dataset.field, value: i.value }));
-  const focus = document.activeElement && trkEl.contains(document.activeElement) && document.activeElement.dataset.field
-    ? { conn: document.activeElement.closest("[data-conn]").dataset.conn, field: document.activeElement.dataset.field } : null;
   const conns = (TRK.status && TRK.status.connections) || [];
   const note = TRK.status ? trkNote(TRK.status) : null;
   let html = `<div class="phead"><h1>Work tracking</h1><span class="dim" id="trksub">${TRK.status ? `${conns.length} connection${conns.length === 1 ? "" : "s"}. ` : ""}Which backlog a box claims work from.</span></div>`;
@@ -103,12 +97,9 @@ function drawTracking() {
     html += `<div class="trkcards">${conns.map(trkCardHtml).join("")}${TRK.adding ? trkNewHtml() : ""}</div>`;
     html += `<div class="trkfoot">${TRK.adding ? "" : `<button type="button" class="btn" id="trkadd">Add a connection</button>`}</div>`;
   }
+  // What was typed and not yet saved survives it, card by card (redraw.js): each card's
+  // subject is its connection, so a token typed in one card is never put in another's field.
   redraw(trkEl, html);
-  for (const t of typed) {
-    const i = trkEl.querySelector(`[data-conn="${CSS.escape(t.conn)}"] input[data-field="${t.field}"]`);
-    if (i) i.value = t.value;
-  }
-  if (focus) trkEl.querySelector(`[data-conn="${CSS.escape(focus.conn)}"] input[data-field="${focus.field}"]`)?.focus();
 }
 
 // The answer of every write is the new `GET /api/sync`, with a `warning` when something is left
@@ -121,7 +112,8 @@ async function trkSend(url, init) {
 async function trkSave(card) {
   const id = card.dataset.conn;
   const val = f => card.querySelector(`[data-field="${f}"]`).value;
-  const body = trkSaveBody(id, { label: val("label"), gateway_url: val("gateway_url"), token: val("token") });
+  const sent = { label: val("label"), gateway_url: val("gateway_url"), token: val("token") };
+  const body = trkSaveBody(id, sent);
   if (!id && !body.gateway_url) return;
   // A new connection is made once: a second change while it is being saved would make another.
   if (!id && TRK.making) return;
@@ -146,8 +138,11 @@ async function trkSave(card) {
   }
   if (!id) TRK.making = false;
   // The card is drawn from the server's answer, not from what was typed: the token field is
-  // emptied, so a saved token is not left typed on the page.
-  for (const i of trkEl.querySelectorAll(`[data-conn="${CSS.escape(id)}"] input[data-field]`)) i.value = i.defaultValue;
+  // emptied, so a saved token is not left typed on the page. A field typed into since is left as it
+  // is: what it holds was not in this save.
+  for (const i of trkEl.querySelectorAll(`[data-conn="${CSS.escape(id)}"] input[data-field]`)) {
+    if (i.value === sent[i.dataset.field]) i.value = i.defaultValue;
+  }
   drawTracking();
 }
 // The connection's name as typed goes with the press, and the server refuses it without
