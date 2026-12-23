@@ -621,9 +621,10 @@ pub(super) async fn api_restart_agent(
     })
 }
 
-/// Boxes with a whole-box restart under way in this server, so a second press — from another tab,
-/// or a page reloaded mid-restart — is told so rather than stopping the box a second time while
-/// the first start is still bringing it up.
+/// Boxes with a whole-box restart asked for in this server, so a second press — from another tab,
+/// or a page reloaded mid-restart — is told so. Only that refusal: what keeps two starts of a box
+/// apart is `fleet::hold_start`, which `sandbox::restart_box` takes under this and would wait on
+/// for a second press, and then restart the box twice.
 static RESTARTING: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
 /// This server's hold on one box's restart, released when it is dropped — on every way out of the

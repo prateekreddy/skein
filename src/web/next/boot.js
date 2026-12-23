@@ -13,12 +13,22 @@ let NX_KNOWN_BOXES = null;
 // The board as the server last sent it, visiting boxes and all: a change from the stream names
 // boxes of this list, so it is applied to this list (boardAfter). null until the first.
 let NX_LISTED = null;
+// The reads of the list on their way, each with the board ticks that arrived since it was sent,
+// which are applied over its answer (boardOver). An answer older than one already drawn is dropped.
+let nxBoxesSent = 0, nxBoxesDrawn = 0;
+const NX_BOX_READS = new Map();
 async function loadBoxes() {
+  const ticket = ++nxBoxesSent;
+  const since = [];
+  NX_BOX_READS.set(ticket, since);
   try {
     const listed = await readJson("/api/boxes");
-    if (!Array.isArray(listed)) return;
-    takeBoxes(listed, Date.now());
-  } catch { /* the last list stays up, which is truer than clearing it */ }
+    if (!Array.isArray(listed) || ticket < nxBoxesDrawn) return;
+    nxBoxesDrawn = ticket;
+    const next = boardOver(listed, since, Date.now());
+    takeBoxes(next.boxes, next.at);
+  } catch { /* the last list stays up, which is truer than clearing it */
+  } finally { NX_BOX_READS.delete(ticket); }
 }
 function takeBoxes(listed, at) {
   NX_LISTED = listed;
@@ -166,7 +176,9 @@ function follow() {
   const events = new EventSource(keyed("/api/events"));
   const tick = e => { try { return JSON.parse(e.data); } catch { return null; } };
   const board = e => {
-    const next = boardAfter(NX_LISTED, NX.boxesAt, tick(e), Date.now());
+    const said = tick(e);
+    for (const since of NX_BOX_READS.values()) since.push(said);
+    const next = boardAfter(NX_LISTED, NX.boxesAt, said, Date.now());
     // A change with no board to apply it to: ask for the board.
     if (next) takeBoxes(next.boxes, next.at); else loadBoxes();
   };

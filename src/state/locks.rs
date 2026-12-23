@@ -2,7 +2,7 @@
 //!
 //! A [`Lock`] is made only here, so its path is one of the functions below: the lock beside a
 //! file under the home, a box's inbox or outbox lock, an install lease, or a repo's own. [`hold`] runs a closure under one, [`hold_within`] gives up after a wait, and [`take`]
-//! hands back a guard for a holder that keeps it across many steps. [`try_take`] is the one test
+//! hands back a guard for a holder that keeps it across many steps ([`take_within`] gives up too). [`try_take`] is the one test
 //! of a lock on a file already open: `volume::seal`'s partial files, which lie beside the destination
 //! a person named rather than under the home, and a box's root, which its start holds from one
 //! program to the next (`fleet::boxstart`). [`update_json`] is the read-change-write
@@ -81,6 +81,12 @@ pub fn inbox(home: &Path, name: &str) -> Lock {
 /// The lock one box's outbox is copied under: `locks/outbox/<name>.lock`.
 pub fn outbox(home: &Path, name: &str) -> Lock {
     Lock(per_box(home).join("outbox").join(format!("{name}.lock")))
+}
+
+/// The lock one box is started under, by whichever process starts it: `locks/start/<name>.lock`
+/// (`fleet::hold_start`).
+pub fn box_start(home: &Path, name: &str) -> Lock {
+    Lock(per_box(home).join("start").join(format!("{name}.lock")))
 }
 
 /// The lease one install for one box is held under: `locks/install/<name>/<id>.lock`.
@@ -375,19 +381,37 @@ pub struct Held {
 /// it is let go when the [`Held`] is dropped. Makes the lock's directory.
 #[allow(clippy::disallowed_methods)]
 pub fn take(lock: &Lock) -> Result<Held, String> {
+    let f = open(lock)?;
+    f.lock()
+        .map_err(|e| format!("locking {}: {e}", lock.0.display()))?;
+    Ok(Held { _file: f })
+}
+
+/// [`take`], waiting at most `within`: `Ok(None)` when it was still held then.
+pub fn take_within(lock: &Lock, within: Duration) -> Result<Option<Held>, String> {
+    let f = open(lock)?;
+    let until = std::time::Instant::now() + within;
+    while !try_take(&f).map_err(|e| format!("locking {}: {e}", lock.0.display()))? {
+        if std::time::Instant::now() >= until {
+            return Ok(None);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    Ok(Some(Held { _file: f }))
+}
+
+/// The lock's file, made with its directory when it is not there.
+fn open(lock: &Lock) -> Result<File, String> {
     let path = &lock.0;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
     }
-    let f = std::fs::OpenOptions::new()
+    std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
         .open(path)
-        .map_err(|e| format!("opening {}: {e}", path.display()))?;
-    f.lock()
-        .map_err(|e| format!("locking {}: {e}", path.display()))?;
-    Ok(Held { _file: f })
+        .map_err(|e| format!("opening {}: {e}", path.display()))
 }
 
 /// Take the lock on a file already open, without waiting: `Ok(true)` when it is now held through
@@ -424,6 +448,7 @@ mod tests {
             (at(rules(home)), "rules/.lock"),
             (at(inbox(home, "web-main")), "locks/inbox/web-main.lock"),
             (at(outbox(home, "web-main")), "locks/outbox/web-main.lock"),
+            (at(box_start(home, "web-main")), "locks/start/web-main.lock"),
             (
                 at(install_lease(home, "web-main", "7")),
                 "locks/install/web-main/7.lock",
@@ -466,11 +491,16 @@ mod tests {
             "a held lock was free to try_take"
         );
         assert_eq!(hold_within(&lock, Duration::ZERO, || Ok(1)).unwrap(), None);
+        assert!(
+            take_within(&lock, Duration::ZERO).unwrap().is_none(),
+            "a held lock was free to take_within"
+        );
         drop(held);
         assert_eq!(
             hold_within(&lock, Duration::ZERO, || Ok(2)).unwrap(),
             Some(2)
         );
+        assert!(take_within(&lock, Duration::ZERO).unwrap().is_some());
         assert!(try_take(&other).unwrap(), "a let-go lock was not free");
         drop(other);
         assert_eq!(hold(&lock, || Ok(3)).unwrap(), 3);

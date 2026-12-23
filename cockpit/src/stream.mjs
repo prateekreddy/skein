@@ -32,6 +32,15 @@ export function boardAfter(boxes, at, tick, now) {
   return { boxes: [...out, ...fresh.values()], at: now };
 }
 
+// The board an answer from `/api/boxes` leaves, given the board ticks that arrived while it was on
+// its way, oldest first. They are the newer word on the boxes they name, so they are applied over
+// it: drawn as it came, a slow answer put a box back to what it was when it was asked, and the
+// stream does not send that box again until it changes (SKEIN-2059). The rest of the answer stands,
+// since a page that fell behind the stream asks for exactly the changes it missed.
+export function boardOver(listed, ticks, now) {
+  return ticks.reduce((held, tick) => boardAfter(held.boxes, held.at, tick, now) || held, { boxes: listed, at: now });
+}
+
 // The rail's gauges a `gauges` tick carries — `res`, the machine's figures as
 // `/api/fleet/resources` answers them, and `limits`, the Claude limits as `/api/fleet/claude-limits`
 // does — each null when nothing answered; or null for a tick that is not the gauges.

@@ -90,7 +90,7 @@ pub fn load_views() -> Vec<BoxView> {
     names.remove(&fleet);
     // One measurement for the whole board, not one per row: it is a single `du` in the sandbox, and
     // asking per box would be one round trip each for a number they all read from the same walk.
-    let usage = crate::fleet::fleet_disk_measured(None, &[]).unwrap_or_default();
+    let usage = crate::fleet::fleet_disk_shown().unwrap_or_default();
     // The heavy-work queue, read once for the board as the disk is: each row says the jobs that run
     // with no turn watching them (SKEIN-1523), or that skein cannot read it.
     let queue = crate::jobs::read_queue(&crate::jobs::queue_path());

@@ -185,11 +185,7 @@ impl skein::fleet::restarts::Fleet for Live {
 /// The whole box, as its own Restart does it, then its agent reopened on its conversation. A failed
 /// start is remembered for the board by `restart_box` itself.
 fn restart_one(name: &skein::util::Name) -> Result<(), String> {
-    let restarted = skein::sandbox::restart_box(name, None, skein::reports::StopReason::Restart)?;
-    for warning in restarted.warnings {
-        eprintln!("{warning}");
-    }
-    skein::sandbox::reopen_agent_session(name)
+    skein::sandbox::restart_box_and_reopen(name, skein::reports::StopReason::Restart).map(|_| ())
 }
 
 /// The run carried out: `fleet::restarts::pass`, every two seconds, as often as a box's outbox is

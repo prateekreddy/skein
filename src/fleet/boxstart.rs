@@ -1175,6 +1175,10 @@ const EXEC_ENV: &str = "SKEIN_BOX_EXEC";
 /// How long a start waits for another start of the same box to finish.
 const OTHER_START: std::time::Duration = std::time::Duration::from_secs(20);
 
+/// What [`run`] says, after the box's name, of a box whose session is already up. A constant because
+/// `fleet::start_box` reads it: a start refused for this finds its box running.
+pub(super) const ALREADY_RUNNING: &str = "is already running; open it with: skein attach";
+
 /// **One start of a box at a time**: an exclusive lock on the box's root, held by every program of
 /// the start in turn, through the launcher and bwrap, until the session's server is up and
 /// `--session` ends. Two starts at once both found no server, both unlinked the socket and both made
@@ -2108,9 +2112,7 @@ pub fn run(args: &[String]) -> ! {
     if already_running(&sock) {
         fail(
             4,
-            &format!(
-                "skein: box {box_name} is already running; open it with: skein attach {box_name}"
-            ),
+            &format!("skein: box {box_name} {ALREADY_RUNNING} {box_name}"),
         );
     }
     // The box's host state directory and its project history, made now rather than where they are

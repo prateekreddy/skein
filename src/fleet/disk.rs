@@ -57,6 +57,29 @@ pub fn fleet_disk_measured(
     not_before: Option<chrono::DateTime<chrono::Utc>>,
     afresh: &[&str],
 ) -> Option<DiskMeasured> {
+    if not_before.is_some() {
+        DISK_GATE.invalidate();
+    }
+    let walk = DISK_GATE.get(walk_fresh(), walk_the_fleet)?;
+    Some(with_boxes_walked_alone(walk, afresh))
+}
+
+/// [`fleet_disk_measured`] for the board and the Inbox, **which never wait for a walk of the fleet
+/// that is owed because a box was started or deleted** (SKEIN-2059): they get the last walk's
+/// figures, each with its moment, less any box whose directory is gone, and the walk runs behind
+/// them. A walk takes seconds on a warm fleet and minutes on a cold one, and every start owes one:
+/// waited for here, each board read after one took as long as the walk, and the page went on showing
+/// what its boxes were before. A box made since the last walk has no figure until the next.
+pub fn fleet_disk_shown() -> Option<DiskMeasured> {
+    let walk = DISK_GATE.get_last(walk_fresh(), walk_the_fleet)?;
+    let mut shown = with_boxes_walked_alone(walk, &[]);
+    let root = fleet_root();
+    shown.retain(|name, _| std::path::Path::new(&root).join(name).is_dir());
+    Some(shown)
+}
+
+/// How long one walk of the fleet stands.
+fn walk_fresh() -> Duration {
     // No `fleet_sandbox()` call here at all: the measurement below is a local walk under
     // `fleet_root()` rather than anything addressed to a sandbox.
     //
@@ -66,19 +89,20 @@ pub fn fleet_disk_measured(
     // does not fill a disk between two board ticks. A box that knows it changed is walked alone,
     // above. Longer when the last walk was slow (`util::paced`): an hour at most, and the figure
     // carries its moment wherever it is shown.
-    let fresh = if cfg!(test) {
+    if cfg!(test) {
         Duration::ZERO
     } else {
         crate::util::paced(
             Duration::from_secs(300),
             Duration::from_millis(WALK_TOOK_MS.load(std::sync::atomic::Ordering::Relaxed)),
         )
-    };
-    if not_before.is_some() {
-        DISK_GATE.invalidate();
     }
+}
+
+/// A fleet walk's figures, with those of the boxes walked on their own since, `afresh` among them,
+/// over it.
+fn with_boxes_walked_alone((at, usage): FleetWalk, afresh: &[&str]) -> DiskMeasured {
     use std::os::unix::fs::MetadataExt;
-    let (at, usage) = DISK_GATE.get(fresh, walk_the_fleet)?;
     let root = fleet_root();
     let mut alone = BOX_WALKS.lock().unwrap_or_else(|e| e.into_inner());
     // A fleet walk that began after a box's own walk counts everything that walk did.
@@ -101,7 +125,7 @@ pub fn fleet_disk_measured(
             out.insert(name.clone(), *figure);
         }
     }
-    Some(out)
+    out
 }
 
 /// What each box is charged, in MiB, with when the walk that measured it began.

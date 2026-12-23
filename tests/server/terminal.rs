@@ -215,3 +215,65 @@ fn a_box_the_guard_refuses_with_no_checkout_says_one_thing_and_skips_the_attach(
         );
     }
 }
+
+/// **A terminal opened while another process is restarting its box says so and waits**
+/// (SKEIN-2059). The other process is this test, holding the box's start lock as `skein restart`
+/// does with no server to ask. Once it lets go, the terminal looks at the box and starts it, which
+/// here is refused, since the box's name matches no repository: that refusal is how its own start
+/// is seen, and it must not come before.
+///
+/// **What would make this fail:** `ensure_box_session_telling` holding relaunches apart within one
+/// process only, or not at all: the terminal then starts the box at once.
+#[test]
+fn a_terminal_waits_for_a_restart_another_process_is_doing() {
+    const HELD: &str = "nomatch-restarting";
+    let home = token_home("terminal-restarting");
+    std::fs::create_dir_all(home.join("places")).unwrap();
+    std::fs::create_dir_all(fleet_root_in(&home)).unwrap();
+    std::fs::write(
+        home.join("places").join(format!("{HELD}.json")),
+        serde_json::json!({
+            "sandbox": "skein-fleet",
+            "ns_pid": 2984806,
+            "home": "/home/agent",
+            "tree": fleet_root_in(&home).join(HELD).join("tree").display().to_string(),
+            "sock": fleet_root_in(&home).join(HELD).join("session.sock").display().to_string(),
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let (child, addr) = serving(
+        skein_server()
+            .env("SKEIN_HOME", home.path())
+            .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
+            .env_remove("SKEIN_ATTACH_CMD")
+            .env_remove("SKEIN_SHELL_CMD")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
+    let _kid = Kid(child);
+
+    let lock = skein::state::locks::box_start(home.path(), HELD);
+    let restarting = skein::state::locks::take(&lock).unwrap();
+    let terminal = std::thread::spawn({
+        let addr = addr.clone();
+        move || terminal_says(&addr, &format!("/api/boxes/{HELD}/terminal"))
+    });
+    std::thread::sleep(Duration::from_secs(4));
+    assert!(
+        !terminal.is_finished(),
+        "the terminal went on while its box was being restarted: {:?}",
+        terminal.join()
+    );
+    drop(restarting);
+
+    let (said, _) = terminal.join().unwrap();
+    let waits = said.find(&format!(
+        "{HELD} is already being started or restarted, so this waits for that to finish"
+    ));
+    let starts = said.find(&format!("box {HELD} would come up UNCOVERED"));
+    assert!(
+        waits.is_some() && starts > waits,
+        "the terminal did not say it waits and then look for itself: {said}"
+    );
+}

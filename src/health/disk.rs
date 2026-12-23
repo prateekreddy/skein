@@ -71,7 +71,7 @@ pub fn disk_health() -> HealthCheck {
     // The disk skein's volume is on, and each box against its own allowance, are read whatever the
     // sandbox answered: neither comes from it (SKEIN-1286, `health::volume`).
     let over = super::volume::over_allowance(
-        &crate::fleet::fleet_disk_usage(),
+        &disk_shown(),
         // The walk's names are directory names, so each is minted as it is asked about.
         |name| crate::util::Name::new(name).and_then(|name| crate::fleet::box_disk_limit(&name)),
     );
@@ -212,6 +212,16 @@ fn still_true(mut found: Swept) -> Swept {
     found
 }
 
+/// Each box's MiB, without waiting for a walk: the event stream reads this report between two
+/// boards ([`crate::fleet::fleet_disk_shown`]).
+fn disk_shown() -> std::collections::HashMap<String, u64> {
+    crate::fleet::fleet_disk_shown()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(name, (_, mb))| (name, mb))
+        .collect()
+}
+
 /// Which box is holding the most of the fleet's disk, largest first.
 ///
 /// Its own function because [`crate::announce`] asks the same question of the same map and a second ordering is a second answer: the fix line would name
@@ -219,7 +229,7 @@ fn still_true(mut found: Swept) -> Swept {
 /// Ties are broken by name so the order is total and the two cannot disagree on equal figures
 /// either.
 pub(crate) fn biggest_first() -> Vec<(String, u64)> {
-    let mut all: Vec<(String, u64)> = crate::fleet::fleet_disk_usage().into_iter().collect();
+    let mut all: Vec<(String, u64)> = disk_shown().into_iter().collect();
     all.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
     all
 }
