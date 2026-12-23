@@ -647,6 +647,50 @@ await check("a box's setting typed in while its save is out keeps the text and s
   await save.end();
   await page.unroute(`**/api/boxes/${BOX}/settings`, get);
 });
+await check("a box's Commit as is typed on while it is being saved, and a refusal that lands on another box's settings is a notice", async () => {
+  const kept = { own_git_name: "", own_git_email: "" };
+  const get = route => route.fulfill(json({ ...kept, own_disk: "", effective_disk_mb: null, exposure: "" }));
+  await page.route("**/api/boxes/*/settings", get);
+  await afresh();
+  await page.locator(`#railbody [data-box="${BOX}"]`).first().click();
+  if (!(await until(() => page.locator("#boxsetbtn").isVisible()))) throw new Error("the box did not open");
+  if (!(await page.locator("#boxset").isVisible())) await page.locator("#boxsetbtn").click();
+  const name = '#boxset [data-set="identity"][data-i="0"]', email = '#boxset [data-set="identity"][data-i="1"]';
+  if (!(await until(() => page.locator(name).isVisible()))) throw new Error("no Commit as fields");
+  const save = await holdPost(`**/api/boxes/${BOX}/identity`, (route, n) => {
+    Object.assign(kept, { own_git_name: save.posts[n - 1].name || "", own_git_email: save.posts[n - 1].email || "" });
+    return route.fulfill({ status: 204, body: "" });
+  });
+  await page.locator(name).fill("A");
+  await page.locator(name).press("Enter");
+  if (!(await until(() => save.posts.length === 1))) throw new Error("nothing was saved");
+  await page.keyboard.press("End");
+  await page.keyboard.type(" Dev");
+  save.release();
+  if (!(await drawnAs(name, "A"))) throw new Error("the answer was not drawn");
+  await holds(name, null, "A Dev");
+  await page.keyboard.press("Tab");
+  if (!(await until(() => save.posts.length === 2))) throw new Error("leaving the name saved nothing");
+  if (save.posts[1].name !== "A Dev") throw new Error(`it sent ${JSON.stringify(save.posts[1])}`);
+  await page.locator(email).fill("dev@example.test");
+  await page.locator(email).blur();
+  if (!(await until(() => save.posts.length === 3))) throw new Error("leaving the email saved nothing");
+  if (JSON.stringify(save.posts[2]) !== JSON.stringify({ name: "A Dev", email: "dev@example.test" })) throw new Error(`it sent ${JSON.stringify(save.posts[2])}`);
+  await save.end();
+  // Left for another box while a save is out.
+  const refused = await holdPost(`**/api/boxes/${BOX}/disk`, route => route.fulfill({ status: 400, contentType: "text/plain", body: "not a size" }));
+  await page.locator('#boxset [data-set="disk"]').fill("lots");
+  await page.locator('#boxset [data-set="disk"]').blur();
+  if (!(await until(() => refused.posts.length === 1))) throw new Error("the disk was not sent");
+  await page.locator('#railbody [data-box="alpha-1"]').first().click();
+  if (!(await until(async () => (await page.locator("#boxset .bshead").innerText()).includes("alpha-1") && (await page.locator('#boxset [data-set="disk"]').count()) === 1))) throw new Error("the other box's settings did not open");
+  refused.release();
+  const want = `In ${BOX}'s settings: Not saved: not a size`;
+  if (!(await until(async () => (await page.locator("#notices .ntext").allInnerTexts()).includes(want)))) throw new Error(`the notices are ${JSON.stringify(await page.locator("#notices .ntext").allInnerTexts())}`);
+  if ((await page.locator('#boxset [data-said="disk"]').innerText()) !== "") throw new Error("the other box's row says it");
+  await refused.end();
+  await page.unroute("**/api/boxes/*/settings", get);
+});
 
 console.log("\na form typed in while what it sent is out");
 await check("a memory file typed in after Save keeps the text as a change not saved yet, and Save saves it", async () => {
