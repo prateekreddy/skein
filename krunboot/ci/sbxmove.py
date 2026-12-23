@@ -23,7 +23,7 @@ what is on it stays where it is and must be byte for byte what it was; the boxes
 
   on the VM's volume, moved   the box's checkout (its branch, a commit, a stash, uncommitted and
                               untracked work), its home, and its own record of its rules
-  on the shared volume        the repo's store (its memory and the box's status report), the
+  on the shared volume        the repo's store (its memory), the
                               repo's rules, the owner's rules for the box, its conversation,
                               identities.json, the identity's GitHub token and the fleet's login
 
@@ -49,7 +49,6 @@ VM_HOME = "/mnt/host/.skein"
 # Each class on the shared volume, by one file of it.
 ON_VOLUME = {
     "the repo's memory": "repos/web/store/data/memory/MEMORY.md",
-    "the box's status report": f"repos/web/store/data/status/{BOX}.json",
     "the repo's rules": "rules/web.jsonl",
     "the owner's rules for the box": f"boxes/{BOX}/rules.jsonl",
     "the box's conversation": f"boxes/{BOX}/claude-projects/-boxes-{BOX}-tree/s1.jsonl",
@@ -57,6 +56,9 @@ ON_VOLUME = {
     "the identity's GitHub token": "private/github-pats/acme-bot",
     "the fleet's Claude login": "private/fleet-home/.claude/.credentials.json",
 }
+# What a box's scripts once wrote into the repo's store. A server start takes it out of there, where
+# every box of the repo can write (`src/reports.rs`, `clear_stores`).
+OUT_OF_THE_STORE = f"repos/web/store/data/status/{BOX}.json"
 # Each class that moves with the box, by one file of it, relative to the box's directory.
 MOVED = {
     "the box's checkout": "tree/parser.rs",
@@ -112,6 +114,7 @@ def plant(home, fleet):
     for name, rel in ON_VOLUME.items():
         if not os.path.exists(f"{home}/{rel}"):
             write(f"{home}/{rel}", json.dumps({"class": name}) + "\n")
+    write(f"{home}/{OUT_OF_THE_STORE}", '{"status":"idle"}\n')
 
     base = os.path.dirname(os.path.abspath(fleet))
     seed = f"{base}/seed"

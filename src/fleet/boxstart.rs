@@ -2154,7 +2154,12 @@ mod tests {
         });
         assert!(already_running(at));
         assert_eq!(sent.join().unwrap(), 0, "the check spoke to the socket");
-        assert!(!already_running(at), "the listener is gone");
+        // A process another test is starting holds a copy of the listener until it runs its program.
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while already_running(at) {
+            assert!(std::time::Instant::now() < until, "the listener is gone");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
     }
 
     /// The names in a directory, sorted, with each one's mode: what a write through a link into it
