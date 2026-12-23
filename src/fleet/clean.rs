@@ -1071,11 +1071,10 @@ impl Chats {
     /// The chats of the project whose scratchpads are in `project`, in the box at `box_dir`: the
     /// CLI names both directories alike. `None` when it has none, or a link is in the way.
     pub(super) fn of(box_dir: &Path, project: &Path) -> Option<Chats> {
-        let (home, name) = (skein_home(), box_dir.file_name()?.to_str()?);
-        let at = crate::state::boxes::projects(&home, name).join(project.file_name()?);
-        crate::boxfile::Beneath::under(&crate::state::boxes::of_box(&home, name), &at)
-            .ok()
-            .map(Chats)
+        let name = box_dir.file_name()?.to_str()?;
+        let state = crate::state::boxes::of_box(&skein_home(), name);
+        let at = crate::state::boxes::projects(&skein_home(), name).join(project.file_name()?);
+        crate::boxfile::Beneath::under(&state, &at).ok().map(Chats)
     }
 
     /// When the chat of the session whose scratchpad is `scratchpad` was last written, in seconds
