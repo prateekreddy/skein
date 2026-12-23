@@ -513,6 +513,9 @@ pub(crate) fn start_box_after(
     // the answer existed and had been thrown away.
     match &out {
         Ok(_) => forget_start_failure(name),
+        // Not a failed start: the box runs as it did, and once its session ends by itself the row
+        // would read as failed for this (SKEIN-2062). Whoever asked for the restart is told.
+        Err(why) if before.is_some_and(|b| b.still_running(name) == *why) => {}
         Err(why) => {
             remember_start_failure(name, why);
             // After the reason, which clears any older step: a failure refused before the first
@@ -1913,7 +1916,7 @@ pub fn ensure_box_session_telling(name: &Name, tell: &mut dyn FnMut(&str)) -> Re
                 // Settled however the stop ends: a stop that timed out may still have ended the
                 // server, and a bare invalidate after the `?` was skipped on exactly that path.
                 performing(crate::operation::BoxLifecycle::Stop, || {
-                    fleet.exec(&stop_script(name, &record), Duration::from_secs(30))
+                    end_session(&fleet, name, &record)
                 })?;
                 say_stopped(name, crate::reports::StopReason::Orphan);
                 progress = None; // the stop just changed both of its answers

@@ -146,14 +146,30 @@ pub fn namespace_sweep() -> String {
 /// the kill. `namespace_sweep` still covers the three ways the launcher fails to make a cgroup at
 /// all. See [`box_cgroup_kill`].
 ///
-/// The socket is unlinked last. It is what `place::local_liveness` asks about, so removing it before
-/// the processes are gone would make the box read as stopped while it was still running.
+/// The socket is unlinked last, and only once nothing answers it (SKEIN-2062). It is all a start
+/// asks: [`session_socket_probe`] here and `boxstart`'s `already_running` in the launcher both
+/// connect to it, so a session left running without it had a second one started beside it, over the
+/// same checkout and home. A session outlives this script when its record names another process and
+/// the box has no cgroup to kill. A killed server takes a moment to go, so it is given five
+/// seconds, and one that still answers keeps its socket and is said ([`STILL_RUNNING`]). A socket
+/// nothing answers goes, and so does a link, which is not one tmux made and may lead to another
+/// server.
+///
+/// Run it through [`end_session`], which reads what it said.
 /// Lives here rather than in `sandbox` because it is built of this module's own pieces — the
 /// namespace look, the cgroup kill, the sweeps — and because [`ensure_box_session`] needs it to end
 /// an orphan session; `sandbox` already leans on `fleet`, and the reverse edge would be a cycle.
 pub(crate) fn stop_script(name: &str, rec: &crate::place::PlaceRecord) -> String {
     format!(
-        "{look}; {kill}; {sweep}; {containers}; {orphans}; rm -f {sock}; exit 0",
+        "{look}; {kill}; {sweep}; {containers}; {orphans}; \
+         tries=0; \
+         while [ ! -L {sock} ] && {answers}; do \
+           tries=$((tries + 1)); \
+           [ \"$tries\" -lt 25 ] || {{ echo {STILL_RUNNING}; exit 0; }}; \
+           sleep 0.2; \
+         done; \
+         rm -f {sock}; exit 0",
+        answers = session_socket_probe(&rec.sock),
         look = namespace_kill(rec.ns_pid, &rec.generation, rec.ns_start),
         sock = sh_quote(&rec.sock),
         kill = box_cgroup_kill(name),
@@ -163,9 +179,27 @@ pub(crate) fn stop_script(name: &str, rec: &crate::place::PlaceRecord) -> String
     )
 }
 
+/// What [`stop_script`] prints when the box's session still answers after everything it did.
+const STILL_RUNNING: &str = "SKEIN_STILL_RUNNING";
+
+/// Run [`stop_script`] in the sandbox, failing when the session it was to end is still running.
+pub(crate) fn end_session(
+    fleet: &Place,
+    name: &str,
+    rec: &crate::place::PlaceRecord,
+) -> Result<(), String> {
+    let said = fleet.exec(&stop_script(name, rec), Duration::from_secs(30))?;
+    match said.lines().any(|line| line.trim() == STILL_RUNNING) {
+        true => Err(format!(
+            "skein could not end {name}'s session, which still answers"
+        )),
+        false => Ok(()),
+    }
+}
+
 /// Say in `name`'s launch record that skein has just stopped it, and why (SKEIN-2008,
-/// [`crate::reports::write_stopped`]): every path that runs [`stop_script`] calls this once the
-/// script has run. A record that cannot be written is said on stderr, which is the server's log,
+/// [`crate::reports::write_stopped`]): every path that runs [`end_session`] calls this once the
+/// session has ended. A record that cannot be written is said on stderr, which is the server's log,
 /// rather than failing a stop that has already happened.
 ///
 /// Why its last start failed goes with the session that start brought up: a box somebody stopped is

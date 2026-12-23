@@ -802,3 +802,92 @@ fn a_box_lives_and_dies_inside_the_fleet_sandbox() {
             .status();
     }
 }
+
+/// **A stop that ends nothing says so and keeps the box from being started twice** (SKEIN-2062):
+/// the session keeps its socket, which is all a start asks, so the next start finds it running and
+/// there is one session on the box's checkout and home, not two. A terminal opened on it is told
+/// the same. A socket whose session is dead stops as before, and the box starts again.
+///
+/// What a stop cannot end here is a real session whose record is from an earlier boot of the
+/// sandbox, so its namespace is not swept, in a box with no cgroup to kill.
+///
+/// What would make it fail: the stop script removing the socket whatever answers it (the start
+/// after it goes through, and there are two servers); `end_session` not reading what the script
+/// said (the stop answers success); the script keeping a socket nothing answers.
+#[test]
+fn a_stop_that_ends_nothing_says_so_and_the_next_start_finds_the_session() {
+    let _env = env_lock();
+    let _real = skein::place::seam::real_crossings();
+    if !bwrap_works() || !have("tmux") {
+        return skip("this machine cannot make a bwrap namespace, or lacks tmux");
+    }
+    let f = super::realbox::RealFleet::realbox("stop-ends-nothing");
+    let mut pins = env_pins();
+    pins.set("SKEIN_TEST_DOCKER", common::NO_DOCKER);
+    let name = skein::util::Name::new("web-main").unwrap();
+    let servers = || -> Vec<u32> {
+        common::processes_under(&f.root)
+            .into_iter()
+            .map(|p| p.0)
+            .filter(|pid| {
+                fs::read_to_string(format!("/proc/{pid}/comm"))
+                    .is_ok_and(|c| c.starts_with("tmux: server"))
+            })
+            .collect()
+    };
+    // By pid, because a session left without its socket is reached no other way.
+    let end_all = || {
+        for pid in servers() {
+            let _ = Command::new("kill")
+                .args(["-KILL", &pid.to_string()])
+                .status();
+            anchor_gone(pid);
+        }
+    };
+    let start = || {
+        sandbox_itself(FLEET).exec(
+            &session_script(&name, "skein-agent", "exec sleep 300"),
+            Duration::from_secs(60),
+        )
+    };
+    let stop = || stop_box(&name, skein::reports::StopReason::Cockpit);
+    let sock = PathBuf::from(box_sock(&name));
+
+    let running = f.start("web-main", None, &[], "true");
+    running.place(&f.sandbox_home);
+    let good = shared_record(&name).expect("the box is placed");
+    let earlier = PlaceRecord {
+        generation: "an-earlier-boot".into(),
+        ..good.clone()
+    };
+    record_place(&name, &earlier).unwrap();
+    assert_eq!(servers(), [good.ns_pid], "the box is one session");
+
+    let stopped = stop();
+    let again = start();
+    let up = servers();
+    let opened = ensure_box_session(&name);
+    if up != [good.ns_pid] || stopped.is_ok() {
+        end_all();
+    }
+    assert_eq!(
+        up,
+        [good.ns_pid],
+        "a start after a stop that ended nothing made a second session: {again:?}"
+    );
+    let refused = again.expect_err("the box is running, so its start is refused");
+    assert!(refused.contains("web-main is already running"), "{refused}");
+    let not_ended = "skein could not end web-main's session, which still answers";
+    assert_eq!(stopped, Err(not_ended.to_string()));
+    assert_eq!(opened, Err(not_ended.to_string()));
+
+    // The session dies by itself and leaves its socket.
+    end_all();
+    assert!(sock.exists(), "a killed server leaves its socket behind");
+    stop().expect("there is nothing left to end");
+    assert!(!sock.exists(), "a dead session's socket was kept");
+    let running = f.start("web-main", None, &[], "true");
+    running.place(&f.sandbox_home);
+    stop().expect("a session its record addresses is ended");
+    end_all();
+}
