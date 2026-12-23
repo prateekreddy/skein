@@ -138,8 +138,11 @@ fi
 #                 30 s after the first failure, doubling up to 15 minutes. Each download is bounded
 #                 (bootstrap.sh, "nor wait for ever"), so a try always ends.
 #   memory        (the kernel killed a compiler, or the linker): once more at once, one crate at a
-#                 time, which needs a fraction of the memory; then it stops, and says to give the VM
-#                 more memory.
+#                 time, on a VM of 1536 MiB or more; then it stops, and says to give the VM more
+#                 memory. Below 1536 MiB it stops at once: skein's own crate alone needs most of
+#                 that (a rustc killed at 630 MB resident on a 1 GiB VM), and one crate at a time on
+#                 715 MiB was either killed again or ran for over 5 minutes without a word, paging
+#                 (install runs 51059056934 and 51070952794).
 #   a full disk:  it stops, and says to give the volumes more room. A try cannot make room.
 #   anything else stops, with bootstrap.sh's last words as the reason.
 #
@@ -229,12 +232,13 @@ first_install() {
                     "skein-fleet resize --disk $(( ${gib:-32} * 2 > 64 ? ${gib:-32} * 2 : 64 ))"
                 ;;
             memory)
-                if [ -z "$jobs" ]; then
+                if [ -z "$jobs" ] && [ "$mem" -ge 1536 ]; then
                     jobs=1
                     echo "skein-cockpit: the first install tries again in 0 s: it was killed for want of memory (the VM has $mem MiB), so it builds one crate at a time"
                     continue
                 fi
-                stopped "it was killed for want of memory again, building one crate at a time; the VM has $mem MiB" \
+                if [ -n "$jobs" ]; then again=" again, building one crate at a time"; else again=''; fi
+                stopped "it was killed for want of memory$again; the VM has $mem MiB" \
                     "skein-fleet resize --memory $((mem < 3072 ? 4096 : mem * 2))"
                 ;;
             network)

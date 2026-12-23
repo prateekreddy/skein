@@ -145,10 +145,10 @@ jobs:
   #               runner's own) that accepts the first 5 requests and sends nothing, then passes
   #               the rest to GitHub: the clone gives up on each silence within its bound, the
   #               first install tries again by itself, and the cockpit answers.
-  #   memory      a 768 MiB VM: the build is killed for memory, tried again one crate at a time and
-  #               killed again; `skein-fleet wait` gives up at once with the reason and the resize
-  #               to run, `status` says the same, and after that resize the install goes on, with
-  #               the toolchain it had.
+  #   memory      a 768 MiB VM: the build is killed for memory, and on a VM that small not tried
+  #               again one crate at a time; `skein-fleet wait` gives up at once with the reason and
+  #               the resize to run, `status` says the same, and after that resize the install
+  #               goes on, with the toolchain it had.
   #   disk        2 GiB volumes: the install runs out of room, stops and says so without trying
   #               again, and after the resize it names, goes on.
   first-install:
@@ -224,7 +224,7 @@ jobs:
         if: matrix.fault != 'silent-git'
         run: |
           case "${{ matrix.fault }}" in
-            memory) why='killed for want of memory again, building one crate at a time'; fix='skein-fleet resize --memory 4096' ;;
+            memory) why='killed for want of memory; the VM has'; fix='skein-fleet resize --memory 4096' ;;
             disk) why='a volume ran out of room'; fix='skein-fleet resize --disk 64' ;;
           esac
           if ~/.local/bin/skein-fleet wait --timeout 1800 --quiet 300 2> "$RUNNER_TEMP/wait.txt"; then
@@ -237,9 +237,6 @@ jobs:
           ~/.local/bin/skein-fleet status > "$RUNNER_TEMP/status.txt" 2>&1 || true
           cat "$RUNNER_TEMP/status.txt"
           grep -q "to go on: $fix" "$RUNNER_TEMP/status.txt"
-          if [ "${{ matrix.fault }}" = memory ]; then
-            ~/.local/bin/skein-fleet log -n 100000 | grep -q 'tries again in 0 s: it was killed for want of memory'
-          fi
           ~/.local/bin/$fix
           ~/.local/bin/skein-fleet wait --timeout 1200 --quiet 300
           ~/.local/bin/skein-fleet log -n 100000 > "$RUNNER_TEMP/console.txt"
