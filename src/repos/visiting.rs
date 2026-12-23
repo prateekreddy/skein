@@ -174,6 +174,12 @@ pub fn all(home: &Path) -> Vec<Visiting> {
     read(home)
 }
 
+/// Every visiting box here, or why the records cannot be read: for a caller that would treat a
+/// visiting box it does not know of as one of this machine's own.
+pub fn all_or_why(home: &Path) -> Result<Vec<Visiting>, String> {
+    Ok(crate::util::read_json_or_why(&path(home))?.unwrap_or_default())
+}
+
 /// Every visiting box the paired machine `fleet_id` has here: what goes with its pairing.
 pub fn of_fleet(home: &Path, fleet_id: &str) -> Vec<Visiting> {
     read(home)

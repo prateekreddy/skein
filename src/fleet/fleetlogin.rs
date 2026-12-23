@@ -417,7 +417,13 @@ pub fn after_login(runtime: &str) -> Vec<String> {
     // Into the boxes that already exist. Without this the story was "restart twelve boxes or sign
     // in twelve times" — which is what sharing a login exists to prevent. Best-effort: the login
     // itself succeeded, and failing now would report a working login as a failure.
-    vec![share_outcome(runtime, share_login_with_boxes())]
+    let (shared, left) = match share_login_with_boxes() {
+        Ok(Shared { reached, left }) => (Ok(reached), left),
+        Err(why) => (Err(why), Vec::new()),
+    };
+    let mut said = vec![share_outcome(runtime, shared)];
+    said.extend(left);
+    said
 }
 
 /// The one sentence [`after_login`] says about handing the login to running boxes. Split from the
@@ -589,7 +595,7 @@ mod tests {
         }
 
         std::env::set_var("SKEIN_FLEET_ROOT", boxes);
-        let script = heal_logins_script();
+        let script = heal_logins_script(&crate::outbox::box_dirs(boxes));
         std::env::remove_var("SKEIN_FLEET_ROOT");
         let out = std::process::Command::new("bash")
             .arg("-c")

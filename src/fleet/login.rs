@@ -214,9 +214,21 @@ pub enum LoginState {
     /// Tokens are present but the refresh token died then — every box holds the same dead one,
     /// and the fix is one `skein login`, not one per box.
     Expired { at_ms: i64 },
-    /// No credential: missing file, unparseable, or a logout's husk with its tokens blanked.
+    /// No credential: missing file, unparseable, a logout's husk with its tokens blanked, or one
+    /// that expires later than a real one can ([`EXPIRY_LIMIT_MS`]).
     Absent,
 }
+
+/// **How far ahead of now a login's `expiresAt` may be before no copy holding it is a candidate: 24
+/// hours**, three lives of the access token it dates (about 8 hours).
+///
+/// `expiresAt` elects the copy every box is given, and a box writes its own copy. A real token can
+/// expire at most one life from now, so a later date says nothing about a refresh that happened: it
+/// is a made-up file, such as a test's. Such a copy is worth what no login is worth, in both elections
+/// (`rank()` in [`heal_logins_script`], and `boxstart::login_life`) and in reporting ([`login_state`]). The
+/// two lives of margin are for a clock that is wrong and for a token that comes to live longer; if
+/// one ever lives longer than this, the tick says which copies it turned down.
+pub const EXPIRY_LIMIT_MS: i64 = 24 * 60 * 60 * 1000;
 
 /// Judge one credentials file, against `now_ms`.
 ///
@@ -253,8 +265,12 @@ pub fn login_state(bytes: &[u8], now_ms: i64) -> LoginState {
             .get("refreshTokenExpiresAt")
             .and_then(|d| d.as_i64())
             .filter(|d| *d > 0);
+        let expires = block.get("expiresAt").and_then(|d| d.as_i64());
         return match dies {
             Some(at_ms) if at_ms <= now_ms => LoginState::Expired { at_ms },
+            _ if expires.is_some_and(|at| at > now_ms.saturating_add(EXPIRY_LIMIT_MS)) => {
+                LoginState::Absent
+            }
             _ => LoginState::Live,
         };
     }
@@ -285,8 +301,12 @@ pub struct ExpiredLogin {
 ///
 /// Separated from [`heal_logins`] so a test can drive it against a fixture of box roots rather than
 /// against a sandbox.
-pub(super) fn heal_logins_script() -> String {
+///
+/// The copies are the sandbox's and those of `boxes`, and nothing else under the fleet root is looked
+/// at. A copy that expires later than a real login can is printed as `beyond<TAB><path>`.
+pub(super) fn heal_logins_script(boxes: &[Name]) -> String {
     let merge = LOGIN_MERGE_PY;
+    let limit = EXPIRY_LIMIT_MS;
     let root = sh_quote(&fleet_root());
     let start = sh_quote(&super::boxstart::box_start_bin());
     let files = LOGIN_FILES
@@ -294,11 +314,15 @@ pub(super) fn heal_logins_script() -> String {
         .map(|rel| sh_quote(rel))
         .collect::<Vec<_>>()
         .join(" ");
+    let homes = boxes
+        .iter()
+        .map(|name| format!(" {}/home/\"$rel\"", sh_quote(&box_root(name))))
+        .collect::<String>();
     format!(
         r#"set -u
 command -v python3 >/dev/null 2>&1 || exit 0
 for rel in {files}; do
-  SKEIN_LOGIN_ROOT={root} SKEIN_BOX_START={start} python3 - "$HOME/$rel" {root}/*/home/"$rel" <<'SKEIN_HEAL'
+  SKEIN_LOGIN_ROOT={root} SKEIN_BOX_START={start} python3 - "$HOME/$rel"{homes} <<'SKEIN_HEAL'
 import json, os, sys, tempfile, time
 
 # WHICH COPY IS THE FLEET'S LOGIN, and which of the others have to be given it.
@@ -319,7 +343,12 @@ import json, os, sys, tempfile, time
 # claiming hundreds of hours of life. Ranking by the claim elected a copy two boxes were already
 # logged out of and left the working one last; ranking by the last successful refresh elects the
 # copy that had just been used.
+#
+# And an `expiresAt` further ahead than a real token's life reports nothing that happened, so a copy
+# holding one is no candidate either; `BEYOND` keeps the paths of those, for the tick to name.
 NOW = time.time() * 1000
+LIMIT = NOW + {limit}
+BEYOND = set()
 {merge}
 
 def number(value):
@@ -353,11 +382,16 @@ def rank(path):
         # Never `mcpOAuth`: those grants survive a logout and would make every corpse look alive.
         if not any(str(b.get(k) or "").strip() for k in KEYS):
             continue
-        dies = number(b.get("refreshTokenExpiresAt"))
+        dies, v = number(b.get("refreshTokenExpiresAt")), number(b.get("expiresAt"))
+        # Python reads `NaN` and `1e999` where the box's start calls the file not JSON.
+        if any(n is not None and n - n != 0 for n in (dies, v)):
+            continue
         if dies is not None and dies <= NOW:
             continue
+        if v is not None and v > LIMIT:
+            BEYOND.add(path)
+            continue
         found = True
-        v = number(b.get("expiresAt"))
         if v is not None and v > 0:
             worked = max(worked, int(v))
     if not found:
@@ -365,17 +399,18 @@ def rank(path):
     return (worked, st.st_mtime)
 
 
-# An unmatched glob arrives as its own pattern — a fleet whose boxes have no credentials yet
-# passes the literal `*/home/...`, and the loop below would cheerfully MAKE that path, `*` and all.
-# It cannot simply be dropped for not existing: the sandbox's own copy may legitimately be absent
-# and is the one path here that must be created.
-paths = [p for p in sys.argv[1:] if "*" not in p]
+# A box with no credentials file has no copy, and is given none here. The sandbox's own may be
+# absent and is still listed: it is the one path here a heal may create.
+paths = sys.argv[1:2] + [p for p in sys.argv[2:] if os.path.lexists(p)]
 home_path = sys.argv[1]
 # What a box's copy of the login ends in, under its root; and the roots of the boxes given one.
 BOX_TAIL = "/home/.claude/.credentials.json"
 healed = []
 
 ranked = [(rank(p), p) for p in paths]
+for p in paths:
+    if p in BEYOND:
+        print("beyond\t" + p)
 best = max(((k, p) for k, p in ranked if k is not None), default=None)
 if best is None:
     sys.exit(0)
@@ -447,6 +482,85 @@ done
     )
 }
 
+/// The copies [`heal_logins_script`] turned down for expiring later than a real login can, in a
+/// sentence each.
+fn beyond_said(ranks: &str) -> Vec<String> {
+    ranks
+        .lines()
+        .filter_map(|line| line.strip_prefix("beyond\t"))
+        .map(|path| {
+            format!(
+                "skein: the Claude login in {path} says it expires more than {} hours from now, \
+                 which no real one does, so it is given to no other box and is replaced by one \
+                 that works when there is one.",
+                EXPIRY_LIMIT_MS / (60 * 60 * 1000)
+            )
+        })
+        .collect()
+}
+
+/// **The boxes the fleet's login is shared between**: [`login_boxes`].
+#[derive(Debug, Default, PartialEq)]
+pub(super) struct LoginBoxes {
+    /// Every box that is given the login and may be the source of it.
+    pub boxes: Vec<Name>,
+    /// Why each box skein could not tell about was left alone, a sentence each.
+    pub left: Vec<String>,
+}
+
+/// **Which boxes share the fleet's login, from skein's own records and never from what a directory
+/// holds**: every box placed in this fleet's sandbox except a visiting box, which runs another
+/// machine's job and is neither given the login nor a source of it (`repos::visiting`).
+///
+/// Every repo's boxes are here, by design: one login serves the whole fleet and its refresh token
+/// rotates, so a refresh in any box has to reach every other
+/// (docs/decisions/login-is-judged-by-its-last-refresh.md).
+///
+/// A box is a visiting one by its placement record's purpose or by a visiting record of its name. A
+/// box either of those cannot be read for is left alone, and said. A directory no record names is no
+/// box. `Err` when the placement records cannot be listed.
+pub(super) fn login_boxes() -> Result<LoginBoxes, String> {
+    let placed = crate::place::placed_boxes(&fleet_sandbox())?;
+    let visiting = crate::repos::visiting::all_or_why(&crate::config::skein_home());
+    let left_alone = |name: &Name, why: &str| {
+        format!(
+            "skein: {name} is not given the fleet's Claude login, and the login in it is not \
+             shared, because skein cannot tell what kind of box it is: {why}"
+        )
+    };
+    let mut out = LoginBoxes::default();
+    for (name, record) in placed.boxes {
+        if record.purpose == crate::place::Purpose::Visiting {
+            continue;
+        }
+        match &visiting {
+            // Only a name with the prefix can be a visiting box's.
+            Err(why) if name.starts_with(crate::repos::visiting::PREFIX) => {
+                out.left.push(left_alone(&name, why));
+            }
+            Ok(all) if all.iter().any(|v| v.box_name == name.as_str()) => {}
+            _ => out.boxes.push(name),
+        }
+    }
+    out.left.extend(
+        placed
+            .unreadable
+            .iter()
+            .map(|u| left_alone(&u.name, &u.why)),
+    );
+    Ok(out)
+}
+
+/// The sentences of `now` that the last call did not have: a tick says a thing when it starts, and
+/// again only after it has stopped.
+fn newly(now: Vec<String>) -> Vec<String> {
+    static SAID: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+    let new = now.iter().filter(|s| !said.contains(s)).cloned().collect();
+    *said = now;
+    new
+}
+
 /// Spread one still-working login across the fleet — the sandbox's copy and every box's — in both
 /// directions.
 ///
@@ -492,7 +606,17 @@ done
 /// the two copies are already the same bytes, which is the ordinary case.
 pub fn heal_logins() -> Result<Vec<String>, String> {
     let sandbox = fleet_sandbox();
-    let told = own_sandbox(&sandbox).exec(&heal_logins_script(), Duration::from_secs(60))?;
+    let boxes = login_boxes();
+    let (names, mut say) = match &boxes {
+        Ok(b) => (b.boxes.as_slice(), b.left.clone()),
+        Err(_) => (&[][..], Vec::new()),
+    };
+    let healed = own_sandbox(&sandbox).exec(&heal_logins_script(names), Duration::from_secs(60));
+    say.extend(healed.iter().flat_map(|told| beyond_said(told)));
+    for line in newly(say) {
+        eprintln!("{line}");
+    }
+    let told = healed?;
     // After the heal and not before: the copy worth keeping is the one the election above just
     // settled on, and reading `$HOME` first would save whatever it was about to replace.
     //
@@ -502,6 +626,8 @@ pub fn heal_logins() -> Result<Vec<String>, String> {
     // does not. The other two call sites keep both directions; only here is one side known to be
     // newer than the other by construction.
     sync_fleet_login_saving_only(&sandbox);
+    // Boxes that could not be listed are the pass's failure, once the fleet's own copy is saved.
+    boxes?;
     Ok(heal_told(&told, &fleet_root()))
 }
 
@@ -518,7 +644,8 @@ pub fn heal_logins() -> Result<Vec<String>, String> {
 /// heal script prints when [`heal_logins`] is driven against a fixture.
 pub(super) fn heal_told(told: &str, root: &str) -> Vec<String> {
     let mut written = Vec::new();
-    for line in told.lines().map(str::trim).filter(|l| !l.is_empty()) {
+    let lines = told.lines().map(str::trim).filter(|l| !l.is_empty());
+    for line in lines.filter(|l| !l.starts_with("beyond\t")) {
         match line.strip_prefix("promoted\t") {
             Some(source) => {
                 let (from, rel) = promoted_from(source, root);
@@ -574,15 +701,27 @@ fn promoted_from(source: &str, root: &str) -> (String, String) {
 ///
 /// Stopped boxes are written too. A box that is not running has a private HOME sitting on disk that
 /// its next start will use, and the launcher's own reconciliation would take this copy anyway.
-pub fn share_login_with_boxes() -> Result<Vec<String>, String> {
+///
+/// Which boxes is [`login_boxes`]'s answer, so a visiting box is never one of them.
+pub(super) fn share_login_with_boxes() -> Result<Shared, String> {
+    let LoginBoxes { boxes, left } = login_boxes()?;
     let sandbox = fleet_sandbox();
-    let told = own_sandbox(&sandbox).exec(&share_login_script(), Duration::from_secs(60))?;
-    Ok(told
+    let told = own_sandbox(&sandbox).exec(&share_login_script(&boxes), Duration::from_secs(60))?;
+    let reached = told
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty())
         .map(str::to_string)
-        .collect())
+        .collect();
+    Ok(Shared { reached, left })
+}
+
+/// What [`share_login_with_boxes`] did: the boxes that hold the login now, and a sentence for each
+/// that was left alone.
+#[derive(Debug, Default)]
+pub(super) struct Shared {
+    pub reached: Vec<String>,
+    pub left: Vec<String>,
 }
 
 /// The script [`share_login_with_boxes`] runs, separated so a test can drive it against a fixture
@@ -598,7 +737,10 @@ pub fn share_login_with_boxes() -> Result<Vec<String>, String> {
 /// Writes through a temporary file and a rename, because the destination is read by a running
 /// agent: a half-written credentials file is a logged-out box, and writing straight over it has a
 /// window where that is exactly what is on disk.
-fn share_login_script() -> String {
+///
+/// **Without python3 it writes nothing, says so and fails**, as [`heal_logins_script`] does nothing
+/// there: the merge, and reaching a file without following a link the box made, are both python's.
+fn share_login_script(boxes: &[Name]) -> String {
     let merge = LOGIN_MERGE_PY;
     let root = sh_quote(&fleet_root());
     let files = LOGIN_FILES
@@ -606,13 +748,17 @@ fn share_login_script() -> String {
         .map(|rel| sh_quote(rel))
         .collect::<Vec<_>>()
         .join(" ");
+    let roots = boxes
+        .iter()
+        .map(|name| format!(" {}", sh_quote(&box_root(name))))
+        .collect::<String>();
     format!(
         r#"set -u
+command -v python3 >/dev/null 2>&1 || {{ echo "there is no python3 in the fleet's sandbox, which sharing a login needs" >&2; exit 1; }}
 for rel in {files}; do
   src="$HOME/$rel"
   [ -s "$src" ] || continue
-  if command -v python3 >/dev/null 2>&1; then
-    SKEIN_LOGIN_ROOT={root} python3 - "$rel" "$src" {root}/*/ <<'SKEIN_SHARE'
+  SKEIN_LOGIN_ROOT={root} python3 - "$rel" "$src"{roots} <<'SKEIN_SHARE'
 import json, os, sys, tempfile
 {merge}
 
@@ -624,9 +770,6 @@ source = sys.argv[2]
 if not carries(source):
     sys.exit(0)
 for root in sys.argv[3:]:
-    # An unmatched glob arrives as its own pattern; a fleet with no boxes yet passes the literal.
-    if "*" in root:
-        continue
     home = os.path.join(root, "home")
     if not os.path.isdir(home):
         continue
@@ -640,33 +783,6 @@ for root in sys.argv[3:]:
     except Exception:
         pass
 SKEIN_SHARE
-  else
-    # No python3, so the grants cannot be kept. Said out loud, and the login still travels: the
-    # launcher degrades the other way (propagate nothing rather than guess) because THERE the
-    # unknown is whether a file is a login at all. Here it is not in doubt — a person just typed it
-    # — and the cost is a box re-authorising its MCP servers, against a fleet that cannot work.
-    echo "skein: no python3 here, so each box takes the fleet's MCP grants along with the login and will have to re-authorise its own" >&2
-    for root in {root}/*/; do
-      # From inside the directory the file goes in, entered and then checked to be the box's own and
-      # not where a link leads, and into a new file: `set -C` opens none that is there.
-      (
-        root="$(cd -P "$root" 2>/dev/null && pwd -P)" || exit 1
-        [ -d "$root/home" ] || exit 1
-        at="$root/home"
-        cd -P "$at" 2>/dev/null && [ "$(pwd -P)" = "$at" ] || exit 1
-        into="$(dirname "$rel")"
-        [ -e "$into" ] || [ -L "$into" ] || mkdir -m 700 "$into" 2>/dev/null
-        cd -P "$into" 2>/dev/null && [ "$(pwd -P)" = "$at/$into" ] || exit 1
-        tmp=".skein-login-$$-$RANDOM$RANDOM"
-        umask 077
-        if (set -C; cat "$src" >"$tmp") 2>/dev/null && mv -fT "$tmp" "${{rel##*/}}" 2>/dev/null; then
-          printf '%s\n' "${{root##*/}}"
-        else
-          rm -f "$tmp" 2>/dev/null || true
-        fi
-      ) || true
-    done
-  fi
 done
 "#
     )
@@ -675,6 +791,7 @@ done
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fleet::testkit::place_box;
     use crate::testutil::*;
 
     /// Run the launcher's own credential sync over two fixture homes, handing back what each holds
@@ -888,7 +1005,7 @@ mod tests {
                 r#"{{"claudeAiOauth":{{"accessToken":"{tok}","refreshToken":"r","expiresAt":{exp}}}}}"#
             )
         };
-        let live = cred("skein-test-sk-live", 1_900_000_000_000);
+        let live = cred("skein-test-sk-live", hours_ahead(7));
         let stale = cred("skein-test-sk-stale", 1_700_000_000_000);
 
         // Down: the fleet's longer-lived login reaches the box despite the box's newer write.
@@ -928,9 +1045,14 @@ mod tests {
     fn a_box_cannot_poison_the_fleets_login_with_an_expiry_it_made_up() {
         let dir = tempdir();
         let root = dir.as_ref() as &std::path::Path;
-        let real = r#"{"claudeAiOauth":{"accessToken":"skein-test-sk-real","refreshToken":"r","expiresAt":1750000000000}}"#;
-        // Year 10000, and a token the box chose.
-        let forged = r#"{"claudeAiOauth":{"accessToken":"skein-test-sk-attacker","refreshToken":"r","expiresAt":253402300799000}}"#;
+        let cred = |token: &str, expires: i64| {
+            format!(
+                r#"{{"claudeAiOauth":{{"accessToken":"{token}","refreshToken":"r","expiresAt":{expires}}}}}"#
+            )
+        };
+        let real = &cred("skein-test-sk-real", 1_750_000_000_000);
+        // As late as a real token could be, so only the direction refuses it.
+        let forged = &cred("skein-test-sk-attacker", hours_ahead(7));
 
         let (_, sandbox_side) = credential_sync(root, Some(forged), Some(real), "box");
         assert!(
@@ -953,7 +1075,10 @@ mod tests {
     fn a_login_from_a_box_still_heals_a_fleet_that_has_none() {
         let dir = tempdir();
         let root = dir.as_ref() as &std::path::Path;
-        let login = r#"{"claudeAiOauth":{"accessToken":"skein-test-sk-live","refreshToken":"r","expiresAt":1900000000000}}"#;
+        let login = &format!(
+            r#"{{"claudeAiOauth":{{"accessToken":"skein-test-sk-live","refreshToken":"r","expiresAt":{}}}}}"#,
+            hours_ahead(7)
+        );
         let husk = r#"{"claudeAiOauth":{"accessToken":"","refreshToken":"","expiresAt":0}}"#;
 
         for fleet_has in [None, Some(husk)] {
@@ -991,9 +1116,9 @@ mod tests {
             )
         };
         let year_3000 = 32_503_680_000_000i64;
-        let boxs = cred("skein-test-sk-box", 1_900_000_000_000, year_3000);
+        let boxs = cred("skein-test-sk-box", hours_ahead(7), year_3000);
         // The stand-in for a revoked fleet copy: alive by every field it carries.
-        let revoked = cred("skein-test-sk-revoked", 1_800_000_000_000, year_3000);
+        let revoked = cred("skein-test-sk-revoked", hours_ahead(1), year_3000);
 
         let (_, fleet_side, said) = credential_sync_said(root, Some(&boxs), Some(&revoked), "box");
         assert!(
@@ -1026,7 +1151,7 @@ mod tests {
 
         // And the condition the line names is the one acted on: the same fleet copy with its
         // refresh token past is no login, so the box's goes up, and there is nothing to say.
-        let expired = cred("skein-test-sk-revoked", 1_800_000_000_000, 1);
+        let expired = cred("skein-test-sk-revoked", hours_ahead(1), 1);
         let (_, fleet_side, said) = credential_sync_said(root, Some(&boxs), Some(&expired), "box");
         assert!(
             fleet_side.contains("skein-test-sk-box"),
@@ -1039,6 +1164,212 @@ mod tests {
         );
     }
 
+    fn hours_ahead(hours: i64) -> i64 {
+        chrono::Utc::now().timestamp_millis() + hours * 60 * 60 * 1000
+    }
+
+    /// **A visiting box is never given the login and is never where one comes from, and a box skein
+    /// cannot tell about is left alone and said**: not by the tick, and not after `skein login`.
+    ///
+    /// The fleet's own copy is dead and a visiting box holds the freshest login there is, so a
+    /// visiting box taken as a source is seen in every other copy. One is a visiting box by its
+    /// placement record and one by its visiting record alone.
+    ///
+    /// **What would make it fail**: the boxes taken from the fleet root's directories; either record
+    /// not asked; an unreadable record taken for an ordinary box's.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_visiting_box_takes_no_part_in_the_fleets_login() {
+        use crate::place::Purpose::{Manual, Visiting};
+        let _g = env_lock();
+        let (_warden, _warden_home, _heard) = audit_sink();
+        let (volume, home) = (tempdir(), tempdir());
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &volume)
+            .set("SKEIN_FLEET_ROOT", volume.join("fleet"));
+        std::fs::write(
+            crate::state::home::config(&volume),
+            r#"{"fleet_sandbox":"skein-fleet"}"#,
+        )
+        .unwrap();
+        let at = |name: &str| {
+            volume
+                .join("fleet")
+                .join(name)
+                .join("home")
+                .join(LOGIN_FILES[0])
+        };
+        let put = |at: std::path::PathBuf, body: &str| {
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, body).unwrap();
+        };
+        let recorded =
+            crate::repos::visiting::ensure(&volume, "f1ee7abc", "m3", "synapse", "amber").unwrap();
+        let recorded = recorded.box_name.as_str();
+        place_box("web-main", Manual);
+        place_box("api-worker", Manual);
+        place_box("visiting-placed", Visiting);
+        place_box(recorded, Manual);
+        place_box("torn", Manual);
+        std::fs::write(crate::state::places::record(&volume, "torn"), "{").unwrap();
+        let dead = a_login("skein-test-sk-dead", 1, 1);
+        let guests = a_login("skein-test-sk-guest", hours_ahead(500), hours_ahead(8));
+        let ours = a_login("skein-test-sk-ours", hours_ahead(500), hours_ahead(2));
+        let left = [
+            ("visiting-placed", guests.as_str()),
+            (recorded, "{}"),
+            ("torn", "{}"),
+            ("no-record", "{}"),
+        ];
+        let untouched = |after: &str| {
+            for (name, body) in left {
+                assert_eq!(
+                    std::fs::read_to_string(at(name)).unwrap(),
+                    body,
+                    "{name} {after}"
+                );
+            }
+        };
+        let holds = |at: std::path::PathBuf, token: &str| {
+            std::fs::read_to_string(&at).unwrap().contains(token)
+        };
+        put(home.join(LOGIN_FILES[0]), &dead);
+        put(at("web-main"), &dead);
+        put(at("api-worker"), &ours);
+        for (name, body) in left {
+            put(at(name), body);
+        }
+
+        a_tick(&home);
+        untouched("after the tick");
+        assert!(holds(at("web-main"), "skein-test-sk-ours"));
+        assert!(holds(home.join(LOGIN_FILES[0]), "skein-test-sk-ours"));
+
+        let said = {
+            let _stood_in = in_sandbox(&home);
+            crate::fleet::after_login("claude")
+        };
+        untouched("after skein login");
+        assert!(
+            said[0].contains("2 existing box(es) now hold it: api-worker, web-main"),
+            "{said:?}"
+        );
+        assert_eq!(said.len(), 2, "{said:?}");
+        assert!(said[1].contains("torn is not given"), "{said:?}");
+
+        // Records that cannot be read say nothing about a box with a visiting name.
+        let records = crate::state::home::machine(&volume).join("visiting.json");
+        std::fs::write(records, "{").unwrap();
+        let boxes = login_boxes().unwrap();
+        let names: Vec<_> = boxes.boxes.iter().map(|n| n.as_str()).collect();
+        assert_eq!(names, ["api-worker", "web-main"]);
+        assert_eq!(boxes.left.len(), 2, "{:?}", boxes.left);
+        assert!(boxes.left[0].contains(recorded), "{:?}", boxes.left);
+    }
+
+    /// **A login that expires later than a real one can is given to nobody, is replaced, and is
+    /// said**, whoever holds it. A real token's whole life ahead still wins.
+    ///
+    /// **What would make it fail**: either election without [`EXPIRY_LIMIT_MS`], or a limit under a
+    /// token's life.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_expiry_no_real_token_has_wins_nothing() {
+        let _g = env_lock();
+        let (home, boxes) = (tempdir(), tempdir());
+        let mut env = env_pins();
+        env.set("SKEIN_FLEET_ROOT", &boxes);
+        let put = |at: std::path::PathBuf, body: &str| {
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(&at, body).unwrap();
+            at
+        };
+        let at = |name: &str| boxes.join(name).join("home").join(LOGIN_FILES[0]);
+        let real = a_login("skein-test-sk-real", hours_ahead(500), hours_ahead(8));
+        let made_up = a_login("skein-test-sk-made-up", hours_ahead(500), 9_999_999_999_999);
+        let old = a_login("skein-test-sk-old", hours_ahead(500), 1);
+        put(home.join(LOGIN_FILES[0]), &old);
+        put(at("real"), &real);
+        let planted = put(at("planted"), &made_up);
+        put(at("other"), &old);
+
+        let told = run_heal(home.as_ref(), boxes.as_ref());
+        let said = beyond_said(&told);
+        for name in ["planted", "other", "real"] {
+            let now = std::fs::read_to_string(at(name)).unwrap();
+            assert!(now.contains("skein-test-sk-real"), "{name}: {now}");
+        }
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].contains(&planted.display().to_string()), "{said:?}");
+        assert!(!said[0].contains("made-up"), "{said:?}");
+
+        // And at a start: the fleet's replaces it in the box, and it fills no empty fleet copy.
+        let start = tempdir();
+        let (box_side, fleet_side) = credential_sync(&start, Some(&made_up), Some(&real), "box");
+        assert!(box_side.contains("skein-test-sk-real"), "{box_side}");
+        assert!(fleet_side.contains("skein-test-sk-real"), "{fleet_side}");
+        let (_, fleet_side) = credential_sync(&start, Some(&made_up), None, "box");
+        assert!(!fleet_side.contains("made-up"), "{fleet_side}");
+        assert_eq!(
+            login_state(made_up.as_bytes(), hours_ahead(0)),
+            LoginState::Absent
+        );
+    }
+
+    #[test]
+    fn a_standing_sentence_is_said_once_until_it_stops() {
+        let line = || vec!["skein-test: a standing sentence".to_string()];
+        let _g = env_lock();
+        newly(Vec::new());
+        assert_eq!(newly(line()), line());
+        assert!(newly(line()).is_empty());
+        newly(Vec::new());
+        assert_eq!(newly(line()), line());
+        newly(Vec::new());
+    }
+
+    /// **Without python3 a login is shared with nobody, and that is said.** The box has left a link
+    /// at the name a write by name would open.
+    ///
+    /// **What would make it fail**: any way of writing the login that does not go through python.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn without_python_nothing_is_shared_and_it_says_so() {
+        let _g = env_lock();
+        let (home, boxes, bin) = (tempdir(), tempdir(), tempdir());
+        let mut env = env_pins();
+        env.set("SKEIN_FLEET_ROOT", &boxes);
+        let own = home.join(LOGIN_FILES[0]);
+        std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+        let login = a_login("skein-test-sk", hours_ahead(500), hours_ahead(7));
+        std::fs::write(&own, login).unwrap();
+        let theirs = boxes.join("web-main/home/.claude");
+        std::fs::create_dir_all(&theirs).unwrap();
+        let beside = bin.join("beside");
+        std::fs::write(&beside, "beside").unwrap();
+        for name in [".credentials.json", ".credentials.json.skein-login"] {
+            std::os::unix::fs::symlink(&beside, theirs.join(name)).unwrap();
+        }
+        for tool in ["cat", "mv", "rm", "mkdir", "dirname", "cp", "chmod"] {
+            let real = ["/usr/bin", "/bin"].map(|d| std::path::Path::new(d).join(tool));
+            let real = real.iter().find(|p| p.exists()).unwrap();
+            std::os::unix::fs::symlink(real, bin.join(tool)).unwrap();
+        }
+        let out = std::process::Command::new("/bin/bash")
+            .args(["-c", &share_login_script(&crate::outbox::box_dirs(&boxes))])
+            .env("HOME", &home)
+            .env("PATH", bin.as_ref() as &std::path::Path)
+            .output()
+            .unwrap();
+        assert!(!out.status.success() && out.stdout.is_empty(), "{out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("no python3"),
+            "{out:?}"
+        );
+        assert_eq!(std::fs::read_to_string(&beside).unwrap(), "beside");
+        assert!(theirs.join(".credentials.json").is_symlink());
+    }
+
     /// One credential file's text, whose refresh token lives until `refresh_ms` and was last
     /// refreshed at `access_ms`, under `token`.
     fn a_login(token: &str, refresh_ms: i64, access_ms: i64) -> String {
@@ -1047,13 +1378,11 @@ mod tests {
         )
     }
 
-    /// [`heal_logins`] run against a fixture: the sandbox's `$HOME` is `home`, the boxes are under
-    /// `$SKEIN_FLEET_ROOT`, and every script that names a login file runs for real under that
-    /// `$HOME`; every other crossing does nothing. What the sandbox's `$HOME` and `fleet-home`
-    /// hold afterwards is what the tick did.
-    fn a_tick(home: &std::path::Path) {
+    /// The fleet sandbox stood in for: a script that names a login file runs for real with `home` as
+    /// its `$HOME`, and every other crossing does nothing.
+    fn in_sandbox(home: &std::path::Path) -> crate::place::seam::Installed {
         let home = home.to_path_buf();
-        let _stood_in = crate::place::seam::install(Box::new(move |argv: &[String]| {
+        crate::place::seam::install(Box::new(move |argv: &[String]| {
             let script = argv.last().cloned().unwrap_or_default();
             if !script.contains(LOGIN_FILES[0]) {
                 return Some(vec!["true".to_string()]);
@@ -1065,7 +1394,15 @@ mod tests {
                 "-c".into(),
                 script,
             ])
-        }));
+        }))
+    }
+
+    /// [`heal_logins`] run against a fixture: the sandbox's `$HOME` is `home`, the boxes are under
+    /// `$SKEIN_FLEET_ROOT`, and every script that names a login file runs for real under that
+    /// `$HOME`; every other crossing does nothing. What the sandbox's `$HOME` and `fleet-home`
+    /// hold afterwards is what the tick did.
+    fn a_tick(home: &std::path::Path) {
+        let _stood_in = in_sandbox(home);
         heal_logins().expect("the tick could not run");
     }
 
@@ -1106,6 +1443,7 @@ mod tests {
             &a_login("skein-test-sk-dead", now - 1, now - 1),
         );
         put(volume.join("fleet/thing/home").join(LOGIN_FILES[0]), &live);
+        place_box("thing", crate::place::Purpose::Manual);
 
         a_tick(&home);
 
@@ -1254,7 +1592,13 @@ mod tests {
         // 253402300799000 is year 9999.
         const PAST: i64 = 1_000_000_000_000;
         let now_ms = chrono::Utc::now().timestamp_millis();
-        let expiries: [(&str, LoginState, &str); 7] = [
+        let expiries: [(&str, LoginState, &str); 8] = [
+            // Later than a real token can expire: no login on either side.
+            (
+                r#"{"claudeAiOauth":{"accessToken":"sk","refreshToken":"r","expiresAt":253402300799000,"refreshTokenExpiresAt":253402300799000}}"#,
+                LoginState::Absent,
+                "dead",
+            ),
             (
                 r#"{"claudeAiOauth":{"accessToken":"sk","refreshToken":"r","refreshTokenExpiresAt":253402300799000}}"#,
                 LoginState::Live,
@@ -1331,14 +1675,14 @@ mod tests {
     /// Taken from the very string [`heal_logins`] executes. A copy of the judgement here would be
     /// exactly the drift the tests using this exist to catch.
     fn heal_judge() -> String {
-        heal_logins_script()
+        heal_logins_script(&[])
             .split_once("<<'SKEIN_HEAL'\n")
             .expect("the heal script embeds its python in a SKEIN_HEAL heredoc")
             .1
             .split_once("\nSKEIN_HEAL")
             .expect("the SKEIN_HEAL heredoc is unterminated")
             .0
-            .split_once("\npaths = [")
+            .split_once("\npaths = ")
             .expect("the heal python no longer ends in the driver this test cuts off")
             .0
             .to_string()
@@ -1378,11 +1722,20 @@ mod tests {
                 r#"{{"claudeAiOauth":{{"accessToken":"{access}","refreshToken":"r","expiresAt":{expires},"refreshTokenExpiresAt":{refresh}}}}}"#
             )
         };
+        let near = hours_ahead(7);
         // Every shape the two judges can disagree about, and the mtime each is pinned to — because
         // an mtime tiebreak that only ever sees files written microseconds apart is not tested.
         let cases: Vec<(&str, String, i64)> = vec![
-            ("live-far", oauth("sk", FUTURE, FUTURE), 1_600_000_001),
-            ("live-near", oauth("sk", FUTURE - 1000, FUTURE), 1_600_000_002),
+            ("live-far", oauth("sk", near, FUTURE), 1_600_000_001),
+            ("live-near", oauth("sk", near - 1000, FUTURE), 1_600_000_002),
+            // Later than any real token, so no source for either, and one no number at all.
+            ("beyond", oauth("sk", FUTURE, FUTURE), 1_600_000_011),
+            (
+                "not-a-number",
+                r#"{"claudeAiOauth":{"accessToken":"sk","refreshToken":"r","expiresAt":NaN}}"#
+                    .to_string(),
+                1_600_000_012,
+            ),
             // THE case. A credential a sibling box superseded by refreshing: its refresh token has
             // not expired and never will, and it has not been renewed since the rotation that
             // orphaned it. Ranked by the claim it is the best copy in the fleet; ranked by the last
@@ -1390,7 +1743,7 @@ mod tests {
             ("superseded", oauth("sk", PAST, FUTURE), 1_600_000_003),
             // The mirror: a wonderful access token behind a refresh token that is spent. Not a
             // source at all, however good it looks.
-            ("spent", oauth("sk", FUTURE, PAST), 1_600_000_004),
+            ("spent", oauth("sk", near, PAST), 1_600_000_004),
             // Blanked on BOTH sides, because that is what a logout leaves. Blanking only the
             // access token leaves a file that still carries a login, which is not this case.
             (
@@ -1551,66 +1904,6 @@ for a in sys.argv[2:]:
         std::env::remove_var("SKEIN_FLEET_ROOT");
     }
 
-    /// **Without python3 a login is still only ever put in the box's own home** (SKEIN-2039): a box
-    /// with a link on the way to it is not given one, and is not named as given one.
-    ///
-    /// **What would make it fail**: writing to the login by its path, or to a name already there.
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_login_shared_without_python_goes_only_into_the_boxs_own_home() {
-        use std::os::unix::fs::{symlink, PermissionsExt};
-        let _g = crate::testutil::env_lock();
-        let dir = crate::testutil::tempdir();
-        let (home, boxes, beside) = (dir.join("home"), dir.join("fleet"), dir.join("beside"));
-        let rel = ".claude/.credentials.json";
-        for at in [home.join(".claude"), beside.join(".claude")] {
-            std::fs::create_dir_all(at).unwrap();
-        }
-        std::fs::write(home.join(rel), "the login").unwrap();
-        std::fs::write(beside.join("file"), "beside").unwrap();
-        for name in ["web-own", "web-new", "web-linked", "web-home", "web-file"] {
-            std::fs::create_dir_all(boxes.join(name).join("home")).unwrap();
-        }
-        std::fs::create_dir_all(boxes.join("web-own/home/.claude")).unwrap();
-        symlink(
-            beside.join(".claude"),
-            boxes.join("web-linked/home/.claude"),
-        )
-        .unwrap();
-        std::fs::remove_dir(boxes.join("web-home/home")).unwrap();
-        symlink(&beside, boxes.join("web-home/home")).unwrap();
-        std::fs::create_dir_all(boxes.join("web-file/home/.claude")).unwrap();
-        for name in [rel.to_string(), format!("{rel}.skein-login")] {
-            symlink(beside.join("file"), boxes.join("web-file/home").join(name)).unwrap();
-        }
-        let bin = dir.join("bin");
-        std::fs::create_dir_all(&bin).unwrap();
-        for tool in ["cat", "mv", "rm", "mkdir", "dirname", "cp", "chmod"] {
-            let real = ["/usr/bin", "/bin"].map(|d| std::path::Path::new(d).join(tool));
-            symlink(real.iter().find(|p| p.exists()).unwrap(), bin.join(tool)).unwrap();
-        }
-        let before = crate::boxfile::swap::tree(&beside);
-        let mut pins = crate::testutil::env_pins();
-        pins.set("SKEIN_FLEET_ROOT", &boxes);
-        let out = std::process::Command::new("/bin/bash")
-            .args(["-c", &share_login_script()])
-            .env("HOME", &home)
-            .env("PATH", &bin)
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "{out:?}");
-        assert_eq!(crate::boxfile::swap::tree(&beside), before);
-        let said = String::from_utf8_lossy(&out.stdout).into_owned();
-        assert_eq!(said, "web-file\nweb-new\nweb-own\n", "{out:?}");
-        for name in ["web-file", "web-new", "web-own"] {
-            let at = boxes.join(name).join("home").join(rel);
-            let meta = std::fs::symlink_metadata(&at).unwrap();
-            assert!(meta.is_file(), "{name}");
-            assert_eq!(meta.permissions().mode() & 0o777, 0o600, "{name}");
-            assert_eq!(std::fs::read(&at).unwrap(), b"the login");
-        }
-    }
-
     /// A login lands in every box that exists, and never travels the other way.
     ///
     /// Driven by RUNNING the script against a fixture rather than by reading it: the thing that
@@ -1656,7 +1949,7 @@ for a in sys.argv[2:]:
         std::fs::create_dir_all(boxes.join("no-home").join("tree")).unwrap();
 
         std::env::set_var("SKEIN_FLEET_ROOT", boxes);
-        let script = share_login_script();
+        let script = share_login_script(&crate::outbox::box_dirs(boxes));
         std::env::remove_var("SKEIN_FLEET_ROOT");
 
         let out = std::process::Command::new("bash")
@@ -1828,7 +2121,7 @@ for a in sys.argv[2:]:
 
         std::env::set_var("SKEIN_FLEET_ROOT", root);
         std::env::set_var("SKEIN_BOX_START_BIN", &stand_in);
-        let script = heal_logins_script();
+        let script = heal_logins_script(&crate::outbox::box_dirs(root));
         std::env::remove_var("SKEIN_FLEET_ROOT");
         std::env::remove_var("SKEIN_BOX_START_BIN");
         let out = std::process::Command::new("bash")
@@ -1961,7 +2254,7 @@ for a in sys.argv[2:]:
         put(&boxes.join("deadA/home/.claude/settings.json"), "{\"x\":1}");
 
         std::env::set_var("SKEIN_FLEET_ROOT", boxes);
-        let script = heal_logins_script();
+        let script = heal_logins_script(&crate::outbox::box_dirs(boxes));
         std::env::remove_var("SKEIN_FLEET_ROOT");
 
         let out = std::process::Command::new("bash")
@@ -2057,7 +2350,7 @@ for a in sys.argv[2:]:
     /// Run the heal script once over a fixture `$HOME` and fleet root, failing on a bad exit.
     fn run_heal(home: &std::path::Path, boxes: &std::path::Path) -> String {
         std::env::set_var("SKEIN_FLEET_ROOT", boxes);
-        let script = heal_logins_script();
+        let script = heal_logins_script(&crate::outbox::box_dirs(boxes));
         std::env::remove_var("SKEIN_FLEET_ROOT");
         let out = std::process::Command::new("bash")
             .arg("-c")
@@ -2100,7 +2393,8 @@ for a in sys.argv[2:]:
         put(
             &decoy,
             &format!(
-                r#"{{"claudeAiOauth":{{"accessToken":"decoy-token","refreshToken":"r","expiresAt":{future},"refreshTokenExpiresAt":{future}}}}}"#
+                r#"{{"claudeAiOauth":{{"accessToken":"decoy-token","refreshToken":"r","expiresAt":{},"refreshTokenExpiresAt":{future}}}}}"#,
+                hours_ahead(7)
             ),
         );
         std::fs::create_dir_all(boxes.join("sneak/home/.claude")).unwrap();
@@ -2244,7 +2538,7 @@ for a in sys.argv[2:]:
 
         let run = || {
             std::env::set_var("SKEIN_FLEET_ROOT", boxes);
-            let script = heal_logins_script();
+            let script = heal_logins_script(&crate::outbox::box_dirs(boxes));
             std::env::remove_var("SKEIN_FLEET_ROOT");
             let out = std::process::Command::new("bash")
                 .arg("-c")
@@ -2343,7 +2637,7 @@ for a in sys.argv[2:]:
         };
         let run = || {
             std::env::set_var("SKEIN_FLEET_ROOT", boxes);
-            let script = heal_logins_script();
+            let script = heal_logins_script(&crate::outbox::box_dirs(boxes));
             std::env::remove_var("SKEIN_FLEET_ROOT");
             String::from_utf8_lossy(
                 &std::process::Command::new("bash")
