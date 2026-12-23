@@ -182,14 +182,18 @@ await check("paired machines skein cannot read are said in the To list, never as
     await page.locator("#rpmove").click();
   };
   await page.route("**/api/machine/peers", answer);
-  await reopen();
-  if (!(await until(() => visible("#mvpeersunread")))) throw new Error(`the To list does not say it: ${JSON.stringify(await text("#rpmovebox").catch(() => ""))}`);
-  const says = await text("#mvpeersunread");
-  if (says !== "Skein cannot read which machines are paired with this one (parsing /x/peers.json: EOF). To mend it, make that file readable.") throw new Error(`it says ${JSON.stringify(says)}`);
-  if ((await text("#rpmovebox")).includes("No machine is paired")) throw new Error("it still says no machine is paired");
-  if (!(await visible('#rpmovebox [data-to="file"]'))) throw new Error("no Save to a file to carry over");
-  await page.unroute("**/api/machine/peers", answer);
-  await reopen();
+  // Taken back, and the dialog read afresh, however this ends: the checks after it need the machines.
+  try {
+    await reopen();
+    if (!(await until(() => visible("#mvpeersunread")))) throw new Error(`the To list does not say it: ${JSON.stringify(await text("#rpmovebox").catch(() => ""))}`);
+    const says = await text("#mvpeersunread");
+    if (says !== "Skein cannot read which machines are paired with this one (parsing /x/peers.json: EOF). To mend it, make that file readable.") throw new Error(`it says ${JSON.stringify(says)}`);
+    if ((await text("#rpmovebox")).includes("No machine is paired")) throw new Error("it still says no machine is paired");
+    if (!(await visible('#rpmovebox [data-to="file"]'))) throw new Error("no Save to a file to carry over");
+  } finally {
+    await page.unroute("**/api/machine/peers", answer);
+    await reopen();
+  }
   if (!(await until(() => visible('#rpmovebox [data-to="aa"]')))) throw new Error("the machines are not listed once the file reads again");
   if (await visible("#mvpeersunread")) throw new Error("it still says it once the file reads again");
 });
