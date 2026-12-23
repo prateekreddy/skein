@@ -172,9 +172,11 @@ fn clone_mirror(
     command.args(["clone", "--mirror"]);
     // A master copy is on this disk, where git would link or copy the files under it itself: files
     // the repo's boxes can write, under a mirror they must not be able to change. Asked for over
-    // the transport instead, whose far side [`fleet_git`] confines.
+    // the transport instead, its far side confined as [`fleet_git`] does for a fetch: a clone takes
+    // that from its own option and never from the config.
     if repo.machine_only {
-        command.arg("--no-local");
+        let far = crate::boxgit::far_side(Path::new(from), "upload-pack", &[], false);
+        command.args(["--no-local", "--upload-pack", &far]);
     }
     command.arg("--").arg(from).arg(mirror);
     let out = bounded_output(&mut command, "git clone --mirror", Duration::from_secs(300))?;
