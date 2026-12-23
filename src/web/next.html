@@ -1250,6 +1250,9 @@ function go(place, box) {
 // - **Focus and the caret stay in the field.** The field being typed in is the same element after
 //   the redraw (`rdAround`), so its focus, caret and any key half-way in are untouched; anything
 //   else that had focus (a button, a field the markup moved) has it again, with the same selection.
+// - **A button being pressed stays under the press.** Leaving a field saves it, and that redraws the
+//   part between the press and the release of the click that left it; a browser gives the click to
+//   what was both pressed and released on, so a button replaced in between lost it (SKEIN-2044).
 //
 // A field is the same field when it has the same tag, `id` and `data-*` attributes
 // (`data-other="0"`, `data-set="name"`); one with no `id` and no `data-*` is not carried, nor is one
@@ -1304,7 +1307,8 @@ function rdValue(f) {
 // them and every element it sits in: everything else in the part is the new markup's, and each kept
 // element takes the new markup's attributes and, inside it, the new markup's other children.
 //
-// Which elements: the field being typed in, and every file input. Replacing the field with a copy,
+// Which elements: the field being typed in, every file input, and what is being pressed in a button
+// or a link (`rdPressed`). Replacing the field with a copy,
 // however carefully its value, focus and caret were put back, lost keys: Chromium takes a key's
 // keydown and the text it inserts as two events, a stream message can run between them, and an
 // edit begun on the element taken away finished there, so a letter went missing or the caret came
@@ -1319,14 +1323,24 @@ function rdAround(el, keep, html) {
   tpl.innerHTML = html;
   const chain = (n, top) => { const c = []; for (; n && n !== top; n = n.parentNode) c.unshift(n); return n === top ? c : null; };
   const twins = new Map();
-  for (const f of tpl.content.querySelectorAll("input, textarea, select")) {
+  for (const f of tpl.content.querySelectorAll(`input, textarea, select, ${RD_PRESSABLE}`)) {
     const k = rdKey(f, tpl.content);
     if (k) twins.set(k, twins.has(k) ? null : f);
   }
+  // A label inside a button is what a press lands on, and has no key of its own: it is found from
+  // its button's twin by its place in it, and where the button now holds something else, the button
+  // itself is what is kept.
+  const twinOf = f => {
+    const b = f.closest(RD_PRESSABLE);
+    const twin = twins.get(rdKey(b && el.contains(b) ? b : f, el));
+    if (!twin || !b || b === f || !el.contains(b)) return [f, twin];
+    const inside = rdPlace(f, b).reduce((n, i) => n && n.children[i], twin);
+    return inside && inside.tagName === f.tagName ? [f, inside] : [b, twin];
+  };
   // Old element to new, and new to old, along each kept element's chain.
   const toNew = new Map(), toOld = new Map();
-  for (const f of keep) {
-    const twin = twins.get(rdKey(f, el));
+  for (const held of keep) {
+    const [f, twin] = twinOf(held);
     const was = twin && chain(f, el), now = twin && chain(twin, tpl.content);
     if (!was || !now || was.length !== now.length) continue;
     if (was.some((n, i) => n.tagName !== now[i].tagName || (toNew.has(n) && toNew.get(n) !== now[i]) || (toOld.has(now[i]) && toOld.get(now[i]) !== n))) continue;
@@ -1354,6 +1368,21 @@ function rdAround(el, keep, html) {
   place(el, tpl.content);
   return true;
 }
+
+// What is being pressed in a button or a link, from the press until its click, before the page
+// answers it: the element under the pointer, which may be a label inside the button.
+const RD_PRESSABLE = 'button, a, summary, [role="button"]';
+let rdPressed = null;
+const rdPlace = (n, top) => { const p = []; for (; n !== top; n = n.parentElement) p.unshift([...n.parentElement.children].indexOf(n)); return p; };
+const rdPress = e => { rdPressed = e.target.nodeType === 1 && e.target.closest(RD_PRESSABLE) ? e.target : null; };
+const rdRelease = () => { rdPressed = null; };
+// A touch says its `mousedown` only when it is let go, and that is when a field is left; so both
+// begin a press. The click follows the `mouseup` at once, or never comes.
+window.addEventListener("pointerdown", rdPress, true);
+window.addEventListener("mousedown", rdPress, true);
+window.addEventListener("click", rdRelease, true);
+window.addEventListener("pointercancel", rdRelease, true);
+window.addEventListener("mouseup", () => { const was = rdPressed; setTimeout(() => { if (rdPressed === was) rdRelease(); }); }, true);
 
 // The `<select>` whose list is open, as far as the page can tell (a browser does not say): from the
 // press or the key that opens it until a choice, Escape, Enter, Tab or the focus leaving it. What
@@ -1480,7 +1509,8 @@ function redraw(el, html, subject = "") {
   // field before, whose change may save and redraw here, before the pressed one has it.
   const inHand = [...new Set([typing, rdTypingIn])].filter(f => f && same && rdTyped(f) && el.contains(f));
   const drawnBefore = inHand.map(rdDrawnValue);
-  const keep = same ? [...el.querySelectorAll('input[type="file"]'), ...inHand] : [];
+  const pressed = rdPressed && el.contains(rdPressed) && el !== rdPressed ? [rdPressed] : [];
+  const keep = same ? [...el.querySelectorAll('input[type="file"]'), ...inHand, ...pressed] : [];
   if (!(keep.length && rdAround(el, keep, html))) el.innerHTML = html;
   for (const [path, top, left] of scrolled) {
     const n = rdAt(el, path);

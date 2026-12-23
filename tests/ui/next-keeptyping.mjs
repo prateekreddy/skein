@@ -30,6 +30,9 @@
 // a pressed field replaced before the focus reaches it, and plain keys read by where they landed
 // rather than by `keyIsTyped`.
 //
+// The checks under "a press that leaves a field" fail when `redraw` does not keep what is pressed
+// (`rdPressed` never set); with only the button kept, and not the label in it, the second fails.
+//
 //   node tests/ui/next-keeptyping.mjs
 import { chromium } from "playwright";
 import fs from "node:fs";
@@ -392,6 +395,48 @@ await check("a connection's fields keep what is typed while its last change is s
   await holds(field("one", "token"), "", "plane_api_new");
   const other = await page.locator(field("two", "token")).inputValue();
   if (other !== "") throw new Error(`the other connection's token field reads ${JSON.stringify(other)}`);
+});
+console.log("\na press that leaves a field");
+await check("the press on Remove that leaves a changed connection's field opens its question", async () => {
+  await afresh();
+  await page.unroute("**/api/sync/connections");
+  await page.route("**/api/sync/connections", () => {});   // the save is never answered
+  await page.locator("#nav-settings").click();
+  await page.locator('.setnav [data-setting="tracking"]').click();
+  const remove = '#tracking [data-conn="one"] [data-trk="remove"]';
+  if (!(await until(async () => (await page.locator(remove).count()) === 1))) throw new Error("the connection is not listed");
+  await page.locator('#tracking [data-conn="one"] input[data-field="label"]').fill("Again");
+  await mark("#tracking .phead");
+  await page.locator(remove).click();
+  if (!(await replaced())) throw new Error("leaving the field drew nothing, so this proves nothing");
+  if (!(await until(() => page.locator('#tracking [data-conn="one"] [data-ask="remove"]').isVisible(), 2000))) throw new Error("the press went nowhere");
+});
+await check("a press on the words inside a button counts when the part is drawn again under it", async () => {
+  await afresh();
+  await page.locator("#nav-inbox").click();
+  if (!(await until(async () => (await question(PICK).count()) === 1))) throw new Error("the question is not listed");
+  await question(PICK).click();
+  const words = page.locator('#inboxdetail [data-choice="0"] .ot');
+  if (!(await until(() => words.isVisible()))) throw new Error("no answers to press");
+  // The click is taken before the page answers with it: what is asked is only whether it comes.
+  await page.evaluate(() => {
+    window.__clicked = [];
+    window.addEventListener("click", e => { e.stopImmediatePropagation(); window.__clicked.push(e.target.closest("[data-choice]")?.dataset.choice); }, { capture: true, once: true });
+  });
+  const at = await words.boundingBox();
+  await page.mouse.move(at.x + at.width / 2, at.y + at.height / 2);
+  await page.mouse.down();
+  const drawn = await page.evaluate(() => {
+    const part = document.getElementById("inboxdetail");
+    const was = [...part.querySelectorAll("*")].find(n => !n.querySelector("[data-choice]") && !n.closest("[data-choice]"));
+    was.setAttribute("data-poke", "1");
+    renderInbox();
+    return !was.isConnected;
+  });
+  await page.mouse.up();
+  if (!drawn) throw new Error("the question was not drawn again, so this proves nothing");
+  const clicked = await page.evaluate(() => window.__clicked);
+  if (JSON.stringify(clicked) !== '["0"]') throw new Error(`the press gave ${JSON.stringify(clicked)}`);
 });
 await check("the identities filter keeps its keys when a form on the page closes", async () => {
   await afresh();
