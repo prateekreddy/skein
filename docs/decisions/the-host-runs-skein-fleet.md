@@ -46,7 +46,9 @@ answers recorded in own-the-vm.md §12.
   never copied, printed or put in a backup. The sandbox is left as it was, the way back; the
   cutover's message gives the commands that stop or remove it, and runs neither. This is the
   same-machine move `tests/migrate_fleetmove.rs` names, driven from the host. `skein-fleet
-  migrate` says all of this, and how to go back, before it stops anything.
+  migrate` says all of this, and how to go back, before it stops anything. The VM can write that
+  folder, so the host opens nothing in it by name: `skein-krun handoff` does each read and write and
+  follows no link (`krunboot/src/handoff.rs`).
 
 - *The way back is the same move the other way* (SKEIN-2021). `skein-fleet migrate --back`
   restarts the VM, whose boot runs `skein migrate send --stop` before the door opens and puts the
