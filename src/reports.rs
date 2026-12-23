@@ -371,6 +371,14 @@ impl Held {
         }
     }
 
+    /// Leave `file`, which is about a box of another repo, and say so.
+    fn leave(&self, file: &str, done: &mut Cleared) {
+        done.left.push(format!(
+            "{} is about a box of another repo, so it stays",
+            self.shown.join(file).display()
+        ));
+    }
+
     /// Say whether `file` moved.
     fn moved(&self, file: &str, how: std::io::Result<()>, done: &mut Cleared) {
         match how {
@@ -442,6 +450,16 @@ const OLD_PLACES: &[(&str, &[(&str, Old)])] = &[
 /// directories and at the top of the store: what a script killed halfway left.
 const OLD_TEMPORARY: &[&str] = &[".st.", ".pane.", ".ss.", ".tk.", ".sbxreg.", ".codex-off."];
 
+/// The box a store's file is named for, as [`clear_stores`] treats what the file says.
+enum Whose {
+    /// A box of the repo whose store this is.
+    Own,
+    /// A box of another repo.
+    Anothers,
+    /// No box that is here.
+    Nobodys,
+}
+
 /// What one start's [`clear_stores`] did.
 #[derive(Debug, Default, PartialEq)]
 pub struct Cleared {
@@ -460,7 +478,8 @@ pub struct Cleared {
 ///   with a placement record (`placed`), unless the box has already written one there, which is
 ///   newer. A box without one is gone, or not here yet, and what its row last said is removed: a
 ///   reports directory is what says a box is one (`registry::all_sandboxes`), so making one for a
-///   departed box would bring it back.
+///   departed box would bring it back. Only out of the store its own repo keeps (`own`): any
+///   other is written by another repo's boxes, and what it says of this one stays there and is said.
 /// * **What outlives a box** (`journals/`, `telemetry/`, `handoffs/`, `skein/imports/`,
 ///   `history.jsonl`) moves into the
 ///   repo's `state::runs`, whoever's it is.
@@ -484,10 +503,16 @@ pub fn clear_stores(
     home: &Path,
     stores: &[(String, PathBuf)],
     placed: impl Fn(&str) -> bool,
+    own: impl Fn(&str, &Path) -> bool,
 ) -> Cleared {
     let mut done = Cleared::default();
     let mut departed = std::collections::BTreeSet::new();
     for (repo, path) in stores {
+        let whose = |name: &str| match (placed(name), own(name, path)) {
+            (false, _) => Whose::Nobodys,
+            (true, true) => Whose::Own,
+            (true, false) => Whose::Anothers,
+        };
         let store = match Beneath::root(path) {
             Ok(dir) => Held {
                 dir,
@@ -499,8 +524,8 @@ pub fn clear_stores(
                 continue;
             }
         };
-        clear_reports(&store, &placed, &mut departed, &mut done);
-        clear_counted(&store, &placed, &mut done);
+        clear_reports(&store, &whose, &mut departed, &mut done);
+        clear_counted(&store, &whose, &mut done);
         clear_runs(home, repo, &store, &mut done);
         clear_registry(home, repo, &store, &mut done);
         // Deepest first: `telemetry/` holds three of these.
@@ -557,7 +582,7 @@ fn is_temporary(file: &str) -> bool {
 /// [`OLD_PLACES`], for one store.
 fn clear_reports(
     store: &Held,
-    placed: &impl Fn(&str) -> bool,
+    whose: &impl Fn(&str) -> Whose,
     departed: &mut std::collections::BTreeSet<Name>,
     done: &mut Cleared,
 ) {
@@ -574,13 +599,16 @@ fn clear_reports(
                 continue;
             };
             match what {
-                Old::Report(report) if placed(name.as_str()) => {
-                    dir.moved(&file, carry_one(&dir, &file, name.as_str(), report), done);
-                }
-                Old::Report(_) => {
-                    dir.remove(&file, &mut done.left);
-                    departed.insert(name);
-                }
+                Old::Report(report) => match whose(name.as_str()) {
+                    Whose::Own => {
+                        dir.moved(&file, carry_one(&dir, &file, name.as_str(), report), done);
+                    }
+                    Whose::Anothers => dir.leave(&file, done),
+                    Whose::Nobodys => {
+                        dir.remove(&file, &mut done.left);
+                        departed.insert(name);
+                    }
+                },
                 Old::Dead => dir.remove(&file, &mut done.left),
             }
         }
@@ -590,7 +618,7 @@ fn clear_reports(
 /// How far into each transcript a box's token counts go: `telemetry/.offsets/<box>.<checksum>`, one
 /// file per transcript, moved into the box's reports so its next turn is counted from there and not
 /// from the transcript's first line.
-fn clear_counted(store: &Held, placed: &impl Fn(&str) -> bool, done: &mut Cleared) {
+fn clear_counted(store: &Held, whose: &impl Fn(&str) -> Whose, done: &mut Cleared) {
     let Some((dir, files)) = files_in(store, "telemetry/.offsets") else {
         return;
     };
@@ -603,9 +631,10 @@ fn clear_counted(store: &Held, placed: &impl Fn(&str) -> bool, done: &mut Cleare
             continue;
         };
         let to = format!("{TELEMETRY_COUNTED}{key}");
-        match placed(name.as_str()) {
-            true => dir.moved(&file, carry_one(&dir, &file, name.as_str(), &to), done),
-            false => dir.remove(&file, &mut done.left),
+        match whose(name.as_str()) {
+            Whose::Own => dir.moved(&file, carry_one(&dir, &file, name.as_str(), &to), done),
+            Whose::Anothers => dir.leave(&file, done),
+            Whose::Nobodys => dir.remove(&file, &mut done.left),
         }
     }
 }
@@ -859,9 +888,12 @@ mod tests {
         std::fs::write(report("other-main", ENGINE), "new engine").unwrap();
 
         let clear = || {
-            clear_stores(&root.join("home"), &[("web".into(), store.clone())], |_| {
-                true
-            })
+            clear_stores(
+                &root.join("home"),
+                &[("web".into(), store.clone())],
+                |_| true,
+                |_, _| true,
+            )
         };
         assert_eq!(clear().moved, 9);
         for (file, body) in [
@@ -966,7 +998,12 @@ mod tests {
             .unwrap();
 
         assert_eq!(
-            clear_stores(&root.join("home"), &[("web".into(), store)], |_| true),
+            clear_stores(
+                &root.join("home"),
+                &[("web".into(), store)],
+                |_| true,
+                |_, _| true
+            ),
             Cleared {
                 moved: 1,
                 left: vec![]
@@ -1027,7 +1064,12 @@ mod tests {
         let placed = |name: &str| name == "web-main";
 
         assert_eq!(
-            clear_stores(&root.join("home"), &[("web".into(), store.clone())], placed),
+            clear_stores(
+                &root.join("home"),
+                &[("web".into(), store.clone())],
+                placed,
+                |_, _| true
+            ),
             Cleared {
                 moved: 1,
                 left: vec![]
@@ -1093,9 +1135,12 @@ mod tests {
         }
 
         fn clear(&self) -> Cleared {
-            clear_stores(&self.home, &[("web".into(), self.store.clone())], |name| {
-                name == "web-main"
-            })
+            clear_stores(
+                &self.home,
+                &[("web".into(), self.store.clone())],
+                |name| name == "web-main",
+                |_, _| true,
+            )
         }
 
         /// Every file, link and empty directory in the store, by its path in it.
@@ -1451,5 +1496,99 @@ mod tests {
             .collect();
         assert_eq!(journals, ["web-gone.md"]);
         assert_eq!(text(runs::telemetry(&s.home, "web", "web-gone")), "1\n");
+    }
+
+    /// **A box's reports are carried out of its own repo's store alone, into its own folder**
+    /// (SKEIN-2039): the store of `web` holds a file of each kind named for a box of `api`.
+    ///
+    /// **What would make it fail**: the box taken from the file's name alone (`api-main` has a
+    /// report `web`'s store gave it).
+    #[test]
+    fn a_report_is_carried_only_out_of_the_store_of_its_boxs_own_repo() {
+        let _g = crate::testutil::env_lock();
+        let dir = crate::testutil::tempdir();
+        let mut pins = crate::testutil::env_pins();
+        pins.set("SKEIN_FLEET_ROOT", dir.join("fleet"));
+        pins.set("SKEIN_HOME", dir.join("home"));
+        let store = |id: &str| dir.join(id).join("store");
+        let repos: Vec<crate::repos::Repo> = (["web", "api"].iter())
+            .map(|id| crate::repos::Repo {
+                id: (*id).into(),
+                store: store(id).display().to_string(),
+                ..Default::default()
+            })
+            .collect();
+        for id in ["web", "api"] {
+            std::fs::create_dir_all(store(id)).unwrap();
+        }
+        crate::repos::save_repos(&repos).unwrap();
+        let put = |id: &str, rel: &str| {
+            let at = store(id).join(rel);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, format!("{{\"by\":\"{id}\"}}")).unwrap();
+        };
+        let others = [
+            "status/api-main.json",
+            "sessions/api-main.json",
+            "telemetry/.offsets/api-main.1234",
+        ];
+        for rel in others {
+            put("web", rel);
+        }
+        put("api", "status/api-main.json");
+
+        let done = crate::probes::clear_stores(|_| true);
+        assert_eq!(done.moved, 1, "{done:?}");
+        let said = done.left.iter().filter(|s| s.contains("another repo"));
+        assert_eq!(said.count(), others.len(), "{done:?}");
+        for rel in others {
+            assert!(store("web").join(rel).exists(), "{rel} was taken");
+        }
+        assert_eq!(
+            std::fs::read_to_string(report("api-main", TURN)).unwrap(),
+            "{\"by\":\"api\"}"
+        );
+        assert!(!store("api").join("status/api-main.json").exists());
+        let has = std::fs::read_dir(box_reports_dir("api-main")).unwrap();
+        assert_eq!(
+            has.count(),
+            1,
+            "another repo's store gave this box a report"
+        );
+    }
+
+    /// **A report is carried into a new file in its box's own folder, and through no link**
+    /// (SKEIN-2039): with a link where the folder is, or at a name in it, what is beside it stays
+    /// as it was.
+    ///
+    /// **What would make it fail**: the folder opened through a link, or a name in it written
+    /// through one.
+    #[test]
+    fn a_carried_report_is_a_new_file_in_its_boxs_own_folder() {
+        use std::os::unix::fs::symlink;
+        for linked in ["", TURN, ".turn.json.carry"] {
+            let _g = crate::testutil::env_lock();
+            let dir = crate::testutil::tempdir();
+            let mut pins = crate::testutil::env_pins();
+            pins.set("SKEIN_FLEET_ROOT", dir.join("fleet"));
+            pins.set("SKEIN_HOME", dir.join("home"));
+            let (store, beside) = (dir.join("store"), dir.join("beside"));
+            crate::testutil::register_store(&store, &["web"]);
+            std::fs::create_dir_all(store.join("status")).unwrap();
+            std::fs::write(store.join("status/web-main.json"), "{}").unwrap();
+            std::fs::create_dir_all(&beside).unwrap();
+            std::fs::write(beside.join("file"), "as it was").unwrap();
+            let own = box_reports_dir("web-main");
+            std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+            if linked.is_empty() {
+                symlink(&beside, &own).unwrap();
+            } else {
+                std::fs::create_dir_all(&own).unwrap();
+                symlink(beside.join("file"), own.join(linked)).unwrap();
+            }
+            let before = crate::boxfile::swap::tree(&beside);
+            crate::probes::clear_stores(|_| true);
+            assert_eq!(crate::boxfile::swap::tree(&beside), before, "{linked:?}");
+        }
     }
 }

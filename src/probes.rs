@@ -326,7 +326,12 @@ pub fn clear_stores(placed: impl Fn(&str) -> bool) -> crate::reports::Cleared {
         .map(|r| (r.id, std::path::PathBuf::from(r.store)))
         .filter(|(_, store)| store.is_absolute() && store.is_dir())
         .collect();
-    crate::reports::clear_stores(&crate::config::skein_home(), &stores, placed)
+    crate::reports::clear_stores(
+        &crate::config::skein_home(),
+        &stores,
+        placed,
+        crate::repos::kept_in,
+    )
 }
 
 /// Install skein's turn-state probe into the shared store: write the hook scripts to
