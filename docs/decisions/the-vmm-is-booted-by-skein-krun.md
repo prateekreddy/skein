@@ -51,8 +51,11 @@ of (his answers are in its §12); this record is how it was built.
   zeros.
 - *passt with `--no-map-gw`.* By default passt maps the gateway address to the host's loopback,
   which would give the guest the host's local services; with it off, the forwarded ports are the
-  only way between the two loopbacks. On macOS gvproxy's default SSH forward is turned off for the
-  same reason.
+  only way between the two loopbacks. On macOS gvproxy runs on a configuration file of skein's own
+  for the same reason: its defaults map an address of the VM's network to the host's loopback and
+  give the guest an API that opens ports on the host. v0.9.1 fills an empty address map in with the
+  default and always serves the API, so the file maps to an address no machine has and puts a token
+  on the API (`gvproxy_config`, `krunboot/src/host.rs`).
 - *passt under a profile of skein's on Ubuntu.* Ubuntu's AppArmor profile for `/usr/bin/passt` left
   passt bound and silent on GitHub's ubuntu-24.04 runner: it never accepted a connection, with
   every option tried and nothing denied. The same binary at a root-owned path under
