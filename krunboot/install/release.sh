@@ -1,6 +1,6 @@
 #!/bin/sh
 #
-# Assemble a release of skein's fleet, in two steps, as .github/workflows/fleet-release.yml does:
+# Assemble a release of skein's fleet, in two steps, as .github/workflows/fleet-{linux,macos}.yml do:
 #
 #   krunboot/install/release.sh tarball OUT VERSION IMAGE_DIR KRUN JAIL [GVPROXY]
 #   krunboot/install/release.sh finish OUT URL
@@ -11,7 +11,7 @@
 # architecture), the AppArmor profiles, the hypervisor entitlement, skein-fleet itself and VERSION;
 # on macOS gvproxy (GVPROXY) too.
 #
-# `finish`, once every machine's tarball is in OUT, adds install.sh (with URL, where OUT will be
+# `finish`, once the machines' tarballs are in OUT, adds install.sh (with URL, where OUT will be
 # served from, filled in) and skein-fleet, and writes SHA256SUMS over everything in OUT.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)

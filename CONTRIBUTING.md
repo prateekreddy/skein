@@ -774,9 +774,10 @@ to send it.
 
 **Linux only, on purpose.** skein runs inside an sbx sandbox, and a sandbox is a Linux machine
 whatever the host is — so Linux is what executes it, and Linux is what CI builds and tests. There is
-no macOS job and no macOS binary, and nothing is published to crates.io. The suite does run on a Mac
-with the exceptions in `GATED` (see "Be honest with yourself about what you can run" above), but no
-CI run stands behind that.
+no macOS job in `ci.yml` and no macOS build of `skein`, and nothing is published to crates.io; what
+does build for a Mac is the fleet's host side, under "Cutting a release" below. The suite does run
+on a Mac with the exceptions in `GATED` (see "Be honest with yourself about what you can run"
+above), but no CI run stands behind that.
 
 **What CI runs.** `.github/workflows/ci.yml`, on every branch push but `try/**` and on every pull request, on
 `ubuntu-24.04` — named rather than `ubuntu-latest`, because the workflow argues from that image's
@@ -820,8 +821,21 @@ The same release carries **the fleet's**, which `skein-fleet install` fetches fr
 `releases/latest/download` (docs/decisions/the-host-runs-skein-fleet.md): `install.sh`,
 `skein-fleet`, one `skein-fleet-<os>-<arch>.tar.gz` each for Linux x86_64, Linux aarch64 and Apple
 silicon (skein-krun, the jail and the image, and gvproxy on the Mac), and `SHA256SUMS` over the five.
-`.github/workflows/fleet-release.yml` builds them, and `install.yml` calls the same workflow on every
-push and installs from what it built, so a tag publishes the fleet release the install test proved.
+`.github/workflows/fleet-release.yml` builds them from two halves, `fleet-linux.yml` and
+`fleet-macos.yml`, and a tag publishes nothing unless both pass. `install.yml` calls the same two
+halves on every push and installs from the Linux one, so a tag publishes a fleet release built by the
+jobs the install test proved. Its install jobs do not wait for the Mac half, though the run fails if
+that half does.
+
+**When GitHub has no Mac to give**, a `macos-15` job ends "The job was not acquired by Runner of type
+hosted" and its run fails, with the Linux jobs' answers standing. Run the macOS part again alone rather
+than the whole run, while the branch is still at that commit:
+
+```sh
+gh workflow run install.yml --ref BRANCH -f macos_for=RUN    # RUN: the run whose Linux half it takes
+gh workflow run krunboot.yml --ref BRANCH -f macos_only=true
+gh workflow run vmmjail.yml --ref BRANCH -f macos_only=true
+```
 
 ### Trying one test on CI
 
