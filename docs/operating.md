@@ -142,8 +142,8 @@ Plane's activity log shows your name, not a per-box user — `<you>/<box>` is th
 string, not a Plane account. What one token per box buys is the lease: a distinct holder, so two
 boxes cannot both hold the same item, plus `held` telling a box what it was in the middle of, and
 revocation that retires one box without disarming the fleet. Destroying a box revokes its token
-first; if the gateway can't be reached, the destroy still completes and says so on stderr, so you
-know to retire that one by hand.
+once the box is gone; if the gateway can't be reached, the destroy still completes and says so, and
+skein tries again by itself when the gateway answers.
 
 The box then gets `capture` / `claim` / `complete` / `release` plus Plane's own tools — cycles,
 modules, labels, comments, worklogs — and the installer lays down the discipline that goes with them:

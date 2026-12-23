@@ -628,7 +628,7 @@ pub fn destroy_typed_name(name: &str, typed: Option<&str>) -> Result<(), String>
 ///
 /// `Ok(Some(warning))` is a box that is gone whose work-tracking token could not be revoked: said to
 /// the person who destroyed it, because a bearer token outlives the box (SKEIN-1333). skein goes on
-/// trying where trying can help, and the warning says which (`tracking::LeftToken`, SKEIN-1351).
+/// trying where trying can help, and the warning says which (`tracking::DestroyedToken`, SKEIN-1351).
 pub fn destroy_box(name: &Name) -> Result<Option<String>, String> {
     // Asked before, because afterwards there is no placement either way, and the log must not say
     // a checkout went when there never was a placed one to remove (SKEIN-1627).
@@ -655,11 +655,8 @@ pub fn destroy_box(name: &Name) -> Result<Option<String>, String> {
 }
 
 fn destroy_box_inner(name: &Name) -> Result<Option<String>, String> {
-    // Before the box goes: a bearer token outlives the filesystem it was written to, so a destroy
-    // that leaves it live hands the fleet a credential nobody is holding any more. Best-effort by
-    // design: an unreachable gateway must not strand a box on the board. One that fails is queued
-    // to be tried again once the box is gone, and reported to the person.
-    let live_token = crate::tracking::revoke_or_left(name).err();
+    // **Nothing of the box is taken away before its teardown succeeds** (SKEIN-2064). A teardown can
+    // be refused, and the box then goes on running and needs all it had.
     if let Some(rec) = shared_record(name) {
         // Same reasoning as stop_box, and this one REMOVES — `sbx rm -f <box>` aimed at a sandbox
         // that shares the box's name would destroy someone else's work, which is why there is no
@@ -668,6 +665,10 @@ fn destroy_box_inner(name: &Name) -> Result<Option<String>, String> {
         let said = sandbox_itself(&rec.sandbox)
             .exec(&destroy_script(name, &rec), Duration::from_secs(120))?;
         crate::fleet::ended(name, &said)?;
+        // A bearer token outlives the filesystem it was written to, so it is revoked too. Read here,
+        // while skein still knows the box, and revoked last, because the tracker can take many
+        // seconds to answer: a box still on record meanwhile is one its open terminal starts again.
+        let token = crate::tracking::destroyed_token(name);
         forget_place(name);
         // Same reason as `stop_box`, and worse here: the box is not merely stopped, it is gone, and
         // a sweep serving its last good answer would keep a destroyed box on the board.
@@ -683,7 +684,7 @@ fn destroy_box_inner(name: &Name) -> Result<Option<String>, String> {
         // placement record is one of the two registers `fleet::live_box_names` reads, and the sweep
         // refuses a name that still reads as live.
         forget_what_skein_decided(name);
-        return Ok(live_token.and_then(|token| token.hand_on(name)));
+        return Ok(token.revoke(name));
     }
     // **A create that failed is removed by forgetting its start record, and only that** (SKEIN-1627).
     // Its row is on the board because of the record (`fleet::boxes_with_start_records`), and
@@ -701,7 +702,7 @@ fn destroy_box_inner(name: &Name) -> Result<Option<String>, String> {
                  again carries on from it"
             )
         });
-        let unrevoked = live_token.and_then(|token| token.hand_on(name));
+        let unrevoked = crate::tracking::destroyed_token(name).revoke(name);
         return Ok(match (unrevoked, kept) {
             (Some(a), Some(b)) => Some(format!("{a}. {b}")),
             (a, b) => a.or(b),

@@ -1794,7 +1794,7 @@ cited_by = ["docs/recovery-survey.md"]
 historical = "the survey records this message as it read it on 2026-09-09. SKEIN-1200 deleted the line with `$SKEIN_STOP_CMD`, the test seam that ran a shell for a box skein had not placed: Stop on such a name now refuses with `absent_box_reason` and runs nothing, so no exit code is left to report. The row stays as the record of what was there."
 cited_by = ["docs/recovery-survey.md"]
 
-["src/sandbox.rs:714"]
+["src/sandbox.rs:715"]
 line = "Err(crate::fleet::absent_box_reason(name).unwrap_or_else(|| crate::place::unplaced(name)))"
 window = "// default, until that default went, and then only a test seam (SKEIN-1200).\u000bErr(crate::fleet::absent_box_reason(name).unwrap_or_else(|| crate::place::unplaced(name)))\u000b}"
 cited_by = ["docs/recovery-survey.md"]
@@ -1803,15 +1803,15 @@ cited_by = ["docs/recovery-survey.md"]
 historical = "the survey records this message as it read it on 2026-09-09. SKEIN-1200 deleted the line with `$SKEIN_DESTROY_CMD`, the test seam that ran a shell for a box skein had not placed: Destroy on such a name now refuses with `absent_box_reason` and runs nothing, so no exit code is left to report. The row stays as the record of what was there."
 cited_by = ["docs/recovery-survey.md"]
 
-["src/sandbox.rs:838"]
+["src/sandbox.rs:839"]
 line = "return Err(\"the first task has a NUL character in it. No box was made. Take it out and make the box \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/sandbox.rs:1045"]
+["src/sandbox.rs:1046"]
 line = "\"box {name:?} is not running: opening its Agent tab starts it again\""
 cited_by = ["docs/recovery-survey.md"]
 
-["src/sandbox.rs:1383"]
+["src/sandbox.rs:1384"]
 line = "pub fn shell_argv(name: &Name) -> Vec<String> {"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1882,27 +1882,27 @@ line = "return Err(format!("
 window = "if !users.is_empty() {\u000breturn Err(format!(\u000b\"{} still {} it — point {} at another connection first\","
 cited_by = ["docs/recovery-survey.md"]
 
-["src/tracking.rs:1130"]
+["src/tracking.rs:1128"]
 line = "format!(\"the {label} connection has no gateway URL yet — add it in Settings → Work tracking\")"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/tracking.rs:1179"]
+["src/tracking.rs:1177"]
 line = "\"the gateway at {base} could not be reached ({}) — check that address in Settings \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/tracking.rs:1244"]
+["src/tracking.rs:1242"]
 line = "\"no Plane token stored for {} — add one to that work-tracking connection\","
 cited_by = ["docs/recovery-survey.md"]
 
-["src/tracking.rs:1250"]
+["src/tracking.rs:1248"]
 line = "\"{name} is not running, and a box is wired up while it runs: start it with `skein \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/tracking.rs:1349"]
+["src/tracking.rs:1347"]
 line = "\"token written, but registration did not confirm{} — the box can still be registered by hand against {}\","
 cited_by = ["docs/recovery-survey.md"]
 
-["src/tracking.rs:1484"]
+["src/tracking.rs:1543"]
 line = "\"the gateway at {base} could not be reached ({})\","
 cited_by = ["docs/recovery-survey.md"]
 
