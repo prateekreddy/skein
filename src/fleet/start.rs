@@ -19,7 +19,7 @@ use super::*;
 /// reason as the status: it is the old session's last word, and the new one writes its own.
 ///
 /// Absent files are the normal case (a box being created for the first time), so this is silent.
-fn forget_turn_state(name: &str) {
+pub(super) fn forget_turn_state(name: &str) {
     use crate::reports::{report, ENGINE, LAUNCH, PRECOMPACT, SUBAGENTS, TURN};
     for file in [
         TURN, ENGINE,
@@ -612,15 +612,13 @@ pub struct StartView {
 /// It names the process doing the start, because the record must not outlive it: a start that is
 /// killed (the server restarted, the terminal running `skein start` closed) runs no cleanup, and a
 /// box that read "starting" for ever would be the same lie as one that read "working" for ever.
-/// [`start_in_progress`] believes it only while that process lives, and never past
-/// [`STARTING_AT_MOST`] whatever the process table says, since a pid is reused.
+/// [`start_in_progress`] believes it only while that same process lives
+/// (`state::starts::Starting::runs`), not one given its pid later.
 ///
 /// It also says which [`StartStep`] the start is on, rewritten as each one begins, so the board can
 /// show it and a start killed mid-way still says where it was.
 struct Starting {
     path: Option<std::path::PathBuf>,
-    /// When the start began, kept so a rewrite for the next step does not make it younger.
-    at: String,
     /// The step under way; read back by [`start_box`] when the start fails.
     step: std::cell::Cell<Option<StartStep>>,
     /// What the step is doing this moment ([`StartView::now`]), cleared as each step begins.
@@ -631,10 +629,14 @@ impl Starting {
     fn begin(name: &str) -> Starting {
         let mut starting = Starting {
             path: None,
-            at: chrono::Utc::now().to_rfc3339(),
             step: std::cell::Cell::new(None),
             now: std::cell::RefCell::new(None),
         };
+        // One already under way keeps the record: taken over, it would be removed when this second
+        // start is refused, and the box would read as failed while the first goes on.
+        if start_in_progress(name) {
+            return starting;
+        }
         if let Some(path) = starting_path(name) {
             if starting.write(&path) {
                 starting.path = Some(path);
@@ -648,10 +650,9 @@ impl Starting {
             return false;
         };
         let body = crate::state::starts::Starting {
-            pid: Some(std::process::id().into()),
-            at: Some(self.at.clone()),
             step: self.step.get().map(|step| step.key().to_string()),
             now: self.now.borrow().clone(),
+            ..crate::state::starts::Starting::here()
         }
         .render();
         std::fs::create_dir_all(dir).is_ok()
@@ -696,34 +697,17 @@ impl Drop for Starting {
     }
 }
 
-/// How long a start record is believed at most. Longer than any start's own budget adds up to (a
-/// ten-minute clone, two for the session, provisioning's own), so it never cuts off a real start.
-const STARTING_AT_MOST: i64 = 60 * 60;
-
 fn starting_path(name: &str) -> Option<std::path::PathBuf> {
     valid_name(name).then(|| crate::state::starts::starting(&skein_home(), name))
 }
 
-/// Whether a start of this box is running now: its record is there, the process that wrote it is
-/// alive, and it is less than [`STARTING_AT_MOST`] old.
+/// Whether a start of this box is running now: its record is there, and the process that wrote it
+/// is alive.
 pub fn start_in_progress(name: &str) -> bool {
-    let Some(text) = starting_path(name).and_then(|p| std::fs::read_to_string(p).ok()) else {
-        return false;
-    };
-    let Some(record) = crate::state::starts::Starting::parse(&text) else {
-        return false;
-    };
-    let young = record
-        .at
-        .as_deref()
-        .and_then(|a| chrono::DateTime::parse_from_rfc3339(a).ok())
-        .is_some_and(|t| {
-            (chrono::Utc::now() - t.with_timezone(&chrono::Utc)).num_seconds() < STARTING_AT_MOST
-        });
-    let alive = record
-        .pid
-        .is_some_and(|pid| std::path::Path::new(&format!("/proc/{pid}")).exists());
-    young && alive
+    starting_path(name)
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|text| crate::state::starts::Starting::parse(&text))
+        .is_some_and(|record| record.runs())
 }
 
 /// Why a start whose record outlived it failed: it was stopped from outside (the server restarted,
@@ -947,6 +931,9 @@ pub fn remember_start_failure(name: &str, why: &str) {
 /// through, the relaunch in [`ensure_box_session_telling`], and `start_visiting_box`. The relaunch
 /// did not, and a box it brought up kept the morning's failure until it was stopped, when the row
 /// read **failed** again. [`answered_since`] is what catches the next path that forgets.
+///
+/// A failure after the box came up outlives that, and [`super::say_stopped`] forgets it: it is
+/// about the session the stop ended.
 pub(super) fn forget_start_failure(name: &str) {
     for path in [start_failure_path(name), failed_step_path(name)]
         .into_iter()
@@ -1877,6 +1864,8 @@ pub fn ensure_box_session_telling(name: &Name, tell: &mut dyn FnMut(&str)) -> Re
     if let Some(why) = adopt_disk(name) {
         tell(&why);
     }
+    // As `start_box` does before its launch: the session these describe is gone.
+    forget_turn_state(name);
     // From the launch to the record, settled however it ends (SKEIN-1893). The sweep becomes wrong
     // in the other direction the moment the launcher runs: a stale "dead" answer would send the
     // very next caller through this again, and a step after the launch that fails — the anchor
@@ -2424,8 +2413,8 @@ mod tests {
     /// **A start record lasts exactly as long as the start**, and is not believed past its process.
     ///
     /// What would make it fail: a record not removed when the start ends (the board reads
-    /// `starting` for a box that is up or failed), or one believed after the process that wrote it
-    /// is gone, or one too old to be a start.
+    /// `starting` for a box that is up or failed), one believed after the process that wrote it is
+    /// gone, by its pid alone or without the boot, or a second start writing over the first's.
     #[test]
     fn a_start_is_in_progress_while_it_runs_and_not_after() {
         let _g = env_lock();
@@ -2447,25 +2436,52 @@ mod tests {
         );
         assert!(boxes_with_start_records().is_empty());
 
+        // Left by a start that was killed, and its pid given to another process since: later in this
+        // boot, or after a reboot. This process stands for the one that has the pid now.
+        use crate::state::starts::Starting as Record;
         let path = starting_path("web-main").unwrap();
-        let old = chrono::Utc::now() - chrono::Duration::seconds(STARTING_AT_MOST + 1);
-        std::fs::write(
-            &path,
-            serde_json::json!({ "pid": std::process::id(), "at": old.to_rfc3339() }).to_string(),
-        )
-        .unwrap();
-        assert!(
-            !start_in_progress("web-main"),
-            "a record older than any start was believed"
+        let here = Record::here();
+        for other in [
+            Record {
+                start: here.start.map(|s| s - 1),
+                ..here.clone()
+            },
+            Record {
+                boot: Some("an-earlier-boot".into()),
+                ..here.clone()
+            },
+        ] {
+            std::fs::write(&path, other.render()).unwrap();
+            assert!(
+                !start_in_progress("web-main"),
+                "another process with the start's pid was taken for the start: {other:?}"
+            );
+            assert_eq!(
+                start_failure_now("web-main").as_deref(),
+                Some(START_INTERRUPTED)
+            );
+        }
+
+        // A second start of a box whose start is running leaves that one's record as it is.
+        let first = Starting::begin("web-main");
+        first.reached("web-main", StartStep::Clone);
+        let second = Starting::begin("web-main");
+        second.reached("web-main", StartStep::Fleet);
+        drop(second);
+        remember_start_failure("web-main", "the checkout is already there");
+        assert_eq!(
+            start_step_now("web-main").map(|s| s.step).as_deref(),
+            Some("clone"),
+            "a second start that failed took the running one's record"
         );
     }
 
     /// **A start says which step it is on, and a failure keeps the step it stopped at**
     /// (SKEIN-1595), from records that agree with the reason beside them.
     ///
-    /// What would make this fail: a step not written to the record as it begins; a rewrite that
-    /// restarts the record's clock; a refusal with no step inheriting an earlier start's; a killed
-    /// start that does not say where it was; removing a running start's record (SKEIN-1627).
+    /// What would make this fail: a step not written to the record as it begins; a
+    /// refusal with no step inheriting an earlier start's; a killed start that does not say where it
+    /// was; removing a running start's record (SKEIN-1627).
     #[test]
     fn a_start_names_its_step_and_a_failure_keeps_the_step_it_stopped_at() {
         let _g = env_lock();
@@ -2479,20 +2495,10 @@ mod tests {
             None,
             "a step before the first one"
         );
-        let at = started.at.clone();
         started.reached("web-main", StartStep::Clone);
         let now = start_step_now("web-main").expect("the step under way is not on the record");
         assert_eq!((now.step.as_str(), now.number, now.of), ("clone", 3, 7));
         assert_eq!(now.what_to_do, None, "a running start is told what to do");
-        let record: serde_json::Value = serde_json::from_str(
-            &std::fs::read_to_string(starting_path("web-main").unwrap()).unwrap(),
-        )
-        .unwrap();
-        assert_eq!(
-            record["at"],
-            at.as_str(),
-            "moving on a step made the start younger"
-        );
         assert!(
             forget_failed_start("web-main").is_err(),
             "a running start's record was removed as if it had failed"
@@ -2529,8 +2535,7 @@ mod tests {
         gone.wait().unwrap();
         std::fs::write(
             starting_path("web-main").unwrap(),
-            serde_json::json!({ "pid": pid, "at": chrono::Utc::now().to_rfc3339(), "step": "launch" })
-                .to_string(),
+            serde_json::json!({ "pid": pid, "step": "launch" }).to_string(),
         )
         .unwrap();
         assert_eq!(

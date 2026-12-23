@@ -52,6 +52,7 @@ fn start_visiting_box_inner(name: &Name) -> Result<(), String> {
     let (launched, born, (ns_pid, generation, ns_start)) = if has_session {
         (None, None, adopt_anchor(&sandbox, name)?)
     } else {
+        super::start::forget_turn_state(name);
         let spec = BoxSpec::for_box(name, &mut say_on_stderr);
         let out = fleet.exec(
             &spec.render(name, "skein-shell", "exec bash -l"),

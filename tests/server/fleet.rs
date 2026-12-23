@@ -692,3 +692,62 @@ fn an_uploaded_body_is_on_the_crossings_stdin_and_not_in_its_cmdline() {
 
     let _ = std::fs::remove_dir_all(&drop_dir);
 }
+
+/// **A page is shown the boxes as they are, not as the last page to leave saw them** (SKEIN-1516).
+/// One page saw the box running and closed; the box went down with nobody watching; the next page's
+/// opening board says so. The box is up while something listens on its session socket, which is how
+/// skein reads one.
+///
+/// **What makes it fail**: the producer keeping its board when it stops, or the first turn being
+/// served the last look at which boxes run (both send the box as `live`).
+#[test]
+fn a_page_opened_later_is_not_shown_the_last_pages_board() {
+    let home = token_home("later-page");
+    let root = fleet_root_in(&home);
+    let sock = root.join("thing-a/session.sock");
+    std::fs::create_dir_all(root.join("thing-a")).unwrap();
+    std::fs::create_dir_all(home.join("places")).unwrap();
+    std::fs::write(
+        home.join("places/thing-a.json"),
+        serde_json::json!({ "sandbox": "skein-fleet", "ns_pid": 1, "home": root.join("thing-a/home"),
+            "tree": root.join("thing-a/tree"), "sock": sock })
+        .to_string(),
+    )
+    .unwrap();
+    let up = std::os::unix::net::UnixListener::bind(&sock).expect("a session socket");
+    let (child, addr) = serving(
+        skein_server()
+            .env("SKEIN_HOME", home.path())
+            .env("SKEIN_FLEET_ROOT", &root)
+            .env("SKEIN_WARDEN", "127.0.0.1:1")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
+    let _kid = Kid(child);
+    // The state of the box in the first board a page opened now is sent.
+    let opening = || {
+        let mut page = TcpStream::connect(&addr).unwrap();
+        page.set_read_timeout(Some(Duration::from_secs(20)))
+            .unwrap();
+        write!(
+            page,
+            "GET /api/events HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {API_TOKEN}\r\n\r\n"
+        )
+        .unwrap();
+        let (mut said, mut buf) = (String::new(), [0u8; 4096]);
+        loop {
+            let n = page.read(&mut buf).expect("a board within the wait");
+            assert!(n > 0, "the stream ended with no board: {said}");
+            said.push_str(&String::from_utf8_lossy(&buf[..n]));
+            let row = said.split("\"name\":\"thing-a\",\"state\":\"").nth(1);
+            if let Some((state, _)) = row.and_then(|r| r.split_once('"')) {
+                return state.to_string();
+            }
+        }
+    };
+    assert_eq!(opening(), "live");
+    // Past the producer's next turn, which finds nobody listening.
+    std::thread::sleep(skein::stream::TICK * 3);
+    drop(up);
+    assert_eq!(opening(), "stale");
+}

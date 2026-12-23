@@ -674,6 +674,14 @@ pub(crate) fn parse_proc_starttime(stat: &str) -> Option<u64> {
     after.split_whitespace().nth(19)?.parse().ok()
 }
 
+/// Which process `pid` is now: the boot it runs in and when in that boot it started, which no other
+/// process has, where the pid alone is given out again. `None` when there is no such process.
+pub(crate) fn process_now(pid: u64) -> Option<(String, u64)> {
+    let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    Some((boot.trim().to_string(), parse_proc_starttime(&stat)?))
+}
+
 /// End the whole process group `child` leads, and reap `child`.
 ///
 /// **Only sound for a child spawned with `process_group(0)`**, as everything in [`run_bounded`] is.

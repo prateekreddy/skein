@@ -58,8 +58,10 @@ pub fn of_file(file: &str) -> Option<(&str, Kind)> {
 pub struct Starting {
     /// The process running the start.
     pub pid: Option<u64>,
-    /// When it began, RFC 3339.
-    pub at: Option<String>,
+    /// The boot that process runs in and when in it the process started (`util::process_now`):
+    /// which process `pid` named, since a pid is given out again, and soonest after a reboot.
+    pub boot: Option<String>,
+    pub start: Option<u64>,
     /// The step it is on, by its key.
     pub step: Option<String>,
     /// What that step is doing now, in words.
@@ -73,15 +75,35 @@ impl Starting {
         let text_of = |key: &str| v.get(key).and_then(|x| x.as_str()).map(str::to_string);
         Some(Starting {
             pid: v.get("pid").and_then(|p| p.as_u64()),
-            at: text_of("at"),
+            boot: text_of("boot"),
+            start: v.get("start").and_then(|s| s.as_u64()),
             step: text_of("step"),
             now: text_of("now"),
         })
     }
 
-    /// The record's text: `pid` and `at`, and `step` and `now` when there are any.
+    /// A start this process runs, before its first step.
+    pub fn here() -> Starting {
+        let pid = u64::from(std::process::id());
+        let (boot, start) = crate::util::process_now(pid).unzip();
+        Starting {
+            pid: Some(pid),
+            boot,
+            start,
+            ..Starting::default()
+        }
+    }
+
+    /// Whether the process the record names still runs: that process, not another given its pid.
+    pub fn runs(&self) -> bool {
+        let now = self.pid.and_then(crate::util::process_now);
+        now.is_some() && now == self.boot.clone().zip(self.start)
+    }
+
+    /// The record's text: `pid`, `boot` and `start`, and `step` and `now` when there are any.
     pub fn render(&self) -> String {
-        let mut body = serde_json::json!({ "pid": self.pid, "at": self.at });
+        let mut body =
+            serde_json::json!({ "pid": self.pid, "boot": self.boot, "start": self.start });
         if let Some(step) = &self.step {
             body["step"] = step.as_str().into();
         }
@@ -118,7 +140,8 @@ mod tests {
 
         let record = Starting {
             pid: Some(42),
-            at: Some("2026-12-15T10:00:00+00:00".into()),
+            boot: Some("boot-a".into()),
+            start: Some(900),
             step: Some("clone".into()),
             now: None,
         };

@@ -490,7 +490,9 @@ mod tests {
         // this machine (SKEIN-592). The dispatch is the same, in Rust: the wedged anchor reads as
         // the previous boot, the relaunch reports a fresh anchor, and the fresh anchor stamps as
         // the current boot.
-        let (log_at, stop_at) = (log.clone(), stopped.clone());
+        // Who the launch record says stopped the box, once the stop has run and before the relaunch.
+        let stopped_by = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let (log_at, stop_at, by) = (log.clone(), stopped.clone(), stopped_by.clone());
         let _stood_in = crate::place::seam::install(Box::new(move |argv: &[String]| {
             use std::io::Write;
             let all = argv.join(" ");
@@ -503,6 +505,9 @@ mod tests {
             let answer = if all.contains("tree=0; sess=0") {
                 // Before the stop: a tree and a session. After it: a tree and no session, which is
                 // what sends the relaunch.
+                if stop_at.exists() {
+                    *by.lock().unwrap() = crate::signals::stopped_by("wedged-box");
+                }
                 format!(
                     "if [ -f {s} ]; then echo 10; else echo 11; fi",
                     s = stop_at.display()
@@ -530,15 +535,13 @@ mod tests {
         std::fs::create_dir_all(crate::reports::box_reports_dir("wedged-box")).unwrap();
         ensure_box_session(&crate::util::Name::new("wedged-box").unwrap())
             .expect("the wedge heals rather than erroring");
-        // And the box's row can say why it went (SKEIN-2008): the fake relaunch starts no agent, so
-        // the record is still the stop's.
+        // And the box's row could say why it went while it was down (SKEIN-2008), and not after.
         assert_eq!(
-            crate::signals::agent_launch("wedged-box").map(|l| l.event),
-            Some(crate::signals::LaunchEvent::Stopped(
-                crate::reports::StopReason::Orphan
-            )),
+            *stopped_by.lock().unwrap(),
+            Some(crate::reports::StopReason::Orphan),
             "the orphan's stop did not say who stopped it"
         );
+        assert_eq!(crate::signals::stopped_by("wedged-box"), None);
         let argv = std::fs::read_to_string(&log).unwrap_or_default();
         // `cgroup.kill` and not `kill-server`: the stop no longer runs a tmux client on a socket
         // under the box's own root (ISO-6), so the cgroup write IS the stop.

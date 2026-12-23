@@ -146,7 +146,16 @@ pub fn load_views() -> Vec<BoxView> {
             };
             // Liveness through `box_liveness`, the one reading the board and the per-box session
             // view share: a placed box's tmux server in the shared sandbox.
-            let live = box_liveness(&name);
+            // A box whose record does not read has no anchor, and the sweep asked its socket.
+            let live = match unreadable.contains_key(&name) {
+                true => crate::fleet::fleet_liveness()
+                    .get(&name)
+                    .map(|up| match up {
+                        true => Liveness::Running,
+                        false => Liveness::Stopped,
+                    }),
+                false => box_liveness(&name),
+            };
             // The row's status is the box status noun's (`state::box_status`): what is observed
             // about the box, gathered here, and one derivation. A start's records are read as
             // `fleet::start` keeps them; a failure after the box came up (SKEIN-1922) is said
@@ -300,9 +309,7 @@ pub fn load_views() -> Vec<BoxView> {
             // it is running, and that is not a shortcut: a stopped box has no namespace to be
             // uncovered in, and starting it runs the current launcher. Saying "older" of one would
             // be asking somebody to restart a box that is already going to get the current cover
-            // the moment it exists. A running box always has a record: its liveness is read off it
-            // (`box_liveness`), so a box with none, or with one that will not parse, is never
-            // running here.
+            // the moment it exists. A running box whose record does not read has none to compare.
             let stale: Vec<String> = match (live == Some(Liveness::Running), record.as_ref()) {
                 (true, Some(rec)) => crate::fleet::why_cover_is_stale(&name, rec)
                     .into_iter()
@@ -370,8 +377,8 @@ pub fn load_views() -> Vec<BoxView> {
                     .filter(|_| live == Some(Liveness::Running))
                     .and_then(|rec| rec.scoped),
                 // Same record, same tick. Empty for a stopped box, which has no session to be
-                // walled; a running box always has a record, since its liveness is read off it,
-                // and one whose launcher did not say is `unrecorded` (SKEIN-1915).
+                // walled, and for one whose record does not read; a running box whose launcher did
+                // not say is `unrecorded` (SKEIN-1915).
                 signals: match (live == Some(Liveness::Running), record.as_ref()) {
                     (true, Some(rec)) => crate::fleet::signals_on_row(rec),
                     _ => String::new(),
@@ -786,7 +793,8 @@ mod tests {
     /// is a listing that fails the same way for root and for anyone else.
     ///
     /// What would make it fail: not putting the unreadable names on the board (no row); not
-    /// standing the checkouts in for an unlistable `places` (no row in the second half).
+    /// standing the checkouts in for an unlistable `places` (no row in the second half); not asking
+    /// the unreadable box's socket (its row reads `working`, from a session that is gone).
     #[test]
     fn a_box_skein_cannot_read_the_placement_of_has_a_row_that_says_so() {
         let _g = env_lock();
@@ -801,6 +809,9 @@ mod tests {
         save_config(&config).unwrap();
         placed("demo-fine");
         fs::write(crate::state::places::record(&home, "demo-torn"), b"").unwrap();
+        // Its last session's word, and a directory with no session in it: it is not running.
+        fs::create_dir_all(crate::util::fleet_root() + "/demo-torn").unwrap();
+        last_said("demo-torn", "working");
 
         let views = load_views();
         let torn = views
@@ -812,6 +823,10 @@ mod tests {
             headline.contains("cannot read this box's placement record")
                 && headline.contains("demo-torn.json"),
             "the row does not say its record could not be read, or which file: {headline:?}"
+        );
+        assert_eq!(
+            torn.state, "stale",
+            "a box with no session is shown as its last session left it"
         );
         assert!(
             views.iter().any(|v| v.name == "demo-fine"),
@@ -861,12 +876,15 @@ mod tests {
 
         let starts = crate::state::starts::dir(&home);
         fs::create_dir_all(&starts).unwrap();
-        let now = chrono::Utc::now().to_rfc3339();
+        use crate::state::starts::Starting;
         // Started by this process, which is alive: a start under way.
         fs::write(
             starts.join("demo-new.starting"),
-            serde_json::json!({ "pid": std::process::id(), "at": now, "step": "clone" })
-                .to_string(),
+            Starting {
+                step: Some("clone".into()),
+                ..Starting::here()
+            }
+            .render(),
         )
         .unwrap();
         // Started by a process that has exited: killed before it could clean up.
@@ -875,7 +893,12 @@ mod tests {
         gone.wait().unwrap();
         fs::write(
             starts.join("demo-dead.starting"),
-            serde_json::json!({ "pid": gone_pid, "at": now, "step": "launch" }).to_string(),
+            Starting {
+                pid: Some(gone_pid.into()),
+                step: Some("launch".into()),
+                ..Starting::here()
+            }
+            .render(),
         )
         .unwrap();
         crate::fleet::remember_start_failure(
@@ -1432,6 +1455,94 @@ mod tests {
             ])
         }));
         (pid, crossing)
+    }
+
+    /// Box `name`'s hook edge as its session last wrote it, just now.
+    fn last_said(name: &str, status: &str) {
+        fs::create_dir_all(crate::reports::box_reports_dir(name)).unwrap();
+        fs::write(
+            crate::reports::report(name, crate::reports::TURN),
+            serde_json::json!({ "box": name, "status": status, "ts": chrono::Utc::now().to_rfc3339() })
+                .to_string(),
+        )
+        .unwrap();
+    }
+
+    fn row_of(name: &str) -> BoxView {
+        load_views()
+            .into_iter()
+            .find(|v| v.name == name)
+            .unwrap_or_else(|| panic!("{name} has no row"))
+    }
+
+    /// **A relaunched box is not shown as its last session left it** (SKEIN-1516). The fleet
+    /// restarted under an agent at a permission prompt, or skein stopped the box; opening its Shell
+    /// tab brings the box up with no agent in it.
+    ///
+    /// What would make it fail: the relaunch keeping what the last session said (the running row
+    /// reads `needs-input`, then `ended` with "Stopped" on it).
+    #[test]
+    fn a_relaunched_box_is_not_shown_as_its_last_session_left_it() {
+        let _g = env_lock();
+        let (home, pins) = relaunch_fixture(None);
+        let name = crate::util::Name::new("demo-task").unwrap();
+        let (_, _crossing) = relaunch_crossing("exit 0");
+
+        last_said("demo-task", "blocked");
+        assert_eq!(
+            row_of("demo-task").state,
+            "stale",
+            "the fixture is not down"
+        );
+        crate::fleet::ensure_box_session(&name).expect("the relaunch works");
+        assert_eq!(row_of("demo-task").state, "live");
+
+        place_down(&crate::testutil::fleet_root_beside(&home), None);
+        crate::fleet::say_stopped(&name, crate::reports::StopReason::Cockpit);
+        assert_ne!(row_of("demo-task").stopped, "", "the stop was not recorded");
+        crate::fleet::ensure_box_session(&name).expect("the relaunch works");
+        let up = row_of("demo-task");
+        assert_eq!((up.state.as_str(), up.headline), ("live", None));
+
+        drop(pins);
+        *REPOS_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// **A box stopped on purpose reads stopped, not failed, though its last start did not finish**
+    /// (SKEIN-1516): that start brought it up and failed at its kit, it ran, and somebody stopped it.
+    /// The same for a start whose process was killed there, which leaves its record behind.
+    ///
+    /// What would make it fail: the stop keeping the failure, or only the start record.
+    #[test]
+    fn a_box_stopped_after_an_unfinished_start_reads_stopped() {
+        use crate::state::starts;
+        let _g = env_lock();
+        let (home, pins) = relaunch_fixture(None);
+        let name = crate::util::Name::new("demo-task").unwrap();
+        let _crossing = crate::place::seam::install(Box::new(|_: &[String]| {
+            Some(vec!["sh".into(), "-c".into(), "cat >/dev/null".into()])
+        }));
+        fs::create_dir_all(crate::reports::box_reports_dir("demo-task")).unwrap();
+        let killed = starts::Starting {
+            boot: Some("an-earlier-boot".into()),
+            step: Some("provision".into()),
+            ..starts::Starting::here()
+        };
+        let unfinished: [&dyn Fn(); 2] = [
+            &|| crate::fleet::remember_start_failure("demo-task", "the kit was not installed"),
+            &|| fs::write(starts::starting(&home, "demo-task"), killed.render()).unwrap(),
+        ];
+        for leave in unfinished {
+            leave();
+            assert_eq!(row_of("demo-task").state, "failed", "nothing to answer");
+            crate::sandbox::stop_box(&name, crate::reports::StopReason::Cockpit).unwrap();
+            let row = row_of("demo-task");
+            assert_eq!((row.state.as_str(), row.failure), ("stale", None));
+            assert_ne!(row.stopped, "", "the row does not say who stopped it");
+        }
+
+        drop(pins);
+        *REPOS_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
     /// **A relaunch whose provisioning fails is recorded, and a running box's row says so**
