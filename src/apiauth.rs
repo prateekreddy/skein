@@ -32,17 +32,28 @@
 //! plumbing rather than on anything skein controls. A rule that has to be re-derived per Docker
 //! release is not a boundary. A secret is true regardless of how the packet got here.
 //!
-//! **Why a cookie.** The browser sends it on every same-origin request automatically — every
-//! `fetch` in the page and the terminal WebSocket alike — so authenticating the cockpit changed no
-//! calling code at all. A `Bearer` header is accepted too, for `curl` and the CLI.
+//! **A browser holds two values, and neither opens anything alone.** Both are made from the token
+//! ([`session_cookie`], [`page_key`]) and neither gives back the token or the other:
+//!
+//! * a cookie, which the browser sends by itself and page script cannot read. A browser sends a
+//!   host's cookies to every port of that host, so another server on this machine may be sent it.
+//! * a key the page keeps in its own storage, which is per port, and puts on each request. Script in
+//!   the page can read it.
+//!
+//! `curl` and the CLI send the token itself, as `Authorization: Bearer`. The token is not taken as a
+//! cookie.
 
 use axum::http::{HeaderMap, StatusCode};
 
-/// The cookie the browser carries. `HttpOnly`, so page script cannot read it back out and hand it
+/// The cookie the browser carries: [`session_cookie`], never the token. `HttpOnly`, so page script
+/// cannot read it back out and hand it
 /// somewhere; `SameSite=Strict`, which closes the cross-site POSTs the API was open to — the JSON
 /// routes were protected only by axum's content-type check and preflight, and the bodyless ones
 /// (`/api/fleet/git-probe`, and the repo pull since removed) were not protected at all.
 pub const COOKIE: &str = "skein_api";
+
+/// The header the page puts its key in ([`page_key`]).
+pub const PAGE_HEADER: &str = "x-skein-page";
 
 /// `$SKEIN_HOME/private/api-token` (SKEIN-1152; at the top of `$SKEIN_HOME` before it).
 fn token_path() -> std::path::PathBuf {
@@ -273,21 +284,65 @@ fn cookie_token(headers: &HeaderMap) -> Option<String> {
     })
 }
 
-/// Is `offered` the fleet's token? Constant-time, for callers outside [`authorised`].
-///
-/// The `?t=` exchange in `skein-server` compared with `==` — the only plain-string comparison of
-/// this secret in the crate, and the one that turns a URL into a session cookie. [`same`] exists
-/// precisely so that comparison is not written by hand twice, and this is how a caller that is not
-/// looking at headers reaches it.
-pub fn matches(offered: &str) -> bool {
-    if disabled() {
-        return true;
-    }
-    minted().is_ok_and(|want| want.same(offered.trim()))
+/// A value only a holder of `token` can make, one per `label`.
+fn derived(token: &crate::secret::Secret, label: &str) -> crate::secret::Secret {
+    let out = crate::machine::pair::hmac_sha256(token.expose().as_bytes(), label.as_bytes());
+    crate::secret::Secret::new(out.iter().map(|b| format!("{b:02x}")).collect::<String>())
 }
 
-/// Does this request carry the fleet's token — as a cookie, or as `Authorization: Bearer`?
-pub fn authorised(headers: &HeaderMap) -> bool {
+/// What the browser's cookie holds, for a fleet with this token.
+pub fn session_cookie(token: &crate::secret::Secret) -> crate::secret::Secret {
+    derived(token, "skein cockpit: the browser's cookie")
+}
+
+/// What the page keeps in its own storage, for a fleet with this token.
+pub fn page_key(token: &crate::secret::Secret) -> crate::secret::Secret {
+    derived(token, "skein cockpit: the page's key")
+}
+
+/// Trade the fleet's token for a browser's cookie and key, in that order; `None` for anything else.
+///
+/// The token comes from a `?t=` link, or from the cookie of a browser that opened its link when the
+/// cookie held the token. The cookie [`session_cookie`] makes is not the token and gets nothing
+/// here: it is the value another local server may have been sent.
+pub fn exchange(
+    offered: &str,
+    headers: &HeaderMap,
+) -> Option<(crate::secret::Secret, crate::secret::Secret)> {
+    let token = minted().ok()?;
+    (token.same(offered.trim()) || cookie_token(headers).is_some_and(|got| token.same(&got)))
+        .then(|| (session_cookie(&token), page_key(&token)))
+}
+
+/// Does the cookie hold the token itself, so that loading the page again is all it needs
+/// ([`exchange`])?
+pub fn cookie_from_before(headers: &HeaderMap) -> bool {
+    cookie_token(headers).is_some_and(|got| minted().is_ok_and(|token| token.same(&got)))
+}
+
+/// The page's key where a request cannot carry a header: `?k=`, on the few `GET`s a browser makes
+/// for the page by itself. The board's stream and the terminals' sockets, a file a picture is drawn
+/// from, and the sealed file a link downloads.
+fn key_in_url(method: &axum::http::Method, uri: &axum::http::Uri) -> Option<String> {
+    let parts: Vec<&str> = uri.path().strip_prefix('/')?.split('/').collect();
+    let listed = matches!(
+        parts.as_slice(),
+        ["api", "events"]
+            | ["api", "boxes", _, "terminal" | "file"]
+            | ["api", "login", _, "terminal"]
+            | ["api", "repos", _, "move-file"]
+    );
+    if method != axum::http::Method::GET || !listed {
+        return None;
+    }
+    uri.query()?
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("k=").map(str::to_string))
+}
+
+/// Does this request carry the fleet's token as `Authorization: Bearer`, or a browser's cookie and
+/// page key together?
+pub fn authorised(method: &axum::http::Method, uri: &axum::http::Uri, headers: &HeaderMap) -> bool {
     if disabled() {
         return true;
     }
@@ -296,8 +351,12 @@ pub fn authorised(headers: &HeaderMap) -> bool {
         // that an unreadable `~/.skein` silently reopens every route this exists to close.
         return false;
     };
-    if let Some(got) = cookie_token(headers) {
-        if want.same(&got) {
+    let key = match headers.get(PAGE_HEADER) {
+        Some(key) => key.to_str().ok().map(str::to_string),
+        None => key_in_url(method, uri),
+    };
+    if let (Some(cookie), Some(key)) = (cookie_token(headers), key) {
+        if session_cookie(&want).same(&cookie) & page_key(&want).same(&key) {
             return true;
         }
     }
@@ -337,7 +396,7 @@ pub fn chat_token_path_in(home: &std::path::Path) -> std::path::PathBuf {
 /// apart from the API token's. Its one caller to come is the chat bridge (SKEIN-1568), which runs
 /// on the host; until then a test is the only thing that mints one.
 ///
-/// It is never a browser session: the `?t=` exchange ([`matches`]) and the cookie compare with the
+/// It is never a browser session: the `?t=` exchange ([`exchange`]) and the cookie compare with the
 /// API token only, so this is honoured as `Authorization: Bearer` and nowhere else.
 pub fn chat_token() -> Result<crate::secret::Secret, String> {
     let path = chat_token_path_in(&crate::config::skein_home());
@@ -357,7 +416,11 @@ pub fn chat_token() -> Result<crate::secret::Secret, String> {
 /// floor, and the auth-off switch does not lift it, since the switch is about callers with no
 /// credential. It is read, never minted, here: a fleet whose bridge never asked for one has no chat
 /// credential at all.
-pub fn surface(headers: &HeaderMap) -> Option<Surface> {
+pub fn surface(
+    method: &axum::http::Method,
+    uri: &axum::http::Uri,
+    headers: &HeaderMap,
+) -> Option<Surface> {
     let bearer = headers
         .get(axum::http::header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
@@ -371,7 +434,7 @@ pub fn surface(headers: &HeaderMap) -> Option<Surface> {
             }
         }
     }
-    authorised(headers).then_some(Surface::Cockpit)
+    authorised(method, uri, headers).then_some(Surface::Cockpit)
 }
 
 /// What chat may reach: the queue, an answer by ref (held to each kind's floor by the reply route),
@@ -428,6 +491,63 @@ mod tests {
         h
     }
 
+    /// [`super::authorised`] and [`super::surface`] for a read no route takes a key in the URL of.
+    fn authorised(headers: &HeaderMap) -> bool {
+        super::authorised(
+            &axum::http::Method::GET,
+            &"/api/boxes".parse().unwrap(),
+            headers,
+        )
+    }
+    fn surface(headers: &HeaderMap) -> Option<Surface> {
+        super::surface(
+            &axum::http::Method::GET,
+            &"/api/boxes".parse().unwrap(),
+            headers,
+        )
+    }
+
+    /// **What would make this fail:** the same label for both, or either made without the token.
+    #[test]
+    fn a_browsers_two_values_are_neither_the_token_nor_each_other() {
+        let [one, other] = ["skein-test-a", "skein-test-b"].map(crate::secret::Secret::new);
+        let made = [
+            session_cookie(&one),
+            page_key(&one),
+            session_cookie(&other),
+            page_key(&other),
+        ];
+        for (i, a) in made.iter().enumerate() {
+            assert_eq!(a.expose().len(), 64);
+            assert!(!a.is(&one) && !a.is(&other));
+            assert!(made[i + 1..].iter().all(|b| !a.is(b)));
+        }
+    }
+
+    /// **What would make this fail:** `?k=` read on any other route, or on a request that changes
+    /// something.
+    #[test]
+    fn a_key_in_the_url_is_read_only_where_a_page_cannot_send_a_header() {
+        use axum::http::Method;
+        for (method, uri, read) in [
+            (Method::GET, "/api/events?k=x", true),
+            (Method::GET, "/api/boxes/web/terminal?shell=1&k=x", true),
+            (Method::GET, "/api/login/claude/terminal?k=x", true),
+            (Method::GET, "/api/boxes/web/file?path=a&k=x", true),
+            (Method::GET, "/api/repos/web/move-file?k=x", true),
+            (Method::GET, "/api/events?kk=x", false),
+            (Method::GET, "/api/boxes?k=x", false),
+            (Method::GET, "/api/boxes/web/files?k=x", false),
+            (Method::GET, "/api/acts/1/stream?k=x", false),
+            (Method::HEAD, "/api/events?k=x", false),
+            (Method::POST, "/api/boxes/web/file?k=x", false),
+            (Method::POST, "/api/boxes/web/stop?k=x", false),
+        ] {
+            let got = key_in_url(&method, &uri.parse().unwrap());
+            assert_eq!(got.as_deref(), read.then_some("x"), "{method} {uri}");
+        }
+    }
+
     #[test]
     fn a_cookie_is_read_by_its_whole_name() {
         let h = headers(&[(
@@ -449,7 +569,7 @@ mod tests {
 
     /// The comparison this module authenticates with is `Secret::same`, and it is checked here as
     /// well as in `secret` because *which* comparison is used is a fact about this file: the `==`
-    /// that used to sit in the `?t=` exchange is the reason [`matches`] exists at all.
+    /// that used to sit in the `?t=` exchange is why [`exchange`] compares here.
     #[test]
     fn comparison_rejects_near_misses_and_length_games() {
         let want = crate::secret::Secret::new("skein-test-abc");
@@ -521,14 +641,29 @@ mod tests {
             axum::http::header::AUTHORIZATION,
             &format!("Bearer {good}"),
         )])));
-        assert!(authorised(&headers(&[(
-            axum::http::header::COOKIE,
-            &format!("{COOKIE}={good}"),
-        )])));
-        assert!(!authorised(&headers(&[(
-            axum::http::header::COOKIE,
-            &format!("{COOKIE}={}", "0".repeat(64)),
-        )])));
+        // A browser needs both of its values, each in its own place, and the token is neither.
+        let token = crate::secret::Secret::new(good);
+        let (cookie, key) = (session_cookie(&token), page_key(&token));
+        let (cookie, key, none) = (cookie.expose(), key.expose(), "0".repeat(64));
+        for (in_cookie, in_header, opens) in [
+            (cookie, key, true),
+            (cookie, "", false),
+            ("", key, false),
+            (key, cookie, false),
+            (cookie, cookie, false),
+            (key, key, false),
+            (cookie, good, false),
+            (good, key, false),
+            (good, good, false),
+            (cookie, &none, false),
+            (&none, key, false),
+        ] {
+            let sent = headers(&[
+                (axum::http::header::COOKIE, &format!("{COOKIE}={in_cookie}")),
+                (axum::http::HeaderName::from_static(PAGE_HEADER), in_header),
+            ]);
+            assert_eq!(authorised(&sent), opens, "{in_cookie} and {in_header}");
+        }
     }
 
     /// `skein doctor` prints the cockpit URL, so it reads the token — and reading must not create it.
@@ -627,7 +762,7 @@ mod tests {
             "the chat credential worked as a cookie"
         );
         assert!(
-            !matches(chat.expose()),
+            exchange(chat.expose(), &HeaderMap::new()).is_none(),
             "the chat credential became a session"
         );
 

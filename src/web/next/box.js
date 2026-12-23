@@ -196,8 +196,8 @@ function createTerm(name, kind) {
   // The shell is the route's `?shell=1`: a plain shell in the box (`sandbox::shell_argv`, or
   // `$SKEIN_SHELL_CMD`), beside the agent's session rather than in it.
   const ws = kind === "shell"
-    ? new WebSocket(`${proto}://${location.host}/api/boxes/${encodeURIComponent(name)}/terminal?shell=1`)
-    : new WebSocket(`${proto}://${location.host}/api/boxes/${encodeURIComponent(name)}/terminal?agent=${encodeURIComponent(runtime)}`);
+    ? new WebSocket(keyed(`${proto}://${location.host}/api/boxes/${encodeURIComponent(name)}/terminal?shell=1`))
+    : new WebSocket(keyed(`${proto}://${location.host}/api/boxes/${encodeURIComponent(name)}/terminal?agent=${encodeURIComponent(runtime)}`));
   ws.binaryType = "arraybuffer";
   const s = { name, kind, term, fit, ws, host, disco, dead: false, ended: false, live: false,
     after: "", next: null, retryAt: 0 };

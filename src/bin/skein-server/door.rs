@@ -97,7 +97,9 @@ pub(super) async fn gate(
     mut request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
-    if let Some(surface) = skein::apiauth::surface(request.headers()) {
+    if let Some(surface) =
+        skein::apiauth::surface(request.method(), request.uri(), request.headers())
+    {
         if surface == skein::apiauth::Surface::Chat
             && !skein::apiauth::chat_may_reach(request.method(), request.uri().path())
         {
@@ -135,15 +137,25 @@ pub(super) async fn gate(
     if open_to_all(request.uri().path()) {
         return next.run(request).await;
     }
+    // A page loaded before this server started has the token in its cookie and no key. Its wall asks
+    // this one read until the answer is not a 401 and then loads the page again (`askAgain`,
+    // `src/web/next/noauth.js`), which is all that browser needs ([`index`]).
+    if request.uri().path() == "/api/repos" && skein::apiauth::cookie_from_before(request.headers())
+    {
+        return (StatusCode::CONFLICT, "load the cockpit again\n").into_response();
+    }
     skein::apiauth::refusal().into_response()
 }
 
 /// The cockpit page, and the one place the fleet's API token becomes a browser session.
 ///
-/// `?t=<token>` is exchanged for an `HttpOnly` cookie and then **redirected away**, so the secret
-/// does not stay in the address bar, in history, or in the `Referer` of anything the page later
-/// links to. Every `fetch` in the document and the terminal WebSocket then carry it automatically,
-/// which is why authenticating the API changed no calling code.
+/// `?t=<token>` is exchanged for the browser's two values (`skein::apiauth`) and then **redirected
+/// away**, so the token does not stay in the address bar, in history, or in the `Referer` of
+/// anything the page later links to. The cookie is `HttpOnly`. The page's key goes in the redirect's
+/// fragment, which a browser sends to no server; the page keeps it and clears it from the address.
+///
+/// A cookie that holds the token itself is exchanged the same way, so a browser that opened its link
+/// before there was a key goes on without opening it again.
 ///
 /// The document itself is served to anyone who asks. It holds no secrets — it is the same HTML
 /// compiled into this binary — and gating it would only mean an unauthenticated visitor got a blank
@@ -152,8 +164,11 @@ pub(super) async fn gate(
 /// The page is the one built from `src/web/next/` (SKEIN-1587). The old page, the `/v2` board and
 /// `/next`, where this page was served beside the old one, went at the swap (SKEIN-1734); a
 /// bookmark to either path is answered like any other unknown path.
-pub(super) async fn index(Query(q): Query<HashMap<String, String>>) -> Response {
-    page(&q, "/", NEXT)
+pub(super) async fn index(
+    Query(q): Query<HashMap<String, String>>,
+    headers: axum::http::HeaderMap,
+) -> Response {
+    page(&q, &headers, "/", NEXT)
 }
 
 /// One page, one session exchange.
@@ -161,7 +176,12 @@ pub(super) async fn index(Query(q): Query<HashMap<String, String>>) -> Response 
 /// `?t=<token>` is exchanged for an `HttpOnly` cookie and redirected **back to the page that was
 /// asked for**. There is one page now; the path stays an argument because the redirect is a
 /// property of the exchange, not of `/`.
-fn page(q: &HashMap<String, String>, self_path: &str, body: &'static str) -> Response {
+fn page(
+    q: &HashMap<String, String>,
+    sent: &axum::http::HeaderMap,
+    self_path: &str,
+    body: &'static str,
+) -> Response {
     let headers = [
         (axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8"),
         // The UI is embedded in and version-coupled to this binary. Reusing an older document after
@@ -169,32 +189,32 @@ fn page(q: &HashMap<String, String>, self_path: &str, body: &'static str) -> Res
         (axum::http::header::CACHE_CONTROL, "no-store"),
     ];
     let offered = q.get("t").map(String::as_str).unwrap_or_default();
-    // `apiauth::same`, not `==`. This is the one place the fleet's token is compared with a plain
-    // string equality, and it is the place that mints the browser session — every other comparison
-    // already goes through the constant-time helper written for exactly this.
-    if !offered.is_empty() && skein::apiauth::matches(offered) {
-        {
-            // `SameSite=Strict` is what closes cross-site POSTs to this API. `Path=/` covers the
-            // WebSocket as well as `/api`. No `Secure`, because the ordinary case is plain http on
-            // loopback and a Secure cookie would simply never be stored there.
-            return (
-                StatusCode::SEE_OTHER,
-                [
-                    (axum::http::header::LOCATION, self_path.to_string()),
-                    (
-                        axum::http::header::SET_COOKIE,
-                        format!(
-                            "{}={offered}; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000",
-                            skein::apiauth::COOKIE
-                        ),
+    if let Some((cookie, key)) = skein::apiauth::exchange(offered, sent) {
+        // `SameSite=Strict` is what closes cross-site POSTs to this API. `Path=/` covers the
+        // WebSocket as well as `/api`. No `Secure`, because the ordinary case is plain http on
+        // loopback and a Secure cookie would simply never be stored there.
+        return (
+            StatusCode::SEE_OTHER,
+            [
+                (
+                    axum::http::header::LOCATION,
+                    format!("{self_path}#k={}", key.expose()),
+                ),
+                (
+                    axum::http::header::SET_COOKIE,
+                    format!(
+                        "{}={}; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000",
+                        skein::apiauth::COOKIE,
+                        cookie.expose()
                     ),
-                ],
-                "",
-            )
-                .into_response();
-        }
-        // A wrong token gets the page and no cookie, rather than a hint that it was wrong.
+                ),
+                (axum::http::header::CACHE_CONTROL, "no-store".to_string()),
+            ],
+            "",
+        )
+            .into_response();
     }
+    // A wrong token gets the page and no cookie, rather than a hint that it was wrong.
     (headers, body).into_response()
 }
 

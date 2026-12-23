@@ -119,7 +119,7 @@ fn server_serves_ui_vendor_and_guards_routes() {
         "the token offered to / was not exchanged for a session"
     );
     assert!(
-        exchanged.to_ascii_lowercase().contains("location: /\r\n"),
+        exchanged.to_ascii_lowercase().contains("location: /#k="),
         "the session exchange sent the visitor somewhere other than /: {exchanged}"
     );
     assert!(

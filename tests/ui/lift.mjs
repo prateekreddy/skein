@@ -440,7 +440,7 @@ export async function streamFromRoutes(page, { tries = 3 } = {}) {
     };
     return Promise.all(paths.map(one));
   }, [paths, STREAM_READ]);
-  await page.route("**/api/events", async route => {
+  await page.route(/\/api\/events(\?|$)/, async route => {
     const got = {};
     try {
       let left = [...STREAMED];

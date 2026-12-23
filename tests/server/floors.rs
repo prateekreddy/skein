@@ -230,12 +230,13 @@ fn the_cockpit_credential_is_unchanged() {
 
     let (code, raw) = http_get_unauthenticated(&addr, &format!("/?t={API_TOKEN}"));
     assert!(
-        code == 303 && raw.contains(&format!("skein_api={API_TOKEN}")),
+        code == 303 && raw.contains("skein_api=") && !raw.contains(API_TOKEN),
         "the cockpit link no longer becomes a session: {raw}"
     );
     let cookie = format!(
-        "GET /api/boxes HTTP/1.1\r\nHost: {addr}\r\nCookie: skein_api={API_TOKEN}\r\n\
-         Connection: close\r\n\r\n"
+        "GET /api/boxes HTTP/1.1\r\nHost: {addr}\r\n{}\
+         Connection: close\r\n\r\n",
+        as_the_page()
     );
     let (code, raw) = send(&addr, "GET /api/boxes (cockpit cookie)", cookie.as_bytes());
     assert_eq!(code, 200, "the cockpit session lost a route: {raw}");

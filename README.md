@@ -161,8 +161,8 @@ Then three things, in this order: open the cockpit, sign an agent in, and add a 
 open "http://127.0.0.1:7878/?t=$(cat ~/.skein/private/api-token)"
 ```
 
-(`xdg-open` on Linux.) Your browser keeps the token in a cookie, so this is a one-time step. A page
-opened without it says so and shows this same line; see [Opening the cockpit](#opening-the-cockpit).
+(`xdg-open` on Linux.) Your browser keeps what the link gives it, so this is a one-time step for each address you
+open the cockpit at. A page opened without it says so and shows this same line; see [Opening the cockpit](#opening-the-cockpit).
 
 **Sign an agent in, and don't skip it.** It authenticates the agent runtime once inside the shared
 sandbox, and every box inherits that session. Without it each box comes up sitting at a login
@@ -387,7 +387,11 @@ a box that can read every other box's credentials should never be one you have t
 
 The API needs the fleet's token, which lives at `~/.skein/private/api-token` (0600). Open the cockpit once
 with the line from [Getting started](#getting-started) — the same one a page without the token
-shows — and the browser keeps a `HttpOnly` cookie; after that plain `http://127.0.0.1:7878` works. A
+shows — and after that plain `http://127.0.0.1:7878` works. The browser keeps two values made from
+the token, a `HttpOnly` cookie and a key in that address's own storage, and needs both. So another
+address, such as a Tailscale name, needs its own link once: the same `?t=` with that address in
+front. The link is needed again if the browser's data is cleared, and on an iPhone that has not
+opened the cockpit for a week, because Safari drops the key then. A
 script sends `Authorization: Bearer $(cat ~/.skein/private/api-token)`.
 
 **Why it exists.** Loopback is not the boundary it looks like. A box in the fleet reaches the host
@@ -396,6 +400,18 @@ own write-access request, or un-scope its own box, and collect a real GitHub tok
 never meant to touch. Static assets and the page itself are still served to anyone; everything that
 reads or changes state is not. `SKEIN_NO_API_AUTH=1` turns it off if you have another boundary —
 outside the fleet. Inside one, it is refused: the cockpit serves nothing but the reason why.
+
+**To change the token**, which ends every browser's access and every script's: update skein first,
+then on the host
+
+```sh
+rm ~/.skein/private/api-token                                  # the next request makes a new one
+sbx exec skein-fleet /boxes/.skein/start-door.sh                # ends connections still open on the old one
+until [ -s ~/.skein/private/api-token ]; do sleep 1; done
+open "http://127.0.0.1:7878/?t=$(cat ~/.skein/private/api-token)"
+```
+
+and open the new link once at each other address and device. Boxes and their agents go on working.
 
 ### Remote access (Tailscale)
 
@@ -408,7 +424,7 @@ public surface.
 tailscale serve --bg 7878          # serve https://<machine>.<tailnet>.ts.net → 127.0.0.1:7878
 ```
 
-Open `https://<machine>.<tailnet>.ts.net` from any device in the tailnet (incl. the phone via
+Open `https://<machine>.<tailnet>.ts.net/?t=<token>` once from any device in the tailnet (incl. the phone via
 the Tailscale app). The `.ts.net` address needs no setting; for a
 different reverse proxy, list its host in `$SKEIN_ALLOWED_ORIGINS`, with its port when it is not
 the usual one (`proxy.host:8443`).

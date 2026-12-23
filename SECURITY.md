@@ -114,20 +114,19 @@ page lists, is the accepted risk and not a vulnerability; a new route is still w
   around any of the three is in scope.
 
   **A known risk, kept on purpose (SKEIN-516):** the cockpit link skein prints ends in `?t=`
-  followed by the long-lived `api-token` itself, and the cookie the page swaps it for holds that
-  same token for a year (`src/bin/skein-server/door.rs:161-198`). So anyone who sees that link —
+  followed by the long-lived `api-token` itself, which the page swaps for a browser session of a
+  year (`src/bin/skein-server/door.rs:176-218`). So anyone who sees that link —
   over a shoulder, in a screenshot, in shell history or a pasted log — can open the cockpit until
   the token is changed, and changing it means minting a new `api-token`, which signs out every
-  browser that holds the old one. Treat the link as you would the token. A way to use it without
+  browser. Treat the link as you would the token. A way to use it without
   having seen it is still in scope.
 
-  **The cookie is not kept to the cockpit's port, which is a limit of cookies and not of this one.**
-  A browser sends a host's cookies to every port of that host. So another server on the same machine,
-  opened in the same browser at the same host (a dev server on `127.0.0.1:3000` beside a cockpit on
-  `127.0.0.1:7878`), is sent the `skein_api` cookie, and could keep it or log it. That page cannot
-  use it through the browser (the next item), but the value itself is the `api-token`, and whoever
-  has it can use it without a browser. Opening the cockpit at `localhost` and other local pages at
-  `127.0.0.1`, or the other way round, keeps the cookie from them.
+  **What a browser holds.** Not the token but two values made from it, and the API takes neither
+  alone (`src/apiauth.rs`): the cookie, and a key the page keeps in its own storage. A browser sends
+  a host's cookies to every port of that host, so another server on the same machine, opened in the
+  same browser, can be sent the cookie; it is not sent the key, whose storage is the cockpit's
+  address and port alone. A way to get the key from another origin, or a route that opens with one
+  of the two, is in scope. Script running in the page can read the key and act as the page.
 * **Reaching the cockpit from off-origin.** It binds loopback, and it takes a browser's change or
   WebSocket only from its own page: the `Origin`'s host and port are the ones the request was sent
   to, that host is loopback, the tailnet or listed in `SKEIN_ALLOWED_ORIGINS`, and
