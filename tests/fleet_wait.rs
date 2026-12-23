@@ -56,6 +56,10 @@ fn console(home: &Path) -> std::path::PathBuf {
 }
 
 fn wait(root: &Path, home: &Path, args: &[&str]) -> (Output, Duration) {
+    fleet(root, home, "wait", args)
+}
+
+fn fleet(root: &Path, home: &Path, command: &str, args: &[&str]) -> (Output, Duration) {
     let path = format!(
         "{}:{}",
         root.join("bin").display(),
@@ -64,7 +68,7 @@ fn wait(root: &Path, home: &Path, args: &[&str]) -> (Output, Duration) {
     let began = Instant::now();
     let out = Command::new("sh")
         .arg(home.join(".local/share/skein-fleet/current/skein-fleet"))
-        .arg("wait")
+        .arg(command)
         .args(args)
         .env("HOME", home)
         .env("PATH", path)
@@ -129,4 +133,56 @@ fn a_vm_that_keeps_writing_is_waited_on_until_its_cockpit_answers() {
     assert_eq!(out.status.code(), Some(0), "{said}");
     assert!(said.contains("the cockpit answered HTTP 200"), "{said}");
     assert!(said.contains("it last said:    Compiling crate-"), "{said}");
+}
+
+/// **A first install that has stopped is given up on at once, with what the VM said and the
+/// command it named**, and `skein-fleet status` says the same; one that is trying again is waited
+/// on, and so is a stop that a later open door has overtaken.
+///
+/// What would make it fail: watch_vm not reading the verdict (the wait runs to `--quiet`, 20 s,
+/// and says the VM has written nothing); install_verdict keeping a verdict from before the door
+/// opened (the second wait gives up); status not printing it.
+#[test]
+fn a_first_install_that_stopped_ends_the_wait_with_its_reason_and_what_to_run() {
+    let root = Scratch::temp("skein-fleet-wait-stopped");
+    let home = host(&root);
+    fs::write(
+        console(&home),
+        "[  20.1] skein-cockpit[700]: skein-cockpit: the first install tries again in 0 s: it was killed for want of memory (the VM has 984 MiB), so it builds one crate at a time\n\
+         [ 400.2] skein-cockpit[700]: skein-cockpit: the first install stopped: it was killed for want of memory again, building one crate at a time; the VM has 984 MiB\n\
+         [ 400.2] skein-cockpit[700]: skein-cockpit: to go on: skein-fleet resize --memory 4096\n",
+    )
+    .unwrap();
+    let (out, took) = wait(&root, &home, &["--quiet", "20", "--timeout", "120"]);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{said}");
+    assert!(took < Duration::from_secs(15), "waited {took:?}: {said}");
+    assert!(
+        said.contains("the VM's first install has stopped"),
+        "{said}"
+    );
+    assert!(
+        said.contains("killed for want of memory again, building one crate at a time"),
+        "{said}"
+    );
+    assert!(
+        said.contains("to go on: skein-fleet resize --memory 4096"),
+        "{said}"
+    );
+
+    let (out, _) = fleet(&root, &home, "status", &[]);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("the VM's first install said:"), "{said}");
+    assert!(
+        said.contains("to go on: skein-fleet resize --memory 4096"),
+        "{said}"
+    );
+
+    let mut text = fs::read_to_string(console(&home)).unwrap();
+    text.push_str("[ 500.0] skein-cockpit[900]: skein: the cockpit's door is open on :7878\n");
+    fs::write(console(&home), text).unwrap();
+    fs::write(home.join("answers"), "").unwrap();
+    let (out, _) = wait(&root, &home, &["--quiet", "20", "--timeout", "120"]);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{said}");
 }

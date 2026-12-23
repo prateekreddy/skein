@@ -653,28 +653,21 @@ pub(super) fn heal_by_bash(home: &std::path::Path) -> Result<String, String> {
 /// Spread one still-working login across the fleet — the sandbox's copy and every box's — in both
 /// directions.
 ///
-/// **Why both directions, when the launcher deliberately allows only one.** `box-session.sh` argues
-/// that a credential may flow DOWN from the fleet to a box but never UP, because nothing in a file a
-/// box writes is evidence about that file. That argument is right and survives here. Its escape
-/// clause is that when the fleet "holds no login at all" a box's login heals it — "there is nothing
-/// to poison: the alternative is every box logged out".
+/// **Up to the fleet only in a vacuum.** A credential flows DOWN from the fleet to a box, and UP
+/// only when the fleet's own copy carries no login or one whose refresh token has expired
+/// ([`crate::state::login::Rank`] is `None` for both). An expired refresh token cannot be renewed
+/// into anything, so that copy is worth what no copy is worth: there is nothing to displace, and the
+/// alternative is every box logged out. `boxstart::sync_login` keeps the same rule at a box's start.
 ///
-/// The hole was the words "at all". Holding a login was any non-empty token string, so an
-/// INVALIDATED credential still counted as occupied, the vacuum clause never fired, and no box's
-/// fresh login could heal anything. Reported from daily use as six or seven interactive logins a
-/// day — one per box, every time Claude invalidated the sessions.
+/// **The fleet's copy is judged on its own fields, never on a box's.** Nothing in a file a box
+/// writes is evidence about that file: a box can write `{"expiresAt": 9e15}` into its own private
+/// HOME and rank above every other copy, and the fleet's copy still keeps its login (ISO-5,
+/// docs/decisions/a-credential-never-wins-on-its-own-word.md). A fleet copy that was revoked while
+/// its refresh token claims a future expiry reads as working, so no box's login replaces it.
 ///
-/// A dead credential is worth exactly what no credential is worth. So the vacuum is "no login that
-/// still works", and the poisoning argument is untouched: a forged credential can only win when the
-/// real one is already dead, and at that moment there is nothing to displace and nothing to steal.
-///
-/// **And "already dead" is a fact skein has to have observed, not one the file may assert** —
-/// ISO-5, and the correction to the paragraph above. "Still works" was read out of the credential
-/// itself, so a box writing `{"expiresAt": 9e15}` into its own private HOME declared every other
-/// copy strictly worse and became the fleet's login: the poisoning docs/decisions/a-credential-never-wins-on-its-own-word.md §9.3 and §9.6 say was closed,
-/// through the field the vacuum clause was measured in. The rule now has a subject — the fleet's
-/// copy is replaced only when it carries no login at all. Box to box keeps the election, because boxes are one trust domain and
-/// because carrying a refresh from the box that made it to the ones that lost it is SKEIN-488.
+/// Box to box is an election, the copy that refreshed last winning: boxes are one trust domain, and
+/// a refresh has to travel from the box that made it to the ones whose copy it superseded
+/// (SKEIN-488).
 ///
 /// **And it runs on a tick, not at box start.** The launcher's rule fires when a box's session
 /// starts, so a login typed inside a running box healed nothing until that box was restarted — a

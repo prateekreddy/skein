@@ -19,6 +19,9 @@ name: vmmjail
 # A workflow of its own rather than a job in `ci.yml`, because it is not a gate of
 # `tools/gates.sh`: a gate is something any contributor's machine can run, and this needs root to
 # load a profile and a hypervisor. It runs when the jail, the lockfile or this file changes.
+#
+# Neither job waits for the other. When GitHub had no Mac to give `seatbelt`, it runs again alone:
+#   gh workflow run vmmjail.yml --ref BRANCH -f macos_only=true
 on:
   push:
     branches: ["**", "!try/**"]
@@ -27,9 +30,15 @@ on:
     paths: ["vmmjail/**", "Cargo.lock", ".github/workflows/vmmjail.yml"]
   # By hand, on any branch: how a lane proves on a try/ branch that a test fails on sabotage.
   workflow_dispatch:
+    inputs:
+      macos_only:
+        description: run only the macOS job
+        type: boolean
+        default: false
 
 jobs:
   jail:
+    if: ${{ !inputs.macos_only }}
     strategy:
       fail-fast: false
       matrix:

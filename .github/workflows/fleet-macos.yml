@@ -1,0 +1,121 @@
+name: fleet-macos
+
+# **The Mac half of a fleet release, and the whole release.** Called after fleet-linux.yml, whose
+# tarballs and aarch64 image it takes: by fleet-release.yml for a `v*` tag, and by install.yml on
+# every push. Jobs:
+#   macos    macos-15: skein-krun and the jail built for Apple silicon, gvproxy fetched at a pinned
+#            version and checked, packed with the aarch64 image; and skein-fleet's own `sign`
+#            gives skein-krun exactly the hypervisor entitlement, as an install on a Mac signs it.
+#   finish   the artifact `fleet-release`: install.sh, skein-fleet and SHA256SUMS beside the three
+#            tarballs, and it fails if one of the three is missing.
+#
+# `linux_run` is how install.yml runs this half alone: the Linux half is then that earlier run's,
+# which must be of the same commit. Reading another run's artifacts takes `actions: read`. The
+# caller grants it, and this file declares no permissions, because a called workflow that asks for
+# more than its caller has does not start.
+on:
+  workflow_call:
+    inputs:
+      url:
+        description: where the release will be served from, written into install.sh
+        type: string
+        required: true
+      version:
+        description: the name the release gives itself (releases/<version> on an install)
+        type: string
+        required: true
+      linux_run:
+        description: the run whose Linux half to take, when it is not this one
+        type: string
+        default: ""
+
+env:
+  RUST_TOOLCHAIN: "1.98.0"
+  # gvproxy for macOS, from containers/gvisor-tap-vsock: the version and the sha256 its release
+  # publishes for gvproxy-darwin (a universal binary), checked before it is packed.
+  GVPROXY_VERSION: v0.9.1
+  GVPROXY_SHA256: 25d14c07b1aa04a99ceca014be7fb723be045a8884320b59e5b14dbe58e1eff3
+
+jobs:
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - name: the Linux half is this commit's
+        if: inputs.linux_run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LINUX_RUN: ${{ inputs.linux_run }}
+        run: |
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$LINUX_RUN" --jq .head_sha)
+          if [ "$sha" != "$GITHUB_SHA" ]; then
+            echo "::error::run $LINUX_RUN built $sha, and this run is of $GITHUB_SHA"; exit 1
+          fi
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - run: sh -n krunboot/install/skein-fleet && sh -n krunboot/install/install.sh && sh -n krunboot/install/release.sh
+      - name: build the jail and skein-krun
+        run: |
+          cargo build --locked --release -p skein-vmmjail --bin skein-vmmjail
+          (cd krunboot && cargo build --locked --release)
+      - name: gvproxy, at its pinned version
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/gvproxy" \
+            "https://github.com/containers/gvisor-tap-vsock/releases/download/$GVPROXY_VERSION/gvproxy-darwin"
+          echo "$GVPROXY_SHA256  $RUNNER_TEMP/gvproxy" | shasum -a 256 -c
+      # Signed as `skein-fleet install` signs a release on a Mac: by skein-fleet itself, with the
+      # entitlement that sits beside the binary in the release.
+      - name: skein-fleet signs skein-krun with the hypervisor entitlement and nothing else
+        run: |
+          d=$RUNNER_TEMP/sign
+          mkdir -p "$d"
+          cp krunboot/target/release/skein-krun krunboot/macos/entitlements.plist "$d/"
+          sh krunboot/install/skein-fleet sign "$d/skein-krun"
+          codesign --verify --verbose "$d/skein-krun"
+          codesign -d --entitlements - --xml "$d/skein-krun" > "$RUNNER_TEMP/ent"
+          cat "$RUNNER_TEMP/ent"; echo
+          grep -q '<key>com.apple.security.hypervisor</key>' "$RUNNER_TEMP/ent"
+          test "$(grep -o '<key>' "$RUNNER_TEMP/ent" | wc -l)" -eq 1
+      - uses: actions/download-artifact@v8
+        with:
+          name: image-aarch64-for-macos
+          path: ${{ runner.temp }}/image
+          run-id: ${{ inputs.linux_run || github.run_id }}
+          github-token: ${{ inputs.linux_run && github.token }}
+      - name: pack
+        run: |
+          krunboot/install/release.sh tarball "$RUNNER_TEMP/out" "${{ inputs.version }}" "$RUNNER_TEMP/image" \
+            krunboot/target/release/skein-krun target/release/skein-vmmjail "$RUNNER_TEMP/gvproxy"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: fleet-darwin-aarch64
+          path: ${{ runner.temp }}/out/*.tar.gz
+          if-no-files-found: error
+
+  finish:
+    needs: macos
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: fleet-linux-*64
+          path: ${{ runner.temp }}/out
+          merge-multiple: true
+          run-id: ${{ inputs.linux_run || github.run_id }}
+          github-token: ${{ inputs.linux_run && github.token }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: fleet-darwin-aarch64
+          path: ${{ runner.temp }}/out
+      - run: |
+          ls -l "$RUNNER_TEMP/out"
+          for t in linux-x86_64 linux-aarch64 darwin-aarch64; do test -f "$RUNNER_TEMP/out/skein-fleet-$t.tar.gz"; done
+          krunboot/install/release.sh finish "$RUNNER_TEMP/out" "${{ inputs.url }}"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: fleet-release
+          path: ${{ runner.temp }}/out
+          if-no-files-found: error

@@ -18,23 +18,35 @@ name: krunboot
 #              under load on the share from host and guest, the escape suite with the network on,
 #              the forwarded port, and the measurements (boot to ready, memory, file speed).
 #
+# It runs when one of those three directories changes, or the workspace's Cargo.toml or Cargo.lock,
+# which the jail is built from (krunboot has its own lockfile).
+#
 # Not a gate of `tools/gates.sh`, for vmmjail.yml's reason: it needs root (the AppArmor profile,
 # the image build) and a hypervisor. Never on `try/**` pushes, and never for a pull request from a
 # fork (the image build runs as root, and the boot runs a fork's VMM). `workflow_dispatch` runs it
 # on any branch, which is how a sabotage is proved on a try branch.
+#
+# No job waits for another. When GitHub had no Mac to give the `macos` job, it runs again alone:
+#   gh workflow run krunboot.yml --ref BRANCH -f macos_only=true
 on:
   push:
     branches: ["**", "!try/**"]
-    paths: ["krunboot/**", "vmmjail/**", "image/**", ".github/workflows/krunboot.yml"]
+    paths: ["krunboot/**", "vmmjail/**", "image/**", "Cargo.toml", "Cargo.lock", ".github/workflows/krunboot.yml"]
   pull_request:
-    paths: ["krunboot/**", "vmmjail/**", "image/**", ".github/workflows/krunboot.yml"]
+    paths: ["krunboot/**", "vmmjail/**", "image/**", "Cargo.toml", "Cargo.lock", ".github/workflows/krunboot.yml"]
   workflow_dispatch:
+    inputs:
+      macos_only:
+        description: run only the macOS job
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: krunboot-${{ github.ref }}
+  # The macOS job alone does not cancel the Linux jobs of the run before it.
+  group: krunboot-${{ github.ref }}${{ inputs.macos_only && '-macos' || '' }}
   cancel-in-progress: true
 
 env:
@@ -44,7 +56,7 @@ env:
 
 jobs:
   check:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    if: ${{ !inputs.macos_only && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     defaults:
@@ -89,7 +101,7 @@ jobs:
       - run: cargo test --locked --no-fail-fast -p skein-vmmjail -- --include-ignored
 
   boot:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    if: ${{ !inputs.macos_only && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:

@@ -17,8 +17,8 @@ use skein::reconcile::Reconciler;
 ///
 /// Claude invalidates sessions often, and without this every invalidation would cost one
 /// interactive login PER BOX — six or seven a day on a fleet of a dozen. The launcher lets a box's
-/// login heal the fleet's only when the fleet "holds no login at all", and an invalidated
-/// credential still counts as holding one.
+/// login heal the fleet's only when the fleet holds no login or one whose refresh token has expired,
+/// and a credential invalidated before that still counts as holding one.
 ///
 /// A reconciler rather than a hook at box session start: a login typed inside a running box has to
 /// reach the others without restarting them.

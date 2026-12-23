@@ -5,11 +5,15 @@ name: install
 # a release (skein-krun, the jail, the image), does root's part, and runs the fleet as a user
 # service; docs/decisions/the-host-runs-skein-fleet.md says why.
 #
-# Three jobs, and the `migrate` job below, which says what it proves:
-#   release fleet-release.yml, the jobs a `v*` tag publishes a release with (release.yml), built
-#           from this commit with install.sh pointing at 127.0.0.1:8765. Its macOS job is where
-#           skein-krun is built and signed for a Mac; the Mac install itself is not run: hosted
-#           macOS runners have no nested virtualisation.
+# Three jobs, and the `first-install` and `migrate` jobs below, which say what they prove:
+#   release fleet-linux.yml, the Linux half of what a `v*` tag publishes (fleet-release.yml), built
+#           from this commit with install.sh pointing at 127.0.0.1:8765.
+#   macos   fleet-macos.yml, the other half: skein-krun built and signed for a Mac, and the whole
+#           release put together. The Mac install itself is not run: hosted macOS runners have no
+#           nested virtualisation. No other job waits for it, and the run fails if it fails. When
+#           GitHub had no Mac to give it, it runs again alone, with the Linux half of the run RUN,
+#           which must be of the commit BRANCH is at:
+#             gh workflow run install.yml --ref BRANCH -f macos_for=RUN
 #   linux   ubuntu-24.04, x86_64 with /dev/kvm: serves that release on 127.0.0.1, then on that one
 #           fresh runner
 #           1. snapshots what an install could touch (krunboot/ci/leftovers.py);
@@ -23,22 +27,35 @@ name: install
 #              links, unit files, units, AppArmor profiles or packages.
 #
 # Not a gate of `tools/gates.sh`: it needs root and a hypervisor. Besides the host side and the
-# image, it runs when the move's own code changes (`src/volume`, `src/fence.rs`), which the
-# `migrate` job drives. Runs on `try/install-*`, `try/fleetmove-*` and `try/fleetback-*` pushes,
+# image, it runs when what these jobs drive for real changes:
+#   the first install   bootstrap.sh, the doorway that answers on :7878, and what cargo builds from.
+#   the move            src/volume and src/fence.rs, and what they stand on: how a file is replaced
+#                       (src/util.rs), where each thing on the volume is and its lock (src/state),
+#                       when a box is idle, and a box's project quota.
+#   the one ceiling     src/fleet/containers.rs, which decides where boxes and containers go.
+# The rest of skein is built and run here too, and is left out because ci.yml tests it without a VM:
+# src/bin/skein.rs's verbs (tests/migrate_fleetmove.rs), and the launcher and the docker shim, which
+# image.yml also runs in the image. Runs on `try/install-*`, `try/fleetmove-*` and `try/fleetback-*` pushes,
 # so a sabotage can be proved there; never for a pull request from a fork.
 on:
   push:
     branches: ["**"]
-    paths: ["krunboot/**", "vmmjail/**", "image/**", "bootstrap.sh", "src/volume/**", "src/volume.rs", "src/fence.rs", ".github/workflows/install.yml", ".github/workflows/fleet-release.yml"]
+    paths: ["krunboot/**", "vmmjail/**", "image/**", "bootstrap.sh", "src/server-doorway.py", "Cargo.toml", "Cargo.lock", "build.rs", "src/volume/**", "src/volume.rs", "src/fence.rs", "src/util.rs", "src/state/home.rs", "src/state/boxes.rs", "src/state/places.rs", "src/state/repos.rs", "src/state/locks.rs", "src/fleet/idle.rs", "src/fleet/quota.rs", "src/fleet/containers.rs", ".github/workflows/install.yml", ".github/workflows/fleet-release.yml", ".github/workflows/fleet-linux.yml", ".github/workflows/fleet-macos.yml"]
   pull_request:
-    paths: ["krunboot/**", "vmmjail/**", "image/**", "bootstrap.sh", "src/volume/**", "src/volume.rs", "src/fence.rs", ".github/workflows/install.yml", ".github/workflows/fleet-release.yml"]
+    paths: ["krunboot/**", "vmmjail/**", "image/**", "bootstrap.sh", "src/server-doorway.py", "Cargo.toml", "Cargo.lock", "build.rs", "src/volume/**", "src/volume.rs", "src/fence.rs", "src/util.rs", "src/state/home.rs", "src/state/boxes.rs", "src/state/places.rs", "src/state/repos.rs", "src/state/locks.rs", "src/fleet/idle.rs", "src/fleet/quota.rs", "src/fleet/containers.rs", ".github/workflows/install.yml", ".github/workflows/fleet-release.yml", ".github/workflows/fleet-linux.yml", ".github/workflows/fleet-macos.yml"]
   workflow_dispatch:
+    inputs:
+      macos_for:
+        description: run only the macOS part, with the Linux half of this run id (the same commit's)
+        type: string
+        default: ""
 
 permissions:
   contents: read
 
 concurrency:
-  group: install-${{ github.ref }}
+  # The macOS part alone does not cancel the Linux jobs of the run it is for.
+  group: install-${{ github.ref }}${{ inputs.macos_for && '-macos' || '' }}
   cancel-in-progress: true
 
 env:
@@ -47,12 +64,25 @@ env:
 jobs:
   release:
     if: >-
-      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+      !inputs.macos_for
+      && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
       && (!startsWith(github.ref_name, 'try/') || startsWith(github.ref_name, 'try/install-') || startsWith(github.ref_name, 'try/fleetmove-') || startsWith(github.ref_name, 'try/fleetback-'))
-    uses: ./.github/workflows/fleet-release.yml
+    uses: ./.github/workflows/fleet-linux.yml
     with:
       url: http://127.0.0.1:8765
       version: ${{ github.sha }}
+
+  macos:
+    needs: release
+    if: ${{ !cancelled() && (needs.release.result == 'success' || inputs.macos_for) }}
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/fleet-macos.yml
+    with:
+      url: http://127.0.0.1:8765
+      version: ${{ github.sha }}
+      linux_run: ${{ inputs.macos_for }}
 
   linux:
     needs: release
@@ -76,7 +106,7 @@ jobs:
             krunboot/ci/sbx-stub krunboot/ci/bootlog.sh
       - uses: actions/download-artifact@v8
         with:
-          name: fleet-release
+          name: fleet-release-linux
           path: ${{ runner.temp }}/release
       - name: a release, served on 127.0.0.1
         run: |
@@ -145,6 +175,125 @@ jobs:
           if-no-files-found: ignore
 
 
+  # **A first install that fails says why, and goes on when it can (SKEIN-2034).** Each leg plants
+  # one fault for real on a fresh runner and installs with the curl line:
+  #   silent-git  the VM builds from a remote (krunboot/ci/gitfault.py, on an address of the
+  #               runner's own) that accepts the first 5 requests and sends nothing, then passes
+  #               the rest to GitHub: the clone gives up on each silence within its bound, the
+  #               first install tries again by itself, and the cockpit answers.
+  #   memory      a 768 MiB VM: the build is killed for memory, and on a VM that small not tried
+  #               again one crate at a time; `skein-fleet wait` gives up at once with the reason and
+  #               the resize to run, `status` says the same, and after that resize the install
+  #               goes on, with the toolchain it had.
+  #   disk        2 GiB volumes: the install runs out of room, stops and says so without trying
+  #               again, and after the resize it names, goes on.
+  first-install:
+    needs: release
+    if: >-
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+      && (!startsWith(github.ref_name, 'try/') || startsWith(github.ref_name, 'try/install-'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        fault: [silent-git, memory, disk]
+    env:
+      RELEASE_URL: http://127.0.0.1:8765
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: fleet-release-linux
+          path: ${{ runner.temp }}/release
+      - name: a release, served, and the machine as a person's is
+        run: |
+          nohup python3 -m http.server 8765 --bind 127.0.0.1 --directory "$RUNNER_TEMP/release" \
+            > "$RUNNER_TEMP/http.log" 2>&1 &
+          for _ in $(seq 50); do curl -fsS -o /dev/null "$RELEASE_URL/SHA256SUMS" && break; sleep 0.2; done
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo loginctl enable-linger "$(id -un)"
+          uid=$(id -u)
+          for _ in $(seq 50); do test -S "/run/user/$uid/bus" && break; sleep 0.2; done
+          echo "XDG_RUNTIME_DIR=/run/user/$uid" >> "$GITHUB_ENV"
+          echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus" >> "$GITHUB_ENV"
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      # 192.0.2.1 (TEST-NET-1) on a dummy interface: an address of the runner's own that the
+      # guest reaches through passt like any other host, since passt keeps the guest off the
+      # runner's loopback (--no-map-gw).
+      - name: the fault, planted
+        run: |
+          case "${{ matrix.fault }}" in
+            silent-git)
+              sudo ip link add skeinfault type dummy
+              sudo ip addr add 192.0.2.1/32 dev skeinfault
+              sudo ip link set skeinfault up
+              nohup python3 krunboot/ci/gitfault.py 192.0.2.1 8780 5 https://github.com \
+                > "$RUNNER_TEMP/gitfault.log" 2>&1 &
+              for _ in $(seq 50); do ss -ltn | grep -q '192.0.2.1:8780' && break; sleep 0.2; done
+              echo "SKEIN_FLEET_SOURCE_URL=http://192.0.2.1:8780/$GITHUB_REPOSITORY.git" >> "$GITHUB_ENV" ;;
+            memory) echo "SKEIN_FLEET_MEMORY_MIB=768" >> "$GITHUB_ENV" ;;
+            disk) echo "SKEIN_FLEET_DISK_GIB=2" >> "$GITHUB_ENV" ;;
+          esac
+      - name: the curl line
+        run: curl -fsSL "$RELEASE_URL/install.sh" | SKEIN_FLEET_SOURCE_REF="$GITHUB_REF_NAME" sh
+      - name: the first install goes on through the silent remote
+        if: matrix.fault == 'silent-git'
+        run: |
+          ~/.local/bin/skein-fleet wait --timeout 1800 --quiet 300
+          ~/.local/bin/skein-fleet log -n 100000 > "$RUNNER_TEMP/console.txt"
+          cat "$RUNNER_TEMP/gitfault.log"
+          grep -q '^stalled 5$' "$RUNNER_TEMP/gitfault.log"
+          grep -q '^passed ' "$RUNNER_TEMP/gitfault.log"
+          grep -q 'Operation too slow' "$RUNNER_TEMP/console.txt"
+          grep -q 'skein-cockpit: the first install tries again in 30 s' "$RUNNER_TEMP/console.txt"
+          # The cockpit answers before bootstrap.sh has finished, and the try's memory line comes
+          # after it: what a whole first install on the default VM (2 CPUs, 4 GiB) used at most.
+          for _ in $(seq 60); do
+            test "$(~/.local/bin/skein-fleet log -n 100000 | grep -c 'the first install used at most')" -ge 2 && break
+            sleep 5
+          done
+          ~/.local/bin/skein-fleet log -n 100000 | grep 'the first install used at most' | tail -n 1 | grep .
+      - name: the first install stops, says why, and goes on after the fix it names
+        if: matrix.fault != 'silent-git'
+        run: |
+          case "${{ matrix.fault }}" in
+            memory) why='killed for want of memory; the VM has'; fix='skein-fleet resize --memory 4096' ;;
+            disk) why='a volume ran out of room'; fix='skein-fleet resize --disk 64' ;;
+          esac
+          if ~/.local/bin/skein-fleet wait --timeout 1800 --quiet 300 2> "$RUNNER_TEMP/wait.txt"; then
+            echo "::error::the cockpit answered, though the fault should have stopped the first install"; exit 1
+          fi
+          cat "$RUNNER_TEMP/wait.txt"
+          grep -q "the VM's first install has stopped" "$RUNNER_TEMP/wait.txt"
+          grep -q "$why" "$RUNNER_TEMP/wait.txt"
+          grep -q "to go on: $fix" "$RUNNER_TEMP/wait.txt"
+          ~/.local/bin/skein-fleet status > "$RUNNER_TEMP/status.txt" 2>&1 || true
+          cat "$RUNNER_TEMP/status.txt"
+          grep -q "to go on: $fix" "$RUNNER_TEMP/status.txt"
+          ~/.local/bin/$fix
+          ~/.local/bin/skein-fleet wait --timeout 1200 --quiet 300
+          ~/.local/bin/skein-fleet log -n 100000 > "$RUNNER_TEMP/console.txt"
+          if [ "${{ matrix.fault }}" = memory ]; then
+            # The toolchain the first try installed is the one the build after the resize used.
+            test "$(grep -c 'installing a Rust toolchain' "$RUNNER_TEMP/console.txt")" = 1
+          fi
+      - name: what the boots left, with no credential in it
+        if: always()
+        run: |
+          krunboot/ci/bootlog.sh "$RUNNER_TEMP/boot-logs"
+          cp "$RUNNER_TEMP/gitfault.log" "$RUNNER_TEMP/boot-logs/" 2>/dev/null || true
+          grep -h 'the first install used at most' "$RUNNER_TEMP/boot-logs/console.txt" || true
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: first-install-${{ matrix.fault }}
+          path: ${{ runner.temp }}/boot-logs
+          if-no-files-found: ignore
+
+
   # **An sbx fleet moves onto skein's own VM (SKEIN-2021).** The sbx fleet is a fixture on this
   # runner, laid out as sbx lays one out (krunboot/ci/sbxmove.py): its volume at the host's own
   # ~/.skein, its fleet root on what would be the sandbox's disk, and an `sbx` that runs a command
@@ -184,7 +333,7 @@ jobs:
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - uses: actions/download-artifact@v8
         with:
-          name: fleet-release
+          name: fleet-release-linux
           path: ${{ runner.temp }}/release
       - run: |
           nohup python3 -m http.server 8765 --bind 127.0.0.1 --directory "$RUNNER_TEMP/release" \

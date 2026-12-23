@@ -1,0 +1,97 @@
+name: fleet-linux
+
+# **The Linux half of a fleet release, and a release a Linux machine can install from.** Called by
+# fleet-release.yml for a `v*` tag, and by install.yml on every push. No job here waits for a Mac.
+# Jobs:
+#   linux    each architecture on its own native runner: the image, the jail and skein-krun, packed
+#            as skein-fleet-linux-<arch>.tar.gz; and the aarch64 image, which fleet-macos.yml packs.
+#   serve    the artifact `fleet-release-linux`: the two tarballs with install.sh, skein-fleet and
+#            SHA256SUMS over the four, from the same `release.sh finish` that makes the whole
+#            release. An install reads only its own machine's line of SHA256SUMS. install.yml's
+#            Linux jobs serve this one; a tag publishes fleet-macos.yml's `fleet-release`.
+on:
+  workflow_call:
+    inputs:
+      url:
+        description: where the release will be served from, written into install.sh
+        type: string
+        required: true
+      version:
+        description: the name the release gives itself (releases/<version> on an install)
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  RUST_TOOLCHAIN: "1.98.0"
+
+jobs:
+  linux:
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - run: |
+          sudo apt-get update -qq || true
+          sudo apt-get install -y -qq debian-archive-keyring >/dev/null
+      - name: build the image
+        run: |
+          image/build.sh "$RUNNER_TEMP/image"
+          sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/image"
+      # Static, as in krunboot.yml: the jail and the VMM bring their C library with them.
+      - name: build the jail and skein-krun
+        run: |
+          RUSTFLAGS='-C target-feature=+crt-static' cargo build --locked --release -p skein-vmmjail --bin skein-vmmjail
+          (cd krunboot && cargo build --locked --release --target ${{ matrix.arch }}-unknown-linux-gnu)
+      - name: pack
+        run: |
+          krunboot/install/release.sh tarball "$RUNNER_TEMP/out" "${{ inputs.version }}" "$RUNNER_TEMP/image" \
+            krunboot/target/${{ matrix.arch }}-unknown-linux-gnu/release/skein-krun target/release/skein-vmmjail
+      - uses: actions/upload-artifact@v7
+        with:
+          name: fleet-linux-${{ matrix.arch }}
+          path: ${{ runner.temp }}/out/*.tar.gz
+          if-no-files-found: error
+      # The Mac's fleet runs the aarch64 image.
+      - if: matrix.arch == 'aarch64'
+        uses: actions/upload-artifact@v7
+        with:
+          name: image-aarch64-for-macos
+          path: |
+            ${{ runner.temp }}/image/skein-fleet.vmlinuz
+            ${{ runner.temp }}/image/skein-fleet.initrd
+            ${{ runner.temp }}/image/skein-fleet.raw
+            ${{ runner.temp }}/image/skein-fleet.cmdline
+          if-no-files-found: error
+
+  serve:
+    needs: linux
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: fleet-linux-*64
+          path: ${{ runner.temp }}/out
+          merge-multiple: true
+      - run: |
+          for t in linux-x86_64 linux-aarch64; do test -f "$RUNNER_TEMP/out/skein-fleet-$t.tar.gz"; done
+          krunboot/install/release.sh finish "$RUNNER_TEMP/out" "${{ inputs.url }}"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: fleet-release-linux
+          path: ${{ runner.temp }}/out
+          if-no-files-found: error
