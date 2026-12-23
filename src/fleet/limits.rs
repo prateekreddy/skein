@@ -1939,31 +1939,74 @@ mod tests {
         );
     }
 
+    /// The launcher itself, run with a stand-in for the `skein` it execs: the environment it hands
+    /// `box-cgroup`, and the one it hands the box's start after that. `named` is what skein put on
+    /// its command line.
+    fn launcher_hands(named: &[(&str, &str)]) -> (Vec<String>, Vec<String>) {
+        let dir = tempdir();
+        let state = dir.join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        let launcher = dir.join("box-session.sh");
+        std::fs::write(&launcher, BOX_SESSION_SH).unwrap();
+        let skein = dir.join("skein");
+        write_executable(
+            &skein,
+            format!(
+                "#!/bin/sh\nenv > {}/\"$1\"\necho capped\n",
+                sh_quote(&dir.to_string_lossy())
+            ),
+        );
+        let out = std::process::Command::new("bash")
+            .arg(&launcher)
+            .args(["web-main", "/no/root", "/no/pidfile", "main"])
+            .arg(&state)
+            .args(["max=1G", "true"])
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap())
+            .env("SKEIN_BOX_EXEC", &skein)
+            .envs(named.iter().copied())
+            .output()
+            .unwrap();
+        let had = |verb: &str| -> Vec<String> {
+            let env = std::fs::read_to_string(dir.join(verb))
+                .unwrap_or_else(|e| panic!("the launcher never ran {verb} ({e}): {out:?}"));
+            env.lines().map(str::to_string).collect()
+        };
+        (had("box-cgroup"), had("box-start"))
+    }
+
     /// **With no root named, a box start writes no cgroup at all, and says so** — it does not fall
     /// back to the machine's mount, at a box start or for `--ceilings` — and the launcher hands
-    /// the verb what it was given, with no default of its own.
+    /// the verb what it was given, with no default of its own, and the box none of it.
     ///
-    /// What makes it fail: a default in the launcher's `SKEIN_CGROUP_ROOT=${SKEIN_CGROUP_ROOT-}`
-    /// (the first assertion), or either guard on an empty mount removed from `fleet::boxcgroup`,
-    /// at a start or in `apply_fleet_ceilings` (every `sudo` it then runs is recorded).
+    /// What makes it fail: a default in the launcher's `SKEIN_CGROUP_ROOT=${SKEIN_CGROUP_ROOT-}`;
+    /// a name left out of its `unset` (`boxcgroup::DIFFERENCES`, 5); or either guard on an empty
+    /// mount removed from `fleet::boxcgroup`, at a start or in `apply_fleet_ceilings` (every `sudo`
+    /// it then runs is recorded).
     #[test]
     fn with_no_cgroup_root_the_launcher_writes_no_cgroup_and_says_so() {
-        let read: Vec<&str> = BOX_SESSION_SH
-            .lines()
-            .filter(|l| l.contains("\"SKEIN_CGROUP_ROOT="))
-            .collect();
-        assert_eq!(
-            read,
-            ["  \"SKEIN_CGROUP_ROOT=${SKEIN_CGROUP_ROOT-}\""],
-            "the launcher gives the verb a cgroup root of its own when skein named none"
-        );
-        // And keeps what it hands the verb out of the box (`boxcgroup::DIFFERENCES`, 5).
+        let (verb, _) = launcher_hands(&[]);
         assert!(
-            BOX_SESSION_SH
-                .lines()
-                .any(|l| l == "unset SKEIN_CGROUP_ROOT SKEIN_BOXES_CGROUP SKEIN_FLEET_GUARANTEES"),
-            "the launcher leaves the cgroup root, the boxes' tree or the floors in the box's environment"
+            verb.iter().any(|l| l == "SKEIN_CGROUP_ROOT="),
+            "the launcher gives the verb a cgroup root of its own when skein named none: {verb:?}"
         );
+        let named = [
+            ("SKEIN_CGROUP_ROOT", "/no/cgroup"),
+            ("SKEIN_BOXES_CGROUP", "skein"),
+            ("SKEIN_FLEET_GUARANTEES", "boxes=512M"),
+            ("SKEIN_FLEET_LIMITS", "skein=1000M/900M"),
+        ];
+        let (verb, start) = launcher_hands(&named);
+        for (name, value) in named {
+            assert!(
+                verb.contains(&format!("{name}={value}")),
+                "the verb was not handed {name}: {verb:?}"
+            );
+            assert!(
+                !start.iter().any(|l| l.starts_with(&format!("{name}="))),
+                "the launcher leaves {name} in the box's environment: {start:?}"
+            );
+        }
 
         let dir = tempdir();
         let root = std::path::Path::new(&dir);

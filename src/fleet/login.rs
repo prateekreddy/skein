@@ -2482,16 +2482,14 @@ for a in sys.argv[2:]:
         // `skein box-start …`, as this binary re-run as the one ignored test that is the verb.
         let me = std::env::current_exe().expect("this test binary");
         let stand_in = outside.join("skein");
-        std::fs::write(
+        crate::testutil::write_executable(
             &stand_in,
             format!(
                 "#!/bin/sh\nSKEIN_TEST_BOX_START_ARGS=\"$(printf '%s\\n' \"$@\")\" exec {} --exact \
                  fleet::login::tests::box_start_stand_in --ignored --test-threads=1 --nocapture\n",
                 sh_quote(&me.to_string_lossy())
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&stand_in, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
 
         std::env::set_var("SKEIN_FLEET_ROOT", root);
         std::env::set_var("SKEIN_BOX_START_BIN", &stand_in);

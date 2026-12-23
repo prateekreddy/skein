@@ -1178,7 +1178,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_login_runs_the_rolled_out_claude_and_says_when_there_is_none() {
-        use std::os::unix::fs::PermissionsExt;
         let _g = crate::testutil::env_lock();
         let dir = crate::testutil::tempdir();
         let dir = dir.as_ref() as &std::path::Path;
@@ -1200,8 +1199,7 @@ mod tests {
         };
         let stub = |at: &std::path::Path, says: &str| {
             std::fs::create_dir_all(at.parent().unwrap()).unwrap();
-            std::fs::write(at, format!("#!/bin/sh\necho {says}\n")).unwrap();
-            std::fs::set_permissions(at, std::fs::Permissions::from_mode(0o755)).unwrap();
+            crate::testutil::write_executable(at, format!("#!/bin/sh\necho {says}\n"));
         };
         if crate::place::box_path("$HOME")
             .split(':')
