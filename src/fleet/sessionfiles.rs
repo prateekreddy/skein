@@ -221,9 +221,10 @@ mod tests {
             std::fs::create_dir_all(at.parent().unwrap()).unwrap();
             std::fs::write(at, "x").unwrap();
         };
-        let touch = |at: &Path| {
+        let touch = |at: &Path, days_ago: u64| {
             let file = std::fs::File::options().write(true).open(at).unwrap();
-            file.set_modified(then).unwrap();
+            let when = then - Duration::from_secs(days_ago * 24 * 3600);
+            file.set_modified(when).unwrap();
         };
         let id = |n: u32| format!("{n:08x}-0000-4000-8000-000000000000");
         let (ended, busy, running, talked, last) = (id(1), id(2), id(3), id(4), id(5));
@@ -234,11 +235,15 @@ mod tests {
         for s in [&ended, &busy, &running, &talked, &last] {
             put(&scratch.join(s).join("scratchpad/deep/notes"));
         }
-        touch(&scratch.join(&busy).join("scratchpad/deep/notes"));
+        touch(&scratch.join(&busy).join("scratchpad/deep/notes"), 0);
         for s in [&ended, &talked, &last] {
             put(&chats.join(format!("-boxes-web-tree/{s}.jsonl")));
         }
-        touch(&chats.join(format!("-boxes-web-tree/{talked}.jsonl")));
+        touch(&chats.join(format!("-boxes-web-tree/{talked}.jsonl")), 10);
+        // A later one beside it, so it is not kept as the last.
+        let later = chats.join(format!("-boxes-web-tree/{}.jsonl", id(7)));
+        put(&later);
+        touch(&later, 0);
         // Old, and the last one written in a project of its own.
         std::fs::create_dir_all(chats.join("-other")).unwrap();
         std::fs::rename(
