@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { groupOf, labelOf } from "../src/groups.mjs";
 import { railDot } from "../src/rail.mjs";
 import {
-  REPO_SETTING_WHEN, repoArchive, repoBoxLoss, repoCi, repoCiBuilds, repoBoxRows, repoLocalIdentity, repoMove, repoMoveDay, repoMovedBack, repoRailNote, repoRemoval, repoRemoveArmed,
+  REPO_SETTING_WHEN, repoArchive, repoArchiveAsk, repoWorking, repoBoxLoss, repoCi, repoCiBuilds, repoBoxRows, repoLocalIdentity, repoMove, repoMoveDay, repoMovedBack, repoRailNote, repoRemoval, repoRemoveArmed,
   repoStillOld, repoTracker,
 } from "../src/repopage.mjs";
 import { fmtGB, fmtGb } from "../src/sizes.mjs";
@@ -109,6 +109,17 @@ test("Archive says how many boxes it stops and that it keeps everything; an arch
   assert.equal(back.button, "Unarchive");
   assert.equal(back.archived, true);
   assert.match(back.says, /none can start/);
+});
+
+// Broken by: a box waiting on an answer mid-turn, or one whose agent is at rest with a heavy job
+// running, not counted as working; another repo's box named; a question asked when nothing runs.
+test("Archive names the boxes with work running before it stops them, and asks nothing otherwise", () => {
+  const boxes = [...BOXES, { name: "acme-ask", repo: "acme", state: "needs-input" }, { name: "acme-job", repo: "acme", state: "waiting" }, { name: "acme-idle", repo: "acme", state: "waiting" }];
+  const jobs = { jobs: [{ repo: "acme", box: "acme-job", state: "granted" }, { repo: "acme", box: "acme-idle", state: "waiting" }] };
+  const working = repoWorking(boxes, jobs, "acme", groupOf);
+  assert.deepEqual(working, ["acme-amber", "acme-ask", "acme-job"]);
+  assert.equal(repoArchiveAsk(working), "acme-amber, acme-ask, acme-job have work running. Archiving stops them at once, and what runs is lost; files and conversations are kept.");
+  assert.equal(repoArchiveAsk(repoWorking(boxes, null, "none", groupOf)), "");
 });
 
 // Broken by: a machine-only repo's Remove saying GitHub, or a remote, is not touched: it has

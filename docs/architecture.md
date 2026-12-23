@@ -65,10 +65,15 @@ not passed; the `tokens` reconciler carries that out. A box's disk
 allowance (`src/state/disk.rs`): an ask reads "approved" only while the allowance in force covers
 what was asked. A box's status (`src/state/box_status.rs`): the word a board row shows is
 derived from the box's turn state, whether its process is up, its start records and its registry
-entry's age, in one function, and stored nowhere. A record of a start or a session counts only
-while it is about the box's present one: a start by the process running it
+entry's age, in one function, and stored nowhere. A record of a start or a session counts only while
+it is about the box's present one: a start by the process running it
 (`state::starts::Starting::runs`), and what a session last said until the next is launched
-(`fleet::start`'s `forget_turn_state`).
+(`fleet::start`'s `forget_turn_state`). "Restart them all" (`src/state/notice.rs`): the boxes being
+restarted onto this build, in one file, each with when it was given notice, when it is due, the more
+time it asked for and when its restart began; `notice::step` says what to do about each from that
+and what is seen of it, so a server restarted meanwhile neither forgets a wait nor restarts a box
+twice.
+
 
 ### 2.2 Request
 
@@ -76,7 +81,7 @@ while it is about the box's present one: a start by the process running it
 file, `<id>.json`, in `<fleet root>/.skein/outbox/<box>/`. The launcher binds that directory writable
 into that box alone, so the directory is who asked. The kinds an envelope may name are
 `outbox::KINDS` (`src/outbox.rs:38`): a question, a permission prompt, a rule, a package, a write
-grant, disk, a restart, a measurement, and a withdrawal.
+grant, disk, a restart, a measurement, more time before a restart, and a withdrawal.
 
 - **skein copies each envelope once** into its own record on the host and acts only on that copy
   (`outbox::copy_box`). Rewriting or deleting the box's file afterwards changes nothing. This is the
@@ -84,7 +89,7 @@ grant, disk, a restart, a measurement, and a withdrawal.
   ([`the-approving-side-keeps-the-bytes.md`](decisions/the-approving-side-keeps-the-bytes.md)).
 - **Each kind has a judge**, called from `inbox::copy_box`: `asks` (questions), `permask`
   (permission prompts), `box_rules`, `substrate` (packages), `gitgate` (write grants), `diskask`,
-  and `fleet::self_asks` (restart and measure). A kind with no judge is refused with a reason.
+  and `fleet::self_asks` (restart, measure and more time). A kind with no judge is refused with a reason.
 - **A box takes a request back with another envelope**, a `withdraw` or a request that
   `supersedes` it, never by deleting its file. Seven days after the final answer the box's file is
   deleted and skein's copy kept (`outbox::delete_settled`).
@@ -167,6 +172,7 @@ the pass ends.
 | `tidy-facts`, `tool-caches` | what each box's git says about its clean items; tool caches pruned |
 | `usage`, hourly | the fleet's usage and each box's own spend |
 | `versions`, `rollout-restarts` (`state::versions::reconcile`), `memories` | new agent CLI and toolchain versions tested and rolled out to idle boxes; each repo's memory committed |
+| `restarts` (`fleet::restarts::pass`, carrying out `state::notice::step`), every two seconds | each box of "Restart them all" told, and restarted once it is idle or due, three at a time |
 | `fleet-owner` (`fence::beat`), its own thread, every five seconds | this server still the owner of the volume, or stopped |
 | `docker` (`dockerd::look_once`), its own thread | the sandbox's Docker daemon alive |
 

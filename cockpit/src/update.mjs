@@ -39,7 +39,7 @@ export const UPD_WORDS = {
   // the older build, so the sentence does not call it new.
   boxesOld: names => `The cockpit is on the new build, but ${updBoxCount(names.length)} still ${names.length === 1 ? "runs" : "run"} as the build before it started ${names.length === 1 ? "it" : "them"}: ${names.join(", ")}.`,
   boxesOldRolled: names => `${updBoxCount(names.length)} started under a different build from the one the cockpit is on now: ${names.join(", ")}.`,
-  boxesOldWhy: "A box picks up a build's launcher and setup scripts only when the whole box restarts. Open each one and press Restart; until then it keeps working as it is.",
+  boxesOldWhy: "A box picks up a build's launcher and setup scripts only when the whole box restarts. Restart them all here, or open one and press Restart; until then it keeps working as it is.",
   rollBack: "Roll back",
   rollForward: "Roll forward",
   askRollBack: b => `Roll back to ${b}? The cockpit restarts on it behind the same port, and this page reconnects by itself. Roll forward brings this build back.`,

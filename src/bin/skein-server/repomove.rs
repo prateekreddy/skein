@@ -174,7 +174,7 @@ pub(super) async fn api_move_to_file(
         .arg("send-repo")
         .arg(&id)
         .arg(&file)
-        .args(["--seal", "--passphrase-fd", "0"]);
+        .args(["--seal", "--passphrase-fd", "0", "--now"]);
     if req.with_caches {
         command.arg("--with-caches");
     }
@@ -802,7 +802,7 @@ pub(super) async fn api_move_to_machine(
         .arg("send-repo")
         .arg(&id)
         .arg(&outgoing)
-        .args(["--for-machine", &peer.name]);
+        .args(["--for-machine", &peer.name, "--now"]);
     if req.with_caches {
         command.arg("--with-caches");
     }

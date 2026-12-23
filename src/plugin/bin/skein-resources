@@ -66,6 +66,12 @@
 # it waits on was set before it. SessionStart marks a new session's birth beside its record,
 # `<session>.born`; a resumed or compacted session keeps the mark it had, or has none and is told.
 #
+# A restart to come (`signals/notice.json`, `state::notice::Told`, SKEIN-1428) is told to a session
+# once, by whichever speaks first: the hold on its next Bash, Task or Agent call, the prompt hook,
+# the monitor, or, in an idle session with something running in the background, the mod
+# (hooks/wake.ts), which keeps the same record. `{left}` in its words is the time left as they are
+# said. One called off is said only to a session that was told of it.
+#
 # It never stops, kills or slows anything, and a hold never repeats: a deny that repeated would trap
 # an agent that cannot comply, and the kernel's limits hold whether or not the agent acts.
 #
@@ -114,6 +120,32 @@ def signals():
     if time.time() - written > STALE_AFTER:
         return None
     return s
+
+
+def restart_told(seen):
+    """What to say of a restart to come, or of one called off, to a session that has been told
+    `seen`: (its id, its words), or None."""
+    state = os.environ.get("SKEIN_STATE", "")
+    try:
+        with open(os.path.join(state, "signals", "notice.json"), encoding="utf-8") as f:
+            n = json.load(f)
+        ident, text, of = n["id"], n["text"], n.get("calls_off")
+        if n.get("going") or ident in seen or (of and of not in seen):
+            return None
+        if n.get("due"):
+            due = datetime.fromisoformat(n["due"].replace("Z", "+00:00")).timestamp()
+            text = text.replace("{left}", time_left(due - time.time()))
+        return ident, text
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
+def time_left(secs):
+    if secs < 5:
+        return "a few seconds"
+    if secs < 90:
+        return "%d seconds" % secs
+    return "%d minutes" % round(secs / 60)
 
 
 def asks(s):
@@ -408,7 +440,13 @@ def pre_tool_use():
         record(path, quiet)
     now, said = time.time(), disk_said(path)
     unshown = tellable(s, seen, said, now, holding_only=True)
-    if not unshown or not tell(path, unshown, said, now):
+    held = [a["hold"] for a in unshown] if tell(path, unshown, said, now) else []
+    restart = restart_told(seen)
+    if restart and record(path, [restart[0]]):
+        held.insert(
+            0, restart[1] + " This one command was held so you would see this; the next will run."
+        )
+    if not held:
         return
     # Every unshown ask in one held call, because each text ends "the next will run" and must be
     # true when it says so.
@@ -418,7 +456,7 @@ def pre_tool_use():
                 "hookSpecificOutput": {
                     "hookEventName": "PreToolUse",
                     "permissionDecision": "deny",
-                    "permissionDecisionReason": "\n\n".join(a["hold"] for a in unshown),
+                    "permissionDecisionReason": "\n\n".join(held),
                 }
             }
         )
@@ -456,6 +494,9 @@ def prompt():
     sl = slept_tellable(s, seen, path)
     if sl and record(path, [sl["crossing_id"]]):
         lines.append(sl["text"])
+    restart = restart_told(seen)
+    if restart and record(path, [restart[0]]):
+        lines.append(restart[1])
     context("UserPromptSubmit", lines)
 
 
@@ -540,6 +581,9 @@ def monitor(args):
     n = 0
     while passes is None or n < passes:
         before, lines = monitor_pass(before, signals(), path=session_path)
+        restart = restart_told(shown(session_path)) if session_path else None
+        if restart and not is_idle(session_path) and record(session_path, [restart[0]]):
+            lines.append(restart[1])
         for line in lines:
             print(line, flush=True)
         n += 1

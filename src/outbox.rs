@@ -44,6 +44,7 @@ pub const KINDS: &[&str] = &[
     "disk",
     "restart",
     "measure",
+    "more-time",
     "withdraw",
 ];
 

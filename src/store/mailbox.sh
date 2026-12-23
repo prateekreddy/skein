@@ -139,6 +139,8 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo '?'; }
 # A measure ask's `granted` is not mail either (SKEIN-1927): `skein_clean` files a measure ask after
 # every removal, so as mail each clean held up the agent's next stop once. Nothing waits on it, and
 # the agent reads when its disk was measured as `disk.measured_at` in `skein_resources`.
+# Nor is any answer to an ask for more time before a restart (SKEIN-1428): `skein-more-time` waits for
+# it and prints it.
 for_me_unseen='
   (.from // "") != $v
   and (.to // "") == $v
@@ -146,7 +148,7 @@ for_me_unseen='
 '
 owner_for_me='
   ((.to // "broadcast") as $to | $to == "broadcast" or $to == $v)
-  and ((.answers.queue? // "") != "permission")
+  and ((.answers.queue? // "") | . != "permission" and . != "more-time")
   and ((.answers.state? // "") as $s | $s != "received" and $s != "withdrawn" and $s != "superseded")
   and (((.answers.state? // "") == "revoked" and (.answers.by? // "") != "") | not)
   and (((.answers.queue? // "") == "measure" and (.answers.state? // "") == "granted") | not)

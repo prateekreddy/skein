@@ -188,6 +188,23 @@ export function repoRemoveArmed(id, typed) {
   return !!id && String(typed || "").trim() === id;
 }
 
+// Repo `id`'s boxes with work running, from the box list and `GET /api/fleet/jobs`: mid-turn, waiting
+// on an answer in the middle of a turn, or with a heavy job running. Archive names them before it
+// stops them.
+export function repoWorking(boxes, jobs, id, groupOf) {
+  const running = (jobs && Array.isArray(jobs.jobs) ? jobs.jobs : []).filter(j => j && j.repo === id && j.state === "granted").map(j => j.box);
+  return (Array.isArray(boxes) ? boxes : [])
+    .filter(b => b && b.repo === id && (["working", "attn"].includes(groupOf(b.state)) || running.includes(b.name)))
+    .map(b => b.name)
+    .sort();
+}
+
+// What Archive asks first, given those boxes; "" when nothing is running, and it asks nothing.
+export function repoArchiveAsk(working) {
+  if (!working.length) return "";
+  return `${working.join(", ")} ${working.length === 1 ? "has" : "have"} work running. Archiving stops ${working.length === 1 ? "it" : "them"} at once, and what runs is lost; files and conversations are kept.`;
+}
+
 // Archive's row on the page (SKEIN-1657), from the repo's record and its box rows: what it does
 // before it is pressed, and once archived, how to bring the repo back. The safe step beside Remove,
 // so it deletes nothing and says so; `running` is how many boxes it would stop.

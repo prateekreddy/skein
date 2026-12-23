@@ -40,6 +40,11 @@ pub fn versions(home: &Path) -> PathBuf {
     home.join("versions.json")
 }
 
+/// The boxes being restarted onto this build, and each one's notice: `restarts.json`.
+pub fn restarts(home: &Path) -> PathBuf {
+    home.join("restarts.json")
+}
+
 /// `ci.json`, whose contents the `ci` module owns.
 pub fn ci(home: &Path) -> PathBuf {
     home.join("ci.json")

@@ -70,6 +70,22 @@ tool results and thinking are left out, because the point is the conversation.
 
 It reads Claude's transcript format, the only one skein runs.
 
+**Chats are kept.** Claude Code by itself deletes a chat 30 days after anything last wrote it. Each
+time a box starts, skein sets `cleanupPeriodDays` in the box's `~/.claude/settings.json` to 36500
+(a hundred years) if it is not set, so no chat is deleted by age. The same setting covers what
+Claude Code keeps beside its chats, so skein clears the parts that are named for a session when the
+box starts, once nothing in them has changed for 30 days: its scratch files, the file snapshots
+`/rewind` uses, the environment its hooks set, its task list and its debug log. They stay while the
+session runs, while its chat was written in the last 30 days, and for the chat a restart continues.
+
+The rest is no longer cleared by age, and stays until you delete it: plans, large pastes, files you
+attached, reports from `/insights`, removed skills and plugins, and worktrees agents left behind.
+
+To have old chats deleted, set `cleanupPeriodDays` in that file to the number of days you want, at
+least 1: skein leaves a value you set alone, and Claude Code then clears everything by it. Removing
+the key brings the hundred years back at the next start. A chat deleted before this was set is not
+brought back.
+
 ## Per-repo settings
 
 Each repo has its own page (click it in the rail, or ⌘K and its name), and every per-repo setting
@@ -200,6 +216,25 @@ reports, and in the repo's directory in skein's home once the box stops.
 
 Skein installs `jq` and mandates `tmux` as the minimal box substrate. Probe scripts live once in the
 mounted shared store. `GET /api/health` exposes dependency/hook failures.
+
+### Restarting every box after an update
+
+A running box keeps the launcher and setup scripts of the build that started it until the whole box
+restarts. Settings, Update lists the boxes still on the old build, and **Restart them all** restarts
+them. It first says which are idle and what each of the others has running.
+
+- An idle box restarts at once, and three restart at a time. A question, package or write request
+  waiting for you in the Inbox does not hold a box back: it still waits after the restart.
+- A box with work running gets two minutes' notice, less if it goes idle sooner. Its agent is told
+  once, and may ask once for up to ten more minutes with `skein-more-time <minutes> "<why>"`; you are
+  shown the reason. No heavy job starts in it meanwhile.
+- Update and the top of the Inbox count the time down, with **Restart now** and **Cancel**. Cancel
+  leaves every box that has not begun as it is.
+- A box cut off mid-work is told so when it is back, and carries on in the same conversation. One
+  that does not come back shows as any failed start does, and the rest go on.
+
+A box's own Restart and Stop never wait. `skein archive <id>` and `skein send-repo <id> <file>` name
+the boxes with work running and stop nothing, unless you add `--now`.
 
 ### One disk or two
 

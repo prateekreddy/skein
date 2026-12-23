@@ -327,6 +327,36 @@ test('the owner lines that are no answer to a question wake nothing', async ($, 
   expect(b.files.has(SEEN)).toBe(false)
 })
 
+// What would make it fail: an idle session left to lose what it runs in the background; the notice
+// said again by this or by the command hooks, which read the same record; the time left not worked
+// out when it is said; one that has begun said at all; or a restart called off said to a session that
+// was never told of it.
+test('an idle session is woken once with the notice of a restart, and once if it is called off', async ($, on) => {
+  const b = engine(on)
+  await $.session.start(START)
+  const at = `${STATE}/signals/notice.json`
+  const shown = `${HOME}/.local/state/skein/shown/session-1`
+  const notice = (more: Record<string, unknown>) => b.files.set(at, JSON.stringify({ id: 'restart-r1', text: 'skein will restart this box in {left}: save.', ...more }))
+  const off = { id: 'restart-r1-off', text: 'The restart was called off. Carry on.', calls_off: 'restart-r1' }
+
+  notice(off)
+  await b.clock.advance(TICK)
+  notice({ due: new Date(NOW + 9 * TICK).toISOString(), going: true })
+  await b.clock.advance(TICK)
+  expect(b.submitted).toEqual([])
+
+  notice({ due: new Date(NOW + 3 * TICK + 120_000).toISOString() })
+  await b.clock.advance(TICK)
+  expect(b.submitted).toEqual(['skein will restart this box in 2 minutes: save.'])
+  expect(b.files.get(shown)).toBe('restart-r1\n')
+  await b.clock.advance(TICK)
+  expect(b.submitted.length).toBe(1)
+
+  notice(off)
+  await b.clock.advance(TICK * 2)
+  expect(b.submitted.slice(1)).toEqual(['The restart was called off. Carry on.'])
+})
+
 // What would make it fail: the restart note left to the next prompt (nothing is submitted: the
 // agent that has to start its watchers again waits for a person to type), told to another box, or
 // told twice. Watched: with the `RESTARTED_KIND` line removed from `answer`, nothing was submitted.

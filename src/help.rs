@@ -20,8 +20,10 @@ usage:
   skein remove <id> --confirm <id>
                         remove a repo and delete its boxes (its mirror and store are
                         left on disk)
-  skein archive <id>    stop a repo's boxes and keep everything; none starts until
-                        skein unarchive <id>
+  skein archive <id> [--now]
+                        stop a repo's boxes and keep everything; none starts until
+                        skein unarchive <id>. Names the boxes with work running and stops
+                        nothing, unless --now
   skein start <box>     bring a box up inside the shared sandbox (see fleet_sandbox)
   skein stop <box>      end every process in the box; its checkout and branch stay
   skein restart <box>   stop then start — rebuilds the box's isolation from this skein
@@ -53,9 +55,10 @@ usage:
                         waiting), set aside the work done here since, as a backup on the volume,
                         and give the volume back to that fleet
   skein send-repo <repo-id> <file> [--with-caches] [--leave-out-build-output] [--skip-unreadable]
-                  [--seal [--passphrase-fd <n>] | --for-machine <name>]
+                  [--now] [--seal [--passphrase-fd <n>] | --for-machine <name>]
                         stop one repo for a move and pack it, with its boxes, rules and
-                        memories, into one new file; --seal seals it with a passphrase;
+                        memories, into one new file. Names the boxes with work running and
+                        stops nothing, unless --now; --seal seals it with a passphrase;
                         --for-machine records the move as to that paired machine (the cockpit
                         streams the file there)
   skein receive-repo <file> [--passphrase-fd <n>]

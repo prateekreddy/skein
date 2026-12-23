@@ -1161,10 +1161,13 @@ type DigestRow = (u64, u32, u32, u64, u64, u64, u64, u64, u64);
 /// * **Not** "the file only ever grows" — nothing in Claude Code promises it, and a scheme keyed on
 ///   length *alone* would be wrong for as long as a rewritten file stayed the same size. No rewrite
 ///   has been seen on this fleet, though: days that vanish from a box are Claude Code's own
-///   `cleanupPeriodDays` sweep (default 30), which deletes whole session files, not a rewrite of
-///   one (SKEIN-843).
+///   `cleanupPeriodDays` sweep, which deletes whole session files, not a rewrite of one
+///   (SKEIN-843). A box's start sets that period to a hundred years where nobody set it
+///   (`fleet::boxstart`), so only a box somebody gave a shorter one loses days.
 /// * **A file that is gone takes its turns with it.** The digests are rebuilt from the files that
 ///   are there, so once that sweep deletes a session, its spend leaves the tally too.
+///
+/// A transcript kept for years costs a `stat` at each refresh and is not opened again.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct FileDigest {
     len: u64,

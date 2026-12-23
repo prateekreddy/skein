@@ -1,0 +1,94 @@
+#!/usr/bin/env python3
+# skein-more-time: ask for more time before a restart skein gave this box notice of (SKEIN-1428).
+#
+#   skein-more-time <minutes> "<why>"   1 to 10 minutes; prints when the box restarts, exit 0, or
+#                                       why it was not given, exit 1
+#
+# It files a `more-time` envelope in this box's outbox (`fleet::self_asks::MORE_TIME`) and waits for
+# skein's answer in the inbox. A box asks once per notice, nobody approves it, and the person who is
+# waiting is shown the reason. A command rather than a tool: every box running when an update lands
+# finds a new command in the plugin at once, and a new tool only after the restart this is about.
+import json
+import os
+import re
+import sys
+import time
+
+WAIT_SECS = 20
+
+
+def say(line, code):
+    print(f"skein-more-time: {line}", file=sys.stderr if code else sys.stdout)
+    return code
+
+
+def answer(inbox, rid):
+    """(state, why) of skein's final answer to request `rid`, or None."""
+    try:
+        names = os.listdir(inbox)
+    except OSError:
+        return None
+    for name in names:
+        if not name.endswith(".json"):
+            continue
+        try:
+            with open(os.path.join(inbox, name), encoding="utf-8") as f:
+                a = json.load(f).get("answers") or {}
+        except (OSError, ValueError, AttributeError):
+            continue
+        if a.get("request") == rid and a.get("state") in ("granted", "refused"):
+            return a["state"], a.get("why") or "no reason given"
+    return None
+
+
+def due(state):
+    """How long until the restart, in words, from the notice; "" when it cannot be read."""
+    try:
+        with open(os.path.join(state, "signals", "notice.json"), encoding="utf-8") as f:
+            at = json.load(f)["due"]
+        from datetime import datetime
+
+        left = datetime.fromisoformat(at.replace("Z", "+00:00")).timestamp() - time.time()
+        return f" It restarts in about {max(1, round(left / 60))} minutes, or as soon as nothing runs in it."
+    except (OSError, ValueError, KeyError, TypeError):
+        return ""
+
+
+def main(argv):
+    if len(argv) != 3 or not argv[1].isdigit() or not argv[2].strip():
+        return say('usage: skein-more-time <minutes, 1 to 10> "<why>"', 1)
+    minutes, why = int(argv[1]), " ".join(argv[2].split())[:300]
+    box, state = os.environ.get("SKEIN_BOX", ""), os.environ.get("SKEIN_STATE", "")
+    if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]*", box) or ".." in box or not state:
+        return say("this is not a skein box", 1)
+    fleet = os.environ.get("SKEIN_FLEET_ROOT") or "/boxes"
+    outbox = os.path.join(fleet, ".skein", "outbox", box)
+    rid = "t-" + os.urandom(4).hex()
+    envelope = {
+        "schema": 1,
+        "id": rid,
+        "kind": "more-time",
+        "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "body": {"minutes": minutes, "why": why},
+    }
+    # Named only once complete: skein reads this directory every two seconds.
+    tmp = os.path.join(outbox, ".tmp." + rid)
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(envelope, f)
+        os.replace(tmp, os.path.join(outbox, rid + ".json"))
+    except OSError as e:
+        return say(f"could not ask: {e}", 1)
+    until = time.monotonic() + WAIT_SECS
+    while time.monotonic() < until:
+        got = answer(os.path.join(state, "inbox"), rid)
+        if got and got[0] == "granted":
+            return say(f"given {minutes} more minute{'' if minutes == 1 else 's'}.{due(state)}", 0)
+        if got:
+            return say(f"not given: {got[1]}", 1)
+        time.sleep(0.25)
+    return say("asked, and skein has not answered yet; save what you can meanwhile", 1)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

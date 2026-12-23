@@ -117,7 +117,7 @@ fn main() {
             None => Err("usage: skein remove <repo-id> [--confirm <repo-id>]".into()),
         },
         "archive" => match rest.first() {
-            Some(id) => cmd_archive(id),
+            Some(id) => cmd_archive(id, rest.iter().any(|a| *a == "--now")),
             None => Err("usage: skein archive <repo-id>".into()),
         },
         "unarchive" => match rest {
@@ -526,7 +526,13 @@ fn cmd_remove(id: &str, confirm: Option<&str>) -> Result<(), String> {
 /// `skein archive <repo>` — what the cockpit's Archive does (SKEIN-1657): the flag first, then
 /// every running box of the repo stopped, then the GitHub tokens taken out of every box of it
 /// (SKEIN-1667). Nothing else is deleted.
-fn cmd_archive(id: &str) -> Result<(), String> {
+///
+/// A box with work running is not stopped unless `now` says so: the command names each one and what
+/// it runs, and the line that goes ahead.
+fn cmd_archive(id: &str, now: bool) -> Result<(), String> {
+    if !now {
+        refuse_over_work(id, &format!("skein archive {id} --now"))?;
+    }
     let archived: skein::repos::ArchivedRepo = match skein::fleet::server_for("archive")? {
         Some(server) => server.call(
             "POST",
@@ -548,6 +554,36 @@ fn cmd_archive(id: &str) -> Result<(), String> {
          `skein unarchive {id}`{RESET}"
     );
     Ok(())
+}
+
+/// `Err` naming the running boxes of repo `id` that have work running, each with what it runs, and
+/// `go`, the line that stops them anyway; `Ok` when none has any.
+fn refuse_over_work(id: &str, go: &str) -> Result<(), String> {
+    let live = skein::fleet::fleet_liveness();
+    let working: Vec<(String, Vec<String>)> = skein::volume::repo_boxes(id)
+        .into_iter()
+        .filter(|name| live.get(name).copied().unwrap_or(false))
+        .map(|name| (name.clone(), skein::board::work_now(&name)))
+        .collect();
+    match over_work(&working, go) {
+        Some(why) => Err(why),
+        None => Ok(()),
+    }
+}
+
+fn over_work(boxes: &[(String, Vec<String>)], go: &str) -> Option<String> {
+    let lines: Vec<String> = boxes
+        .iter()
+        .filter(|(_, work)| !work.is_empty())
+        .map(|(name, work)| format!("  {name}: {}", work.join(", ")))
+        .collect();
+    (!lines.is_empty()).then(|| {
+        format!(
+            "this stops boxes that have work running, and what runs is lost:\n{}\nNothing was \
+             stopped. To stop them and go on: {go}",
+            lines.join("\n")
+        )
+    })
 }
 
 /// [`cmd_archive`] with no server to ask: what `POST /api/repos/:id/archive` does, in this process.
@@ -804,11 +840,13 @@ impl skein::volume::RollbackBoxes for FleetBoxes {
 /// pack it (`docs/designs/move-a-repo.md` §2 and §3). Asked again after a failed pack, it goes on.
 fn cmd_send_repo(args: &[String]) -> Result<(), String> {
     const USAGE: &str = "usage: skein send-repo <repo-id> <file> [--with-caches] \
-                         [--leave-out-build-output] [--skip-unreadable] [--seal \
+                         [--leave-out-build-output] [--skip-unreadable] [--now] [--seal \
                          [--passphrase-fd <n>] | --for-machine <name>]";
     let mut words = Vec::new();
     let mut options = skein::volume::RepoSendOptions::default();
     let mut seal = false;
+    // Stop the boxes that have work running too. The cockpit passes it: its dialog has named them.
+    let mut now = false;
     // The cockpit's, for a move straight to a paired machine (SKEIN-1805): the move is recorded as
     // going to that machine, and the server streams the bundle there once it is packed.
     let mut machine = None;
@@ -820,6 +858,7 @@ fn cmd_send_repo(args: &[String]) -> Result<(), String> {
             "--leave-out-build-output" => options.leave_out_build_output = true,
             "--skip-unreadable" => options.skip_unreadable = true,
             "--seal" => seal = true,
+            "--now" => now = true,
             "--passphrase-fd" => from = passphrase_fd(rest.next(), USAGE)?,
             "--for-machine" => machine = Some(rest.next().ok_or(USAGE)?.clone()),
             flag if flag.starts_with("--") => return Err(USAGE.into()),
@@ -832,6 +871,9 @@ fn cmd_send_repo(args: &[String]) -> Result<(), String> {
     let [id, file] = words[..] else {
         return Err(USAGE.into());
     };
+    if !now {
+        refuse_over_work(id, &format!("skein send-repo {} --now", args.join(" ")))?;
+    }
     let boxes = skein::volume::repo_boxes(id);
     let live = skein::fleet::fleet_liveness();
     let running: Vec<String> = boxes
@@ -2419,6 +2461,25 @@ fn box_named(name: &str) -> Result<skein::util::Name, String> {
 
 #[cfg(test)]
 mod tests {
+    /// **A verb that stops a repo's boxes names each one with work running, and the line that goes
+    /// ahead; with none it asks nothing.**
+    ///
+    /// What would make it fail: an idle box named, what a box runs left out, or a refusal when
+    /// nothing runs.
+    #[test]
+    fn a_verb_that_stops_boxes_names_the_ones_with_work_running() {
+        let idle = ("web".to_string(), vec![]);
+        let busy = ("api".to_string(), vec!["a turn".to_string()]);
+        let go = "skein archive acme --now";
+        assert_eq!(super::over_work(std::slice::from_ref(&idle), go), None);
+        let said = super::over_work(&[idle, busy], go).unwrap();
+        assert!(
+            said.contains("\n  api: a turn\n") && !said.contains("web"),
+            "{said}"
+        );
+        assert!(said.ends_with(go), "{said}");
+    }
+
     /// One lock for every test in this binary that touches the environment: they are threads of
     /// one process. Poisoning is recovered from, so one failed test does not fail the rest.
     fn env_lock() -> std::sync::MutexGuard<'static, ()> {

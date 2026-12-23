@@ -110,6 +110,7 @@ function drawUpdate() {
       + `<span class="dim">${esc(door.why)}</span></div>` : "")
     + (old ? `<div class="updnote warn" id="updboxesold"><span id="updboxesoldline">${esc(old.text)}</span>`
       + `<span class="dim">${esc(old.why)}</span></div>` : "")
+    + rstUpdateHtml(old)
     + (u.token_refused ? `<div class="updnote warn" id="updtoken">${esc(UPD_WORDS.tokenRefused(s.token_source))}</div>` : "")
     + `<table class="updrevs"><tbody>`
     + row("running", "running", u.running, esc(UPD_WORDS.rows.running) + (u.dirty ? `, ${esc(UPD_WORDS.rows.dirty)}` : ""))
@@ -127,6 +128,7 @@ function drawUpdate() {
     + updStallHtml()
     + `<pre class="updlog" id="updlog"${running || UPD.saw ? "" : " hidden"}>${esc(UPD.saw)}</pre>`
     + `</div>` + updVersionsHtml());
+  rstTick();
   // Back at the end unless the reader had scrolled up: the stall notice points at the last lines.
   const now = updEl.querySelector("#updlog");
   if (now) now.scrollTop = keepScroll === null ? now.scrollHeight : keepScroll;
@@ -222,7 +224,7 @@ function updVersionsHtml() {
 
 // Read a refusal's text: the version routes answer a refusal as plain text with a 409. The method
 // is written at each call, as the other pages' helpers do, so the route gate reads what is sent.
-async function updSend(url, { method, body }) {
+async function updSend(url, { method, body } = {}) {
   let r;
   try {
     r = await fetch(url, { method, headers: { "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
