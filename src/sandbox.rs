@@ -2509,7 +2509,10 @@ mod tests {
             seen.lock()
                 .unwrap()
                 .iter()
-                .any(|argv| argv.contains("/boxes/thing-x/session.sock")),
+                .any(|argv| argv.contains(&format!(
+                    "rm -rf {}",
+                    sh_quote(&box_root(&crate::util::Name::new("thing-x").unwrap()))
+                ))),
             "what crossed was not the box's destroy script: {:?}",
             seen.lock().unwrap()
         );
