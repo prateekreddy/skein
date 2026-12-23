@@ -2262,12 +2262,7 @@ mod tests {
         let starts = crate::state::starts::dir(&skein_home());
         std::fs::create_dir_all(&starts).unwrap();
         let record = starts.join("web-main.starting");
-        std::fs::write(
-            &record,
-            serde_json::json!({"pid": std::process::id(), "at": chrono::Utc::now().to_rfc3339()})
-                .to_string(),
-        )
-        .unwrap();
+        std::fs::write(&record, crate::state::starts::Starting::here().render()).unwrap();
         assert!(
             start_in_progress("web-main"),
             "the fixture start does not read as running"

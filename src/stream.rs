@@ -612,6 +612,15 @@ pub fn subscribe() -> (Vec<Tick>, tokio::sync::broadcast::Receiver<Tick>) {
     (opening, rest)
 }
 
+/// Forget the board and the Inbox, as the producer stops: nothing keeps them current from here, and
+/// a page that opened hours later was sent them as the fleet of that moment. It hears the
+/// producer's first turn instead ([`subscribe`]).
+pub fn forget() {
+    let producer = producer();
+    *producer.latest.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *producer.queue.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
 /// How many clients are listening. The producer loop stops when this reaches zero.
 pub fn listeners() -> usize {
     producer().say.receiver_count()

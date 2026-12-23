@@ -168,10 +168,15 @@ pub(crate) fn stop_script(name: &str, rec: &crate::place::PlaceRecord) -> String
 /// script has run. A record that cannot be written is said on stderr, which is the server's log,
 /// rather than failing a stop that has already happened.
 ///
+/// Why its last start failed goes with the session that start brought up: a box somebody stopped is
+/// stopped, not failed.
+///
 /// The box's journal and token counts are filed here too, for the same callers and the same reason
 /// ([`crate::reports::file_run`]): nothing of the box is left to write them, and what is in its
 /// reports goes with the sandbox while the repo's directory does not.
 pub fn say_stopped(name: &Name, why: crate::reports::StopReason) {
+    // Refused while a start of it runs, whose record this is not to take.
+    let _ = super::start::forget_failed_start(name);
     let agent = crate::repos::agent_for_box(name.as_str());
     if let Err(e) = crate::reports::write_stopped(name, &agent, why) {
         eprintln!(

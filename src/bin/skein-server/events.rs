@@ -81,6 +81,9 @@ fn start_producing() {
     if RUNNING.swap(true, std::sync::atomic::Ordering::SeqCst) {
         return;
     }
+    // The first turn asks which boxes run rather than being served what was so when last asked,
+    // which with nobody watching may be a minute ago.
+    skein::fleet::forget_fleet_liveness();
     tokio::spawn(async move {
         let mut every = tokio::time::interval(skein::stream::TICK);
         // A tick that is late does not become two ticks in a row. The default policy bursts to catch
@@ -90,6 +93,9 @@ fn start_producing() {
         loop {
             every.tick().await;
             if skein::stream::listeners() == 0 {
+                // Before saying so, while this is still the only producer: a client arriving in
+                // between hears the next turn's snapshot.
+                skein::stream::forget();
                 RUNNING.store(false, std::sync::atomic::Ordering::SeqCst);
                 // Double-checked, because the gap between deciding to stop and saying so is a gap a
                 // client can arrive in: it would subscribe, find `RUNNING` still true, start
