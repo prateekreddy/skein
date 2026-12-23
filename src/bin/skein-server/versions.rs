@@ -3,6 +3,7 @@
 //! (SKEIN-1372, `skein::fleet::versions`).
 
 use super::*;
+use skein::state::versions::WATCH_EVERY;
 
 /// Each component's current and previous version, every version the depot holds with its size,
 /// tests and users, and the running boxes still waiting to restart onto the current one, each with
@@ -81,10 +82,8 @@ pub(super) async fn api_versions_clean(Json(r): Json<VersionsCleanReq>) -> Respo
     }
 }
 
-/// How long after the server starts the first fetch pass runs, and then how often. Six hours: an
-/// agent CLI ships a few times a week, and this is a network call per fleet. Not at boot, so
-/// starting the cockpit is not a network call.
-const FETCH_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
+/// How long after the server starts the first fetch pass runs. Not at boot, so starting the cockpit
+/// is not a network call.
 const FIRST_FETCH_AFTER: Duration = Duration::from_secs(10 * 60);
 
 /// **New versions, fetched, tested and rolled out on skein's own clock** (the owner's decisions 1
@@ -92,7 +91,7 @@ const FIRST_FETCH_AFTER: Duration = Duration::from_secs(10 * 60);
 /// tested, the newest Claude Code that passes is rolled out, and a repo toolchain a box needs is
 /// fetched. A Rust toolchain is still rolled out only by a press. A reconciler on the server's
 /// registry (SKEIN-1516): a pass every five minutes serves the repo toolchains, and one at most
-/// every [`FETCH_EVERY`] also fetches.
+/// every [`WATCH_EVERY`] also fetches.
 #[derive(Default)]
 pub(super) struct Versions {
     last_fetch: std::sync::Mutex<Option<std::time::Instant>>,
@@ -114,7 +113,7 @@ impl skein::reconcile::Reconciler for Versions {
     fn pass(&self) -> Result<Vec<String>, String> {
         let due = {
             let mut last = self.last_fetch.lock().unwrap_or_else(|e| e.into_inner());
-            let due = last.is_none_or(|t| t.elapsed() >= FETCH_EVERY);
+            let due = last.is_none_or(|t| t.elapsed() >= WATCH_EVERY);
             if due {
                 *last = Some(std::time::Instant::now());
             }

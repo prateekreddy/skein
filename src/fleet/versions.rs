@@ -40,6 +40,7 @@
 
 use super::depot::{self, Kind, Links};
 use super::*;
+use crate::state::versions::next_try;
 pub use crate::state::versions::{CheckResult, Rolled, Rollouts, Tested};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -1233,12 +1234,28 @@ pub fn test_cli(sandbox: &str, entry: &str) -> Result<Tested, String> {
     Ok(tested)
 }
 
-/// Fill `entry` of `kind` with `fill`, recording a failure for the cockpit.
+/// Fill `entry` of `kind` with `fill`, recording a failure for the cockpit and for the next try.
 pub fn fill_entry(
     sandbox: &str,
     kind: &Kind,
     entry: &str,
     fill: &depot::Fill,
+) -> Result<(), String> {
+    fill_entry_by(sandbox, kind, entry, fill, &epoch_now)
+}
+
+fn epoch_now() -> i64 {
+    chrono::Utc::now().timestamp()
+}
+
+/// [`fill_entry`] with the clock it is given, read once the fill is over: a fill can take half an
+/// hour, and the wait before the next try starts when it failed.
+fn fill_entry_by(
+    sandbox: &str,
+    kind: &Kind,
+    entry: &str,
+    fill: &depot::Fill,
+    clock: &dyn Fn() -> i64,
 ) -> Result<(), String> {
     if depot::is_published(kind, entry) {
         return Ok(());
@@ -1259,8 +1276,8 @@ pub fn fill_entry(
     let failed = outcome.as_ref().err().cloned();
     update_rollouts(|r| {
         match &failed {
-            Some(why) => r.failed.insert(entry.to_string(), why.clone()),
-            None => r.failed.remove(entry),
+            Some(why) => r.fill_failed(entry, why, clock()),
+            None => r.forget_failure(entry),
         };
         Ok(())
     })?;
@@ -1381,10 +1398,21 @@ pub fn test_pass(sandbox: &str) -> Vec<String> {
 
 /// Fill the toolchain any placed box's repo names that the depot lacks, one per pass, whether or
 /// not the fleet has a default rolled out: a start binds a repo's entry beside the
-/// bootstrap's toolchain as well as beside a default (SKEIN-1415). A fill that failed is not tried
-/// again; its reason is kept in [`Rollouts::failed`], and [`view`] shows it.
+/// bootstrap's toolchain as well as beside a default (SKEIN-1415).
+///
+/// A fill that failed is tried again once its wait is over ([`next_try`]), which is read from the
+/// record, so a restart of the server neither shortens nor restarts it. One never tried goes first,
+/// then the one tried longest ago, so one that keeps failing holds up no other. The failure and its
+/// reason stay in the record until a fill works or no box's repo names the toolchain any more, and
+/// [`view`] shows them.
+///
+/// [`watch_pass`] retries what it fetches on its own clock instead: a CLI's newest version changes
+/// under it, and boxes run on the one they have.
 pub fn serve_repo_toolchains(sandbox: &str) -> Vec<String> {
-    let failed = rollouts().failed;
+    serve_repo_toolchains_by(sandbox, &epoch_now)
+}
+
+fn serve_repo_toolchains_by(sandbox: &str, clock: &dyn Fn() -> i64) -> Vec<String> {
     let mut wants: BTreeSet<String> = BTreeSet::new();
     // Only the name is needed — the toolchain is read from the box's own checkout — so a box whose
     // record could not be read is still served (SKEIN-360). A `places` that could not be listed is
@@ -1403,21 +1431,51 @@ pub fn serve_repo_toolchains(sandbox: &str) -> Vec<String> {
             wants.insert(t);
         }
     }
-    for want in wants {
-        if depot::is_published(&RUST_TOOLCHAIN, &want) || failed.contains_key(&want) {
-            continue;
-        }
-        return vec![match toolchain_fill(&want)
-            .and_then(|f| fill_entry(sandbox, &RUST_TOOLCHAIN, &want, &f))
-        {
-            Ok(()) => format!("fetched Rust {want} for the fleet"),
-            Err(e) => format!(
-                "could not fetch Rust {want}: {}",
-                e.lines().last().unwrap_or("")
-            ),
-        }];
+    let lacking = |entry: &str| !depot::is_published(&RUST_TOOLCHAIN, entry);
+    let mut r = rollouts();
+    let adopting = r.adopted.is_none() && !r.current.contains_key(RUST);
+    let adoption: BTreeSet<String> = r
+        .tried
+        .iter()
+        .filter(|(_, t)| adopting && t.adoption)
+        .map(|(entry, _)| entry.clone())
+        .collect();
+    let keep = |entry: &str| {
+        !toolchain_is_nameable(entry)
+            || (lacking(entry) && (wants.contains(entry) || adoption.contains(entry)))
+    };
+    if !r.failed.keys().all(|entry| keep(entry)) {
+        let _ = update_rollouts(|r| {
+            r.keep_failures(keep);
+            Ok(())
+        });
+        r = rollouts();
     }
-    Vec::new()
+    let now = clock();
+    let tried_at = |entry: &str| r.tried.get(entry).map(|t| t.at);
+    // A try recorded later than now is from before the clock was set back, and holds nothing up.
+    let due = |entry: &str| match r.failed.get(entry) {
+        Some(why) => {
+            next_try(why, r.tried.get(entry)) <= now || tried_at(entry).is_some_and(|at| at > now)
+        }
+        None => true,
+    };
+    let Some(want) = wants
+        .iter()
+        .filter(|want| lacking(want) && due(want))
+        .min_by_key(|want| (r.failed.contains_key(*want), tried_at(want)))
+    else {
+        return Vec::new();
+    };
+    vec![match toolchain_fill(want)
+        .and_then(|f| fill_entry_by(sandbox, &RUST_TOOLCHAIN, want, &f, clock))
+    {
+        Ok(()) => format!("fetched Rust {want} for the fleet"),
+        Err(e) => format!(
+            "could not fetch Rust {want}: {}",
+            e.lines().last().unwrap_or("")
+        ),
+    }]
 }
 
 /// **The fleet's first default Rust toolchain** (SKEIN-1417): the bootstrap's toolchain, adopted into
@@ -1490,7 +1548,14 @@ pub fn adopt_bootstrap_toolchain(sandbox: &str) -> Result<String, String> {
         read_only: vec![(from, "/adopt".into())],
         out: "out".into(),
     };
-    fill_entry(sandbox, &RUST_TOOLCHAIN, &name, &fill)?;
+    fill_entry(sandbox, &RUST_TOOLCHAIN, &name, &fill).inspect_err(|_| {
+        let _ = update_rollouts(|r| {
+            if let Some(tried) = r.tried.get_mut(&name) {
+                tried.adoption = true;
+            }
+            Ok(())
+        });
+    })?;
     Ok(name)
 }
 
@@ -1550,6 +1615,8 @@ pub struct FailedFetch {
     pub name: String,
     /// What the failure said: the last lines the fetch printed, or skein's own reason.
     pub why: String,
+    /// When skein tries again, in epoch seconds; a moment already past when it is due ([`next_try`]).
+    pub next_try: i64,
 }
 
 /// One component, for the cockpit.
@@ -1573,7 +1640,7 @@ pub struct ComponentView {
     /// offers no "Roll out" for it.
     pub automatic: bool,
     pub entries: Vec<EntryView>,
-    /// The toolchains [`serve_repo_toolchains`] no longer fetches because getting them failed.
+    /// The toolchains skein could not get, each with when it tries again.
     /// Empty for a CLI, which [`watch_pass`] fetches again every pass.
     pub failed: Vec<FailedFetch>,
     /// Running boxes still on another entry, which move when they are idle, each with what
@@ -1715,6 +1782,7 @@ pub fn view(fleet: &impl Boxes) -> Vec<ComponentView> {
                 .map(|(name, why)| FailedFetch {
                     name: name.clone(),
                     why: why.clone(),
+                    next_try: next_try(why, r.tried.get(name)),
                 })
                 .collect(),
             waiting_to_restart: behind
@@ -1862,8 +1930,7 @@ pub fn let_go_of_stranded() -> Option<String> {
         update_rollouts(|r| {
             r.tested
                 .retain(|k, _| cli_entry_is_nameable(k) || bound.contains(k));
-            r.failed
-                .retain(|k, _| any_entry_is_nameable(k) || bound.contains(k));
+            r.keep_failures(|k| any_entry_is_nameable(k) || bound.contains(k));
             r.current.retain(|c, _| kind_of(c).is_some());
             Ok(())
         })
@@ -3734,68 +3801,189 @@ mod tests {
         );
     }
 
-    /// **A repo's toolchain that could not be fetched is in the view with its reason, and is not
-    /// fetched again** (SKEIN-1416), which is what the cockpit says of it.
-    ///
-    /// What would make it fail: [`view`] leaving out [`Rollouts::failed`]; showing a failure for a
-    /// toolchain the store holds, or a CLI's, which the watch does fetch again; or a second pass
-    /// trying the toolchain again, which would make the cockpit's words untrue.
-    #[test]
-    fn a_toolchain_that_could_not_be_fetched_is_shown_with_its_reason() {
-        let _g = env_lock();
-        let dir = tempdir();
-        let _pins = let_go_fleet(&dir);
-        // Not the sandbox skein is standing in, so the fetch is refused before anything runs.
-        let elsewhere = "not-the-sandbox-skein-runs-in";
+    /// A sandbox this skein is not standing in, so a fetch is refused before anything runs.
+    const ELSEWHERE: &str = "not-the-sandbox-skein-runs-in";
+
+    /// A box in [`ELSEWHERE`] whose repo pins Rust `version`; the entry it needs.
+    fn box_pinning(name: &str, version: &str) -> String {
         crate::place::record_place(
-            "web-main",
+            name,
             &crate::place::PlaceRecord {
-                sandbox: elsewhere.into(),
+                sandbox: ELSEWHERE.into(),
                 ..Default::default()
             },
         )
         .unwrap();
-        let tree = Path::new(&box_root(&Name::new("web-main").unwrap())).join("tree");
+        let tree = Path::new(&box_root(&Name::new(name).unwrap())).join("tree");
         std::fs::create_dir_all(&tree).unwrap();
-        std::fs::write(tree.join("rust-toolchain"), "1.80.0\n").unwrap();
-        let entry = format!("1.80.0-{}", host_triple());
-        let failed = || -> Vec<(String, Vec<FailedFetch>)> {
-            view(&Fake::default())
-                .into_iter()
-                .map(|c| (c.component, c.failed))
-                .collect()
-        };
-        assert!(failed().iter().all(|(_, f)| f.is_empty()), "{:?}", failed());
+        std::fs::write(tree.join("rust-toolchain"), format!("{version}\n")).unwrap();
+        format!("{version}-{}", host_triple())
+    }
 
-        let said = serve_repo_toolchains(elsewhere);
+    /// The failed fetches the cockpit is given, by component.
+    fn failures_shown() -> Vec<(String, Vec<FailedFetch>)> {
+        view(&Fake::default())
+            .into_iter()
+            .map(|c| (c.component, c.failed))
+            .collect()
+    }
+
+    /// The toolchain the pass at `now` tried and could not fetch, or `None` when it tried nothing.
+    fn tried_at(now: i64) -> Option<String> {
+        let said = serve_repo_toolchains_by(ELSEWHERE, &|| now);
+        assert!(said.len() <= 1, "more than one fetch in a pass: {said:?}");
+        let (entry, _) = said
+            .first()?
+            .strip_prefix("could not fetch Rust ")?
+            .split_once(": ")?;
+        Some(entry.to_string())
+    }
+
+    /// **A repo's toolchain that could not be fetched is in the view with its reason and its next
+    /// try, and is tried again at that moment and not before** (SKEIN-1416). Every pass reads the
+    /// waits from `versions.json`, as the first pass after a restart of the server does.
+    ///
+    /// What would make it fail: [`view`] leaving out [`Rollouts::failed`], or showing a failure for
+    /// a toolchain the store holds, or a CLI's; a pass skipping what failed for ever (nothing tried
+    /// at 300 s), or trying it at every pass (tried at 299 s); or the second wait no longer than
+    /// the first.
+    #[test]
+    fn a_toolchain_that_could_not_be_fetched_is_shown_and_tried_again_when_due() {
+        let _g = env_lock();
+        let dir = tempdir();
+        let _pins = let_go_fleet(&dir);
+        let entry = box_pinning("web-main", "1.80.0");
         assert!(
-            said.len() == 1 && said[0].starts_with(&format!("could not fetch Rust {entry}")),
-            "{said:?}"
+            failures_shown().iter().all(|(_, f)| f.is_empty()),
+            "{:?}",
+            failures_shown()
         );
+
+        let t0 = 1_000_000;
+        assert_eq!(tried_at(t0).as_ref(), Some(&entry));
         let why = rollouts().failed[&entry].clone();
         assert!(!why.is_empty());
         update_rollouts(|r| {
-            r.failed.insert("claude@9.9.9".into(), "npm said no".into());
+            r.fill_failed("claude@9.9.9", "npm said no", t0);
             Ok(())
         })
         .unwrap();
-        assert_eq!(
-            failed(),
+        let shown = |next_try| {
+            let failed = FailedFetch {
+                name: entry.clone(),
+                why: why.clone(),
+                next_try,
+            };
             [
                 ("claude".to_string(), vec![]),
-                (
-                    RUST.to_string(),
-                    vec![FailedFetch {
-                        name: entry.clone(),
-                        why,
-                    }]
-                ),
+                (RUST.to_string(), vec![failed]),
             ]
-        );
-        assert_eq!(serve_repo_toolchains(elsewhere), Vec::<String>::new());
+        };
+        assert_eq!(failures_shown(), shown(t0 + 300));
+
+        assert_eq!(tried_at(t0 + 299), None, "tried before its wait was over");
+        let t1 = t0 + 300;
+        assert_eq!(tried_at(t1).as_ref(), Some(&entry), "not tried when due");
+        assert_eq!(failures_shown(), shown(t1 + 1_800));
+        assert_eq!(tried_at(t1 + 1_799), None, "the second wait did not grow");
+        // The clock was set back a day: the wait is not measured from a moment yet to come.
+        assert_eq!(tried_at(t1 - 86_400).as_ref(), Some(&entry));
 
         publish_fixture(&RUST_TOOLCHAIN, &entry);
-        assert!(failed().iter().all(|(_, f)| f.is_empty()), "{:?}", failed());
+        assert!(
+            failures_shown().iter().all(|(_, f)| f.is_empty()),
+            "{:?}",
+            failures_shown()
+        );
+    }
+
+    /// **The wait starts when the fetch failed, not when it began** (SKEIN-1416): a fetch that
+    /// times out takes half an hour, and a wait counted from its start would be over already.
+    ///
+    /// What would make it fail: [`fill_entry_by`] reading its clock before the fill.
+    #[test]
+    fn the_wait_starts_when_the_fetch_failed() {
+        let _g = env_lock();
+        let dir = tempdir();
+        let _pins = let_go_fleet(&dir);
+        let entry = box_pinning("web-main", "1.80.0");
+        // A clock the fill moves by half an hour: a fill makes the store's directory first.
+        let store = depot::kind_dir(&RUST_TOOLCHAIN);
+        assert!(!store.exists());
+        let clock = || if store.exists() { 1_800 } else { 0 };
+        serve_repo_toolchains_by(ELSEWHERE, &clock);
+        assert_eq!(rollouts().tried[&entry].at, 1_800);
+    }
+
+    /// **Failures from a `versions.json` that records no tries are due at once, one fetch a pass,
+    /// after a toolchain never tried** (SKEIN-1416): what an update finds from the skein that gave
+    /// up after one try.
+    ///
+    /// What would make it fail: a failure with no recorded try never due; every due fetch made in
+    /// one pass; or the order by name alone, which has the first name, due again after five
+    /// minutes, tried before the others were tried once.
+    #[test]
+    fn failures_from_before_retries_are_tried_soon_one_at_a_time() {
+        let _g = env_lock();
+        let dir = tempdir();
+        let _pins = let_go_fleet(&dir);
+        let a = box_pinning("a-main", "1.80.0");
+        let b = box_pinning("b-main", "1.81.0");
+        let new = box_pinning("c-main", "1.82.0");
+        let home = dir.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let old = serde_json::json!({ "failed": { a.as_str(): "no such host", b.as_str(): "no" } });
+        std::fs::write(crate::state::home::versions(&home), old.to_string()).unwrap();
+
+        let t0 = 1_000_000;
+        let order: Vec<_> = (0..4).map(|pass| tried_at(t0 + pass * 300)).collect();
+        assert_eq!(order, [Some(new.clone()), Some(a), Some(b), Some(new)]);
+    }
+
+    /// **A failure no box's repo pins any more is forgotten, tries and all; a failed adoption of
+    /// the bootstrap's toolchain, which none ever pinned, stays while there is no default**
+    /// (SKEIN-1416).
+    ///
+    /// What would make it fail: the pass keeping what nothing wants; forgetting the failure and not
+    /// its tries, so the toolchain pinned again starts on a long wait; or the adoption's failure
+    /// forgotten by the pass that follows it, so the cockpit never says it.
+    #[test]
+    fn a_failure_no_repo_pins_any_more_is_forgotten() {
+        let _g = env_lock();
+        let dir = tempdir();
+        let _pins = let_go_fleet(&dir);
+        let entry = box_pinning("web-main", "1.80.0");
+        let adopted = format!("1.91.0-{}", host_triple());
+        let t0 = 1_000_000;
+        tried_at(t0);
+        update_rollouts(|r| {
+            r.fill_failed(&adopted, "no room", t0);
+            r.tried.get_mut(&adopted).unwrap().adoption = true;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(rollouts().failed.len(), 2);
+
+        box_pinning("web-main", "stable");
+        assert_eq!(tried_at(t0 + 1), None);
+        let r = rollouts();
+        assert_eq!(r.failed.keys().collect::<Vec<_>>(), [&adopted]);
+        assert_eq!(r.tried.keys().collect::<Vec<_>>(), [&adopted]);
+        let watch = crate::state::versions::WATCH_EVERY.as_secs() as i64;
+        assert_eq!(failures_shown()[1].1[0].next_try, t0 + watch);
+
+        box_pinning("web-main", "1.80.0");
+        assert_eq!(tried_at(t0 + 2), Some(entry));
+
+        rollout_of(&adopted);
+        tried_at(t0 + 3);
+        assert!(!rollouts().failed.contains_key(&adopted));
+    }
+
+    /// Record `entry` as the fleet's default Rust toolchain.
+    fn rollout_of(entry: &str) {
+        publish_fixture(&RUST_TOOLCHAIN, entry);
+        rollout(RUST, entry).unwrap();
     }
 
     /// **The watch pass adopts the bootstrap's Rust toolchain once, and the adopted entry is one the

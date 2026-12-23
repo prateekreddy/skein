@@ -170,9 +170,96 @@ pub struct Rollouts {
     /// adopts it once and never again (SKEIN-1417).
     #[serde(default)]
     pub adopted: Option<String>,
-    /// What the last fill of each entry said when it failed, so the cockpit can show it.
+    /// What the last fill of each entry said when it failed, so the cockpit can show it. Written
+    /// with [`Rollouts::tried`], by [`Rollouts::fill_failed`] and [`Rollouts::forget_failure`].
     #[serde(default)]
     pub failed: std::collections::BTreeMap<String, String>,
+    /// When each failed fill was tried, and how often. Beside `failed` and not inside it, so that a
+    /// skein that knows only `failed` still reads the file: a rollback to an earlier build must not
+    /// lose the rollouts. A failure with nothing here is due now ([`next_try`]).
+    #[serde(default)]
+    pub tried: std::collections::BTreeMap<String, Tried>,
+}
+
+/// The tries of one failed fill, in a row.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Tried {
+    /// When the last one failed, in epoch seconds.
+    pub at: i64,
+    pub times: u32,
+    /// The last one was the adoption of the bootstrap's toolchain, which no repo pins and which
+    /// every watch pass tries ([`WATCH_EVERY`]).
+    #[serde(default)]
+    pub adoption: bool,
+}
+
+/// How often the version watch runs (`fleet::versions::watch_pass`). Six hours: an agent CLI ships
+/// a few times a week, and a pass is a network call per fleet.
+pub const WATCH_EVERY: std::time::Duration = std::time::Duration::from_secs(6 * 60 * 60);
+
+/// The wait after the first, second and third failure in a row to fetch a repo's toolchain. A
+/// dropped connection is over in minutes, a server's trouble in an hour or two; and no box can
+/// build the repo with its own toolchain until the fetch works, so the first wait is the pass's own.
+const WAITS: [i64; 3] = [5 * 60, 30 * 60, 2 * 60 * 60];
+
+/// The wait after every later failure, and after one that trying again does not mend
+/// ([`will_fail_again`]): twice a day, so a fill of a gigabyte that is refused each time costs two.
+const SLOWEST: i64 = 12 * 60 * 60;
+
+/// Does `why`, what a failed fetch of a toolchain said, name a cause that is still there in five
+/// minutes: a version, component or target rustup says upstream does not have (its wording, as
+/// rustup 1.29 prints it), or what was fetched refused by the depot's own check. Any other wording
+/// is taken for a passing failure, which costs three early tries.
+fn will_fail_again(why: &str) -> bool {
+    why.starts_with("refused: ")
+        || [
+            "could not download nonexistent rust version",
+            "no release found for",
+            "is unavailable for download",
+        ]
+        .iter()
+        .any(|said| why.contains(said))
+}
+
+/// **When skein next tries a fill that failed with `why`**, in epoch seconds: `0`, so now, for a
+/// failure whose tries were not recorded.
+pub fn next_try(why: &str, tried: Option<&Tried>) -> i64 {
+    let Some(tried) = tried else { return 0 };
+    let wait = if tried.adoption {
+        WATCH_EVERY.as_secs() as i64
+    } else if will_fail_again(why) {
+        SLOWEST
+    } else {
+        let nth = tried.times.saturating_sub(1) as usize;
+        WAITS.get(nth).copied().unwrap_or(SLOWEST)
+    };
+    tried.at.saturating_add(wait)
+}
+
+impl Rollouts {
+    /// Record that a fill of `entry` failed at `now` with `why`.
+    pub fn fill_failed(&mut self, entry: &str, why: &str, now: i64) {
+        self.failed.insert(entry.to_string(), why.to_string());
+        let tried = self.tried.entry(entry.to_string()).or_default();
+        *tried = Tried {
+            at: now,
+            times: tried.times.saturating_add(1),
+            adoption: false,
+        };
+    }
+
+    /// Forget that a fill of `entry` failed.
+    pub fn forget_failure(&mut self, entry: &str) {
+        self.failed.remove(entry);
+        self.tried.remove(entry);
+    }
+
+    /// Keep only the failures `keep` names.
+    pub fn keep_failures(&mut self, keep: impl Fn(&str) -> bool) {
+        self.failed.retain(|entry, _| keep(entry));
+        let failed = &self.failed;
+        self.tried.retain(|entry, _| failed.contains_key(entry));
+    }
 }
 
 /// `versions.json` under the home, as [`Rollouts`]: `Ok(None)` for a file nobody has written yet,
@@ -230,6 +317,44 @@ mod tests {
             ("missing", None, Some("claude@2.1.330"))
         );
         assert_eq!(derive(&record(None, false)).status, "none");
+    }
+
+    /// **The wait before a failed fetch is tried again grows, and one that will fail again waits the
+    /// longest from the start** (SKEIN-1416).
+    ///
+    /// The three sentences are what rustup 1.29 printed for a version, a dated nightly and a
+    /// component that do not exist.
+    ///
+    /// What would make it fail: a wait that does not grow with the tries in a row; a cause that
+    /// stays read as a passing one (`300` for each); or a failure with no recorded try waiting.
+    #[test]
+    fn a_failed_fetch_waits_longer_each_time() {
+        let mut r = Rollouts::default();
+        let mut waits = Vec::new();
+        for now in [1_000, 2_000, 3_000, 4_000, 5_000] {
+            r.fill_failed("a", "error: no such host", now);
+            waits.push(next_try(&r.failed["a"], r.tried.get("a")) - now);
+        }
+        assert_eq!(waits, [300, 1_800, 7_200, 43_200, 43_200]);
+
+        let once = Tried {
+            at: 1_000,
+            times: 1,
+            adoption: false,
+        };
+        for why in [
+            "error: could not download nonexistent rust version `1.999.0-x`: could not download file",
+            "info: syncing\nerror: no release found for 'nightly-2015-01-01'",
+            "error: component 'nosuch' for target 'x' is unavailable for download for channel '1.80.0'",
+            "refused: bin/x is a device",
+        ] {
+            assert_eq!(next_try(why, Some(&once)), 1_000 + 43_200, "{why}");
+        }
+        assert_eq!(next_try("error: no such host", None), 0);
+
+        r.forget_failure("a");
+        r.fill_failed("a", "error: no such host", 9_000);
+        assert_eq!(r.tried["a"].times, 1, "a success did not end the row");
     }
 
     /// **A box that is not behind is never restarted, however it asked.** Its request to be

@@ -122,9 +122,11 @@ export const UPD_WORDS = {
     : floor
       ? `The next box to start fetches ${c} ${floor}, tests skein's mod against it and rolls it out first.`
       : `The next box to start fetches ${c}, tests it and rolls it out first.`),
-  // A toolchain whose fetch failed (SKEIN-1416). Nothing fetches the same one again, so no step is
+  // A toolchain whose fetch failed (SKEIN-1416). skein tries again by itself, so no step is
   // offered. "Add" because the fleet's first default is a copy of the sandbox's own, not a download.
-  failedFetch: e => `Could not add ${e} to the fleet's store. skein does not download it again.`,
+  failedFetch: (e, when) => `Could not add ${e} to the fleet's store. skein tries again by itself ${when}.`,
+  trySoon: "soon",
+  tryIn: (n, unit) => `in about ${n} ${unit}${n === 1 ? "" : "s"}`,
   failedNoReason: "It gave no reason.",
   upstream: v => `Newest on npm: ${v}.`,
   floor: (c, v) => `${c} ${v} is the floor: the oldest version boxes may run, and the one CI checks skein's mod against. Each newer version that passes skein's own test of the mod rolls out by itself, and boxes move onto it when idle. Moving the floor is a change to src/claude-code.version, checked in CI first.`,
@@ -299,12 +301,20 @@ export function updVersionStatus(e) {
   return e.tested.ok ? "passed its tests" : "failed its tests";
 }
 
+// When skein next tries a failed fetch, in words: `at` in epoch seconds, `now` in milliseconds. A
+// time that has come is "soon", because the try waits for the next pass and for other fetches.
+export function updNextTry(at, now) {
+  const mins = Math.ceil(((Number(at) || 0) - now / 1000) / 60);
+  if (mins <= 0) return UPD_WORDS.trySoon;
+  return mins < 90 ? UPD_WORDS.tryIn(mins, "minute") : UPD_WORDS.tryIn(Math.round(mins / 60), "hour");
+}
+
 // `/api/fleet/versions` as what the pane draws: each component with anything to say, its rows
 // newest first, and on each row whether Roll out and Remove are offered, and each toolchain whose
-// fetch failed with what the failure said. Roll out: never for a
+// fetch failed with what the failure said and when skein tries again. Roll out: never for a
 // component that rolls out by itself or for the current version, and for an agent CLI only one that
 // passed its tests. Remove: whatever the server says is removable, which it checks again.
-export function updVersionView(view) {
+export function updVersionView(view, now = Date.now()) {
   const comps = view && Array.isArray(view.components) ? view.components : [];
   const components = comps.filter(c => (c.entries || []).length || c.current || c.missing || (c.failed || []).length).map(c => ({
     component: c.component,
@@ -313,7 +323,7 @@ export function updVersionView(view) {
     line: (c.current ? UPD_WORDS.current(c.current) : c.missing ? UPD_WORDS.missing(c.component, c.missing, c.floor) : UPD_WORDS.none(c.component, c.floor)) + (c.upstream ? ` ${UPD_WORDS.upstream(c.upstream)}` : ""),
     floor: c.floor ? UPD_WORDS.floor(c.component, c.floor) : "",
     waiting: Array.isArray(c.waiting_to_restart) ? c.waiting_to_restart : [],
-    failed: (c.failed || []).map(f => ({ name: f.name, line: UPD_WORDS.failedFetch(f.name), why: f.why || UPD_WORDS.failedNoReason })),
+    failed: (c.failed || []).map(f => ({ name: f.name, line: UPD_WORDS.failedFetch(f.name, updNextTry(f.next_try, now)), why: f.why || UPD_WORDS.failedNoReason })),
     entries: [...(c.entries || [])].reverse().map(e => ({
       name: e.name,
       status: updVersionStatus(e),
