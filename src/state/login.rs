@@ -138,8 +138,8 @@ pub struct Heal {
 /// The best copy is the one that refreshed last, ties broken by mtime and then by path; nothing
 /// when no copy ranks. Every copy strictly worse is given it, not only the dead ones, so a refresh
 /// in one box reaches the boxes whose copy it superseded before they spend a token that is gone
-/// (SKEIN-488). **Except the fleet's own copy, which is replaced only when it holds no login at
-/// all** (ISO-5): everything a rank says is the file's claim about itself, and a box that won on
+/// (SKEIN-488). **Except the fleet's own copy, which is replaced only when it ranks `None`: no
+/// login in it, or a refresh token past its own expiry** (ISO-5): everything a rank says is the file's claim about itself, and a box that won on
 /// its own word would hand skein its credential for every box. `fleet::heal_logins` carries the
 /// plan out inside the sandbox, and gives a copy only if its rank and the source's are still what
 /// they were when the plan was made.
@@ -216,7 +216,8 @@ mod tests {
     /// that only looks alive is.** A box that writes a later `expiresAt` into its own file ranks
     /// best, and its claim is all that rank is, so the fleet's copy keeps what it holds. A box
     /// whose copy was superseded by another's refresh still claims to be alive, and is given the
-    /// newer one. A fleet copy with no login at all is filled: there is nothing to poison.
+    /// newer one. A fleet copy that ranks `None`, with no login or an expired refresh token, is
+    /// filled: there is nothing to poison.
     ///
     /// What would make it fail: [`reconcile`] replacing every copy strictly worse whoever holds
     /// it (the fleet's copy is in `give`), or replacing only copies with no login (the superseded
