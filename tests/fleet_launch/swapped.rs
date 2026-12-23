@@ -115,6 +115,7 @@ impl Swap {
             .env("PATH", "/usr/local/bin:/usr/bin:/bin")
             .env("SKEIN_FLEET_ROOT", self.fleet())
             .env("SKEIN_TEST_CGROUP_ROOT", common::NO_CGROUP)
+            .env("SKEIN_BOX_DOCKER", common::NO_DOCKER)
             // Its companion, pinned too, though nothing here reads it: an unpinned one is the
             // real `~/.skein` for anything that ever does.
             .env("SKEIN_HOME", self.dir.join("skein"))

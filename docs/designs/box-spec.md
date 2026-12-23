@@ -300,7 +300,8 @@ drift with every edit; the landmark in the third column is what to search for.
       Rows 9–14 are `boxstart::fleet_binds`: the repo's tools area and `~/.skein-bin` from the
       descriptors `--launch` held, the depot, the agent CLIs, the Rust toolchain and the browsers,
       with the `rustup` shim and `~/.rustup`'s settings written into the box's `bin` through the
-      held descriptor. `SKEIN_BOX_VERSIONS` and the tests' `SKEIN_NPM_PREFIX` are read there and
+      held descriptor. `SKEIN_BOX_VERSIONS` and the tests' `SKEIN_NPM_PREFIX` are read there, and the
+      tests' `SKEIN_BOX_DOCKER` in `command_binds`' caller; all three are
       removed from the box's environment (`place::BOX_START_REMOVES`). The CLIs are
       `versions::CLIS` itself, so there is no second table to hold to it. One answer goes the other
       way: the rustup home the box was given is known only once the toolchain section is built, and

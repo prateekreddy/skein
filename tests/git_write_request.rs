@@ -1018,6 +1018,7 @@ fn git_of_a_box(boxes: &Path, name: &str, path: &Path) -> PathBuf {
         own_repo: "",
         path: path.to_str().unwrap(),
         agent_sock: None,
+        docker: None,
     })
     .unwrap_or_else(|e| panic!("{name}: {e}"));
     let [bind, runs, at, from_fd, shim, _over] = words.as_slice() else {

@@ -67,6 +67,13 @@ scripts default to `/boxes` on their own (`src/plugin/bin/skein-mcp`, `src/plugi
 - `src/fleet/containers.rs:428-446` — `docker_program` refuses a test that names no docker
   (`$SKEIN_TEST_DOCKER`). The live daemon is reached through its socket, not under the fleet root
   (SKEIN-1408).
+- `.cargo/config.toml` — `$DOCKER_HOST` and `$SKEIN_BOX_DOCKER`, forced to a place where nothing can
+  be: a test that runs `docker` itself, and one that starts a box and runs it there, reach no daemon
+  until they name a stub (SKEIN-2055). A test that clears its child's environment, or talks to the
+  socket itself, is not covered. Two tests use a real daemon, both ignored but in
+  `image/docker-check.sh`, whose daemon is in the image it booted.
+- `src/bin/skein-server/reconcilers.rs` — `look_after_docker`: a server a test started does not
+  shield or restart the machine's daemon (SKEIN-2055).
 - `src/util.rs:153-176` — `cgroup_root` refuses a test that names no cgroup root
   (`$SKEIN_TEST_CGROUP_ROOT`), or names the machine's. The cgroup tree is the kernel's, not under
   the fleet root, and a test server's unowned pass offered every real box's empty cgroup to `rmdir`

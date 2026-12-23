@@ -80,11 +80,15 @@ MARKER = "SKEIN_TEST"
 # scrubbed here any more because nothing reads it — scrubbing a variable no code consults asserts
 # that it decides something, which is how it came to be guarded against in four places at once.
 SCRUBBED = ("SKEIN_HOME", "SKEIN_FLEET_ROOT")
+# The table's other half, set for the same reason as the marker: no test is left to find the
+# machine's Docker daemon, which on a fleet is the live one.
+NO_DOCKER = {"DOCKER_HOST": "unix:///dev/null/docker.sock", "SKEIN_BOX_DOCKER": "/dev/null/docker"}
 
 
 def child_env():
     env = dict(os.environ)
     env[MARKER] = "1"
+    env.update(NO_DOCKER)
     for key in SCRUBBED:
         env.pop(key, None)
     return env

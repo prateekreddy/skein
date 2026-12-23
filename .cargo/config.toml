@@ -23,3 +23,11 @@ SKEIN_TEST = "1"
 # CLI refuses as a test would; run the built binary instead.
 SKEIN_HOME = { value = "", force = true }
 SKEIN_FLEET_ROOT = { value = "", force = true }
+
+# And the machine's Docker daemon, which on a fleet is the live one: `docker` finds it with nothing
+# set, so no test process is left to find it. `DOCKER_HOST` names a socket that cannot exist, since
+# `/dev/null` is no directory. A box keeps no `DOCKER_HOST` (`place::INHERITED_ENV`), so
+# `SKEIN_BOX_DOCKER` is what a box a test starts runs behind its docker shim: nothing, until the test
+# names a stub. `force`, because the ambient daemon is the one that must not win.
+DOCKER_HOST = { value = "unix:///dev/null/docker.sock", force = true }
+SKEIN_BOX_DOCKER = { value = "/dev/null/docker", force = true }

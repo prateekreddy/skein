@@ -135,6 +135,10 @@ pub const INHERITED_ENV: &[&str] = &[
     // Where the agent CLIs' npm prefix is, for the fleet tests, which cannot write the real one.
     // Unset in production, where it is /usr/local/share/npm-global (SKEIN-1372).
     "SKEIN_NPM_PREFIX",
+    // What a box runs behind its docker shim, for the tests, which must not reach the machine's
+    // daemon (`fleet::boxstart::CommandsOf::docker`). Unset in production, where it is the
+    // sandbox's docker.
+    "SKEIN_BOX_DOCKER",
     // Where the fleet's own files are. Unset in production (it defaults to /boxes); a test fixture
     // sets it, and then the probes and the request helpers inside its boxes must resolve the
     // fixture's launcher and queues rather than the live fleet's.
@@ -201,8 +205,8 @@ pub const INHERITED_ENV: &[&str] = &[
 ];
 
 /// **What `skein box-start` removes** of [`INHERITED_ENV`] before it runs bwrap, so the box never
-/// holds it (SKEIN-1518, slice 9). Six it consumes (`fleet::boxstart`): the box's walls, the depot
-/// entries it is given and the fleet tests' npm prefix, which it binds; the box's store, which it
+/// holds it (SKEIN-1518, slice 9). Seven it consumes (`fleet::boxstart`): the box's walls, the depot
+/// entries it is given and the tests' npm prefix and docker, which it binds; the box's store, which it
 /// records in the checkout and which is a path on the host; and the repo's kinds and the notice,
 /// which it puts into the session's words. Five are switches of the start alone: the telemetry
 /// setting, the repo's tools area, whether the box is a visiting one, and the fleet's ceilings and
@@ -221,6 +225,7 @@ pub const BOX_START_REMOVES: &[&str] = &[
     "SKEIN_BOX_WALLS",
     "SKEIN_BOX_VERSIONS",
     "SKEIN_NPM_PREFIX",
+    "SKEIN_BOX_DOCKER",
     "SKEIN_BOX_STORE",
     "SKEIN_BOX_KINDS",
     "SKEIN_BOX_NOTICE",
@@ -653,6 +658,8 @@ mod tests {
                 "SBX_CRED_OPENAI_MODE",
                 "SBX_CRED_OPENROUTER_MODE",
                 "SBX_CRED_XAI_MODE",
+                // The tests' docker, consumed by `skein box-start` and held by no box.
+                "SKEIN_BOX_DOCKER",
                 // SKEIN-1373: the repo's kinds, consumed by `skein box-start` and held by no box.
                 "SKEIN_BOX_KINDS",
                 // SKEIN-1518: the start-up notice the box's spec decided, consumed by

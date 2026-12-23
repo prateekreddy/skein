@@ -525,6 +525,13 @@ pub(super) const OUTSIDE: &[Outside] = &[
     },
 ];
 
+/// One look at the Docker daemon, by a server whose daemon it is. A server a test started keeps none:
+/// the machine's, which on a fleet is the live one, would have its OOM score written and be started
+/// again (`docs/decisions/tests-never-reach-a-live-fleet.md`).
+pub(super) fn look_after_docker() -> Result<Vec<String>, String> {
+    skein::dockerd::look_once(!skein::util::in_test())
+}
+
 /// The registry's row for the loop named `name` in [`OUTSIDE`], listed on first asking. `None` for a
 /// name [`OUTSIDE`] does not hold, or a row that could not be listed; the loop then runs unrecorded,
 /// and the reason is in the server's log.
@@ -563,4 +570,15 @@ pub(super) fn record(
         skein::reconcile::end(entry, &got);
     }
     got
+}
+
+#[cfg(test)]
+mod tests {
+    /// **A server a test started never looks after the machine's own Docker daemon.** What makes it
+    /// fail: a look taken all the same; the watchdog then has a state to show.
+    #[test]
+    fn a_test_never_looks_after_the_machines_own_docker_daemon() {
+        assert_eq!(super::look_after_docker(), Ok(Vec::new()));
+        assert_eq!(skein::dockerd::snapshot(), serde_json::Value::Null);
+    }
 }
