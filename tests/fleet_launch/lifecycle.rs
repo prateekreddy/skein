@@ -1026,7 +1026,9 @@ fn a_destroy_ends_the_session_first_and_deletes_nothing_while_it_runs() {
         return skip("this machine cannot make a bwrap namespace, or lacks tmux");
     }
     let mut pins = env_pins();
-    pins.set("SKEIN_TEST_DOCKER", common::NO_DOCKER);
+    pins.set("SKEIN_TEST_DOCKER", common::NO_DOCKER)
+        // A destroy is reported to the warden; nothing listens here.
+        .set("SKEIN_WARDEN", "127.0.0.1:1");
     let b = Unaddressed::in_fleet(super::realbox::RealFleet::realbox("destroy-unaddressed"));
     let root = b.fleet.box_root("web-main");
 
