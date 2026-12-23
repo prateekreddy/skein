@@ -220,7 +220,7 @@ await check("a box has Agent, Shell, Files, Transcript and Rules, and opens on t
 await check("the Shell is the box's shell, beside the agent's session", async () => {
   await tab("shell").click();
   if (!(await until(async () => (await screenOf("shell", BOX)).includes(SHELL_READY)))) throw new Error(`the shell shows ${JSON.stringify(await screenOf("shell", BOX))}`);
-  if (!sockets.includes("?shell=1")) throw new Error(`the sockets opened were ${JSON.stringify(sockets)}`);
+  if (!sockets.some(s => new URLSearchParams(s).get("shell") === "1")) throw new Error(`the sockets opened were ${JSON.stringify(sockets)}`);
   await page.locator("#place-box .thost.on .xterm").click();
   await page.keyboard.type("in-the-shell");
   await page.keyboard.press("Enter");

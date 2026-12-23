@@ -1,9 +1,8 @@
 // Does /next say so when it is open at an address skein refuses its terminals to (SKEIN-1822)?
 //
-// `origin_ok` (src/bin/skein-server/door.rs) refuses a WebSocket whose `Origin` is not loopback, the
-// tailnet, or a host in `$SKEIN_ALLOWED_ORIGINS`. It used to answer the handshake 403, which page
-// script sees only as a close with no code: /next read it as a dropped connection, reconnected five
-// times and then asked for skein to be reachable, which it was all along. Now the server upgrades in
+// `from_the_cockpit` (src/bin/skein-server/door.rs) takes a change or a WebSocket only from the
+// cockpit's own page: its `Origin` is the address the request was sent to, and that is loopback, the
+// tailnet, or in `$SKEIN_ALLOWED_ORIGINS`. For a WebSocket the server upgrades in
 // order to refuse, says why in one text frame and closes with 4003, and the page says so in the
 // box's header, names the setting and the host to put in it, and offers Try again rather than
 // trying by itself: the setting is read when skein-server starts, which the page cannot see.
@@ -17,20 +16,28 @@
 // is the same box opened from http://127.0.0.1:<port> first, which attaches; without it "refused" is
 // a sentence about a box that never attaches anywhere.
 //
+// The third page is another local server's: the same host as the cockpit on another port, which the
+// browser gives the cockpit's cookie. It is handed the page's key too, which no browser would give
+// it, so that where it is served from is all there is to refuse. It asks for a terminal and is refused; the same page's
+// changes are `a_change_is_taken_from_the_cockpits_own_page_and_no_other` (tests/server/door.rs).
+//
 // # How each check was made to fail
 //
 // Each broken alone, the page and server rebuilt, the suite run; the checks named went red:
 //
 // - `termAfterClose` without its 4003 branch (cockpit/src/reconnect.mjs): "the page read the
 //   refusal as this page's origin, not as a dropped connection", "it is not tried again by itself".
-// - `refuse_origin`'s callers put back to the 403 (src/bin/skein-server/terminal.rs): "the server's
-//   own sentence is in the terminal", and the page reads a drop again.
+// - `refuse_page` answering a socket 403 too: "the server's own sentence is in the terminal", and
+//   the page reads a drop again.
+// - `gate` without its call to `from_the_cockpit`: "a change pressed here is refused", and "a
+//   page on another port is refused a terminal".
 // - `termOriginSays` without the setting's name: "the box's header says the address is refused,
 //   names the setting and this page's host, and offers Try again".
 //
 //   node tests/ui/origin.mjs
 import { chromium } from "playwright";
 import fs from "node:fs";
+import http from "node:http";
 import path from "node:path";
 import { fixtureRoot, freshFixture, openDoor } from "./lift.mjs";
 import { ledger, seeing, settler } from "./harness/browser.mjs";
@@ -123,6 +130,15 @@ const probe = page => page.evaluate(b => {
 }, BOX);
 const until = (page, fn, arg, timeout = 15000) => page.waitForFunction(fn, arg, { timeout });
 
+// A small change with an answer to read, made from whichever page runs it.
+const renameTo = async name => {
+  const r = await fetch("/api/fleet/machine", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name }) });
+  return { status: r.status, said: await r.text() };
+};
+const onDisk = word => fs.readdirSync(fx.root, { recursive: true, withFileTypes: true })
+  .some(f => f.isFile() && fs.readFileSync(path.join(f.parentPath, f.name), "utf8").includes(word));
+
+let other = null;
 let control = null;
 let elsewhere = null;
 try {
@@ -136,6 +152,31 @@ try {
   await check("from the cockpit's own address the box's terminal attaches", () => {
     if (!own.live) throw new Error(`the terminal is not live: ${JSON.stringify(own)}`);
     if (attaches() !== 1) throw new Error(`${attaches()} attaches ran, not 1`);
+  });
+  const taken = await control.evaluate(renameTo, "from-the-cockpit");
+  await check("from the cockpit's own address a change is taken", () => {
+    if (taken.status !== 200) throw new Error(`answered ${taken.status}: ${taken.said}`);
+    if (!onDisk("from-the-cockpit")) throw new Error("the change is nowhere in the fixture");
+  });
+
+  // ---------- a page another local server serves, in the same browser ----------
+  console.log("\na page on another port of 127.0.0.1");
+  other = http.createServer((_, res) => res.setHeader("content-type", "text/html").end("<title>other</title>"));
+  await new Promise(up => other.listen(0, "127.0.0.1", up));
+  const key = await control.evaluate(() => pageKey());
+  await control.goto(`http://127.0.0.1:${other.address().port}/`);
+  const tried = await control.evaluate(({ at, key }) => {
+    return new Promise(done => {
+      const ws = new WebSocket(`ws://${at}/api/boxes/origin-box/terminal?shell=1&k=${key}`);
+      let said = "";
+      ws.onmessage = e => { said += typeof e.data === "string" ? e.data : "(terminal bytes)"; };
+      ws.onclose = e => done({ code: e.code, said });
+    });
+  }, { at: `127.0.0.1:${port}`, key });
+  await check("a page on another port is refused a terminal, and nothing ran", () => {
+    if (tried.code !== 4003) throw new Error(`closed ${tried.code}: ${tried.said}`);
+    if (tried.said.includes("terminal bytes")) throw new Error("the terminal's bytes reached it");
+    if (attaches() !== 1) throw new Error(`${attaches()} attaches have run`);
   });
   await control.close();
   control = null;
@@ -156,14 +197,14 @@ try {
   });
 
   await check("the server's own sentence is in the terminal, naming the page's origin and the setting", () => {
-    for (const w of [`skein: this page is open at http://${ELSEWHERE}:${port},`, `add ${ELSEWHERE} to SKEIN_ALLOWED_ORIGINS`, "restart skein-server"]) {
+    for (const w of [`skein: this page is open at http://${ELSEWHERE}:${port},`, `add ${ELSEWHERE}:${port} to SKEIN_ALLOWED_ORIGINS`, "restart skein-server"]) {
       if (!refused.said.includes(w)) throw new Error(`the terminal does not say ${JSON.stringify(w)}: ${JSON.stringify(refused.said.slice(0, 400))}`);
     }
   });
 
   await check("the box's header says the address is refused, names the setting and this page's host, and offers Try again", async () => {
     await mustSee("#boxtermsaid", "the header line about the closed terminal");
-    for (const w of ["skein does not serve this page's address", `open at http://${ELSEWHERE}:${port}`, `add ${ELSEWHERE} to SKEIN_ALLOWED_ORIGINS`]) {
+    for (const w of ["skein does not serve this page's address", `open at http://${ELSEWHERE}:${port}`, `add ${ELSEWHERE}:${port} to SKEIN_ALLOWED_ORIGINS`]) {
       if (!refused.headLine.includes(w)) throw new Error(`the header does not say ${JSON.stringify(w)}: "${refused.headLine}"`);
     }
     if (/reachable/.test(refused.headLine)) throw new Error(`the header blames reachability: "${refused.headLine}"`);
@@ -173,6 +214,19 @@ try {
 
   await check("nothing ran on the refused socket", () => {
     if (attaches() !== 1) throw new Error(`${attaches()} attaches have run, so the refused socket started one`);
+  });
+
+  const pressed = await elsewhere.evaluate(renameTo, "from-elsewhere");
+  await elsewhere.evaluate(renameTo, "from-elsewhere");
+  await check("a change pressed here is refused, and the page says once what to do", async () => {
+    if (pressed.status !== 403) throw new Error(`answered ${pressed.status}: ${pressed.said}`);
+    if (onDisk("from-elsewhere")) throw new Error("the change was made");
+    await mustSee("#notices .notice", "the notice about this page's address");
+    const shown = await elsewhere.locator("#notices .notice .ntext").allTextContents();
+    if (shown.length !== 1) throw new Error(`${shown.length} notices, not 1`);
+    for (const w of [`open at http://${ELSEWHERE}:${port},`, `add ${ELSEWHERE}:${port} to SKEIN_ALLOWED_ORIGINS`]) {
+      if (!shown[0].includes(w)) throw new Error(`the notice does not say ${JSON.stringify(w)}: "${shown[0]}"`);
+    }
   });
 
   // The first automatic try of a drop goes at 3s; wait past it and count the sockets.
@@ -206,5 +260,6 @@ if (results.some(([ok]) => !ok) && shown) await shown.screenshot({ path: shot, f
 const failed = report({ log: () => server.log() });
 if (failed.length) console.log(`screenshot: ${shot}\nfixture kept for inspection: ${fx.root}`);
 await browser.close();
+if (other) other.close();
 const leftRunning = stopThenRemove([fx.root], { keep: failed.length > 0 || !!process.env.SKEIN_KEEP });
 process.exit(failed.length || leftRunning.length ? 1 : 0);

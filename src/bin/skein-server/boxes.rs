@@ -258,14 +258,7 @@ pub(super) async fn api_act(Path(id): Path<String>) -> Response {
 ///
 /// Both from one call, because taking them separately loses whatever the act said in between — for
 /// a create, the line that mattered.
-pub(super) async fn act_stream(
-    ws: WebSocketUpgrade,
-    Path(id): Path<String>,
-    headers: axum::http::HeaderMap,
-) -> Response {
-    if !origin_ok(&headers) {
-        return refuse_origin(ws, &headers);
-    }
+pub(super) async fn act_stream(ws: WebSocketUpgrade, Path(id): Path<String>) -> Response {
     let Some((so_far, rest)) = skein::act::watch(&id) else {
         return (StatusCode::NOT_FOUND, "no such act").into_response();
     };

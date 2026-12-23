@@ -158,6 +158,8 @@ WRITERS = {
 
 # `path::fn` -> why this function takes a credential's bytes out of `Secret`.
 EXPOSED = {
+    "src/apiauth.rs::derived": "the key of an HMAC computed in this process, which makes the browser's cookie and the page's key; only the digests leave, each in a Secret",
+    "src/bin/skein-server/door.rs::page": "the browser's cookie and the page's key in the one answer that hands them over, `Set-Cookie` and the redirect's `#k=`; neither is the token, and neither opens the API alone",
     "src/github.rs::config": "curl's config, fed to curl over stdin so the header never reaches argv",
     "src/apiauth.rs::stored": "handed to `skein doctor` as a String to print the cockpit URL. The "
     "?t= URL is Rule 4's open question (SKEIN-516), and this door closes when that is decided",

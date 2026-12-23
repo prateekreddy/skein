@@ -934,7 +934,6 @@
 </style>
 </head>
 <body>
-<script src="/vendor/fence.js"></script>
 <div id="app">
   <aside id="rail" aria-label="Boxes and places">
     <div class="rhead">
@@ -1102,21 +1101,68 @@ function go(place, box) {
 // teammate handed the bare `127.0.0.1:7878/` would land on.
 //
 // Caught once, at `fetch`: a refusal is a property of
-// the page's credentials, not of whichever request noticed first, and every caller's own error
+// what this browser holds, not of whichever request noticed first, and every caller's own error
 // path stays as it was. A wall, not a notice: nothing behind it is real without the token.
 //
-// **It does not strand the visitor.** The token arrives as a cookie, set by opening a `?t=` link —
+// **It does not strand the visitor.** The token arrives by opening a `?t=` link —
 // in another tab, usually, since that is where the host's `open` lands. So once the wall is up it
 // asks again, every couple of seconds and whenever the tab comes back to the front, and the moment
 // an answer is not a 401 it reloads: the page comes up as if it had been opened with the token.
 //
-// The token is never in this page: the line names the file it lives in, and the cookie that
-// carries it is `HttpOnly`, so no script here could read it back if it tried.
+// The token is never in this page: the line names the file it lives in. The browser is given two
+// values made from it (`src/apiauth.rs`), and needs both: a cookie no script can read, and the
+// page's key below.
+
+// The page's key. The link's answer puts it in the address, after `#`, which no server is sent; it
+// is taken from there at once and kept in this address's own storage, so a reload, another tab and
+// a bookmark have it, and a server on another port does not.
+//
+// `fresh` is a key from the address that storage does not hold: nothing was kept before and storage
+// refused it, or another key is there and this one has not opened anything yet. Any page can send
+// this browser to an address with a made-up key, so it replaces a kept one only once it has worked.
+const PAGE_KEY = "skein_page";
+const NXKEY = { fresh: "", linked: false, said: false };
+const keptKey = () => { try { return localStorage.getItem(PAGE_KEY) || ""; } catch { return ""; } };
+const pageKey = () => NXKEY.fresh || keptKey();
+function keepKey() {
+  try { localStorage.setItem(PAGE_KEY, NXKEY.fresh); NXKEY.fresh = ""; return true; } catch { return false; }
+}
+{
+  const from = /^#k=([0-9a-f]{64})$/.exec(location.hash);
+  if (from) {
+    NXKEY.fresh = from[1];
+    NXKEY.linked = true;
+    history.replaceState(null, "", location.pathname);
+    if (!keptKey()) keepKey();
+  }
+}
+// The key on a request to skein, as a header.
+function keyedInit(init, key) {
+  const headers = new Headers((init && init.headers) || {});
+  if (key) headers.set("x-skein-page", key);
+  return { ...init, headers };
+}
+// The key in the address, for what the browser asks for by itself and no header can go on: the
+// stream, a terminal's socket, a picture, a download. The server reads it on those routes only.
+function keyed(url) {
+  const key = pageKey();
+  return key ? `${url}${url.includes("?") ? "&" : "?"}k=${key}` : url;
+}
 const nxFetch = window.fetch.bind(window);
-window.fetch = (...args) => nxFetch(...args).then(res => {
+window.fetch = (url, init) => nxFetch(url, String(url).startsWith("/") ? keyedInit(init, pageKey()) : init).then(res => {
+  if (res.ok && NXKEY.fresh && !keepKey() && !NXKEY.said) {
+    NXKEY.said = true;
+    notice("This browser does not let skein keep anything for this address, so this tab works until it is reloaded, and then needs the link with the token again.", "warn");
+  }
   if (res.status === 401) wallUnauthorised();
+  if (res.status === 403 && res.headers.get("x-skein-refused") === "origin") res.clone().text().then(saysWrongAddress);
   return res;
 });
+// A change refused because this page is open at an address skein does not serve (`refuse_page`,
+// `src/bin/skein-server/door.rs`). Every press would meet it, so it is said once, as a notice.
+function saysWrongAddress(said) {
+  if (!notices.some(n => n.text === said)) notice(said, "warn");
+}
 const NOAUTH = { up: false, timer: 0, asking: false };
 // The same line `apiauth::OPEN_FROM_THE_HOST` gives; the "a visitor with no token" check in
 // `tests/ui/next.mjs` holds this page to it.
@@ -1132,9 +1178,14 @@ function wallUnauthorised() {
     + `<div class="noauth-b">Not a login — one shared secret that keeps the fleet off the network`
     + ` it is reachable on. The page loads without it; nothing behind it does.</div>`
     + `<div class="noauth-h">Open it from the host with the token in the URL, as the install's last`
-    + ` words say (<code>xdg-open</code> on Linux). Your browser keeps it in a cookie`
+    + ` words say (<code>xdg-open</code> on Linux). Your browser keeps what it is given`
     + ` afterwards, so this is a one-time step:</div>`
     + `<pre class="noauth-c">open "http://127.0.0.1:7878/?t=$(cat ~/.skein/private/api-token)"</pre>`
+    + `<div class="noauth-h">Each address keeps its own, so open <code>${esc(location.origin)}/?t=…</code>, with that`
+    + ` token, once at this one, and again if the browser has dropped it, as an iPhone does after a week`
+    + ` without a visit.</div>`
+    + (NXKEY.linked ? `<div class="noauth-h" id="noauth-linked">The link was opened here and did not take: the`
+      + ` token in it is an old one, or this browser is set to keep no cookies for this address.</div>` : "")
     + `<div class="noauth-w" id="noauth-w">Waiting for the token — this page carries on by itself`
     + ` once this browser has it.</div>`
     + `<div class="noauth-b">Sharing a fleet with someone else means sharing that token — it is the`
@@ -1148,12 +1199,13 @@ function wallUnauthorised() {
   document.addEventListener("visibilitychange", () => { if (!document.hidden) askAgain(); });
 }
 // One cheap authenticated read, through the unwrapped `fetch` so a refusal here does not re-enter
-// the wall. Anything but a 401 means the cookie is there now; a network failure means nothing.
+// the wall. Anything but a 401 means this browser is let in now; a network failure means nothing.
 async function askAgain() {
   if (!NOAUTH.up || NOAUTH.asking) return;
   NOAUTH.asking = true;
   try {
-    const r = await nxFetch("/api/repos", { headers: { accept: "application/json" } });
+    // The kept key, which another tab may have replaced, before the one this page came with.
+    const r = await nxFetch("/api/repos", keyedInit({ headers: { accept: "application/json" } }, keptKey() || NXKEY.fresh));
     if (r.status !== 401) {
       clearInterval(NOAUTH.timer);
       const w = document.getElementById("noauth-w");
@@ -2121,7 +2173,7 @@ function openLogin(runtime, done) {
   term.loadAddon(fit);
   term.open(lgHost);
   const proto = location.protocol === "https:" ? "wss" : "ws";
-  const ws = new WebSocket(`${proto}://${location.host}/api/login/${encodeURIComponent(runtime)}/terminal`);
+  const ws = new WebSocket(keyed(`${proto}://${location.host}/api/login/${encodeURIComponent(runtime)}/terminal`));
   ws.binaryType = "arraybuffer";
   const st = LG.open = { ws, term, runtime, said: "", done };
   const size = () => { if (ws.readyState === 1) ws.send(JSON.stringify({ resize: { cols: term.cols, rows: term.rows } })); };
@@ -3327,8 +3379,8 @@ function createTerm(name, kind) {
   // The shell is the route's `?shell=1`: a plain shell in the box (`sandbox::shell_argv`, or
   // `$SKEIN_SHELL_CMD`), beside the agent's session rather than in it.
   const ws = kind === "shell"
-    ? new WebSocket(`${proto}://${location.host}/api/boxes/${encodeURIComponent(name)}/terminal?shell=1`)
-    : new WebSocket(`${proto}://${location.host}/api/boxes/${encodeURIComponent(name)}/terminal?agent=${encodeURIComponent(runtime)}`);
+    ? new WebSocket(keyed(`${proto}://${location.host}/api/boxes/${encodeURIComponent(name)}/terminal?shell=1`))
+    : new WebSocket(keyed(`${proto}://${location.host}/api/boxes/${encodeURIComponent(name)}/terminal?agent=${encodeURIComponent(runtime)}`));
   ws.binaryType = "arraybuffer";
   const s = { name, kind, term, fit, ws, host, disco, dead: false, ended: false, live: false,
     after: "", next: null, retryAt: 0 };
@@ -3639,7 +3691,7 @@ async function readFile(name, path) {
   const view = filesPane.querySelector("#fview");
   if (!view) return;
   const kind = fileKind(path);
-  if (kind === "image") { view.innerHTML = `<img src="${esc(fileUrl(name, path))}" alt="${esc(path)}">`; return; }
+  if (kind === "image") { view.innerHTML = `<img src="${esc(keyed(fileUrl(name, path)))}" alt="${esc(path)}">`; return; }
   let text, cut;
   try {
     const r = await fetch(fileUrl(name, path));
@@ -3660,7 +3712,7 @@ async function readFile(name, path) {
   const base = filesDir(path);
   for (const img of view.querySelectorAll(".fmd img")) {
     const src = img.getAttribute("src") || "";
-    if (src && !/^(https?:|data:|\/)/i.test(src)) img.src = fileUrl(name, filesResolve(base, src));
+    if (src && !/^(https?:|data:|\/)/i.test(src)) img.src = keyed(fileUrl(name, filesResolve(base, src)));
   }
   for (const a of view.querySelectorAll(".fmd a")) {
     const href = a.getAttribute("href") || "";
@@ -5362,7 +5414,7 @@ function repoMoveFileRow(rec) {
   const to = rec && rec.moving && rec.moving.to;
   // Once the move arrived the file is removed from the moves folder (SKEIN-1806).
   if (!to || !to.file || rec.moving.arrived) return "";
-  return `<div class="rpmvbtns"><a class="btn" id="rpmovefile" href="/api/repos/${encodeURIComponent(rec.id)}/move-file" download>Download the sealed file</a>`
+  return `<div class="rpmvbtns"><a class="btn" id="rpmovefile" href="${keyed(`/api/repos/${encodeURIComponent(rec.id)}/move-file`)}" download>Download the sealed file</a>`
     + `<button type="button" class="btn quiet" id="rpmoveshow">How the move goes</button></div>`
     + `<span class="rpwhen">It is at <span class="mono">${esc(to.file)}</span> on this machine.</span>`;
 }
@@ -5482,7 +5534,7 @@ function renderRepoMove() {
       left += `<div class="dim" id="mvrunning" aria-live="polite">${esc(pr.stage === "check" ? `The whole copy is on ${machine}, which is checking it. It is no longer called off from here.` : `${machine} has checked the copy; starting it there.`)}</div>`;
     } else if (pr.stage === "done") {
       left += `<div class="rpsaid ok" id="mvdone">${esc(id)} is packed and sealed, and stays here archived.</div>`
-        + `<div class="rpmvbtns"><a class="btn primary" id="mvdownload" href="/api/repos/${encodeURIComponent(id)}/move-file" download>Download the sealed file</a></div>`
+        + `<div class="rpmvbtns"><a class="btn primary" id="mvdownload" href="${keyed(`/api/repos/${encodeURIComponent(id)}/move-file`)}" download>Download the sealed file</a></div>`
         + `<div class="dim">On this machine it is at <span class="mono" id="mvfile">${esc(pr.file)}</span>. It stays there until you remove it.</div>`
         + `<div id="mvnext">On the other machine: Settings, Import a repo, choose the file and type the passphrase. Its import ends with a code: type it on ${esc(id)}'s page here, under Move.</div>`;
     } else if (running) {
@@ -8695,7 +8747,7 @@ let nxFollowTries = 0;
 let nxStreamLost = false;
 function follow() {
   const live = document.getElementById("live");
-  const events = new EventSource("/api/events");
+  const events = new EventSource(keyed("/api/events"));
   const tick = e => { try { return JSON.parse(e.data); } catch { return null; } };
   const board = e => {
     const next = boardAfter(NX_LISTED, NX.boxesAt, tick(e), Date.now());
@@ -8799,5 +8851,8 @@ loadRepos();
 loadJobs();
 follow();
 </script>
+<!-- After the script above, whose `fetch` puts the page's key on its requests. A script of its own,
+     so an error above does not keep the take-over from being offered. -->
+<script src="/vendor/fence.js"></script>
 </body>
 </html>

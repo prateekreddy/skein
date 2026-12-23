@@ -98,7 +98,7 @@ line = "|---|---|"
 window = "| architecture said | code says |\u000b|---|---|\u000b| no displayed state from an edge alone | …without saying so (§5) |"
 cited_by = ["docs/prose-symbols.toml"]
 
-["docs/modules.toml:548"]
+["docs/modules.toml:551"]
 line = "# (`seed_shared_paths`, `record_repo_source`) and for `write_atomic` to record where that checkout"
 cited_by = ["docs/prose-symbols.toml"]
 
@@ -118,11 +118,11 @@ cited_by = ["docs/recovery-survey.md"]
 line = "let first = announce_disk(&unknown, &policy, demand).expect(\"a quiet tick cannot fail\");"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/apiauth.rs:48"]
+["src/apiauth.rs:59"]
 line = "fn token_path() -> std::path::PathBuf {"
 cited_by = ["docs/designs/jobs-on-another-machine.md"]
 
-["src/apiauth.rs:63"]
+["src/apiauth.rs:74"]
 line = "std::env::var(\"SKEIN_NO_API_AUTH\").ok().as_deref(),"
 cited_by = ["docs/threat-model.md"]
 
@@ -229,24 +229,24 @@ cited_by = ["docs/recovery-survey.md"]
 line = "\"error\": \"no such act — it may have finished longer ago than the warden keeps them\""
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/boxes.rs:267"]
-line = "return refuse_origin(ws, &headers);"
-cited_by = ["docs/recovery-survey.md"]
-
-["src/bin/skein-server/door.rs:151"]
+["src/bin/skein-server/door.rs:176"]
 line = "/// `?t=<token>` is exchanged for an `HttpOnly` cookie and redirected **back to the page that was"
 cited_by = ["docs/threat-model.md"]
 
-["src/bin/skein-server/door.rs:223"]
-line = "pub(super) fn origin_ok(headers: &axum::http::HeaderMap) -> bool {"
+["src/bin/skein-server/door.rs:321"]
+line = "fn from_the_cockpit(headers: &axum::http::HeaderMap, uri: &axum::http::Uri) -> bool {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/door.rs:276"]
-line = "pub(super) fn refuse_origin(ws: WebSocketUpgrade, headers: &axum::http::HeaderMap) -> Response {"
+["src/bin/skein-server/door.rs:384"]
+line = "async fn refuse_page(request: axum::extract::Request) -> Response {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/door.rs:296"]
-line = "fn origin_refusal(origin: &str) -> String {"
+["src/bin/skein-server/door.rs:418"]
+line = "fn refuse_origin(ws: WebSocketUpgrade, headers: &axum::http::HeaderMap) -> Response {"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/bin/skein-server/door.rs:435"]
+line = "fn origin_refusal(headers: &axum::http::HeaderMap) -> String {"
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/bin/skein-server/events.rs:24"]
@@ -380,82 +380,77 @@ cited_by = ["docs/recovery-survey.md"]
 line = "static PTY_LIMIT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(PTY_MAX);"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:48"]
-line = "return refuse_origin(ws, &headers);"
-window = "if !origin_ok(&headers) {\u000breturn refuse_origin(ws, &headers);\u000b}"
-cited_by = ["docs/recovery-survey.md"]
-
-["src/bin/skein-server/terminal.rs:83"]
+["src/bin/skein-server/terminal.rs:79"]
 line = "let _permit = match PTY_LIMIT.try_acquire() {"
 window = "// without being clicked.\u000blet _permit = match PTY_LIMIT.try_acquire() {\u000bOk(p) => PtySlot(Some(p)),"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:86"]
+["src/bin/skein-server/terminal.rs:82"]
 line = "refuse(&mut socket, pty_limit_reached(), AFTER_WAIT_PTY).await;"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:118"]
+["src/bin/skein-server/terminal.rs:114"]
 line = "format!(\"skein: {why}{}\", watching_for_box(&name)),"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:145"]
+["src/bin/skein-server/terminal.rs:141"]
 line = ".send(Message::Text(session_not_restored(&name, &e)))"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:220"]
+["src/bin/skein-server/terminal.rs:216"]
 line = ".send(Message::Text(format!(\"\\r\\nskein: {why}\\r\\n\")))"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:248"]
+["src/bin/skein-server/terminal.rs:244"]
 line = "fn after_child(restored: bool, code: u32) -> &'static str {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:283"]
+["src/bin/skein-server/terminal.rs:279"]
 line = "\"skein: too many terminals open — {PTY_MAX} at once is the limit. Close another terminal \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:289"]
+["src/bin/skein-server/terminal.rs:285"]
 line = "fn watching_for_box(name: &str) -> String {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:315"]
+["src/bin/skein-server/terminal.rs:311"]
 line = "\"skein: {why}\\r\\nskein could not start {name}'s session again, so this terminal may not \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:329"]
+["src/bin/skein-server/terminal.rs:325"]
 line = "\"logged in, but skein stopped while handing the login to the boxes already running \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:356"]
+["src/bin/skein-server/terminal.rs:352"]
 line = "terminal by itself: start the sign-in again from where you started it.\""
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:454"]
+["src/bin/skein-server/terminal.rs:450"]
 line = "const AFTER_NO_WATCH: &str = \"no-watch\";"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:465"]
+["src/bin/skein-server/terminal.rs:461"]
 line = "const AFTER_RETRY: &str = \"retry\";"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:709"]
+["src/bin/skein-server/terminal.rs:705"]
 line = "}"
 window = "let _ = in_tx.send(b);\u000b}\u000bSome(Ok(Message::Text(t))) => {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:754"]
+["src/bin/skein-server/terminal.rs:743"]
 line = "skein::runtime::runtime_refusal(&runtime),"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:775"]
+["src/bin/skein-server/terminal.rs:764"]
 line = "// the login surface is a modal that closes with its socket, and one that reopened itself over"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:785"]
+["src/bin/skein-server/terminal.rs:774"]
 line = "terminal and press log in again.\\r\\n\""
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:830"]
+["src/bin/skein-server/terminal.rs:819"]
 line = "\"skein: login exited {code} — nothing changed\\r\\n\""
 cited_by = ["docs/recovery-survey.md"]
 

@@ -162,7 +162,7 @@ function terminal(box, branch) {
         `GET /api/boxes/${encodeURIComponent(box)}/terminal?launch=${branch}&agent=claude HTTP/1.1\r\n` +
           `Host: 127.0.0.1:${port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n` +
           `Sec-WebSocket-Key: ${crypto.randomBytes(16).toString("base64")}\r\n` +
-          `Sec-WebSocket-Version: 13\r\nCookie: skein_api=${API_TOKEN}\r\n\r\n`,
+          `Sec-WebSocket-Version: 13\r\nAuthorization: Bearer ${API_TOKEN}\r\n\r\n`,
       );
       resolve({
         said: () => saidSoFar(buf),

@@ -297,13 +297,13 @@ const says = (box, what, ms = 20000) => page.waitForFunction(
  *
  * Raw, because the cap counts SOCKETS and these must not be panes: a pane per permit would be
  * twenty-four xterms fighting the one this suite is about for the viewport. They are opened from
- * inside the page so the session cookie carries itself. */
+ * inside the page so its cookie and key are the page's. */
 const holdPermits = n => page.evaluate(([box, count]) => {
   window.__holders = [];
   const proto = location.protocol === "https:" ? "wss" : "ws";
   const opened = [];
   for (let i = 0; i < count; i++) {
-    const ws = new WebSocket(`${proto}://${location.host}/api/boxes/${encodeURIComponent(box)}/terminal?launch=hold&agent=claude`);
+    const ws = new WebSocket(keyed(`${proto}://${location.host}/api/boxes/${encodeURIComponent(box)}/terminal?launch=hold&agent=claude`));
     ws.binaryType = "arraybuffer";
     window.__holders.push(ws);
     opened.push(new Promise(done => { ws.onopen = () => done(true); ws.onerror = () => done(false); }));

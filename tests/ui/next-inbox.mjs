@@ -856,7 +856,7 @@ await check("its key opens the sign-in terminal on the login route", async () =>
   await page.keyboard.press("1");
   if (!(await until(loginOpen))) throw new Error("no login terminal is on screen");
   const asked = await sockets();
-  if (asked.length !== 1 || !/\/api\/login\/claude\/terminal$/.test(asked[0])) throw new Error(`it asked for ${JSON.stringify(asked)}`);
+  if (asked.length !== 1 || !/\/api\/login\/claude\/terminal(\?|$)/.test(asked[0])) throw new Error(`it asked for ${JSON.stringify(asked)}`);
 });
 
 // What would make this fail: "signed in" taken from the terminal closing rather than from health
