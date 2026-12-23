@@ -3,9 +3,10 @@ import { test } from "node:test";
 import { groupOf, labelOf } from "../src/groups.mjs";
 import { railDot } from "../src/rail.mjs";
 import {
-  REPO_SETTING_WHEN, repoArchive, repoBoxLoss, repoCi, repoBoxRows, repoLocalIdentity, repoMove, repoMoveDay, repoMovedBack, repoRailNote, repoRemoval, repoRemoveArmed,
+  REPO_SETTING_WHEN, repoArchive, repoBoxLoss, repoCi, repoCiBuilds, repoBoxRows, repoLocalIdentity, repoMove, repoMoveDay, repoMovedBack, repoRailNote, repoRemoval, repoRemoveArmed,
   repoStillOld, repoTracker,
 } from "../src/repopage.mjs";
+import { fmtGB, fmtGb } from "../src/sizes.mjs";
 
 const fns = { groupOf, labelOf, railDot };
 const BOXES = [
@@ -264,4 +265,24 @@ test("a repo's page says quietly that its CI is not watched, and how to grant Ch
   });
   const checks = repoCi({ id: "web", ci: { status: 403, says: "Not watched: its token may not read check runs here.", grant: "If you want that alert, give that token Checks: read on GitHub." } });
   assert.equal(checks.grant, "If you want that alert, give that token Checks: read on GitHub.");
+});
+
+// SKEIN-1478. Broken by: the repo's own cap read as the fleet's or the other way round; folders over
+// the cap not said to be; an unlimited fleet share read as covering them.
+test("a repo's CI build folders say what they hold, and its cap says whose it is", () => {
+  const fmt = { fmtBytes: fmtGB, fmtMib: fmtGb };
+  const of = (declared, more = {}, usual = 10240) => repoCiBuilds({ default_cap_mib: usual, output: { declared, cap_mib: usual, dirs: [], bytes: 0, exempt: false, ...more } }, fmt);
+  const none = of({ dirs: [] });
+  assert.deepEqual([none.dirs, none.cap, none.placeholder], ["", "", "10.0G"]);
+  assert.equal(none.holds, "None set: a CI build counts against the box it is in.");
+  assert.equal(none.capSays, "10.0G, from the fleet's Per-box disk share, in Settings → Fleet.");
+  const dirs = [{ box: "web-ci", shown: "~/.cache/ci", bytes: 3 * 1024 ** 3 }];
+  const own = of({ dirs: [".cache/ci", ".cache/b"], cap: "2g" }, { cap_mib: 2048, dirs, bytes: 3 * 1024 ** 3 });
+  assert.equal(own.dirs, ".cache/ci\n.cache/b");
+  assert.match(own.capSays, /^2\.0G, set here for this repo\./);
+  assert.equal(own.holds, "They hold 3.0G now, which is over the size below: ~/.cache/ci in web-ci 3.0G.");
+  assert.doesNotMatch(of({ dirs: [".cache/ci"] }, { dirs, bytes: 3 * 1024 ** 3, exempt: true }).holds, /over/);
+  assert.match(of({ dirs: [".cache/ci"] }, { cap_mib: null, dirs }, null).capSays, /^No size is set/);
+  assert.equal(repoCiBuilds(null, fmt), null);
+  assert.equal(repoCiBuilds({}, fmt), null);
 });

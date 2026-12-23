@@ -5441,7 +5441,32 @@ const REPO_SETTING_WHEN = {
   plane_project: "From each box's next wiring: a box's tracker token is bound to the project when it is minted.",
   // Read when a job is sent (`remotejob::send`, SKEIN-1800): the next `skein-job run --on`.
   jobs_may_leave: "From the next job. The agent chooses per job, with skein-job run --on <machine>; off, such a job runs here and says why.",
+  // Both read as skein measures the disk (`fleet::cibuild::charge_ci_builds`).
+  ci_dirs: "Folders in a box's home where this repo's CI keeps its builds, one on each line. What is in them counts against the repo instead of the box, up to the size below, from the next time skein measures the disk.",
+  ci_cap: "The most those folders may hold in all of the repo's boxes together. Past it, each box is charged for its part of the rest.",
 };
+
+// The repo's CI build folders and their size cap, from `GET /api/repos/<id>/ci-builds`: what each
+// field holds, the cap in force and whether it is the repo's own or the fleet's default, and what
+// the folders hold now. `null` for an answer that is not one. `fmtBytes` and `fmtMib` are sizes.mjs's.
+function repoCiBuilds(answer, { fmtBytes, fmtMib }) {
+  const out = answer && answer.output;
+  if (!out || !out.declared) return null;
+  const dirs = Array.isArray(out.declared.dirs) ? out.declared.dirs : [];
+  const cap = out.declared.cap || "";
+  const usual = answer.default_cap_mib;
+  const from = "the fleet's Per-box disk share, in Settings → Fleet";
+  const capSays = cap
+    ? `${fmtMib(out.cap_mib || 0)}, set here for this repo. Empty it to use ${from}.`
+    : usual ? `${fmtMib(usual)}, from ${from}.`
+      : `No size is set here or as ${from}, so every folder still counts against its box.`;
+  const found = Array.isArray(out.dirs) ? out.dirs : [];
+  const over = !out.exempt && out.cap_mib && found.length ? ", which is over the size below" : "";
+  const holds = !dirs.length ? "None set: a CI build counts against the box it is in."
+    : !found.length ? "No box has any of them now."
+      : `They hold ${fmtBytes(out.bytes)} now${over}: ${found.map(d => `${d.shown} in ${d.box} ${fmtBytes(d.bytes)}`).join(", ")}.`;
+  return { dirs: dirs.join("\n"), cap, placeholder: usual ? fmtMib(usual) : "no limit", capSays, holds };
+}
 
 // The repo's work tracking (SKEIN-1723): which connection its boxes claim work through, from
 // `Repo::sync_connection` and `GET /api/sync`'s connections, and the Plane project their tokens

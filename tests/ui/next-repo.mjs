@@ -24,6 +24,11 @@
 //   first, each with what it has not pushed".
 // - `repoStillOld` listing stopped boxes too: "changing the kinds saves them alone and offers a
 //   restart for each running box still on the old caches".
+// - repo.js's `saveRepoCiBuilds` sending one field without the other: "its CI build folders and their
+//   size cap are saved to the server, each keeping the other"; its "saving…" drawn inside the
+//   change event: the same (the cap typed after a Tab lands in the folders); its keeping of what was
+//   typed during a save removed: "what is typed while a CI build save is out is kept"; its refusal
+//   not drawn: "a folder or size the server refuses is said by its field, and stays typed".
 // - `repoRemoveArmed` arming on any text: "Remove is armed only by the repo's name typed".
 // - repo.js's `rewriteKeepingFocus` as a plain `el.innerHTML = html`: "the name being typed
 //   survives the page redrawing under it".
@@ -167,7 +172,8 @@ const gitconfig = path.join(root, "gitconfig");
 fs.writeFileSync(gitconfig, `[url "${root}/"]\n\tinsteadOf = https://git.example.test/\n`);
 const listeners = [];
 fs.writeFileSync(path.join(home, "places", `${BOX}.json`), JSON.stringify({ sandbox: FLEET, ns_pid: 0, home: "", tree: "" }));
-fs.mkdirSync(path.join(fleet, BOX), { recursive: true });
+fs.mkdirSync(path.join(fleet, BOX, "home", ".cache", "ci-target"), { recursive: true });
+fs.writeFileSync(path.join(fleet, BOX, "home", ".cache", "ci-target", "lib.rlib"), Buffer.alloc(3 << 20, 1));
 {
   const srv = net.createServer(c => c.destroy());
   await new Promise(res => srv.listen(path.join(fleet, BOX, "session.sock"), res));
@@ -417,6 +423,60 @@ await check("Heavy jobs may run on other machines is a switch that saves each wa
   if (!(await until(() => settingPosts.length > before + 1))) throw new Error("turning it off saved nothing");
   if (JSON.stringify(settingPosts[before + 1]) !== JSON.stringify({ jobs_may_leave: false })) throw new Error(`it sent ${JSON.stringify(settingPosts[before + 1])}`);
   if (!(await until(async () => (await page.locator("#rpleave").getAttribute("aria-checked")) === "false"))) throw new Error("the switch stayed on");
+});
+
+// Its CI build folders and cap (SKEIN-1478), against the real route: what the server keeps is read
+// back from it. `holdCi` keeps a save's answer back while it is set.
+let holdCi = null;
+await page.route("**/api/repos/alpha/ci-builds", async route => {
+  if (route.request().method() === "POST" && holdCi) await holdCi;
+  route.continue();
+});
+const ciKept = () => page.evaluate(async () => (await (await fetch("/api/repos/alpha/ci-builds")).json()).output.declared);
+const ciSaid = key => text(`#repopage [data-said="${key}"]`);
+await check("its CI build folders and their size cap are saved to the server, each keeping the other", async () => {
+  if (!(await until(async () => (await visible("#rpcidirs")) && (await page.locator("#rpcidirs").isEnabled())))) throw new Error("no CI build folders to set on the page");
+  if (!(await text("#rpciholds")).startsWith("None set")) throw new Error(await text("#rpciholds"));
+  if (!(await text("#rpcicapsays")).includes("Per-box disk share, in Settings")) throw new Error(`the cap does not say where it comes from: ${await text("#rpcicapsays")}`);
+  await page.locator("#rpcidirs").fill("~/.cache/ci-target/\n.cache/other");
+  await page.locator("#rpcidirs").press("Tab");
+  await page.keyboard.type("2m");
+  await page.keyboard.press("Enter");
+  if (!(await until(async () => JSON.stringify(await ciKept()) === JSON.stringify({ cap: "2m", dirs: [".cache/ci-target", ".cache/other"] })))) throw new Error(`the server keeps ${JSON.stringify(await ciKept())}`);
+  if (!(await until(async () => (await text("#rpcicapsays")).startsWith("2M, set here")))) throw new Error(await text("#rpcicapsays"));
+  if (!(await until(async () => /over the size below: ~\/\.cache\/ci-target in alpha-main 3M/.test(await text("#rpciholds"))))) throw new Error(await text("#rpciholds"));
+  if (await ciSaid("ci_dirs") !== "Saved." || await ciSaid("ci_cap") !== "Saved.") throw new Error("it does not say both saved");
+});
+await check("a folder or size the server refuses is said by its field, and stays typed", async () => {
+  const before = JSON.stringify(await ciKept());
+  for (const [sel, key, bad, why] of [["#rpcidirs", "ci_dirs", "/etc", "is not a directory under"], ["#rpcicap", "ci_cap", "lots", "is not a size"]]) {
+    const was = await page.locator(sel).inputValue();
+    await page.locator(sel).fill(bad);
+    await page.locator(sel).blur();
+    if (!(await until(async () => (await ciSaid(key)).startsWith("Not saved: ") && (await ciSaid(key)).includes(why)))) throw new Error(`${key} says ${JSON.stringify(await ciSaid(key))}`);
+    await page.evaluate(() => renderRepo());
+    if (await page.locator(sel).inputValue() !== bad) throw new Error(`${sel} lost what was typed`);
+    await page.locator(sel).fill(was);
+    await page.locator(sel).blur();
+    if (!(await until(async () => (await ciSaid(key)) === "Saved."))) throw new Error(`${key} did not save again: ${await ciSaid(key)}`);
+  }
+  if (JSON.stringify(await ciKept()) !== before) throw new Error(`the server keeps ${JSON.stringify(await ciKept())}`);
+});
+await check("what is typed while a CI build save is out is kept", async () => {
+  let go;
+  holdCi = new Promise(r => { go = r; });
+  await page.locator("#rpcicap").fill("4m");
+  await page.locator("#rpcicap").press("Enter");
+  if (!(await until(async () => (await ciSaid("ci_cap")) === "saving…"))) throw new Error("the save did not start");
+  await page.locator("#rpcicap").press("End");
+  await page.keyboard.type("b");
+  go();
+  holdCi = null;
+  if (!(await until(async () => (await text("#rpcicapsays")).startsWith("4M, set here")))) throw new Error(await text("#rpcicapsays"));
+  if (await page.locator("#rpcicap").inputValue() !== "4mb") throw new Error(`the field reads ${await page.locator("#rpcicap").inputValue()}`);
+  await page.locator("#rpcicap").fill("");
+  await page.locator("#rpcicap").press("Enter");
+  if (!(await until(async () => (await text("#rpcicapsays")).includes("from the fleet's")))) throw new Error("emptying the cap did not go back to the fleet's");
 });
 
 console.log("\narchiving it");

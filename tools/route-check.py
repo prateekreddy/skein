@@ -68,18 +68,6 @@ DECLARED = [
         "a box's egress log through the GitHub broker (SKEIN-2002): the API the cockpit reads once "
         "its view is built, which this lane was told is not its job",
     ),
-    (
-        "/api/repos/:id/ci-builds",
-        "GET",
-        "a repo's declared CI build output and its cap (SKEIN-1476), set by the owner through the "
-        "API until the repo card has its control, SKEIN-1478",
-    ),
-    (
-        "/api/repos/:id/ci-builds",
-        "POST",
-        "a repo's declared CI build output and its cap (SKEIN-1476), set by the owner through the "
-        "API until the repo card has its control, SKEIN-1478",
-    ),
     ("/api/machine/doorstep", "GET", "asked by `skein doctor` and by the host, not by a page"),
     ("/api/acts/:id/stream", "GET", "an EventSource, not a fetch; this reads fetch calls"),
     ("/api/boxes/:name/terminal", "GET", "a WebSocket upgrade: xterm opens it, no fetch"),
