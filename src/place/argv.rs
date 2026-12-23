@@ -35,9 +35,9 @@ impl Place {
     /// with a `skein-agent` session are then unambiguous, where sharing a server would collide on
     /// the first name and silently attach a box to its neighbour's agent.
     ///
-    /// Note there is no `nsenter` here: the socket lives outside the box's private mounts, so the
-    /// server answers from the sandbox directly. Commands the *session* runs are inside the
-    /// namespace regardless, because the server itself is.
+    /// **For a script that runs inside the box** ([`Self::exec`], [`Self::interactive_argv`]). The
+    /// socket is in the box's own writable root, and a tmux client does what the server on it asks,
+    /// so no client of it runs outside the box (ISO-6).
     pub fn tmux(&self) -> String {
         match &self.at {
             Where::SandboxItself => "tmux".into(),

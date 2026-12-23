@@ -1273,7 +1273,7 @@ mod tests {
                 box_name: "notes-main".into(),
                 repo: "acme/other".into(),
                 granted: chrono::Utc::now().to_rfc3339(),
-                expires: String::new(),
+                ..Default::default()
             });
             Ok(())
         })

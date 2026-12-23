@@ -37,6 +37,24 @@ pub fn write_once(home: &Path, key: &str, flag: &str, body: &[u8]) -> Result<boo
     crate::util::write_once(&dir.join(flag), &dir, body)
 }
 
+/// The flag holding which making of the box its decisions are about.
+const MADE: &str = "made";
+
+/// Which making of box `key` this is: written when the box is made, and removed with its other
+/// decisions when it is destroyed, so a box made later under the same name has another one. Empty
+/// for a box made before this was recorded.
+pub fn made(home: &Path, key: &str) -> String {
+    read(home, key, MADE)
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default()
+}
+
+/// Record that box `key` is being made now ([`made`]).
+pub fn mark_made(home: &Path, key: &str) -> Result<(), String> {
+    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
+    write(home, key, MADE, now.as_bytes())
+}
+
 /// Remove one decision; one that is not there is already removed.
 pub fn clear(home: &Path, key: &str, flag: &str) -> Result<(), String> {
     match std::fs::remove_file(of_box(home, key).join(flag)) {

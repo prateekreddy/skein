@@ -264,6 +264,20 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         ),
         Err(e) => eprintln!("skein: the removal of old question drop-boxes stopped: {e}"),
     }
+    // Write grants and answers of boxes destroyed before a destroy removed them. A no-op once none is
+    // left.
+    match tokio::task::spawn_blocking(skein::fleet::sweep_departed_answers).await {
+        Ok(Ok(said)) => {
+            for line in said {
+                eprintln!("skein: {line}");
+            }
+        }
+        Ok(Err(e)) => eprintln!(
+            "skein: the write grants and answers of boxes that are gone were not removed ({e}); \
+             they are tried again at the next start"
+        ),
+        Err(e) => eprintln!("skein: the removal of old write grants stopped: {e}"),
+    }
     // **Package decisions from before they were filed per box, moved under their box**, and old
     // token-usage counts nobody can place, dropped (SKEIN-1513). Both a no-op once none is left.
     match tokio::task::spawn_blocking(|| {

@@ -16,6 +16,9 @@
 //! [`Watch::look`] is the decision, which is the part worth asserting — `tests/docker_watchdog.rs`
 //! drives all seven of them.
 //!
+//! **The daemon is known by who started it, not by its name** ([`pids_named`]). Boxes share the
+//! process list, and a restart runs what it read there as root.
+//!
 //! **The argv is refreshed on every pass, not remembered once.** If something else restarts dockerd
 //! with different arguments, the truth is whatever is running now.
 //!
@@ -90,7 +93,7 @@ pub type Find = Box<dyn FnMut() -> Option<u32> + Send>;
 pub type ArgvOf = Box<dyn FnMut(u32) -> Option<Vec<String>> + Send>;
 /// Start the daemon again. `Err` is a restart that did not happen.
 pub type Spawn = Box<dyn FnMut(&[String]) -> Result<(), String> + Send>;
-/// Every pid whose `comm` is one of these names.
+/// Every pid of the fleet's own whose `comm` is one of these names.
 pub type Kin = Box<dyn FnMut(&[&str]) -> Vec<u32> + Send>;
 /// Lower one pid's `oom_score_adj`, and say whether it took.
 pub type Shield = Box<dyn FnMut(u32) -> bool + Send>;
@@ -109,7 +112,7 @@ pub struct World {
     pub sleep: Box<dyn FnMut(Duration) + Send>,
     /// Where a line a person should read goes.
     pub log: Box<dyn FnMut(&str) + Send>,
-    /// Every pid whose `comm` is one of these.
+    /// Every pid of the fleet's own whose `comm` is one of these.
     pub kin: Kin,
     /// Lower one pid's `oom_score_adj`. `true` when it now reads what was asked.
     pub shield: Shield,
@@ -294,13 +297,16 @@ pub fn look_once() -> Result<Vec<String>, String> {
 /// The running dockerd's pid, or `None`.
 ///
 /// Read from `/proc` rather than from `/run/docker.pid`, because the pidfile is exactly what a
-/// crash leaves behind: a number naming a process that is gone, or worse, one since reused. `comm`
-/// is the kernel's own answer to "what is this process", and it cannot be argued with.
+/// crash leaves behind: a number naming a process that is gone, or worse, one since reused.
 pub fn daemon_pid(proc: &str) -> Option<u32> {
     pids_named(&["dockerd"], proc).into_iter().next()
 }
 
-/// Every pid whose `comm` is one of `names`.
+/// Every pid whose `comm` is one of `names` and which is the fleet's own daemon's ([`is_the_fleets`]).
+///
+/// The name alone says nothing: boxes share the process list, and a process chooses its own name.
+/// What this returns is what a restart copies its command line from and what is shielded from the
+/// out-of-memory killer, so a box's process is never in it.
 pub fn pids_named(names: &[&str], proc: &str) -> Vec<u32> {
     let mut found = Vec::new();
     let Ok(entries) = std::fs::read_dir(proc) else {
@@ -313,13 +319,33 @@ pub fn pids_named(names: &[&str], proc: &str) -> Vec<u32> {
         };
         // It exited between the listing and the read, which is ordinary.
         if let Ok(comm) = std::fs::read_to_string(entry.path().join("comm")) {
-            if names.contains(&comm.trim()) {
+            if names.contains(&comm.trim()) && is_the_fleets(&entry.path()) {
                 found.push(pid);
             }
         }
     }
     found.sort_unstable();
     found
+}
+
+/// Whether the process at `/proc/<pid>` was started by the sandbox and not by a box: the daemon runs
+/// as root, and a box's own processes run as skein's user, which a box cannot change. A daemon run
+/// in an ordinary container is root's too, and is told apart by its PID namespace: `NSpid` gives it
+/// a second number.
+///
+/// **It does not hold against a root container in the host's PID namespace**, which a box can start
+/// through the Docker socket every box but a visiting one has by decision (docs/threat-model.md).
+/// Such a container is root in the sandbox already.
+fn is_the_fleets(process: &std::path::Path) -> bool {
+    let status = std::fs::read_to_string(process.join("status")).unwrap_or_default();
+    let field = |name: &str| -> Vec<&str> {
+        status
+            .lines()
+            .find_map(|l| l.strip_prefix(name))
+            .map(|v| v.split_whitespace().collect())
+            .unwrap_or_default()
+    };
+    field("Uid:") == ["0"; 4] && field("NSpid:").len() == 1
 }
 
 /// The command line dockerd was started with, while there is still a dockerd to ask.
