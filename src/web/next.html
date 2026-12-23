@@ -8003,6 +8003,7 @@ function updVersionsHtml() {
     if (c.floor) html += `<div class="updnote dim updfloor">${esc(c.floor)}</div>`;
     if (c.waiting.length) html += `<div class="updnote updbehind"><span class="updcount">${esc(waitingCount(c.waiting))}</span>`
       + c.waiting.map(w => `<span class="updwhy" data-box="${esc(w.name)}">${esc(waitingReason(w))}</span>`).join("") + `</div>`;
+    for (const f of c.failed) html += `<div class="updnote warn updfailed" data-entry="${esc(f.name)}"><span>${esc(f.line)}</span><pre class="updlog">${esc(f.why)}</pre></div>`;
     for (const e of c.entries) {
       const ask = UPD.ask && UPD.ask.c === c.component && UPD.ask.e === e.name ? UPD.ask : null;
       const busy = UPD.busy === `${c.component}/${e.name}`;

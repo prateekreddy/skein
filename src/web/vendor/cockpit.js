@@ -6286,6 +6286,10 @@ const UPD_WORDS = {
     : floor
       ? `The next box to start fetches ${c} ${floor}, tests skein's mod against it and rolls it out first.`
       : `The next box to start fetches ${c}, tests it and rolls it out first.`),
+  // A toolchain whose fetch failed (SKEIN-1416). Nothing fetches the same one again, so no step is
+  // offered. "Add" because the fleet's first default is a copy of the sandbox's own, not a download.
+  failedFetch: e => `Could not add ${e} to the fleet's store. skein does not download it again.`,
+  failedNoReason: "It gave no reason.",
   upstream: v => `Newest on npm: ${v}.`,
   floor: (c, v) => `${c} ${v} is the floor: the oldest version boxes may run, and the one CI checks skein's mod against. Each newer version that passes skein's own test of the mod rolls out by itself, and boxes move onto it when idle. Moving the floor is a change to src/claude-code.version, checked in CI first.`,
   rollout: "Roll out",
@@ -6460,18 +6464,20 @@ function updVersionStatus(e) {
 }
 
 // `/api/fleet/versions` as what the pane draws: each component with anything to say, its rows
-// newest first, and on each row whether Roll out and Remove are offered. Roll out: never for a
+// newest first, and on each row whether Roll out and Remove are offered, and each toolchain whose
+// fetch failed with what the failure said. Roll out: never for a
 // component that rolls out by itself or for the current version, and for an agent CLI only one that
 // passed its tests. Remove: whatever the server says is removable, which it checks again.
 function updVersionView(view) {
   const comps = view && Array.isArray(view.components) ? view.components : [];
-  const components = comps.filter(c => (c.entries || []).length || c.current || c.missing).map(c => ({
+  const components = comps.filter(c => (c.entries || []).length || c.current || c.missing || (c.failed || []).length).map(c => ({
     component: c.component,
     kind: c.kind,
     title: UPD_WORDS.title(c.component),
     line: (c.current ? UPD_WORDS.current(c.current) : c.missing ? UPD_WORDS.missing(c.component, c.missing, c.floor) : UPD_WORDS.none(c.component, c.floor)) + (c.upstream ? ` ${UPD_WORDS.upstream(c.upstream)}` : ""),
     floor: c.floor ? UPD_WORDS.floor(c.component, c.floor) : "",
     waiting: Array.isArray(c.waiting_to_restart) ? c.waiting_to_restart : [],
+    failed: (c.failed || []).map(f => ({ name: f.name, line: UPD_WORDS.failedFetch(f.name), why: f.why || UPD_WORDS.failedNoReason })),
     entries: [...(c.entries || [])].reverse().map(e => ({
       name: e.name,
       status: updVersionStatus(e),

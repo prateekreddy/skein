@@ -107,6 +107,19 @@ test("a rollout the store no longer holds is said missing, never as what new box
   ]);
 });
 
+test("each toolchain whose fetch failed is said with its reason, even when that is all there is (SKEIN-1416)", () => {
+  // Fails if the failures are dropped from the view, or if a component with nothing else to say is
+  // still left out, which is the fleet with no toolchain in its store.
+  const view = updVersionView({ components: [
+    { component: "rust", kind: "rust-toolchain", current: null, missing: null, entries: [],
+      failed: [{ name: "1.80.0-x", why: "error: no such host" }, { name: "1.81.0-x", why: "" }] },
+  ] });
+  assert.deepEqual(view.components.map(c => c.failed), [[
+    { name: "1.80.0-x", line: "Could not add 1.80.0-x to the fleet's store. skein does not download it again.", why: "error: no such host" },
+    { name: "1.81.0-x", line: "Could not add 1.81.0-x to the fleet's store. skein does not download it again.", why: "It gave no reason." },
+  ]]);
+});
+
 test("each version's state is said in words", () => {
   assert.equal(updVersionStatus({ current: true }), "current");
   assert.equal(updVersionStatus({ previous: true }), "kept for rollback");

@@ -15,6 +15,7 @@
 // - Roll out posting at once instead of opening the row's confirmation: "Roll out asks in the row
 //   first, and sends nothing".
 // - `waitingReason` not called for each box: "each box that has not moved says what holds it back".
+// - The failed fetches not drawn in `updVersionsHtml`: "a toolchain that could not be fetched…".
 // - The TypeScript line dropped: "with no TypeScript in the depot…".
 //
 //   node tests/ui/updatepane.mjs
@@ -297,6 +298,31 @@ await page.click('.setnav [data-setting="update"]');
     }
   } finally {
     await page.unroute("**/api/fleet/versions");
+  }
+}
+
+// --- a Rust toolchain that could not be fetched, with its reason (SKEIN-1416) ------------------------
+//
+// The real server's `/api/fleet/versions` over a record of one failed fetch, as a failed fetch
+// leaves it.
+{
+  const file = path.join(fx.root, "home", "versions.json");
+  const had = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null;
+  const entry = "1.80.0-x86_64-unknown-linux-gnu";
+  const why = "error: could not download file\ncaused by: no such host <static.example>";
+  const record = had ? JSON.parse(had) : {};
+  fs.writeFileSync(file, JSON.stringify({ ...record, failed: { ...record.failed, [entry]: why } }));
+  try {
+    await page.evaluate(() => loadVersions());
+    if (await until(() => document.querySelector("#updversions .updfailed"), undefined, "the failed fetch is drawn")) {
+      check("a toolchain that could not be fetched is named with its reason, and offers nothing to press",
+        await page.$$eval("#updversions .updfailed", els => els.map(e => [e.closest(".updcomp").dataset.component,
+          e.querySelector("span").textContent, e.querySelector("pre").textContent, e.querySelectorAll("button").length])),
+        [["rust", `Could not add ${entry} to the fleet's store. skein does not download it again.`, why, 0]]);
+      check("and it is on screen, not merely in the DOM", await onScreen("#updversions .updfailed pre"), true);
+    }
+  } finally {
+    if (had === null) fs.rmSync(file); else fs.writeFileSync(file, had);
   }
 }
 
