@@ -6130,11 +6130,14 @@ async function archiveRepoNow(on) {
 }
 
 // ---------- saving a setting ----------
+// Draw after the event a save began in: a Tab out of a field fires its change before the focus
+// moves, and a field rebuilt in between loses the focus to the page's body.
+function renderRepoAfterEvent() { setTimeout(renderRepo); }
 async function saveRepoSetting(key, body) {
   const id = RP.id;
   RP.said[key] = { text: "saving…", tone: "" };
   repoWrites++;
-  renderRepo();
+  renderRepoAfterEvent();
   try {
     const r = await fetch(`/api/repos/${encodeURIComponent(id)}/settings`, {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
@@ -6184,9 +6187,7 @@ let repoCiWrites = 0;
 function saveRepoCiBuilds(key, el) {
   const id = RP.id, sent = el.value;
   RP.said[key] = { text: "saving…", tone: "" };
-  // After this event: a Tab out of a field fires its change before the focus moves, and a field
-  // rebuilt in between would not get it, so the next keys would land back in this one.
-  setTimeout(renderRepo);
+  renderRepoAfterEvent();
   repoCiSaving = repoCiSaving.then(async () => {
     if (RP.id !== id || !RP.ci) return;
     const was = RP.ci.output.declared;

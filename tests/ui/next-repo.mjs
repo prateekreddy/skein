@@ -29,6 +29,8 @@
 //   change event: the same (the cap typed after a Tab lands in the folders); its keeping of what was
 //   typed during a save removed: "what is typed while a CI build save is out is kept"; its refusal
 //   not drawn: "a folder or size the server refuses is said by its field, and stays typed".
+// - repo.js's `saveRepoSetting` drawing its "saving…" inside the change event: "Tab out of a changed
+//   setting lands on the next control, and Shift+Tab on the one before" (the focus is on the body).
 // - `repoRemoveArmed` arming on any text: "Remove is armed only by the repo's name typed".
 // - repo.js's `rewriteKeepingFocus` as a plain `el.innerHTML = html`: "the name being typed
 //   survives the page redrawing under it".
@@ -477,6 +479,27 @@ await check("what is typed while a CI build save is out is kept", async () => {
   await page.locator("#rpcicap").fill("");
   await page.locator("#rpcicap").press("Enter");
   if (!(await until(async () => (await text("#rpcicapsays")).includes("from the fleet's")))) throw new Error("emptying the cap did not go back to the fleet's");
+});
+// SKEIN-2048. The two typed settings `saveRepoSetting` saves. The controls either side are read from
+// the page before the key, and the focus is read again once the save's answer is drawn.
+await check("Tab out of a changed setting lands on the next control, and Shift+Tab on the one before", async () => {
+  const focused = () => page.evaluate(() => { const a = document.activeElement; return a.id || a.dataset.kind || a.tagName; });
+  for (const [id, key] of [["rpbase", "base_branch"], ["rpplane", "plane_project"]]) {
+    for (const [press, step] of [["Tab", 1], ["Shift+Tab", -1]]) {
+      const beside = await page.evaluate(([id, step]) => {
+        const all = [...document.querySelectorAll("#repopage :is(a[href], button, input, select, textarea)")].filter(e => !e.disabled && e.offsetParent);
+        const e = all[all.findIndex(x => x.id === id) + step];
+        return e.id || e.dataset.kind;
+      }, [id, step]);
+      if (!beside) throw new Error(`the control ${press} reaches from ${id} has no name to know it by`);
+      const before = settingPosts.length, typed = `typed-${before}`;
+      await page.locator(`#${id}`).fill(typed);
+      await page.locator(`#${id}`).press(press);
+      if (!(await until(async () => settingPosts.length > before && (await text(`#repopage [data-said="${key}"]`)) === "Saved."))) throw new Error(`${id} was not saved`);
+      if (JSON.stringify(settingPosts.slice(before)) !== JSON.stringify([{ [key]: typed }])) throw new Error(`it sent ${JSON.stringify(settingPosts.slice(before))}`);
+      if (await focused() !== beside) throw new Error(`${press} from ${id} left the focus on ${await focused()}, not ${beside}`);
+    }
+  }
 });
 
 console.log("\narchiving it");
