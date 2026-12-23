@@ -228,6 +228,7 @@ pub struct Copied {
 /// What skein holds for one id of one box: the bytes it copied, its refusal if it refused them, and
 /// when it made the record. `None` where there is no such file; the error, naming the file, where
 /// there is one skein could not read (SKEIN-1947).
+#[derive(Clone)]
 struct Held {
     id: String,
     /// Where its copy is, for an error to name.
@@ -248,9 +249,29 @@ fn read_held(path: &Path) -> Option<Result<String, String>> {
 
 /// Everything skein holds for one box, by id, or why the box's copies could not be listed. No
 /// copies yet is none.
+///
+/// Every kind reads its requests through this, several times in one pass, and the copies are kept
+/// for good on the host's own disk, where each open is a round trip. So what was read is kept while
+/// the directory has not been written in: each file here is renamed into place (SKEIN-2029).
 fn held_or_why(box_name: &str) -> Result<Vec<Held>, String> {
+    static HELD: crate::unmoved::Unmoved<Vec<Held>> = crate::unmoved::Unmoved::new();
     let dir = copies_dir(box_name);
-    let entries = match std::fs::read_dir(&dir) {
+    let key = dir.display().to_string();
+    let look = crate::unmoved::Look::default().at(&dir);
+    if let Some(held) = HELD.get(&key, &look) {
+        return Ok(held);
+    }
+    let held = read_copies(&dir)?;
+    let read = |h: &Held| !matches!(h.text, Some(Err(_))) && !matches!(h.refused, Some(Err(_)));
+    if held.iter().all(read) {
+        HELD.keep(&key, look, held.clone());
+    }
+    Ok(held)
+}
+
+/// [`held_or_why`], read off the disk.
+fn read_copies(dir: &Path) -> Result<Vec<Held>, String> {
+    let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(format!("{}: {e}", dir.display())),
@@ -546,6 +567,30 @@ pub fn told_rewrite(box_name: &Name, id: &str) -> Result<(), String> {
     crate::util::write_atomic(&dir.join(format!("{id}.rewritten")), &dir, at.as_bytes())
 }
 
+/// Boxes whose outbox a pass that judges every kind has read whole ([`all_read`]).
+static ALL_READ: crate::unmoved::Unmoved<()> = crate::unmoved::Unmoved::new();
+
+/// The state of one box's outbox and of skein's copies of it. The outbox by each file in it, since
+/// the box may write one in place.
+pub(crate) fn look(box_name: &Name) -> crate::unmoved::Look {
+    crate::unmoved::Look::default()
+        .at(copies_dir(box_name.as_str()))
+        .within(Path::new(&box_outbox_dir(box_name.as_str())))
+}
+
+/// Say that a pass which judges every kind, begun at `look`, found nothing left to copy, to tell
+/// the box or to delete.
+pub(crate) fn all_read(box_name: &Name, look: crate::unmoved::Look) {
+    ALL_READ.keep(&box_outbox_dir(box_name.as_str()), look, ());
+}
+
+/// Whether `look` is as [`all_read`] last left it.
+pub(crate) fn nothing_new(box_name: &Name, look: &crate::unmoved::Look) -> bool {
+    ALL_READ
+        .get(&box_outbox_dir(box_name.as_str()), look)
+        .is_some()
+}
+
 /// **Copy what is new in one box's outbox**, oldest first by the box's own clock, under the box's
 /// copy lock ([`with_requests_lock`]).
 ///
@@ -562,10 +607,16 @@ pub fn told_rewrite(box_name: &Name, id: &str) -> Result<(), String> {
 /// bytes. That rewrite is never read (`docs/designs/one-outbox.md` §2.2: the copy is the request), and it is not refused in the
 /// inbox either, where its refusal would replace the answer to the request it rewrote. It is
 /// returned in [`Pass::rewritten`], for the caller to tell the box once.
+///
+/// An outbox a whole pass has read and nothing has written since ([`all_read`]) is not read again:
+/// envelopes stay a week after their answer, and this runs every [`COPY_EVERY`].
 pub fn copy_box(
     box_name: &Name,
     mut judge: impl FnMut(&Envelope) -> Result<Take, Refusal>,
 ) -> Result<Pass, String> {
+    if nothing_new(box_name, &look(box_name)) {
+        return Ok(Pass::default());
+    }
     with_requests_lock(box_name, || {
         let name = box_name.as_str();
         let (read, unread) = crate::boxfile::drop_box_dir(

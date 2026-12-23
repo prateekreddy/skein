@@ -121,6 +121,17 @@ pub(crate) fn resolve_in_workspace(name: &str, rel: &str) -> Result<(PathBuf, Pa
     Ok((root, target))
 }
 
+/// What is at `target`, opened to read, and only if it is under `root` ([`crate::boxfile::inside`]).
+fn open_inside(root: &Path, target: &Path) -> Result<fs::File, String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(target)
+        .and_then(|file| crate::boxfile::inside(root, file))
+        .map_err(|e| e.to_string())
+}
+
 // Reading the box itself, not the host clone. A clone-mode box works on its OWN copy of the repo:
 // the host-side `dir` is a different checkout, usually on a different branch, and for a repo whose
 // host clone never got a working tree it is empty — which is exactly how "the Files tab shows
@@ -304,7 +315,9 @@ pub(crate) fn list_host_files(name: &str, rel: &str) -> Result<FileListing, Stri
     if !dir.is_dir() {
         return Err("not a directory".into());
     }
-    let mut entries: Vec<FileEntry> = fs::read_dir(&dir)
+    crate::boxfile::between("listing", &dir);
+    let held = open_inside(&root, &dir)?;
+    let mut entries: Vec<FileEntry> = fs::read_dir(crate::boxfile::by_descriptor(&held))
         .map_err(|e| e.to_string())?
         .filter_map(|e| e.ok())
         .filter(|e| e.file_name() != ".git")
@@ -340,16 +353,20 @@ pub(crate) fn list_host_files(name: &str, rel: &str) -> Result<FileListing, Stri
 /// Read a file from the box's HOST-side clone, capped at FILE_READ_CAP. Returns (bytes, truncated).
 pub(crate) fn read_host_file(name: &str, rel: &str) -> Result<(Vec<u8>, bool), String> {
     use std::io::Read as _;
-    let (_, file) = resolve_in_workspace(name, rel)?;
-    if !file.is_file() {
+    let (root, at) = resolve_in_workspace(name, rel)?;
+    if !at.is_file() {
         return Err("not a file".into());
     }
-    let len = fs::metadata(&file).map_err(|e| e.to_string())?.len();
+    crate::boxfile::between("reading", &at);
+    let file = open_inside(&root, &at)?;
+    let meta = file.metadata().map_err(|e| e.to_string())?;
+    if !meta.is_file() {
+        return Err("not a file".into());
+    }
+    let len = meta.len();
     let truncated = len as usize > FILE_READ_CAP;
     let mut buf = Vec::with_capacity(len.min(FILE_READ_CAP as u64) as usize);
-    fs::File::open(&file)
-        .map_err(|e| e.to_string())?
-        .take(FILE_READ_CAP as u64)
+    file.take(FILE_READ_CAP as u64)
         .read_to_end(&mut buf)
         .map_err(|e| e.to_string())?;
     Ok((buf, truncated))
@@ -777,6 +794,39 @@ mod tests {
         assert!(read_box_file("../bx", "README.md").is_err());
 
         std::env::remove_var("SKEIN_HOME");
+    }
+
+    /// **What the Files tab reads or lists is what was opened, and that is in the checkout**
+    /// (SKEIN-2039), when a directory on the way becomes a link after the path was looked at.
+    ///
+    /// **What would make it fail**: opening the path again and not asking where it led.
+    #[test]
+    fn a_file_or_listing_is_only_ever_from_inside_the_checkout() {
+        use crate::boxfile::swap::link_at;
+        let _g = env_lock();
+        let home = tempdir();
+        let mut pins = crate::testutil::env_pins();
+        pins.set("SKEIN_HOME", &home)
+            .set("SKEIN_FLEET_ROOT", home.join("fleet"));
+        let (tree, beside) = (home.join("tree"), home.join("beside"));
+        for (dir, says) in [(tree.join("docs"), "inside"), (beside.clone(), "beside")] {
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("a.txt"), says).unwrap();
+        }
+        crate::testutil::placed_with_tree("bx", &tree.to_string_lossy());
+        assert_eq!(read_host_file("bx", "docs/a.txt").unwrap().0, b"inside");
+        assert_eq!(list_host_files("bx", "docs").unwrap().entries.len(), 1);
+        for stage in ["reading", "listing"] {
+            let swapping = link_at(stage, tree.join("docs"), beside.clone());
+            let refused = match stage {
+                "reading" => read_host_file("bx", "docs/a.txt").err(),
+                _ => list_host_files("bx", "docs").err(),
+            };
+            drop(swapping);
+            assert!(refused.is_some(), "{stage} went beside the checkout");
+            fs::remove_file(tree.join("docs")).unwrap();
+            fs::rename(tree.join("docs.aside"), tree.join("docs")).unwrap();
+        }
     }
 
     /// **A box's word about where its checkout is does not move its Files tab** (SKEIN-1954).

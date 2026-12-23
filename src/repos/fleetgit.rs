@@ -151,6 +151,12 @@ fn wire(
     // lives only on this machine, fetched from its master copy.
     command.env("GIT_ALLOW_PROTOCOL", "https:http:file");
     only_https(command, false);
+    // That repo's boxes write the master copy, so git's half of the transport that runs in it runs
+    // with nothing else to read (`boxgit`).
+    if repo.machine_only {
+        let far = crate::boxgit::far_side(&master_path(&repo.id), "upload-pack", &[], false);
+        command.args(["-c", &format!("remote.origin.uploadpack={far}")]);
+    }
     let Some(slug) = crate::gitgate::repo_slug(repo) else {
         return FleetGit {
             slug: None,

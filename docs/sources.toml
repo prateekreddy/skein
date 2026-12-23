@@ -34,7 +34,7 @@
 [enter]
 reaches = { place = 3 }
 
-# `fleet`'s 18 are seven in its Rust and eleven in the scripts it embeds. The seven in Rust are
+# `fleet`'s 15 are seven in its Rust and eight in the scripts it embeds. The seven in Rust are
 # `tmux -S`, all at sandbox scope. Two are the cockpit's own
 # session: the `capture-pane` line handed to a person to type (`doorway_pane_command`), and
 # `start_server_script`'s has-session on `private/server.tmux`. The pre-SKEIN-529
@@ -48,10 +48,8 @@ reaches = { place = 3 }
 #
 # `place`'s one is `Place::tmux`, the spelling every caller that talks to a box's own tmux server
 # is handed: `tmux -S <the box's socket>` for a shared box, plain `tmux` when the sandbox is the
-# box. No `nsenter` with it, because the socket sits outside the box's private mounts and the
-# server answers from the sandbox; what the session runs is inside the namespace regardless.
-# `sandbox`'s one is `destroy_script`'s `kill-server` on that same socket, which ends every process
-# in the box before its tree is removed (SKEIN-827).
+# box. Every caller's script crosses into the box first: the socket is in the box's own writable
+# root, so no client of it runs outside the box (ISO-6).
 #
 # **The shell counts were never counted, and are not new reaches** (SKEIN-1214). The checker read
 # the scripts a unit embeds for curl alone until then, and these are every tmux they run as a
@@ -64,14 +62,14 @@ reaches = { place = 3 }
 # `private/server.tmux`: the one asking whether a supervisor already runs the door, and the one that
 # puts the door back after a stop. Three more, which moved a supervisor off the pre-SKEIN-529
 # socket, went with that move in SKEIN-1513. `box-session.sh`
-# (`fleet/kit.rs`) has none since SKEIN-1518: the `ls` that refuses to start a box twice is
-# `already_running` in `fleet/boxstart.rs`, and the box session's `new-session`, `display` and
+# (`fleet/kit.rs`) has none since SKEIN-1518: the check that refuses to start a box twice is
+# `already_running` in `fleet/boxstart.rs`, a `connect` and no client, and the box session's `new-session`, `display` and
 # `kill-server` are `fleet/boxsession.rs`'s, each on the box's own socket through the tmux
 # `boxsession::fixed_path` finds, which the checker does not read as a spelled `tmux`. `place` no
 # longer embeds the launcher. `probes` had two, the screen
 # observer's (`box-pane.sh`), which went with it in SKEIN-1523.
 [socket]
-reaches = { fleet = 16, place = 1, sandbox = 1 }
+reaches = { fleet = 15, place = 1 }
 
 [file]
 # Empty on purpose, and the emptiness is the claim: every module reads files, so `fs::read` is not

@@ -96,7 +96,7 @@ function renderBoxSettings(name, rows) {
       + (r.hint ? `<div class="bshint dim">${esc(r.hint)}</div>` : "")
       + `<div class="bssaid" data-said="${r.key}" aria-live="polite"></div>${r.key === "tracking" ? `<div id="bswire"></div>` : ""}</div>`).join("")}</div>`
     + `<div class="bsfoot dim">Each change is saved as you make it.</div>`
-    + `<div class="bsend" id="bsend"></div>`, name);
+    + `<div class="bsend" id="bsend" data-subject="${esc(name)}">${boxEndHtml()}</div>`, name);
   renderBoxEnd();
   renderBoxWire();
 }
@@ -176,11 +176,14 @@ const boxEndKey = name => JSON.stringify([name, boxNotUpWhy(boxNamed(name), grou
 function renderBoxEnd() {
   const el = document.getElementById("bsend");
   if (!el) return;
+  boxEndDrawn = boxEndKey(boxEnd.name);
+  redraw(el, boxEndHtml(), boxEnd.name);
+}
+function boxEndHtml() {
   const name = boxEnd.name;
   const b = boxNamed(name);
   const canStop = boxCanStop(b, groupOf);
   const busy = !!boxEnd.busy;
-  boxEndDrawn = boxEndKey(name);
   // Each disabled button says why (SKEIN-2011): Stop on a box that is not up by `boxNotUpWhy`
   // beside it, and the one waiting on the other's press by `boxEndWait`, under them both.
   const wait = boxEndWait(name, boxEnd.busy);
@@ -212,7 +215,7 @@ function renderBoxEnd() {
     }
   }
   html += `<div class="bssaid${boxEnd.tone ? ` ${boxEnd.tone}` : ""}" id="bsendsaid" aria-live="polite">${esc(boxEnd.said || wait)}</div></div>`;
-  redraw(el, html, name);
+  return html;
 }
 // Every read of the box list (boot.js's `takeBoxes`): a box that stopped, or came up, while its
 // settings were open has Stop offered or held back, with its reason, without the panel being opened
@@ -220,9 +223,7 @@ function renderBoxEnd() {
 // takes a button, or the focus in the typed name, from under a person.
 function boxEndOnBoard() {
   if (!boxSetOpen || !document.getElementById("bsend") || boxEnd.busy || boxEndKey(boxEnd.name) === boxEndDrawn) return;
-  const focused = document.getElementById("bsend").contains(document.activeElement) ? document.activeElement.id : "";
   renderBoxEnd();
-  if (focused) document.getElementById(focused)?.focus();
 }
 function endSays(said, tone) { boxEnd.said = said; boxEnd.tone = tone || ""; }
 async function askLoss(name) {

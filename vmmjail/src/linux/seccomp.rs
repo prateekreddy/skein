@@ -9,13 +9,16 @@
 //! the libkrun version it was made against; re-derive it whenever that version moves, and when the
 //! VMM is given a device this run did not use (a network through passt, a disk image, vsock).
 //!
-//! Three calls are judged on more than their number:
+//! Four calls are judged on more than their number:
 //! - `clone` is allowed only without a namespace flag, so threads work and a new namespace does
 //!   not;
 //! - `socket` is allowed only for `AF_UNIX`, the one family the VMM was seen to open (its control
 //!   and ready sockets, passt, the vsock ports): the jail's empty network namespace already leaves
 //!   an internet socket nowhere to go, and this keeps the kernel's other protocol code out of
 //!   reach;
+//! - `ioctl` is refused for the two requests that put characters into a terminal's input, `TIOCSTI`
+//!   and `TIOCLINUX`: the VMM's output goes to the terminal it was started in, and what that
+//!   terminal reads next is the person's shell's;
 //! - `clone3` passes its flags behind a pointer seccomp cannot read, so it answers ENOSYS and the C
 //!   library falls back to `clone`, which can be judged.
 //!
@@ -91,6 +94,7 @@ const RET_K: u16 = (libc::BPF_RET | libc::BPF_K) as u16;
 const OFF_NR: u32 = 0;
 const OFF_ARCH: u32 = 4;
 const OFF_ARG0_LO: u32 = 16;
+const OFF_ARG1_LO: u32 = 24;
 
 fn op(code: u16, jt: u8, jf: u8, k: u32) -> libc::sock_filter {
     libc::sock_filter { code, jt, jf, k }
@@ -126,12 +130,28 @@ pub fn program(enforce: bool) -> Vec<libc::sock_filter> {
         op(RET_K, 0, 0, refuse),
         op(RET_K, 0, 0, RET_ALLOW),
     ]);
+    // The kernel takes the request as 32 bits, so the low word is all of it.
+    p.extend([
+        op(JEQ_K, 0, 5, libc::SYS_ioctl as u32),
+        op(LD_W_ABS, 0, 0, OFF_ARG1_LO),
+        op(JEQ_K, 1, 0, libc::TIOCSTI as u32),
+        op(JEQ_K, 0, 1, libc::TIOCLINUX as u32),
+        op(RET_K, 0, 0, refuse),
+        op(RET_K, 0, 0, RET_ALLOW),
+    ]);
     p.extend([
         op(JEQ_K, 0, 1, libc::SYS_clone3 as u32),
         op(RET_K, 0, 0, RET_ERRNO | libc::ENOSYS as u32),
     ]);
     for (_, nr) in allowlist() {
-        if nr == libc::SYS_clone || nr == libc::SYS_clone3 || nr == libc::SYS_socket {
+        if [
+            libc::SYS_clone,
+            libc::SYS_clone3,
+            libc::SYS_socket,
+            libc::SYS_ioctl,
+        ]
+        .contains(&nr)
+        {
             continue;
         }
         p.extend([op(JEQ_K, 0, 1, nr as u32), op(RET_K, 0, 0, RET_ALLOW)]);
@@ -205,6 +225,54 @@ mod tests {
                 "{forbidden} is on the allowlist"
             );
         }
+    }
+
+    /// What the filter answers for call `nr` with these low argument words.
+    fn answer(nr: i64, args: [u32; 2]) -> u32 {
+        let p = program(true);
+        let (mut at, mut acc) = (0, 0);
+        loop {
+            let ins = p[at];
+            at += 1;
+            let jump = |yes: bool| usize::from(if yes { ins.jt } else { ins.jf });
+            match ins.code {
+                LD_W_ABS => {
+                    acc = match ins.k {
+                        OFF_NR => nr as u32,
+                        OFF_ARCH => AUDIT_ARCH,
+                        OFF_ARG0_LO => args[0],
+                        OFF_ARG1_LO => args[1],
+                        other => panic!("a load from {other}"),
+                    }
+                }
+                JEQ_K => at += jump(acc == ins.k),
+                JSET_K => at += jump(acc & ins.k != 0),
+                #[cfg(target_arch = "x86_64")]
+                JGE_K => at += jump(acc >= ins.k),
+                RET_K => return ins.k,
+                other => panic!("an instruction this does not know: {other}"),
+            }
+        }
+    }
+
+    /// What would make it fail: `ioctl` allowed by its number alone, or the VMM's other requests
+    /// refused with these two.
+    #[test]
+    fn an_ioctl_that_types_into_a_terminal_is_refused_and_others_are_not() {
+        for typing in [libc::TIOCSTI, libc::TIOCLINUX] {
+            let said = answer(libc::SYS_ioctl, [1, typing as u32]);
+            assert_eq!(said, RET_KILL_PROCESS, "request {typing:#x}");
+        }
+        // KVM_RUN, and the terminal's size.
+        for used in [0xae80, libc::TIOCGWINSZ as u32] {
+            assert_eq!(answer(libc::SYS_ioctl, [1, used]), RET_ALLOW, "{used:#x}");
+        }
+        assert_eq!(
+            answer(libc::SYS_socket, [libc::AF_UNIX as u32, 0]),
+            RET_ALLOW
+        );
+        assert_eq!(answer(libc::SYS_read, [0, 0]), RET_ALLOW);
+        assert_eq!(answer(libc::SYS_ptrace, [0, 0]), RET_KILL_PROCESS);
     }
 
     #[test]

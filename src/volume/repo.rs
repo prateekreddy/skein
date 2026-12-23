@@ -29,6 +29,7 @@ use super::send::{
     tar_path, write_bundle, Root, Unit, Written,
 };
 use super::{available_kb, below, human, moved_to, schema_of, SCHEMA};
+use crate::boxgit::{rewrite_config, CHECKOUT_CONFIG};
 use crate::config::skein_home;
 use crate::repos::{arrival_code, load_repos, repo_for_box, update_repos, Arrival, Repo};
 use crate::util::{bounded_output, fleet_root, resolved, valid_name};
@@ -1131,26 +1132,13 @@ fn rewrite_remotes(note: &RepoNote, import: &Import) -> Result<usize, String> {
     if olds.is_empty() {
         return Ok(0);
     }
-    let mut files = vec![crate::state::home::repo(&import.home, id).join("mirror/config")];
-    files.extend(
-        import
-            .boxes
-            .iter()
-            .map(|key| import.fleet.join(key).join("tree/.git/config")),
-    );
+    let mut files = vec![(crate::state::home::repo(&import.home, id), "mirror/config")];
+    let boxes = import.boxes.iter();
+    files.extend(boxes.map(|key| (import.fleet.join(key), CHECKOUT_CONFIG)));
     let mut changed = 0;
-    for file in files {
-        if !fs::symlink_metadata(&file).is_ok_and(|m| m.is_file()) {
-            continue;
-        }
-        let text =
-            fs::read_to_string(&file).map_err(|e| format!("reading {}: {e}", file.display()))?;
-        let (new, count) = rewrite_urls(&text, &olds, &here);
-        if count > 0 {
-            crate::util::rewrite_atomic(&file, new.as_bytes())
-                .map_err(|e| format!("rewriting {}: {e}", file.display()))?;
-            changed += 1;
-        }
+    for (from, file) in files {
+        let count = rewrite_config(&from, file, true, |text| rewrite_urls(text, &olds, &here))?;
+        changed += usize::from(count > 0);
     }
     Ok(changed)
 }
@@ -1469,6 +1457,52 @@ mod tests {
                 "url = /new/skein/repos/web/mirror"
             )
         );
+    }
+
+    /// **A checkout's git config is read and rewritten in that checkout and nowhere else**
+    /// (SKEIN-2039): with a link at any part of the way to it, and with one put there between the
+    /// read and the write.
+    ///
+    /// **What would make it fail**: reaching the config by its path.
+    #[test]
+    fn a_checkouts_config_is_rewritten_only_in_that_checkout() {
+        use crate::boxfile::swap::{link_at, tree};
+        let how = |text: &str| {
+            (
+                text.replace("/old/", "/new/"),
+                text.matches("/old/").count(),
+            )
+        };
+        for swapped in [None, Some("reading"), Some("writing")] {
+            for part in ["tree", "tree/.git", CHECKOUT_CONFIG] {
+                let dir = crate::testutil::tempdir();
+                let (own, beside) = (dir.join("own"), dir.join("beside"));
+                for at in [&own, &beside] {
+                    fs::create_dir_all(at.join("tree/.git")).unwrap();
+                    fs::write(at.join(CHECKOUT_CONFIG), "url = /old/x\n").unwrap();
+                }
+                let before = tree(&beside);
+                let swapping =
+                    swapped.map(|stage| link_at(stage, own.join(part), beside.join(part)));
+                if swapped.is_none() {
+                    fs::rename(own.join(part), own.join("aside")).unwrap();
+                    std::os::unix::fs::symlink(beside.join(part), own.join(part)).unwrap();
+                }
+                let count = rewrite_config(&own, CHECKOUT_CONFIG, true, how);
+                drop(swapping);
+                assert_eq!(tree(&beside), before, "{part}, {swapped:?}");
+                if swapped.is_none() {
+                    assert_eq!(count, Ok(0), "{part}: read through a link");
+                }
+            }
+        }
+        let dir = crate::testutil::tempdir();
+        fs::create_dir_all(dir.join("tree/.git")).unwrap();
+        fs::write(dir.join(CHECKOUT_CONFIG), "url = /old/x\n").unwrap();
+        assert_eq!(rewrite_config(&dir, CHECKOUT_CONFIG, false, how), Ok(1));
+        assert_eq!(rewrite_config(&dir, CHECKOUT_CONFIG, true, how), Ok(1));
+        let now = fs::read_to_string(dir.join(CHECKOUT_CONFIG)).unwrap();
+        assert_eq!(now, "url = /new/x\n");
     }
 
     /// **Branch heads are read off the ref files, loose ones over packed, and nothing else.**

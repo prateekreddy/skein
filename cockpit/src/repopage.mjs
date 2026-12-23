@@ -5,8 +5,9 @@
 // The rows of the repo's box table: every box whose `repo` is this one, running ones first, then by
 // name. `running` is the box Stop would stop (`boxCanStop`'s rule, cockpit/src/boxview.mjs): not
 // stopped and not a failed start, and a box up with its agent gone quiet counts (SKEIN-2011), which
-// is also the box a setting read at start is still waiting on.
-export function repoBoxRows(boxes, id, { groupOf, labelOf, railDot }) {
+// is also the box a setting read at start is still waiting on. `stamp` is ago.mjs's `localStamp`, for
+// when a box's disk was measured (`disk_at`).
+export function repoBoxRows(boxes, id, { groupOf, labelOf, railDot, stamp }) {
   const gib = mb => (mb / 1024).toFixed(mb >= 10240 ? 0 : 1);
   return (boxes || [])
     .filter(b => b && b.repo === id)
@@ -22,6 +23,7 @@ export function repoBoxRows(boxes, id, { groupOf, labelOf, railDot }) {
         branch: b.branch || "",
         running,
         disk,
+        diskHint: disk && stamp && b.disk_at ? `measured at ${stamp(b.disk_at, true)}` : "",
       };
     })
     .sort((a, b) => (a.running === b.running ? (a.name < b.name ? -1 : a.name > b.name ? 1 : 0) : a.running ? -1 : 1));

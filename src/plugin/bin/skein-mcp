@@ -593,8 +593,8 @@ def top(args):
 # the repo is running must be before the repo's shared cache is removed.
 SIBLINGS_FRESH_SECONDS = 180
 
-# skein lists a box's items every five minutes (`CLEAN_LIST_EVERY`); a list three periods old means
-# skein is not looking, and nothing on it is removed.
+# skein lists a box's items every five minutes, or twelve at most on a fleet slow to list
+# (`CLEAN_LIST_MAX`); a list older than this means skein is not looking, and nothing on it is removed.
 LIST_STALE_SECONDS = 900
 
 # A build directory's old copies (`OLD_BUILD_COPIES_KIND` in `src/fleet/clean.rs`, SKEIN-1609):
@@ -2770,7 +2770,7 @@ TOOLS = [
         "this box. n is how many to list. Pass restart when-idle to be restarted onto new "
         "versions as soon as this turn ends (the conversation is reopened), or cancel to take "
         "that back. Pass measure disk after removing files yourself to have skein measure this "
-        "box's disk again at its next look rather than within five minutes; "
+        "box's disk again at its next look rather than at the fleet's next walk; "
         "disk.measured_at says when the figure was taken.",
         "inputSchema": {
             "type": "object",

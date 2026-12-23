@@ -110,13 +110,13 @@ function readFrames(buf) {
   return { said, code };
 }
 
-/** The upgrade request for a launch terminal on `box`, carrying the session cookie the page gets. */
+/** The upgrade request for a launch terminal on `box`, carrying the fleet's token. */
 function upgrade(sock, box) {
   sock.write(
     `GET /api/boxes/${encodeURIComponent(box)}/terminal?launch=ends&agent=claude HTTP/1.1\r\n` +
       `Host: 127.0.0.1:${port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n` +
       `Sec-WebSocket-Key: ${crypto.randomBytes(16).toString("base64")}\r\n` +
-      `Sec-WebSocket-Version: 13\r\nCookie: skein_api=${API_TOKEN}\r\n\r\n`,
+      `Sec-WebSocket-Version: 13\r\nAuthorization: Bearer ${API_TOKEN}\r\n\r\n`,
   );
 }
 

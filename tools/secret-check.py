@@ -101,11 +101,11 @@ WRITERS = {
         "a restored file made private until its recorded mode is applied. A backup carries no "
         "credentials, so this is not a credential writer",
     ),
-    "src/volume/jobfiles.rs::place": (
+    "src/boxfile/beneath.rs::create_new": (
         1,
-        "a job's file placed into a visiting box's checkout, made private until the mode it was "
-        "sent with is applied (`set_permissions` a few lines on), as `bundle.rs::extract` does. "
-        "A job's files are a checkout's tracked files, not credentials",
+        "a new file in a directory a box can write, made private until its caller sets the mode it is "
+        "to have: a job's file in a visiting box's checkout, an old record moved out of a store, a "
+        "store's README. None is a credential",
     ),
     "src/volume/send.rs::write_bundle": (
         1,
@@ -118,11 +118,6 @@ WRITERS = {
         "`crate::secret` writes on the filesystem THIS process stands on. Same order as the "
         "writer's rule: a new file at 0600 from its creation, then a rename (SKEIN-1316: made by "
         "name inside a directory held without following links).",
-    ),
-    "src/fleet/login.rs::share_login_script": (
-        1,
-        "the no-python3 fallback of the same propagation: `cp` creates the temp with the source's "
-        "mode, which is a login's 0600, so the chmod only re-asserts it before the rename",
     ),
     "src/fleet/fleetlogin.rs::sync_fleet_login_with": (
         2,
@@ -163,6 +158,8 @@ WRITERS = {
 
 # `path::fn` -> why this function takes a credential's bytes out of `Secret`.
 EXPOSED = {
+    "src/apiauth.rs::derived": "the key of an HMAC computed in this process, which makes the browser's cookie and the page's key; only the digests leave, each in a Secret",
+    "src/bin/skein-server/door.rs::page": "the browser's cookie and the page's key in the one answer that hands them over, `Set-Cookie` and the redirect's `#k=`; neither is the token, and neither opens the API alone",
     "src/fleet/boxgithub.rs::through_broker": "the box's own key to the GitHub broker, in the proxy address of that box's environment, which is where its git and gh present it",
     "src/github.rs::config": "curl's config, fed to curl over stdin so the header never reaches argv",
     "src/apiauth.rs::stored": "handed to `skein doctor` as a String to print the cockpit URL. The "

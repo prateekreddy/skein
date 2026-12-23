@@ -17,6 +17,15 @@ const BOXES = [
 
 // Broken by: the filter on `repo` dropped (other-x is listed); the running-first sort dropped (the
 // stopped acme-zed sorts first by name); a failed start counted as running.
+// What would make it fail: the moment dropped, or said of a box with no figure.
+test("a box's disk says when it was measured, and only when there is a figure", () => {
+  const ways = { groupOf: () => "active", labelOf: s => s, railDot: () => "", stamp: (iso, short) => `${iso}/${short}` };
+  const hint = b => repoBoxRows([{ name: "a", repo: "r", state: "working", ...b }], "r", ways)[0].diskHint;
+  assert.equal(hint({ disk_mb: 5, disk_at: "T" }), "measured at T/true");
+  assert.equal(hint({ disk_at: "T" }), "");
+  assert.equal(hint({ disk_mb: 5 }), "");
+});
+
 test("a repo's page lists only its own boxes, running ones first, with branch and disk", () => {
   const rows = repoBoxRows(BOXES, "acme", fns);
   assert.deepEqual(rows.map(r => r.name), ["acme-amber", "acme-bad", "acme-zed"]);

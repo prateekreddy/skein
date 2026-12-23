@@ -468,7 +468,8 @@ fn copy_into(src: &Path, dir: &Held, name: &str) -> Result<(), String> {
 
 /// How long the login in a credentials file lives: the epoch-ms it was last renewed to, or 0 when
 /// it records no expiry. `None` when it carries no login that could seed anything: no token in the
-/// agent's block, a refresh token already past its expiry, or no such block at all. Both mean there
+/// agent's block, a refresh token already past its expiry, an access token that expires later than a
+/// real one can (`fleet::EXPIRY_LIMIT_MS`), or no such block at all. Each means there
 /// is nothing here to give away, and the vacuum clause of [`sync_login`] is free to fire.
 ///
 /// `refreshTokenExpiresAt` decides whether a copy may be seeded FROM; `expiresAt` decides which of
@@ -503,6 +504,7 @@ pub fn login_life(bytes: &[u8], now_ms: f64) -> Option<i64> {
         return None;
     }
     Some(match number(block.get("expiresAt")) {
+        Some(v) if v > now_ms + super::login::EXPIRY_LIMIT_MS as f64 => return None,
         Some(v) if v > 0.0 => v as i64,
         _ => 0,
     })
@@ -609,8 +611,8 @@ pub fn merge_login(from: &Held, to: &Held) -> bool {
 ///
 ///   * the fleet holds a login: it flows DOWN only. A box takes it when it is better, and keeps its
 ///     own when its own is better. Nothing a box holds replaces the fleet's copy.
-///   * the fleet holds no login at all: a box's login heals it. There is nothing to poison, and the
-///     alternative is every box logged out.
+///   * the fleet holds no login, or one whose refresh token has expired: a box's login heals it.
+///     There is nothing to poison, and the alternative is every box logged out.
 ///
 /// What that costs is said rather than discovered: a token refreshed in a box does not improve the
 /// fleet's copy. The host's tick (`fleet::login::heal_logins`) spreads the best copy down and
@@ -660,7 +662,7 @@ pub fn sync_login(mine: &Held, canon: &Held, box_name: &str, tell: &mut dyn FnMu
             merge_login(canon.dir, mine.dir);
         }
         (None, Some(_)) => {
-            // The vacuum case, and the only way up: nothing is displaced, because nothing is there.
+            // The vacuum case, and the only way up: no login that could still be renewed is displaced.
             merge_login(mine.dir, canon.dir);
         }
         (None, None) => {}
@@ -1187,18 +1189,12 @@ fn one_start_at_a_time(
     Ok(held)
 }
 
-/// Whether a tmux server answers at the box's socket. Any server, and not this session: a later
-/// runtime adds `skein-agent-<runtime>` through the running server, which places it in the
-/// namespace for free.
-fn already_running(tmux: &str, sock: &str) -> bool {
-    use std::process::Stdio;
-    std::process::Command::new(tmux)
-        .args(["-S", sock, "ls"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
+/// Whether anything listens at the box's socket, asked by connecting and never by being a tmux
+/// client: the socket is in the box's own writable root, and this runs outside every box (ISO-6,
+/// `session_socket_probe` in `fleet::stop`). Any server, and not this session: a later runtime adds
+/// `skein-agent-<runtime>` through the running server, which places it in the namespace for free.
+fn already_running(sock: &str) -> bool {
+    std::os::unix::net::UnixStream::connect(sock).is_ok()
 }
 
 /// **Which start this is**, for the provisioning handshake: `<UTC time>-<pid>` in the box's
@@ -2016,7 +2012,7 @@ pub fn run(args: &[String]) -> ! {
         }
         _ => {}
     }
-    let [flag, launcher, box_name, root, pidfile, session, state, _limits, cmd @ ..] = args else {
+    let [flag, launcher, box_name, root, pidfile, _session, state, _limits, cmd @ ..] = args else {
         fail(
             2,
             &format!(
@@ -2050,7 +2046,7 @@ pub fn run(args: &[String]) -> ! {
         })
     };
     need("bwrap");
-    let tmux = need("tmux");
+    need("tmux");
     let root_path = Path::new(root);
     if let Err(e) = std::fs::create_dir_all(root_path) {
         fail(
@@ -2065,12 +2061,11 @@ pub fn run(args: &[String]) -> ! {
     // Starting a box is not adding a session to one: this makes the namespace, so a second one would
     // take over the socket and strand the first.
     let sock = boxsession::sock_in(root);
-    if already_running(&tmux, &sock) {
+    if already_running(&sock) {
         fail(
             4,
             &format!(
-                "skein: box {box_name} is already running; add a session with: tmux -S {sock} \
-                 new-session -d -s {session} …"
+                "skein: box {box_name} is already running; open it with: skein attach {box_name}"
             ),
         );
     }
@@ -2170,6 +2165,28 @@ mod tests {
     use super::*;
     use crate::testutil::tempdir;
 
+    /// **Whatever listens at the box's socket is the box running, and it is told nothing** (ISO-6):
+    /// the socket is in the box's own root and the check runs outside every box.
+    ///
+    /// What makes it fail: the check made with a tmux client, which speaks to this listener and
+    /// reads its hang-up as no server.
+    #[test]
+    fn a_socket_something_listens_on_is_a_running_box() {
+        let dir = crate::testutil::tempdir();
+        let sock = dir.join("session.sock");
+        let at = sock.to_str().unwrap();
+        assert!(!already_running(at), "nothing is there yet");
+        let listening = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        let sent = std::thread::spawn(move || {
+            let (mut from, _) = listening.accept().unwrap();
+            let mut first = [0u8; 1];
+            std::io::Read::read(&mut from, &mut first).unwrap_or(0)
+        });
+        assert!(already_running(at));
+        assert_eq!(sent.join().unwrap(), 0, "the check spoke to the socket");
+        assert!(!already_running(at), "the listener is gone");
+    }
+
     /// The names in a directory, sorted, with each one's mode: what a write through a link into it
     /// would change.
     fn listing(dir: &Path) -> Vec<(String, u32)> {
@@ -2212,7 +2229,7 @@ mod tests {
         std::fs::write(sandbox.join(".gitconfig"), "[user]\n\tname = skein-test\n").unwrap();
         std::fs::write(
             sandbox.join(".claude").join(LOGIN_REL),
-            r#"{"claudeAiOauth":{"accessToken":"skein-test-canon","expiresAt":9999999999999}}"#,
+            r#"{"claudeAiOauth":{"accessToken":"skein-test-canon"}}"#,
         )
         .unwrap();
         let mut names = vec![

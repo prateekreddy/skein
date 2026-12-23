@@ -246,6 +246,27 @@ fn covered_part(holds: u64, total: u64, cap: Option<u64>) -> u64 {
     }
 }
 
+/// How long [`ci_output_lately`] hands back one measurement: one resource tick, so listing a
+/// repo's boxes in a tick measures its CI output once and not once for each of them.
+const CI_FRESH: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// [`repo_ci_output`], at most [`CI_FRESH`] old.
+fn ci_output_lately(id: &str) -> RepoCiOutput {
+    type Measured = std::collections::HashMap<(String, String), (std::time::Instant, RepoCiOutput)>;
+    static LATELY: std::sync::Mutex<Option<Measured>> = std::sync::Mutex::new(None);
+    if cfg!(test) {
+        return repo_ci_output(id);
+    }
+    let mut lately = LATELY.lock().unwrap_or_else(|e| e.into_inner());
+    let lately = lately.get_or_insert_with(Default::default);
+    lately.retain(|_, (at, _)| at.elapsed() < CI_FRESH);
+    lately
+        .entry((fleet_root(), id.to_string()))
+        .or_insert_with(|| (std::time::Instant::now(), repo_ci_output(id)))
+        .1
+        .clone()
+}
+
 /// The declared CI directories in box `name`, measured, each with the part of it its repo's cap
 /// covers ([`CiDir::covered`]), and whether that cap covers the repo's whole CI output
 /// ([`RepoCiOutput::exempt`]): then they are charged to no box and listed as the repo's, and
@@ -255,7 +276,7 @@ pub fn box_ci_dirs(name: &str) -> (Vec<CiDir>, bool) {
     let Some(repo) = repo_for_box(name) else {
         return (Vec::new(), false);
     };
-    let out = repo_ci_output(&repo.id);
+    let out = ci_output_lately(&repo.id);
     let dirs = out
         .dirs
         .into_iter()
@@ -274,7 +295,13 @@ pub fn box_ci_dirs(name: &str) -> (Vec<CiDir>, bool) {
 /// is rounded up, so what comes off it is rounded down.
 pub(super) fn charge_ci_builds(usage: &mut std::collections::HashMap<String, u64>) {
     const MIB: u64 = 1024 * 1024;
-    for repo in load_repos() {
+    // Only the repos of the boxes in hand: `usage` may be one box walked on its own.
+    let of: std::collections::BTreeSet<String> = usage
+        .keys()
+        .filter_map(|name| repo_for_box(name))
+        .map(|repo| repo.id)
+        .collect();
+    for repo in load_repos().into_iter().filter(|r| of.contains(&r.id)) {
         let mut covered: std::collections::HashMap<String, u64> = Default::default();
         for d in repo_ci_output(&repo.id).dirs {
             *covered.entry(d.box_name).or_default() += d.covered;

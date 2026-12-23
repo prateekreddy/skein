@@ -102,6 +102,12 @@ grep -q ' systemd$' "$work/info" || fail "the daemon is not on the systemd cgrou
 if sudo systemd-run --machine="$machine" --pipe --wait --quiet /bin/sh -c 'pgrep -u 0 -x dockerd'; then
   fail "a dockerd runs as root"
 fi
+# What `dockerd::pids_named` knows the daemon and its containerd by: the unit's cgroup.
+for name in dockerd containerd; do
+  as_agent 'for pid in $(pgrep -x '"$name"'); do cat "/proc/$pid/cgroup"; done' >"$work/cgroup"
+  grep -qE '^0::/user\.slice/user-1000\.slice/user@1000\.service/app\.slice/docker\.service(/|$)' "$work/cgroup" \
+    || { cat "$work/cgroup" >&2; fail "$name is not in the cgroup skein looks for it in"; }
+done
 # agent's user manager answers `systemctl --user set-property` on anything under it, so a box that
 # reached it would undo the read-only cgroup cover (SKEIN-2026). Its sockets and its bus's are in
 # /run/user/1000, which every box but the workshop one has a tmpfs over (`fleet::walls`); what a

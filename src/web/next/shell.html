@@ -21,7 +21,6 @@
 </style>
 </head>
 <body>
-<script src="/vendor/fence.js"></script>
 <div id="app">
   <aside id="rail" aria-label="Boxes and places">
     <div class="rhead">
@@ -145,5 +144,8 @@
 <!-- include dialog.js -->
 <!-- include boot.js -->
 </script>
+<!-- After the script above, whose `fetch` puts the page's key on its requests. A script of its own,
+     so an error above does not keep the take-over from being offered. -->
+<script src="/vendor/fence.js"></script>
 </body>
 </html>

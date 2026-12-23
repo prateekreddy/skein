@@ -20,15 +20,12 @@ no key exchange and no mailbox, and it becomes the record and eventually the pub
 
 > **[OWNER DECISION — placeholder, do not publish as-is]**
 >
-> Three things in this file need the maintainer's answer before this repository goes public:
+> Two things in this file need the maintainer's answer before this repository goes public:
 >
-> 1. **Private vulnerability reporting must be switched on** for the repository (Settings →
->    Advanced Security → Private vulnerability reporting). If it is off, the "Report a
->    vulnerability" button does not exist and this whole section sends people nowhere.
-> 2. **A fallback contact**, or a deliberate decision to have none. GitHub advisories require the
+> 1. **A fallback contact**, or a deliberate decision to have none. GitHub advisories require the
 >    reporter to have a GitHub account; some researchers will not. If there is to be an address
 >    here, the maintainer chooses it — no address has been invented for this file.
-> 3. **The response times below are placeholders** and commit nobody to anything until the
+> 2. **The response times below are placeholders** and commit nobody to anything until the
 >    maintainer replaces or removes them.
 
 ### What to send
@@ -76,6 +73,8 @@ Docker socket alone reaches past every file cover. The threat-model page says wh
 Anything that lets a page or a repository skein reads cross a line skein claims to hold, or lets a
 box cross one **by an ordinary mistake**. A box crossing one on purpose, by a route the threat-model
 page lists, is the accepted risk and not a vulnerability; a new route is still worth reporting.
+Getting out of the v0.3 VM to the host is different: it counts **even on purpose**, because the VM is
+what protects the host from everything in the fleet.
 
 * **A box reaching another box's files, working tree, credentials or conversation.** Each box gets
   a `bwrap` namespace inside the shared sandbox; `tests/isolation_bwrap/` runs a real namespace
@@ -91,6 +90,13 @@ page lists, is the accepted risk and not a vulnerability; a new route is still w
   daemon behind it, other than through an ordinary box's own crossing — from the cockpit, the
   warden, or the host — and so is using a container the socket grants to reach past the
   sandbox itself rather than just past the box.
+* **Escaping the v0.3 VM to the host.** In v0.3 the fleet runs in a VM skein starts itself, and that
+  VM is the wall between the host and every box, container and process in the fleet. Running
+  anything on the host from inside it is in scope, and so is reaching the host's files or the
+  services on the host's own loopback, beyond what
+  [the threat-model page](docs/threat-model.md#the-v03-vm) says the VM is given: one directory,
+  `~/.skein`, and nothing on the loopback. It does not matter where in the VM the escape
+  starts, root there included, or whether the hole is in skein or in how skein uses libkrun.
 * **A box driving the cockpit's API.** The API is authenticated by a secret at
   `~/.skein/private/api-token`, 0600, and the boundary is that `~/.skein/private` is covered in every box. An ordinary box has
   the whole of `~/.skein` covered, and only its own state and its own repo's files bound back. Reaching an authenticated route from inside a box without that
@@ -114,14 +120,25 @@ page lists, is the accepted risk and not a vulnerability; a new route is still w
   around any of the three is in scope.
 
   **A known risk, kept on purpose (SKEIN-516):** the cockpit link skein prints ends in `?t=`
-  followed by the long-lived `api-token` itself, and the cookie the page swaps it for holds that
-  same token for a year (`src/bin/skein-server/door.rs:151-191`). So anyone who sees that link —
+  followed by the long-lived `api-token` itself, which the page swaps for a browser session of a
+  year (`src/bin/skein-server/door.rs:176-218`). So anyone who sees that link —
   over a shoulder, in a screenshot, in shell history or a pasted log — can open the cockpit until
   the token is changed, and changing it means minting a new `api-token`, which signs out every
-  browser that holds the old one. Treat the link as you would the token. A way to use it without
+  browser. Treat the link as you would the token. A way to use it without
   having seen it is still in scope.
-* **Reaching the cockpit from off-origin.** It binds loopback and guards the `Origin` header;
-  bypassing that guard is in scope.
+
+  **What a browser holds.** Not the token but two values made from it, and the API takes neither
+  alone (`src/apiauth.rs`): the cookie, and a key the page keeps in its own storage. A browser sends
+  a host's cookies to every port of that host, so another server on the same machine, opened in the
+  same browser, can be sent the cookie; it is not sent the key, whose storage is the cockpit's
+  address and port alone. A way to get the key from another origin, or a route that opens with one
+  of the two, is in scope. Script running in the page can read the key and act as the page.
+* **Reaching the cockpit from off-origin.** It binds loopback, and it takes a browser's change or
+  WebSocket only from its own page: the `Origin`'s host and port are the ones the request was sent
+  to, that host is loopback, the tailnet or listed in `SKEIN_ALLOWED_ORIGINS`, and
+  `Sec-Fetch-Site`, where the browser sends it, does not name another site (`from_the_cockpit`,
+  `src/bin/skein-server/door.rs`). The gate asks this of every route, before any handler runs. A
+  page that gets past it, one on another port of the same host included, is in scope.
 * **Content in a repository skein reads turning into execution.** skein reads pull requests, diffs
   and directory listings from repositories it did not write. A file name, a branch name or a PR
   title that runs code is a vulnerability, and this class has produced a real one already.

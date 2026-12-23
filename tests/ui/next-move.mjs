@@ -172,6 +172,27 @@ await check("What goes lists each part with its size, the caches unticked, what 
   if (!(await text("#mvnotmoved")).startsWith("Docker containers and volumes of its boxes stay on this machine.")) throw new Error(`it says ${JSON.stringify(await text("#mvnotmoved"))}`);
   if (await steps() !== "-----" || (await page.locator("#mvsteps li").count()) !== 5) throw new Error(`the steps read ${await steps()}`);
 });
+// Broken by: the dialog not drawing `peers_unread`, which leaves "No machine is paired with this one".
+await check("paired machines skein cannot read are said in the To list, never as none, and a file is still offered", async () => {
+  const unread = { says: "skein cannot read which machines are paired with this one (parsing /x/peers.json: EOF)", fix: "make that file readable" };
+  const answer = route => route.fulfill(json({ peers: null, peers_unread: unread, forgotten_by: [], fresh_for: 30, protocol: 1 }));
+  const reopen = async () => {
+    await page.keyboard.press("Escape");
+    if (!(await until(async () => !(await visible("#rpmovebox"))))) throw new Error("the dialog did not close");
+    await page.locator("#rpmove").click();
+  };
+  await page.route("**/api/machine/peers", answer);
+  await reopen();
+  if (!(await until(() => visible("#mvpeersunread")))) throw new Error(`the To list does not say it: ${JSON.stringify(await text("#rpmovebox").catch(() => ""))}`);
+  const says = await text("#mvpeersunread");
+  if (says !== "Skein cannot read which machines are paired with this one (parsing /x/peers.json: EOF). To mend it, make that file readable.") throw new Error(`it says ${JSON.stringify(says)}`);
+  if ((await text("#rpmovebox")).includes("No machine is paired")) throw new Error("it still says no machine is paired");
+  if (!(await visible('#rpmovebox [data-to="file"]'))) throw new Error("no Save to a file to carry over");
+  await page.unroute("**/api/machine/peers", answer);
+  await reopen();
+  if (!(await until(() => visible('#rpmovebox [data-to="aa"]')))) throw new Error("the machines are not listed once the file reads again");
+  if (await visible("#mvpeersunread")) throw new Error("it still says it once the file reads again");
+});
 await check("a paired machine is moved to with Move, its refusal said with nothing stopped, and its steps tick as the move to it goes", async () => {
   const asked = [];
   let stage = "";

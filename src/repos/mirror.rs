@@ -170,11 +170,13 @@ fn clone_mirror(
     // `--upload-pack=<cmd>` and `-u<cmd>`. That is one argument order away from being untrue, and
     // the separator costs nothing.
     command.args(["clone", "--mirror"]);
-    // A master copy is on this disk, where git would link the mirror's objects to the master
-    // copy's files instead of copying them: files the repo's boxes can write, under a mirror
-    // they must not be able to change.
+    // A master copy is on this disk, where git would link or copy the files under it itself: files
+    // the repo's boxes can write, under a mirror they must not be able to change. Asked for over
+    // the transport instead, its far side confined as [`fleet_git`] does for a fetch: a clone takes
+    // that from its own option and never from the config.
     if repo.machine_only {
-        command.arg("--no-hardlinks");
+        let far = crate::boxgit::far_side(Path::new(from), "upload-pack", &[], false);
+        command.args(["--no-local", "--upload-pack", &far]);
     }
     command.arg("--").arg(from).arg(mirror);
     let out = bounded_output(&mut command, "git clone --mirror", Duration::from_secs(300))?;

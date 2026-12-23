@@ -166,11 +166,8 @@ fn a_running_box_is_refused_and_left_as_it_is() {
         (
             Some(4),
             String::new(),
-            format!(
-                "skein: box web-main is already running; add a session with: tmux -S {} \
-                 new-session -d -s skein-agent …",
-                l.sock().display()
-            )
+            "skein: box web-main is already running; open it with: skein attach web-main"
+                .to_string()
         )
     );
     assert_eq!(l.start_id(), "", "the refused start gave the box a new id");

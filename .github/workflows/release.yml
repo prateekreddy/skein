@@ -51,7 +51,9 @@ jobs:
             echo "tag $GITHUB_REF_NAME says $want; Cargo.toml [package] version is $have" >&2
             exit 1
           fi
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
       - run: cargo build --release --locked --bin skein --bin skein-server
       # One archive per target, holding both binaries, named for the tag and the target so two
       # downloads never collide; and a checksum beside it. Each binary is RUN before it is packed:
@@ -89,7 +91,7 @@ jobs:
           if-no-files-found: error
 
   # The fleet's release, which `skein-fleet install` fetches from releases/latest/download
-  # (krunboot/install/skein-fleet), built by the same jobs install.yml installs from on every push.
+  # (krunboot/install/skein-fleet), built by the same jobs install.yml runs on every push.
   fleet:
     needs: gates
     uses: ./.github/workflows/fleet-release.yml

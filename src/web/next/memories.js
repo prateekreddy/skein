@@ -68,6 +68,8 @@ async function loadSharedRules() {
   try { read = await memAsk(`/api/repos/${encodeURIComponent(repo)}/rules`); } catch (e) { err = e.message; }
   if (MM.repo !== repo || MR.repo !== repo) return;
   if (read && read.repo !== repo) { read = null; err = "skein answered for another repo, so nothing is shown."; }
+  // A rule being written stays on the page with the rules last read, and the failure is said above it.
+  if (err && MR.mode && MR.read) { MR.said = { text: `The rules could not be read again: ${err}`, tone: "bad" }; renderMemRules(); return; }
   MR.read = read; MR.err = err;
   renderMemRules();
 }
@@ -152,8 +154,9 @@ function memRulesHtml() {
   html += list("For every box, in every repo", "mrperson", "person", person) + list(`For every box of ${repo}`, "mrrepo", "repo", ofRepo);
   return html + `<div class="rfoot2 dim">A rule for one box is on that box's Rules tab, and a box's asks are in the Inbox.</div>`;
 }
+const memRulesSubject = () => `${MR.repo}:${MR.mode}:${MR.id}`;
 function renderMemRules() {
-  redraw(document.getElementById("memrules"), memRulesHtml(), `${MR.repo}:${MR.mode}:${MR.id}`);
+  redraw(document.getElementById("memrules"), memRulesHtml(), memRulesSubject());
 }
 function mrStart(mode, id = "") {
   const { person, repo } = rulesShared(MR.read);
@@ -338,20 +341,12 @@ function renderMemories() {
   const repo = MM.repo;
   if (!repo) { memEl.innerHTML = ""; return; }
   const n = MM.list ? MM.list.files.length : 0;
-  const at = document.activeElement;
-  const rule = at && at.id === "mrdraft" ? [at.selectionStart, at.selectionEnd] : null;
   const note = MM.list && MM.list.historyNote ? `<div class="note mmwarn" id="memhistnote">${esc(MM.list.historyNote)}</div>` : "";
   redraw(memEl, `<div class="phead"><h1>Memory</h1><button type="button" class="btn quiet mono" id="memrepo" title="Open ${esc(repo)}'s page">${esc(repo)}</button>`
     + `<span class="dim psub" id="memsub">${MM.list ? `${n} file${n === 1 ? "" : "s"} its agents share. Every box of ${esc(repo)} reads and writes them.` : ""}</span>`
     + `<span class="pgrow"></span><button type="button" class="btn quiet" id="memagain">Check again</button></div>${note}`
-    + `<section class="mrrules" id="memrules" aria-label="Rules for more than one box">${MR.repo === repo ? memRulesHtml() : ""}</section>`
-    + `<h2 class="mmfiles">Memory files</h2><div class="mmpage"><div class="mmlist" id="memlist">${memListHtml()}</div><div class="mmfile" id="memfile">${memFileHtml()}</div></div>`, `${repo}:${MM.sel}`);
-  // A rule being typed keeps its caret when a file's answer changes what the page shows: `redraw`
-  // carries nothing from one file to the next, and the rule form belongs to neither.
-  if (rule && document.activeElement?.id !== "mrdraft") {
-    const f = document.getElementById("mrdraft");
-    if (f) { f.focus({ preventScroll: true }); f.setSelectionRange(rule[0], rule[1]); }
-  }
+    + `<section class="mrrules" id="memrules" data-subject="${esc(memRulesSubject())}" aria-label="Rules for more than one box">${MR.repo === repo ? memRulesHtml() : ""}</section>`
+    + `<h2 class="mmfiles">Memory files</h2><div class="mmpage"><div class="mmlist" id="memlist">${memListHtml()}</div><div class="mmfile" id="memfile" data-subject="${esc(MM.sel)}">${memFileHtml()}</div></div>`, repo);
 }
 if (memEl) {
   memEl.addEventListener("click", e => {

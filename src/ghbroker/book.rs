@@ -23,6 +23,7 @@
 //! placeholder offered through another box's proxy key is looked for among that other box's files,
 //! where it is not, so a value copied out of one box is worthless in the next.
 
+use super::hosts::About;
 use crate::secret::Secret;
 use std::path::{Path, PathBuf};
 
@@ -31,7 +32,7 @@ use std::path::{Path, PathBuf};
 pub const PREFIX: &str = "skein_ph_";
 
 /// What a placeholder may be swapped in for: the repository, owner or reach its file was placed for.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Scope {
     /// A write token for one repository, `owner/name` in lower case.
     Repo(String),
@@ -41,16 +42,43 @@ pub enum Scope {
     Any,
 }
 
+/// Whether a request is within a [`Scope`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Within {
+    Yes,
+    No,
+    /// It is if GitHub's repository with this number is, which only GitHub can say.
+    IfRepository(u64),
+}
+
 impl Scope {
-    /// Whether a request about `repo` (from [`super::hosts::repo_of`]) is within this scope. A
-    /// request that names no repository is: that is GraphQL and the account-level REST calls, which
-    /// GitHub bounds by the token's own reach, as it did when the token sat in the box.
-    pub fn allows(&self, repo: Option<&str>) -> bool {
-        let Some(repo) = repo else { return true };
+    /// Whether a request about `about` (from [`super::hosts::about`]) is within this scope: its path
+    /// names a repository in it, or is an endpoint listed as naming none, which GitHub bounds by the
+    /// token's own reach. A path that does not read as either is outside every scope but
+    /// [`Scope::Any`], which covers all the token reaches and so every path that reads plainly.
+    pub fn allows(&self, about: &About) -> Within {
+        let yes = match (about, self) {
+            (About::Unclear(_), _) => false,
+            (_, Scope::Any) | (About::NoRepo, _) => true,
+            (About::RepoId(id), _) => return Within::IfRepository(*id),
+            (About::Unlisted(_), _) => false,
+            (About::Repo(repo), Scope::Repo(slug)) => repo == slug,
+            (About::Repo(repo), Scope::Owner(owner)) => {
+                repo.split('/').next() == Some(owner.as_str())
+            }
+        };
+        match yes {
+            true => Within::Yes,
+            false => Within::No,
+        }
+    }
+
+    /// What it covers, in a sentence.
+    pub fn says(&self) -> String {
         match self {
-            Scope::Repo(slug) => repo == slug,
-            Scope::Owner(owner) => repo.split('/').next() == Some(owner.as_str()),
-            Scope::Any => true,
+            Scope::Repo(slug) => slug.clone(),
+            Scope::Owner(owner) => format!("{owner}'s repositories"),
+            Scope::Any => "everything".into(),
         }
     }
 }
@@ -318,13 +346,27 @@ mod tests {
         );
     }
 
+    /// What fails it: a path that does not read as a listed endpoint allowed, or a repository by
+    /// its number allowed without asking whose it is.
     #[test]
     fn scopes_hold_their_repositories() {
-        assert!(Scope::Repo("o/r".into()).allows(Some("o/r")));
-        assert!(!Scope::Repo("o/r".into()).allows(Some("o/other")));
-        assert!(Scope::Repo("o/r".into()).allows(None));
-        assert!(Scope::Owner("o".into()).allows(Some("o/x")));
-        assert!(!Scope::Owner("o".into()).allows(Some("p/x")));
+        let one = Scope::Repo("o/r".into());
+        let owner = Scope::Owner("o".into());
+        let repo = |s: &str| About::Repo(s.into());
+        assert_eq!(one.allows(&repo("o/r")), Within::Yes);
+        assert_eq!(one.allows(&repo("o/other")), Within::No);
+        assert_eq!(owner.allows(&repo("o/x")), Within::Yes);
+        assert_eq!(owner.allows(&repo("p/x")), Within::No);
+        assert_eq!(Scope::Any.allows(&repo("p/x")), Within::Yes);
+        for scope in [&one, &owner] {
+            assert_eq!(scope.allows(&About::NoRepo), Within::Yes);
+            assert_eq!(scope.allows(&About::RepoId(7)), Within::IfRepository(7));
+            assert_eq!(scope.allows(&About::Unlisted("x".into())), Within::No);
+            assert_eq!(scope.allows(&About::Unclear("x".into())), Within::No);
+        }
+        assert_eq!(Scope::Any.allows(&About::RepoId(7)), Within::Yes);
+        assert_eq!(Scope::Any.allows(&About::Unlisted("x".into())), Within::Yes);
+        assert_eq!(Scope::Any.allows(&About::Unclear("x".into())), Within::No);
     }
 
     #[test]

@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import {
-  UPD_WORDS, updFellBack, updQuiet, updRestartRefused, updRev, updRoll, updRollRefused, updRolledBack, updSeal, updSealSaid, updDoorwayRestored, updBoxesOld, updStalledMinutes, updVerdict, updVersionStatus, updVersionView,
+  UPD_WORDS, updFellBack, updNextTry, updQuiet, updRestartRefused, updRev, updRoll, updRollRefused, updRolledBack, updSeal, updSealSaid, updDoorwayRestored, updBoxesOld, updStalledMinutes, updVerdict, updVersionStatus, updVersionView,
 } from "../src/update.mjs";
 
 test("not knowing the remote is never being behind", () => {
@@ -107,17 +107,27 @@ test("a rollout the store no longer holds is said missing, never as what new box
   ]);
 });
 
-test("each toolchain whose fetch failed is said with its reason, even when that is all there is (SKEIN-1416)", () => {
-  // Fails if the failures are dropped from the view, or if a component with nothing else to say is
-  // still left out, which is the fleet with no toolchain in its store.
+test("each toolchain whose fetch failed is said with its reason and its next try, even when that is all there is (SKEIN-1416)", () => {
+  // Fails if the failures are dropped from the view, if a component with nothing else to say is
+  // still left out, which is the fleet with no toolchain in its store, or if the time is read in
+  // the wrong unit (seconds from the server, milliseconds here).
+  const now = 1_000_000;
   const view = updVersionView({ components: [
     { component: "rust", kind: "rust-toolchain", current: null, missing: null, entries: [],
-      failed: [{ name: "1.80.0-x", why: "error: no such host" }, { name: "1.81.0-x", why: "" }] },
-  ] });
+      failed: [{ name: "1.80.0-x", why: "error: no such host", next_try: now + 7200 }, { name: "1.81.0-x", why: "", next_try: 0 }] },
+  ] }, now * 1000);
   assert.deepEqual(view.components.map(c => c.failed), [[
-    { name: "1.80.0-x", line: "Could not add 1.80.0-x to the fleet's store. skein does not download it again.", why: "error: no such host" },
-    { name: "1.81.0-x", line: "Could not add 1.81.0-x to the fleet's store. skein does not download it again.", why: "It gave no reason." },
+    { name: "1.80.0-x", line: "Could not add 1.80.0-x to the fleet's store. skein tries again by itself in about 2 hours.", why: "error: no such host" },
+    { name: "1.81.0-x", line: "Could not add 1.81.0-x to the fleet's store. skein tries again by itself soon.", why: "It gave no reason." },
   ]]);
+});
+
+test("the next try of a failed fetch is said in minutes, then hours, and soon once it is due (SKEIN-1416)", () => {
+  // Fails if a time that has come is counted ("in about 0 minutes"), or one unit is said as many.
+  const said = secs => updNextTry(1000 + secs, 1000 * 1000);
+  assert.deepEqual([-600, 0, 30, 300, 1800, 7200, 43200].map(said), [
+    "soon", "soon", "in about 1 minute", "in about 5 minutes", "in about 30 minutes", "in about 2 hours", "in about 12 hours",
+  ]);
 });
 
 test("each version's state is said in words", () => {

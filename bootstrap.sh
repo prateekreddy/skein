@@ -153,6 +153,11 @@ export CARGO_NET_RETRY=3
 export RUSTUP_DOWNLOAD_TIMEOUT="$stall"
 unset RUSTUP_USE_CURL
 
+# rustup unpacks a component in memory up to a cap it sets from the machine's RAM, and on a VM of
+# 768 MiB the kernel killed it for that (rustup-init at 516 MB resident, install run 51052144784).
+# 100 MiB costs a slower unpack, not a failed one.
+export RUSTUP_UNPACK_RAM=$((100 * 1024 * 1024))
+
 # ---- the fleet root, the one line here that needs sudo -------------------------------------------
 
 # `/boxes` sits at the filesystem root, where the sandbox user cannot mkdir. Without this the whole
@@ -650,6 +655,15 @@ mkdir -p "$src" "$toolchain"
 # A shim is not a toolchain, and the gate has to ask for the toolchain. Running cargo is the ask:
 # a shim with nothing behind it fails it, and every real cargo passes it.
 if ! cargo --version >/dev/null 2>&1; then
+  # A toolchain a killed install left part unpacked is one rustup then calls installed: "unchanged
+  # - (error reading rustc version)", and cargo still does not run (install run 51052144784, where
+  # the kernel killed rustup-init for memory). Its toolchains and the hashes rustup keeps of them
+  # go, so this install unpacks it whole; rustup itself, the downloads it cached and the settings
+  # stay.
+  if [ -d "$RUSTUP_HOME/toolchains" ]; then
+    say "the Rust toolchain in $toolchain did not finish installing; installing it again"
+    rm -rf "$RUSTUP_HOME/toolchains" "$RUSTUP_HOME/update-hashes"
+  fi
   say "installing a Rust toolchain in $toolchain (this is not the sandbox's own, on purpose)"
   # Downloaded whole before any of it runs, rather than piped: a pipe's status is the shell's, so
   # a download that timed out handed `sh` half a script (or none) and the next thing the log said
@@ -728,7 +742,10 @@ site_of() {
   printf '%s' "$1" | sed -E 's#^([a-z+]+://)([^/@]*@)?([^/]*).*#\1\3#'
 }
 
-# Run `git "$@"` against the remote `$1` with no credential; on failure, say why and stop.
+# Run `git "$@"` against the remote `$1` with no credential; on failure, say why and stop. A
+# failure of the network (the remote stopped answering, or could not be reached) is the one a try
+# again can mend: while source_git below has tries left, it says so and returns 75, and source_git
+# tries again.
 #
 # **No credential, ever** (SKEIN-1171). The source is public, so the fetch needs none, and the owner
 # decided on 2026-09-23 that the Update fetch gets no credential plumbing (SKEIN-1036). A helper that
@@ -774,27 +791,59 @@ remote_git() {
     # The bounds at the top of this file, in each program's words: curl's low-speed limit (git over
     # http) and curl's connect timeout.
     *"Operation too slow"* | *"timed out"* | *"not responding"*)
+      if [ "$net_tries_left" -gt 0 ]; then
+        say "$who stopped answering while the $what was fetching $slug; trying again"
+        return 75
+      fi
       say ""
       say "$who stopped answering while the $what was fetching $slug, so the $what gave up rather"
       say "than wait for ever. Nothing was installed. Check that this sandbox can reach $host, then"
       say "$again."
       ;;
+    # No route to the remote at all: no name, no connection, or one cut off part way.
+    *"Could not resolve host"* | *"Failed to connect"* | *"Connection reset"* | *"early EOF"* \
+      | *"unexpected disconnect"* | *"Network is unreachable"*)
+      if [ "$net_tries_left" -gt 0 ]; then
+        say "the $what could not reach $host to fetch $slug; trying again"
+        return 75
+      fi
+      say ""
+      say "the $what could not reach $host to fetch $slug, so it gave up. Nothing was installed."
+      say "Check that this sandbox can reach $host, then $again."
+      ;;
   esac
   exit 1
 }
 
+# Run remote_git, trying a network failure 3 times in all: after the first, a pause as long as the
+# stall bound, after the second twice that. Each try is bounded by the block at the top of this
+# file, so the whole is: a dead remote ends in about 6 × `$stall` seconds, not never. A failure of
+# any other kind ends the run at once, in remote_git's words.
+source_git() {
+  net_tries_left=2
+  pause=$stall
+  until remote_git "$@"; do
+    # remote_git returns only for a failure worth another try.
+    say "waiting $pause s before trying again"
+    sleep "$pause"
+    net_tries_left=$((net_tries_left - 1))
+    pause=$((pause * 2))
+  done
+}
+net_tries_left=0
+
 if [ -d "$src/.git" ]; then
   say "fetching ${ref:-the default branch}"
   # `HEAD` is a ref the remote always has, and it is the same thing a bare clone would take.
-  remote_git "$(git -C "$src" remote get-url origin 2>/dev/null || printf '%s' "$url")" \
+  source_git "$(git -C "$src" remote get-url origin 2>/dev/null || printf '%s' "$url")" \
     -C "$src" fetch --depth 1 origin "${ref:-HEAD}"
   git -C "$src" checkout -f FETCH_HEAD
 else
   say "cloning $url at ${ref:-the default branch}"
   if [ -n "$ref" ]; then
-    remote_git "$url" clone --depth 1 --branch "$ref" "$url" "$src"
+    source_git "$url" clone --depth 1 --branch "$ref" "$url" "$src"
   else
-    remote_git "$url" clone --depth 1 "$url" "$src"
+    source_git "$url" clone --depth 1 "$url" "$src"
   fi
 fi
 
@@ -1754,7 +1803,8 @@ publishes:
 
     xdg-open "http://127.0.0.1:$port/?t=\$(cat $skein_home/private/api-token)"
 
-Your browser keeps the token in a cookie, so this is a one-time step.
+Your browser keeps what the link gives it, so this is a one-time step for each
+address you open the cockpit at.
 EOF
   exit 0
 fi
@@ -1775,7 +1825,8 @@ Then open the cockpit from the host with its token:
 
     open "http://127.0.0.1:$port/?t=\$(cat ~/.skein/private/api-token)"
 
-(xdg-open on Linux.) Your browser keeps the token in a cookie, so this is a one-time step.
+(xdg-open on Linux.) Your browser keeps what the link gives it, so this is a one-time step for each
+address you open the cockpit at.
 
 If the browser cannot reach :$port, the create did not publish it. Publishing is the one thing a
 sandbox cannot do for itself, which is why it belongs on the create -- "sbx create ... -p

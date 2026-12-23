@@ -1468,6 +1468,10 @@ function fleetUnattended(job, now) {
     : `${job.count} heavy jobs are still running though its agent's turn has ended; the longest-running is ${what}.`;
 }
 
+// The same line while skein cannot read the heavy-job queue (`jobs_unread`): whether one runs is not
+// known, which is not the same as none. Why, and what to do, is said once, above the Heavy jobs.
+const FLEET_JOBS_UNREAD = "Skein cannot read the queue of heavy jobs, so it cannot say whether this box is running one. Heavy jobs, above, says what to do.";
+
 // One row per box, from `/api/boxes` joined with `/api/fleet/load` by name, in `by` order
 // ("state" or "repo"; ties by name). `res` is `/api/fleet/resources`, the denominators for memory
 // and for a disk with no share of its own. Each usage cell is `{ text, pct, hint }`, or null when
@@ -1477,9 +1481,11 @@ function fleetUnattended(job, now) {
 // A box `engineState` says nothing of has `FLEET_MOD_NOT_LOADED` as its hint where its mod did not load,
 // and a running box whose last start did not finish has `fleetStartUnfinished` after that, any box
 // whose resume failed `fleetResumeFailed` after the rest of its hint, and one outside the signal
-// wall `fleetUnscoped` after that, and one whose heavy jobs run with no turn on `fleetUnattended` last.
+// wall `fleetUnscoped` after that, and one whose heavy jobs run with no turn on `fleetUnattended` last,
+// or `FLEET_JOBS_UNREAD` while the queue they are in cannot be read, unless the box is stopped.
+// `stamp` is ago.mjs's `localStamp`, for when a box's disk was measured (`disk_at`).
 // `now` ages a quiet box's engine and those jobs, in milliseconds since the epoch.
-function fleetRows(boxes, loads, res, { groupOf, labelOf, engineState, now = 0, by = "state" } = {}) {
+function fleetRows(boxes, loads, res, { groupOf, labelOf, engineState, stamp, now = 0, by = "state" } = {}) {
   const r = res || {};
   const byName = new Map((Array.isArray(loads) ? loads : []).map(l => [l.name, l]));
   const memOf = r.workload_max > 0 ? r.workload_max : r.mem_total;
@@ -1504,7 +1510,8 @@ function fleetRows(boxes, loads, res, { groupOf, labelOf, engineState, now = 0, 
     const disk = l && l.disk_mb > 0 ? {
       text: share ? `${fleetGb(l.disk_mb)} / ${fleetGb(share)} GB` : `${fleetGb(l.disk_mb)} GB`,
       pct: flPct(l.disk_mb, share || r.disk_total),
-      hint: share ? `${fleetGb(l.disk_mb)} GB of this box's ${fleetGb(share)} GB share` : `${fleetGb(l.disk_mb)} GB on the disk every box shares`,
+      hint: (share ? `${fleetGb(l.disk_mb)} GB of this box's ${fleetGb(share)} GB share` : `${fleetGb(l.disk_mb)} GB on the disk every box shares`)
+        + (stamp && b.disk_at ? ` · measured at ${stamp(b.disk_at, true)}` : ""),
     } : null;
     return {
       name: b.name,
@@ -1521,6 +1528,7 @@ function fleetRows(boxes, loads, res, { groupOf, labelOf, engineState, now = 0, 
         Number.isInteger(b.resume_failed) ? fleetResumeFailed(b.resume_failed) : "",
         fleetUnscoped(b.signals),
         fleetUnattended(b.unattended_job, now),
+        b.jobs_unread && !stopped ? FLEET_JOBS_UNREAD : "",
       ].filter(Boolean).map((t, i, all) => (i < all.length - 1 && !/[.!?]$/.test(t) ? `${t}.` : t)).join(" "),
       cpu: stopped ? null : cpu,
       mem: stopped ? null : mem,
@@ -5369,12 +5377,12 @@ function termSays(after, next, tries, retryAt, now, page) {
   return null;
 }
 
-// What a pane refused for the page's origin says. The host is what `SKEIN_ALLOWED_ORIGINS` lists:
-// no port, and an IPv6 literal without its brackets. Try again rather than tries of its own, since
+// What a pane refused for the page's origin says. `page.host` is what to put in
+// `SKEIN_ALLOWED_ORIGINS`: the host, with the port when the page's address has one. Try again rather than tries of its own, since
 // the setting is read when skein-server starts and the page cannot see that happen.
 function termOriginSays(page) {
   const origin = (page && page.origin) || "this address";
-  const host = String((page && page.hostname) || "").replace(/^\[|\]$/g, "") || "this page's host";
+  const host = (page && page.host) || "this page's host";
   return { title: "skein does not serve this page's address",
     body: `This page is open at ${origin}, and skein refuses its terminals to an address it does not serve. `
       + "Open the cockpit at its own address instead, the one the install's last words give. "
@@ -5396,8 +5404,9 @@ function termMayTry(lastTriedAt, now) {
 // The rows of the repo's box table: every box whose `repo` is this one, running ones first, then by
 // name. `running` is the box Stop would stop (`boxCanStop`'s rule, cockpit/src/boxview.mjs): not
 // stopped and not a failed start, and a box up with its agent gone quiet counts (SKEIN-2011), which
-// is also the box a setting read at start is still waiting on.
-function repoBoxRows(boxes, id, { groupOf, labelOf, railDot }) {
+// is also the box a setting read at start is still waiting on. `stamp` is ago.mjs's `localStamp`, for
+// when a box's disk was measured (`disk_at`).
+function repoBoxRows(boxes, id, { groupOf, labelOf, railDot, stamp }) {
   const gib = mb => (mb / 1024).toFixed(mb >= 10240 ? 0 : 1);
   return (boxes || [])
     .filter(b => b && b.repo === id)
@@ -5413,6 +5422,7 @@ function repoBoxRows(boxes, id, { groupOf, labelOf, railDot }) {
         branch: b.branch || "",
         running,
         disk,
+        diskHint: disk && stamp && b.disk_at ? `measured at ${stamp(b.disk_at, true)}` : "",
       };
     })
     .sort((a, b) => (a.running === b.running ? (a.name < b.name ? -1 : a.name > b.name ? 1 : 0) : a.running ? -1 : 1));
@@ -6404,9 +6414,11 @@ const UPD_WORDS = {
     : floor
       ? `The next box to start fetches ${c} ${floor}, tests skein's mod against it and rolls it out first.`
       : `The next box to start fetches ${c}, tests it and rolls it out first.`),
-  // A toolchain whose fetch failed (SKEIN-1416). Nothing fetches the same one again, so no step is
+  // A toolchain whose fetch failed (SKEIN-1416). skein tries again by itself, so no step is
   // offered. "Add" because the fleet's first default is a copy of the sandbox's own, not a download.
-  failedFetch: e => `Could not add ${e} to the fleet's store. skein does not download it again.`,
+  failedFetch: (e, when) => `Could not add ${e} to the fleet's store. skein tries again by itself ${when}.`,
+  trySoon: "soon",
+  tryIn: (n, unit) => `in about ${n} ${unit}${n === 1 ? "" : "s"}`,
   failedNoReason: "It gave no reason.",
   upstream: v => `Newest on npm: ${v}.`,
   floor: (c, v) => `${c} ${v} is the floor: the oldest version boxes may run, and the one CI checks skein's mod against. Each newer version that passes skein's own test of the mod rolls out by itself, and boxes move onto it when idle. Moving the floor is a change to src/claude-code.version, checked in CI first.`,
@@ -6581,12 +6593,20 @@ function updVersionStatus(e) {
   return e.tested.ok ? "passed its tests" : "failed its tests";
 }
 
+// When skein next tries a failed fetch, in words: `at` in epoch seconds, `now` in milliseconds. A
+// time that has come is "soon", because the try waits for the next pass and for other fetches.
+function updNextTry(at, now) {
+  const mins = Math.ceil(((Number(at) || 0) - now / 1000) / 60);
+  if (mins <= 0) return UPD_WORDS.trySoon;
+  return mins < 90 ? UPD_WORDS.tryIn(mins, "minute") : UPD_WORDS.tryIn(Math.round(mins / 60), "hour");
+}
+
 // `/api/fleet/versions` as what the pane draws: each component with anything to say, its rows
 // newest first, and on each row whether Roll out and Remove are offered, and each toolchain whose
-// fetch failed with what the failure said. Roll out: never for a
+// fetch failed with what the failure said and when skein tries again. Roll out: never for a
 // component that rolls out by itself or for the current version, and for an agent CLI only one that
 // passed its tests. Remove: whatever the server says is removable, which it checks again.
-function updVersionView(view) {
+function updVersionView(view, now = Date.now()) {
   const comps = view && Array.isArray(view.components) ? view.components : [];
   const components = comps.filter(c => (c.entries || []).length || c.current || c.missing || (c.failed || []).length).map(c => ({
     component: c.component,
@@ -6595,7 +6615,7 @@ function updVersionView(view) {
     line: (c.current ? UPD_WORDS.current(c.current) : c.missing ? UPD_WORDS.missing(c.component, c.missing, c.floor) : UPD_WORDS.none(c.component, c.floor)) + (c.upstream ? ` ${UPD_WORDS.upstream(c.upstream)}` : ""),
     floor: c.floor ? UPD_WORDS.floor(c.component, c.floor) : "",
     waiting: Array.isArray(c.waiting_to_restart) ? c.waiting_to_restart : [],
-    failed: (c.failed || []).map(f => ({ name: f.name, line: UPD_WORDS.failedFetch(f.name), why: f.why || UPD_WORDS.failedNoReason })),
+    failed: (c.failed || []).map(f => ({ name: f.name, line: UPD_WORDS.failedFetch(f.name, updNextTry(f.next_try, now)), why: f.why || UPD_WORDS.failedNoReason })),
     entries: [...(c.entries || [])].reverse().map(e => ({
       name: e.name,
       status: updVersionStatus(e),

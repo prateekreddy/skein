@@ -156,20 +156,20 @@ function idsForm(c) {
   if (!f || f.cred !== c.id) return "";
   const busy = IDS.busy === c.id;
   if (f.kind === "replace") {
-    return `<div class="idform" data-form="replace"><label>The new token<input type="password" id="idstoken" autocomplete="off" spellcheck="false" aria-label="The new token"></label>`
+    return `<div class="idform" data-form="replace" data-subject="${esc(idsFormKey())}"><label>The new token<input type="password" id="idstoken" autocomplete="off" spellcheck="false" aria-label="The new token"></label>`
       + `<span class="dim">GitHub is asked whether it can push to every repo ticked here before it is stored. Refused, nothing changes and the token before it goes on working.</span>`
       + `<div class="idacts"><button type="button" class="btn" data-ids="cancel"${busy ? " disabled" : ""}>Cancel</button>`
       + `<button type="button" class="btn primary" data-ids="replace-go"${busy ? " disabled" : ""}>${busy ? "Asking GitHub…" : "Store it"}</button></div></div>`;
   }
   if (f.kind === "rename") {
     const now = (idsDetail(c.id) || {}).label || "";
-    return `<div class="idform" data-form="rename"><label>Name it<input type="text" id="idsrename" value="${esc(now)}" placeholder="work-pat" autocomplete="off" spellcheck="false" aria-label="The token's name"></label>`
+    return `<div class="idform" data-form="rename" data-subject="${esc(idsFormKey())}"><label>Name it<input type="text" id="idsrename" value="${esc(now)}" placeholder="work-pat" autocomplete="off" spellcheck="false" aria-label="The token's name"></label>`
       + `<div class="idacts"><button type="button" class="btn" data-ids="cancel"${busy ? " disabled" : ""}>Cancel</button>`
       + `<button type="button" class="btn primary" data-ids="rename-go"${busy ? " disabled" : ""}>${busy ? "Saving…" : "Rename"}</button></div></div>`;
   }
   if (f.kind === "remove") {
     const r = idnRemoval(idsCred(c.id) || { id: c.id, repos: [] }, idsIdentity(IDS.open), IDS.repos, NX.boxes);
-    return `<div class="idform" data-form="remove"><div id="idsrmsays">${esc(r.says)}</div>`
+    return `<div class="idform" data-form="remove" data-subject="${esc(idsFormKey())}"><div id="idsrmsays">${esc(r.says)}</div>`
       + (r.lines.length ? `<div class="idlose">${r.lines.map(l => `<div class="idlrow" data-lose="${esc(l.box)}"><span class="mono">${esc(l.box)}</span><span class="mono dim">${esc(l.slug)}</span></div>`).join("")}</div>` : "")
       + r.notes.map(n => `<span class="dim">${esc(n)}</span>`).join("")
       + `<label class="rptype"><span>Type <span class="mono">${esc(idnRemoveName(c))}</span> to confirm</span><input type="text" id="idsrmtyped" value="${esc(f.typed || "")}" spellcheck="false" autocomplete="off" aria-label="The token's name"${busy ? " disabled" : ""}></label>`
@@ -204,7 +204,7 @@ function idsAddForm(row) {
   if (!f || f.kind !== "add") return "";
   const can = idnAddOffer(row.id, IDS.repos, IDS.listing[IDS.open]);
   const busy = IDS.busy === "add";
-  return `<div class="idform" data-form="add"><div class="idfields"><label>Name it<input type="text" id="idslabel" placeholder="work-pat" autocomplete="off" spellcheck="false" aria-label="A name for the token"></label>`
+  return `<div class="idform" data-form="add" data-subject="${esc(idsFormKey())}"><div class="idfields"><label>Name it<input type="text" id="idslabel" placeholder="work-pat" autocomplete="off" spellcheck="false" aria-label="A name for the token"></label>`
     + `<label>Token<input type="password" id="idstoken" autocomplete="off" spellcheck="false" aria-label="The token"></label></div>`
     + `<span class="dim">Tick the repos skein may use it for${can.length ? "" : `: no repo uses ${esc(row.name)} yet, so type the first`}. GitHub is asked whether it can push to each before it is stored.</span>`
     + `<div class="idgrid">${can.map(s => `<label class="idtick"><input type="checkbox" data-addrepo="${esc(s)}"${f.repos.includes(s) ? " checked" : ""}><span class="mono idslug">${esc(s)}</span></label>`).join("")}</div>`
@@ -220,7 +220,7 @@ function idsIdentityForm(was) {
   if (!f || f.kind !== kind) return "";
   const busy = IDS.busy === kind;
   const v = k => esc(was ? (k === "name" ? (was.name || "").trim() || was.id : was[k] || "") : "");
-  return `<div class="idform" data-form="${kind}"><div class="idfields"><label>Name<input type="text" id="idsname" value="${v("name")}" placeholder="work" autocomplete="off" spellcheck="false" aria-label="The identity's name"></label>`
+  return `<div class="idform" data-form="${kind}" data-subject="${esc(idsFormKey())}"><div class="idfields"><label>Name<input type="text" id="idsname" value="${v("name")}" placeholder="work" autocomplete="off" spellcheck="false" aria-label="The identity's name"></label>`
     + `<label>Commits as<input type="text" id="idscname" value="${v("commit_name")}" placeholder="Your name" autocomplete="off" spellcheck="false" aria-label="The name on its commits"></label>`
     + `<label>Commit email<input type="text" id="idscemail" value="${v("commit_email")}" placeholder="you@example.com" autocomplete="off" spellcheck="false" aria-label="The email on its commits"></label></div>`
     + `<span class="dim">${was ? "Its repos and its tokens stay with it under the new name. A box that is running commits as before until it restarts."
@@ -234,7 +234,7 @@ function idsAppForm(row) {
   const a = idnApp(row.id, IDS.grants);
   const busy = IDS.busy === "app";
   if (a.setup) {
-    return `<div class="idform" data-form="app"><div id="idsappsays">${esc(a.says)}</div>`
+    return `<div class="idform" data-form="app" data-subject="${esc(idsFormKey())}"><div id="idsappsays">${esc(a.says)}</div>`
       + `<div class="idfields"><label>App ID<input type="text" id="idsappid" inputmode="numeric" placeholder="123456" autocomplete="off" spellcheck="false" aria-label="The GitHub App's App ID"></label>`
       + `<label>Private key<input type="password" id="idsappkey" autocomplete="off" spellcheck="false" placeholder="the .pem file's contents" aria-label="The App's private key"></label>`
       + `<label>or its file<input type="file" data-appfile accept=".pem,application/x-pem-file" aria-label="The App's private key file"></label></div>`
@@ -242,7 +242,7 @@ function idsAppForm(row) {
       + `<div class="idacts"><button type="button" class="btn" data-ids="cancel"${busy ? " disabled" : ""}>Cancel</button>`
       + `<button type="button" class="btn primary" data-ids="app-go"${busy ? " disabled" : ""}>${busy ? "Asking GitHub…" : esc(a.button)}</button></div></div>`;
   }
-  return `<div class="idform" data-form="app"><div id="idsappsays">${esc(a.says)}</div>`
+  return `<div class="idform" data-form="app" data-subject="${esc(idsFormKey())}"><div id="idsappsays">${esc(a.says)}</div>`
     + `<div class="idacts"><button type="button" class="btn" data-ids="cancel"${busy ? " disabled" : ""}>${a.ready ? "Cancel" : "Close"}</button>`
     + (a.ready ? `<button type="button" class="btn primary" data-ids="app-go"${busy ? " disabled" : ""}>${busy ? "Saving…" : esc(a.button)}</button>` : "") + `</div></div>`;
 }
@@ -252,11 +252,11 @@ function idsReadForm() {
   if (!f || (f.kind !== "read" && f.kind !== "readforget")) return "";
   const busy = IDS.busy === "read";
   if (f.kind === "readforget") {
-    return `<div class="idform" data-form="readforget"><div id="idsreadsays">${esc(idnReadToken(IDS.grants).forget)}</div>`
+    return `<div class="idform" data-form="readforget" data-subject="${esc(idsFormKey())}"><div id="idsreadsays">${esc(idnReadToken(IDS.grants).forget)}</div>`
       + `<div class="idacts"><button type="button" class="btn" data-ids="cancel"${busy ? " disabled" : ""}>Keep it</button>`
       + `<button type="button" class="btn danger" data-ids="readforget-go"${busy ? " disabled" : ""}>${busy ? "Taking it back from the boxes…" : "Forget it"}</button></div></div>`;
   }
-  return `<div class="idform" data-form="read"><label>${idnReadToken(IDS.grants).set ? "The new token" : "Token"}<input type="password" id="idsreadtoken" autocomplete="off" spellcheck="false" aria-label="The read-only token"></label>`
+  return `<div class="idform" data-form="read" data-subject="${esc(idsFormKey())}"><label>${idnReadToken(IDS.grants).set ? "The new token" : "Token"}<input type="password" id="idsreadtoken" autocomplete="off" spellcheck="false" aria-label="The read-only token"></label>`
     + `<span class="dim">Give it read access only. It is kept on this machine, readable by skein alone, and is never shown again.</span>`
     + `<div class="idacts"><button type="button" class="btn" data-ids="cancel"${busy ? " disabled" : ""}>Cancel</button>`
     + `<button type="button" class="btn primary" data-ids="read-go"${busy ? " disabled" : ""}>${busy ? "Storing…" : "Store it"}</button></div></div>`;
@@ -289,12 +289,16 @@ function idsFixButton(fix) {
   return `<button type="button" class="btn${fix.kind === "recipe" ? " quiet" : ""}" data-fix="${esc(fix.kind)}"${data}>${esc(fix.label)}</button>`;
 }
 
+function idsFormKey() {
+  return IDS.form ? `${IDS.open}:${IDS.form.kind}:${IDS.form.cred}:${IDS.form.repo || ""}` : "";
+}
 function drawIds() {
   if (!idsEl || NX.setting !== "identities") return;
   // What is being typed survives a redraw, with the caret and the selection, through the page's one
-  // redraw (redraw.js). A token passes through the page's fields and nowhere else. The open form is
-  // the subject: a field of one token's form is never carried into another's.
-  const formKey = IDS.form ? `${IDS.open}:${IDS.form.kind}:${IDS.form.cred}:${IDS.form.repo || ""}` : "";
+  // redraw (redraw.js). A token passes through the page's fields and nowhere else. An open form is
+  // a region with a subject of its own (`idsFormKey`): a field of one token's form is never carried
+  // into another's, and a form opening or closing leaves the filter being typed in alone.
+  const formKey = idsFormKey();
   const same = !!formKey && formKey === idsFormDrawn;
   idsFormDrawn = formKey;
 
@@ -412,7 +416,7 @@ function drawIds() {
   // file chosen while a redraw lands (an answer arriving with the picker open) is otherwise chosen
   // on an element no longer on the page, whose change reaches nothing and the choice is lost.
   const file = same ? idsEl.querySelector(".idform input[data-appfile]") : null;
-  redraw(idsEl, html, formKey);
+  redraw(idsEl, html);
   if (file) idsEl.querySelector(".idform input[data-appfile]")?.replaceWith(file);
   idsWatchInstall();
 }

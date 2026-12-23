@@ -20,9 +20,12 @@ mod common;
 
 use common::*;
 use std::fs;
-use std::os::fd::RawFd;
+use std::io::{BufRead as _, Read as _, Write as _};
+use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd, RawFd};
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt as _;
 use std::path::Path;
+use std::process::{Child, Stdio};
 
 /// A layout whose image holds the probe at `/bin/vmmjail-probe`.
 fn layout(name: &str) -> Layout {
@@ -243,6 +246,89 @@ fn a_host_process_cannot_be_traced_or_signalled() {
     assert_eq!(c, KILLED_BY_SECCOMP, "ptrace under enforce");
     let (c, _, _) = attempt(&l, &[], &["signal", &me]);
     assert_eq!(c, KILLED_BY_SECCOMP, "kill under enforce");
+}
+
+/// The jail started from a terminal of its own, as `skein-fleet run` is from a person's: the
+/// terminal's other end, and the jail's process, whose output is a pipe.
+fn in_a_terminal(l: &Layout, opts: &[&str], probe_args: &[&str]) -> (fs::File, Child) {
+    let (mut ours, mut theirs) = (0, 0);
+    use std::ptr::{null, null_mut};
+    let r = unsafe { libc::openpty(&mut ours, &mut theirs, null_mut(), null(), null()) };
+    assert_eq!(r, 0, "openpty: {}", std::io::Error::last_os_error());
+    let (ours, theirs) = unsafe { (fs::File::from_raw_fd(ours), OwnedFd::from_raw_fd(theirs)) };
+    unsafe { libc::fcntl(ours.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) };
+    let mut a = l.args();
+    a.extend(opts.iter().map(|s| s.to_string()));
+    a.extend(["--".into(), "/bin/vmmjail-probe".into()]);
+    a.extend(probe_args.iter().map(|s| s.to_string()));
+    let mut cmd = jail_command(&a);
+    cmd.stdin(theirs).stdout(Stdio::piped());
+    unsafe {
+        cmd.pre_exec(|| {
+            if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let jail = cmd.spawn().expect("the jail starts");
+    (ours, jail)
+}
+
+/// The terminal the jail is started in is not the jailed program's, and it cannot type into it.
+///
+/// What would make it fail: no session of its own, where `tcgetpgrp` answers; or `TIOCSTI` let
+/// through by the filter.
+#[test]
+#[ignore = "needs user namespaces and a delegated cgroup: run by vmmjail.yml"]
+fn the_terminal_it_is_started_in_is_not_its_own() {
+    let l = layout("terminal");
+    let ask = |opts: &[&str], what: &str| {
+        let (_terminal, jail) = in_a_terminal(&l, opts, &[what]);
+        let out = jail.wait_with_output().unwrap();
+        let said = stdout(&out);
+        assert!(said.contains(&format!("attempt {what}\n")), "{said}");
+        (code(&out), said)
+    };
+    let (_, said) = ask(&[], "terminal");
+    assert!(said.contains("result=ENOTTY"), "{said}");
+    // Under log mode the kernel answers, and the terminal is another session's.
+    let (_, said) = ask(log(), "type");
+    assert!(
+        said.contains("result=") && !said.contains("result=ok"),
+        "{said}"
+    );
+    let (c, said) = ask(&[], "type");
+    assert_eq!(c, KILLED_BY_SECCOMP, "{said}");
+}
+
+/// Ctrl-C in the terminal the jail is started in ends the jailed program too, whose output is seen
+/// until then.
+///
+/// What would make it fail: the program outliving the jail's own process, which holds the pipe
+/// open.
+#[test]
+#[ignore = "needs user namespaces and a delegated cgroup: run by vmmjail.yml"]
+fn ctrl_c_in_the_terminal_ends_the_program() {
+    let l = layout("ctrl-c");
+    let (mut terminal, mut jail) = in_a_terminal(&l, log(), &["stay"]);
+    let mut out = std::io::BufReader::new(jail.stdout.take().unwrap());
+    let mut said = String::new();
+    while !said.contains("staying") {
+        assert!(out.read_line(&mut said).unwrap() > 0, "it ended: {said}");
+    }
+    let (tell, ended) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut rest = String::new();
+        let _ = out.read_to_string(&mut rest);
+        let _ = tell.send(rest);
+    });
+    terminal.write_all(b"\x03").unwrap();
+    let rest = ended
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .expect("the program still runs 30 s after Ctrl-C");
+    assert_eq!(rest, "", "it went on past Ctrl-C");
+    assert!(!jail.wait().unwrap().success());
 }
 
 #[test]

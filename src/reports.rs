@@ -16,12 +16,15 @@
 //!
 //! The same holds since SKEIN-1948 for the rest of what the board reads about a box out of a store
 //! any box of the repo could write: its hook heartbeat, its diff badge, its journal and its
-//! registry entry; and since SKEIN-1954 for its boot report. What a store still takes from a box,
-//! skein shows the person none of (`docs/threat-model.md`, the row for `.skein/reports/<box>/`).
+//! registry entry; and since SKEIN-1954 for its boot report. Since SKEIN-1083 nothing skein ships
+//! writes a record into a store as it runs: a box's token counts and its whole journal are here too,
+//! and [`file_run`] keeps them in the repo's own directory once the box stops ([`clear_stores`] is
+//! the move of what the stores still held).
 //!
 //! Every file here is still *requested* state (architecture §2.1): the box says it about itself,
 //! and it decides only what the board shows. The readers are in `signals`.
 
+use crate::boxfile::{between, Beneath};
 use crate::util::Name;
 use std::path::{Path, PathBuf};
 
@@ -49,13 +52,25 @@ pub const HOOK_LOG: &str = "hook-log.jsonl";
 /// `diff::read_diffstat_file`; SKEIN-1948).
 pub const DIFF: &str = "diff.json";
 /// The tail of the box's own `.skein/journal.md`, which the board reads for what it says comes next
-/// (`probe/box-journal.sh`, `digest::read_journal`; SKEIN-1948). The repo's store keeps its own
-/// copy as the repo's record of past runs, which skein does not read.
+/// (`probe/box-journal.sh`, `digest::read_journal`; SKEIN-1948).
 pub const JOURNAL: &str = "journal.md";
+/// The whole of that journal, beside its tail, which [`file_run`] keeps as the repo's record of
+/// the run (`probe/box-journal.sh`, SKEIN-1083).
+pub const JOURNAL_WHOLE: &str = "journal.whole.md";
+/// One line a turn: its tokens, its tool calls and how long it took (`probe/box-token-usage.sh`).
+/// Nothing in skein reads it; [`file_run`] keeps it as the repo's record of the run (SKEIN-1083).
+pub const TELEMETRY: &str = "telemetry.jsonl";
+/// The start of the name of each file saying how many lines of one transcript [`TELEMETRY`] has
+/// counted: the rest is a checksum of the transcript's path (`probe/box-token-usage.sh`).
+pub const TELEMETRY_COUNTED: &str = "telemetry.counted.";
+/// When the turn under way started, in seconds since the epoch: `probe/box-status.sh` writes it
+/// and `probe/box-token-usage.sh` reads it.
+pub const TURN_STARTED: &str = "turn.started";
 /// Which branch the box is on, where its checkout is and when it last said so, `{branch, dir,
 /// lastSeen, started}` (`store/sandbox-bootstrap.sh` at its start, `probe/box-status.sh` at each
 /// turn): the box's entry in the registry, `registry::all_sandboxes` (SKEIN-1948). It was the box's
-/// key in the store's `sandboxes.json`, which any box of the repo could rewrite.
+/// key in the store's `sandboxes.json`, which any box of the repo could rewrite. Its last word goes
+/// into the repo's `state::runs::destroyed` when the box is destroyed.
 pub const REGISTRY: &str = "registry.json";
 /// The box's boot report: what its kit found as it started (its store link, shared home, tools,
 /// the prompts its agent will ask) and the hook revision its session loaded, `probe_revision`
@@ -164,141 +179,675 @@ pub fn write_stopped(name: &Name, agent: &str, why: StopReason) -> Result<(), St
     crate::util::write_atomic(&dir.join(LAUNCH), &dir, format!("{record}\n").as_bytes())
 }
 
-/// Where each report was in the repo's store before SKEIN-1896, as `(kind directory, suffix of
-/// the box's name, file now)`: `<store>/<kind>/<box><suffix>` moves to [`report`]`(box, file)`.
-const OLD_PLACES: &[(&str, &str, &str)] = &[
-    ("status", ".json", TURN),
-    ("status", ".agents", SUBAGENTS),
-    ("status", ".precompact", PRECOMPACT),
-    ("status", ".mod.json", ENGINE),
-    ("status", ".agent.json", LAUNCH),
-    ("sessions", ".json", SESSION),
-    ("tasks", ".json", TASK),
-    // SKEIN-1948. The journal is not carried: the store's copy is the repo's record and stays.
-    // Nor the store's `sandboxes.json`, whose entries are one file and not one per box; see
-    // `registry::all_sandboxes`.
-    ("hook-log", ".jsonl", HOOK_LOG),
-    ("diffs", ".json", DIFF),
-    // SKEIN-1954.
-    ("skein/boot", ".json", BOOT),
-];
+/// The most of one box's journal or token counts [`file_run`] files: far past any real run, and a
+/// bound on what a box can make skein copy.
+const RUN_CAP: u64 = 64 << 20;
 
-/// **Once, at start: move each report a box filed in one of `stores` into its own directory**
-/// (SKEIN-1896, SKEIN-1948, SKEIN-1954); `probes::carry_old_reports` hands it every store skein
-/// knows. Each file named in [`OLD_PLACES`] whose name is a box with a placement record (`placed`)
-/// moves to that box's directory, made here only when there is a file to carry into it, unless the
-/// box has already written one there, which is newer; either way the store's copy is removed
-/// ([`carry_one`]). Returns how many moved. A no-op once no store holds one.
+/// **File what outlives box `name`'s run into its repo's directory** (`state::runs`): its token
+/// counts, appended to those of its earlier runs and taken out of its reports, and its journal, a
+/// copy in place of the last one. Called once the box is stopped or destroyed, so nothing of the
+/// box is writing them. A box that wrote neither files nothing, and nothing is made for it.
 ///
-/// **Only a box with a record**, because a box's reports directory is what says it is a box
-/// (`registry::all_sandboxes`: one the launcher started and nothing destroyed). Carrying a departed
-/// box's last report would make it a box again, so mail to it reads as delivered rather than gone.
-/// Its file stays in the store, where nothing reads it.
-///
-/// And for such a departed box, a reports directory that holds nothing at all is removed: what an
-/// earlier start of this move left when it made the directory and its rename failed across
-/// filesystems. Only for a name the stores still hold a report of, so a directory skein cannot
-/// attribute to that start is left alone.
-///
-/// A box started before this keeps writing its reports into the store until it starts again,
-/// and nothing reads them there: its row reads `not-reporting` until then.
-pub fn carry_old_reports_from(stores: &[PathBuf], placed: impl Fn(&str) -> bool) -> usize {
-    let mut moved = 0;
-    let mut departed = std::collections::BTreeSet::new();
-    for store in stores {
-        for (kind, suffix, file) in OLD_PLACES {
-            let dir = store.join(kind);
-            let Ok(entries) = std::fs::read_dir(&dir) else {
-                continue;
+/// Both are the box's own to write, so they are opened as such ([`Held::take`]: no link, no FIFO).
+/// What cannot be filed stays in the reports, and the answer says which and why.
+pub fn file_run(home: &Path, repo: &str, name: &Name) -> Result<(), String> {
+    use crate::state::runs;
+    let shown = box_reports_dir(name.as_str());
+    let Ok(dir) = Beneath::root(&shown) else {
+        // No reports: a box whose launcher made it none.
+        return Ok(());
+    };
+    let own = Held { dir, shown };
+    if !own.dir.has(TELEMETRY) && !own.dir.has(JOURNAL_WHOLE) {
+        return Ok(());
+    }
+    crate::state::locks::hold(&crate::state::locks::runs(home, repo), || {
+        let mut trouble = Vec::new();
+        if own.dir.has(TELEMETRY) {
+            let to = runs::telemetry(home, repo, name.as_str());
+            let filed = (own.take(TELEMETRY))
+                .and_then(|taken| append(&to, &taken.bytes).and_then(|()| own.drop(&taken)));
+            if let Err(e) = filed {
+                let from = own.shown.join(TELEMETRY);
+                trouble.push(format!("its token counts, {}: {e}", from.display()));
+            }
+        }
+        if own.dir.has(JOURNAL_WHOLE) {
+            let to = runs::journal(home, repo, name.as_str());
+            let filed = (own.take(JOURNAL_WHOLE).map_err(|e| e.to_string())).and_then(|taken| {
+                let dir = runs::journals(home, repo);
+                std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+                crate::util::write_atomic(&to, &dir, &taken.bytes)
+            });
+            if let Err(e) = filed {
+                let from = own.shown.join(JOURNAL_WHOLE);
+                trouble.push(format!("its journal, {}: {e}", from.display()));
+            }
+        }
+        match trouble.is_empty() {
+            true => Ok(()),
+            false => Err(trouble.join("; ")),
+        }
+    })
+}
+
+/// **Say in repo `repo`'s runs that box `name` was destroyed**: one line, the box's own registry
+/// entry (its branch, when it started, when it last spoke) with its name and the time. A box with
+/// no entry that reads gets a line all the same, with the name and the time.
+pub fn file_destroyed(home: &Path, repo: &str, name: &Name) -> Result<(), String> {
+    let entry =
+        crate::boxfile::read_text(&report(name.as_str(), REGISTRY), crate::boxfile::SIGNAL_CAP)
+            .ok()
+            .and_then(|t| {
+                serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&t).ok()
+            });
+    let mut line = entry.unwrap_or_default();
+    line.insert("name".into(), name.as_str().into());
+    line.insert(
+        "archivedAt".into(),
+        chrono::Utc::now()
+            .format("%Y-%m-%dT%H:%M:%SZ")
+            .to_string()
+            .into(),
+    );
+    let text = format!("{}\n", serde_json::Value::Object(line));
+    let to = crate::state::runs::destroyed(home, repo);
+    crate::state::locks::hold(&crate::state::locks::runs(home, repo), || {
+        append(&to, text.as_bytes()).map_err(|e| format!("{}: {e}", to.display()))
+    })
+}
+
+/// Append `what` to `to`, a file in skein's home, made with its directory if missing, and all of it
+/// or none: `to` is cut back to what it was when the write fails partway, so a second try does not
+/// repeat a half. `what` is lines, and a last one without its end is given one, so what is appended
+/// next starts a line of its own.
+fn append(to: &Path, what: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    if let Some(dir) = to.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut out = std::fs::File::options()
+        .create(true)
+        .append(true)
+        .open(to)?;
+    let before = out.metadata()?.len();
+    let end: &[u8] = match what.last() {
+        None | Some(b'\n') => b"",
+        Some(_) => b"\n",
+    };
+    let wrote = (out.write_all(what))
+        .and_then(|()| out.write_all(end))
+        .and_then(|()| out.sync_all());
+    if wrote.is_err() {
+        let _ = out.set_len(before);
+    }
+    wrote
+}
+
+/// A directory a box can write, held open ([`Beneath`]), and its path, which is for saying where
+/// something is and never for reaching it.
+struct Held {
+    dir: Beneath,
+    shown: PathBuf,
+}
+
+/// A plain file as it was read, and which file that was.
+struct Taken {
+    name: String,
+    bytes: Vec<u8>,
+    meta: std::fs::Metadata,
+}
+
+impl Held {
+    /// `<this>/<kind>`, one name at a time and through no link. `None` when it is not there.
+    fn below(&self, kind: &str) -> std::io::Result<Option<Held>> {
+        let mut at = self.dir.dir(".", false)?;
+        for part in kind.split('/') {
+            at = match at.dir(part, false) {
+                Ok(next) => next,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                Err(e) => return Err(e),
             };
-            for entry in entries.flatten() {
-                // A plain file only: a link in the store is a box's, and could name anything.
-                if !entry.file_type().is_ok_and(|t| t.is_file()) {
-                    continue;
-                }
-                let Some(name) = entry.file_name().to_str().and_then(|f| {
-                    let stem = f.strip_suffix(suffix)?;
-                    // `<box>.json` must not take `<box>.mod.json` as a box named `<box>.mod`.
-                    (!stem.contains('.')).then_some(stem)?;
-                    Name::new(stem)
-                }) else {
-                    continue;
-                };
-                if !placed(name.as_str()) {
-                    departed.insert(name);
-                    continue;
-                }
-                moved += usize::from(carry_one(&entry.path(), name.as_str(), file).is_ok());
+        }
+        Ok(Some(Held {
+            dir: at,
+            shown: self.shown.join(kind),
+        }))
+    }
+
+    /// The names of the plain files directly here.
+    fn files(&self) -> Vec<String> {
+        let found = self.dir.entries().unwrap_or_default();
+        between("listed", &self.shown);
+        let plain = found.into_iter().filter(|(_, plain)| *plain);
+        plain.map(|(name, _)| name).collect()
+    }
+
+    /// Read `file` whole, by the one descriptor that says it is a plain file and how big: no link
+    /// is followed and no FIFO waited on. Refused over [`RUN_CAP`], and when it changed while it
+    /// was read, which is a box still writing it.
+    fn take(&self, file: &str) -> std::io::Result<Taken> {
+        use std::io::{Error, Read as _};
+        between("reading", &self.shown.join(file));
+        let (mut open, meta) = self.dir.open_regular(file)?;
+        if meta.len() > RUN_CAP {
+            return Err(Error::other(format!("it is larger than {RUN_CAP} bytes")));
+        }
+        let mut bytes = Vec::with_capacity(meta.len() as usize);
+        (&mut open).take(RUN_CAP + 1).read_to_end(&mut bytes)?;
+        let after = open.metadata()?;
+        if bytes.len() as u64 != meta.len()
+            || after.len() != meta.len()
+            || after.modified()? != meta.modified()?
+        {
+            return Err(Error::other("it changed while it was read"));
+        }
+        Ok(Taken {
+            name: file.to_string(),
+            bytes,
+            meta,
+        })
+    }
+
+    /// Remove what [`Held::take`] read, unless its name is something else's by now.
+    // `stat`'s fields are not the same width on every platform.
+    #[allow(clippy::unnecessary_cast)]
+    fn drop(&self, taken: &Taken) -> std::io::Result<()> {
+        use std::os::unix::fs::MetadataExt;
+        between("removing", &self.shown.join(&taken.name));
+        let now = self.dir.stat(&taken.name)?;
+        if (now.st_dev as u64, now.st_ino as u64) != (taken.meta.dev(), taken.meta.ino()) {
+            return Err(std::io::Error::other("another file has its name now"));
+        }
+        self.dir.unlink(&taken.name)
+    }
+
+    /// Remove `file`, whatever has the name: only the name goes, never what a link leads to.
+    fn remove(&self, file: &str, left: &mut Vec<String>) {
+        between("removing", &self.shown.join(file));
+        if let Err(e) = self.dir.unlink(file) {
+            let path = self.shown.join(file);
+            left.push(format!("{} could not be removed: {e}", path.display()));
+        }
+    }
+
+    /// Leave `file`, which is about a box of another repo, and say so.
+    fn leave(&self, file: &str, done: &mut Cleared) {
+        done.left.push(format!(
+            "{} is about a box of another repo, so it stays",
+            self.shown.join(file).display()
+        ));
+    }
+
+    /// Say whether `file` moved.
+    fn moved(&self, file: &str, how: std::io::Result<()>, done: &mut Cleared) {
+        match how {
+            Ok(()) => done.moved += 1,
+            Err(e) => {
+                let path = self.shown.join(file);
+                let said = format!("{} could not be moved: {e}", path.display());
+                done.left.push(said);
             }
         }
     }
-    for name in departed {
-        let dir = box_reports_dir(name.as_str());
-        // A real directory only, never through a link; `remove_dir` takes only an empty one.
-        if std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
-            let _ = std::fs::remove_dir(&dir);
-        }
-    }
-    moved
 }
 
-/// Move one old report, `from`, to `box_name`'s `file`, or remove it when the box already has
-/// one there. The store and the fleet root need not be one filesystem (on the owner's machine the
-/// store is on the shared volume and the fleet root is not), so a rename that fails with `EXDEV`
-/// is done as a copy: into a temporary name beside the report, with the store's modification
-/// time, read back and compared byte for byte with the source, and put in place without replacing
-/// a report the box wrote meanwhile. The source goes only after that, and stays when anything
-/// above fails, for the next start to try again.
-fn carry_one(from: &Path, box_name: &str, file: &str) -> std::io::Result<()> {
-    let to = report(box_name, file);
-    if to.exists() {
-        return std::fs::remove_file(from);
-    }
-    let dir = box_reports_dir(box_name);
-    let made = !dir.exists();
-    std::fs::create_dir_all(&dir)?;
-    let carried = carry_into(from, &to, &dir, file);
-    if carried.is_err() && made {
-        // Made for this file alone: an empty directory is not left behind for it.
-        let _ = std::fs::remove_dir(&dir);
-    }
-    carried
+/// What becomes of one kind of record a box's scripts once kept in the repo's store.
+#[derive(Clone, Copy)]
+enum Old {
+    /// Moved to this file of the box's reports, where the box writes it now.
+    Report(&'static str),
+    /// Removed: nothing reads it, and nothing it says is worth keeping.
+    Dead,
 }
 
-/// [`carry_one`]'s move, once the box's directory is there.
-fn carry_into(from: &Path, to: &Path, dir: &Path, file: &str) -> std::io::Result<()> {
-    match std::fs::rename(from, to) {
-        Err(e) if e.raw_os_error() == Some(libc::EXDEV) => {}
-        done => return done,
-    }
-    let before = std::fs::metadata(from)?;
-    let temp = dir.join(format!(".{file}.carry"));
-    let copied = (|| {
-        std::fs::copy(from, &temp)?;
-        let mut times = std::fs::FileTimes::new().set_modified(before.modified()?);
-        if let Ok(accessed) = before.accessed() {
-            times = times.set_accessed(accessed);
+/// Where each record a box kept about itself was in the repo's store, by directory: the end of the
+/// file's name after the box's, and what becomes of it. A name is read by the longest end it has,
+/// so `web.mod.json` is box `web`'s and not the turn state of a box `web.mod`.
+const OLD_PLACES: &[(&str, &[(&str, Old)])] = &[
+    (
+        "status",
+        &[
+            (".json", Old::Report(TURN)),
+            (".agents", Old::Report(SUBAGENTS)),
+            (".precompact", Old::Report(PRECOMPACT)),
+            (".mod.json", Old::Report(ENGINE)),
+            (".agent.json", Old::Report(LAUNCH)),
+            (".agents.lock", Old::Dead),
+            // What the screen observer wrote until SKEIN-1523.
+            (".pane.json", Old::Dead),
+        ],
+    ),
+    ("sessions", &[(".json", Old::Report(SESSION))]),
+    ("tasks", &[(".json", Old::Report(TASK))]),
+    (
+        "hook-log",
+        &[(".jsonl", Old::Report(HOOK_LOG)), (".jsonl.tmp", Old::Dead)],
+    ),
+    (
+        "diffs",
+        &[
+            (".json", Old::Report(DIFF)),
+            // The patch and the commit list `box-diff.sh` wrote until SKEIN-1803.
+            (".patch", Old::Dead),
+            (".commits", Old::Dead),
+        ],
+    ),
+    ("skein/boot", &[(".json", Old::Report(BOOT))]),
+    ("telemetry/.turn-start", &[("", Old::Report(TURN_STARTED))]),
+    // The removed Codex runtime's own counters (SKEIN-1511).
+    (
+        "telemetry/.codex-turn",
+        &[
+            (".offset.json", Old::Dead),
+            (".tools", Old::Dead),
+            (".tools.lock", Old::Dead),
+        ],
+    ),
+];
+
+/// The start of the temporary names each script gave a file it was still writing, in [`OLD_PLACES`]'
+/// directories and at the top of the store: what a script killed halfway left.
+const OLD_TEMPORARY: &[&str] = &[".st.", ".pane.", ".ss.", ".tk.", ".sbxreg.", ".codex-off."];
+
+/// The box a store's file is named for, as [`clear_stores`] treats what the file says.
+enum Whose {
+    /// A box of the repo whose store this is.
+    Own,
+    /// A box of another repo.
+    Anothers,
+    /// No box that is here.
+    Nobodys,
+}
+
+/// What one start's [`clear_stores`] did.
+#[derive(Debug, Default, PartialEq)]
+pub struct Cleared {
+    /// How many records moved out of the stores.
+    pub moved: usize,
+    /// What was left where it is, one sentence each, and why.
+    pub left: Vec<String>,
+}
+
+/// **At each server start: take out of every repo's store what skein's scripts once wrote there as
+/// they ran** (SKEIN-1896, SKEIN-1948, SKEIN-1954, SKEIN-1083), so a store holds what a person or
+/// an agent wrote. `stores` is each repo's id and store. Nothing is left to do once no store holds
+/// any of it.
+///
+/// * **What a box says about itself** ([`OLD_PLACES`]) moves into that box's own reports, for a box
+///   with a placement record (`placed`), unless the box has already written one there, which is
+///   newer. A box without one is gone, or not here yet, and what its row last said is removed: a
+///   reports directory is what says a box is one (`registry::all_sandboxes`), so making one for a
+///   departed box would bring it back. Only out of the store its own repo keeps (`own`): any
+///   other is written by another repo's boxes, and what it says of this one stays there and is said.
+/// * **What outlives a box** (`journals/`, `telemetry/`, `handoffs/`, `skein/imports/`,
+///   `history.jsonl`) moves into the
+///   repo's `state::runs`, whoever's it is.
+/// * **What nothing reads any more** is removed: `sandboxes.json`, whose entries each box keeps in
+///   its own reports, and the locks and temporary files beside it.
+///
+/// Then each directory it emptied is removed. Everything else in the store is somebody's, and is
+/// not touched: a file here goes only by a name skein's scripts gave it, a link is never followed,
+/// and a file that cannot be moved or read is left and said.
+///
+/// **The boxes may be running, and each can write its store and its reports while this runs outside
+/// them all.** So every directory is held open and every file reached from it ([`Held`]), and what
+/// moves is the bytes of the one descriptor that was checked, written to a new file: a directory or
+/// a file a box swaps for a link at any moment is refused, and a box still holding the old file
+/// open has no hand on the new one.
+///
+/// A box started before the update that brought this has the scripts' new copies already, since it
+/// runs them from skein's installed plugin, which a server start rewrites in place. A script it
+/// was in the middle of may leave one more file here, for the next start.
+pub fn clear_stores(
+    home: &Path,
+    stores: &[(String, PathBuf)],
+    placed: impl Fn(&str) -> bool,
+    own: impl Fn(&str, &Path) -> bool,
+) -> Cleared {
+    let mut done = Cleared::default();
+    let mut departed = std::collections::BTreeSet::new();
+    for (repo, path) in stores {
+        let whose = |name: &str| match (placed(name), own(name, path)) {
+            (false, _) => Whose::Nobodys,
+            (true, true) => Whose::Own,
+            (true, false) => Whose::Anothers,
+        };
+        let store = match Beneath::root(path) {
+            Ok(dir) => Held {
+                dir,
+                shown: path.clone(),
+            },
+            Err(e) => {
+                let said = format!("{} could not be opened as a store: {e}", path.display());
+                done.left.push(said);
+                continue;
+            }
+        };
+        clear_reports(&store, &whose, &mut departed, &mut done);
+        clear_counted(&store, &whose, &mut done);
+        clear_runs(home, repo, &store, &mut done);
+        clear_registry(home, repo, &store, &mut done);
+        // Deepest first: `telemetry/` holds three of these.
+        for dir in [
+            "telemetry/.codex-turn",
+            "telemetry/.turn-start",
+            "telemetry/.offsets",
+            "telemetry",
+            "status",
+            "sessions",
+            "tasks",
+            "hook-log",
+            "diffs",
+            "journals",
+            "handoffs",
+            "skein/boot",
+            "skein/imports",
+        ] {
+            remove_emptied(&store, dir, &mut done.left);
         }
-        std::fs::File::options()
-            .write(true)
-            .open(&temp)?
-            .set_times(times)?;
-        let after = std::fs::metadata(from)?;
-        // A box still writing the store's copy: the next start carries what it wrote.
-        if after.len() != before.len() || after.modified()? != before.modified()? {
-            return Err(std::io::Error::other(
-                "the report changed while it was copied",
+    }
+    if let Ok(reports) = Beneath::root(Path::new(&reports_dir())) {
+        for name in departed {
+            // A directory an earlier start made for a departed box and then could not fill. Never a
+            // link, and only an empty one.
+            let _ = reports.rmdir(name.as_str());
+        }
+    }
+    done
+}
+
+/// The plain files directly in `<store>/<kind>`, and that directory held open. None when it is not
+/// there or any part of `kind` is a link: what is behind one is not the store's
+/// ([`remove_emptied`] says so).
+fn files_in(store: &Held, kind: &str) -> Option<(Held, Vec<String>)> {
+    let dir = store.below(kind).ok().flatten()?;
+    let files = dir.files();
+    Some((dir, files))
+}
+
+/// The box a file is about and what follows its name, by the longest of `ends` the name has.
+fn box_of<'a, T: Copy>(file: &str, ends: &'a [(&'a str, T)]) -> Option<(Name, T)> {
+    let (end, what) = ends
+        .iter()
+        .filter(|(end, _)| file.ends_with(end))
+        .max_by_key(|(end, _)| end.len())?;
+    Some((Name::new(file.strip_suffix(end)?)?, *what))
+}
+
+fn is_temporary(file: &str) -> bool {
+    OLD_TEMPORARY.iter().any(|start| file.starts_with(start))
+}
+
+/// [`OLD_PLACES`], for one store.
+fn clear_reports(
+    store: &Held,
+    whose: &impl Fn(&str) -> Whose,
+    departed: &mut std::collections::BTreeSet<Name>,
+    done: &mut Cleared,
+) {
+    for (kind, ends) in OLD_PLACES {
+        let Some((dir, files)) = files_in(store, kind) else {
+            continue;
+        };
+        for file in files {
+            if is_temporary(&file) {
+                dir.remove(&file, &mut done.left);
+                continue;
+            }
+            let Some((name, what)) = box_of(&file, ends) else {
+                continue;
+            };
+            match what {
+                Old::Report(report) => match whose(name.as_str()) {
+                    Whose::Own => {
+                        dir.moved(&file, carry_one(&dir, &file, name.as_str(), report), done);
+                    }
+                    Whose::Anothers => dir.leave(&file, done),
+                    Whose::Nobodys => {
+                        dir.remove(&file, &mut done.left);
+                        departed.insert(name);
+                    }
+                },
+                Old::Dead => dir.remove(&file, &mut done.left),
+            }
+        }
+    }
+}
+
+/// How far into each transcript a box's token counts go: `telemetry/.offsets/<box>.<checksum>`, one
+/// file per transcript, moved into the box's reports so its next turn is counted from there and not
+/// from the transcript's first line.
+fn clear_counted(store: &Held, whose: &impl Fn(&str) -> Whose, done: &mut Cleared) {
+    let Some((dir, files)) = files_in(store, "telemetry/.offsets") else {
+        return;
+    };
+    for file in files {
+        let Some((name, key)) = file.rsplit_once('.').and_then(|(name, key)| {
+            let digits = !key.is_empty() && key.bytes().all(|b| b.is_ascii_digit());
+            digits.then_some(())?;
+            Some((Name::new(name)?, key))
+        }) else {
+            continue;
+        };
+        let to = format!("{TELEMETRY_COUNTED}{key}");
+        match whose(name.as_str()) {
+            Whose::Own => dir.moved(&file, carry_one(&dir, &file, name.as_str(), &to), done),
+            Whose::Anothers => dir.leave(&file, done),
+            Whose::Nobodys => dir.remove(&file, &mut done.left),
+        }
+    }
+}
+
+/// What outlives its box, from one store into its repo's `state::runs`.
+fn clear_runs(home: &Path, repo: &str, store: &Held, done: &mut Cleared) {
+    use crate::state::runs;
+    let kinds = ["journals", "telemetry", "handoffs", "skein/imports"];
+    let kinds = kinds.map(|kind| files_in(store, kind).filter(|(_, files)| !files.is_empty()));
+    if kinds.iter().all(|kind| kind.is_none()) {
+        return;
+    }
+    let [journals, telemetry, handoffs, imports] = &kinds;
+    // Under the lock a stop files under, so a box stopped now and this do not write one file at once.
+    let filed = crate::state::locks::hold(&crate::state::locks::runs(home, repo), || {
+        for (dir, file) in each(journals) {
+            if file.ends_with(".md.tmp") {
+                dir.remove(file, &mut done.left);
+            } else if box_of(file, &[(".md", ())]).is_some() {
+                dir.moved(file, keep(dir, file, &runs::journals(home, repo)), done);
+            }
+        }
+        for (dir, file) in each(telemetry) {
+            if let Some((name, ())) = box_of(file, &[(".jsonl", ())]) {
+                let to = runs::telemetry(home, repo, name.as_str());
+                dir.moved(file, append_kept(dir, file, &to), done);
+            }
+        }
+        for (dir, file) in each(handoffs) {
+            if file.ends_with(".md") {
+                dir.moved(file, keep(dir, file, &runs::handoffs(home, repo)), done);
+            }
+        }
+        for (dir, file) in each(imports) {
+            if file.ends_with(".json") {
+                dir.moved(file, keep(dir, file, &runs::imports(home, repo)), done);
+            }
+        }
+        Ok(())
+    });
+    if let Err(e) = filed {
+        done.left.push(format!(
+            "{}: its boxes' journals, token counts, hand-off briefs and import receipts were left there: {e}",
+            store.shown.display()
+        ));
+    }
+}
+
+fn each(kind: &Option<(Held, Vec<String>)>) -> impl Iterator<Item = (&Held, &String)> {
+    kind.iter()
+        .flat_map(|(dir, files)| files.iter().map(move |file| (dir, file)))
+}
+
+/// Move `file` into skein's own directory `to`, or beside a file already there under the next free
+/// name (`web-a.2.md`), so nothing a later run filed is written over. One already there with the
+/// same bytes is this one, from a start that stopped before it removed the store's.
+fn keep(from: &Held, file: &str, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    let into = Beneath::root(to)?;
+    let taken = from.take(file)?;
+    let (stem, end) = file.rsplit_once('.').unwrap_or((file, ""));
+    for n in 1.. {
+        let name = match n {
+            1 => file.to_string(),
+            n => format!("{stem}.{n}.{end}"),
+        };
+        if !into.has(&name) {
+            place_new(&taken, &into, &name)?;
+            break;
+        }
+        if crate::boxfile::read(&to.join(&name), RUN_CAP).is_ok_and(|b| b == taken.bytes) {
+            break;
+        }
+    }
+    from.drop(&taken)
+}
+
+/// Move the lines of `file` to the end of skein's own `to`. Lines already there, at its end, are
+/// these, from a start that stopped before it removed the store's.
+fn append_kept(from: &Held, file: &str, to: &Path) -> std::io::Result<()> {
+    let taken = from.take(file)?;
+    let there = |kept: Vec<u8>| {
+        let lines = |b: &[u8]| b.strip_suffix(b"\n").unwrap_or(b).to_vec();
+        lines(&kept).ends_with(&lines(&taken.bytes))
+    };
+    if !std::fs::read(to).is_ok_and(there) {
+        append(to, &taken.bytes)?;
+    }
+    from.drop(&taken)
+}
+
+/// The store's own registry of its boxes, and what sat beside it. One that does not read as JSON is
+/// left and said: skein did not write it so.
+fn clear_registry(home: &Path, repo: &str, store: &Held, done: &mut Cleared) {
+    for file in store.files() {
+        match file.as_str() {
+            "sandboxes.json" => {
+                let gone = store.take(&file).and_then(|taken| {
+                    serde_json::from_slice::<serde_json::Value>(&taken.bytes)?;
+                    store.drop(&taken)
+                });
+                if let Err(e) = gone {
+                    done.left.push(format!(
+                        "{} is not a list of boxes skein can read, so it was not removed: {e}. \
+                         Nothing reads it: delete it if it holds nothing of yours",
+                        store.shown.join(&file).display()
+                    ));
+                }
+            }
+            "history.jsonl" => {
+                let to = crate::state::runs::destroyed(home, repo);
+                let lock = crate::state::locks::runs(home, repo);
+                let moved = crate::state::locks::hold(&lock, || {
+                    append_kept(store, &file, &to).map_err(|e| e.to_string())
+                });
+                store.moved(&file, moved.map_err(std::io::Error::other), done);
+            }
+            ".sandboxes.lock" | ".settings.json.lock" => store.remove(&file, &mut done.left),
+            _ if is_temporary(&file) => store.remove(&file, &mut done.left),
+            _ => {}
+        }
+    }
+}
+
+/// Remove `<store>/<kind>` when nothing is left in it but a Finder's `.DS_Store`, and say so when
+/// something is. Never through a link.
+fn remove_emptied(store: &Held, kind: &str, left: &mut Vec<String>) {
+    let shown = store.shown.join(kind);
+    let (above, last) = match kind.rsplit_once('/') {
+        Some((above, last)) => (store.below(above), last),
+        None => (
+            store.dir.dir(".", false).map(|dir| {
+                let shown = store.shown.clone();
+                Some(Held { dir, shown })
+            }),
+            kind,
+        ),
+    };
+    let held = above.and_then(|above| {
+        let Some(above) = above else { return Ok(None) };
+        Ok(above.below(last)?.map(|dir| (above, dir)))
+    });
+    let (above, dir) = match held {
+        Ok(Some(held)) => held,
+        Ok(None) => return,
+        Err(e) => {
+            left.push(format!(
+                "{} is not a directory skein made, so it was not read: {e}",
+                shown.display()
             ));
+            return;
         }
-        if std::fs::read(&temp)? != std::fs::read(from)? {
-            return Err(std::io::Error::other("the copy is not the report"));
+    };
+    let entries = dir.dir.entries();
+    between("emptying", &shown);
+    if entries.is_ok_and(|all| all.iter().all(|(name, _)| name == ".DS_Store")) {
+        let _ = dir.dir.unlink(".DS_Store");
+        if above.dir.rmdir(last).is_ok() {
+            return;
         }
-        // A link, not a rename, so a report the box wrote since is never replaced.
-        std::fs::hard_link(&temp, to)
+    }
+    left.push(format!(
+        "{} still holds files skein did not name or could not move, so it stays",
+        shown.display()
+    ));
+}
+
+/// Move the old report `from` holds as `file` to `box_name`'s `report`, or remove it when the box
+/// already has one there.
+fn carry_one(from: &Held, file: &str, box_name: &str, report: &str) -> std::io::Result<()> {
+    let taken = from.take(file)?;
+    std::fs::create_dir_all(reports_dir())?;
+    let reports = Beneath::root(Path::new(&reports_dir()))?;
+    let made = !reports.has(box_name);
+    let own = reports.dir(box_name, true)?;
+    between("placing", &box_reports_dir(box_name).join(report));
+    let placed = match own.has(report) {
+        true => Ok(()),
+        false => place_new(&taken, &own, report),
+    };
+    if placed.is_err() && made {
+        // Made for this file alone: an empty directory is not left behind for it.
+        let _ = reports.rmdir(box_name);
+    }
+    placed?;
+    from.drop(&taken)
+}
+
+/// Write what was taken as the new file `name` in `into`, with its mode and modification time:
+/// under a temporary name first, read back and compared, and given its name without replacing a
+/// file the box put there meanwhile.
+fn place_new(taken: &Taken, into: &Beneath, name: &str) -> std::io::Result<()> {
+    use std::io::{Read as _, Seek as _, Write as _};
+    use std::os::unix::fs::PermissionsExt;
+    let temp = format!(".{name}.carry");
+    let _ = into.unlink(&temp);
+    let mut file = into.create_new(&temp)?;
+    let placed = (|| {
+        file.write_all(&taken.bytes)?;
+        file.sync_all()?;
+        file.rewind()?;
+        let mut back = Vec::with_capacity(taken.bytes.len());
+        file.read_to_end(&mut back)?;
+        if back != taken.bytes {
+            return Err(std::io::Error::other("the copy is not the file"));
+        }
+        let mode = taken.meta.permissions().mode() & 0o777;
+        file.set_permissions(std::fs::Permissions::from_mode(mode))?;
+        file.set_modified(taken.meta.modified()?)?;
+        into.link(&temp, name)
     })();
-    let _ = std::fs::remove_file(&temp);
-    copied?;
-    std::fs::remove_file(from)
+    let _ = into.unlink(&temp);
+    placed
 }
 
 #[cfg(test)]
@@ -338,10 +887,15 @@ mod tests {
         std::fs::create_dir_all(box_reports_dir("other-main")).unwrap();
         std::fs::write(report("other-main", ENGINE), "new engine").unwrap();
 
-        assert_eq!(
-            carry_old_reports_from(std::slice::from_ref(&store), |_| true),
-            9
-        );
+        let clear = || {
+            clear_stores(
+                &root.join("home"),
+                &[("web".into(), store.clone())],
+                |_| true,
+                |_, _| true,
+            )
+        };
+        assert_eq!(clear().moved, 9);
         for (file, body) in [
             (TURN, "turn"),
             (ENGINE, "engine"),
@@ -377,10 +931,13 @@ mod tests {
             assert!(!store.join(gone).exists(), "{gone} was left in the store");
         }
         assert!(store.join("status/notes.txt").exists());
-        assert_eq!(
-            carry_old_reports_from(std::slice::from_ref(&store), |_| true),
-            0
-        );
+        let again = clear();
+        assert_eq!(again.moved, 0);
+        assert_eq!(again.left.len(), 1, "{again:?}");
+        assert!(again.left[0].contains("status still holds"), "{again:?}");
+        for emptied in ["sessions", "tasks", "hook-log", "diffs"] {
+            assert!(!store.join(emptied).exists(), "{emptied} was left, empty");
+        }
     }
 
     /// A directory under `/dev/shm`, removed when it goes out of scope: a tmpfs, so a second
@@ -441,8 +998,16 @@ mod tests {
             .unwrap();
 
         assert_eq!(
-            carry_old_reports_from(std::slice::from_ref(&store), |_| true),
-            1,
+            clear_stores(
+                &root.join("home"),
+                &[("web".into(), store)],
+                |_| true,
+                |_, _| true
+            ),
+            Cleared {
+                moved: 1,
+                left: vec![]
+            },
             "the report was not carried across filesystems"
         );
         assert_eq!(
@@ -471,7 +1036,7 @@ mod tests {
         );
     }
 
-    /// **A departed box's report is not carried, and the empty directory an earlier start left
+    /// **A departed box's report is removed and not carried, and the empty directory an earlier start left
     /// for it goes; a box with a record is carried, and nothing else is touched.** A box's reports
     /// directory is what says it is a box (`registry::all_sandboxes`).
     ///
@@ -499,8 +1064,16 @@ mod tests {
         let placed = |name: &str| name == "web-main";
 
         assert_eq!(
-            carry_old_reports_from(std::slice::from_ref(&store), placed),
-            1
+            clear_stores(
+                &root.join("home"),
+                &[("web".into(), store.clone())],
+                placed,
+                |_, _| true
+            ),
+            Cleared {
+                moved: 1,
+                left: vec![]
+            }
         );
         assert_eq!(
             std::fs::read_to_string(report("web-main", TURN))
@@ -514,8 +1087,8 @@ mod tests {
             "a departed box has a reports directory, so it reads as a box"
         );
         assert!(
-            store.join("status/gone-main.json").is_file(),
-            "a departed box's report was taken out of the store"
+            !store.join("status").exists(),
+            "what a departed box last said was left in the store"
         );
         assert_eq!(
             std::fs::read_to_string(report("kept-main", TURN))
@@ -528,5 +1101,494 @@ mod tests {
             box_reports_dir("other-main").is_dir(),
             "an empty directory no store holds a report of was removed"
         );
+    }
+
+    /// A scratch home, fleet and the store of repo `web`, all pinned.
+    struct Scratch {
+        home: PathBuf,
+        store: PathBuf,
+        _dir: crate::testutil::TempDir,
+        _pins: crate::testutil::EnvPins,
+    }
+
+    impl Scratch {
+        fn new() -> Scratch {
+            let dir = crate::testutil::tempdir();
+            let mut pins = crate::testutil::env_pins();
+            pins.set("SKEIN_FLEET_ROOT", dir.join("fleet"));
+            let home = dir.join("home");
+            pins.set("SKEIN_HOME", &home);
+            let store = crate::state::home::repo_store(&home, "web").join("data");
+            std::fs::create_dir_all(&store).unwrap();
+            Scratch {
+                home,
+                store,
+                _dir: dir,
+                _pins: pins,
+            }
+        }
+
+        fn put(&self, rel: &str, body: &str) {
+            let at = self.store.join(rel);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, body).unwrap();
+        }
+
+        fn clear(&self) -> Cleared {
+            clear_stores(
+                &self.home,
+                &[("web".into(), self.store.clone())],
+                |name| name == "web-main",
+                |_, _| true,
+            )
+        }
+
+        /// Every file, link and empty directory in the store, by its path in it.
+        fn listing(&self) -> Vec<String> {
+            fn walk(base: &Path, dir: &Path, out: &mut Vec<String>) {
+                let entries: Vec<_> = std::fs::read_dir(dir).unwrap().flatten().collect();
+                if entries.is_empty() && dir != base {
+                    out.push(format!("{}/", dir.strip_prefix(base).unwrap().display()));
+                }
+                for e in entries {
+                    match e.file_type().unwrap().is_dir() {
+                        true => walk(base, &e.path(), out),
+                        false => {
+                            out.push((e.path().strip_prefix(base).unwrap()).display().to_string())
+                        }
+                    }
+                }
+            }
+            let mut out = Vec::new();
+            walk(&self.store, &self.store, &mut out);
+            out.sort();
+            out
+        }
+    }
+
+    fn text(path: impl AsRef<Path>) -> String {
+        std::fs::read_to_string(path).unwrap_or_default()
+    }
+
+    /// **A store an older skein kept its records in holds, after one start, only what somebody
+    /// wrote, and what outlives a box is in the repo's directory** (SKEIN-1083). `web-main` is a
+    /// box; `web-gone` was destroyed.
+    ///
+    /// **What would make it fail**: any kind left out of the move (its file is still in the
+    /// listing); authored content or mail touched (it is missing from it); a journal filed over
+    /// one a later run filed; token counts replacing those already filed; a departed box's
+    /// records dropped with its reports; the counted lines not carried, so a transcript is counted
+    /// twice; a second start that moves or says anything.
+    #[test]
+    fn a_store_is_left_with_only_what_somebody_wrote() {
+        use crate::state::runs;
+        let _g = crate::testutil::env_lock();
+        let s = Scratch::new();
+        let authored = [
+            "README.md",
+            "mailbox/1.json",
+            "mailbox/.lock",
+            "memory/MEMORY.md",
+            "memory/status/notes.json",
+            "settings.json",
+            "skills/mine/SKILL.md",
+            "skein/bin/mailbox.sh",
+        ];
+        for rel in authored {
+            s.put(rel, "mine");
+        }
+        for (rel, body) in [
+            ("status/web-main.json", "turn"),
+            ("status/web-main.pane.json", "{}"),
+            ("status/web-main.agents.lock", ""),
+            ("status/.st.a1b2c3", "{}"),
+            ("status/.DS_Store", "x"),
+            ("sessions/web-gone.json", "{}"),
+            ("tasks/.tk.a1b2c3", "{}"),
+            ("hook-log/web-gone.jsonl", "beat"),
+            ("diffs/web-main.patch", "+"),
+            ("diffs/web-main.commits", "a"),
+            ("journals/web-main.md", "main did x"),
+            ("journals/web-gone.md", "gone did y"),
+            ("telemetry/web-main.jsonl", "{\"n\":2}\n"),
+            ("telemetry/web-gone.jsonl", "{\"n\":9}\n"),
+            ("telemetry/.codex-turn/web-main.offset.json", "{}"),
+            ("telemetry/.codex-turn/web-main.tools", "Bash"),
+            ("telemetry/.codex-turn/web-main.tools.lock", ""),
+            ("telemetry/.codex-turn/.codex-off.a1b2c3", "{}"),
+            // A script stopped mid-write left its last line without an end.
+            ("telemetry/web-torn.jsonl", "{\"n\":5}"),
+            ("telemetry/.offsets/web-main.123", "40"),
+            ("telemetry/.offsets/web-gone.123", "7"),
+            ("telemetry/.turn-start/web-main", "1700000000"),
+            ("handoffs/web-gone.md", "carry on"),
+            ("skein/boot/web-gone.json", "{}"),
+            ("skein/imports/20260101T000000Z-web-gone.json", "{}"),
+            ("sandboxes.json", "{\"web-main\":{}}"),
+            ("history.jsonl", "{\"name\":\"web-old\"}\n"),
+            (".sandboxes.lock", ""),
+            (".settings.json.lock", ""),
+            (".sbxreg.a1b2c3", "{}"),
+        ] {
+            s.put(rel, body);
+        }
+        // A run already filed by this skein, before the store was cleared.
+        let filed = runs::journal(&s.home, "web", "web-main");
+        std::fs::create_dir_all(filed.parent().unwrap()).unwrap();
+        std::fs::write(&filed, "a later run").unwrap();
+        let counts = runs::telemetry(&s.home, "web", "web-main");
+        std::fs::create_dir_all(counts.parent().unwrap()).unwrap();
+        std::fs::write(&counts, "{\"n\":1}\n").unwrap();
+
+        let did = s.clear();
+        assert_eq!(did.left, Vec::<String>::new());
+        let mut want: Vec<String> = authored.iter().map(|r| r.to_string()).collect();
+        want.sort();
+        assert_eq!(s.listing(), want);
+
+        assert_eq!(text(&filed), "a later run");
+        let journals = runs::journals(&s.home, "web");
+        assert_eq!(text(journals.join("web-main.2.md")), "main did x");
+        assert_eq!(text(journals.join("web-gone.md")), "gone did y");
+        assert_eq!(text(&counts), "{\"n\":1}\n{\"n\":2}\n");
+        assert_eq!(
+            text(runs::telemetry(&s.home, "web", "web-gone")),
+            "{\"n\":9}\n"
+        );
+        assert_eq!(
+            text(runs::telemetry(&s.home, "web", "web-torn")),
+            "{\"n\":5}\n",
+            "the next line appended would run into this one"
+        );
+        assert_eq!(
+            text(runs::destroyed(&s.home, "web")),
+            "{\"name\":\"web-old\"}\n"
+        );
+        assert_eq!(
+            text(runs::handoffs(&s.home, "web").join("web-gone.md")),
+            "carry on"
+        );
+        assert!(runs::imports(&s.home, "web")
+            .join("20260101T000000Z-web-gone.json")
+            .is_file());
+        assert_eq!(text(report("web-main", TURN)), "turn");
+        assert_eq!(text(report("web-main", TURN_STARTED)), "1700000000");
+        let counted = report("web-main", &format!("{TELEMETRY_COUNTED}123"));
+        assert_eq!(text(counted), "40");
+        assert!(!box_reports_dir("web-gone").exists());
+
+        assert_eq!(s.clear(), Cleared::default(), "a second start did more");
+    }
+
+    /// **What the move cannot read or did not make, it leaves and says, and it follows no link**
+    /// (SKEIN-1083).
+    ///
+    /// **What would make it fail**: a registry that does not parse removed as if it were empty; a
+    /// file nobody's script named removed with its directory; a linked `journals/` or a linked
+    /// journal read through, which takes the file out of the directory it points at.
+    #[test]
+    fn what_the_move_cannot_read_or_did_not_make_is_left_and_said() {
+        let _g = crate::testutil::env_lock();
+        let s = Scratch::new();
+        let elsewhere = s.home.join("elsewhere");
+        std::fs::create_dir_all(elsewhere.join("boot")).unwrap();
+        for file in ["web-main.md", "web-main.jsonl", "boot/web-main.json"] {
+            std::fs::write(elsewhere.join(file), "not the store's").unwrap();
+        }
+        s.put("sandboxes.json", "{ torn");
+        s.put("telemetry/notes.txt", "mine");
+        std::os::unix::fs::symlink(&elsewhere, s.store.join("journals")).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, s.store.join("skein")).unwrap();
+        std::os::unix::fs::symlink(
+            elsewhere.join("web-main.jsonl"),
+            s.store.join("telemetry/web-main.jsonl"),
+        )
+        .unwrap();
+        let before = s.listing();
+
+        let did = s.clear();
+        assert_eq!(did.moved, 0, "{did:?}");
+        assert_eq!(s.listing(), before);
+        for file in ["web-main.md", "web-main.jsonl", "boot/web-main.json"] {
+            assert_eq!(text(elsewhere.join(file)), "not the store's", "{file}");
+        }
+        for what in ["sandboxes.json", "telemetry", "journals"] {
+            assert!(
+                did.left.iter().any(|l| l.contains(what)),
+                "nothing said {what} was left: {:?}",
+                did.left
+            );
+        }
+    }
+
+    /// **Each stop files the run so far: token counts added to the last stop's and taken out of the
+    /// reports, the journal in place of the last one** (SKEIN-1083).
+    ///
+    /// **What would make it fail**: counts left in the reports (the next stop files them twice);
+    /// counts written over rather than added to; the journal appended; a file or directory made for
+    /// a box that wrote nothing.
+    #[test]
+    fn each_stop_files_the_run_so_far_once() {
+        use crate::state::runs;
+        let _g = crate::testutil::env_lock();
+        let s = Scratch::new();
+        let name = Name::new("web-main").unwrap();
+        std::fs::create_dir_all(box_reports_dir("web-main")).unwrap();
+        file_run(&s.home, "web", &name).unwrap();
+        assert!(!runs::dir(&s.home, "web").exists());
+
+        for (counts, journal) in [("1\n", "one"), ("2\n", "one, two")] {
+            std::fs::write(report("web-main", TELEMETRY), counts).unwrap();
+            std::fs::write(report("web-main", JOURNAL_WHOLE), journal).unwrap();
+            file_run(&s.home, "web", &name).unwrap();
+            // A second stop with no turn between them.
+            file_run(&s.home, "web", &name).unwrap();
+            assert!(!report("web-main", TELEMETRY).exists());
+        }
+        assert_eq!(text(runs::telemetry(&s.home, "web", "web-main")), "1\n2\n");
+        assert_eq!(text(runs::journal(&s.home, "web", "web-main")), "one, two");
+    }
+
+    /// One of every kind of file the move acts on, and the directories they are in.
+    const SWAPPED: [&str; 13] = [
+        "status/web-main.json",
+        "status/web-gone.json",
+        "status/web-main.pane.json",
+        "sessions/web-main.json",
+        "journals/web-main.md",
+        "telemetry/web-main.jsonl",
+        "telemetry/.codex-turn/web-main.tools",
+        "telemetry/.offsets/web-main.123",
+        "telemetry/.turn-start/web-main",
+        "handoffs/web-gone.md",
+        "skein/imports/x-web-main.json",
+        "sandboxes.json",
+        "history.jsonl",
+    ];
+
+    /// **A box that swaps a directory or a file for a link between skein's look and its act moves
+    /// and removes nothing outside its store, and brings nothing in** (SKEIN-1083). The swap is made
+    /// by [`between`], at every step of every kind, one run each, so no timing is involved.
+    ///
+    /// `outside` has a file of every name the move acts on, as a skein home the box cannot read
+    /// might. Each run swaps one thing at one step: the directory the step is in for a link to the
+    /// same one outside; or the file for a link to the one outside, or for a FIFO, which would hang
+    /// a start that waited on it; or the box's own reports directory for a link to one outside.
+    ///
+    /// **What would make it fail**: any directory walked to again by its path after it was looked
+    /// at (the file outside is moved or removed, or a report is written there), a file opened
+    /// through a link (`outside` turns up under the home or in the reports), or an open that waits
+    /// on a FIFO.
+    #[test]
+    fn a_swap_between_the_look_and_the_act_reaches_nothing_outside_the_store() {
+        let _g = crate::testutil::env_lock();
+        let (mut runs, mut swapped) = (0, std::collections::BTreeSet::new());
+        for how in ["directory", "file", "fifo", "reports"] {
+            for stage in ["listed", "reading", "removing", "emptying", "placing"] {
+                for target in SWAPPED {
+                    let s = Scratch::new();
+                    let outside = s._dir.join("outside");
+                    for rel in SWAPPED {
+                        s.put(rel, "{}");
+                        let at = outside.join("store").join(rel);
+                        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+                        std::fs::write(at.with_file_name(".DS_Store"), "outside").unwrap();
+                        std::fs::write(at, "\"outside\"").unwrap();
+                    }
+                    // Empty, as a directory an `rmdir` would take is.
+                    std::fs::create_dir_all(outside.join("reports")).unwrap();
+                    let before = crate::boxfile::swap::tree(&outside);
+
+                    let (store, out) = (s.store.clone(), outside.clone());
+                    let hit = std::rc::Rc::new(std::cell::Cell::new(false));
+                    let did = hit.clone();
+                    let file = store.join(target);
+                    let dir = file.parent().unwrap().to_path_buf();
+                    // What is swapped, and what for. A box cannot swap the store itself.
+                    let (from, to) = match how {
+                        "directory" => {
+                            let rel = dir.strip_prefix(&store).unwrap();
+                            (dir.clone(), out.join("store").join(rel))
+                        }
+                        "reports" => (box_reports_dir("web-main"), out.join("reports")),
+                        _ => (file.clone(), out.join("store").join(target)),
+                    };
+                    let swapping = crate::boxfile::swap::Swapping::with(move |now, path| {
+                        let about = match how {
+                            "reports" => path.starts_with(&from),
+                            _ => path == file || path == dir,
+                        };
+                        if now == stage && about && from != store && !did.get() {
+                            did.set(true);
+                            // Aside and not removed, as a box would keep it.
+                            let aside = store.join("aside");
+                            std::fs::create_dir_all(&aside).unwrap();
+                            let _ = std::fs::rename(&from, aside.join("was"));
+                            match how {
+                                "fifo" => crate::boxfile::plant_fifo(&from),
+                                _ => std::os::unix::fs::symlink(&to, &from).unwrap(),
+                            }
+                        }
+                    });
+                    s.clear();
+                    drop(swapping);
+                    let which = format!("{how} of {target} swapped when {stage}");
+                    if !hit.get() {
+                        continue;
+                    }
+                    runs += 1;
+                    swapped.insert((how, stage));
+                    assert_eq!(
+                        crate::boxfile::swap::tree(&outside),
+                        before,
+                        "{which}: something outside changed"
+                    );
+                    let fleet = PathBuf::from(reports_dir());
+                    let kept = crate::state::runs::dir(&s.home, "web");
+                    for dir in [&fleet, &kept].into_iter().filter(|d| d.exists()) {
+                        for (path, body) in crate::boxfile::swap::tree(dir) {
+                            let planted = path == box_reports_dir("web-main") && how == "reports";
+                            assert!(
+                                planted || !body.contains("outside"),
+                                "{which}: {} holds what was outside: {body}",
+                                path.display()
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        // The swaps this is about were made, and not passed over by a hook that never ran.
+        for want in [
+            ("directory", "listed"),
+            ("directory", "reading"),
+            ("directory", "removing"),
+            ("directory", "emptying"),
+            ("file", "listed"),
+            ("file", "reading"),
+            ("file", "removing"),
+            ("fifo", "reading"),
+            ("reports", "placing"),
+        ] {
+            assert!(swapped.contains(&want), "{want:?} was never swapped");
+        }
+        assert!(runs > 60, "only {runs} swaps were made");
+    }
+
+    /// **A start that stopped after it kept a file and before it removed the store's keeps it once**
+    /// (SKEIN-1083).
+    ///
+    /// **What would make it fail**: the comparison in [`keep`] gone (`web-gone.2.md` appears), or
+    /// the one in [`append_kept`] (the lines are there twice).
+    #[test]
+    fn a_move_cut_short_is_finished_and_not_done_twice() {
+        use crate::state::runs;
+        let _g = crate::testutil::env_lock();
+        let s = Scratch::new();
+        for _ in 0..2 {
+            s.put("journals/web-gone.md", "did y");
+            s.put("telemetry/web-gone.jsonl", "1\n");
+            assert_eq!(s.clear().left, Vec::<String>::new());
+        }
+        let journals: Vec<_> = std::fs::read_dir(runs::journals(&s.home, "web"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(journals, ["web-gone.md"]);
+        assert_eq!(text(runs::telemetry(&s.home, "web", "web-gone")), "1\n");
+    }
+
+    /// **A box's reports are carried out of its own repo's store alone, into its own folder**
+    /// (SKEIN-2039): the store of `web` holds a file of each kind named for a box of `api`.
+    ///
+    /// **What would make it fail**: the box taken from the file's name alone (`api-main` has a
+    /// report `web`'s store gave it).
+    #[test]
+    fn a_report_is_carried_only_out_of_the_store_of_its_boxs_own_repo() {
+        let _g = crate::testutil::env_lock();
+        let dir = crate::testutil::tempdir();
+        let mut pins = crate::testutil::env_pins();
+        pins.set("SKEIN_FLEET_ROOT", dir.join("fleet"));
+        pins.set("SKEIN_HOME", dir.join("home"));
+        let store = |id: &str| dir.join(id).join("store");
+        let repos: Vec<crate::repos::Repo> = (["web", "api"].iter())
+            .map(|id| crate::repos::Repo {
+                id: (*id).into(),
+                store: store(id).display().to_string(),
+                ..Default::default()
+            })
+            .collect();
+        for id in ["web", "api"] {
+            std::fs::create_dir_all(store(id)).unwrap();
+        }
+        crate::repos::save_repos(&repos).unwrap();
+        let put = |id: &str, rel: &str| {
+            let at = store(id).join(rel);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, format!("{{\"by\":\"{id}\"}}")).unwrap();
+        };
+        let others = [
+            "status/api-main.json",
+            "sessions/api-main.json",
+            "telemetry/.offsets/api-main.1234",
+        ];
+        for rel in others {
+            put("web", rel);
+        }
+        put("api", "status/api-main.json");
+
+        let done = crate::probes::clear_stores(|_| true);
+        assert_eq!(done.moved, 1, "{done:?}");
+        let said = done.left.iter().filter(|s| s.contains("another repo"));
+        assert_eq!(said.count(), others.len(), "{done:?}");
+        for rel in others {
+            assert!(store("web").join(rel).exists(), "{rel} was taken");
+        }
+        assert_eq!(
+            std::fs::read_to_string(report("api-main", TURN)).unwrap(),
+            "{\"by\":\"api\"}"
+        );
+        assert!(!store("api").join("status/api-main.json").exists());
+        let has = std::fs::read_dir(box_reports_dir("api-main")).unwrap();
+        assert_eq!(
+            has.count(),
+            1,
+            "another repo's store gave this box a report"
+        );
+    }
+
+    /// **A report is carried into a new file in its box's own folder, and through no link**
+    /// (SKEIN-2039): with a link where the folder is, or at a name in it, what is beside it stays
+    /// as it was.
+    ///
+    /// **What would make it fail**: the folder opened through a link, or a name in it written
+    /// through one.
+    #[test]
+    fn a_carried_report_is_a_new_file_in_its_boxs_own_folder() {
+        use std::os::unix::fs::symlink;
+        for linked in ["", TURN, ".turn.json.carry"] {
+            let _g = crate::testutil::env_lock();
+            let dir = crate::testutil::tempdir();
+            let mut pins = crate::testutil::env_pins();
+            pins.set("SKEIN_FLEET_ROOT", dir.join("fleet"));
+            pins.set("SKEIN_HOME", dir.join("home"));
+            let (store, beside) = (dir.join("store"), dir.join("beside"));
+            crate::testutil::register_store(&store, &["web"]);
+            std::fs::create_dir_all(store.join("status")).unwrap();
+            std::fs::write(store.join("status/web-main.json"), "{}").unwrap();
+            std::fs::create_dir_all(&beside).unwrap();
+            std::fs::write(beside.join("file"), "as it was").unwrap();
+            let own = box_reports_dir("web-main");
+            std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+            if linked.is_empty() {
+                symlink(&beside, &own).unwrap();
+            } else {
+                std::fs::create_dir_all(&own).unwrap();
+                symlink(beside.join("file"), own.join(linked)).unwrap();
+            }
+            let before = crate::boxfile::swap::tree(&beside);
+            crate::probes::clear_stores(|_| true);
+            assert_eq!(crate::boxfile::swap::tree(&beside), before, "{linked:?}");
+        }
     }
 }

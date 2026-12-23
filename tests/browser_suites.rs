@@ -250,6 +250,10 @@ const BROWSER_SUITES: [&str; 41] = [
     // connection, the setting and this page's host named, no tries of its own, Try again offered,
     // and nothing run on the refused socket (SKEIN-1822).
     "origin",
+    // The browser's two values, a cookie and the page's own key: another port is sent the cookie and
+    // not the token, and a reload, a second tab, a bookmark, a browser from before there was a key,
+    // blocked storage and a new token each end in the fleet or at the wall, never going round.
+    "pagekey",
     "panecover",
     // Popups at /next with a box terminal behind them: a paste or a copy in a dialog's field or the
     // rail filter stays in that field, the terminal's own paste and OSC 52 copy still work, each

@@ -51,7 +51,19 @@ async fn github(req: Request<Incoming>, root: PathBuf, seen: Seen) -> Response<B
     );
     if host.starts_with("api.github.com") {
         return match (path.as_str(), auth == format!("token {REAL}")) {
-            ("/repos/o/r", true) => reply(200, r#"{"full_name":"o/r","private":true}"#),
+            ("/repos/o/r", true) => reply(200, r#"{"id":7,"full_name":"o/r","private":true}"#),
+            // As GitHub pages: the first page by name, its `Link` to the next by the number.
+            ("/repos/o/r/labels", true) => {
+                let mut r = reply(200, r#"[{"name":"first"}]"#);
+                r.headers_mut().insert(
+                    "link",
+                    hyper::header::HeaderValue::from_static(
+                        "<https://api.github.com/repositories/7/labels?page=2>; rel=\"next\"",
+                    ),
+                );
+                r
+            }
+            ("/repositories/7/labels", true) => reply(200, r#"[{"name":"second"}]"#),
             _ => reply(401, r#"{"message":"Bad credentials"}"#),
         };
     }
@@ -575,6 +587,75 @@ fn a_repository_outside_the_placeholders_scope_is_refused_and_never_sent() {
         !seen.contains(REAL),
         "a token was sent for a repository outside its scope:\n{seen}"
     );
+}
+
+/// **`gh api --paginate` reaches every page of the repository in scope, and a repository by its
+/// number is only ever that one.** GitHub's own link to page two is `/repositories/<id>/…`.
+///
+/// Fails if a numbered path is refused outright (page two never comes), or let through without
+/// asking whose number it is (the fake is sent the token for number 8).
+#[test]
+fn a_numbered_repository_is_reached_only_when_it_is_the_one_in_scope() {
+    if !ready() {
+        return;
+    }
+    let rig = rig("numbered");
+    let as_box = [("GH_TOKEN", rig.placeholder.as_str())];
+    let pages = rig.walled(
+        &rig.tmp,
+        &[
+            "gh",
+            "api",
+            "--paginate",
+            "repos/o/r/labels",
+            "-q",
+            ".[].name",
+        ],
+        &as_box,
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&pages.stdout),
+        "first\nsecond\n",
+        "{}",
+        text(&pages)
+    );
+    let other = rig.walled(&rig.tmp, &["gh", "api", "repositories/8/labels"], &as_box);
+    assert!(
+        !other.status.success() && text(&other).contains("HTTP 403"),
+        "{}",
+        text(&other)
+    );
+    let seen = rig.github_seen.lock().unwrap().join("\n");
+    assert!(!seen.contains("/repositories/8"), "{seen}");
+}
+
+/// **A request inside a connection to one GitHub host is that host's**, whatever its `Host` says.
+///
+/// Fails if the box's `Host` is passed on: the fake then answers as the host it named.
+#[test]
+fn a_request_goes_to_the_host_its_connection_named() {
+    if !ready() {
+        return;
+    }
+    let rig = rig("host");
+    let auth = format!("Authorization: token {}", rig.placeholder);
+    rig.walled(
+        &rig.tmp,
+        &[
+            "curl",
+            "-sS",
+            "--cacert",
+            &rig.ca_for_box.to_string_lossy(),
+            "-H",
+            "Host: github.com",
+            "-H",
+            &auth,
+            "https://api.github.com/repos/o/r",
+        ],
+        &[],
+    );
+    let seen = rig.github_seen.lock().unwrap().join("\n");
+    assert_eq!(seen, format!("api.github.com /repos/o/r token {REAL}"));
 }
 
 /// Fails if a connection's end is not logged (`Conn`'s drop writing nothing): the log is then

@@ -51,6 +51,7 @@ mod linux {
             libc::EINVAL => "EINVAL",
             libc::EMFILE => "EMFILE",
             libc::ENOSPC => "ENOSPC",
+            libc::ENOTTY => "ENOTTY",
             libc::EROFS => "EROFS",
             libc::ENOSYS => "ENOSYS",
             libc::ELOOP => "ELOOP",
@@ -126,6 +127,20 @@ mod linux {
                     }
                     Err(e) => (errname(e.raw_os_error().unwrap_or(0)), arg(1).to_string()),
                 },
+                // Whether the terminal on standard input is this process's own.
+                "terminal" => match libc::tcgetpgrp(0) {
+                    -1 => fail("standard input is not this session's terminal"),
+                    group => ok(format!("foreground group {group}")),
+                },
+                "type" => match libc::ioctl(0, libc::TIOCSTI, b"x".as_ptr()) {
+                    0 => ok("typed into the terminal".into()),
+                    _ => fail("TIOCSTI"),
+                },
+                "stay" => {
+                    println!("staying");
+                    std::thread::sleep(std::time::Duration::from_secs(120));
+                    ok("stayed".into())
+                }
                 // Any descriptor the launcher left open would be a handle on the host's tree.
                 "fds" => {
                     let open: Vec<i32> = (3..4096)

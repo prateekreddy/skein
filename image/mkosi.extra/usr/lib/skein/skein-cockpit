@@ -42,7 +42,7 @@ set -eu
 if [ -z "${SKEIN_COCKPIT_SCOPED-}" ]; then
     uid=$(id -u)
     export XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus"
-    scope() { systemd-run --user --scope --quiet --collect --slice=app.slice "$@"; }
+    scope() { systemd-run --user --scope --quiet --collect --slice=app.slice -p OOMPolicy=continue "$@"; }
     n=0
     until scope true >/dev/null 2>&1; do
         n=$((n + 1))
@@ -52,9 +52,13 @@ if [ -z "${SKEIN_COCKPIT_SCOPED-}" ]; then
         fi
         sleep 1
     done
+    # OOMPolicy=continue: a compiler the kernel kills for memory during a first install's build is
+    # one process of this scope, not the scope, and the first install below says what happened.
+    # The default, stop, ended the whole scope at the first kill, this script with it, and the VM
+    # said nothing more (SKEIN-2034).
     if [ "$n" -lt 30 ]; then
         SKEIN_COCKPIT_SCOPED=1 exec systemd-run --user --scope --quiet --collect --slice=app.slice \
-            --description="skein's cockpit" -- "$0" "$@"
+            -p OOMPolicy=continue --description="skein's cockpit" -- "$0" "$@"
     fi
 fi
 
@@ -73,15 +77,23 @@ bootstrap() {
     fi
     ref=$(arg skein.ref)
     echo "skein-cockpit: building $url at ${ref:-its default branch}"
-    work=$(mktemp -d)
-    # bootstrap.sh comes from the same commit it builds. Tried a few times: the network can come up
-    # a moment after network-online.target says it has.
-    n=0
-    until git clone -q --depth 1 ${ref:+--branch "$ref"} "$url" "$work/src"; do
+    # One place, emptied each time, rather than a new temporary directory per try.
+    work=/var/tmp/skein-cockpit-src
+    rm -rf "$work"
+    mkdir -p "$work"
+    # bootstrap.sh comes from the same commit it builds. git has no bound on a remote that accepts
+    # and then sends nothing, so it is given bootstrap.sh's: under 1000 bytes/s for 60 s ends the
+    # clone. Tried 4 times, 10, 20 and then 40 s apart: the network can come up a moment after
+    # network-online.target says it has.
+    n=0 pause=10
+    until git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 \
+        clone -q --depth 1 ${ref:+--branch "$ref"} "$url" "$work/src"; do
         n=$((n + 1))
-        [ "$n" -lt 5 ] || { echo "skein-cockpit: could not clone $url" >&2; return 1; }
+        [ "$n" -lt 4 ] || { echo "skein-cockpit: could not clone $url; git's reason is above"; return 1; }
+        echo "skein-cockpit: the clone of $url failed; trying again in $pause s"
         rm -rf "$work/src"
-        sleep 5
+        sleep "$pause"
+        pause=$((pause * 2))
     done
     # bootstrap.sh asks for the fleet's size to be stated, because sbx could give a sandbox other
     # numbers than it was created with. Here the host's launcher fixed both before the kernel
@@ -95,7 +107,9 @@ bootstrap() {
 # The move, run once: its status file says it has been.
 receive() {
     if [ ! -x "$skein" ]; then
-        bootstrap SKEIN_BOOTSTRAP_RECEIVE=1 || return 1
+        # On the console (descriptor 3), not into the move's result: what the first install says
+        # is what `skein-fleet migrate` waits on and gives up on.
+        first_install SKEIN_BOOTSTRAP_RECEIVE=1 >&3 2>&3 || return 3
     else
         : > /boxes/.skein/receive-mode
     fi
@@ -120,6 +134,165 @@ back() {
     mv "$move/back.bundle.part" "$move/back.bundle"
 }
 
+# ## The first install, and what it says when it fails
+#
+# A first install that fails leaves a VM with nothing answering on :7878, so it says why on the
+# console, in two lines the host's `skein-fleet wait` and `skein-fleet status` look for:
+#
+#   skein-cockpit: the first install stopped: REASON
+#   skein-cockpit: to go on: WHAT TO RUN ON THE HOST
+#
+# and it tries again by itself when a try can mend it, saying so in a line of its own:
+#
+#   skein-cockpit: the first install tries again in N s: REASON
+#
+#   the network   (a download stopped answering, or a host could not be reached): again and again,
+#                 30 s after the first failure, doubling up to 15 minutes. Each download is bounded
+#                 (bootstrap.sh, "nor wait for ever"), so a try always ends.
+#   memory        (the kernel killed a compiler, or the linker): once more at once, one crate at a
+#                 time, on a VM of 1536 MiB or more; then it stops, and says to give the VM more
+#                 memory. Below 1536 MiB it stops at once: skein's own crate alone needs most of
+#                 that (a rustc killed at 630 MB resident on a 1 GiB VM), and one crate at a time on
+#                 715 MiB was either killed again or ran for over 5 minutes without a word, paging
+#                 (install runs 51059056934 and 51070952794).
+#   a full disk:  it stops, and says to give the volumes more room. A try cannot make room.
+#   anything else stops, with bootstrap.sh's last words as the reason.
+#
+# A later boot, `skein-fleet stop; skein-fleet start` or a resize, runs this again, and bootstrap.sh
+# goes on from what is there: the toolchain once it runs, the checkout once it has a commit, cargo's
+# finished crates. The door's script is written only after a build has installed, so a boot finds
+# either a whole install or none.
+
+log=/var/tmp/skein-first-install.log
+
+# The lowest MemAvailable and SwapFree, in MiB, every 2 s while the build runs, into $1: what the
+# build used of the VM, and whether the VM swapped, for the line after it.
+#
+# And a build that has run out of memory without being killed for it: on a VM too small for it,
+# the kernel can page the compilers' own code in and out for many minutes before its OOM killer
+# acts, and the build says nothing all that time (a 768 MiB VM, install runs 51070952794 and
+# 51220632223). The kernel's pressure figure says so: `full` is the share of time every task was
+# stalled on memory. At 50% or more over the last 10 s, for 60 s on end, this stops the build's
+# compilers itself and leaves $1.starved, which failure_kind reads as a kill for memory. A healthy
+# build on the default VM stays near 0. With no /proc/pressure (a kernel without PSI), it only
+# measures.
+watch_memory() {
+    low='' swap='' stalled=0
+    rm -f "$1.starved"
+    while :; do
+        # shellcheck disable=SC2046 # two numbers, split into $2 and $3 on purpose
+        set -- "$1" $(awk '/^MemAvailable:/ { a = int($2 / 1024) } /^SwapFree:/ { f = int($2 / 1024) }
+            END { print a, f }' /proc/meminfo)
+        if [ -z "$low" ] || [ "$2" -lt "$low" ]; then low=$2; fi
+        if [ -z "$swap" ] || [ "${3:-0}" -lt "$swap" ]; then swap=${3:-0}; fi
+        echo "$low $swap" > "$1.new" && mv "$1.new" "$1"
+        full=$(sed -n 's/^full avg10=\([0-9]*\).*/\1/p' /proc/pressure/memory 2>/dev/null || true)
+        if [ "${full:-0}" -ge 50 ]; then stalled=$((stalled + 2)); else stalled=0; fi
+        if [ "$stalled" -ge 60 ] && [ ! -e "$1.starved" ]; then
+            echo "skein-cockpit: the VM has been out of memory for 60 s, paging rather than building, so the build is stopped"
+            : > "$1.starved"
+            pkill -KILL -x rustc 2>/dev/null || true
+            pkill -KILL -x ld 2>/dev/null || true
+        fi
+        sleep 2
+    done
+}
+
+memory_line() {
+    total=$(awk '/^MemTotal:/ { print int($2 / 1024) }' /proc/meminfo)
+    swaptotal=$(awk '/^SwapTotal:/ { print int($2 / 1024) }' /proc/meminfo)
+    read -r low swapfree < "$1" 2>/dev/null || return 0
+    if [ "$swaptotal" -gt 0 ]; then
+        swap="$((swaptotal - swapfree)) MiB of its $swaptotal MiB of swap in use at the most"
+    else
+        swap="no swap"
+    fi
+    echo "skein-cockpit: the first install used at most $((total - low)) MiB of the VM's $total MiB; $swap"
+}
+
+# What kind of failure the attempt's log shows: disk, memory, network or other. In that order: a
+# full disk makes the other kinds' words too, and a build killed for memory can lose its network.
+failure_kind() {
+    if grep -qE 'No space left on device|Disk quota exceeded|ENOSPC' "$log"; then
+        echo disk
+    elif [ -e /var/tmp/skein-first-install.memory.starved ] \
+        || grep -qE 'signal: 9|signal 9|SIGKILL|Killed' "$log"; then
+        echo memory
+    elif grep -qE 'stopped answering|could not reach|could not clone|could not be downloaded|could not download|Could not resolve host|Failed to connect|Operation too slow|timed out|Connection reset|spurious network error|failed to download|Temporary failure in name resolution|Network is unreachable' "$log"; then
+        echo network
+    else
+        echo other
+    fi
+}
+
+stopped() {
+    echo "skein-cockpit: the first install stopped: $1"
+    echo "skein-cockpit: to go on: $2"
+}
+
+# Run the first install, with any environment given as arguments for bootstrap.sh: 0 once it has
+# installed, 1 when it has stopped (having said why), 2 when nothing was asked for.
+first_install() {
+    pause=30 attempt=0 jobs=''
+    while :; do
+        attempt=$((attempt + 1))
+        watch_memory /var/tmp/skein-first-install.memory &
+        watcher=$!
+        # Into a file, which tail copies to the console, rather than through a pipe: what a whole
+        # install starts (the door's tmux session) can hold a pipe's end open for good, and the
+        # wait here is for bootstrap.sh itself, not for everything it left running.
+        # Emptied here, before either starts: a log the try before (or the boot before) left would
+        # otherwise reach the console a second time, when tail read it before the redirection had
+        # truncated it (install run 51210636981).
+        : > "$log"
+        # shellcheck disable=SC2086 # no word at all when $jobs is empty, not an empty one
+        bootstrap "$@" ${jobs:+CARGO_BUILD_JOBS=$jobs} >> "$log" 2>&1 &
+        pid=$!
+        tail -n +1 -f --pid="$pid" "$log" &
+        tailer=$!
+        rc=0
+        wait "$pid" || rc=$?
+        wait "$tailer" 2>/dev/null || true
+        kill "$watcher" 2>/dev/null || true
+        wait "$watcher" 2>/dev/null || true
+        memory_line /var/tmp/skein-first-install.memory
+        # No skein.source: nothing was asked for, which is not a failure.
+        if [ "$rc" = 0 ] || [ "$rc" = 2 ]; then return "$rc"; fi
+        last=$(sed '/^[[:space:]]*$/d' "$log" | tail -n 1 | cut -c1-200)
+        mem=$(awk '/^MemTotal:/ { print int($2 / 1024) }' /proc/meminfo)
+        case $(failure_kind) in
+            disk)
+                gib=$(df -BG --output=size /boxes 2>/dev/null | tail -n 1 | tr -dc 0-9)
+                stopped "a volume ran out of room (/boxes is ${gib:-?} GiB): $last" \
+                    "skein-fleet resize --disk $(( ${gib:-32} * 2 > 64 ? ${gib:-32} * 2 : 64 ))"
+                return 1
+                ;;
+            memory)
+                if [ -z "$jobs" ] && [ "$mem" -ge 1536 ]; then
+                    jobs=1
+                    echo "skein-cockpit: the first install tries again in 0 s: it was killed for want of memory (the VM has $mem MiB), so it builds one crate at a time"
+                    continue
+                fi
+                if [ -n "$jobs" ]; then again=" again, building one crate at a time"; else again=''; fi
+                stopped "it was killed for want of memory$again; the VM has $mem MiB" \
+                    "skein-fleet resize --memory $((mem < 3072 ? 4096 : mem * 2))"
+                return 1
+                ;;
+            network)
+                echo "skein-cockpit: the first install tries again in $pause s: it could not download what it needs ($last)"
+                sleep "$pause"
+                pause=$((pause * 2 > 900 ? 900 : pause * 2))
+                ;;
+            *)
+                stopped "$last" \
+                    "skein-fleet log shows the whole console; skein-fleet stop; skein-fleet start tries it again"
+                return 1
+                ;;
+        esac
+    done
+}
+
+
 if [ "$(arg skein.back)" = 1 ] && [ -f "$move/back.request" ] && [ ! -f "$move/back.status" ]; then
     echo "skein-cockpit: a move back to sbx: writing this fleet's boxes to $move/back.bundle"
     rc=0
@@ -132,7 +305,15 @@ fi
 if [ "$(arg skein.move)" = 1 ] && [ -f "$move/move.bundle" ] && [ ! -f "$move/status" ]; then
     echo "skein-cockpit: a move onto this fleet: receiving $move/move.bundle"
     rc=0
+    exec 3>&1
     receive > "$move/result.new" 2>&1 || rc=$?
+    # A first install that stopped writes no status, so the boot after its fix (a resize) receives
+    # the move again rather than starting a fleet without it (SKEIN-2040).
+    if [ "$rc" = 3 ]; then
+        rm -f "$move/result.new"
+        echo "skein-cockpit: the move is received once the first install has gone on, at the next boot"
+        exit 1
+    fi
     mv "$move/result.new" "$move/result"
     echo "$rc" > "$move/status"
     sed 's/^/skein-cockpit: /' "$move/result"
@@ -143,8 +324,9 @@ if [ -x "$door" ]; then
     exec "$door"
 fi
 
+
 rc=0
-bootstrap || rc=$?
+first_install || rc=$?
 # No skein.source: nothing was asked for, which is not a failure.
 [ "$rc" = 2 ] && exit 0
 exit "$rc"

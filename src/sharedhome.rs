@@ -111,19 +111,23 @@ for name in "$@"; do
 done
 [ "$imported" -gt 0 ] || { cat "$warnings" >&2; echo 'nothing readable was imported' >&2; exit 1; }
 
-mkdir -p "$store/skein/imports"
 items="$(jq -Rsc 'split("\n")[:-1]' <"$imported_list")"
 warning_text="$(cat "$warnings")"
-jq -cn --arg from "${self:-unknown}" --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-  --argjson items "$items" --arg warnings "$warning_text" \
-  '{from:$from,ts:$ts,items:$items,warnings:$warnings}' \
-  > "$store/skein/imports/$(date -u +%Y%m%dT%H%M%SZ)-${self:-box}.json"
 printf 'imported %s item(s) into %s\n' "$imported" "$canonical"
 if [ -s "$warnings" ]; then
   echo 'Skipped source entries:'
   cat "$warnings"
 fi
+# Last, and for skein rather than the person: what `import_shared_home` files as the receipt. Not
+# written from here, since a box writes nothing skein records into the repo's store (SKEIN-1083).
+printf '%s' 'skein-receipt: '
+jq -cn --arg from "${self:-unknown}" --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  --argjson items "$items" --arg warnings "$warning_text" \
+  '{from:$from,ts:$ts,items:$items,warnings:$warnings}'
 "####;
+
+/// What starts [`SHARED_HOME_IMPORT`]'s last line, the receipt.
+const RECEIPT: &str = "skein-receipt: ";
 
 /// Copy explicitly selected, inventory-approved top-level entries from one box's private home into
 /// the repo's canonical shared home. Existing destinations never get merged or overwritten. Nested
@@ -156,7 +160,31 @@ pub fn import_shared_home(name: &Name, selected: &[String]) -> Result<String, St
             ));
         }
     }
-    located(name)?.exec(&import_script(selected), Duration::from_secs(600))
+    let said = located(name)?.exec(&import_script(selected), Duration::from_secs(600))?;
+    let (told, receipt) = match said.trim_end().rsplit_once(RECEIPT) {
+        Some((told, receipt)) => (told.to_string(), receipt),
+        None => (said.clone(), ""),
+    };
+    // The files are in the shared home by now, so a receipt that cannot be kept is said beside
+    // that and does not make the import a failure.
+    Ok(match file_receipt(&repo.id, name, receipt) {
+        Ok(()) => told,
+        Err(e) => format!("{told}The receipt of this import could not be kept: {e}\n"),
+    })
+}
+
+/// Keep one import's receipt in the repo's `state::runs::imports`.
+fn file_receipt(repo: &str, name: &Name, receipt: &str) -> Result<(), String> {
+    serde_json::from_str::<serde_json::Value>(receipt)
+        .map_err(|e| format!("{name} answered none that reads: {e}"))?;
+    let dir = crate::state::runs::imports(&crate::config::skein_home(), repo);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let at = chrono::Utc::now().format("%Y%m%dT%H%M%SZ");
+    crate::util::write_atomic(
+        &dir.join(format!("{at}-{name}.json")),
+        &dir,
+        receipt.as_bytes(),
+    )
 }
 
 /// The shell [`import_shared_home`] runs in the box to copy `selected` out of its `$HOME`: the
@@ -304,12 +332,22 @@ mod tests {
         assert!(!store.join("shared-home/samples/locked.json").exists());
         assert!(!store.join("shared-home/samples/.env").exists());
         assert!(!store.join("shared-home/samples/target").exists());
-        assert!(store
-            .join("skein/imports")
+        // The receipt is in the repo's own directory, not the store, and is not shown (SKEIN-1083).
+        // What would make it fail: the script writing it into the store, or nobody filing it.
+        assert!(!result.contains("skein-receipt"), "{result}");
+        assert!(!store.join("skein/imports").exists());
+        let receipts: Vec<_> = crate::state::runs::imports(&skein_home, "demo")
             .read_dir()
-            .unwrap()
-            .next()
-            .is_some());
+            .expect("no receipt was kept")
+            .map(|e| e.unwrap().path())
+            .collect();
+        assert_eq!(receipts.len(), 1, "{receipts:?}");
+        let receipt: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&receipts[0]).unwrap()).unwrap();
+        assert_eq!(
+            receipt["items"],
+            serde_json::json!(["CASE_PREP.md", "samples"])
+        );
 
         env::remove_var("FAKE_BOX_HOME");
         env::remove_var("FAKE_BOX_WORK");

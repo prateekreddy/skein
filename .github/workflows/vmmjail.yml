@@ -19,6 +19,9 @@ name: vmmjail
 # A workflow of its own rather than a job in `ci.yml`, because it is not a gate of
 # `tools/gates.sh`: a gate is something any contributor's machine can run, and this needs root to
 # load a profile and a hypervisor. It runs when the jail, the lockfile or this file changes.
+#
+# Neither job waits for the other. When GitHub had no Mac to give `seatbelt`, it runs again alone:
+#   gh workflow run vmmjail.yml --ref BRANCH -f macos_only=true
 on:
   push:
     branches: ["**", "!try/**"]
@@ -27,9 +30,18 @@ on:
     paths: ["vmmjail/**", "Cargo.lock", ".github/workflows/vmmjail.yml"]
   # By hand, on any branch: how a lane proves on a try/ branch that a test fails on sabotage.
   workflow_dispatch:
+    inputs:
+      macos_only:
+        description: run only the macOS job
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
 
 jobs:
   jail:
+    if: ${{ !inputs.macos_only }}
     strategy:
       fail-fast: false
       matrix:
@@ -45,7 +57,9 @@ jobs:
       RUSTFLAGS: -C target-feature=+crt-static
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
       - run: cargo build --locked -p skein-vmmjail && cargo test --locked -p skein-vmmjail --no-run
       # The profile names this root-owned path and no other.
       - run: |
@@ -129,7 +143,9 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
       - run: cargo test --locked --no-fail-fast -p skein-vmmjail -- --include-ignored
       # What the profile refused, from the unified log, when a test above failed.
       - if: failure()

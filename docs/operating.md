@@ -204,7 +204,8 @@ plugins synced from claude.ai behave as they would anyway. To allow the plugin, 
 **Claude Code's telemetry plugin** in Settings → Fleet, which saves `"anthropic_telemetry": true`
 into skein's `config.json`, one setting for the whole fleet; each box
 picks it up at its next start, when the launcher takes skein's `false` back out. A value somebody else wrote for that key
-is left alone either way. skein's own per-turn telemetry is separate and stays in the repo's store.
+is left alone either way. skein's own per-turn telemetry is separate: it is in the box's own
+reports, and in the repo's directory in skein's home once the box stops.
 
 Skein installs `jq` and mandates `tmux` as the minimal box substrate. Probe scripts live once in the
 mounted shared store. `GET /api/health` exposes dependency/hook failures.
@@ -467,7 +468,15 @@ sbx exec skein-fleet skein shared import gadget-demo-feat-topic-research \
 Hidden state, workspaces/repos, symlinks, sockets/devices, credentials, dependencies, and build
 outputs are excluded. Unreadable source files are skipped and reported without privilege escalation.
 Apply never overwrites or merges an existing destination and records imported names plus warnings in
-a receipt under `<repo-store>/skein/imports/`.
+a receipt under `~/.skein/repos/<id>/runs/imports/`.
+
+## What a repo keeps of its past boxes
+
+`~/.skein/repos/<id>/runs/`, on the machine skein's home is on, is plain files to open or `jq`: each
+box's journal (`journals/<box>.md`) and token counts (`telemetry/<box>.jsonl`) as of its last stop, one
+line for each box destroyed (`destroyed.jsonl`, which was the store's `history.jsonl`), import
+receipts (`imports/`) and the hand-off briefs an old skein left (`handoffs/`). No box sees the
+directory, so give an agent a file from it by copying it into `~/shared` or the box.
 
 ## The store is `store/data`, not `store/.claude`
 
@@ -510,7 +519,7 @@ can just run `skein` / `skein-server` with no prefix:
 |-----|------|---------|
 | `SKEIN_HOME` | skein's own dir (`repos.json`, embedded `kit/`, cloned repos) | `~/.skein` |
 | `SKEIN_ADDR` | server bind address | `127.0.0.1:7878` |
-| `SKEIN_ALLOWED_ORIGINS` | extra WS origins to allow (comma-sep hosts). Always allowed: loopback, any `*.ts.net` host, and any Tailscale IP — CGNAT `100.64.0.0/10` and `fd7a:115c:a1e0::/48` (`origin_ok`, `src/bin/skein-server/door.rs`) | — |
+| `SKEIN_ALLOWED_ORIGINS` | where a reverse proxy of yours serves the cockpit: a comma-separated list of hosts, `host:port` or whole origins. An entry with no port means the scheme's own port, or the port the proxy passes on in `Host`. Needs no entry: loopback, any `*.ts.net` host, and any Tailscale IP — CGNAT `100.64.0.0/10` and `fd7a:115c:a1e0::/48` (`from_the_cockpit`, `src/bin/skein-server/door.rs`) | — |
 | `SKEIN_LAUNCH_CMD` | launch-a-box template — `{branch}`/`{name}` substituted; a relative path resolves against the server's working directory. **Optional**: unset, skein builds the launch itself (below), so the repo needs no launch script | _(native builder)_ |
 | `SKEIN_ATTACH_CMD` | agent-terminal attach — `{name}`/`{dir}` substituted | the box's `skein-agent` tmux session (`agent_session_name`, `src/runtime.rs`) |
 | `SKEIN_SHELL_CMD` | shell-terminal command (the **Shell** tab) — `{name}`/`{dir}` substituted | the box's `skein-shell` tmux session (`shell_argv`, `src/sandbox.rs`) |

@@ -10,10 +10,13 @@ use super::*;
 /// Boxes cannot see this either way — the route is behind the same token as the rest.
 pub(super) async fn api_health() -> Json<serde_json::Value> {
     let report = {
-        tokio::task::spawn_blocking(skein::health::health_report)
-            .await
-            // Every check UNKNOWN, and none of them a fault — `crashed_report` says why.
-            .unwrap_or_else(|error| crashed_report(&error))
+        tokio::task::spawn_blocking(|| {
+            let _name = skein::util::thread_named("health-report");
+            skein::health::health_report()
+        })
+        .await
+        // Every check UNKNOWN, and none of them a fault — `crashed_report` says why.
+        .unwrap_or_else(|error| crashed_report(&error))
     };
     // `ok: false` and nothing else, for the reason the arm above gives: a report the page cannot
     // read is a broken report, not a healthy fleet, and the banner is how it says so.

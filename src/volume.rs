@@ -886,49 +886,37 @@ fn repoint_remotes(
     if ids.is_empty() {
         return Ok(0);
     }
-    let real_dir = |path: &Path| fs::symlink_metadata(path).is_ok_and(|m| m.is_dir());
-    let mut files: Vec<PathBuf> = ids
+    // Each file with the directory it is reached from, which no box can change.
+    let mut files: Vec<(PathBuf, &str)> = ids
         .iter()
-        .map(|id| crate::state::home::repo_mirror(target, id).join("config"))
+        .map(|id| (crate::state::home::repo_mirror(target, id), "config"))
         .collect();
     let root = PathBuf::from(crate::util::fleet_root());
     if let Ok(entries) = fs::read_dir(&root) {
-        for entry in entries.flatten() {
-            let dir = entry.path();
-            if entry.file_name().to_string_lossy().starts_with('.')
-                || !real_dir(&dir)
-                || !real_dir(&dir.join("tree"))
-                || !real_dir(&dir.join("tree/.git"))
-            {
-                continue;
-            }
-            files.push(dir.join("tree/.git/config"));
-        }
+        let boxes = entries.flatten().filter(|e| {
+            !e.file_name().to_string_lossy().starts_with('.')
+                && e.file_type().is_ok_and(|t| t.is_dir())
+        });
+        files.extend(boxes.map(|e| (e.path(), crate::boxgit::CHECKOUT_CONFIG)));
     }
     let old = old.trim_end_matches('/');
     let new = new.trim_end_matches('/');
     let mut count = 0;
-    for file in files {
-        if !fs::symlink_metadata(&file).is_ok_and(|m| m.is_file()) {
-            continue;
-        }
-        let mut text =
-            fs::read_to_string(&file).map_err(|e| format!("reading {}: {e}", file.display()))?;
-        let mut changed = 0;
-        for id in ids {
-            let (rewritten, n) = repo::rewrite_urls(
-                &text,
-                &[format!("{old}/repos/{id}")],
-                &format!("{new}/repos/{id}"),
-            );
-            text = rewritten;
-            changed += n;
-        }
-        if changed > 0 && apply {
-            crate::util::rewrite_atomic(&file, text.as_bytes())
-                .map_err(|e| format!("rewriting {}: {e}", file.display()))?;
-        }
-        count += changed;
+    for (from, file) in files {
+        count += crate::boxgit::rewrite_config(&from, file, apply, |text| {
+            let mut text = text.to_string();
+            let mut changed = 0;
+            for id in ids {
+                let (rewritten, n) = repo::rewrite_urls(
+                    &text,
+                    &[format!("{old}/repos/{id}")],
+                    &format!("{new}/repos/{id}"),
+                );
+                text = rewritten;
+                changed += n;
+            }
+            (text, changed)
+        })?;
     }
     Ok(count)
 }

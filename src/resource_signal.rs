@@ -97,8 +97,9 @@ pub const FREED_MIN_BYTES: u64 = 500 * 1024 * 1024;
 /// The kinds an ask can be. **There is no `cpu`**, and the plugin's hook holds only for these.
 pub const ASK_KINDS: [&str; 3] = ["disk", "memory", "pids"];
 
-/// How often a box's cleanable items are listed again. The period of the fleet's own disk walk
-/// (`fleet_disk_usage`), since this is a second walk of part of the same trees.
+/// How often a box's cleanable items are listed again, at the soonest. The period of the fleet's
+/// own disk walk (`fleet_disk_usage`), since this is a second walk of part of the same trees, and
+/// longer when listing every box is slow ([`list_every`]).
 pub const CLEAN_LIST_EVERY: Duration = Duration::from_secs(300);
 
 /// How recent "no other box of the repo is running" must be for the plugin to remove from the
@@ -404,7 +405,8 @@ pub struct Update {
 /// `parts` and not its `path`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct CleanList {
-    /// RFC3339, when the items were listed. They are listed again every [`CLEAN_LIST_EVERY`].
+    /// RFC3339, when the items were listed. They are listed again every [`CLEAN_LIST_EVERY`], or less
+    /// often on a fleet that is slow to list, [`CLEAN_LIST_MAX`] at most.
     pub at: String,
     /// The box's own directory. Every path in `items` is under it.
     pub box_root: String,
@@ -640,9 +642,10 @@ pub struct DiskLevel {
     /// MiB the boxes' filesystem is over its line. Zero when it is not.
     pub fleet_over_by_mb: u64,
     /// RFC3339, when the walk that measured `mb` began (SKEIN-1870). Not [`Signals::at`]: skein
-    /// walks the fleet's disk every five minutes, and sooner only when a box removed something it
-    /// listed or asked to be measured again (`fleet::self_asks::MEASURE`), so `mb` can be older than
-    /// the file. Anything removed before this moment is not in `mb`.
+    /// walks the fleet's disk every five minutes, less often when the walk is slow, and a box sooner
+    /// only when it asked to be measured again (`fleet::self_asks::MEASURE`), or removed something
+    /// its last file listed while that file asked it for disk or said it was near its share, so
+    /// `mb` can be older than the file. Anything removed before this moment is not in `mb`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub measured_at: Option<String>,
 }
@@ -2184,8 +2187,28 @@ pub fn write_box_slept(
     Ok(signals)
 }
 
+/// The longest a box's list is carried, however slow the fleet is to list. A box removes nothing by
+/// a list older than fifteen minutes (`skein-mcp` refuses it), and two ticks may pass
+/// before a list that is due is made.
+pub const CLEAN_LIST_MAX: Duration = Duration::from_secs(12 * 60);
+
+/// How long each box's last listing took, by fleet root and box: a test pins a root of its own.
+static LISTING_TOOK: std::sync::Mutex<BTreeMap<(String, String), Duration>> =
+    std::sync::Mutex::new(BTreeMap::new());
+
+/// How old a box's list may be: [`CLEAN_LIST_EVERY`], or longer when listing them all takes long
+/// (`util::paced`), and [`CLEAN_LIST_MAX`] at most. By the whole fleet's cost and not the box's own: a list's age runs from the
+/// start of its tick, so with fifteen boxes that take four minutes between them every list would be
+/// due again at the tick after.
+fn list_every() -> Duration {
+    let root = crate::fleet::fleet_root();
+    let took = LISTING_TOOK.lock().unwrap_or_else(|e| e.into_inner());
+    let all = took.iter().filter(|((of, _), _)| *of == root);
+    crate::util::paced(CLEAN_LIST_EVERY, all.map(|(_, t)| *t).sum()).min(CLEAN_LIST_MAX)
+}
+
 /// Box `name`'s [`CleanList`] for this tick: its items listed again when the previous list is
-/// [`CLEAN_LIST_EVERY`] old or missing, carried otherwise; and the fact about its repo's other
+/// [`list_every`] old or missing, carried otherwise; and the fact about its repo's other
 /// boxes read again every tick, since that is what the plugin's refusal turns on.
 ///
 /// `repo_caches` measures each repo's shared cache once per tick, however many of its boxes are
@@ -2200,23 +2223,24 @@ pub(crate) fn clean_list(
     repo_tools: &mut BTreeMap<String, Option<crate::fleet::RepoTools>>,
     procs: &mut Option<crate::fleet::BoxProcesses>,
 ) -> Option<CleanList> {
-    // Listed again as soon as anything on it is gone, not only when it is old (SKEIN-1609): the
-    // box cleaned, so what is left, and how big, is no longer what the carried list says.
+    // Only by age. What the box removed since is taken off the carried list below
+    // ([`drop_gone`]): cargo removes an old session at nearly every build, and listing a whole box
+    // for each one is tens of thousands of directories a minute (SKEIN-2029).
     let fresh = prev.filter(|p| {
         minutes_since(Some(p.at.as_str()), at)
-            .is_some_and(|m| m * 60.0 < CLEAN_LIST_EVERY.as_secs_f64())
-            && !any_gone(p)
+            .is_some_and(|m| m * 60.0 < list_every().as_secs_f64())
     });
     let mut list = match fresh {
         Some(p) => p.clone(),
         None => {
+            let began = std::time::Instant::now();
             let table = procs.get_or_insert_with(crate::fleet::box_processes);
             let items = crate::fleet::box_cleanables_with_parts(name, table).ok()?;
             let items = with_facts(name, items);
             let cache = crate::fleet::repo_cache_for_box(name, liveness, repo_caches)
                 .ok()
                 .flatten();
-            CleanList {
+            let list = CleanList {
                 at: stamp(at),
                 box_root: crate::fleet::box_root(name),
                 items,
@@ -2245,7 +2269,15 @@ pub(crate) fn clean_list(
                         open_checked_at: None,
                         unreadable: String::new(),
                     }),
-            }
+            };
+            LISTING_TOOK
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(
+                    (crate::fleet::fleet_root(), name.to_string()),
+                    began.elapsed(),
+                );
+            list
         }
     };
     drop_gone(&mut list);
@@ -2273,18 +2305,51 @@ fn any_gone(list: &CleanList) -> bool {
     })
 }
 
-/// Whether this box must be measured afresh on this tick: it removed something its last file
-/// listed, so its disk figure, up to five minutes old, still counts it, and an ask made on it would
-/// ask for what is gone (2026-11-13: a box that had just freed 15.5G was held for 5.4G more). The
-/// box is walked alone, not the fleet (`fleet::fleet_disk_measured`, SKEIN-2029).
+/// Whether this box must be measured afresh on this tick: its last file asks it for disk or tells
+/// it that it is near its share, and it removed something that file listed. Its disk figure, up to
+/// five minutes old, still counts what is gone, and the ask would ask for it again (2026-11-13: a
+/// box that had just freed 15.5G was held for 5.4G more). The box is walked alone, not the fleet
+/// (`fleet::fleet_disk_measured`). A box told nothing waits for the fleet's own walk, whose moment
+/// is beside the figure: every build removes something, and no word turns on it (SKEIN-2029).
 fn measure_afresh(prev: Option<&Signals>) -> bool {
-    prev.and_then(|p| p.clean.as_ref()).is_some_and(any_gone)
+    prev.is_some_and(|p| {
+        let told = p.asks.iter().any(|a| a.kind == "disk")
+            || p.notes.iter().any(|n| n.kind == "disk-near");
+        told && p.clean.as_ref().is_some_and(any_gone)
+    })
 }
 
-/// Drop the items that are no longer there, checked every tick: a carried list is up to
-/// [`CLEAN_LIST_EVERY`] old, and an ask must never name a path the box has already removed
+/// Take off the list what is no longer there, checked every tick: a carried list is up to
+/// [`list_every`] old, and an ask must never name a path the box has already removed
 /// (2026-11-13: a command was held naming two 7G build folders the box had removed a minute before).
+///
+/// An item some of whose `parts` are gone keeps the rest, at their size now, and the build folder
+/// it is part of is smaller by what went. Only the parts left are measured.
 fn drop_gone(list: &mut CleanList) {
+    for i in 0..list.items.len() {
+        let item = &list.items[i];
+        let parts: Vec<String> = item
+            .parts
+            .iter()
+            .filter(|p| std::fs::symlink_metadata(p).is_ok())
+            .cloned()
+            .collect();
+        if parts.len() == item.parts.len() {
+            continue;
+        }
+        let left = crate::fleet::parts_bytes(&parts);
+        let freed = item.bytes.saturating_sub(left);
+        let folder = enclosing(item, &list.items).map(|f| f.path.clone());
+        for f in list.items.iter_mut() {
+            if folder.as_ref() == Some(&f.path) {
+                f.bytes = f.bytes.saturating_sub(freed);
+            }
+        }
+        list.items[i].parts = parts;
+        list.items[i].bytes = left;
+    }
+    list.items
+        .retain(|i| i.kind != crate::fleet::OLD_BUILD_COPIES_KIND || !i.parts.is_empty());
     list.items
         .retain(|i| std::fs::symlink_metadata(&i.path).is_ok());
 }
@@ -2465,10 +2530,20 @@ pub fn write_every_box() -> Result<usize, String> {
         .collect();
     let box_dir = |n: &Name| PathBuf::from(crate::fleet::box_root(n));
     let home = |n: &Name| crate::fleet::running_record(n).map(|r| r.home);
+    // Neither a placement nor the reports its launcher made: a destroy takes both and leaves the
+    // state directory.
+    let destroyed = |n: &Name| {
+        let there = |p: PathBuf| std::fs::symlink_metadata(p).is_ok();
+        !there(crate::state::places::record(
+            &crate::config::skein_home(),
+            n,
+        )) && !there(crate::reports::box_reports_dir(n))
+    };
     if let Err(e) = repo_view::write_views(
         &views,
         &|n| crate::repos::repo_for_box(n).map(|r| r.id),
         &repo_view::Places {
+            destroyed: &destroyed,
             box_dir: &box_dir,
             home: &home,
         },
@@ -6508,17 +6583,46 @@ mod tests {
         assert!(after.contains(&Removed::shown("b")), "{after}");
     }
 
-    /// **A carried list drops what the box has removed, on the next tick, and that tick measures
-    /// the disk afresh**, rather than waiting out the five minutes until the box is listed again.
+    /// **A fleet slow to list is listed less often** (SKEIN-2029): with its boxes taking four
+    /// minutes between them, a list six minutes old is carried and one thirteen minutes old is not.
     ///
-    /// The list is also walked again on that tick rather than carried (SKEIN-1609): what is left
-    /// after a clean, and its size, is not what the carried list says.
+    /// What would make it fail: a fixed period, or one from the box's own time alone.
+    #[test]
+    fn a_fleet_slow_to_list_is_listed_less_often() {
+        let _lock = crate::testutil::env_lock();
+        let dir = crate::testutil::tempdir();
+        let _pins = repo_fleet(dir.as_ref());
+        let list = |prev: Option<&CleanList>, minute: i64| {
+            clean_list(
+                &crate::util::Name::new("web-main").unwrap(),
+                prev,
+                &std::collections::HashMap::new(),
+                at(minute),
+                &mut BTreeMap::new(),
+                &mut BTreeMap::new(),
+                &mut Some(crate::fleet::BoxProcesses::default()),
+            )
+            .unwrap()
+        };
+        let first = list(None, 0);
+        assert_ne!(list(Some(&first), 6).at, first.at, "a quick fleet's period");
+        for n in 0..15 {
+            LISTING_TOOK.lock().unwrap().insert(
+                (crate::fleet::fleet_root(), format!("web-{n}")),
+                Duration::from_secs(16),
+            );
+        }
+        assert_eq!(list(Some(&first), 6).at, first.at);
+        assert_ne!(list(Some(&first), 13).at, first.at);
+    }
+
+    /// **A carried list drops what the box has removed, on the next tick, and that tick measures
+    /// the disk afresh when the box was told about its disk**, rather than waiting until the fleet
+    /// is walked again.
     ///
     /// What would make it fail: the carried list kept whole (it names the removed cache);
-    /// `measure_afresh` not looking at the items (the figure stays up to five minutes old); the
-    /// list carried after a removal (`at` unchanged). The gate it clears is `fleet::DISK_GATE`,
-    /// which `cfg!(test)` turns off, so what is asserted is the decision to clear it. Watched
-    /// (SKEIN-1609): with the list carried after a removal, the `at` assertion failed.
+    /// `measure_afresh` not looking at the items (the box is asked for what is gone), or not
+    /// looking at what the box was told (every build walks its box).
     #[test]
     fn a_removed_item_leaves_the_list_and_the_disk_is_measured_afresh() {
         let _lock = crate::testutil::env_lock();
@@ -6537,34 +6641,51 @@ mod tests {
             .unwrap()
         };
         let first = list(None, 0);
-        let file = Signals {
+        let untold = Signals {
             clean: Some(first.clone()),
             ..Default::default()
         };
+        let asked = Signals {
+            asks: vec![Ask {
+                kind: "disk".into(),
+                ..Default::default()
+            }],
+            ..untold.clone()
+        };
+        let near = Signals {
+            notes: vec![Note {
+                kind: "disk-near".into(),
+                ..Default::default()
+            }],
+            ..untold.clone()
+        };
         assert_eq!(first.items.len(), 1, "{:?}", first.items);
-        assert!(!measure_afresh(Some(&file)), "nothing is gone yet");
+        assert!(!measure_afresh(Some(&asked)), "nothing is gone yet");
 
         let base: &Path = dir.as_ref();
         std::fs::remove_dir_all(base.join("fleet/web-main/home/.cache/pip")).unwrap();
         assert!(!measure_afresh(None), "a box with no file has nothing gone");
-        assert!(measure_afresh(Some(&file)), "a removal kept the old figure");
-        let second = list(Some(&first), 1);
-        assert_ne!(
-            second.at, first.at,
-            "the list was carried after the box removed something on it"
+        for told in [&asked, &near] {
+            assert!(measure_afresh(Some(told)), "a removal kept the old figure");
+        }
+        assert!(
+            !measure_afresh(Some(&untold)),
+            "a box told nothing about its disk is walked for a removal"
         );
+        let second = list(Some(&first), 1);
         assert!(second.items.is_empty(), "{:?}", second.items);
     }
 
-    /// **A box is told about its build's old copies, with the parts its clean removes, and
-    /// removing one of them refreshes the list and the disk figure** (SKEIN-1609). The item's
-    /// `path`, the profile directory, stays after such a clean, so only its parts can show it ran.
+    /// **A box is told about its build's old copies, with the parts its clean removes, and once
+    /// some are gone the list says what is left, at its size** (SKEIN-1609). The item's `path`, the
+    /// profile directory, stays after such a clean, so only its parts can show it ran. The build
+    /// folder around it is smaller by the same amount.
     ///
     /// What would make it fail: the signal listing `box_cleanables` (no such item), `parts` not
-    /// carried into the file, or `any_gone` reading `path` alone (nothing is gone, the list is
-    /// carried). Watched: with the signal on `box_cleanables`, this failed (no such item); with `any_gone` reading `path` alone, it failed at the refresh.
+    /// carried into the file, or a carried list left as it was after a part went (the removed file
+    /// still named, or either figure still counting it).
     #[test]
-    fn a_box_is_told_its_builds_old_copies_and_a_partial_clean_refreshes() {
+    fn a_box_is_told_its_builds_old_copies_and_a_partial_clean_leaves_the_rest() {
         let _lock = crate::testutil::env_lock();
         let dir = crate::testutil::tempdir();
         let _pins = repo_fleet(dir.as_ref());
@@ -6573,18 +6694,20 @@ mod tests {
         let deps = target.join("debug/deps");
         std::fs::create_dir_all(&deps).unwrap();
         std::fs::write(target.join(".rustc_info.json"), "{}").unwrap();
-        let old = deps.join("libapp-00000000000000aa.rlib");
-        for f in [
-            "libapp-00000000000000aa.rlib",
-            "libapp-00000000000000bb.rlib",
-        ] {
-            std::fs::write(deps.join(f), vec![7u8; 16 * 1024]).unwrap();
+        let old = ["aa", "bb"].map(|h| deps.join(format!("libapp-00000000000000{h}.rlib")));
+        for f in old
+            .iter()
+            .chain([&deps.join("libapp-00000000000000cc.rlib")])
+        {
+            std::fs::write(f, vec![7u8; 16 * 1024]).unwrap();
         }
         std::fs::create_dir_all(target.join("debug/incremental/app-1x")).unwrap();
-        std::fs::File::open(&old)
-            .unwrap()
-            .set_modified(std::time::SystemTime::now() - Duration::from_secs(5 * 3600))
-            .unwrap();
+        for f in &old {
+            std::fs::File::open(f)
+                .unwrap()
+                .set_modified(std::time::SystemTime::now() - Duration::from_secs(5 * 3600))
+                .unwrap();
+        }
         let list = |prev: Option<&CleanList>, minute: i64| {
             clean_list(
                 &crate::util::Name::new("web-main").unwrap(),
@@ -6597,37 +6720,31 @@ mod tests {
             )
             .unwrap()
         };
+        let of = |l: &CleanList, kind: &str| l.items.iter().find(|i| i.kind == kind).cloned();
+        let copies = crate::fleet::OLD_BUILD_COPIES_KIND;
         let first = list(None, 0);
-        let part = first
-            .items
-            .iter()
-            .find(|i| i.kind == crate::fleet::OLD_BUILD_COPIES_KIND)
-            .unwrap_or_else(|| panic!("no old build copies: {:?}", first.items));
-        assert_eq!(part.parts, vec![old.display().to_string()]);
+        let part =
+            of(&first, copies).unwrap_or_else(|| panic!("no old build copies: {:?}", first.items));
+        let mut parts = part.parts.clone();
+        parts.sort();
+        assert_eq!(parts, old.clone().map(|p| p.display().to_string()));
         let json = serde_json::to_value(&first).unwrap();
         assert!(json.to_string().contains("\"parts\""), "{json}");
-        let file = Signals {
-            clean: Some(first.clone()),
-            ..Default::default()
-        };
-        assert!(!measure_afresh(Some(&file)), "nothing is gone yet");
-        std::fs::remove_file(&old).unwrap();
-        assert!(
-            measure_afresh(Some(&file)),
-            "a partial clean kept the old figure"
-        );
+        let folder = of(&first, "build output").expect("the build folder");
+
+        std::fs::remove_file(&old[0]).unwrap();
         let second = list(Some(&first), 1);
-        assert_ne!(
-            second.at, first.at,
-            "the list was carried after a partial clean"
-        );
-        assert!(
-            second
-                .items
-                .iter()
-                .all(|i| i.kind != crate::fleet::OLD_BUILD_COPIES_KIND),
-            "{:?}",
-            second.items
-        );
+        assert_eq!(second.at, first.at, "a partial clean listed the box again");
+        let left = of(&second, copies).expect("one old copy is left");
+        assert_eq!(left.parts, vec![old[1].display().to_string()]);
+        assert_eq!(left.bytes, part.bytes / 2);
+        let around = of(&second, "build output").expect("the build folder");
+        assert_eq!(around.bytes, folder.bytes - part.bytes / 2);
+
+        std::fs::remove_file(&old[1]).unwrap();
+        let third = list(Some(&second), 2);
+        assert_eq!(of(&third, copies), None, "{:?}", third.items);
+        let around = of(&third, "build output").expect("the build folder");
+        assert_eq!(around.bytes, folder.bytes - part.bytes);
     }
 }

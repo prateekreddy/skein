@@ -1,8 +1,7 @@
 //! Every lock skein takes on a file, and the one way to take it (SKEIN-1516, SKEIN-966).
 //!
 //! A [`Lock`] is made only here, so its path is one of the functions below: the lock beside a
-//! file under the home, a box's inbox or outbox lock, an install lease, or a store's registry
-//! lock. [`hold`] runs a closure under one, [`hold_within`] gives up after a wait, and [`take`]
+//! file under the home, a box's inbox or outbox lock, an install lease, or a repo's own. [`hold`] runs a closure under one, [`hold_within`] gives up after a wait, and [`take`]
 //! hands back a guard for a holder that keeps it across many steps. [`try_take`] is the one test
 //! of a lock on a file already open: `volume::seal`'s partial files, which lie beside the destination
 //! a person named rather than under the home, and a box's root, which its start holds from one
@@ -68,7 +67,8 @@ pub fn rules(home: &Path) -> Lock {
     Lock(super::home::rules(home).join(".lock"))
 }
 
-/// The locks of the home's per-box writers, where no box can reach them: `locks/`.
+/// The locks of the home's per-box writers and of every store's settings, where no box can reach
+/// them: `locks/`.
 fn per_box(home: &Path) -> PathBuf {
     home.join("locks")
 }
@@ -125,10 +125,16 @@ pub fn memory_history(repo_history: &Path) -> Lock {
     )
 }
 
-/// The lock a store's box registry is changed under, which the box hooks take too: `.sandboxes.lock`
-/// in the store, which is the repo's and not the home's.
-pub fn store_registry(store: &Path) -> Lock {
-    Lock(store.join(".sandboxes.lock"))
+/// The lock repo `id`'s records of its boxes' runs are changed under: `repos/<id>/runs/.lock`.
+pub fn runs(home: &Path, id: &str) -> Lock {
+    Lock(super::runs::dir(home, id).join(".lock"))
+}
+
+/// The lock every repo's store `settings.json` is changed under: `locks/store-settings.lock`, one
+/// for all of them. Not beside the file, as [`update_json`] would have it: the store holds what a
+/// person or an agent wrote, and only skein takes this.
+pub fn store_settings(home: &Path) -> Lock {
+    Lock(per_box(home).join("store-settings.lock"))
 }
 
 #[allow(clippy::disallowed_methods)]
@@ -283,7 +289,20 @@ pub fn update_json<T, R>(
 where
     T: serde::de::DeserializeOwned + serde::Serialize + Default,
 {
-    update_json_on(path, f, OnUnreadable::Refuse)
+    update_json_on(path, &lock_beside(path)?, f, OnUnreadable::Refuse)
+}
+
+/// [`update_json`] under `lock` rather than the lock beside the file, for a file in a directory
+/// skein keeps no lock files in.
+pub fn update_json_under<T, R>(
+    path: &Path,
+    lock: &Lock,
+    f: impl FnOnce(&mut T) -> Result<R, String>,
+) -> Result<R, String>
+where
+    T: serde::de::DeserializeOwned + serde::Serialize + Default,
+{
+    update_json_on(path, &lock.0, f, OnUnreadable::Refuse)
 }
 
 /// [`update_json`], but an unreadable file is taken as `T::default()` and written over.
@@ -300,11 +319,12 @@ pub fn update_json_lossy<T, R>(
 where
     T: serde::de::DeserializeOwned + serde::Serialize + Default,
 {
-    update_json_on(path, f, OnUnreadable::TakeTheDefault)
+    update_json_on(path, &lock_beside(path)?, f, OnUnreadable::TakeTheDefault)
 }
 
 fn update_json_on<T, R>(
     path: &Path,
+    lock: &Path,
     f: impl FnOnce(&mut T) -> Result<R, String>,
     unreadable: OnUnreadable,
 ) -> Result<R, String>
@@ -315,7 +335,7 @@ where
         .parent()
         .ok_or("no directory to write into")?
         .to_path_buf();
-    with_lock(&lock_beside(path)?, || {
+    with_lock(lock, || {
         let mut current: T = match (read_to_change(path), &unreadable) {
             (Ok(found), _) => found,
             (Err(refusal), OnUnreadable::Refuse) => return Err(refusal),
@@ -387,7 +407,7 @@ mod tests {
 
     /// **Each lock is at the name the home has always had.** A renamed one is a lock nobody else
     /// takes: two writers that agree on the file and disagree on its lock are the lost update the
-    /// lock exists to prevent, and the box hooks take the store's registry lock by its name too.
+    /// lock exists to prevent.
     ///
     /// What would make it fail: any name here changed, or a lock moved out from under its owner.
     #[test]
@@ -421,7 +441,8 @@ mod tests {
                 ))),
                 "memory-history/.lock",
             ),
-            (at(store_registry(&home.join("s"))), "s/.sandboxes.lock"),
+            (at(runs(home, "web")), "repos/web/runs/.lock"),
+            (at(store_settings(home)), "locks/store-settings.lock"),
         ];
         for (got, want) in names {
             assert_eq!(got, want);

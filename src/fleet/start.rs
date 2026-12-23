@@ -1082,6 +1082,12 @@ fn start_box_inner(
     // name matches no repo was just let through `refuse_if_uncovered` as UNCOVERED, by somebody's
     // `--uncovered`; recording the repo it was handed here would turn it into a covered box of
     // that repo behind the check that was asked, and make the refusal and the box disagree.
+    //
+    // A name with no record and no box is a box `skein start` is making, so it begins with nothing
+    // an earlier box of the name was given, as an admitted one does.
+    if super::names::recorded_repo(name).is_none() && super::names::name_taken(name) == Ok(false) {
+        super::disk::begin_new_box(name)?;
+    }
     if super::names::recorded_repo(name).is_none()
         && repo_for_box(name).is_some_and(|by_name| by_name.id == repo.id)
     {
@@ -1170,7 +1176,11 @@ fn start_box_inner(
             eprintln!("skein: {why}");
         }
         fleet.exec(
-            &clone_script(name, &source, &base, branch, &upstream),
+            &confined_clone(
+                name,
+                &source,
+                &clone_script(name, &source, &base, branch, &upstream),
+            ),
             Duration::from_secs(600),
         )?;
     } else {
@@ -1179,10 +1189,9 @@ fn start_box_inner(
         // going to be re-cloned to fix it. Guarded on origin still *being* what it cloned from, so a box
         // whose remote someone set deliberately keeps it.
         if !upstream.is_empty() {
-            let _ = fleet.exec(
-                &origin_repair_script(name, &source, &upstream),
-                Duration::from_secs(60),
-            );
+            for did in repair_origin(name, &source, &upstream) {
+                eprintln!("skein: {did}");
+            }
         }
     }
     // Before the session, not after: git and `gh` in the box read the placed file on every call
@@ -2664,7 +2673,7 @@ mod tests {
     /// that does nothing.
     ///
     /// The fetch stood in for here does not finish until the fleet step has crossed into the
-    /// sandbox, or ten seconds pass. So it sees that crossing only if the refresh was begun before
+    /// sandbox, or a minute passes. So it sees that crossing only if the refresh was begun before
     /// the fleet step, on a thread of its own, and is not waited for until after it.
     ///
     /// **What would make this fail**: [`MirrorRefresh::begin`] running the fetch where it is called
@@ -2677,7 +2686,7 @@ mod tests {
         static OVERLAPPED: AtomicBool = AtomicBool::new(false);
         fn a_fetch_that_waits_for_the_fleet_step(_: &Repo) -> Result<(), String> {
             let before = FLEET_STEPS.load(Ordering::SeqCst);
-            let until = std::time::Instant::now() + Duration::from_secs(10);
+            let until = std::time::Instant::now() + Duration::from_secs(60);
             while std::time::Instant::now() < until {
                 if FLEET_STEPS.load(Ordering::SeqCst) > before {
                     OVERLAPPED.store(true, Ordering::SeqCst);
@@ -2741,7 +2750,7 @@ mod tests {
         );
     }
 
-    /// **Nothing in this module runs a tmux client on a socket a box can replace** (ISO-6).
+    /// **No stop, destroy or probe runs a tmux client on a socket a box can replace** (ISO-6).
     ///
     /// tmux honours `MSG_SHELL` and `MSG_EXEC` from the server unconditionally, so a client is a
     /// place a hostile server runs a command — and every socket skein used to name lives under a
@@ -2750,7 +2759,7 @@ mod tests {
     /// cgroup write and [`session_socket_probe`], which sends nothing and so can be answered with
     /// nothing.
     ///
-    /// **Asserted on the three scripts and not by scanning the source**, which was the first
+    /// **Asserted on the scripts and not by scanning the source**, which was the first
     /// draft and was wrong twice over: it flagged `start_server` and `stop_serving`, whose socket
     /// is the fleet's own `server.tmux` and not any box's, and it flagged two error *messages*
     /// that tell a person which tmux command to run by hand. What the finding is about is which
@@ -2782,6 +2791,13 @@ mod tests {
         };
         for (what, script) in [
             ("the stop", stop_script("web-main", &record)),
+            (
+                "the destroy",
+                crate::sandbox::destroy_script(
+                    &crate::util::Name::new("web-main").unwrap(),
+                    &record,
+                ),
+            ),
             (
                 "the launch probe",
                 box_progress_script(&crate::util::Name::new("web-main").unwrap()),

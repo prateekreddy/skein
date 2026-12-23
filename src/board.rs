@@ -18,7 +18,7 @@
 //! is read at a glance answers exactly one question and the answer has to be the top row.
 
 use crate::diff::{read_diffstat_file, DiffStat};
-use crate::fleet::{box_disk_limit, fleet_disk_usage};
+use crate::fleet::box_disk_limit;
 use crate::place::{fleet_sandbox, placed_boxes, shared_record};
 use crate::registry::{all_sandboxes, Sandbox};
 use crate::repos::{launch_spec_agent, launch_spec_branch, repo_for_box};
@@ -90,11 +90,12 @@ pub fn load_views() -> Vec<BoxView> {
     names.remove(&fleet);
     // One measurement for the whole board, not one per row: it is a single `du` in the sandbox, and
     // asking per box would be one round trip each for a number they all read from the same walk.
-    let usage = fleet_disk_usage();
+    let usage = crate::fleet::fleet_disk_measured(None, &[]).unwrap_or_default();
     // The heavy-work queue, read once for the board as the disk is: each row says the jobs that run
-    // with no turn watching them (SKEIN-1523).
-    let running_jobs =
-        crate::jobs::running_by_box(&crate::jobs::queue_as_known(&crate::jobs::queue_path()));
+    // with no turn watching them (SKEIN-1523), or that skein cannot read it.
+    let queue = crate::jobs::read_queue(&crate::jobs::queue_path());
+    let queue_unread = queue.is_err();
+    let running_jobs = crate::jobs::running_by_box(&queue.unwrap_or_default());
 
     let mut views: Vec<BoxView> = names
         .into_iter()
@@ -322,6 +323,7 @@ pub fn load_views() -> Vec<BoxView> {
                 .filter(|l| l.agent == agent)
                 .and_then(|l| l.resume_failed);
             let unattended = unattended_job(&state, running_jobs.get(&name));
+            let jobs_unread = queue_unread && !in_a_turn(&state);
             BoxView {
                 name: name.clone(),
                 state,
@@ -374,11 +376,15 @@ pub fn load_views() -> Vec<BoxView> {
                     (true, Some(rec)) => crate::fleet::signals_on_row(rec),
                     _ => String::new(),
                 },
-                disk_mb: usage.get(&name).copied(),
+                disk_mb: usage.get(&name).map(|(_, mb)| *mb),
+                disk_at: usage
+                    .get(&name)
+                    .map(|(at, _)| at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
                 disk_limit_mb: usage
                     .get(&name)
                     .and(Name::new(&name).and_then(|name| box_disk_limit(&name))),
                 unattended_job: unattended,
+                jobs_unread,
                 resume_failed,
                 // Not while a start is under way: the row says the start's step then, and the
                 // record is the stop before it.
@@ -669,6 +675,10 @@ pub struct BoxView {
     /// with a sandbox of its own, whose disk is nobody else's problem.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub disk_mb: Option<u64>,
+    /// RFC3339, when the walk that measured `disk_mb` began: five minutes ago at most on a fleet
+    /// whose walk is quick, an hour at most on one whose walk is slow (`util::paced`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub disk_limit_mb: Option<u64>,
     /// The status `claude --continue` exited with, while the agent running is the new conversation
@@ -691,21 +701,30 @@ pub struct BoxView {
     /// says it on the row's hint line.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unattended_job: Option<crate::jobs::Running>,
+    /// The heavy-work queue is there and skein cannot read it, so [`BoxView::unattended_job`] is
+    /// `None` without meaning that no job runs. Only where that field would have spoken, with no
+    /// turn of the agent on. Why, and what to do, is the jobs list's (`jobs::FleetView`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub jobs_unread: bool,
 }
 
 /// What a box's row says of its running heavy jobs ([`BoxView::unattended_job`]): `running`, its
-/// entry in [`crate::jobs::running_by_box`], unless `state` is a turn going on. `working` and
-/// `compacting` are the two states the plugin writes while a turn runs; every other state is a turn
-/// that ended (waiting on the person, done, an error), a session that is over, or a box that has
-/// not said.
+/// entry in [`crate::jobs::running_by_box`], unless `state` is a turn going on ([`in_a_turn`]).
 pub(crate) fn unattended_job(
     state: &str,
     running: Option<&crate::jobs::Running>,
 ) -> Option<crate::jobs::Running> {
-    match state {
-        "working" | "compacting" => None,
-        _ => running.cloned(),
+    match in_a_turn(state) {
+        true => None,
+        false => running.cloned(),
     }
+}
+
+/// Whether `state` is a turn of the agent going on. `working` and `compacting` are the two states
+/// the plugin writes while a turn runs; every other state is a turn that ended (waiting on the
+/// person, done, an error), a session that is over, or a box that has not said.
+fn in_a_turn(state: &str) -> bool {
+    matches!(state, "working" | "compacting")
 }
 
 #[cfg(test)]
@@ -1599,5 +1618,48 @@ mod tests {
             );
         }
         assert_eq!(unattended_job("idle", running.get("ops-main")), None);
+    }
+
+    /// **While the heavy-work queue cannot be read, a box's row says so rather than showing no
+    /// running job**, and only then: a queue file that is not there is an empty queue.
+    ///
+    /// What would make it fail: the board reading a damaged queue as an empty one, or a row whose
+    /// agent is in a turn, which never says its jobs, saying it.
+    #[test]
+    fn a_row_says_when_the_heavy_work_queue_cannot_be_read() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut pins = env_pins();
+        pins.set("SKEIN_HOME", &home).set(
+            "SKEIN_FLEET_ROOT",
+            crate::testutil::fleet_root_beside(&home),
+        );
+        let mut config = load_config();
+        config.fleet_sandbox = "skein-fleet".into();
+        save_config(&config).unwrap();
+        placed("demo-fine");
+        let unread = || {
+            let row = load_views().into_iter().find(|v| v.name == "demo-fine");
+            row.expect("the box has a row").jobs_unread
+        };
+        assert!(
+            !unread(),
+            "no queue file yet, and the row says it is unread"
+        );
+
+        let queue = crate::jobs::queue_path();
+        fs::create_dir_all(queue.parent().unwrap()).unwrap();
+        fs::write(&queue, b"{\"schema\":1,\"jobs\":[{\"id\":").unwrap();
+        assert!(unread(), "a damaged queue reads as no job running");
+        assert!(in_a_turn("working") && in_a_turn("compacting") && !in_a_turn("waiting"));
+
+        fs::write(&queue, b"{\"schema\":1,\"jobs\":[]}").unwrap();
+        assert!(
+            !unread(),
+            "the queue reads again and the row still says not"
+        );
+
+        drop(pins);
+        *REPOS_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 }

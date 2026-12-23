@@ -119,6 +119,7 @@ fn no_health_fault_tells_the_person_to_run_a_skein_command() {
                     || Ok(Vec::new()),
                     || Ok(Vec::new()),
                     5,
+                    chrono::Utc::now,
                 ),
             ));
         }

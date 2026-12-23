@@ -6,7 +6,7 @@
 //! branch fell out of two boxes on one branch getting one name. Now a box is made with a name of its
 //! own — typed, or two words [`suggest_short_name`] picks — and starts on the repo's base branch.
 //! What branch it is on afterwards is whatever its agent checked out, which the box's probe already
-//! records on every prompt and stop (`box-status.sh` → `sandboxes.json`).
+//! records on every prompt and stop (`box-status.sh` → its reports' `registry.json`).
 //!
 //! **The key keeps the repo prefix**: `<repo id>-<name>` ([`box_key`]). That is the decision that
 //! keeps this small — every directory under the fleet root, every placement record, cgroup, grant
@@ -211,6 +211,9 @@ pub fn admit_new_box(key: &str, repo: &str) -> Result<Repo, Refused> {
              the one you meant."
         )));
     }
+    let made = Name::new(key).ok_or_else(|| format!("unusable box name {key:?}"));
+    made.and_then(|name| super::disk::begin_new_box(&name))
+        .map_err(Refused::Bad)?;
     record_repo(key, &repo.id).map_err(Refused::Bad)?;
     Ok(repo)
 }

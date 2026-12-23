@@ -103,14 +103,113 @@ fn fleet_disk_health() -> HealthCheck {
     // reading is an argument to it: this suite runs on machines with no fleet and no settings file,
     // and a verdict that reached for `load_config` could not be driven by a test without one.
     let days = crate::config::load_config().stale_build_days;
+    // One look for the three, taken only if the verdict asks.
+    let found = std::cell::OnceCell::new();
+    let sweeps = || found.get_or_init(|| swept(days));
     disk_verdict(
         &r,
         |_: ()| biggest_first(),
-        crate::fleet::substrate_strays,
-        crate::fleet::orphaned_builds,
-        move || crate::fleet::stale_builds(days),
+        || sweeps().strays.clone(),
+        || sweeps().orphans.clone(),
+        || sweeps().stale.clone(),
         days,
+        || sweeps().at,
     )
+}
+
+/// How long what the three sweeps found is remembered, or longer when they were slow
+/// ([`crate::util::paced`]).
+///
+/// Each sweep walks every build folder in the fleet, and between them they list most of its
+/// directories: tens of seconds of a core over two million entries. A health report is asked for
+/// whenever the board moves and by every page that opens the Inbox, so a disk past its line would
+/// otherwise keep the server listing without a pause. Once in thirty minutes a minute's sweep is 3%
+/// of a core. What they find moves in days (`stale_build_days`, a worktree removed), the words say
+/// when it was found, and [`still_true`] drops what a report would now be wrong to offer.
+const SWEPT_FRESH: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
+/// What the three sweeps found, and when they began.
+#[derive(Clone)]
+struct Swept {
+    at: chrono::DateTime<chrono::Utc>,
+    /// The threshold `stale` was found with.
+    days: u32,
+    strays: Result<Vec<crate::fleet::Stray>, String>,
+    orphans: Result<Vec<crate::fleet::OrphanedBuild>, String>,
+    stale: Result<Vec<crate::fleet::StaleBuild>, String>,
+}
+
+/// The sweeps' findings with the threshold `days`, at most [`SWEPT_FRESH`] old, less anything that
+/// is no longer so.
+fn swept(days: u32) -> Swept {
+    static SWEEPS: crate::util::Gate<Swept> = crate::util::Gate::new();
+    static TOOK_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    use std::sync::atomic::Ordering::Relaxed;
+    let fresh = match cfg!(test) {
+        true => std::time::Duration::ZERO,
+        false => crate::util::paced(
+            SWEPT_FRESH,
+            std::time::Duration::from_millis(TOOK_MS.load(Relaxed)),
+        ),
+    };
+    let sweep = move || {
+        let _name = crate::util::thread_named("disk-sweeps");
+        let began = std::time::Instant::now();
+        let found = Swept {
+            at: chrono::Utc::now(),
+            days,
+            strays: crate::fleet::substrate_strays(),
+            orphans: crate::fleet::orphaned_builds(),
+            stale: crate::fleet::stale_builds(days),
+        };
+        TOOK_MS.store(began.elapsed().as_millis() as u64, Relaxed);
+        Some(found)
+    };
+    let mut found = SWEEPS.get(fresh, sweep);
+    if found.as_ref().is_some_and(|f| f.days != days) {
+        SWEEPS.invalidate();
+        found = SWEEPS.get(fresh, sweep);
+    }
+    let nothing = || "the sweeps found no answer".to_string();
+    still_true(found.unwrap_or_else(|| Swept {
+        at: chrono::Utc::now(),
+        days,
+        strays: Err(nothing()),
+        orphans: Err(nothing()),
+        stale: Err(nothing()),
+    }))
+}
+
+/// `found` less what has changed since, because two of the three are offered with an `rm -rf`: a
+/// folder that is gone; an orphan whose source tree is back, or that something has written to since
+/// the sweep, which may be a build for another tree; and a stray that names a box made since. A
+/// few directories are listed for each orphan and none for the rest.
+fn still_true(mut found: Swept) -> Swept {
+    let there = |path: &str| std::fs::symlink_metadata(path).is_ok();
+    let since = found.at.timestamp();
+    if let Ok(orphans) = found.orphans.as_mut() {
+        orphans.retain(|o| {
+            there(&o.path)
+                && !there(&o.built_from)
+                && crate::fleet::tidy::last_used(std::path::Path::new(&o.path))
+                    .is_some_and(|used| used <= since)
+        });
+    }
+    if let Ok(stale) = found.stale.as_mut() {
+        stale.retain(|s| there(&s.path));
+    }
+    if found.strays.as_ref().is_ok_and(|s| !s.is_empty()) {
+        found.strays = crate::fleet::checkouts_on_disk().and_then(|boxes| {
+            let mut strays = found.strays?;
+            let dir = crate::fleet::skein_dir();
+            strays.retain(|s| {
+                there(&format!("{dir}/{}", s.name))
+                    && !boxes.iter().any(|b| s.name.contains(b.as_str()))
+            });
+            Ok(strays)
+        });
+    }
+    found
 }
 
 /// Which box is holding the most of the fleet's disk, largest first.
@@ -230,6 +329,8 @@ fn over_by(r: &crate::fleet::FleetResources) -> u64 {
 /// single largest stale directory was *also* the single largest orphan, so without that filter the
 /// same 5.9 GiB appeared twice under two reasons and two commands, and the totals a reader adds up
 /// were wrong by the size of the biggest item in them.
+///
+/// `found_at` is when the three were found, asked only when one of them has something to offer.
 pub(super) fn disk_verdict(
     r: &crate::fleet::FleetResources,
     biggest: impl FnOnce(()) -> Vec<(String, u64)>,
@@ -237,6 +338,7 @@ pub(super) fn disk_verdict(
     orphans: impl FnOnce() -> Result<Vec<crate::fleet::OrphanedBuild>, String>,
     stale: impl FnOnce() -> Result<Vec<crate::fleet::StaleBuild>, String>,
     stale_days: u32,
+    found_at: impl FnOnce() -> chrono::DateTime<chrono::Utc>,
 ) -> HealthCheck {
     if r.disk_total == 0 {
         // The step is `fleet_disk_health`'s own for no reading at all: ask `df` the question
@@ -319,6 +421,15 @@ pub(super) fn disk_verdict(
         let mut aged = stale().ok().unwrap_or_default();
         aged.retain(|s| !dead.iter().any(|d| d.path == s.path));
         offers.extend(crate::fleet::stale_build_advice(&aged, stale_days));
+        if !offers.is_empty() {
+            offers.insert(
+                0,
+                format!(
+                    "skein looked for the folders below at {} UTC:",
+                    found_at().format("%H:%M")
+                ),
+            );
+        }
         let named = biggest(())
             .iter()
             .take(3)
@@ -376,6 +487,18 @@ pub(super) fn disk_verdict(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The verdict over sweeps made now.
+    fn disk_verdict(
+        r: &crate::fleet::FleetResources,
+        biggest: impl FnOnce(()) -> Vec<(String, u64)>,
+        strays: impl FnOnce() -> Result<Vec<crate::fleet::Stray>, String>,
+        orphans: impl FnOnce() -> Result<Vec<crate::fleet::OrphanedBuild>, String>,
+        stale: impl FnOnce() -> Result<Vec<crate::fleet::StaleBuild>, String>,
+        days: u32,
+    ) -> HealthCheck {
+        super::disk_verdict(r, biggest, strays, orphans, stale, days, chrono::Utc::now)
+    }
 
     /// **The fleet's floor is 5% of its disk or 4 GiB, whichever is more, and at most half**, and
     /// the disk is nearly full exactly when what can still be written is under it: `df`'s

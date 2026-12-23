@@ -15,7 +15,8 @@
 // - Roll out posting at once instead of opening the row's confirmation: "Roll out asks in the row
 //   first, and sends nothing".
 // - `waitingReason` not called for each box: "each box that has not moved says what holds it back".
-// - The failed fetches not drawn in `updVersionsHtml`: "a toolchain that could not be fetched…".
+// - The failed fetches not drawn in `updVersionsHtml`, or `next_try` left out of the server's answer:
+//   "a toolchain that could not be fetched…".
 // - The TypeScript line dropped: "with no TypeScript in the depot…".
 //
 //   node tests/ui/updatepane.mjs
@@ -303,22 +304,25 @@ await page.click('.setnav [data-setting="update"]');
 
 // --- a Rust toolchain that could not be fetched, with its reason (SKEIN-1416) ------------------------
 //
-// The real server's `/api/fleet/versions` over a record of one failed fetch, as a failed fetch
-// leaves it.
+// The real server's `/api/fleet/versions` over a record of two failed fetches: one as a failed fetch
+// leaves it, tried three times and so due two hours after the last, and one with no tries recorded.
 {
   const file = path.join(fx.root, "home", "versions.json");
   const had = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null;
   const entry = "1.80.0-x86_64-unknown-linux-gnu";
+  const old = "1.79.0-x86_64-unknown-linux-gnu";
   const why = "error: could not download file\ncaused by: no such host <static.example>";
   const record = had ? JSON.parse(had) : {};
-  fs.writeFileSync(file, JSON.stringify({ ...record, failed: { ...record.failed, [entry]: why } }));
+  fs.writeFileSync(file, JSON.stringify({ ...record, failed: { ...record.failed, [entry]: why, [old]: why },
+    tried: { ...record.tried, [entry]: { at: Math.floor(Date.now() / 1000) - 60, times: 3 } } }));
   try {
     await page.evaluate(() => loadVersions());
     if (await until(() => document.querySelector("#updversions .updfailed"), undefined, "the failed fetch is drawn")) {
-      check("a toolchain that could not be fetched is named with its reason, and offers nothing to press",
+      check("a toolchain that could not be fetched is named with its reason and its next try, and offers nothing to press",
         await page.$$eval("#updversions .updfailed", els => els.map(e => [e.closest(".updcomp").dataset.component,
           e.querySelector("span").textContent, e.querySelector("pre").textContent, e.querySelectorAll("button").length])),
-        [["rust", `Could not add ${entry} to the fleet's store. skein does not download it again.`, why, 0]]);
+        [["rust", `Could not add ${old} to the fleet's store. skein tries again by itself soon.`, why, 0],
+          ["rust", `Could not add ${entry} to the fleet's store. skein tries again by itself in about 2 hours.`, why, 0]]);
       check("and it is on screen, not merely in the DOM", await onScreen("#updversions .updfailed pre"), true);
     }
   } finally {

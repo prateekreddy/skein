@@ -102,7 +102,7 @@ status, so the others draw them and never offer a machine that would refuse.
 Pairing leaves each machine with a record per peer: its fleet id (the identity `src/fence.rs:43`
 already gives a fleet), the name you gave it, its address, its certificate's fingerprint, and a
 pair secret. The record is declared state on the volume under the mount cover, as `api-token` is
-(`src/apiauth.rs:48`), and never in a box. A whole-skein move must not carry it, any more than it
+(`src/apiauth.rs:59`), and never in a box. A whole-skein move must not carry it, any more than it
 carries the warden's pairing secret (`src/volume.rs:795`): under `private/`, only what
 `src/volume.rs:807` names travels (SKEIN-1152). The peer pairs again.
 
@@ -208,8 +208,8 @@ connection leaves it by finishing its handshake with a certificate a peer paired
    not take jobs, or its architecture differs. That is the wrapper's rule today: it never strands
    the caller and runs under the box's lock when the queue cannot (`src/plugin/bin/skein-job:298`).
 3. **Send.** The server reads the listed files straight out of the box's checkout, refusing a path
-   that leaves the tree (`src/volume/plan.rs:404`) and leaving out what never travels in a bundle
-   (`src/volume/plan.rs:122`); the leftovers are named in the job's first line. It sends a list of
+   that leaves the tree (`src/volume/plan.rs:307`) and leaving out what never travels in a bundle
+   (`src/volume/plan.rs:120`); the leftovers are named in the job's first line. It sends a list of
    paths, sizes and modification times; mini-01 answers which it lacks; only those cross, as a tar,
    and files gone since the last job are deleted there. Modification times are kept, so cargo's
    freshness checks hold and a second run is incremental. Ignored files, build output among them,

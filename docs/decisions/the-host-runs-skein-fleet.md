@@ -46,7 +46,9 @@ answers recorded in own-the-vm.md §12.
   never copied, printed or put in a backup. The sandbox is left as it was, the way back; the
   cutover's message gives the commands that stop or remove it, and runs neither. This is the
   same-machine move `tests/migrate_fleetmove.rs` names, driven from the host. `skein-fleet
-  migrate` says all of this, and how to go back, before it stops anything.
+  migrate` says all of this, and how to go back, before it stops anything. The VM can write that
+  folder, so the host opens nothing in it by name: `skein-krun handoff` does each read and write and
+  follows no link (`krunboot/src/handoff.rs`).
 
 - *The way back is the same move the other way* (SKEIN-2021). `skein-fleet migrate --back`
   restarts the VM, whose boot runs `skein migrate send --stop` before the door opens and puts the
@@ -82,6 +84,6 @@ answers recorded in own-the-vm.md §12.
   others, and the sbx fleet's root is byte for byte as it was; then, after work on the VM and a
   `skein-fleet migrate --back` killed half way and run again, fails unless the sandbox owns the
   volume, the VM's file, rule, memory and login are back, and the old copy is set aside whole.
-- `.github/workflows/fleet-release.yml`, job `macos`: `skein-fleet sign` gives `skein-krun` exactly
+- `.github/workflows/fleet-macos.yml`, job `macos`: `skein-fleet sign` gives `skein-krun` exactly
   the one entitlement. The macOS install itself is not run anywhere yet: hosted Mac runners have no
   nested virtualisation, so it waits for the Mac trial (own-the-vm.md §10).

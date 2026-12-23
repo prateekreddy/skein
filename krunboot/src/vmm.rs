@@ -36,7 +36,7 @@ use std::os::fd::BorrowedFd;
 use std::path::PathBuf;
 use std::time::Instant;
 
-/// The guest's MAC address. gvproxy's default DHCP lease gives this one 192.168.127.2, which is
+/// The guest's MAC address. gvproxy's configuration leases this one 192.168.127.2, which is
 /// where `up` points its port forwards on macOS; passt does not care.
 pub const MAC: [u8; 6] = [0x5a, 0x94, 0xef, 0xe4, 0x0c, 0xee];
 /// virtio-net features: checksum and TSO/UFO offload both ways, as libkrun's 1.x passt path set.

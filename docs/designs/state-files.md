@@ -78,14 +78,15 @@ which takes the lock beside the file.
 | `warden/secret` | the secret skein and the warden share | `warden_client` |
 | `repos/<id>/moved-back.json` | `MovedBack` | `repos::backwards` |
 | `repos/<id>/ci-builds.json` | `CiBuilds` | `fleet::cibuild` |
+| `repos/<id>/runs/` | each box's journal and token counts, a line for each box destroyed, and the receipt of each shared-home import | `reports`, `sharedhome` |
 | `repos/<id>/mirror/`, `master/`, `store/` | git repositories | `repos`, `volume` |
 
 Every lock skein takes on a file is `state::locks`': it names each lock's path (`.config.lock`,
 `.repos.lock`, `rules/.lock`, `locks/` with each box's inbox and outbox lock and each install
 lease, the locks beside `identities.json`, `connections.json`, `versions.json` and
-`tracking-revocations`, `repos/<id>/` with its mirror, mirror-fetch and master locks,
-`private/machine/` with the pairing lock and one beside each record in it, `memory-history/.lock`, and a store's
-`.sandboxes.lock`), and `hold`, `hold_within`, `take` and `update_json` are the only ways to take
+`tracking-revocations`, `repos/<id>/` with its mirror, mirror-fetch and master locks and
+`runs/.lock`, `private/machine/` with the pairing lock and one beside each record in it, and
+`memory-history/.lock`), and `hold`, `hold_within`, `take` and `update_json` are the only ways to take
 one. `try_take` tests the lock on a file already open, for `volume::seal`'s partial files.
 `clippy.toml` refuses `File`'s lock methods anywhere else, and `state-paths-check` fails if it
 stops refusing them.

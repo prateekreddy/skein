@@ -261,6 +261,18 @@ test("a box whose heavy jobs run with no turn on says so on its hint line", () =
   assert.match(both.hint, /^New conversation: .*\. A heavy job is still running/);
 });
 
+// What would make it fail: the hint not read from `jobs_unread`, so the row looks like one with no
+// job, or a stopped box, which runs nothing, saying it.
+test("a box's row says when the heavy-job queue could not be read, rather than nothing", () => {
+  const load = { name: "plain", cores: 1, mem_anon: 1 };
+  const rowOf = (b, loads = [load]) => fleetRows([b], loads, res, { groupOf, labelOf, engineState: boxEngineState, now: 0 })[0];
+  const bare = { name: "plain", repo: "web", state: "waiting", task: "", age: "3m" };
+  assert.equal(rowOf({ ...bare, jobs_unread: true }).hint,
+    "Skein cannot read the queue of heavy jobs, so it cannot say whether this box is running one. Heavy jobs, above, says what to do.");
+  assert.equal(rowOf(bare).hint, "");
+  assert.equal(rowOf({ ...bare, state: "stale", jobs_unread: true }, []).hint, "", "a stopped box runs no job");
+});
+
 // SKEIN-1923. What would make it fail: the hint not read from a running row's `failure` and
 // `start`, a failed or starting box given it as well as its own step (it says its start its own
 // way), a hint that was there already replaced rather than followed, or the state changed by it.
@@ -547,4 +559,12 @@ test("a stopped box's row says who stopped it, ahead of its old task", () => {
   ], [{ name: "back", cores: 1 }], null, { groupOf, labelOf, engineState: boxEngineState });
   assert.equal(rows.find(r => r.name === "gone").doing, "Stopped from the cockpit");
   assert.equal(rows.find(r => r.name === "back").doing, "Fixing the parser");
+});
+
+// What would make it fail: the moment left out of the disk cell, or drawn with none to say.
+test("a box's disk cell says when it was measured", () => {
+  const row = at => fleetRows([{ name: "b", state: "working", disk_at: at }], [{ name: "b", disk_mb: 2048 }], {},
+    { groupOf: () => "active", labelOf: s => s, stamp: (iso, short) => `${iso}/${short}` })[0].disk.hint;
+  assert.match(row("T"), / · measured at T\/true$/);
+  assert.doesNotMatch(row(undefined), /measured/);
 });

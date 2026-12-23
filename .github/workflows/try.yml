@@ -43,6 +43,9 @@ concurrency:
   group: try-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   try:
     runs-on: ubuntu-24.04
@@ -80,12 +83,14 @@ jobs:
       - if: steps.plan.outputs.kind == 'plugin'
         run: npm install -g "@anthropic-ai/claude-code@$(tr -d '[:space:]' < src/claude-code.version)"
       - if: steps.plan.outputs.kind == 'cargo'
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
       # The `test` job's cache key, so a try starts from master's build of the same targets. Never
       # saved from here: a try branch is short-lived, and a cache per try branch would crowd the
       # repository's quota out from under the caches `ci.yml` keeps.
       - if: steps.plan.outputs.kind == 'cargo'
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: suite
           save-if: false

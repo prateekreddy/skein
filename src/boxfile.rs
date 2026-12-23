@@ -1,7 +1,7 @@
 //! Reading what a box wrote, without letting the box choose what is read.
 //!
 //! skein-server runs as the same user as every box and reads files boxes write: the shared store's
-//! `diffs/` and `journals/`, each box's own reports (`crate::reports`) and each box's
+//! mail, each box's own reports (`crate::reports`) and each box's
 //! `claude-projects/`, which the box has bound read-write. A plain `open` there follows whatever the box put at the
 //! path. A link to a credential file hands its contents to whoever can read the result, a FIFO
 //! parks the reading thread until somebody writes to it, and a link to `/dev/zero` reads until
@@ -16,6 +16,11 @@
 //!
 //! The flags come from `libc`, not from hand-written numbers: `O_NOFOLLOW` differs between
 //! architectures (see `secret::create_private`).
+
+mod beneath;
+#[cfg(test)]
+pub(crate) use beneath::swap;
+pub(crate) use beneath::{between, Beneath};
 
 use std::ffi::OsStr;
 use std::fs::{File, Metadata, OpenOptions};
@@ -44,6 +49,46 @@ pub fn open(path: &Path) -> io::Result<(File, Metadata)> {
         ));
     }
     Ok((file, meta))
+}
+
+/// `file`, given back only if what was opened is `root` or under it, by where it is and not by the
+/// path it was opened at: a box can swap a directory on that path for a link after it was looked
+/// at. `root` is a directory the box cannot replace.
+pub fn inside(root: &Path, file: File) -> io::Result<File> {
+    match opened_at(&file)?.starts_with(root.canonicalize()?) {
+        true => Ok(file),
+        false => Err(io::Error::other(
+            "it is outside the directory it was to be in",
+        )),
+    }
+}
+
+/// Where the open `file` is.
+#[cfg(target_os = "linux")]
+fn opened_at(file: &File) -> io::Result<PathBuf> {
+    std::fs::read_link(by_descriptor(file))
+}
+#[cfg(not(target_os = "linux"))]
+fn opened_at(file: &File) -> io::Result<PathBuf> {
+    Ok(by_descriptor(file))
+}
+
+/// A path to what `file` holds open, whatever is at the path it was opened by.
+#[cfg(target_os = "linux")]
+pub(crate) fn by_descriptor(file: &File) -> PathBuf {
+    PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()))
+}
+/// Where `file` is now. macOS has no path through a descriptor, and no box runs beside skein there.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn by_descriptor(file: &File) -> PathBuf {
+    use std::os::unix::ffi::OsStrExt;
+    let mut path = vec![0u8; libc::PATH_MAX as usize];
+    // SAFETY: F_GETPATH writes at most PATH_MAX bytes, NUL included, which is what `path` holds.
+    if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETPATH, path.as_mut_ptr()) } < 0 {
+        return PathBuf::new();
+    }
+    path.truncate(path.iter().position(|b| *b == 0).unwrap_or(0));
+    PathBuf::from(OsStr::from_bytes(&path))
 }
 
 /// The bytes of the regular file at `path`, refused when there are more than `cap` of them.
@@ -96,7 +141,7 @@ impl Dir {
     /// `name` is empty. Pass it to [`open`] or [`read`] for a file, or to [`Dir::open`] for a
     /// directory below this one.
     pub fn path(&self, name: impl AsRef<OsStr>) -> PathBuf {
-        PathBuf::from(format!("/proc/self/fd/{}", self.file.as_raw_fd())).join(name.as_ref())
+        by_descriptor(&self.file).join(name.as_ref())
     }
 }
 
@@ -330,6 +375,34 @@ mod tests {
     use super::*;
     use crate::testutil::tempdir;
     use std::fs;
+
+    /// **A file rewritten whole keeps its mode, and is a new file under the old one's name**, so a
+    /// stop part way leaves the old one; its directory keeps its modified time. What would make it
+    /// fail: writing in place (the same inode), taking the umask's mode (a config others may not
+    /// read becomes readable to them), or leaving the directory dated by the rename.
+    #[test]
+    fn a_rewrite_replaces_the_file_whole_and_keeps_its_mode() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let dir = tempdir();
+        let path = dir.join("config");
+        fs::write(&path, "before").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        let was = fs::metadata(&path).unwrap();
+        // Held open, so its inode is not given to the new file.
+        let _held = fs::File::open(&path).unwrap();
+        let dated = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        let folder: &Path = dir.as_ref();
+        let beneath = Beneath::root(folder).unwrap();
+        let folder = fs::File::open(folder).unwrap();
+        folder.set_modified(dated).unwrap();
+        beneath.rewrite("config", b"after").unwrap();
+        assert_eq!(folder.metadata().unwrap().modified().unwrap(), dated);
+        let now = fs::metadata(&path).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "after");
+        assert_eq!(now.permissions().mode() & 0o7777, 0o600);
+        assert_ne!(now.ino(), was.ino());
+        assert!(beneath.rewrite("none", b"x").is_err());
+    }
 
     // Fails if `O_NOFOLLOW` is dropped: the link is followed and the target's bytes come back.
     #[test]

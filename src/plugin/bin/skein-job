@@ -402,10 +402,11 @@ def wait_for_grant(path, body, first=False):
             unread_since = None
         elif unread_since is None:
             unread_since = time.monotonic()
-            say("%s. Waiting %ds for it, then running under this box's lock alone"
+            say("%s. Waiting %ds for it, then running outside the queue, under this box's lock alone"
                 % (unread, UNANSWERED_SECONDS))
         elif time.monotonic() - unread_since > UNANSWERED_SECONDS:
-            say("skein still cannot read the fleet's queue; running under this box's lock alone")
+            say("skein still cannot read the fleet's queue; running under this box's lock alone, "
+                "outside the queue: other boxes' jobs may be running at the same time")
             return False
         if unread:
             time.sleep(POLL_SECONDS)

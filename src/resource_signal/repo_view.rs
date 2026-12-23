@@ -40,6 +40,7 @@
 //! (`build`, `test`, `ci`, `webkit`, `train`) is the box's own label for it.
 
 use super::Signals;
+use crate::boxfile::Beneath;
 use crate::util::Name;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -86,6 +87,10 @@ pub struct BoxRow {
     pub name: String,
     /// Whether it runs; `None` when skein cannot tell.
     pub running: Option<bool>,
+    /// It was destroyed, and only its state directory is left: `mailbox.sh` sends it no mail
+    /// (SKEIN-1083).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub destroyed: bool,
     /// Cores in use, averaged since the previous tick (`resources.json`'s `cpu.cores`). `None`
     /// before a second reading and while the box is stopped.
     pub cpu_cores: Option<f64>,
@@ -157,8 +162,10 @@ pub(crate) struct Member<'a> {
 }
 
 /// Where the tick reads a box's own files: its directory in the fleet, and the HOME its processes
-/// see, when known (a running box's place record).
+/// see, when known (a running box's place record). `destroyed` says whether anything but its state
+/// directory is left of it.
 pub(crate) struct Places<'a> {
+    pub destroyed: &'a dyn Fn(&Name) -> bool,
     pub box_dir: &'a dyn Fn(&Name) -> PathBuf,
     pub home: &'a dyn Fn(&Name) -> Option<String>,
 }
@@ -309,6 +316,7 @@ fn box_row(
     BoxRow {
         name: name.to_string(),
         running,
+        destroyed: (places.destroyed)(m.name),
         cpu_cores: signals
             .and_then(|s| s.cpu.cores)
             .filter(|_| running == Some(true)),
@@ -349,30 +357,22 @@ fn deepest<'a>(found: &'a [Found], cwd: &str) -> Option<&'a Found> {
 /// (another box's checkout among them) is not followed.
 fn worktrees(box_dir: &Path, home: Option<&str>) -> Vec<Found> {
     let tree = box_dir.join("tree");
-    let git = tree.join(".git");
-    if !real_dirs(box_dir, &git) {
+    let Some(git) = held(box_dir, &tree.join(".git")) else {
         return Vec::new();
-    }
+    };
     let mut out = vec![Found {
         seen: tree.display().to_string(),
         fleet: tree,
         main: true,
-        branch: branch(&git.join("HEAD")),
+        branch: branch(&git),
     }];
-    let linked = git.join("worktrees");
-    if !real_dirs(box_dir, &linked) {
+    let Ok(linked) = git.dir("worktrees", false) else {
         return out;
-    }
-    let mut ids: Vec<PathBuf> = std::fs::read_dir(&linked)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| is_real_dir(p))
-        .collect();
-    ids.sort();
-    for id in ids.into_iter().take(MAX_WORKTREES) {
-        let Some(gitdir) = small_file(&id.join("gitdir")) else {
+    };
+    let ids = linked.entries().unwrap_or_default().into_iter();
+    let ids = ids.filter_map(|(name, _)| linked.dir(&name, false).ok());
+    for id in ids.take(MAX_WORKTREES) {
+        let Some(gitdir) = small_file(&id, "gitdir") else {
             continue;
         };
         let Some(seen) = gitdir.trim().strip_suffix("/.git").map(str::to_string) else {
@@ -381,23 +381,23 @@ fn worktrees(box_dir: &Path, home: Option<&str>) -> Vec<Found> {
         let Some(fleet) = fleet_path(box_dir, home, &seen) else {
             continue;
         };
-        if !real_dirs(box_dir, &fleet) {
+        if held(box_dir, &fleet).is_none() {
             continue;
         }
         out.push(Found {
             fleet,
             seen,
             main: false,
-            branch: branch(&id.join("HEAD")),
+            branch: branch(&id),
         });
     }
     out
 }
 
-/// The branch a `HEAD` file names, or empty for a detached or unreadable one. The box's word:
+/// The branch the `HEAD` in the git directory `git` names, or empty for a detached or unreadable one. The box's word:
 /// only plain characters, and no longer than git allows a ref.
-fn branch(head: &Path) -> String {
-    small_file(head)
+fn branch(git: &Beneath) -> String {
+    small_file(git, "HEAD")
         .and_then(|t| {
             t.trim()
                 .strip_prefix("ref: refs/heads/")
@@ -413,20 +413,14 @@ fn branch(head: &Path) -> String {
 fn lanes(box_dir: &Path) -> HashMap<String, (String, String)> {
     let dir = box_dir.join("home/.local/state/skein/lanes");
     let mut out = HashMap::new();
-    if !real_dirs(box_dir, &dir) {
+    let Some(dir) = held(box_dir, &dir) else {
         return out;
-    }
-    let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|e| e == "json"))
-        .collect();
-    files.sort();
-    for f in files.into_iter().take(MAX_WORKTREES) {
+    };
+    let files = dir.entries().unwrap_or_default().into_iter();
+    let files = files.filter(|(name, _)| name.ends_with(".json"));
+    for (f, _) in files.take(MAX_WORKTREES) {
         let Some(rec) =
-            small_file(&f).and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            small_file(&dir, &f).and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
         else {
             continue;
         };
@@ -469,38 +463,16 @@ fn fleet_path(box_dir: &Path, home: Option<&str>, seen: &str) -> Option<PathBuf>
         .map(|rest| box_dir.join("home").join(rest))
 }
 
-/// Whether `path` is under `box_dir` with every component from `box_dir` down a real directory,
-/// never a link.
-fn real_dirs(box_dir: &Path, path: &Path) -> bool {
-    let Ok(rel) = path.strip_prefix(box_dir) else {
-        return false;
-    };
-    if !is_real_dir(box_dir) {
-        return false;
-    }
-    let mut at = box_dir.to_path_buf();
-    for part in rel.components() {
-        let Component::Normal(p) = part else {
-            return false;
-        };
-        at.push(p);
-        if !is_real_dir(&at) {
-            return false;
-        }
-    }
-    true
-}
-
-fn is_real_dir(p: &Path) -> bool {
-    std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir())
+/// The directory at `path`, held open, when it is under `box_dir` with every component from there
+/// down a real directory, never a link.
+fn held(box_dir: &Path, path: &Path) -> Option<Beneath> {
+    Beneath::under(box_dir, path).ok()
 }
 
 /// A regular file's text, never through a link and never one over [`MAX_FILE`].
-fn small_file(p: &Path) -> Option<String> {
-    let m = std::fs::symlink_metadata(p).ok()?;
-    (m.is_file() && m.len() <= MAX_FILE)
-        .then(|| std::fs::read_to_string(p).ok())
-        .flatten()
+fn small_file(dir: &Beneath, name: &str) -> Option<String> {
+    let (bytes, _) = dir.read(name, MAX_FILE).ok()??;
+    String::from_utf8(bytes).ok()
 }
 
 #[cfg(test)]
@@ -605,6 +577,7 @@ mod tests {
                 &members,
                 &|b| repos.get(b).cloned(),
                 &Places {
+                    destroyed: &|_| false,
                     box_dir: &box_dir,
                     home: &home,
                 },
@@ -874,7 +847,7 @@ mod tests {
     /// another box's checkout, of another repo, into its repo's view.
     ///
     /// Fails if `worktrees` or `lanes` follows a link out of the box's own directory. Watched:
-    /// with `real_dirs` answering true for any path under the box, the linked worktree pointing
+    /// with `held` following a link on any path under the box, the linked worktree pointing
     /// into `api-a`'s checkout was listed with `api-a`'s branch, and this failed.
     #[test]
     fn a_link_out_of_the_box_is_not_followed() {
@@ -955,7 +928,8 @@ mod tests {
     /// than `repo_for_box` (`web-c`, by its prefix, then lands in `web`). Watched: with
     /// `repo_for_box` made to return the first registered repo for every box, `web-a`'s view
     /// listed `api-a` and this failed; with the fleet's repo record ignored, `web-a`'s view listed
-    /// `web-c` and this failed. The test above passed under both.
+    /// `web-c` and this failed. The test above passed under both. And a box that is only a state
+    /// directory not said to be destroyed, or one with its reports said to be.
     #[test]
     fn the_tick_over_two_registered_repos_shows_each_box_its_own_repos_boxes() {
         let _lock = crate::testutil::env_lock();
@@ -984,9 +958,13 @@ mod tests {
         crate::repos::save_repos(&[repo("web"), repo("api")]).unwrap();
         crate::fleet::record_repo("web-c", "api").unwrap();
 
-        // Each box: a state directory where the tick finds it, and a checkout in the fleet.
+        // Each box: a state directory where the tick finds it, its reports as its launcher makes
+        // them, and a checkout in the fleet. `web-gone` was destroyed: its state directory is all
+        // that is left.
+        std::fs::create_dir_all(crate::state::boxes::of_box(&home, "web-gone")).unwrap();
         let boxes = ["web-a", "web-b", "web-c", "api-a"];
         for b in boxes {
+            std::fs::create_dir_all(crate::reports::box_reports_dir(b)).unwrap();
             std::fs::create_dir_all(crate::state::boxes::of_box(&home, b)).unwrap();
             let git = f.box_dir(b).join("tree/.git");
             std::fs::create_dir_all(&git).unwrap();
@@ -1022,7 +1000,12 @@ mod tests {
         for b in ["web-a", "web-b"] {
             let (v, text) = view(b);
             assert_eq!((v.repo.as_str(), v.box_name.as_str()), ("web", b), "{v:?}");
-            assert_eq!(sorted(&v), vec!["web-a", "web-b"], "{v:?}");
+            assert_eq!(sorted(&v), vec!["web-a", "web-b", "web-gone"], "{v:?}");
+            let destroyed: Vec<&str> = (v.boxes.iter())
+                .filter(|b| b.destroyed)
+                .map(|b| b.name.as_str())
+                .collect();
+            assert_eq!(destroyed, ["web-gone"], "which boxes are gone: {v:?}");
             for other in ["api-a", "web-c", "secret-feature", "j-api"] {
                 assert!(!text.contains(other), "{b}'s view names {other}: {text}");
             }

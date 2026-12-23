@@ -12,14 +12,17 @@
 //! * **Brokered**, for [`super::hosts::BROKERED`] on port 443: TLS is terminated with a certificate
 //!   the fleet's CA signs, each HTTP/1.1 request inside is read with hyper, a placeholder in its
 //!   `Authorization` is swapped for the token it stands for when the request is within that token's
-//!   scope ([`super::book::Scope::allows`]), and the request goes on to GitHub over a TLS connection
+//!   scope ([`super::book::Scope::allows`]): its path names a repository in it, by name or by
+//!   GitHub's number for it, or is an endpoint listed as naming none. The request goes on to GitHub over a TLS connection
 //!   the broker verifies against the system's roots. A request with no placeholder goes on
-//!   unchanged. A placeholder this box does not hold is refused (401) and a repository outside its
-//!   scope is refused (403); neither is sent on.
+//!   unchanged, but for its `Host`, which is always the connection's. A placeholder this box does
+//!   not hold is refused (401), and a repository outside its scope, or a path that says neither, is
+//!   refused (403); none is sent on.
 //!
 //! Every connection, of any kind, ends as one line of the box's egress log ([`super::log`]).
 
 use super::book;
+use super::hosts::About;
 use super::log::Entry;
 use base64::Engine as _;
 use bytes::Bytes;
@@ -35,6 +38,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -91,7 +95,17 @@ pub struct Broker {
     ca: super::ca::Ca,
     upstream_tls: Arc<rustls::ClientConfig>,
     certs: Mutex<HashMap<String, Arc<rustls::ServerConfig>>>,
+    /// Whether the repository GitHub numbers so is within a scope, as GitHub last said, and when.
+    numbered: Mutex<HashMap<(book::Scope, u64), (bool, Instant)>>,
 }
+
+/// How long GitHub's answer about a numbered repository stands: long for one in scope, whose number
+/// never changes; short for one that is not, which a new grant or a rename can change.
+const NUMBERED_IN: Duration = Duration::from_secs(600);
+const NUMBERED_OUT: Duration = Duration::from_secs(60);
+/// How long GitHub is given to say, and the largest answer read.
+const ASK_WAIT: Duration = Duration::from_secs(20);
+const ASK_CAP: usize = 1 << 20;
 
 /// The system's CA bundle, at the first of the usual places that has one.
 const SYSTEM_BUNDLES: &[&str] = &[
@@ -131,6 +145,7 @@ impl Broker {
             ca,
             upstream_tls: Arc::new(upstream),
             certs: Mutex::new(HashMap::new()),
+            numbered: Mutex::new(HashMap::new()),
         })
     }
 
@@ -156,7 +171,7 @@ pub async fn serve(listener: TcpListener, broker: Arc<Broker>) {
         let (stream, _) = match listener.accept().await {
             Ok(s) => s,
             Err(_) => {
-                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                tokio::time::sleep(Duration::from_millis(50)).await;
                 continue;
             }
         };
@@ -493,6 +508,12 @@ pub enum Swap {
     Untouched,
     /// The header to send instead.
     With(String),
+    /// The header to send instead, if GitHub's repository number `id` is within `scope`.
+    IfRepository {
+        header: String,
+        scope: book::Scope,
+        id: u64,
+    },
     /// Refused, with the status and the sentence the box is answered.
     Refused(u16, String),
 }
@@ -557,33 +578,62 @@ pub fn swap(
                 .into(),
         );
     };
-    let repo = super::hosts::repo_of(host, path);
-    if !resolved.scope.allows(repo.as_deref()) {
-        if let Some(why) = no_identity() {
-            return Swap::Refused(403, why);
-        }
-        let held = match &resolved.scope {
-            book::Scope::Repo(r) => r.clone(),
-            book::Scope::Owner(o) => format!("{o}'s repositories"),
-            book::Scope::Any => "everything".into(),
+    let about = super::hosts::about(host, path);
+    let within = resolved.scope.allows(&about);
+    if within == book::Within::No {
+        return match no_identity() {
+            Some(why) => Swap::Refused(403, why),
+            None => Swap::Refused(403, out_of_scope(&resolved.scope, &about)),
         };
-        return Swap::Refused(
-            403,
-            format!(
-                "skein: this box's GitHub credential is for {held}, not {}, so skein sent nothing \
-                 to GitHub. To reach it, ask the person to grant this box that repository.",
-                repo.unwrap_or_default()
-            ),
-        );
     }
     let token = resolved.token.expose();
-    Swap::With(match basic {
+    let header = match basic {
         true => format!(
             "Basic {}",
             base64::engine::general_purpose::STANDARD.encode(format!("x-access-token:{token}"))
         ),
         false => format!("{scheme} {token}"),
-    })
+    };
+    match within {
+        book::Within::IfRepository(id) => Swap::IfRepository {
+            header,
+            scope: resolved.scope,
+            id,
+        },
+        _ => Swap::With(header),
+    }
+}
+
+/// What a box is told of a request about `about`, which is not within `scope`.
+fn out_of_scope(scope: &book::Scope, about: &About) -> String {
+    let what = match about {
+        About::Repo(repo) => repo.clone(),
+        About::RepoId(id) => format!("GitHub's repository number {id}"),
+        // Within every scope, so never asked of here.
+        About::NoRepo => "that".into(),
+        About::Unclear(shape) | About::Unlisted(shape) => {
+            return format!(
+                "skein: skein cannot tell which repository a path like {shape} is about, and this \
+                 box's GitHub credential is for {}, so skein sent nothing to GitHub. A path that \
+                 names the repository, /repos/<owner>/<name>/…, works.",
+                scope.says()
+            );
+        }
+    };
+    format!(
+        "skein: this box's GitHub credential is for {}, not {what}, so skein sent nothing to \
+         GitHub. To reach it, ask the person to grant this box that repository.",
+        scope.says()
+    )
+}
+
+/// What GitHub said of one repository ([`Inside::ask`]).
+enum Told {
+    Repository(serde_json::Value),
+    /// It answers at this path of the API now.
+    MovedTo(String),
+    /// There is none, or not one this token can see.
+    None,
 }
 
 impl Inside {
@@ -594,6 +644,16 @@ impl Inside {
             .map(|p| p.as_str().to_string())
             .unwrap_or_else(|| "/".into());
         req.headers_mut().remove(hyper::header::PROXY_AUTHORIZATION);
+        // GitHub answers for the host and path the scope was checked against: a request may name
+        // another host, in its `Host` or its request line, than the one this connection is to.
+        let (Ok(host), Ok(uri)) = (
+            hyper::header::HeaderValue::from_str(&self.host),
+            path.parse::<hyper::Uri>(),
+        ) else {
+            return plain(StatusCode::BAD_REQUEST, "skein: the request names no path");
+        };
+        req.headers_mut().insert(hyper::header::HOST, host);
+        *req.uri_mut() = uri;
         if let Some(header) = req
             .headers()
             .get(hyper::header::AUTHORIZATION)
@@ -609,8 +669,24 @@ impl Inside {
                         500,
                         "skein: the broker could not read its book".into(),
                     ));
+            let swapped = match swapped {
+                Swap::IfRepository { header, scope, id } => {
+                    match self.holds(&scope, id, &header).await {
+                        Ok(true) => Swap::With(header),
+                        Ok(false) => Swap::Refused(403, out_of_scope(&scope, &About::RepoId(id))),
+                        Err(e) => Swap::Refused(
+                            502,
+                            format!(
+                                "skein: could not ask GitHub which repository number {id} is \
+                                 ({e}), so skein did not send the request. Try it again."
+                            ),
+                        ),
+                    }
+                }
+                other => other,
+            };
             match swapped {
-                Swap::Untouched => {}
+                Swap::Untouched | Swap::IfRepository { .. } => {}
                 Swap::With(value) => {
                     let Ok(mut value) = hyper::header::HeaderValue::from_str(&value) else {
                         return plain(
@@ -664,7 +740,105 @@ impl Inside {
         }
     }
 
-    async fn connect(&self) -> Result<hyper::client::conn::http1::SendRequest<Incoming>, String> {
+    /// Whether GitHub's repository number `id` is within `scope`, asked with `header`, the token of
+    /// that scope, and kept a while ([`NUMBERED_IN`]).
+    ///
+    /// For one repository the question is that repository's number, so the token is spent on nothing
+    /// but the repository it is for; one renamed since answers with a redirect to its number. For an
+    /// owner it is whose the numbered repository is, and only the owner's name is read.
+    async fn holds(&self, scope: &book::Scope, id: u64, header: &str) -> Result<bool, String> {
+        let key = (scope.clone(), id);
+        {
+            let mut known = self
+                .broker
+                .numbered
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            known.retain(|_, (yes, at)| {
+                at.elapsed() < if *yes { NUMBERED_IN } else { NUMBERED_OUT }
+            });
+            if let Some((yes, _)) = known.get(&key) {
+                return Ok(*yes);
+            }
+        }
+        let ask = |path: String| async move {
+            tokio::time::timeout(ASK_WAIT, self.ask(&path, header))
+                .await
+                .unwrap_or_else(|_| Err("it did not answer in time".into()))
+        };
+        let yes = match scope {
+            book::Scope::Any => true,
+            book::Scope::Repo(slug) => {
+                if super::hosts::about("api.github.com", &format!("/repos/{slug}"))
+                    != About::Repo(slug.clone())
+                {
+                    return Ok(false);
+                }
+                match ask(format!("/repos/{slug}")).await? {
+                    Told::Repository(r) => r["id"].as_u64() == Some(id),
+                    Told::MovedTo(at) => {
+                        super::hosts::about("api.github.com", &at) == About::RepoId(id)
+                    }
+                    Told::None => false,
+                }
+            }
+            book::Scope::Owner(owner) => match ask(format!("/repositories/{id}")).await? {
+                Told::Repository(r) => r["owner"]["login"]
+                    .as_str()
+                    .is_some_and(|login| login.eq_ignore_ascii_case(owner)),
+                Told::MovedTo(_) | Told::None => false,
+            },
+        };
+        self.broker
+            .numbered
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key, (yes, Instant::now()));
+        Ok(yes)
+    }
+
+    /// `GET path` on the API with `header` as its `Authorization`, on a connection of its own.
+    async fn ask(&self, path: &str, header: &str) -> Result<Told, String> {
+        let mut send = self.connect::<Full<Bytes>>().await?;
+        let mut auth = hyper::header::HeaderValue::from_str(header).map_err(|e| e.to_string())?;
+        auth.set_sensitive(true);
+        let req = Request::builder()
+            .uri(path)
+            .header(hyper::header::HOST, self.host.as_str())
+            .header(hyper::header::USER_AGENT, "skein")
+            .header(hyper::header::ACCEPT, "application/vnd.github+json")
+            .header(hyper::header::AUTHORIZATION, auth)
+            .body(Full::new(Bytes::new()))
+            .map_err(|e| e.to_string())?;
+        let res = send.send_request(req).await.map_err(|e| e.to_string())?;
+        match res.status() {
+            StatusCode::OK => {
+                let body = http_body_util::Limited::new(res.into_body(), ASK_CAP)
+                    .collect()
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .to_bytes();
+                serde_json::from_slice(&body)
+                    .map(Told::Repository)
+                    .map_err(|e| e.to_string())
+            }
+            StatusCode::NOT_FOUND => Ok(Told::None),
+            s if s.is_redirection() => Ok(res
+                .headers()
+                .get(hyper::header::LOCATION)
+                .and_then(|l| l.to_str().ok())
+                .and_then(|l| l.strip_prefix("https://api.github.com"))
+                .map_or(Told::None, |path| Told::MovedTo(path.to_string()))),
+            s => Err(format!("it answered {s}")),
+        }
+    }
+
+    async fn connect<B>(&self) -> Result<hyper::client::conn::http1::SendRequest<B>, String>
+    where
+        B: hyper::body::Body + Send + 'static,
+        B::Data: Send,
+        B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
         let config = &self.broker.config;
         let tcp = match config.github_at {
             Some(at) => TcpStream::connect(at).await,
@@ -756,6 +930,54 @@ mod tests {
             ),
             Swap::Refused(403, _)
         ));
+        // A path that names another repository some other way, or names nothing plainly.
+        for path in [
+            "/REPOS/o/other/pulls",
+            "/repos/o/r/../../o/other/pulls",
+            "/repos/o%2Fother/pulls",
+            "//repos/o/other",
+            "/user/starred/o/other",
+        ] {
+            match swap(&home, &b, "api.github.com", path, &format!("token {ph}")) {
+                Swap::Refused(403, why) => {
+                    assert!(
+                        !why.contains("skein-test-real") && !why.contains(&ph),
+                        "{why}"
+                    )
+                }
+                other => panic!("{path}: {other:?}"),
+            }
+        }
+        match swap(
+            &home,
+            &b,
+            "api.github.com",
+            "/enterprises/acme",
+            &format!("token {ph}"),
+        ) {
+            Swap::Refused(403, why) => {
+                assert!(
+                    why.contains("a path like api.github.com/enterprises/* "),
+                    "{why}"
+                )
+            }
+            other => panic!("{other:?}"),
+        }
+        // One by its number is GitHub's to say.
+        assert_eq!(
+            swap(
+                &home,
+                &b,
+                "api.github.com",
+                "/repositories/7/issues?page=2",
+                &format!("token {ph}")
+            ),
+            Swap::IfRepository {
+                header: "token skein-test-real".into(),
+                scope: book::Scope::Repo("o/r".into()),
+                id: 7
+            }
+        );
         let stranger = format!("{}{}", book::PREFIX, "0".repeat(64));
         assert!(matches!(
             swap(

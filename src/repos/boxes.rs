@@ -31,6 +31,16 @@ pub fn repo_for_box(name: &str) -> Option<Repo> {
         .max_by_key(|r| r.id.len())
 }
 
+/// Is `store` the one box `name`'s own repo keeps? Every box of a repo can write its store, so what
+/// a store holds under a box's name is that box's only when this says so.
+pub(crate) fn kept_in(name: &str, store: &std::path::Path) -> bool {
+    let own = repo_for_box(name).map(|repo| PathBuf::from(repo.store));
+    own.is_some_and(|own| match (own.canonicalize(), store.canonicalize()) {
+        (Ok(own), Ok(store)) => own == store,
+        _ => false,
+    })
+}
+
 /// The branch skein recorded for a box in its launch spec ([`launch_spec`]). Authoritative for a
 /// clone-mode box (whose private clone isn't on the host), so the board can show the box's real
 /// branch — including a slashed one the name slug would have flattened.

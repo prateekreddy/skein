@@ -84,55 +84,35 @@ What you *optionally* add is your own project content:
 
 Managed by skein (don't edit):
 
-    skein/         the probe + machinery scripts + launch specs.
-                   skein/imports/ contains audit receipts for explicit shared-home imports.
-    mailbox/  status/  tasks/  journals/   per-box runtime. journals/<vmid>.md is a Stop-hook copy
-                   of that box's own .skein/journal.md, kept as the repo's record of past runs.
-                   skein reads none of it: every box of the repo can write here, so the copy the
-                   board reads is the one in the box's own reports (SKEIN-1948).
-    telemetry/     telemetry/<vmid>.jsonl — one line per turn, appended by box-token-usage.sh:
-                   {ts, input, output, cache_read, cache_creation, total, duration_secs, tools}:
-                   token usage + tool-call counts (e.g. {"Bash":2,"Read":1}) summed from the turn's
-                   transcript entries, plus wall-clock turn duration (from box-status.sh's
-                   mark_turn_start marker at UserPromptSubmit). Durable and structured (unlike
-                   journal.md's free prose) so cost/usage stays reviewable across a box's whole
-                   lifetime — feeds the same cross-run learn-loop as journals/diffs. Never deleted
-                   when a box is torn down (a --clone's own transcript dies with it; this is the
-                   only durable record). skein reads none of it.
-    sessions/      sessions/<vmid>.json — the box's narrative signal (box-session.sh): the last
-                   assistant message at Stop, or the prompt it's blocked on at Notification. This
-                   is what the cockpit's inbox headline, fork-detector, and session digest read.
-                   Kept across a restart, removed when the box is destroyed: a later box of the
-                   same name would show it as its own last words.
-    tasks/         tasks/<vmid>.json — the box's in-progress TodoWrite item (box-task.sh), what its
-                   row says it is doing. Overwritten at each TodoWrite, and removed when the box is
-                   destroyed, for the reason sessions/ is.
-    hook-log/      no longer written or read (SKEIN-1948): each box's heartbeat is in its own
-                   reports, <fleet root>/.skein/reports/<box>/, which no other box can write. skein
-                   moves what is left here once, at its start. The same holds for diffs/, the
-                   board's diff badge.
-    handoffs/      no longer written or read: briefs the removed takeover (SKEIN-1511) left for a
-                   replacement box. One left on disk is old data, safe to delete.
+    skein/         the probe + machinery scripts.
+    mailbox/       the mail this project's boxes send each other.
     skein/handoff-snapshots/ no longer written or read: what wrote it is deleted (SKEIN-1289), and
                    so is the restore that read it (SKEIN-1513). One left on disk is old data, safe
                    to inspect.
     skein/runtimes.tsv  no longer written or read (SKEIN-1962): the runtime manifest is skein's
                    read-only plugin's, beside the helpers that read it. skein deletes a store's
                    old copy when it provisions the store.
-    skein/boot/, skein/launch/, skein/probe-revision   no longer written or read (SKEIN-1954).
-                   The kit's boot report is in the box's own reports, which no other box can
-                   write; the hook revision is skein's read-only plugin's; the launch spec is in
-                   skein's own home and handed to the kit by provisioning. skein moves what is
-                   left here once, at its start.
+    skein/launch/, skein/probe-revision   no longer written or read (SKEIN-1954): the launch spec
+                   is in skein's own home, and the hook revision is its read-only plugin's.
     shared-paths.txt, shared-rw/   no longer read or made (SKEIN-1619). They once put
                    gitignored files into every checkout. Ones left in an old store are yours:
                    move what you still want from shared-rw/ to ../shared-home/.
 
-Everything under `journals/` and `telemetry/` deliberately **outlives** the box that wrote it —
-skein's box-teardown path only ever cleans up *live* state (the launch spec in skein's home, and the
-box's own reports, its boot report among them), never these per-box histories. That's what makes them useful for reviewing past runs,
-not just the live one.
+**What skein records as it runs is not here** (SKEIN-1083). What each box says about itself, its
+turn state, last words, task, heartbeat, diff badge, journal, token counts and registry entry, is in
+that box's own reports, `<fleet root>/.skein/reports/<box>/`, which no other box can write. What
+outlives a box is in the repo's own directory in skein's home, `~/.skein/repos/<id>/runs/`, which no
+box sees:
 
-`sandboxes.json` is each box's entry as it started, kept for `mailbox.sh` inside a box to know who
-it can mail. skein reads none of it: the registry it shows is each box's own reports'
-`registry.json` (SKEIN-1948).
+    journals/<box>.md      the box's `.skein/journal.md` as it was when the box last stopped
+    telemetry/<box>.jsonl  one line a turn: {ts, input, output, cache_read, cache_creation, total,
+                           duration_secs, tools}
+    destroyed.jsonl        one line for each box destroyed
+    imports/               what each `skein shared import` copied and skipped
+    handoffs/              briefs an old skein's takeover left (SKEIN-1511)
+
+skein files the first two there each time the box stops and when it is destroyed. An older skein kept
+all of these in this folder, as `status/`, `sessions/`, `tasks/`, `hook-log/`, `diffs/`, `journals/`,
+`telemetry/`, `handoffs/`, `skein/imports/`, `sandboxes.json` and `history.jsonl`; skein's server moves what is left of
+them at its start and removes the folders. A file in one that skein did not write is left where it is,
+and the server's log names the folder.

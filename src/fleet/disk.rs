@@ -64,11 +64,15 @@ pub fn fleet_disk_measured(
     // the fleet root, and `board::load_views` asks for it, which is what `/api/boxes` answers. What
     // it feeds is a per-box megabyte figure on a row and a warning near a disk limit, and a box
     // does not fill a disk between two board ticks. A box that knows it changed is walked alone,
-    // above.
+    // above. Longer when the last walk was slow (`util::paced`): an hour at most, and the figure
+    // carries its moment wherever it is shown.
     let fresh = if cfg!(test) {
         Duration::ZERO
     } else {
-        Duration::from_secs(300)
+        crate::util::paced(
+            Duration::from_secs(300),
+            Duration::from_millis(WALK_TOOK_MS.load(std::sync::atomic::Ordering::Relaxed)),
+        )
     };
     if not_before.is_some() {
         DISK_GATE.invalidate();
@@ -118,6 +122,9 @@ static BOX_WALKS: std::sync::Mutex<BoxWalks> =
 /// [`BOX_WALKS`]' map: (fleet root, box) to (when the walk began, MiB).
 type BoxWalks = std::collections::BTreeMap<(String, String), (chrono::DateTime<chrono::Utc>, u64)>;
 
+/// How long the last [`walk_the_fleet`] took, which is what sets when the next is due.
+static WALK_TOOK_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// One walk of the fleet, the ask behind [`DISK_GATE`].
 fn walk_the_fleet() -> Option<FleetWalk> {
     // In-fleet the fleet root is a local path, so the `du` is a walk and the `sbx exec`
@@ -130,9 +137,15 @@ fn walk_the_fleet() -> Option<FleetWalk> {
     //
     // Then each repo's declared CI build output comes off its box (SKEIN-1476), here, so
     // every reader of this map is told the one charged figure.
+    let _name = crate::util::thread_named("fleet-walk");
     let at = chrono::Utc::now();
+    let began = std::time::Instant::now();
     let mut usage = local_disk_usage(&fleet_root());
     charge_ci_builds(&mut usage);
+    WALK_TOOK_MS.store(
+        began.elapsed().as_millis() as u64,
+        std::sync::atomic::Ordering::Relaxed,
+    );
     Some((at, usage))
 }
 
@@ -570,6 +583,8 @@ pub fn substrate_strays() -> Result<Vec<Stray>, String> {
 ///   otherwise find the old box's waiting questions in front of the owner as its own.
 /// * the box's **reports** ([`crate::reports::box_reports_dir`], SKEIN-1896), the one other
 ///   directory the launcher binds writable into it alone.
+/// * skein's **answers to its requests** ([`answers_to_box`]), which `inbox::keep_every_box` writes
+///   into the inbox of whatever box has the name.
 ///
 /// * the box's **`git-tokens/`** inside [`crate::state::boxes::of_box`] (SKEIN-1242): the credentials the host
 ///   minted for it, one per repository. Nothing reads them once the box is gone, and on the owner's
@@ -579,7 +594,7 @@ pub fn substrate_strays() -> Result<Vec<Stray>, String> {
 /// omission: it holds the box's conversation, and `sandbox::forget_box_files`' own doc says that
 /// must outlive the box. Only `git-tokens/` is taken from it.
 fn box_side_state(name: &Name) -> Vec<std::path::PathBuf> {
-    vec![
+    let mut all = vec![
         box_declared(name),
         crate::state::boxes::git_tokens(&skein_home(), name.as_str()),
         std::path::PathBuf::from(crate::substrate::box_requests_dir(name)),
@@ -590,7 +605,38 @@ fn box_side_state(name: &Name) -> Vec<std::path::PathBuf> {
         std::path::PathBuf::from(crate::outbox::box_outbox_dir(name)),
         crate::outbox::copies_dir(name),
         crate::reports::box_reports_dir(name),
+    ];
+    all.extend(answers_to_box(name));
+    all
+}
+
+/// Where skein keeps what was answered to a box's requests: to push to a repository, for a package,
+/// and its questions.
+fn answers_to_box(name: &Name) -> [std::path::PathBuf; 3] {
+    [
+        crate::state::home::gitgate_box(&skein_home(), name),
+        crate::state::home::substrate_box(&skein_home(), name),
+        crate::state::home::asks_box(&skein_home(), name),
     ]
+}
+
+/// A box is being made under `name`, which no box has now: it begins with no answer an earlier box
+/// of the name was given, and with a making of its own, so no earlier grant is its
+/// ([`crate::state::access::is_for_this_box`]). Whatever the destroy of the earlier one left.
+pub(super) fn begin_new_box(name: &Name) -> Result<(), String> {
+    for dir in answers_to_box(name) {
+        match std::fs::remove_dir_all(&dir) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(format!(
+                    "an earlier box called {name} left answers in {} that could not be removed \
+                     ({e}), so skein made no box. Remove that directory, or pick another name",
+                    dir.display()
+                ))
+            }
+            _ => {}
+        }
+    }
+    crate::state::declared::mark_made(&skein_home(), name)
 }
 
 /// Forget what skein decided about a box that is gone, and the drop-boxes the launcher made for it.
@@ -617,6 +663,9 @@ fn box_side_state(name: &Name) -> Vec<std::path::PathBuf> {
 /// before this, so a box destroyed after a failed start handed that failure — its reason, its step
 /// and its row on the board — to the next box created with its name. A start of the name running
 /// now is a new box on its way, and its records are its own, so they are left alone.
+///
+/// **And its write grants**, out of the one file every box's are in. A file that cannot be read is
+/// said with the rest and left as it is.
 pub fn forget_departed_box(name: &str) -> Result<Vec<String>, String> {
     let Some(checked) = Name::new(name) else {
         return Err(format!("unusable box name {name:?}"));
@@ -645,6 +694,15 @@ pub fn forget_departed_box(name: &str) -> Result<Vec<String>, String> {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => trouble.push(format!("{} could not be removed: {e}", dir.display())),
         }
+    }
+    let grants = crate::state::access::grants_path(&skein_home());
+    match crate::state::access::remove_grants(&grants, |given_to| given_to == name) {
+        Ok(0) => {}
+        Ok(n) => gone.push(format!("{n} write grant(s) in {}", grants.display())),
+        Err(why) => trouble.push(format!(
+            "its write grants in {} could not be removed: {why}",
+            grants.display()
+        )),
     }
     if !start_in_progress(name) {
         if let Err(why) = forget_failed_start(name) {
@@ -761,6 +819,9 @@ pub struct OrphanedBuild {
     pub of: usize,
 }
 
+/// The most of one `.d` file that is read, far past any cargo writes: the box could write it.
+pub(super) const DEP_FILE_CAP: u64 = 16 << 20;
+
 /// The source trees a build directory's `.d` files name, and how many references each one has.
 ///
 /// A `.d` file is `make` syntax — `<output>: <source> <source> …` — and the sources cargo writes
@@ -784,14 +845,15 @@ fn build_sources(
         };
         for kid in entries.flatten() {
             let path = kid.path();
-            if path.is_dir() {
+            // The kid's own type: the box writes this directory, and a link in it is not walked.
+            if kid.file_type().is_ok_and(|t| t.is_dir()) {
                 stack.push(path);
                 continue;
             }
             if path.extension().and_then(|e| e.to_str()) != Some("d") {
                 continue;
             }
-            let Ok(text) = std::fs::read_to_string(&path) else {
+            let Ok(text) = crate::boxfile::read_text(&path, DEP_FILE_CAP) else {
                 continue;
             };
             for word in text.split([' ', '\t', '\n', '\r']) {
@@ -1367,6 +1429,95 @@ pub fn sweep_departed_ask_drop_boxes() -> Result<Vec<String>, String> {
         });
     }
     said.sort();
+    Ok(said)
+}
+
+/// **Remove the write grants and the answers of boxes that are gone.**
+///
+/// skein-server runs this as it starts, for the boxes destroyed before a destroy removed them;
+/// after that there is nothing for it to find. What a box was given cannot be put back without
+/// asking the person again, so gone is read more strictly here than [`live_box_names`] reads it: a
+/// name is kept when anything of a box is left under it, being a directory under the fleet root even
+/// if empty, a placement in any sandbox even if it cannot be read, skein's decisions about it, a
+/// launch record, or a start running now. If either register cannot be read, or no box can be seen
+/// at all, nothing is removed.
+///
+/// One line per box or file, for the server's log.
+pub fn sweep_departed_answers() -> Result<Vec<String>, String> {
+    use crate::state::access;
+    let mut said = Vec::new();
+    let mut names = std::collections::BTreeSet::new();
+    let grants = crate::state::access::grants_path(&skein_home());
+    match access::read_grants(&grants) {
+        Ok(all) => names.extend(all.into_iter().map(|g| g.box_name)),
+        Err(why) => said.push(format!(
+            "the write grants of boxes that are gone could not be looked for ({why}); they are \
+             looked for again at the next start"
+        )),
+    }
+    for kind in ["gitgate", "substrate", "asks"] {
+        let dir = crate::state::home::decisions_of(&skein_home(), kind, "");
+        match std::fs::read_dir(&dir) {
+            Ok(entries) => names.extend(
+                entries
+                    .flatten()
+                    .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+                    .filter_map(|e| e.file_name().into_string().ok()),
+            ),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => said.push(format!("{} could not be listed: {e}", dir.display())),
+        }
+    }
+    if names.is_empty() {
+        return Ok(said);
+    }
+    let mut kept = live_box_names()
+        .map_err(|why| format!("skein could not read which boxes exist ({why})"))?;
+    if kept.is_empty() {
+        return Err("skein can see no boxes at all, so every box would read as gone".into());
+    }
+    kept.extend(
+        crate::place::place_records()?
+            .into_iter()
+            .map(|(name, _)| name.to_string()),
+    );
+    let root = std::path::PathBuf::from(fleet_root());
+    let gone: Vec<Name> = names
+        .iter()
+        .filter(|name| !kept.contains(*name))
+        .filter_map(|name| Name::new(name))
+        .filter(|name| {
+            [
+                root.join(name.as_str()),
+                box_declared(name),
+                crate::repos::launch_spec_path(name),
+            ]
+            .iter()
+            .all(|left| matches!(left.try_exists(), Ok(false)))
+                && !start_in_progress(name)
+        })
+        .collect();
+    for name in &gone {
+        for dir in answers_to_box(name) {
+            match std::fs::remove_dir_all(&dir) {
+                Ok(()) => said.push(format!("removed {}: {name} is gone", dir.display())),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => said.push(format!(
+                    "{} could not be removed ({e}), and {name} is gone; it is tried again at the \
+                     next start",
+                    dir.display()
+                )),
+            }
+        }
+    }
+    let is_gone = |given_to: &str| gone.iter().any(|name| name.as_str() == given_to);
+    match access::remove_grants(&grants, is_gone) {
+        Ok(0) => {}
+        Ok(n) => said.push(format!("removed {n} write grant(s) of boxes that are gone")),
+        // Unreadable is said above.
+        Err(why) if !said.iter().any(|line| line.contains(&why)) => said.push(why),
+        Err(_) => {}
+    }
     Ok(said)
 }
 
@@ -2177,6 +2328,156 @@ mod tests {
             state.join("projects").join("talk.jsonl").exists(),
             "the departed box's conversation went with its tokens"
         );
+    }
+
+    /// Grants for `boxes`, and an answer of each kind to each, as skein keeps them.
+    fn given(boxes: &[&str]) {
+        let grants = crate::state::access::grants_path(&crate::config::skein_home());
+        crate::state::access::update_grants(&grants, |all| {
+            all.extend(boxes.iter().map(|name| crate::state::access::Grant {
+                box_name: name.to_string(),
+                repo: "o/other".into(),
+                ..Default::default()
+            }));
+            Ok(())
+        })
+        .unwrap();
+        for name in boxes {
+            for dir in answers_to_box(&Name::new(name).unwrap()) {
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(dir.join("1.json"), "{}").unwrap();
+            }
+        }
+    }
+
+    /// Which of `boxes` still hold a grant, and which still hold all three kinds of answer.
+    fn holds(boxes: &[&str]) -> (Vec<String>, Vec<String>) {
+        let grants = crate::gitgate::grants();
+        let answered = |name: &&&str| {
+            let dirs = answers_to_box(&Name::new(name).unwrap());
+            let there = dirs.iter().filter(|d| d.exists()).count();
+            assert!(
+                there == 0 || there == 3,
+                "{name} kept {there} of its answers"
+            );
+            there == 3
+        };
+        (
+            grants.into_iter().map(|g| g.box_name).collect(),
+            boxes
+                .iter()
+                .filter(answered)
+                .map(|n| n.to_string())
+                .collect(),
+        )
+    }
+
+    /// **A destroyed box's write grants and answers go with it, and no other box's do.**
+    ///
+    /// What would make it fail: the grants or an [`answers_to_box`] directory left out of
+    /// [`forget_departed_box`], or the grants of every box taken with one's.
+    #[test]
+    fn a_departed_boxs_grants_and_answers_are_removed() {
+        let _lock = env_lock();
+        let dir = crate::testutil::tempdir();
+        let (root, _pins) = pinned_fleet(&dir);
+        plant_fleet(&root, &["web-other"], &[]);
+        let both = ["web-main", "web-other"];
+        given(&both);
+        assert_eq!(holds(&both).0.len(), 2, "the fixture grants do not read");
+
+        forget_departed_box("web-main").expect("a box that is gone is answerable");
+        let other = vec!["web-other".to_string()];
+        assert_eq!(holds(&both), (other.clone(), other));
+    }
+
+    /// **A grants file that cannot be read is said by the destroy and left as it is**, and what else
+    /// skein decided about the box still goes.
+    ///
+    /// What would make it fail: the file skipped, or written over.
+    #[test]
+    fn a_grants_file_that_cannot_be_read_is_said_when_a_box_goes() {
+        let _lock = env_lock();
+        let dir = crate::testutil::tempdir();
+        let (root, _pins) = pinned_fleet(&dir);
+        plant_fleet(&root, &["web-other"], &[]);
+        given(&["web-main"]);
+        let grants = crate::state::access::grants_path(&crate::config::skein_home());
+        std::fs::write(&grants, "[{").unwrap();
+
+        let why = forget_departed_box("web-main").expect_err("an unreadable file was passed over");
+        assert!(why.contains("git-grants.json"), "{why}");
+        assert_eq!(std::fs::read_to_string(&grants).unwrap(), "[{");
+        assert!(holds(&["web-main"]).1.is_empty(), "its answers stayed");
+    }
+
+    /// **A box made under an earlier box's name has none of its grants or answers**, whatever the
+    /// earlier one's destroy left, and a grant given to it is its own.
+    ///
+    /// What would make it fail: [`begin_new_box`] not marking the making or not removing the
+    /// answers, or a grant recorded without the making it is for.
+    #[test]
+    fn a_new_box_has_no_grant_an_earlier_one_of_its_name_was_given() {
+        let _lock = env_lock();
+        let dir = crate::testutil::tempdir();
+        let (_root, _pins) = pinned_fleet(&dir);
+        let (name, both) = (Name::new("web-main").unwrap(), ["web-main", "web-other"]);
+        given(&both);
+        begin_new_box(&name).unwrap();
+        let other = vec!["web-other".to_string()];
+        assert_eq!(holds(&both), (other.clone(), other));
+
+        let its_own = crate::state::access::Grant {
+            box_name: name.to_string(),
+            made: crate::state::declared::made(&crate::config::skein_home(), &name),
+            ..Default::default()
+        };
+        let is_its_own =
+            || crate::state::access::is_for_this_box(&crate::config::skein_home(), &its_own);
+        assert!(is_its_own());
+        begin_new_box(&name).unwrap();
+        assert!(!is_its_own(), "two makings read as one");
+    }
+
+    /// **At server start, only the grants and answers of a box with nothing left of it go.**
+    ///
+    /// Each other box here is one skein cannot call gone: a tree, an empty directory, a placement
+    /// that does not parse, one in another sandbox, or only skein's decisions about it.
+    ///
+    /// What would make it fail: any of those read as gone, or nothing removed at all.
+    #[test]
+    fn at_start_only_a_box_with_nothing_left_loses_its_grants_and_answers() {
+        let _lock = env_lock();
+        let dir = crate::testutil::tempdir();
+        let (root, _pins) = pinned_fleet(&dir);
+        let kept = ["web-a", "web-b", "web-c", "web-d", "web-e"];
+        let all = ["web-a", "web-b", "web-c", "web-d", "web-e", "web-gone"];
+        given(&all);
+
+        let why = sweep_departed_answers().expect_err("no box at all was read as every box gone");
+        assert!(why.contains("no boxes at all"), "{why}");
+        assert_eq!(holds(&all).0.len(), all.len());
+
+        plant_fleet(&root, &["web-a"], &[]);
+        std::fs::create_dir_all(root.join("web-b")).unwrap();
+        let places = crate::state::places::dir(&crate::config::skein_home());
+        std::fs::create_dir_all(&places).unwrap();
+        std::fs::write(places.join("web-c.json"), "{").unwrap();
+        crate::testutil::placed("web-d");
+        let at = places.join("web-d.json");
+        let mut record: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&at).unwrap()).unwrap();
+        record["sandbox"] = "another-sandbox".into();
+        std::fs::write(&at, record.to_string()).unwrap();
+        assert!(!live_box_names().unwrap().contains("web-d"), "the premise");
+        set_box_privileged(&Name::new("web-e").unwrap(), false).unwrap();
+        std::fs::create_dir_all(box_declared(&Name::new("web-e").unwrap())).unwrap();
+
+        let said = sweep_departed_answers().expect("both registers read");
+        assert_eq!(said.len(), 4, "{said:?}");
+        let kept: Vec<String> = kept.iter().map(|n| n.to_string()).collect();
+        assert_eq!(holds(&all), (kept.clone(), kept));
+        assert_eq!(sweep_departed_answers(), Ok(Vec::new()), "a second pass");
     }
 
     /// **At server start, only a departed box's `git-tokens/` goes** (SKEIN-1879).
@@ -3011,6 +3312,33 @@ mod tests {
             "the orphan sweep named a build directory outside the box, reached through the box's \
              own link: {orphaned:?}"
         );
+    }
+
+    /// **What a build was made from is read off its own files** (SKEIN-2039): a link in it, to a
+    /// file or to a directory, adds nothing, and a FIFO is not waited on.
+    ///
+    /// **What would make it fail**: `Path::is_dir`, which follows a link, or a plain read.
+    #[test]
+    fn a_builds_sources_are_read_only_from_its_own_files() {
+        let dir = crate::testutil::tempdir();
+        let (own, beside) = (dir.join("box"), dir.join("beside"));
+        let build = own.join("target");
+        for at in [&build, &beside] {
+            std::fs::create_dir_all(at).unwrap();
+        }
+        let names = |tree: &str| format!("out: {}\n", own.join(tree).join("a.rs").display());
+        std::fs::write(build.join("own.d"), names("mine")).unwrap();
+        std::fs::write(beside.join("theirs.d"), names("theirs")).unwrap();
+        std::os::unix::fs::symlink(beside.join("theirs.d"), build.join("file.d")).unwrap();
+        std::os::unix::fs::symlink(&beside, build.join("dir")).unwrap();
+        let fifo = build.join("fifo.d");
+        crate::boxfile::plant_fifo(&fifo);
+        let found = crate::boxfile::within(&fifo, "the sweep", {
+            let (build, own) = (build.clone(), own.clone());
+            move || build_sources(&build, &own)
+        });
+        let mine = own.join("mine").display().to_string();
+        assert_eq!(found, [(mine, 1)].into_iter().collect());
     }
 
     /// **The threshold is the owner's, and setting it two ways gives two answers.**
