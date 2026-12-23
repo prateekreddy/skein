@@ -251,8 +251,14 @@ depends_on = ["diff", "fleet", "jobs", "place", "registry", "repos", "runtime", 
 [current.boxfile]
 # Nothing: it opens a file a box wrote and reads it, and knowing whose file it is belongs to the
 # caller. Every module that reads the store or a box's `claude-projects/` depends on it instead of
-# calling `fs::read_to_string` there (SKEIN-1257).
-depends_on = []
+# calling `fs::read_to_string` there (SKEIN-1257). `util` for how long a file replaced by rename may
+# look missing, and for a temporary's name.
+depends_on = ["util"]
+
+[current.boxgit]
+# git run outside the boxes on a repository one can write (SKEIN-2039). `boxfile` to put a checkout's
+# edited config back through held directories; `util` for quoting, a bounded run and a name.
+depends_on = ["boxfile", "util"]
 
 [current.ci]
 # CI on each registered repo's default branch (SKEIN-1554). `repos` for the repos and `gitgate` for
@@ -303,7 +309,8 @@ depends_on = ["fleet", "mailbox", "outbox", "place", "state", "transcript", "uti
 [current.files]
 # `source` for the same reason as `diff`: a listing says whether it was read by entering the box or
 # off the host's copy, and those are two different docs/decisions/five-nouns-replace-the-primitives.md §2.3 reaches with two different failure modes.
-depends_on = ["answer", "place", "sbx", "source", "util"]
+# `boxfile` because a box writes the checkout: what is opened is asked where it is (SKEIN-2039).
+depends_on = ["answer", "boxfile", "place", "sbx", "source", "util"]
 
 [current.box_rules]
 # A box's standing rules, two logs (SKEIN-1614): the box's own, read inside the box through
@@ -441,6 +448,9 @@ depends_on = [
   # whether this kernel can scope signals and spells the verb that does it. `scope` depends on
   # nothing.
   "scope",
+  # `boxgit` for git asked about a box's checkout from outside the box: what it ignores, its
+  # `origin` repaired, and its clone (SKEIN-2039).
+  "boxgit",
 ]
 
 [current.state]
@@ -560,7 +570,9 @@ depends_on = []
 # was; a repo is a remote now, no checkout is reachable from inside the fleet, and both functions
 # were already reduced to warning that the files had not arrived. `config` went with the per-VM
 # model's kit spec (SKEIN-1513), the one thing here that was written under `$SKEIN_HOME`.
-depends_on = ["probes"]
+# `util` for its stored hash, how a README skein wrote is told from an edited one, and `boxfile` to
+# replace it in a store every box can write (SKEIN-1083).
+depends_on = ["boxfile", "probes", "util"]
 
 [current.machine]
 # This answers questions about the MACHINE, and a module that also knew about boxes would drift
@@ -628,9 +640,11 @@ depends_on = ["boxfile", "config", "state", "util"]
 [current.reports]
 # What a box reports about itself, in the directory under the fleet root only that box can write
 # (SKEIN-1896): where each file is, and the one move out of the repo's store. `util` for the fleet
-# root and a box's name. A leaf, out of the knot: the move is handed its stores by `probes`, and
+# root and a box's name. Out of the knot: the move is handed its stores by `probes`, and
 # `signals`, which reads the files, depends on this, never the other way.
-depends_on = ["util"]
+# `state` for `state::runs` and its lock, where a stopped box's journal and token counts are kept,
+# and `boxfile` to read those two, which the box wrote (SKEIN-1083).
+depends_on = ["boxfile", "state", "util"]
 
 [current.place]
 # `secret` left with the fleet agent's token (SKEIN-521): the `Secret` wrapper was here to keep that
@@ -651,9 +665,11 @@ depends_on = ["util"]
 
 [current.probes]
 # `reports` for the one move of each box's reports out of every store (SKEIN-1896): `probes` holds
-# the list of stores and the scripts that wrote them there. `state` for `state::locks::update_json`,
-# the lock beside a box's Claude settings file that it changes (SKEIN-1516).
-depends_on = ["kit", "registry", "reports", "repos", "runtime", "state", "tracking", "util"]
+# the list of stores and the scripts that wrote them there. `state` for `state::locks`, the lock a
+# store's Claude settings file is changed under (SKEIN-1516). `config` for the home that lock and
+# the records of past runs are under (SKEIN-1083).
+# `boxfile` for `Beneath`: skein's own files in a store are written through its held directory.
+depends_on = ["boxfile", "config", "kit", "registry", "reports", "repos", "runtime", "state", "tracking", "util"]
 
 [current.queue]
 # `board` because its boxes are the queue's first rows. The merge is here rather than in `board`:
@@ -741,6 +757,8 @@ depends_on = ["boxfile", "reports", "repos", "state", "util"]
 # `state` for where a removed repo's boxes keep their declared state and placement records
 # (`state::declared`, `state::places`, SKEIN-1974).
 depends_on = [
+  # `boxgit` for the far side of a fetch from a master copy, which its boxes write (SKEIN-2039).
+  "boxgit",
   "config",
   "fleet",
   "gitgate",
@@ -776,7 +794,10 @@ depends_on = [
 # `state` for the signal and spend files' paths in a box's state directory, which `state::boxes`
 # owns (SKEIN-1975).
 # `config` for skein's home, which `state::boxes::root` is given.
-depends_on = ["announce", "config", "diskask", "fleet", "health", "jobs", "repos", "state", "usage", "util"]
+# `reports` for whether a box's reports are there: with no placement either, the box was destroyed,
+# and its repo's view says so (SKEIN-1083).
+# `boxfile` for `Beneath`: a box's checkout and lane records are read through held directories.
+depends_on = ["announce", "boxfile", "config", "diskask", "fleet", "health", "jobs", "reports", "repos", "state", "usage", "util"]
 
 [current.runtime]
 # `config` for one read: the fleet's box-plugin switch (SKEIN-1058). `for_box` is where every start
@@ -810,7 +831,9 @@ depends_on = ["boxfile", "fleet", "place"]
 # `probes` for box-self.sh (SKEIN-1174): the import runs in a box and asks it which store is the
 # box's, the same bytes every script `probes` installs there asks, pasted in front of the import
 # rather than a second copy of the rule.
-depends_on = ["kit", "place", "probes", "repos", "util"]
+# `state` for `state::runs::imports`, where an import's receipt is kept, and `config` for the home
+# that is under (SKEIN-1083).
+depends_on = ["config", "kit", "place", "probes", "repos", "state", "util"]
 
 [current.signals]
 # `boxfile` for every hook signal read out of the store, which the boxes write (SKEIN-1257).
@@ -861,7 +884,7 @@ depends_on = ["config", "fleet", "mailbox", "outbox", "place", "state", "transcr
 # Nothing, and that is the claim rather than an accident — but the claim this row makes is a
 # different one from `assets`, `knock` or `doorway` above, and it is worth saying which.
 #
-# **This whole unit is test code.** `src/lib.rs:82` is `mod testutil;` under the `#[cfg(test)]` on
+# **This whole unit is test code.** `src/lib.rs:83` is `mod testutil;` under the `#[cfg(test)]` on
 # the line above it, so
 # not one byte of `src/testutil.rs` is in a release build. The other empty rows say "this module
 # reaches nothing"; this one says "this module is not in the architecture", which is the same rule
@@ -879,7 +902,7 @@ depends_on = ["config", "fleet", "mailbox", "outbox", "place", "state", "transcr
 # `#[cfg(test)] mod tests` block.
 #
 # Empty rather than deleted, so the argument stays where the module is and the failure stays loud:
-# take the `#[cfg(test)]` off `src/lib.rs:82`'s declaration and `place` and `registry` come back,
+# take the `#[cfg(test)]` off `src/lib.rs:83`'s declaration and `place` and `registry` come back,
 # with nothing here allowing them.
 depends_on = []
 
@@ -922,7 +945,9 @@ depends_on = ["boxfile", "config", "place", "repos", "state", "util"]
 # the directory says what it could not read (SKEIN-360).
 # `state` for where a box's placement record and declared state are, which a move counts, carries
 # and leaves behind (`state::places`, `state::declared`, SKEIN-1974).
-depends_on = ["apiauth", "config", "fence", "fleet", "gitgate", "kit", "operation", "place", "repos", "secret", "state", "tracking", "util", "warden_client"]
+# `boxfile` for `Beneath`, the held directory a job's files go into a box's checkout through.
+# `boxgit` for what a checkout ignores, and its git config rewritten when a volume moves.
+depends_on = ["apiauth", "boxfile", "boxgit", "config", "fence", "fleet", "gitgate", "kit", "operation", "place", "repos", "secret", "state", "tracking", "util", "warden_client"]
 
 [current.operation]
 # The primitive is a shape — desired, a tri-state check, a printable recipe, a class — and every

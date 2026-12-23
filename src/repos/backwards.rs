@@ -52,19 +52,23 @@ pub fn moved_back(id: &str) -> Vec<MovedBack> {
 /// of repo `id`: pushed from the mirror, which has it.
 ///
 /// Forced, and with `receive.denyNonFastForwards` lifted for this one push, because for a
-/// rewritten branch putting the old tip back is itself a rewrite. The master copy's hooks are
-/// turned off for it (`core.hooksPath=/dev/null`): a push to a path runs `receive-pack` in the
-/// master copy, and its `hooks/` is the boxes' to write ([`master_path`] says why skein never runs
-/// git there). Its `config` is not theirs to write, so the `-c` given here, which outranks it, is
-/// all that is needed.
+/// rewritten branch putting the old tip back is itself a rewrite. A push to a path runs
+/// `receive-pack` in the master copy, which is the boxes' to write ([`master_path`] says why skein
+/// never runs git there), so it is run with no hook and nothing but the master copy in reach
+/// (`boxgit::far_side`), which is what makes the command as long as it is.
 pub fn restore_command(id: &str, m: &MovedBack) -> String {
+    let master = master_path(id);
+    let lifted = ["-c", "receive.denyNonFastForwards=false"];
     format!(
         "git -C {mirror} push --receive-pack={rp} {master} {spec}",
         mirror = sh_quote(&mirror_path(id).to_string_lossy()),
-        rp = sh_quote(
-            "git -c core.hooksPath=/dev/null -c receive.denyNonFastForwards=false receive-pack"
-        ),
-        master = sh_quote(&master_path(id).to_string_lossy()),
+        rp = sh_quote(&crate::boxgit::far_side(
+            &master,
+            "receive-pack",
+            &lifted,
+            true
+        )),
+        master = sh_quote(&master.to_string_lossy()),
         spec = sh_quote(&format!("+{}:refs/heads/{}", m.kept, m.branch)),
     )
 }
@@ -438,11 +442,58 @@ mod tests {
         );
     }
 
+    /// **A repo's mirror gets its own master copy's history and no other repository's**
+    /// (SKEIN-2039): every box of the repo can write the master copy, and clones the mirror.
+    ///
+    /// What would make it fail: git serving the master copy with another repository in reach, for
+    /// the first clone or for a fetch.
+    #[test]
+    fn a_mirror_takes_nothing_from_a_repository_beside_its_master_copy() {
+        let _g = env_lock();
+        let (home, _env, repo, work) = machine_only();
+        let other = home.join("other");
+        git(
+            &home,
+            &[
+                "clone",
+                "-q",
+                &work.to_string_lossy(),
+                &other.to_string_lossy(),
+            ],
+        );
+        git(
+            &other,
+            &["commit", "-q", "--allow-empty", "-m", "of another"],
+        );
+        let theirs = tip(&other.join(".git"), "main");
+        let (mirror, master) = (mirror_path("notes"), master_path("notes"));
+        let had = tip(&mirror, "main");
+        let common = master.join("commondir");
+        fs::write(&common, format!("{}\n", other.join(".git").display())).unwrap();
+        let _ = fetch_mirror(&repo);
+        assert_eq!(
+            tip(&mirror, "main"),
+            had,
+            "the fetch served another repository"
+        );
+        fs::remove_dir_all(&mirror).unwrap();
+        let _ = ensure_mirror(&repo);
+        assert!(!mirror.join("HEAD").exists() || tip(&mirror, "main") != theirs);
+
+        fs::remove_file(&common).unwrap();
+        fetch_mirror(&repo).unwrap();
+        assert_eq!(
+            tip(&mirror, "main"),
+            had,
+            "and the master copy itself is still served"
+        );
+    }
+
     /// **The command the page shows puts the old tip back in the master copy, runs none of its
     /// hooks, and the next fetch clears the notice; accepting the new history instead moves the
     /// mirror and clears it** (SKEIN-1695).
     ///
-    /// Broken to watch it fail: `restore_command` without `core.hooksPath=/dev/null` ("a hook in
+    /// Broken to watch it fail: `boxgit::far_side` without `core.hooksPath=/dev/null` ("a hook in
     /// the master copy ran"); without `receive.denyNonFastForwards=false` (the command is refused
     /// and "the restore command failed"); `accept_new_history` not moving the mirror's ref ("the
     /// mirror did not move to the new history"); and its deletion arm doing nothing ("the mirror

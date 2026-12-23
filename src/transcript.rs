@@ -232,7 +232,7 @@ fn read_host_transcript(
     // parked or exhausted the request (SKEIN-1257). Read no further than the window either, so a
     // file still being appended to cannot grow the read.
     let (mut file, meta) =
-        crate::boxfile::open(&path).map_err(|e| format!("open {}: {e}", path.display()))?;
+        open_record(&path).map_err(|e| format!("open {}: {e}", path.display()))?;
     let size = meta.len();
     let (from, mut to) = match at {
         None => (size.saturating_sub(bytes), size),
@@ -377,6 +377,14 @@ fn session_records(root: &std::path::Path) -> Vec<(std::path::PathBuf, std::time
         .collect()
 }
 
+/// Open one of [`session_records`], `<records>/<slug>/<session>.jsonl`: the slug opened first and the
+/// record in it, neither through a link, since the box writes both.
+fn open_record(path: &std::path::Path) -> std::io::Result<(fs::File, fs::Metadata)> {
+    crate::boxfile::between("reading", path);
+    let slug = crate::boxfile::Dir::open(path.parent().unwrap_or(path))?;
+    crate::boxfile::open(&slug.path(path.file_name().unwrap_or_default()))
+}
+
 /// Read the tail of a box's conversation record. `bytes` is how much of the end to read — the
 /// cockpit doubles it to page backwards, so a 14MB transcript never crosses the wire whole.
 pub fn read_transcript(name: &str, bytes: u64) -> Result<TranscriptView, String> {
@@ -502,7 +510,7 @@ pub fn read_transcript_before(
         ));
     };
     let (mut file, meta) =
-        crate::boxfile::open(&path).map_err(|e| format!("open {}: {e}", path.display()))?;
+        open_record(&path).map_err(|e| format!("open {}: {e}", path.display()))?;
     let size = meta.len();
     let mut bytes = 256 * 1024u64;
     loop {
@@ -604,7 +612,7 @@ pub fn moved_on_since(name: &str, since: chrono::DateTime<chrono::Utc>) -> Optio
         .into_iter()
         .max_by_key(|(_, mtime)| *mtime)
         .map(|(path, _)| path)?;
-    let (mut file, meta) = crate::boxfile::open(&path).ok()?;
+    let (mut file, meta) = open_record(&path).ok()?;
     let size = meta.len();
     let mut bytes = 256 * 1024u64;
     loop {
@@ -944,7 +952,7 @@ fn search_record(
     keep: usize,
 ) -> std::io::Result<(std::collections::VecDeque<SearchHit>, usize, u64)> {
     use std::io::{BufRead, Read};
-    let (file, meta) = crate::boxfile::open(path)?;
+    let (file, meta) = open_record(path)?;
     let session = session_of(path);
     let mut reader = std::io::BufReader::with_capacity(256 * 1024, file.take(meta.len()));
     let mut found = std::collections::VecDeque::new();
@@ -1305,6 +1313,39 @@ mod tests {
             .join("claude-projects/-boxes-web-main-tree");
         fs::create_dir_all(&slug).unwrap();
         slug
+    }
+
+    /// **A record is read from the box's own directory** (SKEIN-2039), when its slug becomes a link
+    /// after the records were listed.
+    ///
+    /// **What would make it fail**: opening the record by its whole path.
+    #[test]
+    fn a_record_is_only_ever_read_from_the_boxs_own_directory() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut pins = env_pins();
+        pins.set("SKEIN_HOME", &home)
+            .set("SKEIN_FLEET_ROOT", home.join("fleet"));
+        let slug = searchable_box(&home);
+        let beside = home.join("beside");
+        fs::create_dir_all(&beside).unwrap();
+        fs::write(slug.join("s.jsonl"), user("2026-10-01T00:00:00Z", "ours")).unwrap();
+        fs::write(
+            beside.join("s.jsonl"),
+            user("2026-10-01T00:00:00Z", "beside"),
+        )
+        .unwrap();
+        let name = Name::new("web-main").unwrap();
+        let find = |what| {
+            search_transcript(&name, what, Who::Both, false)
+                .unwrap()
+                .hits
+                .len()
+        };
+        assert_eq!(find("ours"), 1);
+        let swapping = crate::boxfile::swap::link_at("reading", slug, beside);
+        assert_eq!(find("beside"), 0, "a record beside the box's own was read");
+        drop(swapping);
     }
 
     fn user(ts: &str, text: &str) -> String {

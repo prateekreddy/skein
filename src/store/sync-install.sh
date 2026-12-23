@@ -346,7 +346,7 @@ PY
 # **Ahead of the stamp gate, as the plugin is, and for the same reason** (SKEIN-1340). The stamp
 # guards what the box owns once it is set up — its CLAUDE.md block, memory and skill — and the
 # gateway is none of those: it is the repo's connection, published in the store so that every box of
-# the repo "picks the URL up by starting" (`publish_sync_gateway`). Behind the gate it never did for
+# the repo "picks the URL up by starting" (`sync_gateway`). Behind the gate it never did for
 # a stamped box: a box set up before this setting existed, one whose repo moved to another gateway,
 # and every box whose `~/.local/state` was seeded with another box's stamps (SKEIN-1233) went on
 # without it, and the plugin then reached its own built-in gateway, not this fleet's. It writes

@@ -17,7 +17,7 @@
 //! - **whether skein runs inside this box**: such a box is up whatever any register says.
 //!
 //! Before this module the derivation was split between a method of `registry::Sandbox`, which
-//! carried a turn state that `sandboxes.json` never holds, and a run of overrides in
+//! carried a turn state that entry never holds, and a run of overrides in
 //! `board::load_views`, so no test could reach the whole rule.
 
 /// Whether the box's process is up, as `sbx::box_liveness` says it.

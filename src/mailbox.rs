@@ -334,7 +334,10 @@ pub fn mark() -> u64 {
     use std::hash::{Hash, Hasher};
     let mut seen: Vec<(PathBuf, u64, i128)> = Vec::new();
     let mut look = |dir: &Path| {
-        let Ok(entries) = fs::read_dir(dir) else {
+        let Ok(held) = crate::boxfile::Dir::open(dir) else {
+            return;
+        };
+        let Ok(entries) = fs::read_dir(held.path("")) else {
             return;
         };
         for e in entries.flatten() {
@@ -350,7 +353,7 @@ pub fn mark() -> u64 {
                 .ok()
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                 .map_or(-1, |d| d.as_nanos() as i128);
-            seen.push((p, meta.len(), at));
+            seen.push((dir.join(e.file_name()), meta.len(), at));
         }
     };
     for store in all_stores() {
@@ -402,7 +405,11 @@ fn mark_recipients_gone(messages: &mut [Message], registry: &BTreeMap<String, Sa
 /// The stamp is applied after parsing, so a `arrived` written into the file is overwritten rather
 /// than believed — which matters, because the shared mailbox is a directory every box can write.
 fn read_into(dir: &Path, arrived: &str, out: &mut Vec<Message>) {
-    let Ok(entries) = fs::read_dir(dir) else {
+    // Held open, so what is read is in this directory and not where a link in its place leads.
+    let Ok(dir) = crate::boxfile::Dir::open(dir) else {
+        return;
+    };
+    let Ok(entries) = fs::read_dir(dir.path("")) else {
         return;
     };
     for e in entries.flatten() {
@@ -1110,7 +1117,6 @@ mod tests {
         // refuses a broadcast on its own and this test could not fail.
         let store = home.join("store");
         std::fs::create_dir_all(&store).unwrap();
-        std::fs::write(store.join("sandboxes.json"), "{}").unwrap();
         for name in ["web-main", "other-box"] {
             std::fs::create_dir_all(crate::reports::box_reports_dir(name)).unwrap();
         }
@@ -1135,6 +1141,24 @@ mod tests {
     use crate::kit::ensure_store;
     use crate::repos::{save_repos, Repo};
 
+    /// The list skein writes of the repo's boxes, where [`box_shell`]'s `$SKEIN_STATE` has it
+    /// (`resource_signal::repo_view`): `boxes`, and one that was destroyed.
+    #[cfg(target_os = "linux")]
+    fn list_boxes(home: &Path, boxes: &[&str]) {
+        let rows: Vec<serde_json::Value> = boxes
+            .iter()
+            .map(|b| serde_json::json!({"name": b}))
+            .chain([serde_json::json!({"name": "boxDestroyed", "destroyed": true})])
+            .collect();
+        let signals = home.join(".box-script/state/signals");
+        fs::create_dir_all(&signals).unwrap();
+        fs::write(
+            signals.join("repo.json"),
+            serde_json::json!({ "boxes": rows }).to_string(),
+        )
+        .unwrap();
+    }
+
     /// **The mailbox's mark moves with what the reader would show, and only then** (SKEIN-1523).
     /// The event stream tells a page with the mailbox open to read it again when this moves, so a
     /// mark that misses a change is a message the open reader never shows.
@@ -1153,7 +1177,6 @@ mod tests {
         env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
         let store = home.join("store");
         std::fs::create_dir_all(store.join("mailbox")).unwrap();
-        std::fs::write(store.join("sandboxes.json"), r#"{"web-main":{"at":"x"}}"#).unwrap();
         crate::testutil::register_store(&store, &["web"]);
 
         let empty = mark();
@@ -1952,6 +1975,41 @@ mod tests {
         assert!(!bodies.contains(&"HOST-SECRET"), "{bodies:?}");
     }
 
+    /// **Only messages in the store's own mailbox are shown** (SKEIN-2039): one that is a link to
+    /// another directory is read as empty, and says nothing to the mark.
+    ///
+    /// **What would make it fail**: listing the mailbox by its path.
+    #[test]
+    fn a_mailbox_is_read_only_in_its_own_store() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
+        let store = crate::state::home::repos_dir(&home).join("a/store/data");
+        let beside = home.join("beside");
+        fs::create_dir_all(&store).unwrap();
+        fs::create_dir_all(&beside).unwrap();
+        save_repos(&[Repo {
+            id: "a".into(),
+            source: "a".into(),
+            store: store.to_string_lossy().into_owned(),
+            ..Default::default()
+        }])
+        .unwrap();
+        let message = r#"{"from":"boxA","to":"boxB","kind":"note","branch":"main","body":"x","ts":"1","seenBy":[]}"#;
+        std::os::unix::fs::symlink(&beside, store.join("mailbox")).unwrap();
+        let empty = mark();
+        fs::write(beside.join("1.json"), message).unwrap();
+        assert!(load_mailbox().is_empty());
+        assert_eq!(mark(), empty);
+        // The same message in the store's own is shown.
+        fs::remove_file(store.join("mailbox")).unwrap();
+        fs::rename(&beside, store.join("mailbox")).unwrap();
+        assert_eq!(load_mailbox().len(), 1);
+        assert_ne!(mark(), empty);
+    }
+
     /// **What a box plants at `mailbox/.lock` is never followed, written or waited on** — by the
     /// box's own hook (SKEIN-1284 review).
     ///
@@ -2043,11 +2101,7 @@ mod tests {
         let store = home.join("store").join(".claude");
         ensure_store(&store).unwrap();
         let mailbox_sh = store.join("skein").join("bin").join("mailbox.sh");
-        fs::write(
-            store.join("sandboxes.json"),
-            r#"{"boxA":{"at":"x"},"boxB":{"at":"x"}}"#,
-        )
-        .unwrap();
+        list_boxes(&home, &["boxA", "boxB"]);
         let run = |vmid: &str, args: &[&str]| -> std::process::Output {
             box_shell(&home)
                 .arg(&mailbox_sh)
@@ -2059,21 +2113,13 @@ mod tests {
         };
         // boxGone was a box when its mail was sent, and was deleted after: `send` refuses a name
         // the registry does not list (SKEIN-1682), so this is the only way such mail comes to be.
-        fs::write(
-            store.join("sandboxes.json"),
-            r#"{"boxA":{"at":"x"},"boxB":{"at":"x"},"boxGone":{"at":"x"}}"#,
-        )
-        .unwrap();
+        list_boxes(&home, &["boxA", "boxB", "boxGone"]);
         for (to, body) in [("boxGone", "to the departed"), ("boxB", "to a live box")] {
             assert!(run("boxA", &["send", "--to", to, "--body", body])
                 .status
                 .success());
         }
-        fs::write(
-            store.join("sandboxes.json"),
-            r#"{"boxA":{"at":"x"},"boxB":{"at":"x"}}"#,
-        )
-        .unwrap();
+        list_boxes(&home, &["boxA", "boxB"]);
         assert!(run("boxB", &["inbox"]).status.success());
         let files: Vec<_> = fs::read_dir(store.join("mailbox"))
             .unwrap()
@@ -2200,7 +2246,7 @@ mod tests {
                 .unwrap_or(0)
         };
 
-        // The control first: no registry, so the name is not judged.
+        // The control first: no list, so the name is not judged.
         assert!(
             run(&["send", "--to", "other-repo-box", "--body", "unjudged"])
                 .status
@@ -2208,11 +2254,7 @@ mod tests {
         );
         assert_eq!(on_disk(), 1);
 
-        fs::write(
-            store.join("sandboxes.json"),
-            r#"{"boxA":{"at":"x"},"boxB":{"at":"x"}}"#,
-        )
-        .unwrap();
+        list_boxes(&home, &["boxA", "boxB"]);
         let refused = run(&["send", "--to", "other-repo-box", "--body", "across"]);
         assert_eq!(
             refused.status.code(),
@@ -2223,7 +2265,8 @@ mod tests {
             String::from_utf8_lossy(&refused.stderr).trim(),
             "send: 'other-repo-box' is not a box of this repo, and nothing was sent. Mail stops at \
              the repo: reach a box of another repo with SendMessage while it is running \
-             (ListAgents names them); one that is not running cannot be reached until it starts."
+             (ListAgents names them); one that is not running cannot be reached until it starts. A \
+             box made in the last minute may not be listed yet: try again in a minute."
         );
         assert_eq!(on_disk(), 1, "a refused send left a message behind");
         assert!(run(&["send", "--to", "boxB", "--body", "inside"])
@@ -2258,11 +2301,7 @@ mod tests {
         let store = home.join("store").join(".claude");
         ensure_store(&store).unwrap();
         let mailbox_sh = store.join("skein").join("bin").join("mailbox.sh");
-        fs::write(
-            store.join("sandboxes.json"),
-            r#"{"boxA":{"at":"x"},"boxB":{"at":"x"}}"#,
-        )
-        .unwrap();
+        list_boxes(&home, &["boxA", "boxB"]);
         let run = |vmid: &str, args: &[&str]| -> std::process::Output {
             box_shell(&home)
                 .arg(&mailbox_sh)

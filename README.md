@@ -339,7 +339,7 @@ written. A row that rests on a hook edge alone says so. What the box's screen us
 says it now, is [`docs/inventory.md`](docs/inventory.md) §9.1.
 
 Signals come through Claude's `Notification`, `TodoWrite`, and turn lifecycle hooks, written as status,
-task, session, telemetry and mailbox files that skein reads and ranks.
+task, session and mailbox files that skein reads and ranks.
 
 Each box's **Files** tab browses its workspace and reads files without leaving skein:
 markdown renders (README auto-opens at the root, relative links navigate), images display inline,

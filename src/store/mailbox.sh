@@ -157,15 +157,17 @@ retired_address='
   | $to == "" or $to == "broadcast" or $to == "all-projects" or ($to | startswith("project:"))
 '
 
-# Every registered box. Prints nothing at all when the registry cannot be read, which is not the
+# Every box of this repo, as a JSON list of names, from the list skein writes into this box's
+# read-only state directory about once a minute (`resource_signal::repo_view`): no box can add a name
+# to it or take one out (SKEIN-1083). A destroyed box is in it, and said to be. Prints nothing at all when it cannot be read, which is not the
 # same answer as "no boxes".
 registered_boxes() {
-  jq -c 'keys' "$here/sandboxes.json" 2>/dev/null
+  jq -ce '[.boxes[] | select(.destroyed != true) | .name]' "${SKEIN_STATE:-}/signals/repo.json" 2>/dev/null
 }
 
 # Whether a message is addressed to one box that is no longer registered here. Such a message is
-# never seen, so it is never pruned (SKEIN-1284). Only said when the registry was read and names at
-# least one box: an unreadable or empty registry would otherwise call every direct message orphaned.
+# never seen, so it is never pruned (SKEIN-1284). Only said when the list was read and names at
+# least one box: an unreadable or empty one would otherwise call every direct message orphaned.
 recipient_gone() { # $1 = message file, $2 = registered_boxes output
   [ -n "${2:-}" ] && [ "$2" != "[]" ] || return 1
   jq -e --argjson boxes "$2" "
@@ -259,12 +261,12 @@ case "$cmd" in
     esac
     # A name that is not a box of this repo is refused too (SKEIN-1682). Mail stops at the repo, so
     # mail to a box of another repo used to be written here, read as sent, and reach nobody; `list`
-    # only flagged it afterwards. Asked of the same registry `recipient_gone` reads, and let through
+    # only flagged it afterwards. Asked of the same list `recipient_gone` reads, and let through
     # when that cannot be read, which is not the same answer as "no such box".
     boxes="$(registered_boxes)"
     if [ -n "$boxes" ] && [ "$boxes" != "[]" ] &&
       ! jq -en --arg t "$to" --argjson b "$boxes" '$b | index($t) != null' >/dev/null 2>&1; then
-      echo "send: '$to' is not a box of this repo, and nothing was sent. Mail stops at the repo: reach a box of another repo with SendMessage while it is running (ListAgents names them); one that is not running cannot be reached until it starts." >&2
+      echo "send: '$to' is not a box of this repo, and nothing was sent. Mail stops at the repo: reach a box of another repo with SendMessage while it is running (ListAgents names them); one that is not running cannot be reached until it starts. A box made in the last minute may not be listed yet: try again in a minute." >&2
       exit 2
     fi
     id="$(date -u +%s%N 2>/dev/null || echo 0)-$vmid-$$"

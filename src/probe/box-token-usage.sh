@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # skein box-token-usage.sh — append this turn's token usage, tool-call counts, and wall-clock
-# duration to a durable, append-only per-box log so cost/usage stays reviewable across the box's
-# whole lifetime (and beyond — never deleted on box teardown), feeding the same cross-run "which
-# steps eat tokens/time" learn-loop as journals/diffs.
+# duration to an append-only log in this box's own reports, `telemetry.jsonl`, so cost/usage stays
+# reviewable across the box's whole lifetime and beyond: skein files it into the repo's own directory
+# when the box stops or is destroyed (`reports::file_run`), and never into the repo's store
+# (SKEIN-1083).
 #
 # Wired from Stop. The Stop hook's own stdin JSON carries no usage field directly (confirmed against
 # Claude Code's hooks docs), only `transcript_path` — a JSONL file, one JSON object per line, where
@@ -20,7 +21,7 @@
 # summing all four fields is what approximates "tokens this turn actually cost".
 #
 # Turn duration comes from box-status.sh's mark_turn_start (UserPromptSubmit) writing
-# telemetry/.turn-start/<vmid>; omitted (null) if that marker is missing (e.g. this hook predates
+# turn.started beside it; omitted (null) if that marker is missing (e.g. this hook predates
 # that fix, or the turn started before skein's probe was installed).
 #
 # Fail-soft, prints nothing to stdout (Stop hook stdout isn't shown anyway).
@@ -44,9 +45,8 @@ ts="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo '?')"
 transcript="$(printf '%s' "$payload" | jq -r '.transcript_path // ""' 2>/dev/null)"
 [ -n "$transcript" ] && [ -r "$transcript" ] || exit 0
 
-dir="$store/telemetry"
-off_dir="$dir/.offsets"
-mkdir -p "$off_dir" 2>/dev/null || exit 0
+# Never made here: the launcher makes it, and every other box's is under a read-only cover.
+dir="$(skein_box_reports)" || exit 0
 # One offset per TRANSCRIPT, not per box (SKEIN-1282). Every new session and every /clear starts a
 # new transcript file, so a single per-box count made the new file read as "nothing new" until it
 # outgrew the old one, and then skipped its first lines for good; two sessions in one box also
@@ -54,7 +54,7 @@ mkdir -p "$off_dir" 2>/dev/null || exit 0
 # file name.
 key="$(printf '%s' "$transcript" | cksum 2>/dev/null | cut -d' ' -f1)"
 [ -n "$key" ] || exit 0
-off_file="$off_dir/$vmid.$key"
+off_file="$dir/telemetry.counted.$key"
 
 total_lines=$(wc -l < "$transcript" 2>/dev/null || echo 0)
 case "$total_lines" in '' | *[!0-9]*) total_lines=0 ;; esac
@@ -70,7 +70,7 @@ fi
 
 # Wall-clock turn duration, from the UserPromptSubmit-side marker (box-status.sh's mark_turn_start).
 duration=""
-start_marker="$dir/.turn-start/$vmid"
+start_marker="$dir/turn.started"
 if [ -r "$start_marker" ]; then
   start_epoch="$(cat "$start_marker" 2>/dev/null || echo 0)"
   case "$start_epoch" in '' | *[!0-9]*) start_epoch=0 ;; esac
@@ -103,6 +103,6 @@ jq -c -n --arg t "$ts" --argjson s "$stats" --arg d "$duration" \
    | (if $d == "" then null else ($d | tonumber) end) as $duration
    | {ts:$t, input:$s.input, output:$s.output, cache_read:$s.cache_read,
       cache_creation:$s.cache_creation, total:$total, duration_secs:$duration, tools:$s.tools}
-   | select($s.entries > 0)' 2>/dev/null >> "$dir/$vmid.jsonl" || true
+   | select($s.entries > 0)' 2>/dev/null >> "$dir/telemetry.jsonl" || true
 
 exit 0

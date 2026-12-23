@@ -126,12 +126,9 @@ refresh_branch() {
 }
 
 # Record when this turn started (epoch seconds), so box-token-usage.sh can compute wall-clock turn
-# duration at Stop. Lives under telemetry/ (not status/) since it's consumed by the telemetry probe,
-# not the turn-state one. No stdout; fail-soft.
+# duration at Stop. In this box's own reports, like the rest. No stdout; fail-soft.
 mark_turn_start() {
-  local tdir="$store/telemetry/.turn-start"
-  mkdir -p "$tdir" 2>/dev/null || return 0
-  date -u +%s > "$tdir/$vmid" 2>/dev/null || true
+  date -u +%s >"$dir/turn.started" 2>/dev/null || true
 }
 
 write_status() { # $1 = status key, $2 = optional human detail

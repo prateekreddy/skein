@@ -14,13 +14,13 @@
 //! than by wholesale replacement, and why every one of those rules has a test that would fail loudly
 //! rather than quietly overwrite someone.
 
+use crate::boxfile::{between, Beneath};
 use crate::kit::ensure_store;
 use crate::registry::all_stores;
 use crate::repos::load_repos;
 use crate::runtime::RUNTIME_ADAPTERS;
-use crate::util::write_atomic;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 // ---------- the turn-state probe (skein-owned, installed into the shared store) ----------
 // skein ships these hook scripts into the store and into its plugin, so a box reports
@@ -52,7 +52,7 @@ const PROBE_STATUS_SH: &str = include_str!("probe/box-status.sh");
 pub(crate) const PROBE_LAUNCH_SH: &str = include_str!("probe/box-launch.sh");
 const PROBE_TASK_SH: &str = include_str!("probe/box-task.sh");
 // box-diff.sh: wired from Stop — writes the branch-vs-base shortstat JSON to
-// <store>/diffs/<vmid>.json so the board can show it for clone-mode boxes, where the git repo
+// its own reports so the board can show it for clone-mode boxes, where the git repo
 // lives inside the sandbox and is not visible to the host.
 const PROBE_DIFF_SH: &str = include_str!("probe/box-diff.sh");
 // box-journal.sh: wired from Stop — copies `.skein/journal.md`'s tail to <store>/journals/<vmid>.md,
@@ -316,12 +316,22 @@ pub(crate) fn probe_revision() -> String {
     format!("{hash:016x}")
 }
 
-/// **Once, at start: each box's reports out of every store skein reads** (SKEIN-1896): what these
-/// scripts and the plugin wrote into a store's `status/`, `sessions/` and `tasks/` before each box
-/// had a directory of its own ([`crate::reports::carry_old_reports_from`]). `placed` says which
-/// boxes have a placement record: only theirs are carried. How many moved.
-pub fn carry_old_reports(placed: impl Fn(&str) -> bool) -> usize {
-    crate::reports::carry_old_reports_from(&all_stores(), placed)
+/// **At each start: what these scripts once wrote into every repo's store as they ran, out of it**
+/// ([`crate::reports::clear_stores`]). `placed` says which boxes have a placement record: only
+/// theirs keep what they last said. A repo whose store is not an absolute path that is there is
+/// passed over, as `all_stores` passes over the first.
+pub fn clear_stores(placed: impl Fn(&str) -> bool) -> crate::reports::Cleared {
+    let stores: Vec<(String, std::path::PathBuf)> = load_repos()
+        .into_iter()
+        .map(|r| (r.id, std::path::PathBuf::from(r.store)))
+        .filter(|(_, store)| store.is_absolute() && store.is_dir())
+        .collect();
+    crate::reports::clear_stores(
+        &crate::config::skein_home(),
+        &stores,
+        placed,
+        crate::repos::kept_in,
+    )
 }
 
 /// Install skein's turn-state probe into the shared store: write the hook scripts to
@@ -356,9 +366,25 @@ pub fn ensure_probe_all() -> Result<(), String> {
 /// unparseable settings file is still every setting the person put in it; writing skein's hooks
 /// over it would be the only irreversible thing in this function.
 pub fn ensure_probe_in(store: &Path) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
-    let bin = store.join("skein").join("bin");
-    fs::create_dir_all(&bin).map_err(|e| format!("mkdir {}: {e}", bin.display()))?;
+    let root = open_store(store)?;
+    let open = |at: &Beneath, name: &str, shown: PathBuf| {
+        let dir = at.dir(name, true).map_err(|e| {
+            format!(
+                "{} is not a directory skein can keep its own files in, so none were written: {e}",
+                shown.display()
+            )
+        })?;
+        Ok::<_, String>((dir, shown))
+    };
+    let (skein, skein_shown) = open(&root, "skein", store.join("skein"))?;
+    let (bin, bin_shown) = open(&skein, "bin", skein_shown.join("bin"))?;
+    let (sync, sync_shown) = open(&skein, "sync", skein_shown.join("sync"))?;
+    let put = |dir: &Beneath, shown: &Path, file: &str, body: &str, mode| {
+        let path = shown.join(file);
+        between("writing", &path);
+        (dir.put(file, body.as_bytes(), mode).map(|_| ()))
+            .map_err(|e| format!("writing {}: {e}", path.display()))
+    };
     for (file, body) in [
         ("box-status.sh", PROBE_STATUS_SH),
         ("box-task.sh", PROBE_TASK_SH),
@@ -375,17 +401,13 @@ pub fn ensure_probe_in(store: &Path) -> Result<(), String> {
         ("sync-refresh.sh", SYNC_REFRESH_SH),
         ("box-self.sh", BOX_SELF_SH),
     ] {
-        let p = bin.join(file);
-        // temp + rename, not a bare write: these scripts are EXECUTED by live boxes through the
-        // shared mount — a box invoking one mid-rewrite would run a truncated file.
-        write_atomic(&p, &bin, body.as_bytes())?;
-        let _ = fs::set_permissions(&p, fs::Permissions::from_mode(0o755));
+        // Renamed into place, not written in place: a box started before the plugin had its own
+        // copies runs these through the shared mount, and one rewritten under it is run truncated.
+        put(&bin, &bin_shown, file, body, Some(0o755))?;
     }
     // The work-tracking documents the installer copies into place. Not executable, and not written
     // into memory/ or skills/ directly — those are the box's to curate, and the installer only
     // seeds them once a box is genuinely registered.
-    let sync = store.join("skein").join("sync");
-    fs::create_dir_all(&sync).map_err(|e| format!("mkdir {}: {e}", sync.display()))?;
     for (file, body) in [
         ("work-tracking.block.md", SYNC_BLOCK_MD),
         ("work-tracking.memory.md", SYNC_MEMORY_MD),
@@ -393,46 +415,75 @@ pub fn ensure_probe_in(store: &Path) -> Result<(), String> {
         ("work-tracking.organising.md", SYNC_ORGANISING_MD),
         ("work-tracking.troubleshooting.md", SYNC_TROUBLESHOOTING_MD),
     ] {
-        write_atomic(&sync.join(file), &sync, body.as_bytes())?;
+        put(&sync, &sync_shown, file, body, None)?;
     }
-    // The store's `settings.json` is the one file skein writes that a person also edits by hand,
-    // and this line runs over every store at every server start. So the retire goes through
-    // [`crate::state::locks::update_json`]: the read, the merge and the write happen under one lock, and a
-    // file that is **there and will not parse** is refused rather than read as `{}` and written
-    // over. `fs::read_to_string(..).ok().and_then(from_str(..).ok()).unwrap_or_else(json!({}))` is
-    // exactly the idiom SKEIN-347/359 turned the rest of the tree around on — see `update_json`'s
-    // own doc — and this site kept it: one trailing comma in somebody's settings, or the
-    // zero-length file a crash between `write_atomic`'s write and its rename leaves, and the next
-    // server start replaced the lot with skein's hooks and nothing else.
-    //
-    // A store nobody has written settings for still gets skein's `tui` and `statusLine` defaults:
-    // `read_json_or_why` answers `Ok(None)` for an absent file, `Value::default()` is `Null`, and
-    // `store_settings` already normalises a non-object to `{}` (see its `!out.is_object()`
-    // branch). Only "there and unreadable" refuses.
-    let settings = store.join("settings.json");
-    crate::state::locks::update_json::<serde_json::Value, ()>(&settings, |current| {
-        let merged = store_settings(current);
-        *current = merged;
-        Ok(())
-    })?;
-    publish_sync_gateway(store)?;
-
-    let skein_dir = store.join("skein");
-    // The shared-folder rules said a third time, until the box guide became their one source
-    // (`src/plugin/guide/box-guide.md`, SKEIN-1615). Nothing reads a store's old copy; it goes.
-    let _ = fs::remove_file(skein_dir.join("SHARED-HOME.md"));
-    // The hook revision is the plugin's now ([`PROBE_REVISION`], SKEIN-1954), and nothing reads a
-    // store's old copy, which every box of the repo could rewrite; it goes.
-    let _ = fs::remove_file(skein_dir.join("probe-revision"));
-    // The runtime manifest is the plugin's now ([`RUNTIMES_TSV`], SKEIN-1962), and nothing reads a
-    // store's old copy, where any box of the repo could choose which runtime's guidance a sibling's
-    // start wrote and which runtimes its boot report claimed; it goes.
-    let _ = fs::remove_file(skein_dir.join(RUNTIMES_TSV));
-
+    refresh_store_settings(store, &root)?;
+    match sync_gateway(store) {
+        Some(url) => put(&sync, &sync_shown, "gateway", &format!("{url}\n"), None)?,
+        None => {
+            let path = sync_shown.join("gateway");
+            between("removing", &path);
+            match sync.unlink("gateway") {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(format!("removing {}: {e}", path.display()));
+                }
+                _ => {}
+            }
+        }
+    }
+    // Nothing reads a store's copy of any of these; they go. The shared-folder rules are the box
+    // guide's (`src/plugin/guide/box-guide.md`, SKEIN-1615), and the hook revision and the runtime
+    // manifest are the plugin's ([`PROBE_REVISION`], SKEIN-1954; [`RUNTIMES_TSV`], SKEIN-1962),
+    // where no box of the repo can rewrite them.
+    for gone in ["SHARED-HOME.md", "probe-revision", RUNTIMES_TSV] {
+        between("removing", &skein_shown.join(gone));
+        let _ = skein.unlink(gone);
+    }
     Ok(())
 }
 
-/// Publish the gateway this repo's boxes should use, as a file in the store.
+/// A repo's store, made when it is not there and held open. Its own path is the person's or skein's and no box can change it, so
+/// that much is resolved; nothing below it is ([`Beneath`]).
+pub(crate) fn open_store(store: &Path) -> Result<Beneath, String> {
+    fs::create_dir_all(store)
+        .and_then(|()| fs::canonicalize(store))
+        .and_then(|at| Beneath::root(&at))
+        .map_err(|e| format!("opening the store {}: {e}", store.display()))
+}
+
+/// Bring the store's `settings.json` up to date with [`store_settings`].
+///
+/// It is the one file skein writes there that a person also edits by hand, and this runs over every
+/// store at every server start. So the read, the merge and the write are under one lock, and a file
+/// that is there and cannot be read or parsed, or is a link, is refused rather than read as `{}` and
+/// written over (SKEIN-347, SKEIN-359): one trailing comma would cost somebody all of it. One that
+/// already says what it should is not rewritten, whatever its layout. A store without the file gets
+/// skein's `tui` and `statusLine` defaults: `Value::default()` is `Null`, which `store_settings`
+/// takes as `{}`.
+fn refresh_store_settings(store: &Path, root: &Beneath) -> Result<(), String> {
+    const NAME: &str = "settings.json";
+    let path = store.join(NAME);
+    let lock = crate::state::locks::store_settings(&crate::config::skein_home());
+    crate::state::locks::hold(&lock, || {
+        let refused = |why: String| crate::state::locks::unreadable_refusal(&path, &why);
+        between("reading", &path);
+        let was = (root.read(NAME, 1 << 20)).map_err(|e| refused(e.to_string()))?;
+        let was: Option<serde_json::Value> = was
+            .map(|(text, _)| serde_json::from_slice(&text))
+            .transpose()
+            .map_err(|e| refused(format!("parsing it: {e}")))?;
+        let merged = store_settings(&was.clone().unwrap_or_default());
+        if was.as_ref() == Some(&merged) {
+            return Ok(());
+        }
+        let bytes = serde_json::to_vec_pretty(&merged).map_err(|e| e.to_string())?;
+        between("writing", &path);
+        (root.put(NAME, &bytes, None).map(|_| ()))
+            .map_err(|e| format!("writing {}: {e}", path.display()))
+    })
+}
+
+/// The gateway this repo's boxes should use, which [`ensure_probe_in`] publishes as a file in the store.
 ///
 /// A file rather than `env.SYNC_MCP_URL` in the store's `settings.json`, and that is a correction:
 /// project-scope `env` does **not** reach the plugin's `.mcp.json` expansion. Measured in a box —
@@ -451,30 +502,16 @@ pub fn ensure_probe_in(store: &Path) -> Result<(), String> {
 ///
 /// No connection ⇒ the file is *removed*: a repo unwired from its tracker must stop pointing boxes
 /// at it, and a stale URL here would outlive the decision to disconnect.
-fn publish_sync_gateway(store: &Path) -> Result<(), String> {
+fn sync_gateway(store: &Path) -> Option<String> {
     // The repo is found from the store rather than passed in, because every caller of this already
     // has the store and only some of them have the repo.
-    let gateway = load_repos()
+    load_repos()
         .into_iter()
         .find(|r| Path::new(&r.store) == store)
         .and_then(|r| crate::tracking::connection_for_repo(&r))
         .map(|c| c.gateway_url)
         .filter(|u| !u.trim().is_empty())
-        .map(|u| crate::tracking::sync_mcp_url(&u));
-
-    let dir = store.join("skein").join("sync");
-    let path = dir.join("gateway");
-    match gateway {
-        Some(url) => {
-            fs::create_dir_all(&dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
-            write_atomic(&path, &dir, format!("{url}\n").as_bytes())
-        }
-        None => match fs::remove_file(&path) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(format!("removing {}: {e}", path.display())),
-        },
-    }
+        .map(|u| crate::tracking::sync_mcp_url(&u))
 }
 
 /// skein's 22 turn-state hooks, as (event, command, optional matcher), before [`wire`] wraps each
@@ -1920,7 +1957,7 @@ mod tests {
         let no_sandbox_named = |after: &std::collections::BTreeMap<std::path::PathBuf, Vec<u8>>,
                                 script: &str,
                                 vm: &str| {
-            for (p, bytes) in after {
+            for p in after.keys() {
                 let rel = p
                     .strip_prefix(&store)
                     .or_else(|_| p.strip_prefix(&fleet_root))
@@ -1935,24 +1972,6 @@ mod tests {
                     "{script} filed a signal under the hostname, which in a shared sandbox is \
                          the same trap: {rel}"
                 );
-                // The registry is the one signal whose KEY is the box name and whose filename
-                // is not, so a path-shaped invariant walks straight past it — and it is the
-                // misfiling with the longest reach: the host reads `sandboxes.json` every
-                // couple of seconds, a row there is a box the board can be asked to show, and
-                // nothing ever removes it, because `delist_box` and `destroy_box` drop a box's
-                // rows BY NAME and no box is named after the sandbox. One such row is on disk
-                // in sync's registry, left by the version of these scripts this replaces.
-                if rel.ends_with("sandboxes.json") {
-                    let reg: serde_json::Value =
-                        serde_json::from_slice(bytes).unwrap_or(serde_json::Value::Null);
-                    if let Some(o) = reg.as_object() {
-                        assert!(
-                            !o.contains_key(vm),
-                            "{script} registered the SANDBOX as if it were a box: {rel} has a \
-                                 `{vm}` row"
-                        );
-                    }
-                }
             }
         };
 
@@ -2107,13 +2126,14 @@ mod tests {
 
         // The turn-start marker box-status.sh's `working` mode writes — read here to compute
         // duration_secs. Backdated so the test doesn't depend on real wall-clock timing.
-        let start_dir = store.join("telemetry").join(".turn-start");
-        fs::create_dir_all(&start_dir).unwrap();
+        let fleet = home.join("fleet");
+        let reports = fleet.join(".skein/reports/boxA");
+        fs::create_dir_all(&reports).unwrap();
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_secs();
-        fs::write(start_dir.join("boxA"), (now - 5).to_string()).unwrap();
+        fs::write(reports.join("turn.started"), (now - 5).to_string()).unwrap();
 
         let transcript = home.join("transcript.jsonl");
         fs::write(
@@ -2137,6 +2157,7 @@ mod tests {
                 .env("SKEIN_BOX", "boxA")
                 .env("SANDBOX_VM_ID", "the-shared-sandbox")
                 .env("CLAUDE_PROJECT_DIR", &project_dir)
+                .env("SKEIN_FLEET_ROOT", &fleet)
                 .stdin(std::process::Stdio::piped())
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped())
@@ -2153,7 +2174,7 @@ mod tests {
         let run = || run_on(&transcript);
 
         assert!(run().status.success());
-        let log = store.join("telemetry").join("boxA.jsonl");
+        let log = reports.join("telemetry.jsonl");
         let entries: Vec<serde_json::Value> = fs::read_to_string(&log)
             .unwrap()
             .lines()

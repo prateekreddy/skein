@@ -228,13 +228,14 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
     if let Err(e) = skein::fleet::ensure_fleet_kit() {
         eprintln!("{}", fleet_kit_not_written(&e));
     }
-    // **Each box's reports out of the repo's store** (SKEIN-1896): turn state, the engine's word,
-    // the agent's launch, its last words and its task, each into the box's own directory, which
-    // only that box can write. A no-op once no store holds one.
+    // **What boxes once wrote into their repo's store as they ran, out of it** (SKEIN-1896,
+    // SKEIN-1083): what each box says about itself into its own reports, and its journal and token
+    // counts into the repo's directory. After the probe install, whose copies in the store no
+    // longer write there. A no-op once no store holds any.
     match tokio::task::spawn_blocking(|| {
         // Only a box with a placement record has its reports carried: a reports directory is
         // what says a box is one.
-        skein::probes::carry_old_reports(|name| {
+        skein::probes::clear_stores(|name| {
             std::fs::symlink_metadata(skein::state::places::record(
                 &skein::config::skein_home(),
                 name,
@@ -244,9 +245,18 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
     })
     .await
     {
-        Ok(0) => {}
-        Ok(n) => eprintln!("skein: {n} box report(s) moved out of the repos' stores"),
-        Err(e) => eprintln!("skein: the move of the boxes' reports stopped: {e}"),
+        Ok(cleared) => {
+            if cleared.moved > 0 {
+                eprintln!(
+                    "skein: {} record(s) moved out of the repos' stores",
+                    cleared.moved
+                );
+            }
+            for left in cleared.left {
+                eprintln!("skein: {left}");
+            }
+        }
+        Err(e) => eprintln!("skein: the move of records out of the repos' stores stopped: {e}"),
     }
     // **Departed boxes' git tokens, swept** (SKEIN-1879): a destroy removes a box's tokens, but
     // boxes destroyed before it did left theirs behind. Which boxes are departed is the same answer

@@ -843,17 +843,24 @@ SKEIN_SHARE
     # — and the cost is a box re-authorising its MCP servers, against a fleet that cannot work.
     echo "skein: no python3 here, so each box takes the fleet's MCP grants along with the login and will have to re-authorise its own" >&2
     for root in {root}/*/; do
-      home="${{root%/}}/home"
-      [ -d "$home" ] || continue
-      dst="$home/$rel"
-      mkdir -p "$(dirname "$dst")" 2>/dev/null || continue
-      tmp="$dst.skein-login"
-      if cp "$src" "$tmp" 2>/dev/null && chmod 600 "$tmp" 2>/dev/null && mv -f "$tmp" "$dst" 2>/dev/null; then
-        name="${{root%/}}"
-        printf '%s\n' "${{name##*/}}"
-      else
-        rm -f "$tmp" 2>/dev/null || true
-      fi
+      # From inside the directory the file goes in, entered and then checked to be the box's own and
+      # not where a link leads, and into a new file: `set -C` opens none that is there.
+      (
+        root="$(cd -P "$root" 2>/dev/null && pwd -P)" || exit 1
+        [ -d "$root/home" ] || exit 1
+        at="$root/home"
+        cd -P "$at" 2>/dev/null && [ "$(pwd -P)" = "$at" ] || exit 1
+        into="$(dirname "$rel")"
+        [ -e "$into" ] || [ -L "$into" ] || mkdir -m 700 "$into" 2>/dev/null
+        cd -P "$into" 2>/dev/null && [ "$(pwd -P)" = "$at/$into" ] || exit 1
+        tmp=".skein-login-$$-$RANDOM$RANDOM"
+        umask 077
+        if (set -C; cat "$src" >"$tmp") 2>/dev/null && mv -fT "$tmp" "${{rel##*/}}" 2>/dev/null; then
+          printf '%s\n' "${{root##*/}}"
+        else
+          rm -f "$tmp" 2>/dev/null || true
+        fi
+      ) || true
     done
   fi
 done
@@ -1888,6 +1895,66 @@ for a in sys.argv[2:]:
             "every pair tied, so nothing was ranked: {by_launcher}"
         );
         std::env::remove_var("SKEIN_FLEET_ROOT");
+    }
+
+    /// **Without python3 a login is still only ever put in the box's own home** (SKEIN-2039): a box
+    /// with a link on the way to it is not given one, and is not named as given one.
+    ///
+    /// **What would make it fail**: writing to the login by its path, or to a name already there.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_login_shared_without_python_goes_only_into_the_boxs_own_home() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let _g = crate::testutil::env_lock();
+        let dir = crate::testutil::tempdir();
+        let (home, boxes, beside) = (dir.join("home"), dir.join("fleet"), dir.join("beside"));
+        let rel = ".claude/.credentials.json";
+        for at in [home.join(".claude"), beside.join(".claude")] {
+            std::fs::create_dir_all(at).unwrap();
+        }
+        std::fs::write(home.join(rel), "the login").unwrap();
+        std::fs::write(beside.join("file"), "beside").unwrap();
+        for name in ["web-own", "web-new", "web-linked", "web-home", "web-file"] {
+            std::fs::create_dir_all(boxes.join(name).join("home")).unwrap();
+        }
+        std::fs::create_dir_all(boxes.join("web-own/home/.claude")).unwrap();
+        symlink(
+            beside.join(".claude"),
+            boxes.join("web-linked/home/.claude"),
+        )
+        .unwrap();
+        std::fs::remove_dir(boxes.join("web-home/home")).unwrap();
+        symlink(&beside, boxes.join("web-home/home")).unwrap();
+        std::fs::create_dir_all(boxes.join("web-file/home/.claude")).unwrap();
+        for name in [rel.to_string(), format!("{rel}.skein-login")] {
+            symlink(beside.join("file"), boxes.join("web-file/home").join(name)).unwrap();
+        }
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        for tool in ["cat", "mv", "rm", "mkdir", "dirname", "cp", "chmod"] {
+            let real = ["/usr/bin", "/bin"].map(|d| std::path::Path::new(d).join(tool));
+            symlink(real.iter().find(|p| p.exists()).unwrap(), bin.join(tool)).unwrap();
+        }
+        let before = crate::boxfile::swap::tree(&beside);
+        let mut pins = crate::testutil::env_pins();
+        pins.set("SKEIN_FLEET_ROOT", &boxes);
+        let out = std::process::Command::new("/bin/bash")
+            .args(["-c", &share_login_script()])
+            .env("HOME", &home)
+            .env("PATH", &bin)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(crate::boxfile::swap::tree(&beside), before);
+        let said = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert_eq!(said, "web-file\nweb-new\nweb-own\n", "{out:?}");
+        for name in ["web-file", "web-new", "web-own"] {
+            let at = boxes.join(name).join("home").join(rel);
+            let meta = std::fs::symlink_metadata(&at).unwrap();
+            assert!(meta.is_file(), "{name}");
+            assert_eq!(meta.permissions().mode() & 0o777, 0o600, "{name}");
+            assert_eq!(std::fs::read(&at).unwrap(), b"the login");
+        }
     }
 
     /// A login lands in every box that exists, and never travels the other way.

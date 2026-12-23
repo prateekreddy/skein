@@ -1170,7 +1170,11 @@ fn start_box_inner(
             eprintln!("skein: {why}");
         }
         fleet.exec(
-            &clone_script(name, &source, &base, branch, &upstream),
+            &confined_clone(
+                name,
+                &source,
+                &clone_script(name, &source, &base, branch, &upstream),
+            ),
             Duration::from_secs(600),
         )?;
     } else {
@@ -1179,10 +1183,9 @@ fn start_box_inner(
         // going to be re-cloned to fix it. Guarded on origin still *being* what it cloned from, so a box
         // whose remote someone set deliberately keeps it.
         if !upstream.is_empty() {
-            let _ = fleet.exec(
-                &origin_repair_script(name, &source, &upstream),
-                Duration::from_secs(60),
-            );
+            for did in repair_origin(name, &source, &upstream) {
+                eprintln!("skein: {did}");
+            }
         }
     }
     // Before the session, not after: git and `gh` in the box read the placed file on every call

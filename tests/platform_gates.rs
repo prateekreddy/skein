@@ -135,6 +135,10 @@ const GATED: &[(&str, &str)] = &[
         "reads the doorway's listening address back from Linux's `/proc/net/tcp`",
     ),
     (
+        "a_login_shared_without_python_goes_only_into_the_boxs_own_home",
+        "runs a login's script in the sandbox, which is Linux, with GNU `mv -T`",
+    ),
+    (
         "one_live_login_heals_every_box_whose_own_is_dead",
         "runs the reconciler's own script — GNU-shaped, and the fleet it repairs is Linux",
     ),

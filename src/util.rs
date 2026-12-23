@@ -176,7 +176,7 @@ pub fn cgroup_root() -> String {
 }
 
 /// How long [`read_settled`] waits before it believes a file is missing.
-const SETTLE: Duration = Duration::from_millis(2);
+pub(crate) const SETTLE: Duration = Duration::from_millis(2);
 
 /// A file's text, read again once if it was missing.
 ///
@@ -286,23 +286,17 @@ pub(crate) fn unguessable() -> u64 {
 /// and the file that comes back is the whole OLD one — a write that did not happen, never a corrupt
 /// one — so a filesystem that refuses to fsync a directory must not fail every write skein makes.
 pub(crate) fn write_atomic(path: &Path, dir: &Path, bytes: &[u8]) -> Result<(), String> {
-    placed(path, dir, bytes, true, None).map(|_| ())
+    placed(path, dir, bytes, true).map(|_| ())
 }
 
-/// [`write_atomic`] over a file that is there and is not skein's own, such as a checkout's git
-/// config: the new one has its mode and owner, or the write fails and the old one stays. The
-/// directory keeps its modified time, as it does when a file in it is edited in place: a box that
-/// moves arrives with its folders dated as they were (`krunboot/ci/sbxmove.py`). A time that
-/// cannot be put back does not fail the write, which is done by then.
-pub(crate) fn rewrite_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let dir = path.parent().ok_or("no directory to write into")?;
-    let was = fs::symlink_metadata(path).map_err(|e| format!("reading {}: {e}", path.display()))?;
-    let dated = fs::metadata(dir).and_then(|m| m.modified());
-    placed(path, dir, bytes, true, Some(&was))?;
-    if let Ok(dated) = dated {
-        let _ = fs::File::open(dir).and_then(|d| d.set_modified(dated));
-    }
-    Ok(())
+/// Where FNV-1a starts.
+pub(crate) const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+
+/// FNV-1a of `bytes`, going on from `h` ([`FNV_OFFSET`] to start). For a hash that is stored: it is
+/// the same in every build, which `DefaultHasher` does not promise.
+pub(crate) fn fnv1a_bytes(h: u64, bytes: &[u8]) -> u64 {
+    let step = |h: u64, b: &u8| (h ^ *b as u64).wrapping_mul(0x0000_0100_0000_01b3);
+    bytes.iter().fold(h, step)
 }
 
 /// [`write_atomic`] that **never replaces anything**: the first writer of `path` wins, and every
@@ -316,7 +310,7 @@ pub(crate) fn rewrite_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
 /// so a reader never sees half an answer. A filesystem without `RENAME_NOREPLACE` gets `link(2)`,
 /// which refuses an existing name too.
 pub(crate) fn write_once(path: &Path, dir: &Path, bytes: &[u8]) -> Result<bool, String> {
-    placed(path, dir, bytes, false, None)
+    placed(path, dir, bytes, false)
 }
 
 /// Move the temporary `from` to `to` unless something is already called `to`: `Ok(false)` then,
@@ -356,18 +350,11 @@ fn rename_once(from: &Path, to: &Path) -> std::io::Result<bool> {
     }
 }
 
-/// The write [`write_atomic`], [`rewrite_atomic`] and [`write_once`] share; `replace` says whether
-/// it may replace a file, and `like` whose mode and owner it takes. `Ok(false)` only from
-/// [`write_once`], when `path` was already there.
-fn placed(
-    path: &Path,
-    dir: &Path,
-    bytes: &[u8],
-    replace: bool,
-    like: Option<&fs::Metadata>,
-) -> Result<bool, String> {
+/// The write [`write_atomic`] and [`write_once`] share; `replace` says whether it may replace a
+/// file. `Ok(false)` only from [`write_once`], when `path` was already there.
+fn placed(path: &Path, dir: &Path, bytes: &[u8], replace: bool) -> Result<bool, String> {
     use std::io::Write;
-    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    use std::os::unix::fs::OpenOptionsExt;
     // pid + per-call counter: a pid-only temp name let two threads of the same process writing
     // into the same dir clobber each other's temp mid-write and rename the wrong bytes into place.
     static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -410,14 +397,6 @@ fn placed(
     // left behind is a file nothing will ever rename into place and nothing will ever clean up.
     let flushed = (|| -> std::io::Result<()> {
         f.write_all(bytes)?;
-        if let Some(like) = like {
-            let made = f.metadata()?;
-            // The owner first: a change of owner clears set-id bits.
-            if (made.uid(), made.gid()) != (like.uid(), like.gid()) {
-                std::os::unix::fs::fchown(&f, Some(like.uid()), Some(like.gid()))?;
-            }
-            f.set_permissions(like.permissions())?;
-        }
         f.sync_all()
     })();
     drop(f);
@@ -2820,33 +2799,6 @@ mod tests {
             leftovers.is_empty(),
             "a failed atomic write left its temp file behind: {leftovers:?}"
         );
-    }
-
-    /// **A file rewritten whole keeps its mode, and is a new file under the old one's name**, so a
-    /// stop part way leaves the old one; its directory keeps its modified time. What would make it
-    /// fail: writing in place (the same inode), taking the umask's mode (a config others may not
-    /// read becomes readable to them), or leaving the directory dated by the rename.
-    #[test]
-    fn a_rewrite_replaces_the_file_whole_and_keeps_its_mode() {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        let dir = tempdir();
-        let path = dir.join("config");
-        std::fs::write(&path, "before").unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-        let was = std::fs::metadata(&path).unwrap();
-        // Held open, so its inode is not given to the new file.
-        let _held = std::fs::File::open(&path).unwrap();
-        let dated = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
-        let folder: &std::path::Path = dir.as_ref();
-        let folder = std::fs::File::open(folder).unwrap();
-        folder.set_modified(dated).unwrap();
-        rewrite_atomic(&path, b"after").unwrap();
-        assert_eq!(folder.metadata().unwrap().modified().unwrap(), dated);
-        let now = std::fs::metadata(&path).unwrap();
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "after");
-        assert_eq!(now.permissions().mode() & 0o7777, 0o600);
-        assert_ne!(now.ino(), was.ino());
-        assert!(rewrite_atomic(&dir.join("none"), b"x").is_err());
     }
 
     /// **A write made once is never replaced: the first writer's bytes stay, and the second is
