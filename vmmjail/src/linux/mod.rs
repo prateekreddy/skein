@@ -5,6 +5,7 @@
 //! straight into it and into new user, mount, PID, IPC, UTS, network and cgroup namespaces. The
 //! parent writes the child's id maps. The child, which is PID 1 of its namespace, then:
 //!
+//! 0. leaves its caller's session for one of its own, so it has no controlling terminal;
 //! 1. forbids nested user namespaces;
 //! 2. builds a new root on a tmpfs: each image entry bound read-only, the share and the socket
 //!    directory bound read-write with nosuid, nodev and noexec, each `--disk` file bound read-write
@@ -14,6 +15,9 @@
 //! 4. sets rlimits, marks every inherited descriptor close-on-exec;
 //! 5. drops every capability, locks the securebits and sets no-new-privileges;
 //! 6. applies Landlock, then the seccomp filter, and execs the program.
+//!
+//! The child ends when the parent does. The terminal's Ctrl-C reaches only the parent, which is in
+//! the terminal's session, and PID 1 of a namespace ignores a signal it has no handler for.
 //!
 //! A failure in the child before the exec is written to a close-on-exec pipe, so the parent can
 //! tell "the jail could not be built" (exit 125, with the reason) from "the program ran and
@@ -89,12 +93,13 @@ pub fn run(cfg: &Config) -> Result<u8, String> {
     drop(fail_w);
 
     let mapped = write_id_maps(pid);
-    // Dropping `go_w` releases the child; if the maps failed it sees EOF without the byte and stops.
-    if mapped.is_ok() {
-        let _ = fs::File::from(go_w).write_all(b"g");
-    } else {
-        drop(go_w);
-    }
+    // If the maps failed the child sees EOF without the byte and stops. Otherwise this end stays open
+    // for as long as this process lives, which is how the child sees that it does.
+    let _alive = mapped.is_ok().then(|| {
+        let mut go = fs::File::from(go_w);
+        let _ = go.write_all(b"g");
+        go
+    });
     let mut why = String::new();
     let _ = fs::File::from(fail_r).read_to_string(&mut why);
     let status = wait(pid)?;
@@ -303,12 +308,17 @@ fn child(
     sockets: &Path,
     go: OwnedFd,
 ) -> String {
+    // Before anything else, so no part of the jail is ever in the caller's session.
+    if unsafe { libc::setsid() } < 0 {
+        return format!("setsid: {}", errno());
+    }
     let mut byte = [0u8; 1];
-    match fs::File::from(go).read(&mut byte) {
+    let mut go = fs::File::from(go);
+    match go.read(&mut byte) {
         Ok(1) => {}
         _ => return "the parent could not write the id maps".into(),
     }
-    match build(cfg, entries, disks, share, sockets) {
+    match build(cfg, entries, disks, share, sockets, &go) {
         Ok(never) => match never {},
         Err(e) => e,
     }
@@ -322,6 +332,7 @@ fn build(
     disks: &[(String, PathBuf)],
     share: &Path,
     sockets: &Path,
+    parent: &fs::File,
 ) -> Result<Never, String> {
     // Nested user namespaces are how an unprivileged process gets capabilities back over new
     // namespaces of its own; this namespace may hold none. Written while /proc is still the
@@ -488,6 +499,7 @@ fn build(
     }
 
     drop_privileges()?;
+    end_with_the_parent(parent)?;
     landlock::restrict(
         entries
             .iter()
@@ -510,6 +522,33 @@ fn build(
     seccomp::install(cfg.seccomp == SeccompMode::Enforce)?;
     unsafe { libc::execve(program.as_ptr(), argv_p.as_ptr(), envp_p.as_ptr()) };
     Err(format!("exec {} inside the jail: {}", cfg.program, errno()))
+}
+
+/// Have the kernel kill this process when its parent ends, however that ends. After the privileges
+/// are dropped, since a change of credentials clears it. `parent` is a pipe the parent holds the
+/// other end of: hung up, the parent ended before the kernel was asked, and nothing would come.
+fn end_with_the_parent(parent: &fs::File) -> Result<(), String> {
+    if unsafe {
+        libc::prctl(
+            libc::PR_SET_PDEATHSIG,
+            libc::SIGKILL as libc::c_ulong,
+            0,
+            0,
+            0,
+        )
+    } != 0
+    {
+        return Err(format!("end with the parent: {}", errno()));
+    }
+    let mut fd = libc::pollfd {
+        fd: parent.as_raw_fd(),
+        events: 0,
+        revents: 0,
+    };
+    match unsafe { libc::poll(&mut fd, 1, 0) } {
+        0 => Ok(()),
+        _ => Err("the parent has ended".into()),
+    }
 }
 
 fn mount(

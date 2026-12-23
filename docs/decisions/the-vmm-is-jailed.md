@@ -30,8 +30,13 @@ The layers are chosen so that each holds without the others:
 | A descriptor inherited from the host | close-on-exec on every inherited descriptor | Landlock: nothing of the host's tree has a rule |
 | Reach the network | Landlock refuses TCP outright | an empty network namespace |
 | Trace or signal a host process | seccomp: not on the list | the PID namespace: no such process |
+| Type into the terminal it was started in | seccomp: `ioctl` is refused for `TIOCSTI` and `TIOCLINUX` | a session of its own: that terminal is another session's |
 | Mount, or a nested user namespace | seccomp: not on the list | no capability; `max_user_namespaces` is 0 |
 | Use up the host | cgroup cpu, memory and pids limits | `RLIMIT_NOFILE` |
+
+**It ends with what started it.** In a session of its own the VMM gets no Ctrl-C from the terminal
+`skein-fleet run` is in. The jail's own process does, and the kernel kills the VMM when that process
+ends, however it ends. `skein-fleet stop` and the service still ask the guest to power off first.
 
 **Rootless, on purpose.** The jail runs as the person's own user, through a user namespace, with no
 setuid helper. own-the-vm.md §5 asks for "a dedicated unprivileged uid", which only root can create
@@ -53,7 +58,7 @@ share, under git), and `gettid`, `mremap` and `sigaltstack` (Rust's runtime and 
 Each workflow derives it again on every change and fails if the VMM called anything the list
 lacks, and boots under the enforced list. `clone` is allowed only without namespace flags,
 `clone3` answers ENOSYS so the C library falls back to `clone`, whose flags seccomp can read, and
-`socket` only for AF_UNIX. GitHub's aarch64 runners have no KVM, so the aarch64 list is the same
+`socket` only for AF_UNIX, and `ioctl` for anything but typing into a terminal. GitHub's aarch64 runners have no KVM, so the aarch64 list is the same
 calls under that architecture's names (faccessat, ppoll and epoll_pwait for access, poll and
 epoll_wait), proved only by the stand-in tests there. A new device, or a new libkrun, means
 deriving again.

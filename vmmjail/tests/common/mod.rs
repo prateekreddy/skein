@@ -106,8 +106,9 @@ fn no_cgroup() -> bool {
     std::env::var("SKEIN_VMMJAIL_TEST_NO_CGROUP").is_ok_and(|v| v == "1")
 }
 
-/// Run the jail with `args` (the layout's, the options, `--`, the program and its arguments).
-pub fn run_jail(args: &[String]) -> Output {
+/// The command that runs the jail with `args` (the layout's, the options, `--`, the program and its
+/// arguments).
+pub fn jail_command(args: &[String]) -> Command {
     let mut cmd = if no_cgroup() {
         let mut c = Command::new(jail_bin());
         c.arg("--no-cgroup");
@@ -127,7 +128,12 @@ pub fn run_jail(args: &[String]) -> Output {
         c
     };
     cmd.args(args);
-    let out = cmd.output().unwrap_or_else(|e| {
+    cmd
+}
+
+/// [`jail_command`], run to its end.
+pub fn run_jail(args: &[String]) -> Output {
+    let out = jail_command(args).output().unwrap_or_else(|e| {
         panic!(
             "could not start the jail ({e}); without a systemd user manager set \
              SKEIN_VMMJAIL_TEST_NO_CGROUP=1"
