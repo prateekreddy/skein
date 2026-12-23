@@ -2601,18 +2601,17 @@ mod tests {
             let first = std::sync::atomic::AtomicBool::new(true);
             let fleet = one_box(true, move || {
                 // Only the delete's own teardown waits: a restart let in would stop the box too.
-                if !first.swap(false, std::sync::atomic::Ordering::SeqCst) {
-                    return;
+                if first.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                    let ends = ends.lock().unwrap();
+                    // Its root is left empty, which is no box, for the launch of the new one below.
+                    let root = Path::new(&crate::util::fleet_root()).join("thing-x");
+                    fs::remove_dir_all(&root).unwrap();
+                    fs::create_dir_all(&root).unwrap();
+                    let _ = ends.0.send(());
+                    let _ = ends.1.recv_timeout(std::time::Duration::from_secs(60));
+                    // Long enough for the start to have read the box's record.
+                    std::thread::sleep(std::time::Duration::from_millis(500));
                 }
-                let ends = ends.lock().unwrap();
-                // Its root is left empty, which is no box, for the launch of the new one below.
-                let root = Path::new(&crate::util::fleet_root()).join("thing-x");
-                fs::remove_dir_all(&root).unwrap();
-                fs::create_dir_all(&root).unwrap();
-                let _ = ends.0.send(());
-                let _ = ends.1.recv_timeout(std::time::Duration::from_secs(60));
-                // Long enough for the start to have read the box's record.
-                std::thread::sleep(std::time::Duration::from_millis(500));
             });
             let name = fleet.name.clone();
             let start = std::thread::spawn(move || {
