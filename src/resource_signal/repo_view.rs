@@ -891,7 +891,7 @@ mod tests {
     /// is `unknown`, since a job may be waiting or running in it.
     ///
     /// Fails if an unread queue is shown as an empty one. Watched: with `unwrap_or_default` in
-    /// place of the queue's absence, `unread` was empty and the worktree `idle`.
+    /// place of the queue's absence, `unread` was empty.
     #[test]
     fn a_queue_that_cannot_be_read_is_not_shown_as_no_jobs() {
         let f = Fleet::new();

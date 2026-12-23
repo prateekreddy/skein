@@ -3248,8 +3248,8 @@ fn skeins_own_terminal_keeps_no_idle_build_folder() {
 /// stays, and the refusal says what to do.
 ///
 /// What would make it fail: a process known by its name, or by its pid alone. Watched: with
-/// the tool comparing only `comm`, the first two removed the folder; with it asking only whether
-/// the pid is listed, the last two did.
+/// the tool comparing only `comm`, `name` removed the folder; with it asking only whether the pid is
+/// listed, `later` did.
 #[test]
 fn a_process_that_only_looks_like_skeins_terminal_keeps_the_folder() {
     for (tag, pid, comm, started) in [
