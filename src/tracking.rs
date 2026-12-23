@@ -4344,9 +4344,9 @@ exit 0
     /// **A token queued while a retry pass runs stays queued** (SKEIN-2065). A pass drops an entry
     /// whose box still has a record of a token from that connection, taking it for a newer token.
     ///
-    /// The passes here run without a pause beside many queueings. What would make it fail:
-    /// `queue_revocation` letting the queue's lock go before the record is forgotten, or the pass
-    /// dropping the entry on what it read before it had the lock.
+    /// What would make it fail: the pass dropping the entry on what it read before it had the queue's
+    /// lock; or `queue_revocation` letting the lock go before the record is forgotten, which is
+    /// looked for over many queueings, since it lasts a moment.
     #[test]
     fn a_token_queued_during_a_retry_pass_is_not_dropped() {
         use std::sync::atomic::{AtomicBool, Ordering};
@@ -4356,24 +4356,44 @@ exit 0
         env.set("SKEIN_HOME", &dir);
         // No Plane token, so a pass that does not drop the entry asks nobody and leaves it.
         upsert_connection(Some("old"), "old", "http://127.0.0.1:9", None).unwrap();
+        let lock = crate::state::locks::tracking_revocations(&dir);
+
+        // A queueing part-way: the entry is written, the record still there, the lock held.
+        queue_revocation("worker", "old").unwrap();
+        record_minted("worker", "old").unwrap();
+        let queueing = crate::state::locks::take(&lock).unwrap();
+        let pass = std::thread::spawn(retry_pending_revocations);
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(!pass.is_finished(), "the pass did not wait for the queue");
+        forget_minted("worker");
+        drop(queueing);
+        pass.join().unwrap().unwrap();
+        assert_eq!(waiting(), [("worker".to_string(), "old".to_string())]);
+        drop_pending("worker", "old").unwrap();
+
         let done = std::sync::Arc::new(AtomicBool::new(false));
         let stop = done.clone();
-        let passes = std::thread::spawn(move || {
+        let watching = std::thread::spawn(move || {
+            let mut both = 0;
             while !stop.load(Ordering::SeqCst) {
-                let _ = retry_pending_revocations();
+                if let Ok(Some(_held)) = crate::state::locks::take_within(&lock, Duration::ZERO) {
+                    both += usize::from(box_minted_at("worker").is_some() && !waiting().is_empty());
+                }
+                std::thread::sleep(Duration::from_micros(20));
             }
+            both
         });
-        let mut lost = 0;
-        for _ in 0..1000 {
+        for _ in 0..400 {
             record_minted("worker", "old").unwrap();
             queue_revocation("worker", "old").unwrap();
-            forget_minted("worker");
-            lost += usize::from(waiting().is_empty());
             drop_pending("worker", "old").unwrap();
         }
         done.store(true, Ordering::SeqCst);
-        passes.join().unwrap();
-        assert_eq!(lost, 0, "of 1000 queued tokens, this many were in neither");
+        assert_eq!(
+            watching.join().unwrap(),
+            0,
+            "a token was seen queued with its record still there, which a pass drops"
+        );
     }
 
     /// **A Plane token the tracker refuses is said once, and a new one is all it takes**
