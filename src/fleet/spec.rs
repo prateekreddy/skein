@@ -1,121 +1,46 @@
 //! A box as a value: everything skein decides about one box's start, decided once, in Rust, and
-//! rendered to the command that runs `box-session.sh` (SKEIN-1518, `docs/designs/box-spec.md`).
+//! rendered to the command that runs it, `skein box-start --launch` (SKEIN-1518,
+//! `docs/designs/box-spec.md`).
 //!
-//! **Slice 1 of that plan.** The spec carries every input the launcher is handed, and it owns one
-//! decision outright: what the box is born as — its cover ([`Exposure`]), its GitHub scope, its
-//! telemetry setting, and the sentence a box that is uncovered says at start. The launcher used to
-//! decide those itself and print them back as `SKEIN_EXPOSURE`, `SKEIN_SCOPE`, `SKEIN_TELEMETRY`
-//! and `SKEIN_NOTICE` lines that skein parsed out of its stdout. Each was a pure function of what
-//! skein had just handed it, so the round trip only added a channel: the launch's stdout also
-//! carries whatever the box's own login profile prints, and a forged `SKEIN_NOTICE` line was one a
-//! person read as skein's (SKEIN-1498). Now the placement record and the notice are read off the
-//! spec, and the launcher is told the sentence rather than choosing it.
+//! The spec carries every input the start is handed, and what the box is born as follows from it:
+//! its cover ([`Exposure`], [`BoxSpec::walls`]), its telemetry setting, its versions, the
+//! environment skein sets in it, and the sentence a box that is uncovered says at start. None of it
+//! is read back out of the start's stdout, which also carries whatever the box's own login profile
+//! prints, so a forged line was one a person read as skein's (SKEIN-1498).
 //!
-//! The mount cover is the spec's too since slice 8 ([`BoxSpec::walls`], `fleet::walls`), decided
-//! from `privileged` and `mounts`, the same two values [`BoxSpec::exposure`] reads, so what the
-//! spec says the cover is and the walls the start applies are one value's.
+//! The placement record keeps the spec a box was started with ([`BoxSpec::born`]), and "restart to
+//! apply" is that spec against the one skein would start it with now
+//! ([`super::why_cover_is_stale`]). The value itself is `state::places`' ([`BoxSpec`]), because the
+//! record is.
 
 use super::*;
 use crate::place::{BROKERED_REMOVES, INHERITED_ENV, VISITING_REMOVES};
-
-/// Everything one box's start is given, decided before the launcher runs.
-///
-/// Fields are the launcher's inputs in skein's own types; [`BoxSpec::render`] is the one place
-/// they become the shell words `box-session.sh` reads. `Default` is a spec with nothing in it,
-/// which a test fills in field by field.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct BoxSpec {
-    /// The skein that runs the start, `skein box-start --launch`, in front of the launcher
-    /// ([`super::boxstart::box_start_bin`]).
-    pub start_bin: String,
-    /// The workshop box: exempt from the mount cover by a switch somebody threw. Already `false`
-    /// for a visiting box, which is never the workshop box whatever the switch says.
-    pub privileged: bool,
-    /// A box running another machine's job (SKEIN-1742): no login, no keys, no gateways.
-    pub visiting: bool,
-    /// The host mounts the launcher covers, one per line ([`mount_manifest`]). Empty when skein
-    /// could not name this box's repository, which is what leaves a box uncovered.
-    pub mounts: String,
-    /// This box's repository store, bound back through the cover. Empty with no repository.
-    pub store: String,
-    /// The master copy of a repo that lives only on this machine (SKEIN-1660), else empty.
-    pub master: String,
-    /// Whether Claude Code's built-in telemetry plugin may run in this box (SKEIN-1225).
-    pub telemetry: bool,
-    /// The repository this box may write on GitHub, `owner/name`, or empty.
-    pub repo: String,
-    /// The sandbox this box lives in, for sentences about it.
-    pub fleet_name: String,
-    /// The depot entries this box is given, by key: each agent CLI and its Rust toolchains
-    /// (SKEIN-1372), only ones the depot holds in a shape a box can be given
-    /// (`versions::wanted_versions`). The launcher binds what this names, and the placement record
-    /// keeps it (slice 4): the launcher no longer reports what it bound.
-    pub versions: std::collections::BTreeMap<String, String>,
-    /// The kinds of project the repo is, when they can be told (SKEIN-1373).
-    pub kinds: Option<String>,
-    /// The repo tools area this box gets, by repo id ([`tools_area_id`]): its repo's, or a visiting
-    /// box's repo's. Empty for a box with no area.
-    pub tools: String,
-    /// `$SKEIN_FLEET_ROOT`, which every box's root and the fleet's `.skein` are under.
-    pub fleet_root: String,
-    /// The sandbox user's `HOME`, the sandbox's runtime directory and its shell-environment file:
-    /// where the walls put the peer network, the `/run` cover and the `.sh` cover (slice 8b).
-    pub home: String,
-    pub runtime_dir: String,
-    pub shell_env_file: String,
-    /// The box's own root, pidfile and host state directory.
-    pub root: String,
-    pub pidfile: String,
-    pub state: String,
-    /// The box's cgroup ceiling, the fleet's shared ceilings, and its guarantees.
-    pub limits: String,
-    pub fleet_limits: String,
-    pub guarantees: String,
-    /// The cgroup tree every write the launcher makes is under (SKEIN-1842).
-    pub cgroup_root: String,
-    /// The boxes' cgroup below it (`fleet::boxes_cgroup_rel`, SKEIN-2020).
-    pub boxes_cgroup: String,
-    /// Where this box's agent keeps its model scratch: the sandbox user's `HOME` joined to
-    /// [`MODEL_SCRATCH`], or empty when there is no `HOME` to join it to. See
-    /// [`BoxSpec::identity_env`].
-    pub model_scratch: String,
-    /// The names this box inherits from the environment of whatever starts it ([`inherits`]);
-    /// everything else is removed in front of the launcher. Empty, as in `Default`, inherits
-    /// nothing.
-    pub inherits: Vec<&'static str>,
-    /// The GitHub broker this box goes through (SKEIN-2002), as `<port> <broker dir>`, or empty
-    /// when the fleet has started none ([`gh_broker`]). The launcher reads the box's key and the CA from the
-    /// directory, outside the box, so neither is on this command line.
-    pub gh_broker: String,
-}
+pub use crate::state::places::{BornAs, BoxSpec};
 
 /// [`BoxSpec::gh_broker`] for `name`, a box whose switch is on (`ghbroker::on_for`): the broker the
 /// server started (`ghbroker::configured`, whose server is alive, `ghbroker::running`, whether or
 /// not it answers this second), with the box's key made if it had none. Empty when the switch is
 /// off. Empty too when the switch is on and no broker is running or the key cannot be made: the
-/// launcher then takes the direct route and the box is placed its own token
+/// start then takes the direct route and the box is placed its own token
 /// (`ghbroker::places_placeholders`, SKEIN-2024).
 pub fn gh_broker(name: &Name) -> String {
     let home = crate::config::skein_home();
-    if !crate::ghbroker::on_for(&home, name.as_str()) {
-        return String::new();
+    let named = gh_broker_named(&home, name);
+    match named.is_empty() || crate::ghbroker::book::box_key(&home, name).is_ok() {
+        true => named,
+        false => String::new(),
     }
-    match crate::ghbroker::configured(&home) {
-        // A listen file whose server is gone is no broker (SKEIN-2024): the box is started on the
-        // direct route with its own token, and its row says why, rather than given a route to a
-        // port nothing serves and placeholders nothing swaps.
-        Some(at)
-            if crate::ghbroker::running(&home)
-                && crate::ghbroker::book::box_key(&home, name).is_ok() =>
-        {
-            format!(
-                "{} {}",
-                at.port,
-                crate::ghbroker::book::dir(&home).display()
-            )
-        }
-        _ => String::new(),
-    }
+}
+
+/// [`gh_broker`] without making the box's key, for what the board asks on every tick.
+fn gh_broker_named(home: &std::path::Path, name: &Name) -> String {
+    // A listen file whose server is gone is no broker (SKEIN-2024): the box is started on the
+    // direct route with its own token, and its row says why, rather than given a route to a port
+    // nothing serves and placeholders nothing swaps.
+    crate::ghbroker::configured(home)
+        .filter(|_| crate::ghbroker::on_for(home, name.as_str()) && crate::ghbroker::running(home))
+        .map(|at| format!("{} {}", at.port, crate::ghbroker::book::dir(home).display()))
+        .unwrap_or_default()
 }
 
 /// The names a box inherits: [`INHERITED_ENV`], less [`VISITING_REMOVES`] for a visiting box, and
@@ -127,19 +52,6 @@ pub fn inherits(visiting: bool, brokered: bool) -> Vec<&'static str> {
         .filter(|n| !(visiting && VISITING_REMOVES.contains(n)))
         .filter(|n| !(brokered && BROKERED_REMOVES.contains(n)))
         .collect()
-}
-
-/// What a box was born as, which the placement record keeps and "restart to apply" compares
-/// against what a start would decide now ([`why_cover_is_stale`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BornAs {
-    pub scoped: bool,
-    pub exposure: Exposure,
-    pub telemetry: bool,
-    /// The depot entries it was given ([`BoxSpec::versions`]).
-    pub versions: std::collections::BTreeMap<String, String>,
-    /// The walls it was given, with what they were decided from ([`BoxSpec::walls`]).
-    pub walls: crate::place::WallsBorn,
 }
 
 /// **Which repo's tools area a box with this store gets** (SKEIN-1431; decided here since
@@ -169,14 +81,6 @@ impl BoxSpec {
     /// The spec skein would start `name` with now. What [`mount_manifest`] has to say about the
     /// box's cover goes to `tell`.
     pub fn for_box(name: &Name, tell: &mut dyn FnMut(&str)) -> BoxSpec {
-        let visiting = crate::repos::visiting::for_box(name);
-        // By either record: one that cannot be read does not make another machine's box this one's.
-        let is_visiting = visiting.is_some()
-            || crate::place::shared_record(name)
-                .is_some_and(|r| r.purpose == crate::place::Purpose::Visiting);
-        let gh_broker = gh_broker(name);
-        let brokered = crate::ghbroker::on_for(&crate::config::skein_home(), name.as_str());
-        let inherits = inherits(is_visiting, brokered);
         // A per-box size that does not parse is never handed over (`box_limits`); the start says
         // so rather than starting the box on a ceiling nobody chose without a word (SKEIN-1942).
         if let Some(why) = super::limits::box_limits_problem() {
@@ -184,10 +88,37 @@ impl BoxSpec {
                 "{why} {name} starts with skein's own share until it is fixed."
             ));
         }
+        BoxSpec {
+            limits: box_limits(),
+            fleet_limits: fleet_limits(),
+            guarantees: fleet_guarantees(),
+            cgroup_root: crate::util::cgroup_root(),
+            gh_broker: gh_broker(name),
+            ..BoxSpec::decided(name, tell)
+        }
+    }
+
+    /// The spec skein would start `name` with now, for [`why_cover_is_stale`] to hold against the
+    /// one it was started with: nothing written, nothing said and nothing run, since the board
+    /// asks it for every running box on every tick. Without the ceilings, which are empty here:
+    /// they are applied to a running box without a restart, so there is nothing to compare.
+    pub(super) fn now(name: &Name) -> BoxSpec {
+        BoxSpec::decided(name, &mut |_| {})
+    }
+
+    /// Everything of the spec but the ceilings, with no key made for the broker it names.
+    fn decided(name: &Name, tell: &mut dyn FnMut(&str)) -> BoxSpec {
+        let home = crate::config::skein_home();
+        let visiting = crate::repos::visiting::for_box(name);
+        // By either record: one that cannot be read does not make another machine's box this one's.
+        let is_visiting = visiting.is_some()
+            || crate::place::shared_record(name)
+                .is_some_and(|r| r.purpose == crate::place::Purpose::Visiting);
+        let brokered = crate::ghbroker::on_for(&home, name.as_str());
         let store = repo_for_box(name).map(|r| r.store).unwrap_or_default();
         BoxSpec {
             start_bin: super::boxstart::box_start_bin(),
-            // The launcher's own rule, made here: a visiting box is never the workshop box.
+            // A visiting box is never the workshop box.
             privileged: !is_visiting && box_is_privileged(name),
             visiting: is_visiting,
             mounts: mount_manifest(name, tell),
@@ -208,24 +139,23 @@ impl BoxSpec {
             shell_env_file: shell_env_file(),
             root: box_root(name),
             pidfile: box_pidfile(name),
-            state: crate::state::boxes::of_box(&crate::config::skein_home(), name.as_str())
+            state: crate::state::boxes::of_box(&home, name.as_str())
                 .display()
                 .to_string(),
-            limits: box_limits(),
-            fleet_limits: fleet_limits(),
-            guarantees: fleet_guarantees(),
-            cgroup_root: crate::util::cgroup_root(),
             boxes_cgroup: super::boxes_cgroup_rel(),
             model_scratch: scratch_under(std::env::var("HOME").ok().as_deref()),
-            inherits,
-            gh_broker,
+            inherits: inherits(is_visiting, brokered)
+                .into_iter()
+                .map(str::to_string)
+                .collect(),
+            brokered,
+            gh_broker: gh_broker_named(&home, name),
+            ..BoxSpec::default()
         }
     }
 
-    /// **Who this box is, for everything that runs inside it** (slice 2): the five names the
-    /// launcher used to export just before `exec bwrap`, decided here and handed to it on its own
-    /// command line. Every one was already known to skein — the box's name, its host state
-    /// directory, and the scratch path — so the launcher was only spelling skein's answers back.
+    /// **Who this box is, for everything that runs inside it** (slice 2): five names,
+    /// decided here and handed to the start on its own command line.
     ///
     /// * `SKEIN_BOX`: the box's name. The probes record their signals under it; `SANDBOX_VM_ID`
     ///   names the sandbox, which every box in it shares, so a board reading that found nothing
@@ -247,7 +177,7 @@ impl BoxSpec {
     ///   directory skein never meant to name.
     ///
     /// The agent, its hooks and every process they fork are children of the tmux server the
-    /// launcher starts, so one assignment on the launcher reaches them all. A crossing sets
+    /// start makes, so one assignment on the start reaches them all. A crossing sets
     /// `SKEIN_BOX` and `SANDBOX_VM_ID` from the placement (`Place::wrap`), `SKEIN_IN_BOX` on its
     /// own `exec`, and takes the other two from the session's exports.
     pub fn identity_env(&self, name: &str) -> Vec<(&'static str, String)> {
@@ -275,7 +205,7 @@ impl BoxSpec {
     }
 
     /// **The walls** (slice 8): the mount cover this box gets, in the order bwrap applies it
-    /// ([`cover`]). Rendered for the launcher as `SKEIN_BOX_WALLS`; the launcher checks each
+    /// ([`cover`]). Rendered for the start as `SKEIN_BOX_WALLS`; the start checks each
     /// wall's source in the sandbox and applies it.
     pub fn walls(&self, name: &str) -> Vec<Wall> {
         cover(&CoverOf {
@@ -294,28 +224,51 @@ impl BoxSpec {
         })
     }
 
-    /// What this box is born as. Every box is scoped to its own repository on GitHub since the
-    /// fleet-wide scope went (SKEIN-1643).
+    /// **What skein sets in the box, name and value**: [`Self::identity_env`], and what the session
+    /// sets for the box's tools (`place::SESSION_NAMES`), worked out from this spec as the session
+    /// works it out in the sandbox (`fleet::boxsession`). For [`BornAs`], which compares two
+    /// skeins' answers from one spec, so it says "the code changed" and is not what sets anything.
+    ///
+    /// Three facts are the sandbox's and are taken as a fleet has them: the area is a directory,
+    /// there is a shared toolchain, and the rustup home follows the versions as
+    /// [`super::binds::rust`] has it. Wrong about one, a box is compared by the values of another
+    /// shape of box, which only a change to those values in skein can show.
+    pub fn environment(&self, name: &str) -> std::collections::BTreeMap<String, String> {
+        let under_home = |dir: &str| format!("{}/{dir}", self.home);
+        let tools = match self.tools.is_empty() {
+            true => String::new(),
+            false => under_home(".repo-tools"),
+        };
+        let given = |key: &str| self.versions.contains_key(key);
+        let rustup_home = match (given(super::versions::RUST_REPO), tools.is_empty()) {
+            (false, false) => format!("{tools}/rustup"),
+            (true, _) => under_home(".rustup"),
+            (false, true) if given(super::versions::RUST) => under_home(".rustup"),
+            (false, true) => String::new(),
+        };
+        let session = crate::place::session_env(&crate::place::SessionOf {
+            home: &self.home,
+            tree: &format!("{}/tree", self.root),
+            fleet_root: &self.fleet_root,
+            tools: &tools,
+            area: !tools.is_empty(),
+            kinds: &super::boxstart::repo_kinds(self.kinds.as_deref()),
+            rustup_home: &rustup_home,
+            toolchain: true,
+        });
+        self.identity_env(name)
+            .into_iter()
+            .chain(session)
+            .map(|(k, v)| (k.to_string(), v))
+            .collect()
+    }
+
+    /// What the placement record keeps of a start with this spec ([`BornAs`]).
     pub fn born(&self, name: &str) -> BornAs {
         BornAs {
-            scoped: true,
-            exposure: self.exposure(),
-            telemetry: self.telemetry,
-            versions: self.versions.clone(),
-            walls: crate::place::WallsBorn {
-                fleet_root: self.fleet_root.clone(),
-                root: self.root.clone(),
-                state: self.state.clone(),
-                mounts: self.mounts.clone(),
-                store: self.store.clone(),
-                master: self.master.clone(),
-                privileged: self.privileged,
-                visiting: self.visiting,
-                home: self.home.clone(),
-                runtime_dir: self.runtime_dir.clone(),
-                shell_env_file: self.shell_env_file.clone(),
-                rendered: render_walls(&self.walls(name)),
-            },
+            spec: self.clone(),
+            walls: render_walls(&self.walls(name)),
+            environment: self.environment(name),
         }
     }
 
@@ -324,7 +277,7 @@ impl BoxSpec {
     /// Two sentences and deliberately not one (SKEIN-836): the workshop banner describes a switch
     /// somebody threw and names where to throw it back; the other describes something that
     /// happened TO the box, so it says what is reachable and what skein would have to know for it
-    /// not to be. One line, no newline: the launcher prints it as the first thing in the box's pane.
+    /// not to be. One line, no newline: the start prints it as the first thing in the box's pane.
     pub fn notice(&self, name: &str) -> Option<String> {
         match self.exposure() {
             Exposure::Covered => None,
@@ -384,7 +337,9 @@ impl BoxSpec {
             launcher = sh_quote(&box_session_path()),
             cgroup_q = sh_quote(&self.cgroup_root),
             boxes_q = sh_quote(&self.boxes_cgroup),
-            filter = crate::place::keep_only(&self.inherits),
+            filter = crate::place::keep_only(
+                &self.inherits.iter().map(String::as_str).collect::<Vec<_>>()
+            ),
             identity = self
                 .identity_env(name)
                 .iter()
@@ -510,7 +465,6 @@ mod tests {
         assert_eq!(spec(false, "").exposure(), Exposure::Uncovered);
         assert_eq!(spec(true, "/repos\n").exposure(), Exposure::Workshop);
         assert_eq!(spec(true, "").exposure(), Exposure::Workshop);
-        assert!(spec(false, "/repos\n").born("web-main").scoped);
     }
 
     /// **A covered box says nothing; the two uncovered boxes say different things, each naming the
@@ -709,7 +663,10 @@ mod tests {
                 start_bin: start.to_string_lossy().into_owned(),
                 visiting,
                 state: "/boxes/.skein/state/web-main".into(),
-                inherits: inherits(visiting, brokered),
+                inherits: inherits(visiting, brokered)
+                    .into_iter()
+                    .map(str::to_string)
+                    .collect(),
                 ..BoxSpec::default()
             };
             let _ = std::fs::remove_file(&seen);
@@ -845,7 +802,7 @@ mod tests {
         let spec = BoxSpec::for_box(&name, &mut |_| {});
         let want = std::collections::BTreeMap::from([("claude".to_string(), good.to_string())]);
         assert_eq!(spec.versions, want);
-        assert_eq!(spec.born("web-main").versions, want);
+        assert_eq!(spec.born("web-main").spec.versions, want);
         let start = spec.render(&name, "skein-shell", "exec bash -l");
         assert!(
             start.contains(" SKEIN_BOX_VERSIONS='claude=claude@1.0.0' "),
@@ -907,7 +864,10 @@ mod tests {
         let spec = BoxSpec::for_box(&on, &mut |_| {});
         assert!(spec.gh_broker.starts_with("4321 "), "{:?}", spec.gh_broker);
         for gone in BROKERED_REMOVES {
-            assert!(!spec.inherits.contains(gone), "the box inherits {gone}");
+            assert!(
+                !spec.inherits.iter().any(|n| n == gone),
+                "the box inherits {gone}"
+            );
         }
         let beside = BoxSpec::for_box(&off, &mut |_| {});
         assert_eq!(
@@ -935,7 +895,7 @@ mod tests {
         assert_eq!(spec.gh_broker, "");
         for gone in BROKERED_REMOVES {
             assert!(
-                !spec.inherits.contains(gone),
+                !spec.inherits.iter().any(|n| n == gone),
                 "with no broker started, the box inherits {gone}"
             );
         }

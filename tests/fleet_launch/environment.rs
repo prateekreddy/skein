@@ -722,15 +722,15 @@ fn a_crossing_into_a_scoped_box_carries_its_own_github_token_or_none() {
             .exec(&script, Duration::from_secs(60))
             .unwrap_or_else(|e| panic!("start the {case} box: {e}"));
         // What the box is born as, which the placement record keeps and the board compares with
-        // the configuration (SKEIN-1331), decided by its spec since SKEIN-1518: scoped, which
-        // every box is, the cover an unmatched name gets, and no telemetry plugin. What would
+        // the configuration (SKEIN-1331), decided by its spec since SKEIN-1518: the cover an
+        // unmatched name gets, and no telemetry plugin. What would
         // make these fail: the spec reading the switch's input rather than deciding.
         let born =
             skein::fleet::BoxSpec::for_box(&skein::util::Name::new(name).unwrap(), &mut |_| {})
                 .born(name);
         assert_eq!(
-            (born.scoped, born.exposure.spelled(), born.telemetry),
-            (true, "uncovered", false),
+            (born.spec.exposure().spelled(), born.spec.telemetry),
+            ("uncovered", false),
             "the {case} box's spec did not decide what it was born as"
         );
         let anchor = anchor_from_launch(&launched).expect("the launcher reports its anchor pid");
