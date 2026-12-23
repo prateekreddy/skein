@@ -761,6 +761,9 @@ pub struct OrphanedBuild {
     pub of: usize,
 }
 
+/// The most of one `.d` file that is read, far past any cargo writes: the box could write it.
+pub(super) const DEP_FILE_CAP: u64 = 16 << 20;
+
 /// The source trees a build directory's `.d` files name, and how many references each one has.
 ///
 /// A `.d` file is `make` syntax — `<output>: <source> <source> …` — and the sources cargo writes
@@ -784,14 +787,15 @@ fn build_sources(
         };
         for kid in entries.flatten() {
             let path = kid.path();
-            if path.is_dir() {
+            // The kid's own type: the box writes this directory, and a link in it is not walked.
+            if kid.file_type().is_ok_and(|t| t.is_dir()) {
                 stack.push(path);
                 continue;
             }
             if path.extension().and_then(|e| e.to_str()) != Some("d") {
                 continue;
             }
-            let Ok(text) = std::fs::read_to_string(&path) else {
+            let Ok(text) = crate::boxfile::read_text(&path, DEP_FILE_CAP) else {
                 continue;
             };
             for word in text.split([' ', '\t', '\n', '\r']) {
@@ -3011,6 +3015,33 @@ mod tests {
             "the orphan sweep named a build directory outside the box, reached through the box's \
              own link: {orphaned:?}"
         );
+    }
+
+    /// **What a build was made from is read off its own files** (SKEIN-2039): a link in it, to a
+    /// file or to a directory, adds nothing, and a FIFO is not waited on.
+    ///
+    /// **What would make it fail**: `Path::is_dir`, which follows a link, or a plain read.
+    #[test]
+    fn a_builds_sources_are_read_only_from_its_own_files() {
+        let dir = crate::testutil::tempdir();
+        let (own, beside) = (dir.join("box"), dir.join("beside"));
+        let build = own.join("target");
+        for at in [&build, &beside] {
+            std::fs::create_dir_all(at).unwrap();
+        }
+        let names = |tree: &str| format!("out: {}\n", own.join(tree).join("a.rs").display());
+        std::fs::write(build.join("own.d"), names("mine")).unwrap();
+        std::fs::write(beside.join("theirs.d"), names("theirs")).unwrap();
+        std::os::unix::fs::symlink(beside.join("theirs.d"), build.join("file.d")).unwrap();
+        std::os::unix::fs::symlink(&beside, build.join("dir")).unwrap();
+        let fifo = build.join("fifo.d");
+        crate::boxfile::plant_fifo(&fifo);
+        let found = crate::boxfile::within(&fifo, "the sweep", {
+            let (build, own) = (build.clone(), own.clone());
+            move || build_sources(&build, &own)
+        });
+        let mine = own.join("mine").display().to_string();
+        assert_eq!(found, [(mine, 1)].into_iter().collect());
     }
 
     /// **The threshold is the owner's, and setting it two ways gives two answers.**
