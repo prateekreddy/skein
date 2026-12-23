@@ -6,13 +6,15 @@
     sbxmove.py snapshot HOME FLEET OUT     every file of the sbx fleet's root and of the volume
     sbxmove.py same BEFORE AFTER           exit 1 on any difference in the sbx fleet's root, the
                                            sandbox's own disk, between two snapshots
-    sbxmove.py arrived HOME FLEET BOX_COPY BEFORE
+    sbxmove.py arrived HOME FLEET BOX_COPY REPORTS_COPY BEFORE
                                            exit 1 unless every class of thing arrived: BOX_COPY is
                                            the box as it is on the VM's skein-boxes volume (read
-                                           off the disk image), BEFORE the sbx side's snapshot
-    sbxmove.py vmwork HOME BOX             work done while the VM owns the volume: a file and a
-                                           rule in BOX, the box on the VM's volume (mounted), and a
-                                           rule, a memory and a refreshed login on the volume
+                                           off the disk image), REPORTS_COPY what it reports about
+                                           itself there, BEFORE the sbx side's snapshot
+    sbxmove.py vmwork HOME BOX REPORTS     work done while the VM owns the volume: a file and a
+                                           rule in BOX, the box on the VM's volume (mounted), a
+                                           turn counted in REPORTS, its reports there, and a rule,
+                                           a memory and a refreshed login on the volume
     sbxmove.py back HOME FLEET BEFORE      after `skein-fleet migrate --back`: exit 1 unless the
                                            box in FLEET is the VM's, with that work, the sbx copy
                                            from BEFORE is set aside whole, and the volume holds the
@@ -22,7 +24,8 @@ The classes, and where each is after the move. The volume (~/.skein) is shared b
 what is on it stays where it is and must be byte for byte what it was; the boxes move.
 
   on the VM's volume, moved   the box's checkout (its branch, a commit, a stash, uncommitted and
-                              untracked work), its home, and its own record of its rules
+                              untracked work), its home, its own record of its rules, and of its
+                              reports how far its tokens were counted and its last words
   on the shared volume        the repo's store (its memory), the
                               repo's rules, the owner's rules for the box, its conversation,
                               identities.json, the identity's GitHub token and the fleet's login
@@ -66,6 +69,13 @@ MOVED = {
     "the box's home": "home/.config/notes",
     "the box's own rules": "home/.local/state/skein/rules.jsonl",
 }
+# What the box reports about itself, under the fleet root. Its history moves with it; its turn does
+# not, since it is not running where it arrives.
+REPORTS = f".skein/reports/{BOX}"
+COUNTED = "telemetry.counted.2718"
+REPORTED = {COUNTED: "41", "session.json": '{"kind":"stop","lastMessage":"the parser is half done"}\n'}
+TURN = {"turn.json": '{"status":"working","ts":"2026-12-01T10:00:00Z"}\n'}
+COUNTED_ON_THE_VM = "58"
 STAYS_BEHIND = "home/.claude/.credentials.json"
 # Work done while the VM owns the volume, appended to files the fixture plants: in the box, which
 # a move back must carry, and on the volume, which both fleets see.
@@ -140,7 +150,8 @@ def plant(home, fleet):
     write(f"{fleet}/{BOX}/home/.config/notes", "the box's own home\n")
     write(f"{fleet}/{BOX}/home/.local/state/skein/rules.jsonl", '{"rule":"the box keeps to src/"}\n')
     write(f"{fleet}/{BOX}/{STAYS_BEHIND}", LOGIN, 0o600)
-    os.makedirs(f"{fleet}/.skein", exist_ok=True)
+    for name, text in {**REPORTED, **TURN}.items():
+        write(f"{fleet}/{REPORTS}/{name}", text)
 
 
 def print_of(top):
@@ -208,7 +219,16 @@ def readable_secrets(top):
     return bad
 
 
-def arrived(home, fleet, copy, before_file):
+def said_in(reports, name):
+    """What the report `name` holds, or None when there is none."""
+    try:
+        with open(f"{reports}/{name}") as f:
+            return f.read()
+    except FileNotFoundError:
+        return None
+
+
+def arrived(home, fleet, copy, reports, before_file):
     with open(before_file) as f:
         before = json.load(f)
     bad = []
@@ -224,6 +244,12 @@ def arrived(home, fleet, copy, before_file):
     old_box.pop("tree/.git/config", None)
     new_box.pop("tree/.git/config", None)
     bad += differences(old_box, new_box, "the box")
+    for name, text in REPORTED.items():
+        if said_in(reports, name) != text:
+            bad.append(f"the box's report {name} did not arrive as it was: {said_in(reports, name)!r}")
+    for name, text in TURN.items():
+        if said_in(reports, name) == text:
+            bad.append(f"the box's report {name}, about a turn on the sbx fleet, arrived")
     for args in (["rev-parse", "--abbrev-ref", "HEAD"], ["stash", "list", "--format=%gs"],
                  ["status", "--porcelain=v1", "--untracked-files=all"]):
         if git(f"{fleet}/{BOX}/tree", *args) != git(f"{copy}/tree", *args):
@@ -262,12 +288,12 @@ def arrived(home, fleet, copy, before_file):
 
     for line in bad:
         print(line)
-    classes = len(MOVED) + len(ON_VOLUME)
+    classes = len(MOVED) + len(REPORTED) + len(ON_VOLUME)
     print(f"{classes} classes checked, {len(new_box)} files of the box compared: {len(bad)} problem(s)")
     return 1 if bad else 0
 
 
-def vmwork(home, box):
+def vmwork(home, box, reports):
     # Appended in place, so each file keeps its owner, mode and project.
     for rel, line in VM_WORK.items():
         with open(f"{box}/{rel}", "a") as f:
@@ -275,6 +301,8 @@ def vmwork(home, box):
     for rel, line in VOLUME_WORK.items():
         with open(f"{home}/{rel}", "a") as f:
             f.write(line)
+    with open(f"{reports}/{COUNTED}", "w") as f:
+        f.write(COUNTED_ON_THE_VM)
     with open(f"{home}/private/fleet-home/.claude/.credentials.json", "w") as f:
         f.write(LOGIN_REFRESHED)
 
@@ -291,6 +319,9 @@ def back(home, fleet, before_file):
     else:
         aside = f"{fleet}/.skein/set-aside/{asides[0]}/{BOX}"
         bad += differences(was, print_of(aside), "the sbx copy set aside")
+        reported = {k[len(REPORTS) + 1 :]: v for k, v in before["fleet"].items() if k.startswith(REPORTS + "/")}
+        aside_reports = f"{fleet}/.skein/set-aside/{asides[0]}/{REPORTS}"
+        bad += differences(reported, print_of(aside_reports), "the sbx fleet's reports set aside")
         for args in (["rev-parse", "--abbrev-ref", "HEAD"], ["for-each-ref", "--format=%(refname) %(objectname)"],
                      ["stash", "list", "--format=%gs"], ["status", "--porcelain=v1", "--untracked-files=all"]):
             if git(f"{aside}/tree", *args) != git(f"{fleet}/{BOX}/tree", *args):
@@ -301,6 +332,9 @@ def back(home, fleet, before_file):
             bad.append(f"{rel}, written on the VM, did not come back as the VM wrote it")
         was.pop(rel)
         now.pop(rel, None)
+    for name, text in {**REPORTED, COUNTED: COUNTED_ON_THE_VM}.items():
+        if said_in(f"{fleet}/{REPORTS}", name) != text:
+            bad.append(f"the box's report {name} did not come back as the VM had it")
     if STAYS_BEHIND in now:
         bad.append("the box's Claude login travelled in the backup")
     was.pop(STAYS_BEHIND, None)
@@ -331,7 +365,7 @@ def back(home, fleet, before_file):
 
     for line in bad:
         print(line)
-    print(f"{len(VM_WORK) + len(VOLUME_WORK) + 1} pieces of the VM's work and {len(was)} files of the box checked: {len(bad)} problem(s)")
+    print(f"{len(VM_WORK) + len(VOLUME_WORK) + 2} pieces of the VM's work and {len(was)} files of the box checked: {len(bad)} problem(s)")
     return 1 if bad else 0
 
 
@@ -355,10 +389,10 @@ def main(argv):
             print(line)
         print(f"the sbx fleet's root: {len(before['fleet'])} entries compared, {len(bad)} difference(s)")
         return 1 if bad else 0
-    if len(argv) == 6 and argv[1] == "arrived":
-        return arrived(argv[2], argv[3], argv[4], argv[5])
-    if len(argv) == 4 and argv[1] == "vmwork":
-        vmwork(argv[2], argv[3])
+    if len(argv) == 7 and argv[1] == "arrived":
+        return arrived(argv[2], argv[3], argv[4], argv[5], argv[6])
+    if len(argv) == 5 and argv[1] == "vmwork":
+        vmwork(argv[2], argv[3], argv[4])
         return 0
     if len(argv) == 5 and argv[1] == "back":
         return back(argv[2], argv[3], argv[4])

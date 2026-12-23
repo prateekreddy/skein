@@ -41,7 +41,7 @@ not a backup: there is no designing for a lost machine (DECISIONS.md, "Already s
   faster." Then the line "Never sent: tokens and logins. On mac-studio the repo uses the identity
   you choose there."
 - **What is not moved**, said before you press: Docker containers and volumes of the repo's boxes,
-  named, as `migrate send` names them today (`src/volume/send.rs:657`).
+  named, as `migrate send` names them today (`src/volume/send.rs:715`).
 - **A warning when work is in flight**: "2 agents are mid-turn and 1 heavy job is running. They are
   stopped at step 1. Wait for them, or move now and lose the turn in progress."
 - **What happens**, five steps on the right, each ticked as it is done: stop the boxes here; copy to
@@ -105,15 +105,18 @@ repo's boxes and keeps everything.
 
 ### 3. Pack the repo
 
-`skein migrate send` packs the whole skein and has no repo filter (`src/volume/send.rs:927`). Its
-units already fall along repo lines: one per repo directory (`src/volume/send.rs:253`), one per
-box (`src/volume/send.rs:277`), and the transcripts of each box (`src/volume/send.rs:218`). A repo's
+`skein migrate send` packs the whole skein and has no repo filter (`src/volume/send.rs:989`). Its
+units already fall along repo lines: one per repo directory (`src/volume/send.rs:301`), one per
+box (`src/volume/send.rs:325`), and the transcripts of each box (`src/volume/send.rs:266`). A repo's
 send takes:
 
 - `repos/<id>`, the mirror, the store, the shared folder, and a machine-only repo's master copy,
   which is its only upstream (`src/repos/local.rs:46`);
 - each box of the repo, the box's repo read as every start reads it (`src/repos/boxes.rs:15`),
   with its checkout and home, and download caches out unless ticked;
+- of each box's reports, its history: its last words, its journal, the token counts not yet filed
+  and how far into each transcript they go (`crate::reports::travels`, SKEIN-2047). What says how
+  the box is now stays, and its first start there writes it;
 - each box's transcripts, its owner rules (`src/box_rules.rs:8`), and its declared files
   (`src/fleet/declared.rs:81`);
 - the repo's own rules (`src/box_rules.rs:25`) and its memory history (`src/memories.rs:187`);
@@ -125,7 +128,7 @@ state. That gap is its own item, SKEIN-1716.
 
 What never travels is the list a bundle already keeps out (`src/volume/plan.rs:120`): tokens,
 logins, `.credentials*`, SSH keys, the cockpit token. A git config with a password in a remote URL
-refuses the whole send, as today (`src/volume/send.rs:803`). Placement records are not carried
+refuses the whole send, as today (`src/volume/send.rs:865`). Placement records are not carried
 **[U]**: they describe this sandbox, and a box placed afresh on its first start there needs none.
 The packing item checks that.
 
@@ -154,7 +157,7 @@ where things land:
 - the repo's row is written **last**, and written archived, so nothing of it can start while it is
   half there;
 - an import that fails once it has begun takes back the units it placed, its stages and its
-  receipt (`src/volume/repo.rs:601`), so the next move of the repo is taken. Only a rerun of the
+  receipt (`src/volume/repo.rs:609`), so the next move of the repo is taken. Only a rerun of the
   same file keeps them: a file cut short, or the Holds switch turned off while it ran, by file. The
   link removes the file it was sent however the import ends, so its import keeps nothing
   (SKEIN-1833);
@@ -250,7 +253,7 @@ files every current repo already has.
 |---|---|---|
 | Target refuses (room, switch, same repo) | the reason, in the dialog | nothing has stopped |
 | Link drops while copying | "Copying stopped: mac-studio stopped answering. Nothing was started on mac-studio, and it kept nothing of synapse. synapse stays archived for the move: Cancel brings it back here." (`src/bin/skein-server/repomove.rs:907`) | source stopped; **Cancel** brings it back here; moving again sends it from a new pack |
-| A unit fails its hash | "refused: … synapse is not registered here. Pack it again on the machine it left … What of synapse had been placed here was removed, so synapse can be moved here again." (`src/volume/repo.rs:955`) | target removes the units before it and its receipt, so a new pack is taken; nothing is sent again by itself |
+| A unit fails its hash | "refused: … synapse is not registered here. Pack it again on the machine it left … What of synapse had been placed here was removed, so synapse can be moved here again." (`src/volume/repo.rs:963`) | target removes the units before it and its receipt, so a new pack is taken; nothing is sent again by itself |
 | Target disk fills while the stream arrives | "Copying stopped: mac-studio ran out of room or could not write …" (`src/bin/skein-server/repomove.rs:1017`) | the target removes what arrived; moving again sends it from a new pack |
 | You press Cancel before step 6 | "synapse runs here again. Nothing was started on mac-studio." | source unarchived; target removes its stage |
 | A wrong passphrase on import | "That passphrase does not open this file." | nothing written |

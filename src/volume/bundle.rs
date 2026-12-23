@@ -140,6 +140,9 @@ pub(super) struct LeftOut {
     pub other_filesystem: Vec<String>,
     pub sockets_and_devices: u64,
     pub changed_while_reading: Vec<String>,
+    /// Of what the boxes report about themselves. Absent in a backup that carried none of it.
+    #[serde(default)]
+    pub reports: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]

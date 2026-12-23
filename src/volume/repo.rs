@@ -11,7 +11,8 @@
 //! - `repo-state:<id>`, the repo-wide rules and the memory history, which live outside that
 //!   directory because a box can write the store.
 //! - per box, `box-state:<key>` (its transcripts, its owner rules, the copy of its repo record,
-//!   and its declared files) and `box:<key>` (its root under the fleet: checkout, home).
+//!   and its declared files) and `box:<key>` (its root under the fleet: checkout, home; and what
+//!   of its reports travels, `crate::reports::travels`).
 //! - the repo's one row of `repos.json`, in the manifest, written last on the target.
 //!
 //! Each unit is wholly under `home/` or wholly under `fleet/`, so an import stages it on the disk
@@ -25,8 +26,8 @@ use super::bundle::{
 use super::plan::plain;
 use super::receive::{clear_stage, parse, walk_units, write_receipt, Landing, Receipt};
 use super::send::{
-    box_build_output, box_caches, check_destination, left_out_text, real_dir, sorted_names,
-    tar_path, write_bundle, Root, Unit, Written,
+    box_build_output, box_caches, box_reports, check_destination, left_out_text, real_dir,
+    sorted_names, tar_path, write_bundle, Root, Unit, Written,
 };
 use super::{available_kb, below, human, moved_to, schema_of, SCHEMA};
 use crate::boxgit::{rewrite_config, CHECKOUT_CONFIG};
@@ -232,6 +233,7 @@ fn plan_repo_units(
             source: path,
             tar: tar_path("fleet", OsStr::new(key)),
         });
+        box_reports(key, &mut unit, left);
         units.push(unit);
     }
     units.retain(|unit| !unit.roots.is_empty());
@@ -354,8 +356,8 @@ pub fn send_repo(id: &str, file: &str, options: &RepoSendOptions) -> Result<Stri
     };
     Ok(format!(
         "Packed {id} into {}\n{space}\nWritten: {}, {} unit(s), each checked by SHA-256.\n\n\
-         Included: {boxes_said}, with their checkouts, branches, uncommitted files, homes and \
-         conversations; the repo's mirror, store and shared folder; its rules and memory history; \
+         Included: {boxes_said}, with their checkouts, branches, uncommitted files, homes, \
+         conversations, journals and token counts; the repo's mirror, store and shared folder; its rules and memory history; \
          its settings.\n\nNOT included:\n  Tokens and logins, which never travel. Docker \
          containers and volumes of its boxes.\n{}\nThis file is NOT encrypted: seal it with \
          `skein migrate seal` before carrying it. Import it on the other machine with: skein \
@@ -406,7 +408,10 @@ impl Import {
                 paths.push(crate::state::declared::of_box(home, key));
                 paths
             }
-            Some(("box", key)) if of_box(key) => vec![self.fleet.join(key)],
+            Some(("box", key)) if of_box(key) => vec![
+                self.fleet.join(key),
+                self.fleet.join(".skein/reports").join(key),
+            ],
             _ => Vec::new(),
         }
     }
@@ -436,7 +441,10 @@ impl Import {
             Some(("box-state", key)) if of_box(key) => {
                 vec![format!("home/boxes/{key}"), format!("home/declared/{key}")]
             }
-            Some(("box", key)) if of_box(key) => vec![format!("fleet/{key}")],
+            Some(("box", key)) if of_box(key) => vec![
+                format!("fleet/{key}"),
+                format!("fleet/.skein/reports/{key}"),
+            ],
             _ => return Err(format!("the unit {} is not one of {id}'s", plain(name))),
         };
         Ok(paths.into_iter().map(PathBuf::from).collect())

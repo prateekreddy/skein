@@ -955,7 +955,8 @@ depends_on = ["boxfile", "config", "place", "repos", "state", "util"]
 # and leaves behind (`state::places`, `state::declared`, SKEIN-1974).
 # `boxfile` for `Beneath`, the held directory a job's files go into a box's checkout through.
 # `boxgit` for what a checkout ignores, and its git config rewritten when a volume moves.
-depends_on = ["apiauth", "boxfile", "boxgit", "config", "fence", "fleet", "gitgate", "kit", "operation", "place", "repos", "secret", "state", "tracking", "util", "warden_client"]
+# `reports` for where a box's reports are and which of them move with it (SKEIN-2047).
+depends_on = ["apiauth", "boxfile", "boxgit", "config", "fence", "fleet", "gitgate", "kit", "operation", "place", "reports", "repos", "secret", "state", "tracking", "util", "warden_client"]
 
 [current.operation]
 # The primitive is a shape — desired, a tri-state check, a printable recipe, a class — and every

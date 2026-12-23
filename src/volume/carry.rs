@@ -6,10 +6,11 @@
 //! about as large, since its units are those directories as they are.
 
 use super::available_kb;
+use super::bundle::LeftOut;
 use super::plan::{docker_names, plain};
 use super::repo::{receive_repo, repo_boxes, send_repo, RepoSendOptions};
 use super::seal::{is_sealed, migrate_seal, migrate_unseal, PassphraseFrom};
-use super::send::{box_caches, real_dir};
+use super::send::{box_caches, box_reports, real_dir, Unit};
 use crate::config::skein_home;
 use crate::repos::{load_repos, move_to_text, sized};
 use crate::util::fleet_root;
@@ -35,7 +36,8 @@ impl Part {
 }
 
 /// One box of the repo, with what of it goes: its root under the fleet (checkout, home) without its
-/// download caches, and its state under skein's home (conversations, owner rules, declared files).
+/// download caches, its state under skein's home (conversations, owner rules, declared files), and
+/// what of its reports goes.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct BoxPart {
     pub key: String,
@@ -169,7 +171,12 @@ pub fn move_plan(id: &str) -> Result<MovePlan, String> {
                 &crate::state::declared::of_box(&skein_home(), &key),
                 &HashSet::new(),
             );
-        let bytes = bytes_under(&root, &box_cache) + held;
+        let mut reports = Unit::new(String::new());
+        box_reports(&key, &mut reports, &mut LeftOut::default());
+        let reported: u64 = (reports.roots.iter())
+            .map(|part| bytes_under(&part.source, &HashSet::new()))
+            .sum();
+        let bytes = bytes_under(&root, &box_cache) + held + reported;
         boxes.push(BoxPart {
             key,
             bytes,

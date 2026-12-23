@@ -81,6 +81,28 @@ pub const BOOT: &str = "boot.json";
 /// The lock `REGISTRY`'s two writers merge under.
 pub const REGISTRY_LOCK: &str = "registry.lock";
 
+/// **Whether `file` of a box's reports goes with the box when it moves to another fleet or machine,
+/// and how large it may be**: `None` for one that stays.
+///
+/// What goes is the box's history: its last words and its task, its heartbeat, its diff badge, its
+/// journal, the token counts not yet filed, and how far into each transcript they go, without
+/// which its next turn there is counted from the transcript's first line. Every other name stays:
+/// what says how the box is now (its turn, its engine, its launch, its registry entry with when it
+/// last spoke, its boot) is about its run here, and its first start there writes it again.
+///
+/// The cap is the one [`file_run`] and the readers in `signals` hold each file to.
+pub fn travels(file: &str) -> Option<u64> {
+    let counted = |key: &str| !key.is_empty() && key.bytes().all(|b| b.is_ascii_digit());
+    match file {
+        JOURNAL_WHOLE | TELEMETRY => Some(RUN_CAP),
+        SESSION | TASK | HOOK_LOG | DIFF | JOURNAL => Some(crate::boxfile::SIGNAL_CAP),
+        _ if file.strip_prefix(TELEMETRY_COUNTED).is_some_and(counted) => {
+            Some(crate::boxfile::SIGNAL_CAP)
+        }
+        _ => None,
+    }
+}
+
 /// Every box's reports: the parent the launcher covers.
 pub fn reports_dir() -> String {
     format!("{}/.skein/reports", crate::util::fleet_root())

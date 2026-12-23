@@ -26,6 +26,12 @@ const TOKEN: &str = "skein-test-fleetmove-github-token";
 const LOGIN: &str = "{\"claudeAiOauth\":{\"accessToken\":\"skein-test-fleetmove-claude-login\"}}";
 const SANDBOX: &str = "skein-fleet";
 const ORIGIN: &str = "https://github.example/acme/web.git";
+/// What the box reports about itself, under a fleet root: how far into one transcript its tokens
+/// were counted, and the last thing it said.
+const REPORTS: &str = ".skein/reports/web-main";
+const COUNTED: &str = "telemetry.counted.2718";
+const SESSION: &str = "session.json";
+const LAST_WORDS: &str = "{\"kind\":\"stop\",\"lastMessage\":\"the parser is half done\"}\n";
 
 fn git_in(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
@@ -240,6 +246,10 @@ impl Move {
             &self.old_fleet.join("web-main/home/.config/notes"),
             "the box's own home\n",
         );
+        let turn = "{\"status\":\"working\"}\n";
+        for (file, text) in [(COUNTED, "41"), (SESSION, LAST_WORDS), ("turn.json", turn)] {
+            write(&self.old_fleet.join(REPORTS).join(file), text);
+        }
     }
 
     fn old_mirror(&self) -> PathBuf {
@@ -462,8 +472,10 @@ impl Move {
 ///
 /// Fails if the volume's path does not travel (drop `written-at` from send's `SETTINGS` and the
 /// store and remote stay on the old path), if a box's remote is not pointed at the new volume, if
-/// a token or login travels, if any byte of the box, its conversation, its rules or the repo's
-/// memory differs, or if anything of the old fleet changes.
+/// a token or login travels, if any byte of the box, its conversation, its rules, what it reports
+/// about itself (drop `reports` from send's `FLEET_STATE`) or the repo's memory differs, if what
+/// stays of its reports is not said (list it with the rest of the allow-list's, which cuts it off
+/// after five names), or if anything of the old fleet changes.
 #[test]
 fn an_sbx_fleet_moves_onto_an_empty_volume_with_every_box_repo_and_identity_intact() {
     if !usable() {
@@ -480,8 +492,11 @@ fn an_sbx_fleet_moves_onto_an_empty_volume_with_every_box_repo_and_identity_inta
         ),
         "{sent}"
     );
+    let stays = "fleet/.skein/reports/web-main (turn.json)";
+    assert!(sent.contains(stays), "{sent}");
 
     let received = mv.receive_here();
+    assert!(received.contains(stays), "{received}");
     assert!(
         received.contains("fleet-owner claim restored-backup"),
         "{received}"
@@ -504,6 +519,14 @@ fn an_sbx_fleet_moves_onto_an_empty_volume_with_every_box_repo_and_identity_inta
             "{rel} differs"
         );
     }
+    for (file, was) in [(COUNTED, "41"), (SESSION, LAST_WORDS)] {
+        assert_eq!(
+            fs::read_to_string(mv.new_fleet.join(REPORTS).join(file)).ok(),
+            Some(was.to_string()),
+            "the box's {file} did not arrive"
+        );
+    }
+    assert!(!mv.new_fleet.join(REPORTS).join("turn.json").exists());
     for root in [&mv.new_home, &mv.new_fleet] {
         for (path, entry) in print_of(root) {
             assert!(
@@ -576,7 +599,8 @@ fn an_sbx_fleet_moves_onto_its_own_volume_seen_at_the_vms_path_and_keeps_its_log
 /// web-main), or are deleted rather than set aside, if the old fleet takes the volume before
 /// its claim (drop `mark_receiving` and its `fleet-owner check` passes early), if the VM's send
 /// reads its volume's `lost+found` (drop send's skip of it and the send refuses it as unreadable),
-/// or if a file or rule written on the VM does not come back.
+/// if a file or rule written on the VM does not come back, or if the box's token counts go on from
+/// before the move away (leave `reports` out of what `set_aside_before` sets aside).
 #[test]
 fn a_move_back_brings_the_vms_work_and_sets_the_old_copies_aside() {
     if !usable() {
@@ -608,6 +632,7 @@ fn a_move_back_brings_the_vms_work_and_sets_the_old_copies_aside() {
         &mv.new_home.join("rules/web.jsonl"),
         "{\"rule\":\"run the gates\"}\n{\"rule\":\"set on the VM too\"}\n",
     );
+    write(&mv.new_fleet.join(REPORTS).join(COUNTED), "58");
     let vm_work = print_of(&vm_box);
 
     // As mkfs leaves it on the VM's skein-boxes volume: root's, and unreadable to skein.
@@ -652,6 +677,14 @@ fn a_move_back_brings_the_vms_work_and_sets_the_old_copies_aside() {
         "untracked\n",
         "the old copy was not set aside whole"
     );
+    for (fleet, count) in [(&mv.old_fleet, "58"), (&asides[0], "41")] {
+        assert_eq!(
+            fs::read_to_string(fleet.join(REPORTS).join(COUNTED)).ok(),
+            Some(count.to_string()),
+            "in {}",
+            fleet.display()
+        );
+    }
     assert!(fs::read_to_string(mv.old_home.join("rules/web.jsonl"))
         .unwrap()
         .contains("set on the VM too"));
