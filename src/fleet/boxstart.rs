@@ -609,8 +609,8 @@ pub fn merge_login(from: &Held, to: &Held) -> bool {
 ///
 ///   * the fleet holds a login: it flows DOWN only. A box takes it when it is better, and keeps its
 ///     own when its own is better. Nothing a box holds replaces the fleet's copy.
-///   * the fleet holds no login at all: a box's login heals it. There is nothing to poison, and the
-///     alternative is every box logged out.
+///   * the fleet holds no login, or one whose refresh token has expired: a box's login heals it.
+///     There is nothing to poison, and the alternative is every box logged out.
 ///
 /// What that costs is said rather than discovered: a token refreshed in a box does not improve the
 /// fleet's copy. The host's tick (`fleet::login::heal_logins`) spreads the best copy down and
@@ -660,7 +660,7 @@ pub fn sync_login(mine: &Held, canon: &Held, box_name: &str, tell: &mut dyn FnMu
             merge_login(canon.dir, mine.dir);
         }
         (None, Some(_)) => {
-            // The vacuum case, and the only way up: nothing is displaced, because nothing is there.
+            // The vacuum case, and the only way up: no login that could still be renewed is displaced.
             merge_login(mine.dir, canon.dir);
         }
         (None, None) => {}

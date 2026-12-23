@@ -6,10 +6,14 @@ name: install
 # service; docs/decisions/the-host-runs-skein-fleet.md says why.
 #
 # Three jobs, and the `first-install` and `migrate` jobs below, which say what they prove:
-#   release fleet-release.yml, the jobs a `v*` tag publishes a release with (release.yml), built
-#           from this commit with install.sh pointing at 127.0.0.1:8765. Its macOS job is where
-#           skein-krun is built and signed for a Mac; the Mac install itself is not run: hosted
-#           macOS runners have no nested virtualisation.
+#   release fleet-linux.yml, the Linux half of what a `v*` tag publishes (fleet-release.yml), built
+#           from this commit with install.sh pointing at 127.0.0.1:8765.
+#   macos   fleet-macos.yml, the other half: skein-krun built and signed for a Mac, and the whole
+#           release put together. The Mac install itself is not run: hosted macOS runners have no
+#           nested virtualisation. No other job waits for it, and the run fails if it fails. When
+#           GitHub had no Mac to give it, it runs again alone, with the Linux half of the run RUN,
+#           which must be of the commit BRANCH is at:
+#             gh workflow run install.yml --ref BRANCH -f macos_for=RUN
 #   linux   ubuntu-24.04, x86_64 with /dev/kvm: serves that release on 127.0.0.1, then on that one
 #           fresh runner
 #           1. snapshots what an install could touch (krunboot/ci/leftovers.py);
@@ -23,22 +27,35 @@ name: install
 #              links, unit files, units, AppArmor profiles or packages.
 #
 # Not a gate of `tools/gates.sh`: it needs root and a hypervisor. Besides the host side and the
-# image, it runs when the move's own code changes (`src/volume`, `src/fence.rs`), which the
-# `migrate` job drives. Runs on `try/install-*`, `try/fleetmove-*` and `try/fleetback-*` pushes,
+# image, it runs when what these jobs drive for real changes:
+#   the first install   bootstrap.sh, the doorway that answers on :7878, and what cargo builds from.
+#   the move            src/volume and src/fence.rs, and what they stand on: how a file is replaced
+#                       (src/util.rs), where each thing on the volume is and its lock (src/state),
+#                       when a box is idle, and a box's project quota.
+#   the one ceiling     src/fleet/containers.rs, which decides where boxes and containers go.
+# The rest of skein is built and run here too, and is left out because ci.yml tests it without a VM:
+# src/bin/skein.rs's verbs (tests/migrate_fleetmove.rs), and the launcher and the docker shim, which
+# image.yml also runs in the image. Runs on `try/install-*`, `try/fleetmove-*` and `try/fleetback-*` pushes,
 # so a sabotage can be proved there; never for a pull request from a fork.
 on:
   push:
     branches: ["**"]
-    paths: ["krunboot/**", "vmmjail/**", "image/**", "bootstrap.sh", "src/volume/**", "src/volume.rs", "src/fence.rs", ".github/workflows/install.yml", ".github/workflows/fleet-release.yml"]
+    paths: ["krunboot/**", "vmmjail/**", "image/**", "bootstrap.sh", "src/server-doorway.py", "Cargo.toml", "Cargo.lock", "build.rs", "src/volume/**", "src/volume.rs", "src/fence.rs", "src/util.rs", "src/state/home.rs", "src/state/boxes.rs", "src/state/places.rs", "src/state/repos.rs", "src/state/locks.rs", "src/fleet/idle.rs", "src/fleet/quota.rs", "src/fleet/containers.rs", ".github/workflows/install.yml", ".github/workflows/fleet-release.yml", ".github/workflows/fleet-linux.yml", ".github/workflows/fleet-macos.yml"]
   pull_request:
-    paths: ["krunboot/**", "vmmjail/**", "image/**", "bootstrap.sh", "src/volume/**", "src/volume.rs", "src/fence.rs", ".github/workflows/install.yml", ".github/workflows/fleet-release.yml"]
+    paths: ["krunboot/**", "vmmjail/**", "image/**", "bootstrap.sh", "src/server-doorway.py", "Cargo.toml", "Cargo.lock", "build.rs", "src/volume/**", "src/volume.rs", "src/fence.rs", "src/util.rs", "src/state/home.rs", "src/state/boxes.rs", "src/state/places.rs", "src/state/repos.rs", "src/state/locks.rs", "src/fleet/idle.rs", "src/fleet/quota.rs", "src/fleet/containers.rs", ".github/workflows/install.yml", ".github/workflows/fleet-release.yml", ".github/workflows/fleet-linux.yml", ".github/workflows/fleet-macos.yml"]
   workflow_dispatch:
+    inputs:
+      macos_for:
+        description: run only the macOS part, with the Linux half of this run id (the same commit's)
+        type: string
+        default: ""
 
 permissions:
   contents: read
 
 concurrency:
-  group: install-${{ github.ref }}
+  # The macOS part alone does not cancel the Linux jobs of the run it is for.
+  group: install-${{ github.ref }}${{ inputs.macos_for && '-macos' || '' }}
   cancel-in-progress: true
 
 env:
@@ -47,12 +64,25 @@ env:
 jobs:
   release:
     if: >-
-      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+      !inputs.macos_for
+      && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
       && (!startsWith(github.ref_name, 'try/') || startsWith(github.ref_name, 'try/install-') || startsWith(github.ref_name, 'try/fleetmove-') || startsWith(github.ref_name, 'try/fleetback-'))
-    uses: ./.github/workflows/fleet-release.yml
+    uses: ./.github/workflows/fleet-linux.yml
     with:
       url: http://127.0.0.1:8765
       version: ${{ github.sha }}
+
+  macos:
+    needs: release
+    if: ${{ !cancelled() && (needs.release.result == 'success' || inputs.macos_for) }}
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/fleet-macos.yml
+    with:
+      url: http://127.0.0.1:8765
+      version: ${{ github.sha }}
+      linux_run: ${{ inputs.macos_for }}
 
   linux:
     needs: release
@@ -76,7 +106,7 @@ jobs:
             krunboot/ci/sbx-stub krunboot/ci/bootlog.sh
       - uses: actions/download-artifact@v8
         with:
-          name: fleet-release
+          name: fleet-release-linux
           path: ${{ runner.temp }}/release
       - name: a release, served on 127.0.0.1
         run: |
@@ -174,7 +204,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
-          name: fleet-release
+          name: fleet-release-linux
           path: ${{ runner.temp }}/release
       - name: a release, served, and the machine as a person's is
         run: |
@@ -303,7 +333,7 @@ jobs:
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - uses: actions/download-artifact@v8
         with:
-          name: fleet-release
+          name: fleet-release-linux
           path: ${{ runner.temp }}/release
       - run: |
           nohup python3 -m http.server 8765 --bind 127.0.0.1 --directory "$RUNNER_TEMP/release" \
