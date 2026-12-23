@@ -768,8 +768,8 @@ fn destroy_box_inner(name: &Name) -> Result<Option<String>, String> {
 /// The other half of forgetting a box, and the half that is not about disk (SKEIN-736).
 ///
 /// [`forget_box_files`] drops the box's live files in the store. This drops what skein *decided*
-/// about it — `privileged`, `disk`, `identity`, its write grants, its answers — and the two request drop-boxes the launcher makes
-/// for it outside its namespace. Neither `destroy_script`'s `rm -rf` nor `forget_box_files` reaches
+/// about it — `privileged`, `disk`, `identity`, its write grants, its answers — and the two request
+/// drop-boxes the launcher makes for it outside its namespace. Neither `destroy_script`'s `rm -rf` nor `forget_box_files` reaches
 /// any of them, so before this every destroyed box left all of those answers on disk under its name, and a box later created with that name read them as its own.
 ///
 /// Best-effort and reported, never fatal: the box itself is already gone by the time this runs, so

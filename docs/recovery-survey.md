@@ -993,7 +993,7 @@ the reason: the input-validation one-liners guarding `pub(crate)` writers, whose
 `src/gitgate/credentials.rs:216`,
 `src/gitgate/credentials.rs:1388`, `src/gitgate/credentials.rs:1443`; `src/files.rs:105`,
 `src/files.rs:112`, `src/files.rs:119`. For the name guards
-in `src/fleet/` — `src/fleet/disk.rs:660` and
+in `src/fleet/` — `src/fleet/disk.rs:658` and
 `src/fleet/create.rs:762` — **cannot tell**: the callers are
 in-crate and were not all traced. Two more, the detached session's "invalid session name" guards
 in `install.rs` and `server.rs`, are gone: their functions take a checked `util::Name`, so no

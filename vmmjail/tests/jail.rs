@@ -252,8 +252,8 @@ fn a_host_process_cannot_be_traced_or_signalled() {
 /// terminal's other end, and the jail's process, whose output is a pipe.
 fn in_a_terminal(l: &Layout, opts: &[&str], probe_args: &[&str]) -> (fs::File, Child) {
     let (mut ours, mut theirs) = (0, 0);
-    let null = std::ptr::null_mut;
-    let r = unsafe { libc::openpty(&mut ours, &mut theirs, null(), null(), null()) };
+    use std::ptr::{null, null_mut};
+    let r = unsafe { libc::openpty(&mut ours, &mut theirs, null_mut(), null(), null()) };
     assert_eq!(r, 0, "openpty: {}", std::io::Error::last_os_error());
     let (ours, theirs) = unsafe { (fs::File::from_raw_fd(ours), OwnedFd::from_raw_fd(theirs)) };
     unsafe { libc::fcntl(ours.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) };

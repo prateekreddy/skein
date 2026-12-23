@@ -24,7 +24,8 @@ pub fn grants() -> Vec<Grant> {
 pub fn grants_on_record() -> Option<Vec<Grant>> {
     match crate::state::access::read_grants(&grants_path()) {
         Ok(mut found) => {
-            found.retain(|g| crate::state::access::is_for_this_box(&skein_home(), g));
+            found
+                .retain(|g| crate::state::access::is_for_this_box(&crate::config::skein_home(), g));
             Some(found)
         }
         Err(why) => {
@@ -60,7 +61,7 @@ pub(super) fn record(req: &Request, hours: Option<i64>) -> Result<(), String> {
     let grant = Grant {
         box_name: req.box_name.clone(),
         repo: req.repo.clone(),
-        made: crate::state::declared::made(&skein_home(), &req.box_name),
+        made: crate::state::declared::made(&crate::config::skein_home(), &req.box_name),
         granted: now.to_rfc3339(),
         expires: match hours {
             // A grant with no hours is permanent, and says so by holding no date at all.
