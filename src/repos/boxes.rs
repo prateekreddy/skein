@@ -31,6 +31,16 @@ pub fn repo_for_box(name: &str) -> Option<Repo> {
         .max_by_key(|r| r.id.len())
 }
 
+/// Is `store` the one box `name`'s own repo keeps? Every box of a repo can write its store, so what
+/// a store holds under a box's name is that box's only when this says so.
+pub(crate) fn kept_in(name: &str, store: &std::path::Path) -> bool {
+    let own = repo_for_box(name).map(|repo| PathBuf::from(repo.store));
+    own.is_some_and(|own| match (own.canonicalize(), store.canonicalize()) {
+        (Ok(own), Ok(store)) => own == store,
+        _ => false,
+    })
+}
+
 /// The branch skein recorded for a box in its launch spec ([`launch_spec`]). Authoritative for a
 /// clone-mode box (whose private clone isn't on the host), so the board can show the box's real
 /// branch — including a slashed one the name slug would have flattened.
@@ -57,7 +67,7 @@ pub(crate) fn launch_spec_agent(name: &str) -> Option<String> {
 }
 
 /// **Once, at start: each launch spec a store still holds, into skein's own** (SKEIN-1954): a
-/// store's `skein/launch/<box>.json` moves to [`launch_spec_path`], unless skein already has one
+/// store's `skein/launch/<box>.json` of a box of that store's own repo ([`kept_in`]) moves to [`launch_spec_path`], unless skein already has one
 /// there, which is newer; either way the store's copy is removed. Returns how many moved. A no-op
 /// once no store holds one.
 pub fn carry_launch_specs_from(stores: &[PathBuf]) -> usize {
@@ -77,8 +87,8 @@ pub fn carry_launch_specs_from(stores: &[PathBuf]) -> usize {
         };
         for (from, plain) in entries {
             // A plain file only: a link in the store is a box's, and could name anything.
-            let Some(name) =
-                (from.strip_suffix(".json")).filter(|stem| plain && crate::util::valid_name(stem))
+            let Some(name) = (from.strip_suffix(".json"))
+                .filter(|stem| plain && crate::util::valid_name(stem) && kept_in(stem, store))
             else {
                 continue;
             };

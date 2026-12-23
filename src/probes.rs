@@ -328,7 +328,8 @@ pub(crate) fn probe_revision() -> String {
 /// How many moved.
 pub fn carry_old_reports() -> usize {
     let stores = all_stores();
-    crate::reports::carry_old_reports_from(&stores) + crate::repos::carry_launch_specs_from(&stores)
+    crate::reports::carry_old_reports_from(&stores, crate::repos::kept_in)
+        + crate::repos::carry_launch_specs_from(&stores)
 }
 
 /// Install skein's turn-state probe into the shared store: write the hook scripts to

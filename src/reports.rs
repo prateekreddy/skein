@@ -103,13 +103,14 @@ const OLD_PLACES: &[(&str, &str, &str)] = &[
 
 /// **Once, at start: move each report a box filed in one of `stores` into its own directory**
 /// (SKEIN-1896, SKEIN-1948, SKEIN-1954); `probes::carry_old_reports` hands it every store skein
-/// knows. Each file named in [`OLD_PLACES`] whose name is a box's moves to that box's directory,
+/// knows. Each file named in [`OLD_PLACES`] whose name is that of a box of the
+/// store's own repo (`own`; another repo's boxes write every other store) moves to that box's directory,
 /// made here if the box has not started since, unless the box has already written one there,
 /// which is newer; either way the store's copy is removed. Returns how many moved. A no-op once no store holds one.
 ///
 /// A box started before this keeps writing its reports into the store until it starts again,
 /// and nothing reads them there: its row reads `not-reporting` until then.
-pub fn carry_old_reports_from(stores: &[PathBuf]) -> usize {
+pub fn carry_old_reports_from(stores: &[PathBuf], own: impl Fn(&str, &Path) -> bool) -> usize {
     let mut moved = 0;
     for store in stores {
         for (kind, suffix, file) in OLD_PLACES {
@@ -132,6 +133,13 @@ pub fn carry_old_reports_from(stores: &[PathBuf]) -> usize {
                 else {
                     continue;
                 };
+                if !own(name.as_str(), store) {
+                    eprintln!(
+                        "skein: {} is about no box of this store's repo, so it stays",
+                        store.join(kind).join(&from).display()
+                    );
+                    continue;
+                }
                 between("moving", &store.join(kind).join(&from));
                 match carry(&held, &from, &box_reports_dir(name.as_str()), file) {
                     Ok(()) => moved += 1,
@@ -254,7 +262,10 @@ mod tests {
         std::fs::create_dir_all(box_reports_dir("other-main")).unwrap();
         std::fs::write(report("other-main", ENGINE), "new engine").unwrap();
 
-        assert_eq!(carry_old_reports_from(std::slice::from_ref(&store)), 9);
+        assert_eq!(
+            carry_old_reports_from(std::slice::from_ref(&store), |_, _| true),
+            9
+        );
         for (file, body) in [
             (TURN, "turn"),
             (ENGINE, "engine"),
@@ -290,6 +301,105 @@ mod tests {
             assert!(!store.join(gone).exists(), "{gone} was left in the store");
         }
         assert!(store.join("status/notes.txt").exists());
-        assert_eq!(carry_old_reports_from(std::slice::from_ref(&store)), 0);
+        assert_eq!(
+            carry_old_reports_from(std::slice::from_ref(&store), |_, _| true),
+            0
+        );
+    }
+
+    /// **A box's reports are carried out of its own repo's store alone, into its own folder**
+    /// (SKEIN-2039): the store of `web` holds a file of each kind named for a box of `api`.
+    ///
+    /// **What would make it fail**: the box taken from the file's name alone (`api-main` has a
+    /// report `web`'s store gave it).
+    #[test]
+    fn a_report_is_carried_only_out_of_the_store_of_its_boxs_own_repo() {
+        let _g = crate::testutil::env_lock();
+        let dir = crate::testutil::tempdir();
+        let mut pins = crate::testutil::env_pins();
+        pins.set("SKEIN_FLEET_ROOT", dir.join("fleet"));
+        pins.set("SKEIN_HOME", dir.join("home"));
+        let store = |id: &str| dir.join(id).join("store");
+        let repos: Vec<crate::repos::Repo> = (["web", "api"].iter())
+            .map(|id| crate::repos::Repo {
+                id: (*id).into(),
+                store: store(id).display().to_string(),
+                ..Default::default()
+            })
+            .collect();
+        for id in ["web", "api"] {
+            std::fs::create_dir_all(store(id)).unwrap();
+        }
+        crate::repos::save_repos(&repos).unwrap();
+        let put = |id: &str, rel: &str| {
+            let at = store(id).join(rel);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, format!("{{\"by\":\"{id}\"}}")).unwrap();
+        };
+        let others = [
+            "status/api-main.json",
+            "sessions/api-main.json",
+            "skein/launch/api-main.json",
+        ];
+        for rel in others {
+            put("web", rel);
+        }
+        put("api", "status/api-main.json");
+
+        assert_eq!(crate::probes::carry_old_reports(), 1);
+        for rel in others {
+            assert!(store("web").join(rel).exists(), "{rel} was taken");
+        }
+        assert_eq!(
+            std::fs::read_to_string(report("api-main", TURN)).unwrap(),
+            "{\"by\":\"api\"}"
+        );
+        assert!(!store("api").join("status/api-main.json").exists());
+        let has = std::fs::read_dir(box_reports_dir("api-main")).unwrap();
+        assert_eq!(
+            has.count(),
+            1,
+            "another repo's store gave this box a report"
+        );
+        let spec = crate::repos::launch_spec_path("api-main");
+        assert!(
+            !spec.exists(),
+            "another repo's store gave this box a launch spec"
+        );
+    }
+
+    /// **A report is carried into a new file in its box's own folder, and through no link**
+    /// (SKEIN-2039): with a link where the folder is, or at a name in it, what is beside it stays
+    /// as it was.
+    ///
+    /// **What would make it fail**: the folder opened through a link, or a name in it written
+    /// through one.
+    #[test]
+    fn a_carried_report_is_a_new_file_in_its_boxs_own_folder() {
+        use std::os::unix::fs::symlink;
+        for linked in ["", TURN, ".turn.json.carry"] {
+            let _g = crate::testutil::env_lock();
+            let dir = crate::testutil::tempdir();
+            let mut pins = crate::testutil::env_pins();
+            pins.set("SKEIN_FLEET_ROOT", dir.join("fleet"));
+            pins.set("SKEIN_HOME", dir.join("home"));
+            let (store, beside) = (dir.join("store"), dir.join("beside"));
+            crate::testutil::register_store(&store, &["web"]);
+            std::fs::create_dir_all(store.join("status")).unwrap();
+            std::fs::write(store.join("status/web-main.json"), "{}").unwrap();
+            std::fs::create_dir_all(&beside).unwrap();
+            std::fs::write(beside.join("file"), "as it was").unwrap();
+            let own = box_reports_dir("web-main");
+            std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+            if linked.is_empty() {
+                symlink(&beside, &own).unwrap();
+            } else {
+                std::fs::create_dir_all(&own).unwrap();
+                symlink(beside.join("file"), own.join(linked)).unwrap();
+            }
+            let before = crate::boxfile::swap::tree(&beside);
+            crate::probes::carry_old_reports();
+            assert_eq!(crate::boxfile::swap::tree(&beside), before, "{linked:?}");
+        }
     }
 }
