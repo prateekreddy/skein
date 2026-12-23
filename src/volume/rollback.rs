@@ -18,9 +18,9 @@
 //! could otherwise write after its work was read and before the volume went back, and that work
 //! would be in neither place.
 //!
-//! **Each token is counted once** (SKEIN-2053): the conversations are on the volume, so the fleet it
-//! goes back to is left how far each box's were counted here ([`leave_counts`]), and goes on from
-//! there.
+//! **Each token is counted once** (SKEIN-2053): the conversations are on the volume, and filing each
+//! box's run leaves how far its tokens were counted there too ([`file_runs`]), so
+//! the fleet it goes back to goes on from there.
 //!
 //! **Safe to kill and run again.** The bundle is written beside its name and renamed into it, so a
 //! kill leaves nothing under the name and the rerun writes it again. Beside it is the reading it
@@ -572,7 +572,12 @@ pub fn migrate_rollback(
         )));
     }
 
-    said.extend(leave_counts(&home, &mine, back_to));
+    for why in file_runs(&home) {
+        said.push(format!(
+            "How far a box's tokens were counted could not be handed over, so fleet {back_to} may \
+             count some of its turns twice. {why}"
+        ));
+    }
 
     let now = fence::flip(&home, Some(&owner), back_to, &from.machine).map_err(|e| {
         held(match e {
@@ -593,34 +598,22 @@ pub fn migrate_rollback(
     Ok(said.join("\n"))
 }
 
-/// File each box's token counts in its repo's runs, and leave how far they go for fleet `back_to`
-/// ([`crate::reports::take_counts`]). A box stopped by [`quiesce`] has filed its own; one that
-/// ended with its machine has not. Counts that cannot be filed are said and not left, so the turns
-/// they are of are counted on the other fleet. Returns what the person is told.
-fn leave_counts(home: &Path, mine: &str, back_to: &str) -> Vec<String> {
-    let mut said = crate::reports::take_counts(&crate::state::home::counts_for(home, mine));
-    let at = crate::state::home::counts_for(home, back_to);
+/// File the run of every box with reports on this fleet ([`crate::reports::file_run`]), before its
+/// volume goes to another. A box stopped by [`quiesce`] has filed its own; one that ended with its
+/// machine has not. Returns what could not be filed.
+pub(super) fn file_runs(home: &Path) -> Vec<String> {
+    let mut failed = Vec::new();
     for name in sorted_names(Path::new(&crate::reports::reports_dir())).unwrap_or_default() {
         let Some(name) = name.to_str().and_then(crate::util::Name::new) else {
             continue;
         };
+        // A visiting box's repo is another machine's, and has no directory here.
         let repo = crate::repos::repo_for_box(name.as_str()).filter(|r| !r.store.is_empty());
-        let filed = match repo {
-            Some(repo) => crate::reports::file_run(home, &repo.id, &name),
-            None => Ok(()),
-        };
-        if let Err(why) = filed.and_then(|()| crate::reports::leave_counts(&name, &at)) {
-            said.push(format!("{name}: {why}"));
+        if let Some(Err(why)) = repo.map(|r| crate::reports::file_run(home, &r.id, &name)) {
+            failed.push(format!("{name}: {why}"));
         }
     }
-    said.iter()
-        .map(|why| {
-            format!(
-                "How far a box's tokens were counted could not be handed over, so fleet {back_to} \
-                 may count some of its turns twice. {why}"
-            )
-        })
-        .collect()
+    failed
 }
 
 /// How to bring set-aside work back, for the person on the fleet it goes back to.

@@ -289,13 +289,6 @@ pub fn decisions_of(home: &Path, kind: &str, name: &str) -> PathBuf {
     home.join(kind).join(name)
 }
 
-/// Where a fleet giving its volume back to fleet `to` (`skein migrate rollback`) leaves how far each
-/// box's tokens were counted there, a directory per box, for `reports::take_counts` on that fleet:
-/// `rollback/counts-for-<to>/`. On the volume, which is all the two fleets share.
-pub fn counts_for(home: &Path, to: &str) -> PathBuf {
-    home.join("rollback").join(format!("counts-for-{to}"))
-}
-
 /// The volume's schema version, one number: `VERSION`.
 pub fn version(home: &Path) -> PathBuf {
     home.join("VERSION")

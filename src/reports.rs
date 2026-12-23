@@ -106,50 +106,28 @@ fn is_count(file: &str) -> bool {
         .is_some_and(|key| !key.is_empty() && key.bytes().all(|b| b.is_ascii_digit()))
 }
 
-/// Leave box `name`'s counts in `at` (`state::home::counts_for`), for [`take_counts`] on the other fleet.
-pub fn leave_counts(name: &Name, at: &Path) -> Result<(), String> {
-    let own = match Beneath::root(&box_reports_dir(name.as_str())) {
-        Ok(own) => own,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(e.to_string()),
-    };
-    if !(own.entries().map_err(|e| e.to_string())?.iter()).any(|(file, _)| is_count(file)) {
-        return Ok(());
-    }
-    let to = at.join(name.as_str());
-    std::fs::create_dir_all(&to)
-        .and_then(|()| raise_counts(&own, &Beneath::root(&to)?))
-        .map_err(|e| e.to_string())
+/// Leave box `name`'s counts beside its filed tokens (`state::runs::counted`), for [`take_counts`]
+/// on whichever fleet runs the box next.
+fn leave_counts(home: &Path, repo: &str, name: &Name, own: &Beneath) -> std::io::Result<()> {
+    let to = crate::state::runs::counted(home, repo, name.as_str());
+    std::fs::create_dir_all(&to)?;
+    raise_counts(own, &Beneath::root(&to)?)
 }
 
-/// **Go on counting each box's tokens from where the fleet that gave the volume back left off**
-/// (SKEIN-2053): the transcripts are on the volume, so without this a box's next turn here counts
-/// again every turn it took there. Called before any box of this fleet runs. A box with no reports
-/// here is not one of this fleet's, and what was left for it stays. Returns what could not be done.
-pub fn take_counts(at: &Path) -> Vec<String> {
-    let mut failed = Vec::new();
-    for entry in std::fs::read_dir(at).into_iter().flatten().flatten() {
-        let Some(name) = entry.file_name().to_str().and_then(Name::new) else {
-            continue;
-        };
-        let own = match Beneath::root(&box_reports_dir(name.as_str())) {
-            Ok(own) => own,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(e) => {
-                failed.push(format!("{name}: {e}"));
-                continue;
-            }
-        };
-        let taken = Beneath::root(&entry.path())
-            .and_then(|left| raise_counts(&left, &own))
-            .and_then(|()| std::fs::remove_dir_all(entry.path()));
-        if let Err(e) = taken {
-            failed.push(format!("{name}: {e}"));
-        }
-    }
-    // Only once it is empty.
-    let _ = std::fs::remove_dir(at);
-    failed
+/// **Go on counting box `name`'s tokens from where the last fleet to file them left off**
+/// (SKEIN-2053, SKEIN-2060). The transcripts are on the volume and a box's own counts are on its
+/// fleet's disk, so on a fleet that takes the volume, however it takes it, the box's next turn
+/// would count again every turn it took elsewhere. Called before the box runs.
+pub fn take_counts(home: &Path, repo: &str, name: &Name) -> std::io::Result<()> {
+    let left = match Beneath::root(&crate::state::runs::counted(home, repo, name.as_str())) {
+        Ok(left) => left,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    // Not there yet on a fleet the box has not run on; the box's start makes it otherwise.
+    let own = box_reports_dir(name.as_str());
+    std::fs::create_dir_all(&own)?;
+    raise_counts(&left, &Beneath::root(&own)?)
 }
 
 /// Raise each count in `to` to the one in `from`, and never lower one.
@@ -284,6 +262,9 @@ const RUN_CAP: u64 = 64 << 20;
 /// copy in place of the last one. Called once the box is stopped or destroyed, so nothing of the
 /// box is writing them. A box that wrote neither files nothing, and nothing is made for it.
 ///
+/// How far its tokens were counted is left beside them ([`leave_counts`]), so the counts on the
+/// volume are of the tokens on the volume.
+///
 /// Both are the box's own to write, so they are opened as such ([`Held::take`]: no link, no FIFO).
 /// What cannot be filed stays in the reports, and the answer says which and why.
 pub fn file_run(home: &Path, repo: &str, name: &Name) -> Result<(), String> {
@@ -294,11 +275,15 @@ pub fn file_run(home: &Path, repo: &str, name: &Name) -> Result<(), String> {
         return Ok(());
     };
     let own = Held { dir, shown };
-    if !own.dir.has(TELEMETRY) && !own.dir.has(JOURNAL_WHOLE) {
+    let files = own.dir.entries();
+    let files = files.map_err(|e| format!("{}: {e}", own.shown.display()))?;
+    let has_counts = files.iter().any(|(file, _)| is_count(file));
+    if !own.dir.has(TELEMETRY) && !own.dir.has(JOURNAL_WHOLE) && !has_counts {
         return Ok(());
     }
     crate::state::locks::hold(&crate::state::locks::runs(home, repo), || {
         let mut trouble = Vec::new();
+        // Tokens that cannot be filed leave no count, or the next fleet would skip their turns.
         if own.dir.has(TELEMETRY) {
             let to = runs::telemetry(home, repo, name.as_str());
             let filed = (own.take(TELEMETRY))
@@ -306,6 +291,11 @@ pub fn file_run(home: &Path, repo: &str, name: &Name) -> Result<(), String> {
             if let Err(e) = filed {
                 let from = own.shown.join(TELEMETRY);
                 trouble.push(format!("its token counts, {}: {e}", from.display()));
+            }
+        }
+        if has_counts && trouble.is_empty() {
+            if let Err(e) = leave_counts(home, repo, name, &own.dir) {
+                trouble.push(format!("how far its tokens were counted: {e}"));
             }
         }
         if own.dir.has(JOURNAL_WHOLE) {
@@ -1422,7 +1412,8 @@ mod tests {
     ///
     /// **What would make it fail**: counts left in the reports (the next stop files them twice);
     /// counts written over rather than added to; the journal appended; a file or directory made for
-    /// a box that wrote nothing.
+    /// a box that wrote nothing; a count left on the volume for tokens that could not be filed, which
+    /// the next fleet to run the box would then skip (SKEIN-2060).
     #[test]
     fn each_stop_files_the_run_so_far_once() {
         use crate::state::runs;
@@ -1443,6 +1434,17 @@ mod tests {
         }
         assert_eq!(text(runs::telemetry(&s.home, "web", "web-main")), "1\n2\n");
         assert_eq!(text(runs::journal(&s.home, "web", "web-main")), "one, two");
+
+        let count = format!("{TELEMETRY_COUNTED}7");
+        let left = runs::counted(&s.home, "web", "web-main").join(&count);
+        std::fs::write(report("web-main", &count), "3").unwrap();
+        // Not a file, so it cannot be filed.
+        std::fs::create_dir(report("web-main", TELEMETRY)).unwrap();
+        file_run(&s.home, "web", &name).unwrap_err();
+        assert!(!left.exists(), "a count was left for tokens not filed");
+        std::fs::remove_dir(report("web-main", TELEMETRY)).unwrap();
+        file_run(&s.home, "web", &name).unwrap();
+        assert_eq!(text(left), "3");
     }
 
     /// One of every kind of file the move acts on, and the directories they are in.

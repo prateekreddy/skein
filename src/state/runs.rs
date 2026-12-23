@@ -34,6 +34,12 @@ pub fn telemetry(home: &Path, id: &str, name: &str) -> PathBuf {
         .join(format!("{name}.jsonl"))
 }
 
+/// How far into each of its transcripts box `name`'s filed tokens go: `runs/counted/<name>/`, a file
+/// a transcript, named as in the box's reports (`reports::TELEMETRY_COUNTED`).
+pub fn counted(home: &Path, id: &str, name: &str) -> PathBuf {
+    dir(home, id).join("counted").join(name)
+}
+
 /// The boxes of repo `id` that were destroyed, one JSON line each: `runs/destroyed.jsonl`.
 pub fn destroyed(home: &Path, id: &str) -> PathBuf {
     dir(home, id).join("destroyed.jsonl")
@@ -64,6 +70,7 @@ mod tests {
         for (got, want) in [
             (journal(home, "web", "web-a"), "journals/web-a.md"),
             (telemetry(home, "web", "web-a"), "telemetry/web-a.jsonl"),
+            (counted(home, "web", "web-a"), "counted/web-a"),
             (destroyed(home, "web"), "destroyed.jsonl"),
             (handoffs(home, "web"), "handoffs"),
             (imports(home, "web"), "imports"),

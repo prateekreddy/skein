@@ -116,7 +116,13 @@ send takes:
   with its checkout and home, and download caches out unless ticked;
 - of each box's reports, its history: its last words, its journal, the token counts not yet filed
   and how far into each transcript they go (`crate::reports::travels`, SKEIN-2047). What says how
-  the box is now stays, and its first start there writes it;
+  the box is now stays, and its first start there writes it. How far the filed counts go is in
+  the repo's directory beside them, and every start of a box goes on from there, so a box that has
+  run on another fleet, by a move, a rollback or a claim, does not count its turns there again
+  (`crate::reports::take_counts`, SKEIN-2060). One case is accepted as it is: a box that ended with
+  its machine, whose volume another fleet then claimed and ran it on. If the first fleet takes the
+  volume back, it files the turns it never filed, and the other fleet has counted them too. Telling
+  the two apart would take a record of which transcript lines each filed line is of;
 - each box's transcripts, its owner rules (`src/box_rules.rs:8`), and its declared files
   (`src/fleet/declared.rs:81`);
 - the repo's own rules (`src/box_rules.rs:25`) and its memory history (`src/memories.rs:187`);

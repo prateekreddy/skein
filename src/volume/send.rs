@@ -1030,11 +1030,12 @@ pub fn migrate_send_for_move(
             why
         }
     })?;
-    // What a rollback left for a box that has not started since goes with it.
-    for why in crate::reports::take_counts(&crate::state::home::counts_for(&home, &mine)) {
+    // Or the new fleet and this one would each hold, and file, what a box that ended with its
+    // machine had not.
+    for why in super::rollback::file_runs(&home) {
         said.push(format!(
-            "How far a box's tokens were counted could not be read, so some of its turns may be \
-             counted twice. {why}"
+            "A box's run could not be filed, so if the move is rolled back some of its turns may \
+             be counted twice. {why}"
         ));
     }
     let read = take_stock(&fleet, &home);

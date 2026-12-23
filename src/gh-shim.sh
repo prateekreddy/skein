@@ -88,10 +88,39 @@ if [ -z "$GH_TOKEN" ] && [ -n "$skein_gh_unnamed" ] && [ -z "$skein_gh_repo" ] \
     [ -n "$skein_gh_one" ] && GH_TOKEN=$(cat "$skein_gh_one" 2>/dev/null)
   fi
 fi
-unset skein_gh_repo skein_gh_prev skein_gh_arg skein_gh_unnamed skein_gh_one
+unset skein_gh_prev skein_gh_arg skein_gh_unnamed skein_gh_one
 if [ -n "$GH_TOKEN" ]; then
   export GH_TOKEN
-else
-  unset GH_TOKEN
+  unset skein_gh_repo
+  exec "$skein_gh" "$@"
 fi
-exec "$skein_gh" "$@"
+unset GH_TOKEN
+# `gh auth login` asks its questions on stderr, so it is left as it is.
+[ "${1-} ${2-}" = 'auth login' ] && exec "$skein_gh" "$@"
+# With no token, gh refuses nearly everything, a public repository's reads included, and says to
+# log in with `gh auth login` or set `GH_TOKEN`. A box does neither (SKEIN-2058), so that advice is
+# replaced by why there is no token, in the credential helper's words, and what to do. Everything
+# else gh says, and its exit status, is passed on.
+{ skein_gh_said=$("$skein_gh" "$@" 2>&1 >&3 3>&-); skein_gh_status=$?; } 3>&1
+case "$skein_gh_status:$skein_gh_said" in
+  0:*) ;;
+  *'gh auth login'*)
+    skein_gh_said=''
+    case "$skein_gh_repo" in
+      */*)
+        [ -x "$skein_gh_helper" ] \
+          && skein_gh_said=$(printf 'protocol=https\nhost=github.com\npath=%s.git\n\n' \
+            "$skein_gh_repo" | "$skein_gh_helper" get 2>&1 >/dev/null) ;;
+    esac
+    # A write request is no use where the helper says a grant or an identity is what is missing.
+    skein_gh_ask='ask the owner with skein_ask_person'
+    case "$skein_gh_said" in
+      '') skein_gh_said='skein: this box has no GitHub token for this.' ;;
+      *'cannot sign in to it'*) skein_gh_ask="$skein_gh_ask, or with skein_request_write to push to it" ;;
+    esac
+    skein_gh_said="$skein_gh_said
+skein: do not log gh in or set GH_TOKEN: a box uses only the tokens skein gives it. For access, $skein_gh_ask. A public repo can be read without a token, with git clone or with curl from https://api.github.com/repos/."
+    ;;
+esac
+[ -n "$skein_gh_said" ] && printf '%s\n' "$skein_gh_said" >&2
+exit "$skein_gh_status"
