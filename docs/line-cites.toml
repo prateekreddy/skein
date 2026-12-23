@@ -1596,7 +1596,7 @@ cited_by = ["docs/recovery-survey.md"]
 line = "let lists = lock_decision_lists().get(Instant::now(), DECISIONS_FRESH, || {"
 cited_by = ["docs/designs/one-outbox.md"]
 
-["src/queue.rs:1027"]
+["src/queue.rs:1045"]
 line = "pub(crate) fn box_row(view: &BoxView) -> Row {"
 cited_by = ["docs/recovery-survey.md"]
 

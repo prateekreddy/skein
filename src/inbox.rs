@@ -133,12 +133,7 @@ pub fn read_outboxes() -> Vec<String> {
     for name in crate::outbox::filing_boxes() {
         match copy_box(&name) {
             Ok(0) => {}
-            Ok(_) => {
-                // Something a box asked arrived: the request lists are read again, and the Inbox
-                // recomputed at the event stream's next turn rather than at its floor (SKEIN-1523).
-                crate::queue::forget_decisions();
-                failed.extend(keep(&name).1)
-            }
+            Ok(_) => failed.extend(keep(&name).1),
             Err(e) => failed.push(format!("{name}: {e}")),
         }
     }

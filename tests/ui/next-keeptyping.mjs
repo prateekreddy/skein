@@ -789,6 +789,28 @@ await check("an Inbox item opened while another's answer is out stays open, with
   await save.end();
 });
 
+console.log("\na question the open page is told of");
+// SKEIN-2051. `/api/fleet/asks` copies what the boxes have filed before it lists, so it can take a
+// question before the server's outbox loop looks; `/api/queue` is asked just before, so the lists
+// the Inbox is made from are held from before the question. Here because this page has the server's
+// own event stream. Three, from another box, one after another: the stream sends the Inbox again
+// each minute whatever happened, and one of them could land on that. What would make this fail:
+// only the loop's own copy telling the open page.
+await check("a question another reader copied first reaches the open page within seconds", async () => {
+  await afresh();
+  await page.locator("#nav-inbox").click();
+  const dir = path.join(fleet, ".skein", "outbox", "alpha-2");
+  fs.mkdirSync(dir, { recursive: true });
+  const read = u => page.evaluate(url => readJson(url), u);
+  for (const [n, q] of ["Ship it today?", "Tell the others?", "Close the milestone?"].entries()) {
+    const id = `q-0000004${n}`, at = iso(Date.now());
+    await read("/api/queue");
+    fs.writeFileSync(path.join(dir, `${id}.json`), JSON.stringify({ schema: 1, id, kind: "question", at, body: { question: q, options: [], asked: at } }));
+    if (!((await read("/api/fleet/asks")) || []).some(a => a.id === id)) throw new Error("the question was not listed, so this proves nothing");
+    if (!(await until(async () => (await question(q).count()) === 1, 10000))) throw new Error(`the page does not list ${JSON.stringify(q)}`);
+  }
+});
+
 console.log("\nthe add dialog");
 await afresh();
 // The dialog is drawn again when a listing answers, a mode or start is chosen, or a field is typed

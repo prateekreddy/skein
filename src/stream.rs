@@ -250,8 +250,8 @@ fn producer() -> &'static Producer {
 /// Recompute the Inbox every this many ticks even when nothing said it moved — a minute at
 /// [`TICK`].
 ///
-/// The board changing, or [`crate::queue::forget_decisions`] (an answer recorded, or the outbox
-/// loop copying a box's ask), is what usually says so. A health check that starts failing, or a CI alert the GitHub tick kept, reaches the
+/// The board changing, an answer recorded ([`crate::queue::forget_decisions`]), or a box's ask
+/// copied ([`crate::outbox::copies`]), is what usually says so. A health check that starts failing, or a CI alert the GitHub tick kept, reaches the
 /// Inbox without either; this bounds how late that can be, at one health report a minute while a
 /// page is watching and none while nobody is.
 pub const QUEUE_EVERY: u64 = 30;
