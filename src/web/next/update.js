@@ -224,7 +224,7 @@ function updVersionsHtml() {
 
 // Read a refusal's text: the version routes answer a refusal as plain text with a 409. The method
 // is written at each call, as the other pages' helpers do, so the route gate reads what is sent.
-async function updSend(url, { method, body }) {
+async function updSend(url, { method, body } = {}) {
   let r;
   try {
     r = await fetch(url, { method, headers: { "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
