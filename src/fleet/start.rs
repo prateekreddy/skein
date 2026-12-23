@@ -1294,12 +1294,13 @@ fn start_box_inner(
             // `None` on the adoption branch for the reason `launcher` is empty there: nothing
             // launched, so nothing said what this namespace was born with. `None` is the third
             // answer and not a guess at either position (SKEIN-1331).
-            scoped: born.as_ref().map(|b| b.scoped),
-            exposure: born.as_ref().map(|b| b.exposure.spelled().to_string()),
-            telemetry: born.as_ref().map(|b| b.telemetry),
+            scoped: born.as_ref().map(|_| true),
+            exposure: born
+                .as_ref()
+                .map(|b| b.spec.exposure().spelled().to_string()),
             signals: launched.as_ref().and_then(|_| signals_said(name)),
-            versions: born.as_ref().map(|b| b.versions.clone()),
-            walls: born.as_ref().map(|b| b.walls.clone()),
+            versions: born.as_ref().map(|b| b.spec.versions.clone()),
+            born,
             // Not the kit the provision below runs (SKEIN-1327): that is written only once it has
             // run ([`record_provisioned_kit`], SKEIN-1923).
             kit: kit_before,
@@ -1308,6 +1309,8 @@ fn start_box_inner(
             // builds a record is a fixture. The guard at the top of this function is what stops it
             // being decided a second, different way for a name that already has one.
             purpose,
+            telemetry: None,
+            walls: None,
         },
     )?;
 
@@ -1879,7 +1882,6 @@ pub fn ensure_box_session_telling(name: &Name, tell: &mut dyn FnMut(&str)) -> Re
                 Duration::from_secs(120),
             )?;
             spec.tell_notice(name, tell);
-            let born = spec.born(name);
             // The anchor is a new process, so the old record addresses nothing. Re-record before
             // anyone tries to enter the namespace — that is the whole point of doing this here.
             let ns_pid = anchor_from_launch(&out)?;
@@ -1895,12 +1897,14 @@ pub fn ensure_box_session_telling(name: &Name, tell: &mut dyn FnMut(&str)) -> Re
                     // leave a just-restarted box still asking to be restarted.
                     launcher: launcher_from_launch(&out),
                     ceiling: ceiling_said(name),
-                    scoped: Some(born.scoped),
-                    exposure: Some(born.exposure.spelled().to_string()),
-                    telemetry: Some(born.telemetry),
+                    scoped: Some(true),
+                    exposure: Some(spec.exposure().spelled().to_string()),
                     signals: signals_said(name),
-                    versions: Some(born.versions.clone()),
-                    walls: Some(born.walls.clone()),
+                    versions: Some(spec.versions.clone()),
+                    born: Some(spec.born(name)),
+                    // Kept only for a box started before `born` was.
+                    telemetry: None,
+                    walls: None,
                     // The kit it last finished provisioning with, until the provision below
                     // finishes (SKEIN-1923); a box with no repository is not provisioned, so it
                     // keeps that one (SKEIN-1327).

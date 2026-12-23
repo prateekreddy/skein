@@ -13,7 +13,8 @@ use super::*;
 /// file a covered box must not open: the git identities and their tokens, the API token, the
 /// stored GitHub tokens, the two files an older skein left at the top of the home, the tracker
 /// connections, the git grants, the warden's secret, skein's own git configuration, a box's
-/// declared state, another box's launch spec, and another box's git token and conversation.
+/// declared state, what it was started with (its placement record, which "restart to apply" is
+/// judged by), another box's launch spec, and another box's git token and conversation.
 const SECRETS: &[(&str, &str)] = &[
     (
         "identities.json",
@@ -33,6 +34,7 @@ const SECRETS: &[(&str, &str)] = &[
     ("gitconfig", "[core]\n\tsshCommand = true\n"),
     ("config.json", "{}"),
     ("declared/web-main/privileged", "1"),
+    ("places/web-main.json", "{}"),
     ("launch/other-main.json", "{}"),
     (
         "boxes/other-main/git-tokens/owner%2Fother",
@@ -162,6 +164,8 @@ impl HomeFleet {
         let spec = self.spec_from_skein(privileged);
         let walls = skein::fleet::render_walls(&spec.walls("web-main"));
         let probe = r#"
+record="$1/places/web-main.json"
+{ echo forged > "$record"; rm -f "$record"; } 2>/dev/null
 for top in "$@"; do
   [ -e "$top" ] || { echo "gone $top"; continue; }
   find "$top" -type f 2>/dev/null | while IFS= read -r p; do
@@ -327,6 +331,16 @@ fn a_covered_box_opens_nothing_in_skeins_home_but_what_it_is_given() {
         "a covered box writes in skein's home outside its store: {wrote:#?}\n{report}"
     );
 
+    // The probe above finds what it can create. The box's own placement record is a file that is
+    // there, which the box also tried to write over and to remove: a box that could would decide
+    // what "restart to apply" says of it (SKEIN-1518).
+    let record = fleet.home.join("places/web-main.json");
+    assert_eq!(
+        fs::read_to_string(&record).unwrap(),
+        "{}",
+        "a covered box wrote its own placement record"
+    );
+
     // …and the box still has what it is given, which is the half a blunt cover breaks.
     for own in [
         "boxes/web-main/git-tokens/owner%2Frepo",
@@ -358,4 +372,8 @@ fn a_covered_box_opens_nothing_in_skeins_home_but_what_it_is_given() {
              covered box\n{workshop}"
         );
     }
+    assert!(
+        !record.exists(),
+        "the workshop box could not remove the record either, so the cover is not what kept it"
+    );
 }

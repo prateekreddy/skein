@@ -87,7 +87,7 @@ pub fn warden_report() -> HealthCheck {
     warden_health(crate::warden_client::sighting())
 }
 
-/// The isolation line: whether every running box is under the cover this skein installs.
+/// The isolation line: whether every running box is as its next start would make it.
 ///
 /// A fault rather than a note, and the argument had two sides. Against: the fix costs whatever the
 /// agent in that box had half-finished, so somebody may reasonably put it off, and a red mark they
@@ -97,34 +97,77 @@ pub fn warden_report() -> HealthCheck {
 /// was built to make safe, and a quiet note is how the gap went unnoticed long enough to be found
 /// by looking at a box rather than by reading the board.
 ///
-/// The wording says what a restart BUYS. "Stale" describes a file and leaves the reader to work out
-/// why they should care; the cover is the reason, so the cover is what the sentence names — and it
-/// says what a restart costs too, because this is a decision about somebody's unfinished work
-/// rather than an instruction.
-pub fn cover_health(uncovered: &[String]) -> HealthCheck {
-    match uncovered.is_empty() {
-        true => HealthCheck::satisfied("every running box is under the current isolation"),
-        false => HealthCheck::unsatisfied(
-            format!(
-                "started before the current isolation and still running under the old one: {}",
-                uncovered.join(", ")
-            ),
-            // Restart on its page is the whole box here, not the agent alone: these are exactly the
-            // rows whose `cover` is "older" (`uncovered_boxes`), which `boxRestartPlan` restarts
-            // whole (SKEIN-1939).
-            format!(
-                "Restart, on {}'s page, which restarts the whole box: that rebuilds its namespace \
-                 with the covers this skein installs. Its checkout and its branch are untouched; \
-                 whatever the agent was part-way through is not, so pick the moment",
-                uncovered.first().map(String::as_str).unwrap_or("<box>")
-            ),
-            format!(
-                "{} keeps the isolation it was started with for as long as it runs, so it can \
-                 still see what this skein's covers hide from a box; its next start puts it under \
-                 the current one",
-                uncovered.first().map(String::as_str).unwrap_or("<box>")
-            ),
+/// Each box is named with what it started before (`fleet::restart_reasons_said`), the page's own
+/// words for it, because a rolled-out CLI and a cover that hides less are different reasons to put
+/// a restart off (SKEIN-1518). What a restart costs is said too, since this is a decision about
+/// somebody's unfinished work rather than an instruction.
+pub fn cover_health(uncovered: &[RestartToApply]) -> HealthCheck {
+    let Some(first) = uncovered.first() else {
+        return HealthCheck::satisfied("every running box is as its next start would make it");
+    };
+    let mut by_reason: Vec<(String, Vec<&str>)> = Vec::new();
+    for b in uncovered {
+        let said = crate::fleet::restart_reasons_said(&b.stale);
+        match by_reason.iter_mut().find(|(s, _)| *s == said) {
+            Some((_, names)) => names.push(&b.name),
+            None => by_reason.push((said, vec![&b.name])),
+        }
+    }
+    let said: Vec<String> = by_reason
+        .iter()
+        .map(|(why, names)| format!("{} (started before {why})", names.join(", ")))
+        .collect();
+    let name = &first.name;
+    HealthCheck::unsatisfied(
+        format!(
+            "waiting for a restart to pick up what changed: {}",
+            said.join("; ")
         ),
+        // Restart on its page is the whole box here, not the agent alone: these are exactly the
+        // rows whose `cover` is "older" ([`RestartToApply::of`]), which `boxRestartPlan` restarts
+        // whole (SKEIN-1939).
+        format!(
+            "Restart, on {name}'s page, which restarts the whole box: that starts it as skein \
+             would now, isolation included. Its checkout and its branch are untouched; whatever \
+             the agent was part-way through is not, so pick the moment"
+        ),
+        match first.stale.is_empty() || first.stale.iter().any(|k| ISOLATION.contains(&k.as_str()))
+        {
+            false => format!(
+                "{name} runs on as it was started, without that change, until its next start; its \
+                 isolation is the current one"
+            ),
+            true => format!(
+                "{name} keeps the isolation it was started with for as long as it runs, so it may \
+                 still see what this skein's covers hide from a box; its next start puts it under \
+                 the current one"
+            ),
+        },
+    )
+}
+
+/// The reasons to restart a box that are about what it can see (`fleet::RESTART_REASONS`), so one
+/// stale for the others alone is not said to be less isolated than it is.
+const ISOLATION: [&str; 5] = ["launcher", "home", "workshop", "exposure", "mounts"];
+
+/// A running box that a restart would change, and the keys of what (`board::BoxView::stale`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RestartToApply {
+    pub name: String,
+    pub stale: Vec<String>,
+}
+
+impl RestartToApply {
+    /// The boxes among these rows that are running and not as a start would make them now.
+    pub fn of(views: &[crate::board::BoxView]) -> Vec<RestartToApply> {
+        views
+            .iter()
+            .filter(|view| view.cover == "older")
+            .map(|view| RestartToApply {
+                name: view.name.clone(),
+                stale: view.stale.clone(),
+            })
+            .collect()
     }
 }
 
@@ -366,16 +409,12 @@ pub fn starts_health(unfinished: &[(String, String)]) -> HealthCheck {
     )
 }
 
-/// The boxes that line is about: running, and placed by a launcher that is not the current one.
+/// The boxes [`cover_health`] is about.
 ///
 /// A separate entry point because `skein doctor` prints its lines one at a time rather than from a
 /// report, and the CLI is where somebody looks when the cockpit is the thing that is not running.
-pub fn uncovered_boxes() -> Vec<String> {
-    crate::board::load_views()
-        .into_iter()
-        .filter(|view| view.cover == "older")
-        .map(|view| view.name)
-        .collect()
+pub fn uncovered_boxes() -> Vec<RestartToApply> {
+    RestartToApply::of(&crate::board::load_views())
 }
 
 /// The GitHub scope line, unless a repository's identity has more to say: one recorded and gone is a

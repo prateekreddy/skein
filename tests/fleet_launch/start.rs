@@ -199,6 +199,8 @@ fn start_box_leaves_a_box_that_is_actually_usable() {
         placed.home
     );
 
+    starts_as_recorded(name);
+
     // And which isolation it got. The whole chain, in one assertion, because every link is silent
     // on its own: `install_launcher` stamps the script it installs, the script reports the stamp it
     // was given, and `start_box` records what was reported. Break any of them and a box that IS
@@ -557,6 +559,7 @@ fn start_box_leaves_a_box_that_is_actually_usable() {
         before, after,
         "the anchor is a new process, so the placement must name it — a stale pid addresses nothing"
     );
+    starts_as_recorded(name);
     // A relaunched box has the plugin off again (SKEIN-1225). What fails it: the launcher's
     // telemetry-plugin block running only for a first start, or `ensure_box_session` launching
     // through anything but the launcher.
@@ -669,6 +672,7 @@ fn start_box_leaves_a_box_that_is_actually_usable() {
         "after a whole-box restart the record does not name the launcher that started it — the \
          box's own profile wrote `forged-by-the-box` over it, or the old record survived"
     );
+    starts_as_recorded(name);
     // And what it was given from the depot (SKEIN-1372): the Claude Code `plant_claude_rollout`
     // rolled out, the one entry a box can be given here. What would make this fail:
     // `restart_box`'s start not recording the spec's versions, which leaves `None`, the answer of a

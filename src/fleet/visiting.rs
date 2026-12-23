@@ -80,15 +80,18 @@ fn start_visiting_box_inner(name: &Name) -> Result<(), String> {
                 .as_ref()
                 .map(|_| ceiling_said(name))
                 .unwrap_or_default(),
-            scoped: born.as_ref().map(|b| b.scoped),
-            exposure: born.as_ref().map(|b| b.exposure.spelled().to_string()),
-            telemetry: born.as_ref().map(|b| b.telemetry),
+            scoped: born.as_ref().map(|_| true),
+            exposure: born
+                .as_ref()
+                .map(|b| b.spec.exposure().spelled().to_string()),
             signals: launched.as_ref().and_then(|_| signals_said(name)),
-            versions: born.as_ref().map(|b| b.versions.clone()),
-            walls: born.as_ref().map(|b| b.walls.clone()),
+            versions: born.as_ref().map(|b| b.spec.versions.clone()),
+            born,
             // A visiting box is never provisioned, so no kit ran for it (SKEIN-1327).
             kit: None,
             purpose: crate::place::Purpose::Visiting,
+            telemetry: None,
+            walls: None,
         },
     )
 }

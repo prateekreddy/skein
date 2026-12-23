@@ -353,12 +353,10 @@ pub struct HealthReport {
     /// is learned at a glance rather than at the moment somebody presses Launch.
     pub warden: HealthCheck,
 
-    /// Whether every running box is under the isolation this skein installs.
+    /// Whether every running box is as its next start would make it, isolation included.
     ///
-    /// The check that cannot be answered by looking at anything on the host: `install_launcher`
-    /// refreshes `box-session.sh` at every start and every heal, so the copy on disk is always
-    /// current and always says nothing about the boxes already running. The answer travels with
-    /// each box instead, in its placement record.
+    /// Nothing in the sandbox answers it, since what is installed there is always current. The
+    /// answer travels with each box, in its placement record (`fleet::why_cover_is_stale`).
     pub cover: HealthCheck,
     /// **Whether the repairs skein makes by itself worked** (SKEIN-1591): the fleet sandbox's
     /// launcher and ceilings brought up to date at start, and the Docker daemon restarted when it
@@ -392,7 +390,7 @@ pub struct HealthReport {
     pub stale_logins: Vec<crate::fleet::StaleLogin>,
     pub dark_boxes: Vec<String>,
     pub stale_boxes: Vec<String>,
-    /// Running boxes whose mount namespace was built by an older `box-session.sh`.
+    /// Running boxes a restart would change, whose reasons [`Self::cover`] says.
     ///
     /// Named rather than counted because the fix is per box and costs the agent's unfinished work:
     /// "3 boxes" is not something anybody can act on at the moment they read it.
@@ -685,7 +683,7 @@ pub fn health_report() -> HealthReport {
     let BoxFaults {
         dark_boxes,
         stale_boxes,
-        uncovered_boxes,
+        uncovered,
         uncapped_boxes,
     } = box_faults(views, &mut probes, &mut memory);
     if crate::fleet::docker_rootless() {
@@ -702,7 +700,8 @@ pub fn health_report() -> HealthReport {
     // Deliberately NOT reported here: a box on hook-only turn state (its mod not loaded, the row's
     // `engine_health`) is not unhealthy — it degrades to exactly its pre-mod behaviour. Nagging in
     // the environment banner would be crying wolf; the caveat belongs on the row it applies to.
-    let cover = cover_health(&uncovered_boxes);
+    let cover = cover_health(&uncovered);
+    let uncovered_boxes = uncovered.into_iter().map(|b| b.name).collect();
     // Behind the same 30s gate the resources overlay reads, so a doctor run and an open cockpit
     // cost one measurement between them.
     let disk = disk_health();
@@ -941,7 +940,7 @@ fn boxes_in_tree(tree: &crate::fleet::BoxesTree) -> Vec<(String, bool)> {
 pub(super) struct BoxFaults {
     dark_boxes: Vec<String>,
     stale_boxes: Vec<String>,
-    uncovered_boxes: Vec<String>,
+    uncovered: Vec<RestartToApply>,
     uncapped_boxes: Vec<String>,
 }
 
@@ -978,14 +977,10 @@ pub(super) fn box_faults(
         .filter(|view| view.hook_health == "misfiled")
         .map(|view| view.name.clone())
         .collect::<Vec<_>>();
-    // Boxes still living in the namespace an older `box-session.sh` built for them. See
-    // [`crate::board::BoxView::cover`]: everything skein does about isolation it does at box start,
-    // so a cover that lands in a new release reaches new boxes and no running one.
-    let uncovered_boxes = views
-        .iter()
-        .filter(|view| view.cover == "older")
-        .map(|view| view.name.clone())
-        .collect::<Vec<_>>();
+    // Boxes still running as an older start made them. See [`crate::board::BoxView::cover`]:
+    // everything skein does about isolation it does at box start, so a cover that lands in a new
+    // release reaches new boxes and no running one.
+    let uncovered = RestartToApply::of(&views);
     // Running boxes nothing bounds. See [`crate::board::BoxView::ceiling`]: the launcher records
     // this in the box's own root, inside the sandbox, so until it started reporting it there was no
     // surface on which an uncapped box looked different from a capped one.
@@ -1101,7 +1096,7 @@ pub(super) fn box_faults(
     BoxFaults {
         dark_boxes,
         stale_boxes,
-        uncovered_boxes,
+        uncovered,
         uncapped_boxes,
     }
 }
@@ -1859,6 +1854,12 @@ mod tests {
             avail: 1_000,
         };
         let one = |name: &str| vec![name.to_string()];
+        let restart = |stale: &[&str]| {
+            [RestartToApply {
+                name: "web-main".into(),
+                stale: stale.iter().map(|k| k.to_string()).collect(),
+            }]
+        };
 
         let mut faults = vec![
             (
@@ -1897,7 +1898,8 @@ mod tests {
                 ),
             ),
             ("warden", not_a_warden("a 404".into(), "127.0.0.1:7879")),
-            ("cover", cover_health(&one("web-main"))),
+            ("cover", cover_health(&restart(&["launcher"]))),
+            ("cover", cover_health(&restart(&["telemetry"]))),
             (
                 "signals",
                 signals_health(&wall(&[("web-main", "no-skein")], &[])),

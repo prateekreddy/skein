@@ -57,7 +57,13 @@ fn no_health_fault_tells_the_person_to_run_a_skein_command() {
     crate::health::report::box_faults(views, &mut probes, &mut memory);
     faults.push(("probes, with a dark box", probes));
     faults.push(("memory, with an uncapped box", memory));
-    faults.push(("cover", cover_health(&["web-main".into()])));
+    faults.push((
+        "cover",
+        cover_health(&[crate::health::RestartToApply {
+            name: "web-main".into(),
+            stale: vec!["launcher".into()],
+        }]),
+    ));
     for signals in [
         crate::fleet::SIGNALS_UNRECORDED,
         "unscoped no-skein",

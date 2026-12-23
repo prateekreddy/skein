@@ -21,78 +21,46 @@ pub fn cover_is_current(name: &str, record: &crate::place::PlaceRecord) -> bool 
     why_cover_is_stale(name, record).is_empty()
 }
 
-/// Which start-time decisions this box was born with that are not the ones skein would make now
-/// — empty when it is current, which is all [`cover_is_current`] asks.
+/// **What a restart would change for this box**, as the reasons for one: empty when it is current,
+/// which is all [`cover_is_current`] asks.
 ///
-/// A list of reasons rather than a yes or no, because the cockpit says which one it is before it
-/// restarts a whole box (SKEIN-1326): "started before the last update" and "started before its
-/// GitHub access was changed" are different things to have done to you. Each entry is a key the page
-/// has words for (`BOX_RESTART_REASONS`, cockpit/src/boxview.mjs).
+/// **One comparison** (SKEIN-1518): the spec the box was started with, which its placement record
+/// keeps (`PlaceRecord::born`), against the one skein would start it with now ([`BoxSpec::now`]),
+/// field by field in [`respecified`], and what skein's code makes of that spec then and now in
+/// [`remade`]. Beside it are the three things a start does that are not the spec's: the launcher
+/// and the shims it runs ([`launcher_revision`]), the kit that provisions the box
+/// ([`kit_revision`]), and the route to GitHub it took, which the start left in the box's host
+/// state (`ghbroker::awaits_restart`).
 ///
-/// **The pattern each entry follows**: a start decides it — in the box's [`BoxSpec`] (SKEIN-1518),
-/// or, for the parts not yet moved there, in the launcher, which reports it on stdout — the
-/// placement record keeps it (`PlaceRecord`), and this compares it with what the configuration
-/// says now. Once every part is in the spec, this is one comparison of two specs. A decision added that way is one more `if` here, one more key in the page's words, and
-/// one more assertion in `every_stale_decision_is_named_by_its_own_reason`.
+/// A list and not a yes or no, because a person is told which it is before a whole box is
+/// restarted (SKEIN-1326). Each entry is a key of [`RESTART_REASONS`].
 pub fn why_cover_is_stale(name: &str, record: &crate::place::PlaceRecord) -> Vec<&'static str> {
+    // Minted here because a record's name is read off disk; one `valid_name` refuses is no box
+    // skein would start, so there is no spec to compare (SKEIN-1841).
+    let checked = Name::new(name);
     let mut stale = Vec::new();
     // [`crate::place::PlaceRecord::launcher`] says why an empty revision is stale, not unknown.
-    if record.launcher.is_empty()
-        || record.launcher != launcher_revision()
-        || record
-            .walls
-            .as_ref()
-            .is_some_and(|born| walls_moved(name, born))
-    {
-        stale.push("launcher");
-    }
-    // **A box born with skein's home open to it** (SKEIN-2012), which neither the revision nor the
-    // walls comparison above can see: the fix changed the manifest, an input the record keeps, so
-    // today's cover rebuilt from the box's own inputs is the same uncovered one.
-    if record.walls.as_ref().is_some_and(born_with_the_home_open) {
-        stale.push("home");
-    }
-    // **And the decisions the revision cannot see** (SKEIN-1331). `launcher_revision` hashes
-    // `box-session.sh`, and each of these is a switch in skein's own records — flipping one changes
-    // no byte of that script, so a box still running what it was born with looked exactly like one
-    // running the current cover. `is_none_or` is the third answer: a launcher too old to say leaves
-    // the box alone rather than being read as either position. Every box is scoped now
-    // (SKEIN-1643), so a box born at fleet scope is one started before that, still running.
-    if !record.scoped.is_none_or(|born| born) {
-        stale.push("scope");
-    }
-    // Two keys for one decision, because two different switches move it and the person is told
-    // which: the workshop setting, or a repository registered or removed under the box's name
-    // (covered and uncovered).
-    // The record was read under this name, so it mints; one that did not has no cover to compare.
-    if let (Some(born), Some(checked)) = (record.exposure.as_deref(), Name::new(name)) {
-        let now = box_exposure(&checked).spelled();
-        if (born == "workshop") != (now == "workshop") {
-            stale.push("workshop");
-        } else if born != now {
-            stale.push("exposure");
+    let mut updated = record.launcher.is_empty() || record.launcher != launcher_revision();
+    let mut spec = Vec::new();
+    match (&record.born, &checked) {
+        (Some(born), _) => {
+            updated |= remade(name, born, &|n| std::env::var_os(n).is_some());
+            if let Some(name) = &checked {
+                spec = respecified(&born.spec, &BoxSpec::now(name));
+            }
+        }
+        (None, checked) => {
+            updated |= remade_unrecorded(name, record);
+            spec = respecified_unrecorded(checked.as_ref(), record);
         }
     }
-    if !record
-        .telemetry
-        .is_none_or(|born| born == crate::config::telemetry_plugin_allowed())
-    {
-        stale.push("telemetry");
+    if updated {
+        stale.push("launcher");
     }
-    // The agent CLIs and Rust toolchains it was born with, against what a start would bind now
-    // (SKEIN-1372). Two keys, because the person is told which moved: `agent-cli` and
-    // `rust-toolchain`. `None` is a launcher too old to say, left alone like the others.
-    // Minted here because a record's name is read off disk; one `valid_name` refuses has no
-    // checkout skein would have put there, so there are no versions to compare (SKEIN-1841).
-    if let (Some(born), Some(name)) = (&record.versions, Name::new(name)) {
-        stale.extend(super::versions::stale_keys(
-            born,
-            &super::versions::wanted_versions(&name),
-        ));
-    }
+    stale.extend(spec);
     // The kit that provisioned it (SKEIN-1327): run once at start and by nothing after, so a
-    // release that changes only the kit leaves every running box on the old one. `None` is a
-    // record from before the field, left alone like the others.
+    // release that changes only the kit leaves every running box on the old one. `None` is a box
+    // no kit ran for, or a record from before the field.
     if record
         .kit
         .as_deref()
@@ -109,6 +77,321 @@ pub fn why_cover_is_stale(name: &str, record: &crate::place::PlaceRecord) -> Vec
     stale
 }
 
+/// Every reason [`why_cover_is_stale`] gives, and how it is said to a person: what the box started
+/// before. The page has the same words for the same keys (`BOX_RESTART_REASONS`,
+/// cockpit/src/boxview.mjs), which `every_reason_reads_the_same_on_the_page` holds.
+pub const RESTART_REASONS: &[(&str, &str)] = &[
+    ("launcher", "the last update"),
+    (
+        "home",
+        "a security fix that keeps skein's own files out of reach",
+    ),
+    ("moved", "skein's own folder was moved"),
+    ("workshop", "its skein developer box setting was changed"),
+    ("exposure", "its repository was added or removed"),
+    ("mounts", "a new folder was shared with the fleet"),
+    ("store", "where its repository is kept was changed"),
+    ("scope", "its GitHub access was changed"),
+    ("telemetry", "the telemetry setting was changed"),
+    ("agent-cli", "a new agent CLI version was rolled out"),
+    ("rust-toolchain", "a new Rust toolchain was rolled out"),
+    ("kinds", "the kinds of project in its repository changed"),
+    ("cgroup", "the way a box's memory is limited was changed"),
+    ("broker-address", "skein's GitHub broker moved"),
+    ("kit", "the box's setup scripts were updated"),
+    (
+        "gh-broker",
+        "its \"GitHub through the broker\" setting was changed",
+    ),
+];
+
+/// What a box stale for `keys` started before, as a person reads it: each reason once, "the last
+/// update" for a key with no words and for none, as the page has it.
+pub fn restart_reasons_said(keys: &[String]) -> String {
+    let words = |key: &str| {
+        RESTART_REASONS
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map_or("the last update", |(_, said)| said)
+    };
+    let mut said: Vec<&str> = Vec::new();
+    for w in keys.iter().map(|k| words(k)) {
+        if !said.contains(&w) {
+            said.push(w);
+        }
+    }
+    match said.is_empty() {
+        true => words("launcher").to_string(),
+        false => said.join(" and before "),
+    }
+}
+
+/// Would skein's code now make something else of the spec this box was started with: its walls, the
+/// environment skein sets in it, or the names it inherits? The inputs are the box's own, so what is
+/// asked is whether the code moved, which is the last update's doing.
+///
+/// `set` says whether a name is in this process's environment, which is the one a start inherits
+/// from: a name newly on the list that nothing here holds would reach no box. A name taken off the
+/// list may be one the box holds, so that is always a change.
+fn remade(name: &str, born: &crate::place::BornAs, set: &dyn Fn(&str) -> bool) -> bool {
+    let spec = &born.spec;
+    let inherits = inherits(spec.visiting, spec.brokered);
+    render_walls(&spec.walls(name)) != born.walls
+        || spec.environment(name) != born.environment
+        || spec
+            .inherits
+            .iter()
+            .any(|n| !inherits.contains(&n.as_str()))
+        || inherits
+            .iter()
+            .any(|n| !spec.inherits.iter().any(|b| b == n) && set(n))
+}
+
+/// Which of skein's decisions about this box are not what they were when it started, one key for
+/// each thing a person did or would recognise.
+///
+/// `now` is taken apart field by field so that a field added to [`BoxSpec`] does not compile until
+/// somebody says here which reason it is, or why a change to it is none.
+fn respecified(born: &BoxSpec, now: &BoxSpec) -> Vec<&'static str> {
+    let BoxSpec {
+        telemetry,
+        repo,
+        versions,
+        kinds,
+        fleet_root,
+        root,
+        state,
+        boxes_cgroup,
+        gh_broker,
+        // The cover, by [`BoxSpec::exposure`] and [`mount_added`].
+        privileged: _,
+        mounts: _,
+        // [`repo_moved`].
+        store: _,
+        master: _,
+        // Decided when the box was made, and never after.
+        visiting: _,
+        // The repo's area, by the repo id in the store's path, or a visiting box's own: `store`.
+        tools: _,
+        // The switch: `gh-broker`, against the route the start took rather than this.
+        brokered: _,
+        // The code's list for the two above: [`remade`].
+        inherits: _,
+        // Read by the start alone and by nothing in the box after it.
+        start_bin: _,
+        pidfile: _,
+        fleet_name: _,
+        // The sandbox user's own, the same for every start in this sandbox. They are read from the
+        // environment of whoever asks, so a doctor run as somebody else would call every box stale.
+        home: _,
+        runtime_dir: _,
+        shell_env_file: _,
+        model_scratch: _,
+        // Applied to running boxes as they are (Settings' "Apply to running boxes", and each server
+        // start for the fleet's own), so a restart is not what a change to them needs.
+        limits: _,
+        fleet_limits: _,
+        guarantees: _,
+        cgroup_root: _,
+    } = now;
+    let mut stale = Vec::new();
+    stale.extend(born_with_the_home_open(born).then_some("home"));
+    if !same_place(&born.fleet_root, fleet_root)
+        || !same_place(&born.root, root)
+        || !same_place(&born.state, state)
+    {
+        stale.push("moved");
+    }
+    let covers = cover_changed(born.exposure().spelled(), now.exposure());
+    stale.extend(covers);
+    // A repository added or removed moves all of these too, and is already said.
+    if covers != Some("exposure") {
+        stale.extend(mount_added(born, now).then_some("mounts"));
+        stale.extend(repo_moved(born, now).then_some("store"));
+        stale.extend((born.repo != *repo).then_some("scope"));
+    }
+    if born.telemetry != *telemetry {
+        stale.push("telemetry");
+    }
+    stale.extend(super::versions::stale_keys(&born.versions, versions));
+    // Only what a kind changes in the box, which is where its tools keep their caches: nothing for a
+    // box with no tools area. A checkout that cannot be read says nothing.
+    if kinds.is_some() && born.kinds != *kinds {
+        let recast = BoxSpec {
+            kinds: kinds.clone(),
+            ..born.clone()
+        };
+        if recast.environment("") != born.environment("") {
+            stale.push("kinds");
+        }
+    }
+    // Only onto agent's user manager, where the boxes and their containers have one ceiling. The
+    // other way is what a `skein` run from a login shell works out for itself (`fleet::boxes_tree`).
+    if born.boxes_cgroup != *boxes_cgroup && *boxes_cgroup != boxes_cgroup_rel_for(&BoxesTree::Root)
+    {
+        stale.push("cgroup");
+    }
+    // Both on a broker, at two addresses: the box's own goes to a port nothing serves. On one of
+    // them alone it is the switch's reason, or no broker is running and a restart would not help.
+    if !born.gh_broker.is_empty() && !gh_broker.is_empty() && born.gh_broker != *gh_broker {
+        stale.push("broker-address");
+    }
+    stale
+}
+
+/// Whether the cover a box was born under is not `now`'s, and which switch moved it: the workshop
+/// setting, or a repository registered or removed under the box's name.
+fn cover_changed(born: &str, now: Exposure) -> Option<&'static str> {
+    let now = now.spelled();
+    match (born == "workshop") != (now == "workshop") {
+        true => Some("workshop"),
+        false => (born != now).then_some("exposure"),
+    }
+}
+
+/// Do these two paths name one place? The same words, or the same directory by another way to it,
+/// as a home reached through a link is.
+fn same_place(a: &str, b: &str) -> bool {
+    a == b
+        || matches!(
+            (std::fs::canonicalize(a), std::fs::canonicalize(b)),
+            (Ok(a), Ok(b)) if a == b
+        )
+}
+
+/// Is there a mount a covered box would now be covered from and is not: one on the manifest now,
+/// not on the one it was started with nor under a mount that was, and there to be covered? A mount
+/// taken away is no reason: what covers it in the box goes on hiding it. Nor is any mount to a box
+/// that is not covered.
+///
+/// Not skein's home, whose absence from the older list has a reason of its own (`home`).
+fn mount_added(born: &BoxSpec, now: &BoxSpec) -> bool {
+    let home = skeins_home();
+    born.exposure() == Exposure::Covered
+        && now.exposure() == Exposure::Covered
+        && now
+            .mounts
+            .lines()
+            .any(|m| m != home && !on_manifest(&born.mounts, m) && std::path::Path::new(m).is_dir())
+}
+
+/// Is what the box is given of its repository, its store or the master copy of one that lives only
+/// on this machine, somewhere else now?
+fn repo_moved(born: &BoxSpec, now: &BoxSpec) -> bool {
+    !same_place(&born.store, &now.store) || !same_place(&born.master, &now.master)
+}
+
+/// [`remade`] for a box whose record keeps no spec, started before one was kept: its walls, when the
+/// record has them, and whether what skein sets in every box is still what it set then
+/// ([`SET_BEFORE_THE_SPEC_WAS_KEPT`]). Such a box had no more of its start recorded, so nothing else
+/// is claimed of it.
+fn remade_unrecorded(name: &str, record: &crate::place::PlaceRecord) -> bool {
+    // An adopted session, whose empty launcher has already said so.
+    if record.launcher.is_empty() {
+        return false;
+    }
+    set_in_every_shape_of_box() != SET_BEFORE_THE_SPEC_WAS_KEPT
+        || record
+            .walls
+            .as_ref()
+            .is_some_and(|w| render_walls(&unrecorded_spec(w).walls(name)) != w.rendered)
+}
+
+/// [`respecified`] for a box whose record keeps no spec, from the fields it does keep. Each that is
+/// missing is read as neither answer, so the box is left alone about it.
+fn respecified_unrecorded(
+    name: Option<&Name>,
+    record: &crate::place::PlaceRecord,
+) -> Vec<&'static str> {
+    let mut stale = Vec::new();
+    let born = record.walls.as_ref().map(unrecorded_spec);
+    if born.as_ref().is_some_and(born_with_the_home_open) {
+        stale.push("home");
+    }
+    // Every box is scoped to its own repository now (SKEIN-1643), so one born at fleet scope was
+    // started before that.
+    if record.scoped == Some(false) {
+        stale.push("scope");
+    }
+    let Some(name) = name else {
+        return stale;
+    };
+    let now = BoxSpec::now(name);
+    let covers = record
+        .exposure
+        .as_deref()
+        .and_then(|was| cover_changed(was, now.exposure()));
+    stale.extend(covers);
+    // Kept since the cover was, so never without it.
+    if let Some(born) = born.filter(|_| record.exposure.is_some() && covers != Some("exposure")) {
+        stale.extend(mount_added(&born, &now).then_some("mounts"));
+        stale.extend(repo_moved(&born, &now).then_some("store"));
+    }
+    if record.telemetry.is_some_and(|born| born != now.telemetry) {
+        stale.push("telemetry");
+    }
+    if let Some(born) = &record.versions {
+        stale.extend(super::versions::stale_keys(born, &now.versions));
+    }
+    stale
+}
+
+/// The part of a spec that [`crate::place::WallsBorn`] kept, for the box that has nothing else.
+fn unrecorded_spec(w: &crate::place::WallsBorn) -> BoxSpec {
+    BoxSpec {
+        fleet_root: w.fleet_root.clone(),
+        root: w.root.clone(),
+        state: w.state.clone(),
+        mounts: w.mounts.clone(),
+        store: w.store.clone(),
+        master: w.master.clone(),
+        privileged: w.privileged,
+        visiting: w.visiting,
+        home: w.home.clone(),
+        runtime_dir: w.runtime_dir.clone(),
+        shell_env_file: w.shell_env_file.clone(),
+        ..BoxSpec::default()
+    }
+}
+
+/// [`set_in_every_shape_of_box`] as it was when the placement record began to keep the spec. A box
+/// started before that whose launcher is this one had exactly these names and values, so while they
+/// are unchanged it is left alone, and once one changes it is told to restart. It goes, with the rest
+/// of what reads a record that keeps no spec, once no running box was started that long ago.
+const SET_BEFORE_THE_SPEC_WAS_KEPT: &str = "6eeede5bbff5e164";
+
+/// What skein sets in a box and lets it inherit, for each shape of box that differs, as one hash.
+fn set_in_every_shape_of_box() -> String {
+    static SET: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    SET.get_or_init(|| {
+        let shape = |tools: &str, version: &str| BoxSpec {
+            home: "/h".into(),
+            fleet_root: "/f".into(),
+            root: "/f/b".into(),
+            state: "/s".into(),
+            model_scratch: "/h/scratch".into(),
+            tools: tools.into(),
+            versions: [(version.to_string(), "v".to_string())].into(),
+            ..BoxSpec::default()
+        };
+        let mut said: Vec<String> = [
+            ("r", ""),
+            ("r", super::versions::RUST_REPO),
+            ("", super::versions::RUST),
+            ("", ""),
+        ]
+        .iter()
+        .flat_map(|(tools, version)| shape(tools, version).environment("b"))
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect();
+        for (visiting, brokered) in [(false, false), (true, false), (false, true)] {
+            said.push(inherits(visiting, brokered).join(" "));
+        }
+        revision_of_all(said.iter().map(String::as_str))
+    })
+    .clone()
+}
+
 /// Whether `name`'s "GitHub through the broker" switch is on while skein's broker is not running,
 /// so it is on its own token (`ghbroker::switched_on_without_broker`, SKEIN-2024): the board row's
 /// `gh_broker`, beside the stale reasons it is kept out of.
@@ -122,45 +405,20 @@ pub fn broker_switch_without_broker(name: &str) -> bool {
 /// restarts, nothing else changes that.
 ///
 /// Not the workshop box, which gets no cover by choice, nor one with no manifest, which is
-/// uncovered and has a reason of its own (`exposure`). One read of `$SKEIN_HOME` and a scan of the
-/// record already open, so the board's tick pays nothing for it.
-fn born_with_the_home_open(born: &crate::place::WallsBorn) -> bool {
-    if born.privileged || born.mounts.trim().is_empty() {
-        return false;
-    }
-    let home = crate::config::skein_home().to_string_lossy().into_owned();
-    !born.mounts.lines().any(|m| {
-        let m = m.trim_end_matches('/');
-        !m.is_empty() && (home == m || home.starts_with(&format!("{m}/")))
-    })
+/// uncovered and has a reason of its own (`exposure`).
+fn born_with_the_home_open(born: &BoxSpec) -> bool {
+    born.exposure() == Exposure::Covered && !on_manifest(&born.mounts, &skeins_home())
 }
 
-/// Would a start now build different walls from the same inputs this box was started with
-/// (SKEIN-1518, slice 8)? The walls are the launcher's half that moved into skein, so a change to
-/// them is a change to the cover a release ships, and reads as `launcher`, as a change to the
-/// script did before they moved: the person is told the box was started before the last update,
-/// which is what happened.
-///
-/// [`crate::place::WallsBorn`] says why the inputs are the box's own rather than today's: what is
-/// asked here is whether the code moved, and every input that can change on its own has a reason
-/// of its own above. One `cover` and one render per box, from the record already open, so the
-/// board's tick pays no read and no crossing for it.
-fn walls_moved(name: &str, born: &crate::place::WallsBorn) -> bool {
-    let now = cover(&CoverOf {
-        name,
-        fleet_root: &born.fleet_root,
-        root: &born.root,
-        state: &born.state,
-        mounts: &born.mounts,
-        store: &born.store,
-        master: &born.master,
-        privileged: born.privileged,
-        visiting: born.visiting,
-        home: &born.home,
-        runtime_dir: &born.runtime_dir,
-        shell_env_file: &born.shell_env_file,
-    });
-    render_walls(&now) != born.rendered
+fn skeins_home() -> String {
+    crate::config::skein_home().to_string_lossy().into_owned()
+}
+
+/// Is `path` one of these mounts, or under one?
+fn on_manifest(mounts: &str, path: &str) -> bool {
+    mounts
+        .lines()
+        .any(|m| !m.trim_end_matches('/').is_empty() && under(path, m))
 }
 
 /// Which kit a start provisions a box with — the hash, comments cut as in [`launcher_revision`],
@@ -997,7 +1255,10 @@ mod tests {
         let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
-        env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_HOME", &home).set(
+            "SKEIN_FLEET_ROOT",
+            crate::testutil::fleet_root_beside(&home),
+        );
         let current = launcher_revision();
         // A name no registered repo claims. What varies is the launcher revision, which is what
         // this test is about.
@@ -1117,6 +1378,424 @@ mod tests {
             Vec::<&str>::new(),
             "a record from before the field took a side"
         );
+    }
+
+    /// A fleet with one repository and a running box of it, `web-main`, as skein would start it now.
+    fn started_now(home: &std::path::Path) -> (Name, crate::place::PlaceRecord) {
+        let store = crate::state::home::repos_dir(home).join("web/store/data");
+        std::fs::create_dir_all(&store).unwrap();
+        crate::repos::save_repos(&[crate::repos::Repo {
+            id: "web".into(),
+            source: "https://github.com/acme/web.git".into(),
+            store: store.to_string_lossy().into_owned(),
+            ..Default::default()
+        }])
+        .unwrap();
+        let name = Name::new("web-main").unwrap();
+        std::fs::create_dir_all(std::path::Path::new(&box_root(&name)).join("tree")).unwrap();
+        let record = record_of(&BoxSpec::for_box(&name, &mut |_| {}));
+        (name, record)
+    }
+
+    fn record_of(spec: &BoxSpec) -> crate::place::PlaceRecord {
+        crate::place::PlaceRecord {
+            launcher: launcher_revision(),
+            born: Some(spec.born("web-main")),
+            ..Default::default()
+        }
+    }
+
+    /// `$SKEIN_HOME`, the fleet root and the cgroup root, pinned at `home`.
+    fn pin(env: &mut crate::testutil::EnvPins, home: &std::path::Path) {
+        env.set("SKEIN_HOME", home)
+            .set("SKEIN_FLEET_ROOT", crate::testutil::fleet_root_beside(home))
+            .set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
+    }
+
+    /// **A box skein would start the same way now has nothing to restart for, and each thing that
+    /// changed since is named by its own reason and by no other** (SKEIN-1518). The changes are made
+    /// where a person makes them, in skein's own records and in the checkout, and the box's record is
+    /// the one a start writes.
+    ///
+    /// What would make it fail: a comparison dropped from `respecified` (its row reads empty); one
+    /// field read under two reasons (two keys); or one that reads a change in a thing a restart does
+    /// not bring, which the last rows are: the memory limits, applied to running boxes, and a mount
+    /// that was taken away.
+    #[test]
+    fn a_box_is_told_to_restart_for_what_changed_and_for_nothing_else() {
+        let _g = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        pin(&mut env, &home);
+        let (name, record) = started_now(&home);
+        let none = Vec::<&str>::new();
+        let stale = || why_cover_is_stale("web-main", &record);
+        assert_eq!(stale(), none, "nothing changed");
+
+        let tree = std::path::Path::new(&box_root(&name)).join("tree");
+        std::fs::write(tree.join("package.json"), "{}").unwrap();
+        assert_eq!(stale(), vec!["kinds"]);
+        std::fs::remove_file(tree.join("package.json")).unwrap();
+
+        let set = |change: &dyn Fn(&mut crate::repos::Repo)| {
+            let mut repos = load_repos();
+            change(&mut repos[0]);
+            crate::repos::save_repos(&repos).unwrap();
+        };
+        let before = load_repos();
+        set(&|r| r.source = "https://github.com/acme/renamed.git".into());
+        assert_eq!(stale(), vec!["scope"]);
+        set(&|r| {
+            r.source = before[0].source.clone();
+            r.store = "/elsewhere/repos/web/store/data".into();
+        });
+        assert_eq!(stale(), vec!["store"]);
+        crate::repos::save_repos(&[]).unwrap();
+        assert_eq!(stale(), vec!["exposure"], "the repository was removed");
+        crate::repos::save_repos(&before).unwrap();
+        assert_eq!(stale(), none, "put back as it was");
+
+        // What a person changes elsewhere, on the spec itself.
+        let born = record.born.clone().unwrap().spec;
+        let now = BoxSpec::now(&name);
+        let against = |change: &dyn Fn(&mut BoxSpec)| {
+            let mut now = now.clone();
+            change(&mut now);
+            respecified(&born, &now)
+        };
+        let shared = home.join("beside");
+        std::fs::create_dir_all(&shared).unwrap();
+        let shared = shared.to_string_lossy().into_owned();
+        // Outside skein's home, so not already covered through it.
+        let outside = crate::testutil::tempdir();
+        let outside = outside.to_string_lossy().into_owned();
+        assert_eq!(against(&|_| {}), none);
+        assert_eq!(against(&|n| n.privileged = true), vec!["workshop"]);
+        assert_eq!(against(&|n| n.telemetry = !n.telemetry), vec!["telemetry"]);
+        assert_eq!(
+            against(&|n| n.mounts += &format!("{outside}\n")),
+            vec!["mounts"]
+        );
+        assert_eq!(against(&|n| n.master = "/m".into()), vec!["store"]);
+        assert_eq!(against(&|n| n.state = "/moved".into()), vec!["moved"]);
+        assert_eq!(
+            against(&|n| n.boxes_cgroup = "user.slice/boxes".into()),
+            vec!["cgroup"]
+        );
+        assert_eq!(
+            against(&|n| {
+                n.versions.insert("claude".into(), "claude@9.9.9".into());
+            }),
+            vec!["agent-cli"]
+        );
+        assert_eq!(
+            against(&|n| {
+                n.versions.insert("rust".into(), "1.99.0-x".into());
+            }),
+            vec!["rust-toolchain"]
+        );
+        let on = |at: &str| BoxSpec {
+            gh_broker: at.into(),
+            ..born.clone()
+        };
+        assert_eq!(
+            respecified(&on("1 /d"), &on("2 /d")),
+            vec!["broker-address"]
+        );
+
+        // Nothing a restart would bring.
+        assert_eq!(
+            against(&|n| {
+                n.limits = "max=1g".into();
+                n.fleet_limits = "skein=1g/1g".into();
+            }),
+            none,
+            "a memory limit is applied to a running box"
+        );
+        assert_eq!(against(&|n| n.mounts += &format!("{shared}\n")), none);
+        assert_eq!(against(&|n| n.mounts += "/nonexistent/skein-test\n"), none);
+        let wider = BoxSpec {
+            mounts: format!("{}{outside}\n", born.mounts),
+            ..born.clone()
+        };
+        assert_eq!(respecified(&wider, &now), none, "a mount was taken away");
+        assert_eq!(respecified(&on("1 /d"), &on("")), none, "no broker runs");
+        assert_eq!(
+            against(&|n| n.kinds = None),
+            none,
+            "the checkout did not read"
+        );
+        assert_eq!(
+            against(&|n| n.home = "/root".into()),
+            none,
+            "another user asks"
+        );
+        assert_eq!(
+            against(&|n| n.brokered = true),
+            none,
+            "the switch is `gh-broker`'s, against the route the start took"
+        );
+        // One directory by two ways to it.
+        let link = home.join("way");
+        std::os::unix::fs::symlink(&born.store, &link).unwrap();
+        assert_eq!(
+            against(&|n| n.store = link.to_string_lossy().into_owned()),
+            none
+        );
+    }
+
+    /// **What skein's own code makes of a box's start is compared too, and reads as the last
+    /// update** (SKEIN-1518): the walls, each name the session sets with its value, and the names a
+    /// box inherits. A session name was once in the launcher's text and so in its revision; since it
+    /// is Rust's, nothing noticed one changing.
+    ///
+    /// Each plant is a record of a skein that set something else. What would make it fail:
+    /// `remade` not comparing that part, or comparing it against the record's own (it always
+    /// matches).
+    #[test]
+    fn a_box_started_by_code_that_set_other_things_reads_as_needing_a_restart() {
+        let _g = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        pin(&mut env, &home);
+        let (_, record) = started_now(&home);
+        let by = |change: &dyn Fn(&mut crate::place::BornAs)| {
+            let mut record = record.clone();
+            change(record.born.as_mut().unwrap());
+            why_cover_is_stale("web-main", &record)
+        };
+        let none = Vec::<&str>::new();
+        assert_eq!(by(&|_| {}), none);
+        let born = record.born.as_ref().unwrap();
+        for name in ["DISABLE_UPDATES", "NPM_CONFIG_PREFIX", "SKEIN_STATE"] {
+            assert!(born.environment.contains_key(name), "{name} is not set");
+            assert_eq!(
+                by(&|b| {
+                    b.environment.remove(name);
+                }),
+                vec!["launcher"],
+                "a start now sets {name}, which this box has not"
+            );
+        }
+        assert_eq!(
+            by(&|b| {
+                b.environment
+                    .insert("PLAYWRIGHT_BROWSERS_PATH".into(), "/other".into());
+            }),
+            vec!["launcher"]
+        );
+        assert_eq!(
+            by(&|b| {
+                b.environment.insert("GONE_NOW".into(), "1".into());
+            }),
+            vec!["launcher"]
+        );
+        assert_eq!(
+            by(&|b| b.walls = b.walls.lines().skip(1).map(|l| format!("{l}\n")).collect()),
+            vec!["launcher"]
+        );
+        assert_eq!(
+            by(&|b| b.spec.inherits.push("GONE_NOW".into())),
+            vec!["launcher"]
+        );
+        // A name the box was not let inherit: news to it only where a start has a value for it.
+        let mut without = born.clone();
+        without.spec.inherits.retain(|n| n != "HTTPS_PROXY");
+        assert!(remade("web-main", &without, &|n| n == "HTTPS_PROXY"));
+        assert!(!remade("web-main", &without, &|_| false));
+    }
+
+    /// **A box started before the spec was kept is neither asked to restart for that, nor called
+    /// current when what its record does keep has changed** (SKEIN-1518).
+    ///
+    /// What would make it fail: a record with no spec read as stale (every box running at the
+    /// upgrade would ask at once), or as current whatever changed (the `store` and `launcher` rows).
+    ///
+    /// **When a name or value in `place::SESSION_NAMES`, `place::INHERITED_ENV` or the identity
+    /// changes, the first assertion fails, and should**: such a box was started without the change,
+    /// so it now reads `launcher`. Say so here in place of the empty answer; do not move the
+    /// constant.
+    #[test]
+    fn a_box_started_before_the_spec_was_kept_is_held_to_what_its_record_says() {
+        let _g = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        pin(&mut env, &home);
+        let (_, record) = started_now(&home);
+        let born = record.born.clone().unwrap();
+        let spec = &born.spec;
+        // As the skein before this one wrote it.
+        let old = crate::place::PlaceRecord {
+            born: None,
+            scoped: Some(true),
+            exposure: Some("covered".into()),
+            telemetry: Some(spec.telemetry),
+            versions: Some(spec.versions.clone()),
+            walls: Some(crate::place::WallsBorn {
+                fleet_root: spec.fleet_root.clone(),
+                root: spec.root.clone(),
+                state: spec.state.clone(),
+                mounts: spec.mounts.clone(),
+                store: spec.store.clone(),
+                master: spec.master.clone(),
+                privileged: false,
+                visiting: false,
+                home: spec.home.clone(),
+                runtime_dir: spec.runtime_dir.clone(),
+                shell_env_file: spec.shell_env_file.clone(),
+                rendered: born.walls.clone(),
+            }),
+            ..record.clone()
+        };
+        let stale = |record: &crate::place::PlaceRecord| why_cover_is_stale("web-main", record);
+        assert_eq!(set_in_every_shape_of_box(), SET_BEFORE_THE_SPEC_WAS_KEPT);
+        assert_eq!(stale(&old), Vec::<&str>::new());
+
+        let mut elsewhere = old.clone();
+        elsewhere.walls.as_mut().unwrap().store = "/elsewhere".into();
+        assert_eq!(stale(&elsewhere)[..], ["launcher", "store"]);
+        let mut moved = old.clone();
+        moved.walls.as_mut().unwrap().rendered = "tmpfs\t/boxes\t/boxes\n".into();
+        assert_eq!(stale(&moved), vec!["launcher"]);
+        // An adopted session: no start made it, so nothing about it is known.
+        let adopted = crate::place::PlaceRecord::default();
+        assert_eq!(stale(&adopted), vec!["launcher"]);
+
+        // And it is read off disk as it was written, by a skein that had no such field.
+        let mut json = serde_json::to_value(&old).unwrap();
+        json.as_object_mut().unwrap().remove("born");
+        let read: crate::place::PlaceRecord = serde_json::from_value(json).unwrap();
+        assert!(read.born.is_none());
+        assert_eq!(stale(&read), Vec::<&str>::new());
+    }
+
+    /// **No credential is in a box's placement record** (SKEIN-1518): the names a box
+    /// inherits that carry a credential have planted values, the repository's address holds one, the box has a broker key, and skein's
+    /// home holds an API token; the record on disk names the variables and holds none of the values.
+    ///
+    /// What would make it fail: a spec that keeps an inherited value, the broker's key rather than
+    /// the directory it is in, or a repository's address as it was registered.
+    #[test]
+    fn a_boxs_placement_record_names_credentials_and_holds_none() {
+        let _g = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        pin(&mut env, &home);
+        const CANARY: &str = "skein-test-canary";
+        env.set("GH_TOKEN", CANARY)
+            .set("ANTHROPIC_API_KEY", CANARY)
+            .set("OPENAI_API_KEY", CANARY)
+            .set("MCP_SENTINEL_TOKEN_NAME", CANARY)
+            .set("MCP_GATEWAY_URL", format!("http://{CANARY}@127.0.0.1:1"))
+            .set("HTTPS_PROXY", format!("http://me:{CANARY}@127.0.0.1:2"))
+            .set("PROXY_CA_CERT_B64", CANARY)
+            .set("SSH_AUTH_SOCK_GATEWAY", CANARY);
+        let (name, _) = started_now(&home);
+        let mut repos = load_repos();
+        repos[0].source = format!("https://me:{CANARY}@github.com/acme/web.git");
+        crate::repos::save_repos(&repos).unwrap();
+        let private = crate::state::home::private(&home);
+        std::fs::create_dir_all(&private).unwrap();
+        std::fs::write(private.join("api-token"), CANARY).unwrap();
+        let written = |spec: &BoxSpec| {
+            record_place(&name, &record_of(spec)).unwrap();
+            let at = crate::state::places::record(&home, &name);
+            std::fs::read_to_string(at).unwrap()
+        };
+        let direct = written(&BoxSpec::for_box(&name, &mut |_| {}));
+        assert!(direct.contains("\"GH_TOKEN\""), "{direct}");
+        assert!(!direct.contains(CANARY), "{direct}");
+
+        crate::ghbroker::set_for(&home, &name, true).unwrap();
+        let listen = crate::ghbroker::listen_path(&home);
+        std::fs::create_dir_all(listen.parent().unwrap()).unwrap();
+        std::fs::write(&listen, format!("4321 {}\n", std::process::id())).unwrap();
+        let spec = BoxSpec::for_box(&name, &mut |_| {});
+        assert!(spec.gh_broker.starts_with("4321 "), "{:?}", spec.gh_broker);
+        let key = crate::ghbroker::book::box_key(&home, &name).unwrap();
+        let brokered = written(&spec);
+        assert!(!brokered.contains(CANARY), "{brokered}");
+        assert!(!key.is_empty() && !brokered.contains(key.expose()));
+    }
+
+    /// **Asking whether a box needs a restart makes nothing**, though the board asks it of every
+    /// running box on every tick. What would make it fail: the comparison going through
+    /// [`gh_broker`], which makes the box's key.
+    #[test]
+    fn asking_whether_a_box_needs_a_restart_makes_no_broker_key() {
+        let _g = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        pin(&mut env, &home);
+        let (name, record) = started_now(&home);
+        crate::ghbroker::set_for(&home, &name, true).unwrap();
+        let listen = crate::ghbroker::listen_path(&home);
+        std::fs::create_dir_all(listen.parent().unwrap()).unwrap();
+        std::fs::write(&listen, format!("4321 {}\n", std::process::id())).unwrap();
+        fn files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+            let mut all: Vec<_> = std::fs::read_dir(dir)
+                .unwrap()
+                .flatten()
+                .flat_map(|e| match e.file_type().unwrap().is_dir() {
+                    true => files(&e.path()),
+                    false => vec![e.path()],
+                })
+                .collect();
+            all.sort();
+            all
+        }
+        let before = files(&home);
+        assert_eq!(why_cover_is_stale("web-main", &record), vec!["gh-broker"]);
+        assert_eq!(files(&home), before, "asking wrote in skein's home");
+        assert!(!gh_broker(&name).is_empty());
+        assert_ne!(
+            files(&home),
+            before,
+            "a start makes the key, so the check above can fail"
+        );
+    }
+
+    /// **Every reason has the same words on the page and in `skein doctor`.** The page's table is
+    /// read out of its own source, the one place it is. What would make it fail: a key added on one
+    /// side, or reworded on one.
+    #[test]
+    fn every_reason_reads_the_same_on_the_page() {
+        let page = include_str!("../../cockpit/src/boxview.mjs");
+        let table = page
+            .split_once("export const BOX_RESTART_REASONS = {")
+            .and_then(|(_, rest)| rest.split_once("\n};"))
+            .expect("the page's table")
+            .0;
+        let mut on_page: Vec<(String, String)> = table
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.starts_with("//") && !l.is_empty())
+            .map(|l| {
+                let (key, words) = l.split_once(": ").expect(l);
+                (
+                    key.trim_matches('"').to_string(),
+                    serde_json::from_str(words.trim_end_matches(',')).expect(l),
+                )
+            })
+            // A box at Claude's sign-in screen, which the page works out for itself.
+            .filter(|(k, _)| k != "login")
+            .collect();
+        let mut here: Vec<(String, String)> = RESTART_REASONS
+            .iter()
+            .map(|(k, w)| (k.to_string(), w.to_string()))
+            .collect();
+        on_page.sort();
+        here.sort();
+        assert_eq!(on_page, here);
+        let said = |keys: &[&str]| {
+            restart_reasons_said(&keys.iter().map(|k| k.to_string()).collect::<Vec<_>>())
+        };
+        assert_eq!(
+            said(&["scope", "telemetry"]),
+            "its GitHub access was changed and before the telemetry setting was changed"
+        );
+        assert_eq!(said(&[]), "the last update");
+        assert_eq!(said(&["launcher", "new-thing"]), "the last update");
     }
 
     /// **A covered box born with skein's home open to it reads stale for `home`, and only that box
@@ -1314,11 +1993,14 @@ mod tests {
     /// scope would then read "launcher", or nothing), or dropping a comparison.
     #[test]
     fn every_stale_decision_is_named_by_its_own_reason() {
-        // Pinned: the comparisons read `repos.json`, and an unpinned `$SKEIN_HOME` is refused.
+        // Pinned: the comparisons read `repos.json` and the box's checkout.
         let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
-        env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_HOME", &home).set(
+            "SKEIN_FLEET_ROOT",
+            crate::testutil::fleet_root_beside(&home),
+        );
         let record = |launcher: &str| crate::place::PlaceRecord {
             launcher: launcher.to_string(),
             ..Default::default()
@@ -1342,7 +2024,6 @@ mod tests {
         // matches the name), and no telemetry plugin. What would make these fail:
         // dropping a comparison (its row reads empty), comparing with the wrong decision (its row
         // reads another key), or reading `None` as an answer (the first row is not empty).
-        env.set("SKEIN_FLEET_ROOT", home.as_ref() as &std::path::Path);
         let decided = |scoped, exposure: Option<&str>, telemetry| {
             why_cover_is_stale(
                 "no-such-repo-box",

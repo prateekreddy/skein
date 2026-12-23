@@ -122,6 +122,7 @@ fn a_visiting_box_is_given_nothing_and_its_job_window_lands_in_its_cgroup() {
         "a visiting box did not get the full mount cover"
     );
     let anchor = placed.ns_pid;
+    starts_as_recorded(name);
 
     // Its own session and nothing else: no agent's.
     let sessions = sh(&format!(

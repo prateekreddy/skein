@@ -940,11 +940,18 @@ function destroyNotice(name, answer) {
 
 // What each `stale` key means to the person it happened to. A key with no words here reads as the
 // last update, which is what every one of them is in the end.
+// `skein doctor` says the same words for the same keys (`fleet::RESTART_REASONS`).
 const BOX_RESTART_REASONS = {
   launcher: "the last update",
   scope: "its GitHub access was changed",
   workshop: "its skein developer box setting was changed",
   exposure: "its repository was added or removed",
+  mounts: "a new folder was shared with the fleet",
+  store: "where its repository is kept was changed",
+  moved: "skein's own folder was moved",
+  kinds: "the kinds of project in its repository changed",
+  cgroup: "the way a box's memory is limited was changed",
+  "broker-address": "skein's GitHub broker moved",
   telemetry: "the telemetry setting was changed",
   "agent-cli": "a new agent CLI version was rolled out",
   "rust-toolchain": "a new Rust toolchain was rolled out",
