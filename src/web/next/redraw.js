@@ -33,18 +33,35 @@
 //   else that had focus (a button, a field the markup moved) has it again, with the same selection.
 //
 // A field is the same field when it has the same tag, `id` and `data-*` attributes
-// (`data-other="0"`, `data-set="name"`); one with no `id` and no `data-*` is not carried. And it is
+// (`data-other="0"`, `data-set="name"`); one with no `id` and no `data-*` is not carried, nor is one
+// of several that read alike. And it is
 // the same field only while the part shows the same thing: `subject` names what that is (the
 // repo on a repo page, the item in the Inbox's detail), and a redraw for another subject carries
 // nothing, so text typed for one repo or one question never lands in the next one's field.
+//
+// **A part inside a part** (the rules on the Memory page) is also drawn by the outer one's markup,
+// which makes it a new element `redraw` has not drawn. The markup says what it shows with
+// `data-subject`, the subject its own redraw passes; without it, the part's next redraw could not
+// tell it shows the same thing, and would take the field being typed in away.
+//
+// Any region of a part may carry `data-subject` too, when it shows less than the whole part does (one
+// memory file, one connection's card, an open form): a field in it is the same field only while the
+// region's subject is the same (`rdKey`). So a part's own subject names what all of it shows, and a
+// change to one region leaves a field being typed in elsewhere in the part alone.
+//
+// **A key typed into a field that is taken away is never a page key** (`keyIsTyped`, at the end).
 
 const RD_DRAWN = new WeakMap();
 const RD_AGED = /<span class="[^"]*" data-age-secs="([^"]*)" data-age-at="([^"]*)">[^<]*<\/span>/g;
 
-// The key a field is found by after a redraw, or "" for one that has none.
-function rdKey(f) {
+// The key a field in `part` is found by after a redraw, or "" for one that has none: its own names,
+// and the subject of the region of the part it is in.
+function rdKey(f, part) {
   const data = [...f.attributes].filter(a => a.name.startsWith("data-")).map(a => `${a.name}=${a.value}`).sort();
-  return f.id || data.length ? `${f.tagName}#${f.id}[${data.join(",")}]` : "";
+  if (!f.id && !data.length) return "";
+  const region = f.closest("[data-subject]");
+  const of = region && region !== part && part.contains(region) ? region.dataset.subject : "";
+  return `${f.tagName}#${f.id}[${data.join(",")}]${of}`;
 }
 // Whether a field is one the person types into, whose text a redraw carries.
 const RD_UNTYPED = new Set(["checkbox", "radio", "file", "button", "submit", "reset", "hidden", "range", "color", "image"]);
@@ -84,13 +101,13 @@ function rdAround(el, keep, html) {
   const chain = (n, top) => { const c = []; for (; n && n !== top; n = n.parentNode) c.unshift(n); return n === top ? c : null; };
   const twins = new Map();
   for (const f of tpl.content.querySelectorAll("input, textarea, select")) {
-    const k = rdKey(f);
+    const k = rdKey(f, tpl.content);
     if (k) twins.set(k, twins.has(k) ? null : f);
   }
   // Old element to new, and new to old, along each kept element's chain.
   const toNew = new Map(), toOld = new Map();
   for (const f of keep) {
-    const twin = twins.get(rdKey(f));
+    const twin = twins.get(rdKey(f, el));
     const was = twin && chain(f, el), now = twin && chain(twin, tpl.content);
     if (!was || !now || was.length !== now.length) continue;
     if (was.some((n, i) => n.tagName !== now[i].tagName || (toNew.has(n) && toNew.get(n) !== now[i]) || (toOld.has(now[i]) && toOld.get(now[i]) !== n))) continue;
@@ -197,7 +214,9 @@ function rdWatch(el) {
 function redraw(el, html, subject = "") {
   if (!el) return;
   const key = html.replace(RD_AGED, "<age>");
-  const same = RD_SUBJECT.has(el) && RD_SUBJECT.get(el) === subject;
+  const drawnFor = el.dataset.subject ?? RD_SUBJECT.get(el);
+  const same = drawnFor === subject;
+  if (el.dataset.subject !== undefined && !same) el.dataset.subject = subject;
   if (!rdTouched(el) && same && RD_DRAWN.get(el) === key) {
     const stamps = [...html.matchAll(RD_AGED)];
     const drawn = el.querySelectorAll("[data-age-at]");
@@ -228,18 +247,21 @@ function redraw(el, html, subject = "") {
   const kept = new Map();
   if (same) for (const f of el.querySelectorAll("input, textarea")) {
     if (!rdTyped(f)) continue;
-    const k = rdKey(f);
-    if (k && !kept.has(k) && rdValue(f) !== rdDrawnValue(f)) kept.set(k, { drawn: rdDrawnValue(f), now: rdValue(f) });
+    const k = rdKey(f, el);
+    // Two fields that read alike: neither can be told from the other, so neither is carried.
+    if (k) kept.set(k, kept.has(k) ? null : { drawn: rdDrawnValue(f), now: rdValue(f) });
   }
-  const focusKey = same && at && at !== el && el.contains(at) ? rdKey(at) : "";
+  const focusKey = same && at && at !== el && el.contains(at) ? rdKey(at, el) : "";
   const sel = focusKey && typeof at.selectionStart === "number" ? [at.selectionStart, at.selectionEnd, at.selectionDirection] : null;
   // The field being typed in and every file input are never replaced: the part is rebuilt around
   // them (`rdAround`), so the element under the caret, and one a picker will answer, stay on the
   // page through the redraw.
   const typing = focusKey && rdTyped(at) ? at : null;
-  const drawnBefore = typing ? rdDrawnValue(typing) : "";
-  const keep = same ? [...el.querySelectorAll('input[type="file"]')] : [];
-  if (typing) keep.push(typing);
+  // So is a field just pressed that the focus is on its way to: the press takes the focus from the
+  // field before, whose change may save and redraw here, before the pressed one has it.
+  const inHand = [...new Set([typing, rdTypingIn])].filter(f => f && same && rdTyped(f) && el.contains(f));
+  const drawnBefore = inHand.map(rdDrawnValue);
+  const keep = same ? [...el.querySelectorAll('input[type="file"]'), ...inHand] : [];
   if (!(keep.length && rdAround(el, keep, html))) el.innerHTML = html;
   for (const [path, top, left] of scrolled) {
     const n = rdAt(el, path);
@@ -249,21 +271,45 @@ function redraw(el, html, subject = "") {
   RD_SUBJECT.set(el, subject);
   if (kept.size) {
     for (const f of el.querySelectorAll("input, textarea")) {
-      if (f === typing) continue;
-      const k = rdTyped(f) && rdKey(f);
+      if (inHand.includes(f)) continue;
+      const k = rdTyped(f) && rdKey(f, el);
       const was = k && kept.get(k);
       // Drawn with what it was drawn with before: the page said nothing new, so the person's stands.
-      if (was && rdDrawnValue(f) === was.drawn) f.value = was.now;
+      if (was && was.now !== was.drawn && rdDrawnValue(f) === was.drawn) f.value = was.now;
     }
   }
-  // The field kept through it takes a new value only when the page draws it a new one.
-  if (typing && typing.isConnected && rdDrawnValue(typing) !== drawnBefore) typing.value = rdDrawnValue(typing);
+  // A field kept through it takes a new value only when the page draws it a new one.
+  inHand.forEach((f, i) => { if (f.isConnected && rdDrawnValue(f) !== drawnBefore[i]) f.value = rdDrawnValue(f); });
   rdWatch(el);
   if (!focusKey || (typing && document.activeElement === typing)) return;
-  const back = [...el.querySelectorAll("input, textarea, select, button, a, [tabindex]")].find(f => rdKey(f) === focusKey);
+  const back = [...el.querySelectorAll("input, textarea, select, button, a, [tabindex]")].find(f => rdKey(f, el) === focusKey);
   if (!back) return;
   back.focus({ preventScroll: true });
   if (sel && typeof back.setSelectionRange === "function") {
     try { back.setSelectionRange(sel[0], sel[1], sel[2]); } catch { /* not a text field */ }
   }
 }
+
+// ---------- a key typed into a field that has gone ----------
+//
+// A field can still go while it is typed in: the question it answers is withdrawn, a step is done
+// elsewhere, a read fails. The focus then falls to the page, and the rest of the word arrives there
+// as page keys: `n` opens the new-box palette, and in the Inbox a digit answers the next question.
+// So those keys stay the field's until the person does something that leaves it: a press, Tab,
+// Escape, the Enter that sends (a plain Enter in a textarea is a new line), or the focus going to
+// something else. A press on a field puts them in it. Every listener for plain keys asks
+// `keyIsTyped`, not where the key landed.
+const rdTakesText = t => !!t && t.nodeType === 1 && (rdTyped(t) || t.isContentEditable);
+let rdTypingIn = null;              // the field the person is in or pressed, on the page or taken off it
+const rdFieldKeys = new WeakSet();  // the keydowns that belong to a field that has gone
+window.addEventListener("focusin", e => { rdTypingIn = rdTakesText(e.target) ? e.target : null; }, true);
+window.addEventListener("pointerdown", e => { rdTypingIn = rdTakesText(e.target) ? e.target : null; }, true);
+window.addEventListener("keydown", e => {
+  if (rdTakesText(e.target)) rdTypingIn = e.target;
+  else if (rdTypingIn && !rdTypingIn.isConnected) rdFieldKeys.add(e);
+  else rdTypingIn = null;
+  const sends = e.key === "Enter" && rdTypingIn && (rdTypingIn.tagName === "INPUT" || e.metaKey || e.ctrlKey);
+  if (sends || e.key === "Escape" || e.key === "Tab") rdTypingIn = null;
+}, true);
+// Whether a keydown is text for a field: the one it landed in, or the one taken away under it.
+function keyIsTyped(e) { return rdTakesText(e.target) || rdFieldKeys.has(e); }

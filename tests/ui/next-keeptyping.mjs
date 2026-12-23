@@ -24,6 +24,12 @@
 //   it held back for a select that only had the focus: "... and a select that only has the focus
 //   holds nothing back", and next-repo.mjs's add dialog, whose mode buttons stopped answering.
 //
+// The checks under "an answer that lands between two keys" hold one answer back and let it through
+// between two keys, so what each proves does not depend on when anything arrives. Every one fails on
+// the page as it was before them: the parts inside a part not told what they show (`data-subject`),
+// a pressed field replaced before the focus reaches it, and plain keys read by where they landed
+// rather than by `keyIsTyped`.
+//
 //   node tests/ui/next-keeptyping.mjs
 import { chromium } from "playwright";
 import fs from "node:fs";
@@ -69,12 +75,15 @@ const place = async name => {
 await place(BOX);
 const outbox = path.join(fleet, ".skein", "outbox", BOX);
 fs.mkdirSync(outbox, { recursive: true });
-const ask = (id, question, ago) => fs.writeFileSync(path.join(outbox, `${id}.json`),
-  JSON.stringify({ schema: 1, id, kind: "question", at: iso(now - ago), body: { question, options: [], asked: iso(now - ago) } }));
+const ask = (id, question, ago, options = []) => fs.writeFileSync(path.join(outbox, `${id}.json`),
+  JSON.stringify({ schema: 1, id, kind: "question", at: iso(now - ago), body: { question, options, asked: iso(now - ago) } }));
 const FIRST = "Which branch should the release cut from?";
 const SECOND = "May I drop the old fixtures?";
 ask("q-00000001", FIRST, 9 * min);
 ask("q-00000002", SECOND, 8 * min);
+// One with numbered answers, for the check of a digit typed into an answer whose field has gone.
+const PICK = "Merge it now?";
+ask("q-00000003", PICK, 7 * min, ["Yes", "No"]);
 
 const { check, report } = ledger();
 const door = await openDoor();
@@ -178,7 +187,7 @@ await check("a redraw at every step of a key, twice over, leaves the text and th
 console.log("\nthe Inbox");
 await check("an answer being typed keeps its text and its caret while questions arrive", async () => {
   await page.locator("#nav-inbox").click();
-  if (!(await until(async () => (await question(SECOND).count()) === 1))) throw new Error("the two questions are not listed");
+  if (!(await until(async () => (await question(SECOND).count()) === 1))) throw new Error("the questions are not listed");
   await question(FIRST).click();
   if (!(await until(() => page.locator("#inboxreply").isVisible()))) throw new Error("no reply field");
   await page.locator("#inboxreply").click();
@@ -235,7 +244,201 @@ await check("a rule being typed on the Memory page keeps its text and its caret 
   await page.keyboard.press("Escape");
 });
 
+console.log("\nan answer that lands between two keys");
+const json = body => ({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
+// Holds every GET of `url` from now on until `release`, then answers each as the server does, or
+// with what `change` makes of that.
+const hold = async (url, change = x => x) => {
+  let open = null;
+  const gate = new Promise(res => { open = res; });
+  let asked = 0;
+  const on = async route => {
+    if (route.request().method() !== "GET") return route.fallback();
+    asked++;
+    await gate;
+    const real = await route.fetch();
+    await route.fulfill(json(change(await real.json())));
+  };
+  await page.route(url, on);
+  return { asked: () => until(() => asked > 0), release: () => open(), end: () => page.unroute(url, on) };
+};
+// Marks the element at `sel`, and says whether it has been replaced since.
+const mark = sel => page.evaluate(q => { window.__marked = document.querySelector(q); }, sel);
+const replaced = () => until(() => page.evaluate(() => !window.__marked.isConnected));
+const holds = async (sel, id, text) => {
+  const got = await page.locator(sel).inputValue();
+  if (got !== text) throw new Error(`the field reads ${JSON.stringify(got)}, not ${JSON.stringify(text)}`);
+  if (id && (await focusedId()) !== id) throw new Error(`the focus is on ${JSON.stringify(await focusedId())}`);
+  const [a, b] = await caret();
+  if (a !== text.length || b !== text.length) throw new Error(`the caret is at ${a}-${b}`);
+};
+const paletteOpen = () => page.evaluate(() => document.getElementById("pal").classList.contains("open"));
+// Each check here starts on a page loaded afresh, so one that leaves the palette open or a field
+// without the focus does not fail the next.
+const afresh = async () => {
+  await page.goto(`${base}/`, { waitUntil: "domcontentloaded" });
+  if (!(await until(async () => (await page.locator("#railbody").innerText()).includes("alpha")))) throw new Error("the page did not load");
+};
+const openMemory = async () => {
+  await page.locator("#palbtn").click();
+  await page.locator("#pal-input").fill("alpha memories");
+  await page.keyboard.press("Enter");
+  if (!(await until(() => page.locator("#mradd").isVisible()))) throw new Error("no Add a rule on the Memory page");
+};
+const LIST = "**/api/repos/alpha/memory", RULES = "**/api/repos/alpha/rules";
+await check("a rule begun before the memory files are listed keeps its keys when the list opens the first file and the rules are read again", async () => {
+  // Held from before the page loads: it opens again on the place it was left on.
+  const list = await hold(LIST);
+  await afresh();
+  await openMemory();
+  await page.locator("#mradd").click();
+  await page.keyboard.type("narrate ");
+  const rules = await hold(RULES);
+  await page.evaluate(() => { loadSharedRules(); });
+  if (!(await list.asked()) || !(await rules.asked())) throw new Error("the list or the rules were not asked for, so this proves nothing");
+  if (await page.locator("#memname").count()) throw new Error("a file is open already, so this proves nothing");
+  list.release();
+  if (!(await until(() => page.locator("#memtext").isVisible()))) throw new Error("no file opened, so this proves nothing");
+  await page.keyboard.type("before ");
+  await mark("#memrules .rhd");
+  rules.release();
+  if (!(await replaced())) throw new Error("the rules were not drawn again, so this proves nothing");
+  await page.keyboard.type("acting");
+  await holds("#mrdraft", "mrdraft", "narrate before acting");
+  if (await paletteOpen()) throw new Error("a letter of the rule opened the palette");
+  await list.end(); await rules.end();
+});
+await check("a rule gone back to after Check again keeps its keys when the rules' answer lands", async () => {
+  await afresh();
+  await openMemory();
+  await page.locator("#mradd").click();
+  if (!(await until(() => page.locator("#memtext").isVisible()))) throw new Error("no file opened");
+  const list = await hold(LIST, l => ({ ...l, historyNote: "a line that was not there" }));
+  const rules = await hold(RULES);
+  await page.locator("#memagain").click();
+  if (!(await list.asked()) || !(await rules.asked())) throw new Error("the list or the rules were not asked for, so this proves nothing");
+  await mark("#memrules");
+  list.release();
+  if (!(await replaced())) throw new Error("the page was not drawn again, so this proves nothing");
+  await page.locator("#mrdraft").click();
+  await page.keyboard.type("run ");
+  await mark("#memrules .rhd");
+  rules.release();
+  if (!(await replaced())) throw new Error("the rules were not drawn again, so this proves nothing");
+  await page.keyboard.type("on main");
+  await holds("#mrdraft", "mrdraft", "run on main");
+  await list.end(); await rules.end();
+});
+await check("a rule being written stays when the rules cannot be read again, which is said above it", async () => {
+  await afresh();
+  await openMemory();
+  await page.locator("#mradd").click();
+  await page.keyboard.type("no ");
+  const rules = await hold(RULES, r => ({ ...r, repo: "beta" }));
+  await page.evaluate(() => { loadSharedRules(); });
+  if (!(await rules.asked())) throw new Error("the rules were not asked for, so this proves nothing");
+  await mark("#memrules .rhd");
+  rules.release();
+  if (!(await replaced())) throw new Error("the rules were not drawn again, so this proves nothing");
+  await page.keyboard.type("noise");
+  await holds("#mrdraft", "mrdraft", "no noise");
+  const said = await page.locator("#mrsaid").innerText();
+  if (said !== "The rules could not be read again: skein answered for another repo, so nothing is shown.") throw new Error(`it says ${JSON.stringify(said)}`);
+  await rules.end();
+  await page.keyboard.press("Escape");
+});
+await check("the name typed to delete a box keeps its keys when its settings are read again", async () => {
+  await page.route(`**/api/boxes/${BOX}/unpushed`, route => route.fulfill(json({ known: true, commits: 0, changes: 0, stashes: 0, from: "box" })));
+  await afresh();
+  await page.evaluate(n => openBox(n), BOX);
+  await page.locator("#boxsetbtn").click();
+  await page.locator("#bsdel").click();
+  await page.locator("#bstyped").click();
+  await page.keyboard.type("alpha");
+  const settings = await hold(`**/api/boxes/${BOX}/settings`);
+  await page.evaluate(n => { loadBoxSettings(n); }, BOX);
+  if (!(await settings.asked())) throw new Error("the settings were not asked for, so this proves nothing");
+  // Marked by hand too, so the panel is one whose markup is no longer what was drawn.
+  await page.evaluate(() => { document.querySelector("#boxset .bshead").setAttribute("data-poke", "1"); });
+  await mark("#boxset .bshead");
+  settings.release();
+  if (!(await replaced())) throw new Error("the settings were not drawn again, so this proves nothing");
+  await page.keyboard.type("-mai");
+  await holds("#bstyped", "bstyped", "alpha-mai");
+  await settings.end();
+  await page.locator("#bsclose").click();
+});
+await check("a connection's fields keep what is typed while its last change is saved, and none of it reaches another connection's", async () => {
+  await afresh();
+  const conn = (id, label) => ({ id, label, gateway_url: `https://${id}.example.com`, token_set: true, ready: true, repos: [] });
+  const status = label => ({ connections: [conn("one", label), conn("two", "Second")] });
+  let save = null;
+  const saved = new Promise(res => { save = res; });
+  const posts = [];
+  await page.route("**/api/sync", route => route.fulfill(json(status("First"))));
+  await page.route("**/api/sync/connections", async route => { posts.push(route.request().postDataJSON()); await saved; await route.fulfill(json(status("Renamed"))); });
+  await page.locator("#nav-settings").click();
+  await page.locator('.setnav [data-setting="tracking"]').click();
+  const field = (id, f) => `#tracking [data-conn="${id}"] input[data-field="${f}"]`;
+  if (!(await until(async () => (await page.locator(field("two", "token")).count()) === 1))) throw new Error("the two connections are not listed");
+  await page.locator(field("one", "label")).fill("Renamed");
+  await page.locator(field("one", "token")).click();
+  if (!(await until(() => posts.length === 1))) throw new Error("the change was not saved, so this proves nothing");
+  await page.keyboard.type("plane_");
+  await mark("#tracking .phead");
+  save();
+  if (!(await replaced())) throw new Error("the cards were not drawn again, so this proves nothing");
+  await page.keyboard.type("api_new");
+  await holds(field("one", "token"), "", "plane_api_new");
+  const other = await page.locator(field("two", "token")).inputValue();
+  if (other !== "") throw new Error(`the other connection's token field reads ${JSON.stringify(other)}`);
+});
+await check("the identities filter keeps its keys when a form on the page closes", async () => {
+  await afresh();
+  await page.locator("#nav-settings").click();
+  await page.locator('.setnav [data-setting="identities"]').click();
+  if (!(await until(() => page.locator("#idsfilter").isVisible()))) throw new Error("no filter");
+  await page.evaluate(() => { IDS.form = { kind: "read", cred: "", repos: [] }; drawIds(); });
+  if (!(await until(async () => (await page.locator("#idsreadtoken").count()) === 1))) throw new Error("no form is open, so this proves nothing");
+  await page.locator("#idsfilter").click();
+  await page.keyboard.type("wo");
+  await page.evaluate(() => { IDS.form = null; drawIds(); });
+  if (await page.locator("#idsreadtoken").count()) throw new Error("the form is still open, so this proves nothing");
+  await page.keyboard.type("rk");
+  await holds("#idsfilter", "idsfilter", "work");
+});
+// The question goes while its answer is typed (its box withdrew it), so its field goes too, and the
+// next question, which has numbered answers, takes the selection.
+await check("the rest of an answer whose question is withdrawn presses nothing, until Escape gives the keys back", async () => {
+  await afresh();
+  await page.locator("#nav-inbox").click();
+  if (!(await until(async () => (await question(PICK).count()) === 1 && (await question(FIRST).count()) === 1))) throw new Error("the questions are not listed");
+  await question(FIRST).click();
+  await page.locator("#inboxreply").click();
+  await page.keyboard.type("cut ");
+  const sends = [];
+  const onSend = r => { if (r.method() !== "GET") sends.push(`${r.method()} ${new URL(r.url()).pathname}`); };
+  page.on("request", onSend);
+  await page.evaluate(pick => {
+    const take = takeQueue;
+    takeQueue = body => take({ ...body, waiting: ((body && body.waiting) || []).filter(w => JSON.stringify(w).includes(pick)) });
+    takeQueue({ waiting: NX.queue, standing: NX.standing });
+  }, PICK);
+  if (!(await until(async () => (await page.locator("#inboxdetail [data-choice]").count()) === 2))) throw new Error(`the next question is not shown: ${await page.locator("#inboxdetail").innerText()}`);
+  await page.keyboard.type("1n/?r");
+  await page.waitForTimeout(300);
+  if (sends.length) throw new Error(`a digit of the answer sent ${sends.join(", ")}`);
+  if (await paletteOpen()) throw new Error("a letter of the answer opened the palette");
+  if (await focusedId()) throw new Error(`a key of the answer moved the focus to ${await focusedId()}`);
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("n");
+  if (!(await paletteOpen())) throw new Error("after Escape, n does not open the palette");
+  await page.keyboard.press("Escape");
+  page.off("request", onSend);
+});
+
 console.log("\nthe add dialog");
+await afresh();
 // The dialog is drawn again when a listing answers, a mode or start is chosen, or a field is typed
 // in, and none of those waits for the person. Here it is redrawn on purpose at the worst moments: with
 // the folder picker open, inside the file input's own input event (between the files being set and

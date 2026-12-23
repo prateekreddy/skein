@@ -240,7 +240,7 @@ document.addEventListener("keydown", e => {
 document.addEventListener("keydown", e => {
   const t = e.target;
   const inTerm = !!t.closest?.(".thost");
-  const inField = !inTerm && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable);
+  const inField = !inTerm && (t.tagName === "INPUT" || keyIsTyped(e));
   // Any popup, not only the palette (dialog.js): "/" behind Add a repo reached the rail filter.
   const dialogOpen = dlgOpen();
   const action = nextShortcutFor(e, { inTerm, inField, dialogOpen, boxOpen: NX.place === "box" });

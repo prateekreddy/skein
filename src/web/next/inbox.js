@@ -545,7 +545,7 @@ ibDetail.addEventListener("keydown", e => {
 document.addEventListener("keydown", e => {
   if (NX.place !== "inbox") return;
   const t = e.target;
-  const inField = t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable;
+  const inField = t.tagName === "INPUT" || keyIsTyped(e);
   // Escape takes back a Restart being asked before it closes anything.
   if (e.key === "Escape" && IB.restart && IB.restart.asking) { e.preventDefault(); ibRestartCancel(); return; }
   const action = inboxKeyFor(e, { inField, dialogOpen: dlgOpen(), open: IB.open && ibNarrow() });
