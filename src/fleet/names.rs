@@ -211,6 +211,9 @@ pub fn admit_new_box(key: &str, repo: &str) -> Result<Repo, Refused> {
              the one you meant."
         )));
     }
+    let made = Name::new(key).ok_or_else(|| format!("unusable box name {key:?}"));
+    made.and_then(|name| super::disk::begin_new_box(&name))
+        .map_err(Refused::Bad)?;
     record_repo(key, &repo.id).map_err(Refused::Bad)?;
     Ok(repo)
 }

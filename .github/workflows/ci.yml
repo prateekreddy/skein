@@ -61,8 +61,11 @@ on:
 #
 # The actions are on majors that run on Node 24 — `actions/checkout@v7`, `actions/setup-node@v7`
 # and `actions/cache@v6`, each read from its own `action.yml` (`using: node24`); the Node 20 majors
-# put a deprecation notice on every job. `Swatinem/rust-cache@v2` already runs on Node 24, and
+# put a deprecation notice on every job. `Swatinem/rust-cache` v2 already runs on Node 24, and
 # `dtolnay/rust-toolchain` and `taiki-e/install-action` are composite, with no Node of their own.
+permissions:
+  contents: read
+
 jobs:
   check:
     runs-on: ubuntu-24.04
@@ -73,10 +76,11 @@ jobs:
           # job's gates read the tree, and the submodule is still here so that a gate reading every
           # tracked path sees the same checkout it sees locally.
           submodules: true
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
+          toolchain: stable
           components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # **Every gate below is `tools/gates.sh run <name>`, and that indirection is the point.**
       #
       # The list of gates, and the command each one runs, used to exist twice: here, and in a
@@ -302,11 +306,13 @@ jobs:
           # gate below and fails when the checkout is absent, so a fetch that silently stops
           # working is a named red step rather than two tests going quiet (SKEIN-826).
           submodules: true
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
       # Keyed `suite` from when this job and a `noskip` job compiled the same targets and shared
       # it (SKEIN-1273 folded that run into `coverage`, which builds instrumented and keeps its own).
       # Left as it is, because renaming a key throws the cache away once for nothing.
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: suite
       # The machine the suite needs not to skip — tmux, the pinned bubblewrap built and proved, the
@@ -342,9 +348,11 @@ jobs:
       - uses: actions/checkout@v7
         with:
           submodules: true
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
       # `test`'s cache, read and not saved: that job builds everything this one does and more.
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: suite
           save-if: false
@@ -449,10 +457,10 @@ jobs:
           echo "MSRV from Cargo.toml: $v"
           echo "version=$v" >> "$GITHUB_OUTPUT"
         id: msrv
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: ${{ steps.msrv.outputs.version }}
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: msrv
       - run: rustc --version && cargo build --locked --all --all-targets
@@ -484,15 +492,16 @@ jobs:
       - uses: actions/checkout@v7
         with:
           submodules: true
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
+          toolchain: stable
           components: llvm-tools-preview
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: coverage
       # A prebuilt binary, installed by the action cargo-llvm-cov's own author publishes; building
       # it with `cargo install` would cost minutes on every run for the same executable.
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
           tool: cargo-llvm-cov
       - uses: ./.github/actions/suite-machine

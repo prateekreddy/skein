@@ -36,6 +36,9 @@ on:
         type: boolean
         default: false
 
+permissions:
+  contents: read
+
 jobs:
   jail:
     if: ${{ !inputs.macos_only }}
@@ -54,7 +57,9 @@ jobs:
       RUSTFLAGS: -C target-feature=+crt-static
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
       - run: cargo build --locked -p skein-vmmjail && cargo test --locked -p skein-vmmjail --no-run
       # The profile names this root-owned path and no other.
       - run: |
@@ -138,7 +143,9 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
       - run: cargo test --locked --no-fail-fast -p skein-vmmjail -- --include-ignored
       # What the profile refused, from the unified log, when a test above failed.
       - if: failure()

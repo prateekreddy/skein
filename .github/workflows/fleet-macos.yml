@@ -52,7 +52,7 @@ jobs:
           if [ "$sha" != "$GITHUB_SHA" ]; then
             echo "::error::run $LINUX_RUN built $sha, and this run is of $GITHUB_SHA"; exit 1
           fi
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
       - run: sh -n krunboot/install/skein-fleet && sh -n krunboot/install/install.sh && sh -n krunboot/install/release.sh

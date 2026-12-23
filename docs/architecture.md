@@ -59,7 +59,7 @@ State comes in four kinds, and each has its own rule:
 rather than read from the environment. Each noun keeps what was decided, what should hold and what
 is observed, and derives the one status people see from the three. A box's git
 write access (`src/state/access.rs`): "granted" is never stored, and `access::derive`
-(`src/state/access.rs:192`) says it only for a token that is in the box and unexpired, and
+(`src/state/access.rs:214`) says it only for a token that is in the box and unexpired, and
 `access::reconcile` says which tokens a box should hold, serving a grant only while its expiry has
 not passed; the `tokens` reconciler carries that out. A box's disk
 allowance (`src/state/disk.rs`): an ask reads "approved" only while the allowance in force covers
