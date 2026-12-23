@@ -135,7 +135,26 @@ async fn terminal_session(
         while let Some(notice) = said.recv().await {
             let _ = socket.send(Message::Text(launcher_notice(&notice))).await;
         }
-        if let Ok(Err(e)) = ensuring.await {
+        let ensured = ensuring.await;
+        // Asked again, because the box can be deleted while this waited (SKEIN-2065): there is then
+        // nothing to attach to and nothing to try again.
+        let boxed = name.clone();
+        if let Ok(Some(absent)) =
+            tokio::task::spawn_blocking(move || skein::fleet::absent_box_reason(&boxed)).await
+        {
+            let why = match ensured {
+                Ok(Err(why)) => format!("{why}\r\n"),
+                _ => absent,
+            };
+            refuse(
+                &mut socket,
+                format!("skein: {why}{}", watching_for_box(&name)),
+                AFTER_WAIT_BOX,
+            )
+            .await;
+            return;
+        }
+        if let Ok(Err(e)) = ensured {
             restored = false;
             let _ = socket
                 .send(Message::Text(session_not_restored(&name, &e)))

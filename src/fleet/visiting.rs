@@ -19,12 +19,14 @@ use super::*;
 /// kept between jobs so its build output stays warm.
 pub fn start_visiting_box(v: &crate::repos::visiting::Visiting) -> Result<(), String> {
     let raw = v.box_name.as_str();
-    let Some(name) =
-        Name::new(raw).filter(|n| crate::repos::visiting::for_box(n).as_ref() == Some(v))
-    else {
-        return Err(format!("{raw} is not a visiting box skein made"));
-    };
-    let name = &name;
+    let not_one = || format!("{raw} is not a visiting box skein made");
+    let name = &Name::new(raw).ok_or_else(not_one)?;
+    // Before its record is read: a delete of the box may be under way, and its machine forgotten
+    // with it. A box deleted by itself is made again, since the job needs one.
+    let _one = super::start::hold_start(name, &mut say_on_stderr);
+    if crate::repos::visiting::for_box(name).as_ref() != Some(v) {
+        return Err(not_one());
+    }
     crate::fence::ensure_may_start(&skein_home())?;
     refuse_a_repurpose(name, crate::place::Purpose::Visiting)?;
     // Settled as `start_box` settles it (SKEIN-1893): the box's liveness and its disk are older than

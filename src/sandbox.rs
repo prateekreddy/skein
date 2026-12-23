@@ -629,14 +629,32 @@ pub fn destroy_typed_name(name: &str, typed: Option<&str>) -> Result<(), String>
 /// `Ok(Some(warning))` is a box that is gone whose work-tracking token could not be revoked: said to
 /// the person who destroyed it, because a bearer token outlives the box (SKEIN-1333). skein goes on
 /// trying where trying can help, and the warning says which (`tracking::DestroyedToken`, SKEIN-1351).
+///
+/// **Held from before the teardown until skein has forgotten the box** ([`crate::fleet::hold_start`],
+/// SKEIN-2065): a terminal left open on it finds it down and would start it again. A start already
+/// under way is waited for, and then the box is deleted. A box still being made for the first time
+/// is refused at once instead, as [`crate::fleet::forget_failed_start`] refuses it. The tracker is
+/// asked after, since it can take many seconds and a new box of the name need not wait for it.
 pub fn destroy_box(name: &Name) -> Result<Option<String>, String> {
     // Asked before, because afterwards there is no placement either way, and the log must not say
     // a checkout went when there never was a placed one to remove (SKEIN-1627).
     let placed = shared_record(name).is_some();
     // Its disk as well as its liveness, as `BoxLifecycle::Destroy` declares: the tree is gone.
-    let gone = crate::fleet::performing(crate::operation::BoxLifecycle::Destroy, || {
-        destroy_box_inner(name)
-    });
+    let first_start = match placed {
+        true => Ok(()),
+        false => crate::fleet::refuse_while_first_starting(name),
+    };
+    let gone = first_start
+        .and_then(|()| {
+            let _one = crate::fleet::hold_start(name, &mut |said| eprintln!("skein: {said}"));
+            crate::fleet::performing(crate::operation::BoxLifecycle::Destroy, || {
+                destroy_box_inner(name)
+            })
+        })
+        .map(|(token, kept)| match (token.revoke(name), kept) {
+            (Some(a), Some(b)) => Some(format!("{a}. {b}")),
+            (a, b) => a.or(b),
+        });
     // Into the log skein does not own (docs/decisions/the-warden-is-a-separate-host-service.md, R6). This is the most consequential thing skein does
     // without asking the warden to do it — a box and every uncommitted thing in it — and the whole
     // point of a host-side log is that a skein which later goes wrong cannot edit the line saying
@@ -654,7 +672,11 @@ pub fn destroy_box(name: &Name) -> Result<Option<String>, String> {
     gone
 }
 
-fn destroy_box_inner(name: &Name) -> Result<Option<String>, String> {
+/// [`destroy_box`] up to the box being forgotten, for a caller holding [`crate::fleet::hold_start`]:
+/// the box's token, still to be revoked, and what is left of it that the person may want to know.
+fn destroy_box_inner(
+    name: &Name,
+) -> Result<(crate::tracking::DestroyedToken, Option<String>), String> {
     // **Nothing of the box is taken away before its teardown succeeds** (SKEIN-2064). A teardown can
     // be refused, and the box then goes on running and needs all it had.
     if let Some(rec) = shared_record(name) {
@@ -667,7 +689,7 @@ fn destroy_box_inner(name: &Name) -> Result<Option<String>, String> {
         crate::fleet::ended(name, &said)?;
         // A bearer token outlives the filesystem it was written to, so it is revoked too. Read here,
         // while skein still knows the box, and revoked last, because the tracker can take many
-        // seconds to answer: a box still on record meanwhile is one its open terminal starts again.
+        // seconds to answer.
         let token = crate::tracking::destroyed_token(name);
         forget_place(name);
         // Same reason as `stop_box`, and worse here: the box is not merely stopped, it is gone, and
@@ -684,7 +706,7 @@ fn destroy_box_inner(name: &Name) -> Result<Option<String>, String> {
         // placement record is one of the two registers `fleet::live_box_names` reads, and the sweep
         // refuses a name that still reads as live.
         forget_what_skein_decided(name);
-        return Ok(token.revoke(name));
+        return Ok((token, None));
     }
     // **A create that failed is removed by forgetting its start record, and only that** (SKEIN-1627).
     // Its row is on the board because of the record (`fleet::boxes_with_start_records`), and
@@ -702,11 +724,7 @@ fn destroy_box_inner(name: &Name) -> Result<Option<String>, String> {
                  again carries on from it"
             )
         });
-        let unrevoked = crate::tracking::destroyed_token(name).revoke(name);
-        return Ok(match (unrevoked, kept) {
-            (Some(a), Some(b)) => Some(format!("{a}. {b}")),
-            (a, b) => a.or(b),
-        });
+        return Ok((crate::tracking::destroyed_token(name), kept));
     }
     // Same as `stop_box`: no placement record means there is no box here to tear down, and the
     // refusal says which of the two reasons it is rather than reporting a teardown that failed.
@@ -1179,7 +1197,8 @@ pub fn restart_box(
     branch: Option<&str>,
     why: crate::reports::StopReason,
 ) -> Result<Restarted, String> {
-    let _one = crate::fleet::hold_start(name, &mut |said| eprintln!("skein: {said}"));
+    let _one =
+        crate::fleet::hold_start_unless_deleted(name, &mut |said| eprintln!("skein: {said}"))?;
     restart_box_held(name, branch, why)
 }
 
@@ -1190,7 +1209,8 @@ pub fn restart_box_and_reopen(
     name: &Name,
     why: crate::reports::StopReason,
 ) -> Result<Restarted, String> {
-    let _one = crate::fleet::hold_start(name, &mut |said| eprintln!("skein: {said}"));
+    let _one =
+        crate::fleet::hold_start_unless_deleted(name, &mut |said| eprintln!("skein: {said}"))?;
     let restarted = restart_box_held(name, None, why)?;
     for warning in &restarted.warnings {
         eprintln!("{warning}");
@@ -1262,7 +1282,8 @@ pub struct Restarted {
 /// that, and what the box is started from is read once it is held: the restart may have been given
 /// another branch.
 pub fn bring_box_up(name: &Name, branch: Option<&str>) -> Result<(String, Vec<String>), String> {
-    let _one = crate::fleet::hold_start(name, &mut |said| eprintln!("skein: {said}"));
+    let _one =
+        crate::fleet::hold_start_unless_deleted(name, &mut |said| eprintln!("skein: {said}"))?;
     let (repo, branch) = start_target(name, branch)?;
     let warnings = crate::fleet::start_box(
         name,
@@ -2546,6 +2567,122 @@ mod tests {
                 assert_eq!(on, "feat/y", "{case}: read before the restart");
             }
         }
+    }
+
+    /// **A box being deleted stays gone, whatever start of it was asked for meanwhile**
+    /// (SKEIN-2065): a terminal left open on it, `skein start`, and both restarts. Each was asked for
+    /// while the teardown ran, so it had read the box as there, and each says the box was deleted. No
+    /// failed start is left on the board, and a new box of the name can be made at once.
+    ///
+    /// What would make it fail: `destroy_box` not taking `fleet::hold_start`, or letting it go before
+    /// the box is forgotten (each start launches the box); a start not looking again after its wait
+    /// (a restart and `skein start` make the box anew, and the terminal answers that it is up); or
+    /// the refusal kept as a failed start.
+    #[test]
+    fn a_box_being_deleted_is_not_started_by_what_was_asked_for_meanwhile() {
+        type Start = fn(&crate::util::Name) -> Result<(), String>;
+        let starts: [(&str, Start); 4] = [
+            ("a terminal", |name| {
+                crate::fleet::ensure_box_session_telling(name, &mut |_| {})
+            }),
+            ("skein start", |name| bring_box_up(name, None).map(drop)),
+            ("a restart", |name| {
+                restart_box(name, None, crate::reports::StopReason::Restart).map(drop)
+            }),
+            ("a restart that reopens", |name| {
+                restart_box_and_reopen(name, crate::reports::StopReason::Restart).map(drop)
+            }),
+        ];
+        let _g = env_lock();
+        for (case, asked) in starts {
+            let (torn, on_teardown) = std::sync::mpsc::channel::<()>();
+            let (asking, on_asking) = std::sync::mpsc::channel::<()>();
+            let ends = std::sync::Mutex::new((torn, on_asking));
+            let first = std::sync::atomic::AtomicBool::new(true);
+            let fleet = one_box(true, move || {
+                // Only the delete's own teardown waits: a restart let in would stop the box too.
+                if !first.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                    return;
+                }
+                let ends = ends.lock().unwrap();
+                // Its root is left empty, which is no box, for the launch of the new one below.
+                let root = Path::new(&crate::util::fleet_root()).join("thing-x");
+                fs::remove_dir_all(&root).unwrap();
+                fs::create_dir_all(&root).unwrap();
+                let _ = ends.0.send(());
+                let _ = ends.1.recv_timeout(std::time::Duration::from_secs(60));
+                // Long enough for the start to have read the box's record.
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            });
+            let name = fleet.name.clone();
+            let start = std::thread::spawn(move || {
+                on_teardown
+                    .recv_timeout(std::time::Duration::from_secs(60))
+                    .expect("the delete never tore the box down");
+                asking.send(()).unwrap();
+                asked(&name)
+            });
+            let deleted = destroy_box(&fleet.name);
+            let started = start.join().unwrap();
+            assert!(
+                fleet.launched_by.lock().unwrap().is_empty(),
+                "{case}: the box was started again while it was being deleted: {started:?}"
+            );
+            assert_eq!(deleted, Ok(None), "{case}");
+            assert_eq!(
+                started,
+                Err("thing-x was deleted, so it was not started".to_string()),
+                "{case}"
+            );
+            assert!(shared_record("thing-x").is_none(), "{case}");
+            assert!(
+                crate::fleet::boxes_with_start_records().is_empty(),
+                "{case}: a deleted box was left on the board as a failed start"
+            );
+
+            bring_box_up(&fleet.name, None).unwrap_or_else(|why| panic!("{case}: {why}"));
+            assert_eq!(fleet.launched_by.lock().unwrap().len(), 1, "{case}");
+        }
+    }
+
+    /// **A delete waits for a start of its box that is under way, and then deletes the box**
+    /// (SKEIN-2065). A box still being made for the first time has nothing to delete yet, and is
+    /// refused at once rather than after the minutes its start can take.
+    ///
+    /// What would make it fail: `destroy_box` tearing the box down while it is held, or waiting for
+    /// the hold before it refuses the first start.
+    #[test]
+    fn a_delete_waits_for_a_start_and_a_first_start_refuses_it_at_once() {
+        let _g = env_lock();
+        let torn = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let tearing = torn.clone();
+        let fleet = one_box(true, move || {
+            tearing.store(true, std::sync::atomic::Ordering::SeqCst)
+        });
+        let held = crate::fleet::hold_start(&fleet.name, &mut |_| {}).expect("the hold");
+        let delete = |name: crate::util::Name| std::thread::spawn(move || destroy_box(&name));
+        let waiting = delete(fleet.name.clone());
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        assert!(
+            !waiting.is_finished() && !torn.load(std::sync::atomic::Ordering::SeqCst),
+            "the box was deleted under a start of it"
+        );
+        drop(held);
+        assert_eq!(waiting.join().unwrap(), Ok(None));
+        assert!(shared_record("thing-x").is_none());
+
+        let _held = crate::fleet::hold_start(&fleet.name, &mut |_| {}).expect("the hold");
+        let record = crate::state::starts::starting(&crate::config::skein_home(), "thing-x");
+        fs::create_dir_all(record.parent().unwrap()).unwrap();
+        fs::write(&record, crate::state::starts::Starting::here().render()).unwrap();
+        let refused = delete(fleet.name.clone());
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !refused.is_finished() {
+            assert!(std::time::Instant::now() < until, "it waited for the start");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let why = refused.join().unwrap().unwrap_err();
+        assert!(why.contains("a start of thing-x is running now"), "{why}");
     }
 
     /// **A start of a box that is already running leaves its record as it is** (SKEIN-2061): it

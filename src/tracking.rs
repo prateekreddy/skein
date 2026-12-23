@@ -510,6 +510,14 @@ pub fn pending_revocations() -> Result<Vec<(String, String)>, String> {
 
 /// Change the pending list under its lock, and write it back.
 fn update_pending<T>(f: impl FnOnce(&mut Vec<(String, String)>) -> T) -> Result<T, String> {
+    update_pending_then(f, || ())
+}
+
+/// [`update_pending`], with `then` run once the list is written and before the lock is let go.
+fn update_pending_then<T>(
+    f: impl FnOnce(&mut Vec<(String, String)>) -> T,
+    then: impl FnOnce(),
+) -> Result<T, String> {
     let path = pending_revocations_path();
     let dir = path.parent().ok_or("no parent directory")?.to_path_buf();
     fs::create_dir_all(&dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
@@ -519,22 +527,45 @@ fn update_pending<T>(f: impl FnOnce(&mut Vec<(String, String)>) -> T) -> Result<
         let out = f(&mut list);
         let body: String = list.iter().map(|(b, c)| format!("{b} {c}\n")).collect();
         write_atomic(&path, &dir, body.as_bytes())?;
+        then();
         Ok(out)
     })
 }
 
-/// Queue the token `connection` gave `name` for revocation, once.
+/// Queue the token `connection` gave `name` for revocation, once, and forget the box's record of it.
+///
+/// Both under the queue's lock (SKEIN-2065): a retry drops an entry whose box still has the record,
+/// so one that ran between the two would leave the token in neither. The record is kept when the
+/// queue cannot be written.
 fn queue_revocation(name: &str, connection: &str) -> Result<(), String> {
-    update_pending(|list| {
-        let entry = (name.to_string(), connection.to_string());
-        if !list.contains(&entry) {
-            list.push(entry);
-        }
-    })
+    update_pending_then(
+        |list| {
+            let entry = (name.to_string(), connection.to_string());
+            if !list.contains(&entry) {
+                list.push(entry);
+            }
+        },
+        || forget_minted(name),
+    )
 }
 
 fn drop_pending(name: &str, connection: &str) -> Result<(), String> {
     update_pending(|list| list.retain(|(b, c)| !(b == name && c == connection)))
+}
+
+/// Whether `name` holds a token on record from `connection`.
+fn holds_from(name: &str, connection: &str) -> bool {
+    minted_or_why(name).is_ok_and(|at| at.as_deref() == Some(connection))
+}
+
+/// [`drop_pending`] for a box that holds a token from `connection` again, which is asked under the
+/// lock: the record may be of the very token being queued ([`queue_revocation`]).
+fn drop_pending_if_held(name: &str, connection: &str) -> Result<(), String> {
+    update_pending(|list| {
+        if holds_from(name, connection) {
+            list.retain(|(b, c)| !(b == name && c == connection));
+        }
+    })
 }
 
 /// Try every pending revocation once, and say which went through. Run on a tick by the server.
@@ -560,7 +591,7 @@ pub fn retry_pending_revocations() -> Result<Vec<String>, String> {
     for (name, connection) in pending_revocations()? {
         match minted_or_why(&name) {
             Ok(minted) if minted.as_deref() == Some(connection.as_str()) => {
-                let _ = drop_pending(&name, &connection);
+                let _ = drop_pending_if_held(&name, &connection);
                 continue;
             }
             Ok(_) => {}
@@ -643,6 +674,9 @@ pub fn refused_revocations() -> Vec<RefusedRevocations> {
 /// server's start, over the boxes that are gone (`fleet::departed_box_names`). Such a record blocks
 /// its connection's removal for a box nobody can move off it. One line per box for the log.
 ///
+/// A destroy queues its box's token itself ([`destroyed_token`]), so these are the ones it could not
+/// queue, and those of an older skein.
+///
 /// A record that cannot be read or queued is left for the next start. So is one from a connection
 /// skein no longer has: nothing can revoke that token here, and the record blocks nothing.
 pub fn queue_departed_tokens(departed: &[String]) -> Vec<String> {
@@ -659,7 +693,6 @@ pub fn queue_departed_tokens(departed: &[String]) -> Vec<String> {
         };
         said.push(match queued {
             Ok(at) => {
-                forget_minted(name);
                 format!("the work-tracking token {at} gave departed box {name} will be revoked")
             }
             Err(why) => format!(
@@ -675,8 +708,7 @@ fn connection_is_gone(id: &str) -> bool {
     read_connections().is_ok_and(|list| !list.unwrap_or_default().iter().any(|c| c.id == id))
 }
 
-/// A destroyed box's work-tracking token that was not revoked: whose it is and why, for
-/// [`LeftToken::hand_on`] once the box is gone.
+/// A work-tracking token that was not revoked: whose it is and why.
 #[derive(Debug)]
 struct LeftToken {
     /// The connection to try again at; `None` when skein cannot tell, or no longer has it.
@@ -688,11 +720,9 @@ struct LeftToken {
 }
 
 impl LeftToken {
-    /// The box is gone, so queue its token to be tried again and forget the box's record of it
-    /// (SKEIN-1351): the record would block the connection's removal for ever, since a box that is
-    /// gone cannot be moved to another. What is left to say to the person who destroyed it, if
-    /// anything.
-    fn hand_on(self, name: &str) -> Option<String> {
+    /// What is left to say to the person who destroyed the box, if anything, given whether its token
+    /// was `queued` to be tried again ([`destroyed_token`]).
+    fn hand_on(self, name: &str, queued: Result<(), String>) -> Option<String> {
         let LeftToken {
             connection,
             recorded,
@@ -701,16 +731,17 @@ impl LeftToken {
         let by_hand = format!("revoke the agent {name} at that tracker by hand");
         let could_not = format!("its work-tracking token could not be revoked ({why})");
         let Some(at) = connection else {
-            // Kept while it cannot be read: it is the only note of which tracker to ask.
-            if minted_or_why(name).is_ok() {
-                forget_minted(name);
-            }
             return Some(format!(
                 "{could_not}, and skein cannot try again. To be sure, {by_hand}"
             ));
         };
+        // Settled meanwhile by a retry, or by the wiring of a new box of the name.
+        let entry = (name.to_string(), at.clone());
+        if queued.is_ok() && pending_revocations().is_ok_and(|list| !list.contains(&entry)) {
+            return None;
+        }
         if let NotRevoked::NoSuchAgent(_) = why {
-            forget_minted(name);
+            settled(name, &at, &queued);
             // A box never wired up had no token: nothing is left, and nothing to say.
             return recorded.then(|| {
                 format!(
@@ -719,13 +750,11 @@ impl LeftToken {
                 )
             });
         }
-        // The record is kept when the queue cannot take it: the next server start queues it.
-        if let Err(e) = queue_revocation(name, &at) {
+        if let Err(e) = queued {
             return Some(format!(
                 "{could_not}, and skein could not note it to try again ({e}). To be sure, {by_hand}"
             ));
         }
-        forget_minted(name);
         Some(match why {
             NotRevoked::TokenRefused(_) => format!(
                 "{could_not}. Save a new Plane token for the {at} connection in Settings → Work \
@@ -822,7 +851,6 @@ fn retire_minted(name: &str, minted: &str, unchanged: &str) -> Result<Option<Str
              tracker answers"
         )
     })?;
-    forget_minted(name);
     Ok(Some(why))
 }
 
@@ -1434,38 +1462,75 @@ impl HeldToken {
 /// box are gone ([`DestroyedToken::revoke`]).
 #[must_use]
 #[derive(Debug)]
-pub(crate) struct DestroyedToken(Result<Option<HeldToken>, LeftToken>);
+pub(crate) struct DestroyedToken {
+    held: Result<Option<HeldToken>, LeftToken>,
+    /// Whether it is waiting in the queue; `Ok` too when there is nothing to queue.
+    queued: Result<(), String>,
+}
 
-/// Read which token a destroyed box held, while skein still knows the box, and leave a record of it.
+/// Read which token a destroyed box held, while skein still knows the box, and queue it to be
+/// revoked, forgetting the box's record of it.
 ///
 /// Read now because a token skein has no record of minting is found through the box's repo, which
-/// the destroy goes on to forget. Such a token is recorded here, so one record says a token is still
-/// to be revoked whatever its age: a skein that dies before it is revoked leaves the record, and the
-/// server's next start queues it ([`queue_departed_tokens`]).
+/// the destroy goes on to forget. Queued before it is asked for, so a skein that dies while asking
+/// leaves it to the next retry, whatever other boxes there are (SKEIN-2065), and nothing after this
+/// touches the record, which may by then be a new box's of the same name.
 pub(crate) fn destroyed_token(name: &str) -> DestroyedToken {
     let held = held_token(name);
-    if let Ok(Some(HeldToken {
-        conn,
-        recorded: false,
-    })) = &held
-    {
+    let queued = match &held {
+        Ok(None) => Ok(()),
         // With no Plane token or gateway there is nothing to ask, and `revoke_at` asks nothing.
-        if connection_token(&conn.id).is_some() && !conn.gateway_url.trim().is_empty() {
-            // The token is revoked below all the same: only a skein that dies first needs this.
-            let _ = record_minted(name, &conn.id);
+        Ok(Some(HeldToken {
+            conn,
+            recorded: false,
+        })) if connection_token(&conn.id).is_none() || conn.gateway_url.trim().is_empty() => Ok(()),
+        Ok(Some(HeldToken { conn, .. })) => queue_revocation(name, &conn.id),
+        Err(LeftToken {
+            connection: Some(at),
+            ..
+        }) => queue_revocation(name, at),
+        Err(_) => {
+            // Kept while it cannot be read: it is the only note of which tracker to ask.
+            if minted_or_why(name).is_ok() {
+                forget_minted(name);
+            }
+            Ok(())
         }
+    };
+    DestroyedToken { held, queued }
+}
+
+/// Nothing is left to revoke of the token `at` gave the destroyed box `name`: its entry goes, or its
+/// record when it could not be `queued`.
+fn settled(name: &str, at: &str, queued: &Result<(), String>) {
+    match queued {
+        // An entry that stays is asked for again, and the tracker answers that it has none.
+        Ok(()) => drop(drop_pending(name, at)),
+        Err(_) => forget_minted(name),
     }
-    DestroyedToken(held)
 }
 
 impl DestroyedToken {
-    /// Revoke it, or hand it on to be tried again. What is left to say to the person who destroyed
-    /// the box, if anything.
+    /// Revoke it, or leave it queued to be tried again. What is left to say to the person who
+    /// destroyed the box, if anything.
     pub(crate) fn revoke(self, name: &str) -> Option<String> {
-        self.0
-            .and_then(|held| held.map_or(Ok(()), |held| held.revoke(name)))
-            .err()
-            .and_then(|left| left.hand_on(name))
+        let DestroyedToken { held, queued } = self;
+        let left = match held {
+            Ok(None) => return None,
+            Ok(Some(HeldToken { conn, recorded })) => match revoke_at(name, &conn, recorded) {
+                Ok(()) => {
+                    settled(name, &conn.id, &queued);
+                    return None;
+                }
+                Err(why) => LeftToken {
+                    connection: Some(conn.id),
+                    recorded,
+                    why,
+                },
+            },
+            Err(left) => left,
+        };
+        left.hand_on(name, queued)
     }
 }
 
@@ -4078,7 +4143,7 @@ exit 0
     /// **A destroyed box's token is tried again without the box, and never holds its connection**
     /// (SKEIN-1351).
     ///
-    /// What would make it fail: `LeftToken::hand_on` not queueing (nothing waits, and the retry asks
+    /// What would make it fail: `destroyed_token` not queueing (nothing waits, and the retry asks
     /// nobody), or keeping the record (`remove_connection` is refused, naming a box that is gone);
     /// or the removal dropping the waiting token without a word.
     #[test]
@@ -4205,16 +4270,20 @@ exit 0
         }
     }
 
-    /// **A skein that dies while it revokes a destroyed box's token leaves it to the server's next
-    /// start** (SKEIN-2064), for a token it has a record of minting and for one it finds through the
-    /// box's connection alone. What skein has on disk is read as the tracker is asked, which is what
-    /// a skein that died there would leave.
+    /// **A skein that dies while it revokes a destroyed box's token leaves it queued, though that was
+    /// the last box there was** (SKEIN-2064, SKEIN-2065), for a token it has a record of minting and
+    /// for one it finds through the box's connection alone. What skein has on disk is read as the
+    /// tracker is asked, which is what a skein that died there would leave.
     ///
-    /// What would make it fail: `destroyed_token` not recording the second token (the start queues
-    /// nothing, and the token outlives its box), or the token asked about while the box is still on
-    /// record (its terminal, still open, would start it again, and it does not read as gone).
+    /// **And a new box of the name can be made and wired up meanwhile, and keeps its token**: what
+    /// the destroy does once the tracker has answered is only to its own entry in the queue.
+    ///
+    /// What would make it fail: `destroyed_token` not queueing the token (nothing waits, and the
+    /// server's start looks for departed boxes only while it sees another box), or the tracker asked
+    /// while the box is still on record or held; or the revocation forgetting the record of a token
+    /// by the box's name once it is done (the new box's is gone).
     #[test]
-    fn a_token_not_yet_revoked_when_skein_dies_is_queued_at_the_next_start() {
+    fn a_token_being_revoked_is_queued_and_does_not_hold_the_boxs_name() {
         for recorded in [true, false] {
             let _g = env_lock();
             let _warden = crate::testutil::no_warden();
@@ -4223,20 +4292,14 @@ exit 0
             destroyable(&mut env, &home, &fleet);
             if !recorded {
                 forget_minted("gone");
-                fs::write(
-                    crate::state::boxes::root(&home).join("gone/session-id"),
-                    "kept",
-                )
-                .unwrap();
             }
-            // One other box, since with none at all skein does not call any record departed.
-            fs::create_dir_all(fleet.join("web-main/tree")).unwrap();
             let _crossing = crate::place::seam::doing_nothing();
             let gateway = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             old_connection(gateway.local_addr().unwrap().port(), "skein-test-old-plane");
 
             let gone = crate::util::Name::new("gone").unwrap();
-            let destroying = std::thread::spawn(move || destroy_box(&gone));
+            let name = gone.clone();
+            let destroying = std::thread::spawn(move || destroy_box(&name));
             gateway.set_nonblocking(true).unwrap();
             let deadline = std::time::Instant::now() + Duration::from_secs(20);
             let asking = loop {
@@ -4248,19 +4311,69 @@ exit 0
                     Err(e) => panic!("recorded {recorded}: the tracker was not asked: {e}"),
                 }
             };
-            let departed = crate::fleet::departed_box_names();
-            let left = box_minted_at("gone");
+            let left = (waiting(), box_minted_at("gone"));
+            let on_record = crate::place::shared_record("gone").is_some();
+            let lock = crate::state::locks::box_start(&home, "gone");
+            let held = crate::state::locks::take_within(&lock, Duration::ZERO);
+            let free = matches!(held, Ok(Some(_)));
+            drop(held);
+            // The new box, wired up: its wiring takes the old token out of the queue first.
+            drop_pending("gone", "old").unwrap();
+            crate::testutil::placed("gone");
+            record_minted("gone", "old").unwrap();
             // Closed unanswered, so the destroy goes on to its end.
             drop(asking);
             drop(gateway);
-            destroying.join().unwrap().unwrap();
+            let said = destroying.join().unwrap();
             assert_eq!(
-                (departed, left),
-                (Ok(vec!["gone".to_string()]), Some("old".to_string())),
-                "recorded {recorded}: the next start would not queue it"
+                left,
+                (vec![("gone".to_string(), "old".to_string())], None),
+                "recorded {recorded}: no later pass would revoke it"
             );
-            assert_eq!(waiting(), [("gone".to_string(), "old".to_string())]);
+            assert!(
+                !on_record && free,
+                "recorded {recorded}: {on_record} {free}"
+            );
+            assert_eq!(said, Ok(None), "recorded {recorded}");
+            assert_eq!(box_minted_at("gone").as_deref(), Some("old"));
+            assert!(crate::place::shared_record("gone").is_some());
+            assert_eq!(waiting(), [], "the new box's token would be revoked");
         }
+    }
+
+    /// **A token queued while a retry pass runs stays queued** (SKEIN-2065). A pass drops an entry
+    /// whose box still has a record of a token from that connection, taking it for a newer token.
+    ///
+    /// The passes here run without a pause beside many queueings. What would make it fail:
+    /// `queue_revocation` letting the queue's lock go before the record is forgotten, or the pass
+    /// dropping the entry on what it read before it had the lock.
+    #[test]
+    fn a_token_queued_during_a_retry_pass_is_not_dropped() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let _g = env_lock();
+        let dir = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &dir);
+        // No Plane token, so a pass that does not drop the entry asks nobody and leaves it.
+        upsert_connection(Some("old"), "old", "http://127.0.0.1:9", None).unwrap();
+        let done = std::sync::Arc::new(AtomicBool::new(false));
+        let stop = done.clone();
+        let passes = std::thread::spawn(move || {
+            while !stop.load(Ordering::SeqCst) {
+                let _ = retry_pending_revocations();
+            }
+        });
+        let mut lost = 0;
+        for _ in 0..1000 {
+            record_minted("worker", "old").unwrap();
+            queue_revocation("worker", "old").unwrap();
+            forget_minted("worker");
+            lost += usize::from(waiting().is_empty());
+            drop_pending("worker", "old").unwrap();
+        }
+        done.store(true, Ordering::SeqCst);
+        passes.join().unwrap();
+        assert_eq!(lost, 0, "of 1000 queued tokens, this many were in neither");
     }
 
     /// **A Plane token the tracker refuses is said once, and a new one is all it takes**

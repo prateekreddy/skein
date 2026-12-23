@@ -579,8 +579,14 @@ pub fn forget_visiting(home: &Path, fleet_id: &str) -> Vec<String> {
         Err(why) => return vec![format!("its visiting boxes, if it has any here: {why}")],
     };
     for v in boxes {
-        match crate::util::Name::checked(&v.box_name).and_then(|n| crate::sandbox::destroy_box(&n))
-        {
+        let removed = crate::util::Name::checked(&v.box_name).and_then(|name| {
+            // Deleted by itself already, or never brought up: only its record is left.
+            match crate::fleet::name_taken(&name) {
+                Ok(false) => Ok(None),
+                _ => crate::sandbox::destroy_box(&name),
+            }
+        });
+        match removed {
             Ok(warning) => {
                 if let Some(warning) = warning {
                     kept.push(format!("{} is gone, but {warning}", v.box_name));
@@ -1624,6 +1630,79 @@ mod tests {
         assert_eq!(
             crate::repos::visiting::of_fleet(&home, "f1ee7abc"),
             Ok(vec![])
+        );
+    }
+
+    /// **A visiting box that could not be removed with its pairing is removed by its own Delete, and
+    /// what is left of it goes when its machine is forgotten again** (SKEIN-2065), after pairing
+    /// anew. The same is so of one deleted by itself while its machine was paired.
+    ///
+    /// What would make it fail: `forget_visiting` asking `destroy_box` for a box that is not there
+    /// (it says the box could not be removed, for ever, and keeps its record), or dropping the
+    /// record of one it could not remove.
+    #[test]
+    fn a_visiting_box_deleted_by_itself_leaves_nothing_a_forget_cannot_clear() {
+        let _g = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
+        let _warden = crate::testutil::no_warden();
+        env.set("SKEIN_TEST_DOCKER", "/dev/null/docker");
+        env.set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
+        let v = crate::repos::visiting::ensure(&home, "f1ee7abc", "m3-max", "web", "web-amber")
+            .unwrap();
+        crate::testutil::placed(&v.box_name);
+        let refusing = crate::place::seam::install(Box::new(|_: &[String]| {
+            Some(vec!["sh".into(), "-c".into(), "exit 1".into()])
+        }));
+        assert_eq!(forget_visiting(&home, "f1ee7abc").len(), 1);
+        assert!(crate::place::shared_record(&v.box_name).is_some());
+        assert_eq!(
+            crate::repos::visiting::of_fleet(&home, "f1ee7abc"),
+            Ok(vec![v.clone()])
+        );
+        drop(refusing);
+
+        let _crossing = crate::place::seam::doing_nothing();
+        let name = crate::util::Name::new(&v.box_name).unwrap();
+        assert_eq!(crate::sandbox::destroy_box(&name), Ok(None));
+        assert!(crate::place::shared_record(&v.box_name).is_none());
+        assert_eq!(forget_visiting(&home, "f1ee7abc"), Vec::<String>::new());
+        assert_eq!(
+            crate::repos::visiting::of_fleet(&home, "f1ee7abc"),
+            Ok(vec![])
+        );
+    }
+
+    /// **A job that arrives while its visiting box is being deleted waits** (SKEIN-2065), and then
+    /// looks at whether it is still one.
+    ///
+    /// What would make it fail: `start_visiting_box` not taking `fleet::hold_start`, or reading the
+    /// box's record before it has it (it goes on to the sandbox).
+    #[test]
+    fn a_job_for_a_visiting_box_being_deleted_waits_for_the_delete() {
+        let _g = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
+        let _crossing = crate::place::seam::doing_nothing();
+        let v = crate::repos::visiting::ensure(&home, "f1ee7abc", "m3-max", "web", "web-amber")
+            .unwrap();
+        let name = crate::util::Name::new(&v.box_name).unwrap();
+        let held = crate::fleet::hold_start(&name, &mut |_| {}).expect("the hold");
+        let job = std::thread::spawn({
+            let v = v.clone();
+            move || crate::fleet::start_visiting_box(&v)
+        });
+        std::thread::sleep(Duration::from_millis(1500));
+        assert!(!job.is_finished(), "it did not wait: {:?}", job.join());
+        crate::repos::visiting::forget(&home, &v.box_name).unwrap();
+        drop(held);
+        assert_eq!(
+            job.join().unwrap(),
+            Err(format!("{} is not a visiting box skein made", v.box_name))
         );
     }
 

@@ -2177,7 +2177,10 @@ fn settle_start(name: &skein::util::Name, out: Result<(), StartFailed>) -> Resul
     match out {
         Ok(()) => Ok(()),
         Err(StartFailed::Start(why)) => {
-            skein::fleet::remember_start_failure(name, &why);
+            // Not a failed start: kept as one, it would put the deleted box back on the board.
+            if why != skein::fleet::deleted_meanwhile(name) {
+                skein::fleet::remember_start_failure(name, &why);
+            }
             Err(why)
         }
         Err(StartFailed::Attach(why)) => Err(up_but_not_attached(name, &why)),
@@ -2671,6 +2674,16 @@ mod tests {
             Some("no branch for box web-main"),
             "a failed start must leave its reason for the reconnect to read"
         );
+
+        // A start that waited out its box's delete is not one: recorded, it would put the box back
+        // on the board (SKEIN-2065).
+        std::fs::remove_file(&record).unwrap();
+        let name = skein::util::Name::new("web-main").unwrap();
+        let why = skein::fleet::deleted_meanwhile(&name);
+        let said = super::settle_start(&name, Err(super::StartFailed::Start(why.clone())))
+            .expect_err("a box that was not started fails the command");
+        assert_eq!(said, why);
+        assert!(!record.exists(), "a deleted box was kept as a failed start");
         let _ = std::fs::remove_dir_all(&home);
     }
 

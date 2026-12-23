@@ -898,6 +898,17 @@ fn remember_failed_step(name: &str, step: StartStep) {
     }
 }
 
+/// Refuse to remove a box never placed while a start of it is running: that is a box on its way.
+pub(crate) fn refuse_while_first_starting(name: &str) -> Result<(), String> {
+    match start_in_progress(name) {
+        true => Err(format!(
+            "a start of {name} is running now, so there is no failed start to remove. Wait for it to \
+             finish or fail."
+        )),
+        false => Ok(()),
+    }
+}
+
 /// **Forget a start that failed, for a box that was never placed** (SKEIN-1627): its reason, its
 /// step, and a start record whose process is gone. What removing a failed create's row means.
 ///
@@ -911,12 +922,7 @@ pub fn forget_failed_start(name: &str) -> Result<bool, String> {
     if !valid_name(name) {
         return Err(crate::util::box_name_refusal(name));
     }
-    if start_in_progress(name) {
-        return Err(format!(
-            "a start of {name} is running now, so there is no failed start to remove. Wait for it to \
-             finish or fail."
-        ));
-    }
+    refuse_while_first_starting(name)?;
     let mut had = false;
     // The start record only as it was read when judged dead: a start that began since has written
     // a new one, and removing that would hide a box on its way.
@@ -1872,7 +1878,7 @@ pub fn ensure_box_session_telling(name: &Name, tell: &mut dyn FnMut(&str)) -> Re
     // orphan. A second caller waits, and then finds the box up and addressed by the record the
     // first wrote. So does one that finds the whole box being restarted (SKEIN-2059): it had read
     // the restart's stop as a box to start.
-    let _one = hold_start(name, tell);
+    let _one = hold_start_unless_deleted(name, tell)?;
     let Some(record) = shared_record(name) else {
         return Ok(()); // not skein's to start — see `absent_box_reason`
     };
@@ -2050,9 +2056,14 @@ pub fn ensure_box_session_telling(name: &Name, tell: &mut dyn FnMut(&str)) -> Re
 
 /// **The one hold on starting a box**, until the answer is dropped (SKEIN-2059): taken by a restart
 /// of the whole box for its stop and its start (`sandbox::restart_box`), by a start
-/// (`sandbox::bring_box_up`, SKEIN-2063), and by a terminal that finds its box down
-/// ([`ensure_box_session_telling`]). Whoever comes second waits, then looks at the box as the first
-/// left it. A lock per box, so different boxes do not wait on each other.
+/// (`sandbox::bring_box_up`, SKEIN-2063), by a terminal that finds its box down
+/// ([`ensure_box_session_telling`]), by a job another machine sent ([`start_visiting_box`]), and by
+/// a delete, until the box is forgotten (`sandbox::destroy_box`, SKEIN-2065). Whoever comes second
+/// waits, then looks at the box as the first left it. A lock per box, so different boxes do not wait
+/// on each other.
+///
+/// **The lock file outlives its box**: removed, a start waiting on it and a start of a new box of
+/// the name would each hold a different file. An empty file nobody holds stops nothing.
 ///
 /// **Across processes**: a lock on a file (`state::locks::box_start`), so `skein attach` in a
 /// terminal waits for the cockpit server's restart, and is let go if the process holding it dies.
@@ -2071,7 +2082,8 @@ pub(crate) fn hold_start(
     let held = match crate::state::locks::take_within(&lock, Duration::from_secs(1)) {
         Ok(None) => {
             tell(&format!(
-                "{name} is already being started or restarted, so this waits for that to finish"
+                "{name} is already being started, restarted or deleted, so this waits for that to \
+                 finish"
             ));
             crate::state::locks::take(&lock)
         }
@@ -2080,10 +2092,31 @@ pub(crate) fn hold_start(
     };
     held.inspect_err(|why| {
         tell(&format!(
-            "could not check whether {name} is already being started ({why}), so going on"
+            "could not check whether {name} is already being started or deleted ({why}), so going on"
         ));
     })
     .ok()
+}
+
+/// [`hold_start`] for a start of a box: refused with [`deleted_meanwhile`] when the box was there
+/// before the wait and is not after it (SKEIN-2065). A name with no box before the wait is a box to
+/// be made, which is the caller's to do.
+pub(crate) fn hold_start_unless_deleted(
+    name: &Name,
+    tell: &mut dyn FnMut(&str),
+) -> Result<Option<crate::state::locks::Held>, String> {
+    let there = shared_record(name).is_some();
+    let held = hold_start(name, tell);
+    match there && shared_record(name).is_none() {
+        true => Err(deleted_meanwhile(name)),
+        false => Ok(held),
+    }
+}
+
+/// What a start that waited while its box was deleted fails with. It is not a failed start: kept as
+/// one, it would put the deleted box back on the board.
+pub fn deleted_meanwhile(name: &str) -> String {
+    format!("{name} was deleted, so it was not started")
 }
 
 /// How long [`up_as_a_start_leaves_it`] waits for whoever started the box to record it: the session

@@ -269,11 +269,76 @@ fn a_terminal_waits_for_a_restart_another_process_is_doing() {
 
     let (said, _) = terminal.join().unwrap();
     let waits = said.find(&format!(
-        "{HELD} is already being started or restarted, so this waits for that to finish"
+        "{HELD} is already being started, restarted or deleted, so this waits for that to finish"
     ));
     let starts = said.find(&format!("box {HELD} would come up UNCOVERED"));
     assert!(
         waits.is_some() && starts > waits,
         "the terminal did not say it waits and then look for itself: {said}"
+    );
+}
+
+/// **A terminal opened while its box is being deleted says the box was deleted, and stops**
+/// (SKEIN-2065). The delete is this test, holding the box's start lock and removing its placement as
+/// `destroy_box` does. The close is the one a pane of a box that is not there gets, which reopens
+/// only if a box of the name appears.
+///
+/// **What would make this fail:** the terminal route not asking again whether the box is there once
+/// it has waited (it tries the attach, or says skein tries again by itself), or
+/// `ensure_box_session_telling` answering that a deleted box is up.
+#[test]
+fn a_terminal_that_waited_out_a_delete_says_so_and_stops() {
+    const HELD: &str = "nomatch-deleting";
+    let home = token_home("terminal-deleting");
+    let place = home.join("places").join(format!("{HELD}.json"));
+    std::fs::create_dir_all(home.join("places")).unwrap();
+    std::fs::create_dir_all(fleet_root_in(&home)).unwrap();
+    std::fs::write(
+        &place,
+        serde_json::json!({
+            "sandbox": "skein-fleet",
+            "ns_pid": 2984806,
+            "home": "/home/agent",
+            "tree": fleet_root_in(&home).join(HELD).join("tree").display().to_string(),
+            "sock": fleet_root_in(&home).join(HELD).join("session.sock").display().to_string(),
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let (child, addr) = serving(
+        skein_server()
+            .env("SKEIN_HOME", home.path())
+            .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
+            .env_remove("SKEIN_ATTACH_CMD")
+            .env_remove("SKEIN_SHELL_CMD")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
+    let _kid = Kid(child);
+
+    let lock = skein::state::locks::box_start(home.path(), HELD);
+    let deleting = skein::state::locks::take(&lock).unwrap();
+    let terminal = std::thread::spawn({
+        let addr = addr.clone();
+        move || terminal_says(&addr, &format!("/api/boxes/{HELD}/terminal"))
+    });
+    std::thread::sleep(Duration::from_secs(4));
+    assert!(!terminal.is_finished(), "{:?}", terminal.join());
+    std::fs::remove_file(&place).unwrap();
+    drop(deleting);
+
+    let (said, close) = terminal.join().unwrap();
+    assert!(
+        said.contains(&format!("{HELD} was deleted, so it was not started"))
+            && said.contains(&format!("watching the board for {HELD}"))
+            && !said.contains("tries again by itself")
+            && !said.contains("no placement"),
+        "{said}"
+    );
+    assert!(
+        close
+            .as_ref()
+            .is_some_and(|(code, why)| *code == 4001 && why == "wait-box"),
+        "{close:?} after {said}"
     );
 }
