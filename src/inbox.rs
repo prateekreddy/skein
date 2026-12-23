@@ -285,6 +285,86 @@ pub fn keep_every_box() -> Result<usize, String> {
 mod tests {
     use super::*;
 
+    /// **A pass reads a box's inbox once, and not at all when nothing was written since the last**
+    /// (SKEIN-2029), counted by the kernel: an inotify watch on the inbox reports each file opened
+    /// in it. An answer lost after a pass that read nothing is back at the next.
+    ///
+    /// What would make it fail: the inbox read again for each answer (`mailbox::write_answer` in the
+    /// loop), a pass reading what it has read before, or a removal not seen.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_pass_reads_an_inbox_once_and_a_quiet_one_not_at_all() {
+        let _g = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
+        let name = Name::new("web-main").unwrap();
+        let inbox = crate::state::boxes::inbox(&home, "web-main");
+        std::fs::create_dir_all(&inbox).unwrap();
+        let asks = crate::state::home::asks_box(&home, "web-main");
+        std::fs::create_dir_all(&asks).unwrap();
+        for n in 0..20 {
+            let ask = crate::asks::Ask {
+                id: format!("q-{n:08x}"),
+                box_name: "web-main".into(),
+                question: format!("keep table {n}?"),
+                state: "answered".into(),
+                answer: "Keep it".into(),
+                decided: "2026-12-01T10:00:00Z".into(),
+                ..Default::default()
+            };
+            let body = serde_json::to_vec(&ask).unwrap();
+            std::fs::write(asks.join(format!("{}.json", ask.id)), body).unwrap();
+        }
+        assert_eq!(keep(&name), (20, Vec::new()));
+        // A look at what was written this moment is not trusted (`unmoved`).
+        std::thread::sleep(std::time::Duration::from_secs(4));
+
+        use std::os::unix::ffi::OsStrExt;
+        let at = std::ffi::CString::new(inbox.as_os_str().as_bytes()).unwrap();
+        // SAFETY: a descriptor of this test's own, and a path that ends in NUL.
+        let mut watch = unsafe {
+            use std::os::fd::FromRawFd;
+            let fd = libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC);
+            assert!(fd >= 0 && libc::inotify_add_watch(fd, at.as_ptr(), libc::IN_OPEN) >= 0);
+            std::fs::File::from_raw_fd(fd)
+        };
+        // Every event is a header, then `len` bytes of the file's name; the directory's own has none.
+        let mut opened = || {
+            use std::io::Read;
+            let (mut n, mut buf) = (0, vec![0u8; 256 * 1024]);
+            while let Ok(got) = watch.read(&mut buf) {
+                let mut at = 0;
+                while at < got {
+                    let len = u32::from_ne_bytes(buf[at + 12..at + 16].try_into().unwrap());
+                    n += usize::from(len > 0);
+                    at += 16 + len as usize;
+                }
+            }
+            n
+        };
+        assert_eq!(keep(&name), (0, Vec::new()));
+        assert_eq!(
+            opened(),
+            20,
+            "one pass over 20 answers in an inbox of 20 files"
+        );
+        for _ in 0..5 {
+            assert_eq!(keep(&name), (0, Vec::new()));
+        }
+        assert_eq!(
+            opened(),
+            0,
+            "five passes with nothing written since the last"
+        );
+
+        let lost = std::fs::read_dir(&inbox).unwrap().next().unwrap().unwrap();
+        std::fs::remove_file(lost.path()).unwrap();
+        assert_eq!(keep(&name), (1, Vec::new()));
+        assert!(lost.path().exists());
+    }
+
     /// **An answer that was lost is back after one pass, the same file it was** (SKEIN-1517).
     ///
     /// The owner answers a question, its answer is deleted from the box's inbox, and one pass puts
