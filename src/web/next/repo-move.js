@@ -313,8 +313,10 @@ document.addEventListener("input", e => {
 // ---------- Settings, Import a repo (the other half of a move by file) ----------
 // The file goes to the server first, whole (`POST /api/repo-imports`), then the passphrase opens and
 // imports it (`POST /api/repo-imports/<ticket>`). A wrong passphrase keeps the file and what was
-// typed, so it can be put right and sent again; leaving the page forgets it (`DELETE /api/repo-imports/<ticket>`).
-let RI = { ticket: "", name: "", busy: "", pass: "", said: "", tone: "", repo: "" };
+// typed, so it can be put right and sent again; leaving the page forgets both (`DELETE
+// /api/repo-imports/<ticket>`), except while the file is being sent or imported.
+const repoImportFresh = () => ({ ticket: "", name: "", busy: "", pass: "", said: "", tone: "", repo: "" });
+let RI = repoImportFresh();
 function drawRepoImport() {
   const el = document.getElementById("repoimport");
   if (!el) return;
@@ -335,9 +337,15 @@ async function repoImportForget() {
   RI.ticket = "";
   try { await fetch(`/api/repo-imports/${encodeURIComponent(t)}`, { method: "DELETE" }); } catch { /* swept after a day */ }
 }
+function repoImportLeft() {
+  if (RI.busy || !RI.ticket) return;
+  repoImportForget();
+  RI = repoImportFresh();
+  drawRepoImport();
+}
 async function repoImportSend(file) {
   await repoImportForget();
-  RI = { ticket: "", name: file.name, busy: "send", pass: "", said: "", tone: "", repo: "" };
+  RI = { ...repoImportFresh(), name: file.name, busy: "send" };
   drawRepoImport();
   try {
     const r = await fetch("/api/repo-imports", { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file });
@@ -365,7 +373,7 @@ async function repoImportGo() {
       throw new Error(text.trim() || r.statusText);
     }
     const d = JSON.parse(text);
-    RI = { ticket: "", name: "", busy: "", pass: "", said: d.said || "Imported.", tone: "ok", repo: d.repo || "" };
+    RI = { ...repoImportFresh(), said: d.said || "Imported.", tone: "ok", repo: d.repo || "" };
     loadRepos();
   } catch (e) {
     // With the file gone there is nothing left for the passphrase to open.

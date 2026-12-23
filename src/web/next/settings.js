@@ -10,6 +10,7 @@
 // `show` runs only while Settings is on screen, after the page's body is unhidden, so a page may
 // read its body's `hidden` to know it is the one showing. The functions it calls are declared by
 // the page's own part, later in the one script; they are looked up when `show` runs, not here.
+// `left` runs whenever another page or another place is shown, so it may run with nothing to do.
 // `find` is what the palette calls the page where its nav label alone would read as something else
 // (Fleet is also a place), and `hint` replaces the palette's "Settings" beside it.
 //
@@ -21,7 +22,7 @@ const SETTING_PAGES = [
   { key: "update", label: "Update", find: "Update skein", body: "update", show: () => showUpdate() },
   { key: "fleet", label: "Fleet", find: "Fleet settings", body: "fleetset", show: () => { drawFleetSet(); loadFleetSet(); } },
   { key: "tracking", label: "Work tracking", body: "tracking", show: () => showTracking() },
-  { key: "import", label: "Import a repo", find: "Import a repo from a file", body: "repoimport", show: () => drawRepoImport() },
+  { key: "import", label: "Import a repo", find: "Import a repo from a file", body: "repoimport", show: () => drawRepoImport(), left: () => repoImportLeft() },
   { key: "keys", label: "Keyboard shortcuts", hint: "?", body: "keysheet", show: () => drawKeySheet() },
 ];
 const settingPage = key => SETTING_PAGES.find(p => p.key === key) || null;
@@ -48,6 +49,10 @@ const settingPage = key => SETTING_PAGES.find(p => p.key === key) || null;
   });
 })();
 
+// Tell every page of Settings but `shown` that it is not on screen; with none, all of them.
+function settingsLeft(shown = null) {
+  for (const p of SETTING_PAGES) if (p !== shown && p.left) p.left();
+}
 // Which of Settings' pages is on screen. `go("settings")` comes here; a key the list does not
 // name shows its first page.
 function showSetting(which) {
@@ -59,6 +64,7 @@ function showSetting(which) {
   }
   for (const el of document.querySelectorAll(".setpage .setbody")) el.hidden = el.id !== on.body;
   if (NX.place !== "settings") return;
+  settingsLeft(on);
   on.show();
   saveView();
 }

@@ -1213,7 +1213,7 @@ function go(place, box) {
   for (const el of document.querySelectorAll(".place")) el.classList.toggle("on", el.id === `place-${place}`);
   for (const el of document.querySelectorAll(".navi[data-place]")) el.classList.toggle("on", el.dataset.place === place);
   if (place === "box") showTerm(box);
-  if (place === "settings") showSetting();
+  if (place === "settings") showSetting(); else settingsLeft();
   if (place === "setup") openFirstRun();
   renderTabs();
   renderRail();
@@ -1742,6 +1742,7 @@ async function askAgain() {
 // `show` runs only while Settings is on screen, after the page's body is unhidden, so a page may
 // read its body's `hidden` to know it is the one showing. The functions it calls are declared by
 // the page's own part, later in the one script; they are looked up when `show` runs, not here.
+// `left` runs whenever another page or another place is shown, so it may run with nothing to do.
 // `find` is what the palette calls the page where its nav label alone would read as something else
 // (Fleet is also a place), and `hint` replaces the palette's "Settings" beside it.
 //
@@ -1753,7 +1754,7 @@ const SETTING_PAGES = [
   { key: "update", label: "Update", find: "Update skein", body: "update", show: () => showUpdate() },
   { key: "fleet", label: "Fleet", find: "Fleet settings", body: "fleetset", show: () => { drawFleetSet(); loadFleetSet(); } },
   { key: "tracking", label: "Work tracking", body: "tracking", show: () => showTracking() },
-  { key: "import", label: "Import a repo", find: "Import a repo from a file", body: "repoimport", show: () => drawRepoImport() },
+  { key: "import", label: "Import a repo", find: "Import a repo from a file", body: "repoimport", show: () => drawRepoImport(), left: () => repoImportLeft() },
   { key: "keys", label: "Keyboard shortcuts", hint: "?", body: "keysheet", show: () => drawKeySheet() },
 ];
 const settingPage = key => SETTING_PAGES.find(p => p.key === key) || null;
@@ -1780,6 +1781,10 @@ const settingPage = key => SETTING_PAGES.find(p => p.key === key) || null;
   });
 })();
 
+// Tell every page of Settings but `shown` that it is not on screen; with none, all of them.
+function settingsLeft(shown = null) {
+  for (const p of SETTING_PAGES) if (p !== shown && p.left) p.left();
+}
 // Which of Settings' pages is on screen. `go("settings")` comes here; a key the list does not
 // name shows its first page.
 function showSetting(which) {
@@ -1791,6 +1796,7 @@ function showSetting(which) {
   }
   for (const el of document.querySelectorAll(".setpage .setbody")) el.hidden = el.id !== on.body;
   if (NX.place !== "settings") return;
+  settingsLeft(on);
   on.show();
   saveView();
 }
@@ -6760,8 +6766,10 @@ document.addEventListener("input", e => {
 // ---------- Settings, Import a repo (the other half of a move by file) ----------
 // The file goes to the server first, whole (`POST /api/repo-imports`), then the passphrase opens and
 // imports it (`POST /api/repo-imports/<ticket>`). A wrong passphrase keeps the file and what was
-// typed, so it can be put right and sent again; leaving the page forgets it (`DELETE /api/repo-imports/<ticket>`).
-let RI = { ticket: "", name: "", busy: "", pass: "", said: "", tone: "", repo: "" };
+// typed, so it can be put right and sent again; leaving the page forgets both (`DELETE
+// /api/repo-imports/<ticket>`), except while the file is being sent or imported.
+const repoImportFresh = () => ({ ticket: "", name: "", busy: "", pass: "", said: "", tone: "", repo: "" });
+let RI = repoImportFresh();
 function drawRepoImport() {
   const el = document.getElementById("repoimport");
   if (!el) return;
@@ -6782,9 +6790,15 @@ async function repoImportForget() {
   RI.ticket = "";
   try { await fetch(`/api/repo-imports/${encodeURIComponent(t)}`, { method: "DELETE" }); } catch { /* swept after a day */ }
 }
+function repoImportLeft() {
+  if (RI.busy || !RI.ticket) return;
+  repoImportForget();
+  RI = repoImportFresh();
+  drawRepoImport();
+}
 async function repoImportSend(file) {
   await repoImportForget();
-  RI = { ticket: "", name: file.name, busy: "send", pass: "", said: "", tone: "", repo: "" };
+  RI = { ...repoImportFresh(), name: file.name, busy: "send" };
   drawRepoImport();
   try {
     const r = await fetch("/api/repo-imports", { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file });
@@ -6812,7 +6826,7 @@ async function repoImportGo() {
       throw new Error(text.trim() || r.statusText);
     }
     const d = JSON.parse(text);
-    RI = { ticket: "", name: "", busy: "", pass: "", said: d.said || "Imported.", tone: "ok", repo: d.repo || "" };
+    RI = { ...repoImportFresh(), said: d.said || "Imported.", tone: "ok", repo: d.repo || "" };
     loadRepos();
   } catch (e) {
     // With the file gone there is nothing left for the passphrase to open.

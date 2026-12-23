@@ -304,6 +304,53 @@ await check("Cancel before the file is whole stops the move, keeps no file and b
 console.log("\non the other machine");
 const other = await open("to");
 await other.goto(`${base("to")}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
+// SKEIN-2051.
+await check("leaving Import a repo forgets the sent file and the passphrase typed for it, but not while it is being imported", async () => {
+  const held = () => { try { return fs.readdirSync(path.join(homes.to, ".skein-import-files")).length; } catch { return 0; } };
+  const page = key => other.locator(`.setnav [data-setting="${key}"]`).click();
+  const send = async () => {
+    await other.locator("#rifile").setInputFiles(file);
+    if (!(await until(() => visible("#ripass", other), 8000, other))) throw new Error(`the file was not taken: ${JSON.stringify(await text("#risaid", other))}`);
+    if (!held()) throw new Error("the server holds no sent file, so this proves nothing");
+    await other.locator("#ripass").fill("half a passphrase");
+  };
+  const gone = async how => {
+    if (!(await until(() => !held(), 8000, other))) throw new Error(`the sent file is still on the server after leaving by ${how}`);
+    if (await other.locator("#ripass").count()) throw new Error(`the passphrase is still on the page after leaving by ${how}`);
+  };
+  await other.locator("#nav-settings").click();
+  await page("import");
+  await send();
+  await page("keys");
+  await gone("another of Settings' pages");
+  await page("import");
+  await send();
+  await other.locator("#nav-inbox").click();
+  await gone("another place");
+  await other.locator("#nav-settings").click();
+  if (await visible("#ripass", other)) throw new Error("coming back finds a file to import");
+  await send();
+  let go;
+  const gate = new Promise(r => { go = r; });
+  const deleted = [];
+  const hold = async route => {
+    if (route.request().method() === "DELETE") { deleted.push(route.request().url()); return route.continue(); }
+    await gate;
+    return route.fulfill({ status: 400, contentType: "text/plain", body: "That passphrase does not open this file. Nothing was imported." });
+  };
+  await other.route("**/api/repo-imports/*", hold);
+  await other.locator("#rigo").click();
+  if (!(await until(async () => (await text("#rigo", other)) === "Importing…", 8000, other))) throw new Error("the import did not start");
+  await page("keys");
+  await page("import");
+  if (deleted.length || !held()) throw new Error("leaving during the import forgot the file");
+  go();
+  if (!(await until(async () => (await text("#risaid", other)).startsWith("That passphrase does not open"), 8000, other))) throw new Error(`it says ${JSON.stringify(await text("#risaid", other))}`);
+  if ((await other.locator("#ripass").inputValue()) !== "half a passphrase") throw new Error("the passphrase did not stay");
+  await other.unroute("**/api/repo-imports/*", hold);
+  await page("keys");
+  await gone("another page once it was answered");
+});
 await check("Settings, Import a repo takes the file, refuses a wrong passphrase in the design's words, and imports it with the right one", async () => {
   await other.locator("#nav-settings").click();
   await other.locator('.setnav [data-setting="import"]').click();
