@@ -189,6 +189,10 @@ const BROWSER_SUITES: [&str; 40] = [
     // words, a one-time copy the server records, and two adds in a row each sent once (SKEIN-1674,
     // SKEIN-1696).
     "next-repo",
+    // "Restart them all" at /next: it lists what it would restart and asks first, sends the boxes
+    // it named, counts the time down on Update and the Inbox, and Cancel ends it; and Archive
+    // naming the box with work running before it stops it (SKEIN-1428).
+    "next-restarts",
     // Move to another machine at /next, between two real servers: the To list with Holds-off
     // greyed, what goes with sizes, a paired machine as far as the check, the wait for an agent
     // mid-turn before the move by file, the sealed file downloaded, Cancel bringing a repo back,

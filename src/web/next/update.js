@@ -128,8 +128,8 @@ function drawUpdate() {
     + updStallHtml()
     + `<pre class="updlog" id="updlog"${running || UPD.saw ? "" : " hidden"}>${esc(UPD.saw)}</pre>`
     + `</div>` + updVersionsHtml());
-  // Back at the end unless the reader had scrolled up: the stall notice points at the last lines.
   rstTick();
+  // Back at the end unless the reader had scrolled up: the stall notice points at the last lines.
   const now = updEl.querySelector("#updlog");
   if (now) now.scrollTop = keepScroll === null ? now.scrollHeight : keepScroll;
 }

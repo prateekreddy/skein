@@ -424,6 +424,8 @@ const railHas = sel => page.locator(`#railbody ${sel}`).count();
 await check("Archive says it keeps everything, the server records it, and the rail leaves the repo and its boxes out", async () => {
   if (!(await text("#rparchivesays")).includes("keeps everything")) throw new Error(`Archive says ${JSON.stringify(await text("#rparchivesays"))}`);
   await page.locator("#rparchive").click();
+  // alpha-main is mid-turn, so the page asks before it stops it.
+  await page.locator("#rparchivego").click();
   if (!(await until(async () => (await text('#repopage [data-said="archive"]')).startsWith("Archived.")))) throw new Error(`it says ${JSON.stringify(await text('#repopage [data-said="archive"]'))}`);
   const rec = await page.evaluate(async () => (await (await fetch("/api/repos")).json()).find(x => x.id === "alpha"));
   if (!rec || rec.archived !== true) throw new Error(`the server has ${JSON.stringify(rec)}`);

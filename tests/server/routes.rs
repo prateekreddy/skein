@@ -1726,6 +1726,7 @@ fn the_server_lists_each_reconciler_with_its_last_run() {
             "usage",
             "versions",
             "rollout-restarts",
+            "restarts",
             "memories",
             "unowned",
             "tokens",

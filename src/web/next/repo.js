@@ -588,8 +588,6 @@ document.addEventListener("keydown", e => {
 });
 
 // ---------- Archive (SKEIN-1657) ----------
-// The flag is written and the running boxes stopped by the server; this redraws from its answer
-// and says which boxes stopped, or which would not.
 // Archive's press: at once when no box of the repo has work running, and otherwise the row names
 // those that have and asks. The jobs are read again, since they decide it.
 async function pressArchive() {
@@ -601,6 +599,8 @@ async function pressArchive() {
   renderRepo();
   document.getElementById("rparchiveask")?.scrollIntoView({ block: "nearest" });
 }
+// The flag is written and the running boxes stopped by the server; this redraws from its answer
+// and says which boxes stopped, or which would not.
 async function archiveRepoNow(on) {
   const id = RP.id;
   if (!id || archiveBusy) return;
