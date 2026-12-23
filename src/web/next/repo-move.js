@@ -312,8 +312,8 @@ document.addEventListener("input", e => {
 
 // ---------- Settings, Import a repo (the other half of a move by file) ----------
 // The file goes to the server first, whole (`POST /api/repo-imports`), then the passphrase opens and
-// imports it (`POST /api/repo-imports/<ticket>`). A wrong passphrase keeps the file, so it can be
-// typed again; leaving the page forgets it (`DELETE /api/repo-imports/<ticket>`).
+// imports it (`POST /api/repo-imports/<ticket>`). A wrong passphrase keeps the file and what was
+// typed, so it can be put right and sent again; leaving the page forgets it (`DELETE /api/repo-imports/<ticket>`).
 let RI = { ticket: "", name: "", busy: "", pass: "", said: "", tone: "", repo: "" };
 function drawRepoImport() {
   const el = document.getElementById("repoimport");
@@ -368,7 +368,9 @@ async function repoImportGo() {
     RI = { ticket: "", name: "", busy: "", pass: "", said: d.said || "Imported.", tone: "ok", repo: d.repo || "" };
     loadRepos();
   } catch (e) {
-    RI.busy = ""; RI.pass = ""; RI.said = e.message; RI.tone = "bad";
+    // With the file gone there is nothing left for the passphrase to open.
+    if (!RI.ticket) RI.pass = "";
+    RI.busy = ""; RI.said = e.message; RI.tone = "bad";
   }
   drawRepoImport();
 }

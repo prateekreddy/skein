@@ -38,7 +38,8 @@
 //
 // Under "a form typed in while what it sent is out": the memory file fails when `saveMemory` puts
 // the saved text in `MM.draft` whatever was typed since; the pairing code when `fsPair` writes what
-// it sent back into its fields; the identity form when its fields are not `readonly` while it is out.
+// it sent back into its fields; the identity form when its fields are not `readonly` while it is out;
+// the Inbox item when `ibSend` moves the selection on whatever item is open.
 //
 //   node tests/ui/next-keeptyping.mjs
 import { chromium } from "playwright";
@@ -766,6 +767,25 @@ await check("a form that closes when it is saved takes no keys while it is out, 
   if (!(await until(async () => (await page.locator("#identities").innerText()).includes("not that name")))) throw new Error("the refusal was not said");
   await page.keyboard.type(" and C");
   await holds("#idsname", "idsname", "Client A and C");
+  await save.end();
+});
+await check("an Inbox item opened while another's answer is out stays open, with what is typed in it, when that answer lands", async () => {
+  await afresh();
+  await page.locator("#nav-inbox").click();
+  for (const q of [PICK, FIRST]) if (!(await until(async () => (await question(q).count()) === 1))) throw new Error(`${q} is not listed`);
+  await question(PICK).click();
+  const save = await holdPost("**/api/**");
+  await page.locator('#inboxdetail [data-choice="0"]').click();
+  if (!(await until(() => save.posts.length === 1))) throw new Error("the answer was not sent");
+  await question(FIRST).click();
+  await page.locator("#inboxreply").click();
+  await page.keyboard.type("only what");
+  save.release();
+  if (!(await until(async () => (await question(PICK).count()) === 0))) throw new Error("the answered question is still listed");
+  await page.keyboard.type(" changed");
+  const on = await page.locator("#inboxlist .qrow.on .qtext").innerText();
+  if (!on.includes(FIRST)) throw new Error(`the page moved to ${JSON.stringify(on)}`);
+  await holds("#inboxreply", "inboxreply", "only what changed");
   await save.end();
 });
 

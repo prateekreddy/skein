@@ -387,12 +387,15 @@ async function ibSend(item, send) {
       const said = inboxAnswerSaid(item.box, (await r.json().catch(() => null) || {}).posted);
       if (said) notice(said.text, said.ok ? undefined : "warn");
       ibForgetTyped(item.key);
-      // The next item takes the selection, so answering down the list is one key after another.
-      const items = ibItems();
-      const i = items.findIndex(x => x.key === item.key);
-      const next = items[i + 1] || items[i - 1];
-      IB.sel = next ? next.key : null;
-      if (!next) IB.open = false;
+      // The next item takes the selection, so answering down the list is one key after another. An
+      // item the person has opened since the press keeps it.
+      if (IB.sel === item.key) {
+        const items = ibItems();
+        const i = items.findIndex(x => x.key === item.key);
+        const next = items[i + 1] || items[i - 1];
+        IB.sel = next ? next.key : null;
+        if (!next) IB.open = false;
+      }
     }
   } catch (e) {
     IB.said = { key: item.key, text: `Not recorded: ${(e && e.message) || e}` };
