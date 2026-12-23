@@ -136,7 +136,7 @@ mod tests {
             "case \"$1\" in ls) exit \"$NPM_LS\" ;; config) exit 0 ;; esac",
         );
         stub(&stubs, "dpkg-query", "echo \"$DPKG\"");
-        let script = substrate_script("libnss3", "prettier").replace(
+        let script = script_for_stubs("libnss3", "prettier").replace(
             "/tmp/skein-substrate.log",
             &dir.join("log").to_string_lossy(),
         );
@@ -187,6 +187,15 @@ mod tests {
         assert_eq!(sh_quote("a'; rm -rf /; '"), r#"'a'\''; rm -rf /; '\'''"#);
     }
 
+    /// [`substrate_script`] whole, for a test that runs it with nothing but stubs to install with.
+    /// Declared by the stand-in, since a test's own script refuses to install
+    /// ([`crate::place::may_change_this_machine`]).
+    fn script_for_stubs(apt: &str, npm: &str) -> String {
+        let _env = crate::testutil::env_lock();
+        let _stubs = crate::place::seam::install(Box::new(|_: &[String]| None));
+        substrate_script(apt, npm)
+    }
+
     /// Write `body` as an executable script at `dir/name`.
     fn stub(dir: &std::path::Path, name: &str, body: &str) {
         let path = dir.join(name);
@@ -223,7 +232,7 @@ mod tests {
             stub(&stubs, tool, "exit 0");
         }
 
-        let script = substrate_script("", "");
+        let script = script_for_stubs("", "");
         let out = std::process::Command::new("bash")
             .arg("-c")
             .arg(&script)
