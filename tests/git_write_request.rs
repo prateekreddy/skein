@@ -343,8 +343,8 @@ fn a_github_repo_with_no_token_is_named_on_stderr_and_nothing_else_is() {
     assert_eq!(out, "", "a repo with no token must still get no credential");
     assert_eq!(
         err,
-        "skein: this box has no GitHub token for other-org/sub, so git cannot sign in to it. To \
-         reach it, ask the person to add other-org/sub as a repo in the cockpit, or to tick it on \
+        "skein: this box has no GitHub token for other-org/sub, so git and gh cannot sign in to it. \
+         To reach it, ask the person to add other-org/sub as a repo in the cockpit, or to tick it on \
          a token of the identity this box acts as, under Settings → GitHub identities.\n"
     );
     assert!(

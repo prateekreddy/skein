@@ -585,6 +585,81 @@ fn a_repository_outside_the_placeholders_scope_is_refused_and_never_sent() {
     );
 }
 
+/// **`gh` about a repository this box has no token for says so, and never to log in** (SKEIN-2058),
+/// behind the broker and without it. gh's own answer is to run `gh auth login` or set `GH_TOKEN`.
+///
+/// Fails if gh's advice reaches the agent (the shim running gh and passing on all it says), if the
+/// repository, the owner or the tool to ask with is not named, if gh's exit status is not passed
+/// on, if a box whose repo has no identity is sent to ask for write access, or if any of it is said
+/// where the box has a token or gh needed none.
+#[test]
+fn gh_for_a_repo_with_no_token_says_so_and_never_to_log_in() {
+    if !ready() {
+        return;
+    }
+    let rig = rig("notoken");
+    let err = |out: &std::process::Output| String::from_utf8_lossy(&out.stderr).into_owned();
+    let direct = [("HTTPS_PROXY", ""), ("https_proxy", "")];
+    for (route, env) in [("broker", &[][..]), ("direct", &direct[..])] {
+        for (args, status) in [
+            (&["gh", "api", "repos/stranger/x/actions/secrets"][..], 4),
+            (&["gh", "pr", "list", "-R", "stranger/x"][..], 4),
+        ] {
+            let out = rig.walled(&rig.tmp, args, env);
+            let said = err(&out);
+            assert!(
+                !said.contains("gh auth login") && !said.contains("populate"),
+                "{route} {args:?}: told to log in: {}",
+                text(&out)
+            );
+            assert!(
+                said.starts_with(
+                    "skein: this box has no GitHub token for stranger/x, so git and gh"
+                ) && said.contains("do not log gh in")
+                    && said.contains("skein_ask_person")
+                    && said.contains("skein_request_write"),
+                "{route} {args:?}: {}",
+                text(&out)
+            );
+            assert_eq!(out.status.code(), Some(status), "{route} {args:?}");
+        }
+        // Its own repository, and a command that needs no token.
+        let own = rig.walled(&rig.tmp, &["gh", "auth", "token"], env);
+        assert!(own.status.success() && err(&own).is_empty(), "{route}");
+        let about = [("GH_REPO", "stranger/x")];
+        let env: Vec<_> = env.iter().chain(&about).copied().collect();
+        let version = rig.walled(&rig.tmp, &["gh", "--version"], &env);
+        assert!(
+            version.status.success() && err(&version).is_empty(),
+            "{route}: {}",
+            text(&version)
+        );
+        assert!(String::from_utf8_lossy(&version.stdout).starts_with("gh version"));
+    }
+    let own = rig.walled(&rig.tmp, &["gh", "api", "repos/o/r"], &[]);
+    assert!(
+        own.status.success() && err(&own).is_empty(),
+        "{}",
+        text(&own)
+    );
+
+    std::fs::write(
+        rig.home.join("boxes/alpha/git-tokens/identity"),
+        "the owner set this box's own repository, o/r, to No identity.\n",
+    )
+    .unwrap();
+    let out = rig.walled(&rig.tmp, &["gh", "api", "repos/stranger/x"], &[]);
+    let said = err(&out);
+    assert!(
+        said.contains("to No identity.")
+            && said.contains("skein_ask_person")
+            && !said.contains("skein_request_write")
+            && !said.contains("gh auth login"),
+        "{}",
+        text(&out)
+    );
+}
+
 /// **`gh api --paginate` reaches every page of the repository in scope, and a repository by its
 /// number is only ever that one.** GitHub's own link to page two is `/repositories/<id>/…`.
 ///

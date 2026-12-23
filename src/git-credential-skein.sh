@@ -148,7 +148,7 @@ if [ -n "$why" ]; then
 fi
 if [ -z "$token" ]; then
   [ -n "$why" ] && exit 0
-  printf 'skein: this box has no GitHub token for %s/%s, so git cannot sign in to it. To reach it, ask the person to add %s/%s as a repo in the cockpit, or to tick it on a token of the identity this box acts as, under Settings → GitHub identities.\n' \
+  printf 'skein: this box has no GitHub token for %s/%s, so git and gh cannot sign in to it. To reach it, ask the person to add %s/%s as a repo in the cockpit, or to tick it on a token of the identity this box acts as, under Settings → GitHub identities.\n' \
     "$owner" "$name" "$owner" "$name" >&2
   exit 0
 fi
