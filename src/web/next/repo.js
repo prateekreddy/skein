@@ -646,41 +646,67 @@ async function archiveRepoNow(on) {
 // Draw after the event a save began in: a Tab out of a field fires its change before the focus
 // moves, and a field rebuilt in between loses the focus to the page's body.
 function renderRepoAfterEvent() { setTimeout(renderRepo); }
-async function saveRepoSetting(key, body) {
-  const id = RP.id;
+// One save at a time, whichever setting: two of one field arrive in the order they were made, and
+// the CI build folders and their cap, which are one record at the server, never put each other back.
+// `fields` are the ones it carries (`rdSent`, redraw.js), so what is typed or chosen meanwhile stays.
+// `send(id)` makes the save and answers what to say; it runs even if the person has gone to another
+// page, and a refusal then is a notice, since the row it belongs to is not on screen.
+let repoSaving = Promise.resolve();
+const repoLastSave = new Map();     // repo and setting -> its latest save, the one the row speaks of
+function repoSave(key, fields, send) {
+  const id = RP.id, row = `${id} ${key}`, settle = rdSent(fields);
+  repoLastSave.set(row, settle);
   RP.said[key] = { text: "saving…", tone: "" };
-  repoWrites++;
   renderRepoAfterEvent();
-  try {
-    const r = await fetch(`/api/repos/${encodeURIComponent(id)}/settings`, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
-    });
-    if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim().split("\n")[0]);
-    const rec = await r.json().catch(() => null);
-    if (RP.id !== id) return;
-    if (rec && rec.id === id) { const { tracking, ...fields } = rec; RP.rec = { ...RP.rec, ...fields }; }
-    // The record leaves out an identity it does not have and reading only when it is off, so the
-    // merge above would keep the old ones.
-    if (rec && rec.id === id && key === "local_identity") RP.rec = { ...RP.rec, identity: rec.identity || "", identity_reads_only: !!rec.identity_reads_only };
-    if (rec && rec.id === id && key === "identity") {
-      RP.rec = { ...RP.rec, identity: rec.identity || "", no_identity: !!rec.no_identity, identity_note: rec.identity_note || "", identity_candidates: rec.identity_candidates || [] };
-      // The identities to pick from are read only for a repo with none (`loadRepoPage`).
-      if (!RP.ids && !RP.idsUnread && !rec.identity) loadRepoPage(id);
-    }
-    // And the switch when it is off.
-    if (rec && rec.id === id && key === "jobs_may_leave") RP.rec = { ...RP.rec, jobs_may_leave: !!rec.jobs_may_leave };
-    if (key === "kinds") RP.kinds = await readJson(`/api/repos/${encodeURIComponent(id)}/kinds`).catch(() => RP.kinds);
-    RP.restart[key] = repoStillOld(repoBoxRows(NX.boxes, id, { groupOf, labelOf, railDot }), key);
-    // A change of connection retires the tokens its boxes held from the old one (SKEIN-1753), and
-    // the answer says what became of them: revoked, or not yet and why.
-    const t = rec && rec.tracking;
-    const told = t ? [t.said, ...(t.warnings || [])].filter(Boolean) : [];
-    RP.said[key] = { text: ["Saved.", ...told].join(" "), tone: t && (t.warnings || []).length ? "bad" : "ok" };
-  } catch (e) {
-    RP.said[key] = { text: `Not saved: ${e.message}`, tone: "bad" };
-  }
+  repoSaving = repoSaving.then(async () => {
+    let said, ok = true;
+    try { said = await send(id); }
+    catch (e) { ok = false; said = { text: `Not saved: ${e.message}`, tone: "bad" }; }
+    settle(ok);
+    const latest = repoLastSave.get(row) === settle;
+    if (latest) repoLastSave.delete(row);
+    if (RP.id !== id) { if (latest && said.tone === "bad") notice(`In ${id}'s settings: ${said.text}`, "warn"); return; }
+    if (latest) RP.said[key] = said;
+    renderRepo();
+  });
+  return repoSaving;
+}
+function saveRepoSetting(key, body, fields = []) {
   repoWrites++;
-  renderRepo();
+  return repoSave(key, fields, async id => {
+    try { return await sendRepoSetting(id, key, body); } finally { repoWrites++; }
+  });
+}
+async function sendRepoSetting(id, key, body) {
+  const r = await fetch(`/api/repos/${encodeURIComponent(id)}/settings`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+  });
+  if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim().split("\n")[0]);
+  const rec = await r.json().catch(() => null);
+  // A change of connection retires the tokens its boxes held from the old one (SKEIN-1753), and
+  // the answer says what became of them: revoked, or not yet and why.
+  const t = rec && rec.tracking;
+  const told = t ? [t.said, ...(t.warnings || [])].filter(Boolean) : [];
+  const said = { text: ["Saved.", ...told].join(" "), tone: t && (t.warnings || []).length ? "bad" : "ok" };
+  if (RP.id !== id) return said;
+  if (rec && rec.id === id) { const { tracking, ...fields } = rec; RP.rec = { ...RP.rec, ...fields }; }
+  // The record leaves out an identity it does not have and reading only when it is off, so the
+  // merge above would keep the old ones.
+  if (rec && rec.id === id && key === "local_identity") RP.rec = { ...RP.rec, identity: rec.identity || "", identity_reads_only: !!rec.identity_reads_only };
+  if (rec && rec.id === id && key === "identity") {
+    RP.rec = { ...RP.rec, identity: rec.identity || "", no_identity: !!rec.no_identity, identity_note: rec.identity_note || "", identity_candidates: rec.identity_candidates || [] };
+    // The identities to pick from are read only for a repo with none (`loadRepoPage`).
+    if (!RP.ids && !RP.idsUnread && !rec.identity) loadRepoPage(id);
+  }
+  // And the switch when it is off.
+  if (rec && rec.id === id && key === "jobs_may_leave") RP.rec = { ...RP.rec, jobs_may_leave: !!rec.jobs_may_leave };
+  if (key === "kinds") {
+    const kinds = await readJson(`/api/repos/${encodeURIComponent(id)}/kinds`).catch(() => null);
+    if (RP.id !== id) return said;
+    if (kinds) RP.kinds = kinds;
+  }
+  RP.restart[key] = repoStillOld(repoBoxRows(NX.boxes, id, { groupOf, labelOf, railDot }), key);
+  return said;
 }
 // Asked apart from the rest of the page: the server measures the folders to answer. An answer a save
 // overtook is dropped, since the save asks again.
@@ -693,44 +719,30 @@ async function readRepoCiBuilds(id) {
   if (ci || !RP.ci) { RP.ci = ci; RP.ciUnread = unread; }
   renderRepo();
 }
-// One save at a time: the server keeps the folders and the cap as one record, and a save sent before
-// the last one answered would put the other field back to what it was.
-let repoCiSaving = Promise.resolve();
 let repoCiWrites = 0;
 function saveRepoCiBuilds(key, el) {
-  const id = RP.id, sent = el.value;
-  RP.said[key] = { text: "saving…", tone: "" };
-  renderRepoAfterEvent();
-  repoCiSaving = repoCiSaving.then(async () => {
-    if (RP.id !== id || !RP.ci) return;
-    const was = RP.ci.output.declared;
+  const sent = el.value;
+  return repoSave(key, [el], async id => {
+    const url = `/api/repos/${encodeURIComponent(id)}/ci-builds`;
+    const kept = RP.id === id && RP.ci ? RP.ci : await readJson(url);
+    if (!kept) throw new Error("skein did not answer with its CI build folders. Open the repo's page and change it again.");
+    const was = kept.output.declared;
     const body = { dirs: was.dirs || [], cap: was.cap || "" };
     if (key === "ci_dirs") body.dirs = sent.split("\n").map(d => d.trim()).filter(Boolean);
     else body.cap = sent.trim();
-    let said = { text: "Saved.", tone: "ok" };
-    try {
-      const r = await fetch(`/api/repos/${encodeURIComponent(id)}/ci-builds`, {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
-      });
-      if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim().split("\n")[0]);
-      const declared = await r.json();
-      if (RP.id !== id) return;
-      repoCiWrites++;
-      RP.ci = { ...RP.ci, output: { ...RP.ci.output, declared } };
-    } catch (e) { said = { text: `Not saved: ${e.message}`, tone: "bad" }; }
-    if (RP.id !== id) return;
-    RP.said[key] = said;
-    // Typed on while the save was out: the answer draws what was sent, and the field keeps the rest.
-    const typed = document.getElementById(el.id);
-    const more = typed && typed.value !== sent ? { value: typed.value, at: typed.selectionStart } : null;
-    renderRepo();
-    const now = more && document.getElementById(el.id);
-    if (now && now.value !== more.value) {
-      now.value = more.value;
-      if (document.activeElement === now) now.setSelectionRange(more.at, more.at);
+    const r = await fetch(`/api/repos/${encodeURIComponent(id)}/ci-builds`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    });
+    if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim().split("\n")[0]);
+    const declared = await r.json();
+    repoCiWrites++;
+    if (RP.id === id) {
+      const ci = RP.ci || kept;
+      RP.ci = { ...ci, output: { ...ci.output, declared } };
+      // What the folders hold and the cap in force are the server's to say.
+      readRepoCiBuilds(id);
     }
-    // What the folders hold and the cap in force are the server's to say.
-    if (said.tone === "ok") await readRepoCiBuilds(id);
+    return { text: "Saved.", tone: "ok" };
   });
 }
 async function restartFromRepo(name, btn) {
@@ -778,19 +790,20 @@ if (repoEl) {
     }
   });
   repoEl.addEventListener("change", e => {
-    if (e.target.id === "rpbase") saveRepoSetting("base_branch", { base_branch: e.target.value.trim() });
-    else if (e.target.id === "rpsync") saveRepoSetting("sync_connection", { sync_connection: e.target.value });
-    else if (e.target.id === "rpplane") saveRepoSetting("plane_project", { plane_project: e.target.value.trim() });
+    if (e.target.id === "rpbase") saveRepoSetting("base_branch", { base_branch: e.target.value.trim() }, [e.target]);
+    else if (e.target.id === "rpsync") saveRepoSetting("sync_connection", { sync_connection: e.target.value }, [e.target]);
+    else if (e.target.id === "rpplane") saveRepoSetting("plane_project", { plane_project: e.target.value.trim() }, [e.target]);
     else if (e.target.id === "rpcidirs") saveRepoCiBuilds("ci_dirs", e.target);
     else if (e.target.id === "rpcicap") saveRepoCiBuilds("ci_cap", e.target);
     else if (e.target.id === "rplid" || e.target.id === "rplaccess") {
       const identity = document.getElementById("rplid").value;
       const access = document.getElementById("rplaccess");
-      saveRepoSetting("local_identity", { identity, identity_reads_only: !!identity && !!access && access.value === "read" });
+      saveRepoSetting("local_identity", { identity, identity_reads_only: !!identity && !!access && access.value === "read" },
+        [document.getElementById("rplid"), access].filter(Boolean));
     }
     else if (e.target.dataset.kind) {
-      const kinds = [...repoEl.querySelectorAll("[data-kind]")].filter(x => x.checked).map(x => x.dataset.kind);
-      saveRepoSetting("kinds", { kinds });
+      const boxes = [...repoEl.querySelectorAll("[data-kind]")];
+      saveRepoSetting("kinds", { kinds: boxes.filter(x => x.checked).map(x => x.dataset.kind) }, boxes);
     }
   });
 }

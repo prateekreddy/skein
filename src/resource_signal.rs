@@ -819,6 +819,9 @@ struct Room {
     /// What is using it (`CleanItem::held_by`): the biggest items' holders, two at most, as
     /// `cargo (pid 1234) and node (pid 77)`. Empty when none was named.
     by: String,
+    /// How much of `live` is held only because the job queue cannot be read
+    /// (`CleanItem::jobs_unread`), rounded up: whether it is in use is not known.
+    queue_unread: u64,
 }
 
 const MIB: u64 = 1024 * 1024;
@@ -827,15 +830,20 @@ const MIB: u64 = 1024 * 1024;
 /// what can be cleared, and the ask is the size it always was.
 fn room(clean: Option<&CleanList>) -> Option<Room> {
     let clean = clean?;
-    Some(Room {
-        clear: clearable_bytes(&removable_now(Some(clean))) / MIB,
-        live: clean
+    let held = |only: fn(&CleanItem) -> bool| {
+        clean
             .items
             .iter()
             .filter(|i| i.live && enclosing(i, &clean.items).is_none_or(|b| !b.live))
+            .filter(|i| only(i))
             .map(|i| i.bytes)
             .sum::<u64>()
-            .div_ceil(MIB),
+            .div_ceil(MIB)
+    };
+    Some(Room {
+        clear: clearable_bytes(&removable_now(Some(clean))) / MIB,
+        live: held(|_| true),
+        queue_unread: held(|i| i.jobs_unread),
         by: {
             let mut live: Vec<&CleanItem> = clean
                 .items
@@ -1615,6 +1623,9 @@ mod words {
         let mut facts: Vec<String> = Vec::new();
         if i.live {
             facts.push(match (i.held_by.as_str(), i.unreadable.as_str()) {
+                ("", "") if i.jobs_unread => {
+                    "may be in use: skein cannot read the fleet's heavy-work queue".to_string()
+                }
                 ("", "") => "in use now".to_string(),
                 ("", who) => format!("may be in use: skein cannot read {who}"),
                 (by, _) => format!("in use now by {by}"),
@@ -1709,9 +1720,9 @@ mod words {
             None => format!("{standing}; clear what it does not need before it goes over. {CLEAN}"),
             Some(r) if removable.is_empty() => match r.live {
                 0 => format!("{standing}, and nothing skein lists can be removed now. {WHERE}"),
-                live => format!(
+                _ => format!(
                     "{standing}; {}, so nothing skein lists can be removed now. {WHERE}",
-                    in_use(live, &r.by)
+                    in_use(r)
                 ),
             },
             Some(_) => format!(
@@ -1765,21 +1776,19 @@ mod words {
         room: Option<&Room>,
         now: DateTime<Utc>,
     ) -> Ask {
-        let live = room.map_or(0, |r| r.live);
-        let by = room.map_or("", |r| r.by.as_str());
-        if room.is_some() && asked == 0 {
-            return nothing_to_clear(d, live, by);
+        if let Some(room) = room.filter(|_| asked == 0) {
+            return nothing_to_clear(d, room);
         }
         let hint = clean_hint(removable, now);
-        let mut ask = match live {
-            0 => {
+        let mut ask = match room.filter(|r| r.live > 0) {
+            None => {
                 let mut ask = disk_words(&with_asked(d, asked));
                 ask.amount = asked;
                 ask
             }
-            _ => live_words(d, asked, live, by),
+            Some(room) => live_words(d, asked, room),
         };
-        ask.live_mb = live;
+        ask.live_mb = room.map_or(0, |r| r.live);
         // Before the closing sentence of the hold and the start line, which the owner fixed
         // (`HELD`, `WHERE`); at the end of the entering line.
         ask.hold = ask.hold.replace(HELD, &format!("{hint} {HELD}"));
@@ -1793,13 +1802,28 @@ mod words {
 
     /// "3.0G of it is in use now", and when skein knows what is using it, ", by cargo (pid
     /// 1234)" after it (SKEIN-1475). A clause of its own, never inside parentheses: the holder
-    /// carries its own.
-    pub(super) fn in_use(live: u64, by: &str) -> String {
-        match by {
-            "" => format!("{} of it is in use now", gib_up(live)),
-            by => format!("{} of it is in use now, by {by}", gib_up(live)),
+    /// carries its own. What is held only because the job queue cannot be read is said apart, with
+    /// that reason (SKEIN-2051).
+    pub(super) fn in_use(room: &Room) -> String {
+        let used = room.live.saturating_sub(room.queue_unread);
+        let known = match room.by.as_str() {
+            "" => format!("{} of it is in use now", gib_up(used)),
+            by => format!("{} of it is in use now, by {by}", gib_up(used)),
+        };
+        match (used, room.queue_unread) {
+            (_, 0) => known,
+            (0, unread) => format!("{} of it may be in use: {QUEUE_UNREAD}", gib_up(unread)),
+            (_, unread) => format!(
+                "{known}, and {} more may be: {QUEUE_UNREAD}",
+                gib_up(unread)
+            ),
         }
     }
+
+    /// Why something nothing was found using is held all the same (`CleanItem::jobs_unread`), as
+    /// `skein_clean`'s refusal says it.
+    const QUEUE_UNREAD: &str = "skein cannot read the fleet's heavy-work queue to tell whether a \
+                                skein-job is waiting to run in it";
 
     /// `d` asking `asked` MiB: the fleet's share or the excess replaced. An every-box ask's words
     /// name what the box holds, not an amount, so it is unchanged.
@@ -1819,14 +1843,14 @@ mod words {
     }
 
     /// Nothing on skein's list can be cleared now (SKEIN-1391): the box is told where it stands,
-    /// with `live` MiB in use now by `by`.
+    /// with what `room` says is in use now.
     ///
     /// Over its own allowance it is held only while the fleet's disk is below its floor, and
     /// [`with_disk_ask`] adds what it can do: ask for a bigger allowance. Under the fleet's ask it
     /// is never held (owner, 2026-11-06): a bigger allowance frees nothing on the fleet's disk and
     /// nothing can be cleared, so a hold would be noise. `amount` is zero, so nothing reads it as
     /// a figure to clear.
-    fn nothing_to_clear(d: &DiskAsk, live: u64, by: &str) -> Ask {
+    fn nothing_to_clear(d: &DiskAsk, room: &Room) -> Ask {
         let stands = match d {
             DiskAsk::Allowance { holds, limit, .. } => format!(
                 "this box holds {} against its {} share",
@@ -1839,7 +1863,7 @@ mod words {
                 gib(s.holds)
             ),
         };
-        let (said, told) = match live {
+        let (said, told) = match room.live {
             0 => {
                 let said = format!("skein: {stands}, and nothing skein lists can be cleared now.");
                 (said.clone(), said)
@@ -1847,10 +1871,17 @@ mod words {
             _ => {
                 let said = format!(
                     "skein: {stands}; {}, so nothing skein lists can be cleared.",
-                    in_use(live, by)
+                    in_use(room)
                 );
-                let told =
-                    format!("{said} What is in use can be cleared once nothing has it open.");
+                let mut told = said.clone();
+                if room.live > room.queue_unread {
+                    told.push_str(" What is in use can be cleared once nothing has it open.");
+                }
+                if room.queue_unread > 0 {
+                    told.push_str(
+                        " The owner's Fleet page says why the queue cannot be read and what to do.",
+                    );
+                }
                 (said, told)
             }
         };
@@ -1862,7 +1893,7 @@ mod words {
             kind: "disk".into(),
             why: disk_words(d).why,
             amount: 0,
-            live_mb: live,
+            live_mb: room.live,
             hold,
             start: Some(format!("{told} {WHERE}")),
             remind: Some(told.clone()),
@@ -1874,9 +1905,9 @@ mod words {
     /// Some of the box is in use now and `asked` MiB can be cleared (SKEIN-1391): the approved
     /// shape of each ask, saying how much is in use, by what when skein knows (SKEIN-1475), and
     /// that only `asked` can go.
-    fn live_words(d: &DiskAsk, asked: u64, live: u64, by: &str) -> Ask {
+    fn live_words(d: &DiskAsk, asked: u64, room: &Room) -> Ask {
         let z = gib_up(asked);
-        let used = in_use(live, by);
+        let used = in_use(room);
         let (why, hold, start, remind, enter) = match d {
             DiskAsk::Allowance { holds, limit, .. } => (
                 "allowance",
@@ -3249,6 +3280,7 @@ mod tests {
             clear,
             live,
             by: "cargo (pid 1234)".into(),
+            queue_unread: 0,
         };
         texts.extend([
             words::near_limit(8806, 10240, &target, Some(&room(5120, 0)), at(0)),
@@ -3817,6 +3849,60 @@ mod tests {
         assert_eq!(offered("web-stopped"), all, "a box that runs nothing");
         std::fs::write(&queue, "{\"schema\": 1, \"jobs\": []}").unwrap();
         assert_eq!(offered("web-main"), all, "the queue reads again");
+    }
+
+    /// **What is held only because the job queue cannot be read is said to be that, not in use**
+    /// (SKEIN-2051): in the disk ask's words, alone and beside a build that is running, and in
+    /// the housekeeping list, as `skein_clean`'s refusal says it.
+    ///
+    /// What would make it fail: `room` or `candidate` not reading `CleanItem::jobs_unread` (each
+    /// says "in use now").
+    #[test]
+    fn a_folder_held_for_an_unreadable_queue_names_the_queue_and_not_a_use() {
+        const WHY: &str = "skein cannot read the fleet's heavy-work queue to tell whether a \
+                           skein-job is waiting to run in it";
+        let unread = CleanItem {
+            jobs_unread: true,
+            ..running_target(3072)
+        };
+        let listed = words::housekeeping("", std::slice::from_ref(&unread), at(0));
+        assert!(
+            listed.contains("; may be in use: skein cannot read the fleet's heavy-work queue")
+                && !listed.contains("in use now"),
+            "{listed}"
+        );
+
+        let ask = disk_ask(&next(None, &over_with(0, 2048, vec![unread.clone()])));
+        assert_eq!((ask.amount, ask.live_mb), (0, 3072), "{ask:?}");
+        let said = format!("3.0G of it may be in use: {WHY}, so nothing skein lists");
+        for text in [Some(&ask.hold), ask.start.as_ref(), ask.enter.as_ref()] {
+            let text = text.expect("said");
+            assert!(
+                text.contains(&said) && !text.contains("in use now"),
+                "{text}"
+            );
+        }
+        let told = ask.enter.expect("said");
+        assert!(told.contains("The owner's Fleet page says why"), "{told}");
+        assert!(!told.contains("once nothing has it open"), "{told}");
+
+        let mut building = item("~/work/other/target", "build output", 1024);
+        building.live = true;
+        building.held_by = "cargo (pid 4242)".into();
+        let pip = item("~/.cache/pip", "download cache", 1536);
+        let both = disk_ask(&next(
+            None,
+            &over_with(0, 2048, vec![unread, building, pip]),
+        ));
+        assert_eq!((both.amount, both.live_mb), (1536, 4096), "{both:?}");
+        assert!(
+            both.hold.contains(&format!(
+                "1.0G of it is in use now, by cargo (pid 4242), and 3.0G more may be: {WHY}, and \
+                 1.5G can be cleared now."
+            )),
+            "{}",
+            both.hold
+        );
     }
 
     /// **The disk ask's list never names a directory one of the box's processes holds a

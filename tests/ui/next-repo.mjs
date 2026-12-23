@@ -26,8 +26,7 @@
 //   restart for each running box still on the old caches".
 // - repo.js's `saveRepoCiBuilds` sending one field without the other: "its CI build folders and their
 //   size cap are saved to the server, each keeping the other"; its "saving…" drawn inside the
-//   change event: the same (the cap typed after a Tab lands in the folders); its keeping of what was
-//   typed during a save removed: "what is typed while a CI build save is out is kept"; its refusal
+//   change event: the same (the cap typed after a Tab lands in the folders); its refusal
 //   not drawn: "a folder or size the server refuses is said by its field, and stays typed".
 // - repo.js's `saveRepoSetting` drawing its "saving…" inside the change event: "Tab out of a changed
 //   setting lands on the next control, and Shift+Tab on the one before" (the focus is on the body).
@@ -248,13 +247,17 @@ await page.route("**/api/boxes/*/unpushed", route => {
 let chosenKinds = null;
 await page.route("**/api/repos/alpha/kinds", route => route.fulfill(json({ chosen: chosenKinds, detected: ["rust"], unread: null, known: ["rust", "node", "python", "go"] })));
 const settingPosts = [];
-await page.route("**/api/repos/alpha/settings", route => {
+let holdSetting = null, refuseSetting = "", refuseAfter = 0;    // refused from the post of that number on
+await page.route("**/api/repos/alpha/settings", async route => {
   const body = JSON.parse(route.request().postData() || "null");
-  settingPosts.push(body);
+  const n = settingPosts.push(body);
+  if (holdSetting) await holdSetting;
+  if (refuseSetting && n > refuseAfter) return route.fulfill({ status: 400, contentType: "text/plain", body: refuseSetting });
   if (body.kinds) chosenKinds = body.kinds;
   // As the record does: `jobs_may_leave` only when it is on.
   route.fulfill(json({ id: "alpha", source: "https://github.com/acme/alpha.git", base_branch: body.base_branch || "", kinds: body.kinds,
-    ...(body.jobs_may_leave ? { jobs_may_leave: true } : {}), ...("plane_project" in body ? { plane_project: body.plane_project } : {}) }));
+    ...(body.jobs_may_leave ? { jobs_may_leave: true } : {}), ...("plane_project" in body ? { plane_project: body.plane_project } : {}),
+    ...("sync_connection" in body ? { sync_connection: body.sync_connection } : {}) }));
 });
 const restarts = [];
 await page.route("**/api/boxes/*/restart", route => {
@@ -464,21 +467,119 @@ await check("a folder or size the server refuses is said by its field, and stays
   }
   if (JSON.stringify(await ciKept()) !== before) throw new Error(`the server keeps ${JSON.stringify(await ciKept())}`);
 });
-await check("what is typed while a CI build save is out is kept", async () => {
+// SKEIN-2051. Each typed setting, by the way its save is started: Enter with the field still focused,
+// or leaving it and coming back (the only way for the folders, where Enter is a new line).
+const heldSave = async key => {
   let go;
-  holdCi = new Promise(r => { go = r; });
-  await page.locator("#rpcicap").fill("4m");
-  await page.locator("#rpcicap").press("Enter");
-  if (!(await until(async () => (await ciSaid("ci_cap")) === "saving…"))) throw new Error("the save did not start");
-  await page.locator("#rpcicap").press("End");
-  await page.keyboard.type("b");
-  go();
-  holdCi = null;
-  if (!(await until(async () => (await text("#rpcicapsays")).startsWith("4M, set here")))) throw new Error(await text("#rpcicapsays"));
-  if (await page.locator("#rpcicap").inputValue() !== "4mb") throw new Error(`the field reads ${await page.locator("#rpcicap").inputValue()}`);
+  const held = new Promise(r => { go = r; });
+  if (key.startsWith("ci_")) holdCi = held; else holdSetting = held;
+  return () => { holdCi = holdSetting = null; go(); };
+};
+const rowSaid = key => text(`#repopage [data-said="${key}"]`);
+const TYPED = [["#rpbase", "base_branch", "feat/one", "-more"], ["#rpplane", "plane_project", "project-one", "-more"],
+  ["#rpcicap", "ci_cap", "4m", "i"], ["#rpcidirs", "ci_dirs", ".cache/one", "-more"]];
+const keptAs = async (key, v) => (key === "ci_cap" ? (await ciKept()).cap === v
+  : key === "ci_dirs" ? JSON.stringify((await ciKept()).dirs) === JSON.stringify([v])
+    : settingPosts.some(b => b && b[key] === v));
+const typedHolds = async (sel, want) => {
+  const got = await page.evaluate(s => { const e = document.querySelector(s); return [e.value, document.activeElement === e, e.selectionStart]; }, sel);
+  if (JSON.stringify(got) !== JSON.stringify([want, true, want.length])) throw new Error(`${sel} is ${JSON.stringify(got)}, not ${JSON.stringify(want)} with the caret after it`);
+};
+for (const [sel, key, first, more] of TYPED) {
+  await check(`what is typed in ${sel} while its save is out is kept when the answer lands, and saved when it is left`, async () => {
+    for (const how of sel === "#rpcidirs" ? ["leave"] : ["Enter", "leave"]) {
+      const a = how === "leave" ? first : first.replace(/^4/, "3").replace(/one$/, "two");
+      const go = await heldSave(key);
+      await page.locator(sel).fill(a);
+      if (how === "Enter") await page.locator(sel).press("Enter");
+      else await page.locator(sel).blur();
+      if (!(await until(async () => (await rowSaid(key)) === "saving…"))) throw new Error(`${key} did not start saving`);
+      await page.locator(sel).click();
+      await page.keyboard.press("Control+End");
+      await page.keyboard.type(more);
+      go();
+      // The answer is drawn once the field's own markup holds what was sent.
+      if (!(await until(() => page.evaluate(([s, v]) => document.querySelector(s).defaultValue === v, [sel, a])))) throw new Error(`the answer for ${key} was not drawn`);
+      if (!(await until(async () => (await rowSaid(key)) === "Saved."))) throw new Error(`${key} says ${await rowSaid(key)}`);
+      await typedHolds(sel, a + more);
+      await page.keyboard.press("Tab");
+      if (!(await until(() => keptAs(key, a + more)))) throw new Error(`leaving ${sel} after ${how} did not save what was typed`);
+      if (!(await until(() => page.evaluate(([s, v]) => document.querySelector(s).defaultValue === v, [sel, a + more])))) throw new Error(`the second answer for ${key} was not drawn`);
+      if ((await page.locator(sel).inputValue()) !== a + more) throw new Error(`${sel} ends as ${await page.locator(sel).inputValue()}`);
+    }
+  });
+}
+await check("a refused save says so and keeps what was sent and what was typed after it, though another save's answer lands between", async () => {
+  for (const [sel, key, , more] of TYPED.slice(0, 2)) {
+    refuseSetting = "not today";
+    let go = await heldSave(key);
+    await page.locator(sel).fill("refused");
+    await page.locator(sel).press("Enter");
+    if (!(await until(async () => (await rowSaid(key)) === "saving…"))) throw new Error(`${key} did not start saving`);
+    await page.keyboard.press("End");
+    await page.keyboard.type(more);
+    go();
+    if (!(await until(async () => (await rowSaid(key)) === "Not saved: not today"))) throw new Error(`${key} says ${await rowSaid(key)}`);
+    await typedHolds(sel, `refused${more}`);
+    refuseSetting = "";
+    // Two saves out at once: the first goes through and is drawn, the second is refused.
+    go = await heldSave(key);
+    const n = settingPosts.length;
+    await page.locator(sel).fill("taken");
+    await page.locator(sel).press("Enter");
+    if (!(await until(() => settingPosts.length === n + 1))) throw new Error(`${key} did not start saving again`);
+    await page.locator(sel).fill("second");
+    await page.locator(sel).blur();
+    refuseSetting = "not that one";
+    refuseAfter = n + 1;
+    go();
+    if (!(await until(async () => (await rowSaid(key)) === "Not saved: not that one"))) throw new Error(`${key} says ${await rowSaid(key)}`);
+    if ((await page.locator(sel).inputValue()) !== "second") throw new Error(`${sel} lost the refused text: ${await page.locator(sel).inputValue()}`);
+    refuseSetting = ""; refuseAfter = 0;
+    await page.locator(sel).fill("");
+    await page.locator(sel).blur();
+    if (!(await until(async () => (await rowSaid(key)) === "Saved."))) throw new Error(`${key} did not save again`);
+  }
   await page.locator("#rpcicap").fill("");
   await page.locator("#rpcicap").press("Enter");
   if (!(await until(async () => (await text("#rpcicapsays")).includes("from the fleet's")))) throw new Error("emptying the cap did not go back to the fleet's");
+});
+await check("a box ticked and a connection chosen while a save is out stay so, and both are saved", async () => {
+  const conn = id => ({ id, label: id, gateway_url: "https://plane.example.com", token_set: true, ready: true });
+  await page.route("**/api/sync", route => route.fulfill(json({ connections: [conn("one"), conn("two")] })));
+  await page.evaluate(() => loadRepoPage("alpha"));
+  if (!(await until(async () => (await page.locator("#rpsync option").count()) === 3))) throw new Error("the connections are not offered");
+  const ticked = k => page.locator(`#repopage [data-kind="${k}"]`).isChecked();
+  const was = { python: await ticked("python"), go: await ticked("go") };
+  if (was.python || was.go) throw new Error("python or go is on already, so this proves nothing");
+  let go = await heldSave("kinds");
+  await page.locator('#repopage [data-kind="python"]').click();
+  if (!(await until(async () => (await rowSaid("kinds")) === "saving…"))) throw new Error("the kinds did not start saving");
+  if (!(await ticked("python"))) throw new Error("the box just ticked is not ticked while it is saved");
+  await page.locator('#repopage [data-kind="go"]').click();
+  go();
+  if (!(await until(async () => (await rowSaid("kinds")) === "Saved."))) throw new Error(`the kinds say ${await rowSaid("kinds")}`);
+  const last = settingPosts.filter(b => b && b.kinds).pop();
+  if (!last.kinds.includes("python") || !last.kinds.includes("go")) throw new Error(`the last save sent ${JSON.stringify(last)}`);
+  if (!(await ticked("python")) || !(await ticked("go"))) throw new Error("a kind saved is not ticked");
+
+  go = await heldSave("sync_connection");
+  await page.locator("#rpsync").selectOption("one");
+  if (!(await until(async () => (await rowSaid("sync_connection")) === "saving…"))) throw new Error("the connection did not start saving");
+  if ((await page.locator("#rpsync").inputValue()) !== "one") throw new Error("the choice is not shown while it is saved");
+  await page.locator("#rpsync").selectOption("two");
+  go();
+  if (!(await until(async () => (await rowSaid("sync_connection")) === "Saved."))) throw new Error(`the connection says ${await rowSaid("sync_connection")}`);
+  const chose = settingPosts.filter(b => b && "sync_connection" in b).map(b => b.sync_connection);
+  if (JSON.stringify(chose) !== JSON.stringify(["one", "two"])) throw new Error(`it sent ${JSON.stringify(chose)}`);
+  if ((await page.locator("#rpsync").inputValue()) !== "two") throw new Error("the last choice is not shown");
+  refuseSetting = "no such connection";
+  await page.locator("#rpsync").selectOption("one");
+  if (!(await until(async () => (await rowSaid("sync_connection")) === "Not saved: no such connection"))) throw new Error(`the connection says ${await rowSaid("sync_connection")}`);
+  if ((await page.locator("#rpsync").inputValue()) !== "two") throw new Error("a refused choice is shown as if it were in force");
+  refuseSetting = "";
+  await page.unroute("**/api/sync");
+  await page.evaluate(() => loadRepoPage("alpha"));
 });
 // SKEIN-2048. The two typed settings `saveRepoSetting` saves. The controls either side are read from
 // the page before the key, and the focus is read again once the save's answer is drawn.

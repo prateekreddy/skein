@@ -468,7 +468,10 @@ function fsSays(key, text, tone) {
   if (el) { el.textContent = text; el.className = `bssaid${tone ? ` ${tone}` : ""}`; }
 }
 
-function fsSave(key, raw) {
+// `field` is the one typed in, for a row that has one: what is typed in it while the save is out
+// stays (`rdSent`, redraw.js), a value refused here included.
+function fsSave(key, raw, field) {
+  const settle = rdSent(field ? [field] : []);
   const w = fleetSetWrite(key, raw);
   if (w.error) { fsSays(key, w.error, "bad"); return FS.pending; }
   const run = async () => {
@@ -484,6 +487,7 @@ function fsSave(key, raw) {
         return;
       }
       FS.settings = await r.json();
+      settle(true);
     } catch (e) {
       fsSays(key, `Not saved: ${e.message}`, "bad");
       return;
@@ -491,10 +495,7 @@ function fsSave(key, raw) {
     if (key === "holds_repos") fsShowHeld([]);
     fsSays(key, fleetSetSaid(key, before, FS.settings[key]), "ok");
     const row = FLEETSET_ROWS.find(x => x.key === key);
-    const shown = fleetSetRows(FS.settings).find(x => x.key === key);
-    const el = fsEl.querySelector(`[data-fs="${key}"]`);
-    if (el && row.kind === "switch") { el.classList.toggle("on", !!shown.value); el.setAttribute("aria-checked", String(!!shown.value)); }
-    else if (el && document.activeElement !== el) el.value = shown.value;
+    drawFleetSet();
     if (row.group === "browsers") {
       const v = await readJson("/api/fleet/browsers").catch(() => null);
       if (v) FS.browsers = v;
@@ -528,7 +529,7 @@ async function fsApply() {
 if (fsEl) {
   fsEl.addEventListener("change", e => {
     const t = e.target;
-    if (t.dataset && t.dataset.fs) fsSave(t.dataset.fs, t.value);
+    if (t.dataset && t.dataset.fs) fsSave(t.dataset.fs, t.value, t);
   });
   fsEl.addEventListener("keydown", e => {
     if (e.key === "Enter" && e.target.dataset && e.target.dataset.fs && e.target.tagName === "INPUT") e.target.blur();
