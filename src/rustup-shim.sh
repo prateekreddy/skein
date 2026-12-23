@@ -64,7 +64,7 @@ if [ -z "$area" ] && [ -n "$skein_missing" ] && [ "$called" != rustup ] && [ -z 
           case "$d/" in
             "$skein_tree"/*)
               if grep -qswF -- "$skein_channel" "$f" 2>/dev/null; then
-                echo "skein: this repo's ${f##*/} pins the Rust toolchain $skein_missing, which the fleet does not have yet, so $called cannot run here. skein fetches it on its own and restarts this box onto it once the box is idle. If it does not arrive, ask the person who runs the fleet: skein tries each fetch once. Meanwhile, \`$called +stable ...\` runs with this box's default toolchain." >&2
+                echo "skein: this repo's ${f##*/} pins the Rust toolchain $skein_missing, which the fleet does not have yet, so $called cannot run here. skein fetches it, tries again by itself if that fails, and restarts this box onto it once the box is idle. Meanwhile, \`$called +stable ...\` runs with this box's default toolchain." >&2
                 exit 1
               fi ;;
           esac

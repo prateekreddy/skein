@@ -887,10 +887,6 @@ cited_by = ["docs/threat-model.md"]
 line = "pub fn login_life(bytes: &[u8], now_ms: f64) -> Option<i64> {"
 cited_by = ["docs/decisions/login-is-judged-by-its-last-refresh.md"]
 
-["src/fleet/boxstart.rs:664"]
-line = "merge_login(mine.dir, canon.dir);"
-cited_by = ["docs/threat-model.md"]
-
 ["src/fleet/boxstart.rs:829"]
 line = "data.insert(\"crossSessionInbound\".into(), \"accept\".into());"
 cited_by = ["docs/threat-model.md"]
@@ -2149,7 +2145,7 @@ cited_by = ["docs/env-lock.toml"]
 line = "fn put(name: &std::ffi::OsStr, value: Option<&std::ffi::OsStr>) {"
 cited_by = ["docs/env-lock.toml"]
 
-["tests/ui/updatepane.mjs:188"]
+["tests/ui/updatepane.mjs:189"]
 line = "// `89cf36b`, so the bug fails this on a clean checkout and a dirty one alike."
 cited_by = ["docs/citations.toml"]
 
