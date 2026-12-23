@@ -106,9 +106,15 @@ pub fn clone_script(name: &Name, url: &str, base: &str, branch: &str, upstream: 
 /// in the config (`git config`, not `git remote get-url`), so no `insteadOf` rewrite can make a
 /// hand-made one read as skein's. The removal comes first, because almost every box on disk has
 /// had its origin repaired already, and the origin half ends the script there (SKEIN-2023).
+///
+/// It runs outside the box on a checkout the box writes, so no program that checkout names is run,
+/// its hooks included, and only a checkout whose `.git` and `config` are its own, no link among
+/// them, is changed at all.
 pub fn origin_repair_script(name: &Name, source: &str, upstream: &str) -> String {
     format!(
-        "cd {tree_q} 2>/dev/null || exit 0; \
+        "[ ! -L {tree_q} ] && cd {tree_q} 2>/dev/null || exit 0; \
+         [ -d .git ] && [ ! -L .git ] && [ -f .git/config ] && [ ! -L .git/config ] || exit 0; \
+         git() {{ command git -c core.hooksPath=/dev/null -c core.fsmonitor=false \"$@\"; }}; \
          if [ \"$(git config --get remote.local.url 2>/dev/null || true)\" = {src_q} ]; then \
            git remote remove local && \
            echo 'skein: {name} had a remote, local, naming the mirror it cannot reach; removed it' >&2; \
@@ -569,6 +575,85 @@ mod tests {
             in_tree("web-theirs", "config --get remote.local.url"),
             theirs
         );
+    }
+
+    /// **The start's repair runs nothing a checkout names, and changes only that checkout**
+    /// (SKEIN-2039): it runs outside the box, on a repository the box writes.
+    ///
+    /// **What would make it fail**: git run there with the checkout's hooks; a `config` or a `.git`
+    /// that is a link written through.
+    #[test]
+    fn the_origin_repair_runs_no_hook_and_follows_no_link() {
+        use std::fs;
+        let _g = env_lock();
+        let dir = tempdir();
+        let mut pins = crate::testutil::env_pins();
+        pins.set("SKEIN_FLEET_ROOT", dir.join("fleet"));
+        let sh = |script: &str| {
+            let out = std::process::Command::new("bash")
+                .args(["-c", script])
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{script}: {out:?}");
+        };
+        let ran = dir.join("ran");
+        let make = |at: &std::path::Path| {
+            fs::create_dir_all(at).unwrap();
+            sh(&format!(
+                "cd {} && git init -q && \
+                 git -c user.email=t@e.c -c user.name=t commit -q --allow-empty -m x && \
+                 git remote add origin /m && git remote add local /m && \
+                 git update-ref refs/remotes/local/main HEAD",
+                sh_quote(&at.to_string_lossy())
+            ));
+            let hooks = at.join(".git/hooks");
+            fs::create_dir_all(&hooks).unwrap();
+            let hook = format!(
+                "#!/bin/sh\necho ran >> {}\n",
+                sh_quote(&ran.to_string_lossy())
+            );
+            crate::testutil::write_executable(hooks.join("reference-transaction"), hook);
+        };
+        let tree = |name: &str| {
+            std::path::PathBuf::from(format!("{}/tree", box_root(&Name::new(name).unwrap())))
+        };
+        let config = |at: &std::path::Path| fs::read_to_string(at.join(".git/config")).unwrap();
+        let repair = |name: &str| {
+            sh(&origin_repair_script(
+                &Name::new(name).unwrap(),
+                "/m",
+                "git@github.com:o/r.git",
+            ))
+        };
+
+        make(&tree("web-one"));
+        repair("web-one");
+        assert!(!ran.exists(), "the checkout's hook ran");
+        let now = config(&tree("web-one"));
+        assert!(now.contains("git@github.com:o/r.git"), "{now}");
+        assert!(!now.contains("local"), "{now}");
+
+        let beside = dir.join("beside");
+        make(&beside);
+        let before = config(&beside);
+        for part in [".git/config", ".git"] {
+            let own = tree(if part == ".git" {
+                "web-git"
+            } else {
+                "web-config"
+            });
+            make(&own);
+            let _ = fs::rename(own.join(part), own.join("aside"));
+            std::os::unix::fs::symlink(beside.join(part), own.join(part)).unwrap();
+            repair(if part == ".git" {
+                "web-git"
+            } else {
+                "web-config"
+            });
+            assert_eq!(config(&beside), before, "{part} was written through");
+        }
+        assert!(!ran.exists(), "a checkout's hook ran");
     }
 
     // The base is a ladder, not a guess: the branch the user configured, then the local caches of

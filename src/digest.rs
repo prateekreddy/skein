@@ -30,7 +30,8 @@ pub fn read_journal(name: &str) -> Option<String> {
     let dir = lookup_dir(name);
     let from_dir = dir
         .as_deref()
-        .and_then(|d| read(&Path::new(d).join(".skein").join("journal.md")));
+        .and_then(|d| crate::boxfile::Dir::open(&Path::new(d).join(".skein")).ok())
+        .and_then(|own| read(&own.path("journal.md")));
     let txt = from_reports.or(from_dir)?;
     let tail: Vec<&str> = txt.lines().rev().take(40).collect();
     let s: String = tail.into_iter().rev().collect::<Vec<_>>().join("\n");
@@ -105,6 +106,11 @@ mod tests {
         assert!(read_journal("thing-x")
             .unwrap()
             .contains("blocked-on: nothing"));
+
+        // Only from the checkout's own `.skein` (SKEIN-2039).
+        fs::rename(work.join(".skein"), dir.join("beside")).unwrap();
+        std::os::unix::fs::symlink(dir.join("beside"), work.join(".skein")).unwrap();
+        assert_eq!(read_journal("thing-x"), None);
 
         env::remove_var("SKEIN_HOME");
     }

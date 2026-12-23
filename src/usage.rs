@@ -1009,7 +1009,7 @@ pub(crate) struct Lines<R> {
 }
 
 impl Lines<std::io::BufReader<std::io::Take<std::fs::File>>> {
-    /// Open the transcript at `path` through [`crate::boxfile`]: the box writes this directory,
+    /// Open the transcript at `path`, under `root`, through [`crate::boxfile`]: the box writes this directory,
     /// and a FIFO here parked the scan while it held the scan lock, so every `/api/usage` behind
     /// it waited too (SKEIN-1257).
     ///
@@ -1019,9 +1019,11 @@ impl Lines<std::io::BufReader<std::io::Take<std::fs::File>>> {
     ///
     /// `cap` is the longest line held: [`LINE_CAP`] everywhere but a test, which passes a small
     /// one so that a file several times its size takes kilobytes to write rather than 64 MiB.
-    pub(crate) fn open(path: &Path, cap: usize) -> std::io::Result<Self> {
+    pub(crate) fn open(root: &Path, path: &Path, cap: usize) -> std::io::Result<Self> {
         use std::io::Read;
+        crate::boxfile::between("reading", path);
         let (file, meta) = crate::boxfile::open(path)?;
+        let file = crate::boxfile::inside(root, file)?;
         let reader = std::io::BufReader::with_capacity(1 << 20, file.take(meta.len()));
         Ok(Lines {
             cap,
@@ -1088,8 +1090,8 @@ impl<R: std::io::BufRead> Lines<R> {
 
 /// Parse one transcript into its distinct turns, resolving duplicates within the file. `cap` is
 /// the longest line held, [`LINE_CAP`] outside a test.
-fn scan_file(path: &Path, cap: usize, notes: &mut Notes) -> Vec<Turn> {
-    let mut lines = match Lines::open(path, cap) {
+fn scan_file(root: &Path, path: &Path, cap: usize, notes: &mut Notes) -> Vec<Turn> {
+    let mut lines = match Lines::open(root, path, cap) {
         Ok(l) => l,
         Err(_) => {
             notes.unreadable_files += 1;
@@ -1268,7 +1270,7 @@ pub fn cells_for(projects: &Path) -> (BTreeMap<(String, String), Tokens>, Notes)
     walk_jsonl(projects, &mut files, &mut notes);
     let mut turns: HashMap<u64, Turn> = HashMap::new();
     for (path, _, _) in &files {
-        for turn in scan_file(path, LINE_CAP, &mut notes) {
+        for turn in scan_file(projects, path, LINE_CAP, &mut notes) {
             merge_turn(&mut turns, turn, &mut Notes::default());
         }
     }
@@ -1376,7 +1378,7 @@ pub fn refresh() -> Result<UsageReport, String> {
                 Some(d) if d.len == len && d.mtime_ns == mtime_ns => d.clone(),
                 _ => {
                     let mut file_notes = Notes::default();
-                    let parsed = scan_file(&path, LINE_CAP, &mut file_notes);
+                    let parsed = scan_file(&projects, &path, LINE_CAP, &mut file_notes);
                     let rows = parsed
                         .iter()
                         .map(|t| {
@@ -2228,6 +2230,35 @@ mod tests {
         assert_eq!(names, vec!["agent-a.jsonl", "session.jsonl"]);
     }
 
+    /// **Only a transcript under the box's own directory is counted** (SKEIN-2039), when a
+    /// directory on the way to one becomes a link after the walk.
+    ///
+    /// **What would make it fail**: not asking where what was opened is.
+    #[test]
+    fn a_scan_counts_only_what_is_in_the_boxs_own_directory() {
+        let dir = crate::testutil::tempdir();
+        let (own, beside) = (dir.join("own"), dir.join("beside"));
+        let turn = |n: u64| {
+            line(
+                "m",
+                "r",
+                "claude-opus-4-1",
+                "2026-10-01T00:00:00Z",
+                (n, 0, 0, 0, 0),
+            )
+        };
+        for (at, n) in [(own.join("slug"), 1), (beside.clone(), 1000)] {
+            std::fs::create_dir_all(&at).unwrap();
+            std::fs::write(at.join("s.jsonl"), turn(n)).unwrap();
+        }
+        assert_eq!(cells_for(&own).0.len(), 1);
+        let swapping = crate::boxfile::swap::link_at("reading", own.join("slug"), beside);
+        let (cells, notes) = cells_for(&own);
+        drop(swapping);
+        assert!(cells.is_empty(), "{cells:?}");
+        assert_eq!(notes.unreadable_files, 1);
+    }
+
     /// Fails if the day bucket is taken by slicing the string, which puts an offset timestamp in the
     /// wrong day.
     #[test]
@@ -2360,7 +2391,7 @@ mod tests {
             "the file is {len} bytes, not far past the limit"
         );
         let mut notes = Notes::default();
-        let turns = scan_file(&path, cap, &mut notes);
+        let turns = scan_file(&dir, &path, cap, &mut notes);
         assert_eq!(turns.len(), 200, "every request in the file is counted");
         assert_eq!(notes.unreadable_files, 0);
         assert_eq!(notes.oversized_lines, 0);
@@ -2387,7 +2418,7 @@ mod tests {
         let long = format!("{{\"type\":\"user\",\"pad\":\"{}\"}}", "x".repeat(5000));
         std::fs::write(&path, [ok(1), long, ok(2)].join("\n")).unwrap();
         let mut notes = Notes::default();
-        let turns = scan_file(&path, 1 << 10, &mut notes);
+        let turns = scan_file(&dir, &path, 1 << 10, &mut notes);
         assert_eq!(turns.len(), 2, "the requests either side of the long line");
         assert_eq!(
             notes.oversized_lines, 1,

@@ -24,7 +24,7 @@
 //! Every file here is still *requested* state (architecture §2.1): the box says it about itself,
 //! and it decides only what the board shows. The readers are in `signals`.
 
-use crate::boxfile::Beneath;
+use crate::boxfile::{between, Beneath};
 use crate::util::Name;
 use std::path::{Path, PathBuf};
 
@@ -382,19 +382,6 @@ impl Held {
             }
         }
     }
-}
-
-/// Where a test swaps something under a move: after it looked and before it acts. `stage` is which
-/// step is next and `path` what it is about.
-#[cfg(not(test))]
-fn between(_stage: &str, _path: &Path) {}
-#[cfg(test)]
-fn between(stage: &str, path: &Path) {
-    tests::SWAP.with(|swap| {
-        if let Some(swap) = swap.borrow_mut().as_mut() {
-            swap(stage, path);
-        }
-    });
 }
 
 /// What becomes of one kind of record a box's scripts once kept in the repo's store.
@@ -837,13 +824,6 @@ fn place_new(taken: &Taken, into: &Beneath, name: &str) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    type Swap = Box<dyn FnMut(&str, &Path)>;
-    thread_local! {
-        /// What [`between`] runs in this test.
-        pub(super) static SWAP: std::cell::RefCell<Option<Swap>> =
-            const { std::cell::RefCell::new(None) };
-    }
 
     /// The move takes each old report to its box's directory, keeps one the box already wrote
     /// there, and leaves a file that is not a box's report alone.
@@ -1324,41 +1304,6 @@ mod tests {
         assert_eq!(text(runs::journal(&s.home, "web", "web-main")), "one, two");
     }
 
-    /// Runs `swap` at every step of a move until dropped.
-    struct Swapping;
-    impl Swapping {
-        fn with(swap: impl FnMut(&str, &Path) + 'static) -> Swapping {
-            SWAP.with(|at| *at.borrow_mut() = Some(Box::new(swap)));
-            Swapping
-        }
-    }
-    impl Drop for Swapping {
-        fn drop(&mut self) {
-            SWAP.with(|at| *at.borrow_mut() = None);
-        }
-    }
-
-    /// Every file under `dir` with what it holds, a link as where it points.
-    fn tree(dir: &Path) -> std::collections::BTreeMap<PathBuf, String> {
-        let mut out = std::collections::BTreeMap::new();
-        for e in std::fs::read_dir(dir).unwrap().flatten() {
-            let path = e.path();
-            let kind = e.file_type().unwrap();
-            if kind.is_dir() {
-                out.insert(path.clone(), "a directory".into());
-                out.extend(tree(&path));
-            } else if kind.is_symlink() {
-                let to = std::fs::read_link(&path).unwrap();
-                out.insert(path, format!("-> {}", to.display()));
-            } else if kind.is_file() {
-                out.insert(path.clone(), text(&path));
-            } else {
-                out.insert(path, "not a file".into());
-            }
-        }
-        out
-    }
-
     /// One of every kind of file the move acts on, and the directories they are in.
     const SWAPPED: [&str; 13] = [
         "status/web-main.json",
@@ -1407,7 +1352,7 @@ mod tests {
                     }
                     // Empty, as a directory an `rmdir` would take is.
                     std::fs::create_dir_all(outside.join("reports")).unwrap();
-                    let before = tree(&outside);
+                    let before = crate::boxfile::swap::tree(&outside);
 
                     let (store, out) = (s.store.clone(), outside.clone());
                     let hit = std::rc::Rc::new(std::cell::Cell::new(false));
@@ -1423,7 +1368,7 @@ mod tests {
                         "reports" => (box_reports_dir("web-main"), out.join("reports")),
                         _ => (file.clone(), out.join("store").join(target)),
                     };
-                    let swapping = Swapping::with(move |now, path| {
+                    let swapping = crate::boxfile::swap::Swapping::with(move |now, path| {
                         let about = match how {
                             "reports" => path.starts_with(&from),
                             _ => path == file || path == dir,
@@ -1448,11 +1393,15 @@ mod tests {
                     }
                     runs += 1;
                     swapped.insert((how, stage));
-                    assert_eq!(tree(&outside), before, "{which}: something outside changed");
+                    assert_eq!(
+                        crate::boxfile::swap::tree(&outside),
+                        before,
+                        "{which}: something outside changed"
+                    );
                     let fleet = PathBuf::from(reports_dir());
                     let kept = crate::state::runs::dir(&s.home, "web");
                     for dir in [&fleet, &kept].into_iter().filter(|d| d.exists()) {
-                        for (path, body) in tree(dir) {
+                        for (path, body) in crate::boxfile::swap::tree(dir) {
                             let planted = path == box_reports_dir("web-main") && how == "reports";
                             assert!(
                                 planted || !body.contains("outside"),

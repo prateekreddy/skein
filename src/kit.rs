@@ -82,14 +82,17 @@ fn store_freshly_created(store: &Path) -> Result<bool, String> {
     fs::create_dir_all(store).map_err(|e| format!("mkdir {}: {e}", store.display()))?;
     // The user-filled content homes (memory/, skills/, hooks/), the boxes' mail and skein's own
     // scripts. No directory for anything skein records as it runs: that is each box's reports
-    // (`crate::reports`) and the repo's `state::runs` (SKEIN-1083). create_dir_all is idempotent, so
-    // existing dirs are untouched.
-    for d in ["mailbox", "skein/bin", "memory", "skills", "hooks"] {
-        let p = store.join(d);
-        fs::create_dir_all(&p).map_err(|e| format!("mkdir {}: {e}", p.display()))?;
+    // (`crate::reports`) and the repo's `state::runs` (SKEIN-1083). Existing ones
+    // are untouched.
+    let root = crate::probes::open_store(store)?;
+    for d in ["mailbox", "memory", "skills", "hooks"] {
+        // One already there is not opened: a person may keep theirs behind a link of their own.
+        if !root.has(d) {
+            (root.dir(d, true)).map_err(|e| format!("mkdir {}: {e}", store.join(d).display()))?;
+        }
     }
     // Document the layout so the user knows what they can optionally add.
-    if let Err(e) = write_readme(store) {
+    if let Err(e) = write_readme(&root) {
         eprintln!("skein: write {}: {e}", store.join("README.md").display());
     }
     ensure_probe_in(store)?;
@@ -272,34 +275,15 @@ fn is_a_store_readme(text: &[u8]) -> bool {
 ///
 /// Every box of the repo can write the store, so it is held open and the file reached from it
 /// ([`crate::boxfile::Beneath`]): nothing is written through a link.
-fn write_readme(store: &Path) -> std::io::Result<()> {
-    use std::io::{ErrorKind, Read, Write};
+fn write_readme(dir: &crate::boxfile::Beneath) -> std::io::Result<()> {
     const NAME: &str = "README.md";
-    const NEW: &str = ".README.md.skein";
-    let dir = crate::boxfile::Beneath::root(store)?;
-    let there = match dir.open_regular(NAME) {
-        Ok((file, _)) => {
-            let mut text = Vec::new();
-            file.take(1 << 20).read_to_end(&mut text)?;
-            if text == STORE_README.as_bytes() || !is_a_store_readme(&text) {
-                return Ok(());
-            }
-            true
-        }
-        Err(e) if e.kind() == ErrorKind::NotFound => false,
-        Err(_) => return Ok(()),
+    let Ok(there) = dir.read(NAME, 1 << 20) else {
+        return Ok(());
     };
-    let _ = dir.unlink(NEW);
-    let mut file = dir.create_new(NEW)?;
-    use std::os::unix::fs::PermissionsExt;
-    let written = (file.write_all(STORE_README.as_bytes()))
-        .and_then(|()| file.set_permissions(fs::Permissions::from_mode(0o644)))
-        .and_then(|()| match there {
-            true => dir.rename(NEW, NAME),
-            false => dir.link(NEW, NAME),
-        });
-    let _ = dir.unlink(NEW);
-    written
+    if there.is_none_or(|(text, _)| is_a_store_readme(&text)) {
+        dir.put(NAME, STORE_README.as_bytes(), None)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -2220,14 +2204,14 @@ Managed by skein (don't edit):
         assert!(is_a_store_readme(old) && old != today);
         let read = || fs::read(&readme).unwrap();
 
-        write_readme(&dir).unwrap();
+        write_readme(&crate::boxfile::Beneath::root(&dir).unwrap()).unwrap();
         assert_eq!(read(), today, "a store with none was given none");
         fs::write(&readme, old).unwrap();
-        write_readme(&dir).unwrap();
+        write_readme(&crate::boxfile::Beneath::root(&dir).unwrap()).unwrap();
         assert_eq!(read(), today, "an untouched old README stayed");
         let edited = [old, b"and a note of mine\n"].concat();
         fs::write(&readme, &edited).unwrap();
-        write_readme(&dir).unwrap();
+        write_readme(&crate::boxfile::Beneath::root(&dir).unwrap()).unwrap();
         assert_eq!(read(), edited, "an edited README was replaced");
 
         let elsewhere = dir.join("elsewhere");
@@ -2237,7 +2221,7 @@ Managed by skein (don't edit):
             }
             let _ = fs::remove_file(&readme);
             std::os::unix::fs::symlink(&elsewhere, &readme).unwrap();
-            write_readme(&dir).unwrap();
+            write_readme(&crate::boxfile::Beneath::root(&dir).unwrap()).unwrap();
             assert_eq!(fs::read(&elsewhere).ok(), there.then(|| old.to_vec()));
         }
         assert_eq!(
@@ -2245,5 +2229,176 @@ Managed by skein (don't edit):
             2,
             "a temporary was left"
         );
+    }
+
+    /// What skein keeps in a store, a directory of each kind and a file of each: what the two tests
+    /// below put something else in the place of.
+    const KEPT: [&str; 10] = [
+        "skein",
+        "skein/bin",
+        "skein/sync",
+        "skein/bin/box-status.sh",
+        "skein/sync/work-tracking.block.md",
+        "skein/sync/gateway",
+        "skein/probe-revision",
+        "skein/SHARED-HOME.md",
+        "settings.json",
+        "README.md",
+    ];
+
+    /// A made store, and a directory beside it with a file of every name skein keeps in one.
+    fn store_and_beside(dir: &Path) -> (PathBuf, PathBuf) {
+        let (store, beside) = (dir.join("store"), dir.join("beside"));
+        ensure_store(&store).unwrap();
+        for rel in KEPT
+            .into_iter()
+            .filter(|rel| rel.contains('.') || rel.contains("sync/g") || rel.contains("probe-"))
+        {
+            for at in [&store, &beside] {
+                let at = at.join(rel);
+                if !at.exists() {
+                    fs::create_dir_all(at.parent().unwrap()).unwrap();
+                    fs::write(at, r#"{"model":"beside"}"#).unwrap();
+                }
+            }
+        }
+        (store, beside)
+    }
+
+    /// **skein's own files in a store are written, read and removed through the store's held
+    /// directory: nothing beside the store changes or is brought into it** (SKEIN-2039).
+    ///
+    /// Each thing in [`KEPT`] is a link to the one beside the store, from the start or from any one
+    /// step of the refresh on ([`crate::boxfile::between`], so no timing is involved).
+    ///
+    /// **What would make it fail**: any of it reached by its path.
+    fn refresh_stays_inside(kept: &str, at_least: i32) {
+        use crate::boxfile::swap::{tree, Swapping};
+        let _g = env_lock();
+        let mut pins = env_pins();
+        let mut swaps = 0;
+        {
+            for step in 0..32 {
+                let dir = tempdir();
+                pins.set("SKEIN_HOME", dir.join("home"));
+                pins.set("SKEIN_FLEET_ROOT", dir.join("fleet"));
+                let (store, beside) = store_and_beside(&dir);
+                let before = tree(&beside);
+                let (from, to) = (store.join(kept), beside.join(kept));
+                let aside = store.join("aside");
+                let mut left: i32 = step;
+                let mut swap = move || {
+                    if left == 0 {
+                        let _ = fs::rename(&from, &aside);
+                        std::os::unix::fs::symlink(&to, &from).unwrap();
+                    }
+                    left -= 1;
+                    left == -1
+                };
+                let hit = std::rc::Rc::new(std::cell::Cell::new(step == 0 && swap()));
+                let did = hit.clone();
+                let swapping = Swapping::with(move |_, _| did.set(swap() || did.get()));
+                let _ = ensure_store(&store);
+                drop(swapping);
+                if !hit.get() {
+                    // Past the last step.
+                    break;
+                }
+                swaps += 1;
+                let which = format!("{kept} from step {step}");
+                assert_eq!(
+                    tree(&beside),
+                    before,
+                    "{which}: something beside the store changed"
+                );
+                let settings = fs::symlink_metadata(store.join("settings.json")).unwrap();
+                assert!(
+                    settings.is_symlink()
+                        || !fs::read_to_string(store.join("settings.json"))
+                            .unwrap()
+                            .contains("beside"),
+                    "{which}: the settings beside the store were brought into it"
+                );
+            }
+        }
+        assert!(swaps >= at_least, "only {swaps} were tried for {kept}");
+    }
+
+    #[test]
+    fn a_store_refresh_stays_inside_the_store_for_its_skein_directory() {
+        refresh_stays_inside("skein", 2);
+    }
+
+    #[test]
+    fn a_store_refresh_stays_inside_the_store_for_its_bin_directory() {
+        refresh_stays_inside("skein/bin", 2);
+    }
+
+    #[test]
+    fn a_store_refresh_stays_inside_the_store_for_its_sync_directory() {
+        refresh_stays_inside("skein/sync", 2);
+    }
+
+    #[test]
+    fn a_store_refresh_stays_inside_the_store_for_its_settings() {
+        refresh_stays_inside("settings.json", 2);
+    }
+
+    #[test]
+    fn a_store_refresh_stays_inside_the_store_for_each_file_of_its_own() {
+        for kept in KEPT
+            .into_iter()
+            .filter(|kept| kept.contains('.') || kept.contains('-'))
+        {
+            refresh_stays_inside(kept, 2);
+        }
+        refresh_stays_inside("skein/sync/gateway", 2);
+    }
+
+    /// **A file that already says what it should is not written again, and one that is keeps its
+    /// mode** (SKEIN-2039). By inode: a file put in place is a new one.
+    ///
+    /// **What would make it fail**: an unconditional write; a script left without its exec bit; the
+    /// person's mode on `settings.json` lost; their layout of it rewritten.
+    #[test]
+    fn a_store_refresh_writes_only_what_differs_and_keeps_modes() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let _g = env_lock();
+        let mut pins = env_pins();
+        let dir = tempdir();
+        pins.set("SKEIN_HOME", dir.join("home"));
+        pins.set("SKEIN_FLEET_ROOT", dir.join("fleet"));
+        let store = dir.join("store");
+        ensure_store(&store).unwrap();
+        let settings = store.join("settings.json");
+        let value: serde_json::Value =
+            serde_json::from_slice(&fs::read(&settings).unwrap()).unwrap();
+        fs::write(&settings, value.to_string()).unwrap();
+        let mode = |at: &Path, mode| {
+            fs::set_permissions(at, fs::Permissions::from_mode(mode)).unwrap();
+        };
+        mode(&settings, 0o600);
+        let script = store.join("skein/bin/box-status.sh");
+        let block = store.join("skein/sync/work-tracking.block.md");
+        let all = [&settings, &script, &block, &store.join("README.md")];
+        let ids = || all.map(|at| fs::metadata(at).unwrap().ino());
+        let bits = |at: &Path| fs::metadata(at).unwrap().mode() & 0o777;
+        let first = ids();
+        ensure_store(&store).unwrap();
+        assert_eq!(ids(), first, "a file that was right was written again");
+        assert_eq!((bits(&script), bits(&block)), (0o755, 0o644));
+
+        mode(&script, 0o644);
+        fs::write(&block, "old").unwrap();
+        fs::write(&settings, "{}").unwrap();
+        ensure_store(&store).unwrap();
+        assert_eq!(bits(&script), 0o755);
+        assert_ne!(fs::read(&block).unwrap(), b"old");
+        assert_ne!(fs::read(&settings).unwrap(), b"{}");
+        assert_eq!(bits(&settings), 0o600, "the mode somebody gave it was lost");
+        let left = fs::read_dir(&store).unwrap().flatten();
+        assert!(!left
+            .into_iter()
+            .any(|e| e.file_name().to_string_lossy().contains(".tmp.")));
     }
 }

@@ -176,7 +176,7 @@ pub fn cgroup_root() -> String {
 }
 
 /// How long [`read_settled`] waits before it believes a file is missing.
-const SETTLE: Duration = Duration::from_millis(2);
+pub(crate) const SETTLE: Duration = Duration::from_millis(2);
 
 /// A file's text, read again once if it was missing.
 ///
