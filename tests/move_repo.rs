@@ -201,6 +201,10 @@ fn fixture(tag: &str) -> Option<Fixture> {
     write(&from.join("boxes/web-one/repo-id"), "web");
     write(&from.join("boxes/web-one/git-tokens/acct"), SECRET);
     write(&from.join("places/web-one.json"), "{}\n");
+    let reports = fleet.join(".skein/reports/web-one");
+    write(&reports.join("telemetry.counted.2718"), "41");
+    write(&reports.join("session.json"), "{\"kind\":\"stop\"}\n");
+    write(&reports.join("turn.json"), "{\"status\":\"working\"}\n");
 
     // web-api: the same shapes, each holding the marker.
     for rel in [
@@ -216,6 +220,10 @@ fn fixture(tag: &str) -> Option<Fixture> {
     }
     write(&from.join("declared/web-api-two/repo"), "web-api");
     write(&fleet.join("web-api-two/tree/file.txt"), OTHER);
+    write(
+        &fleet.join(".skein/reports/web-api-two/session.json"),
+        OTHER,
+    );
     Some(Fixture {
         _scratch: scratch,
         base,
@@ -271,12 +279,18 @@ fn a_second_repos_files_never_appear_in_the_bundle() {
 ///
 /// What fails it: a unit missing (box state, declared files, the repo's rules or history); the row
 /// written without `archived`; the store path left pointing at the home it left; the move record
-/// carried over; or a credential, a placement record or a download cache travelling.
+/// carried over; what the box reports about itself left behind (drop `box_reports` from
+/// `plan_repo_units`: its next turn counts its transcript's tokens again); or a credential, a
+/// placement record, a download cache or a turn that is not running here travelling.
 #[test]
 fn a_repo_moves_with_its_boxes_rules_and_memories_and_arrives_archived() {
     let Some(fx) = fixture("whole") else { return };
     let said = fx.send();
     assert!(said.contains("web-one"), "{said}");
+    assert!(
+        said.contains("fleet/.skein/reports/web-one (turn.json)"),
+        "what stays of its reports is not said: {said}"
+    );
     let source = fx.rows(&fx.from);
     let web = source.iter().find(|r| r["id"] == "web").unwrap();
     assert_eq!(
@@ -328,7 +342,19 @@ fn a_repo_moves_with_its_boxes_rules_and_memories_and_arrives_archived() {
             "{rel} did not arrive"
         );
     }
+    let reports = fx.fleet.join(".skein/reports/web-one");
+    for (file, was) in [
+        ("telemetry.counted.2718", "41"),
+        ("session.json", "{\"kind\":\"stop\"}\n"),
+    ] {
+        assert_eq!(
+            fs::read_to_string(reports.join(file)).ok().as_deref(),
+            Some(was),
+            "the box's {file} did not arrive"
+        );
+    }
     for gone in [
+        reports.join("turn.json"),
         fx.to.join("places/web-one.json"),
         fx.to.join("repos/web/store/cache"),
         fx.to.join("boxes/web-one/git-tokens"),
@@ -359,8 +385,8 @@ fn a_repo_moves_with_its_boxes_rules_and_memories_and_arrives_archived() {
 /// nothing written.**
 ///
 /// What fails it: the registered-id check gone (the import merges into the other copy), the
-/// box-key check gone (the import lands over a box of the same key), or either check made after
-/// a unit is placed.
+/// box-key check gone (the import lands over a box of the same key, or over the reports of one), or
+/// either check made after a unit is placed.
 #[test]
 fn a_taken_repo_id_or_box_key_is_refused_before_anything_lands() {
     let Some(fx) = fixture("taken") else { return };
@@ -398,6 +424,17 @@ fn a_taken_repo_id_or_box_key_is_refused_before_anything_lands() {
         "a refused import placed the repo"
     );
     assert_eq!(fx.rows(&fx.to).len(), 0);
+
+    fs::remove_dir_all(fx.fleet.join("web-one")).unwrap();
+    write(&fx.fleet.join(".skein/reports/web-one/session.json"), "{}");
+    let out = fx.receive_from(&fx.bundle());
+    assert!(!out.status.success());
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        said.contains("already has files of web") && said.contains(".skein/reports/web-one"),
+        "{said}"
+    );
+    assert!(!fx.fleet.join("web-one").exists());
 }
 
 /// Every path under `dir`, relative to it, sorted: what a refusal must leave as it found it. Not

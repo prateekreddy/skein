@@ -408,6 +408,77 @@ fn the_owners_rules_and_the_memory_history_travel() {
     }
 }
 
+/// **What a box reports about itself goes with it, as history and never as how it is now**
+/// (SKEIN-2047): how far its tokens were counted, a run not yet filed and its last words arrive;
+/// what would say it is running does not, nor anything the box put there that is not a plain file
+/// of a sane size, nor the reports of a box that is not here. All of that is named.
+///
+/// **What would make it fail**: `reports` out of send's `FLEET_STATE` (nothing arrives); `travels`
+/// answering for every name (the turn arrives); `box_reports` not filling `Unit::plain` (the link
+/// and the oversized file arrive); or taking every directory of `reports` (the gone box's arrive).
+#[test]
+fn a_boxs_reports_travel_as_its_history_and_not_as_its_state() {
+    if !usable() {
+        return;
+    }
+    let fx = fixture("reports");
+    let reports = fx.root.join(".skein/reports");
+    let own = reports.join("box-one");
+    let travels = [
+        ("telemetry.counted.2718", "41"),
+        ("telemetry.jsonl", "{\"total\":7}\n"),
+        ("journal.whole.md", "did the parser\n"),
+        ("session.json", "{\"kind\":\"stop\"}\n"),
+    ];
+    for (file, text) in travels {
+        write(&own.join(file), text);
+    }
+    let stays = [
+        "agent.json",
+        "mod.json",
+        "registry.json",
+        "telemetry.counted.x",
+        "turn.json",
+    ];
+    for file in stays {
+        write(&own.join(file), "{\"status\":\"working\"}\n");
+    }
+    write(&fx.base.join("elsewhere"), SENTINEL);
+    symlink(fx.base.join("elsewhere"), own.join("task.json")).unwrap();
+    write(&own.join("diff.json"), &"x".repeat((1 << 20) + 1));
+    write(&reports.join("gone-box/session.json"), "{}\n");
+
+    let said = fx.send();
+    fx.receive();
+    let arrived = fx.target().join("fleet/.skein/reports");
+    for (file, text) in travels {
+        assert_eq!(
+            fs::read_to_string(arrived.join("box-one").join(file)).ok(),
+            Some(text.to_string()),
+            "{file} did not arrive"
+        );
+    }
+    assert_eq!(
+        names_in(&arrived.join("box-one")).len(),
+        travels.len(),
+        "more than its history arrived: {:?}",
+        names_in(&arrived.join("box-one"))
+    );
+    assert!(!arrived.join("gone-box").exists());
+    for left in [
+        format!("fleet/.skein/reports/box-one ({})", stays.join(", ")),
+        "fleet/.skein/reports/gone-box".to_string(),
+    ] {
+        assert!(said.contains(&left), "{left} is not named: {said}");
+    }
+    let bundle = fs::read(fx.bundle()).unwrap();
+    assert!(!contains(&bundle, SENTINEL.as_bytes()));
+    for file in ["task.json", "diff.json"] {
+        let named = format!("fleet/.skein/reports/box-one/{file} (not a plain file");
+        assert!(contains(&bundle, named.as_bytes()), "{file} is not named");
+    }
+}
+
 /// Fails if a named cache starts travelling, or if the allow-list stops holding back a state file
 /// nobody listed.
 #[test]

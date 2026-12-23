@@ -44,8 +44,10 @@ const SETTINGS: &[&str] = &[
     "gitgate",
     "asks",
 ];
-/// The parts of `<fleet root>/.skein` that travel.
-pub(super) const FLEET_STATE: &[&str] = &["substrate", "gitgate", "asks"];
+/// The parts of `<fleet root>/.skein` that travel. Of `reports`, only what [`box_reports`] takes.
+pub(super) const FLEET_STATE: &[&str] = &["substrate", "gitgate", "asks", REPORTS];
+/// What each box reports about itself (`crate::reports`), a directory per box.
+const REPORTS: &str = "reports";
 /// Git-ignored directories `--leave-out-build-output` may drop.
 const BUILD_DIRS: &[&str] = &["target", ".target", "node_modules"];
 /// Directories of a git directory whose entries are named by the person: a branch called `tokens`
@@ -73,6 +75,8 @@ pub(super) struct Unit {
     pub roots: Vec<Root>,
     pub caches: HashSet<PathBuf>,
     pub build: HashSet<PathBuf>,
+    /// Roots a box writes that go only as a plain file of at most this many bytes.
+    pub plain: HashMap<PathBuf, u64>,
 }
 
 impl Unit {
@@ -82,6 +86,7 @@ impl Unit {
             roots: Vec::new(),
             caches: HashSet::new(),
             build: HashSet::new(),
+            plain: HashMap::new(),
         }
     }
 }
@@ -147,6 +152,36 @@ pub(super) fn box_build_output(tree: &Path, left: &mut LeftOut) -> HashSet<PathB
         .collect()
 }
 
+/// Put what goes of box `name`'s reports ([`crate::reports::travels`]) into `unit`, and name the
+/// rest in `left`. The box writes them, so they are listed from the directory held open, through no
+/// link, and each is packed only as a plain file within its cap ([`Unit::plain`]).
+pub(super) fn box_reports(name: &str, unit: &mut Unit, left: &mut LeftOut) {
+    let dir = crate::reports::box_reports_dir(name);
+    let tar = format!("fleet/.skein/{REPORTS}/{name}");
+    let found = match crate::boxfile::Beneath::root(&dir).and_then(|held| held.entries()) {
+        Ok(found) => found,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+        Err(_) => return left.unreadable.push(plain(&tar)),
+    };
+    let mut stays = Vec::new();
+    for (file, _) in found {
+        let Some(cap) = crate::reports::travels(&file) else {
+            stays.push(plain(&file));
+            continue;
+        };
+        let source = dir.join(&file);
+        unit.plain.insert(source.clone(), cap);
+        unit.roots.push(Root {
+            source,
+            tar: tar_path(&tar, OsStr::new(&file)),
+        });
+    }
+    if !stays.is_empty() {
+        left.not_on_allow_list
+            .push(format!("{} ({})", plain(&tar), listed(&stays)));
+    }
+}
+
 /// Every unit, and what the allow-list left behind.
 fn plan_units(options: &SendOptions, left: &mut LeftOut) -> Result<Vec<Unit>, String> {
     let home = skein_home();
@@ -174,7 +209,20 @@ fn plan_units(options: &SendOptions, left: &mut LeftOut) -> Result<Vec<Unit>, St
     let dot_skein = root.join(".skein");
     for name in sorted_names(&dot_skein)? {
         let text = name.to_string_lossy();
-        if FLEET_STATE.contains(&text.as_ref()) {
+        if text == REPORTS && real_dir(&dot_skein.join(&name)) {
+            for of in sorted_names(&dot_skein.join(&name))? {
+                match of.to_str() {
+                    // A box that moves: a directory in the fleet root, as below.
+                    Some(of) if !of.starts_with('.') && real_dir(&root.join(of)) => {
+                        box_reports(of, &mut fleet_state, left)
+                    }
+                    _ => left.not_on_allow_list.push(format!(
+                        "fleet/.skein/{REPORTS}/{}",
+                        plain(&of.to_string_lossy())
+                    )),
+                }
+            }
+        } else if text != REPORTS && FLEET_STATE.contains(&text.as_ref()) {
             fleet_state.roots.push(Root {
                 source: dot_skein.join(&name),
                 tar: tar_path("fleet/.skein", &name),
@@ -496,6 +544,16 @@ impl Walk<'_> {
         if !(kind.is_dir() || kind.is_file() || kind.is_symlink()) {
             self.left.sockets_and_devices += 1;
             return Ok(());
+        }
+        if let Some(cap) = self.unit.plain.get(source) {
+            if !kind.is_file() || meta.len() > *cap {
+                self.left.not_on_allow_list.push(format!(
+                    "{} (not a plain file of at most {})",
+                    shown(tar),
+                    human(cap.div_ceil(1024))
+                ));
+                return Ok(());
+            }
         }
         sink.item(root, source, tar, &meta, self.left)?;
         if !kind.is_dir() {
@@ -1031,7 +1089,8 @@ fn send(file: &str, options: &SendOptions, stopped: bool) -> Result<(String, Str
         "Backed up to {}\n{space}\nWritten: {}, {} unit(s), {entries} entries, each unit checked \
          by SHA-256.\n\nIncluded: every box directory (checkouts, git history, stashes, worktrees, \
          uncommitted and ignored files, homes), conversations, repository stores and mirrors, \
-         skein's settings and queues, the owner's rules, and the history of every repo's memory.\n\nNOT included:\n  {}\n{}\nThis file is NOT encrypted. \
+         skein's settings and queues, each box's last words, journal and token counts, the owner's \
+         rules, and the history of every repo's memory.\n\nNOT included:\n  {}\n{}\nThis file is NOT encrypted. \
          Conversations and files such as .env can hold secrets, so keep it somewhere private.\n\
          {}Restore with: skein migrate receive {} --into <empty-dir>",
         target.display(),

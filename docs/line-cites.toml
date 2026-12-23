@@ -2024,31 +2024,31 @@ cited_by = ["docs/designs/move-a-repo.md"]
 line = "Git worktrees here still point at their original paths, so do not run git \\"
 cited_by = ["docs/designs/move-a-repo.md"]
 
-["src/volume/repo.rs:251"]
+["src/volume/repo.rs:253"]
 line = "\"this installation was moved to {moved}, so what is here is the old copy. Set \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume/repo.rs:257"]
+["src/volume/repo.rs:259"]
 line = "\"{} holds a half-finished move of the whole skein. Nothing was written. Delete it \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume/repo.rs:601"]
+["src/volume/repo.rs:609"]
 line = "fn discard(import: &Import, manifest: &Manifest, receipt: &Receipt) -> String {"
 cited_by = ["docs/designs/move-a-repo.md"]
 
-["src/volume/repo.rs:778"]
+["src/volume/repo.rs:786"]
 line = "\"{file} names the repo {:?}, which is not a usable id. Nothing was imported. Pack \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume/repo.rs:790"]
+["src/volume/repo.rs:798"]
 line = "\"{file} names the box {:?}, which is not a box of {id}. Nothing was imported. Pack \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume/repo.rs:880"]
+["src/volume/repo.rs:888"]
 line = "\"the free space at {} could not be read. Nothing was imported. \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume/repo.rs:955"]
+["src/volume/repo.rs:963"]
 line = "\"refused: {why}. {id} is not registered here. Pack it again on the machine it \\"
 cited_by = ["docs/designs/move-a-repo.md", "docs/recovery-survey.md"]
 
@@ -2060,31 +2060,31 @@ cited_by = ["docs/designs/move-a-repo.md"]
 line = "const SETTINGS: &[&str] = &["
 cited_by = ["docs/designs/move-a-repo.md"]
 
-["src/volume/send.rs:218"]
+["src/volume/send.rs:266"]
 line = "if part == \"claude-projects\" {"
 cited_by = ["docs/designs/move-a-repo.md"]
 
-["src/volume/send.rs:253"]
+["src/volume/send.rs:301"]
 line = "let mut unit = Unit::new(format!(\"repo:{}\", plain(&name.to_string_lossy())));"
 cited_by = ["docs/designs/move-a-repo.md"]
 
-["src/volume/send.rs:277"]
+["src/volume/send.rs:325"]
 line = "let mut unit = Unit::new(format!(\"box:{}\", plain(&text)));"
 cited_by = ["docs/designs/move-a-repo.md"]
 
-["src/volume/send.rs:657"]
+["src/volume/send.rs:715"]
 line = "fn docker_note() -> DockerNote {"
 cited_by = ["docs/designs/move-a-repo.md"]
 
-["src/volume/send.rs:803"]
+["src/volume/send.rs:861"]
 line = "if !url_credentials.is_empty() {"
 cited_by = ["docs/designs/move-a-repo.md"]
 
-["src/volume/send.rs:927"]
+["src/volume/send.rs:985"]
 line = "pub fn migrate_send(file: &str, options: &SendOptions) -> Result<String, String> {"
 cited_by = ["docs/designs/move-a-repo.md"]
 
-["src/volume/send.rs:999"]
+["src/volume/send.rs:1057"]
 line = "\"{} holds a half-finished move, so it is not a whole installation. Nothing was \\"
 cited_by = ["docs/recovery-survey.md"]
 

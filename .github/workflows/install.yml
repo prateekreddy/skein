@@ -376,23 +376,27 @@ jobs:
           test "$tree_project" = "$project"
           mkdir -p "$RUNNER_TEMP/arrived"
           debugfs -R "rdump /web-main $RUNNER_TEMP/arrived" "$img" 2>/dev/null
+          mkdir -p "$RUNNER_TEMP/arrived-reports"
+          debugfs -R "rdump /.skein/reports/web-main $RUNNER_TEMP/arrived-reports" "$img" 2>/dev/null
       - name: every class arrived, no credential travelled or is open, and the sbx fleet is as it was
         run: |
           python3 krunboot/ci/sbxmove.py snapshot "$SBX_STUB_HOME" "$SBX_STUB_FLEET" "$RUNNER_TEMP/after.json"
           rc=0
           python3 krunboot/ci/sbxmove.py same "$RUNNER_TEMP/before.json" "$RUNNER_TEMP/after.json" || rc=1
           python3 krunboot/ci/sbxmove.py arrived "$SBX_STUB_HOME" "$SBX_STUB_FLEET" \
-            "$RUNNER_TEMP/arrived/web-main" "$RUNNER_TEMP/before.json" || rc=1
+            "$RUNNER_TEMP/arrived/web-main" "$RUNNER_TEMP/arrived-reports/web-main" \
+            "$RUNNER_TEMP/before.json" || rc=1
           exit $rc
       # Work done while the VM owns the volume, on its disk while it is stopped, as a box in it
-      # would write it: a file and a rule in the box. And on the volume, a rule, a memory and a
-      # refreshed login.
+      # would write it: a file and a rule in the box, and a turn counted in its reports. And on the
+      # volume, a rule, a memory and a refreshed login.
       - name: work on the VM
         run: |
           img=$HOME/.local/share/skein-fleet/state/volumes/boxes.img
           sudo mkdir -p /mnt/vm-boxes
           sudo mount -o loop "$img" /mnt/vm-boxes
-          sudo python3 krunboot/ci/sbxmove.py vmwork "$SBX_STUB_HOME" /mnt/vm-boxes/web-main
+          sudo python3 krunboot/ci/sbxmove.py vmwork "$SBX_STUB_HOME" /mnt/vm-boxes/web-main \
+            /mnt/vm-boxes/.skein/reports/web-main
           sudo umount /mnt/vm-boxes
       # Killed once the VM has written its boxes out and before the sbx fleet takes the volume:
       # the VM must still be its one owner, and the rerun must finish the move.
