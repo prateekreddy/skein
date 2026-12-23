@@ -1207,26 +1207,40 @@ fn restart_box_held(
     branch: Option<&str>,
     why: crate::reports::StopReason,
 ) -> Result<Restarted, String> {
-    let purpose = shared_record(name)
-        .map(|record| record.purpose)
-        .unwrap_or_default();
+    let record = shared_record(name);
+    let purpose = record.as_ref().map(|r| r.purpose).unwrap_or_default();
     let (repo, branch) = start_target(name, branch).inspect_err(|why| {
         crate::fleet::remember_start_failure(name, why);
     })?;
-    let stopped = match stop_box(name, why) {
-        Ok(()) => true,
-        Err(why) => {
-            eprintln!("skein: {name} did not stop cleanly ({why}); starting it anyway");
-            false
+    let stop_failed = stop_box(name, why).err();
+    if let Some(why) = &stop_failed {
+        eprintln!("skein: {name} did not stop cleanly ({why}); starting it anyway");
+    }
+    // The start keeps a session it finds, so it is told which one a restart must not find.
+    let before = record.map(|record| crate::fleet::Before {
+        record,
+        stop_failed: stop_failed.clone(),
+    });
+    let warnings = crate::fleet::start_box_after(
+        name,
+        &repo,
+        &branch,
+        "exec bash -l",
+        purpose,
+        before.as_ref(),
+    )
+    .map_err(|why| match &stop_failed {
+        _ if before
+            .as_ref()
+            .is_some_and(|b| b.still_running(name) == why) =>
+        {
+            why
         }
-    };
-    let warnings =
-        crate::fleet::start_box(name, &repo, &branch, "exec bash -l", purpose).map_err(|why| {
-            match stopped {
-                true => format!("{name} was stopped, and starting it again failed: {why}"),
-                false => why,
-            }
-        })?;
+        None => format!("{name} was stopped, and starting it again failed: {why}"),
+        Some(stop) => {
+            format!("{name} did not stop cleanly ({stop}), and starting it again failed: {why}")
+        }
+    })?;
     Ok(Restarted { branch, warnings })
 }
 
@@ -2239,8 +2253,9 @@ mod tests {
 
     /// A fleet of one covered box, `thing-x`, whose crossings are stood in for: a stop ends its
     /// session, a launch starts one and reports its anchor, and a launch over a session is refused
-    /// as the launcher refuses it. `stopped` is run once a stop has ended the session, inside the
-    /// stand-in, which answers one crossing at a time: it must not wait for another's.
+    /// as the launcher refuses it. `stopped` is run at each stop, once it has ended the session if
+    /// it does, inside the stand-in, which answers one crossing at a time: it must not wait for
+    /// another's.
     struct OneBox {
         name: crate::util::Name,
         repo: Repo,
@@ -2249,6 +2264,8 @@ mod tests {
         /// While set, a start looking for the box's session is told there is none: it looked before
         /// another start brought the box up.
         unseen: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        /// While set, a stop fails and ends nothing.
+        unstoppable: std::sync::Arc<std::sync::atomic::AtomicBool>,
         _crossing: crate::place::seam::Installed,
         _env: crate::testutil::EnvPins,
         _home: TempDir,
@@ -2289,16 +2306,24 @@ mod tests {
         let session = Arc::new(Mutex::new(up.then(&listen)));
         let launched_by = Arc::new(Mutex::new(Vec::new()));
         let unseen = Arc::new(AtomicBool::new(false));
+        let unstoppable = Arc::new(AtomicBool::new(false));
         let (by, blind) = (launched_by.clone(), unseen.clone());
+        let stuck = unstoppable.clone();
         let crossing = crate::place::seam::install(Box::new(move |argv: &[String]| {
             let all = argv.join(" ");
             let answer = if all.contains("tree=0; sess=0") {
                 let seen = session.lock().unwrap().is_some() && !blind.load(Ordering::SeqCst);
                 format!("echo 1{}", u8::from(seen))
             } else if all.contains("cgroup.kill") {
-                *session.lock().unwrap() = None;
+                let stuck = stuck.load(Ordering::SeqCst);
+                if !stuck {
+                    *session.lock().unwrap() = None;
+                }
                 stopped();
-                "echo ok".into()
+                match stuck {
+                    true => "echo 'the sandbox is busy' >&2; exit 1".into(),
+                    false => "echo ok".into(),
+                }
             } else if all.contains(" --launch ") {
                 let mut session = session.lock().unwrap();
                 match session.is_some() {
@@ -2315,7 +2340,13 @@ mod tests {
                     }
                 }
             } else if all.contains("/proc/5001/stat") {
-                "echo 'SKEIN_BELONGS own 901'; echo 'boot-b 901'".into()
+                // Gone once the box's record names another session's anchor.
+                match shared_record("thing-x").is_some_and(|r| r.ns_pid == 5002) {
+                    true => String::new(),
+                    false => "echo 'SKEIN_BELONGS own 901'; echo 'boot-b 901'".into(),
+                }
+            } else if all.contains("/proc/5002/stat") {
+                "echo 'boot-b 902'".into()
             } else if all.contains("printf %s \"$HOME\"") {
                 "printf %s /home/agent".into()
             } else {
@@ -2332,6 +2363,7 @@ mod tests {
             repo,
             launched_by,
             unseen,
+            unstoppable,
             _crossing: crossing,
             _env: env,
             _home: home,
@@ -2441,6 +2473,68 @@ mod tests {
             .start()
             .expect_err("a box still on an older launcher was taken for a finished start");
         assert!(why.contains("is already running"), "{why}");
+    }
+
+    /// **A restart whose stop failed is not a restart while the session from before it is the one
+    /// running** (SKEIN-2059): it fails, says the box could not be stopped, why, and that it is
+    /// still running as it was, and leaves the box's record alone. That is so whether the start
+    /// after the stop sees the session or is refused by the launcher over it, and whatever launcher
+    /// the box is on. When what is running is another start's session, the box was restarted.
+    ///
+    /// What would make it fail: `start_box_inner` not comparing the session it keeps with the one
+    /// from before the stop, where it sees one, or where the launcher refused it (a restart that
+    /// restarted nothing answers success, or says only that the box is already running); or
+    /// comparing no anchor, so that any session found fails the restart.
+    #[test]
+    fn a_restart_that_could_not_stop_the_box_fails_while_the_same_session_runs() {
+        use std::sync::atomic::Ordering;
+        let _g = env_lock();
+        let another = std::sync::Arc::new(std::sync::Mutex::new(None::<PlaceRecord>));
+        let starts = another.clone();
+        let fleet = one_box(false, move || {
+            if let Some(record) = starts.lock().unwrap().take() {
+                record_place("thing-x", &record).unwrap();
+            }
+        });
+        fleet.start().expect("the start that brings the box up");
+        let made = shared_record("thing-x").expect("a started box has a record");
+        fleet.unstoppable.store(true, Ordering::SeqCst);
+        let restart = || restart_box(&fleet.name, None, crate::reports::StopReason::Restart);
+        let told = |record: &PlaceRecord| serde_json::to_value(record).unwrap();
+
+        let older = PlaceRecord {
+            launcher: "an-older-launcher".into(),
+            ..made.clone()
+        };
+        for (unseen, record) in [
+            (false, &made),
+            (true, &made),
+            (false, &older),
+            (true, &older),
+        ] {
+            record_place("thing-x", record).unwrap();
+            fleet.unseen.store(unseen, Ordering::SeqCst);
+            let case = format!("unseen {unseen}, launcher {}", record.launcher);
+            let why = restart().map(|r| r.branch).expect_err(&case);
+            assert!(
+                why.starts_with("thing-x could not be stopped, so it is still running as it was: ")
+                    && why.contains("the sandbox is busy"),
+                "{case}: {why}"
+            );
+            assert_eq!(
+                told(&shared_record("thing-x").unwrap()),
+                told(record),
+                "{case}: a restart that did nothing changed the box's record"
+            );
+        }
+
+        *another.lock().unwrap() = Some(PlaceRecord {
+            ns_pid: 5002,
+            ns_start: 902,
+            ..made
+        });
+        restart().expect("another start's session is running, so the box was restarted");
+        assert_eq!(fleet.launched_by.lock().unwrap().len(), 1);
     }
 
     #[test]
