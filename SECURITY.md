@@ -65,8 +65,8 @@ What a box can and cannot reach today is one table in
 [`docs/threat-model.md`](docs/threat-model.md), each row with the test or line of code behind it
 and the known gaps listed under their tracker items. Read it first.
 
-The design is argued in [`docs/architecture.md`](docs/architecture.md) — §9 is the trust model,
-§7 is the privilege split, and §8 is the host warden. The short version is that **a box is
+The design is argued in [`docs/architecture.md`](docs/architecture.md) — §7 is the trust model,
+§5 is the privilege split, and §6 is the warden. The short version is that **a box is
 accident-prone, not hostile.** skein guards against one agent's mistake damaging another's work. It
 does not defend against a box that means harm, including an agent turned by a prompt injection: the
 Docker socket alone reaches past every file cover. The threat-model page says what that accepts.
@@ -83,17 +83,17 @@ page lists, is the accepted risk and not a vulnerability; a new route is still w
 * **A box escaping its namespace**, or becoming root in the shared sandbox by any path other than
   the Docker socket described under [Not in scope](#not-in-scope) below.
 * **A box reaching the Docker socket when the design does not mean it to, or using it to cross the
-  *sandbox* boundary rather than the box one.** Today the design excludes no box from the socket:
-  an ordinary box's `/run` cover never touches `/run/docker.sock` at all (`grep -n 'docker.sock'
-  src/box-session.sh`), and the workshop box reaches it too, by skipping the whole isolation block
-  instead (`SKEIN_BOX_PRIVILEGED=1`). A future box type the design means to
-  exclude from the socket, reaching it anyway, is in scope. So is reaching the socket, or the
+  *sandbox* boundary rather than the box one.** One kind of box is excluded from it:
+  a visiting box, which runs another machine's heavy job and finds an empty file where the socket
+  is. That box reaching the socket is in scope. Every other box reaches it by design: an ordinary
+  box because the covers over `/run` leave it (`grep -n 'docker.sock' src/fleet/walls.rs` shows
+  each rule), and the workshop box (`SKEIN_BOX_PRIVILEGED=1`) because it gets none of those covers. So is reaching the socket, or the
   daemon behind it, other than through an ordinary box's own crossing — from the cockpit, the
-  warden, or the host — and so is using the root container the socket grants to reach past the
+  warden, or the host — and so is using a container the socket grants to reach past the
   sandbox itself rather than just past the box.
 * **A box driving the cockpit's API.** The API is authenticated by a secret at
-  `~/.skein/private/api-token`, 0600, and the boundary is that a box has `~/.skein/repos` and `~/.skein/boxes` bind-mounted into
-  it and *not* `~/.skein` itself. Reaching an authenticated route from inside a box without that
+  `~/.skein/private/api-token`, 0600, and the boundary is that `~/.skein/private` is covered in every box. An ordinary box has
+  the whole of `~/.skein` covered, and only its own state and its own repo's files bound back. Reaching an authenticated route from inside a box without that
   file is in scope; so is anything that lets the file out. The reasoning is in `src/apiauth.rs`,
   including the measurement that made it necessary.
 * **A box widening its own git scope.** A stored token is meant to cover exactly one repository —
@@ -115,7 +115,7 @@ page lists, is the accepted risk and not a vulnerability; a new route is still w
 
   **A known risk, kept on purpose (SKEIN-516):** the cockpit link skein prints ends in `?t=`
   followed by the long-lived `api-token` itself, and the cookie the page swaps it for holds that
-  same token for a year (`src/bin/skein-server/door.rs:131-171`). So anyone who sees that link —
+  same token for a year (`src/bin/skein-server/door.rs:151-191`). So anyone who sees that link —
   over a shoulder, in a screenshot, in shell history or a pasted log — can open the cockpit until
   the token is changed, and changing it means minting a new `api-token`, which signs out every
   browser that holds the old one. Treat the link as you would the token. A way to use it without
@@ -152,11 +152,13 @@ Not because they do not matter, but because they are the product rather than a d
   is what a box is for. skein's job is to bound what "given" covers, not to second-guess the agent
   inside the bound.
 * **An ordinary box reaching the sandbox's Docker socket, or becoming root in the sandbox through
-  it.** `/run/docker.sock` is left reachable on purpose: `grep -n 'docker.sock' src/box-session.sh`
-  finds only the comment that says so, because skein points the sandbox's dockerd at the workload
-  cgroup so that containers a box starts are accounted for (`docs/decisions/a-box-is-covered-not-enumerated.md`, R11). That is a
+  it.** `/run/docker.sock` is left reachable on purpose: `run_covers` in `src/fleet/walls.rs` says so
+  where it covers the rest of `/run`, and the reason is that containers a box starts are accounted
+  for (`docs/decisions/a-box-is-covered-not-enumerated.md`, R11). That is a
   complete escape from the box: a root container in the sandbox, with any bind mount it asks for,
-  reaches every other box's files, the fleet root and the volume. A report that an ordinary box can do
+  reaches every other box's files, the fleet root and the volume. In the v0.3 VM, Docker is
+  rootless, so such a container is the fleet's own user and not root in the VM. It reaches the same
+  files. A report that an ordinary box can do
   this is describing the design, not a defect in it — see [In scope](#in-scope) above for what is
   still a real report about that same socket.
 * **Anything that needs host root, physical access, or an already-compromised host.** skein trusts
@@ -172,7 +174,8 @@ Not because they do not matter, but because they are the product rather than a d
   and disk, sized by its owner at creation, with a per-box ceiling on top. A box using what it was
   given is not an attack — a box exceeding a ceiling that was set for it *is*, and that is in
   scope.
-* **The sandbox proxy answering GitHub as the account.** Every box's HTTP goes through a proxy
+* **The sandbox proxy answering GitHub as the account.** This is about a fleet in an `sbx` sandbox;
+  the v0.3 VM has no such proxy. Every box's HTTP goes through a proxy
   skein does not run and cannot configure from inside the sandbox — the lever is an `sbx secret`
   command on the host, against the owner's own keychain — and while that proxy is injecting, a
   request from a box carrying no credential, or carrying a deliberately invalid one, is answered as
@@ -189,8 +192,9 @@ Not because they do not matter, but because they are the product rather than a d
   APIs, and an allowlist that misses one fails in a way that reads as a broken build rather than as
   a policy. A box reaches whatever the host's `sbx` policy allows, which the threat-model page
   records as measured rather than assumed (SKEIN-926). Narrowing it is the host owner's to do,
-  with `sbx policy`.
-* **Vulnerabilities in `sbx`, Docker, `bwrap` or a vendored dependency.** Report those upstream.
+  with `sbx policy`. The v0.3 VM has no such policy: a box there reaches whatever the host can,
+  except the host's own loopback.
+* **Vulnerabilities in `sbx`, Docker, `bwrap`, libkrun or a vendored dependency.** Report those upstream.
   Do tell us as well if skein's use of them makes the impact worse or the fix different.
 * **Missing hardening with no demonstrated path to impact** — a header that could be stricter, an
   algorithm that could be newer. Show what it lets somebody do.

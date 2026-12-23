@@ -981,6 +981,12 @@ mod tests {
             "q-0b000005",
             &question_envelope("q-0b000005", "x").replace("\"schema\":1", "\"schema\":2"),
         );
+        // Over the size a question and its options may be together (`asks::MAX_BYTES`), and under
+        // the file's own cap, so it is read and then refused.
+        file(
+            "q-0b000006",
+            &question_envelope("q-0b000006", &"x".repeat(2040)),
+        );
         // Every kind in `KINDS` has its judge, so the only unread kind is one outside `KINDS`:
         // the `poem` row above, refused before any judge reads it.
 
@@ -1010,6 +1016,7 @@ mod tests {
                 ),
                 r("q-0b000004", "question", "an empty question"),
                 r("q-0b000005", "envelope", "its schema is not 1"),
+                r("q-0b000006", "question", "2054 bytes, over 2048"),
             ]
         );
     }
