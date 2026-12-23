@@ -119,11 +119,6 @@ WRITERS = {
         "writer's rule: a new file at 0600 from its creation, then a rename (SKEIN-1316: made by "
         "name inside a directory held without following links).",
     ),
-    "src/fleet/login.rs::share_login_script": (
-        1,
-        "the no-python3 fallback of the same propagation: `cp` creates the temp with the source's "
-        "mode, which is a login's 0600, so the chmod only re-asserts it before the rename",
-    ),
     "src/fleet/fleetlogin.rs::sync_fleet_login_with": (
         2,
         "the host's kept login pushed back into the fleet sandbox's HOME, over stdin: `umask 077` "

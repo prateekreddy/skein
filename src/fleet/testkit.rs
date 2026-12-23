@@ -13,3 +13,16 @@ pub(super) fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
         }
     }
 }
+
+/// Box `name` placed in this fleet's sandbox, for `purpose`: the record a start leaves.
+pub(super) fn place_box(name: &str, purpose: crate::place::Purpose) {
+    crate::place::record_place(
+        name,
+        &crate::place::PlaceRecord {
+            sandbox: super::fleet_sandbox(),
+            purpose,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+}

@@ -33,10 +33,10 @@ which were the only thing that remembered a refusal (SKEIN-1802).
 **Enforced at.**
 
 - `src/fleet/login.rs:195` — `carries_login`, presence only, and never expiry.
-- `src/fleet/login.rs:318-319` — `RuntimeLogin` is reporting only: nothing that seeds or heals reads
+- `src/fleet/login.rs:331-332` — `RuntimeLogin` is reporting only: nothing that seeds or heals reads
   it.
-- `src/fleet/fleetlogin.rs:385` — the move, and the incident, where it is decided.
-- `src/fleet/fleetlogin.rs:400` — the move's one expiry guard counts a `Stale` copy as usable,
+- `src/fleet/fleetlogin.rs:379` — the move, and the incident, where it is decided.
+- `src/fleet/fleetlogin.rs:394` — the move's one expiry guard counts a `Stale` copy as usable,
   exactly as it counts a `Live` one, so reporting's doubt about which copy refreshed last moves
   nothing (SKEIN-490).
 - `src/fleet/fleetlogin.rs:745` — `an_expired_credential_propagates_exactly_as_far_as_a_live_one`,

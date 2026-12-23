@@ -700,7 +700,7 @@ fn a_box_credentials_file_that_is_a_link_is_not_its_login() {
     }
     let swap = Swap::new(scratch_named("swaplogin"), "swaplogin-main");
     let decoy = swap.decoy_file("login");
-    let login = r#"{"claudeAiOauth":{"accessToken":"skein-test-decoy-access","refreshToken":"skein-test-decoy-refresh","expiresAt":9999999999999}}"#;
+    let login = r#"{"claudeAiOauth":{"accessToken":"skein-test-decoy-access","refreshToken":"skein-test-decoy-refresh"}}"#;
     fs::write(&decoy, login).unwrap();
     let before = decoy_state(&decoy);
     swap.plant("home/.claude/.credentials.json", &decoy);
@@ -750,12 +750,12 @@ fn the_login_merge_reads_neither_side_through_a_link() {
     let decoy = decoy_dir.join(LOGIN_REL);
     fs::write(
         &decoy,
-        r#"{"claudeAiOauth":{"accessToken":"skein-test-decoy","expiresAt":9999999999999},"skein-test-other":"from-the-decoy"}"#,
+        r#"{"claudeAiOauth":{"accessToken":"skein-test-decoy"},"skein-test-other":"from-the-decoy"}"#,
     )
     .unwrap();
     fs::write(
         canon_dir.join(LOGIN_REL),
-        r#"{"claudeAiOauth":{"accessToken":"skein-test-canon","expiresAt":9999999999999}}"#,
+        r#"{"claudeAiOauth":{"accessToken":"skein-test-canon"}}"#,
     )
     .unwrap();
     let mine = mine_dir.join(LOGIN_REL);

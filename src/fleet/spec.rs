@@ -170,9 +170,13 @@ impl BoxSpec {
     /// box's cover goes to `tell`.
     pub fn for_box(name: &Name, tell: &mut dyn FnMut(&str)) -> BoxSpec {
         let visiting = crate::repos::visiting::for_box(name);
+        // By either record: one that cannot be read does not make another machine's box this one's.
+        let is_visiting = visiting.is_some()
+            || crate::place::shared_record(name)
+                .is_some_and(|r| r.purpose == crate::place::Purpose::Visiting);
         let gh_broker = gh_broker(name);
         let brokered = crate::ghbroker::on_for(&crate::config::skein_home(), name.as_str());
-        let inherits = inherits(visiting.is_some(), brokered);
+        let inherits = inherits(is_visiting, brokered);
         // A per-box size that does not parse is never handed over (`box_limits`); the start says
         // so rather than starting the box on a ceiling nobody chose without a word (SKEIN-1942).
         if let Some(why) = super::limits::box_limits_problem() {
@@ -184,8 +188,8 @@ impl BoxSpec {
         BoxSpec {
             start_bin: super::boxstart::box_start_bin(),
             // The launcher's own rule, made here: a visiting box is never the workshop box.
-            privileged: visiting.is_none() && box_is_privileged(name),
-            visiting: visiting.is_some(),
+            privileged: !is_visiting && box_is_privileged(name),
+            visiting: is_visiting,
             mounts: mount_manifest(name, tell),
             tools: Some(tools_area_id(&store))
                 .filter(|id| !id.is_empty())
@@ -435,6 +439,26 @@ fn scratch_under(home: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **A box placed as a visiting one starts as one, whatever its visiting record says**, so one
+    /// that cannot be read does not start it with this machine's login.
+    #[test]
+    fn a_box_placed_as_a_visiting_one_starts_as_one() {
+        let _g = crate::testutil::env_lock();
+        let dir = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &dir)
+            .set("SKEIN_FLEET_ROOT", dir.join("fleet"))
+            .set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
+        for (name, purpose) in [
+            ("visiting-m3-main", crate::place::Purpose::Visiting),
+            ("web-main", crate::place::Purpose::Manual),
+        ] {
+            crate::fleet::testkit::place_box(name, purpose);
+            let spec = BoxSpec::for_box(&Name::new(name).unwrap(), &mut |_| {});
+            assert_eq!(spec.visiting, purpose == crate::place::Purpose::Visiting);
+        }
+    }
 
     /// **A box gets its repo's tools area when its store is a managed one, and none otherwise**
     /// (SKEIN-1431), decided here rather than by the launcher reading `SKEIN_BOX_STORE` back

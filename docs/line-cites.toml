@@ -883,15 +883,11 @@ cited_by = ["docs/recovery-survey.md"]
 line = "pub const SEED_PATHS: [&str; 3] = [\".gitconfig\", \".bashrc\", \".profile\"];"
 cited_by = ["docs/threat-model.md"]
 
-["src/fleet/boxstart.rs:481"]
+["src/fleet/boxstart.rs:482"]
 line = "pub fn login_life(bytes: &[u8], now_ms: f64) -> Option<i64> {"
 cited_by = ["docs/decisions/login-is-judged-by-its-last-refresh.md"]
 
-["src/fleet/boxstart.rs:664"]
-line = "merge_login(mine.dir, canon.dir);"
-cited_by = ["docs/threat-model.md"]
-
-["src/fleet/boxstart.rs:829"]
+["src/fleet/boxstart.rs:831"]
 line = "data.insert(\"crossSessionInbound\".into(), \"accept\".into());"
 cited_by = ["docs/threat-model.md"]
 
@@ -1005,31 +1001,31 @@ cited_by = ["docs/recovery-survey.md"]
 line = "return Err(format!(\"unusable box name {name:?}\"));"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/fleetlogin.rs:310"]
+["src/fleet/fleetlogin.rs:304"]
 line = "\"skein: could not read the {rel} login out of {sandbox} ({why}) — {left}. skein reads it \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/fleetlogin.rs:320"]
+["src/fleet/fleetlogin.rs:314"]
 line = "\"skein: could not save the {rel} login out of {sandbox} — the copy that was already there \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/fleetlogin.rs:331"]
+["src/fleet/fleetlogin.rs:325"]
 line = "\"skein: could not restore the {rel} login into {sandbox}: {e}. A box started now may have \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/fleetlogin.rs:341"]
+["src/fleet/fleetlogin.rs:335"]
 line = "\"login in {sandbox} exited {code}, so nothing was handed to the boxes. `skein login \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/fleetlogin.rs:385"]
+["src/fleet/fleetlogin.rs:379"]
 line = "// **Presence decides the direction; expiry is only ever allowed to guard it** (SKEIN-349)."
 cited_by = ["docs/decisions/propagation-is-not-reporting.md"]
 
-["src/fleet/fleetlogin.rs:400"]
+["src/fleet/fleetlogin.rs:394"]
 line = "let live = |bytes: &[u8]| match login_state(bytes, now_ms) {"
 cited_by = ["docs/decisions/propagation-is-not-reporting.md"]
 
-["src/fleet/fleetlogin.rs:516"]
+["src/fleet/fleetlogin.rs:510"]
 line = "pub fn login_spawn_argv(runtime: &str) -> (&'static str, Vec<String>) {"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1065,27 +1061,27 @@ cited_by = ["docs/decisions/propagation-is-not-reporting.md"]
 line = "/// it, where nothing can replace a void) and the wrong one for reporting: on a fleet-wide logout"
 cited_by = ["docs/decisions/propagation-is-not-reporting.md"]
 
-["src/fleet/login.rs:248"]
+["src/fleet/login.rs:249"]
 line = "pub const STALE_AFTER_MS: i64 = 12 * 60 * 60 * 1000;"
 cited_by = ["docs/decisions/login-is-judged-by-its-last-refresh.md"]
 
-["src/fleet/login.rs:274"]
+["src/fleet/login.rs:286"]
 line = "pub fn login_state(bytes: &[u8], now_ms: i64) -> LoginState {"
 cited_by = ["docs/decisions/login-is-judged-by-its-last-refresh.md"]
 
-["src/fleet/login.rs:318"]
+["src/fleet/login.rs:331"]
 line = "/// One runtime's login as the host reports it. Reporting only — nothing that seeds or heals reads"
 cited_by = ["docs/decisions/propagation-is-not-reporting.md"]
 
-["src/fleet/login.rs:362"]
+["src/fleet/login.rs:376"]
 line = "# WHICH COPY IS THE FLEET'S LOGIN, and which of the others have to be given it."
 cited_by = ["docs/decisions/login-is-judged-by-its-last-refresh.md"]
 
-["src/fleet/login.rs:370"]
+["src/fleet/login.rs:384"]
 line = "# `expiresAt` decides WHICH CANDIDATE WINS, and that half was missing. It is the only evidence IN"
 cited_by = ["docs/decisions/login-is-judged-by-its-last-refresh.md"]
 
-["src/fleet/login.rs:1711"]
+["src/fleet/login.rs:2085"]
 line = "fn the_two_elections_agree_on_which_login_is_best() {"
 cited_by = ["docs/decisions/login-is-judged-by-its-last-refresh.md"]
 
