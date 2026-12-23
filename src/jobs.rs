@@ -1852,6 +1852,20 @@ pub fn tick(
             recorded = true;
         }
     }
+    // A job the owner stopped on an earlier tick, whose wrapper is still there: one that had read
+    // its grant and not started its command yet had nothing to kill then, and starts it all the
+    // same. By the wrapper and not the job's cgroup, which the stop moved the wrapper out of. It
+    // finds nothing under a wrapper that is only saying who stopped it.
+    for job in queue.jobs.iter_mut().filter(|j| j.state == "stopped") {
+        if was_running.contains(&(job.box_name.clone(), job.id.clone()))
+            || !alive(&job.box_name, job.pid, job.started)
+        {
+            continue;
+        }
+        if let Err(why) = kill_job(places, job) {
+            job.reason = format!("{STOPPED_BY_OWNER}, but {why}");
+        }
+    }
     // A job that ended on an earlier tick, whose wrapper has since left the box: what its command
     // left running in its cgroup (a test server, a compiler daemon) is stopped, then measured and
     // its cgroup removed (SKEIN-1438). A job the owner stopped too: its stop killed its cgroup, and
@@ -2466,6 +2480,11 @@ fn stop_running(places: &Places, job: &Job) -> Result<(), String> {
     if cgroup::job_cgroup(&places.cgroups, &job.box_name, &job.id).is_dir() {
         return cgroup::stop(&places.cgroups, &job.box_name, &job.id, job.pid);
     }
+    kill_job(places, job)
+}
+
+/// [`kill_under`] for `job`.
+fn kill_job(places: &Places, job: &Job) -> Result<(), String> {
     kill_under(
         Path::new("/proc"),
         &places.cgroups,
@@ -2520,6 +2539,11 @@ pub fn kill_under(
             true => descendants(proc, wrapper),
             false => Vec::new(),
         };
+        // Where the box's cgroup says which processes are its own, only those.
+        if in_its_cgroup {
+            let own = cgroups.join(box_name);
+            all.retain(|&(pid, _)| cgroup::pid_in_subtree(&own, pid) == Some(true));
+        }
         for found in marked(proc, cgroups, box_name, id, wrapper) {
             if found.0 != wrapper && !all.contains(&found) {
                 all.push(found);

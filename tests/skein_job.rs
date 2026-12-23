@@ -1321,6 +1321,68 @@ fn a_running_job_the_owner_stops_is_killed_and_its_wrapper_says_so() {
     assert_eq!(stopped.exit, None, "{q:#?}");
 }
 
+/// Python's own start-up hook, put before `skein-job` in its process: the command a granted job
+/// runs is held back until `go` is there, after `starting` is written. A busy machine puts the
+/// same wait between the wrapper reading its grant and its command running.
+const START_HELD: &str = "\
+import os, subprocess, time
+real, here = subprocess.Popen, os.path.dirname(os.path.abspath(__file__))
+def held(argv, *a, **k):
+    if 'SKEIN_JOB_ID' in (k.get('env') or {}):
+        open(os.path.join(here, 'starting'), 'w').close()
+        while not os.path.exists(os.path.join(here, 'go')):
+            time.sleep(0.02)
+    return real(argv, *a, **k)
+subprocess.Popen = held
+";
+
+/// **A job stopped after its wrapper read the grant and before its command started does not run to
+/// its end**: the stop finds nothing to kill then, and a later tick kills the command that started
+/// since. Its wrapper says who stopped it and exits 137, as for any running job.
+///
+/// The command starts only once the queue reads `stopped`, and would write a file after 5 s.
+///
+/// What would make it fail: `tick` killing a stopped job's processes only on the tick that stops
+/// it (the command runs to its end, the wrapper exits 0 and the file is there).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_job_stopped_as_its_command_starts_is_killed_and_does_not_finish() {
+    let fleet = Fleet::new(
+        "skein-job-stop-starting",
+        PathBuf::from("/nonexistent-cgroup-root"),
+        1,
+    );
+    let hook = fleet.dir.path().join("hook");
+    fs::create_dir_all(&hook).unwrap();
+    fs::write(hook.join("sitecustomize.py"), START_HELD).unwrap();
+    let ran = fleet.dir.path().join("ran");
+    let wrapper = fleet
+        .wrapper()
+        .env("PYTHONPATH", &hook)
+        .args(["run", "--id", "j-late", "--cores", "1", "--", "sh", "-c"])
+        .arg(format!("sleep 5; touch {}", ran.display()))
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    eventually(
+        Duration::from_secs(20),
+        "the wrapper never went to start its command",
+        || hook.join("starting").exists().then_some(()),
+    );
+    skein::jobs::ask_owner_stop(&fleet.places, &fleet.name, "j-late").unwrap();
+    job_in(&fleet, "stopped");
+    fs::write(hook.join("go"), "").unwrap();
+
+    let (code, err) = ended(wrapper, Duration::from_secs(20));
+    assert_eq!(code, Some(137), "{err}");
+    assert!(
+        err.contains("stopped by you (the owner) from the cockpit; its processes were killed"),
+        "{err}"
+    );
+    assert!(!ran.exists(), "the stopped job's command ran to its end");
+    assert_eq!(job_in(&fleet, "stopped").id, "j-late");
+}
+
 /// **A job is not run under an id another job of its box is running under**, since the two would
 /// share a request, a grant and a stop: it says so, exits 2, and the first runs on.
 ///
