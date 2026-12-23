@@ -432,6 +432,50 @@ pub fn start_box(
     agent_command: &str,
     purpose: crate::place::Purpose,
 ) -> Result<Vec<String>, String> {
+    start_box_after(name, repo, branch, agent_command, purpose, None)
+}
+
+/// The session a restart's stop was to end, for the start that follows it.
+pub(crate) struct Before {
+    /// The box's record from before the stop.
+    pub record: PlaceRecord,
+    /// Why the stop failed, when it did.
+    pub stop_failed: Option<String>,
+}
+
+impl Before {
+    /// Whether the session at this anchor is the one that was there before the stop. A record from
+    /// before anchors were stamped has only its pid to go by.
+    fn is(&self, ns_pid: u32, generation: &str, ns_start: u64) -> bool {
+        let was = &self.record;
+        let stamped = !was.generation.is_empty() && was.ns_start != 0;
+        was.ns_pid == ns_pid
+            && (!stamped || (was.generation == generation && was.ns_start == ns_start))
+    }
+
+    /// What a restart that finds that session still running fails with.
+    pub(crate) fn still_running(&self, name: &str) -> String {
+        format!(
+            "{name} could not be stopped, so it is still running as it was: {}",
+            self.stop_failed.as_deref().unwrap_or(
+                "the stop reported no error, and the session it was to end is still there"
+            )
+        )
+    }
+}
+
+/// [`start_box`] for a restart, `before` being what its stop was to end. A start keeps a session
+/// it finds running, which for a restart is success only when that is another session: the one from
+/// before the stop is a box that was not restarted, and this fails saying so (SKEIN-2059), with
+/// the box's record left as it was.
+pub(crate) fn start_box_after(
+    name: &Name,
+    repo: &Repo,
+    branch: &str,
+    agent_command: &str,
+    purpose: crate::place::Purpose,
+    before: Option<&Before>,
+) -> Result<Vec<String>, String> {
     // First, so a fenced fleet writes nothing to a volume that is not its own.
     crate::fence::ensure_may_start(&skein_home())?;
     // Before any box runs here after a rollback gave this fleet its volume back.
@@ -459,6 +503,7 @@ pub fn start_box(
             purpose,
             &starting,
             crate::repos::fetch_mirror,
+            before,
         )
     });
     // Kept, because the person who needs it is not looking at this terminal. Creating a box from the
@@ -1052,6 +1097,7 @@ pub(super) fn refuse_a_repurpose(name: &str, purpose: crate::place::Purpose) -> 
     ))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn start_box_inner(
     name: &Name,
     repo: &Repo,
@@ -1060,6 +1106,7 @@ fn start_box_inner(
     purpose: crate::place::Purpose,
     starting: &Starting,
     fetch: fn(&Repo) -> Result<(), String>,
+    before: Option<&Before>,
 ) -> Result<Vec<String>, String> {
     refuse_a_repurpose(name, purpose)?;
     // Before the sandbox, the clone and the launcher: an uncovered box is refused on what skein
@@ -1261,6 +1308,15 @@ fn start_box_inner(
             // would have made, that is what was asked for (SKEIN-2059), and the rest goes on as it
             // does over a session that was already there.
             Err(why) if why.contains(super::boxstart::ALREADY_RUNNING) => {
+                // On whatever launcher: asked first, since the one below takes only a current box.
+                if let Some(before) = before {
+                    if matches!(
+                        session_reach(&fleet, name, &before.record),
+                        Ok(Reach::Current)
+                    ) {
+                        return Err(before.still_running(name));
+                    }
+                }
                 started_by_another = up_as_a_start_leaves_it(&fleet, name);
                 if started_by_another.is_none() {
                     return Err(why);
@@ -1283,6 +1339,11 @@ fn start_box_inner(
         (None, Some(record)) => (record.ns_pid, record.generation.clone(), record.ns_start),
         (None, None) => adopt_anchor(&sandbox, name)?,
     };
+    if let Some(before) = before.filter(|_| launched.is_none()) {
+        if before.is(ns_pid, &generation, ns_start) {
+            return Err(before.still_running(name));
+        }
+    }
     // Empty on the adoption branch, and correctly so: nothing launched, so nothing reported which
     // cover this namespace has, and the copy of `box-session.sh` on disk answers a different
     // question. An adopted box reads as running an older cover until it is restarted, which is the
@@ -2823,6 +2884,7 @@ mod tests {
             crate::place::Purpose::Manual,
             &Starting::begin(&name),
             a_fetch_that_waits_for_the_fleet_step,
+            None,
         );
         assert!(
             FLEET_STEPS.load(Ordering::SeqCst) > 0,

@@ -2283,6 +2283,8 @@ mod tests {
     /// most of them.
     #[test]
     fn a_link_at_any_of_a_boxs_own_directories_is_refused_and_nothing_is_written_through_it() {
+        // A start asks which cgroups are the boxes', which `$SKEIN_TEST_DOCKER_ROOTLESS` decides.
+        let _lock = crate::testutil::env_lock();
         use std::os::unix::fs::PermissionsExt;
         let dir = tempdir();
         let base: &Path = dir.as_ref();
@@ -2392,6 +2394,8 @@ mod tests {
     /// through a link at the file's name, or over a file that is not JSON, without a word.
     #[test]
     fn a_start_keeps_a_boxs_chats_unless_somebody_set_how_long() {
+        // A start asks which cgroups are the boxes', which `$SKEIN_TEST_DOCKER_ROOTLESS` decides.
+        let _lock = crate::testutil::env_lock();
         const OLD: &str = "session-env/00000001-0000-4000-8000-000000000000";
         let dir = tempdir();
         let base: &Path = dir.as_ref();
