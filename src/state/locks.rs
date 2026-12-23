@@ -4,8 +4,9 @@
 //! file under the home, a box's inbox or outbox lock, an install lease, or a store's registry
 //! lock. [`hold`] runs a closure under one, [`hold_within`] gives up after a wait, and [`take`]
 //! hands back a guard for a holder that keeps it across many steps. [`try_take`] is the one test
-//! of a lock on a file already open, for `volume::seal`'s partial files, which lie beside the
-//! destination a person named rather than under the home. [`update_json`] is the read-change-write
+//! of a lock on a file already open: `volume::seal`'s partial files, which lie beside the destination
+//! a person named rather than under the home, and a box's root, which its start holds from one
+//! program to the next (`fleet::boxstart`). [`update_json`] is the read-change-write
 //! of a JSON file under the lock beside it, for the files whose module has no lock of its own.
 //! Every lock is `std`'s `File::lock`, an exclusive `flock`; `clippy.toml` refuses the lock methods
 //! anywhere but here.

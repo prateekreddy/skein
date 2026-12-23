@@ -15,7 +15,7 @@
 //! ([`place`]) in the same tick that grants the job and before it writes `granted` into the box's
 //! view, and the wrapper starts its command only once it reads `granted` (`src/plugin/bin/skein-job`).
 //! The command is the wrapper's child, so it starts in the job's cgroup, and so does everything it
-//! forks. Boxes share the sandbox's pid namespace (`box-session.sh` runs bwrap without
+//! forks. Boxes share the sandbox's pid namespace (`fleet::boxstart` runs bwrap without
 //! `--unshare-pid`), so the pid the wrapper writes in its request is the pid skein writes into
 //! `cgroup.procs`.
 //!

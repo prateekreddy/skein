@@ -128,7 +128,7 @@ puts it.
   `the_caches_are_on_the_trees_file_system_and_pnpm_hard_links_into_a_worktree` and
   `a_link_where_the_area_should_be_is_refused` (`tests/fleet_launch/repotools.rs`), each run in
   started boxes; its bind is
-  `fleet::binds::tools_area` and the tools are pointed at it by the session block's `SKEIN_REPO_TOOLS` export (`src/box-session.sh:805`). Which
+  `fleet::binds::tools_area` and the tools are pointed at it by the names of `place::SESSION_NAMES`. Which
   caches follow which kind, and no box gets a compiler wrapper: fleet test
   `a_repos_kinds_decide_its_caches_and_no_box_gets_a_compiler_wrapper`; the kinds a box is handed:
   tests `a_checkouts_kinds_are_read_off_its_files` (`src/repos/kinds.rs`) and
@@ -138,9 +138,8 @@ puts it.
 - A crossing points the tools where the session does: fleet tests
   `a_crossing_into_a_box_uses_its_repos_download_cache` and
   `a_crossing_into_a_box_with_no_repo_cache_carries_none_of_its_names`
-  (`tests/fleet_launch/environment.rs`); the names are read out of the launcher by
-  `place::session_cache_names`, pinned by
-  `the_names_a_crossing_takes_for_the_repo_cache_are_the_session_blocks` (`src/place/crossing.rs`).
+  (`tests/fleet_launch/environment.rs`); the names are `place::session_cache_names`, pinned by
+  `the_names_a_crossing_takes_from_the_session_are_every_one_it_sets` (`src/place/crossing.rs`).
 - The old cache is made only as a real directory: test
   `a_managed_store_gets_a_repo_cache_and_a_link_there_is_refused` (`src/kit.rs`).
 - Cleaning: test `no_clean_follows_a_link_into_or_out_of_the_repo_cache` (`src/fleet/clean.rs`)

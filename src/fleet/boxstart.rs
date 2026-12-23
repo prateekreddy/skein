@@ -23,7 +23,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
-use super::{binds, boxgithub};
+use super::{binds, boxgithub, boxsession};
 
 /// The verb a start runs: `skein box-start --launch <launcher> <the launcher's arguments>` ([`run`]).
 pub const VERB: &str = "box-start";
@@ -31,6 +31,11 @@ pub const VERB: &str = "box-start";
 /// Seeded into a new box from the sandbox's home on its first start and diverging from there: the
 /// person's shell and git setup. Claude Code's own two are not on the list (SKEIN-1235); the login
 /// and the account it belongs to reach a box by [`sync_login`] and the `oauthAccount` copy instead.
+///
+/// **Not `.claude`, `.claude.json` or `.local/state`, on purpose** (SKEIN-1235, SKEIN-1234; the
+/// owner, 2026-09-29). The sandbox's home is the workshop box's own, so a copy of them gave every new
+/// box that box's conversations, memory, plugins and work-tracker stamps: one that reused an old tree
+/// path started with that path's memory, and believed its sync plugin was already set up.
 pub const SEED_PATHS: [&str; 3] = [".gitconfig", ".bashrc", ".profile"];
 
 /// The credentials file, relative to the agent's home, whose login moves between a box and the
@@ -1104,6 +1109,97 @@ pub fn hand_over(held: &[(&str, &Held)]) -> String {
         .join(" ")
 }
 
+/// The descriptors [`run`] held, for [`exec_bwrap`] at the far side of the launcher ([`hand_over`]).
+const HELD_ENV: &str = "SKEIN_BOX_HELD";
+
+/// The `skein` that held them, which the launcher runs last.
+const EXEC_ENV: &str = "SKEIN_BOX_EXEC";
+
+/// How long a start waits for another start of the same box to finish.
+const OTHER_START: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// **One start of a box at a time**: an exclusive lock on the box's root, held by every program of
+/// the start in turn, through the launcher and bwrap, until the session's server is up and
+/// `--session` ends. Two starts at once both found no server, both unlinked the socket and both made
+/// a namespace, and the one whose socket went first was left running with nothing able to address
+/// it. The second waits here instead, and then finds the box running.
+///
+/// The root and not a file beside it, because it is there before anything of the box's is. A
+/// process of the box's own can hold it too, which stops that box's starts and no other's; so the
+/// wait ends, and is said.
+fn one_start_at_a_time(
+    box_name: &str,
+    root: &Path,
+    wait: std::time::Duration,
+) -> Result<std::fs::File, String> {
+    let held = std::fs::File::open(root).map_err(|e| {
+        format!(
+            "skein: {box_name} cannot start: its root {} cannot be entered ({e})",
+            root.display()
+        )
+    })?;
+    let until = std::time::Instant::now() + wait;
+    while !crate::state::locks::try_take(&held)
+        .map_err(|e| format!("skein: {box_name} cannot start: its root was not locked ({e})"))?
+    {
+        if std::time::Instant::now() >= until {
+            return Err(format!(
+                "skein: {box_name} cannot start: another start of it has not finished in {} \
+                 seconds, or a process left from the box holds {}",
+                wait.as_secs(),
+                root.display()
+            ));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    // SAFETY: a valid descriptor; it stays open across every exec of the start.
+    unsafe { libc::fcntl(held.as_raw_fd(), libc::F_SETFD, 0) };
+    Ok(held)
+}
+
+/// Whether a tmux server answers at the box's socket. Any server, and not this session: a later
+/// runtime adds `skein-agent-<runtime>` through the running server, which places it in the
+/// namespace for free.
+fn already_running(tmux: &str, sock: &str) -> bool {
+    use std::process::Stdio;
+    std::process::Command::new(tmux)
+        .args(["-S", sock, "ls"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// **Which start this is**, for the provisioning handshake: `<UTC time>-<pid>` in the box's
+/// `/tmp/skein-start-id`. A restart keeps the box's `/tmp`, and with it the `skein-startup.ready`
+/// and `.failed` markers of the start before, so the kit suffixes its markers with this id and the
+/// setup wait (`setup_wait_script` in `fleet::start`) looks for the suffixed names: "ready" can only
+/// mean ready for this start.
+///
+/// Written only past the already-running refusal (SKEIN-1221): a refused start that gave the running
+/// box a new id made its `ready` marker stop matching, and a working box read as not ready.
+pub(super) fn write_start_id(tmp: &Held, pid: u32) -> Result<(), String> {
+    // SAFETY: an all-zero `tm` is a valid one, and both pointers are to live values.
+    let t = unsafe {
+        let mut t: libc::tm = std::mem::zeroed();
+        let now = libc::time(std::ptr::null_mut());
+        libc::gmtime_r(&now, &mut t);
+        t
+    };
+    let id = format!(
+        "{:04}{:02}{:02}{:02}{:02}{:02}-{}\n",
+        t.tm_year + 1900,
+        t.tm_mon + 1,
+        t.tm_mday,
+        t.tm_hour,
+        t.tm_min,
+        t.tm_sec,
+        pid
+    );
+    write_new(tmp, "skein-start-id", id.as_bytes(), default_mode(), None)
+}
+
 /// Why a launch's box name or paths are refused, in the launcher's words, before anything is made
 /// for them: a name that is not one path component, or a path that is relative or under one the box
 /// binds over, where it would be unreadable from outside.
@@ -1150,10 +1246,11 @@ pub fn run_os(args: &[std::ffi::OsString]) -> ! {
     run(&words)
 }
 
-/// `skein box-start --bwrap <box> <root> <state> <tmp-fd> <home-fd> <state-fd> <vartmp-fd>
-/// <bin-fd> <tools-fd> <skeinbin-fd> <rest…>`, as the launcher runs it last
-/// (SKEIN-1518, slice 9 step 4): bwrap exec'd with the mount list built here, then `rest`: `--` and
-/// the session's words, with the pane's command in them after `--pane` ([`session_words`]). First
+/// `skein box-start --bwrap <box> <root> <state> <pidfile> <session> -- <pane command…>`, as the
+/// launcher runs it last
+/// (SKEIN-1518, slice 9 step 4): bwrap exec'd with the mount list built here, then `--`, the wall
+/// that keeps the box's signals in ([`signal_wall`]), and the session ([`boxsession`]) with the
+/// pane's command after it ([`pane_words`]). First
 /// the notice is said, the box's store recorded ([`record_store`]) and its repo's kinds read
 /// ([`repo_kinds`]). The mount list is built in order: the box's own binds ([`binds::own_binds`]), the `sudo` shim written
 /// into its `bin` and bound over the sandbox's ([`sudo_binds`]), its walls ([`binds::wall_binds`],
@@ -1162,58 +1259,66 @@ pub fn run_os(args: &[std::ffi::OsString]) -> ! {
 /// ([`command_binds`]). Before those last, how it reaches GitHub is decided and git's configuration
 /// in its home written ([`boxgithub`]).
 ///
-/// The descriptors are the ones [`run`] held and the launcher kept; `<vartmp-fd>`, `<tools-fd>` and
-/// `<skeinbin-fd>` are empty when none was held.
+/// The descriptors are the ones [`run`] held, named in [`HELD_ENV`].
 ///
 /// The same process throughout, so the descriptors are still open and the pid skein started is
 /// bwrap's. Nothing is written to stdout, which is the channel the anchor comes back on.
+///
+/// The PID namespace stays the sandbox's: the pid the session reports has to be the one skein sees
+/// from outside, or `nsenter` has nothing to address.
 fn exec_bwrap(args: &[String]) -> ! {
     let fail = |code: i32, why: &str| -> ! {
         eprintln!("{why}");
         std::process::exit(code)
     };
-    let [box_name, root, state, tmp_fd, home_fd, state_fd, vartmp_fd, bin_fd, tools_fd, skeinbin_fd, rest @ ..] =
-        args
-    else {
+    let [box_name, root, state, pidfile, session, dashes, pane @ ..] = args else {
         fail(
             2,
             &format!(
-                "skein: {VERB} --bwrap takes a box, its root and state, the descriptors of its \
-                 /tmp, home, state, /var/tmp, bin, tools area and skein commands, and the rest \
-                 of bwrap's arguments"
+                "skein: {VERB} --bwrap takes a box, its root, state, pid file and session, --, \
+                 and the command its pane runs"
             ),
         );
     };
-    let held = |what: &str, n: &str| -> i32 {
-        match n.parse::<i32>() {
-            Ok(fd) if Path::new(&format!("/proc/self/fd/{fd}")).is_dir() => fd,
-            _ => fail(
+    if dashes != "--" || pane.is_empty() {
+        fail(2, "skein: no command to run");
+    }
+    // What [`run`] held, by [`hand_over`]'s names.
+    let handed = std::env::var(HELD_ENV).unwrap_or_default();
+    let handed = |what: &str| -> Option<i32> {
+        handed
+            .split(' ')
+            .find_map(|p| p.strip_prefix(what)?.strip_prefix('=')?.parse().ok())
+            .filter(|fd| Path::new(&format!("/proc/self/fd/{fd}")).is_dir())
+    };
+    let held = |what: &str| -> i32 {
+        handed(what).unwrap_or_else(|| {
+            fail(
                 1,
                 &format!(
-                    "skein: {box_name} cannot start: its {what} was not held by skein box-start \
-                     (descriptor {n:?})"
+                    "skein: {box_name} cannot start: its {what} was not held by skein box-start"
                 ),
-            ),
-        }
+            )
+        })
     };
-    let tmp = held("/tmp", tmp_fd);
+    let tmp = held("tmp");
     let home = std::env::var("HOME").unwrap_or_else(|_| {
         fail(
             1,
             &format!("skein: {box_name} cannot start: there is no HOME, or it is not text"),
         )
     });
-    let home_at = held("home", home_fd);
+    let home_at = held("home");
     let own = binds::Own {
         box_name,
         home: &home,
         root,
         state,
         home_fd: home_at,
-        state_fd: held("state", state_fd),
-        vartmp_fd: (!vartmp_fd.is_empty()).then(|| held("/var/tmp", vartmp_fd)),
+        state_fd: held("state"),
+        vartmp_fd: handed("vartmp"),
     };
-    let bin = Held::adopt(held("bin", bin_fd), format!("{root}/bin"));
+    let bin = Held::adopt(held("bin"), format!("{root}/bin"));
     let fleet_root = fleet_root_env();
     let mut tell = |line: &str| eprintln!("{line}");
     let notice = std::env::var("SKEIN_BOX_NOTICE").unwrap_or_default();
@@ -1230,10 +1335,14 @@ fn exec_bwrap(args: &[String]) -> ! {
         &mut tell,
     );
     let kinds = repo_kinds(std::env::var("SKEIN_BOX_KINDS").ok().as_deref());
-    let session = match session_words(rest, &kinds, &notice) {
-        Ok(words) => words,
-        Err(why) => fail(1, &format!("skein: {box_name} cannot start: {why}")),
-    };
+    let privileged = std::env::var("SKEIN_BOX_PRIVILEGED").as_deref() == Ok("1");
+    let (wall, signals) = signal_wall(
+        box_name,
+        privileged,
+        &fleet_root,
+        &crate::scope::support,
+        &mut tell,
+    );
     let words = match binds::own_binds(&own, &binds::overlay_probe, &mut tell) {
         Ok(w) => w,
         Err(why) => fail(1, &why),
@@ -1261,6 +1370,7 @@ fn exec_bwrap(args: &[String]) -> ! {
             &format!("skein: {box_name} cannot start: its home did not open ({e})"),
         ),
     };
+    let tools_fd = handed("tools");
     let fleet_of = FleetOf {
         box_name,
         home: &home,
@@ -1270,8 +1380,8 @@ fn exec_bwrap(args: &[String]) -> ! {
         fleet_root: &fleet_root,
         versions: &given("SKEIN_BOX_VERSIONS").unwrap_or_default(),
         npm_prefix: &given("SKEIN_NPM_PREFIX").unwrap_or_else(|| binds::NPM_PREFIX.to_string()),
-        tools_fd: (!tools_fd.is_empty()).then(|| held("repo tools area", tools_fd)),
-        skeinbin_fd: (!skeinbin_fd.is_empty()).then(|| held("~/.skein-bin", skeinbin_fd)),
+        tools_fd,
+        skeinbin_fd: handed("skeinbin"),
     };
     let (shared, rustup_home) = match fleet_binds(&fleet_of, &mut tell) {
         Ok(w) => w,
@@ -1284,6 +1394,7 @@ fn exec_bwrap(args: &[String]) -> ! {
             &format!("skein: {box_name} cannot start: its state {state} did not open ({e})"),
         ),
     };
+    record_signals(&state_at, &signals);
     let broker = (given(boxgithub::BROKER_AT), given(boxgithub::BROKER_DIR));
     let route = boxgithub::route(
         &boxgithub::RouteOf {
@@ -1322,6 +1433,31 @@ fn exec_bwrap(args: &[String]) -> ! {
         Err(why) => fail(1, &why),
     };
     drop(bin);
+    let Some(tmux) = boxsession::fixed_path("tmux") else {
+        fail(
+            1,
+            "skein: no tmux on the sandbox's own PATH, so this box has no session",
+        )
+    };
+    let skein = match std::env::current_exe().map(|p| p.into_os_string().into_string()) {
+        Ok(Ok(at)) => at,
+        other => fail(
+            1,
+            &format!("skein: {box_name} cannot start: skein cannot tell where it is ({other:?})"),
+        ),
+    };
+    let session = boxsession::SessionSpec {
+        box_name,
+        root,
+        tmux: &tmux,
+        session,
+        pidfile,
+        tools: &tools_fd
+            .map(|_| format!("{home}/.repo-tools"))
+            .unwrap_or_default(),
+        kinds: &kinds,
+        rustup_home: rustup_home.as_deref().unwrap_or_default(),
+    };
     use std::os::unix::process::CommandExt;
     let mut bwrap = std::process::Command::new("bwrap");
     bwrap
@@ -1338,17 +1474,23 @@ fn exec_bwrap(args: &[String]) -> ! {
         .args(&walls)
         .args(&shared)
         .args(&commands)
-        .args(&session)
+        .arg("--")
+        .args(&wall)
+        .args(session.words(&skein))
+        .args(pane_words(pane, &notice))
         .envs(route);
-    let broker_names = [boxgithub::BROKER_AT, boxgithub::BROKER_DIR];
-    for removed in crate::place::BOX_START_REMOVES.iter().chain(&broker_names) {
+    let ours = [
+        boxgithub::BROKER_AT,
+        boxgithub::BROKER_DIR,
+        HELD_ENV,
+        EXEC_ENV,
+    ];
+    for removed in crate::place::BOX_START_REMOVES.iter().chain(&ours) {
         bwrap.env_remove(removed);
     }
-    // Read and unset by the session's shell, which exports it as `RUSTUP_HOME` with what goes with it.
-    match rustup_home {
-        Some(at) => bwrap.env(RUSTUP_HOME_ENV, at),
-        None => bwrap.env_remove(RUSTUP_HOME_ENV),
-    };
+    if std::env::var("ANTHROPIC_API_KEY").as_deref() == Ok(crate::place::PLACEHOLDER_KEY) {
+        bwrap.env_remove("ANTHROPIC_API_KEY");
+    }
     let err = bwrap.exec();
     fail(
         127,
@@ -1413,11 +1555,73 @@ pub fn repo_kinds(said: Option<&str>) -> String {
     kinds.join(" ")
 }
 
-/// What stands in the launcher's words before the command of the box's pane.
-const PANE: &str = "--pane";
+/// **The wall that keeps a box's signals in** (SKEIN-1898), as the words bwrap runs in front of the
+/// session, and what `signals.state` is to say of it (SKEIN-1901).
+///
+/// Every box shares the sandbox's PID namespace and uid, so without it any process in one could
+/// signal skein and every other box. `skein scope-signals` puts the session in a Landlock domain
+/// scoped to its own signals and then becomes it: a process in the domain signals only its own
+/// domain, and skein, outside every domain, still signals in. `scope` says what it restricts; each
+/// crossing (`Place::enter`) is put in a domain of its own the same way.
+///
+/// The program is the `skein` under the fleet root's `.skein`, which every covered box sees
+/// read-only, by absolute path because what runs it is inside the box, and resolved through its
+/// `current` link now, so an update that swaps the link mid-start cannot hand the box half of each.
+/// Not for the workshop box, which is given the sandbox as it is. A skein that is not there, or a
+/// kernel without scoping (`support`, [`crate::scope::support`]), starts the box unscoped with a
+/// sentence: a fleet whose every box refuses to start is the one failure a start must never have.
+///
+/// The state is `scoped`, `unscoped` and the reason, or `workshop`. It is recorded because the
+/// sentence on stderr is dropped when the start succeeds (SKEIN-846), and a box that can signal
+/// skein looked like every other box.
+pub fn signal_wall(
+    box_name: &str,
+    privileged: bool,
+    fleet_root: &str,
+    support: &dyn Fn() -> Result<i64, String>,
+    tell: &mut dyn FnMut(&str),
+) -> (Vec<String>, String) {
+    if privileged {
+        return (Vec::new(), "workshop".to_string());
+    }
+    let at = format!("{fleet_root}/.skein/skein");
+    let there = std::fs::canonicalize(&at)
+        .ok()
+        .filter(|p| boxgithub::is_executable(p))
+        .and_then(|p| p.to_str().map(str::to_string));
+    let Some(skein) = there else {
+        tell(&format!(
+            "skein: {box_name} starts with its signals unscoped, because there is no skein at {at} \
+             to scope them: what runs in it can signal processes outside it, skein's among them. \
+             Installing skein again puts it there."
+        ));
+        return (Vec::new(), "unscoped no-skein".to_string());
+    };
+    let state = match support() {
+        Ok(_) => "scoped".to_string(),
+        Err(why) => format!("unscoped {why}"),
+    };
+    let words = [skein.as_str(), crate::scope::VERB, "--"];
+    (words.map(str::to_string).to_vec(), state)
+}
 
-/// The session's words as bwrap runs them: `rest` as the launcher gave it, with [`PANE`] replaced by
-/// `kinds`, the last word the session's shell takes for itself, and the pane's command after it.
+/// `signals.state` in the box's host state directory, beside `limits.state`, where skein reads it
+/// (`fleet::signals_said`): every box writes its root, so a file there is one a box could rewrite
+/// to read as scoped, and a covered box has its state read-only. Removed first, so a write that
+/// fails leaves no earlier start's answer to be read as this one's.
+fn record_signals(state: &Held, signals: &str) {
+    unlink_at(state, "signals.state");
+    let line = format!("{signals}\n");
+    let _ = write_new(
+        state,
+        "signals.state",
+        line.as_bytes(),
+        default_mode(),
+        None,
+    );
+}
+
+/// The pane's command, with the box's `notice` in front of it when it has one.
 ///
 /// **A box with a `notice` says it in its own terminal too** (SKEIN-846). What a start says on
 /// stderr has not been anywhere a person looks; the pane is what `skein attach` attaches to. So the
@@ -1426,24 +1630,18 @@ const PANE: &str = "--pane";
 /// not running: `send-keys` would type the sentence at the shell, which runs it, and
 /// `display-message` is gone before anybody attaches. `sh -c SCRIPT NAME ARGS…` makes the sentence
 /// `$0`, so nothing in it is read as shell.
-fn session_words(rest: &[String], kinds: &str, notice: &str) -> Result<Vec<String>, String> {
-    let at = rest
-        .iter()
-        .position(|w| w == PANE)
-        .ok_or_else(|| format!("its launcher named no {PANE}, so there is no command to run"))?;
-    let (session, pane) = (&rest[..at], &rest[at + 1..]);
-    let mut words = session.to_vec();
-    words.push(kinds.to_string());
+fn pane_words(pane: &[String], notice: &str) -> Vec<String> {
+    let mut words = Vec::new();
     if !notice.is_empty() {
         let say = "printf \"\\n%s\\n\\n\" \"$0\"; exec \"$@\"";
         words.extend(["sh", "-c", say, notice].map(str::to_string));
     }
     words.extend(pane.iter().cloned());
-    Ok(words)
+    words
 }
 
 /// The fleet root the box's drop-boxes are under: `SKEIN_FLEET_ROOT`, else `/boxes`.
-fn fleet_root_env() -> String {
+pub(super) fn fleet_root_env() -> String {
     std::env::var("SKEIN_FLEET_ROOT")
         .ok()
         .filter(|r| !r.is_empty())
@@ -1624,9 +1822,6 @@ fn first_lines(at: &str, n: usize) -> String {
     text.lines().take(n).collect::<Vec<_>>().join("\n")
 }
 
-/// How [`exec_bwrap`] tells the session's shell which rustup home the box was given.
-const RUSTUP_HOME_ENV: &str = "SKEIN_BOX_RUSTUP_HOME";
-
 /// What [`fleet_binds`] builds from: the box, the paths, the descriptors held for it, and the depot
 /// entries skein named (`SKEIN_BOX_VERSIONS`).
 pub struct FleetOf<'a> {
@@ -1774,7 +1969,7 @@ pub fn onboard_healed(roots: &[String], tell: &mut dyn FnMut(&str)) {
 /// `/proc/$$/fd/<n>` in the launcher is the descriptor opened here.
 ///
 /// `HOME` is the sandbox's home; `SKEIN_BOX_VISITING`, `SKEIN_BOX_TELEMETRY` and `SKEIN_BOX_TOOLS`
-/// are read as the launcher reads them, and left for it to unset. Exits 1 with the reason on stderr
+/// are read here, and removed before bwrap (`place::BOX_START_REMOVES`). Exits 1 with the reason on stderr
 /// when the box may not start, 2 for arguments no start could have.
 pub fn run(args: &[String]) -> ! {
     let fail = |code: i32, why: &str| -> ! {
@@ -1783,6 +1978,7 @@ pub fn run(args: &[String]) -> ! {
     };
     match args.first().map(String::as_str) {
         Some("--bwrap") => exec_bwrap(&args[1..]),
+        Some(boxsession::MODE) => boxsession::run(&args[1..]),
         Some("--walls") => print_walls(&args[1..]),
         Some("--onboard") => {
             onboard_healed(&args[1..], &mut |line: &str| eprintln!("{line}"));
@@ -1790,7 +1986,7 @@ pub fn run(args: &[String]) -> ! {
         }
         _ => {}
     }
-    let [flag, launcher, box_name, root, pidfile, _session, state, _limits, cmd @ ..] = args else {
+    let [flag, launcher, box_name, root, pidfile, session, state, _limits, cmd @ ..] = args else {
         fail(
             2,
             &format!(
@@ -1815,11 +2011,37 @@ pub fn run(args: &[String]) -> ! {
     if let Some((code, why)) = refuse_launch(box_name, &[root, pidfile, state], home) {
         fail(code, &why);
     }
+    let need = |name: &str| -> String {
+        boxsession::fixed_path(name).unwrap_or_else(|| {
+            fail(
+                3,
+                &format!("skein: {name} is not installed in this sandbox"),
+            )
+        })
+    };
+    need("bwrap");
+    let tmux = need("tmux");
     let root_path = Path::new(root);
     if let Err(e) = std::fs::create_dir_all(root_path) {
         fail(
             1,
             &format!("skein: {box_name} cannot start: its root {root} cannot be made ({e})"),
+        );
+    }
+    let _one = match one_start_at_a_time(box_name, root_path, OTHER_START) {
+        Ok(held) => held,
+        Err(why) => fail(1, &why),
+    };
+    // Starting a box is not adding a session to one: this makes the namespace, so a second one would
+    // take over the socket and strand the first.
+    let sock = boxsession::sock_in(root);
+    if already_running(&tmux, &sock) {
+        fail(
+            4,
+            &format!(
+                "skein: box {box_name} is already running; add a session with: tmux -S {sock} \
+                 new-session -d -s {session} …"
+            ),
         );
     }
     // The box's host state directory and its project history, made now rather than where they are
@@ -1837,6 +2059,28 @@ pub fn run(args: &[String]) -> ! {
         Ok(p) => p,
         Err(why) => fail(1, &why),
     };
+    // Made for the session, which starts in the one and writes the other.
+    let pid_dir = Path::new(pidfile).parent().unwrap_or(root_path);
+    for dir in [root_path.join("tree").as_path(), pid_dir] {
+        if let Err(e) = std::fs::create_dir_all(dir) {
+            fail(
+                1,
+                &format!(
+                    "skein: {box_name} cannot start: {} cannot be made ({e})",
+                    dir.display()
+                ),
+            );
+        }
+    }
+    // Safe only now: a socket nothing answers on is a dead box's litter, and unlinking one that is
+    // answering is what strands a namespace.
+    match Held::open_path(root_path) {
+        Ok(root) => unlink_at(&root, "session.sock"),
+        Err(e) => fail(
+            1,
+            &format!("skein: {box_name} cannot start: its root cannot be entered ({e})"),
+        ),
+    }
     let fleet_root = std::env::var_os("SKEIN_FLEET_ROOT")
         .filter(|r| !r.is_empty())
         .map(std::path::PathBuf::from)
@@ -1849,6 +2093,13 @@ pub fn run(args: &[String]) -> ! {
         &mut tell,
     );
     let skein_bin = skein_bin(box_name, &prepared.home, &fleet_root);
+    // Last of what is written here: a box with an id has every directory it is started on held.
+    if let Err(why) = write_start_id(&prepared.tmp, std::process::id()) {
+        fail(
+            1,
+            &format!("skein: {box_name} cannot start: its start's id was not written ({why})"),
+        );
+    }
 
     let mut held: Vec<(&str, &Held)> = vec![
         ("home", &prepared.home),
@@ -1866,15 +2117,17 @@ pub fn run(args: &[String]) -> ! {
         held.push(("skeinbin", b));
     }
     use std::os::unix::process::CommandExt;
-    let err = std::process::Command::new(launcher)
+    let mut launch = std::process::Command::new(launcher);
+    // A visiting box is never the workshop box, whatever else was set (SKEIN-1742).
+    if visiting {
+        launch.env("SKEIN_BOX_PRIVILEGED", "0");
+    }
+    let err = launch
         .args(&args[2..])
-        .env("SKEIN_BOX_HELD", hand_over(&held))
+        .env(HELD_ENV, hand_over(&held))
         // What the launcher runs last, to exec bwrap with the start of the list built here: this
         // binary, as the kernel names it, so it is the one that held the descriptors.
-        .env(
-            "SKEIN_BOX_EXEC",
-            std::env::current_exe().unwrap_or_default(),
-        )
+        .env(EXEC_ENV, std::env::current_exe().unwrap_or_default())
         .exec();
     fail(
         1,
@@ -2335,48 +2588,108 @@ mod tests {
         }
     }
 
-    /// **The session is handed the repo's kinds, and a box with a notice says it in its own pane
+    /// **A repo's kinds are read as whole words, and a box with a notice says it in its own pane
     /// before the pane's command** (SKEIN-1373, SKEIN-846). Read back by a shell, as bwrap runs it.
     ///
     /// What makes it fail: kinds other than every one when skein named none; a word that is not a
     /// kind handed on, or a box told of no kinds given every cache; the notice read as shell; the
     /// pane's command cut short, or its words split.
     #[test]
-    fn the_sessions_words_carry_the_kinds_and_the_notice() {
+    fn a_boxs_kinds_are_read_and_its_pane_says_the_notice_first() {
         assert_eq!(repo_kinds(None), "rust node python go");
         assert_eq!(repo_kinds(Some("")), "");
         assert_eq!(repo_kinds(Some(" node  rust; $(id) go ")), "node go");
 
-        // The session's block, which takes one word of its own and the kinds, then runs the pane.
-        let given: Vec<String> = [
-            "sh",
-            "-c",
-            "printf '%s,%s:' \"$1\" \"$2\"; shift 2; exec \"$@\"",
-            "sh",
-            "first",
-            PANE,
-            "printf",
-            "<%s>",
-            "a  b",
-            PANE,
-        ]
-        .map(str::to_string)
-        .to_vec();
+        let pane = ["printf", "<%s>", "a  b", "--"].map(str::to_string);
         let ran = |notice: &str| {
-            let words = session_words(&given, "node go", notice).unwrap();
+            let words = pane_words(&pane, notice);
             let out = std::process::Command::new(&words[0])
                 .args(&words[1..])
                 .output()
                 .unwrap();
             String::from_utf8(out.stdout).unwrap()
         };
-        assert_eq!(ran(""), "first,node go:<a  b><--pane>");
+        assert_eq!(ran(""), "<a  b><-->");
         assert_eq!(
             ran("it's \"$HOME\" `id` %s"),
-            "first,node go:\nit's \"$HOME\" `id` %s\n\n<a  b><--pane>"
+            "\nit's \"$HOME\" `id` %s\n\n<a  b><-->"
         );
-        let why = session_words(&given[..5], "", "").unwrap_err();
-        assert!(why.contains("no command to run"), "{why}");
+    }
+
+    /// **A box's signals are walled in by the fleet's own skein, and its state says how the start
+    /// went** (SKEIN-1898, SKEIN-1901).
+    ///
+    /// What makes it fail: the wall left out for a box that is not the workshop box, or put round
+    /// that one; its program named through the `current` link an update swaps; a fleet with no
+    /// skein, one that cannot run, or a kernel without scoping read as scoped or not said; a state
+    /// written through a link the state directory holds.
+    #[test]
+    fn a_boxs_signals_are_walled_in_and_its_state_says_so() {
+        let dir = tempdir();
+        let fleet = dir.join("fleet");
+        let bin = fleet.join(".skein/v1/skein");
+        std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink("v1/skein", fleet.join(".skein/skein")).unwrap();
+        let yes = || Ok(crate::scope::SCOPE_ABI);
+        let ask = |privileged: bool, support: &dyn Fn() -> Result<i64, String>| {
+            let mut said = String::new();
+            let (words, state) = signal_wall(
+                "web-main",
+                privileged,
+                fleet.to_str().unwrap(),
+                support,
+                &mut |l| said.push_str(l),
+            );
+            (words, state, said)
+        };
+        let none = |(words, state, said): (Vec<String>, String, String)| {
+            assert_eq!((words, state), (vec![], "unscoped no-skein".to_string()));
+            assert!(
+                said.contains("web-main starts with its signals unscoped"),
+                "{said}"
+            );
+        };
+        // No skein at the far end of the link, then one nothing can run.
+        none(ask(false, &yes));
+        std::fs::write(&bin, "#!/bin/sh\n").unwrap();
+        none(ask(false, &yes));
+
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let real = std::fs::canonicalize(&bin).unwrap();
+        let wall = vec![
+            real.to_str().unwrap().to_string(),
+            "scope-signals".to_string(),
+            "--".to_string(),
+        ];
+        assert_eq!(
+            ask(false, &yes),
+            (wall.clone(), "scoped".to_string(), String::new())
+        );
+        assert_eq!(
+            ask(false, &|| Err("this kernel has none".to_string())),
+            (
+                wall.clone(),
+                "unscoped this kernel has none".to_string(),
+                String::new()
+            )
+        );
+        assert_eq!(
+            ask(true, &yes),
+            (vec![], "workshop".to_string(), String::new())
+        );
+        let state = dir.join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(dir.join("victim"), "whole").unwrap();
+        std::os::unix::fs::symlink("../victim", state.join("signals.state")).unwrap();
+        record_signals(&Held::open_path(&state).unwrap(), "scoped");
+        let at = state.join("signals.state");
+        assert!(!at.is_symlink(), "the state was written through a link");
+        assert_eq!(std::fs::read_to_string(&at).unwrap(), "scoped\n");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("victim")).unwrap(),
+            "whole"
+        );
     }
 
     /// **The store is recorded in the box's own checkout, and nowhere a link leads** (SKEIN-1174,

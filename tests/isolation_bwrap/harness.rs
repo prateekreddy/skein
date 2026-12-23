@@ -91,24 +91,6 @@ pub(super) fn applied_walls() -> String {
     )
 }
 
-/// The launcher's signal wall (SKEIN-1898), lifted the same way: from `scope_cmd=()` to its `fi`,
-/// which decides the words the launcher's `exec bwrap` puts in front of the session. The runner
-/// puts them in front of the probe the same way, so the probe runs where the session would.
-pub(super) fn scope_block() -> String {
-    let src = fs::read_to_string(script("box-session.sh")).unwrap();
-    let lines: Vec<&str> = src.lines().collect();
-    let from = lines
-        .iter()
-        .position(|l| *l == "scope_cmd=()")
-        .expect("the launcher's signal wall moved");
-    let to = lines[from..]
-        .iter()
-        .position(|l| *l == "fi")
-        .map(|i| from + i)
-        .expect("the signal wall has no end");
-    lines[from..=to].join("\n")
-}
-
 /// How a box was born, as the launcher's isolation block sees it. Four states, and the point of
 /// naming them is that two of them are uncovered and only one was chosen.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -528,7 +510,16 @@ impl Fleet {
             &mut |line| said.push_str(line),
         );
         assert_eq!(said, "", "the box's store could not be recorded");
-        let scope = scope_block();
+        // The words a start puts in front of the session for its signal wall (SKEIN-1898), from the
+        // start's own code, so the probe runs where the session would.
+        let (wall, _) = skein::fleet::boxstart::signal_wall(
+            "web-main",
+            born.privileged() == "1",
+            &self.fleet_root.to_string_lossy(),
+            &skein::scope::support,
+            &mut |_| {},
+        );
+        let wall: Vec<String> = wall.iter().map(|w| skein::util::sh_quote(w)).collect();
         let quoted: Vec<String> = args.iter().map(|a| skein::util::sh_quote(a)).collect();
         let record_bind = format!(
             "--bind {} {}",
@@ -569,9 +560,9 @@ impl Fleet {
              export SKEIN_FLEET_ROOT={fleet} SKEIN_BOX_PRIVILEGED={priv} \
              SKEIN_BOX_WALLS={walls} TMPDIR={tmp}\n\
              {block}\n\
-             {scope}\n\
              exec bwrap --dev-bind / / ${{binds[@]+\"${{binds[@]}}\"}} -- \
-             ${{scope_cmd[@]+\"${{scope_cmd[@]}}\"}} /bin/sh -c {probe} skein-probe {args}\n",
+             {wall} /bin/sh -c {probe} skein-probe {args}\n",
+            wall = wall.join(" "),
             tmp = skein::util::sh_quote(box_tmp.to_string_lossy().as_ref()),
             record = record_bind,
             root = skein::util::sh_quote(self.fleet_root.join("web-main").to_string_lossy().as_ref()),

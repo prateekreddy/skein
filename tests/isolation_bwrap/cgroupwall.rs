@@ -155,7 +155,7 @@ fn alive(pid: u32) -> bool {
 ///   `move-self` and `remount` all land (remount then is a no-op, since nothing is read-only);
 /// - a box made without a user namespace of its own: `via-root` and `via-cwd` land, as they do for
 ///   the process in no namespace this checks first. (The signal scope alone is not what refuses
-///   them: a try run with `scope_cmd` emptied still refused both.)
+///   them: a try run with the signal wall left out still refused both.)
 /// - a kernel cgroup mount without `nsdelegate` (the remount below left out, on a runner whose
 ///   mount lacks it): `fresh-root-ceiling` and `fresh-root-kill` land, for both boxes.
 #[test]
