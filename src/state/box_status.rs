@@ -8,7 +8,8 @@
 //!   `signals::turn_state`. Empty when nothing has reported.
 //! - **whether its process is up**: `sbx::box_liveness`, the tmux server in the fleet sandbox for
 //!   a placed box.
-//! - **when the box last wrote its registry entry**: `lastSeen` in `sandboxes.json`, as an age.
+//! - **when the box last wrote its registry entry**: `lastSeen` in its reports' `registry.json`, as
+//!   an age.
 //!   It is only asked when neither of the two above has a word.
 //! - **its start**: whether a start is under way, and why the last one failed, from the start
 //!   records under `starts/` (`fleet::start_in_progress`, `fleet::start_failure_now`), and whether

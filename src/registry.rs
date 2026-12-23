@@ -1,6 +1,6 @@
 //! The box registry, and the stores skein reads.
 //!
-//! A box writes its own entry — branch, working directory, last seen — into its own reports'
+//! A box writes its own entry — branch, when it started, last seen — into its own reports'
 //! `registry.json` ([`crate::reports::REGISTRY`], SKEIN-1948), which no other box can write. skein
 //! only reads them, which is why an entry that has gone missing or become unparseable degrades
 //! rather than fails: which boxes exist is the placements' answer, and this carries the datum
@@ -164,10 +164,11 @@ pub use crate::state::box_status::{AGENT_STARTING, NOT_STARTED};
 /// One box's registry entry, its reports' `registry.json`, written by sandbox-bootstrap.sh and
 /// box-status.sh.
 ///
-/// No `dir`: an entry once said where the box's checkout was, and that decided which host
-/// directory the Files tab listed and where a journal was read from, so a box could point its own
-/// at any directory skein can read. Where a box's checkout is comes from its placement record,
-/// which skein writes (`sbx::lookup_dir`, SKEIN-1954).
+/// No `dir`, and an entry that carries one is read without it: a box writes its own entry, so a
+/// `dir` skein believed would let it point the Files tab and the journal at any directory skein can
+/// read. sandbox-bootstrap.sh deletes the key from this entry, and writes it only into the store's
+/// `sandboxes.json`, which skein reads nothing from. Where a box's checkout is comes from its
+/// placement record, which skein writes (`sbx::lookup_dir`, SKEIN-1954).
 #[derive(Debug, Default, Clone, Deserialize)]
 pub struct Sandbox {
     #[serde(default)]
