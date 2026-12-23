@@ -979,7 +979,7 @@ fn a_change_is_taken_from_the_cockpits_own_page_and_no_other() {
         ),
         (
             "tailscale-serve",
-            "Host: m.tnet.ts.net\r\nOrigin: https://m.tnet.ts.net\r\n".to_string(),
+            "Host: box.my-tnet.ts.net\r\nOrigin: https://box.my-tnet.ts.net\r\n".to_string(),
         ),
     ];
     for (to, headers) in taken {
