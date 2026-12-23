@@ -84,6 +84,9 @@ const inbox = () => page.locator("#nav-inbox").click();
 const update = async () => { await page.evaluate(() => { go("settings"); showSetting("update"); }); };
 
 await streamFromRoutes(page);
+// While `quiet` the stream is held as a real one is, open with nothing to say: each reopening of the
+// stubbed one draws Update again.
+await page.route("**/api/events", async r => { while (quiet) await new Promise(ok => setTimeout(ok, 50)); return r.fallback(); });
 await page.goto(`http://127.0.0.1:${door.port}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
 await until(async () => (await text("#railbody")).includes("acme"));
 
@@ -106,7 +109,7 @@ await check("the confirmed press goes for the boxes it named, and the run is sho
 await check("the time counts down there and at the top of the Inbox", async () => {
   const secs = async sel => { const m = /acme-api in (\d+):(\d\d)/.exec(await text(sel)); return m ? Number(m[1]) * 60 + Number(m[2]) : null; };
   quiet = true;
-  await page.waitForTimeout(500);
+  await page.waitForTimeout(1500);
   const was = await secs("#updrestarts");
   if (was === null) throw new Error(await text("#updrestarts"));
   const fell = await until(async () => { const now = await secs("#updrestarts"); return now !== null && now < was - 1; });
