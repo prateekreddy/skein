@@ -1070,10 +1070,11 @@ pub fn prepare(
     say_keep_chats(box_name, &claude, tell);
     if chats_kept_by_skein(&claude) {
         let at = format!("/proc/self/fd/{}", home.raw());
-        let now = now
+        let now = chats
+            .now
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default();
-        super::sessionfiles::clear(box_name, Path::new(&at), chats, now.as_secs() as i64);
+        super::sessionfiles::clear(box_name, Path::new(&at), &chats.at, now.as_secs() as i64);
     }
     say_telemetry(box_name, &claude, telemetry, tell);
     Ok(Prepared {
@@ -2110,8 +2111,10 @@ pub fn run(args: &[String]) -> ! {
         home,
         visiting,
         &telemetry,
-        &Path::new(state).join(binds::PROJECT_HISTORY[0].1),
-        std::time::SystemTime::now(),
+        &Chats {
+            at: Path::new(state).join(binds::PROJECT_HISTORY[0].1),
+            now: std::time::SystemTime::now(),
+        },
         &mut tell,
     ) {
         Ok(p) => p,
@@ -2296,8 +2299,7 @@ mod tests {
                 &sandbox,
                 false,
                 "0",
-                &base.join("chats"),
-                later(),
+                &later(base),
                 &mut |l| said.push_str(l),
             );
 
@@ -2326,8 +2328,7 @@ mod tests {
             &sandbox,
             false,
             "0",
-            &base.join("chats"),
-            later(),
+            &later(base),
             &mut |_| {},
         )
         .expect("a box root with no link starts");
@@ -2347,9 +2348,12 @@ mod tests {
         }
     }
 
-    /// 40 days from now, when all a test makes is old.
-    fn later() -> std::time::SystemTime {
-        std::time::SystemTime::now() + std::time::Duration::from_secs(40 * 24 * 3600)
+    /// No chats, 40 days from now, when all a test makes is old.
+    fn later(base: &Path) -> Chats {
+        Chats {
+            at: base.join("chats"),
+            now: std::time::SystemTime::now() + std::time::Duration::from_secs(40 * 24 * 3600),
+        }
     }
 
     /// **A box's start keeps its chats: `cleanupPeriodDays` is written where nobody set it, and a
@@ -2381,8 +2385,7 @@ mod tests {
                 &sandbox,
                 false,
                 "0",
-                &base.join("chats"),
-                later(),
+                &later(base),
                 &mut |l| said.push_str(l),
             )
             .expect("the start goes on");
