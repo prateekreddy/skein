@@ -1028,10 +1028,11 @@ pub(super) fn is_real_dir(path: &std::path::Path, dev: u64) -> bool {
 /// `skein_clean` refuses its scratchpad at the call (SKEIN-1814; this was once called "ended" and
 /// a concurrent session's scratchpad was read as finished).
 ///
-/// The kept one is named by the conversation itself: the newest transcript in the same project
-/// under `~/.claude/projects/` is what `--continue` resumes, and its file name is the session id
-/// the scratchpad directory is named for. Where no transcript can be read, the newest scratchpad
-/// directory is kept instead, so an unreadable conversation never costs the live one its files.
+/// The kept one is named by the conversation itself: `--continue` resumes the project's chat last
+/// written to, and a scratchpad directory is named for its chat's session id. So the one kept is
+/// the one whose chat ([`Chats`]) was written last; a chat with no scratchpad has none to keep.
+/// Where none of them has a chat that can be read, the newest scratchpad directory is kept
+/// instead, so one is always kept and an unreadable conversation never costs the live one its files.
 fn session_scratchpads(box_dir: &Path, home: &Path, dev: u64) -> Vec<std::path::PathBuf> {
     let mut out = Vec::new();
     let scratch = home.join(MODEL_SCRATCH);
@@ -1044,30 +1045,46 @@ fn session_scratchpads(box_dir: &Path, home: &Path, dev: u64) -> Vec<std::path::
                 continue;
             }
             let sessions = real_subdirs(&project, dev);
-            let slug = project
-                .file_name()
-                .map(|n| n.to_owned())
-                .unwrap_or_default();
-            let keep = newest(
-                std::fs::read_dir(home.join(".claude/projects").join(&slug))
-                    .into_iter()
-                    .flatten()
-                    .flatten()
-                    .map(|e| e.path())
-                    .filter(|p| p.extension().is_some_and(|x| x == "jsonl")),
-            )
-            .and_then(|p| p.file_stem().map(|s| s.to_owned()))
-            .or_else(|| {
-                newest(sessions.iter().cloned()).and_then(|p| p.file_name().map(|s| s.to_owned()))
-            });
-            out.extend(
-                sessions
-                    .into_iter()
-                    .filter(|s| s.file_name().map(|n| n.to_owned()) != keep),
-            );
+            let chats = Chats::of(box_dir, &project);
+            let keep = sessions
+                .iter()
+                .filter_map(|s| Some((chats.as_ref()?.written(s)?, s)))
+                .max()
+                .map(|(_, s)| s.clone())
+                .or_else(|| newest(sessions.iter().cloned()));
+            out.extend(sessions.into_iter().filter(|s| Some(s) != keep.as_ref()));
         }
     }
     out
+}
+
+/// One project's chats in a box, `<session>.jsonl` each, held open.
+///
+/// They are in the box's state directory (`state::boxes::projects`). `~/.claude/projects` is where
+/// the box sees them, by a bind (`binds::PROJECT_HISTORY`), and from outside the box that is an
+/// empty directory in its home. The box writes them, so each directory on the way is opened
+/// without following a link, and a chat is only ever asked for by one session's name: what a box
+/// puts beside them is never listed.
+pub(super) struct Chats(crate::boxfile::Beneath);
+
+impl Chats {
+    /// The chats of the project whose scratchpads are in `project`, in the box at `box_dir`: the
+    /// CLI names both directories alike. `None` when it has none, or a link is in the way.
+    pub(super) fn of(box_dir: &Path, project: &Path) -> Option<Chats> {
+        let (home, name) = (skein_home(), box_dir.file_name()?.to_str()?);
+        let at = crate::state::boxes::projects(&home, name).join(project.file_name()?);
+        crate::boxfile::Beneath::under(&crate::state::boxes::of_box(&home, name), &at)
+            .ok()
+            .map(Chats)
+    }
+
+    /// When the chat of the session whose scratchpad is `scratchpad` was last written, in seconds
+    /// and nanoseconds since the epoch. `None` when it has none that is a regular file.
+    pub(super) fn written(&self, scratchpad: &Path) -> Option<(i64, i64)> {
+        let session = scratchpad.file_name()?.to_str()?;
+        let st = self.0.stat(&format!("{session}.jsonl")).ok()?;
+        (st.st_mode & libc::S_IFMT == libc::S_IFREG).then_some((st.st_mtime, st.st_mtime_nsec))
+    }
 }
 
 /// Whether `dir`, under `claude-<uid>/`, is a project's scratchpads: Claude names that directory
@@ -1741,6 +1758,11 @@ mod tests {
         assert!(ok, "git {args:?} failed in {}", dir.display());
     }
 
+    /// Where `web-main`'s chats are, under the `SKEIN_HOME` that [`planted`] pins in `base`.
+    fn chats_of(base: &Path) -> PathBuf {
+        crate::state::boxes::projects(&base.join("skein"), "web-main")
+    }
+
     /// A stopped box laid out the way a real one is, with one of each thing that must be offered
     /// and one of each that must not. Returns (fleet root, box dir, pins).
     fn planted(dir: &TempDir) -> (PathBuf, PathBuf, EnvPins) {
@@ -1758,19 +1780,21 @@ mod tests {
         put(&b.join("tree/target/debug/big"));
         put(&b.join("vartmp/lane/target/.rustc_info.json"));
         put(&home.join(".cache/skein/claude/claude-1000/-proj/old-session/scratchpad/notes"));
-        // kept: what the agent put in ~/.cache, the live session's scratchpad and its transcript,
-        // a tracked build directory, untracked node_modules, and a build directory behind a link
+        // kept: what the agent put in ~/.cache, the scratchpad of the chat last written to, a
+        // tracked build directory, untracked node_modules, and a build directory behind a link
         put(&home.join(".cache/agent-notes.log"));
         put(&home.join(".cache/skein/claude/claude-1000/-proj/live-session/scratchpad/lane-rules"));
-        put(&home.join(".claude/projects/-proj/old-session.jsonl"));
-        put(&home.join(".claude/projects/-proj/live-session.jsonl"));
-        let now = std::time::SystemTime::now();
-        std::fs::File::options()
-            .write(true)
-            .open(home.join(".claude/projects/-proj/old-session.jsonl"))
-            .unwrap()
-            .set_modified(now - std::time::Duration::from_secs(86_400))
-            .unwrap();
+        // the home's own `.claude/projects` is the empty mount point it is outside the box, and
+        // the ended session's scratchpad is the newer directory of the two
+        std::fs::create_dir_all(home.join(".claude/projects")).unwrap();
+        let chats = chats_of(base).join("-proj");
+        put(&chats.join("old-session.jsonl"));
+        put(&chats.join("live-session.jsonl"));
+        aged(&chats.join("old-session.jsonl"), 86_400);
+        aged(
+            &home.join(".cache/skein/claude/claude-1000/-proj/live-session"),
+            2 * 86_400,
+        );
         put(&b.join("tree/vendor-build/.rustc_info.json"));
         put(&b.join("tree/web/node_modules/left-pad/index.js"));
         std::fs::write(b.join("tree/.gitignore"), "target/\n").unwrap();
@@ -1817,6 +1841,83 @@ mod tests {
             "the clean offered the wrong set: {offered:?}"
         );
         assert!(offered.iter().all(|c| c.bytes >= 16 * 1024), "{offered:?}");
+    }
+
+    /// **The scratchpad kept is the one of the chat a restart continues, and one is always kept**
+    /// (SKEIN-2054). Both scratchpads of [`planted`] are there throughout; `live-session` is the
+    /// older directory and has the newer chat.
+    ///
+    /// What would make it fail: the chats looked for in the box's home, or not read at all (the
+    /// first row keeps `old-session`); a chat with no scratchpad taken for the one to keep (nothing
+    /// is kept); a link or a directory taken for a chat, or a link followed on the way to them.
+    #[test]
+    fn the_scratchpad_kept_is_the_one_whose_chat_a_restart_continues() {
+        let _lock = env_lock();
+        type Change = fn(&Path, &Path);
+        // What is done to the box's chats, given the project's directory and one outside the box.
+        let cases: [(&str, Change, &str); 7] = [
+            ("both chats there", |_, _| {}, "live-session"),
+            (
+                "the last chat has no scratchpad",
+                |chats, _| put(&chats.join("other-session.jsonl")),
+                "live-session",
+            ),
+            (
+                "only the older chat there",
+                |chats, _| std::fs::remove_file(chats.join("live-session.jsonl")).unwrap(),
+                "old-session",
+            ),
+            (
+                "no chats: the newest directory",
+                |chats, _| std::fs::remove_dir_all(chats).unwrap(),
+                "old-session",
+            ),
+            (
+                "a link for a chat",
+                |chats, out| {
+                    std::fs::rename(chats.join("live-session.jsonl"), out.join("c")).unwrap();
+                    std::os::unix::fs::symlink(out.join("c"), chats.join("live-session.jsonl"))
+                        .unwrap();
+                },
+                "old-session",
+            ),
+            (
+                "a directory for a chat",
+                |chats, _| {
+                    std::fs::remove_file(chats.join("live-session.jsonl")).unwrap();
+                    std::fs::create_dir(chats.join("live-session.jsonl")).unwrap();
+                },
+                "old-session",
+            ),
+            (
+                "a link for the project",
+                |chats, out| {
+                    std::fs::rename(chats, out.join("p")).unwrap();
+                    std::os::unix::fs::symlink(out.join("p"), chats).unwrap();
+                },
+                "old-session",
+            ),
+        ];
+        for (what, change, kept) in cases {
+            let dir = tempdir();
+            let (_root, b, _pins) = planted(&dir);
+            let out = dir.join("outside");
+            std::fs::create_dir_all(&out).unwrap();
+            change(&chats_of(dir.as_ref()).join("-proj"), &out);
+            let pads = b.join("home/.cache/skein/claude/claude-1000/-proj");
+            let offered: Vec<String> = box_cleanables("web-main", &BoxProcesses::default())
+                .unwrap()
+                .into_iter()
+                .filter(|c| c.kind == "scratchpad")
+                .map(|c| c.path)
+                .collect();
+            let want: Vec<String> = ["live-session", "old-session"]
+                .iter()
+                .filter(|s| **s != kept)
+                .map(|s| pads.join(s).display().to_string())
+                .collect();
+            assert_eq!(offered, want, "{what}");
+        }
     }
 
     /// **What a checkout ignores is answered from that box's own files** (SKEIN-2039), so an offer
