@@ -13,24 +13,24 @@ drift with every edit; the landmark in the third column is what to search for.
 
 | # | Lines | Landmark | What it decides | Inputs |
 |---|---|---|---|---|
-| A | 55–180 | `export PATH=`, `box_path=` | the launcher's own PATH and the box's | fixed paths, `$HOME` |
-| B | 180–390 | `cgroup_mount=`, `apply_fleet_ceilings` | where the cgroup tree is; the fleet's shared ceilings | `SKEIN_CGROUP_ROOT`, `SKEIN_FLEET_LIMITS`, `SKEIN_FLEET_GUARANTEES` |
-| C | 387–898 | `fleet::boxrequest`, `--ceilings` | the request helpers are `skein box-request`; the launcher only passes on the words a box started before that still uses, and applies the fleet's ceilings on `--ceilings` | the request queues |
+| A | 55–180 | `export PATH=`, `place::box_path` | the launcher's own PATH; the box's is `skein box-start --session`'s (slice 10) | fixed paths, `$HOME` |
+| B | 180–390 | `box_cgroup_env=` | nothing in the launcher now but what skein named, kept out of the box's environment: where the cgroup tree is and the fleet's shared ceilings are `fleet::boxcgroup` (`skein box-cgroup`) | `SKEIN_CGROUP_ROOT`, `SKEIN_BOXES_CGROUP`, `SKEIN_FLEET_LIMITS`, `SKEIN_FLEET_GUARANTEES` |
+| C | 387–898 | `fleet::boxrequest` | the request helpers are `skein box-request`; the launcher only passes on the words a box started before that still uses. `--ceilings` is `skein box-cgroup --ceilings` | the request queues |
 | D | 899–912 | `What a box inherits` | nothing now: the spec's filter runs in front of the launcher (slice 3) | none |
-| E | 913–960 | `box="${1:?`, `visiting=""` | positionals; whether the box is visiting (its removals are the spec's, slice 3) | argv, `SKEIN_BOX_VISITING` |
+| E | 913–960 | `box="${1:?`, `fleet::boxstart::run` | positionals; what a visiting box is not is the spec's (slice 3) and `skein box-start --launch`'s (slice 10) | argv, `SKEIN_BOX_VISITING` |
 | F | 1098–1306 | `SKEIN_BOX_HELD` | the box's own directories: made, checked and held by `skein box-start`, which runs the start and execs the launcher with the descriptors (slice 9) | box root |
 | G | 1306–2005 | `fleet::boxstart` | nothing in the launcher now: seeded dotfiles, login merge, `.claude.json` and settings writes are `skein box-start`'s (slice 9) | sandbox home, `SKEIN_BOX_TELEMETRY` |
 | H | 2005–2165 | `binds=(--bind-fd`, `overlay_paths` | the private home, overlays, read-only paths | box root, `$HOME` |
-| I | 2165–2318 | `sudo_real=`, `start_id=` | the sudo shim (writes the box's two values in front of `src/sudo-shim.sh`, slice 7); a live session kept; the start id | none |
-| J | 2318–2421 | `cgroup_root=` | the box's cgroup and ceiling; writes whether it took to `limits.state` in `$state` (slice 5) | `<limits>` positional |
+| I | 2165–2318 | `boxstart::sudo_binds`, `boxstart::write_start_id` | nothing in the launcher now: the sudo shim is `skein box-start --bwrap`'s (slice 9); a running box refused, one start at a time and the start id are `--launch`'s (slice 10) | none |
+| J | 2318–2421 | `box-cgroup "$box"` | the box's cgroup, ceiling and leaf are `skein box-cgroup`'s (`fleet::boxcgroup`), which moves the launcher into the leaf; the launcher writes the state it prints to `limits.state` in `$state` (slice 5) | `<limits>` positional |
 | K | 2421–2458 | `proxy-managed`, drop-boxes, outbox | placeholder key dropped; the box's request drop-boxes | none |
 | L | 2458–3057 | `The walls: the spec's mount cover, applied` | **the walls**: the mount cover is `fleet::walls::cover`, applied from `SKEIN_BOX_WALLS` (slice 8a); the repo cache, `/run`, the visiting box's Docker, the peer network and the shell env file too (8b); which repo tools area, the spec's, and the area and `~/.skein-bin` held by `skein box-start` and bound by descriptor (slice 9) | `SKEIN_BOX_WALLS`, `SKEIN_BOX_PRIVILEGED` |
-| M | 3057–3061 | `fleet::boxstart::session_words` | nothing now: the spec's notice (slice 1) is said by `skein box-start --bwrap` | `SKEIN_BOX_NOTICE` |
+| M | 3057–3061 | `fleet::boxstart::pane_words` | nothing now: the spec's notice (slice 1) is said by `skein box-start --bwrap` | `SKEIN_BOX_NOTICE` |
 | N | 2948–3348 | `fleet::boxstart::fleet_binds` | nothing in the launcher now: the agent CLI, Rust toolchain and browser binds of the entries the spec names (slice 4) are `skein box-start --bwrap`'s, with the box's values in front of `src/rustup-shim.sh` (slice 9) | `SKEIN_BOX_VERSIONS`, the depot |
 | O | 3405–3656 | `fleet::boxgithub`, `fleet::boxstart::command_binds` | nothing in the launcher now: the route to GitHub, the gitconfig, the ssh-agent cover and the `gh` and `git` shims are `skein box-start --bwrap`'s (slice 9) | `SKEIN_BOX_REPO`, `SKEIN_FLEET_NAME` |
 | P | 3935–3953 | `fleet::boxstart::command_binds` | nothing in the launcher now: the Docker shim, bound and written with the others (slice 9) | none |
 | Q | 4274–4278 | `Who this box is` | nothing now: the spec sets the identity on the launcher (slice 2) | none |
-| R | 4477–4789 | `tmux_bin=`, `scope_cmd=()`, `exec bwrap` | signal wall, tmux, the anchor; writes `signals.state` in `$state` (slice 5); prints `SKEIN_LAUNCHER`, `SKEIN_ANCHOR` | `SKEIN_BOX_PRIVILEGED`, the fleet's `skein` |
+| R | 4477–4789 | `boxstart::signal_wall`, `fleet::boxsession` | prints `SKEIN_LAUNCHER` and execs `skein box-start --bwrap`, which decides the signal wall, writes `signals.state` in `$state` and has bwrap run `--session`: the tools' names, tmux and the anchor, printed as `SKEIN_ANCHOR` (slice 10) | `SKEIN_BOX_PRIVILEGED`, the fleet's `skein` |
 
 ## Order, safest first, and how each is proved
 
@@ -303,10 +303,8 @@ drift with every edit; the landmark in the third column is what to search for.
       held descriptor. `SKEIN_BOX_VERSIONS` and the tests' `SKEIN_NPM_PREFIX` are read there and
       removed from the box's environment (`place::BOX_START_REMOVES`). The CLIs are
       `versions::CLIS` itself, so there is no second table to hold to it. One answer goes the other
-      way: the rustup home the box was given is known only once the toolchain section is built,
-      after the launcher has written the session's command, so the verb hands it to the session's
-      shell in `SKEIN_BOX_RUSTUP_HOME`, which that shell reads and unsets. The launcher keeps
-      `$repo_tools` as a word for the session. Proof: `a_box_is_given_its_repos_and_the_fleets_directories_word_for_word` at the
+      way: the rustup home the box was given is known only once the toolchain section is built, and
+      the verb hands it to the session as one of its words, with the area's path. Proof: `a_box_is_given_its_repos_and_the_fleets_directories_word_for_word` at the
       verb, and `tests/fleet_launch/versions.rs`, `repotools.rs` and `browsers.rs` under real bwrap
       with their assertions unchanged.
 
@@ -327,6 +325,32 @@ drift with every edit; the landmark in the third column is what to search for.
       `tests/fleet_launch/ghbroker.rs`, `boxshims.rs`, `sshagent.rs`, `dockershim.rs` and
       `swapped.rs` under real bwrap.
 
+10. **The session, and what is decided before the launcher** (done, slice 10). `--launch` refuses a
+    name or path no box may have, a sandbox with no bwrap or tmux, and a box that is running, and
+    holds a lock on the box's root from there until its server is up, so two starts at once end
+    with one box (`boxstart::one_start_at_a_time`). `--bwrap` decides the signal wall. `--session`,
+    inside the namespace, sets `place::SESSION_NAMES`, starts tmux and says the anchor; a crossing
+    reads the same list, so nothing parses the launcher's text for names. What was left of the
+    launcher was cgroups, and those are `skein box-cgroup`'s now (below). Proof:
+    `tests/fleet_launch/beforelaunch.rs` and `insession.rs` at the verbs, and `carried.rs`, where a
+    box the old launcher started is entered, has its agent restarted, and is restarted whole.
+
+**The cgroups (B, C's `--ceilings`, J) are `skein box-cgroup`** (`fleet::boxcgroup`). The
+launcher keeps what skein named out of the box's environment, runs the verb with its own pid, and
+writes the state the verb prints to `limits.state`; `fleet::ceilings_command` runs
+`box-cgroup --ceilings` in the sandbox. Each write is tried directly and then through `sudo -n` in
+the launcher's words, which are the ones the image's sudoers admits. Proof:
+`the_module_does_to_cgroups_what_the_launcher_did` runs the launcher's blocks as they stood at
+5853aac1 (`tests/data/launcher-cgroup-5853aac1.sh`) and the module side by side on made-up trees,
+over both Docker modes, both boxes' trees, three starting trees, three kinds of access, starts and
+`--ceilings`, and the faults (no tree named, no delegation, a parent that will not take the
+controllers, a limit that cannot be written, a leaf that cannot be joined, the manager absent, a
+tree name that climbs), and compares the trees, every direct attempt, the `sudo` and `systemctl`
+calls, the words and the state. What differs on purpose is `boxcgroup::DIFFERENCES`: a slice's
+ceiling is written without root's cgroup of that name, which no rootless fleet has, so the
+launcher never wrote the containers' slice ceiling there, nor skein.slice's under the user manager;
+`tests/fleet_launch/oneceiling.rs` reads both back in the image.
+
 ### Step 4's assembly, in the launcher's order
 
 bwrap's argument list is `--dev-bind / /`, `--bind-fd <tmp> /tmp`, then these, then `--` and the
@@ -342,7 +366,7 @@ and so are the acts between the sections, which the verb has to do at the same p
 | 5 | project history | `binds::project_history` | `mkdir -p $state/claude-projects`, or refuse; `chmod 700` it — done first, by `--launch` (`binds::make_project_history`) |
 | 6 | `/var/tmp` | `binds::var_tmp` | refuse when it was not held (`NoVarTmp`) |
 | 7 | sudo shim | `binds::sudo`, `binds::sudo_shim` — switched, `boxstart::sudo_binds` | resolve `sudo` (`binds::on_path`); write the shim into the box's `bin` by descriptor, mode 755 |
-| — | | | between 7 and 8: refuse a box already running (its tmux socket answers); make the cgroup and record the limits — the launcher's, before the exec; then, at the exec, make the box's drop, outbox and reports directories (`binds::make_drop_boxes`) |
+| — | | | between 7 and 8: make the cgroup and record the limits — the launcher's, before the exec; then, at the exec, make the box's drop, outbox and reports directories (`binds::make_drop_boxes`) |
 | 8 | walls | `walls::read_walls`, `walls::apply` — switched, `binds::wall_binds` | the checks and `made:`/`mkdir:` acts, inside `apply`; refuse a covered box with no walls, or a line that is not a wall |
 | 9 | tools area | `binds::tools_area` — rows 9–14 switched, `boxstart::fleet_binds` | none: `SKEIN_BOX_KINDS` is read before row 1 (`boxstart::repo_kinds`) |
 | 10 | `~/.skein-bin` | `binds::skein_bin` | none: the notice is said before row 1 |
@@ -354,7 +378,7 @@ and so are the acts between the sections, which the verb has to do at the same p
 | 16 | ssh-agent cover | `binds::ssh_agent` | write an empty `no-ssh-agent` in the root, kept open; `SSH_AUTH_SOCK` removed at the exec |
 | 17 | `git` shim | `binds::wrapped`, `binds::git_shim` | write the shim (755) and an empty `git.real` |
 | 18 | `docker` shim | `binds::wrapped`, `binds::docker_shim` | write the shim (755) and an empty `docker.real` |
-| — | | | the verb's, before row 1: say the notice, record the store in the tree's `.git/skein-store` (`boxstart::record_store`), read the repo's kinds, and put the kinds and the notice into the session's words (`boxstart::session_words`). The launcher's, before the exec: find tmux, or refuse; decide signal scoping and write `signals.state`; print `SKEIN_LAUNCHER`; the held `bin` descriptor is handed to the verb, which writes the shims through it and closes it at the exec |
+| — | | | the verb's, before row 1: say the notice, record the store in the tree's `.git/skein-store` (`boxstart::record_store`), read the repo's kinds, and put the notice in front of the pane's command (`boxstart::pane_words`). After row 18: find tmux, or refuse, and exec bwrap over the signal wall (`boxstart::signal_wall`) and the session (`fleet::boxsession`) |
 
 Two things the builders take as given: a listing is in name order, dotted names last
 (`binds::names_in`; the order of symlinks into an empty prefix does not change what a box sees); and

@@ -1,32 +1,31 @@
 //! The wall that keeps a box's signals in: a Landlock domain scoped to `LANDLOCK_SCOPE_SIGNAL`
 //! (SKEIN-1898).
 //!
-//! Every box shares the sandbox's PID namespace and its uid (no `--unshare-pid` on the launcher's
-//! `exec bwrap`, `src/box-session.sh`), so `kill(2)` alone let any box signal skein and every other
+//! Every box shares the sandbox's PID namespace and its uid (no `--unshare-pid` on the start's
+//! bwrap, `fleet::boxstart`), so `kill(2)` alone let any box signal skein and every other
 //! box (SKEIN-964). A Landlock domain with `scoped = LANDLOCK_SCOPE_SIGNAL` changes that one thing:
 //! a process in the domain may signal only processes in the same domain or one nested in it. A
 //! process outside every domain — skein — may still signal in. Nothing else is restricted: the
 //! ruleset handles no file system access and no network access.
 //!
 //! **Two places put a box in a domain, and they cannot share one.** A domain is made by the process
-//! that restricts itself, and is inherited, never joined. The box's session is restricted by the
-//! launcher (`"$scope_bin" scope-signals -- bash …` under its `exec bwrap`), and every crossing
+//! that restricts itself, and is inherited, never joined. The box's session is restricted by its
+//! start (`<skein> scope-signals -- <skein> box-start --session …` under its bwrap), and every crossing
 //! by [`crate::place`]'s `enter` (`nsenter … -- <skein> scope-signals --quiet -- "$@"`), after the
 //! hop. A crossing is therefore a sibling domain of the session: neither may signal the other, or
 //! read the other's `/proc/<pid>/environ` or `cwd`, since Landlock refuses ptrace access across
 //! domains too. Which is why the in-use scan belongs at fleet scope, outside every domain.
 //!
 //! **A kernel that cannot scope signals starts the box unscoped and says so**, rather than refusing
-//! it. That is how the launcher treats every isolation feature the machine lacks — the `~/.local`
+//! it. That is how a start treats every isolation feature the machine lacks — the `~/.local`
 //! overlay falls back to a read-only bind with a sentence — because a fleet whose every box refuses
-//! to start with no way in to fix it is the one failure the launcher must never have. A kernel that
+//! to start with no way in to fix it is the one failure a start must never have. A kernel that
 //! offers scoping and then refuses it is different: nothing is started, since that is not a
 //! missing feature but something wrong.
 
 use std::ffi::CString;
 
-/// The verb of `skein` that runs this: `skein scope-signals [--quiet] -- PROGRAM [ARG...]`, or
-/// `skein scope-signals --check`.
+/// The verb of `skein` that runs this: `skein scope-signals [--quiet] -- PROGRAM [ARG...]`.
 pub const VERB: &str = "scope-signals";
 
 /// `LANDLOCK_SCOPE_SIGNAL`, from `include/uapi/linux/landlock.h`.
@@ -115,33 +114,17 @@ fn restrict() -> Result<(), String> {
 /// On a kernel without scoping PROGRAM is run unscoped, with one line on stderr unless `--quiet`
 /// (the crossings pass it: the session has already said so, and a crossing's stderr is a
 /// command's). A kernel that offers scoping and refuses it runs nothing, and exits 126.
-///
-/// `--check` runs nothing: it prints what a start through here would be — `scoped`, or `unscoped`
-/// and this kernel's reason — and exits 0. The launcher asks it before the session exists and
-/// records the answer in the box's `signals.state`, which skein reads (`fleet::signals_said`),
-/// because the line on stderr above is dropped when a start succeeds (SKEIN-846) and a box that
-/// could signal skein looked like every other box (SKEIN-1901). The launcher says the other two
-/// answers itself: `unscoped no-skein` when there is no skein to ask, and `workshop` for the box
-/// that is given the sandbox as it is. Asked rather than printed by the run itself, because
-/// the run's stdout is the session's, and the session's output is not skein's to write into.
 pub fn run(args: &[String]) -> ! {
-    if args.first().map(String::as_str) == Some("--check") {
-        match support() {
-            Ok(_) => println!("scoped"),
-            Err(why) => println!("unscoped {why}"),
-        }
-        std::process::exit(0);
-    }
     let (quiet, rest) = match args.first().map(String::as_str) {
         Some("--quiet") => (true, &args[1..]),
         _ => (false, args),
     };
     let Some(("--", program)) = rest.split_first().map(|(a, b)| (a.as_str(), b)) else {
-        eprintln!("usage: skein {VERB} [--quiet] -- PROGRAM [ARG...] | --check");
+        eprintln!("usage: skein {VERB} [--quiet] -- PROGRAM [ARG...]");
         std::process::exit(2);
     };
     if program.is_empty() {
-        eprintln!("usage: skein {VERB} [--quiet] -- PROGRAM [ARG...] | --check");
+        eprintln!("usage: skein {VERB} [--quiet] -- PROGRAM [ARG...]");
         std::process::exit(2);
     }
     match support() {

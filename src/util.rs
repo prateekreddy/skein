@@ -350,8 +350,9 @@ fn rename_once(from: &Path, to: &Path) -> std::io::Result<bool> {
     }
 }
 
-/// The write [`write_atomic`] and [`write_once`] share; `replace` says which. `Ok(false)` only
-/// from [`write_once`], when `path` was already there.
+/// The write [`write_atomic`], [`rewrite_atomic`] and [`write_once`] share; `replace` says whether
+/// it may replace a file, and `like` whose mode and owner it takes. `Ok(false)` only from
+/// [`write_once`], when `path` was already there.
 fn placed(path: &Path, dir: &Path, bytes: &[u8], replace: bool) -> Result<bool, String> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;

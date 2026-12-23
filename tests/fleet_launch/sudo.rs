@@ -10,38 +10,21 @@ use super::*;
 // A `sudo` with no `-n`, on a machine whose sudo wants a password, blocks on a prompt nobody is
 // watching: nobody is at a terminal when the launcher runs, so the box never starts.
 
-/// The bytes `fleet::install_launcher` puts into a sandbox, read the way `src/fleet.rs` reads them.
-pub(super) const LAUNCHER: &str = include_str!("../../src/box-session.sh");
-
-/// Drive the real function text with a `sudo` that wants a password, and watch it not wait.
+/// Drive the real cgroup work with a `sudo` that wants a password, and watch it not wait.
 ///
-/// `tools/sudo-check.py` holds every `sudo` the launcher runs to `-n`, and cannot see the difference
-/// between `sudo -n mkdir` and a `-n` that landed somewhere useless. So this runs
-/// `ensure_container_cgroup` — lifted verbatim out of the launcher, not retyped — against a stub
-/// `sudo` that blocks on a read exactly where the real one blocks on a password.
+/// The launcher's cgroup work is `skein box-cgroup` (`fleet::boxcgroup`, SKEIN-1518), so this runs
+/// the binary itself, `--ceilings`, with `PATH` holding only a stub `sudo` that blocks on a read
+/// exactly where the real one blocks on a password. The tree it is named is under a plain file,
+/// so every direct write fails, for root as for anyone, and each reaches `sudo`.
 ///
-/// **The named change that makes it fail is `sudo -n` → `sudo` in that function, and the test makes
-/// that change itself.** The second half runs the same body with the `-n`s stripped and asserts it
-/// does NOT finish. So a run where the stub could not have blocked — an stdin already at EOF, a
-/// stub that never got on PATH — fails on the control rather than passing on both halves, which is
-/// the only way a timing assertion like this can be trusted.
+/// **The named change that makes it fail is the `-n` dropped from `fleet::boxcgroup`'s `sudo`**:
+/// the stub then blocks and the binary never finishes. The control runs the stub without `-n` and
+/// asserts it does NOT finish, so a run where the stub could not have blocked — an stdin already at
+/// EOF, a stub that never got on PATH — fails on the control rather than passing on both halves,
+/// which is the only way a timing assertion like this can be trusted.
 #[test]
 fn the_launchers_sudo_never_waits_for_a_password() {
     let scratch = Scratch::temp("skein-sudo-it");
-    // With the two write helpers it calls, which hold its `sudo -n`s: each tries the write
-    // directly first, and on the stub's PATH there is no `mkdir` or `sh` to do it with.
-    let helpers: String = LAUNCHER
-        .lines()
-        .filter(|l| l.starts_with("cg_sh() {") || l.starts_with("cg_mkdir() {"))
-        .map(|l| format!("{l}\n"))
-        .collect();
-    assert_eq!(
-        helpers.lines().count(),
-        2,
-        "the launcher's write helpers moved"
-    );
-    let body = helpers + &shell_function(LAUNCHER, "ensure_container_cgroup");
-
     let stub_dir = scratch.path().join("bin");
     fs::create_dir_all(&stub_dir).unwrap();
     let stub = stub_dir.join("sudo");
@@ -52,8 +35,8 @@ fn the_launchers_sudo_never_waits_for_a_password() {
 printf '%s\n' "$*" >> "$STUB_LOG"
 if [ "$1" = -n ]; then
   # The real one refuses here, with status 1 and "sudo: a password is required". 0, so that the
-  # caller carries on to its remaining calls instead of stopping at the first `|| return 0` — the
-  # point is what it does NOT do, which is wait.
+  # caller carries on to its remaining calls instead of stopping at the first refusal — the point
+  # is what it does NOT do, which is wait.
   exit 0
 fi
 : > "$STUB_BLOCKED"
@@ -61,41 +44,67 @@ read -r _password
 exit 0
 "#,
     );
+    let not_a_dir = scratch.path().join("cgroup");
+    fs::write(&not_a_dir, "").unwrap();
 
-    // ---- the launcher as it stands: every call refuses at once ----
+    // ---- skein as it stands: every call refuses at once ----
     let log = scratch.path().join("calls.log");
     let blocked = scratch.path().join("blocked");
-    let mut child = spawn_with_stub(&body, &stub_dir, &log, &blocked);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_skein"))
+        .args(["box-cgroup", "--ceilings"])
+        // The stub directory ALONE: there is no path by which the machine's real sudo can be
+        // reached from here, which is what makes this safe to run anywhere.
+        .env("PATH", &stub_dir)
+        .env("SKEIN_CGROUP_ROOT", &not_a_dir)
+        .env("SKEIN_BOXES_CGROUP", "")
+        .env("SKEIN_FLEET_LIMITS", "skein=1000M/900M")
+        .env("SKEIN_FLEET_GUARANTEES", "")
+        .env("STUB_LOG", &log)
+        .env("STUB_BLOCKED", &blocked)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("skein box-cgroup");
     let finished = wait_for(&mut child, Duration::from_secs(20));
     let calls = fs::read_to_string(&log).unwrap_or_default();
     assert!(
         finished.on_its_own(),
-        "ensure_container_cgroup {finished}. What this test is about is that it does not WAIT for \
-         a password, which in a real launch is a box start that never finishes. Calls so \
+        "skein box-cgroup {finished}. What this test is about is that it does not WAIT for a \
+         password, which in a real launch is a box start that never finishes. Calls so \
          far: {calls:?}"
     );
     assert!(
         !blocked.exists(),
         "a call reached the stub without -n, so the stub blocked: {calls:?}"
     );
-    // Both sudo lines, for both cgroups — so the body really ran rather than falling out early.
+    // The boxes' parent and the containers' cgroup, each made and handed its controllers — so the
+    // work really ran rather than falling out early. A Docker unit on this machine would make it
+    // the rootless tree's two calls instead.
     let seen: Vec<&str> = calls.lines().collect();
-    assert_eq!(
-        seen.len(),
-        4,
-        "expected two sudo calls for each of the two cgroups: {seen:?}"
+    assert!(
+        seen.len() == 4 || seen.len() == 2,
+        "expected two sudo calls for each cgroup made: {seen:?}"
     );
     assert!(
         seen.iter().all(|c| c.starts_with("-n ")),
         "a call reached sudo with -n somewhere other than first among sudo's own options: {seen:?}"
     );
 
-    // ---- the control: the same body with the flag taken off must hang ----
+    // ---- the control: the same stub, asked without the flag, must hang ----
     let log = scratch.path().join("sabotage.log");
     let blocked = scratch.path().join("sabotage-blocked");
-    let without = body.replace("sudo -n ", "sudo ");
-    assert_ne!(without, body, "the sabotage did not apply");
-    let mut child = spawn_with_stub(&without, &stub_dir, &log, &blocked);
+    let mut child = Command::new(&stub)
+        .args(["mkdir", "-p"])
+        .arg(scratch.path().join("x"))
+        .env("PATH", &stub_dir)
+        .env("STUB_LOG", &log)
+        .env("STUB_BLOCKED", &blocked)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("the stub");
     // Wait for the stub to say it is blocking, so that a slow box cannot pass this by being slow.
     let reached = poll_for(|| blocked.exists(), Duration::from_secs(20));
     assert!(
@@ -107,9 +116,7 @@ exit 0
     // **The assertion that used to accuse the wrong thing** (SKEIN-901). Written as
     // `assert!(!wait_for(..))` it says "a sudo with no -n returned anyway" about a child that was
     // SIGKILLed by a sibling test's teardown just as readily as about one that really did return,
-    // and those are opposite diagnoses: the first is somebody else's bug four directories away and
-    // the second is this control being worthless. Naming which ending happened costs nothing — the
-    // `ExitStatus` is already in hand.
+    // and those are opposite diagnoses. Naming which ending happened costs nothing.
     let blocking = wait_for(&mut child, Duration::from_secs(2));
     assert!(
         matches!(blocking, Ended::No),
@@ -124,47 +131,6 @@ exit 0
         unwound.on_its_own(),
         "the control {unwound} after its stdin closed, rather than unwinding"
     );
-}
-
-/// A top-level shell function lifted out of a script, matched at its own indentation (column 0).
-fn shell_function(script: &str, name: &str) -> String {
-    let open = format!("{name}() {{");
-    let mut body = String::new();
-    for line in script.lines() {
-        if body.is_empty() && !line.starts_with(&open) {
-            continue;
-        }
-        body.push_str(line);
-        body.push('\n');
-        if !body.is_empty() && line == "}" {
-            return body;
-        }
-    }
-    panic!("`{name}` is no longer a top-level function in box-session.sh");
-}
-
-/// Run a shell function body with `sudo` resolving only to the stub, and stdin a pipe nobody writes
-/// to — which is the thing a password prompt waits on.
-fn spawn_with_stub(body: &str, stub_dir: &Path, log: &Path, blocked: &Path) -> std::process::Child {
-    // Named absolutely, because the PATH below is the stub directory alone — a `bash` looked up on
-    // it would not be found either, which is how this first failed.
-    let bash = ["/bin/bash", "/usr/bin/bash", "/usr/local/bin/bash"]
-        .into_iter()
-        .find(|p| Path::new(p).exists())
-        .expect("a bash to run the launcher's own function body with");
-    Command::new(bash)
-        .arg("-c")
-        .arg(format!("{body}\nensure_container_cgroup\n"))
-        // The stub directory ALONE: there is no path by which the machine's real sudo can be
-        // reached from here, which is what makes this safe to run anywhere.
-        .env("PATH", stub_dir)
-        .env("STUB_LOG", log)
-        .env("STUB_BLOCKED", blocked)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .expect("bash")
 }
 
 /// How a child ended within `budget`, or that it did not — because "still running" and "killed" and

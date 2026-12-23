@@ -1081,7 +1081,7 @@ fn gh_in_a_running_box_uses_the_token_placed_now() {
 ///
 /// The launcher sets `SKEIN_GIT_TOKENS` and adds the GitHub hosts to `NO_PROXY` for every box,
 /// each of which is scoped since SKEIN-1643, and a crossing takes from the box's session only the
-/// names `place::session_exports` and `place::session_decides` list. Exported outside the session block, the two never reached a
+/// names `place::session_exports` and `place::session_decides` list. Exported outside the session, the two never reached a
 /// crossing: the credential helper exits with nothing when `SKEIN_GIT_TOKENS` is unset, so git run
 /// through a crossing (per-box resume ran the agent headless that way until SKEIN-1735) had no
 /// token, and
@@ -1093,7 +1093,7 @@ fn gh_in_a_running_box_uses_the_token_placed_now() {
 /// What would make each assertion fail:
 ///   * the session's `git`: the helper not wired, or not reading the placed file. It is the
 ///     baseline the crossing is held to.
-///   * the crossing's `git`: dropping `SKEIN_GIT_TOKENS` from the session block's export, which is
+///   * the crossing's `git`: dropping `SKEIN_GIT_TOKENS` from the session's export, which is
 ///     the bug.
 ///   * the crossing's `no_proxy`: dropping `NO_PROXY` from it, which leaves the crossing this
 ///     process's `skein-test-server.invalid`.
@@ -1379,7 +1379,7 @@ fn session_and_crossing_report_state_and_scratch(
 /// **A crossing into a box has the state directory its session has** (SKEIN-1663).
 ///
 /// The box's session holds `SKEIN_STATE` (`BoxSpec::identity_env` sets it on the launcher), the directory only the host writes, beside `SKEIN_BOX` and
-/// outside the session block, and a crossing takes from the session only the names
+/// outside the session, and a crossing takes from the session only the names
 /// `place::session_exports` and `place::session_decides` list. So a crossing had none:
 /// `skein-job` run through one answered "SKEIN_STATE is not set", and the hooks, the mailbox and
 /// the status line of an agent run through one (per-box resume's, until SKEIN-1735) found no inbox
@@ -1389,7 +1389,7 @@ fn session_and_crossing_report_state_and_scratch(
 /// What would make each assertion fail:
 ///   * the session's: the launcher no longer exporting the state directory it was handed. It is
 ///     the baseline the crossing is held to.
-///   * the crossing's value: dropping `SKEIN_STATE` from the session block's export, which is the
+///   * the crossing's value: dropping `SKEIN_STATE` from the session's export, which is the
 ///     bug (the crossing then reports `none`); or putting it on `place::INHERITED_ENV` instead,
 ///     the obvious other way to carry it, which hands the crossing this process's
 ///     `skein-test-server-state`.
@@ -1426,7 +1426,7 @@ fn a_crossing_into_a_box_has_its_sessions_state_directory() {
 /// **A crossing into a box keeps model scratch where its session does** (SKEIN-1663).
 ///
 /// The box's session holds `CLAUDE_CODE_TMPDIR`, the box's home joined to the scratch path, set by
-/// skein on the launcher outside the session block, so a crossing had none and an agent run through one
+/// skein on the launcher outside the session, so a crossing had none and an agent run through one
 /// (per-box resume ran it headless that way until SKEIN-1735) put its scratch at the `/tmp` path
 /// the CLI
 /// derives, the path the launcher moved the session off. Driven as the test above is.
@@ -1434,7 +1434,7 @@ fn a_crossing_into_a_box_has_its_sessions_state_directory() {
 /// What would make each assertion fail:
 ///   * the session's: the spec no longer joining `MODEL_SCRATCH` to the box's home, or `render`
 ///     no longer handing the launcher what it joined (`BoxSpec::identity_env`).
-///   * the crossing's: dropping `CLAUDE_CODE_TMPDIR` from the session block's export, which is the
+///   * the crossing's: dropping `CLAUDE_CODE_TMPDIR` from the session's export, which is the
 ///     bug (the crossing then reports `none`); or putting it on `place::INHERITED_ENV`, which hands
 ///     the crossing this process's `skein-test-server-scratch`.
 #[test]
@@ -1466,12 +1466,12 @@ fn a_crossing_into_a_box_keeps_model_scratch_where_its_session_does() {
 ///
 /// A box whose spec had no home to put scratch under gets no `CLAUDE_CODE_TMPDIR`: the spec sets
 /// none rather than an empty one, which would name the box's whole home. The
-/// session block names the variable for a crossing whether or not it is set, and a crossing takes
+/// session names the variable for a crossing whether or not it is set, and a crossing takes
 /// the session's value or none, so it must have none here.
 ///
 /// What would make each assertion fail:
 ///   * the session's: the launcher exporting a scratch path skein did not hand it.
-///   * the crossing's: the session block's export giving the name a value (`export
+///   * the crossing's: the session's list giving the name a value (`export
 ///     CLAUDE_CODE_TMPDIR="$CLAUDE_CODE_TMPDIR"` puts an empty one in the anchor's environment, and
 ///     the crossing reports that and not `none`); or the name on `place::INHERITED_ENV`, which
 ///     hands the crossing this process's `skein-test-server-scratch`.
@@ -1857,7 +1857,7 @@ fn gh_chooses_its_token_by_the_git_helpers_lookup_for_the_repo_it_is_about() {
 ///
 /// What would make each assertion fail:
 ///   * `cargo`: dropping `$HOME/.cargo/bin` from `box_path`, or the bind over it.
-///   * `rustup_home`: dropping the session block's `RUSTUP_HOME` export.
+///   * `rustup_home`: dropping the session's `RUSTUP_HOME` export.
 ///   * `cargo_home`: pointing `CARGO_HOME` at the shared toolchain, whose registry would then be
 ///     one every box writes, or leaving it unset.
 ///   * the marks: dropping the `--ro-bind` of the toolchain (the workshop box writes them).
@@ -2013,14 +2013,14 @@ fn every_box_finds_the_shared_toolchain_and_none_can_change_it() {
 /// **`cargo install` works in a box, and what it installs is on the box's PATH** (SKEIN-1349).
 ///
 /// SKEIN-1337 bound the fleet's toolchain `bin` read-only over every box's `~/.cargo/bin`, which is
-/// where `cargo install` puts a program by default, so every install failed. The session block now
+/// where `cargo install` puts a program by default, so every install failed. The session now
 /// points `CARGO_INSTALL_ROOT` at `~/.local`. This runs the real `cargo` that is running this test,
 /// reached through a fixture toolchain laid out as `bootstrap.sh` lays out the fleet's, and installs
 /// a one-file crate offline in an ordinary box: once with the fleet's rustup home, and once in a
-/// fleet with none, where the session block's `RUSTUP_HOME` branches all miss and the toolchain's
+/// fleet with none, where the session's `RUSTUP_HOME` branches all miss and the toolchain's
 /// `bin` is still bound read-only over `~/.cargo/bin` (SKEIN-1897).
 ///
-/// What would make it fail: dropping `CARGO_INSTALL_ROOT` from the session block's export (cargo
+/// What would make it fail: dropping `CARGO_INSTALL_ROOT` from the session's export (cargo
 /// then writes into the read-only `~/.cargo/bin` and the install fails), or from its `else`, which
 /// fails the second box alone; or pointing it anywhere that is not on `box_path`. And the last assertion: an install that reached the SANDBOX's own
 /// `~/.local/bin`, which every box runs, rather than the box's copy-on-write view of it.
@@ -2168,7 +2168,7 @@ fn cargo_install_in_a_box_lands_on_its_path() {
 
 /// What one box of a managed-store repo reported, through its session and through a crossing.
 struct CacheCrossing {
-    /// `var <NAME> <value or none>` for each name the session block points at the repo cache,
+    /// `var <NAME> <value or none>` for each name the session points at the repo cache,
     /// written by the box's own agent from inside its session.
     session: String,
     /// The same lines from a `Place::exec` crossing into that box, then `cargo <rc>` and
@@ -2227,7 +2227,6 @@ fn cross_into_a_box_of_a_managed_store(tag: &str, linked: bool) -> CacheCrossing
     }
 
     let report: String = skein::place::session_cache_names()
-        .iter()
         .map(|n| format!("printf 'var {n} %s\\n' \"${{{n}-none}}\"; "))
         .collect();
     // The store and the tools area it names together, as the spec decides them from one store.
@@ -2366,7 +2365,7 @@ fn field_of(report: &str, key: &str) -> String {
 /// the box's own beside its checkout. SKEIN-1350 pointed each tool at it in the box's session only. A command
 /// skein runs into the box through a crossing (provisioning, a model call, the attach shell) fell
 /// back to the box's own `~/.cargo` and `~/.npm`. This is that crossing, for real, into a real box:
-/// every name the session block exports for the cache is compared between the box's own agent and
+/// every name the session exports for the cache is compared between the box's own agent and
 /// the crossing, and a real `cargo` and `npm` run through the crossing must write into the repo
 /// cache.
 ///
@@ -2520,7 +2519,7 @@ fn a_crossing_into_a_box_with_no_repo_cache_carries_none_of_its_names() {
 /// **A crossing into a box carries every tool variable its session holds, so its `cargo` reaches
 /// the fleet's toolchain** (SKEIN-1371).
 ///
-/// The session block exports `RUSTUP_HOME`, `CARGO_INSTALL_ROOT`, the Playwright and auto-update
+/// The session exports `RUSTUP_HOME`, `CARGO_INSTALL_ROOT`, the Playwright and auto-update
 /// names and the repo cache's, and a crossing used to carry only the cache's (SKEIN-1354). So a
 /// crossing's `cargo` reached the rustup proxy in `~/.cargo/bin` with no `RUSTUP_HOME`, and a box
 /// has no `~/.rustup`. This is a real box over a fixture toolchain laid out as `bootstrap.sh` lays
@@ -2528,7 +2527,7 @@ fn a_crossing_into_a_box_with_no_repo_cache_carries_none_of_its_names() {
 /// that is a directory, and otherwise runs the real `cargo` building this test. Every name
 /// `place::session_exports` reads is compared between the box's own agent and a crossing made with
 /// `Place::exec`. `PATH` the crossing builds itself rather than carrying, so it is compared with the
-/// PATH the session block exported, which the agent's login profile may add to.
+/// PATH the session exported, which the agent's login profile may add to.
 ///
 /// This process stands for skein-server and carries a `RUSTUP_HOME`, `CARGO_INSTALL_ROOT` and
 /// `PLAYWRIGHT_BROWSERS_PATH` of its own, none of them this box's, so a crossing that kept the
@@ -2588,7 +2587,6 @@ fn a_crossing_into_a_box_carries_its_sessions_tool_variables() {
     );
 
     let report: String = skein::place::session_exports()
-        .iter()
         .map(|n| format!("printf 'var {n} %s\\n' \"${{{n}-none}}\"; "))
         .chain(["printf 'path %s\\n' \"$PATH\"; ".to_string()])
         .collect();
@@ -2643,7 +2641,7 @@ fn a_crossing_into_a_box_carries_its_sessions_tool_variables() {
         std::thread::sleep(Duration::from_millis(50));
     }
     let session = fs::read_to_string(&session_path).unwrap_or_default();
-    // The PATH the launcher's session block exported, read from the tmux server it started: that
+    // The PATH the session exported, read from the tmux server it started: that
     // process inherits it before anything in the box sources a profile.
     let launched_path = fs::read(format!("/proc/{anchor}/environ"))
         .unwrap_or_default()
@@ -2697,9 +2695,10 @@ fn a_crossing_into_a_box_carries_its_sessions_tool_variables() {
         "PLAYWRIGHT_BROWSERS_PATH",
         "PLAYWRIGHT_SKIP_BROWSER_GC",
     ] {
-        assert_ne!(
-            field_of(&session, &format!("var {tool}")),
-            "none",
+        // Empty when the name is not on the list at all, so nothing asked for it.
+        let held = field_of(&session, &format!("var {tool}"));
+        assert!(
+            !["", "none"].contains(&held.as_str()),
             "the box's session does not hold {tool}: {session:?}"
         );
     }
@@ -2722,7 +2721,7 @@ fn a_crossing_into_a_box_carries_its_sessions_tool_variables() {
     assert_eq!(
         field_of(&crossed, "path"),
         launched_path,
-        "a crossing into the box runs on a PATH other than the one its session block exported"
+        "a crossing into the box runs on a PATH other than the one its session exported"
     );
     assert_eq!(
         (

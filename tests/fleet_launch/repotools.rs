@@ -260,7 +260,7 @@ ln "$UV_CACHE_DIR/skein-test-UV_CACHE_DIR" "$tree/uvf" 2>/dev/null && echo "uv l
         said_for(&said, "uv"),
         "copied",
         "uv's cache in the area now hard links into the checkout, so UV_LINK_MODE=copy in the \
-         session block can go:\n{said}"
+         session can go:\n{said}"
     );
 }
 

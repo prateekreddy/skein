@@ -315,7 +315,7 @@ pub fn gitconfig(of: &GitconfigOf, tell: &mut dyn FnMut(&str)) {
     }
 }
 
-fn is_executable(at: &Path) -> bool {
+pub(super) fn is_executable(at: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     std::fs::metadata(at).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }

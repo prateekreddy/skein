@@ -47,7 +47,10 @@ fn descends_from(mut pid: u32, ancestor: u32) -> bool {
 ///   and the Docker socket reachable;
 /// - no tools area named for a box with no store: `~/.repo-tools` would not be the repo's
 ///   directory on the fleet's disk;
-/// - an agent session started with it: the box's server would hold more than `skein-shell`.
+/// - an agent session started with it: the box's server would hold more than `skein-shell`;
+/// - skein's home left out of the mounts a box is covered from (`fleet_serve_mounts`) and the cover
+///   over its `private/` dropped too (`fleet::walls::private_covers`), since each holds alone: the
+///   window reads the cockpit's token.
 #[test]
 fn a_visiting_box_is_given_nothing_and_its_job_window_lands_in_its_cgroup() {
     let _env = env_lock();
@@ -97,8 +100,9 @@ fn a_visiting_box_is_given_nothing_and_its_job_window_lands_in_its_cgroup() {
     let agent_token = root.join("boxes/.skein/private/fleet-agent.token");
     fs::create_dir_all(agent_token.parent().unwrap()).unwrap();
     fs::write(&agent_token, "skein-test-agent-token-canary").unwrap();
-    fs::create_dir_all(root.join("skein")).unwrap();
-    fs::write(root.join("skein/api-token"), "skein-test-api-token-canary").unwrap();
+    let api_token = skein::apiauth::token_path_in(&root.join("skein"));
+    fs::create_dir_all(api_token.parent().unwrap()).unwrap();
+    fs::write(&api_token, "skein-test-api-token-canary").unwrap();
     let v = skein::repos::visiting::ensure(
         &root.join("skein"),
         "f1ee7abc-0000",
@@ -149,11 +153,13 @@ fn a_visiting_box_is_given_nothing_and_its_job_window_lands_in_its_cgroup() {
              python3 -c 'import socket,sys; s=socket.socket(socket.AF_UNIX); s.connect(\"/run/docker.sock\")' \
                2>/dev/null && echo 'leaked docker'; fi; \
            cat {agent_token} 2>/dev/null | grep -q canary && echo 'leaked agent token'; \
+           cat {api_token} 2>/dev/null | grep -q canary && echo 'leaked api token'; \
            env | grep -q -e api-token-canary -e agent-token-canary && echo 'leaked token in env'; \
            echo visiting-tools > \"$HOME/.repo-tools/marker\" || echo 'no tools'; \
            echo end; \
          }} > $r.tmp; mv $r.tmp $r; sleep 60",
-        agent_token = agent_token.display()
+        agent_token = agent_token.display(),
+        api_token = api_token.display()
     );
     let window = skein::fleet::open_window(
         &skein::util::Name::new(name).unwrap(),
@@ -215,6 +221,18 @@ fn a_visiting_box_is_given_nothing_and_its_job_window_lands_in_its_cgroup() {
         .filter(|l| l.starts_with("leaked") || *l == "no tools")
         .collect();
     assert!(leaks.is_empty(), "a visiting box was given: {leaks:?}");
+    // Both tokens are still where the box looked, so not reading them is the cover's doing.
+    for (at, canary) in [
+        (&agent_token, "skein-test-agent-token-canary"),
+        (&api_token, "skein-test-api-token-canary"),
+    ] {
+        assert_eq!(
+            fs::read_to_string(at).unwrap_or_default(),
+            canary,
+            "{} is not the token this test planted, so the box could not have read it either",
+            at.display()
+        );
+    }
 
     // ---- and its tools area is its repo's own, on the fleet's disk ----
     let tools = root

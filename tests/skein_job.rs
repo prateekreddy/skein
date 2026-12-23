@@ -137,7 +137,7 @@ impl Fleet {
     }
 
     fn queue(&self) -> skein::jobs::Queue {
-        skein::jobs::read_queue(&self.places.queue)
+        skein::jobs::read_queue(&self.places.queue).unwrap()
     }
 }
 
@@ -1525,6 +1525,7 @@ fn a_job_asked_onto_another_machine_runs_here_with_the_reason_or_says_where_it_w
         files: 3,
         bytes: 20,
         changed: 2,
+        not_deleted: "it cannot read the list of what your last job left".into(),
         visiting_box: "visiting-f1ee7abc-web-main".into(),
         window: "@7".into(),
         ..Default::default()
@@ -1590,6 +1591,10 @@ fn a_job_asked_onto_another_machine_runs_here_with_the_reason_or_says_where_it_w
     );
     assert!(
         err.contains("sent 3 files") && err.contains("to mini-01"),
+        "{err}"
+    );
+    assert!(
+        err.contains("mini-01 deleted nothing: it cannot read the list of what your last job left"),
         "{err}"
     );
     // Its wrapper wrote the status that came back, so the queue ends it as any job.
@@ -2318,4 +2323,71 @@ fn a_job_run_first_goes_ahead_of_the_boxs_waiting_ones() {
     let (code, err) = ended(b, Duration::from_secs(20));
     assert_eq!(code, Some(0), "{err}");
     assert_eq!(fs::read_to_string(&order).unwrap(), "c\nb\n");
+}
+
+/// **A job waiting while skein cannot read the queue is told so, and runs under its box's own lock
+/// rather than wait for ever; the running job carries on, and the file is left as it is.**
+///
+/// One core, held by a job that ends when the test lets it; a second waits; then the queue file is
+/// damaged.
+///
+/// What would make it fail: the tick reading the damaged file as empty (the second is granted the
+/// core the first still holds, says nothing of why, and the file is written over), or the wrapper
+/// not reading `unread` in its view (it says skein has not answered).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_waiting_job_is_told_the_queue_cannot_be_read_and_does_not_wait_for_ever() {
+    let fleet = Fleet::new(
+        "skein-job-unread",
+        PathBuf::from("/nonexistent-cgroup-root"),
+        1,
+    );
+    let go = fleet.dir.path().join("go");
+    let holder = fleet
+        .wrapper()
+        .args(["run", "--cores", "1", "--", "sh", "-c"])
+        .arg(format!(
+            "until [ -e '{}' ]; do sleep 0.1; done; echo first-ran",
+            go.display()
+        ))
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    job_in(&fleet, "granted");
+    let waiter = fleet
+        .wrapper()
+        .env("SKEIN_JOB_LOCK", fleet.dir.path().join("second.lock"))
+        .env("SKEIN_JOB_UNANSWERED_SECONDS", "3")
+        .args(["run", "--cores", "1", "--", "echo", "second-ran"])
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    job_in(&fleet, "waiting");
+
+    // A tick that read the queue before this may still write it, so again until it stays.
+    let damaged = b"{\"schema\":1,\"jobs\":[{\"id\":";
+    let good = eventually(Duration::from_secs(10), "the damage to stay", || {
+        let good = fs::read(&fleet.places.queue).unwrap();
+        fs::write(&fleet.places.queue, damaged).unwrap();
+        std::thread::sleep(Duration::from_millis(400));
+        (fs::read(&fleet.places.queue).unwrap() == damaged && good != damaged).then_some(good)
+    });
+
+    let (out, err) = finish_within(waiter, Duration::from_secs(20)).unwrap();
+    assert_eq!(out, "second-ran\n", "{err}");
+    assert_eq!(
+        err.matches(skein::jobs::UNREAD_IN_A_BOX).count(),
+        1,
+        "{err}"
+    );
+    assert!(
+        err.contains("skein still cannot read the fleet's queue; running under this box's lock"),
+        "{err}"
+    );
+    assert_eq!(fs::read(&fleet.places.queue).unwrap(), damaged);
+
+    fs::write(&fleet.places.queue, good).unwrap();
+    fs::write(&go, "").unwrap();
+    let (out, err) = finish_within(holder, Duration::from_secs(20)).unwrap();
+    assert_eq!(out, "first-ran\n", "{err}");
 }

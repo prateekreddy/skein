@@ -194,8 +194,8 @@ pub(crate) fn resolve_runtime(id: &str) -> &'static RuntimeAdapter {
 ///
 /// **It leaves the API keys as the session holds them.** It used to drop `ANTHROPIC_API_KEY` when
 /// the box had a login (SKEIN-1334), because the session could still hold the sandbox's
-/// placeholder. The launcher now removes the placeholder from every box at start
-/// (`src/box-session.sh`, "No box is handed the sandbox's placeholder Anthropic key", SKEIN-1813),
+/// placeholder. The start now removes the placeholder from every box
+/// (`place::PLACEHOLDER_KEY`, SKEIN-1813),
 /// so there is nothing left here to drop, and a key that is not the placeholder is somebody's own.
 pub fn guarded_agent_command(agent: &str, command: &str) -> String {
     format!(

@@ -2483,7 +2483,7 @@ pub fn write_every_box() -> Result<usize, String> {
             home: &home,
         },
         &liveness,
-        &crate::jobs::read_queue(&crate::jobs::queue_path()),
+        &crate::jobs::queue_as_known(&crate::jobs::queue_path()),
         &procs,
         at,
     ) {

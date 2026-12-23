@@ -262,11 +262,13 @@ mod argv;
 mod crossing;
 mod record;
 mod run;
+mod session;
 
 pub use address::*;
 pub use crossing::*;
 pub use record::*;
 pub use run::*;
+pub use session::*;
 
 #[cfg(test)]
 mod tests {

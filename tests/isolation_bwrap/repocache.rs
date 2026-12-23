@@ -1,98 +1,36 @@
 //! A `claude` installed into a repo's tools area (SKEIN-1431) does not shadow the fleet's.
 //!
 //! The rest of the area's behaviour is read from started boxes, in `tests/fleet_launch/repotools.rs`.
-//! This one still lifts the launcher's blocks, because what it needs is the fleet's npm prefix at
+//! This one builds the start's walls, binds and exports itself, because what it needs is the fleet's npm prefix at
 //! `/usr/local/share/npm-global/bin`, the path `box_path` names, holding a `claude`: a started box
 //! sees the machine's own prefix there, which a test cannot write, so the prefix is a fixture
 //! bound over it here with an extra bwrap argument.
 
 use super::*;
 
-/// Lines of the launcher from the first one equal to `from` (trimmed) to the next one equal to
-/// `to`, joined.
-fn lift(from: &str, to: &str, what: &str) -> String {
-    let src = fs::read_to_string(script("box-session.sh")).unwrap();
-    let lines: Vec<&str> = src.lines().collect();
-    let start = lines
-        .iter()
-        .position(|l| l.trim() == from)
-        .unwrap_or_else(|| panic!("the launcher's {what} moved"));
-    let end = start
-        + lines[start..]
-            .iter()
-            .position(|l| l.trim() == to)
-            .unwrap_or_else(|| panic!("the launcher's {what} has no end"));
-    lines[start..=end].join("\n")
-}
-
-/// The launcher's reading of the descriptors `skein box-start` hands it in `SKEIN_BOX_HELD`
-/// (SKEIN-1518, slice 9), lifted: from the names it sets to the `unset` after the loop. The refusal
-/// of a start missing the box's own directories comes after, and is not this file's.
-fn held_block() -> String {
-    lift(
-        r#"home_at="" tmp_at="" state_at="" bin_at="" vartmp_at="" tools_at="" skeinbin_at="""#,
-        "unset held_pair held_fd SKEIN_BOX_HELD SKEIN_BOX_TELEMETRY",
-        "reading of the held descriptors",
-    )
-}
-
-/// Where the launcher says the area is in the box, lifted: `$repo_tools`, which it hands to the
-/// session block. Needs `$tools_at` from [`held_block`] and `$HOME`.
-fn repo_tools_line() -> String {
-    lift(
-        r#"repo_tools="""#,
-        r#"[ -z "$tools_at" ] || repo_tools="$HOME/.repo-tools""#,
-        "repo-tools path",
-    )
-}
-
-/// The session block's exports into the area, lifted: from the `has_kind` helper through the
-/// area's `if` and one `if` per kind, to the helper's `unset`. Run inside the
-/// box, as production runs them, with `$repo_tools`, `$repo_kinds` and `$tree` set as the launcher
-/// hands them across.
-fn repo_tools_exports() -> String {
-    let src = fs::read_to_string(script("box-session.sh")).unwrap();
-    let from = src
-        .lines()
-        .find(|l| l.trim().starts_with("has_kind() {"))
-        .expect("the session block has no has_kind helper")
-        .trim()
-        .to_string();
-    let block = lift(
-        &from,
-        "unset -f has_kind",
-        "session block's repo-tools exports",
-    );
-    for name in [
-        "SKEIN_REPO_TOOLS",
-        "CARGO_HOME",
-        "CARGO_INSTALL_ROOT",
-        "npm_config_cache",
-        "PIP_CACHE_DIR",
-        "UV_CACHE_DIR",
-        "npm_config_store_dir",
-        "NPM_CONFIG_PREFIX",
-    ] {
-        assert!(
-            block.contains(&format!("{name}=")),
-            "the lifted exports no longer set {name}"
-        );
-    }
-    block
-}
-
-/// The launcher's `box_path=` line, lifted: the PATH the box's session runs on.
-fn box_path_line() -> String {
-    let src = fs::read_to_string(script("box-session.sh")).unwrap();
-    src.lines()
-        .find(|l| l.starts_with("box_path="))
-        .expect("the launcher has no box_path line")
-        .to_string()
+/// What a start gives the session of a box with an area at `tools` and every kind of repo, as a
+/// shell's exports: the same list the session sets (`skein::place::SESSION_NAMES`), and its PATH.
+fn session_exports(home: &str, tree: &Path, tools: &str, kinds: &str) -> String {
+    let env = skein::place::session_env(&skein::place::SessionOf {
+        home,
+        tree: &tree.to_string_lossy(),
+        fleet_root: "/nonexistent",
+        tools,
+        area: true,
+        kinds,
+        rustup_home: "",
+        toolchain: false,
+    });
+    env.iter()
+        .map(|(name, value)| (*name, value.clone()))
+        .chain([("PATH", skein::place::box_path(home))])
+        .map(|(name, value)| format!("export {name}={}\n", skein::util::sh_quote(&value)))
+        .collect()
 }
 
 /// Start covered box `name` of repo `repo` and run `probe` in it, with the launcher's isolation
-/// block, the tools area as a start binds it, the session's exports and its `box_path`, in production's order,
-/// and `extra` appended to the bwrap arguments after the launcher's. `$2` is `arg`.
+/// block, the tools area as a start binds it, and the session's exports, its PATH among them, in
+/// production's order, and `extra` appended to the bwrap arguments after the launcher's. `$2` is `arg`.
 fn in_repo_box_with(
     f: &Fleet,
     name: &str,
@@ -111,18 +49,15 @@ fn in_repo_box_with(
     }
     let store = f.repos.join(repo).join("store/data");
     let q = |p: &Path| skein::util::sh_quote(p.to_string_lossy().as_ref());
-    let inside = format!(
-        "repo_tools=\"$1\"\nrepo_kinds=\"$3\"\ntree={tree}\n{path}\nexport PATH=\"$box_path\"\n\
-         {clear}\n{exports}\n{probe}",
-        // The test's own process may run in a box whose session set these, and the launcher's
-        // `place::INHERITED_ENV` lets none of them through to a real box, so neither does this one.
-        clear = "unset CARGO_HOME CARGO_INSTALL_ROOT RUSTC_WRAPPER SCCACHE_DIR SCCACHE_SERVER_UDS \
-                 SCCACHE_CACHE_SIZE npm_config_cache npm_config_store_dir pnpm_config_store_dir \
-                 PIP_CACHE_DIR UV_CACHE_DIR UV_LINK_MODE GOPATH GOBIN",
-        tree = q(&root.join("tree")),
-        exports = repo_tools_exports(),
-        path = box_path_line(),
+    let box_home = root.join("home").to_string_lossy().into_owned();
+    // Every kind, which is what a box whose kinds skein could not tell is given.
+    let exports = session_exports(
+        &box_home,
+        &root.join("tree"),
+        &format!("{box_home}/.repo-tools"),
+        &skein::fleet::boxstart::repo_kinds(None),
     );
+    let inside = format!("{exports}\n{probe}");
     // What `skein box-start` does before it execs the launcher, done by the same functions: the
     // tools area and `~/.skein-bin` made, checked and held, and handed over by descriptor. This
     // process is the one that runs the runner, so the descriptors reach it as they reach the
@@ -154,7 +89,6 @@ fn in_repo_box_with(
             .split(' ')
             .find_map(|p| p.strip_prefix(what)?.strip_prefix('=')?.parse().ok())
     };
-    let box_home = root.join("home").to_string_lossy().into_owned();
     // The binds `skein box-start --bwrap` puts after the walls, from the same builders.
     let given = [
         skein::fleet::binds::tools_area(&box_home, fd("tools")),
@@ -168,14 +102,12 @@ fn in_repo_box_with(
          root={root}\n\
          state={state}\n\
          export HOME={home}\n\
-         {held}\n\
          export SKEIN_FLEET_ROOT={fleet} SKEIN_BOX_PRIVILEGED=0 \
-         SKEIN_BOX_WALLS={walls} SKEIN_BOX_STORE={store} SKEIN_BOX_TOOLS={tools_id}\n\
+         SKEIN_BOX_WALLS={walls} SKEIN_BOX_STORE={store}\n\
          {iso}\n\
-         {tools}\n\
          binds+=({given})\n\
          exec bwrap --dev-bind / / ${{binds[@]+\"${{binds[@]}}\"}} {extra} -- \
-           /bin/bash -c {inside} skein-probe \"$repo_tools\" {arg} {kinds}\n",
+           /bin/bash -c {inside} skein-probe \"$HOME/.repo-tools\" {arg}\n",
         name = skein::util::sh_quote(name),
         root = q(&root),
         state = q(&f.state_parent.join(name)),
@@ -183,12 +115,7 @@ fn in_repo_box_with(
         fleet = q(&f.fleet_root),
         walls = f.walls(name, Born::Covered, &store.to_string_lossy(), ""),
         store = q(&store),
-        tools_id = skein::util::sh_quote(&skein::fleet::tools_area_id(&store.to_string_lossy())),
         iso = applied_walls(),
-        held = held_block(),
-        tools = repo_tools_line(),
-        // Every kind, which is what a box whose kinds skein could not tell is given.
-        kinds = skein::util::sh_quote(&skein::fleet::boxstart::repo_kinds(None)),
         given = given
             .iter()
             .map(|w| skein::util::sh_quote(w))
@@ -200,7 +127,6 @@ fn in_repo_box_with(
     let out = box_runner("bash")
         .arg("-c")
         .arg(&runner)
-        .env("SKEIN_BOX_HELD", &handed)
         .output()
         .expect("bash");
     assert!(

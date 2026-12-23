@@ -198,6 +198,9 @@ test("a forget says whether the other machine was told, and what it keeps when i
   assert.equal(fleetForgetDone(p, { told: { told: "no_address" } }), "Forgot m3-max. It was not told, because this machine does not know where it is reached; it finds out the next time it looks for this one, and forgets this one then.");
   assert.equal(fleetForgetDone(p, { told: { told: "unreachable", why: "nothing answered at 127.0.0.1:1" } }), "Forgot m3-max, but it could not be told (nothing answered at 127.0.0.1:1). It still lists this machine until it next reaches this one, or until you forget this one in its own Fleet page.");
   assert.match(fleetForgetDone(p, {}), /could not be told\. /);
+  // And if what it left here is not said after either.
+  assert.equal(fleetForgetDone(p, { told: { told: "yes" }, visiting_kept: ["visiting-f1-amber: it would not stop."] }),
+    "Forgot m3-max, and told it: it no longer lists this machine. Not everything it had here was removed: visiting-f1-amber: it would not stop.");
 });
 
 test("a paired machine's line carries its status with its age, and never calls it dead", () => {
@@ -225,9 +228,10 @@ test("a paired machine's line carries its status with its age, and never calls i
 
 test("the peers answer is read as its four parts, and a machine that forgot this one is said", () => {
   // Fails if `fleetPeersOf` takes the old bare array as peers, or drops the notes.
-  assert.deepEqual(fleetPeersOf([{ name: "x" }]), { peers: [], forgottenBy: [], freshFor: 30, protocol: null });
+  assert.deepEqual(fleetPeersOf([{ name: "x" }]), { peers: [], unread: null, forgottenBy: [], freshFor: 30, protocol: null });
   assert.deepEqual(fleetPeersOf({ peers: [{ name: "x" }], forgotten_by: [{ name: "y" }], fresh_for: 30, protocol: 1 }),
-    { peers: [{ name: "x" }], forgottenBy: [{ name: "y" }], freshFor: 30, protocol: 1 });
+    { peers: [{ name: "x" }], unread: null, forgottenBy: [{ name: "y" }], freshFor: 30, protocol: 1 });
+  assert.deepEqual(fleetPeersOf({ peers: null, peers_unread: { says: "s", fix: "f" } }).unread, { says: "s", fix: "f" });
   assert.equal(fleetForgottenByLine({ name: "mini-01", at: 5 }, s => `D${s}`, s => `T${s}`),
     "mini-01 forgot this machine on D5 at T5, so this machine forgot it too. To work with it again, pair again with a new code, at both machines.");
 });

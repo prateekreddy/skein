@@ -208,6 +208,9 @@ pub struct Started {
     pub window: String,
     pub placed: u64,
     pub deleted: u64,
+    /// Why nothing was deleted, when what to delete could not be known; empty otherwise.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub not_deleted: String,
 }
 
 /// Send one job, or say why it runs here. Never fails otherwise: every way a send can go wrong
@@ -354,6 +357,7 @@ pub fn send(places: &Places, home: &Path, job: &ToSend) -> Outcome {
         bytes: listed.bytes(),
         changed: crossing.len() as u64,
         deleted: started.deleted,
+        not_deleted: started.not_deleted,
         left_out: listed.left_out,
         visiting_box: started.visiting_box,
         window: started.window,
@@ -506,18 +510,10 @@ pub fn receive(
         .join(&v.box_name);
     let placed = jobfiles::unpack(&tree, &stage, body)
         .map_err(|e| (422, format!("its files were refused: {e}")))?;
-    let kept = last_files(home, &v.box_name);
-    let before: Vec<String> = std::fs::read_to_string(&kept)
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_default();
-    let now: BTreeSet<&String> = job.files.iter().collect();
-    let gone: Vec<String> = before.into_iter().filter(|p| !now.contains(p)).collect();
-    let deleted = jobfiles::delete(&tree, &gone).unwrap_or(0);
-    if let Some(dir) = kept.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let _ = crate::jobs::write_json(&kept, &job.files);
+    let (deleted, not_deleted) = match delete_gone(home, &v.box_name, &tree, &job.files) {
+        Ok(deleted) => (deleted, String::new()),
+        Err(why) => (0, why),
+    };
     let cwd = job
         .cwd
         .split('/')
@@ -545,7 +541,30 @@ pub fn receive(
         window,
         placed,
         deleted,
+        not_deleted,
     })
+}
+
+/// Delete from the visiting box's checkout `tree` what its last job had and this one's `files` do
+/// not, and record `files` for the next. Answers how many went. While the last job's list is there
+/// and cannot be read, nothing is deleted and the list is left, since only it says which files here
+/// came from the other machine; `Err` is that, in words for that machine.
+fn delete_gone(home: &Path, box_name: &str, tree: &Path, files: &[String]) -> Result<u64, String> {
+    let list = last_files(home, box_name);
+    let before: Vec<String> = crate::util::read_json_or_why(&list)
+        .map_err(|why| {
+            format!(
+                "it cannot read the list of what your last job left in its checkout ({why}), so \
+                 files you deleted since then may still be there. Once that checkout is as you \
+                 want it, remove that list there"
+            )
+        })?
+        .unwrap_or_default();
+    let now: BTreeSet<&String> = files.iter().collect();
+    let gone: Vec<String> = before.into_iter().filter(|p| !now.contains(p)).collect();
+    let deleted = jobfiles::delete(tree, &gone).unwrap_or(0);
+    let _ = crate::jobs::write_json(&list, &files);
+    Ok(deleted)
 }
 
 /// Remove every visiting box the paired machine `fleet_id` has here, and its record: what goes
@@ -983,7 +1002,7 @@ impl Far for Live<'_> {
 /// Whether the owner stopped `job` here, or its wrapper cancelled it: the queue says so, or, before
 /// the tick has read it, the wrapper's own request does.
 fn stopped_here(places: &Places, job: &ToSend) -> bool {
-    let queue = crate::jobs::read_queue(&places.queue);
+    let queue = crate::jobs::queue_as_known(&places.queue);
     if queue.jobs.iter().any(|j| {
         j.box_name == job.box_name
             && j.id == job.id
@@ -1506,7 +1525,8 @@ mod tests {
         });
         crate::jobs::write_json(&places.queue, &queue).unwrap();
         // The restarted server: only what is on disk.
-        let resumed = crate::jobs::remote::to_send(&crate::jobs::read_queue(&places.queue));
+        let resumed =
+            crate::jobs::remote::to_send(&crate::jobs::read_queue(&places.queue).unwrap());
         let mut far = Played {
             output: b"x\n".to_vec(),
             chunk: 64,
@@ -1797,5 +1817,33 @@ mod tests {
         assert_eq!(answer.arch, std::env::consts::ARCH);
         assert_eq!(answer.lacking, ["Cargo.toml"]);
         assert!(crate::repos::visiting::for_box("visiting-f1ee7abc-synapse-amber").is_some());
+    }
+
+    /// **While the list of what the last job left cannot be read, nothing in the visiting checkout
+    /// is deleted, the list is left, and it says so; once it reads, what is gone is deleted.**
+    /// What would make it fail: the damaged list read as none, which writes this job's over it, so
+    /// the file deleted there is never deleted here.
+    #[test]
+    fn a_last_job_whose_list_cannot_be_read_has_nothing_deleted_and_says_so() {
+        let home = crate::testutil::tempdir();
+        let tree = home.join("tree");
+        std::fs::create_dir_all(&tree).unwrap();
+        for f in ["kept.rs", "gone.rs"] {
+            std::fs::write(tree.join(f), "x").unwrap();
+        }
+        let both = ["kept.rs".to_string(), "gone.rs".to_string()];
+        assert_eq!(delete_gone(&home, "visiting-one", &tree, &both), Ok(0));
+        let list = last_files(&home, "visiting-one");
+        let good = std::fs::read(&list).unwrap();
+        std::fs::write(&list, &good[..good.len() / 2]).unwrap();
+
+        let why = delete_gone(&home, "visiting-one", &tree, &both[..1]).unwrap_err();
+        assert!(why.contains(&list.display().to_string()), "{why}");
+        assert!(tree.join("gone.rs").exists());
+        assert_eq!(std::fs::read(&list).unwrap(), &good[..good.len() / 2]);
+
+        std::fs::write(&list, &good).unwrap();
+        assert_eq!(delete_gone(&home, "visiting-one", &tree, &both[..1]), Ok(1));
+        assert!(!tree.join("gone.rs").exists() && tree.join("kept.rs").exists());
     }
 }

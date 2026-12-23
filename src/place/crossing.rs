@@ -1,6 +1,6 @@
 //! What a crossing carries into a box: the fixed PATHs on either side of the hop, and the
 //! environment it keeps — the box's inherited list (`place::INHERITED_ENV`), the names the session
-//! decides per box, every name the session block exports for the box's tools, and the shell that
+//! decides per box, every name the session exports for the box's tools, and the shell that
 //! takes those two from the session's own environment (SKEIN-1085, SKEIN-1095, SKEIN-1354, SKEIN-1371).
 
 /// The PATH every fleet-scope script resolves against — root-owned directories and nothing else.
@@ -24,13 +24,13 @@ pub(crate) const FLEET_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/u
 /// which is `$HOME/.local/bin`, then this, then `FLEET_PATH` exactly. This is the one that matters:
 /// a box's launcher binds the rolled-out Claude Code from the depot at this prefix
 /// (`fleet::versions`), so the `claude` a box runs is the one here unless something sits in front
-/// of it in `~/.local/bin`. The header of `src/box-session.sh` says which copy and why.
+/// of it in `~/.local/bin`. `fleet::versions` says which copy and why.
 ///
 /// **Neither of the two is writable from inside a box any more** (SKEIN-963, SKEIN-968), and the
 /// name of this constant is why that had to be done twice. `~/.local` was the first entry of
-/// `box-session.sh`'s `share_paths` and is a per-box copy-on-write overlay now; this second entry
+/// the overlay paths (`fleet::binds`) and is a per-box copy-on-write overlay now; this second entry
 /// was never under `$HOME` at all, so making `~/.local` private did not touch it — and it is the
-/// one `which -a claude` answers with inside a real box. `box-session.sh` binds it `--ro-bind`.
+/// one `which -a claude` answers with inside a real box. `fleet::binds` binds it read-only.
 /// This constant is unchanged: a crossing lands in the box's own mount namespace, so it inherits
 /// both of those without having to know about either.
 ///
@@ -52,7 +52,7 @@ pub const SYSTEM_PROFILE: &str = "/etc/profile";
 /// check, where the row and the thing it checked were built from different sets, and the row
 /// reported healthy on the one fleet it existed to catch.
 ///
-/// The third entry is the `bin` of the repo's tools area, which `box-session.sh` binds at
+/// The third entry is the `bin` of the repo's tools area, which the start binds at
 /// `~/.repo-tools` in every box of the repo (SKEIN-1431). It is after [`BOX_PATH_HEAD`] because the
 /// agent CLIs are skein's, not the repo's: a `claude` an agent installs into the area must not
 /// shadow the fleet's for every box of the repo. The fourth is the box's `~/.cargo/bin`, where the
@@ -67,9 +67,7 @@ pub fn box_path(home: &str) -> String {
     )
 }
 
-/// The launcher, embedded for what this module reads out of it: its `unset`s, and the session
-/// block's exports.
-const LAUNCHER: &str = include_str!("../box-session.sh");
+use super::session_exports;
 
 /// **What a box inherits from whoever started it** (SKEIN-972): the ONE list of environment
 /// variables a box's session receives from the process that ran the launcher, each name with its
@@ -206,7 +204,9 @@ pub const INHERITED_ENV: &[&str] = &[
 /// holds it (SKEIN-1518, slice 9). Six it consumes (`fleet::boxstart`): the box's walls, the depot
 /// entries it is given and the fleet tests' npm prefix, which it binds; the box's store, which it
 /// records in the checkout and which is a path on the host; and the repo's kinds and the notice,
-/// which it puts into the session's words.
+/// which it puts into the session's words. Five are switches of the start alone: the telemetry
+/// setting, the repo's tools area, whether the box is a visiting one, and the fleet's ceilings and
+/// floors, which `skein box-cgroup` writes (the launcher has already unset the floors).
 ///
 /// Two are the sandbox's whole account, and removing them is what the box's GitHub boundary rests
 /// on (SKEIN-1643, `fleet::boxgithub`). `GH_TOKEN` is whatever the sandbox's `github` secret was set
@@ -224,6 +224,11 @@ pub const BOX_START_REMOVES: &[&str] = &[
     "SKEIN_BOX_STORE",
     "SKEIN_BOX_KINDS",
     "SKEIN_BOX_NOTICE",
+    "SKEIN_BOX_TELEMETRY",
+    "SKEIN_BOX_TOOLS",
+    "SKEIN_BOX_VISITING",
+    "SKEIN_FLEET_LIMITS",
+    "SKEIN_FLEET_GUARANTEES",
     "GH_TOKEN",
     "SSH_AUTH_SOCK",
 ];
@@ -300,14 +305,6 @@ pub fn inherited_env() -> &'static [&'static str] {
     INHERITED_ENV
 }
 
-fn is_identifier(word: &str) -> bool {
-    let mut chars = word.chars();
-    chars
-        .next()
-        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-}
-
 /// What a crossing keeps **beyond** the box's list, and why each is not on it.
 ///
 /// `TERM` and `COLORTERM` describe a terminal, and a session start has none: the launcher runs
@@ -372,341 +369,41 @@ pub fn keep_only(keep: &[&str]) -> String {
     )
 }
 
-/// **The names the launcher decides per box** — every name on [`inherited_env`] that
-/// `src/box-session.sh` goes on to `unset`, read out of the launcher's text (SKEIN-1095), and every
-/// name the rest of the start removes.
+/// **The names the start decides per box** (SKEIN-1095): of [`inherited_env`], every one a box may be
+/// started without, so a crossing takes the session's value of it, or none, and never the value
+/// skein-server holds.
 ///
-/// The allow-list says which names a box may inherit at all. For these the start then decides, box
-/// by box, whether the box keeps the inherited value, gets its own, or gets none.
-/// `ANTHROPIC_API_KEY` goes from every box that was handed the sandbox's placeholder (SKEIN-1813).
-/// The launcher's others are skein's channels to it (`SKEIN_FLEET_LIMITS` and the like), which it
-/// consumes and no box holds. Beside them, what a visiting box does not inherit at all,
-/// [`VISITING_REMOVES`], which the box's spec removes in front of the launcher (SKEIN-1742,
-/// SKEIN-1518), and [`BOX_START_REMOVES`], which `skein box-start` removes before bwrap runs:
-/// `GH_TOKEN` is the one that matters there, since a crossing that kept skein-server's would hand
-/// the box the whole account.
+/// `ANTHROPIC_API_KEY` goes from every box that was handed the sandbox's placeholder
+/// ([`PLACEHOLDER_KEY`], SKEIN-1813). What a visiting box does not inherit at all,
+/// [`VISITING_REMOVES`], its spec removes in front of the start (SKEIN-1742). And
+/// [`BOX_START_REMOVES`] is what `skein box-start` removes before bwrap runs: `GH_TOKEN` is the one
+/// that matters there, since a crossing that kept skein-server's would hand the box the whole
+/// account. The rest are skein's channels to the start, which no box holds.
 ///
-/// **The launcher's are read out of it rather than listed here**: a list in Rust is a second copy
-/// that agrees until somebody adds an `unset` to the launcher. A name the launcher starts removing
-/// is a name a crossing starts taking from the session, with nothing else to edit.
-/// `the_names_the_session_decides_are_the_launchers_unsets` pins what this reads today.
-///
-/// `PATH` and `HOME` are refused outright. The launcher REPLACES both rather than unsetting them,
-/// so they are never read here. But if an `unset PATH` were ever added, taking the session's value
-/// would put the box's own `~/.local/bin` in front of the `nsenter` a crossing resolves at fleet
-/// scope, which is ISO-1 (see `Place::enter`). `Place::wrap` gives both their box values past the
-/// hop, which is the only place they belong.
-pub fn session_decides() -> &'static [String] {
-    static LIST: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+/// `PATH` and `HOME` can never be on it: taking the session's value would put the box's own
+/// `~/.local/bin` in front of the `nsenter` a crossing resolves at fleet scope, which is ISO-1 (see
+/// `Place::enter`). `Place::wrap` gives both their box values past the hop, the only place they
+/// belong.
+pub fn session_decides() -> &'static [&'static str] {
+    static LIST: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
     LIST.get_or_init(|| {
-        let mut names = parse_session_decides(LAUNCHER, inherited_env());
+        let mut names = vec!["ANTHROPIC_API_KEY"];
         for name in VISITING_REMOVES.iter().chain(BOX_START_REMOVES) {
-            if !names.iter().any(|n| n == name) {
-                names.push(name.to_string());
+            if !names.contains(name) {
+                names.push(name);
             }
         }
         names
     })
 }
 
-fn parse_session_decides(script: &str, inherited: &[&str]) -> Vec<String> {
-    let mut names: Vec<String> = Vec::new();
-    for line in script.lines() {
-        if line.trim_start().starts_with('#') {
-            continue;
-        }
-        let code = line.split(" #").next().unwrap_or("");
-        let mut words = code.split_whitespace();
-        while let Some(word) = words.next() {
-            if word != "unset" {
-                continue;
-            }
-            for arg in words.by_ref() {
-                let arg = arg.trim_end_matches(';');
-                if arg.is_empty() || arg == "&&" || arg == "||" {
-                    break;
-                }
-                if inherited.contains(&arg) && !names.iter().any(|n| n == arg) {
-                    names.push(arg.to_string());
-                }
-            }
-        }
-    }
-    for pinned in ["PATH", "HOME"] {
-        assert!(
-            !names.iter().any(|n| n == pinned),
-            "src/box-session.sh unsets {pinned}, and a crossing must not take the session's \
-             {pinned} in front of its hop — see `place::session_decides`"
-        );
-    }
-    names
-}
-
-/// **The names the session points at the repo's download cache** — every `NAME=` the launcher's
-/// session block exports inside its `if [ -n "$repo_tools" ] && [ -d "$repo_tools" ]` and inside each
-/// per-kind `if` that opens the same way (SKEIN-1350, SKEIN-1431, SKEIN-1373), read out of the
-/// launcher's text (SKEIN-1354). A box gets a kind's names only when its repo is that kind, and a
-/// crossing then has them exactly when the session does.
-///
-/// A crossing carries these as part of [`session_exports`], which reads every export in the
-/// block; this list is the part of it that names the cache, for what is said about the cache. A
-/// crossing takes them from the session as it takes [`session_decides`]: the value the box's own
-/// session holds, or none. So a crossing into a box whose repo has a managed store gets
-/// `CARGO_HOME`, `npm_config_cache` and the rest with the session's own values, and a crossing into
-/// a box the launcher gave no cache (a store kept elsewhere by the old `skein add --store`, a cache that is
-/// missing or is a link) gets none of them and keeps the box's own `~/.cargo` and `~/.npm`. Whether
-/// a box has a cache is decided once, by the launcher, from `$SKEIN_BOX_STORE`; a crossing working
-/// it out again from the repo's store would be a second copy of that rule, and the first one to be
-/// wrong about a box whose store was moved after it started.
-///
-/// **Read out of the launcher rather than listed here**: a tool the session block starts pointing
-/// at the cache is a name every crossing carries, with nothing else to edit. `the_names_a_crossing_takes_for_the_repo_cache_are_the_session_blocks`
-/// pins what this reads today.
-///
-/// Refused outright: `PATH`, `HOME`, and every name that the `env`, `nsenter` or `bash` a crossing
-/// runs in front of its hop would read (`LD_*`, `BASH_ENV`, `ENV`, `IFS`, `SHELLOPTS`,
-/// `BASHOPTS`). The value is the box's session's, which a box can influence, so it must never be
-/// a name anything at fleet scope acts on. The cache names are read by cargo, npm, pip, uv and
-/// pnpm, and none of those runs in front of the hop.
-pub fn session_cache_names() -> &'static [String] {
-    static LIST: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
-    LIST.get_or_init(|| parse_session_cache_names(LAUNCHER))
-}
-
-/// The line that opens the session block's repo-cache exports, as `src/box-session.sh` spells it.
-const CACHE_EXPORTS_OPEN: &str = r#"if [ -n "$repo_tools" ] && [ -d "$repo_tools" ]; then"#;
-
-/// How every `if` that exports into the repo's area opens: the first, for every repo, and one per
-/// kind of repo after it (`if [ -n "$repo_tools" ] && [ -d "$repo_tools" ] && has_kind rust; then`,
-/// SKEIN-1373). Each runs to its own `fi`.
-const CACHE_EXPORTS_GUARD: &str = r#"if [ -n "$repo_tools" ] && [ -d "$repo_tools" ]"#;
-
-fn parse_session_cache_names(script: &str) -> Vec<String> {
-    assert!(
-        script.lines().any(|l| l.trim() == CACHE_EXPORTS_OPEN),
-        "src/box-session.sh has no `{CACHE_EXPORTS_OPEN}` line, so a crossing cannot tell which \
-         names point a box at its repo's download cache"
-    );
-    let mut names: Vec<String> = Vec::new();
-    let mut open = false;
-    let mut blocks = 0;
-    for line in script.lines() {
-        let code = line.trim();
-        if !open {
-            if code.starts_with(CACHE_EXPORTS_GUARD) && code.ends_with("then") {
-                open = true;
-                blocks += 1;
-            }
-            continue;
-        }
-        if code == "fi" {
-            open = false;
-            continue;
-        }
-        if code.starts_with('#') {
-            continue;
-        }
-        for word in code.split_whitespace() {
-            let Some((name, _)) = word.split_once('=') else {
-                continue;
-            };
-            if is_identifier(name) && !names.iter().any(|n| n == name) {
-                names.push(name.to_string());
-            }
-        }
-    }
-    assert!(
-        !open && blocks > 0 && !names.is_empty(),
-        "the launcher's repo-cache exports have no `fi`, or export nothing"
-    );
-    for name in &names {
-        assert!(
-            !matches!(
-                name.as_str(),
-                "PATH" | "HOME" | "BASH_ENV" | "ENV" | "IFS" | "SHELLOPTS" | "BASHOPTS"
-            ) && !name.starts_with("LD_"),
-            "src/box-session.sh points {name} at the repo cache, and a crossing must not take \
-             the session's {name} in front of its hop — see `place::session_cache_names`"
-        );
-    }
-    names
-}
-
-/// **Every name the session block exports for the box's tools** — the toolchain (`RUSTUP_HOME`,
-/// `CARGO_HOME`, `CARGO_INSTALL_ROOT`), the browsers (`PLAYWRIGHT_*`), the agent's auto-update
-/// switches (`DISABLE_*`) and the repo cache's names of [`session_cache_names`] among them, read out
-/// of the launcher's `bash -lc` block (SKEIN-1371).
-///
-/// The owner's decision on SKEIN-1371: a crossing carries **every** tool variable the launcher
-/// exports to the session, not named blocks of them. So this reads every `export` in the block and
-/// not only the ones inside some `if`, and an export the block gains, inside the repo-cache `if` or
-/// anywhere else, is one every crossing carries with nothing else to edit. The value is the
-/// session's, taken from the anchor by [`as_the_session_holds`], so an export the block makes only
-/// on a condition (the toolchain, the cache) reaches a crossing exactly when the session has it.
-///
-/// **A name the launcher sets outside the block is carried only if the block exports it again.**
-/// `SKEIN_GIT_TOKENS`, `NO_PROXY` and `no_proxy` are set by `fleet::boxgithub::route`, and the
-/// session block re-exports them by name for this parse (SKEIN-1644): without that, git in a
-/// crossing into a scoped box had no token and went through the sandbox proxy.
-/// `SKEIN_STATE` and `CLAUDE_CODE_TMPDIR` are set beside `SKEIN_BOX` and re-exported the same way
-/// (SKEIN-1663): without them `skein-job`, the hooks and the mailbox in a crossing had no state
-/// directory to read, and an agent run through one kept its scratch at the `/tmp` path the launcher
-/// moved the session off. The comment at that export in the launcher lists every other name the
-/// launcher exports outside the block (`SKEIN_BOX`, `SKEIN_IN_BOX`, `GH_TOKEN`, `PATH`) and says
-/// why the block does not name it.
-///
-/// **`PATH` is read and not carried.** The block exports `PATH="$box_path"`, and `Place::wrap`
-/// already gives a crossing `box_path(home)` past the hop, the same string the launcher builds
-/// (`tests/fleet_launch/sessionpath.rs` measures the two agree in a started box). Taking the
-/// session's would put the box's own `~/.local/bin` in front of the `env` and `nsenter` a crossing
-/// resolves at fleet scope, which is ISO-1. So the parse accepts PATH only with exactly that value,
-/// and panics on any other: a session PATH computed some other way is one `Place::wrap` no longer
-/// reproduces.
-///
-/// Refused outright, as [`session_cache_names`] refuses them: `HOME` and every name the `env`,
-/// `nsenter` or `bash` in front of the hop would read (`LD_*`, `BASH_ENV`, `ENV`, `IFS`,
-/// `SHELLOPTS`, `BASHOPTS`). The value is the box's session's, which a box can influence.
-///
-/// Parsed strictly: the block from the line `bash --noprofile --norc -c '` to the line that opens `' bash `, with
-/// `\` continuations joined, comments dropped, and every word after an `export` a shell
-/// identifier, alone or with `=`. `the_names_a_crossing_takes_from_the_session_are_every_export`
-/// pins what this reads today.
-pub fn session_exports() -> &'static [String] {
-    static LIST: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
-    LIST.get_or_init(|| parse_session_exports(LAUNCHER))
-}
-
-/// The line that opens the session block, as `src/box-session.sh` spells it, and the start of the
-/// line that closes it.
-const SESSION_OPEN: &str = "bash --noprofile --norc -c '";
-const SESSION_CLOSE: &str = "' bash ";
-
-/// The one value of `PATH` the session block may export: the launcher's `box_path`, which
-/// `Place::wrap` reproduces as [`box_path`].
-const SESSION_PATH: &str = "\"$box_path\"";
-
-fn parse_session_exports(script: &str) -> Vec<String> {
-    let mut lines = script.lines().skip_while(|l| l.trim() != SESSION_OPEN);
-    assert!(
-        lines.next().is_some(),
-        "src/box-session.sh has no `{SESSION_OPEN}` line, so a crossing cannot tell which names \
-         the session exports for the box's tools"
-    );
-    let mut logical: Vec<String> = Vec::new();
-    let mut pending = String::new();
-    let mut closed = false;
-    for line in lines {
-        if line.trim_start().starts_with(SESSION_CLOSE) {
-            closed = true;
-            break;
-        }
-        if pending.is_empty() && line.trim_start().starts_with('#') {
-            continue;
-        }
-        match line.strip_suffix('\\') {
-            Some(head) => {
-                pending.push_str(head);
-                pending.push(' ');
-            }
-            None => {
-                pending.push_str(line);
-                logical.push(std::mem::take(&mut pending));
-            }
-        }
-    }
-    assert!(
-        closed,
-        "the launcher's session block has no line opening `{SESSION_CLOSE}`"
-    );
-    let mut names: Vec<String> = Vec::new();
-    let mut path_seen = false;
-    for line in &logical {
-        for statement in shell_statements(line) {
-            let mut words = statement.iter();
-            if !words.by_ref().any(|w| w == "export") {
-                continue;
-            }
-            for word in words {
-                let (name, value) = match word.split_once('=') {
-                    Some((name, value)) => (name, Some(value)),
-                    None => (word.as_str(), None),
-                };
-                assert!(
-                    is_identifier(name),
-                    "{word:?} after an `export` in the launcher's session block is not a variable \
-                     name, so a crossing cannot tell what the session exports"
-                );
-                assert!(
-                    !matches!(
-                        name,
-                        "HOME" | "BASH_ENV" | "ENV" | "IFS" | "SHELLOPTS" | "BASHOPTS"
-                    ) && !name.starts_with("LD_"),
-                    "src/box-session.sh exports {name} to the session, and a crossing must not \
-                     take the session's {name} in front of its hop — see `place::session_exports`"
-                );
-                if name == "PATH" {
-                    assert_eq!(
-                        value,
-                        Some(SESSION_PATH),
-                        "src/box-session.sh exports a session PATH other than {SESSION_PATH}, which \
-                         `Place::wrap` no longer reproduces — see `place::session_exports`"
-                    );
-                    path_seen = true;
-                    continue;
-                }
-                if !names.iter().any(|n| n == name) {
-                    names.push(name.to_string());
-                }
-            }
-        }
-    }
-    assert!(
-        path_seen && !names.is_empty(),
-        "the launcher's session block exports no PATH, or nothing else, so this parse is reading \
-         something other than the block"
-    );
-    names
-}
-
-/// One logical shell line split into statements of words: whitespace outside double quotes
-/// separates words, an unquoted `;`, `&&` or `||` ends a statement, and an unquoted `#` at the
-/// start of a word ends the line. The session block is one single-quoted argument, so it holds no
-/// single quotes, and nothing in it is escaped inside a double-quoted word.
-fn shell_statements(line: &str) -> Vec<Vec<String>> {
-    let mut statements = vec![Vec::new()];
-    let mut word = String::new();
-    let mut quoted = false;
-    let mut chars = line.chars().peekable();
-    let end_word = |word: &mut String, statements: &mut Vec<Vec<String>>| {
-        if !word.is_empty() {
-            statements.last_mut().unwrap().push(std::mem::take(word));
-        }
-    };
-    while let Some(c) = chars.next() {
-        match c {
-            '"' => {
-                quoted = !quoted;
-                word.push(c);
-            }
-            _ if quoted => word.push(c),
-            '#' if word.is_empty() => break,
-            ';' => {
-                end_word(&mut word, &mut statements);
-                statements.push(Vec::new());
-            }
-            '&' | '|' if chars.peek() == Some(&c) => {
-                chars.next();
-                end_word(&mut word, &mut statements);
-                statements.push(Vec::new());
-            }
-            c if c.is_whitespace() => end_word(&mut word, &mut statements),
-            _ => word.push(c),
-        }
-    }
-    end_word(&mut word, &mut statements);
-    statements.retain(|s| !s.is_empty());
-    statements
-}
+/// The `ANTHROPIC_API_KEY` sbx puts in every non-agent image's environment, for its credential proxy
+/// to swap a real key into. With no such key given to the proxy it is simply an invalid one, and the
+/// runtimes prefer an API key over a stored login, so no box is handed it (SKEIN-1813), login or no
+/// login: the box's tmux server keeps what the start decides for its whole life, and a login can land
+/// later (SKEIN-543). A key with any other value is somebody's own and stays. The accepted cost, in
+/// `docs/operating.md`: a fleet that runs only on the proxy's real key loses it in its boxes.
+pub const PLACEHOLDER_KEY: &str = "proxy-managed";
 
 /// The shell, run after [`keep_only_listed`] and in front of the hop, that gives a crossing **the
 /// session's value of every name in [`session_decides`] and [`session_exports`], or none**
@@ -752,8 +449,8 @@ fn shell_statements(line: &str) -> Vec<Vec<String>> {
 /// are `env` and `nsenter`, which read none of these names, and the value is handed to `export` as
 /// one word: never evaluated, never on an argv.
 pub(super) fn as_the_session_holds(ns_pid: u32) -> String {
-    let mut names: Vec<&String> = Vec::new();
-    for name in session_decides().iter().chain(session_exports()) {
+    let mut names: Vec<&str> = Vec::new();
+    for name in session_decides().iter().copied().chain(session_exports()) {
         if !names.contains(&name) {
             names.push(name);
         }
@@ -769,16 +466,13 @@ pub(super) fn as_the_session_holds(ns_pid: u32) -> String {
          \x20 case \"$skein_e\" in {patterns}) export \"$skein_e\" ;; esac\n\
          done; }} 2>/dev/null </proc/{ns_pid}/environ\n\
          unset skein_e\n",
-        unset = names
-            .iter()
-            .map(|n| n.as_str())
-            .collect::<Vec<_>>()
-            .join(" "),
+        unset = names.join(" "),
     )
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::session_cache_names;
     use super::*;
 
     /// **A crossing into a fleet with the GitHub broker started carries no `GH_TOKEN` and no ssh-agent
@@ -828,17 +522,16 @@ mod tests {
         }
     }
 
-    /// **What a crossing takes from the box's session for the repo cache is what the session
-    /// block points at it** (SKEIN-1354).
+    /// **What a crossing takes from the box's session for its tools, and which of those are the
+    /// repo's area**, by name (SKEIN-1354, SKEIN-1371), so that an edit of
+    /// [`SESSION_NAMES`](super::super::SESSION_NAMES) that changes the set is seen and read, and the
+    /// shell a crossing runs takes every one of them.
     ///
-    /// Pinned by name, for the reason the test below is. What would make it fail: the session
-    /// block gaining or losing a tool without this list being read again; a parse that stops at
-    /// the first line's `\\` or reads the `if` line's `$repo_tools`; the launcher moving the
-    /// exports out of their `if`, which panics here rather than in a crossing. And a name that a
-    /// crossing's `env`, `nsenter` or `bash` reads in front of the hop, which the parse refuses.
+    /// What would make it fail: a name added to or dropped from the list, or moved out of the
+    /// area's; [`as_the_session_holds`] leaving out what the session sets.
     #[test]
-    fn the_names_a_crossing_takes_for_the_repo_cache_are_the_session_blocks() {
-        let mut got: Vec<&str> = session_cache_names().iter().map(String::as_str).collect();
+    fn the_names_a_crossing_takes_from_the_session_are_every_one_it_sets() {
+        let mut got: Vec<&str> = session_cache_names().collect();
         got.sort_unstable();
         assert_eq!(
             got,
@@ -867,33 +560,9 @@ mod tests {
                 "npm_config_store_dir",
                 "pnpm_config_global_bin_dir",
                 "pnpm_config_store_dir",
-            ],
-            "the names a crossing takes from the box's session for the repo cache are not the \
-             names src/box-session.sh exports inside its repo-cache `if`"
+            ]
         );
-        for bad in ["PATH", "LD_PRELOAD", "BASH_ENV"] {
-            let script =
-                format!("  {CACHE_EXPORTS_OPEN}\n    export {bad}=\"$repo_tools/x\"\n  fi\n");
-            assert!(
-                std::panic::catch_unwind(|| parse_session_cache_names(&script)).is_err(),
-                "a session block that points {bad} at the cache would have a crossing take the \
-                 box's {bad} in front of its hop, and the parse let it through"
-            );
-        }
-    }
-
-    /// **What a crossing takes from the box's session for its tools is every name the session
-    /// block exports** (SKEIN-1371).
-    ///
-    /// Pinned by name, so that a launcher edit which changes the set is seen and read. What would
-    /// make it fail: a parse that reads only the repo-cache `if` (it then misses `RUSTUP_HOME` and
-    /// the rest, which is SKEIN-1371); one that drops the second line of a `\\` continuation
-    /// (`CARGO_INSTALL_ROOT`, `RUSTUP_AUTO_INSTALL`); one that reads a comment. And the session's
-    /// `PATH` carried rather than reproduced, or a name read in front of the hop let through, which
-    /// the parse refuses.
-    #[test]
-    fn the_names_a_crossing_takes_from_the_session_are_every_export() {
-        let mut got: Vec<&str> = session_exports().iter().map(String::as_str).collect();
+        let mut got: Vec<&str> = session_exports().collect();
         got.sort_unstable();
         assert_eq!(
             got,
@@ -941,56 +610,27 @@ mod tests {
                 "npm_config_store_dir",
                 "pnpm_config_global_bin_dir",
                 "pnpm_config_store_dir",
-            ],
-            "the names a crossing takes from the box's session are not the names \
-             src/box-session.sh's session block exports"
+            ]
         );
-        for name in session_cache_names() {
+        let shell = as_the_session_holds(1);
+        for name in session_exports().chain(session_decides().iter().copied()) {
             assert!(
-                session_exports().contains(name),
-                "{name} points the session at the repo cache and a crossing does not carry it"
-            );
-        }
-        let block = |body: &str| {
-            format!(
-                "  bash --noprofile --norc -c '\n    export PATH=\"$box_path\"\n{body}  ' bash x\n"
-            )
-        };
-        assert_eq!(
-            parse_session_exports(&block(
-                "    # export SKEIN_TEST_COMMENT=1\n\
-                 \x20   if [ -d x ]; then export A=\"$HOME/a b\" \\\n\
-                 \x20     B=1; fi; export C # D=1\n"
-            )),
-            ["A", "B", "C"],
-            "the parse reads a comment, splits a quoted value, or drops a continuation line"
-        );
-        for bad in [
-            "export PATH=\"$box_path:/x\"\n",
-            "export HOME=/x\n",
-            "export LD_PRELOAD=/x\n",
-            "export BASH_ENV=/x\n",
-        ] {
-            assert!(
-                std::panic::catch_unwind(|| parse_session_exports(&block(bad))).is_err(),
-                "a session block with `{}` would have a crossing take or lose a name it must \
-                 not, and the parse let it through",
-                bad.trim()
+                shell.contains(&format!("{name}=*")) && shell.contains(&format!(" {name}")),
+                "a crossing does not take {name} from the session"
             );
         }
     }
 
-    /// **What a crossing takes from the box's session is what the launcher unsets, and what a
+    /// **What a crossing takes from the box's session is what the start removes, and what a
     /// visiting box's spec does not let it inherit** (SKEIN-1095, SKEIN-1742).
     ///
-    /// Pinned by name, so that a launcher edit which changes the set is seen here and read, rather
-    /// than silently changing what every crossing carries. What would make it fail: the parse
-    /// missing the `[ … ] && unset ANTHROPIC_API_KEY` form, or an indented `unset`; a parse that
-    /// reads the filter's own `unset -v "$name"` as a name; `GH_TOKEN` leaving `BOX_START_REMOVES`,
-    /// which is the whole of the box's GitHub boundary.
+    /// Pinned by name, so that an edit which changes the set is seen here and read, rather than
+    /// silently changing what every crossing carries. What would make it fail: `GH_TOKEN` leaving
+    /// `BOX_START_REMOVES`, which is the whole of the box's GitHub boundary; a name of the start's
+    /// left for a box to hold; `PATH` or `HOME` among them.
     #[test]
-    fn the_names_the_session_decides_are_the_launchers_unsets() {
-        let mut got: Vec<&str> = session_decides().iter().map(String::as_str).collect();
+    fn the_names_the_session_decides_are_the_starts_removals() {
+        let mut got: Vec<&str> = session_decides().to_vec();
         got.sort_unstable();
         assert_eq!(
             got,
@@ -1030,33 +670,20 @@ mod tests {
                 // SKEIN-1518, slice 9: the box's walls, which `skein box-start` applies and
                 // removes before bwrap runs (`BOX_START_REMOVES`).
                 "SKEIN_BOX_WALLS",
+                // SKEIN-1518: the floors, handed to `skein box-cgroup` and held by no box
+                // (`boxcgroup::DIFFERENCES`, 5).
+                "SKEIN_FLEET_GUARANTEES",
                 "SKEIN_FLEET_LIMITS",
                 "SKEIN_NPM_PREFIX",
                 "SSH_AUTH_SOCK",
                 "SSH_AUTH_SOCK_GATEWAY",
                 "XAI_API_KEY",
             ],
-            "the names a crossing takes from the box's session are not the inherited names \
-             src/box-session.sh unsets"
+            "the names a crossing takes from the box's session are not the ones a start removes"
         );
-        let list = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
-        let inherited = ["GH_TOKEN", "OPENAI_API_KEY", "PATH", "HOME", "SANDBOX_NAME"];
-        assert_eq!(
-            parse_session_decides(
-                "# unset SANDBOX_NAME in a comment\n\
-                 [ -s x ] && unset OPENAI_API_KEY\n\
-                 \x20 unset gh_direct GH_TOKEN; unset -v \"$name\"\n",
-                &inherited
-            ),
-            list(&["OPENAI_API_KEY", "GH_TOKEN"]),
-            "the parse reads a comment, misses a guarded or indented unset, or reads a local"
-        );
-        let refused =
-            std::panic::catch_unwind(|| parse_session_decides("unset PATH\n", &inherited));
         assert!(
-            refused.is_err(),
-            "a launcher that unsets PATH would have the crossing take the box's PATH in front of \
-             its hop, and the parse let it through"
+            got.iter().all(|n| inherited_env().contains(n)),
+            "a name no box may inherit needs no removing"
         );
     }
 }

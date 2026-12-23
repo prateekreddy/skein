@@ -163,7 +163,8 @@ const hostAnswer = () => {
 };
 const mail = () => {
   const dir = path.join(home, "boxes", BOX, "inbox");
-  return fs.existsSync(dir) ? fs.readdirSync(dir).map(f => JSON.parse(fs.readFileSync(path.join(dir, f), "utf8")).body) : [];
+  // Not a `.` name: that is a letter still being written, which is renamed before it can be read.
+  return fs.existsSync(dir) ? fs.readdirSync(dir).filter(f => !f.startsWith(".")).map(f => JSON.parse(fs.readFileSync(path.join(dir, f), "utf8")).body) : [];
 };
 
 // The routes this suite stubs, through the event stream the page draws them from (lift.mjs).

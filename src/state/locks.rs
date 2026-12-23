@@ -3,8 +3,9 @@
 //! A [`Lock`] is made only here, so its path is one of the functions below: the lock beside a
 //! file under the home, a box's inbox or outbox lock, an install lease, or a repo's own. [`hold`] runs a closure under one, [`hold_within`] gives up after a wait, and [`take`]
 //! hands back a guard for a holder that keeps it across many steps. [`try_take`] is the one test
-//! of a lock on a file already open, for `volume::seal`'s partial files, which lie beside the
-//! destination a person named rather than under the home. [`update_json`] is the read-change-write
+//! of a lock on a file already open: `volume::seal`'s partial files, which lie beside the destination
+//! a person named rather than under the home, and a box's root, which its start holds from one
+//! program to the next (`fleet::boxstart`). [`update_json`] is the read-change-write
 //! of a JSON file under the lock beside it, for the files whose module has no lock of its own.
 //! Every lock is `std`'s `File::lock`, an exclusive `flock`; `clippy.toml` refuses the lock methods
 //! anywhere but here.
@@ -216,6 +217,17 @@ pub(crate) fn unreadable_refusal(path: &Path, why: &str) -> String {
          try again.",
         path.display()
     )
+}
+
+/// That skein cannot read a file of the owner's, for whoever has to mend it: what is wrong, naming
+/// the file, and what to do about it. For the lists a page shows, where
+/// "none" and "cannot be read" would otherwise look alike.
+#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Unread {
+    #[serde(default)]
+    pub says: String,
+    #[serde(default)]
+    pub fix: String,
 }
 
 /// What [`update_json_on`] does about a file that is there and will not parse.

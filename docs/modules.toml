@@ -131,7 +131,7 @@ depends_on = []
 # `usage` for `skein usage --rereads`, the offline counterfactual (SKEIN-1072): it replays the
 # transcripts `usage` already reads and calls no model, so it is a verb a person runs by hand, not
 # a route the cockpit polls.
-# `scope` for `skein scope-signals` (SKEIN-1898): the launcher and every crossing run this binary to
+# `scope` for `skein scope-signals` (SKEIN-1898): every start and every crossing run this binary to
 # put a box in its Landlock signal domain, and it is checked before anything else in `main` runs.
 # `ci` for `doctor`'s one line counting the repositories whose CI is not watched (SKEIN-1920): read
 # off `ci.json`, which the server's tick writes, so it asks GitHub nothing.
@@ -439,6 +439,10 @@ depends_on = [
   # `ghbroker` for one question at a box's start (SKEIN-2002): whether the fleet's GitHub broker
   # answers, and the box's key for it, which `BoxSpec::gh_broker` hands the launcher.
   "ghbroker",
+  # `scope` for the wall a box's session runs behind (SKEIN-1518): `boxstart::signal_wall` asks
+  # whether this kernel can scope signals and spells the verb that does it. `scope` depends on
+  # nothing.
+  "scope",
 ]
 
 [current.state]

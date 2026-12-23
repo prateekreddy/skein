@@ -8,8 +8,8 @@ machine whose sudo wants a password, blocks on a prompt nobody is watching and t
 WHY THIS IS A GATE AND NOT A TEST. Most of the launcher's `sudo` calls are in branches a test
 cannot reach without a real fleet, and the rule is about every call, including the next one an edit
 adds. What a call does when it runs is tested: `tests/fleet_launch/sudo.rs` runs
-`ensure_container_cgroup` against a stub `sudo` that blocks where a password prompt would, and
-watches it not wait.
+the cgroup work the launcher hands to `skein box-cgroup` against a stub `sudo` that blocks where a
+password prompt would, and watches it not wait.
 
 WHAT IS A CALL. `grep sudo` is the fragile check CONTRIBUTING.md calls worse than none: most of the
 launcher's `sudo`s are prose about the shim and the sandbox's own sudo, some are inside heredocs the
@@ -96,9 +96,12 @@ def own_options(call):
 def main():
     with open(os.path.join(ROOT, LAUNCHER), encoding="utf-8") as f:
         found = calls(f.read())
-    # Non-vacuity: the launcher cannot have stopped using sudo, so deriving none is this reader broken.
-    if not found:
-        sys.exit(f"sudo-check: no sudo call was derived from {LAUNCHER}, so the reader is broken")
+    # Non-vacuity: since SKEIN-1518 the launcher runs no sudo of its own (its cgroup writes are
+    # `skein box-cgroup`'s), so finding none is the expected answer, and what proves the reader is
+    # not broken is that it still finds the calls in a launcher-shaped sample, and none in prose.
+    sample = "# sudo mkdir in a comment\nif sudo mkdir -p \"$d\"; then :; fi\nx || sudo -n sh -c 'echo # x'\n"
+    if [c for _, c in calls(sample)] != ['sudo mkdir -p "$d"; then :; fi', "sudo -n sh -c 'echo # x'"]:
+        sys.exit(f"sudo-check: the reader no longer finds the sudo calls in a sample: {calls(sample)}")
     wrong = [
         f"{LAUNCHER}:{n}: sudo without -n, which waits for a password nobody can type: {call}"
         for n, call in found

@@ -913,9 +913,9 @@ fn an_idle_box_moves_onto_a_rollout_and_a_working_box_does_not() {
 }
 
 /// **A repo whose tree pins a toolchain in `rust-toolchain.toml` builds with that toolchain; a
-/// repo that pins none gets the fleet's default; and neither can write the rustup home.** Through
-/// the real rustup, with the fleet's `cargo/bin` laid out as bootstrap lays it out: every proxy a
-/// relative link to `rustup`.
+/// repo that pins none gets the fleet's default; and neither, nor the workshop box, can write the
+/// rustup home or the depot's own copy of a toolchain.** Through the real rustup, with the fleet's
+/// `cargo/bin` laid out as bootstrap lays it out: every proxy a relative link to `rustup`.
 ///
 /// What would make each assertion fail:
 ///   * `pinned`: the launcher not binding the repo's toolchain, `session_script` not passing
@@ -925,6 +925,8 @@ fn an_idle_box_moves_onto_a_rollout_and_a_working_box_does_not() {
 ///   * `cargo`'s and `rustc`'s answers at all: the rustup shim exec'ing rustup by its own name
 ///     (SKEIN-1379), which turns every proxy into `rustup`.
 ///   * `write no`: dropping `--remount-ro` of the composed home.
+///   * `entry no`: `binds::shared_dir` binding the depot read-write. The box gives itself the write
+///     bit first, which it can as the owner, so only the bind is left to refuse it.
 ///   * the reports: the launcher not reporting `rust` and `rust-repo`.
 #[test]
 fn a_repos_rust_toolchain_file_selects_its_toolchain() {
@@ -965,12 +967,25 @@ fn a_repos_rust_toolchain_file_selects_its_toolchain() {
     )
     .unwrap();
 
-    let agent = "{ printf 'here %s\\n' \"$(rustc --version 2>&1)\"; \
-                   printf 'elsewhere %s\\n' \"$(cd /tmp && rustc --version 2>&1)\"; \
-                   touch \"$RUSTUP_HOME/planted\" 2>/dev/null && echo 'write yes' || echo 'write no'; \
-                 } > /tmp/rs.tmp && mv /tmp/rs.tmp /tmp/rs.report; exec sleep 300";
-    for (name, here) in [("rustpin-main", &pinned), ("rustplain-main", &default)] {
-        let (launched, anchor, report) = start(name, false, &prefix, agent, "rs");
+    let entry = depot::kind_dir(&RUST_TOOLCHAIN).join(&default);
+    let rustc = entry.join("bin/rustc");
+    let before = fs::read(&rustc).expect("the published toolchain has a rustc");
+    let agent = format!(
+        "e='{}'; {{ printf 'here %s\\n' \"$(rustc --version 2>&1)\"; \
+           printf 'elsewhere %s\\n' \"$(cd /tmp && rustc --version 2>&1)\"; \
+           touch \"$RUSTUP_HOME/planted\" 2>/dev/null && echo 'write yes' || echo 'write no'; \
+           chmod -R u+w \"$e\" 2>/dev/null; \
+           {{ echo x > \"$e/planted\" || echo x >> \"$e/bin/rustc\"; }} 2>/dev/null \
+             && echo 'entry yes' || echo 'entry no'; \
+         }} > /tmp/rs.tmp && mv /tmp/rs.tmp /tmp/rs.report; exec sleep 300",
+        entry.display()
+    );
+    for (name, workshop, here) in [
+        ("rustpin-main", false, &pinned),
+        ("rustplain-main", false, &default),
+        ("rustshop-main", true, &default),
+    ] {
+        let (launched, anchor, report) = start(name, workshop, &prefix, &agent, "rs");
         end(name, anchor);
         assert_eq!(
             field(&report, "here"),
@@ -986,6 +1001,15 @@ fn a_repos_rust_toolchain_file_selects_its_toolchain() {
             field(&report, "write"),
             "no",
             "{name} wrote its rustup home: {report:?}"
+        );
+        assert_eq!(
+            field(&report, "entry"),
+            "no",
+            "{name} wrote the depot's toolchain, which every box runs: {report:?}"
+        );
+        assert!(
+            !entry.join("planted").exists() && fs::read(&rustc).unwrap() == before,
+            "{name} changed the depot's toolchain"
         );
         let bound = given(name);
         assert_eq!(bound.get("rust"), Some(&default), "{launched}");
@@ -1260,7 +1284,7 @@ fn bootstrap_toolchain(root: &Path, rustup_bytes: &[u8]) {
 /// link moves to it** (SKEIN-1431). Through the real rustup, which is what reads the link.
 ///
 /// What would make it fail: the shim not making the `fleet` link, or not writing `settings.toml`
-/// (rustup has no default and says so); the session block leaving `RUSTUP_HOME` at the bootstrap's
+/// (rustup has no default and says so); the session leaving `RUSTUP_HOME` at the bootstrap's
 /// home ("home"); a link made once and never remade (the second box still runs the bootstrap's);
 /// the launcher not reporting the default it linked as bound.
 #[test]

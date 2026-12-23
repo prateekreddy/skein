@@ -387,6 +387,35 @@ await check("a paired machine's line carries its status with its age, and a mach
   if (left.length) throw new Error(`forgotten-by.json still has ${JSON.stringify(left)}`);
   if (dialogs.length) throw new Error(`a browser dialog was raised: ${dialogs.join(" | ")}`);
 });
+// The real answer for a damaged record on disk, on the page and in the Forget that follows a mend.
+// Broken by: the route answering an empty list for a file it cannot read, or the page not drawing
+// `peers_unread`; and by the page dropping `visiting_kept` from a forget's answer.
+await check("paired machines skein cannot read are said where they are listed, never as none", async () => {
+  const file = path.join(machineDir, "peers.json");
+  const again = async () => {
+    await page.locator('.setnav [data-setting="cost"]').click();
+    await page.locator('.setnav [data-setting="fleet"]').click();
+  };
+  const torn = JSON.stringify([PEER]).slice(0, 20);
+  fs.writeFileSync(file, torn);
+  await again();
+  if (!(await until(async () => (await page.locator("#fspeersunread").count()) === 1))) throw new Error(`Paired machines reads ${JSON.stringify(await text("#fspeers"))}`);
+  want(await text("#fspeers"), "Skein cannot read which machines are paired with this one (parsing ", "what is wrong");
+  if ((await text("#fspeers")).includes("None yet.")) throw new Error("it still says there are none");
+  if (fs.readFileSync(file, "utf8") !== torn) throw new Error("the damaged record was written over");
+  fs.writeFileSync(file, JSON.stringify([PEER]));
+  await again();
+  if (!(await until(async () => (await forgetButton().count()) === 1))) throw new Error("the machine is not listed once the file reads again");
+});
+await check("what could not be removed with a forgotten machine is said", async () => {
+  await page.route(`**/api/machine/peers/${PEER.fleet_id}`, route => route.fulfill(json({ forgotten: PEER, told: { told: "yes" }, tunnel: null, visiting_kept: ["visiting-f1-amber: it would not stop"] })));
+  await forgetButton().click();
+  await page.locator(`#fleetset button[data-fsforgetgo="${PEER.fleet_id}"]`).click();
+  const words = "Forgot m3-max, and told it: it no longer lists this machine. Not everything it had here was removed: visiting-f1-amber: it would not stop.";
+  if (!(await until(async () => (await text("#fsforgetsaid")) === words))) throw new Error(`the page said ${JSON.stringify(await text("#fsforgetsaid"))}`);
+  await page.unroute(`**/api/machine/peers/${PEER.fleet_id}`);
+  fs.writeFileSync(path.join(machineDir, "peers.json"), "[]");
+});
 await check("another Settings page hides Fleet", async () => {
   await page.locator('.setnav [data-setting="cost"]').click();
   if (!(await until(async () => !(await page.locator("#fleetset").isVisible())))) throw new Error("Fleet stayed on screen under Cost");

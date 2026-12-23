@@ -376,6 +376,34 @@ mod tests {
     use crate::testutil::tempdir;
     use std::fs;
 
+    /// **A file rewritten whole keeps its mode, and is a new file under the old one's name**, so a
+    /// stop part way leaves the old one; its directory keeps its modified time. What would make it
+    /// fail: writing in place (the same inode), taking the umask's mode (a config others may not
+    /// read becomes readable to them), or leaving the directory dated by the rename.
+    #[test]
+    fn a_rewrite_replaces_the_file_whole_and_keeps_its_mode() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let dir = tempdir();
+        let path = dir.join("config");
+        fs::write(&path, "before").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        let was = fs::metadata(&path).unwrap();
+        // Held open, so its inode is not given to the new file.
+        let _held = fs::File::open(&path).unwrap();
+        let dated = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        let folder: &Path = dir.as_ref();
+        let beneath = Beneath::root(folder).unwrap();
+        let folder = fs::File::open(folder).unwrap();
+        folder.set_modified(dated).unwrap();
+        beneath.rewrite("config", b"after").unwrap();
+        assert_eq!(folder.metadata().unwrap().modified().unwrap(), dated);
+        let now = fs::metadata(&path).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "after");
+        assert_eq!(now.permissions().mode() & 0o7777, 0o600);
+        assert_ne!(now.ino(), was.ino());
+        assert!(beneath.rewrite("none", b"x").is_err());
+    }
+
     // Fails if `O_NOFOLLOW` is dropped: the link is followed and the target's bytes come back.
     #[test]
     fn a_link_is_refused_even_to_a_file_the_reader_could_read() {

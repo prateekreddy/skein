@@ -66,8 +66,10 @@
 # **It never strands the caller.** With no fleet drop-box (outside a box, a box started before
 # skein had the queue, or a workshop box started by a launcher that gave it none), no `SKEIN_STATE` to read skein's answer from, or skein not answering for
 # 30 s, it says so and why on stderr, before the command runs, and runs under the box's own lock
-# alone, which is what the lanes did before. Its tools are still told a count:
-# the `--cores` it asked for, or FALLBACK_CORES, so a build skein never saw does not take every core.
+# alone, which is what the lanes did before. The same when skein answers that it cannot read the
+# queue (`unread` in the view), which it says at once, before the 30 s. Its tools are still told a
+# count: the `--cores` it asked for, or FALLBACK_CORES, so a build skein never saw does not take
+# every core.
 #
 # **`--on MACHINE` asks for the job to run on a paired machine** (SKEIN-1743). The wrapper lists
 # this checkout's files with `git ls-files -co --exclude-standard -z` beside its request, and
@@ -120,6 +122,9 @@ LOCK = os.environ.get("SKEIN_JOB_LOCK") or "/var/tmp/skein-lanes-heavy.lock"
 # How long a job may go unmentioned in a fresh view, or a view may go unwritten, before the wrapper
 # takes it that skein is not scheduling and runs on the box's lock alone.
 UNANSWERED_SECONDS = float(os.environ.get("SKEIN_JOB_UNANSWERED_SECONDS") or 30)
+# A view that says the queue cannot be read is believed this long: past the 20 s skein leaves an
+# unchanged view unwritten (`VIEW_FRESH` in src/jobs.rs), however short the wait above.
+UNREAD_FRESH_SECONDS = max(UNANSWERED_SECONDS, 30)
 POLL_SECONDS = 1.0
 # How long, once the job has ended, the wrapper waits for skein's measurement of it: two of the
 # queue's 2 s ticks and some.
@@ -320,6 +325,13 @@ def view_age(view):
     return (datetime.now(timezone.utc) - at).total_seconds()
 
 
+def unread_said(view):
+    """Why skein starts nothing from the fleet's queue, from a view it still writes, or ""."""
+    said = view.get("unread") if isinstance(view, dict) else None
+    age = view_age(view) if said else None
+    return str(said) if age is not None and age <= UNREAD_FRESH_SECONDS else ""
+
+
 def view_job(job_id):
     """This job as the box's view shows it, or None."""
     view = read_view()
@@ -356,6 +368,8 @@ def wait_for_grant(path, body, first=False):
     # The place last said, or "sending"; and when each kind of reason was last said there.
     last, kinds = None, {}
     said_on = False
+    # When skein first said it cannot read the queue, since it last could.
+    unread_since = None
     while True:
         view = read_view()
         job = None
@@ -383,6 +397,19 @@ def wait_for_grant(path, body, first=False):
             return "stopped"
         if job is not None and job.get("state") == "sent":
             return dict(job, state="sent")
+        unread = unread_said(view)
+        if not unread:
+            unread_since = None
+        elif unread_since is None:
+            unread_since = time.monotonic()
+            say("%s. Waiting %ds for it, then running under this box's lock alone"
+                % (unread, UNANSWERED_SECONDS))
+        elif time.monotonic() - unread_since > UNANSWERED_SECONDS:
+            say("skein still cannot read the fleet's queue; running under this box's lock alone")
+            return False
+        if unread:
+            time.sleep(POLL_SECONDS)
+            continue
         if job is not None and job.get("state") == "sending":
             age = view_age(view)
             if age is None or age > UNANSWERED_SECONDS:
@@ -599,6 +626,8 @@ def said_sent(job):
         "{:,}".format(sent.get("files") or 0), ("%.0f" % mb) if mb >= 1 else ("%.1f" % mb),
         sent.get("changed") or 0,
         ", %d deleted there" % sent["deleted"] if sent.get("deleted") else "", machine))
+    if sent.get("not_deleted"):
+        say("%s deleted nothing: %s" % (machine, sent["not_deleted"]))
     left = sent.get("left_out") or []
     if left:
         say("left out: %s%s" % (", ".join(left[:5]), " and %d more" % (len(left) - 5)
@@ -1070,6 +1099,10 @@ def bump(args):
         say("cannot bump: %s" % why)
         return 1
     view = read_view()
+    unread = unread_said(view)
+    if unread:
+        say("cannot bump: %s" % unread)
+        return 1
     waiting = waiting_jobs(view)
     if not args:
         if not waiting:

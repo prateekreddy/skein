@@ -29,11 +29,11 @@ const PROBE_BIN: &str = "skein-test-probe";
 ///
 /// # What would make this fail
 ///
-///   * Deleting `export PATH="$box_path"` from the session block: the session runs on the
+///   * Leaving `PATH` out of `fleet::boxsession::environment`: the session runs on the
 ///     launcher's fixed PATH, which does not begin with the box's.
-///   * Spelling the block `bash -lc` again: the profile's line is on the launch's stdout.
-///   * Reordering or dropping a directory in `box_path`, or in `place::box_path`: the session's
-///     PATH does not begin with the crossing's.
+///   * Running the session from a login shell again: the profile's line is on the launch's stdout.
+///   * The session built on another PATH than `place::box_path`: it does not begin with the
+///     crossing's.
 #[test]
 fn a_box_session_and_a_crossing_into_it_agree_on_the_boxs_path() {
     let _env = env_lock();

@@ -1147,7 +1147,7 @@ pub(super) fn rewrite_config(
     let (new, count) = how(&text);
     if count > 0 && apply {
         between("writing", &shown);
-        (dir.put(name, new.as_bytes(), None)).map_err(|e| failed("rewriting", e))?;
+        (dir.rewrite(name, new.as_bytes())).map_err(|e| failed("rewriting", e))?;
     }
     Ok(count)
 }

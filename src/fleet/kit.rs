@@ -8,25 +8,6 @@ use super::*;
 /// store — and shipping it through a store would put runtime tooling in shared data besides.
 pub(super) const BOX_SESSION_SH: &str = include_str!("../box-session.sh");
 
-/// The launcher's file-writing helpers (`open_new`, `land_new`, `drop_new`), lifted out of it for a
-/// test that runs one of its blocks on its own: since SKEIN-1287 every file the launcher writes
-/// under a box's root goes through them.
-#[cfg(test)]
-pub(super) fn launcher_write_helpers() -> String {
-    let lines: Vec<&str> = BOX_SESSION_SH.lines().collect();
-    ["open_new", "land_new", "drop_new"]
-        .iter()
-        .map(|name| {
-            let from = lines
-                .iter()
-                .position(|l| l.starts_with(&format!("{name}() {{")))
-                .unwrap_or_else(|| panic!("the launcher has no `{name}` any more"));
-            let to = from + lines[from..].iter().position(|l| *l == "}").unwrap();
-            lines[from..=to].join("\n")
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
 pub(super) const GIT_CREDENTIAL_SH: &str = include_str!("../git-credential-skein.sh");
 /// The static bodies of the commands a box runs in place of the sandbox's (SKEIN-1518, slice 7).
 /// `skein box-start --bwrap` writes each after the values that are the box's own
