@@ -167,8 +167,18 @@ log=/var/tmp/skein-first-install.log
 
 # The lowest MemAvailable and SwapFree, in MiB, every 2 s while the build runs, into $1: what the
 # build used of the VM, and whether the VM swapped, for the line after it.
+#
+# And a build that has run out of memory without being killed for it: on a VM too small for it,
+# the kernel can page the compilers' own code in and out for many minutes before its OOM killer
+# acts, and the build says nothing all that time (a 768 MiB VM, install runs 51070952794 and
+# 51220632223). The kernel's pressure figure says so: `full` is the share of time every task was
+# stalled on memory. At 50% or more over the last 10 s, for 60 s on end, this stops the build's
+# compilers itself and leaves $1.starved, which failure_kind reads as a kill for memory. A healthy
+# build on the default VM stays near 0. With no /proc/pressure (a kernel without PSI), it only
+# measures.
 watch_memory() {
-    low='' swap=''
+    low='' swap='' stalled=0
+    rm -f "$1.starved"
     while :; do
         # shellcheck disable=SC2046 # two numbers, split into $2 and $3 on purpose
         set -- "$1" $(awk '/^MemAvailable:/ { a = int($2 / 1024) } /^SwapFree:/ { f = int($2 / 1024) }
@@ -176,6 +186,14 @@ watch_memory() {
         if [ -z "$low" ] || [ "$2" -lt "$low" ]; then low=$2; fi
         if [ -z "$swap" ] || [ "${3:-0}" -lt "$swap" ]; then swap=${3:-0}; fi
         echo "$low $swap" > "$1.new" && mv "$1.new" "$1"
+        full=$(sed -n 's/^full avg10=\([0-9]*\).*/\1/p' /proc/pressure/memory 2>/dev/null || true)
+        if [ "${full:-0}" -ge 50 ]; then stalled=$((stalled + 2)); else stalled=0; fi
+        if [ "$stalled" -ge 60 ] && [ ! -e "$1.starved" ]; then
+            echo "skein-cockpit: the VM has been out of memory for 60 s, paging rather than building, so the build is stopped"
+            : > "$1.starved"
+            pkill -KILL -x rustc 2>/dev/null || true
+            pkill -KILL -x ld 2>/dev/null || true
+        fi
         sleep 2
     done
 }
@@ -197,7 +215,8 @@ memory_line() {
 failure_kind() {
     if grep -qE 'No space left on device|Disk quota exceeded|ENOSPC' "$log"; then
         echo disk
-    elif grep -qE 'signal: 9|signal 9|SIGKILL|Killed' "$log"; then
+    elif [ -e /var/tmp/skein-first-install.memory.starved ] \
+        || grep -qE 'signal: 9|signal 9|SIGKILL|Killed' "$log"; then
         echo memory
     elif grep -qE 'stopped answering|could not reach|could not clone|could not be downloaded|could not download|Could not resolve host|Failed to connect|Operation too slow|timed out|Connection reset|spurious network error|failed to download|Temporary failure in name resolution|Network is unreachable' "$log"; then
         echo network
