@@ -1204,7 +1204,7 @@ mod tests {
             std::fs::write(at, body).unwrap();
         };
         let recorded =
-            crate::repos::visiting::ensure(&volume, "f1ee7abc", "m3", "synapse", "amber").unwrap();
+            crate::repos::visiting::ensure(&volume, "f1ee7abc", "m3", "web", "amber").unwrap();
         let recorded = recorded.box_name.as_str();
         place_box("web-main", Manual);
         place_box("api-worker", Manual);

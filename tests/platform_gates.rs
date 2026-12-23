@@ -139,8 +139,16 @@ const GATED: &[(&str, &str)] = &[
         "the same script, in the two cases where it must write nothing at all",
     ),
     (
-        "a_login_shared_without_python_goes_only_into_the_boxs_own_home",
-        "runs a login's script in the sandbox, which is Linux, with GNU `mv -T`",
+        "without_python_nothing_is_shared_and_it_says_so",
+        "runs the script that shares a login in the sandbox, which is Linux",
+    ),
+    (
+        "a_visiting_box_takes_no_part_in_the_fleets_login",
+        "runs the heal's and the share's own scripts, as in the sandbox, which is Linux",
+    ),
+    (
+        "an_expiry_no_real_token_has_wins_nothing",
+        "runs the heal's own script, as in the sandbox, which is Linux",
     ),
     (
         "a_copy_the_fleet_has_moved_past_is_replaced_even_though_it_claims_to_be_alive",

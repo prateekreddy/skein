@@ -404,6 +404,9 @@ pub const REQUIREMENTS: &[(&str, &[Tool])] = &[
             CURL,
         ],
     ),
+    // `mode-bits`, which root's runs do not have either: a box's process is told from the daemon by
+    // not being root's, so two tests skip as root.
+    ("docker_watchdog", &[MODE_BITS]),
     ("fleet_move", &[TMUX, PYTHON3, RUSTUP]),
     // `mode-bits` because one test asks for a token in another box's name through a directory
     // that box cannot read (SKEIN-898).

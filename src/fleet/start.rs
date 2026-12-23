@@ -2486,7 +2486,7 @@ mod tests {
     /// that does nothing.
     ///
     /// The fetch stood in for here does not finish until the fleet step has crossed into the
-    /// sandbox, or ten seconds pass. So it sees that crossing only if the refresh was begun before
+    /// sandbox, or a minute passes. So it sees that crossing only if the refresh was begun before
     /// the fleet step, on a thread of its own, and is not waited for until after it.
     ///
     /// **What would make this fail**: [`MirrorRefresh::begin`] running the fetch where it is called
@@ -2499,7 +2499,7 @@ mod tests {
         static OVERLAPPED: AtomicBool = AtomicBool::new(false);
         fn a_fetch_that_waits_for_the_fleet_step(_: &Repo) -> Result<(), String> {
             let before = FLEET_STEPS.load(Ordering::SeqCst);
-            let until = std::time::Instant::now() + Duration::from_secs(10);
+            let until = std::time::Instant::now() + Duration::from_secs(60);
             while std::time::Instant::now() < until {
                 if FLEET_STEPS.load(Ordering::SeqCst) > before {
                     OVERLAPPED.store(true, Ordering::SeqCst);

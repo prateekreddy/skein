@@ -326,7 +326,7 @@ fn only_the_numbered_entries_of_proc_are_pids() {
 #[test]
 fn the_daemon_is_known_by_who_started_it_and_not_by_its_name() {
     let me = my_uid();
-    if me == 0 {
+    if !common::mode_bits_bind() {
         return common::skip("running as root, whose processes are not a box's");
     }
     let boxes = [
@@ -361,7 +361,7 @@ fn the_daemon_is_known_by_who_started_it_and_not_by_its_name() {
 #[test]
 fn a_restart_never_runs_a_command_line_from_a_box() {
     let me = my_uid();
-    if me == 0 {
+    if !common::mode_bits_bind() {
         return common::skip("running as root, whose processes are not a box's");
     }
     let dir = made_up_proc(
