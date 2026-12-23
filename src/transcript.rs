@@ -360,21 +360,34 @@ fn empty_view(note: &str) -> TranscriptView {
 /// `DirEntry::metadata` does not follow a link, and `Path::is_dir` did: a slug a box linked to its
 /// own parent was walked again at every level, down to the kernel's limit on links in one path,
 /// and each further such link multiplied that walk (SKEIN-1257). Real directories and regular
-/// files only.
+/// files only, and each directory is listed through [`crate::boxfile::Dir`], held open: a link the
+/// box puts in its place after it was looked at is refused, not listed.
 fn session_records(root: &std::path::Path) -> Vec<(std::path::PathBuf, std::time::SystemTime)> {
-    let entries = |dir: &std::path::Path| {
-        fs::read_dir(dir)
+    use crate::boxfile::Dir;
+    let entries = |dir: &Dir| {
+        fs::read_dir(dir.path(""))
             .into_iter()
             .flatten()
             .flatten()
-            .filter_map(|e| Some((e.path(), e.metadata().ok()?)))
+            .filter_map(|e| Some((e.file_name(), e.metadata().ok()?)))
     };
-    entries(root)
-        .filter(|(_, meta)| meta.is_dir())
-        .flat_map(|(slug, _)| entries(&slug).collect::<Vec<_>>())
-        .filter(|(path, meta)| meta.is_file() && path.extension().is_some_and(|e| e == "jsonl"))
-        .filter_map(|(path, meta)| Some((path, meta.modified().ok()?)))
-        .collect()
+    let Ok(held) = Dir::open(root) else {
+        return Vec::new();
+    };
+    let mut records = Vec::new();
+    for (name, _) in entries(&held).filter(|(_, meta)| meta.is_dir()) {
+        let slug = root.join(&name);
+        crate::boxfile::between("listing", &slug);
+        let Ok(dir) = Dir::open(&held.path(&name)) else {
+            continue;
+        };
+        records.extend(entries(&dir).filter_map(|(file, meta)| {
+            let path = slug.join(file);
+            let record = meta.is_file() && path.extension().is_some_and(|e| e == "jsonl");
+            record.then_some((path, meta.modified().ok()?))
+        }));
+    }
+    records
 }
 
 /// Open one of [`session_records`], `<records>/<slug>/<session>.jsonl`: the slug opened first and the
@@ -1345,6 +1358,30 @@ mod tests {
         assert_eq!(find("ours"), 1);
         let swapping = crate::boxfile::swap::link_at("reading", slug, beside);
         assert_eq!(find("beside"), 0, "a record beside the box's own was read");
+        drop(swapping);
+    }
+
+    /// **Records are listed from the box's own directory**, when its slug becomes a link after it
+    /// was seen to be a directory and before it is listed.
+    ///
+    /// **What would make it fail**: listing the slug by its path, which gives the names and times
+    /// in the directory the link leads to.
+    #[test]
+    fn records_are_only_ever_listed_from_the_boxs_own_directory() {
+        let home = tempdir();
+        let (records, beside) = (home.join("records"), home.join("beside"));
+        let slug = records.join("-work");
+        for (dir, file) in [(&slug, "ours.jsonl"), (&beside, "beside.jsonl")] {
+            fs::create_dir_all(dir).unwrap();
+            fs::write(dir.join(file), "{}\n").unwrap();
+        }
+        let listed = || -> Vec<_> {
+            let found = session_records(&records).into_iter();
+            found.map(|(path, _)| path).collect()
+        };
+        assert_eq!(listed(), [slug.join("ours.jsonl")]);
+        let swapping = crate::boxfile::swap::link_at("listing", slug, beside);
+        assert_eq!(listed(), Vec::<std::path::PathBuf>::new());
         drop(swapping);
     }
 

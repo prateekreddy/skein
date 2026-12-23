@@ -2715,6 +2715,16 @@ mod tests {
                 "{what}: {told:?}"
             );
 
+            for rel in words
+                .iter()
+                .filter_map(|w| w.strip_prefix(&format!("{home}/")))
+            {
+                assert!(
+                    binds::covered_in_home().any(|c| Path::new(rel).starts_with(c)),
+                    "{what}: {rel} is mounted in the home and not listed as covered"
+                );
+            }
+
             let short = |w: &str| {
                 w.replace(&skein, "S")
                     .replace(&home, "H")

@@ -179,6 +179,15 @@ pub fn box_cleanables(name: &str, procs: &BoxProcesses) -> Result<Vec<Cleanable>
     skip.push(home.join(INSTALLED_TOOLS));
     skip.extend(NEVER_OFFERED.iter().map(|rel| home.join(rel)));
     let mut builds = Vec::new();
+    // The box's own state is looked in by itself: it is the one part of what a mount covers in the
+    // home that the box sees as it is here.
+    let state = home.join(super::binds::OWN_STATE);
+    if real_all_the_way(&box_dir, &state, dev) {
+        let below = super::binds::OWN_STATE.split('/').count();
+        build_dirs(&state, dev, BUILD_DEPTH - below, &skip, &mut builds);
+    }
+    // What the box cannot see it cannot remove.
+    skip.extend(super::binds::covered_in_home().map(|rel| home.join(rel)));
     for top in ["home", "tree", "vartmp"] {
         build_dirs(&box_dir.join(top), dev, BUILD_DEPTH, &skip, &mut builds);
     }
@@ -1977,6 +1986,52 @@ mod tests {
             offered,
             vec!["web-main/vartmp/lane/node_modules".to_string()],
             "an installed tool or skein's browser links were offered"
+        );
+    }
+
+    /// **Build output under a part of the home a mount covers inside the box is not offered**: the
+    /// box sees the mount there and cannot remove what is under it. Beside those, and in the box's
+    /// own `~/.local/state`, which is mounted back from its home, it is.
+    ///
+    /// What would make it fail: `box_cleanables` not skipping `binds::covered_in_home` (each path
+    /// under a cover is offered), or skipping `~/.local` whole (the one in `~/.local/state` is not).
+    #[test]
+    fn build_output_a_mount_hides_from_the_box_is_not_offered() {
+        let _lock = env_lock();
+        let dir = tempdir();
+        let base: &Path = dir.as_ref();
+        let root = base.join("fleet");
+        let mut pins = env_pins();
+        pins.set("SKEIN_FLEET_ROOT", &root);
+        pins.set("SKEIN_HOME", base.join("skein"));
+        let home = root.join("web-main/home");
+        for at in [
+            ".local/share/tool",
+            ".claude/projects/-proj",
+            ".claude/sessions/x",
+            ".repo-tools/x",
+            ".skein-bin/x",
+            ".cargo/bin/x",
+            ".rustup/x",
+            ".cargo/mine",
+            ".local/state/tool",
+            "work",
+        ] {
+            put(&home.join(at).join("node_modules/left-pad/index.js"));
+        }
+        let mut offered: Vec<String> = box_cleanables("web-main", &BoxProcesses::default())
+            .unwrap()
+            .into_iter()
+            .map(|c| c.shown)
+            .collect();
+        offered.sort();
+        assert_eq!(
+            offered,
+            [
+                "~/.cargo/mine/node_modules",
+                "~/.local/state/tool/node_modules",
+                "~/work/node_modules",
+            ]
         );
     }
 

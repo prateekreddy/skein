@@ -813,7 +813,7 @@ fn peer_network(of: &CoverOf) -> Vec<Wall> {
     if of.visiting || of.home.is_empty() || of.runtime_dir.is_empty() {
         return Vec::new();
     }
-    let sessions = format!("{}/.claude/sessions", of.home);
+    let sessions = format!("{}/{}", of.home, super::binds::PEER_SESSIONS);
     let socks = format!("{}/cc-socks", of.runtime_dir);
     let both = vec![
         Check::Ensured(sessions.clone()),
@@ -1307,6 +1307,15 @@ mod tests {
             );
         }
         assert!(!has(&ordinary, &docker), "{ordinary:?}");
+        for w in &ordinary {
+            if let Some(rel) = w.mount.at().strip_prefix("/home-of-sandbox/") {
+                assert!(
+                    crate::fleet::binds::covered_in_home()
+                        .any(|c| std::path::Path::new(rel).starts_with(c)),
+                    "{rel} is mounted in the home and not listed as covered"
+                );
+            }
+        }
         // Both halves wait on both being made, and the socket directory is bound after `/run` is
         // covered, or the tmpfs would throw it away.
         for w in ordinary
