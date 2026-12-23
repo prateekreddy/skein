@@ -246,7 +246,8 @@ impl Move {
             &self.old_fleet.join("web-main/home/.config/notes"),
             "the box's own home\n",
         );
-        for (file, text) in [(COUNTED, "41"), (SESSION, LAST_WORDS)] {
+        let turn = "{\"status\":\"working\"}\n";
+        for (file, text) in [(COUNTED, "41"), (SESSION, LAST_WORDS), ("turn.json", turn)] {
             write(&self.old_fleet.join(REPORTS).join(file), text);
         }
     }
@@ -472,8 +473,9 @@ impl Move {
 /// Fails if the volume's path does not travel (drop `written-at` from send's `SETTINGS` and the
 /// store and remote stay on the old path), if a box's remote is not pointed at the new volume, if
 /// a token or login travels, if any byte of the box, its conversation, its rules, what it reports
-/// about itself (drop `reports` from send's `FLEET_STATE`) or the repo's memory differs, or if
-/// anything of the old fleet changes.
+/// about itself (drop `reports` from send's `FLEET_STATE`) or the repo's memory differs, if what
+/// stays of its reports is not said (list it with the rest of the allow-list's, which cuts it off
+/// after five names), or if anything of the old fleet changes.
 #[test]
 fn an_sbx_fleet_moves_onto_an_empty_volume_with_every_box_repo_and_identity_intact() {
     if !usable() {
@@ -490,8 +492,11 @@ fn an_sbx_fleet_moves_onto_an_empty_volume_with_every_box_repo_and_identity_inta
         ),
         "{sent}"
     );
+    let stays = "fleet/.skein/reports/web-main (turn.json)";
+    assert!(sent.contains(stays), "{sent}");
 
     let received = mv.receive_here();
+    assert!(received.contains(stays), "{received}");
     assert!(
         received.contains("fleet-owner claim restored-backup"),
         "{received}"
@@ -521,6 +526,7 @@ fn an_sbx_fleet_moves_onto_an_empty_volume_with_every_box_repo_and_identity_inta
             "the box's {file} did not arrive"
         );
     }
+    assert!(!mv.new_fleet.join(REPORTS).join("turn.json").exists());
     for root in [&mv.new_home, &mv.new_fleet] {
         for (path, entry) in print_of(root) {
             assert!(

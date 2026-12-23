@@ -468,15 +468,13 @@ fn a_boxs_reports_travel_as_its_history_and_not_as_its_state() {
     for left in [
         format!("fleet/.skein/reports/box-one ({})", stays.join(", ")),
         "fleet/.skein/reports/gone-box".to_string(),
+        "fleet/.skein/reports/box-one/diff.json (not a plain file".to_string(),
+        "fleet/.skein/reports/box-one/task.json (not a plain file".to_string(),
     ] {
         assert!(said.contains(&left), "{left} is not named: {said}");
     }
     let bundle = fs::read(fx.bundle()).unwrap();
     assert!(!contains(&bundle, SENTINEL.as_bytes()));
-    for file in ["task.json", "diff.json"] {
-        let named = format!("fleet/.skein/reports/box-one/{file} (not a plain file");
-        assert!(contains(&bundle, named.as_bytes()), "{file} is not named");
-    }
 }
 
 /// Fails if a named cache starts travelling, or if the allow-list stops holding back a state file

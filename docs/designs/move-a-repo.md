@@ -105,7 +105,7 @@ repo's boxes and keeps everything.
 
 ### 3. Pack the repo
 
-`skein migrate send` packs the whole skein and has no repo filter (`src/volume/send.rs:985`). Its
+`skein migrate send` packs the whole skein and has no repo filter (`src/volume/send.rs:989`). Its
 units already fall along repo lines: one per repo directory (`src/volume/send.rs:301`), one per
 box (`src/volume/send.rs:325`), and the transcripts of each box (`src/volume/send.rs:266`). A repo's
 send takes:
@@ -128,7 +128,7 @@ state. That gap is its own item, SKEIN-1716.
 
 What never travels is the list a bundle already keeps out (`src/volume/plan.rs:120`): tokens,
 logins, `.credentials*`, SSH keys, the cockpit token. A git config with a password in a remote URL
-refuses the whole send, as today (`src/volume/send.rs:861`). Placement records are not carried
+refuses the whole send, as today (`src/volume/send.rs:865`). Placement records are not carried
 **[U]**: they describe this sandbox, and a box placed afresh on its first start there needs none.
 The packing item checks that.
 

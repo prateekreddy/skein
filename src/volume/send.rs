@@ -177,7 +177,7 @@ pub(super) fn box_reports(name: &str, unit: &mut Unit, left: &mut LeftOut) {
         });
     }
     if !stays.is_empty() {
-        left.not_on_allow_list
+        left.reports
             .push(format!("{} ({})", plain(&tar), listed(&stays)));
     }
 }
@@ -216,7 +216,7 @@ fn plan_units(options: &SendOptions, left: &mut LeftOut) -> Result<Vec<Unit>, St
                     Some(of) if !of.starts_with('.') && real_dir(&root.join(of)) => {
                         box_reports(of, &mut fleet_state, left)
                     }
-                    _ => left.not_on_allow_list.push(format!(
+                    _ => left.reports.push(format!(
                         "fleet/.skein/{REPORTS}/{}",
                         plain(&of.to_string_lossy())
                     )),
@@ -547,7 +547,7 @@ impl Walk<'_> {
         }
         if let Some(cap) = self.unit.plain.get(source) {
             if !kind.is_file() || meta.len() > *cap {
-                self.left.not_on_allow_list.push(format!(
+                self.left.reports.push(format!(
                     "{} (not a plain file of at most {})",
                     shown(tar),
                     human(cap.div_ceil(1024))
@@ -786,6 +786,10 @@ pub(super) fn left_out_text(left: &LeftOut) -> String {
     line(
         "Not on the list of skein state that travels",
         &left.not_on_allow_list,
+    );
+    line(
+        "Of what boxes report about themselves; a box's state is written again when it starts",
+        &left.reports,
     );
     line("UNREADABLE, so NOT backed up", &left.unreadable);
     line(

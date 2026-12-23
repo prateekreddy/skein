@@ -2004,7 +2004,7 @@ cited_by = ["docs/designs/jobs-on-another-machine.md", "docs/designs/move-a-repo
 line = "const MODE_MASK: u32 = 0o1777;"
 cited_by = ["docs/designs/jobs-on-another-machine.md"]
 
-["src/volume/bundle.rs:785"]
+["src/volume/bundle.rs:788"]
 line = "pub(super) fn extract("
 cited_by = ["docs/designs/jobs-on-another-machine.md"]
 
@@ -2076,15 +2076,15 @@ cited_by = ["docs/designs/move-a-repo.md"]
 line = "fn docker_note() -> DockerNote {"
 cited_by = ["docs/designs/move-a-repo.md"]
 
-["src/volume/send.rs:861"]
+["src/volume/send.rs:865"]
 line = "if !url_credentials.is_empty() {"
 cited_by = ["docs/designs/move-a-repo.md"]
 
-["src/volume/send.rs:985"]
+["src/volume/send.rs:989"]
 line = "pub fn migrate_send(file: &str, options: &SendOptions) -> Result<String, String> {"
 cited_by = ["docs/designs/move-a-repo.md"]
 
-["src/volume/send.rs:1057"]
+["src/volume/send.rs:1061"]
 line = "\"{} holds a half-finished move, so it is not a whole installation. Nothing was \\"
 cited_by = ["docs/recovery-survey.md"]
 
