@@ -744,6 +744,10 @@ pub struct View {
     /// waits.
     #[serde(default)]
     pub holders: Vec<Holder>,
+    /// Why nothing is granted now, while skein cannot read the queue ([`UNREAD_IN_A_BOX`]), and
+    /// empty while it can. The jobs beside it are as the last tick that read the queue left them.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub unread: String,
 }
 
 /// A running job, in a view whose box has a job waiting.
@@ -1625,6 +1629,7 @@ pub fn view_for(queue: &Queue, name: &str, pool: Pool, now: DateTime<Utc>) -> Vi
         jobs,
         ahead,
         holders,
+        unread: String::new(),
     }
 }
 
@@ -1695,14 +1700,42 @@ fn rough_start(
     None
 }
 
-pub fn read_queue(path: &Path) -> Queue {
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_else(|| Queue {
+/// The queue at `path`: empty when there is no file yet, and an error naming the file when it is
+/// there and cannot be read or parsed, which is not an empty queue.
+pub fn read_queue(path: &Path) -> Result<Queue, String> {
+    Ok(
+        crate::util::read_json_or_why(path)?.unwrap_or_else(|| Queue {
             schema: 1,
             jobs: Vec::new(),
-        })
+        }),
+    )
+}
+
+/// [`read_queue`], empty as well while it cannot be read: for what only shows the jobs beside
+/// something else. The jobs list and each box's view say that it cannot be read ([`queue_unread`]).
+pub fn queue_as_known(path: &Path) -> Queue {
+    read_queue(path).unwrap_or_default()
+}
+
+/// What a box is told while skein cannot read the queue: in its view ([`View::unread`]), which its
+/// waiting `skein-job` says. Not the file or the error, which are the owner's to mend.
+pub const UNREAD_IN_A_BOX: &str = "skein cannot read the fleet's heavy-work queue, so it starts \
+     no job from it. The owner's Fleet page says why and what to do";
+
+/// What the owner is told while skein cannot read the queue, on the Fleet page.
+fn queue_unread(why: &str) -> crate::state::locks::Unread {
+    crate::state::locks::Unread {
+        says: format!(
+            "skein cannot read the queue of heavy jobs ({why}). Until it can, it starts no job \
+             from the queue, and none can be stopped or moved from here. Running jobs carry on, \
+             and this list is as skein last read it"
+        ),
+        fix: "make that file readable by the user skein runs as, or if its contents are damaged, \
+              delete it: skein then lists the jobs again from what their boxes asked, shows the \
+              running ones as waiting until there are cores for them, and sends again any that \
+              was sent to another machine. It reads the file again by itself, with no restart"
+            .into(),
+    }
 }
 
 pub fn read_view(state: &Path) -> Option<View> {
@@ -1727,6 +1760,11 @@ pub(crate) fn write_json(path: &Path, value: &impl Serialize) -> Result<(), Stri
 /// is what [`schedule`] admits on. `machine` is how busy the whole machine is ([`machine::Busy`]):
 /// its `now`, the cores busy since the caller's last tick, is what [`schedule`] admits on, `None`
 /// to gate nothing on it, and its averages go to the cockpit's jobs list with the jobs' own.
+///
+/// **A queue that is there and cannot be read is left as it is**, and is this tick's error: taken
+/// as empty and written back, every running job would lose its grant and every job its place.
+/// Nothing starts, stops or moves meanwhile, running jobs carry on, and the views say why
+/// ([`say_unread`]).
 pub fn tick(
     places: &Places,
     limits: Limits,
@@ -1735,8 +1773,14 @@ pub fn tick(
     rates: &mut cgroup::Rates,
     machine: &machine::Busy,
 ) -> Result<Queue, String> {
-    let mut queue = read_queue(&places.queue);
     let requests = read_requests(&places.requests);
+    let mut queue = match read_queue(&places.queue) {
+        Ok(queue) => queue,
+        Err(why) => {
+            say_unread(places, limits, &requests, &why, now)?;
+            return Err(crate::state::locks::unreadable_refusal(&places.queue, &why));
+        }
+    };
     let cgroups = places.cgroups.clone();
     let alive = move |name: &str, pid: u32, started: Option<u64>| {
         wrapper_alive(&cgroups, name, pid, started)
@@ -1968,18 +2012,11 @@ pub fn tick(
         }
         let view = view_for(&queue, &name, pool, now);
         let prev = read_view(&state);
-        let unchanged = prev.as_ref().is_some_and(|p| {
-            View {
-                at: view.at.clone(),
-                ..p.clone()
-            } == view
-                && secs_between(&p.at, now) < VIEW_FRESH.as_secs() as i64
-        });
         // A box with nothing to show and no view yet gets none: most boxes never queue anything.
-        if unchanged || (prev.is_none() && view.jobs.is_empty()) {
+        if prev.is_none() && view.jobs.is_empty() {
             continue;
         }
-        if let Err(e) = write_json(&view_path(&state), &view) {
+        if let Err(e) = write_view(&state, prev.as_ref(), &view, now) {
             failed.push(format!("{name}: {e}"));
         }
     }
@@ -2013,6 +2050,79 @@ pub fn tick(
     match failed.is_empty() {
         true => Ok(queue),
         false => Err(failed.join("; ")),
+    }
+}
+
+/// Write a box's `view` where its wrappers read it, unless `prev`, the one there, says the same and
+/// is fresh ([`VIEW_FRESH`]).
+fn write_view(
+    state: &Path,
+    prev: Option<&View>,
+    view: &View,
+    now: DateTime<Utc>,
+) -> Result<(), String> {
+    let unchanged = prev.is_some_and(|p| {
+        View {
+            at: view.at.clone(),
+            ..p.clone()
+        } == *view
+            && secs_between(&p.at, now) < VIEW_FRESH.as_secs() as i64
+    });
+    match unchanged {
+        true => Ok(()),
+        false => write_json(&view_path(state), view),
+    }
+}
+
+/// A tick's views while the queue cannot be read, `why`: the cockpit's jobs list and each box's
+/// view as they were, saying so. A box with a request and no view yet gets one, so the wrapper that
+/// filed it hears why it waits.
+fn say_unread(
+    places: &Places,
+    limits: Limits,
+    requests: &BTreeMap<String, BTreeMap<String, Request>>,
+    why: &str,
+    now: DateTime<Utc>,
+) -> Result<(), String> {
+    let mut failed = Vec::new();
+    let list = FleetView {
+        at: stamp(now),
+        cores: limits.cores,
+        unread: Some(queue_unread(why)),
+        ..fleet_view_at(&fleet_view_path(places))
+    };
+    if let Err(e) = write_json(&fleet_view_path(places), &list) {
+        failed.push(format!("the cockpit's jobs list: {e}"));
+    }
+    for entry in std::fs::read_dir(&places.states)
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let state = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let prev = read_view(&state);
+        let asked = requests.get(&name).is_some_and(|mine| !mine.is_empty());
+        if !state.is_dir() || (prev.is_none() && !asked) {
+            continue;
+        }
+        let view = View {
+            schema: 1,
+            at: stamp(now),
+            cores: limits.cores,
+            unread: UNREAD_IN_A_BOX.into(),
+            ..prev.clone().unwrap_or_default()
+        };
+        if let Err(e) = write_view(&state, prev.as_ref(), &view, now) {
+            failed.push(format!("{name}: {e}"));
+        }
+    }
+    match failed.is_empty() {
+        true => Ok(()),
+        false => Err(format!(
+            "the queue cannot be read ({why}), and it could not be said: {}",
+            failed.join("; ")
+        )),
     }
 }
 
@@ -2211,7 +2321,7 @@ pub fn ask_owner_stop(places: &Places, box_name: &str, id: &str) -> Result<(), S
     if !crate::util::valid_name(box_name) || !id_is_nameable(id) {
         return Err(gone());
     }
-    let queue = read_queue(&places.queue);
+    let queue = read_queue(&places.queue).map_err(|why| queue_unread(&why).says)?;
     if !queue
         .jobs
         .iter()
@@ -2294,7 +2404,7 @@ pub fn ask_owner_front(places: &Places, box_name: &str, id: &str) -> Result<(), 
     if !crate::util::valid_name(box_name) || !id_is_nameable(id) {
         return Err(gone());
     }
-    let queue = read_queue(&places.queue);
+    let queue = read_queue(&places.queue).map_err(|why| queue_unread(&why).says)?;
     if !queue
         .jobs
         .iter()
@@ -2343,11 +2453,12 @@ pub fn front_from_cockpit(box_name: &str, id: &str) -> Result<bool, String> {
     let deadline = std::time::Instant::now() + LOOK_EVERY * 4;
     while std::time::Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(200));
-        let done = read_queue(&places.queue)
-            .jobs
-            .iter()
-            .find(|j| j.box_name == box_name && j.id == id)
-            .is_none_or(|j| !j.fronted.is_empty() || j.state != "waiting");
+        let done = read_queue(&places.queue).is_ok_and(|q| {
+            q.jobs
+                .iter()
+                .find(|j| j.box_name == box_name && j.id == id)
+                .is_none_or(|j| !j.fronted.is_empty() || j.state != "waiting")
+        });
         if done {
             return Ok(true);
         }
@@ -2579,11 +2690,12 @@ pub fn stop_from_cockpit(box_name: &str, id: &str) -> Result<bool, String> {
     let deadline = std::time::Instant::now() + LOOK_EVERY * 4;
     while std::time::Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(200));
-        let ended = read_queue(&places.queue)
-            .jobs
-            .iter()
-            .find(|j| j.box_name == box_name && j.id == id)
-            .is_none_or(|j| !j.is_active());
+        let ended = read_queue(&places.queue).is_ok_and(|q| {
+            q.jobs
+                .iter()
+                .find(|j| j.box_name == box_name && j.id == id)
+                .is_none_or(|j| !j.is_active())
+        });
         if ended {
             return Ok(true);
         }
@@ -2628,6 +2740,10 @@ pub struct FleetView {
     /// rows of `jobs`, whose readers take every row there as waiting or running.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub finished: Vec<FleetJob>,
+    /// That the queue cannot be read, and what to do; `None` while it can. The rest is then as the
+    /// last tick that read it left it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unread: Option<crate::state::locks::Unread>,
 }
 
 /// One row of the cockpit's jobs list.
@@ -2804,17 +2920,22 @@ pub fn fleet_view(
         busy_avg: machine.over.clone(),
         jobs,
         finished,
+        unread: None,
     }
+}
+
+/// The jobs list at `path`, empty when there is none to read: each tick writes it whole.
+fn fleet_view_at(path: &Path) -> FleetView {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
 }
 
 /// The jobs list as the last tick wrote it, and whether that tick was recent enough that the
 /// queue is still running.
 pub fn read_fleet_view(now: DateTime<Utc>) -> (FleetView, bool) {
-    let path = queue_path().with_file_name("fleet.json");
-    let view: FleetView = std::fs::read_to_string(path)
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_default();
+    let view = fleet_view_at(&queue_path().with_file_name("fleet.json"));
     let fresh = parse_stamp(&view.at)
         .is_some_and(|_| secs_between(&view.at, now) < VIEW_FRESH.as_secs() as i64);
     (view, fresh)
@@ -2922,6 +3043,78 @@ mod tests {
         fn view(&self, b: &str) -> View {
             read_view(&self.places.states.join(b)).expect("no view written")
         }
+    }
+
+    /// **A queue that is there and cannot be read is never read as empty and written back**: the
+    /// tick grants nothing and leaves the file, every view says why with its jobs as they were, a
+    /// stop is refused in the same words, and the job that was running still is once the file reads.
+    ///
+    /// One core, a job running and one waiting; then the file is damaged, a third is filed in a box
+    /// with no view yet, and a tick runs.
+    ///
+    /// What would make it fail: a damaged queue read as empty (the waiting job is granted beside
+    /// the running one, whose grant is gone, and the file is written over), or a box with no view
+    /// being left to wait without a word.
+    #[test]
+    fn a_queue_that_cannot_be_read_is_left_alone_and_nothing_is_granted() {
+        let f = Fleet::new(&["web-one", "web-two", "web-new"]);
+        let one = || machine(1);
+        f.submit("web-one", "j-1", 11, serde_json::json!({ "cores": 1 }));
+        f.tick(0, one(), &[]);
+        f.submit("web-two", "j-2", 12, serde_json::json!({ "cores": 1 }));
+        f.tick(2, one(), &[]);
+        let good = std::fs::read(&f.places.queue).unwrap();
+        let torn = &good[..good.len() / 2];
+        std::fs::write(&f.places.queue, torn).unwrap();
+        f.submit("web-new", "j-3", 13, serde_json::json!({ "cores": 1 }));
+
+        let tick_now = |secs: i64| {
+            tick(
+                &f.places,
+                one(),
+                &|b| b.to_string(),
+                at(secs),
+                &mut cgroup::Rates::default(),
+                &machine::Busy::now(None),
+            )
+        };
+        let why = tick_now(4).unwrap_err();
+        assert!(
+            why.contains("queue.json") && why.contains("left alone"),
+            "{why}"
+        );
+        // The same words again, which is what has the loop print them once.
+        assert_eq!(tick_now(6).unwrap_err(), why);
+        assert_eq!(std::fs::read(&f.places.queue).unwrap(), torn);
+        let state = |b: &str| f.view(b).jobs.first().map(|j| j.state.clone());
+        for (b, was) in [
+            ("web-one", Some("granted")),
+            ("web-two", Some("waiting")),
+            ("web-new", None),
+        ] {
+            assert_eq!(f.view(b).unread, UNREAD_IN_A_BOX, "{b}");
+            assert_eq!(state(b).as_deref(), was, "{b}");
+        }
+        let list = fleet_view_at(&fleet_view_path(&f.places));
+        assert_eq!(list.jobs.len(), 2, "{list:?}");
+        let says = list.unread.expect("the jobs list does not say it").says;
+        assert!(says.contains("queue.json"), "{says}");
+        let stop = ask_owner_stop(&f.places, "web-one", "j-1").unwrap_err();
+        assert_eq!(stop, says);
+
+        std::fs::write(&f.places.queue, &good).unwrap();
+        let queue = tick_now(8).unwrap();
+        let states: Vec<_> = queue
+            .jobs
+            .iter()
+            .map(|j| (j.id.as_str(), j.state.as_str()))
+            .collect();
+        assert_eq!(
+            states,
+            [("j-1", "granted"), ("j-2", "waiting"), ("j-3", "waiting")]
+        );
+        assert_eq!(f.view("web-two").unread, "");
+        assert!(fleet_view_at(&fleet_view_path(&f.places)).unread.is_none());
     }
 
     /// A machine of `cores` cores, the default per-job cap and oversubscription, and memory unread.

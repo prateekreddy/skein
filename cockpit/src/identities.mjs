@@ -596,10 +596,14 @@ export const IDN_NONE = "__none";
 // What a page says while skein cannot read its identities (`git-grants`'s `identities_unread`, and
 // `identities` null beside it): the server's words, naming the file and what to do. "" while it can.
 // It is not the same as having none, so nothing drawn from the list may be said meanwhile.
-export const idnUnread = grants => idnCannotRead(grants && grants.identities_unread);
-// The same for the standing grants for a pair of repos (`pairs_unread`, with `pairs` null).
-export const idnPairsUnread = grants => idnCannotRead(grants && grants.pairs_unread);
-function idnCannotRead(u) {
+export const idnUnread = grants => cannotRead(grants && grants.identities_unread);
+// The same for the write access given to boxes (`grants_unread`, with `grants` null), and for the
+// standing grants for a pair of repos (`pairs_unread`, with `pairs` null).
+export const idnGrantsUnread = grants => cannotRead(grants && grants.grants_unread);
+export const idnPairsUnread = grants => cannotRead(grants && grants.pairs_unread);
+// What any page says of a file skein cannot read, from the server's `{ says, fix }`
+// (`state::locks::Unread`); "" for none.
+export function cannotRead(u) {
   if (!u || !u.says) return "";
   const fix = String(u.fix || "").trim();
   return `${idnCap(u.says)}.${fix ? ` To mend it, ${fix}.` : ""}`;

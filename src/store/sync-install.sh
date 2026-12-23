@@ -483,6 +483,11 @@ note() {
   h="$(sha256sum < "$2" 2>/dev/null | cut -d' ' -f1)" || return 0
   [ -n "$h" ] || return 0
   mkdir -p "$state" 2>/dev/null || return 0
+  # One that is there and cannot be read is left: rewriting it would lose its other lines.
+  if [ -e "$manifest" ] && ! cat "$manifest" >/dev/null 2>&1; then
+    echo "[sync] cannot read what skein installed here ($manifest), so the $1 it just installed is not recorded and will not refresh by itself" >&2
+    return 0
+  fi
   local tmp="$manifest.tmp.$$"
   { [ -r "$manifest" ] && awk -F'\t' -v k="$1" '$1!=k' "$manifest"; printf '%s\t%s\n' "$1" "$h"; } \
     > "$tmp" 2>/dev/null && mv "$tmp" "$manifest" 2>/dev/null || rm -f "$tmp" 2>/dev/null

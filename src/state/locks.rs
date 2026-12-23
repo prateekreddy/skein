@@ -213,6 +213,17 @@ pub(crate) fn unreadable_refusal(path: &Path, why: &str) -> String {
     )
 }
 
+/// That skein cannot read a file of the owner's, for whoever has to mend it: what is wrong, naming
+/// the file, and what to do about it. For the lists a page shows, where
+/// "none" and "cannot be read" would otherwise look alike.
+#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Unread {
+    #[serde(default)]
+    pub says: String,
+    #[serde(default)]
+    pub fix: String,
+}
+
 /// What [`update_json_on`] does about a file that is there and will not parse.
 enum OnUnreadable {
     /// Refuse the write and say so. The default answer, and what every caller wants unless it can

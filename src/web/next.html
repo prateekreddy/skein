@@ -2814,6 +2814,7 @@ function renderFleet() {
     + `<div class="fhtitle"><span class="fjtitle">Heavy jobs</span>`
     + `<span class="dim">A box runs heavy work with <code>skein-job run -- &lt;command&gt;</code>; a job never uses more than its grant while another runs or waits.</span></div>`
     + (q.stale && !(ps && ps.tone) ? `<div class="note fstale">The queue is not running: skein has not looked at it for a while, so this may be out of date.</div>` : "")
+    + (NX.jobs && NX.jobs.unread ? `<div class="note fstale" id="fqueueunread">${esc(cannotRead(NX.jobs.unread))}</div>` : "")
     + flBar(fleetCoresBar(NX.jobs, NX.res))
     + `<div class="fsub"><span class="lab">Waiting</span><span class="dim fcount">${q.lines.length}</span></div>`
     + flQueue(q) + `</section>`;
@@ -3161,6 +3162,7 @@ const FS = {
   settings: null, plan: null, res: null, browsers: null, machine: null,
   held: [],          // the repos a refused Holds off named
   peers: [],         // GET /api/machine/peers, its `peers`
+  peersUnread: null, // and its `peers_unread`, while it cannot read them
   forgottenBy: [],   // and its `forgotten_by`
   freshFor: 30, protocol: null,
   pair: { open: "", offered: null, said: "", tone: "", busy: false }, // Add a machine
@@ -3195,7 +3197,7 @@ async function loadFleetSet() {
 
 function fsTakePeers(answer) {
   const v = fleetPeersOf(answer);
-  FS.peers = v.peers; FS.forgottenBy = v.forgottenBy; FS.freshFor = v.freshFor; FS.protocol = v.protocol;
+  FS.peers = v.peers; FS.peersUnread = v.unread; FS.forgottenBy = v.forgottenBy; FS.freshFor = v.freshFor; FS.protocol = v.protocol;
 }
 
 // The peers' statuses, asked again when the event stream names `/api/machine/peers` (SKEIN-1938):
@@ -3279,7 +3281,7 @@ async function fsForget(id) {
       let answer = {};
       try { answer = JSON.parse(text); } catch { /* said as a forget without its told */ }
       if (answer.dismissed) F.said = "";
-      else { F.said = fleetForgetDone(peer, answer); F.tone = answer.told && answer.told.told === "unreachable" ? "bad" : "ok"; F.tunnel = fleetForgetTunnel(answer); fsForgetWatch(); }
+      else { F.said = fleetForgetDone(peer, answer); F.tone = (answer.told && answer.told.told === "unreachable") || fleetForgetKept(answer).length ? "bad" : "ok"; F.tunnel = fleetForgetTunnel(answer); fsForgetWatch(); }
       F.id = "";
     }
   } catch (e) {
@@ -3296,6 +3298,7 @@ function fsPeersInner() {
   const notes = FS.forgottenBy.map(n => `<div data-forgottenby="${esc(String(n.fleet_id || ""))}">`
     + `<span>${esc(fleetForgottenByLine(n, fsDay, fsTime))}</span> `
     + `<button type="button" class="btn" data-fsdismiss="${esc(String(n.fleet_id || ""))}">Dismiss</button></div>`).join("");
+  if (FS.peersUnread) return `<div class="bssaid bad" id="fspeersunread">${esc(cannotRead(FS.peersUnread))}</div>` + notes;
   if (!FS.peers.length) return notes || `<span class="dim">None yet.</span>`;
   return FS.peers.map(fsPeerHtml).join("") + notes;
 }
@@ -6167,7 +6170,7 @@ if (repoEl) {
 // `check` and `start` as the progress reports them. Cancel works until the whole stream has gone.
 const repoMoveEl = () => document.getElementById("rpmovebox");
 const repoMoveFresh = id => ({
-  id, open: false, plan: null, peers: null, protocol: null, to: "", caches: false, pass: "", again: "",
+  id, open: false, plan: null, peers: null, peersUnread: "", protocol: null, to: "", caches: false, pass: "", again: "",
   phase: "choose", progress: null, said: "", busy: false, poll: 0,
 });
 let MV = repoMoveFresh("");
@@ -6203,6 +6206,7 @@ async function openRepoMove(id, showProgress) {
   if (MV.id !== id) return;
   MV.plan = plan;
   MV.peers = peers && Array.isArray(peers.peers) ? peers.peers : [];
+  MV.peersUnread = peers ? cannotRead(peers.peers_unread) : "";
   MV.protocol = peers ? peers.protocol : null;
   renderRepoMove();
 }
@@ -6220,6 +6224,7 @@ function repoMoveTargetHtml() {
   const peers = MV.peers === null ? `<div class="dim">Asking which machines are paired…</div>`
     : rows.length ? rows.map(t => `<label class="mvto${t.ok ? "" : " off"}" data-to="${esc(t.id)}"><input type="radio" name="mvto" value="${esc(t.id)}"${MV.to === t.id ? " checked" : ""}${t.ok ? "" : " disabled"}>`
       + `<span class="mvtn">${esc(t.name)}</span><span class="dim mvts">${esc(t.says)}</span></label>`).join("")
+    : MV.peersUnread ? `<div class="rpsaid bad" id="mvpeersunread">${esc(MV.peersUnread)}</div>`
     : `<div class="dim">No machine is paired with this one. Pair one under Settings, Fleet.</div>`;
   return `<div class="mvsec"><div class="lab">To</div>${peers}`
     + `<div class="dim">A machine that is not listed, or not reachable from here?</div>`
@@ -7266,9 +7271,11 @@ function drawIds() {
   }
   html += `</div></section>`;
   const given = idnGrants(IDS.grants, now);
+  const givenUnread = idnGrantsUnread(IDS.grants);
   html += `<section class="idsec" aria-label="Access you gave for a while"><div class="csub"><span class="lab">Access you gave for a while</span></div><div id="idsgrants">`
     + (given.length ? given.map(g => `<div class="iduse" data-grant="${esc(g.box)}"><span class="idul"><span><span class="mono">${esc(g.box)}</span> may push to <span class="mono">${esc(g.repo)}</span></span>`
       + `<span class="dim">${esc(g.left)}</span><span class="pgrow"></span><button type="button" class="btn" data-ids="end" data-box="${esc(g.box)}" data-repo="${esc(g.repo)}">End now</button></span></div>`).join("")
+      : givenUnread ? `<div class="note iderr" id="idsgrantsunread">${esc(givenUnread)}</div>`
       : `<div class="note">No box has write access to another repo.</div>`) + `</div>`;
   // Standing grants for a pair of repos (SKEIN-1702): withdrawn on their own, each box's access
   // above left as it is.

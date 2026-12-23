@@ -179,7 +179,8 @@ const grantsBody = () => ({
     id: c.id, label: held.labels[c.id] || "", kind: c.kind, repos: c.repos, has_token: true, unchecked: "", turned_down: "", cannot_read: "", reaches_more: [], reaches_all: false, problem: "",
     expires: "", expiry_asked: "", sso_url: "", sso_asked: "", ...(held.more[c.id] || {}),
   })),
-  grants: held.grants,
+  grants: held.grantsUnread ? null : held.grants,
+  grants_unread: held.grantsUnread || null,
   // The standing grants for a pair of repos, read from the real file the real withdraw route
   // writes (SKEIN-1702), so what the page shows after a withdrawal is what the server left.
   pairs: held.pairsUnread ? null : pairsOnDisk(),
@@ -937,6 +938,18 @@ await check("a reload comes back to the identities, and a repo's name there open
   if (await visible("#cost")) throw new Error("Cost is on screen");
   await page.locator('#idsuses [data-repo="alpha"]').click();
   if (!(await until(async () => await visible("#repopage")))) throw new Error("the repo's name did not open its page");
+});
+
+// Broken by: the page not drawing `grants_unread`, and saying no box has write access.
+await check("write access skein cannot read is said where it is listed, never as none given", async () => {
+  held.grantsUnread = { says: "skein cannot read the write access you gave to boxes (parsing /x/git-grants.json: EOF)", fix: "make that file readable" };
+  await page.evaluate(() => go("settings"));
+  await readAgain();
+  const words = "Skein cannot read the write access you gave to boxes (parsing /x/git-grants.json: EOF). To mend it, make that file readable.";
+  if (!(await until(async () => (await text("#idsgrants")) === words))) throw new Error(`it says ${await text("#idsgrants")}`);
+  held.grantsUnread = null;
+  await readAgain();
+  if (!(await until(async () => (await page.locator("#idsgrantsunread").count()) === 0))) throw new Error("it still says it once the file reads again");
 });
 
 // Broken by: the page not drawing `pairs_unread`, or keeping the pairs it listed before.

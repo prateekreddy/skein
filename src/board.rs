@@ -94,7 +94,7 @@ pub fn load_views() -> Vec<BoxView> {
     // The heavy-work queue, read once for the board as the disk is: each row says the jobs that run
     // with no turn watching them (SKEIN-1523).
     let running_jobs =
-        crate::jobs::running_by_box(&crate::jobs::read_queue(&crate::jobs::queue_path()));
+        crate::jobs::running_by_box(&crate::jobs::queue_as_known(&crate::jobs::queue_path()));
 
     let mut views: Vec<BoxView> = names
         .into_iter()

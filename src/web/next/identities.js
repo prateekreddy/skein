@@ -383,9 +383,11 @@ function drawIds() {
   }
   html += `</div></section>`;
   const given = idnGrants(IDS.grants, now);
+  const givenUnread = idnGrantsUnread(IDS.grants);
   html += `<section class="idsec" aria-label="Access you gave for a while"><div class="csub"><span class="lab">Access you gave for a while</span></div><div id="idsgrants">`
     + (given.length ? given.map(g => `<div class="iduse" data-grant="${esc(g.box)}"><span class="idul"><span><span class="mono">${esc(g.box)}</span> may push to <span class="mono">${esc(g.repo)}</span></span>`
       + `<span class="dim">${esc(g.left)}</span><span class="pgrow"></span><button type="button" class="btn" data-ids="end" data-box="${esc(g.box)}" data-repo="${esc(g.repo)}">End now</button></span></div>`).join("")
+      : givenUnread ? `<div class="note iderr" id="idsgrantsunread">${esc(givenUnread)}</div>`
       : `<div class="note">No box has write access to another repo.</div>`) + `</div>`;
   // Standing grants for a pair of repos (SKEIN-1702): withdrawn on their own, each box's access
   // above left as it is.

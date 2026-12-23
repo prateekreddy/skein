@@ -110,7 +110,8 @@ These are the next to move. Each is read outside the module that owns its type. 
 it is for a reason another lane or item holds:
 
 - **`jobs/queue.json`**, `jobs::Queue` of `jobs::Job`. The board, `resource_signal`,
-  `fleet::clean` and `remotejob` read it through `jobs::read_queue`. `Job` carries `jobs`' own
+  `fleet::clean` and `remotejob` read it through `jobs::queue_as_known`, empty while it cannot be
+  read; the tick reads it through `jobs::read_queue`, which refuses then. `Job` carries `jobs`' own
   `Usage` and `remote::Sent`, so moving the type moves them too. Only `jobs` writes it.
 - **`boxes/<name>/signals/resources.json`**, `resource_signal::Signals`. `jobs` reads the memory
   ask through `state::boxes::asked_to_free_memory`. The full type depends on `jobs::pulse` and on

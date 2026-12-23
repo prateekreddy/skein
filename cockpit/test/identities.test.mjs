@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import {
-  IDN_PAGE, idnAddBody, idnAddOffer, idnApp, idnAppInstall, idnAppSetupBody, idnCredential, idnIdentityBody, idnSlugs, idnGrants, idnNewId, idnPairs, idnPairsUnread, idnOrgToAuthorise, idnProbe,
+  IDN_PAGE, idnAddBody, idnAddOffer, idnApp, idnAppInstall, idnAppSetupBody, idnCredential, idnIdentityBody, idnSlugs, idnGrants, idnGrantsUnread, idnNewId, idnPairs, idnPairsUnread, idnOrgToAuthorise, idnProbe,
   idnReadToken, idnRefusal, idnRemoval, idnRemoveArmed, idnRemoveName, idnRows, idnTickBody, idnTicks,
   idnTable, idnTableFilter, idnAttention, idnHealthRow, idnRepoGone, idnUnread, idnTickEffect, idnPickToken, idnRenameBody, idnTokenName, idnShortDate, idnHere, idnSwitchOffer,
   IDN_ASKS_AGAIN, IDN_WARN_DAYS, idnExpiryAt, idnMore, idnWithMore, idnExpiryOf, idnSsoLink, idnSsoUrl, idnOrgPending, idnTypedClassic,
@@ -397,6 +397,15 @@ test("standing grants skein cannot read are said, and none is listed", () => {
   assert.deepEqual(idnPairs(g), []);
   assert.equal(idnPairsUnread({ pairs: [], pairs_unread: null }), "");
   assert.equal(idnUnread(g), "");
+});
+
+// Broken by: the boxes' own field not read, or `grants: null` breaking the list.
+test("write access skein cannot read is said, and none is listed", () => {
+  const g = { grants: null, grants_unread: { says: "skein cannot read the write access you gave to boxes (parsing /x/git-grants.json: EOF)", fix: "make that file readable" } };
+  assert.equal(idnGrantsUnread(g), "Skein cannot read the write access you gave to boxes (parsing /x/git-grants.json: EOF). To mend it, make that file readable.");
+  assert.deepEqual(idnGrants(g, 0), []);
+  assert.equal(idnGrantsUnread({ grants: [], grants_unread: null }), "");
+  assert.equal(idnPairsUnread(g), "");
 });
 
 // Broken by: `idnTable` reading null identities as an empty list ("Identity gone", and a row in
