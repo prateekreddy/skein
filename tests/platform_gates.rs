@@ -2105,7 +2105,7 @@ fn token_and_pin_faults(file: &str, text: &str, all: &[(String, String)]) -> Vec
         let rest = lines.take_while(|l| l.is_empty() || l.starts_with(' '));
         Some(
             std::iter::once(inline)
-                .chain(rest.map(|l| l.trim_start_matches("  ").to_string()))
+                .chain(rest.map(|l| l.strip_prefix("  ").unwrap_or(&l).to_string()))
                 .filter(|l| !l.trim().is_empty() && !l.trim().starts_with('#'))
                 .collect(),
         )
