@@ -17,7 +17,7 @@
 //
 // Its place in Settings is its row in `SETTING_PAGES` (settings.js), which makes its nav button and
 // its body and calls `showTracking` when it is chosen. Its own styles are added here.
-const TRK = { status: null, error: "", adding: false, making: false, ask: null, said: {}, busy: "" };
+const TRK = { status: null, error: "", adding: false, blank: null, ask: null, said: {}, busy: "" };
 let trkTicket = 0;
 const trkEl = document.getElementById("tracking");
 (() => {
@@ -109,17 +109,28 @@ async function trkSend(url, init) {
   if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim().split("\n")[0]);
   return r.json();
 }
-async function trkSave(card) {
-  const id = card.dataset.conn;
-  const val = f => card.querySelector(`[data-field="${f}"]`).value;
-  const sent = { label: val("label"), gateway_url: val("gateway_url"), token: val("token") };
+// One save at a time, each the card as it was when the field was left. What is typed in the card
+// meanwhile stays (`rdSent`, redraw.js).
+let trkSaving = Promise.resolve();
+function trkSave(card) {
+  const field = f => card.querySelector(`[data-field="${f}"]`);
+  const fields = ["label", "gateway_url", "token"].map(field);
+  if (!card.dataset.conn && !field("gateway_url").value.trim()) return;
+  const [label, gateway_url, token] = fields.map(f => f.value);
+  const settle = rdSent(fields);
+  const to = card.dataset.conn ? { id: card.dataset.conn } : TRK.blank;
+  trkSaving = trkSaving.then(() => trkSaveCard(to, { label, gateway_url, token }, settle));
+}
+// `to` is whose card it is. The blank one's (`TRK.blank`) has its id once a save made the
+// connection, so a second change queued behind that one changes it rather than making another.
+async function trkSaveCard(to, sent, settle) {
+  const id = to.id;
+  if (id ? !trkConn(id) : !TRK.adding || to !== TRK.blank) return;
   const body = trkSaveBody(id, sent);
-  if (!id && !body.gateway_url) return;
-  // A new connection is made once: a second change while it is being saved would make another.
-  if (!id && TRK.making) return;
-  if (!id) TRK.making = true;
   TRK.said[id] = { text: "saving…", tone: "" };
-  drawTracking();
+  // After the event the save began in: a Tab out of a field fires its change before the focus moves,
+  // and the field it is going to would be replaced on the way.
+  setTimeout(drawTracking);
   const before = new Set(((TRK.status && TRK.status.connections) || []).map(c => c.id));
   try {
     const s = await trkSend("/api/sync/connections", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
@@ -128,21 +139,18 @@ async function trkSave(card) {
     if (!id) {
       saved = ((s.connections || []).find(c => !before.has(c.id)) || {}).id || "";
       TRK.adding = false; delete TRK.said[""];
+      // The blank card is that connection's from here, so what is being typed in it stays.
+      to.id = saved;
+      const card = trkEl.querySelector('[data-conn=""]');
+      if (card && saved) { card.dataset.conn = saved; card.dataset.subject = saved; }
     }
+    settle(true);
     if (saved) TRK.said[saved] = { text: body.token ? "Saved, with its token." : "Saved.", tone: "ok" };
   } catch (e) {
     TRK.said[id] = { text: `Not saved: ${e.message}`, tone: "bad" };
-    if (!id) TRK.making = false;
-    drawTracking();
-    return;
   }
-  if (!id) TRK.making = false;
   // The card is drawn from the server's answer, not from what was typed: the token field is
-  // emptied, so a saved token is not left typed on the page. A field typed into since is left as it
-  // is: what it holds was not in this save.
-  for (const i of trkEl.querySelectorAll(`[data-conn="${CSS.escape(id)}"] input[data-field]`)) {
-    if (i.value === sent[i.dataset.field]) i.value = i.defaultValue;
-  }
+  // emptied, so a saved token is not left typed on the page.
   drawTracking();
 }
 // The connection's name as typed goes with the press, and the server refuses it without
@@ -186,7 +194,7 @@ if (trkEl) {
   trkEl.addEventListener("click", e => {
     const t = e.target;
     if (t.closest("#trkadd")) {
-      TRK.adding = true; delete TRK.said.top;
+      TRK.adding = true; TRK.blank = { id: "" }; delete TRK.said.top;
       drawTracking();
       trkEl.querySelector('[data-conn=""] [data-field="gateway_url"]')?.focus();
       return;

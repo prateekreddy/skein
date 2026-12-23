@@ -33,6 +33,9 @@
 // The checks under "a press that leaves a field" fail when `redraw` does not keep what is pressed
 // (`rdPressed` never set); with only the button kept, and not the label in it, the second fails.
 //
+// The checks under "a save answered while its field is typed in", and next-repo.mjs's of the same,
+// fail when `rdStays` does not look at a field's last save (the answer draws over what was typed).
+//
 //   node tests/ui/next-keeptyping.mjs
 import { chromium } from "playwright";
 import fs from "node:fs";
@@ -480,6 +483,129 @@ await check("the rest of an answer whose question is withdrawn presses nothing, 
   if (!(await paletteOpen())) throw new Error("after Escape, n does not open the palette");
   await page.keyboard.press("Escape");
   page.off("request", onSend);
+});
+
+console.log("\na save answered while its field is typed in");
+// SKEIN-2051, the pages beside a repo's that save a field as it is changed; a repo's own page is
+// next-repo.mjs's. Each save is held at the browser's edge and let through once more is typed.
+const holdPost = async (url, answer = route => route.continue()) => {
+  let open = null;
+  const gate = new Promise(res => { open = res; });
+  const posts = [];
+  const on = async route => {
+    if (route.request().method() !== "POST") return route.fallback();
+    posts.push(JSON.parse(route.request().postData() || "null"));
+    await gate;
+    await answer(route, posts.length);
+  };
+  await page.route(url, on);
+  return { posts, release: () => open(), end: () => page.unroute(url, on) };
+};
+const drawnAs = (sel, v) => until(() => page.evaluate(([s, want]) => document.querySelector(s)?.defaultValue === want, [sel, v]));
+const saysSaved = async (sel, what) => { if (!(await until(async () => /^Saved/.test(await page.locator(sel).innerText())))) throw new Error(`${what} says ${JSON.stringify(await page.locator(sel).innerText())}`); };
+const openSetting = async key => {
+  await page.locator("#nav-settings").click();
+  await page.locator(`.setnav [data-setting="${key}"]`).click();
+};
+await check("a Fleet setting typed in while its save is out keeps the text through the page being drawn again, and saves it when it is left", async () => {
+  await afresh();
+  await openSetting("fleet");
+  const sel = '#fleetset [data-fs="box_memory_max"]';
+  if (!(await until(() => page.locator(sel).isVisible()))) throw new Error("no memory ceiling field");
+  const save = await holdPost("**/api/settings");
+  await page.locator(sel).fill("6g");
+  await page.locator(sel).press("Enter");
+  if (!(await until(() => save.posts.length === 1))) throw new Error("nothing was saved");
+  // Enter leaves the field on this page.
+  await page.locator(sel).click();
+  await page.keyboard.press("Home");
+  await page.keyboard.type("1");
+  save.release();
+  if (!(await drawnAs(sel, "6g"))) throw new Error("the answer was not drawn");
+  if ((await page.locator(sel).inputValue()) !== "16g") throw new Error(`the field reads ${await page.locator(sel).inputValue()}`);
+  if ((await caret())[0] !== 1) throw new Error(`the caret is at ${await caret()}`);
+  await page.keyboard.press("Tab");
+  if (!(await until(() => save.posts.length === 2))) throw new Error("leaving the field saved nothing");
+  if (save.posts[1].box_memory_max !== "16g") throw new Error(`it sent ${JSON.stringify(save.posts[1])}`);
+  if (!(await drawnAs(sel, "16g"))) throw new Error("the second answer was not drawn");
+  await save.end();
+});
+const TRACK = "**/api/sync/connections";
+await check("a new connection's token begun while its URL is being saved stays in its card, and is saved to that connection", async () => {
+  await afresh();
+  await openSetting("tracking");
+  await page.locator("#trkadd").click();
+  const save = await holdPost(TRACK);
+  await page.locator('#tracking [data-conn=""] [data-field="gateway_url"]').fill("https://plane.example.com");
+  await page.keyboard.press("Tab");
+  if (!(await until(() => save.posts.length === 1))) throw new Error("nothing was saved");
+  await page.keyboard.type("skein-test-");
+  save.release();
+  const card = '#tracking [data-conn]:not([data-conn=""])';
+  if (!(await until(async () => (await page.locator(card).count()) === 1))) throw new Error("the connection was not drawn");
+  await page.keyboard.type("token");
+  await holds(`${card} [data-field="token"]`, null, "skein-test-token");
+  await page.keyboard.press("Tab");
+  if (!(await until(() => save.posts.length === 2))) throw new Error("leaving the token saved nothing");
+  const id = await page.locator(card).getAttribute("data-conn");
+  if (save.posts[1].id !== id || save.posts[1].token !== "skein-test-token") throw new Error("the token was not sent to the connection just made");
+  if (!(await until(async () => (await page.locator(`${card} [data-field="token"]`).inputValue()) === ""))) throw new Error("the saved token stayed on the page");
+  if ((await page.locator("#tracking [data-conn]").count()) !== 1) throw new Error("a second connection was made");
+  await save.end();
+});
+await check("a connection's name typed on while it is being saved stays, and is saved when it is left", async () => {
+  const sel = '#tracking [data-conn] [data-field="label"]';
+  const save = await holdPost(TRACK);
+  await page.locator(sel).fill("Team");
+  await page.locator(sel).press("Enter");
+  if (!(await until(() => save.posts.length === 1))) throw new Error("nothing was saved");
+  await page.keyboard.press("End");
+  await page.keyboard.type(" backlog");
+  save.release();
+  if (!(await drawnAs(sel, "Team"))) throw new Error("the answer was not drawn");
+  await holds(sel, null, "Team backlog");
+  await page.keyboard.press("Tab");
+  if (!(await until(() => save.posts.length === 2))) throw new Error("leaving the name saved nothing");
+  if (save.posts[1].label !== "Team backlog") throw new Error("the second save did not carry the name");
+  if (!(await drawnAs(sel, "Team backlog"))) throw new Error("the second answer was not drawn");
+  await save.end();
+});
+await check("a box's setting typed in while its save is out keeps the text and saves it when it is left, and a refusal is said and loses nothing", async () => {
+  // The server's side is stood in for: this box is a listening socket and nothing more.
+  let kept = "";
+  const get = route => route.fulfill(json({ own_disk: kept, effective_disk_mb: null, exposure: "" }));
+  await page.route(`**/api/boxes/${BOX}/settings`, get);
+  await afresh();
+  await page.locator(`#railbody [data-box="${BOX}"]`).first().click();
+  await page.locator("#boxsetbtn").click();
+  const sel = '#boxset [data-set="disk"]', row = '#boxset [data-said="disk"]';
+  if (!(await until(() => page.locator(sel).isVisible()))) throw new Error("no disk field");
+  let refuse = false;
+  const save = await holdPost(`**/api/boxes/${BOX}/disk`, (route, n) => {
+    if (refuse) return route.fulfill({ status: 400, contentType: "text/plain", body: "not a size" });
+    kept = save.posts[n - 1].limit;
+    return route.fulfill({ status: 204, body: "" });
+  });
+  await page.locator(sel).fill("1");
+  await page.locator(sel).press("Enter");
+  if (!(await until(() => save.posts.length === 1))) throw new Error("nothing was saved");
+  await page.keyboard.press("End");
+  await page.keyboard.type("0g");
+  save.release();
+  if (!(await drawnAs(sel, "1"))) throw new Error("the answer was not drawn");
+  await saysSaved(row, "the disk");
+  await holds(sel, null, "10g");
+  await page.keyboard.press("Tab");
+  if (!(await until(() => save.posts.length === 2))) throw new Error("leaving the field saved nothing");
+  if (save.posts[1].limit !== "10g") throw new Error(`it sent ${JSON.stringify(save.posts[1])}`);
+  if (!(await drawnAs(sel, "10g"))) throw new Error("the second answer was not drawn");
+  refuse = true;
+  await page.locator(sel).fill("lots");
+  await page.locator(sel).press("Enter");
+  if (!(await until(async () => (await page.locator(row).innerText()) === "Not saved: not a size"))) throw new Error(`the disk says ${JSON.stringify(await page.locator(row).innerText())}`);
+  await holds(sel, null, "lots");
+  await save.end();
+  await page.unroute(`**/api/boxes/${BOX}/settings`, get);
 });
 
 console.log("\nthe add dialog");

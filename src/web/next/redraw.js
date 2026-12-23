@@ -18,9 +18,16 @@
 //   takes text) that the person changed since it was drawn keeps its value through a redraw that draws the same field with the
 //   same starting value: the page has said nothing new about it. A page that means to change what
 //   a field holds draws a different value, or sets the field's `.value` itself, as a send that
-//   clears its field does. A checkbox, a radio or a `<select>` is not carried: a click or a
+//   clears its field does. A checkbox, a radio or a `<select>` is not carried, except while
+//   it is being saved (below): a click or a
 //   choice in one is an act the page answers at once, and what it is drawn with is the page's
 //   record of that answer, a refusal included.
+// - **A field that saves on change is the person's until the save of what it holds is answered.**
+//   The page hands the fields a save carries to `rdSent` and says how it ended. The answer draws the
+//   saved value, which is new to the page and old to a person who typed on meanwhile; so such a
+//   field takes what is drawn only once a save of the very text it holds went through, and text
+//   typed since, or refused, stays, to be saved when the field is left. A choice (a checkbox, a
+//   `<select>`) is held the same way while its save is out, and a refused one shows the record.
 // - **An open menu stays open.** Nothing put back after a rebuild reopens a `<select>`'s list, so a
 //   part holding one whose list was opened (pressed, or opened from the keyboard) is redrawn when
 //   the list closes: a choice, Escape, or the focus leaving it. Then with the last markup asked
@@ -82,7 +89,44 @@ function rdValue(f) {
   if (f.type === "checkbox" || f.type === "radio") return String(f.checked);
   return f.value;
 }
+function rdPut(f, value) {
+  if (f.type === "checkbox" || f.type === "radio") f.checked = value === "true";
+  else if (f.tagName !== "SELECT" || [...f.options].some(o => o.value === value)) f.value = value;
+}
 
+// Each field's last save: `{ text, settled, typed }`, what it held as it was sent and whether the
+// answer has come, on the element and carried to the one that replaces it.
+const RD_SENT = new WeakMap();
+// `fields` are being saved as they are now. Answers the function the page calls when the save is
+// answered, before it draws: `true` when it went through, `false` when it was refused.
+function rdSent(fields) {
+  const sent = fields.map(f => {
+    const s = { text: rdValue(f), settled: false, typed: rdTyped(f) };
+    RD_SENT.set(f, s);
+    return s;
+  });
+  return ok => { for (const s of sent) if (ok || !s.typed) s.settled = true; };
+}
+const rdWas = f => ({ drawn: rdDrawnValue(f), now: rdValue(f), sent: RD_SENT.get(f) });
+// Whether what a field held (`was`: what it was drawn with, what it held, its last save) stays
+// through a redraw that draws it with `drawn`.
+function rdStays(was, drawn) {
+  const s = was.sent;
+  if (!s) return was.now !== was.drawn && drawn === was.drawn;
+  if (!s.settled) return true;
+  return was.now !== s.text && was.now !== was.drawn;
+}
+// After a redraw: the field holds what it should, and its last save is forgotten once drawn. A
+// field typed on since keeps the record with no text, so what it holds stays until its own save.
+function rdSettle(f, was) {
+  const stays = rdStays(was, rdDrawnValue(f));
+  const value = stays ? was.now : rdDrawnValue(f);
+  if (rdValue(f) !== value) rdPut(f, value);
+  if (!was.sent) return;
+  if (!stays) { RD_SENT.delete(f); return; }
+  if (was.sent.settled) was.sent.text = null;
+  RD_SENT.set(f, was.sent);
+}
 
 // Rebuild `el` from `html` around `keep`, the elements the person is acting in, keeping each of
 // them and every element it sits in: everything else in the part is the new markup's, and each kept
@@ -275,11 +319,11 @@ function redraw(el, html, subject = "") {
   const scrolled = [...el.querySelectorAll("*")].filter(n => n.scrollTop || n.scrollLeft).map(n => [rdPath(n, el), n.scrollTop, n.scrollLeft]);
   // What the person typed, and where they are, before the part is rebuilt.
   const kept = new Map();
-  if (same) for (const f of el.querySelectorAll("input, textarea")) {
-    if (!rdTyped(f)) continue;
+  if (same) for (const f of el.querySelectorAll("input, textarea, select")) {
+    if (!rdTyped(f) && !RD_SENT.has(f)) continue;
     const k = rdKey(f, el);
     // Two fields that read alike: neither can be told from the other, so neither is carried.
-    if (k) kept.set(k, kept.has(k) ? null : { drawn: rdDrawnValue(f), now: rdValue(f) });
+    if (k) kept.set(k, kept.has(k) ? null : rdWas(f));
   }
   const focusKey = same && at && at !== el && el.contains(at) ? rdKey(at, el) : "";
   const sel = focusKey && typeof at.selectionStart === "number" ? [at.selectionStart, at.selectionEnd, at.selectionDirection] : null;
@@ -290,7 +334,7 @@ function redraw(el, html, subject = "") {
   // So is a field just pressed that the focus is on its way to: the press takes the focus from the
   // field before, whose change may save and redraw here, before the pressed one has it.
   const inHand = [...new Set([typing, rdTypingIn])].filter(f => f && same && rdTyped(f) && el.contains(f));
-  const drawnBefore = inHand.map(rdDrawnValue);
+  const inHandWas = inHand.map(rdWas);
   const pressed = rdPressed && el.contains(rdPressed) && el !== rdPressed ? [rdPressed] : [];
   const keep = same ? [...el.querySelectorAll('input[type="file"]'), ...inHand, ...pressed] : [];
   if (!(keep.length && rdAround(el, keep, html))) el.innerHTML = html;
@@ -301,16 +345,14 @@ function redraw(el, html, subject = "") {
   RD_DRAWN.set(el, key);
   RD_SUBJECT.set(el, subject);
   if (kept.size) {
-    for (const f of el.querySelectorAll("input, textarea")) {
+    for (const f of el.querySelectorAll("input, textarea, select")) {
       if (inHand.includes(f)) continue;
-      const k = rdTyped(f) && rdKey(f, el);
+      const k = rdKey(f, el);
       const was = k && kept.get(k);
-      // Drawn with what it was drawn with before: the page said nothing new, so the person's stands.
-      if (was && was.now !== was.drawn && rdDrawnValue(f) === was.drawn) f.value = was.now;
+      if (was) rdSettle(f, was);
     }
   }
-  // A field kept through it takes a new value only when the page draws it a new one.
-  inHand.forEach((f, i) => { if (f.isConnected && rdDrawnValue(f) !== drawnBefore[i]) f.value = rdDrawnValue(f); });
+  inHand.forEach((f, i) => { if (f.isConnected) rdSettle(f, inHandWas[i]); });
   rdWatch(el);
   if (!focusKey || (typing && document.activeElement === typing)) return;
   const back = [...el.querySelectorAll("input, textarea, select, button, a, [tabindex]")].find(f => rdKey(f, el) === focusKey);

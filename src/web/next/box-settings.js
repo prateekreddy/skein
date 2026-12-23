@@ -31,6 +31,8 @@ const boxSetEl = document.getElementById("boxset");
 let boxSetOpen = false;
 let boxSetTicket = 0;
 let boxSetFor = "";
+// What was last said under each setting of the box on the panel: `{ text, tone }` by its key.
+let boxSetSaid = {};
 // Stop and Delete's own state, for the box the panel is showing: whether Delete is open, what the
 // loss route said (`undefined` while asking), what was typed, a press in flight, and the last
 // thing said.
@@ -54,10 +56,13 @@ function toggleBoxSettings() {
   const s = termOnScreen();
   if (s) requestAnimationFrame(() => fitTerm(s));
 }
-async function loadBoxSettings(name) {
+// `again` is a read after a save: one that fails leaves the panel, and what is being typed in it, as
+// it is, and answers why.
+async function loadBoxSettings(name, again = false) {
   if (!name) return;
   const ticket = ++boxSetTicket;
   if (boxSetFor !== name) boxSetEl.innerHTML = `<div class="bshead"><h2>Settings</h2></div><div class="note">asking for this box's settings…</div>`;
+  if (!again) boxSetSaid = {};
   boxSetFor = name;
   if (boxEnd.name !== name) boxEnd = { name, open: false, loss: undefined, typed: "", busy: "", said: "", tone: "" };
   let cur, sync;
@@ -67,6 +72,7 @@ async function loadBoxSettings(name) {
       boxAsk("/api/sync").catch(() => ({ connections: [] })),
     ]);
   } catch (e) {
+    if (again) return e.message;
     if (ticket === boxSetTicket) boxSetEl.innerHTML = `<div class="bshead"><h2>Settings</h2></div><div class="note" id="bsnote">could not read ${esc(name)}'s settings: ${esc(e.message)}</div>`;
     return;
   }
@@ -88,13 +94,22 @@ function settingControl(r) {
   if (r.kind === "switch") return `<button type="button" class="sw${r.value ? " on" : ""}" role="switch" aria-checked="${r.value}" data-set="${r.key}"${dis}><span></span></button>`;
   return `<span class="mono">${esc(r.value)}</span>`;
 }
+function boxSetSaidHtml(key) {
+  const s = boxSetSaid[key];
+  return `<div class="bssaid${s && s.tone ? ` ${s.tone}` : ""}" data-said="${key}" aria-live="polite">${esc(s ? s.text : "")}</div>`;
+}
+function boxSetSays(key, text, tone) {
+  boxSetSaid[key] = { text, tone: tone || "" };
+  const el = boxSetEl.querySelector(`[data-said="${key}"]`);
+  if (el) { el.textContent = text; el.className = `bssaid${tone ? ` ${tone}` : ""}`; }
+}
 function renderBoxSettings(name, rows) {
   redraw(boxSetEl, `<div class="bshead"><h2>Settings</h2><span class="dim mono">${esc(name)}</span><span class="grow"></span>`
     + `<button type="button" class="btn quiet" id="bsclose" aria-label="Close the settings">×</button></div>`
     + `<div class="bsrows">${rows.map(r => `<div class="bsrow" data-row="${r.key}"><div class="bsk"><span class="bsl">${esc(r.label)}</span>`
       + `<span class="bswhen">${esc(r.when)}</span></div><div class="bsv">${settingControl(r)}</div>`
       + (r.hint ? `<div class="bshint dim">${esc(r.hint)}</div>` : "")
-      + `<div class="bssaid" data-said="${r.key}" aria-live="polite"></div>${r.key === "tracking" ? `<div id="bswire"></div>` : ""}</div>`).join("")}</div>`
+      + `${boxSetSaidHtml(r.key)}${r.key === "tracking" ? `<div id="bswire"></div>` : ""}</div>`).join("")}</div>`
     + `<div class="bsfoot dim">Each change is saved as you make it.</div>`
     + `<div class="bsend" id="bsend" data-subject="${esc(name)}">${boxEndHtml()}</div>`, name);
   renderBoxEnd();
@@ -316,12 +331,26 @@ async function saveFromDelete(name) {
   boxSaving = "";
   if (boxEnd.name === name) renderBoxEnd();
 }
-// Save one setting: its write alone, then the panel read again so it shows what is now in force.
-async function saveBoxSetting(name, key, value) {
+// Save one setting: its write alone, then the panel read again so it shows what is now in force. One
+// at a time, in the order they were made. `fields` are the ones it carries (`rdSent`, redraw.js), so
+// what is typed in them meanwhile stays.
+let boxSetSaving = Promise.resolve();
+const boxSetLast = new Map();       // box and setting -> its latest save, the one the row speaks of
+function saveBoxSetting(name, key, value, fields = []) {
   const w = boxSettingWrite(key, value);
   if (!w) return;
-  const said = boxSetEl.querySelector(`[data-said="${key}"]`);
-  if (said) { said.textContent = "saving…"; said.className = "bssaid"; }
+  const settle = rdSent(fields), row = `${name} ${key}`;
+  boxSetLast.set(row, settle);
+  boxSetSays(key, "saving…");
+  boxSetSaving = boxSetSaving.then(async () => {
+    const said = await sendBoxSetting(name, key, w, settle);
+    if (boxSetLast.get(row) !== settle) return;
+    boxSetLast.delete(row);
+    if (boxSetFor === name) boxSetSays(key, said.text, said.tone);
+    else if (said.tone === "bad") notice(`In ${name}'s settings: ${said.text}`, "warn");
+  });
+}
+async function sendBoxSetting(name, key, w, settle) {
   let warning = "";
   try {
     const r = await fetch(`/api/boxes/${encodeURIComponent(name)}/${w.path}`, {
@@ -330,15 +359,18 @@ async function saveBoxSetting(name, key, value) {
     if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim().split("\n")[0]);
     if (r.status === 200) warning = ((await r.json().catch(() => ({}))).warning) || "";
   } catch (e) {
-    if (said) { said.textContent = `Not saved: ${e.message}`; said.className = "bssaid bad"; }
-    return;
+    settle(false);
+    // The choice refused is drawn as the server has it.
+    if (boxSetFor === name) await loadBoxSettings(name, true);
+    return { text: `Not saved: ${e.message}`, tone: "bad" };
   }
-  if (boxSetFor !== name) return;
+  settle(true);
+  const saved = warning ? { text: `Saved, but ${warning}`, tone: "bad" } : { text: "Saved.", tone: "ok" };
+  if (boxSetFor !== name) return saved;
   // What Wire up last said was about the connection before this change.
   if (key === "tracking") boxWiring = { name, busy: "", said: "", tone: "", restart: false };
-  await loadBoxSettings(name);
-  const again = boxSetEl.querySelector(`[data-said="${key}"]`);
-  if (again) { again.textContent = warning ? `Saved, but ${warning}` : "Saved."; again.className = `bssaid${warning ? " bad" : " ok"}`; }
+  const unread = await loadBoxSettings(name, true);
+  return unread && !warning ? { text: `Saved, but skein could not read the settings again: ${unread}. Close and open Settings to see them.`, tone: "bad" } : saved;
 }
 boxSetEl.addEventListener("click", e => {
   if (e.target.closest("#bsclose")) { toggleBoxSettings(); return; }
@@ -374,6 +406,6 @@ boxSetEl.addEventListener("change", e => {
   const key = el.dataset.set;
   if (key === "identity") {
     const [n, m] = boxSetEl.querySelectorAll('[data-set="identity"]');
-    saveBoxSetting(boxSetFor, key, [n.value, m.value]);
-  } else saveBoxSetting(boxSetFor, key, el.value);
+    saveBoxSetting(boxSetFor, key, [n.value, m.value], [n, m]);
+  } else saveBoxSetting(boxSetFor, key, el.value, [el]);
 });

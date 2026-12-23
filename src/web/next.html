@@ -1239,9 +1239,16 @@ function go(place, box) {
 //   takes text) that the person changed since it was drawn keeps its value through a redraw that draws the same field with the
 //   same starting value: the page has said nothing new about it. A page that means to change what
 //   a field holds draws a different value, or sets the field's `.value` itself, as a send that
-//   clears its field does. A checkbox, a radio or a `<select>` is not carried: a click or a
+//   clears its field does. A checkbox, a radio or a `<select>` is not carried, except while
+//   it is being saved (below): a click or a
 //   choice in one is an act the page answers at once, and what it is drawn with is the page's
 //   record of that answer, a refusal included.
+// - **A field that saves on change is the person's until the save of what it holds is answered.**
+//   The page hands the fields a save carries to `rdSent` and says how it ended. The answer draws the
+//   saved value, which is new to the page and old to a person who typed on meanwhile; so such a
+//   field takes what is drawn only once a save of the very text it holds went through, and text
+//   typed since, or refused, stays, to be saved when the field is left. A choice (a checkbox, a
+//   `<select>`) is held the same way while its save is out, and a refused one shows the record.
 // - **An open menu stays open.** Nothing put back after a rebuild reopens a `<select>`'s list, so a
 //   part holding one whose list was opened (pressed, or opened from the keyboard) is redrawn when
 //   the list closes: a choice, Escape, or the focus leaving it. Then with the last markup asked
@@ -1303,7 +1310,44 @@ function rdValue(f) {
   if (f.type === "checkbox" || f.type === "radio") return String(f.checked);
   return f.value;
 }
+function rdPut(f, value) {
+  if (f.type === "checkbox" || f.type === "radio") f.checked = value === "true";
+  else if (f.tagName !== "SELECT" || [...f.options].some(o => o.value === value)) f.value = value;
+}
 
+// Each field's last save: `{ text, settled, typed }`, what it held as it was sent and whether the
+// answer has come, on the element and carried to the one that replaces it.
+const RD_SENT = new WeakMap();
+// `fields` are being saved as they are now. Answers the function the page calls when the save is
+// answered, before it draws: `true` when it went through, `false` when it was refused.
+function rdSent(fields) {
+  const sent = fields.map(f => {
+    const s = { text: rdValue(f), settled: false, typed: rdTyped(f) };
+    RD_SENT.set(f, s);
+    return s;
+  });
+  return ok => { for (const s of sent) if (ok || !s.typed) s.settled = true; };
+}
+const rdWas = f => ({ drawn: rdDrawnValue(f), now: rdValue(f), sent: RD_SENT.get(f) });
+// Whether what a field held (`was`: what it was drawn with, what it held, its last save) stays
+// through a redraw that draws it with `drawn`.
+function rdStays(was, drawn) {
+  const s = was.sent;
+  if (!s) return was.now !== was.drawn && drawn === was.drawn;
+  if (!s.settled) return true;
+  return was.now !== s.text && was.now !== was.drawn;
+}
+// After a redraw: the field holds what it should, and its last save is forgotten once drawn. A
+// field typed on since keeps the record with no text, so what it holds stays until its own save.
+function rdSettle(f, was) {
+  const stays = rdStays(was, rdDrawnValue(f));
+  const value = stays ? was.now : rdDrawnValue(f);
+  if (rdValue(f) !== value) rdPut(f, value);
+  if (!was.sent) return;
+  if (!stays) { RD_SENT.delete(f); return; }
+  if (was.sent.settled) was.sent.text = null;
+  RD_SENT.set(f, was.sent);
+}
 
 // Rebuild `el` from `html` around `keep`, the elements the person is acting in, keeping each of
 // them and every element it sits in: everything else in the part is the new markup's, and each kept
@@ -1496,11 +1540,11 @@ function redraw(el, html, subject = "") {
   const scrolled = [...el.querySelectorAll("*")].filter(n => n.scrollTop || n.scrollLeft).map(n => [rdPath(n, el), n.scrollTop, n.scrollLeft]);
   // What the person typed, and where they are, before the part is rebuilt.
   const kept = new Map();
-  if (same) for (const f of el.querySelectorAll("input, textarea")) {
-    if (!rdTyped(f)) continue;
+  if (same) for (const f of el.querySelectorAll("input, textarea, select")) {
+    if (!rdTyped(f) && !RD_SENT.has(f)) continue;
     const k = rdKey(f, el);
     // Two fields that read alike: neither can be told from the other, so neither is carried.
-    if (k) kept.set(k, kept.has(k) ? null : { drawn: rdDrawnValue(f), now: rdValue(f) });
+    if (k) kept.set(k, kept.has(k) ? null : rdWas(f));
   }
   const focusKey = same && at && at !== el && el.contains(at) ? rdKey(at, el) : "";
   const sel = focusKey && typeof at.selectionStart === "number" ? [at.selectionStart, at.selectionEnd, at.selectionDirection] : null;
@@ -1511,7 +1555,7 @@ function redraw(el, html, subject = "") {
   // So is a field just pressed that the focus is on its way to: the press takes the focus from the
   // field before, whose change may save and redraw here, before the pressed one has it.
   const inHand = [...new Set([typing, rdTypingIn])].filter(f => f && same && rdTyped(f) && el.contains(f));
-  const drawnBefore = inHand.map(rdDrawnValue);
+  const inHandWas = inHand.map(rdWas);
   const pressed = rdPressed && el.contains(rdPressed) && el !== rdPressed ? [rdPressed] : [];
   const keep = same ? [...el.querySelectorAll('input[type="file"]'), ...inHand, ...pressed] : [];
   if (!(keep.length && rdAround(el, keep, html))) el.innerHTML = html;
@@ -1522,16 +1566,14 @@ function redraw(el, html, subject = "") {
   RD_DRAWN.set(el, key);
   RD_SUBJECT.set(el, subject);
   if (kept.size) {
-    for (const f of el.querySelectorAll("input, textarea")) {
+    for (const f of el.querySelectorAll("input, textarea, select")) {
       if (inHand.includes(f)) continue;
-      const k = rdTyped(f) && rdKey(f, el);
+      const k = rdKey(f, el);
       const was = k && kept.get(k);
-      // Drawn with what it was drawn with before: the page said nothing new, so the person's stands.
-      if (was && was.now !== was.drawn && rdDrawnValue(f) === was.drawn) f.value = was.now;
+      if (was) rdSettle(f, was);
     }
   }
-  // A field kept through it takes a new value only when the page draws it a new one.
-  inHand.forEach((f, i) => { if (f.isConnected && rdDrawnValue(f) !== drawnBefore[i]) f.value = rdDrawnValue(f); });
+  inHand.forEach((f, i) => { if (f.isConnected) rdSettle(f, inHandWas[i]); });
   rdWatch(el);
   if (!focusKey || (typing && document.activeElement === typing)) return;
   const back = [...el.querySelectorAll("input, textarea, select, button, a, [tabindex]")].find(f => rdKey(f, el) === focusKey);
@@ -3730,7 +3772,10 @@ function fsSays(key, text, tone) {
   if (el) { el.textContent = text; el.className = `bssaid${tone ? ` ${tone}` : ""}`; }
 }
 
-function fsSave(key, raw) {
+// `field` is the one typed in, for a row that has one: what is typed in it while the save is out
+// stays (`rdSent`, redraw.js), a value refused here included.
+function fsSave(key, raw, field) {
+  const settle = rdSent(field ? [field] : []);
   const w = fleetSetWrite(key, raw);
   if (w.error) { fsSays(key, w.error, "bad"); return FS.pending; }
   const run = async () => {
@@ -3746,6 +3791,7 @@ function fsSave(key, raw) {
         return;
       }
       FS.settings = await r.json();
+      settle(true);
     } catch (e) {
       fsSays(key, `Not saved: ${e.message}`, "bad");
       return;
@@ -3753,10 +3799,7 @@ function fsSave(key, raw) {
     if (key === "holds_repos") fsShowHeld([]);
     fsSays(key, fleetSetSaid(key, before, FS.settings[key]), "ok");
     const row = FLEETSET_ROWS.find(x => x.key === key);
-    const shown = fleetSetRows(FS.settings).find(x => x.key === key);
-    const el = fsEl.querySelector(`[data-fs="${key}"]`);
-    if (el && row.kind === "switch") { el.classList.toggle("on", !!shown.value); el.setAttribute("aria-checked", String(!!shown.value)); }
-    else if (el && document.activeElement !== el) el.value = shown.value;
+    drawFleetSet();
     if (row.group === "browsers") {
       const v = await readJson("/api/fleet/browsers").catch(() => null);
       if (v) FS.browsers = v;
@@ -3790,7 +3833,7 @@ async function fsApply() {
 if (fsEl) {
   fsEl.addEventListener("change", e => {
     const t = e.target;
-    if (t.dataset && t.dataset.fs) fsSave(t.dataset.fs, t.value);
+    if (t.dataset && t.dataset.fs) fsSave(t.dataset.fs, t.value, t);
   });
   fsEl.addEventListener("keydown", e => {
     if (e.key === "Enter" && e.target.dataset && e.target.dataset.fs && e.target.tagName === "INPUT") e.target.blur();
@@ -4887,6 +4930,8 @@ const boxSetEl = document.getElementById("boxset");
 let boxSetOpen = false;
 let boxSetTicket = 0;
 let boxSetFor = "";
+// What was last said under each setting of the box on the panel: `{ text, tone }` by its key.
+let boxSetSaid = {};
 // Stop and Delete's own state, for the box the panel is showing: whether Delete is open, what the
 // loss route said (`undefined` while asking), what was typed, a press in flight, and the last
 // thing said.
@@ -4910,10 +4955,13 @@ function toggleBoxSettings() {
   const s = termOnScreen();
   if (s) requestAnimationFrame(() => fitTerm(s));
 }
-async function loadBoxSettings(name) {
+// `again` is a read after a save: one that fails leaves the panel, and what is being typed in it, as
+// it is, and answers why.
+async function loadBoxSettings(name, again = false) {
   if (!name) return;
   const ticket = ++boxSetTicket;
   if (boxSetFor !== name) boxSetEl.innerHTML = `<div class="bshead"><h2>Settings</h2></div><div class="note">asking for this box's settings…</div>`;
+  if (!again) boxSetSaid = {};
   boxSetFor = name;
   if (boxEnd.name !== name) boxEnd = { name, open: false, loss: undefined, typed: "", busy: "", said: "", tone: "" };
   let cur, sync;
@@ -4923,6 +4971,7 @@ async function loadBoxSettings(name) {
       boxAsk("/api/sync").catch(() => ({ connections: [] })),
     ]);
   } catch (e) {
+    if (again) return e.message;
     if (ticket === boxSetTicket) boxSetEl.innerHTML = `<div class="bshead"><h2>Settings</h2></div><div class="note" id="bsnote">could not read ${esc(name)}'s settings: ${esc(e.message)}</div>`;
     return;
   }
@@ -4944,13 +4993,22 @@ function settingControl(r) {
   if (r.kind === "switch") return `<button type="button" class="sw${r.value ? " on" : ""}" role="switch" aria-checked="${r.value}" data-set="${r.key}"${dis}><span></span></button>`;
   return `<span class="mono">${esc(r.value)}</span>`;
 }
+function boxSetSaidHtml(key) {
+  const s = boxSetSaid[key];
+  return `<div class="bssaid${s && s.tone ? ` ${s.tone}` : ""}" data-said="${key}" aria-live="polite">${esc(s ? s.text : "")}</div>`;
+}
+function boxSetSays(key, text, tone) {
+  boxSetSaid[key] = { text, tone: tone || "" };
+  const el = boxSetEl.querySelector(`[data-said="${key}"]`);
+  if (el) { el.textContent = text; el.className = `bssaid${tone ? ` ${tone}` : ""}`; }
+}
 function renderBoxSettings(name, rows) {
   redraw(boxSetEl, `<div class="bshead"><h2>Settings</h2><span class="dim mono">${esc(name)}</span><span class="grow"></span>`
     + `<button type="button" class="btn quiet" id="bsclose" aria-label="Close the settings">×</button></div>`
     + `<div class="bsrows">${rows.map(r => `<div class="bsrow" data-row="${r.key}"><div class="bsk"><span class="bsl">${esc(r.label)}</span>`
       + `<span class="bswhen">${esc(r.when)}</span></div><div class="bsv">${settingControl(r)}</div>`
       + (r.hint ? `<div class="bshint dim">${esc(r.hint)}</div>` : "")
-      + `<div class="bssaid" data-said="${r.key}" aria-live="polite"></div>${r.key === "tracking" ? `<div id="bswire"></div>` : ""}</div>`).join("")}</div>`
+      + `${boxSetSaidHtml(r.key)}${r.key === "tracking" ? `<div id="bswire"></div>` : ""}</div>`).join("")}</div>`
     + `<div class="bsfoot dim">Each change is saved as you make it.</div>`
     + `<div class="bsend" id="bsend" data-subject="${esc(name)}">${boxEndHtml()}</div>`, name);
   renderBoxEnd();
@@ -5172,12 +5230,26 @@ async function saveFromDelete(name) {
   boxSaving = "";
   if (boxEnd.name === name) renderBoxEnd();
 }
-// Save one setting: its write alone, then the panel read again so it shows what is now in force.
-async function saveBoxSetting(name, key, value) {
+// Save one setting: its write alone, then the panel read again so it shows what is now in force. One
+// at a time, in the order they were made. `fields` are the ones it carries (`rdSent`, redraw.js), so
+// what is typed in them meanwhile stays.
+let boxSetSaving = Promise.resolve();
+const boxSetLast = new Map();       // box and setting -> its latest save, the one the row speaks of
+function saveBoxSetting(name, key, value, fields = []) {
   const w = boxSettingWrite(key, value);
   if (!w) return;
-  const said = boxSetEl.querySelector(`[data-said="${key}"]`);
-  if (said) { said.textContent = "saving…"; said.className = "bssaid"; }
+  const settle = rdSent(fields), row = `${name} ${key}`;
+  boxSetLast.set(row, settle);
+  boxSetSays(key, "saving…");
+  boxSetSaving = boxSetSaving.then(async () => {
+    const said = await sendBoxSetting(name, key, w, settle);
+    if (boxSetLast.get(row) !== settle) return;
+    boxSetLast.delete(row);
+    if (boxSetFor === name) boxSetSays(key, said.text, said.tone);
+    else if (said.tone === "bad") notice(`In ${name}'s settings: ${said.text}`, "warn");
+  });
+}
+async function sendBoxSetting(name, key, w, settle) {
   let warning = "";
   try {
     const r = await fetch(`/api/boxes/${encodeURIComponent(name)}/${w.path}`, {
@@ -5186,15 +5258,18 @@ async function saveBoxSetting(name, key, value) {
     if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim().split("\n")[0]);
     if (r.status === 200) warning = ((await r.json().catch(() => ({}))).warning) || "";
   } catch (e) {
-    if (said) { said.textContent = `Not saved: ${e.message}`; said.className = "bssaid bad"; }
-    return;
+    settle(false);
+    // The choice refused is drawn as the server has it.
+    if (boxSetFor === name) await loadBoxSettings(name, true);
+    return { text: `Not saved: ${e.message}`, tone: "bad" };
   }
-  if (boxSetFor !== name) return;
+  settle(true);
+  const saved = warning ? { text: `Saved, but ${warning}`, tone: "bad" } : { text: "Saved.", tone: "ok" };
+  if (boxSetFor !== name) return saved;
   // What Wire up last said was about the connection before this change.
   if (key === "tracking") boxWiring = { name, busy: "", said: "", tone: "", restart: false };
-  await loadBoxSettings(name);
-  const again = boxSetEl.querySelector(`[data-said="${key}"]`);
-  if (again) { again.textContent = warning ? `Saved, but ${warning}` : "Saved."; again.className = `bssaid${warning ? " bad" : " ok"}`; }
+  const unread = await loadBoxSettings(name, true);
+  return unread && !warning ? { text: `Saved, but skein could not read the settings again: ${unread}. Close and open Settings to see them.`, tone: "bad" } : saved;
 }
 boxSetEl.addEventListener("click", e => {
   if (e.target.closest("#bsclose")) { toggleBoxSettings(); return; }
@@ -5230,8 +5305,8 @@ boxSetEl.addEventListener("change", e => {
   const key = el.dataset.set;
   if (key === "identity") {
     const [n, m] = boxSetEl.querySelectorAll('[data-set="identity"]');
-    saveBoxSetting(boxSetFor, key, [n.value, m.value]);
-  } else saveBoxSetting(boxSetFor, key, el.value);
+    saveBoxSetting(boxSetFor, key, [n.value, m.value], [n, m]);
+  } else saveBoxSetting(boxSetFor, key, el.value, [el]);
 });
 // ---------- attaching files to a box: paste, drop, the Attach button (SKEIN-1721) ----------
 //
@@ -6133,41 +6208,67 @@ async function archiveRepoNow(on) {
 // Draw after the event a save began in: a Tab out of a field fires its change before the focus
 // moves, and a field rebuilt in between loses the focus to the page's body.
 function renderRepoAfterEvent() { setTimeout(renderRepo); }
-async function saveRepoSetting(key, body) {
-  const id = RP.id;
+// One save at a time, whichever setting: two of one field arrive in the order they were made, and
+// the CI build folders and their cap, which are one record at the server, never put each other back.
+// `fields` are the ones it carries (`rdSent`, redraw.js), so what is typed or chosen meanwhile stays.
+// `send(id)` makes the save and answers what to say; it runs even if the person has gone to another
+// page, and a refusal then is a notice, since the row it belongs to is not on screen.
+let repoSaving = Promise.resolve();
+const repoLastSave = new Map();     // repo and setting -> its latest save, the one the row speaks of
+function repoSave(key, fields, send) {
+  const id = RP.id, row = `${id} ${key}`, settle = rdSent(fields);
+  repoLastSave.set(row, settle);
   RP.said[key] = { text: "saving…", tone: "" };
-  repoWrites++;
   renderRepoAfterEvent();
-  try {
-    const r = await fetch(`/api/repos/${encodeURIComponent(id)}/settings`, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
-    });
-    if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim().split("\n")[0]);
-    const rec = await r.json().catch(() => null);
-    if (RP.id !== id) return;
-    if (rec && rec.id === id) { const { tracking, ...fields } = rec; RP.rec = { ...RP.rec, ...fields }; }
-    // The record leaves out an identity it does not have and reading only when it is off, so the
-    // merge above would keep the old ones.
-    if (rec && rec.id === id && key === "local_identity") RP.rec = { ...RP.rec, identity: rec.identity || "", identity_reads_only: !!rec.identity_reads_only };
-    if (rec && rec.id === id && key === "identity") {
-      RP.rec = { ...RP.rec, identity: rec.identity || "", no_identity: !!rec.no_identity, identity_note: rec.identity_note || "", identity_candidates: rec.identity_candidates || [] };
-      // The identities to pick from are read only for a repo with none (`loadRepoPage`).
-      if (!RP.ids && !RP.idsUnread && !rec.identity) loadRepoPage(id);
-    }
-    // And the switch when it is off.
-    if (rec && rec.id === id && key === "jobs_may_leave") RP.rec = { ...RP.rec, jobs_may_leave: !!rec.jobs_may_leave };
-    if (key === "kinds") RP.kinds = await readJson(`/api/repos/${encodeURIComponent(id)}/kinds`).catch(() => RP.kinds);
-    RP.restart[key] = repoStillOld(repoBoxRows(NX.boxes, id, { groupOf, labelOf, railDot }), key);
-    // A change of connection retires the tokens its boxes held from the old one (SKEIN-1753), and
-    // the answer says what became of them: revoked, or not yet and why.
-    const t = rec && rec.tracking;
-    const told = t ? [t.said, ...(t.warnings || [])].filter(Boolean) : [];
-    RP.said[key] = { text: ["Saved.", ...told].join(" "), tone: t && (t.warnings || []).length ? "bad" : "ok" };
-  } catch (e) {
-    RP.said[key] = { text: `Not saved: ${e.message}`, tone: "bad" };
-  }
+  repoSaving = repoSaving.then(async () => {
+    let said, ok = true;
+    try { said = await send(id); }
+    catch (e) { ok = false; said = { text: `Not saved: ${e.message}`, tone: "bad" }; }
+    settle(ok);
+    const latest = repoLastSave.get(row) === settle;
+    if (latest) repoLastSave.delete(row);
+    if (RP.id !== id) { if (latest && said.tone === "bad") notice(`In ${id}'s settings: ${said.text}`, "warn"); return; }
+    if (latest) RP.said[key] = said;
+    renderRepo();
+  });
+  return repoSaving;
+}
+function saveRepoSetting(key, body, fields = []) {
   repoWrites++;
-  renderRepo();
+  return repoSave(key, fields, async id => {
+    try { return await sendRepoSetting(id, key, body); } finally { repoWrites++; }
+  });
+}
+async function sendRepoSetting(id, key, body) {
+  const r = await fetch(`/api/repos/${encodeURIComponent(id)}/settings`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+  });
+  if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim().split("\n")[0]);
+  const rec = await r.json().catch(() => null);
+  // A change of connection retires the tokens its boxes held from the old one (SKEIN-1753), and
+  // the answer says what became of them: revoked, or not yet and why.
+  const t = rec && rec.tracking;
+  const told = t ? [t.said, ...(t.warnings || [])].filter(Boolean) : [];
+  const said = { text: ["Saved.", ...told].join(" "), tone: t && (t.warnings || []).length ? "bad" : "ok" };
+  if (RP.id !== id) return said;
+  if (rec && rec.id === id) { const { tracking, ...fields } = rec; RP.rec = { ...RP.rec, ...fields }; }
+  // The record leaves out an identity it does not have and reading only when it is off, so the
+  // merge above would keep the old ones.
+  if (rec && rec.id === id && key === "local_identity") RP.rec = { ...RP.rec, identity: rec.identity || "", identity_reads_only: !!rec.identity_reads_only };
+  if (rec && rec.id === id && key === "identity") {
+    RP.rec = { ...RP.rec, identity: rec.identity || "", no_identity: !!rec.no_identity, identity_note: rec.identity_note || "", identity_candidates: rec.identity_candidates || [] };
+    // The identities to pick from are read only for a repo with none (`loadRepoPage`).
+    if (!RP.ids && !RP.idsUnread && !rec.identity) loadRepoPage(id);
+  }
+  // And the switch when it is off.
+  if (rec && rec.id === id && key === "jobs_may_leave") RP.rec = { ...RP.rec, jobs_may_leave: !!rec.jobs_may_leave };
+  if (key === "kinds") {
+    const kinds = await readJson(`/api/repos/${encodeURIComponent(id)}/kinds`).catch(() => null);
+    if (RP.id !== id) return said;
+    if (kinds) RP.kinds = kinds;
+  }
+  RP.restart[key] = repoStillOld(repoBoxRows(NX.boxes, id, { groupOf, labelOf, railDot }), key);
+  return said;
 }
 // Asked apart from the rest of the page: the server measures the folders to answer. An answer a save
 // overtook is dropped, since the save asks again.
@@ -6180,44 +6281,30 @@ async function readRepoCiBuilds(id) {
   if (ci || !RP.ci) { RP.ci = ci; RP.ciUnread = unread; }
   renderRepo();
 }
-// One save at a time: the server keeps the folders and the cap as one record, and a save sent before
-// the last one answered would put the other field back to what it was.
-let repoCiSaving = Promise.resolve();
 let repoCiWrites = 0;
 function saveRepoCiBuilds(key, el) {
-  const id = RP.id, sent = el.value;
-  RP.said[key] = { text: "saving…", tone: "" };
-  renderRepoAfterEvent();
-  repoCiSaving = repoCiSaving.then(async () => {
-    if (RP.id !== id || !RP.ci) return;
-    const was = RP.ci.output.declared;
+  const sent = el.value;
+  return repoSave(key, [el], async id => {
+    const url = `/api/repos/${encodeURIComponent(id)}/ci-builds`;
+    const kept = RP.id === id && RP.ci ? RP.ci : await readJson(url);
+    if (!kept) throw new Error("skein did not answer with its CI build folders. Open the repo's page and change it again.");
+    const was = kept.output.declared;
     const body = { dirs: was.dirs || [], cap: was.cap || "" };
     if (key === "ci_dirs") body.dirs = sent.split("\n").map(d => d.trim()).filter(Boolean);
     else body.cap = sent.trim();
-    let said = { text: "Saved.", tone: "ok" };
-    try {
-      const r = await fetch(`/api/repos/${encodeURIComponent(id)}/ci-builds`, {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
-      });
-      if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim().split("\n")[0]);
-      const declared = await r.json();
-      if (RP.id !== id) return;
-      repoCiWrites++;
-      RP.ci = { ...RP.ci, output: { ...RP.ci.output, declared } };
-    } catch (e) { said = { text: `Not saved: ${e.message}`, tone: "bad" }; }
-    if (RP.id !== id) return;
-    RP.said[key] = said;
-    // Typed on while the save was out: the answer draws what was sent, and the field keeps the rest.
-    const typed = document.getElementById(el.id);
-    const more = typed && typed.value !== sent ? { value: typed.value, at: typed.selectionStart } : null;
-    renderRepo();
-    const now = more && document.getElementById(el.id);
-    if (now && now.value !== more.value) {
-      now.value = more.value;
-      if (document.activeElement === now) now.setSelectionRange(more.at, more.at);
+    const r = await fetch(`/api/repos/${encodeURIComponent(id)}/ci-builds`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    });
+    if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim().split("\n")[0]);
+    const declared = await r.json();
+    repoCiWrites++;
+    if (RP.id === id) {
+      const ci = RP.ci || kept;
+      RP.ci = { ...ci, output: { ...ci.output, declared } };
+      // What the folders hold and the cap in force are the server's to say.
+      readRepoCiBuilds(id);
     }
-    // What the folders hold and the cap in force are the server's to say.
-    if (said.tone === "ok") await readRepoCiBuilds(id);
+    return { text: "Saved.", tone: "ok" };
   });
 }
 async function restartFromRepo(name, btn) {
@@ -6263,19 +6350,20 @@ if (repoEl) {
     }
   });
   repoEl.addEventListener("change", e => {
-    if (e.target.id === "rpbase") saveRepoSetting("base_branch", { base_branch: e.target.value.trim() });
-    else if (e.target.id === "rpsync") saveRepoSetting("sync_connection", { sync_connection: e.target.value });
-    else if (e.target.id === "rpplane") saveRepoSetting("plane_project", { plane_project: e.target.value.trim() });
+    if (e.target.id === "rpbase") saveRepoSetting("base_branch", { base_branch: e.target.value.trim() }, [e.target]);
+    else if (e.target.id === "rpsync") saveRepoSetting("sync_connection", { sync_connection: e.target.value }, [e.target]);
+    else if (e.target.id === "rpplane") saveRepoSetting("plane_project", { plane_project: e.target.value.trim() }, [e.target]);
     else if (e.target.id === "rpcidirs") saveRepoCiBuilds("ci_dirs", e.target);
     else if (e.target.id === "rpcicap") saveRepoCiBuilds("ci_cap", e.target);
     else if (e.target.id === "rplid" || e.target.id === "rplaccess") {
       const identity = document.getElementById("rplid").value;
       const access = document.getElementById("rplaccess");
-      saveRepoSetting("local_identity", { identity, identity_reads_only: !!identity && !!access && access.value === "read" });
+      saveRepoSetting("local_identity", { identity, identity_reads_only: !!identity && !!access && access.value === "read" },
+        [document.getElementById("rplid"), access].filter(Boolean));
     }
     else if (e.target.dataset.kind) {
-      const kinds = [...repoEl.querySelectorAll("[data-kind]")].filter(x => x.checked).map(x => x.dataset.kind);
-      saveRepoSetting("kinds", { kinds });
+      const boxes = [...repoEl.querySelectorAll("[data-kind]")];
+      saveRepoSetting("kinds", { kinds: boxes.filter(x => x.checked).map(x => x.dataset.kind) }, boxes);
     }
   });
 }
@@ -6352,7 +6440,7 @@ function repoTrackerOfferLine() {
 
 if (repoEl) {
   repoEl.addEventListener("change", e => {
-    if (e.target.id === "rpgid" && e.target.value) saveRepoSetting("identity", { identity: e.target.value === IDN_NONE ? "" : e.target.value });
+    if (e.target.id === "rpgid" && e.target.value) saveRepoSetting("identity", { identity: e.target.value === IDN_NONE ? "" : e.target.value }, [e.target]);
   });
   repoEl.addEventListener("click", e => {
     const use = e.target.closest("[data-tracker-use]");
@@ -8468,7 +8556,7 @@ updEl.addEventListener("click", e => {
 //
 // Its place in Settings is its row in `SETTING_PAGES` (settings.js), which makes its nav button and
 // its body and calls `showTracking` when it is chosen. Its own styles are added here.
-const TRK = { status: null, error: "", adding: false, making: false, ask: null, said: {}, busy: "" };
+const TRK = { status: null, error: "", adding: false, blank: null, ask: null, said: {}, busy: "" };
 let trkTicket = 0;
 const trkEl = document.getElementById("tracking");
 (() => {
@@ -8560,17 +8648,28 @@ async function trkSend(url, init) {
   if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim().split("\n")[0]);
   return r.json();
 }
-async function trkSave(card) {
-  const id = card.dataset.conn;
-  const val = f => card.querySelector(`[data-field="${f}"]`).value;
-  const sent = { label: val("label"), gateway_url: val("gateway_url"), token: val("token") };
+// One save at a time, each the card as it was when the field was left. What is typed in the card
+// meanwhile stays (`rdSent`, redraw.js).
+let trkSaving = Promise.resolve();
+function trkSave(card) {
+  const field = f => card.querySelector(`[data-field="${f}"]`);
+  const fields = ["label", "gateway_url", "token"].map(field);
+  if (!card.dataset.conn && !field("gateway_url").value.trim()) return;
+  const [label, gateway_url, token] = fields.map(f => f.value);
+  const settle = rdSent(fields);
+  const to = card.dataset.conn ? { id: card.dataset.conn } : TRK.blank;
+  trkSaving = trkSaving.then(() => trkSaveCard(to, { label, gateway_url, token }, settle));
+}
+// `to` is whose card it is. The blank one's (`TRK.blank`) has its id once a save made the
+// connection, so a second change queued behind that one changes it rather than making another.
+async function trkSaveCard(to, sent, settle) {
+  const id = to.id;
+  if (id ? !trkConn(id) : !TRK.adding || to !== TRK.blank) return;
   const body = trkSaveBody(id, sent);
-  if (!id && !body.gateway_url) return;
-  // A new connection is made once: a second change while it is being saved would make another.
-  if (!id && TRK.making) return;
-  if (!id) TRK.making = true;
   TRK.said[id] = { text: "saving…", tone: "" };
-  drawTracking();
+  // After the event the save began in: a Tab out of a field fires its change before the focus moves,
+  // and the field it is going to would be replaced on the way.
+  setTimeout(drawTracking);
   const before = new Set(((TRK.status && TRK.status.connections) || []).map(c => c.id));
   try {
     const s = await trkSend("/api/sync/connections", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
@@ -8579,21 +8678,18 @@ async function trkSave(card) {
     if (!id) {
       saved = ((s.connections || []).find(c => !before.has(c.id)) || {}).id || "";
       TRK.adding = false; delete TRK.said[""];
+      // The blank card is that connection's from here, so what is being typed in it stays.
+      to.id = saved;
+      const card = trkEl.querySelector('[data-conn=""]');
+      if (card && saved) { card.dataset.conn = saved; card.dataset.subject = saved; }
     }
+    settle(true);
     if (saved) TRK.said[saved] = { text: body.token ? "Saved, with its token." : "Saved.", tone: "ok" };
   } catch (e) {
     TRK.said[id] = { text: `Not saved: ${e.message}`, tone: "bad" };
-    if (!id) TRK.making = false;
-    drawTracking();
-    return;
   }
-  if (!id) TRK.making = false;
   // The card is drawn from the server's answer, not from what was typed: the token field is
-  // emptied, so a saved token is not left typed on the page. A field typed into since is left as it
-  // is: what it holds was not in this save.
-  for (const i of trkEl.querySelectorAll(`[data-conn="${CSS.escape(id)}"] input[data-field]`)) {
-    if (i.value === sent[i.dataset.field]) i.value = i.defaultValue;
-  }
+  // emptied, so a saved token is not left typed on the page.
   drawTracking();
 }
 // The connection's name as typed goes with the press, and the server refuses it without
@@ -8637,7 +8733,7 @@ if (trkEl) {
   trkEl.addEventListener("click", e => {
     const t = e.target;
     if (t.closest("#trkadd")) {
-      TRK.adding = true; delete TRK.said.top;
+      TRK.adding = true; TRK.blank = { id: "" }; delete TRK.said.top;
       drawTracking();
       trkEl.querySelector('[data-conn=""] [data-field="gateway_url"]')?.focus();
       return;

@@ -52,7 +52,7 @@ function repoTrackerOfferLine() {
 
 if (repoEl) {
   repoEl.addEventListener("change", e => {
-    if (e.target.id === "rpgid" && e.target.value) saveRepoSetting("identity", { identity: e.target.value === IDN_NONE ? "" : e.target.value });
+    if (e.target.id === "rpgid" && e.target.value) saveRepoSetting("identity", { identity: e.target.value === IDN_NONE ? "" : e.target.value }, [e.target]);
   });
   repoEl.addEventListener("click", e => {
     const use = e.target.closest("[data-tracker-use]");
