@@ -1382,7 +1382,7 @@ pub fn test_pass(sandbox: &str) -> Vec<String> {
 /// Fill the toolchain any placed box's repo names that the depot lacks, one per pass, whether or
 /// not the fleet has a default rolled out: a start binds a repo's entry beside the
 /// bootstrap's toolchain as well as beside a default (SKEIN-1415). A fill that failed is not tried
-/// again; its reason is kept in [`Rollouts::failed`].
+/// again; its reason is kept in [`Rollouts::failed`], and [`view`] shows it.
 pub fn serve_repo_toolchains(sandbox: &str) -> Vec<String> {
     let failed = rollouts().failed;
     let mut wants: BTreeSet<String> = BTreeSet::new();
@@ -1543,6 +1543,15 @@ pub struct EntryView {
     pub removable: bool,
 }
 
+/// A Rust toolchain the store lacks because getting it failed ([`Rollouts::failed`]), for the
+/// cockpit.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct FailedFetch {
+    pub name: String,
+    /// What the failure said: the last lines the fetch printed, or skein's own reason.
+    pub why: String,
+}
+
 /// One component, for the cockpit.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct ComponentView {
@@ -1564,6 +1573,9 @@ pub struct ComponentView {
     /// offers no "Roll out" for it.
     pub automatic: bool,
     pub entries: Vec<EntryView>,
+    /// The toolchains [`serve_repo_toolchains`] no longer fetches because getting them failed.
+    /// Empty for a CLI, which [`watch_pass`] fetches again every pass.
+    pub failed: Vec<FailedFetch>,
     /// Running boxes still on another entry, which move when they are idle, each with what
     /// holds it back now.
     pub waiting_to_restart: Vec<Waiting>,
@@ -1695,6 +1707,16 @@ pub fn view(fleet: &impl Boxes) -> Vec<ComponentView> {
             floor: pinned(component).map(str::to_string),
             automatic: rolls_out_by_itself(component),
             entries,
+            failed: r
+                .failed
+                .iter()
+                .filter(|(e, _)| component == RUST && toolchain_is_nameable(e))
+                .filter(|(e, _)| !depot::is_published(kind, e))
+                .map(|(name, why)| FailedFetch {
+                    name: name.clone(),
+                    why: why.clone(),
+                })
+                .collect(),
             waiting_to_restart: behind
                 .remove(component)
                 .unwrap_or_default()
@@ -1824,7 +1846,7 @@ pub fn let_go_of_unneeded() -> Option<String> {
 /// depot's lock ([`depot::remove_stranded`]). So do the record of failed fills, for a name no kind
 /// of the depot's can hold that no box records, and the rollouts, for a component [`kind_of`] does
 /// not know, with the rollback it kept (SKEIN-1867): no view reads either, since [`view`] walks
-/// [`CLIS`] and [`RUST`] and shows no failed fill. Returns a line for the server's log when it
+/// [`CLIS`] and [`RUST`] and shows no failed fill but a toolchain's. Returns a line for the server's log when it
 /// removed an entry or could not decide; nothing for a stranded entry a box still binds, which is
 /// the same every pass until that box is placed again.
 pub fn let_go_of_stranded() -> Option<String> {
@@ -3710,6 +3732,70 @@ mod tests {
             1,
             "a box that ran nothing was told"
         );
+    }
+
+    /// **A repo's toolchain that could not be fetched is in the view with its reason, and is not
+    /// fetched again** (SKEIN-1416), which is what the cockpit says of it.
+    ///
+    /// What would make it fail: [`view`] leaving out [`Rollouts::failed`]; showing a failure for a
+    /// toolchain the store holds, or a CLI's, which the watch does fetch again; or a second pass
+    /// trying the toolchain again, which would make the cockpit's words untrue.
+    #[test]
+    fn a_toolchain_that_could_not_be_fetched_is_shown_with_its_reason() {
+        let _g = env_lock();
+        let dir = tempdir();
+        let _pins = let_go_fleet(&dir);
+        // Not the sandbox skein is standing in, so the fetch is refused before anything runs.
+        let elsewhere = "not-the-sandbox-skein-runs-in";
+        crate::place::record_place(
+            "web-main",
+            &crate::place::PlaceRecord {
+                sandbox: elsewhere.into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let tree = Path::new(&box_root(&Name::new("web-main").unwrap())).join("tree");
+        std::fs::create_dir_all(&tree).unwrap();
+        std::fs::write(tree.join("rust-toolchain"), "1.80.0\n").unwrap();
+        let entry = format!("1.80.0-{}", host_triple());
+        let failed = || -> Vec<(String, Vec<FailedFetch>)> {
+            view(&Fake::default())
+                .into_iter()
+                .map(|c| (c.component, c.failed))
+                .collect()
+        };
+        assert!(failed().iter().all(|(_, f)| f.is_empty()), "{:?}", failed());
+
+        let said = serve_repo_toolchains(elsewhere);
+        assert!(
+            said.len() == 1 && said[0].starts_with(&format!("could not fetch Rust {entry}")),
+            "{said:?}"
+        );
+        let why = rollouts().failed[&entry].clone();
+        assert!(!why.is_empty());
+        update_rollouts(|r| {
+            r.failed.insert("claude@9.9.9".into(), "npm said no".into());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            failed(),
+            [
+                ("claude".to_string(), vec![]),
+                (
+                    RUST.to_string(),
+                    vec![FailedFetch {
+                        name: entry.clone(),
+                        why,
+                    }]
+                ),
+            ]
+        );
+        assert_eq!(serve_repo_toolchains(elsewhere), Vec::<String>::new());
+
+        publish_fixture(&RUST_TOOLCHAIN, &entry);
+        assert!(failed().iter().all(|(_, f)| f.is_empty()), "{:?}", failed());
     }
 
     /// **The watch pass adopts the bootstrap's Rust toolchain once, and the adopted entry is one the
