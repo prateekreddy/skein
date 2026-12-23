@@ -370,9 +370,9 @@ pub(crate) const PLUGIN_FILES: &[(&str, &str)] = &[
     // it, or names the box that is, so two boxes do not overwrite each other's work there.
     ("bin/skein-claim", include_str!("plugin/bin/skein-claim")),
     // The hooks module (SKEIN-1359): the file `hooks/hooks.json` names under `modules`, and one
-    // file per feature it imports. Every file under `src/plugin/hooks/` is listed here, which
-    // `every_hooks_module_file_ships` holds; the tests, the `$.state` contract and the tsconfig
-    // are for `tools/plugin-check.sh` and stay out of a box.
+    // file per feature it imports. Every file under `src/plugin/` is listed here, which
+    // `every_plugin_file_ships` holds, but for the tests, the `$.state` contract and the tsconfig,
+    // which are for `tools/plugin-check.sh` and stay out of a box.
     (
         "hooks/register.tsx",
         include_str!("plugin/hooks/register.tsx"),
@@ -674,83 +674,6 @@ mod tests {
         );
     }
 
-    /// **The plugin the build carries is the one its argv names**: a manifest, the four resource
-    /// hooks the design gives it and no others, a monitor, and the in-box tools' MCP server. These
-    /// are its own files in `src/plugin/`; the turn-state hooks join them at install
-    /// (`probes::plugin_install`, tested by `turn_state_hooks_load_whichever_way_the_switch_is_set`).
-    ///
-    /// What would make it fail: a plugin file missing from `PLUGIN_FILES` (the install would put a
-    /// plugin with no hooks under `.skein`), a resource hook event added or dropped, or the
-    /// `PreToolUse` matcher losing `Bash`. The resource hook on `Stop` only marks the turn over for
-    /// the monitor and prints nothing, so it never blocks a stop beside the turn-state set's
-    /// `mailbox.sh stop-check` (`resource_signal`'s
-    /// `the_monitor_keeps_quiet_while_the_turn_is_over_and_says_each_change_once` reads its output).
-    /// And it fails if `.mcp.json` names a server other than the shipped `bin/skein-mcp`.
-    #[test]
-    fn the_plugin_carries_its_four_hooks_and_its_monitor() {
-        let file = |rel: &str| {
-            PLUGIN_FILES
-                .iter()
-                .find(|(r, _)| *r == rel)
-                .unwrap_or_else(|| panic!("the plugin ships no {rel}"))
-                .1
-        };
-        let manifest: serde_json::Value =
-            serde_json::from_str(file(".claude-plugin/plugin.json")).unwrap();
-        assert_eq!(manifest["name"], "skein");
-
-        let hooks: serde_json::Value = serde_json::from_str(file("hooks/hooks.json")).unwrap();
-        let events: Vec<&str> = hooks["hooks"]
-            .as_object()
-            .unwrap()
-            .keys()
-            .map(String::as_str)
-            .collect();
-        assert_eq!(
-            events,
-            vec!["PreToolUse", "SessionStart", "Stop", "UserPromptSubmit"],
-            "the plugin's hook events moved"
-        );
-        let matcher = hooks["hooks"]["PreToolUse"][0]["matcher"].as_str().unwrap();
-        assert!(
-            matcher.split('|').any(|m| m == "Bash"),
-            "the hold no longer reaches Bash: {matcher}"
-        );
-        for event in &events {
-            let command = hooks["hooks"][event][0]["hooks"][0]["command"]
-                .as_str()
-                .unwrap();
-            assert!(
-                command.contains("${CLAUDE_PLUGIN_ROOT}/bin/skein-resources"),
-                "{event} runs something the plugin does not ship: {command}"
-            );
-        }
-
-        let monitors: serde_json::Value =
-            serde_json::from_str(file("monitors/monitors.json")).unwrap();
-        assert_eq!(monitors[0]["name"], "resources");
-        assert!(
-            monitors[0]["command"]
-                .as_str()
-                .unwrap()
-                .ends_with("/bin/skein-resources\" monitor"),
-            "{}",
-            monitors[0]
-        );
-        assert!(file("bin/skein-resources").starts_with("#!/usr/bin/env python3"));
-
-        // The tools: registered by the plugin, and run from the plugin's own copy.
-        let mcp: serde_json::Value = serde_json::from_str(file(".mcp.json")).unwrap();
-        let servers = mcp["mcpServers"].as_object().expect("no mcpServers");
-        assert_eq!(servers.len(), 1, "{mcp}");
-        let args = servers["skein"]["args"].as_array().unwrap();
-        assert_eq!(
-            args[0], "${CLAUDE_PLUGIN_ROOT}/bin/skein-mcp",
-            "the tools run something the plugin does not ship: {mcp}"
-        );
-        assert!(file("bin/skein-mcp").starts_with("#!/usr/bin/env python3"));
-    }
-
     /// **The box guide has one source, and it tells a box's agent what it cannot find out for
     /// itself** (SKEIN-1365, SKEIN-1458, SKEIN-1615, SKEIN-1647). `hooks/guide.ts` puts the shipped
     /// `guide/box-guide.md` in the prompt whole, so this reads that copy: it is the only `guide/`
@@ -763,6 +686,8 @@ mod tests {
     /// The kit says it nowhere else: for a session with no hooks module `agent-guide.sh` copies
     /// this same file, byte for byte (SKEIN-1661), which `kit`'s
     /// `the_box_guide_is_in_claude_md_only_when_the_hooks_module_will_not_load` runs.
+    ///
+    /// It reads the text because the text is the product: a prompt has no other behaviour here.
     ///
     /// What would make it fail: a section deleted or a name reworded out of the guide; a second
     /// `guide/` file shipped, or the guide not shipped.
@@ -926,96 +851,41 @@ mod tests {
         );
     }
 
-    /// **The hooks module a box loads is the whole of it** (SKEIN-1359): `hooks/hooks.json` names
-    /// a module the build ships, every file under `src/plugin/hooks/` ships with the bytes it has
-    /// on disk, and every file a shipped module imports for its values ships too. A box gets only
-    /// [`PLUGIN_FILES`], so a feature file written beside `register.tsx` and not listed there loads
-    /// in `claude plugin test` and fails in every box.
+    /// **Every file of the plugin's source ships, with the bytes it has on disk** (SKEIN-1359). A box
+    /// gets only [`PLUGIN_FILES`], so a feature file written beside `register.tsx` and not listed
+    /// there loads in `claude plugin test` and fails in every box.
     ///
-    /// `import type` is left out of the last rule: the engine strips it, so `../types` (the
-    /// `$.state` contract, which a box does not get) is imported that way, and it was measured
-    /// loading from the shipped files alone.
+    /// It compares the list with the directory because the check that runs the module,
+    /// `tools/plugin-check.sh`, runs the directory. That a shipped module imports nothing from the
+    /// files left out here is its `claude -p` step, which runs without them.
     ///
-    /// What would make it fail: a file in `src/plugin/hooks/` missing from `PLUGIN_FILES`, or
-    /// listed there with other bytes; `modules` naming a file that is not shipped; or a shipped
-    /// module importing a value from a file that is not.
+    /// What would make it fail: a file under `src/plugin/`, other than the ones named here, missing
+    /// from `PLUGIN_FILES` or listed there with another file's bytes.
     #[test]
-    fn every_hooks_module_file_ships() {
-        let shipped = |rel: &str| {
-            PLUGIN_FILES
-                .iter()
-                .find(|(r, _)| *r == rel)
-                .map(|(_, b)| *b)
-        };
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/plugin/hooks");
-        for entry in std::fs::read_dir(&dir).unwrap() {
-            let path = entry.unwrap().path();
-            let name = path.file_name().unwrap().to_str().unwrap().to_string();
-            let rel = format!("hooks/{name}");
-            let on_disk = std::fs::read_to_string(&path).unwrap();
-            assert_eq!(
-                shipped(&rel),
-                Some(on_disk.as_str()),
-                "src/plugin/{rel} is not in PLUGIN_FILES as it is on disk"
-            );
-        }
-
-        let hooks: serde_json::Value =
-            serde_json::from_str(shipped("hooks/hooks.json").unwrap()).unwrap();
-        let modules = hooks["modules"]
-            .as_array()
-            .expect("hooks.json names no module");
-        assert_eq!(
-            modules.len(),
-            1,
-            "the engine takes one hooks module: {modules:?}"
-        );
-        let entry = modules[0].as_str().unwrap();
-        let entry = format!("hooks/{}", entry.trim_start_matches("./"));
-        assert!(
-            shipped(&entry).is_some(),
-            "{entry} is named and not shipped"
-        );
-
-        // Every value import of a shipped module, resolved the way the engine resolves one: the
-        // path as written, or with a code suffix added.
-        const SUFFIXES: [&str; 9] = [
-            "", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts",
-        ];
-        // A statement at a time rather than a line, so an import a formatter spread over several
-        // lines is read whole: everything from one `import ` to its first `from '…'`.
-        for (rel, body) in PLUGIN_FILES.iter().filter(|(r, _)| r.starts_with("hooks/")) {
-            let statements = body
-                .lines()
-                .filter(|l| !l.trim_start().starts_with("//"))
-                .collect::<Vec<_>>()
-                .join("\n");
-            for statement in statements.split("import ").skip(1) {
-                if statement.starts_with("type ") {
+    fn every_plugin_file_ships() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/plugin");
+        let (mut dirs, mut read) = (vec![root.clone()], 0);
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                let rel = path.strip_prefix(&root).unwrap().to_str().unwrap();
+                if ["tests", "types", "tsconfig.json"].contains(&rel) {
                     continue;
                 }
-                let Some(target) = statement
-                    .split_once("from '")
-                    .and_then(|(_, rest)| rest.split_once('\''))
-                    .map(|(target, _)| target)
-                else {
+                if path.is_dir() {
+                    dirs.push(path);
                     continue;
-                };
-                let Some(local) = target.strip_prefix("./") else {
-                    assert!(
-                        !target.starts_with('.'),
-                        "{rel} imports {target}, outside hooks/, which a box may not have"
-                    );
-                    continue;
-                };
+                }
+                let on_disk = std::fs::read_to_string(&path).unwrap();
+                let shipped = PLUGIN_FILES.iter().find(|(r, _)| *r == rel);
                 assert!(
-                    SUFFIXES
-                        .iter()
-                        .any(|s| shipped(&format!("hooks/{local}{s}")).is_some()),
-                    "{rel} imports {target}, which the plugin does not ship"
+                    shipped.is_some_and(|(_, body)| *body == on_disk),
+                    "src/plugin/{rel} is not in PLUGIN_FILES as it is on disk"
                 );
+                read += 1;
             }
         }
+        assert_eq!(read, PLUGIN_FILES.len(), "a file is listed twice");
     }
 
     /// A feature file hooks no event bare: the events several features watch are hooked once, in

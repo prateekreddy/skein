@@ -654,50 +654,58 @@ fn the_gate_runner_builds_a_linked_worktree_in_the_main_checkouts_target() {
     );
 }
 
-/// The same default, as the python tools that run cargo get it — `alone-check.py` and
-/// `coverage-check.py` — and every python tool that names `"cargo"` as a command asks for it.
+/// The same default, as the python tools that run cargo get it: `alone-check.py` and
+/// `coverage-check.py`, each run from a lane's own `tools/` with a stub `cargo` that says where it
+/// was told to build and fails.
 ///
-/// **What makes it fail:** `buildenv.cargo_env` dropping what `gates.sh` printed fails the first
-/// two assertions; a tool that runs cargo without `buildenv.cargo_env` fails the third.
+/// **What makes it fail:** `buildenv.cargo_env` dropping what `gates.sh` printed, or either tool
+/// running cargo without it.
 #[test]
 fn the_python_tools_build_a_linked_worktree_in_the_main_checkouts_target() {
     let scratch = Scratch::temp("skein-buildenv-lane");
     let (main, lane) = checkout_and_lane(&scratch);
-    let got = build_env_of("buildenv.py", &lane, None);
-    assert_eq!(
-        got.get("CARGO_TARGET_DIR").map(String::as_str),
-        main.join(".target").to_str(),
-        "a python tool in a linked worktree builds somewhere other than the main checkout's .target"
-    );
-    assert_eq!(
-        got.get("CARGO_PROFILE_DEV_DEBUG").map(String::as_str),
-        Some("line-tables-only"),
-        "a python tool builds into the shared folder with another debug setting"
-    );
-
-    let tools = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tools");
-    let mut runs_cargo = Vec::new();
-    for entry in std::fs::read_dir(&tools).unwrap() {
-        let path = entry.unwrap().path();
-        if path.extension().is_some_and(|e| e == "py") {
-            let text = std::fs::read_to_string(&path).unwrap();
-            if text.contains("[\"cargo\"") || text.contains("\"cargo\",") {
-                runs_cargo.push(path.file_name().unwrap().to_string_lossy().into_owned());
-                assert!(
-                    text.contains("buildenv.cargo_env("),
-                    "tools/{} runs cargo without asking tools/buildenv.py where to build",
-                    path.file_name().unwrap().to_string_lossy()
-                );
-            }
-        }
+    let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    for dir in ["tools", "docs"] {
+        std::fs::create_dir_all(lane.join(dir)).unwrap();
     }
-    runs_cargo.sort();
-    assert_eq!(
-        runs_cargo,
-        ["alone-check.py", "coverage-check.py"],
-        "the python tools that run cargo are not the ones this was written against; the third \
-         assertion's pattern may have stopped seeing them"
+    for file in [
+        "tools/gates.sh",
+        "tools/buildenv.py",
+        "tools/alone-check.py",
+        "tools/coverage-check.py",
+        "docs/coverage-floor.toml",
+    ] {
+        std::fs::write(lane.join(file), std::fs::read(repo.join(file)).unwrap()).unwrap();
+    }
+    let bin = scratch.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    common::write_executable(
+        bin.join("cargo"),
+        "#!/bin/sh\necho \"$CARGO_TARGET_DIR $CARGO_PROFILE_DEV_DEBUG\" >\"$BUILT\"\nexit 1\n",
     );
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    for (tool, args) in [
+        ("alone-check.py", None),
+        ("coverage-check.py", Some("rust")),
+    ] {
+        let built = scratch.join(tool);
+        let out = std::process::Command::new("python3")
+            .arg(lane.join("tools").join(tool))
+            .args(args)
+            .env("PATH", &path)
+            .env("BUILT", &built)
+            .env_remove("CARGO_TARGET_DIR")
+            .env_remove("CARGO_PROFILE_DEV_DEBUG")
+            .output()
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&built).unwrap_or_default().trim(),
+            format!("{} line-tables-only", main.join(".target").display()),
+            "tools/{tool} in a linked worktree builds outside the main checkout's .target, or with \
+             another debug setting: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
 }
 
 /// The main checkout — and a CI clone, which is one — keeps its own `.target`, and its debug

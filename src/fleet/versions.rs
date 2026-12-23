@@ -794,14 +794,14 @@ pub fn toolchain_fill(name: &str) -> Result<depot::Fill, String> {
 
 /// The one Claude Code version skein's mod is checked against, and so the one the fleet may roll
 /// out (SKEIN-1380, the owner's option (a)). `src/claude-code.version` is the only place it is
-/// written: CI's `plugin` job reads the same file, and `the_ci_pin_is_the_fleets_pin` fails if
+/// written: CI's `plugin` job reads the same file, and `the_ci_pins_are_the_fleets_pins` fails if
 /// either stops doing so. Moving it is a reviewed commit, whose CI runs `tools/plugin-check.sh`
 /// against the new build before any box can be given it.
 pub const CLAUDE_CODE_PIN: &str = include_str!("../claude-code.version");
 
 /// The one TypeScript version skein's mod is type-checked with, by CI and by the fleet's check of a
 /// claude-code entry alike (SKEIN-1396). `src/typescript.version` is the only place it is written:
-/// CI's `plugin` job reads the same file, and `the_ci_typescript_pin_is_the_fleets_pin` fails if
+/// CI's `plugin` job reads the same file, and `the_ci_pins_are_the_fleets_pins` fails if
 /// either stops doing so.
 pub const TYPESCRIPT_PIN: &str = include_str!("../typescript.version");
 
@@ -2992,18 +2992,21 @@ mod tests {
         depot::make_writable(&dir);
     }
 
-    /// **CI checks the mod against the version the fleet rolls out: both read
-    /// `src/claude-code.version`, and nothing writes the number a second time** (SKEIN-1380).
+    /// **CI checks the mod with the Claude Code and the TypeScript the fleet uses: both sides read
+    /// `src/claude-code.version` and `src/typescript.version`, and nothing writes either number a
+    /// second time** (SKEIN-1380, SKEIN-1396).
     ///
-    /// What would make it fail: the `plugin` job naming a version of its own again (a
-    /// `CLAUDE_CODE_VERSION:` literal, or the pin's number anywhere in the workflow), or no longer
-    /// reading the file into `CLAUDE_CODE_VERSION`; a pin file that is not one plain version.
+    /// It reads the workflow's text because that text is what GitHub runs, and nothing here can run
+    /// it: a job with a stale number of its own passes, on a version the fleet does not use.
+    ///
+    /// What would make it fail: the `plugin` job no longer reading a file into its variable, or not
+    /// installing what it read; either variable set to a literal, or either number anywhere in the
+    /// workflow; a pin file that is not one plain version.
     #[test]
-    fn the_ci_pin_is_the_fleets_pin() {
-        let pin = pinned("claude").expect("claude is pinned");
-        assert!(
-            version_is_nameable(pin),
-            "src/claude-code.version is {pin:?}"
+    fn the_ci_pins_are_the_fleets_pins() {
+        assert_eq!(
+            typescript_entry(),
+            format!("typescript@{}", TYPESCRIPT_PIN.trim())
         );
         let ci = std::fs::read_to_string(
             Path::new(env!("CARGO_MANIFEST_DIR")).join(".github/workflows/ci.yml"),
@@ -3014,65 +3017,36 @@ mod tests {
             .nth(1)
             .expect("the CI workflow has no `plugin` job");
         let job = job.split("\n\n").next().unwrap_or(job);
-        assert!(
-            job.lines().any(|l| l.contains("src/claude-code.version")
-                && l.contains("CLAUDE_CODE_VERSION=")
-                && l.contains("GITHUB_ENV")),
-            "the plugin job does not read CLAUDE_CODE_VERSION from src/claude-code.version:\n{job}"
-        );
-        assert!(
-            !ci.contains("CLAUDE_CODE_VERSION:"),
-            "the workflow sets CLAUDE_CODE_VERSION to a value of its own"
-        );
-        assert!(
-            !ci.contains(pin),
-            "the workflow writes the pin's number {pin} itself, beside the file it should read"
-        );
-    }
-
-    /// **CI type-checks the mod with the TypeScript the fleet checks every claude version with:
-    /// both read `src/typescript.version`, and nothing writes the number a second time**
-    /// (SKEIN-1396).
-    ///
-    /// What would make it fail: the `plugin` job's `TYPESCRIPT_VERSION:` literal coming back, or the
-    /// pin's number anywhere in the workflow; the job no longer reading the file into
-    /// `TYPESCRIPT_VERSION` through `GITHUB_ENV`; a pin file that is not one plain version.
-    #[test]
-    fn the_ci_typescript_pin_is_the_fleets_pin() {
-        let pin = TYPESCRIPT_PIN.trim();
-        assert!(
-            version_is_nameable(pin),
-            "src/typescript.version is {pin:?}"
-        );
-        assert_eq!(typescript_entry(), format!("typescript@{pin}"));
-        let ci = std::fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join(".github/workflows/ci.yml"),
-        )
-        .expect("the CI workflow");
-        let job = ci
-            .split("\n  plugin:\n")
-            .nth(1)
-            .expect("the CI workflow has no `plugin` job");
-        let job = job.split("\n\n").next().unwrap_or(job);
-        assert!(
-            job.lines().any(|l| l.contains("src/typescript.version")
-                && l.contains("TYPESCRIPT_VERSION=")
-                && l.contains("GITHUB_ENV")),
-            "the plugin job does not read TYPESCRIPT_VERSION from src/typescript.version:\n{job}"
-        );
-        assert!(
-            job.contains("typescript@$TYPESCRIPT_VERSION"),
-            "the plugin job does not install the TypeScript it read:\n{job}"
-        );
-        assert!(
-            !ci.contains("TYPESCRIPT_VERSION:"),
-            "the workflow sets TYPESCRIPT_VERSION to a value of its own"
-        );
-        assert!(
-            !ci.contains(pin),
-            "the workflow writes the TypeScript pin's number {pin} itself, beside the file it \
-             should read"
-        );
+        for (file, var, package, pin) in [
+            (
+                "src/claude-code.version",
+                "CLAUDE_CODE_VERSION",
+                "@anthropic-ai/claude-code",
+                pinned("claude").expect("claude is pinned"),
+            ),
+            (
+                "src/typescript.version",
+                "TYPESCRIPT_VERSION",
+                "typescript",
+                TYPESCRIPT_PIN.trim(),
+            ),
+        ] {
+            assert!(version_is_nameable(pin), "{file} is {pin:?}");
+            assert!(
+                job.lines().any(|l| l.contains(file)
+                    && l.contains(&format!("{var}="))
+                    && l.contains("GITHUB_ENV")),
+                "the plugin job does not read {var} from {file}:\n{job}"
+            );
+            assert!(
+                job.contains(&format!("{package}@${var}")),
+                "the plugin job does not install the {package} it read:\n{job}"
+            );
+            assert!(
+                !ci.contains(&format!("{var}:")) && !ci.contains(pin),
+                "the workflow gives {var} a value of its own beside {file}, which says {pin}"
+            );
+        }
     }
 
     /// **Only `typescript@` and a plain version is a TypeScript entry.**

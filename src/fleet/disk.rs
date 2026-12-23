@@ -3570,6 +3570,9 @@ mod tests {
     /// Every `.skein/<name>` the code spells is either a directory the sweep knows as skein's own
     /// or a file the sweep never looks at, and **a new one that is neither fails here**.
     ///
+    /// It reads the source because the defect is a directory nobody has written yet: no run of
+    /// today's code makes it, and the cost of missing it is skein's own files in a `rm -rf`.
+    ///
     /// This is the guard that lets `substrate_strays` offer a `rm -rf` at all. Its shape is
     /// `tests/ui/harness/leaks.mjs`: derive the names from the call sites, print them, and refuse
     /// to run rather than pass when the derivation finds none — because a scan that has stopped

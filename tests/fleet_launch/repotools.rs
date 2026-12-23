@@ -359,16 +359,17 @@ fn a_file_a_box_holds_open_marks_the_version_open_in_its_repos_area_only() {
     );
 }
 
-/// **Every agent in a box runs `skein-lock` and `skein-port` by name, no box can change them, and a
-/// port claim lands in the box's own port queue** (SKEIN-1436, SKEIN-1880). Claude Code puts its
+/// **Every agent in a box runs `skein-lock`, `skein-port` and `skein-claim` by name, no box can
+/// change them, and a port claim lands in the box's own port queue** (SKEIN-1436, SKEIN-1880,
+/// SKEIN-1873). Claude Code puts its
 /// plugin's `bin` on its own PATH; this probe runs on the box's PATH alone, as a Codex session or
 /// the owner's own shell does, so it holds without that.
 ///
 /// What would make it fail: the `~/.skein-bin` bind dropped or left off `box_path` (not found),
-/// the turn-state variant installed without either command (not found), the bind read-write
+/// the turn-state variant installed without one of the commands (not found), the bind read-write
 /// (`wrote`), or `ports` dropped from the launcher's drop-box loop (no claim landed).
 #[test]
-fn every_agent_in_a_box_has_skein_lock_and_skein_port_and_cannot_change_them() {
+fn every_agent_in_a_box_has_skeins_own_commands_and_cannot_change_them() {
     let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     if !can_host() {
@@ -392,7 +393,8 @@ fn every_agent_in_a_box_has_skein_lock_and_skein_port_and_cannot_change_them() {
     let probe = format!(
         "command -v skein-lock >/dev/null && skein-lock -- echo lock-ran || echo lock-missing\n\
          {{ printf x > \"$HOME/.skein-bin/skein-lock\"; }} 2>/dev/null && echo wrote || echo kept\n\
-         command -v skein-port >/dev/null && skein-port {port} 2>&1 || echo port-missing\n"
+         command -v skein-port >/dev/null && skein-port {port} 2>&1 || echo port-missing\n\
+         skein-claim \"$HOME/notes.md\" 2>&1 && echo claim-ran || echo claim-missing\n"
     );
     let said = f.run("web-main", Some(&web), &[], &probe);
     assert!(said.contains("lock-ran"), "{said}");
@@ -402,6 +404,7 @@ fn every_agent_in_a_box_has_skein_lock_and_skein_port_and_cannot_change_them() {
         "skein-lock did not take the repo's lock: {said}"
     );
     assert!(!said.contains("port-missing"), "{said}");
+    assert!(said.contains("claim-ran"), "{said}");
     assert!(
         queue.join(port.to_string()).is_file(),
         "no claim landed in the box's port queue:\n{said}"

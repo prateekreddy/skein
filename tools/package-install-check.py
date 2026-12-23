@@ -4,7 +4,7 @@
 There were five, and they had drifted: two ways of waiting out the dpkg lock, install timeouts of
 120, 240 and 600 seconds, a retry in one, output kept, deleted or thrown away, and npm run as root
 into a prefix no box runs from (SKEIN-968). The Rust callers embed the file and start with it, which
-`fleet::substrate`'s `every_rust_package_install_starts_with_the_shared_file` runs. The two shell
+`fleet::substrate`'s and `substrate`'s own tests run. The two shell
 callers run before any skein binary exists, so they carry it pasted in. The rules here are about
 their lines, and about lines nobody has written yet:
 

@@ -368,8 +368,7 @@ pub fn start_server(sandbox: &str) -> Result<(), String> {
         .map_err(|e| format!("starting skein-server in {sandbox}: {e}"))
 }
 
-/// What [`start_server`] runs in the sandbox. Its own function so the test that holds the
-/// supervisor to one source can read the bytes without a sandbox to run them in.
+/// What [`start_server`] runs in the sandbox, so a test can run it without one.
 fn start_server_script() -> String {
     // The socket lives under `private/`, which — unlike the `.skein` it used to sit in — is not
     // already there on a fleet that has never started a box: `box-session.sh` makes it at box start
@@ -408,7 +407,7 @@ pub fn stop_server(sandbox: &str) {
     let _ = sandbox_itself(sandbox).exec(&stop_server_script(), Duration::from_secs(30));
 }
 
-/// What [`stop_server`] runs in the sandbox, readable without one.
+/// What [`stop_server`] runs in the sandbox, so a test can run it without one.
 fn stop_server_script() -> String {
     format!(
         "{DOOR_SH}\nskein_door_stop {stamp} {port} {doorway} {sock}",
@@ -664,9 +663,10 @@ mod tests {
              rather than as a flag to create: {argv:?}"
         );
 
-        // And the README's own line, so the text a person copies and the argv skein builds cannot
-        // drift. Every `sbx create` the README shows, not just the first — the second is the one
-        // for people with repos outside the volume, and it is the one that gets forgotten.
+        // And the README's own line, read as text because the text is what a person copies and runs:
+        // `tools/install-check.py` checks the flags a line has, and a missing `-p` passes it. Every
+        // `sbx create` the README shows, not just the first — the second is the one for people with
+        // repos outside the volume, and it is the one that gets forgotten.
         let readme = include_str!("../../README.md");
         let creates: Vec<&str> = readme
             .lines()
@@ -797,11 +797,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// **The supervisor runs on the fixed PATH, whatever PATH started it** (SKEIN-840).
+    /// **The supervisor [`start_server`] starts runs on the fixed PATH, whatever PATH started it**
+    /// (SKEIN-840), **and keeps what the doorway prints in `server.log`, moved aside past
+    /// [`SERVER_LOG_MAX`]** (SKEIN-1317).
     ///
     /// A tmux pane takes its PATH from the client that made it, and the doorway hands its whole
     /// environment to skein-server, so the caller of `skein_door_start` used to choose every
-    /// program the cockpit's server ran by name. Started here through door.sh, under real tmux,
+    /// program the cockpit's server ran by name. Started here as `start_server` does, under real tmux,
     /// with a directory planted at the head of the caller's PATH that holds a `python3` of its own,
     /// and `BASH_ENV` naming a file that marks it was read inside the supervisor's tmux. The
     /// stand-in doorway writes down the PATH and `BASH_ENV` it was handed, then removes itself so
@@ -809,6 +811,10 @@ mod tests {
     ///
     /// What makes it fail: `skein_door_start` without its `PATH=` pin. The pane then runs the
     /// planted `python3`, which is the first assertion; a pin that kept `BASH_ENV` fails the third.
+    /// `start_server` typing a supervisor of its own, or naming another log or another cap, fails
+    /// the last: the log starts ten bytes short of the cap, so the doorway's first line fits and its
+    /// second moves the log aside. `start-door.sh`'s log and cap are `fleet::install`'s
+    /// `the_door_is_a_file_the_install_runs_rather_than_a_passage_of_the_install`.
     #[test]
     fn the_supervisor_runs_on_the_fixed_path_whatever_path_started_it() {
         let have = |p: &str| {
@@ -842,7 +848,10 @@ mod tests {
                 sh_quote(&ran_planted.to_string_lossy())
             ),
         );
-        let sock = dir.join("s");
+        let _g = env_lock();
+        let mut pins = env_pins();
+        pins.set("SKEIN_FLEET_ROOT", &dir).set("SKEIN_HOME", &dir);
+        let sock = std::path::PathBuf::from(server_tmux_sock());
         let bash_env = dir.join("bash-env");
         write_exec(
             &bash_env,
@@ -857,11 +866,18 @@ mod tests {
             ),
         );
         let seen = dir.join("seen");
-        let doorway = dir.join("doorway.py");
+        let doorway = std::path::PathBuf::from(server_doorway_path());
+        std::fs::create_dir_all(doorway.parent().unwrap()).unwrap();
+        let log = std::path::PathBuf::from(server_log_path());
+        std::fs::File::create(&log)
+            .unwrap()
+            .set_len(SERVER_LOG_MAX - 10)
+            .unwrap();
         std::fs::write(
             &doorway,
             format!(
-                "import os, sys\nopen({seen:?} + '.new', 'w').write(os.environ.get('PATH', '') + \
+                "import os, sys\nprint('fits', flush=True)\nprint('past the cap', flush=True)\n\
+                 open({seen:?} + '.new', 'w').write(os.environ.get('PATH', '') + \
                  '\\n' + os.environ.get('BASH_ENV', '-'))\nos.rename({seen:?} + '.new', {seen:?})\n\
                  os.remove(sys.argv[0])\n",
                 seen = seen.to_string_lossy()
@@ -869,19 +885,7 @@ mod tests {
         )
         .unwrap();
         let started = std::process::Command::new("bash")
-            .args([
-                "-c",
-                &format!(
-                    "{DOOR_SH}\nskein_door_start {sock} {d} 7878 {srv} {st} {h} {hold} {log} 4096",
-                    sock = sh_quote(&sock.to_string_lossy()),
-                    d = sh_quote(&doorway.to_string_lossy()),
-                    srv = sh_quote(&dir.join("server").to_string_lossy()),
-                    st = sh_quote(&dir.join("stamp").to_string_lossy()),
-                    h = sh_quote(&dir.to_string_lossy()),
-                    hold = sh_quote(&dir.join("held").to_string_lossy()),
-                    log = sh_quote(&crate::state::home::server_log(&dir).to_string_lossy()),
-                ),
-            ])
+            .args(["-c", &start_server_script()])
             .env(
                 "PATH",
                 format!("{}:{}", planted.display(), crate::place::FLEET_PATH),
@@ -896,6 +900,16 @@ mod tests {
                 break;
             }
             if ran_planted.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        // The log's reader is a process of its own, so the move can come after the doorway is gone.
+        let aside = dir.join("server.log.1");
+        let mut kept = 0;
+        for _ in 0..100 {
+            kept = std::fs::metadata(&aside).map_or(0, |m| m.len());
+            if kept > 0 || said.is_none() {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(100));
@@ -930,6 +944,11 @@ mod tests {
             bash_env_seen == "-" && !env_read,
             "BASH_ENV reached the supervisor ({bash_env_seen}; read: {env_read}), and it names a \
              file a box can write"
+        );
+        assert_eq!(
+            kept,
+            SERVER_LOG_MAX - 10 + "fits\npast the cap\n".len() as u64,
+            "the doorway's lines did not go to server.log, moved aside only once past the cap"
         );
     }
 
@@ -1039,80 +1058,8 @@ mod tests {
         );
     }
 
-    /// **The cockpit's supervisor is started one way, and stopped one way** (SKEIN-1202, and
-    /// SKEIN-1317 for its log).
-    ///
-    /// `start_server` and `start-door.sh` both call `src/door.sh`'s `skein_door_start`, and
-    /// `stop_server` calls its `skein_door_stop`. What each assertion catches:
-    /// - `start_server` or `stop_server` not running door.sh — a start or a stop typed beside it;
-    /// - `start_server`'s supervisor started with another log file or another cap.
-    ///
-    /// `start-door.sh`'s side, its log and cap, is read off the supervisor a first install hands
-    /// tmux (`fleet::install`'s `the_door_is_a_file_the_install_runs_rather_than_a_passage_of_the_install`).
-    /// That no second copy of the loop is written anywhere is `tools/door-check.py`. That the loop
-    /// it starts does run, log and stop is `a_supervisor_stops_when_the_script_it_restarts_is_gone`
-    /// and `tests/fleet_move.rs`, for real.
-    #[test]
-    fn the_supervisor_is_started_and_stopped_one_way() {
-        let _g = crate::testutil::env_lock();
-        let tmp = crate::testutil::tempdir();
-        let mut pins = crate::testutil::env_pins();
-        pins.set("SKEIN_FLEET_ROOT", tmp.join("fleet"))
-            .set("SKEIN_HOME", tmp.join("home"));
-        let start = start_server_script();
-        assert!(
-            start.starts_with(DOOR_SH),
-            "start_server does not run src/door.sh, so its supervisor is not start-door.sh's"
-        );
-        assert!(
-            start.contains(&format!(
-                "skein_door_start {} {} {} ",
-                sh_quote(&server_tmux_sock()),
-                sh_quote(&server_doorway_path()),
-                server_sandbox_port()
-            )) && start.ends_with(&format!(
-                "{} {SERVER_LOG_MAX}",
-                sh_quote(&server_log_path())
-            )),
-            "start_server does not start door.sh's supervisor logging into server.log:\n{start}"
-        );
-        let stop = stop_server_script();
-        assert!(
-            stop.starts_with(DOOR_SH) && stop.contains("\nskein_door_stop "),
-            "stop_server does not end the cockpit through src/door.sh:\n{stop}"
-        );
-    }
-
-    /// **The doorway is found, and reloaded, one way** (SKEIN-1199): every Rust script that finds
-    /// or reloads it runs `src/door.sh`, as `start-door.sh` does.
-    ///
-    /// What would make it fail: a Rust script that stops starting with `door.sh` — a reload
-    /// re-typed beside it. That `start-door.sh` carries door.sh byte for byte, and that no
-    /// `SIGUSR1` is sent from anywhere else, is `tools/door-check.py`. That the reload reaches the
-    /// doorway at all, with and without its stamp, is `tests/fleet_move.rs`, against a real
-    /// doorway.
-    #[test]
-    fn the_doorway_is_found_one_way() {
-        // The scripts name fleet paths, which refuse to resolve in an unpinned test; nothing is
-        // run and nothing is written, so any directory that is not a live fleet will do.
-        let _g = crate::testutil::env_lock();
-        let tmp = crate::testutil::tempdir();
-        let mut pins = crate::testutil::env_pins();
-        pins.set("SKEIN_FLEET_ROOT", tmp.join("fleet"))
-            .set("SKEIN_HOME", tmp.join("home"));
-        for (who, script) in [
-            ("door_pid", door_pid_script(server_sandbox_port())),
-            ("reload_server", reload_command()),
-        ] {
-            assert!(
-                script.starts_with(DOOR_SH),
-                "{who} does not run src/door.sh, so it can pick a different process from start-door.sh"
-            );
-        }
-    }
-
     /// **A stop ends the doorway and its children by pid, and nothing else that looks like it**
-    /// (SKEIN-1202). Run against the real `src/door.sh`, with the supervisor's sockets absent, so
+    /// (SKEIN-1202). Runs the script [`stop_server`] sends, with no supervisor's socket, so
     /// the stamp is the only way to the doorway: the case a stop exists for, a doorway that
     /// outlived its session.
     ///
@@ -1127,11 +1074,17 @@ mod tests {
     fn a_stop_ends_the_doorway_and_its_children_by_pid_and_spares_a_lookalike() {
         use std::process::{Command, Stdio};
         use std::time::{Duration, Instant};
+        let _g = env_lock();
         let tmp = crate::testutil::tempdir();
-        let doorway = tmp.join("server-doorway.py");
-        let stamp = tmp.join("server.door");
-        let child_pid = tmp.join("child.pid");
         let port = 47919;
+        let mut pins = env_pins();
+        pins.set("SKEIN_FLEET_ROOT", &*tmp)
+            .set("SKEIN_HOME", tmp.join("home"))
+            .set("SKEIN_SERVER_PORT", port.to_string());
+        let doorway = std::path::PathBuf::from(server_doorway_path());
+        let stamp = std::path::PathBuf::from(server_door_stamp_path());
+        std::fs::create_dir_all(doorway.parent().unwrap()).unwrap();
+        let child_pid = tmp.join("child.pid");
         let spawn = |script: String| {
             Command::new("sh")
                 .arg("-c")
@@ -1175,15 +1128,9 @@ mod tests {
 
         let out = Command::new("sh")
             .arg("-c")
-            .arg(format!(
-                "{DOOR_SH}\nskein_door_stop {} {port} {} {} {}",
-                sh_quote(&stamp.to_string_lossy()),
-                sh_quote(&doorway.to_string_lossy()),
-                sh_quote(&tmp.join("absent.tmux").to_string_lossy()),
-                sh_quote(&tmp.join("absent-too.tmux").to_string_lossy()),
-            ))
+            .arg(stop_server_script())
             .output()
-            .expect("run src/door.sh");
+            .expect("run the stop");
 
         let until = Instant::now() + Duration::from_secs(5);
         let door_ended = loop {
@@ -1225,27 +1172,32 @@ mod tests {
     }
 
     /// A stamp is believed only about the doorway it names: the pid must be alive, the port its
-    /// own, AND its command line the doorway's. Run against the real src/door.sh, with the
-    /// supervisor's sockets absent, so the stamp is the only way to a pid.
+    /// own, AND its command line the doorway's. Runs the scripts [`reload_server`] and
+    /// [`door_pid`] send, with no supervisor's socket, so the stamp is the only way to a pid.
     ///
     /// A pid is a number the kernel hands out again. A doorway killed without clearing its stamp
     /// leaves one naming whatever process is given that pid next, and SIGUSR1's default action ends
     /// most processes — so a reload trusting the pid alone kills a stranger.
     ///
     /// **What would make this fail:** deleting the command-line check from `skein_stamped_door`
-    /// (in both copies, so the copy test above stays green) — the stranger gets the signal. Or
-    /// deleting the port check — the doorway stamped for another port gets it. The last case is
-    /// the control: the same process, stamped for its own port, IS signalled, so the two refusals
-    /// are not a script that signals nothing.
+    /// — the stranger gets the signal. Or deleting the port check — the doorway stamped for
+    /// another port gets it. Or either script finding the doorway some other way than door.sh does.
+    /// The last case is the control: the same process, stamped for its own port, IS named and
+    /// signalled, so the refusals are not a script that does nothing.
     #[test]
     fn a_stale_stamp_does_not_signal_whatever_now_has_its_pid() {
         use std::process::{Command, Stdio};
         use std::time::{Duration, Instant};
+        let _g = env_lock();
         let tmp = crate::testutil::tempdir();
-        let doorway = tmp.join("server-doorway.py");
-        let stamp = tmp.join("server.door");
-        let absent = tmp.join("no-supervisor.tmux");
         let port = 47917;
+        let mut pins = env_pins();
+        pins.set("SKEIN_FLEET_ROOT", &*tmp)
+            .set("SKEIN_HOME", tmp.join("home"))
+            .set("SKEIN_SERVER_PORT", port.to_string());
+        let doorway = std::path::PathBuf::from(server_doorway_path());
+        let stamp = std::path::PathBuf::from(server_door_stamp_path());
+        std::fs::create_dir_all(doorway.parent().unwrap()).unwrap();
 
         // A process that records SIGUSR1 instead of dying of it. `$0` is `name`, so its command
         // line holds `name` as one argument: the doorway's path for a doorway, anything else for a
@@ -1264,17 +1216,18 @@ mod tests {
                 .spawn()
                 .expect("spawn a stand-in")
         };
-        let reload = || {
+        let run = |script: String| {
             Command::new("sh")
                 .arg("-c")
-                .arg(format!(
-                    "{DOOR_SH}\nskein_door_reload {} {port} {} {}",
-                    crate::util::sh_quote(&stamp.to_string_lossy()),
-                    crate::util::sh_quote(&doorway.to_string_lossy()),
-                    crate::util::sh_quote(&absent.to_string_lossy()),
-                ))
+                .arg(script)
                 .output()
                 .expect("run src/door.sh")
+        };
+        let reload = || run(reload_command());
+        let named = || {
+            String::from_utf8_lossy(&run(door_pid_script(port)).stdout)
+                .trim()
+                .to_string()
         };
         let signalled = |marker: &std::path::Path| {
             let until = Instant::now() + Duration::from_millis(600);
@@ -1302,29 +1255,29 @@ mod tests {
                         .into(),
                 );
             }
-            if out.status.success() {
+            if out.status.success() || !named().is_empty() {
                 return Err(format!(
-                    "skein_door_reload reported a reload with no doorway to reload: {}",
+                    "a reload was reported, or a doorway named ({:?}), with no doorway there: {}",
+                    named(),
                     String::from_utf8_lossy(&out.stdout)
                 ));
             }
             // The doorway, stamped for a port it does not hold.
             std::fs::write(&stamp, format!("{} {}\n", door.id(), port + 1)).unwrap();
             let out = reload();
-            if signalled(&door_marker) || out.status.success() {
-                return Err(
-                    "a stamp for another port was believed, and its doorway was sent \
-                            SIGUSR1"
-                        .into(),
-                );
+            if signalled(&door_marker) || out.status.success() || !named().is_empty() {
+                return Err("a stamp for another port was believed".into());
             }
             // The control: the same doorway, stamped for this port.
             std::fs::write(&stamp, format!("{} {port}\n", door.id())).unwrap();
             let out = reload();
-            if !signalled(&door_marker) || !out.status.success() {
+            if !signalled(&door_marker)
+                || !out.status.success()
+                || named() != format!("up {}", door.id())
+            {
                 return Err(format!(
-                    "the doorway holding this port by its stamp was not signalled, so the refusals \
-                     above prove nothing: {}",
+                    "the doorway holding this port by its stamp was not signalled and named, so \
+                     the refusals above prove nothing: {}",
                     String::from_utf8_lossy(&out.stderr)
                 ));
             }

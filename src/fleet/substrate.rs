@@ -106,26 +106,70 @@ mod tests {
     /// it puts no command anywhere. Folding approved packages into `$need` would therefore have
     /// taken down every fleet launch after the first approval, reporting a package as missing while
     /// it sat installed. So they go in `$extra`, and only `$need` is ever verified by command.
+    ///
+    /// Run: the launch's script with one library and one npm package approved, and stubs for every
+    /// tool it could install with. Then once more with both already installed, when it must install
+    /// nothing: a launch that always runs apt always waits for the dpkg lock.
+    ///
+    /// **What makes it fail:** `$extra` left out of what apt is asked for, or checked as a command
+    /// (the first launch fails, naming `libnss3`); `src/package-install.sh` not at the head of the
+    /// script (its functions are not found, so nothing is asked for); either installed-already
+    /// question dropped.
     #[test]
     fn an_approved_package_is_installed_without_being_mistaken_for_a_command() {
-        let s = SUBSTRATE_SCRIPT;
-        assert!(
-            s.contains("skein_apt_install \"$log\" $apt_want"),
-            "approved packages are never installed: {s}"
+        let dir = crate::testutil::tempdir();
+        let stubs = dir.join("stubs");
+        std::fs::create_dir_all(&stubs).unwrap();
+        for tool in ["tmux", "jq", "bwrap", "ps"] {
+            stub(&stubs, tool, "exit 0");
+        }
+        // Nothing holds the dpkg lock, or the install would wait for it.
+        stub(
+            &stubs,
+            "sudo",
+            "case \"$*\" in *fuser*) exit 1 ;; esac; echo \"$*\" >>\"$ASKED\"",
         );
-        assert!(
-            s.contains(r#"missing=''; for t in $need;"#),
-            "the command check must iterate $need alone"
+        stub(
+            &stubs,
+            "npm",
+            "case \"$1\" in ls) exit \"$NPM_LS\" ;; config) exit 0 ;; esac",
         );
-        assert!(
-            !s.contains("for t in $apt_want") && !s.contains("for t in $extra"),
-            "a library package would be reported missing and fail the launch"
+        stub(&stubs, "dpkg-query", "echo \"$DPKG\"");
+        let script = substrate_script("libnss3", "prettier").replace(
+            "/tmp/skein-substrate.log",
+            &dir.join("log").to_string_lossy(),
         );
-        // And it must not reinstall on every launch: a fleet start that always runs apt is a fleet
-        // start that always waits for the dpkg lock.
+        let launch = |dpkg: &str, npm_ls: &str| {
+            let asked = dir.join("asked");
+            let _ = std::fs::remove_file(&asked);
+            let out = std::process::Command::new("bash")
+                .args(["-c", &script])
+                .env_clear()
+                .env(
+                    "PATH",
+                    format!("{}:{}", stubs.display(), crate::place::FLEET_PATH),
+                )
+                .envs([("DPKG", dpkg), ("NPM_LS", npm_ls)])
+                .env("ASKED", &asked)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "the launch failed over an approved package: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            std::fs::read_to_string(&asked).unwrap_or_default()
+        };
+        let asked = launch("", "1");
         assert!(
-            s.contains("dpkg-query -W") && s.contains("npm ls -g"),
-            "already-installed approved packages are re-installed on every launch: {s}"
+            asked.contains("apt-get install -y -qq libnss3")
+                && asked.contains("npm install -g prettier"),
+            "approved packages are never installed: {asked:?}"
+        );
+        assert_eq!(
+            launch("install ok installed", "0"),
+            "",
+            "already-installed approved packages are installed again on every launch"
         );
     }
 
@@ -140,39 +184,6 @@ mod tests {
             "{quoted}"
         );
         assert_eq!(sh_quote("a'; rm -rf /; '"), r#"'a'\''; rm -rf /; '\'''"#);
-    }
-
-    /// **Every package install skein runs from Rust starts with `src/package-install.sh`**
-    /// (SKEIN-1198), whose functions are the one package install: there were five, and they had
-    /// drifted (lock waits, timeouts, retries, logs, npm run as root). The scripts each caller
-    /// actually sends are built and read.
-    ///
-    /// What would make it fail: a Rust caller that stops starting with the shared file, re-typing
-    /// its own apt line. The shell callers' pasted copies, and an install typed anywhere else, are
-    /// rules about lines, which `tools/package-install-check.py` holds.
-    #[test]
-    fn every_rust_package_install_starts_with_the_shared_file() {
-        let shared = crate::substrate::PACKAGE_INSTALL_SH;
-        let rust: [(&str, String); 3] = [
-            (
-                "the fleet's substrate at each launch",
-                SUBSTRATE_SCRIPT.to_string(),
-            ),
-            (
-                "an approved apt request",
-                crate::substrate::install_script("apt", &["jq".into()]),
-            ),
-            (
-                "an approved npm request",
-                crate::substrate::install_script("npm", &["prettier".into()]),
-            ),
-        ];
-        for (who, script) in &rust {
-            assert!(
-                script.starts_with(shared),
-                "{who} does not run src/package-install.sh, so it installs by rules of its own"
-            );
-        }
     }
 
     /// Write `body` as an executable script at `dir/name`.
