@@ -1030,6 +1030,13 @@ pub fn migrate_send_for_move(
             why
         }
     })?;
+    // What a rollback left for a box that has not started since goes with it.
+    for why in crate::reports::take_counts(&crate::state::home::counts_for(&home, &mine)) {
+        said.push(format!(
+            "How far a box's tokens were counted could not be read, so some of its turns may be \
+             counted twice. {why}"
+        ));
+    }
     let read = take_stock(&fleet, &home);
     let (report, created) =
         send(file, options, true).map_err(|why| format!("{why}\n{held_line}"))?;

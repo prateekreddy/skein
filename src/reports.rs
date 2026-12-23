@@ -92,15 +92,89 @@ pub const REGISTRY_LOCK: &str = "registry.lock";
 ///
 /// The cap is the one [`file_run`] and the readers in `signals` hold each file to.
 pub fn travels(file: &str) -> Option<u64> {
-    let counted = |key: &str| !key.is_empty() && key.bytes().all(|b| b.is_ascii_digit());
     match file {
         JOURNAL_WHOLE | TELEMETRY => Some(RUN_CAP),
         SESSION | TASK | HOOK_LOG | DIFF | JOURNAL => Some(crate::boxfile::SIGNAL_CAP),
-        _ if file.strip_prefix(TELEMETRY_COUNTED).is_some_and(counted) => {
-            Some(crate::boxfile::SIGNAL_CAP)
-        }
+        _ if is_count(file) => Some(crate::boxfile::SIGNAL_CAP),
         _ => None,
     }
+}
+
+/// Whether `file` says how much of one transcript is counted ([`TELEMETRY_COUNTED`]).
+fn is_count(file: &str) -> bool {
+    file.strip_prefix(TELEMETRY_COUNTED)
+        .is_some_and(|key| !key.is_empty() && key.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Leave box `name`'s counts in `at` (`state::home::counts_for`), for [`take_counts`] on the other fleet.
+pub fn leave_counts(name: &Name, at: &Path) -> Result<(), String> {
+    let own = match Beneath::root(&box_reports_dir(name.as_str())) {
+        Ok(own) => own,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.to_string()),
+    };
+    if !(own.entries().map_err(|e| e.to_string())?.iter()).any(|(file, _)| is_count(file)) {
+        return Ok(());
+    }
+    let to = at.join(name.as_str());
+    std::fs::create_dir_all(&to)
+        .and_then(|()| raise_counts(&own, &Beneath::root(&to)?))
+        .map_err(|e| e.to_string())
+}
+
+/// **Go on counting each box's tokens from where the fleet that gave the volume back left off**
+/// (SKEIN-2053): the transcripts are on the volume, so without this a box's next turn here counts
+/// again every turn it took there. Called before any box of this fleet runs. A box with no reports
+/// here is not one of this fleet's, and what was left for it stays. Returns what could not be done.
+pub fn take_counts(at: &Path) -> Vec<String> {
+    let mut failed = Vec::new();
+    for entry in std::fs::read_dir(at).into_iter().flatten().flatten() {
+        let Some(name) = entry.file_name().to_str().and_then(Name::new) else {
+            continue;
+        };
+        let own = match Beneath::root(&box_reports_dir(name.as_str())) {
+            Ok(own) => own,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => {
+                failed.push(format!("{name}: {e}"));
+                continue;
+            }
+        };
+        let taken = Beneath::root(&entry.path())
+            .and_then(|left| raise_counts(&left, &own))
+            .and_then(|()| std::fs::remove_dir_all(entry.path()));
+        if let Err(e) = taken {
+            failed.push(format!("{name}: {e}"));
+        }
+    }
+    // Only once it is empty.
+    let _ = std::fs::remove_dir(at);
+    failed
+}
+
+/// Raise each count in `to` to the one in `from`, and never lower one.
+fn raise_counts(from: &Beneath, to: &Beneath) -> std::io::Result<()> {
+    // One that is missing or no number is none counted, as `probe/box-token-usage.sh` reads it.
+    let count = |dir: &Beneath, file: &str| -> std::io::Result<u64> {
+        if !dir.has(file) {
+            return Ok(0);
+        }
+        let read = dir.read(file, crate::boxfile::SIGNAL_CAP)?;
+        Ok(read
+            .and_then(|(bytes, _)| String::from_utf8(bytes).ok())
+            .and_then(|text| text.trim().parse().ok())
+            .unwrap_or(0))
+    };
+    for (file, _) in from.entries()? {
+        if !is_count(&file) {
+            continue;
+        }
+        let counted = count(from, &file)?;
+        if counted > count(to, &file)? {
+            to.put(&file, counted.to_string().as_bytes(), None)?;
+        }
+    }
+    Ok(())
 }
 
 /// Every box's reports: the parent the launcher covers.
