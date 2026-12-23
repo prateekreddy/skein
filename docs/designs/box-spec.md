@@ -405,7 +405,7 @@ rendered from it, and the environment skein sets in the box, name and value.
 | `moved` | `fleet_root`, `root`, `state` |
 | `telemetry` | `telemetry` |
 | `agent-cli`, `rust-toolchain` | `versions` |
-| `kinds` | `kinds`, when the environment they give the box differs |
+| `kinds` | `kinds`, when both starts could tell them and the environment they give the box differs |
 | `cgroup` | `boxes_cgroup`, onto agent's user manager |
 | `broker-address` | `gh_broker`, when both name a broker |
 | `home` | `mounts` that left skein's home open (SKEIN-2012) |

@@ -215,8 +215,10 @@ fn respecified(born: &BoxSpec, now: &BoxSpec) -> Vec<&'static str> {
     }
     stale.extend(super::versions::stale_keys(&born.versions, versions));
     // Only what a kind changes in the box, which is where its tools keep their caches: nothing for a
-    // box with no tools area. A checkout that cannot be read says nothing.
-    if kinds.is_some() && born.kinds != *kinds {
+    // box with no tools area. A checkout that cannot be read says nothing, and neither does a box
+    // started before it had one, as a visiting box is: it was given every kind's caches, so a
+    // restart brings it none it lacks.
+    if born.kinds.is_some() && kinds.is_some() && born.kinds != *kinds {
         let recast = BoxSpec {
             kinds: kinds.clone(),
             ..born.clone()
@@ -1529,6 +1531,15 @@ mod tests {
             against(&|n| n.kinds = None),
             none,
             "the checkout did not read"
+        );
+        let unread = BoxSpec {
+            kinds: None,
+            ..born.clone()
+        };
+        assert_eq!(
+            respecified(&unread, &now),
+            none,
+            "started before its checkout was there, with every kind's caches"
         );
         assert_eq!(
             against(&|n| n.home = "/root".into()),
