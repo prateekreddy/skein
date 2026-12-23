@@ -357,6 +357,10 @@ fn stop_box_inner(name: &Name) -> Result<(), String> {
 
 /// The shell that destroys a shared box: the same ending, and then the box itself.
 ///
+/// **The ending is the stop's, and like it runs no tmux client** (ISO-6, `fleet::stop`'s
+/// `stop_script`): the box's socket is in the box's own writable root, and its server and every
+/// pane are in the cgroup and the mount namespace that are ended here.
+///
 /// The cgroup is removed after the tree, and `rmdir` refuses one that still holds processes — which
 /// used to be a race it could simply lose, because nothing had killed them. It is retried briefly
 /// rather than once: `cgroup.kill` signals, and the members are reaped a moment later. Left behind,
@@ -365,14 +369,13 @@ fn stop_box_inner(name: &Name) -> Result<(), String> {
 /// processes are in and each job's (`jobs::cgroup`), because a cgroup with a child cannot be removed.
 pub(crate) fn destroy_script(name: &Name, rec: &crate::place::PlaceRecord) -> String {
     format!(
-        "{look}; tmux -S {sock} kill-server 2>/dev/null; {kill}; {sweep}; {containers}; rm -rf {root}; \
+        "{look}; {kill}; {sweep}; {containers}; rm -rf {root}; \
          for _ in 1 2 3 4 5; do sh -c 'for c in \"$1\"/*/; do [ -d \"$c\" ] && rmdir \"$c\"; done; \
          rmdir \"$1\"' _ {cgroup} 2>/dev/null && break; \
          sudo sh -c 'for c in \"$1\"/*/; do [ -d \"$c\" ] && rmdir \"$c\"; done; \
          rmdir \"$1\"' _ {cgroup} 2>/dev/null && break; sleep 0.2; done; \
          rmdir {containers_cgroup} 2>/dev/null || sudo rmdir {containers_cgroup} 2>/dev/null; exit 0",
         look = crate::fleet::namespace_kill(rec.ns_pid, &rec.generation, rec.ns_start),
-        sock = sh_quote(&rec.sock),
         kill = crate::fleet::box_cgroup_kill(name),
         sweep = crate::fleet::namespace_sweep(),
         containers = crate::fleet::box_containers_remove(name),
@@ -713,7 +716,7 @@ fn destroy_box_inner(name: &Name) -> Result<Option<String>, String> {
     if let Some(rec) = shared_record(name) {
         // Same reasoning as stop_box, and this one REMOVES — `sbx rm -f <box>` aimed at a sandbox
         // that shares the box's name would destroy someone else's work, which is why there is no
-        // longer a default that could. Kill the server, then the tree: the checkout lives in the
+        // longer a default that could. End its processes, then the tree: the checkout lives in the
         // box, so this is the destructive step, aimed at the right thing.
         sandbox_itself(&rec.sandbox).exec(&destroy_script(name, &rec), Duration::from_secs(120))?;
         forget_place(name);

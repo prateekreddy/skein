@@ -1157,18 +1157,12 @@ fn one_start_at_a_time(
     Ok(held)
 }
 
-/// Whether a tmux server answers at the box's socket. Any server, and not this session: a later
-/// runtime adds `skein-agent-<runtime>` through the running server, which places it in the
-/// namespace for free.
-fn already_running(tmux: &str, sock: &str) -> bool {
-    use std::process::Stdio;
-    std::process::Command::new(tmux)
-        .args(["-S", sock, "ls"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
+/// Whether anything listens at the box's socket, asked by connecting and never by being a tmux
+/// client: the socket is in the box's own writable root, and this runs outside every box (ISO-6,
+/// `session_socket_probe` in `fleet::stop`). Any server, and not this session: a later runtime adds
+/// `skein-agent-<runtime>` through the running server, which places it in the namespace for free.
+fn already_running(sock: &str) -> bool {
+    std::os::unix::net::UnixStream::connect(sock).is_ok()
 }
 
 /// **Which start this is**, for the provisioning handshake: `<UTC time>-<pid>` in the box's
@@ -1986,7 +1980,7 @@ pub fn run(args: &[String]) -> ! {
         }
         _ => {}
     }
-    let [flag, launcher, box_name, root, pidfile, session, state, _limits, cmd @ ..] = args else {
+    let [flag, launcher, box_name, root, pidfile, _session, state, _limits, cmd @ ..] = args else {
         fail(
             2,
             &format!(
@@ -2020,7 +2014,7 @@ pub fn run(args: &[String]) -> ! {
         })
     };
     need("bwrap");
-    let tmux = need("tmux");
+    need("tmux");
     let root_path = Path::new(root);
     if let Err(e) = std::fs::create_dir_all(root_path) {
         fail(
@@ -2035,12 +2029,11 @@ pub fn run(args: &[String]) -> ! {
     // Starting a box is not adding a session to one: this makes the namespace, so a second one would
     // take over the socket and strand the first.
     let sock = boxsession::sock_in(root);
-    if already_running(&tmux, &sock) {
+    if already_running(&sock) {
         fail(
             4,
             &format!(
-                "skein: box {box_name} is already running; add a session with: tmux -S {sock} \
-                 new-session -d -s {session} …"
+                "skein: box {box_name} is already running; open it with: skein attach {box_name}"
             ),
         );
     }
@@ -2139,6 +2132,28 @@ pub fn run(args: &[String]) -> ! {
 mod tests {
     use super::*;
     use crate::testutil::tempdir;
+
+    /// **Whatever listens at the box's socket is the box running, and it is told nothing** (ISO-6):
+    /// the socket is in the box's own root and the check runs outside every box.
+    ///
+    /// What makes it fail: the check made with a tmux client, which speaks to this listener and
+    /// reads its hang-up as no server.
+    #[test]
+    fn a_socket_something_listens_on_is_a_running_box() {
+        let dir = crate::testutil::tempdir();
+        let sock = dir.join("session.sock");
+        let at = sock.to_str().unwrap();
+        assert!(!already_running(at), "nothing is there yet");
+        let listening = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        let sent = std::thread::spawn(move || {
+            let (mut from, _) = listening.accept().unwrap();
+            let mut first = [0u8; 1];
+            std::io::Read::read(&mut from, &mut first).unwrap_or(0)
+        });
+        assert!(already_running(at));
+        assert_eq!(sent.join().unwrap(), 0, "the check spoke to the socket");
+        assert!(!already_running(at), "the listener is gone");
+    }
 
     /// The names in a directory, sorted, with each one's mode: what a write through a link into it
     /// would change.
