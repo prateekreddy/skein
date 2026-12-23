@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Three rules about lines of the cockpit's page that nobody has written yet.
+"""Four rules about lines of the cockpit's page that nobody has written yet.
 
 The page is `src/web/next.html`, which `cockpit/build.mjs` assembles from `src/web/next/` with the
 bundle of `cockpit/src/` at `src/web/vendor/cockpit.js`. Each rule is a bug that shipped once.
@@ -27,6 +27,13 @@ bundle of `cockpit/src/` at `src/web/vendor/cockpit.js`. Each rule is a bug that
     string. The page has no `window.open` today, assigns no `location`, and has no form or frame;
     this holds the first `window.open` to the rule, and a site of the others belongs here when one
     appears.
+
+  * **No anchor takes its `href` straight from `esc`** (SKEIN-602). `esc` encodes `& < > " '`,
+    which is right for text and not enough for a URL: `javascript:alert(1)` has none of them. The
+    page once built eight anchors that way, each from a URL the GitHub API sent. An
+    `href="${esc(` is excused only where the line, or the one above it, judges the address first:
+    `safeHref(`, or `idnSsoUrl(` (cockpit/src/identities.mjs), which passes only a page on
+    `https://github.com/`. Anything else goes through `link(url, inner)`.
 
 WHY A GATE AND NOT A TEST: each is about a line somebody may write next, read off the page's text;
 nothing the page does when run would show a site that is not reached in the run.
@@ -101,6 +108,13 @@ def unjudged_opens(page):
     return out
 
 
+def unjudged_hrefs(page):
+    lines = page.split("\n")
+    judged = lambda l: "safeHref(" in l or "idnSsoUrl(" in l
+    return [(i + 1, l.strip()) for i, l in enumerate(lines)
+            if 'href="${esc(' in l and not judged(l) and not (i > 0 and judged(lines[i - 1]))]
+
+
 def problems(page, bundle):
     said = []
     for site in quoted_interpolations(page):
@@ -109,6 +123,8 @@ def problems(page, bundle):
         said.append(f"`{name}();` is called and declared nowhere in {PAGE} or {BUNDLE}")
     for arg in unjudged_opens(page):
         said.append(f"window.open({arg}, …) navigates to a URL nothing judged: ask `safeHref` and open what it hands back, the way `link` does")
+    for n, line in unjudged_hrefs(page):
+        said.append(f"{PAGE}:{n} takes an href straight from `esc`, which passes `javascript:` through: use `link(url, inner)`, which asks `safeHref` first: {line}")
     return said
 
 
@@ -122,7 +138,7 @@ def main():
         print(f"page-check: {s}")
     if said:
         return 1
-    print("page-check: no quoted interpolation in a handler, every bare call declared, every window.open judged")
+    print("page-check: no quoted interpolation in a handler, every bare call declared, every window.open and href judged")
     return 0
 
 

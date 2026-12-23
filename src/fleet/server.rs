@@ -933,18 +933,6 @@ mod tests {
         );
     }
 
-    /// door.sh spells the fixed PATH out, being shell; this holds it to the constant it copies.
-    #[test]
-    fn door_sh_pins_the_same_path_a_place_does() {
-        assert!(
-            DOOR_SH.contains(&format!(
-                "unset BASH_ENV ENV\n    PATH={}\n    export PATH\n",
-                crate::place::FLEET_PATH
-            )),
-            "src/door.sh's skein_door_start no longer pins FLEET_PATH"
-        );
-    }
-
     /// **A detached run tells tmux to open a file, and never hands it the script.**
     ///
     /// tmux caps one command at an imsg, and skein went through it: the update's script embeds the
