@@ -347,7 +347,7 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
     start_machine_port(skein::config::skein_home());
     // Bind is loopback-only by default; $SKEIN_ADDR overrides it — e.g. `SKEIN_ADDR=0.0.0.0:7878`
     // to listen on every interface (reachable at the box's tailnet IP/hostname), or a specific host
-    // like `SKEIN_ADDR=<tailnet-ip>:7878`. The terminal's origin guard already trusts `*.ts.net` and
+    // like `SKEIN_ADDR=<tailnet-ip>:7878`. The door already expects `*.ts.net` names and
     // tailnet IPs, so either the `tailscale serve` hostname or a raw off-loopback bind works with no
     // per-host config; the tailnet is the auth boundary in both cases (see README "Remote access").
     let addr = listen_addr();

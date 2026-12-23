@@ -290,8 +290,9 @@ tailscale serve --bg 7878          # serve https://<machine>.<tailnet>.ts.net â†
 ```
 
 Open `https://<machine>.<tailnet>.ts.net` from any device in the tailnet (incl. the phone via
-the Tailscale app). The `.ts.net` origin is allowed by the WebSocket guard automatically; for a
-different reverse proxy, list its host in `$SKEIN_ALLOWED_ORIGINS`.
+the Tailscale app). The `.ts.net` address needs no setting; for a
+different reverse proxy, list its host in `$SKEIN_ALLOWED_ORIGINS`, with its port when it is not
+the usual one (`proxy.host:8443`).
 
 **On a phone:** the layout goes fullscreen per box; an on-screen key bar supplies the keys a soft
 keyboard lacks (`esc`, `tab`, a sticky `ctrl`, `^C`, arrows), the terminal resizes to stay above
@@ -310,9 +311,10 @@ SKEIN_ADDR=0.0.0.0:7878 ./target/release/skein-server   # all interfaces
 # or SKEIN_ADDR=<tailnet-ip>:7878 to bind just the tailnet interface
 ```
 
-Then open `http://<machine>.<tailnet>.ts.net:7878` or `http://<tailnet-ip>:7878`. The origin guard
-trusts the tailnet with no per-host config, so the embedded terminals work over the raw tailnet
-address and the tailnet stays the auth boundary; which origins it allows, and how to add one, is
+Then open `http://<machine>.<tailnet>.ts.net:7878` or `http://<tailnet-ip>:7878`. skein
+expects tailnet addresses with no per-host config, so changes and terminals work over the raw
+tailnet address and the tailnet stays the auth boundary; which addresses it takes them at, and how
+to add one, is
 `SKEIN_ALLOWED_ORIGINS` in the [knob table](docs/operating.md#configuration). `tailscale serve` is
 still preferred where you can use it â€” it keeps the bind on loopback and gives you real HTTPS.
 
