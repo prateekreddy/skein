@@ -1818,6 +1818,7 @@ mod tests {
                 || Ok(Vec::new()),
                 || Ok(Vec::new()),
                 5,
+                chrono::Utc::now,
             )
         };
         let row = |name: &str, hook: &str, ceiling: &str| crate::board::BoxView {

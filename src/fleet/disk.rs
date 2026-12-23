@@ -64,11 +64,15 @@ pub fn fleet_disk_measured(
     // the fleet root, and `board::load_views` asks for it, which is what `/api/boxes` answers. What
     // it feeds is a per-box megabyte figure on a row and a warning near a disk limit, and a box
     // does not fill a disk between two board ticks. A box that knows it changed is walked alone,
-    // above.
+    // above. Longer when the last walk was slow (`util::paced`): an hour at most, and the figure
+    // carries its moment wherever it is shown.
     let fresh = if cfg!(test) {
         Duration::ZERO
     } else {
-        Duration::from_secs(300)
+        crate::util::paced(
+            Duration::from_secs(300),
+            Duration::from_millis(WALK_TOOK_MS.load(std::sync::atomic::Ordering::Relaxed)),
+        )
     };
     if not_before.is_some() {
         DISK_GATE.invalidate();
@@ -118,6 +122,9 @@ static BOX_WALKS: std::sync::Mutex<BoxWalks> =
 /// [`BOX_WALKS`]' map: (fleet root, box) to (when the walk began, MiB).
 type BoxWalks = std::collections::BTreeMap<(String, String), (chrono::DateTime<chrono::Utc>, u64)>;
 
+/// How long the last [`walk_the_fleet`] took, which is what sets when the next is due.
+static WALK_TOOK_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// One walk of the fleet, the ask behind [`DISK_GATE`].
 fn walk_the_fleet() -> Option<FleetWalk> {
     // In-fleet the fleet root is a local path, so the `du` is a walk and the `sbx exec`
@@ -130,9 +137,15 @@ fn walk_the_fleet() -> Option<FleetWalk> {
     //
     // Then each repo's declared CI build output comes off its box (SKEIN-1476), here, so
     // every reader of this map is told the one charged figure.
+    let _name = crate::util::thread_named("fleet-walk");
     let at = chrono::Utc::now();
+    let began = std::time::Instant::now();
     let mut usage = local_disk_usage(&fleet_root());
     charge_ci_builds(&mut usage);
+    WALK_TOOK_MS.store(
+        began.elapsed().as_millis() as u64,
+        std::sync::atomic::Ordering::Relaxed,
+    );
     Some((at, usage))
 }
 

@@ -14,8 +14,11 @@
 //! kind turns its own records into answers (`recorded_answers` in `asks`, `substrate`, `gitgate`
 //! and `diskask`), and this pass writes whatever an inbox lacks. It is an Operation in
 //! architecture.md's sense: desired state from the records, the check is reading the inbox, and
-//! the doer is the write. An inbox that already holds an answer is left alone, so the pass is free
-//! when nothing is lost.
+//! the doer is the write. An inbox that already holds an answer is left alone.
+//!
+//! An inbox and its records are read only when one of them was written since the last pass that found
+//! nothing to do ([`sources`]). They are on the host's own disk, where each open is a round trip, and
+//! both only grow (SKEIN-2029).
 //!
 //! An answer in an inbox that no record names is not removed: an answer the box already read is not
 //! the pass's to take back.
@@ -65,6 +68,10 @@ fn refused_envelopes(box_name: &Name) -> Vec<(crate::mailbox::Answers, String)> 
 /// skein holds goes to `asks`, which refuses it. Then each rewrite is told once, and each settled envelope's file goes seven
 /// days after its final answer. Returns how many envelopes were new.
 pub fn copy_box(box_name: &Name) -> Result<usize, String> {
+    let look = crate::outbox::look(box_name);
+    if crate::outbox::nothing_new(box_name, &look) {
+        return Ok(0);
+    }
     let name = box_name.as_str();
     let mut questions = crate::asks::Judge::default();
     let pass = crate::outbox::copy_box(box_name, |env| {
@@ -87,6 +94,7 @@ pub fn copy_box(box_name: &Name) -> Result<usize, String> {
             questions.judge(name, env)
         }
     })?;
+    let mut quiet = pass.copied == 0 && pass.rewritten.is_empty();
     for id in pass.rewritten {
         crate::asks::tell_rewrite(box_name, &id);
     }
@@ -103,8 +111,15 @@ pub fn copy_box(box_name: &Name) -> Result<usize, String> {
         }
         _ => crate::asks::settled(name, env),
     };
-    if let Err(e) = crate::outbox::delete_settled(box_name, chrono::Utc::now(), settled) {
-        eprintln!("skein: {name}'s settled envelopes were not deleted: {e}");
+    match crate::outbox::delete_settled(box_name, chrono::Utc::now(), settled) {
+        Ok(deleted) => quiet &= deleted.is_empty(),
+        Err(e) => {
+            quiet = false;
+            eprintln!("skein: {name}'s settled envelopes were not deleted: {e}");
+        }
+    }
+    if quiet {
+        crate::outbox::all_read(box_name, look);
     }
     Ok(pass.copied)
 }
@@ -139,6 +154,57 @@ pub fn read_outboxes() -> Vec<String> {
 /// Waits at most [`LOCK_WAIT`] for the lock, and skips the box for this pass when it is still held
 /// then, so one box whose lock is stuck never stalls the pass for every other box.
 pub fn keep(box_name: &Name) -> (usize, Vec<String>) {
+    static KEPT: crate::unmoved::Unmoved<()> = crate::unmoved::Unmoved::new();
+    let key = crate::mailbox::owner_inbox(box_name).display().to_string();
+    let look = sources(box_name);
+    if KEPT.get(&key, &look).is_some() {
+        return (0, Vec::new());
+    }
+    let (wrote, failed) = keep_now(box_name);
+    if wrote == 0 && failed.is_empty() {
+        KEPT.keep(&key, look, ());
+    }
+    (wrote, failed)
+}
+
+/// The inbox, and every place an answer it should hold is recorded: each kind's
+/// `recorded_answers` reads from these and nowhere else.
+fn sources(box_name: &Name) -> crate::unmoved::Look {
+    let name = box_name.as_str();
+    crate::unmoved::Look::default()
+        .at(crate::mailbox::owner_inbox(box_name))
+        .at(crate::outbox::copies_dir(name))
+        .at(crate::state::home::decisions_of(
+            &crate::config::skein_home(),
+            "asks",
+            name,
+        ))
+        .at(crate::state::home::decisions_of(
+            &crate::config::skein_home(),
+            "substrate",
+            name,
+        ))
+        .at(crate::state::home::decisions_of(
+            &crate::config::skein_home(),
+            "gitgate",
+            name,
+        ))
+        .at(crate::state::boxes::permission(
+            &crate::config::skein_home(),
+            name,
+        ))
+        .at(crate::state::boxes::rules(
+            &crate::config::skein_home(),
+            name,
+        ))
+        .at(crate::state::declared::of_box(
+            &crate::config::skein_home(),
+            name,
+        ))
+}
+
+/// [`keep`], whatever the last pass found.
+fn keep_now(box_name: &Name) -> (usize, Vec<String>) {
     match crate::state::locks::hold_within(
         &crate::mailbox::inbox_lock_path(box_name),
         LOCK_WAIT,
@@ -168,8 +234,12 @@ fn keep_locked(box_name: &Name) -> (usize, Vec<String>) {
     if let Some(hook) = AFTER_READ.lock().unwrap().as_ref() {
         hook();
     }
+    if recorded.is_empty() {
+        return (0, failed);
+    }
+    let mut had = crate::mailbox::answers_in(box_name);
     for (answer, ts) in recorded {
-        match crate::mailbox::write_answer(box_name.as_str(), &answer, &ts) {
+        match crate::mailbox::write_answer_among(&mut had, box_name.as_str(), &answer, &ts) {
             Ok(true) => wrote += 1,
             Ok(false) => {}
             Err(e) => failed.push(format!(

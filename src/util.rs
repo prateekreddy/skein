@@ -1380,6 +1380,49 @@ struct Asked<T> {
 /// However bad it gets, keep asking this often — a daemon that came back must be noticed.
 pub(crate) const GATE_MAX_INTERVAL: Duration = Duration::from_secs(30);
 
+/// The longest [`paced`] waits, whatever a walk took: an hour.
+pub(crate) const PACE_MAX: Duration = Duration::from_secs(60 * 60);
+
+/// How long the answer of a walk that took `took` is kept: twenty times that, so the walk is at
+/// most a twentieth of the time, but never under `floor` nor over [`PACE_MAX`]. A walk whose cost
+/// is the size of the fleet and the state of the disk's cache has no fixed period that is right:
+/// one that takes four minutes on a five-minute period is running nearly all day (SKEIN-2029).
+pub(crate) fn paced(floor: Duration, took: Duration) -> Duration {
+    took.saturating_mul(20).min(PACE_MAX).max(floor)
+}
+
+/// This thread's name as the kernel shows it (`/proc/<pid>/task/<tid>/comm`), put back when dropped.
+pub struct ThreadNamed([u8; 16]);
+
+/// Name this thread `name`, cut to the kernel's fifteen bytes, for as long as what is returned is
+/// held: the server's work runs on a pool whose threads all share one name, and
+/// `tools/server-cpu-sample.py` says which of them is busy by this one.
+pub fn thread_named(name: &str) -> ThreadNamed {
+    let mut was = [0u8; 16];
+    #[cfg(target_os = "linux")]
+    // SAFETY: both calls take a buffer of sixteen bytes, NUL included, which these are.
+    unsafe {
+        let mut now = [0u8; 16];
+        let n = name.len().min(15);
+        now[..n].copy_from_slice(&name.as_bytes()[..n]);
+        libc::prctl(libc::PR_GET_NAME, was.as_mut_ptr());
+        libc::prctl(libc::PR_SET_NAME, now.as_ptr());
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (name, &mut was);
+    ThreadNamed(was)
+}
+
+impl Drop for ThreadNamed {
+    fn drop(&mut self) {
+        #[cfg(target_os = "linux")]
+        // SAFETY: the sixteen bytes `PR_GET_NAME` wrote.
+        unsafe {
+            libc::prctl(libc::PR_SET_NAME, self.0.as_ptr());
+        }
+    }
+}
+
 impl<T: Clone> Gate<T> {
     pub(crate) const fn new() -> Self {
         Gate {

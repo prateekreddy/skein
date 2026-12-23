@@ -1162,6 +1162,18 @@ fn part_bytes(part: &Path, dev: u64) -> u64 {
     }
 }
 
+/// What removing every one of an [`OLD_BUILD_COPIES_KIND`] item's `parts` would free now: the
+/// figure the item was listed with, for the parts still there.
+pub fn parts_bytes(parts: &[String]) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    parts
+        .iter()
+        .map(Path::new)
+        .filter_map(|p| Some((p, std::fs::symlink_metadata(p).ok()?.dev())))
+        .map(|(p, dev)| part_bytes(p, dev))
+        .sum()
+}
+
 /// The old copies in the cargo profile directory `profile` (`<target>/debug`), absolute: in
 /// `deps/`, every file of a workspace crate's build hash written more than [`OLD_COPY_WINDOW`]
 /// before that crate's newest; in `incremental/`, every crate directory as old as that, and in each
