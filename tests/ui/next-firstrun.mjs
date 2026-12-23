@@ -183,7 +183,7 @@ await check("signing in opens the login terminal on the login route", async () =
   });
   await page.locator('#setup [data-fr="signin"]').click();
   const asked = await page.evaluate(() => window.__asked.slice());
-  if (asked.length !== 1 || !/\/api\/login\/claude\/terminal$/.test(asked[0])) throw new Error(`it asked for ${JSON.stringify(asked)}`);
+  if (asked.length !== 1 || !/\/api\/login\/claude\/terminal(\?|$)/.test(asked[0])) throw new Error(`it asked for ${JSON.stringify(asked)}`);
   if (!(await visible("#loginterm"))) throw new Error("no login terminal is on screen");
   // Signed in while it was open: closing it reads health again and the walk moves on.
   view.signedIn = true;

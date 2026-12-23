@@ -107,7 +107,7 @@ const NODE_SUITES: [&str; 8] = [
 ];
 
 /// Needs Playwright's chromium as well.
-const BROWSER_SUITES: [&str; 38] = [
+const BROWSER_SUITES: [&str; 39] = [
     // A file attached from a box's page reaching the agent's PTY through a real upload into a real
     // namespace: the path as a paste with no Enter, a dropped terminal never told "attached" until
     // its reconnection takes it, and a box that stops confirming refused in the budget with the page
@@ -238,6 +238,10 @@ const BROWSER_SUITES: [&str; 38] = [
     // connection, the setting and this page's host named, no tries of its own, Try again offered,
     // and nothing run on the refused socket (SKEIN-1822).
     "origin",
+    // The browser's two values, a cookie and the page's own key: another port is sent the cookie and
+    // not the token, and a reload, a second tab, a bookmark, a browser from before there was a key,
+    // blocked storage and a new token each end in the fleet or at the wall, never going round.
+    "pagekey",
     "panecover",
     // Popups at /next with a box terminal behind them: a paste or a copy in a dialog's field or the
     // rail filter stays in that field, the terminal's own paste and OSC 52 copy still work, each

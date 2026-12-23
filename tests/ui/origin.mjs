@@ -17,7 +17,8 @@
 // a sentence about a box that never attaches anywhere.
 //
 // The third page is another local server's: the same host as the cockpit on another port, which the
-// browser gives the cockpit's cookie. It asks for a terminal and is refused; the same page's
+// browser gives the cockpit's cookie. It is handed the page's key too, which no browser would give
+// it, so that where it is served from is all there is to refuse. It asks for a terminal and is refused; the same page's
 // changes are `a_change_is_taken_from_the_cockpits_own_page_and_no_other` (tests/server/door.rs).
 //
 // # How each check was made to fail
@@ -162,15 +163,16 @@ try {
   console.log("\na page on another port of 127.0.0.1");
   other = http.createServer((_, res) => res.setHeader("content-type", "text/html").end("<title>other</title>"));
   await new Promise(up => other.listen(0, "127.0.0.1", up));
+  const key = await control.evaluate(() => pageKey());
   await control.goto(`http://127.0.0.1:${other.address().port}/`);
-  const tried = await control.evaluate(at => {
+  const tried = await control.evaluate(({ at, key }) => {
     return new Promise(done => {
-      const ws = new WebSocket(`ws://${at}/api/boxes/origin-box/terminal?shell=1`);
+      const ws = new WebSocket(`ws://${at}/api/boxes/origin-box/terminal?shell=1&k=${key}`);
       let said = "";
       ws.onmessage = e => { said += typeof e.data === "string" ? e.data : "(terminal bytes)"; };
       ws.onclose = e => done({ code: e.code, said });
     });
-  }, `127.0.0.1:${port}`);
+  }, { at: `127.0.0.1:${port}`, key });
   await check("a page on another port is refused a terminal, and nothing ran", () => {
     if (tried.code !== 4003) throw new Error(`closed ${tried.code}: ${tried.said}`);
     if (tried.said.includes("terminal bytes")) throw new Error("the terminal's bytes reached it");

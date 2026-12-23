@@ -161,7 +161,7 @@ let nxFollowTries = 0;
 let nxStreamLost = false;
 function follow() {
   const live = document.getElementById("live");
-  const events = new EventSource("/api/events");
+  const events = new EventSource(keyed("/api/events"));
   const tick = e => { try { return JSON.parse(e.data); } catch { return null; } };
   const board = e => {
     const next = boardAfter(NX_LISTED, NX.boxesAt, tick(e), Date.now());

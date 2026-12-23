@@ -102,7 +102,7 @@ status, so the others draw them and never offer a machine that would refuse.
 Pairing leaves each machine with a record per peer: its fleet id (the identity `src/fence.rs:43`
 already gives a fleet), the name you gave it, its address, its certificate's fingerprint, and a
 pair secret. The record is declared state on the volume under the mount cover, as `api-token` is
-(`src/apiauth.rs:48`), and never in a box. A whole-skein move must not carry it, any more than it
+(`src/apiauth.rs:59`), and never in a box. A whole-skein move must not carry it, any more than it
 carries the warden's pairing secret (`src/volume.rs:780`): under `private/`, only what
 `src/volume.rs:792` names travels (SKEIN-1152). The peer pairs again.
 

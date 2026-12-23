@@ -102,7 +102,10 @@ item = "SKEIN-1516"
 # exec and nothing else in the tree writes. The edge is deliberately to the module whose own note
 # says `depends_on = []` so that "is this socket mine" cannot be answered by writing a file: the
 # party this refusal is about can write files.
-depends_on = ["config", "doorway", "secret"]
+#
+# `machine` for its HMAC alone, `machine::pair::hmac_sha256`: the browser's cookie and the page's key
+# are made from the token with it, so there is one HMAC in the tree and one set of test vectors.
+depends_on = ["config", "doorway", "machine", "secret"]
 
 [current.act]
 # `util` for the name guard, and nothing else. docs/decisions/five-nouns-replace-the-primitives.md §14 gives `act` `source`, `signal` and `state`, none

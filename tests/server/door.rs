@@ -925,11 +925,11 @@ fn no_process_the_server_starts_holds_the_cockpits_listening_socket() {
     }
 }
 
-/// One request with the fleet's token in the browser's cookie, and `headers` beside it.
-fn with_cookie(addr: &str, line: &str, headers: &str, body: &str) -> (u16, String) {
+/// One request as the cockpit's page sends it ([`as_the_page`]), with `headers` beside it.
+fn from_the_page(addr: &str, line: &str, headers: &str, body: &str) -> (u16, String) {
     let raw = format!(
-        "{line} HTTP/1.1\r\nCookie: skein_api={API_TOKEN}\r\n{headers}Content-Length: {}\r\n\
-         Connection: close\r\n\r\n{body}",
+        "{line} HTTP/1.1\r\n{}{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        as_the_page(),
         body.len()
     );
     send(addr, line, raw.as_bytes())
@@ -959,7 +959,7 @@ fn a_change_is_taken_from_the_cockpits_own_page_and_no_other() {
     let port = addr.rsplit(':').next().unwrap();
     let named = || http_get(&addr, "/api/fleet/machine").1;
     let name = |headers: &str, to: &str| {
-        with_cookie(
+        from_the_page(
             &addr,
             "POST /api/fleet/machine",
             &format!("Content-Type: application/json\r\n{headers}"),
@@ -1011,11 +1011,15 @@ fn a_change_is_taken_from_the_cockpits_own_page_and_no_other() {
         );
         assert!(!named().contains(to), "{to} was refused and made anyway");
         for line in ["POST /api/fleet/git-probe", "DELETE /api/no/such/route"] {
-            assert_eq!(with_cookie(&addr, line, headers, "").0, 403, "{to}: {line}");
+            assert_eq!(
+                from_the_page(&addr, line, headers, "").0,
+                403,
+                "{to}: {line}"
+            );
         }
         // Reading is not held to it: the browser keeps the answer from a page that is not ours.
         assert_eq!(
-            with_cookie(&addr, "GET /api/repos", headers, "").0,
+            from_the_page(&addr, "GET /api/repos", headers, "").0,
             200,
             "{to}"
         );
@@ -1030,7 +1034,8 @@ fn a_change_is_taken_from_the_cockpits_own_page_and_no_other() {
         "/api/acts/some-act/stream",
     ] {
         let raw = format!(
-            "GET {route} HTTP/1.1\r\nCookie: skein_api={API_TOKEN}\r\n{}{socket}\r\n",
+            "GET {route} HTTP/1.1\r\n{}{}{socket}\r\n",
+            as_the_page(),
             refused[0].1
         );
         let (st, said) = send(&addr, route, raw.as_bytes());
@@ -1048,4 +1053,138 @@ fn a_change_is_taken_from_the_cockpits_own_page_and_no_other() {
         format!("POST /api/fleet/git-probe HTTP/1.1\r\n{}Content-Length: 0\r\nConnection: close\r\n\r\n", refused[0].1).as_bytes(),
     );
     assert_eq!(st, 401);
+}
+
+/// **The cookie is no use by itself, and gets nothing that would make it one.** A browser sends it
+/// to every port of the cockpit's host, so whatever another local server does with it, it opens no
+/// route, and the page's key is handed out only for the token.
+///
+/// **What would make this fail:** `authorised` taking either value alone, or the token as a cookie;
+/// `exchange` answering the cookie it made; `?k=` read on every route; the log holding a query
+/// string; a token still honoured after its file is gone.
+#[test]
+fn a_browser_needs_its_cookie_and_its_pages_key_and_a_new_token_ends_both() {
+    let home = token_home("two");
+    let log = home.join("said.log");
+    let to_log = || {
+        Stdio::from(
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&log)
+                .unwrap(),
+        )
+    };
+    let (child, addr) = serving(
+        skein_server()
+            .env("SKEIN_HOME", home.path())
+            .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
+            .env("SKEIN_WARDEN", "127.0.0.1:1")
+            .env_remove("SKEIN_NO_API_AUTH")
+            .stdout(Stdio::null())
+            .stderr(to_log()),
+    );
+    let _kid = Kid(child);
+    let token = skein::secret::Secret::new(API_TOKEN);
+    let (cookie, key) = (
+        skein::apiauth::session_cookie(&token),
+        skein::apiauth::page_key(&token),
+    );
+    let (cookie, key) = (cookie.expose(), key.expose());
+    let ask = |line: &str, headers: &str| {
+        let raw = format!("{line} HTTP/1.1\r\nHost: {addr}\r\n{headers}Content-Length: 0\r\nConnection: close\r\n\r\n");
+        let got = send(&addr, line, raw.as_bytes());
+        assert!(
+            got.1.contains("referrer-policy: no-referrer\r\n"),
+            "{line} lets the address travel: {}",
+            got.1
+        );
+        got
+    };
+
+    // The link, and a browser whose cookie is the token from before there was a key.
+    let old = format!("Cookie: skein_api={API_TOKEN}\r\n");
+    for (line, headers) in [
+        (format!("GET /?t={API_TOKEN}"), ""),
+        ("GET /".to_string(), old.as_str()),
+    ] {
+        let (st, said) = ask(&line, headers);
+        assert_eq!(st, 303, "{said}");
+        assert!(said.contains(&format!("location: /#k={key}\r\n")), "{said}");
+        assert!(said.contains(&format!("skein_api={cookie};")), "{said}");
+        assert!(
+            !said.contains(API_TOKEN),
+            "the token went back to the browser"
+        );
+    }
+    // The cookie on its own is given the page every visitor gets, and no key.
+    let only_cookie = format!("Cookie: skein_api={cookie}\r\n");
+    let (st, said) = ask("GET /", &only_cookie);
+    assert!(
+        st == 200 && !said.contains(key) && !said.contains("set-cookie"),
+        "{st}"
+    );
+
+    let only_key = format!("X-Skein-Page: {key}\r\n");
+    let both = format!("{only_cookie}{only_key}");
+    for (line, headers, want) in [
+        ("GET /api/boxes", &both, 200),
+        ("GET /api/boxes", &only_cookie, 401),
+        ("GET /api/boxes", &only_key, 401),
+        ("GET /api/boxes", &old, 401),
+        ("GET /api/boxes", &format!("{old}{only_key}"), 401),
+        ("GET /api/repos", &only_cookie, 401),
+        ("GET /api/repos", &old, 409), // told to load the page again, which the row above answers
+        ("POST /api/fleet/git-probe", &only_cookie, 401),
+        (
+            &format!("GET /api/boxes/no.such/file?path=a&k={key}"),
+            &only_cookie,
+            404,
+        ),
+        (
+            &format!("GET /api/boxes/no.such/file?path=a&k={key}"),
+            &String::new(),
+            401,
+        ),
+        (&format!("GET /api/boxes?k={key}"), &only_cookie, 401),
+        (
+            &format!("POST /api/fleet/git-probe?k={key}"),
+            &only_cookie,
+            401,
+        ),
+        (
+            &format!("POST /api/boxes/web/file?k={key}"),
+            &only_cookie,
+            401,
+        ),
+    ] {
+        let (st, said) = ask(line, headers);
+        assert_eq!(st, want, "{line} with {headers:?}: {said}");
+    }
+
+    // A verb's line is the one the log keeps of a request, and it holds no query string.
+    let verb = format!("{}: ls\r\n{both}", skein::fleet::VERB_HEADER);
+    ask(&format!("GET /api/usage?k={key}"), &verb);
+    let kept = std::fs::read_to_string(&log).unwrap();
+    assert!(
+        kept.contains("GET /api/usage"),
+        "the log has no such line: {kept}"
+    );
+    assert!(!kept.contains(key), "the log holds the page's key: {kept}");
+
+    // The token's file deleted: the next request mints another, and all three old values are dead.
+    let file = home.join("private/api-token");
+    std::fs::remove_file(&file).unwrap();
+    let bearer = |token: &str| format!("Authorization: Bearer {token}\r\n");
+    for headers in [both.clone(), bearer(API_TOKEN), old.clone()] {
+        assert_eq!(ask("GET /api/boxes", &headers).0, 401, "{headers}");
+    }
+    assert_eq!(
+        ask(&format!("GET /?t={API_TOKEN}"), "").0,
+        200,
+        "the old link still opens it"
+    );
+    let new = std::fs::read_to_string(&file).expect("no new token was minted");
+    assert_ne!(new.trim(), API_TOKEN);
+    assert_eq!(ask("GET /api/boxes", &bearer(new.trim())).0, 200);
 }

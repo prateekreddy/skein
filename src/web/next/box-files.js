@@ -100,7 +100,7 @@ async function readFile(name, path) {
   const view = filesPane.querySelector("#fview");
   if (!view) return;
   const kind = fileKind(path);
-  if (kind === "image") { view.innerHTML = `<img src="${esc(fileUrl(name, path))}" alt="${esc(path)}">`; return; }
+  if (kind === "image") { view.innerHTML = `<img src="${esc(keyed(fileUrl(name, path)))}" alt="${esc(path)}">`; return; }
   let text, cut;
   try {
     const r = await fetch(fileUrl(name, path));
@@ -121,7 +121,7 @@ async function readFile(name, path) {
   const base = filesDir(path);
   for (const img of view.querySelectorAll(".fmd img")) {
     const src = img.getAttribute("src") || "";
-    if (src && !/^(https?:|data:|\/)/i.test(src)) img.src = fileUrl(name, filesResolve(base, src));
+    if (src && !/^(https?:|data:|\/)/i.test(src)) img.src = keyed(fileUrl(name, filesResolve(base, src)));
   }
   for (const a of view.querySelectorAll(".fmd a")) {
     const href = a.getAttribute("href") || "";

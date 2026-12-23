@@ -98,7 +98,7 @@ line = "|---|---|"
 window = "| architecture said | code says |\u000b|---|---|\u000b| no displayed state from an edge alone | …without saying so (§5) |"
 cited_by = ["docs/prose-symbols.toml"]
 
-["docs/modules.toml:538"]
+["docs/modules.toml:541"]
 line = "# (`seed_shared_paths`, `record_repo_source`) and for `write_atomic` to record where that checkout"
 cited_by = ["docs/prose-symbols.toml"]
 
@@ -118,11 +118,11 @@ cited_by = ["docs/recovery-survey.md"]
 line = "let first = announce_disk(&unknown, &policy, demand).expect(\"a quiet tick cannot fail\");"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/apiauth.rs:48"]
+["src/apiauth.rs:59"]
 line = "fn token_path() -> std::path::PathBuf {"
 cited_by = ["docs/designs/jobs-on-another-machine.md"]
 
-["src/apiauth.rs:63"]
+["src/apiauth.rs:74"]
 line = "std::env::var(\"SKEIN_NO_API_AUTH\").ok().as_deref(),"
 cited_by = ["docs/threat-model.md"]
 
@@ -229,23 +229,23 @@ cited_by = ["docs/recovery-survey.md"]
 line = "\"error\": \"no such act — it may have finished longer ago than the warden keeps them\""
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/door.rs:161"]
+["src/bin/skein-server/door.rs:176"]
 line = "/// `?t=<token>` is exchanged for an `HttpOnly` cookie and redirected **back to the page that was"
 cited_by = ["docs/threat-model.md"]
 
-["src/bin/skein-server/door.rs:301"]
+["src/bin/skein-server/door.rs:321"]
 line = "fn from_the_cockpit(headers: &axum::http::HeaderMap, uri: &axum::http::Uri) -> bool {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/door.rs:364"]
+["src/bin/skein-server/door.rs:384"]
 line = "async fn refuse_page(request: axum::extract::Request) -> Response {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/door.rs:398"]
+["src/bin/skein-server/door.rs:418"]
 line = "fn refuse_origin(ws: WebSocketUpgrade, headers: &axum::http::HeaderMap) -> Response {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/door.rs:415"]
+["src/bin/skein-server/door.rs:435"]
 line = "fn origin_refusal(headers: &axum::http::HeaderMap) -> String {"
 cited_by = ["docs/recovery-survey.md"]
 

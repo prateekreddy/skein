@@ -114,12 +114,19 @@ page lists, is the accepted risk and not a vulnerability; a new route is still w
   around any of the three is in scope.
 
   **A known risk, kept on purpose (SKEIN-516):** the cockpit link skein prints ends in `?t=`
-  followed by the long-lived `api-token` itself, and the cookie the page swaps it for holds that
-  same token for a year (`src/bin/skein-server/door.rs:131-171`). So anyone who sees that link —
+  followed by the long-lived `api-token` itself, which the page swaps for a browser session of a
+  year (`src/bin/skein-server/door.rs:176-218`). So anyone who sees that link —
   over a shoulder, in a screenshot, in shell history or a pasted log — can open the cockpit until
   the token is changed, and changing it means minting a new `api-token`, which signs out every
-  browser that holds the old one. Treat the link as you would the token. A way to use it without
+  browser. Treat the link as you would the token. A way to use it without
   having seen it is still in scope.
+
+  **What a browser holds.** Not the token but two values made from it, and the API takes neither
+  alone (`src/apiauth.rs`): the cookie, and a key the page keeps in its own storage. A browser sends
+  a host's cookies to every port of that host, so another server on the same machine, opened in the
+  same browser, can be sent the cookie; it is not sent the key, whose storage is the cockpit's
+  address and port alone. A way to get the key from another origin, or a route that opens with one
+  of the two, is in scope. Script running in the page can read the key and act as the page.
 * **Reaching the cockpit from off-origin.** It binds loopback and guards the `Origin` header;
   bypassing that guard is in scope.
 * **Content in a repository skein reads turning into execution.** skein reads pull requests, diffs
