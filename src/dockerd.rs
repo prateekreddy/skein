@@ -329,12 +329,19 @@ pub fn pids_named(names: &[&str], proc: &str) -> Vec<u32> {
     found
 }
 
-/// Whether the process at `/proc/<pid>` was started by the sandbox and not from a box, by one of
-/// two things a box cannot choose. A box's processes run as skein's user, `me`, and cannot write
-/// the cgroup tree (`fleet::walls`).
+/// Whether the process at `/proc/<pid>` was started by the sandbox and not by a box, by one of two
+/// things a box's own processes cannot choose: they run as skein's user, `me`, and cannot write the
+/// cgroup tree (`fleet::walls`).
 ///
-/// - **Root's.** The daemon runs as root in an sbx sandbox. A daemon inside a container is root's
-///   too, and is told apart by its PID namespace: `NSpid` gives it a second number.
+/// **It does not hold against a container a box starts through the Docker socket**, which every box
+/// but a visiting one has by decision (docs/threat-model.md). In an sbx sandbox a root container in
+/// the host's PID namespace passes, and it is root in the sandbox already. In the VM a container
+/// given the cgroup tree can move itself into the unit's cgroup; it is still only skein's user, and
+/// passing gets it shielded and nothing run, since the unit is started by name.
+///
+/// - **Root's.** The daemon runs as root in an sbx sandbox. A daemon run in an
+///   ordinary container is root's too, and is told apart by its PID namespace: `NSpid` gives it a
+///   second number.
 /// - **In [`USER_UNIT`]'s cgroup.** A rootless daemon runs as skein's user, and the user manager
 ///   started it there, with its containerd.
 fn is_the_fleets(process: &std::path::Path, me: Option<u32>) -> bool {
