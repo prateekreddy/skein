@@ -431,6 +431,21 @@ await check("with nothing waiting the Inbox says so, with what was answered toda
   if (await page.title() !== "skein") throw new Error(`the tab is titled ${await page.title()}`);
 });
 
+// SKEIN-2051. `/api/fleet/asks` copies what the boxes have filed before it lists, so it can take a
+// question before the server's outbox loop looks; `/api/queue` is asked just before, so the lists
+// the Inbox is made from are held from before the question. What would make this fail: only the
+// loop's own copy telling the open page, which then hears of it a minute later.
+await check("a question another reader copied first reaches the open page within seconds", async () => {
+  const ask = u => page.evaluate(url => readJson(url), u);
+  await ask("/api/queue");
+  putAsk("q-00000050", { question: "Ship it today?", options: ["Yes", "No"], asked: iso(Date.now()) });
+  if (!(await ask("/api/fleet/asks")).some(a => a.id === "q-00000050")) throw new Error("the question was not listed, so this proves nothing");
+  if (!(await until(async () => (await rows()).includes("Ship it today?"), 12000))) throw new Error(`the page lists ${JSON.stringify(await rows())}`);
+  await page.locator("#inboxlist .qrow").first().click();
+  await page.locator('#inboxdetail [data-choice="0"]').click();
+  if (!(await until(async () => (await page.locator(".icalm").count()) === 1))) throw new Error("the answered question did not leave the list");
+});
+
 // Screen 14 (SKEIN-1985). The fixture's box has no agent to be working, so the page is shown the
 // server's own list with that box working and saying what it does; the list is put back after, since
 // what the box's later items offer depends on its state. What would make this fail: the block drawn

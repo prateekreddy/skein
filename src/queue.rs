@@ -834,12 +834,24 @@ impl<T: Clone> Fresh<T> {
     }
 }
 
+/// [`crate::outbox::copies`] as the request lists were last read.
+static LISTED_AT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 static DECISION_LISTS: Mutex<Fresh<DecisionLists>> = Mutex::new(Fresh::new());
 
 /// A panic in one read must not wedge the inbox for the life of the server: the value is replaced
 /// whole or not at all, so a poisoned lock holds nothing half-written.
+///
+/// Lists read before a box's latest request was copied are dropped here, whoever copied it.
 fn lock_decision_lists() -> std::sync::MutexGuard<'static, Fresh<DecisionLists>> {
-    DECISION_LISTS.lock().unwrap_or_else(|e| e.into_inner())
+    let mut held = DECISION_LISTS.lock().unwrap_or_else(|e| e.into_inner());
+    // Counted before the read that follows: what that read itself copies has the next one read
+    // again, which costs a read, where a count taken after could pass over a request it missed.
+    let copies = crate::outbox::copies();
+    if LISTED_AT.swap(copies, std::sync::atomic::Ordering::SeqCst) != copies {
+        held.forget();
+    }
+    held
 }
 
 /// Drop the cached request queues, so the next `/api/queue` reads them again. Called by each route
@@ -856,9 +868,15 @@ pub fn forget_decisions() {
 /// Set by [`forget_decisions`], taken by the event stream's producer (`stream::queue_due`).
 static MOVED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Whether something the Inbox lists has moved since this was last asked; asking clears it.
+/// Whether something the Inbox lists has moved since this was last asked; asking clears it. A box's
+/// request copied since is one such thing, whichever reader's pass copied it (SKEIN-2051): the
+/// outbox loop's, or a list's own (`asks::list` copies before it lists), which leaves that loop
+/// nothing new to notice.
 pub fn take_moved() -> bool {
-    MOVED.swap(false, std::sync::atomic::Ordering::SeqCst)
+    static SEEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let copies = crate::outbox::copies();
+    let copied = SEEN.swap(copies, std::sync::atomic::Ordering::SeqCst) != copies;
+    MOVED.swap(false, std::sync::atomic::Ordering::SeqCst) || copied
 }
 
 /// CI's rows (`crate::ci`, SKEIN-1554): a red default branch, and nothing else. It is

@@ -590,6 +590,13 @@ pub(crate) fn nothing_new(box_name: &Name, look: &crate::unmoved::Look) -> bool 
         .is_some()
 }
 
+/// How many envelopes [`copy_box`] has copied since skein started, by every caller: a reader of
+/// what the boxes asked compares it to know that more has come (`queue::take_moved`).
+pub fn copies() -> u64 {
+    COPIES.load(std::sync::atomic::Ordering::SeqCst)
+}
+static COPIES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// **Copy what is new in one box's outbox**, oldest first by the box's own clock, under the box's
 /// copy lock ([`with_requests_lock`]).
 ///
@@ -711,6 +718,7 @@ pub fn copy_box(
                 crate::util::write_atomic(&dir.join(format!("{id}.json")), &dir, text.as_bytes())?;
             }
             pass.copied += 1;
+            COPIES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         }
         Ok(pass)
     })
@@ -1104,6 +1112,22 @@ mod tests {
         file("q-0c000007", &question_envelope("q-0c000007", "keep it?"));
         assert!(pass().is_empty());
         assert_eq!(state("q-0c000007"), "received");
+    }
+
+    /// **A question copied by a reader that is not the outbox loop still moves the Inbox**, so an
+    /// open page is sent it at the stream's next turn (SKEIN-2051). `/api/fleet/asks` copies before it
+    /// lists, and the loop's own pass then finds nothing new.
+    ///
+    /// What would make it fail: only `inbox::read_outboxes` saying the Inbox moved.
+    #[test]
+    fn a_question_copied_by_any_reader_moves_the_inbox() {
+        let _f = fixture();
+        file("q-0d000001", &question_envelope("q-0d000001", "Keep it?"));
+        crate::queue::take_moved();
+        assert_eq!(crate::asks::copy_box(&web_main()), Ok(1));
+        assert!(crate::queue::take_moved(), "the copy moved nothing");
+        assert!(pass().is_empty());
+        assert!(!crate::queue::take_moved(), "nothing new moved the Inbox");
     }
 
     /// What the cockpit's Inbox makes of the questions it is shown: the rows waiting on the owner.
