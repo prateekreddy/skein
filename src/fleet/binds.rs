@@ -23,6 +23,31 @@ pub const OVERLAY_PATHS: [&str; 1] = [".local"];
 /// outlive the box's home. The launcher's `.claude/projects:claude-projects`.
 pub const PROJECT_HISTORY: [(&str, &str); 1] = [(".claude/projects", "claude-projects")];
 
+/// The box's own state, bound back from its own home over the `.local` overlay ([`state`]).
+pub const OWN_STATE: &str = ".local/state";
+/// Where in the home the repo's tools area is bound ([`tools_area`]).
+pub const TOOLS_AREA: &str = ".repo-tools";
+/// Where in the home skein's own commands are bound ([`skein_bin`]).
+pub const SKEIN_BIN: &str = ".skein-bin";
+/// Where in the home the fleet's Rust commands are bound ([`rust`]).
+pub const CARGO_BIN: &str = ".cargo/bin";
+/// Where in the home the box's toolchains are put together ([`rust`]).
+pub const RUSTUP_HOME: &str = ".rustup";
+/// Where in the home the sandbox's session registry is bound (`fleet::walls`, the peer network).
+pub const PEER_SESSIONS: &str = ".claude/sessions";
+
+/// The places in a box's home that a mount covers inside the box, relative to the home. What
+/// `<box>/home` holds there is not what the box sees, and the box cannot reach it. Everything
+/// under one is covered but [`OWN_STATE`], whose mount is the home's own directory again.
+///
+/// Every one a box can have, whether or not this box was given it: the tools area and the Rust
+/// toolchain depend on the repo and the fleet.
+pub fn covered_in_home() -> impl Iterator<Item = &'static str> {
+    let kept = PROJECT_HISTORY.iter().map(|(rel, _)| *rel);
+    let given = [TOOLS_AREA, SKEIN_BIN, CARGO_BIN, RUSTUP_HOME, PEER_SESSIONS];
+    OVERLAY_PATHS.into_iter().chain(kept).chain(given)
+}
+
 /// One of [`OVERLAY_PATHS`], as the sandbox answered for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Overlay<'a> {
@@ -69,7 +94,7 @@ pub fn state(home: &str, state_fd: i32) -> Vec<String> {
     vec![
         "--bind-fd".into(),
         state_fd.to_string(),
-        format!("{home}/.local/state"),
+        format!("{home}/{OWN_STATE}"),
     ]
 }
 
@@ -404,7 +429,7 @@ pub fn own_binds(
              the writable upper layer back."
         ));
     }
-    let state_at = format!("{home}/.local/state");
+    let state_at = format!("{home}/{OWN_STATE}");
     if read_only.contains(&".local")
         && !std::path::Path::new(&state_at).is_dir()
         && std::fs::create_dir_all(&state_at).is_err()
@@ -680,7 +705,7 @@ pub fn tools_area(home: &str, tools_fd: Option<i32>) -> Vec<String> {
             vec![
                 "--bind-fd".into(),
                 fd.to_string(),
-                format!("{home}/.repo-tools"),
+                format!("{home}/{TOOLS_AREA}"),
             ]
         })
         .unwrap_or_default()
@@ -704,7 +729,7 @@ pub fn skein_bin(home: &str, skeinbin_fd: Option<i32>) -> Vec<String> {
             vec![
                 "--ro-bind-fd".into(),
                 fd.to_string(),
-                format!("{home}/.skein-bin"),
+                format!("{home}/{SKEIN_BIN}"),
             ]
         })
         .unwrap_or_default()
@@ -1100,7 +1125,7 @@ pub fn rust(
         w(i.toolchain),
         w("--ro-bind"),
         format!("{}/cargo/bin", i.toolchain),
-        format!("{}/.cargo/bin", i.home),
+        format!("{}/{CARGO_BIN}", i.home),
     ];
     if i.rustup {
         let rustup = format!("{}/cargo/bin/rustup", i.toolchain);
@@ -1122,7 +1147,7 @@ pub fn rust(
         out.words.extend([
             w("--ro-bind-fd"),
             fd.to_string(),
-            format!("{}/.cargo/bin/rustup", i.home),
+            format!("{}/{CARGO_BIN}/rustup", i.home),
         ]);
     }
     let repo = if pinned == default { "" } else { pinned };
@@ -1145,7 +1170,7 @@ pub fn rust(
         ),
         0o644,
     )?;
-    let rh = format!("{}/.rustup", i.home);
+    let rh = format!("{}/{RUSTUP_HOME}", i.home);
     let tcs = format!("{rh}/toolchains");
     out.words.extend([
         w("--tmpfs"),
@@ -1394,6 +1419,7 @@ mod tests {
             let history = std::fs::metadata(format!("{state}/claude-projects")).unwrap();
             assert_eq!(history.permissions().mode() & 0o777, 0o700);
             assert_eq!(words.last().map(String::as_str), Some("/var/tmp"));
+            uncovered_in(&home, &words, &[OWN_STATE]);
 
             let unheld = Own {
                 vartmp_fd: None,
@@ -1403,6 +1429,24 @@ mod tests {
             assert_eq!(
                 why,
                 "skein: web-main cannot start: its /var/tmp was not held by skein box-start"
+            );
+        }
+    }
+
+    /// Fails on any of `words` that is a place in `home` [`covered_in_home`] does not cover, or on
+    /// one of `own`, the home's own directories, missing from them.
+    fn uncovered_in(home: &str, words: &[String], own: &[&str]) {
+        let at: Vec<&Path> = words
+            .iter()
+            .filter_map(|w| Path::new(w).strip_prefix(home).ok())
+            .filter(|rel| !rel.as_os_str().is_empty())
+            .collect();
+        assert!(own.iter().all(|o| at.contains(&Path::new(o))), "{at:?}");
+        for rel in at {
+            assert!(
+                covered_in_home().any(|c| rel.starts_with(c)),
+                "{} is mounted in the home and not listed as covered",
+                rel.display()
             );
         }
     }
