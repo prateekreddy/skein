@@ -522,6 +522,7 @@ mod tests {
                     items,
                     repo_cache: None,
                     repo_tools: None,
+                    terminals: Vec::new(),
                 }),
             };
             let mut asks = crate::resource_signal::next(None, &r).asks;

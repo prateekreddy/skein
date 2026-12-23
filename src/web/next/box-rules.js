@@ -14,15 +14,15 @@ const rulesRead = new Map();   // box -> the last answer, for the tab's count
 const rulesShown = name => NX.place === "box" && NX.box === name && paneOf(name) === "rules";
 // What the tab is doing for the box on screen: `mode` is "", "add", "edit" (of `id`), "retract"
 // (of `id`) or "merge" (of `picked`); `draft` the text being written.
-const rulesFresh = box => ({ box, mode: "", id: "", picked: new Set(), draft: "", scope: "box", said: null, busy: false, past: false, q: "" });
+const rulesFresh = box => ({ box, mode: "", id: "", picked: new Set(), draft: "", scope: "box", said: null, unread: "", busy: false, past: false, q: "" });
 let RL = rulesFresh("");
 
+// Reads the box's rules. The last ones read stay when it fails, for `showRules` to draw under why.
 async function loadRules(name) {
   try {
     rulesRead.set(name, await boxAsk(`/api/boxes/${encodeURIComponent(name)}/rules`));
     return null;
   } catch (e) {
-    rulesRead.delete(name);
     return e.message;
   } finally {
     if (NX.place === "box" && NX.box === name) renderBoxTabs();
@@ -33,7 +33,8 @@ async function showRules(name) {
   if (!rulesRead.has(name)) rulesPane.innerHTML = `<div class="note">asking the box…</div>`;
   const failed = await loadRules(name);
   if (!rulesShown(name)) return;
-  if (failed) { rulesPane.innerHTML = `<div class="note" id="rulesnote">could not read this box's rules: ${esc(failed)}</div>`; return; }
+  RL.unread = failed || "";
+  if (failed && !rulesRead.has(name)) { rulesPane.innerHTML = `<div class="note" id="rulesnote">could not read this box's rules: ${esc(failed)}</div>`; return; }
   renderRules();
 }
 
@@ -55,6 +56,7 @@ async function sendRuleChange(body) {
   RL.busy = false;
   if (after) {
     rulesRead.set(name, after);
+    RL.unread = "";
     RL.mode = ""; RL.id = ""; RL.picked = new Set(); RL.draft = ""; RL.scope = "box";
     RL.said = { text: rulesDoneSays(body.action), tone: "ok" };
     if (NX.place === "box" && NX.box === name) renderBoxTabs();
@@ -187,7 +189,10 @@ function renderRules() {
     html += `<button type="button" class="btn" id="ruleadd">Add a rule</button>`
       + (active.length >= 2 ? `<button type="button" class="btn" id="rulemerge">Merge…</button>` : "");
   }
-  html += `</div><div class="rlsaid${RL.said && RL.said.tone ? ` ${RL.said.tone}` : ""}" id="rulessaid" role="status">${RL.said ? esc(RL.said.text) : ""}</div>`;
+  html += `</div>`;
+  // What is typed in the form or the filter stays, over the rules as last read.
+  if (RL.unread) html += `<div class="rlsaid bad" id="rulesunread" role="status">${esc(`This box's rules could not be read again: ${RL.unread}. Below they are as last read.`)}</div>`;
+  html += `<div class="rlsaid${RL.said && RL.said.tone ? ` ${RL.said.tone}` : ""}" id="rulessaid" role="status">${RL.said ? esc(RL.said.text) : ""}</div>`;
   if (RL.mode === "add") html += `<div class="rlbox">${rulesFormHtml("Add")}</div>`;
   if (RL.mode === "merge") {
     html += `<div class="rlbox"><div class="dim">Pick the rules to merge, then write the one rule that replaces them.</div>${rulesFormHtml(`Merge ${RL.picked.size} rules`)}</div>`;

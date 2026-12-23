@@ -421,6 +421,11 @@ pub struct CleanList {
     /// has used for the owner's number of days (SKEIN-1432).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repo_tools: Option<RepoToolsList>,
+    /// Skein's own terminals on the box (`fleet::BoxProcesses::terminals`, SKEIN-2045), read again
+    /// on every tick: the processes in the box's cgroup it may not read itself and skein has, so
+    /// `skein_clean` does not count one as a process that may be using an item.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub terminals: Vec<crate::fleet::Terminal>,
 }
 
 /// A repo's tools area as one box is told about it, `fleet::repo_tools`. Counted against no box:
@@ -2269,6 +2274,7 @@ pub(crate) fn clean_list(
                         open_checked_at: None,
                         unreadable: String::new(),
                     }),
+                terminals: Vec::new(),
             };
             LISTING_TOOK
                 .lock()
@@ -2363,6 +2369,16 @@ fn drop_gone(list: &mut CleanList) {
 /// (`fleet::BoxProcesses::sessions`, SKEIN-1814). `procs` is read from `/proc` here when the tick
 /// has not read it yet.
 fn mark_live(list: &mut CleanList, name: &str, procs: &mut Option<crate::fleet::BoxProcesses>) {
+    let tools = list
+        .repo_tools
+        .as_ref()
+        .is_some_and(|t| !t.versions.is_empty());
+    list.terminals = match list.items.is_empty() && !tools {
+        true => Vec::new(),
+        false => procs
+            .get_or_insert_with(crate::fleet::box_processes)
+            .terminals(name),
+    };
     if list.items.is_empty() {
         return;
     }
@@ -2548,7 +2564,9 @@ pub fn write_every_box() -> Result<usize, String> {
             home: &home,
         },
         &liveness,
-        &crate::jobs::queue_as_known(&crate::jobs::queue_path()),
+        crate::jobs::read_queue(&crate::jobs::queue_path())
+            .ok()
+            .as_ref(),
         &procs,
         at,
     ) {
@@ -3514,6 +3532,7 @@ mod tests {
             items,
             repo_cache: None,
             repo_tools: None,
+            terminals: Vec::new(),
         }
     }
 
@@ -3670,6 +3689,7 @@ mod tests {
             ],
             repo_cache: None,
             repo_tools: None,
+            terminals: Vec::new(),
         };
         let ask_of = |list: &CleanList| {
             let r = Reading {
@@ -3702,6 +3722,38 @@ mod tests {
             .map(|i| i.path.as_str())
             .collect();
         assert_eq!(live, vec![target.as_str()]);
+    }
+
+    /// **Each tick's list names skein's own terminals on the box** (SKEIN-2045), so the box's
+    /// `skein_clean` does not hold a build folder for one it may not read; and one that has gone
+    /// is not named on the next tick, from a list carried over from the last.
+    ///
+    /// What would make it fail: `mark_live` not filling `terminals`, or keeping what it held.
+    /// Watched: with that line gone, the first assertion read no terminals.
+    #[test]
+    fn a_tick_names_skeins_own_terminals_on_the_box() {
+        let f = crate::fleet::FakeProc::new();
+        let target = f.item("tree/target");
+        f.process(20, "/docker/abc", "/boxes/.skein/skein-server", "/", &[]);
+        f.process(4242, "/skein/web-main/box", "/usr/bin/tmux", "/", &[]);
+        f.started(4242, 20, "tmux: client", &[]);
+        let mut list = CleanList {
+            items: vec![CleanItem {
+                path: target,
+                kind: "build output".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let tick = |list: &mut CleanList| {
+            let mut procs = Some(crate::fleet::box_processes_under(&f.proc));
+            mark_live(list, "web-main", &mut procs);
+            list.terminals.iter().map(|t| t.pid).collect::<Vec<_>>()
+        };
+        assert_eq!(tick(&mut list), vec![4242], "is tmux at /usr/bin/tmux?");
+        assert!(!list.items[0].live);
+        std::fs::remove_dir_all(f.proc.join("4242")).unwrap();
+        assert_eq!(tick(&mut list), Vec::<u32>::new());
     }
 
     /// **The disk ask's list never names a directory one of the box's processes holds a
@@ -3746,6 +3798,7 @@ mod tests {
             ],
             repo_cache: None,
             repo_tools: None,
+            terminals: Vec::new(),
         };
         let mut procs = Some(crate::fleet::box_processes_under(&f.proc));
         mark_live(&mut list, "web-main", &mut procs);
@@ -3802,6 +3855,7 @@ mod tests {
             ],
             repo_cache: None,
             repo_tools: None,
+            terminals: Vec::new(),
         };
         let mut procs = Some(crate::fleet::box_processes_under(&f.proc));
         mark_live(&mut list, "web-main", &mut procs);
@@ -5244,6 +5298,7 @@ mod tests {
                 ..Default::default()
             }),
             repo_tools: None,
+            terminals: Vec::new(),
         };
         let r = Reading {
             fleet: FleetDisk::Asked(share(2, false)),
@@ -6243,6 +6298,7 @@ mod tests {
             ],
             repo_cache: None,
             repo_tools: None,
+            terminals: Vec::new(),
         };
         let mut procs = Some(crate::fleet::box_processes_under(&f.proc));
         mark_live(&mut list, "web-main", &mut procs);
@@ -6543,6 +6599,7 @@ mod tests {
                         items,
                         repo_cache: None,
                         repo_tools: None,
+                        terminals: Vec::new(),
                     }),
                     ..over_allowance(0, excess)
                 },

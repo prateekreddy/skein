@@ -411,6 +411,23 @@ pub struct Held {
     pub unreadable: String,
 }
 
+/// One of skein's own terminals on a box: the `tmux` client a cockpit terminal is, which skein
+/// started in the box from outside it, and which skein has read ([`BoxProcesses::terminals`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Terminal {
+    pub pid: u32,
+    /// When it started, in clock ticks since boot (`/proc/<pid>/stat`'s 22nd field), so that a
+    /// later process with the same pid is not taken for it.
+    pub started: u64,
+    /// Its `comm` when skein read it. A client that has since run another program in its place, as
+    /// `tmux detach-client -E` has it do, has another.
+    pub comm: String,
+}
+
+/// The `tmux` every box runs, the sandbox's own: a box's root is the sandbox's, read-only, so it is
+/// the same file in both.
+const TMUX: &str = "/usr/bin/tmux";
+
 /// The box a `/proc/<pid>/cgroup` puts its process in, by its cgroup v2 line (`0::<path>`), or
 /// `None` for a process in no box's cgroup. The paths are [`box_cgroup`]'s and
 /// [`box_container_cgroup`]'s, below the cgroup file system's mount — [`box_cgroup_rel`] and
@@ -576,6 +593,66 @@ impl BoxProcesses {
             }
         }
         held
+    }
+
+    /// Skein's own terminals on box `name` now, for the box's `skein_clean`, which may not read
+    /// them (SKEIN-2045).
+    ///
+    /// **Why the box cannot.** The terminal is a crossing: its process joins the box's cgroup and
+    /// then a Landlock domain of its own ([`crate::scope`]). The kernel refuses one domain's
+    /// process the `cwd`, `exe`, `fd` and `maps` of another's, and the box's agent is in the
+    /// session's. skein is in none, so it reads both.
+    ///
+    /// **Why the box can take skein's word for it, a tick old.** A `tmux` client keeps its terminal
+    /// and its server's socket open, takes up no other file and never changes directory, so what
+    /// skein read is still so: an item it works in or holds open is `live` by [`Self::holders`],
+    /// and any other item it does not use.
+    /// Every other process a crossing starts (a git hook, a resumed agent and its builds) may open
+    /// anything at any moment, so none is listed.
+    ///
+    /// **What makes one, and none of it a name a process gives itself**: the program it runs is
+    /// the sandbox's `tmux`, by device and inode; its parent is a process outside every box, which
+    /// a process a box started never has (one whose parent ended is the sandbox's pid 1's, and is
+    /// not listed); and skein could read everything it holds.
+    pub fn terminals(&self, name: &str) -> Vec<Terminal> {
+        self.terminals_of(name, Path::new(TMUX))
+    }
+
+    fn terminals_of(&self, name: &str, tmux: &Path) -> Vec<Terminal> {
+        use std::os::unix::fs::MetadataExt;
+        let id = |p: &Path| std::fs::metadata(p).ok().map(|m| (m.dev(), m.ino()));
+        let Some(tmux) = id(tmux) else {
+            return Vec::new();
+        };
+        let pids = self.by_box.get(name).map(Vec::as_slice).unwrap_or_default();
+        pids.iter()
+            .filter(|pid| !self.contained.contains(*pid))
+            .filter_map(|pid| {
+                let at = self.proc_root.join(pid);
+                if id(&at.join("exe")) != Some(tmux) {
+                    return None;
+                }
+                let stat = std::fs::read_to_string(at.join("stat")).ok()?;
+                // After the last `)`: state is field 3, the parent 4 and the start time 22.
+                let rest: Vec<&str> = stat.rsplit_once(')')?.1.split_whitespace().collect();
+                let ppid = *rest.get(1)?;
+                let started = rest.get(19)?.parse().ok()?;
+                let parent =
+                    std::fs::read_to_string(self.proc_root.join(ppid).join("cgroup")).ok()?;
+                if ppid == "1" || box_of_cgroup(&parent).is_some() {
+                    return None;
+                }
+                process_paths(&at)?;
+                Some(Terminal {
+                    pid: pid.parse().ok()?,
+                    started,
+                    comm: std::fs::read_to_string(at.join("comm"))
+                        .ok()?
+                        .trim_end_matches('\n')
+                        .to_string(),
+                })
+            })
+            .collect()
     }
 
     /// Every directory box `name`'s processes put browsers in by a [`BROWSER_DIR_VARS`] variable,
@@ -1442,12 +1519,16 @@ impl FakeProc {
     }
 
     /// Give process `pid` a parent, a `comm` and arguments, as `/proc/<pid>/stat`, `comm` and
-    /// `cmdline` hold them.
+    /// `cmdline` hold them. It started at `pid * 1000` clock ticks.
     pub fn started(&self, pid: u32, ppid: u32, comm: &str, args: &[&str]) {
         let at = self.proc.join(pid.to_string());
         std::fs::write(
             at.join("stat"),
-            format!("{pid} ({comm}) S {ppid} {pid} 0\n"),
+            format!(
+                "{pid} ({comm}) S {ppid} {pid}{} {}\n",
+                " 0".repeat(16),
+                u64::from(pid) * 1000
+            ),
         )
         .unwrap();
         std::fs::write(at.join("comm"), format!("{comm}\n")).unwrap();
@@ -2567,6 +2648,56 @@ mod tests {
         let held = table.holders("web-main", &[modules.as_str(), free.as_str()]);
         assert_eq!(held.unreadable, "", "{held:?}");
         assert_eq!(table.sessions("web-main").unreadable, "");
+    }
+
+    /// **Only skein's own terminal on a box is told to the box as one** (SKEIN-2045): the `tmux`
+    /// client whose parent is outside every box. Not a `tmux` the box started, one left to pid 1,
+    /// another program from outside that names itself `tmux: client`, or a client skein itself
+    /// may not read.
+    ///
+    /// What would make it fail: a process taken for a terminal by its `comm`, by its program
+    /// alone, or by its parent alone. Watched: with the program, the parent's cgroup and
+    /// `process_paths` all left unasked, 4246, 4243 and 4247 were listed too.
+    #[test]
+    fn only_skeins_own_terminal_is_told_to_the_box_as_one() {
+        use std::os::unix::fs::PermissionsExt;
+        let f = FakeProc::new();
+        let programs = tempdir();
+        let program = |n: &str| {
+            let at = programs.join(n);
+            std::fs::write(&at, n).unwrap();
+            at
+        };
+        let (tmux, cargo) = (program("tmux"), program("cargo"));
+        let (tmux, cargo) = (tmux.display().to_string(), cargo.display().to_string());
+        let start = |pid: u32, ppid: u32, exe: &str, comm: &str| {
+            f.process(pid, IN_BOX, exe, "/", &[]);
+            f.started(pid, ppid, comm, &[]);
+        };
+        f.process(20, "/docker/abc", "/boxes/.skein/skein-server", "/", &[]);
+        f.process(1, "/docker/abc", "/usr/bin/tini", "/", &[]);
+        start(4240, 1, "/usr/bin/bash", "bash");
+        start(4242, 20, &tmux, "tmux: client");
+        start(4243, 4240, &tmux, "tmux: client");
+        start(4244, 1, &tmux, "tmux: server");
+        start(4246, 20, &cargo, "tmux: client");
+        start(4247, 20, &tmux, "tmux: client");
+        let fds = f.proc.join("4247/fd");
+        std::fs::set_permissions(&fds, std::fs::Permissions::from_mode(0o000)).unwrap();
+        assert!(
+            std::fs::read_dir(&fds).is_err(),
+            "a directory of mode 000 was listed: this test cannot run as root, which reads anything"
+        );
+        let got = box_processes_under(&f.proc).terminals_of("web-main", Path::new(&tmux));
+        std::fs::set_permissions(&fds, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            got,
+            vec![Terminal {
+                pid: 4242,
+                started: 4_242_000,
+                comm: "tmux: client".into()
+            }]
+        );
     }
 
     /// **The sessions a box runs are read from its processes' environments** (SKEIN-1814): every

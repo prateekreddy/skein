@@ -464,6 +464,46 @@ await check("the owner edits, retracts, merges and adds rules, and answers the b
   if (!(await until(async () => (await ruleRows()) === 1))) throw new Error(`the filter left ${await ruleRows()} rows`);
   if ((await page.locator("#ruleslist .rn").innerText()) !== "13") throw new Error("a filtered rule lost its number");
 });
+// SKEIN-2044. What would make them fail: `showRules` or `showTranscript` writing the failure over the
+// whole pane, which takes the field being typed in.
+const failOnce = async (url, shown, again) => {
+  const refuse = route => route.fulfill({ status: 502, contentType: "text/plain", body: "the box is not answering" });
+  await page.route(url, refuse);
+  try {
+    await page.evaluate(again, BOX);
+    if (!(await until(async () => (await page.locator(shown).count()) && (await page.locator(shown).isVisible())))) throw new Error(`the failure is not said: ${await text(".bpane.on")}`);
+  } finally { await page.unroute(url, refuse); }
+};
+await check("a rule being written stays when the rules cannot be read again, which is said above it until they are", async () => {
+  await page.locator("#rulefilter").fill("");
+  await page.locator("#ruleadd").click();
+  await page.keyboard.type("ask ");
+  await failOnce(`**/api/boxes/${BOX}/rules`, "#rulesunread", n => showRules(n));
+  await page.keyboard.type("first");
+  const got = await page.locator("#ruledraft").inputValue();
+  if (got !== "ask first") throw new Error(`the field reads ${JSON.stringify(got)}`);
+  const said = await text("#rulesunread");
+  if (said !== "This box's rules could not be read again: the box is not answering. Below they are as last read.") throw new Error(`it says ${JSON.stringify(said)}`);
+  await page.evaluate(n => showRules(n), BOX);
+  if (!(await until(async () => !(await page.locator("#rulesunread").count())))) throw new Error("it still says so once they are read");
+  if ((await page.locator("#ruledraft").inputValue()) !== "ask first") throw new Error("reading them again dropped the rule");
+  await page.keyboard.press("Escape");
+});
+await check("a search being typed stays when the record cannot be read again, which is said above it until it is", async () => {
+  await tab("transcript").click();
+  if (!(await until(async () => (await page.locator("#bp-transcript .txmsg").count()) > 0))) throw new Error(`the pane says ${await text("#bp-transcript")}`);
+  await page.locator("#txq").click();
+  await page.keyboard.type("gear");
+  await failOnce(`**/api/boxes/${BOX}/transcript?*`, "#txnote", n => showTranscript(n));
+  await page.keyboard.type("box");
+  const got = await page.locator("#txq").inputValue();
+  if (got !== "gearbox") throw new Error(`the field reads ${JSON.stringify(got)}`);
+  const said = await text("#txnote");
+  if (said !== "could not read the record: the box is not answering") throw new Error(`it says ${JSON.stringify(said)}`);
+  await page.evaluate(n => showTranscript(n), BOX);
+  if (!(await until(async () => !(await page.locator("#txnote").isVisible())))) throw new Error("it still says so once it is read");
+  await page.keyboard.press("Escape");
+});
 
 console.log("\nRestart");
 // The two restart routes are faked: a real one ends this fixture's session. What is under test is
