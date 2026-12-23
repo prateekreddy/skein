@@ -1642,6 +1642,7 @@ STATES = {
     "question": ("received", "answered", "dismissed", "refused", "withdrawn", "superseded"),
     "restart": ("received", "granted", "withdrawn", "superseded", "refused"),
     "measure": ("received", "granted", "refused"),
+    "more-time": ("received", "granted", "refused"),
     "withdraw": ("refused",),
     "envelope": ("refused",),
 }

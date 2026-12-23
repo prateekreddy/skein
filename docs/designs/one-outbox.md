@@ -86,7 +86,7 @@ Each place below is a contract written as prose and read back with a regex:
    sentence: `re.search(r"[Rr]equest (\S+) is ", done.stdout)` (`src/plugin/bin/skein-mcp:1848`).
    If that sentence is ever reworded, every request reports "not recorded".
 4. Both directions were written as sentences, now `format!("{} request {id}{asked}, {}", a.queue, late(outcome))`
-   (`src/mailbox.rs:785`), so a reword of the owner's wording was a protocol change. Slice 1 made
+   (`src/mailbox.rs:801`), so a reword of the owner's wording was a protocol change. Slice 1 made
    the fields the protocol and the sentence only what a person reads.
 
 The last-message reading (`signals::classify_message`) also reads text, but it reads the agent's
@@ -123,7 +123,7 @@ One file per envelope, `<id>.json`, written to a temporary name and renamed into
   unique within this box. Ids from two boxes never meet, because the pair of box and id names a
   request, as ISO-7 already requires. The kind's letter at the front is only for people reading it.
 * **`kind`**: one of `question`, `permission`, `rule`, `package`, `write`, `disk`, `restart`,
-  `measure` or `withdraw`. The kind decides the shape of `body`, and an unknown kind is refused
+  `measure`, `more-time` or `withdraw`. The kind decides the shape of `body`, and an unknown kind is refused
   with a reason in the inbox.
 * **`supersedes`**: on any kind except `withdraw`. It names a request of the **same kind** from this
   box, which this one replaces (§4).
@@ -356,6 +356,7 @@ Every answer is in the level. Two rules choose the rest (SKEIN-1914, SKEIN-1918)
 | `write` | `granted`, `denied`, `refused`, the owner's `revoked` | `granted`, `denied`, `refused` | `received`, `withdrawn`, `superseded`, a `revoked` the box's withdrawal made |
 | `restart` | `granted`, `refused` | none | `received`, `withdrawn`, `superseded` |
 | `measure` | `refused` | none | `received`, `granted` |
+| `more-time` | none | none | every state: `skein-more-time` waits for its answer and prints it |
 | `withdraw`, `envelope` | `refused` | `refused` | none |
 
 Why each kind is where it is:

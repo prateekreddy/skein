@@ -88,6 +88,7 @@ pub mod quota;
 mod repotools;
 mod resize;
 mod resources;
+pub mod restarts;
 pub mod self_asks;
 mod server;
 mod spec;

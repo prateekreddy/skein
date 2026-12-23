@@ -234,7 +234,9 @@ function renderRepo() {
     if (!mv || mv.kind === "moving") html += `<div class="rpset" data-row="archive"><div class="rpsk"><span class="rpsl">${a.archived ? "Archived" : "Archive"}</span>`
       + `<button type="button" class="btn" id="rparchive"${archiveBusy ? " disabled" : ""}>${esc(archiveBusy ? (a.archived ? "Unarchiving…" : "Archiving…") : a.button)}</button></div>`
       + `<span class="rpwhen" id="rparchivesays">${esc(a.says)}</span>`
-      + `<div class="rpsaid${asaid && asaid.tone ? ` ${asaid.tone}` : ""}" data-said="archive" aria-live="polite">${esc((asaid && asaid.text) || "")}</div></div>`;
+      + `<div class="rpsaid${asaid && asaid.tone ? ` ${asaid.tone}` : ""}" data-said="archive" aria-live="polite">${esc((asaid && asaid.text) || "")}</div>`
+      + (RP.archiveAsk && !a.archived ? `<div class="updask" role="group" aria-label="Confirm" id="rparchiveask"><span>${esc(RP.archiveAsk)}</span><span class="updacts">`
+        + `<button type="button" class="btn" id="rparchivekeep">Not now</button><button type="button" class="btn danger" id="rparchivego">Stop and archive</button></span></div>` : "") + `</div>`;
     // The copy a move left here goes by Delete the copy here, which removes its files too.
     if (!mv || mv.kind !== "moved") html += `<div class="rpset"><div class="rpsk"><span class="rpsl">Remove from skein</span><button type="button" class="btn danger" id="rprm">Remove…</button></div>`
       + `<span class="rpwhen">First lists the boxes it deletes and the unpushed work they would lose.</span></div>`;
@@ -391,7 +393,7 @@ document.addEventListener("click", e => {
   // A click on the backdrop, and Escape, are the dialog layer's (dialog.js).
   if (e.target.closest('[data-rm="close"]')) { closeRepoRemove(); return; }
   if (e.target.closest('[data-rm="recheck"]')) { askRepoLosses(RP.id).then(renderRepoRemove); return; }
-  if (e.target.closest('[data-rm="archive"]')) { closeRepoRemove(); archiveRepoNow(true); return; }
+  if (e.target.closest('[data-rm="archive"]')) { closeRepoRemove(); pressArchive(); return; }
   const push = e.target.closest("[data-push]");
   if (push) { repoAskPush(push.dataset.push); return; }
   const save = e.target.closest("[data-save]");
@@ -588,10 +590,21 @@ document.addEventListener("keydown", e => {
 // ---------- Archive (SKEIN-1657) ----------
 // The flag is written and the running boxes stopped by the server; this redraws from its answer
 // and says which boxes stopped, or which would not.
+// Archive's press: at once when no box of the repo has work running, and otherwise the row names
+// those that have and asks. The jobs are read again, since they decide it.
+async function pressArchive() {
+  const id = RP.id;
+  await loadJobs();
+  if (RP.id !== id) return;
+  RP.archiveAsk = repoArchiveAsk(repoWorking(NX.boxes, NX.jobs, id, groupOf));
+  if (!RP.archiveAsk) { archiveRepoNow(true); return; }
+  renderRepo();
+  document.getElementById("rparchiveask")?.scrollIntoView({ block: "nearest" });
+}
 async function archiveRepoNow(on) {
   const id = RP.id;
   if (!id || archiveBusy) return;
-  archiveBusy = true; RP.said.archive = null; repoWrites++;
+  archiveBusy = true; RP.archiveAsk = ""; RP.said.archive = null; repoWrites++;
   renderRepo();
   try {
     const r = await fetch(`/api/repos/${encodeURIComponent(id)}/archive`, {
@@ -668,7 +681,9 @@ if (repoEl) {
     if (restart) { restartFromRepo(restart.dataset.restart, restart); return; }
     if (e.target.closest("#rpmem")) { openMemories(RP.id); return; }
     if (e.target.closest("#rpnew")) { newBoxFromRepo(RP.id); return; }
-    if (e.target.closest("#rparchive")) { archiveRepoNow(!(RP.rec && RP.rec.archived)); return; }
+    if (e.target.closest("#rparchive")) { if (RP.rec && RP.rec.archived) archiveRepoNow(false); else pressArchive(); return; }
+    if (e.target.closest("#rparchivekeep")) { RP.archiveAsk = ""; renderRepo(); return; }
+    if (e.target.closest("#rparchivego")) { archiveRepoNow(true); return; }
     if (e.target.closest("#rpmvgo")) { repoMoveCode(); return; }
     if (e.target.closest("#rpleave")) { saveRepoSetting("jobs_may_leave", { jobs_may_leave: !(RP.rec && RP.rec.jobs_may_leave) }); return; }
     if (e.target.closest("#rpbackcheck")) { repoBackPost("check", () => fetch(`/api/repos/${encodeURIComponent(RP.id)}/check-master`, { method: "POST" })); return; }

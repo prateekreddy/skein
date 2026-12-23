@@ -110,6 +110,7 @@ function drawUpdate() {
       + `<span class="dim">${esc(door.why)}</span></div>` : "")
     + (old ? `<div class="updnote warn" id="updboxesold"><span id="updboxesoldline">${esc(old.text)}</span>`
       + `<span class="dim">${esc(old.why)}</span></div>` : "")
+    + rstUpdateHtml(old)
     + (u.token_refused ? `<div class="updnote warn" id="updtoken">${esc(UPD_WORDS.tokenRefused(s.token_source))}</div>` : "")
     + `<table class="updrevs"><tbody>`
     + row("running", "running", u.running, esc(UPD_WORDS.rows.running) + (u.dirty ? `, ${esc(UPD_WORDS.rows.dirty)}` : ""))
@@ -128,6 +129,7 @@ function drawUpdate() {
     + `<pre class="updlog" id="updlog"${running || UPD.saw ? "" : " hidden"}>${esc(UPD.saw)}</pre>`
     + `</div>` + updVersionsHtml());
   // Back at the end unless the reader had scrolled up: the stall notice points at the last lines.
+  rstTick();
   const now = updEl.querySelector("#updlog");
   if (now) now.scrollTop = keepScroll === null ? now.scrollHeight : keepScroll;
 }

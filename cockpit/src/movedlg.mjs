@@ -41,10 +41,11 @@ export function moveInFlight(boxes, jobs, id, groupOf) {
     .filter(b => b && b.repo === id && groupOf(b.state) === "working")
     .map(b => b.name);
   const list = jobs && Array.isArray(jobs.jobs) ? jobs.jobs : [];
-  const running = list.filter(j => j && j.repo === id && j.state === "granted").length;
+  const held = list.filter(j => j && j.repo === id && j.state === "granted");
+  const running = held.length;
   const parts = [];
-  if (agents.length) parts.push(`${agents.length} agent${agents.length === 1 ? " is" : "s are"} mid-turn`);
-  if (running) parts.push(`${running} heavy job${running === 1 ? " is" : "s are"} running`);
+  if (agents.length) parts.push(`${agents.length} agent${agents.length === 1 ? " is" : "s are"} mid-turn (${agents.join(", ")})`);
+  if (running) parts.push(`${running} heavy job${running === 1 ? " is" : "s are"} running (${[...new Set(held.map(j => j.box))].join(", ")})`);
   const says = parts.length
     ? `${parts.join(" and ")}. They are stopped at step 1. Wait for them, or move now and lose the turn in progress.`
     : "";

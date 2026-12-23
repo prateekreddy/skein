@@ -401,6 +401,7 @@ pub(super) fn start_reconcilers() {
         // tested on skein's own clock, and boxes behind a rollout restarted onto it once idle.
         skein::reconcile::start(registry, versions::Versions::default()),
         skein::reconcile::start(registry, versions::Rollouts),
+        skein::reconcile::start(registry, restarts::Restarts),
         // Each repo's memory files, committed to their history as boxes change them, whether or
         // not a cockpit is open (SKEIN-1672).
         skein::reconcile::start(registry, memories::Memories::default()),

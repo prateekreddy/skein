@@ -125,6 +125,9 @@ pub const CLASSES: [&str; 5] = ["build", "test", "ci", "webkit", "train"];
 /// The reason of a job whose wrapper waits for its own box's heavy-work lock (SKEIN-1608).
 pub const BEHIND_OWN_BOX: &str = "behind this box's own job";
 
+/// What a job waiting in a box about to restart is told.
+pub const BOX_RESTARTS: &str = "this box is about to restart";
+
 /// Every visiting repo's id starts with this: the repo skein records for a visiting box, which runs
 /// another machine's job here (`docs/designs/jobs-on-another-machine.md`, "The visiting box"). A
 /// job of one is [`Job::visiting`]. Read from the repo skein looked up for the box, never from
@@ -309,6 +312,10 @@ pub struct Job {
     /// cores.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub capped: bool,
+    /// Whether its box has notice of a restart (`state::notice`): nothing starts in a box about to
+    /// stop, so it waits with [`BOX_RESTARTS`] and holds nothing up.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub box_restarts: bool,
     /// Whether its wrapper is waiting for its box's own heavy-work lock ([`Request::box_lock`],
     /// as its file says on each tick). It waits with [`BEHIND_OWN_BOX`] and holds nothing up.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1380,6 +1387,7 @@ pub fn schedule(
         let held = job.memory_hold;
         job.memory_hold = !memory_asked(&job.box_name)
             && !job.box_lock
+            && !job.box_restarts
             && mem_free.is_some_and(|have| {
                 holds_for_memory(job, have, mem_running, now) || (held && have > job.memory_need())
             });
@@ -1406,6 +1414,10 @@ pub fn schedule(
         // sit unused; and it holds nothing up, since it is not waiting on the fleet.
         if job.box_lock {
             job.reason = BEHIND_OWN_BOX.into();
+            continue;
+        }
+        if job.box_restarts {
+            job.reason = BOX_RESTARTS.into();
             continue;
         }
         if let Some(held) = &held_for {
@@ -1674,7 +1686,7 @@ fn rough_start(
     let need: u32 = order[..=at]
         .iter()
         .map(|&o| &queue.jobs[o])
-        .filter(|j| !j.box_lock)
+        .filter(|j| !j.box_lock && !j.box_restarts)
         .map(|j| j.min.max(1))
         .sum();
     let mut free = pool.free;
@@ -1916,6 +1928,10 @@ pub fn tick(
         }
     }
     let states = places.states.clone();
+    for job in queue.jobs.iter_mut().filter(|j| j.is_active()) {
+        job.box_restarts = matches!(job.state.as_str(), "waiting" | "sending")
+            && crate::state::notice::restarting(&states.join(&job.box_name));
+    }
     let pool = schedule(
         &mut queue,
         limits,
@@ -4250,6 +4266,39 @@ mod tests {
         f.submit("web-main", "j-l", 961, serde_json::json!({"cores": 2}));
         let q = f.tick(2, machine(4), &[]);
         assert_eq!(state_of(&q, "j-l"), "granted", "{q:#?}");
+    }
+
+    /// **No job starts in a box that has notice of a restart, here or on another machine; it holds
+    /// nothing else back, and starts once the restart is called off** (SKEIN-1428).
+    ///
+    /// What would make it fail: the schedule or `remote::to_send` not asking, the notice read from
+    /// another box's state, the job holding the other box's back, or the flag kept once the notice
+    /// is gone.
+    #[test]
+    fn no_job_starts_in_a_box_about_to_restart() {
+        let f = Fleet::new(&["web-main", "api"]);
+        let state = f.places.states.join("web-main");
+        let notice = crate::state::boxes::notice_in(&state);
+        std::fs::create_dir_all(notice.parent().unwrap()).unwrap();
+        std::fs::write(&notice, r#"{"id":"restart-r1","text":"t"}"#).unwrap();
+        f.submit("web-main", "j-r", 961, serde_json::json!({"cores": 2}));
+        f.submit(
+            "web-main",
+            "j-far",
+            962,
+            serde_json::json!({"cores": 2, "on": "mini-01"}),
+        );
+        f.submit("api", "j-n", 963, serde_json::json!({"cores": 2}));
+        let q = f.tick(0, machine(4), &[]);
+        assert_eq!(state_of(&q, "j-r"), "waiting", "{q:#?}");
+        assert_eq!(find(&q, "j-r").reason, BOX_RESTARTS, "{q:#?}");
+        assert_eq!(state_of(&q, "j-n"), "granted", "{q:#?}");
+        assert!(remote::to_send(&q).is_empty(), "{q:#?}");
+
+        std::fs::remove_file(&notice).unwrap();
+        let q = f.tick(2, machine(4), &[]);
+        assert_eq!(state_of(&q, "j-r"), "granted", "{q:#?}");
+        assert_eq!(remote::to_send(&q).len(), 1);
     }
 
     /// **A box with a job waiting is shown every running job, the most cores first, and roughly

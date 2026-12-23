@@ -97,7 +97,8 @@ pub fn copy_box(box_name: &Name) -> Result<usize, String> {
         crate::substrate::KIND => crate::substrate::settled(name, env),
         crate::gitgate::KIND => crate::gitgate::settled(name, env),
         k if k == crate::fleet::self_asks::RESTART.name
-            || k == crate::fleet::self_asks::MEASURE.name =>
+            || k == crate::fleet::self_asks::MEASURE.name
+            || k == crate::fleet::self_asks::MORE_TIME.name =>
         {
             crate::fleet::self_asks::settled(name, env)
         }

@@ -48,6 +48,11 @@ pub fn versions(home: &Path) -> Lock {
     Lock(home.join(".versions.json.lock"))
 }
 
+/// The lock every change to `restarts.json` is done under: `.restarts.json.lock`.
+pub fn restarts(home: &Path) -> Lock {
+    Lock(home.join(".restarts.json.lock"))
+}
+
 /// The lock every change to `connections.json` is done under: `.connections.json.lock`.
 pub fn connections(home: &Path) -> Lock {
     Lock(home.join(".connections.json.lock"))

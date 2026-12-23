@@ -21,4 +21,7 @@
   .updentry { display:flex; flex-direction:column; gap:6px; padding:5px 0; border-bottom:1px solid var(--line); }
   .updline { display:flex; flex-wrap:wrap; align-items:center; gap:6px 14px; font-size:12px; }
   .updask { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; padding:8px 12px; border:1px solid var(--accent); border-radius:8px; font-size:12px; }
+  .rstlist { flex-basis:100%; margin:0; padding-left:18px; }
+  .rstwarn { display:block; color:var(--waiting); }
+  #inboxrestarts { padding:8px 16px; }
   .updacts { display:flex; gap:8px; margin-left:auto; }

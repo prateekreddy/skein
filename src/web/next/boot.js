@@ -126,6 +126,7 @@ const NX_STALE = {
   "/api/fleet/jobs": () => loadJobs(),
   "/api/update": () => { if (updShown()) loadUpdate(true); },
   "/api/machine/peers": () => fsPeersAgain(),
+  "/api/restarts": () => loadRestarts(),
   // The boxes wrote mail; read again only while the reader is open (mailbox.js).
   "/api/mailbox": () => { if (MB.open) loadMailboxReader(); },
 };
@@ -264,4 +265,5 @@ document.getElementById("addrepobtn").addEventListener("click", () => openAddRep
 // they move.
 loadRepos();
 loadJobs();
+loadRestarts();
 follow();

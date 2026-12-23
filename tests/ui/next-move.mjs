@@ -219,7 +219,7 @@ await check("with an agent mid-turn, Wait for the agents is first and Move now s
   await page.locator("#mvagain").fill(PASS);
   // Beside the command it offers, what doing neither costs (SKEIN-1839).
   if (await text("#mvifnot") !== "If you do not move it, nothing is stopped and web stays on this machine as it is.") throw new Error(`declining says ${JSON.stringify(await text("#mvifnot"))}`);
-  if (!(await text("#mvflight")).startsWith("1 agent is mid-turn. They are stopped at step 1.")) throw new Error(`the warning is ${JSON.stringify(await text("#mvflight"))}`);
+  if (!(await text("#mvflight")).startsWith("1 agent is mid-turn (web-one). They are stopped at step 1.")) throw new Error(`the warning is ${JSON.stringify(await text("#mvflight"))}`);
   const order = await page.locator("#rpmovebox .rpcfoot button").evaluateAll(els => els.map(e => `${e.id || e.dataset.mvd}${e.classList.contains("primary") ? "*" : ""}`));
   if (JSON.stringify(order) !== JSON.stringify(["close", "mvnow", "mvwait*"])) throw new Error(`the buttons are ${order}`);
   await page.locator("#mvwait").click();

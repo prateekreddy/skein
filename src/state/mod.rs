@@ -3,7 +3,8 @@
 //!
 //! [`access`] is the first noun, a box's git write access; [`disk`] the second, a box's disk
 //! allowance and its ask for more; [`login`] another, which sign-in screen a box's Claude Code
-//! will open on, from the files in its home; [`release`] the build of skein itself that serves,
+//! will open on, from the files in its home; [`notice`] the boxes being restarted onto
+//! this build and the notice each has; [`release`] the build of skein itself that serves,
 //! and what happened to the one before it; [`versions`] the entry each component's new boxes
 //! start on; [`box_status`] the one word a board row shows for a box, derived from what is
 //! observed about it. [`places`], [`starts`] and [`declared`] own the paths, file formats and
@@ -21,6 +22,7 @@ pub mod identities;
 pub mod launch;
 pub mod locks;
 pub mod login;
+pub mod notice;
 pub mod places;
 pub mod release;
 pub mod repos;

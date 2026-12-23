@@ -52,6 +52,7 @@ mod remotejob;
 mod reply;
 mod repomove;
 mod repos;
+mod restarts;
 mod settings;
 mod terminal;
 mod update;
@@ -72,6 +73,7 @@ use reconcilers::*;
 use reply::*;
 use repomove::*;
 use repos::*;
+use restarts::*;
 use settings::*;
 use terminal::*;
 use update::*;
@@ -495,6 +497,11 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         .route("/api/reconcilers", get(api_reconcilers))
         .route("/api/fleet/versions/rollout", post(api_versions_rollout))
         .route("/api/fleet/versions/clean", post(api_versions_clean))
+        // "Restart them all" (SKEIN-1428): the run, what it would restart, and its two presses.
+        .route("/api/restarts", get(api_restarts).post(api_restarts_begin))
+        .route("/api/restarts/old", get(api_restarts_old))
+        .route("/api/restarts/now", post(api_restarts_now))
+        .route("/api/restarts/cancel", post(api_restarts_cancel))
         // A box's questions for its owner (SKEIN-1061); each is answered by its ref, as every row
         // of the queue is (`POST /api/queue/:ref`).
         .route("/api/fleet/asks", get(api_asks))

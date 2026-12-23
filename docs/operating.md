@@ -209,6 +209,25 @@ is left alone either way. skein's own per-turn telemetry is separate and stays i
 Skein installs `jq` and mandates `tmux` as the minimal box substrate. Probe scripts live once in the
 mounted shared store. `GET /api/health` exposes dependency/hook failures.
 
+### Restarting every box after an update
+
+A running box keeps the launcher and setup scripts of the build that started it until the whole box
+restarts. Settings, Update lists the boxes still on the old build, and **Restart them all** restarts
+them. It first says which are idle and what each of the others has running.
+
+- An idle box restarts at once, and three restart at a time. A question, package or write request
+  waiting for you in the Inbox does not hold a box back: it still waits after the restart.
+- A box with work running gets two minutes' notice, less if it goes idle sooner. Its agent is told
+  once, and may ask once for up to ten more minutes with `skein-more-time <minutes> "<why>"`; you are
+  shown the reason. No heavy job starts in it meanwhile.
+- Update and the top of the Inbox count the time down, with **Restart now** and **Cancel**. Cancel
+  leaves every box that has not begun as it is.
+- A box cut off mid-work is told so when it is back, and carries on in the same conversation. One
+  that does not come back shows as any failed start does, and the rest go on.
+
+A box's own Restart and Stop never wait. `skein archive <id>` and `skein send-repo <id> <file>` name
+the boxes with work running and stop nothing, unless you add `--now`.
+
 ### One disk or two
 
 A fleet sandbox carries two disks: the root filesystem the boxes live on (`DOCKER_SANDBOXES_ROOT_SIZE`)

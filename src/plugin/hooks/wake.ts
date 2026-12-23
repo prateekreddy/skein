@@ -39,6 +39,9 @@
 //   or rule ask, which nothing waits on (design §2.7 of docs/designs/one-outbox.md), or an answer
 //   that tells the agent only what it knows (`received`, `withdrawn`, `superseded`) asks nothing of
 //   an idle agent that cannot wait for the next prompt.
+// * **A restart to come wakes too** (SKEIN-1428): skein gives notice to a box with work running, and
+//   work an idle session left in the background is lost with it. `signals/notice.json` is skein's
+//   and read-only here, as the inbox is (`restartNotice`).
 // * **Mail from the shared mailbox wakes too, but always as another box's unverified words.** Every
 //   box writes that directory, so a message there may say anything and its sender's name is only
 //   its own claim. Waking on it is no new exposure: Claude's own peer channel already lets any box
@@ -179,7 +182,8 @@ export async function tick($: Engine): Promise<void> {
     const reset = await limitReset($)
     const ci = full >= PACE_PERCENT ? [] : await ciFinished($)
     const owner = await ownerAnswers($)
-    const fresh = [...reset, ...(await mail($)), ...ci, ...owner]
+    const restart = await restartNotice($)
+    const fresh = [...reset, ...(await mail($)), ...ci, ...owner, ...restart]
     const said = [...(await strings($, UNTOLD_KEY)), ...fresh]
     if (said.length === 0) return
     // Kept until a prompt carrying them is accepted: they are marked delivered, so a refused or
@@ -192,6 +196,41 @@ export async function tick($: Engine): Promise<void> {
   } finally {
     isLooking = false
   }
+}
+
+/**
+ * The notice of a restart to come, or that one was called off (`signals/notice.json`,
+ * `state::notice::Told`), recorded as told: an idle session is given one only while something runs in
+ * its background. Its record is the command hooks' own (`bin/skein-resources`), so each of them and
+ * this say it once between them; none if it cannot be recorded.
+ */
+async function restartNotice($: Engine): Promise<string[]> {
+  const state = (await $.env.get('SKEIN_STATE')) ?? ''
+  const home = (await $.env.get('HOME')) ?? ''
+  const session = (await $.session.id()).replace(/[^\p{L}\p{N}_-]/gu, '')
+  if (state === '' || home === '' || session === '') return []
+  let n: Record<string, unknown>
+  try {
+    n = JSON.parse(await $.fs.read(`${state}/signals/notice.json`)) as Record<string, unknown>
+  } catch {
+    return []
+  }
+  if (n === null || typeof n.id !== 'string' || typeof n.text !== 'string' || n.going === true) return []
+  const dir = `${(await $.env.get('XDG_STATE_HOME')) || `${home}/.local/state`}/skein/shown`
+  const told = await lines($, `${dir}/${session}`)
+  if (told.includes(n.id) || (typeof n.calls_off === 'string' && !told.includes(n.calls_off))) return []
+  const secs = typeof n.due === 'string' ? (Date.parse(n.due) - (await $.clock.now())) / 1000 : 0
+  if (!(await markDelivered($, `${dir}/${session}`, [n.id]))) return []
+
+  return [n.text.replace('{left}', timeLeft(secs))]
+}
+
+/** Seconds in words, as `bin/skein-resources` says them. */
+export function timeLeft(secs: number): string {
+  if (secs < 5) return 'a few seconds'
+  if (secs < 90) return `${Math.floor(secs)} seconds`
+
+  return `${Math.round(secs / 60)} minutes`
 }
 
 /** The inbox lines that wake (the head of this file) neither path has delivered, marked delivered; none if unmarked. */
@@ -422,7 +461,7 @@ async function lines($: Engine, path: string): Promise<string[]> {
  */
 export async function markDelivered($: Engine, seenFile: string, ids: string[]): Promise<boolean> {
   try {
-    const ran = await $.process.run(['sh', '-c', 'f="$1"; shift; printf "%s\\n" "$@" >> "$f"', 'skein-wake', seenFile, ...ids], {
+    const ran = await $.process.run(['sh', '-c', 'f="$1"; shift; mkdir -p "$(dirname "$f")"; printf "%s\\n" "$@" >> "$f"', 'skein-wake', seenFile, ...ids], {
       timeoutMs: 5_000,
     })
 

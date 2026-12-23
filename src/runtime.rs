@@ -369,6 +369,11 @@ pub(crate) const PLUGIN_FILES: &[(&str, &str)] = &[
     // The shared-file claim (SKEIN-1873): `skein-claim ~/shared/notes.md` says this box is editing
     // it, or names the box that is, so two boxes do not overwrite each other's work there.
     ("bin/skein-claim", include_str!("plugin/bin/skein-claim")),
+    // More time before a restart this box has notice of (SKEIN-1428): `skein-more-time 7 "why"`.
+    (
+        "bin/skein-more-time",
+        include_str!("plugin/bin/skein-more-time"),
+    ),
     // The hooks module (SKEIN-1359): the file `hooks/hooks.json` names under `modules`, and one
     // file per feature it imports. Every file under `src/plugin/hooks/` is listed here, which
     // `every_hooks_module_file_ships` holds; the tests, the `$.state` contract and the tsconfig

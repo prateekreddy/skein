@@ -234,7 +234,7 @@ test("server new, boxes old: running boxes on the build before's launcher or kit
   ];
   assert.deepEqual(updBoxesOld(boxes, null), {
     text: "The cockpit is on the new build, but 3 running boxes still run as the build before it started them: alpha, bare, kilo.",
-    why: "A box picks up a build's launcher and setup scripts only when the whole box restarts. Open each one and press Restart; until then it keeps working as it is.",
+    why: "A box picks up a build's launcher and setup scripts only when the whole box restarts. Restart them all here, or open one and press Restart; until then it keeps working as it is.",
     names: ["alpha", "bare", "kilo"],
   });
   assert.equal(

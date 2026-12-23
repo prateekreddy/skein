@@ -496,6 +496,16 @@ pub fn engine_watchers(name: &str) -> Vec<String> {
     crate::signals::engine_watchers(name)
 }
 
+/// **What work box `name` has running that a restart would end**, in words for a person; empty when
+/// it is idle (`fleet::restarts::work`).
+pub fn work_now(name: &str) -> Vec<String> {
+    crate::fleet::restarts::work(
+        crate::fleet::idle::unattended_held(engine_exact(name).as_ref(), &engine_state(name)),
+        || crate::fleet::idle::others_now(name),
+        &engine_watchers(name),
+    )
+}
+
 /// The most of a box's last message [`BoxView::last_said`] carries, in characters.
 pub const LAST_SAID_MAX: usize = 4000;
 

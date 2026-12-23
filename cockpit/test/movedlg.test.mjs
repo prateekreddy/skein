@@ -22,7 +22,7 @@ test("the To list offers only a machine that holds repos and answers, and says w
 });
 
 // Broken by: another repo's agents or jobs counted; a waiting job counted as running; the warning
-// said when nothing is in flight.
+// said when nothing is in flight; the boxes left unnamed.
 test("the warning counts this repo's agents mid-turn and its heavy jobs running", () => {
   const boxes = [
     { name: "acme-a", repo: "acme", state: "working" },
@@ -30,12 +30,12 @@ test("the warning counts this repo's agents mid-turn and its heavy jobs running"
     { name: "acme-c", repo: "acme", state: "idle" },
     { name: "zed-a", repo: "zed", state: "working" },
   ];
-  const jobs = { jobs: [{ repo: "acme", state: "granted" }, { repo: "acme", state: "waiting" }, { repo: "zed", state: "granted" }] };
+  const jobs = { jobs: [{ repo: "acme", box: "acme-c", state: "granted" }, { repo: "acme", state: "waiting" }, { repo: "zed", state: "granted" }] };
   const w = moveInFlight(boxes, jobs, "acme", groupOf);
   assert.deepEqual(w.agents, ["acme-a", "acme-b"]);
   assert.equal(w.jobs, 1);
-  assert.equal(w.says, "2 agents are mid-turn and 1 heavy job is running. They are stopped at step 1. Wait for them, or move now and lose the turn in progress.");
-  assert.equal(moveInFlight(boxes, null, "zed", groupOf).says.startsWith("1 agent is mid-turn."), true);
+  assert.equal(w.says, "2 agents are mid-turn (acme-a, acme-b) and 1 heavy job is running (acme-c). They are stopped at step 1. Wait for them, or move now and lose the turn in progress.");
+  assert.equal(moveInFlight(boxes, null, "zed", groupOf).says.startsWith("1 agent is mid-turn (zed-a)."), true);
   assert.equal(moveInFlight([], { jobs: [] }, "acme", groupOf).says, "");
 });
 

@@ -69,7 +69,7 @@ OWNED = {
         name: "home"
         for name in (
             "config.json", ".config.lock", "repos.json", ".repos.lock", "identities.json",
-            "connections.json", "tracking-revocations", "versions.json", "ci.json",
+            "connections.json", "tracking-revocations", "versions.json", "restarts.json", "ci.json",
             "browsers.json", "substrate.json", "queue-refs.json", "github-app-reads.json",
             "disk-announced.json", "usage.json", "usage-digests.json", "update.log",
             "update.done", "update.run", "first-tasks", "fleet-kit", "moves", ".skein-unsealed",
@@ -155,6 +155,7 @@ FORMATS = {
     "home::repos": "repos",
     "home::identities": "identities",
     "home::versions": "versions",
+    "home::restarts": "notice",
     "home::start_record": "server_start",
 }
 

@@ -130,7 +130,8 @@ pub struct Message {
 
 /// The request an inbox answer names, and what became of it (SKEIN-1517).
 ///
-/// `queue` is `package`, `write`, `disk`, `question`, `restart` or `measure`, and `state` is one of
+/// `queue` is `package`, `write`, `disk`, `question`, `restart`, `measure` or
+/// `more-time`, and `state` is one of
 /// [`STATES`] for that
 /// queue. `why` is the reason a package was denied or did not install. For a question, `said` is
 /// the owner's answer. `question` is what the request asked, as the answer quotes it
@@ -250,6 +251,9 @@ pub const STATES: &[(&str, &[&str])] = &[
     // A box's ask to have its disk measured at skein's next look (`fleet::self_asks`): `granted`
     // once a walk that began after it is in the box's signal file. It cannot be taken back.
     ("measure", &["received", "granted", "refused"]),
+    // A box's ask for more time before a restart it has notice of (`fleet::self_asks`, SKEIN-1428):
+    // `granted` once the restart is moved. It cannot be taken back.
+    ("more-time", &["received", "granted", "refused"]),
     // An envelope in a box's outbox that skein refused before it could tell what it asked
     // (`crate::outbox`, SKEIN-1517): it could not be read, or names no kind skein reads there yet.
     ("envelope", &["refused"]),
@@ -747,6 +751,18 @@ pub fn answer_body(a: &Answers) -> String {
             ),
             _ => format!(
                 "restart request {id}, refused: {}",
+                a.why.as_deref().unwrap_or("no reason given")
+            ),
+        };
+    }
+    if a.queue == "more-time" {
+        return match a.state.as_str() {
+            "received" => format!("request {id} for more time before the restart, received"),
+            "granted" => {
+                format!("request {id} for more time before the restart, granted: it is moved")
+            }
+            _ => format!(
+                "request {id} for more time before the restart, refused: {}",
                 a.why.as_deref().unwrap_or("no reason given")
             ),
         };
@@ -1773,6 +1789,9 @@ mod tests {
             ("measure", "m-1", "received", None),
             // What skein did with a measure ask is read in `skein_resources` (SKEIN-1927).
             ("measure", "m-2", "granted", None),
+            // `skein-more-time` prints both (SKEIN-1428).
+            ("more-time", "t-1", "granted", None),
+            ("more-time", "t-2", "refused", None),
         ];
         for (q, id, st, by) in quiet {
             answer(q, id, st, by);

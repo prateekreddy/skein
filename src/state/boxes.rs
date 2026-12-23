@@ -154,6 +154,12 @@ pub fn usage_in(state: &Path) -> PathBuf {
     signal_in(state).with_file_name("usage.json")
 }
 
+/// What the box's agent is told of a restart to come, beside its resource signal:
+/// `boxes/<name>/signals/notice.json` ([`super::notice::Told`]).
+pub fn notice_in(state: &Path) -> PathBuf {
+    signal_in(state).with_file_name("notice.json")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
