@@ -3148,7 +3148,10 @@ fn a_process_the_box_may_not_read_withholds_what_it_may_hold() {
     let _fd = Unreadable::make(at.join("fd"));
 
     let listing = b.call("web-main", "skein_clean", json!({}));
-    let words = "this box cannot read sshd (pid 77) to tell whether it is using it";
+    let words =
+        "this box cannot read sshd (pid 77) to tell whether it is using it. Try again in a \
+                 minute; if it says the same, that program has to end first, so stop it if you \
+                 started it, or ask the person";
     for path in [c.root.join("home/.cache/pip"), c.root.join("tree/target")] {
         let row = listing["items"]
             .as_array()
@@ -3167,6 +3170,102 @@ fn a_process_the_box_may_not_read_withholds_what_it_may_hold() {
         c.root.join("home/.cache/pip/wheels/x.whl").exists(),
         "the cache was removed though a process that may hold it could not be read"
     );
+}
+
+/// Plant `pid` as a process of the box that it may not read, named `comm` and started at `started`
+/// clock ticks: `stat` and `comm` read, as they do for every process, and listing `fd` is EACCES.
+fn unreadable_process(b: &Box_, pid: u32, comm: &str, started: u64) -> Unreadable {
+    let at = b.at(&format!("root/proc/{pid}"));
+    fs::create_dir_all(at.join("fd")).unwrap();
+    b.put(&format!("root/proc/{pid}/comm"), &format!("{comm}\n"));
+    b.put(
+        &format!("root/proc/{pid}/stat"),
+        &format!("{pid} ({comm}) S 20 {pid}{} {started} 0\n", " 0".repeat(16)),
+    );
+    Unreadable::make(at.join("fd"))
+}
+
+/// Skein's list for the box again, naming pid 77 as skein's own terminal there, started at 5000.
+fn with_terminal(b: &Box_) {
+    let path = b.at("state/signals/resources.json");
+    let mut sig: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    sig["clean"]["terminals"] = json!([{"pid": 77, "started": 5000, "comm": "tmux: client"}]);
+    b.put("state/signals/resources.json", &sig.to_string());
+}
+
+/// **Skein's own terminal on a box keeps nothing from being removed** (SKEIN-2045). The kernel
+/// refuses the box a read of it, but skein has read it and names it in the list, so an idle build
+/// folder is offered and goes, and so does the scratchpad of a session that has ended.
+///
+/// What would make it fail: `skein_clean` counting every process it may not read, whatever skein
+/// says of it. Watched: with `is_terminal` answering `False`, the build folder read
+/// `safe_now: false`.
+#[test]
+fn skeins_own_terminal_keeps_no_idle_build_folder() {
+    let b = Box_::new("skein-tools-it-clean-terminal");
+    let c = Cleanable::plant(&b);
+    two_processes(&b, &c);
+    with_terminal(&b);
+    let path = b.at("state/signals/resources.json");
+    let mut sig: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    sig["clean"]["items"][2]["session_running"] = json!(false);
+    b.put("state/signals/resources.json", &sig.to_string());
+    let _fd = unreadable_process(&b, 77, "tmux: client", 5000);
+    b.put("root/proc/77/environ", "HOME=/home/agent");
+    let environ = b.at("root/proc/77/environ");
+    let refused = std::os::unix::fs::PermissionsExt::from_mode(0o000);
+    fs::set_permissions(&environ, refused).unwrap();
+    assert!(fs::read(&environ).is_err(), "pid 77's environment was read");
+
+    let target = c.root.join("tree/target");
+    let pad = c.root.join("home/.cache/skein/claude/claude-1000/-p/old");
+    let (got, said) = clean_said(
+        &b,
+        &[target.display().to_string(), pad.display().to_string()],
+    );
+    assert_eq!(
+        got["removed"].as_array().map(Vec::len),
+        Some(2),
+        "{got} {said}"
+    );
+    assert!(!target.exists() && !pad.exists(), "{got}");
+}
+
+/// **Only the process skein named is passed over** (SKEIN-2045): not one that calls itself the
+/// same, not a later process with the terminal's pid, and not the terminal's process once it runs
+/// something else, as `tmux detach-client -E` has it do. Each may be using the folder, so it
+/// stays, and the refusal says what to do.
+///
+/// What would make it fail: a process known by its name, or by its pid alone. Watched: with
+/// `is_terminal` comparing only `comm`, the first two removed the folder; with it asking only
+/// whether the pid is listed, the last two did.
+#[test]
+fn a_process_that_only_looks_like_skeins_terminal_keeps_the_folder() {
+    for (tag, pid, comm, started) in [
+        ("name", 78, "tmux: client", 5000),
+        ("later", 77, "tmux: client", 6000),
+        ("became", 77, "cargo", 5000),
+    ] {
+        let b = Box_::new(&format!("skein-tools-it-clean-lookalike-{tag}"));
+        let c = Cleanable::plant(&b);
+        two_processes(&b, &c);
+        b.put(
+            "root/sys/fs/cgroup/skein/web-main/cgroup.procs",
+            "1000\n77\n78\n",
+        );
+        with_terminal(&b);
+        let _fd = unreadable_process(&b, pid, comm, started);
+
+        let target = c.root.join("tree/target");
+        let (got, said) = clean_said(&b, &[target.display().to_string()]);
+        assert_eq!(got["error"], "not-safe-now", "{tag}: {got}");
+        assert!(target.join("debug/big").exists(), "{tag}: {got}");
+        assert!(
+            said.contains(&format!("cannot read {comm} (pid {pid})"))
+                && said.contains("Try again in a minute"),
+            "{tag}: {said}"
+        );
+    }
 }
 
 /// **A process that ended mid-scan withholds nothing** (SKEIN-1899): pid 77 is in the box's

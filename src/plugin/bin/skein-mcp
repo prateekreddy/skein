@@ -808,13 +808,53 @@ def process_words(base, pid):
     return "%s (pid %d)" % (comm or "a process", pid)
 
 
-def holders(paths):
+def skeins_terminals(clean):
+    """skein's own terminals on this box, as {pid: (started, comm)}, from its list (`CleanList::
+    terminals`, SKEIN-2045), which only skein writes.
+
+    skein starts a terminal here from outside the box and in a Landlock domain of its own, so this
+    box may not read it. skein can, and lists only those it has read: what one uses is already in
+    skein's `live`, and it takes up nothing else later."""
+    out = {}
+    for t in clean.get("terminals") or []:
+        if isinstance(t, dict) and all(type(t.get(k)) is int for k in ("pid", "started")):
+            out[t["pid"]] = (t["started"], t.get("comm"))
+    return out
+
+
+def is_terminal(base, pid, terminals):
+    """Whether the process at `base`, which this box may not read, is one of `terminals`: the same
+    pid, started at the same moment and still running the same program, all of which the kernel
+    lets any process read. One that has changed any of them may be using anything."""
+    if pid not in terminals:
+        return False
+    try:
+        fields = read_text(os.path.join(base, "stat")).rpartition(")")[2].split()
+        comm = read_text(os.path.join(base, "comm")).rstrip("\n")
+        return (int(fields[19]), comm) == terminals[pid]
+    except (OSError, ValueError, IndexError):
+        return False
+
+
+def cannot_tell(who, of):
+    """Why an item is kept while this box may not read the process `who`, and what to do.
+
+    Reading it is refused for a program skein started here from outside (a resumed agent, a git
+    hook) and for one that keeps itself private, as `ssh-agent` does. A terminal just opened is one
+    until skein's next look, a minute at most."""
+    return ("this box cannot read %s to tell whether it %s. Try again in a minute; if it says the "
+            "same, that program has to end first, so stop it if you started it, or ask the person"
+            % (who, of))
+
+
+def holders(paths, terminals):
     """Which of `paths`, directories as this box sees them, one of this box's own processes runs
     from, works in or holds a file in open now, as ({path: "cargo (pid 1234)"}, unreadable): the
     first such process found, and the first of the box's processes this box may not read, as
     `sshd (pid 77)`, or None. Such a process may hold any of `paths` (SKEIN-1899), so a path no
-    process is found holding is cleared only while `unreadable` is None. Empty and None when the
-    box's processes cannot be listed.
+    process is found holding is cleared only while `unreadable` is None. One of `terminals`
+    (`skeins_terminals`) is not such a process. Empty and None when the box's processes cannot be
+    listed.
 
     The process's own words for the paths, read through `/proc/<pid>` here inside the box, so its
     spelling is the box's, which `in_box` gives the listed paths too. Read for every item nothing
@@ -832,7 +872,7 @@ def holders(paths):
         base = real("/proc/%d" % pid)
         named = process_paths(base)
         if named is None:
-            if unreadable is None:
+            if unreadable is None and not is_terminal(base, pid, terminals):
                 unreadable = process_words(base, pid)
             continue
         hit = None
@@ -846,13 +886,13 @@ def holders(paths):
     return out, unreadable
 
 
-def running_sessions():
+def running_sessions(terminals):
     """The sessions this box's processes run now, as {session id: "python3 (pid 1234)"}: the
     `CLAUDE_CODE_SESSION_ID` the agent's CLI puts in the environment of everything it starts (its
     tools' shells, its MCP servers, this one among them), and the first process found carrying it;
     with the first of the box's processes whose environment this box may not read, as `sshd (pid
-    77)`, or None, since it may run any session (SKEIN-1899). None when the box's processes cannot
-    be listed: then skein's word stands."""
+    77)`, or None, since it may run any session (SKEIN-1899) unless it is one of `terminals`. None
+    when the box's processes cannot be listed: then skein's word stands."""
     cgroup = own_cgroup()
     pids = own_pids(cgroup) if cgroup is not None else None
     if pids is None:
@@ -866,7 +906,7 @@ def running_sessions():
             with open(os.path.join(base, "environ"), "rb") as f:
                 env = f.read()
         except OSError as e:
-            if refused(e, base) and unreadable is None:
+            if refused(e, base) and unreadable is None and not is_terminal(base, pid, terminals):
                 unreadable = process_words(base, pid)
             continue
         for var in env.split(b"\0"):
@@ -956,6 +996,7 @@ def clean_rows(sig):
     # Read again now rather than believed from the list, which can be a minute old: a build started
     # since skein looked is as running as one skein saw. When it cannot be read, skein's word stands.
     locks = held_locks()
+    terminals = skeins_terminals(clean)
     rows = []
     # The rows refused because something in the box is using them, which then say what.
     held = []
@@ -996,7 +1037,8 @@ def clean_rows(sig):
         elif it.get("live") is True and held_by is None and isinstance(it.get("unreadable"), str) \
                 and it["unreadable"]:
             # skein may not read one of this box's processes, so it cannot clear it (SKEIN-1899).
-            why = "skein cannot read %s to tell whether it is using it" % it["unreadable"]
+            why = ("skein cannot read %s to tell whether it is using it. That program has to end "
+                   "first: stop it if you started it, or ask the person" % it["unreadable"])
         elif it.get("live") is True and held_by is not None and held_by.startswith("a skein-job"):
             # A queued job holds no file in it yet, so only skein's word names it (SKEIN-1609).
             why = "%s, and it stays until that job has run" % held_by
@@ -1040,7 +1082,7 @@ def clean_rows(sig):
     free = [i for i, r in enumerate(rows) if r["safe_now"] and r["where"] == "box"]
     # A scratchpad whose session a process of this box runs now, though skein's tick said not.
     pads = [i for i in free if rows[i]["kind"] == SCRATCHPAD]
-    sessions, unread = (running_sessions() if pads else None) or ({}, None)
+    sessions, unread = (running_sessions(terminals) if pads else None) or ({}, None)
     for i in pads:
         who = sessions.get(os.path.basename(rows[i]["path"]))
         if who is not None:
@@ -1049,10 +1091,10 @@ def clean_rows(sig):
             rows[i]["session_running"] = True
         elif unread is not None:
             rows[i]["safe_now"] = False
-            rows[i]["why_not"] = "this box cannot read %s to tell whether it runs this session" % unread
+            rows[i]["why_not"] = cannot_tell(unread, "runs this session")
     free = [i for i in free if rows[i]["safe_now"]]
     if free:
-        now, unread = holders([rows[i]["in_box"] for i in free])
+        now, unread = holders([rows[i]["in_box"] for i in free], terminals)
         for i in free:
             who = now.get(rows[i]["in_box"])
             if who is not None:
@@ -1062,9 +1104,9 @@ def clean_rows(sig):
             elif unread is not None:
                 # Not "holds nothing": a process this box may not read may hold it (SKEIN-1899).
                 rows[i]["safe_now"] = False
-                rows[i]["why_not"] = "this box cannot read %s to tell whether it is using it" % unread
+                rows[i]["why_not"] = cannot_tell(unread, "is using it")
     if held:
-        named, _ = holders([rows[i]["in_box"] for i in held])
+        named, _ = holders([rows[i]["in_box"] for i in held], terminals)
         for i in held:
             who = named.get(rows[i]["in_box"])
             # Nothing found holding it now: skein's own name for what held it, a tick ago.
@@ -1136,16 +1178,17 @@ def clean_rows(sig):
                 why = "a box of this repo has a file in it open now"
             elif checked is None and isinstance(rt.get("unreadable"), str) and rt["unreadable"]:
                 # One of a box's own processes skein may not read may have it open (SKEIN-1899).
-                why = "skein cannot read %s to tell whether it has a file in it open" % rt["unreadable"]
+                why = ("skein cannot read %s to tell whether it has a file in it open. Try again "
+                       "once that program has ended" % rt["unreadable"])
             elif checked is None or checked > SIBLINGS_FRESH_SECONDS:
                 why = "skein has not checked in the last few minutes whether a box of this repo has it open"
             else:
                 if mine is None:
-                    mine = open_here(seen)
+                    mine = open_here(seen, terminals)
                 if mine is False:
                     why = "this box cannot read its own processes to tell whether one has it open"
                 elif isinstance(mine, str):
-                    why = "this box cannot read %s to tell whether it has a file in it open" % mine
+                    why = cannot_tell(mine, "has a file in it open")
                 elif any(p == v["rel"] or p.startswith(v["rel"] + "/") for p in mine):
                     why = "a process in this box has a file in it open now"
                 else:
@@ -1194,11 +1237,12 @@ def tools_view(fleet_path):
     return fleet_path if stat.S_ISDIR(st.st_mode) else None
 
 
-def open_here(seen):
+def open_here(seen, terminals):
     """The files this box's own processes have open under the tools area `seen`, relative to it:
     what each runs, works in, holds open or has mapped. False when this box's process table cannot
     be listed; the words for one of this box's own processes (its cgroup's) this box may not read,
-    as `sshd (pid 77)`, since it may have any of them open (SKEIN-1899). skein looks at every box
+    as `sshd (pid 77)`, since it may have any of them open (SKEIN-1899), unless it is one of
+    `terminals`. skein looks at every box
     of the repo; this covers the minutes since it last did, so a process outside this box's cgroup
     that cannot be read is skein's to judge."""
     proc = real("/proc")
@@ -1214,7 +1258,7 @@ def open_here(seen):
         at = os.path.join(proc, pid)
         paths = process_paths(at)
         if paths is None:
-            if int(pid) in own:
+            if int(pid) in own and not is_terminal(at, int(pid), terminals):
                 return process_words(at, int(pid))
             continue
         for p in paths:
