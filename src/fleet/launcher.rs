@@ -376,7 +376,11 @@ fn set_in_every_shape_of_box() -> String {
         .map(|(k, v)| format!("{k}={v}"))
         .collect();
         for (visiting, brokered) in [(false, false), (true, false), (false, true)] {
-            said.push(inherits(visiting, brokered).join(" "));
+            // Less the one name only a test's start holds: it reached no box started then, as
+            // [`remade`] asks of a box whose spec is kept.
+            let mut names = inherits(visiting, brokered);
+            names.retain(|n| *n != "SKEIN_BOX_DOCKER");
+            said.push(names.join(" "));
         }
         revision_of_all(said.iter().map(String::as_str))
     })
