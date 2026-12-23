@@ -1412,34 +1412,32 @@ mod tests {
                     let (store, out) = (s.store.clone(), outside.clone());
                     let hit = std::rc::Rc::new(std::cell::Cell::new(false));
                     let did = hit.clone();
-                    let swapping = Swapping::with(move |now, path| {
-                        let file = store.join(target);
-                        let about = match how {
-                            "reports" => path.starts_with(box_reports_dir("web-main")),
-                            _ => path == file || path == file.parent().unwrap(),
-                        };
-                        if now != stage || !about || did.get() {
-                            return;
+                    let file = store.join(target);
+                    let dir = file.parent().unwrap().to_path_buf();
+                    // What is swapped, and what for. A box cannot swap the store itself.
+                    let (from, to) = match how {
+                        "directory" => {
+                            let rel = dir.strip_prefix(&store).unwrap();
+                            (dir.clone(), out.join("store").join(rel))
                         }
-                        let dir = file.parent().unwrap().to_path_buf();
-                        let (from, to) = match how {
-                            "directory" if dir != store => {
-                                let rel = dir.strip_prefix(&store).unwrap();
-                                (dir.clone(), out.join("store").join(rel))
-                            }
-                            "file" => (file.clone(), out.join("store").join(target)),
-                            "fifo" => (file.clone(), PathBuf::new()),
-                            "reports" => (box_reports_dir("web-main"), out.join("reports")),
-                            _ => return,
+                        "reports" => (box_reports_dir("web-main"), out.join("reports")),
+                        _ => (file.clone(), out.join("store").join(target)),
+                    };
+                    let swapping = Swapping::with(move |now, path| {
+                        let about = match how {
+                            "reports" => path.starts_with(&from),
+                            _ => path == file || path == dir,
                         };
-                        did.set(true);
-                        // Aside and not removed, as a box would keep it.
-                        let aside = store.join("aside");
-                        std::fs::create_dir_all(&aside).unwrap();
-                        let _ = std::fs::rename(&from, aside.join("was"));
-                        match how {
-                            "fifo" => crate::boxfile::plant_fifo(&from),
-                            _ => std::os::unix::fs::symlink(&to, &from).unwrap(),
+                        if now == stage && about && from != store && !did.get() {
+                            did.set(true);
+                            // Aside and not removed, as a box would keep it.
+                            let aside = store.join("aside");
+                            std::fs::create_dir_all(&aside).unwrap();
+                            let _ = std::fs::rename(&from, aside.join("was"));
+                            match how {
+                                "fifo" => crate::boxfile::plant_fifo(&from),
+                                _ => std::os::unix::fs::symlink(&to, &from).unwrap(),
+                            }
                         }
                     });
                     s.clear();
