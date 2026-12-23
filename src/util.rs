@@ -290,11 +290,19 @@ pub(crate) fn write_atomic(path: &Path, dir: &Path, bytes: &[u8]) -> Result<(), 
 }
 
 /// [`write_atomic`] over a file that is there and is not skein's own, such as a checkout's git
-/// config: the new one has its mode and owner, or the write fails and the old one stays.
+/// config: the new one has its mode and owner, or the write fails and the old one stays. The
+/// directory keeps its modified time, as it does when a file in it is edited in place: a box that
+/// moves arrives with its folders dated as they were (`krunboot/ci/sbxmove.py`). A time that
+/// cannot be put back does not fail the write, which is done by then.
 pub(crate) fn rewrite_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let dir = path.parent().ok_or("no directory to write into")?;
     let was = fs::symlink_metadata(path).map_err(|e| format!("reading {}: {e}", path.display()))?;
-    placed(path, dir, bytes, true, Some(&was)).map(|_| ())
+    let dated = fs::metadata(dir).and_then(|m| m.modified());
+    placed(path, dir, bytes, true, Some(&was))?;
+    if let Ok(dated) = dated {
+        let _ = fs::File::open(dir).and_then(|d| d.set_modified(dated));
+    }
+    Ok(())
 }
 
 /// [`write_atomic`] that **never replaces anything**: the first writer of `path` wins, and every
@@ -2815,8 +2823,9 @@ mod tests {
     }
 
     /// **A file rewritten whole keeps its mode, and is a new file under the old one's name**, so a
-    /// stop part way leaves the old one. What would make it fail: writing in place (the same inode),
-    /// or taking the umask's mode (a config others may not read becomes readable to them).
+    /// stop part way leaves the old one; its directory keeps its modified time. What would make it
+    /// fail: writing in place (the same inode), taking the umask's mode (a config others may not
+    /// read becomes readable to them), or leaving the directory dated by the rename.
     #[test]
     fn a_rewrite_replaces_the_file_whole_and_keeps_its_mode() {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -2827,7 +2836,12 @@ mod tests {
         let was = std::fs::metadata(&path).unwrap();
         // Held open, so its inode is not given to the new file.
         let _held = std::fs::File::open(&path).unwrap();
+        let dated = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        let folder: &std::path::Path = dir.as_ref();
+        let folder = std::fs::File::open(folder).unwrap();
+        folder.set_modified(dated).unwrap();
         rewrite_atomic(&path, b"after").unwrap();
+        assert_eq!(folder.metadata().unwrap().modified().unwrap(), dated);
         let now = std::fs::metadata(&path).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "after");
         assert_eq!(now.permissions().mode() & 0o7777, 0o600);
