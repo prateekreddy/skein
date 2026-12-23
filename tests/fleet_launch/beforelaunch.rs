@@ -103,8 +103,10 @@ exec "$SKEIN_BOX_EXEC" box-start --session "$1" "$2" "$(command -v tmux)" "$4" "
 /// anyway.
 #[test]
 fn a_launch_no_box_may_have_is_refused_before_anything_is_made() {
-    if !have("tmux") || !have("bwrap") {
-        return skip("no tmux or bwrap here, so which launches are refused was NOT checked");
+    if !bwrap_works() || !have("tmux") {
+        return skip(
+            "this machine cannot make a bwrap namespace, or lacks tmux, so which launches are refused was NOT checked",
+        );
     }
     let l = Launch::new("before-refused", "#!/bin/sh\necho ran\n");
     let refused = |name: &str, root: &Path, pane: &[&str], code: i32, why: &str| {
@@ -150,8 +152,10 @@ fn a_launch_no_box_may_have_is_refused_before_anything_is_made() {
 /// left.
 #[test]
 fn a_running_box_is_refused_and_left_as_it_is() {
-    if !have("tmux") || !have("bwrap") {
-        return skip("no tmux or bwrap here, so a second start of a box was NOT tried");
+    if !bwrap_works() || !have("tmux") {
+        return skip(
+            "this machine cannot make a bwrap namespace, or lacks tmux, so a second start of a box was NOT tried",
+        );
     }
     let l = Launch::new("before-running", "#!/bin/sh\necho ran\n");
     fs::create_dir_all(l.root()).unwrap();
@@ -205,8 +209,10 @@ fn a_running_box_is_refused_and_left_as_it_is() {
 /// and both start one); one the box's server keeps, which stops every later start.
 #[test]
 fn two_starts_of_a_box_at_once_end_with_one() {
-    if !have("tmux") || !have("bwrap") {
-        return skip("no tmux or bwrap here, so two starts at once were NOT tried");
+    if !bwrap_works() || !have("tmux") {
+        return skip(
+            "this machine cannot make a bwrap namespace, or lacks tmux, so two starts at once were NOT tried",
+        );
     }
     let l = Launch::new("before-two", NO_NAMESPACE);
     let (one, two) = (l.start(), l.start());
