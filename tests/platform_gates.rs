@@ -1023,9 +1023,15 @@ fn every_binary_that_skips_declares_what_this_machine_needs() {
 /// 3 and `the_library_binary_declares_what_this_machine_needs` ask the other direction — a probe
 /// named in a comment is a mention, not a guard.
 ///
+/// **And no guard asks PATH for it instead.** `have("bwrap")` is true on a machine that has the
+/// binary and is refused the namespace, so a guard asking that lets its test run where the declared
+/// capability is absent — and one such guard is hidden by every other guard in the binary that calls
+/// the probe, so it is looked for by name.
+///
 /// **What makes it fail:** declaring a capability for a binary whose code never calls its probe —
-/// `PROC` for `turn_state_probe`, say — or deleting the last call to one where it is declared.
-/// Proved by doing the first.
+/// `PROC` for `turn_state_probe`, say — or deleting the last call to one where it is declared; and
+/// `have("bwrap")` in place of `bwrap_works()` in any one guard of `fleet_launch`. Proved by doing
+/// the first and the last.
 #[test]
 fn every_declared_capability_is_asked_by_the_binary_that_declares_it() {
     let sources = integration_sources();
@@ -1063,6 +1069,14 @@ fn every_declared_capability_is_asked_by_the_binary_that_declares_it() {
                 "common::REQUIREMENTS declares the capability `{}` for `{binary}`, and nothing in \
                  that binary's code calls any of {ask:?}. A machine without it then has every \
                  skip in `{binary}` excused for a capability no guard there asks about",
+                tool.name
+            );
+            let on_path = format!("have(\"{}\")", tool.name);
+            assert!(
+                !code.contains(&on_path),
+                "`{binary}` declares the capability `{}` and a guard in it asks `{on_path}`, which \
+                 is whether the name is on PATH and not whether this machine has the capability. \
+                 Ask one of {ask:?} instead",
                 tool.name
             );
             asked += 1;

@@ -137,6 +137,14 @@ fn shell_word(s: &str) -> String {
     }
 }
 
+/// The value [`shell_word`] wrote as `word`.
+fn shell_word_read(word: &str) -> String {
+    match word.strip_prefix('\'').and_then(|w| w.strip_suffix('\'')) {
+        Some(quoted) => quoted.replace(r"'\''", "'"),
+        None => word.to_string(),
+    }
+}
+
 /// The npm prefix the agent CLIs live in, where the sandbox has one.
 pub const NPM_PREFIX: &str = "/usr/local/share/npm-global";
 
@@ -1250,31 +1258,22 @@ pub fn wrapped(root: &str, name: &str, real: &str, runs: &str, shim_fd: i32) -> 
     ]
 }
 
-/// What `gh` runs behind its shim: the sandbox's, or, when that is already a skein shim (a box
-/// started inside a box, as a test run in one does), the command its `skein_gh=` line names, if that
-/// is a file: running the outer box's shim would hand this box the outer one's token (SKEIN-1342).
-/// `head` is the first two lines of `real`.
-pub fn gh_runs(real: &str, head: &str, is_file: impl Fn(&str) -> bool) -> String {
-    let inner: Vec<String> = head
-        .lines()
-        .take(2)
-        .filter_map(|l| {
-            l.replace('\0', "")
-                .strip_prefix("skein_gh=")
-                .map(str::to_string)
-        })
-        .collect();
-    let inner = inner.join("\n");
-    if !inner.is_empty() && is_file(&inner) {
-        inner
-    } else {
-        real.to_string()
-    }
+/// What the shim of a command runs behind it: `real`, where the sandbox's command resolves, or, when
+/// that is already a skein shim (a box started inside a box, as a test run in one does), the command
+/// its `<var>=` line names, if that is a file. A shim over the outer box's shim would speak for both
+/// boxes: `gh` would be handed the outer one's token (SKEIN-1342), and `git` would say twice that
+/// GitHub is blocked (SKEIN-965). `head` is the first lines of `real`, down to that one.
+pub fn behind_shim(var: &str, real: &str, head: &str, is_file: impl Fn(&str) -> bool) -> String {
+    head.lines()
+        .filter_map(|l| l.strip_prefix(var)?.strip_prefix('='))
+        .map(shell_word_read)
+        .find(|inner| !inner.is_empty() && is_file(inner))
+        .unwrap_or_else(|| real.to_string())
 }
 
 /// The `gh` shim's text: the real `gh`, the credential helper it asks, and the box's own repository
 /// (empty for one that is not on GitHub), then `body`, `gh-shim.sh`. `skein_gh` is the second line,
-/// where [`gh_runs`] reads it.
+/// where [`behind_shim`] reads it.
 pub fn gh_shim(root: &str, fleet_root: &str, own_repo: &str, body: &str) -> String {
     shim_text(
         "#!/bin/sh",
@@ -1293,6 +1292,7 @@ pub fn gh_shim(root: &str, fleet_root: &str, own_repo: &str, body: &str) -> Stri
 /// The `git` shim's text: the box, the `skein` it files the ask through ([`asks_through`]), the
 /// real `git`, and the sandbox's name, for the network-policy command it prints when GitHub is
 /// blocked (empty when skein was not told it, which the shim says), then `body`, `git-shim.sh`.
+/// `skein_git` is the fourth line, where [`behind_shim`] reads it.
 pub fn git_shim(box_name: &str, asks: &str, root: &str, fleet_name: &str, body: &str) -> String {
     shim_text(
         "#!/bin/sh",

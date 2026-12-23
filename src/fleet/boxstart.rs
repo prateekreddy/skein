@@ -1751,7 +1751,8 @@ pub struct CommandsOf<'a> {
 /// ([`binds::on_path`]); one the sandbox does not have gets no shim. The shim is written into the
 /// box's `bin` through the descriptor held for it, mode 755, and bound from the file's own over the
 /// resolved command, with the command itself bound at `<name>.real` for the shim to run
-/// ([`binds::wrapped`]).
+/// ([`binds::wrapped`]). Where the sandbox's `gh` or `git` is itself a skein shim, the command itself
+/// is the one behind it ([`binds::behind_shim`]).
 ///
 /// The agent's cover is an empty file in the box's root, bound from the descriptor it was written
 /// through and not by name: the name is one the box can put a link at (SKEIN-1287). A shim or a
@@ -1772,9 +1773,14 @@ pub fn command_binds(of: &CommandsOf) -> Result<Vec<String>, String> {
             .map_err(|e| refuse(&shown, e))?;
         Ok(binds::wrapped(of.root, name, real, runs, kept_open(fd)))
     };
+    let behind = |var: &str, real: &str, lines: usize| {
+        binds::behind_shim(var, real, &first_lines(real, lines), |p| {
+            Path::new(p).is_file()
+        })
+    };
     let mut words = Vec::new();
     if let Some(real) = binds::on_path(of.path, "gh") {
-        let runs = binds::gh_runs(&real, &first_lines(&real, 2), |p| Path::new(p).is_file());
+        let runs = behind("skein_gh", &real, 2);
         let text = binds::gh_shim(of.root, of.fleet_root, of.own_repo, super::kit::GH_SHIM_SH);
         words.extend(shim("gh", &real, &runs, &text)?);
     }
@@ -1797,7 +1803,7 @@ pub fn command_binds(of: &CommandsOf) -> Result<Vec<String>, String> {
             of.fleet_name,
             super::kit::GIT_SHIM_SH,
         );
-        words.extend(shim("git", &real, &real, &text)?);
+        words.extend(shim("git", &real, &behind("skein_git", &real, 4), &text)?);
     }
     if let Some(real) = binds::on_path(of.path, "docker") {
         let body = super::kit::DOCKER_SHIM_SH;

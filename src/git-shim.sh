@@ -124,11 +124,11 @@ case "$name" in '' | *[!A-Za-z0-9._-]* | -*) exec "$skein_git" "$@" ;; esac
 # blocked-egress hint if the direct push cannot reach GitHub at all).
 [ -r "$SKEIN_GIT_TOKENS/${owner}%2F${name}" ] && skein_git_run "$@"
 
-# **One push files one ask, however many shims it passes through** (SKEIN-956). `skein_git` is
-# whatever `git` this box's start found on its `PATH`, and inside a box that is the box's OWN
-# shim — so a box started from a box, or skein's tests run in one, wrap this shim around another,
-# and each filed an ask under its own box name: two cockpit rows for one push. The shim further out
-# has already asked for this repo and named it below, so the one further in is only git.
+# **One push files one ask, however many shims it passes through** (SKEIN-956). A box started from a
+# box runs the git behind the outer box's shim (`binds::behind_shim`), but where the start could not
+# find that one, `skein_git` is the outer shim, and each would file an ask under its own box name:
+# two cockpit rows for one push. The shim further out has already asked for this repo and named it
+# below, so the one further in is only git.
 [ "${SKEIN_GIT_ASKED-}" = "$owner/$name" ] && exec "$skein_git" "$@"
 
 # No token. File the ask — `skein box-request write` collapses repeats, so a retrying agent does not grow
