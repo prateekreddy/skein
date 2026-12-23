@@ -570,7 +570,8 @@ fn delete_gone(home: &Path, box_name: &str, tree: &Path, files: &[String]) -> Re
 /// Remove every visiting box the paired machine `fleet_id` has here, and its record: what goes
 /// with its pairing (the design's "The visiting box", "removed with its pairing"). A box whose
 /// teardown fails keeps its record, so it is still known and can be removed again. Answers what
-/// could not be removed, each with why; one line for them all when the records cannot be read.
+/// could not be removed, each with why, a removed box's work-tracking token that is still live
+/// among it; one line for them all when the records cannot be read.
 pub fn forget_visiting(home: &Path, fleet_id: &str) -> Vec<String> {
     let mut kept = Vec::new();
     let boxes = match crate::repos::visiting::of_fleet(home, fleet_id) {
@@ -580,7 +581,10 @@ pub fn forget_visiting(home: &Path, fleet_id: &str) -> Vec<String> {
     for v in boxes {
         match crate::util::Name::checked(&v.box_name).and_then(|n| crate::sandbox::destroy_box(&n))
         {
-            Ok(_) => {
+            Ok(warning) => {
+                if let Some(warning) = warning {
+                    kept.push(format!("{} is gone, but {warning}", v.box_name));
+                }
                 let _ = std::fs::remove_file(last_files(home, &v.box_name));
                 if let Err(e) = crate::repos::visiting::forget(home, &v.box_name) {
                     kept.push(format!("{}: {e}", v.box_name));
@@ -1581,12 +1585,54 @@ mod tests {
         );
     }
 
+    /// **A visiting box removed with its pairing says that its token is still live**: the
+    /// destroy's own warning is in what the forget answers, which the Fleet page shows, and the
+    /// box's record is gone all the same.
+    ///
+    /// What would make it fail: `forget_visiting` dropping what `destroy_box` answers (nothing is
+    /// said).
+    #[test]
+    fn a_visiting_boxs_token_that_could_not_be_revoked_is_said_when_its_machine_is_forgotten() {
+        let _g = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
+        let _warden = crate::testutil::no_warden();
+        env.set("SKEIN_TEST_DOCKER", "/dev/null/docker");
+        env.set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
+        let v = crate::repos::visiting::ensure(&home, "f1ee7abc", "m3-max", "web", "web-amber")
+            .unwrap();
+        crate::testutil::placed(&v.box_name);
+        // Minted at a connection skein no longer has, so nothing can revoke it.
+        let minted = crate::state::boxes::root(&home)
+            .join(&v.box_name)
+            .join("tracking-minted");
+        std::fs::create_dir_all(minted.parent().unwrap()).unwrap();
+        std::fs::write(&minted, "vanished").unwrap();
+        let _crossing = crate::place::seam::doing_nothing();
+
+        let said = forget_visiting(&home, "f1ee7abc");
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(
+            said[0].starts_with(&format!(
+                "{} is gone, but its work-tracking token could not be revoked (",
+                v.box_name
+            )) && said[0].contains("vanished"),
+            "{said:?}"
+        );
+        assert_eq!(
+            crate::repos::visiting::of_fleet(&home, "f1ee7abc"),
+            Ok(vec![])
+        );
+    }
+
     /// **A queue that cannot be read is not one that says the job runs on** (SKEIN-2044): whether
     /// the owner stopped it is then an error naming the file, while a wrapper's own cancel is still
     /// read from its request.
     ///
     /// What would make it fail: the queue read as empty while it cannot be read. Watched: with
-    /// `queue_as_known` in `stopped_here`, it answered `Ok(false)`.
+    /// `read_queue(…).unwrap_or_default()` in `stopped_here`, it answered `Ok(false)`.
     #[test]
     fn a_queue_that_cannot_be_read_does_not_say_a_job_was_not_stopped() {
         let (_g, _env, home) = pinned();

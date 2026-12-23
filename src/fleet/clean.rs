@@ -347,12 +347,13 @@ pub struct BoxProcesses {
     /// The skein-jobs waiting or running, from the queue: what [`Self::holders`] holds an item
     /// for when it contains the job's working directory (SKEIN-1609).
     jobs: Vec<crate::jobs::Job>,
+    /// The queue is there and cannot be read, so `jobs` being empty does not say none waits.
+    jobs_unread: bool,
 }
 
 /// [`BoxProcesses`] read from this machine's `/proc`, with the job queue.
 pub fn box_processes() -> BoxProcesses {
-    box_processes_under(Path::new("/proc"))
-        .with_jobs(crate::jobs::queue_as_known(&crate::jobs::queue_path()).jobs)
+    box_processes_under(Path::new("/proc")).with_queue(&crate::jobs::queue_path())
 }
 
 /// [`BoxProcesses`] over the process table at `proc_root`.
@@ -383,6 +384,7 @@ pub(crate) fn box_processes_under(proc_root: &Path) -> BoxProcesses {
         by_box,
         contained,
         jobs: Vec::new(),
+        jobs_unread: false,
     }
 }
 
@@ -409,6 +411,9 @@ pub struct Held {
     /// empty. It may hold or run anything, so nothing missing from `by` is known to be free while
     /// this is set.
     pub unreadable: String,
+    /// The box runs something and the job queue cannot be read (SKEIN-2049), so one of its
+    /// skein-jobs may be waiting to run in an item missing from `by`.
+    pub jobs_unread: bool,
 }
 
 /// One of skein's own terminals on a box: the `tmux` client a cockpit terminal is, which skein
@@ -464,6 +469,16 @@ impl BoxProcesses {
     /// The same table, with `jobs` as the queue's jobs.
     pub(crate) fn with_jobs(mut self, jobs: Vec<crate::jobs::Job>) -> BoxProcesses {
         self.jobs = jobs;
+        self.jobs_unread = false;
+        self
+    }
+
+    /// The same table, with the jobs of the queue at `path`, or [`Held::jobs_unread`] while that
+    /// cannot be read.
+    pub(crate) fn with_queue(mut self, path: &Path) -> BoxProcesses {
+        let queue = crate::jobs::read_queue(path);
+        self.jobs_unread = queue.is_err();
+        self.jobs = queue.unwrap_or_default().jobs;
         self
     }
 
@@ -733,7 +748,8 @@ impl BoxProcesses {
     /// [`Self::in_use`], with what holds each item: the first of the box's processes found using
     /// it, as `cargo (pid 1234)` from its `comm`, or `a process (pid 1234)` when that cannot be
     /// read or is not plain characters (SKEIN-1475). The words `skein-mcp`'s `holders()` gives inside the box.
-    /// With the first of the box's own processes skein may not read ([`Held::unreadable`]).
+    /// With the first of the box's own processes skein may not read ([`Held::unreadable`]), and
+    /// whether the job queue could not be read ([`Held::jobs_unread`]).
     pub fn holders(&self, name: &str, items: &[&str]) -> Held {
         use std::os::unix::fs::MetadataExt;
         let mut held = Held::default();
@@ -756,6 +772,7 @@ impl BoxProcesses {
         if wanted.is_empty() {
             return held;
         }
+        held.jobs_unread = self.jobs_unread;
         let mut out = self.job_holders(name, &wanted);
         let mut seen: std::collections::HashMap<(String, String), (u64, u64)> = Default::default();
         for pid in pids {

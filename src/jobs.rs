@@ -1711,12 +1711,6 @@ pub fn read_queue(path: &Path) -> Result<Queue, String> {
     )
 }
 
-/// [`read_queue`], empty as well while it cannot be read: for what only shows the jobs beside
-/// something else. The jobs list and each box's view say that it cannot be read ([`queue_unread`]).
-pub fn queue_as_known(path: &Path) -> Queue {
-    read_queue(path).unwrap_or_default()
-}
-
 /// What a box is told while skein cannot read the queue: in its view ([`View::unread`]), which its
 /// waiting `skein-job` says. Not the file or the error, which are the owner's to mend.
 pub const UNREAD_IN_A_BOX: &str = "skein cannot read the fleet's heavy-work queue, so it starts \
@@ -1856,6 +1850,20 @@ pub fn tick(
                     },
                 );
             recorded = true;
+        }
+    }
+    // A job the owner stopped on an earlier tick, whose wrapper is still there: one that had read
+    // its grant and not started its command yet had nothing to kill then, and starts it all the
+    // same. By the wrapper and not the job's cgroup, which the stop moved the wrapper out of. It
+    // finds nothing under a wrapper that is only saying who stopped it.
+    for job in queue.jobs.iter_mut().filter(|j| j.state == "stopped") {
+        if was_running.contains(&(job.box_name.clone(), job.id.clone()))
+            || !alive(&job.box_name, job.pid, job.started)
+        {
+            continue;
+        }
+        if let Err(why) = kill_job(places, job) {
+            job.reason = format!("{STOPPED_BY_OWNER}, but {why}");
         }
     }
     // A job that ended on an earlier tick, whose wrapper has since left the box: what its command
@@ -2472,6 +2480,11 @@ fn stop_running(places: &Places, job: &Job) -> Result<(), String> {
     if cgroup::job_cgroup(&places.cgroups, &job.box_name, &job.id).is_dir() {
         return cgroup::stop(&places.cgroups, &job.box_name, &job.id, job.pid);
     }
+    kill_job(places, job)
+}
+
+/// [`kill_under`] for `job`.
+fn kill_job(places: &Places, job: &Job) -> Result<(), String> {
     kill_under(
         Path::new("/proc"),
         &places.cgroups,
@@ -2526,6 +2539,11 @@ pub fn kill_under(
             true => descendants(proc, wrapper),
             false => Vec::new(),
         };
+        // Where the box's cgroup says which processes are its own, only those.
+        if in_its_cgroup {
+            let own = cgroups.join(box_name);
+            all.retain(|&(pid, _)| cgroup::pid_in_subtree(&own, pid) == Some(true));
+        }
         for found in marked(proc, cgroups, box_name, id, wrapper) {
             if found.0 != wrapper && !all.contains(&found) {
                 all.push(found);
