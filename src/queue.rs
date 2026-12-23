@@ -394,6 +394,7 @@ pub fn who_needs_you_from(views: &[BoxView]) -> Vec<Row> {
     // file and no network. CI skein cannot read is no row (`crate::ci`'s module doc says why).
     rows.extend(ci_rows(crate::ci::alerts()));
     rows.extend(identity_rows(crate::gitgate::identity_questions()));
+    rows.extend(refused_tracker_rows(crate::tracking::refused_revocations()));
     // Every row the owner answers gets the ref its answer is sent back by (`crate::reply`), and
     // when none can be given, a row says why rather than the answers going quietly (SKEIN-1947).
     let refs_unread = give_refs(&mut rows);
@@ -926,6 +927,53 @@ pub(crate) fn identity_rows(asked: Vec<crate::gitgate::IdentityQuestion>) -> Vec
         .collect()
 }
 
+/// A row for each work-tracking connection whose Plane token its tracker refuses while old tokens
+/// wait to be revoked there (`tracking::refused_revocations`, SKEIN-1351). A [`Source::Setup`] fault:
+/// skein goes on by itself once a new token is saved, and the row goes then.
+pub(crate) fn refused_tracker_rows(refused: Vec<crate::tracking::RefusedRevocations>) -> Vec<Row> {
+    refused
+        .into_iter()
+        .map(|r| {
+            let boxes = and_list(&r.boxes);
+            let (tokens, agents) = match r.boxes.len() {
+                1 => ("token", "agent"),
+                _ => ("tokens", "agents"),
+            };
+            Row {
+                source: Source::Setup,
+                r#ref: String::new(),
+                says: String::new(),
+                need: Need::You,
+                repo: String::new(),
+                name: format!("work tracking {}", r.connection),
+                headline: format!(
+                    "{} refuses its connection's Plane token, so skein cannot revoke the old \
+                     work-tracking {tokens} it gave {boxes}",
+                    r.label
+                ),
+                state: "unsatisfied".into(),
+                waiting_secs: None,
+                url: "/#health".into(),
+                fix: format!(
+                    "Save a new Plane token for {} in Settings → Work tracking. skein then revokes \
+                     the old {tokens} by itself. If you no longer use that tracker, revoke the \
+                     {agents} {boxes} there by hand and remove the connection",
+                    r.label
+                ),
+                if_declined: format!("The old {tokens} can still claim work at that tracker"),
+                blocked: String::new(),
+                last_said: String::new(),
+                why: String::new(),
+                id: String::new(),
+                asked: String::new(),
+                disk: None,
+                permission: None,
+                rule: None,
+            }
+        })
+        .collect()
+}
+
 /// A dead fleet login as a row ([`Source::Login`]), named by its runtime, with when it died in
 /// `asked`.
 pub(crate) fn login_row(runtime: &str, expired_at: &str) -> Row {
@@ -1185,6 +1233,30 @@ mod tests {
             id: String::new(),
             asked: String::new(),
         }
+    }
+
+    /// **A tracker that refuses its Plane token is one row, naming every box whose token waits on
+    /// it and what lets skein go on** (SKEIN-1351). What would make it fail: a row per box, or one
+    /// that is not counted as waiting on you.
+    #[test]
+    fn a_refused_plane_token_is_one_row_with_its_way_out() {
+        let rows = refused_tracker_rows(vec![crate::tracking::RefusedRevocations {
+            connection: "old".into(),
+            label: "Old tracker".into(),
+            boxes: vec!["web-a".into(), "web-b".into()],
+        }]);
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].headline.contains("web-a and web-b"), "{rows:?}");
+        assert!(
+            rows[0]
+                .fix
+                .starts_with("Save a new Plane token for Old tracker in Settings"),
+            "{rows:?}"
+        );
+        assert_eq!(
+            standing(&rows),
+            Standing::SetupIncomplete { faults: 1, rows: 1 }
+        );
     }
 
     fn ordered(mut rows: Vec<Row>) -> Vec<String> {

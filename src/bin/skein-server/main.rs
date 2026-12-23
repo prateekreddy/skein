@@ -274,6 +274,24 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         ),
         Err(e) => eprintln!("skein: the sweep of departed boxes' git tokens stopped: {e}"),
     }
+    // Tracker tokens departed boxes left unrevoked, queued for the `revocations` reconciler
+    // (SKEIN-1351). A no-op once none is left.
+    match tokio::task::spawn_blocking(|| {
+        skein::fleet::departed_box_names().map(|gone| skein::tracking::queue_departed_tokens(&gone))
+    })
+    .await
+    {
+        Ok(Ok(said)) => {
+            for line in said {
+                eprintln!("skein: {line}");
+            }
+        }
+        Ok(Err(e)) => eprintln!(
+            "skein: departed boxes' tracker tokens were not looked for ({e}); they are looked for \
+             again at the next start"
+        ),
+        Err(e) => eprintln!("skein: the look for departed boxes' tracker tokens stopped: {e}"),
+    }
     // **Departed boxes' old question drop-boxes, removed** (SKEIN-1513): skein reads none, and a
     // destroy no longer removes them. A no-op once none is left.
     match tokio::task::spawn_blocking(skein::fleet::sweep_departed_ask_drop_boxes).await {

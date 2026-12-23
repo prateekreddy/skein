@@ -668,11 +668,14 @@
   .rpsl { flex:1 1 0; font-size:13px; }
   .rpwhen { font-size:11px; color:var(--text-2); }
   .rphint { font-size:11px; }
+  .rpcihint { min-height:30px; }
   .rphint.bad { color:var(--attn); }
   .rphint.wait { color:var(--waiting); }
   .rpset input[type=text], .rpset select, .arfields input[type=text], .arline input, .arline select, .rptype input {
     height:26px; box-sizing:border-box; padding:0 8px; border-radius:6px; border:1px solid var(--border-2);
     background:var(--inset); color:var(--text); font-family:var(--mono); font-size:12px; }
+  .rpset textarea { box-sizing:border-box; width:100%; padding:5px 8px; border-radius:6px; border:1px solid var(--border-2);
+    background:var(--inset); color:var(--text); font-family:var(--mono); font-size:12px; resize:vertical; }
   .rpkinds { display:flex; gap:10px; flex-wrap:wrap; font-size:12px; }
   .rplid { display:flex; gap:6px; flex-wrap:wrap; }
   .rpsaid { font-size:11px; min-height:0; white-space:pre-line; }
@@ -5455,7 +5458,8 @@ document.addEventListener("paste", e => {
 // `GET /api/repos/<id>/kinds`, `POST /api/repos/<id>/settings` for the base branch, the kinds and a
 // machine-only repo's identity (`identity` and `identity_reads_only`, from the identities in
 // `GET /api/fleet/git-grants`) and its work tracking (`sync_connection` and `plane_project`, from
-// the connections in `GET /api/sync`),
+// the connections in `GET /api/sync`), `GET` and `POST /api/repos/<id>/ci-builds` for its CI build
+// folders and their size cap (SKEIN-1478),
 // `GET /api/boxes/<name>/unpushed` per box, `POST /api/boxes/<name>/restart`, and
 // `DELETE /api/repos/<id>` with `{"name": <typed>}`, which deletes the repo's boxes first and is
 // refused unless the repo's id was typed, and `POST /api/repos/<id>/archive` with
@@ -5539,6 +5543,7 @@ async function loadRepoPage(id) {
     RP.idsUnread = idnUnread(grants);
     RP.ids = grants && Array.isArray(grants.identities) ? grants.identities : RP.idsUnread || (RP.rec.identity && !RP.rec.machine_only) ? null : [];
     renderRepo();
+    readRepoCiBuilds(id);
   }
   askRepoLosses(id);
 }
@@ -5612,6 +5617,19 @@ function repoTrackerRows() {
       `<input type="text" id="rpplane" value="${esc(t.project)}" placeholder="the project's URL or uuid" spellcheck="false" aria-label="The Plane project its boxes' tokens bind to">`,
       t.projectSays ? `<span class="rphint" id="rpplanesays">${esc(t.projectSays)}</span>` : "");
 }
+// Its CI build folders and their size cap. Both fields are one record at the server, so each is sent
+// with the other as the server last had it (`saveRepoCiBuilds`). Until it answers, the fields are
+// drawn at their size and off, so nothing under them moves when it does.
+function repoCiBuildRows() {
+  const c = repoCiBuilds(RP.ci, { fmtBytes: fmtGB, fmtMib: fmtGb });
+  const off = c ? "" : " disabled";
+  const hint = (id, says) => `<span class="rphint rpcihint${!c && RP.ciUnread ? " bad" : ""}" id="${id}">${esc(c ? says : RP.ciUnread ? `Not read: ${RP.ciUnread}` : "asking…")}</span>`;
+  return repoSettingRow("ci_dirs", "CI build folders", "",
+    `<textarea id="rpcidirs" rows="2"${off} placeholder=".cache/my-ci-target" spellcheck="false" aria-label="CI build folders, one on each line">${esc(c ? c.dirs : "")}</textarea>${hint("rpciholds", c && c.holds)}`)
+    + repoSettingRow("ci_cap", "CI build size cap",
+      `<input type="text" id="rpcicap"${off} value="${esc(c ? c.cap : "")}" placeholder="${esc(c ? c.placeholder : "")}" spellcheck="false" aria-label="The most the CI build folders may hold, such as 8g or 512m">`,
+      hint("rpcicapsays", c && c.capSays));
+}
 function repoRestartLine() {
   const names = RP.restart.kinds || [];
   if (!names.length) return "";
@@ -5669,6 +5687,7 @@ function renderRepo() {
     // Off until the owner turns it on (`Repo::jobs_may_leave`, SKEIN-1800).
     html += repoSettingRow("jobs_may_leave", "Heavy jobs may run on other machines",
       `<button type="button" class="sw${rec.jobs_may_leave ? " on" : ""}" role="switch" aria-checked="${!!rec.jobs_may_leave}" id="rpleave" aria-label="Heavy jobs may run on other machines"><span></span></button>`);
+    html += repoCiBuildRows();
     html += repoTrackerRows();
     // A move just finished here (started, or brought back) says so where its rows were.
     const moveSaid = repoMv.said ? `<div class="rpset" data-row="move"><div class="rpsaid${repoMv.said.tone ? ` ${repoMv.said.tone}` : ""}" data-said="move" aria-live="polite">${esc(repoMv.said.text)}</div></div>` : "";
@@ -6099,6 +6118,59 @@ async function saveRepoSetting(key, body) {
   repoWrites++;
   renderRepo();
 }
+// Asked apart from the rest of the page: the server measures the folders to answer. An answer a save
+// overtook is dropped, since the save asks again.
+async function readRepoCiBuilds(id) {
+  const wrote = repoCiWrites;
+  let ci = null, unread = "";
+  try { ci = await readJson(`/api/repos/${encodeURIComponent(id)}/ci-builds`); } catch (e) { unread = e.message; }
+  if (!ci && !unread) unread = "skein did not answer with them.";
+  if (RP.id !== id || wrote !== repoCiWrites) return;
+  if (ci || !RP.ci) { RP.ci = ci; RP.ciUnread = unread; }
+  renderRepo();
+}
+// One save at a time: the server keeps the folders and the cap as one record, and a save sent before
+// the last one answered would put the other field back to what it was.
+let repoCiSaving = Promise.resolve();
+let repoCiWrites = 0;
+function saveRepoCiBuilds(key, el) {
+  const id = RP.id, sent = el.value;
+  RP.said[key] = { text: "saving…", tone: "" };
+  // After this event: a Tab out of a field fires its change before the focus moves, and a field
+  // rebuilt in between would not get it, so the next keys would land back in this one.
+  setTimeout(renderRepo);
+  repoCiSaving = repoCiSaving.then(async () => {
+    if (RP.id !== id || !RP.ci) return;
+    const was = RP.ci.output.declared;
+    const body = { dirs: was.dirs || [], cap: was.cap || "" };
+    if (key === "ci_dirs") body.dirs = sent.split("\n").map(d => d.trim()).filter(Boolean);
+    else body.cap = sent.trim();
+    let said = { text: "Saved.", tone: "ok" };
+    try {
+      const r = await fetch(`/api/repos/${encodeURIComponent(id)}/ci-builds`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+      });
+      if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim().split("\n")[0]);
+      const declared = await r.json();
+      if (RP.id !== id) return;
+      repoCiWrites++;
+      RP.ci = { ...RP.ci, output: { ...RP.ci.output, declared } };
+    } catch (e) { said = { text: `Not saved: ${e.message}`, tone: "bad" }; }
+    if (RP.id !== id) return;
+    RP.said[key] = said;
+    // Typed on while the save was out: the answer draws what was sent, and the field keeps the rest.
+    const typed = document.getElementById(el.id);
+    const more = typed && typed.value !== sent ? { value: typed.value, at: typed.selectionStart } : null;
+    renderRepo();
+    const now = more && document.getElementById(el.id);
+    if (now && now.value !== more.value) {
+      now.value = more.value;
+      if (document.activeElement === now) now.setSelectionRange(more.at, more.at);
+    }
+    // What the folders hold and the cap in force are the server's to say.
+    if (said.tone === "ok") await readRepoCiBuilds(id);
+  });
+}
 async function restartFromRepo(name, btn) {
   btn.disabled = true; btn.textContent = `Restarting ${name}…`;
   let d = {};
@@ -6145,6 +6217,8 @@ if (repoEl) {
     if (e.target.id === "rpbase") saveRepoSetting("base_branch", { base_branch: e.target.value.trim() });
     else if (e.target.id === "rpsync") saveRepoSetting("sync_connection", { sync_connection: e.target.value });
     else if (e.target.id === "rpplane") saveRepoSetting("plane_project", { plane_project: e.target.value.trim() });
+    else if (e.target.id === "rpcidirs") saveRepoCiBuilds("ci_dirs", e.target);
+    else if (e.target.id === "rpcicap") saveRepoCiBuilds("ci_cap", e.target);
     else if (e.target.id === "rplid" || e.target.id === "rplaccess") {
       const identity = document.getElementById("rplid").value;
       const access = document.getElementById("rplaccess");

@@ -1344,6 +1344,17 @@ fn departed_record_dirs() -> Result<Vec<(String, std::path::PathBuf)>, String> {
         .collect())
 }
 
+/// The name of every box that is gone and still has a record, as [`departed_record_dirs`] decides it,
+/// for the server's start to queue the tracker tokens they left (`tracking::queue_departed_tokens`).
+pub fn departed_box_names() -> Result<Vec<String>, String> {
+    let mut names: Vec<String> = departed_record_dirs()?
+        .into_iter()
+        .map(|(n, _)| n)
+        .collect();
+    names.sort();
+    Ok(names)
+}
+
 /// **Remove `git-tokens/` from every departed box's record, and nothing else in it** (SKEIN-1879).
 ///
 /// skein-server runs this once as it starts. A destroy has removed a box's tokens since SKEIN-1242
