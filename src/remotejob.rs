@@ -1586,7 +1586,7 @@ mod tests {
     /// read from its request.
     ///
     /// What would make it fail: the queue read as empty while it cannot be read. Watched: with
-    /// `queue_as_known` in `stopped_here`, it answered `Ok(false)`.
+    /// `read_queue(…).unwrap_or_default()` in `stopped_here`, it answered `Ok(false)`.
     #[test]
     fn a_queue_that_cannot_be_read_does_not_say_a_job_was_not_stopped() {
         let (_g, _env, home) = pinned();

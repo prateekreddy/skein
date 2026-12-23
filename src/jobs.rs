@@ -1711,12 +1711,6 @@ pub fn read_queue(path: &Path) -> Result<Queue, String> {
     )
 }
 
-/// [`read_queue`], empty as well while it cannot be read: for what only shows the jobs beside
-/// something else. The jobs list and each box's view say that it cannot be read ([`queue_unread`]).
-pub fn queue_as_known(path: &Path) -> Queue {
-    read_queue(path).unwrap_or_default()
-}
-
 /// What a box is told while skein cannot read the queue: in its view ([`View::unread`]), which its
 /// waiting `skein-job` says. Not the file or the error, which are the owner's to mend.
 pub const UNREAD_IN_A_BOX: &str = "skein cannot read the fleet's heavy-work queue, so it starts \

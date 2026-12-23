@@ -4201,6 +4201,42 @@ fn old_build_copies_wait_for_a_build_or_a_queued_job_above_them() {
     assert!(e.old_rlib.exists(), "an old copy went under a queued job");
 }
 
+/// **While skein cannot read the job queue, a build folder is not removed, and the refusal says
+/// why and what to do; the download cache still goes** (SKEIN-2049). skein marks the folder in its
+/// list, since only the queue names a skein-job waiting to run in it.
+///
+/// What would make it fail: `jobs_unread` not read, which says a process is using it.
+#[test]
+fn a_build_folder_stays_while_skein_cannot_read_the_job_queue() {
+    let b = Box_::new("skein-tools-it-clean-queue");
+    let c = Cleanable::plant(&b);
+    c.listed(&b, &c.root, (0, 0), Some(stamp_ago(10)));
+    b.put("root/proc/locks", "");
+    let mut file: Value =
+        serde_json::from_str(&fs::read_to_string(b.at("state/signals/resources.json")).unwrap())
+            .unwrap();
+    for it in file["clean"]["items"].as_array_mut().unwrap() {
+        if it["kind"] == "build output" {
+            it["live"] = json!(true);
+            it["jobs_unread"] = json!(true);
+        }
+    }
+    b.put("state/signals/resources.json", &file.to_string());
+    let target = c.root.join("tree/target");
+    let (got, said) = clean_said(&b, &[target.display().to_string()]);
+    let why = "skein cannot read the fleet's heavy-work queue to tell whether a skein-job is \
+               waiting to run in it. The owner's Fleet page says why and what to do; try again a \
+               minute after that is done";
+    assert_eq!(got["paths"][0]["why"], why, "{got}");
+    assert!(said.contains(why), "{said}");
+    assert!(
+        target.exists(),
+        "a build folder a job may wait in was removed"
+    );
+    let (got, _) = clean_said(&b, &[c.pip()]);
+    assert_eq!(got["removed"].as_array().map(Vec::len), Some(1), "{got}");
+}
+
 /// **A clean reports what it measured freeing, never more than the removed items held, and keeps
 /// the list's figure beside it** (SKEIN-1609). A box was told "about 0.1G" for a pnpm
 /// `node_modules` whose removal freed 1M: its packages are links into the store, which stays.

@@ -557,6 +557,11 @@ pub struct CleanItem {
     /// since skein cannot tell. Empty, and absent from the file, otherwise.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub unreadable: String,
+    /// Nothing was found using it, and skein cannot read the queue of heavy jobs
+    /// (`fleet::Held::jobs_unread`, SKEIN-2049): a skein-job may be waiting to run in it, so it is
+    /// `live`. Never set on a download cache, which no job runs in. Absent from the file otherwise.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub jobs_unread: bool,
     /// What skein can tell about it, for the agent to judge whether it is stale (SKEIN-1814,
     /// `fleet::tidy::Facts`): no verdict. For build output in a linked worktree, its branch,
     /// where that branch's commits are, and whether the worktree has work not committed or not
@@ -2423,6 +2428,11 @@ fn mark_live(list: &mut CleanList, name: &str, procs: &mut Option<crate::fleet::
             _ => String::new(),
         };
         item.live |= !item.unreadable.is_empty();
+        item.jobs_unread = held.jobs_unread
+            && !item.live
+            && !item.session_running
+            && item.kind != "download cache";
+        item.live |= item.jobs_unread;
     }
 }
 
@@ -3754,6 +3764,59 @@ mod tests {
         assert!(!list.items[0].live);
         std::fs::remove_dir_all(f.proc.join("4242")).unwrap();
         assert_eq!(tick(&mut list), Vec::<u32>::new());
+    }
+
+    /// **While the job queue cannot be read, nothing a skein-job may be waiting to run in is
+    /// offered** (SKEIN-2049): with the box running something, its build folder, that folder's old
+    /// copies and a scratchpad are held, saying it is the queue, and its download cache is still
+    /// offered. With the queue read, and in a box that runs nothing, all of them are offered.
+    ///
+    /// What would make it fail: `with_queue` reading an unreadable queue as an empty one, or
+    /// `mark_live` not heeding `Held::jobs_unread` (all four are offered); the download cache held
+    /// with the rest; or a box that runs nothing held.
+    #[test]
+    fn a_queue_that_cannot_be_read_holds_what_a_job_may_wait_to_run_in() {
+        let f = crate::fleet::FakeProc::new();
+        let paths = [
+            (f.item("tree/target"), "build output"),
+            (
+                f.item("tree/target/debug"),
+                crate::fleet::OLD_BUILD_COPIES_KIND,
+            ),
+            (f.item("home/pad"), "scratchpad"),
+            (f.item("home/.cache/pip"), "download cache"),
+        ];
+        let mut list = CleanList {
+            items: paths
+                .iter()
+                .map(|(path, kind)| CleanItem {
+                    path: path.clone(),
+                    kind: kind.to_string(),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let queue = f.proc.join("queue.json");
+        let mut offered = |name: &str| -> Vec<String> {
+            let procs = crate::fleet::box_processes_under(&f.proc).with_queue(&queue);
+            mark_live(&mut list, name, &mut Some(procs));
+            for i in &list.items {
+                assert_eq!(i.jobs_unread, i.live, "{i:?}");
+            }
+            let offered = removable_now(Some(&list));
+            offered.into_iter().map(|i| i.kind).collect()
+        };
+        let all: Vec<&str> = paths.iter().map(|(_, kind)| *kind).collect();
+        f.process(4242, "/skein/web-main/box", "/usr/bin/sleep", "/", &[]);
+        f.environ(4242, &[]);
+
+        assert_eq!(offered("web-main"), all, "no queue yet");
+        std::fs::write(&queue, "{\"schema\": 1, \"jobs\": [").unwrap();
+        assert_eq!(offered("web-main"), ["download cache"]);
+        assert_eq!(offered("web-stopped"), all, "a box that runs nothing");
+        std::fs::write(&queue, "{\"schema\": 1, \"jobs\": []}").unwrap();
+        assert_eq!(offered("web-main"), all, "the queue reads again");
     }
 
     /// **The disk ask's list never names a directory one of the box's processes holds a

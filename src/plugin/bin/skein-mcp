@@ -1043,6 +1043,11 @@ def clean_rows(sig):
             # skein may not read one of this box's processes, so it cannot clear it (SKEIN-1899).
             why = ("skein cannot read %s to tell whether it is using it. That program has to end "
                    "first: stop it if you started it, or ask the person" % it["unreadable"])
+        elif it.get("live") is True and it.get("jobs_unread") is True:
+            # A job waiting to run in it would be named only by the queue (SKEIN-2049).
+            why = ("skein cannot read the fleet's heavy-work queue to tell whether a skein-job is "
+                   "waiting to run in it. The owner's Fleet page says why and what to do; try again "
+                   "a minute after that is done")
         elif it.get("live") is True and held_by is not None and held_by.startswith("a skein-job"):
             # A queued job holds no file in it yet, so only skein's word names it (SKEIN-1609).
             why = "%s, and it stays until that job has run" % held_by
