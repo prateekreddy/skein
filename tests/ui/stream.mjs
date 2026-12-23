@@ -42,6 +42,8 @@
 //   how its last pass went in its own words".
 // - the `/api/mailbox` entry gone from `NX_STALE`: "a stale mailbox is read again while its reader
 //   is open"; reading whether or not it is open: "… and not while it is closed".
+// - `loadBoxes` taking its answer without `boardOver`, or without the ticket: "a list asked for before
+//   a change and answered after it leaves the change standing".
 // - `boardAfter` not ageing a held row: "a row the change did not carry keeps ageing".
 // - `loadMachine` left out of `behind`: "ticks missed: everything the stream carries or names is
 //   asked again".
@@ -158,6 +160,30 @@ await check("a row the change did not carry keeps ageing", async () => {
   // 50 when the snapshot came, and as many seconds on as the page's clock moved before the change.
   const { age, want } = await page.evaluate(() => ({ age: NX.boxes.find(b => b.name === "b").age_secs, want: 50 + (NX.boxesAt - SNAP_AT) / 1000 }));
   if (!(want >= 60) || Math.abs(age - want) > 0.01) throw new Error(`b's age is ${age}, want ${want}`);
+});
+await check("a list asked for before a change and answered after it leaves the change standing", async () => {
+  // The answer is what the server had when it was asked: a down, and b moved with no change sent.
+  const asked = [];
+  await page.route("**/api/boxes", route => { asked.push(route); });
+  try {
+    await page.evaluate(() => { loadBoxes(); });   // boot.js
+    if (!(await until(page, async () => asked.length === 1))) throw new Error("the list was not asked for");
+    send("changed", { event: "changed", boxes: [box("a", "live", 0)], gone: ["c"] });
+    if (!(await until(page, async () => (await board()).includes("a:live")))) throw new Error(`board: ${JSON.stringify(await board())}`);
+    await asked[0].fulfill(json([box("a", "stale", 9), box("b", "waiting", 1), box("c", "live", 3)]));
+    if (!(await until(page, async () => (await board()).includes("b:waiting")))) throw new Error(`the answer was not drawn: ${JSON.stringify(await board())}`);
+    if (JSON.stringify(await board()) !== JSON.stringify(["a:live", "b:waiting"])) throw new Error(`board: ${JSON.stringify(await board())}`);
+    // And an answer older than one already drawn changes nothing.
+    await page.evaluate(() => { loadBoxes(); });
+    await until(page, async () => asked.length === 2);
+    await page.evaluate(() => { loadBoxes(); });
+    if (!(await until(page, async () => asked.length === 3))) throw new Error("the list was not asked for again");
+    await asked[2].fulfill(json([box("a", "live", 0), box("b", "live", 0)]));
+    if (!(await until(page, async () => (await board()).includes("b:live")))) throw new Error(`board: ${JSON.stringify(await board())}`);
+    await asked[1].fulfill(json([box("a", "stale", 0), box("b", "stale", 0)]));
+    await page.waitForTimeout(300);
+    if (JSON.stringify(await board()) !== JSON.stringify(["a:live", "b:live"])) throw new Error(`the older answer was drawn: ${JSON.stringify(await board())}`);
+  } finally { await page.unroute("**/api/boxes"); }
 });
 
 console.log("\nthe Inbox, from the stream");

@@ -1173,7 +1173,36 @@ pub fn start_target(name: &str, branch: Option<&str>) -> Result<(Repo, String), 
 ///
 /// `why` is what the stop says stopped the box ([`stop_box`]): the person's restart, or skein's
 /// rollout.
+///
+/// **Held from before the stop until the box is up** ([`crate::fleet::hold_start`], SKEIN-2059), so
+/// a terminal that finds the box down meanwhile waits for this rather than starting it too.
 pub fn restart_box(
+    name: &Name,
+    branch: Option<&str>,
+    why: crate::reports::StopReason,
+) -> Result<Restarted, String> {
+    let _one = crate::fleet::hold_start(name, &mut |said| eprintln!("skein: {said}"));
+    restart_box_held(name, branch, why)
+}
+
+/// [`restart_box`] on the branch the box was on, then its agent reopened on its conversation
+/// ([`reopen_agent_session`]), for a restart nobody has a terminal waiting on. Under the one hold:
+/// a terminal let in between the two would start the agent itself, and the reopen would end it.
+pub fn restart_box_and_reopen(
+    name: &Name,
+    why: crate::reports::StopReason,
+) -> Result<Restarted, String> {
+    let _one = crate::fleet::hold_start(name, &mut |said| eprintln!("skein: {said}"));
+    let restarted = restart_box_held(name, None, why)?;
+    for warning in &restarted.warnings {
+        eprintln!("{warning}");
+    }
+    reopen_agent_session(name)?;
+    Ok(restarted)
+}
+
+/// [`restart_box`] for a caller holding [`crate::fleet::hold_start`].
+fn restart_box_held(
     name: &Name,
     branch: Option<&str>,
     why: crate::reports::StopReason,
@@ -2206,6 +2235,212 @@ mod tests {
             "the restart never stopped the box, so this is not the case it claims: {:?}",
             seen.lock().unwrap()
         );
+    }
+
+    /// A fleet of one covered box, `thing-x`, whose crossings are stood in for: a stop ends its
+    /// session, a launch starts one and reports its anchor, and a launch over a session is refused
+    /// as the launcher refuses it. `stopped` is run once a stop has ended the session, inside the
+    /// stand-in, which answers one crossing at a time: it must not wait for another's.
+    struct OneBox {
+        name: crate::util::Name,
+        repo: Repo,
+        /// Which thread each launch that started the box ran on.
+        launched_by: std::sync::Arc<std::sync::Mutex<Vec<std::thread::ThreadId>>>,
+        /// While set, a start looking for the box's session is told there is none: it looked before
+        /// another start brought the box up.
+        unseen: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        _crossing: crate::place::seam::Installed,
+        _env: crate::testutil::EnvPins,
+        _home: TempDir,
+        _fleet: TempDir,
+    }
+
+    fn one_box(up: bool, stopped: impl Fn() + Send + Sync + 'static) -> OneBox {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{Arc, Mutex};
+        let home = tempdir();
+        let fleet = tempdir();
+        let mut env = crate::testutil::no_warden();
+        env.set("SKEIN_HOME", &home)
+            .set("SKEIN_FLEET_ROOT", &fleet)
+            .set("SKEIN_TEST_DOCKER", "/dev/null/docker")
+            .set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
+        save_config(&Config {
+            fleet_sandbox: "skein-fleet".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        let repo = Repo {
+            id: "thing".into(),
+            source: home.join("no-such-remote").to_string_lossy().into(),
+            store: home.join("store/.claude").to_string_lossy().into(),
+            ..Default::default()
+        };
+        save_repos(std::slice::from_ref(&repo)).unwrap();
+        crate::testutil::plant_claude_rollout();
+        fs::create_dir_all(fleet.join("thing-x/tree")).unwrap();
+        placed("thing-x");
+        // What the liveness sweep asks of a box stamped in another boot: whether its socket answers.
+        let sock = fleet.join("thing-x/session.sock");
+        let listen = move || {
+            let _ = fs::remove_file(&sock);
+            std::os::unix::net::UnixListener::bind(&sock).expect("a listener")
+        };
+        let session = Arc::new(Mutex::new(up.then(&listen)));
+        let launched_by = Arc::new(Mutex::new(Vec::new()));
+        let unseen = Arc::new(AtomicBool::new(false));
+        let (by, blind) = (launched_by.clone(), unseen.clone());
+        let crossing = crate::place::seam::install(Box::new(move |argv: &[String]| {
+            let all = argv.join(" ");
+            let answer = if all.contains("tree=0; sess=0") {
+                let seen = session.lock().unwrap().is_some() && !blind.load(Ordering::SeqCst);
+                format!("echo 1{}", u8::from(seen))
+            } else if all.contains("cgroup.kill") {
+                *session.lock().unwrap() = None;
+                stopped();
+                "echo ok".into()
+            } else if all.contains(" --launch ") {
+                let mut session = session.lock().unwrap();
+                match session.is_some() {
+                    true => "echo 'skein: box thing-x is already running; open it with: skein \
+                             attach thing-x' >&2; exit 4"
+                        .into(),
+                    false => {
+                        *session = Some(listen());
+                        by.lock().unwrap().push(std::thread::current().id());
+                        format!(
+                            "echo 'SKEIN_LAUNCHER {}'; echo 'SKEIN_ANCHOR 5001'",
+                            crate::fleet::launcher_revision()
+                        )
+                    }
+                }
+            } else if all.contains("/proc/5001/stat") {
+                "echo 'SKEIN_BELONGS own 901'; echo 'boot-b 901'".into()
+            } else if all.contains("printf %s \"$HOME\"") {
+                "printf %s /home/agent".into()
+            } else {
+                "echo ok".into()
+            };
+            Some(vec![
+                "sh".into(),
+                "-c".into(),
+                format!("cat >/dev/null; {answer}"),
+            ])
+        }));
+        OneBox {
+            name: crate::util::Name::new("thing-x").unwrap(),
+            repo,
+            launched_by,
+            unseen,
+            _crossing: crossing,
+            _env: env,
+            _home: home,
+            _fleet: fleet,
+        }
+    }
+
+    impl OneBox {
+        fn start(&self) -> Result<Vec<String>, String> {
+            crate::fleet::start_box(
+                &self.name,
+                &self.repo,
+                "",
+                "exec bash -l",
+                crate::place::Purpose::Manual,
+            )
+        }
+    }
+
+    /// **A terminal opened while its box is being restarted waits for the restart, and the box is
+    /// started once** (SKEIN-2059). The terminal is what the server's terminal route and `skein
+    /// attach` run, `ensure_box_session_telling`, opened the moment the restart's stop has ended
+    /// the session, which is when it read the box as one to start.
+    ///
+    /// What would make it fail: `restart_box_and_reopen` not taking `fleet::hold_start` (the
+    /// terminal is never told to wait, and its start and the restart's both go to the launcher),
+    /// or `ensure_box_session_telling` not taking it.
+    #[test]
+    fn a_terminal_opened_during_a_restart_waits_for_it_and_the_box_starts_once() {
+        let _g = env_lock();
+        let (stopped, on_stop) = std::sync::mpsc::channel::<()>();
+        let stopped = std::sync::Mutex::new(stopped);
+        let fleet = one_box(true, move || {
+            let _ = stopped.lock().unwrap().send(());
+        });
+        let name = fleet.name.clone();
+        let terminal = std::thread::spawn(move || {
+            on_stop
+                .recv_timeout(std::time::Duration::from_secs(60))
+                .expect("the restart never stopped the box");
+            let mut told = Vec::new();
+            let opened = crate::fleet::ensure_box_session_telling(&name, &mut |said| {
+                told.push(said.to_string())
+            });
+            (opened, told)
+        });
+        let restarted = restart_box_and_reopen(&fleet.name, crate::reports::StopReason::Restart);
+        let (opened, told) = terminal.join().unwrap();
+        assert_eq!(
+            fleet.launched_by.lock().unwrap().clone(),
+            vec![std::thread::current().id()],
+            "the box was not started once, by its restart; the terminal was told {told:?}"
+        );
+        restarted.expect("the restart");
+        opened.expect("the terminal");
+        assert_eq!(
+            crate::fleet::last_start_failure("thing-x"),
+            None,
+            "a restart that worked left a failed start on the board"
+        );
+    }
+
+    /// **A start refused because another start brought the box up meanwhile has what it asked for**
+    /// (SKEIN-2059): it answers success, keeps the other start's record, which says which launcher
+    /// the box is on, and leaves no failure on the board. A box up on an older launcher is not
+    /// what was asked for, so that start fails as the launcher said.
+    ///
+    /// What would make it fail: `start_box_inner` handing the launcher's refusal on whatever the
+    /// box is (the first start fails); recording the box over again (its launcher goes empty, which
+    /// reads as out of date); or taking any running box for the one it would have made (the second
+    /// start succeeds).
+    #[test]
+    fn a_start_that_finds_its_box_up_on_the_current_launcher_succeeds_and_on_an_older_one_fails() {
+        let _g = env_lock();
+        let fleet = one_box(false, || {});
+        fleet.start().expect("the start that brings the box up");
+        let made = shared_record("thing-x").expect("a started box has a record");
+        assert!(
+            crate::fleet::cover_is_current("thing-x", &made),
+            "the box is not current to begin with: {:?}",
+            crate::fleet::why_cover_is_stale("thing-x", &made)
+        );
+        fleet
+            .unseen
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+
+        fleet
+            .start()
+            .expect("the box was up on the current launcher, and its start was called a failure");
+        assert_eq!(fleet.launched_by.lock().unwrap().len(), 1);
+        assert_eq!(
+            serde_json::to_value(shared_record("thing-x")).unwrap(),
+            serde_json::to_value(&made).unwrap(),
+            "the record of the start that made the box was written over"
+        );
+        assert_eq!(crate::fleet::last_start_failure("thing-x"), None);
+
+        record_place(
+            "thing-x",
+            &PlaceRecord {
+                launcher: "an-older-launcher".into(),
+                ..made
+            },
+        )
+        .unwrap();
+        let why = fleet
+            .start()
+            .expect_err("a box still on an older launcher was taken for a finished start");
+        assert!(why.contains("is already running"), "{why}");
     }
 
     #[test]

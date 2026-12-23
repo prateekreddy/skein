@@ -2,7 +2,7 @@
 // (cockpit/src/stream.mjs, SKEIN-1523). The page's wiring is tests/ui/stream.mjs.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { boardAfter, gaugesFrom, staleAsks, streamRetryIn, STREAM_RETRY_MS } from "../src/stream.mjs";
+import { boardAfter, boardOver, gaugesFrom, staleAsks, streamRetryIn, STREAM_RETRY_MS } from "../src/stream.mjs";
 
 const box = (name, state, age) => ({ name, state, age_secs: age });
 
@@ -46,6 +46,20 @@ test("a change with no board held, and a tick that is not the board's, are not a
   assert.equal(boardAfter(null, 0, { event: "changed", boxes: [box("a", "live", 1)], gone: [] }, 0), null);
   assert.equal(boardAfter([], 0, { event: "queue", waiting: [] }, 0), null);
   assert.equal(boardAfter([], 0, null, 0), null);
+});
+
+// An answer to a read of the list, landing after newer ticks (SKEIN-2059). Fails on: the answer drawn
+// as it came (a goes back to "stale", c comes back); dropped whole for the ticks (b, which only the
+// answer knows moved, stays as it was); the ticks applied newest first (a ends "starting"); or an
+// answer with nothing newer than it changed at all.
+test("ticks that came while a read of the list was on its way stand over its answer", () => {
+  const listed = [box("a", "stale", 1), box("b", "waiting", 2), box("c", "live", 3)];
+  const ticks = [
+    { event: "changed", boxes: [box("a", "starting", 0)], gone: ["c"] },
+    { event: "changed", boxes: [box("a", "live", 0), box("d", "live", 0)], gone: [] },
+  ];
+  assert.deepEqual(boardOver(listed, ticks, 7).boxes.map(b => `${b.name}:${b.state}`), ["a:live", "b:waiting", "d:live"]);
+  assert.deepEqual(boardOver(listed, [], 7), { boxes: listed, at: 7 });
 });
 
 // Fails on: a fixed delay, or one that grows without bound.

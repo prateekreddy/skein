@@ -46,7 +46,7 @@ function renderBoxHead() {
   }
   const st = boxHeadState(b, Date.now(), { groupOf, labelOf, railDot });
   const rs = boxRestartPlan(b, groupOf, loginRestartAlso(b.name, NX.health));
-  const mine = boxRestart.name === name ? boxRestart : null;
+  const mine = boxRestarts.get(name) || null;
   // The header is drawn afresh on every change the fleet reports, so the focus inside it (the
   // confirmation's Cancel, most of all) is put back where it was.
   const focused = head.contains(document.activeElement) ? document.activeElement.id : "";
@@ -86,12 +86,12 @@ document.getElementById("boxhead").addEventListener("click", e => {
   if (e.target.closest("#boxsetbtn")) toggleBoxSettings();
   else if (e.target.closest("#boxattachbtn")) pickAttachment(NX.box, e.shiftKey);
   else if (e.target.closest("#boxrestartbtn")) pressBoxRestart(NX.box);
-  else if (e.target.closest("#boxrestartno")) cancelBoxRestart();
+  else if (e.target.closest("#boxrestartno")) cancelBoxRestart(NX.box);
   else if (e.target.closest("#boxtermretry")) { const s = termOnScreen(); if (s) reconnectTerm(s.name, s.kind); }
-  else if (e.target.closest("#boxrestartyes") && boxRestart.asking) restartBoxNow(boxRestart.name, boxRestart.plan);
+  else if (e.target.closest("#boxrestartyes") && boxRestarts.get(NX.box)?.asking) restartBoxNow(NX.box, boxRestarts.get(NX.box).plan);
 });
 document.getElementById("boxhead").addEventListener("keydown", e => {
-  if (e.key === "Escape" && boxRestart.asking) { e.preventDefault(); cancelBoxRestart(); }
+  if (e.key === "Escape" && boxRestarts.get(NX.box)?.asking) { e.preventDefault(); cancelBoxRestart(NX.box); }
 });
 
 // ---------- Restart (SKEIN-1720) ----------
@@ -100,28 +100,31 @@ document.getElementById("boxhead").addEventListener("keydown", e => {
 // at the sign-in screen adds to it (`loginRestartAlso`, cockpit/src/login.mjs); this asks and
 // sends. One restart at a time per box: the button is disabled while one is asked or in flight,
 // and what was agreed to is the plan the question showed, even if the box moved on meanwhile.
-let boxRestart = { name: "", plan: null, asking: false, busy: false, said: "", tone: "" };
+// Each box's own, box name -> { plan, asking, busy, said, tone }: two boxes can be restarting at
+// once, and each keeps its question, its hold on its terminals and its answer (SKEIN-2059).
+const boxRestarts = new Map();
 function pressBoxRestart(name) {
   const plan = boxRestartPlan(boxNamed(name), groupOf, loginRestartAlso(name, NX.health));
-  if (!plan || !plan.can || (boxRestart.name === name && (boxRestart.busy || boxRestart.asking))) return;
+  const mine = boxRestarts.get(name);
+  if (!plan || !plan.can || (mine && (mine.busy || mine.asking))) return;
   if (!plan.ask) { restartBoxNow(name, plan); return; }
-  boxRestart = { name, plan, asking: true, busy: false, said: "", tone: "" };
+  boxRestarts.set(name, { plan, asking: true, busy: false, said: "", tone: "" });
   renderBoxHead();
   // Cancel has the focus, so a stray Enter costs nothing.
   document.getElementById("boxrestartno")?.focus();
 }
-function cancelBoxRestart() {
-  boxRestart = { name: "", plan: null, asking: false, busy: false, said: "", tone: "" };
+function cancelBoxRestart(name) {
+  boxRestarts.delete(name);
   renderBoxHead();
   const s = termOnScreen();
   if (s) s.term.focus();
 }
 // Whether a box's terminals are held closed: during a whole-box restart, whose stop ends their tmux
-// server. A terminal left open would reconnect into the middle of the start, and the reconnect
-// starts a box that has no session, which is the restart's own job.
-const restartHolds = name => boxRestart.name === name && boxRestart.busy && !!boxRestart.plan?.whole;
+// server. One left open would reconnect into the middle of the start and wait there for the restart
+// to finish (`fleet::hold_start`), under a card about a lost connection.
+const restartHolds = name => { const r = boxRestarts.get(name); return !!r && r.busy && !!r.plan?.whole; };
 async function restartBoxNow(name, plan) {
-  boxRestart = { name, plan, asking: false, busy: true, said: plan.doing, tone: "" };
+  boxRestarts.set(name, { plan, asking: false, busy: true, said: plan.doing, tone: "" });
   if (plan.whole) { dropTerm(terms, name); dropTerm(shells, name); }
   if (NX.place === "box" && NX.box === name) showBox(name); else renderBoxHead();
   let d;
@@ -131,8 +134,8 @@ async function restartBoxNow(name, plan) {
       : { method: "POST" });
     d = await r.json().catch(() => ({ ok: false, error: r.statusText }));
   } catch (e) { d = { ok: false, error: e.message }; }
-  boxRestart = { name, plan: null, asking: false, busy: false,
-    said: d.ok ? plan.done : `${plan.failed}: ${d.error || "no reason given"}`, tone: d.ok ? "ok" : "bad" };
+  boxRestarts.set(name, { plan: null, asking: false, busy: false,
+    said: d.ok ? plan.done : `${plan.failed}: ${d.error || "no reason given"}`, tone: d.ok ? "ok" : "bad" });
   // The agent's terminal was attached to the session that just ended: drop it, so showing the box
   // opens one onto the new session.
   if (d.ok && !plan.whole) dropTerm(terms, name);
@@ -389,6 +392,8 @@ function closeBox(name) {
   dropTerm(terms, name);
   dropTerm(shells, name);
   for (const kind of ["agent", "shell"]) termTries.delete(termKey(name, kind));
+  // Its question or its last answer goes with its tab; one under way still holds its terminals.
+  if (!boxRestarts.get(name)?.busy) boxRestarts.delete(name);
   if (NX.place === "box" && NX.box === name) {
     const next = NX.tabs[Math.min(i, NX.tabs.length - 1)];
     if (next) go("box", next); else go("inbox");

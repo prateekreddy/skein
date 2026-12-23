@@ -1225,6 +1225,7 @@ fn start_box_inner(
     starting.reached(name, StartStep::Launch);
     let mut launched: Option<String> = None;
     let mut born: Option<BornAs> = None;
+    let mut started_by_another: Option<PlaceRecord> = None;
     if has_session {
         eprintln!("skein: {name} already has a live session; keeping it");
     } else {
@@ -1234,37 +1235,53 @@ fn start_box_inner(
         // to see until it is done.
         eprintln!("skein: starting {name}'s session and its isolation…");
         let spec = BoxSpec::for_box(name, &mut say_on_stderr);
-        let out = fleet.exec(
+        match fleet.exec(
             &spec.render(name, "skein-shell", agent_command),
             Duration::from_secs(120),
-        )?;
-        // Before the anchor is even read: what the start has to say is about the box someone is
-        // starting right now, and the next step is a clone-and-provision that takes minutes.
-        spec.tell_notice(name, &mut say_on_stderr);
-        born = Some(spec.born(name));
-        launched = Some(out);
-        // The launcher's answer, against what the tokens were placed for: one that could not give
-        // the box the broker's key or CA routes it direct, and its placeholders are placed again as
-        // tokens now rather than at the next refresh.
-        if let Some(expected) = expected_broker {
-            if !crate::ghbroker::settle_route(&home, name.as_str(), expected) {
-                for problem in tokens_placed(name) {
-                    eprintln!("{}", no_write_token_yet(name, &problem));
+        ) {
+            Ok(out) => {
+                // Before the anchor is even read: what the start has to say is about the box someone
+                // is starting right now, and the next step is a clone-and-provision that takes
+                // minutes.
+                spec.tell_notice(name, &mut say_on_stderr);
+                born = Some(spec.born(name));
+                launched = Some(out);
+                // The launcher's answer, against what the tokens were placed for: one that could not
+                // give the box the broker's key or CA routes it direct, and its placeholders are
+                // placed again as tokens now rather than at the next refresh.
+                if let Some(expected) = expected_broker {
+                    if !crate::ghbroker::settle_route(&home, name.as_str(), expected) {
+                        for problem in tokens_placed(name) {
+                            eprintln!("{}", no_write_token_yet(name, &problem));
+                        }
+                    }
                 }
             }
+            // Another start brought the box up since this one looked. If it is the box this start
+            // would have made, that is what was asked for (SKEIN-2059), and the rest goes on as it
+            // does over a session that was already there.
+            Err(why) if why.contains(super::boxstart::ALREADY_RUNNING) => {
+                started_by_another = up_as_a_start_leaves_it(&fleet, name);
+                if started_by_another.is_none() {
+                    return Err(why);
+                }
+                eprintln!("skein: {name} was started by another start meanwhile; keeping it");
+            }
+            Err(why) => return Err(why),
         }
     }
 
     // Two different questions, and reading the anchor unconditionally answered the wrong one on the
     // adoption branch: there, no launcher ran, so "the launcher reports it" reached nothing and the
     // only file left to read was the box's own — which the box writes.
-    let (ns_pid, generation, ns_start) = match &launched {
-        Some(out) => {
+    let (ns_pid, generation, ns_start) = match (&launched, &started_by_another) {
+        (Some(out), _) => {
             let pid = anchor_from_launch(out)?;
             let (generation, start) = stamp_anchor(&sandbox, name, pid)?;
             (pid, generation, start)
         }
-        None => adopt_anchor(&sandbox, name)?,
+        (None, Some(record)) => (record.ns_pid, record.generation.clone(), record.ns_start),
+        (None, None) => adopt_anchor(&sandbox, name)?,
     };
     // Empty on the adoption branch, and correctly so: nothing launched, so nothing reported which
     // cover this namespace has, and the copy of `box-session.sh` on disk answers a different
@@ -1283,40 +1300,44 @@ fn start_box_inner(
     // The kit the box last finished provisioning with, until the provision below finishes
     // (SKEIN-1923): a restart keeps its last record's, a first start has none.
     let kit_before = crate::place::shared_record(name).and_then(|r| r.kit);
-    record_place(
-        name,
-        &PlaceRecord {
-            sandbox: sandbox.clone(),
-            ns_pid,
-            home: sandbox_home(&fleet)?,
-            tree: format!("{}/tree", box_root(name)),
-            sock: box_sock(name),
-            generation,
-            ns_start,
-            launcher,
-            ceiling,
-            // `None` on the adoption branch for the reason `launcher` is empty there: nothing
-            // launched, so nothing said what this namespace was born with. `None` is the third
-            // answer and not a guess at either position (SKEIN-1331).
-            scoped: born.as_ref().map(|_| true),
-            exposure: born
-                .as_ref()
-                .map(|b| b.spec.exposure().spelled().to_string()),
-            signals: launched.as_ref().and_then(|_| signals_said(name)),
-            versions: born.as_ref().map(|b| b.spec.versions.clone()),
-            born,
-            // Not the kit the provision below runs (SKEIN-1327): that is written only once it has
-            // run ([`record_provisioned_kit`], SKEIN-1923).
-            kit: kit_before,
-            // Threaded from the caller rather than defaulted, because this is the one place in
-            // the tree where the answer is *decided* rather than copied: everything else that
-            // builds a record is a fixture. The guard at the top of this function is what stops it
-            // being decided a second, different way for a name that already has one.
-            purpose,
-            telemetry: None,
-            walls: None,
-        },
-    )?;
+    // Another start's record stands: it says which launcher and spec the box was started with, and
+    // this start would write it as unknown.
+    if started_by_another.is_none() {
+        record_place(
+            name,
+            &PlaceRecord {
+                sandbox: sandbox.clone(),
+                ns_pid,
+                home: sandbox_home(&fleet)?,
+                tree: format!("{}/tree", box_root(name)),
+                sock: box_sock(name),
+                generation,
+                ns_start,
+                launcher,
+                ceiling,
+                // `None` on the adoption branch for the reason `launcher` is empty there: nothing
+                // launched, so nothing said what this namespace was born with. `None` is the third
+                // answer and not a guess at either position (SKEIN-1331).
+                scoped: born.as_ref().map(|_| true),
+                exposure: born
+                    .as_ref()
+                    .map(|b| b.spec.exposure().spelled().to_string()),
+                signals: launched.as_ref().and_then(|_| signals_said(name)),
+                versions: born.as_ref().map(|b| b.spec.versions.clone()),
+                born,
+                // Not the kit the provision below runs (SKEIN-1327): that is written only once it has
+                // run ([`record_provisioned_kit`], SKEIN-1923).
+                kit: kit_before,
+                // Threaded from the caller rather than defaulted, because this is the one place in
+                // the tree where the answer is *decided* rather than copied: everything else that
+                // builds a record is a fixture. The guard at the top of this function is what stops it
+                // being decided a second, different way for a name that already has one.
+                purpose,
+                telemetry: None,
+                walls: None,
+            },
+        )?;
+    }
 
     // The launch spec is how the provisioning script learns the box's runtime, and its branch when
     // it was started on one; an empty branch is a box made on the base, which the kit leaves where
@@ -1778,12 +1799,13 @@ pub(super) fn say_on_stderr(said: &str) {
 /// (stamping the anchor, recording the placement, provisioning): the notices are told as they are
 /// read, so an `Err` does not swallow them.
 pub fn ensure_box_session_telling(name: &Name, tell: &mut dyn FnMut(&str)) -> Result<(), String> {
-    // One relaunch of a box at a time in this process, from the read of its record to the end
-    // (SKEIN-2008). The cockpit opens a box's Agent and Shell terminals as two sockets, and each
-    // runs this; side by side, the second read the record before the first had re-recorded the box
-    // it had just launched, and ended that box as an orphan. A second caller now waits, and then
-    // finds the box up and addressed by the record the first wrote.
-    let _one = one_relaunch_at_a_time(name);
+    // From the read of the box's record to the end (SKEIN-2008). The cockpit opens a box's Agent and
+    // Shell terminals as two sockets, and each runs this; side by side, the second read the record
+    // before the first had re-recorded the box it had just launched, and ended that box as an
+    // orphan. A second caller waits, and then finds the box up and addressed by the record the
+    // first wrote. So does one that finds the whole box being restarted (SKEIN-2059): it had read
+    // the restart's stop as a box to start.
+    let _one = hold_start(name, tell);
     let Some(record) = shared_record(name) else {
         return Ok(()); // not skein's to start — see `absent_box_reason`
     };
@@ -1959,23 +1981,69 @@ pub fn ensure_box_session_telling(name: &Name, tell: &mut dyn FnMut(&str)) -> Re
     Ok(())
 }
 
-/// Held for the whole of one [`ensure_box_session_telling`] of `name`: a lock per box, so that
-/// relaunches of different boxes do not wait on each other.
-fn one_relaunch_at_a_time(name: &Name) -> std::sync::MutexGuard<'static, ()> {
-    use std::collections::HashMap;
-    use std::sync::{Mutex, OnceLock};
-    static LOCKS: OnceLock<Mutex<HashMap<String, &'static Mutex<()>>>> = OnceLock::new();
-    let lock: &'static Mutex<()> = {
-        let mut locks = LOCKS
-            .get_or_init(Default::default)
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        // One small lock per box name this process has relaunched, kept for its life.
-        locks
-            .entry(name.as_str().to_string())
-            .or_insert_with(|| Box::leak(Box::new(Mutex::new(()))))
+/// **The one hold on starting a box**, until the answer is dropped (SKEIN-2059): taken by a restart
+/// of the whole box for its stop and its start (`sandbox::restart_box`), and by a terminal that
+/// finds its box down ([`ensure_box_session_telling`]). Whoever comes second waits, then looks at
+/// the box as the first left it. A lock per box, so different boxes do not wait on each other.
+///
+/// **Across processes**: a lock on a file (`state::locks::box_start`), so `skein attach` in a
+/// terminal waits for the cockpit server's restart, and is let go if the process holding it dies.
+///
+/// **Not reentrant, so it is taken only at those two entrances and never by [`start_box`]**, which
+/// both of them run while they hold it. A `skein start` therefore does not take it; one that finds
+/// its box up is [`up_as_a_start_leaves_it`]'s.
+///
+/// A wait of more than a moment is said to `tell`, because the terminal is otherwise blank for the
+/// minutes a start can take. A lock that cannot be taken at all is said, and the start goes on
+/// without it: a full disk must not be what keeps a person out of a running box.
+pub(crate) fn hold_start(
+    name: &Name,
+    tell: &mut dyn FnMut(&str),
+) -> Option<crate::state::locks::Held> {
+    let lock = crate::state::locks::box_start(&skein_home(), name);
+    let held = match crate::state::locks::take_within(&lock, Duration::from_secs(1)) {
+        Ok(None) => {
+            tell(&format!(
+                "{name} is already being started or restarted, so this waits for that to finish"
+            ));
+            crate::state::locks::take(&lock)
+        }
+        Ok(Some(held)) => Ok(held),
+        Err(why) => Err(why),
     };
-    lock.lock().unwrap_or_else(|e| e.into_inner())
+    held.inspect_err(|why| {
+        tell(&format!(
+            "could not check whether {name} is already being started ({why}), so going on"
+        ));
+    })
+    .ok()
+}
+
+/// How long [`up_as_a_start_leaves_it`] waits for whoever started the box to record it: the session
+/// answers before its anchor is stamped and written down, which is two commands in the sandbox.
+const RECORDED_WITHIN: Duration = Duration::from_secs(10);
+
+/// **The record of a box another start brought up while this one was getting ready**, when the box
+/// is what this start would have made: running, addressed by that record, and on the current
+/// launcher, with nothing but the kit left for a restart to change (SKEIN-2059). `None` for any
+/// other, whose start failed as it says.
+fn up_as_a_start_leaves_it(fleet: &Place, name: &Name) -> Option<PlaceRecord> {
+    let until = std::time::Instant::now() + RECORDED_WITHIN;
+    loop {
+        if let Some(record) = shared_record(name) {
+            if matches!(session_reach(fleet, name, &record), Ok(Reach::Current)) {
+                // The kit is this start's own next step, so an older one on the record is not one.
+                let current = why_cover_is_stale(name, &record)
+                    .iter()
+                    .all(|why| *why == "kit");
+                return current.then_some(record);
+            }
+        }
+        if std::time::Instant::now() >= until {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 /// **A placed box with no checkout and no session is a stopped box, and opening it starts it**

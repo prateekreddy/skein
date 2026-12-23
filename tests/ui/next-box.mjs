@@ -20,6 +20,9 @@
 // - `showFiles` asking without `scope=box`: "Files opens the whole box at its checkout".
 // - `boxSettingWrite("disk")` sending the identity's body too: "a changed setting is saved alone".
 // - `boxHeadState` handing `failed` to `railDot`/`labelOf`: "a failed start says so, with its reason".
+// - SKEIN-2059: `restartHolds` and the header reading one restart shared by every box, as box.js once
+//   kept it: "two boxes restarting at once each keep their terminals closed, their own answer and
+//   nobody else's".
 // - SKEIN-2011, the page and the server rebuilt: box.js not drawing `#boxrestartwhy` ("a refused
 //   restart says the server's reason, and a stopped box has nothing to restart", and the checks
 //   after it, which inherit its stopped row); boot.js not calling `boxEndOnBoard` together with
@@ -596,6 +599,68 @@ await check("a refused restart says the server's reason, and a stopped box has n
   if (browserDialogs.length) throw new Error(`a browser dialog was used: ${JSON.stringify(browserDialogs)}`);
   rowOver = null;
   await page.evaluate(() => loadBoxes());
+});
+await check("two boxes restarting at once each keep their terminals closed, their own answer and nobody else's", async () => {
+  const TWO = "alpha-two";
+  fs.copyFileSync(path.join(home, "places", `${BOX}.json`), path.join(home, "places", `${TWO}.json`));
+  fs.mkdirSync(path.join(fleet, TWO), { recursive: true });
+  const srv = net.createServer(c => c.destroy());
+  await new Promise(res => srv.listen(path.join(fleet, TWO, "session.sock"), res));
+  listeners.push(srv);
+  // Both on an older launcher, so each restart is of the whole box; each answered when let go.
+  const row = (await page.evaluate(() => NX.boxes)).find(b => b.name === BOX);
+  const list = route => route.fulfill(json([BOX, TWO].map(name => ({ ...row, name, state: "idle", agent: "claude", failure: "", cover: "older", stale: ["scope"] }))));
+  await page.route("**/api/boxes", list);
+  const going = new Map();
+  const hold = route => going.set(new URL(route.request().url()).pathname.split("/")[3], route);
+  for (const n of [BOX, TWO]) await page.route(`**/api/boxes/${n}/restart`, hold);
+  const opened = [];
+  const onSocket = ws => opened.push(new URL(ws.url()).pathname.split("/")[3]);
+  page.on("websocket", onSocket);
+  const said = async () => (await page.locator("#boxrestartsaid").count()) ? await text("#boxrestartsaid") : "";
+  const show = async n => { await page.evaluate(b => openBox(b), n); await until(async () => (await page.evaluate(() => NX.box)) === n); };
+  const says = async (n, want) => {
+    await show(n);
+    if (!(await until(async () => (await said()) === want))) throw new Error(`${n}'s header says ${JSON.stringify(await said())}, want ${JSON.stringify(want)}`);
+    if (await page.locator("#boxrestartsaid.bad").count()) throw new Error(`${n}'s header says it failed`);
+  };
+  try {
+    await page.evaluate(() => loadBoxes());
+    for (const n of [BOX, TWO]) {
+      await show(n);
+      await tab("agent").click();
+      if (!(await until(async () => page.locator("#boxrestartbtn").isEnabled()))) throw new Error(`${n} cannot be restarted: ${await text("#boxhead")}`);
+      await page.locator("#boxrestartbtn").click();
+      await page.locator("#boxrestartyes").click();
+      if (!(await until(() => going.has(n)))) throw new Error(`${n}'s restart was not sent`);
+    }
+    opened.length = 0;
+    const doing = n => `Restarting ${n}…`;
+    await says(BOX, doing(BOX));
+    await says(TWO, doing(TWO));
+    await going.get(TWO).fulfill(json({ ok: true }));
+    await says(TWO, "alpha-two restarted.");
+    await says(BOX, doing(BOX));
+    await page.waitForTimeout(500);
+    if (opened.includes(BOX)) throw new Error("a terminal was opened onto a box still restarting");
+    if (!(await until(() => opened.includes(TWO)))) throw new Error("the restarted box's terminal did not come back");
+    await going.get(BOX).fulfill(json({ ok: true }));
+    await says(BOX, "alpha-main restarted.");
+    if (!(await until(() => opened.filter(n => n === BOX).length === 1))) throw new Error(`terminals opened: ${opened}`);
+    await says(TWO, "alpha-two restarted.");
+    const states = await page.evaluate(() => NX.boxes.map(b => `${b.name}:${b.state}`));
+    if (JSON.stringify(states) !== JSON.stringify([`${BOX}:idle`, `${TWO}:idle`])) throw new Error(`the board says ${states}`);
+  } finally {
+    page.off("websocket", onSocket);
+    // One left unanswered would hold its box's terminals closed for the rest of the suite.
+    for (const route of going.values()) await route.fulfill(json({ ok: true })).catch(() => {});
+    for (const n of [BOX, TWO]) await page.unroute(`**/api/boxes/${n}/restart`, hold);
+    await page.unroute("**/api/boxes", list);
+    fs.rmSync(path.join(home, "places", `${TWO}.json`));
+    await page.evaluate(n => { closeBox(n); }, TWO);
+    await show(BOX);
+    await page.evaluate(() => loadBoxes());
+  }
 });
 
 console.log("\nAttach");

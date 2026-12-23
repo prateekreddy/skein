@@ -1470,6 +1470,33 @@ impl<T: Clone> Gate<T> {
         self.ask(fresh, take)
     }
 
+    /// [`get`](Self::get), for a caller that shows the last answer rather than wait for one skein
+    /// has [`invalidate`](Self::invalidate)d: the new one is asked for behind it. A gate that has
+    /// never been answered is still waited on.
+    pub(crate) fn get_last(
+        &'static self,
+        fresh: Duration,
+        take: impl FnOnce() -> Option<T> + Send + 'static,
+    ) -> Option<T>
+    where
+        T: Send + 'static,
+    {
+        let last = match fresh.is_zero() || self.remembered(fresh).is_some() {
+            true => None,
+            false => {
+                let cell = self.cell.lock().unwrap_or_else(|e| e.into_inner());
+                cell.good.clone()
+            }
+        };
+        match last {
+            Some(last) => {
+                self.refresh_behind(fresh, take);
+                Some(last)
+            }
+            None => self.get(fresh, take),
+        }
+    }
+
     /// The remembered answer when it is merely old, or `None` when the caller must wait for a real
     /// one. See [`get`](Self::get) for why those are the same two cases.
     fn servable_while_stale(&self) -> Option<T> {

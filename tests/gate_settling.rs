@@ -353,6 +353,62 @@ fn a_destroy_settles_what_its_declaration_names() {
     );
 }
 
+/// **The board does not wait for the walk of the fleet's disk that a start owes** (SKEIN-2059): it
+/// is served at once with the last walk's figures, and the walk runs behind it. Every start and
+/// every delete owes one, and it takes as long as the fleet is large.
+///
+/// A box made since the last walk tells the two apart. The one read after the start settles has no
+/// figure for it, and a read that had waited for the walk would have; it has one soon after.
+/// **What makes this fail**: `load_views` reading `fleet_disk_measured`, or `fleet_disk_shown`
+/// waiting for an answer skein has dropped; or the walk not being asked for behind it, when the
+/// figure never comes.
+#[test]
+fn the_board_after_a_start_does_not_wait_for_the_walk_it_owes() {
+    const OLD: &str = "shown-old";
+    const NEW: &str = "shown-new";
+    let _env = env_lock();
+    let (root, _none, _pins) = place_one("shown", OLD, false);
+    // The board also reads the sandbox's figures, which are not what this asserts.
+    let _stood_in = skein::place::seam::doing_nothing();
+    let boxes = root.join("boxes");
+    assert!(
+        fleet_disk_usage().contains_key(OLD),
+        "the gate must start warm and right: the box is on the disk"
+    );
+    let figure = |name: &str| {
+        skein::board::load_views()
+            .into_iter()
+            .find(|v| v.name == name)
+            .unwrap_or_else(|| panic!("{name} is not on the board"))
+            .disk_mb
+    };
+
+    let made = |name: &str| {
+        let dir = boxes.join(name);
+        std::fs::create_dir_all(dir.join("tree")).unwrap();
+        std::fs::write(dir.join("tree").join("file"), vec![b'x'; 4096]).unwrap();
+        let old = skein::place::shared_record(OLD).unwrap();
+        skein::place::record_place(name, &old).unwrap();
+    };
+    made(NEW);
+    skein::fleet::settle(skein::operation::BoxLifecycle::Start);
+
+    assert_eq!(
+        figure(NEW),
+        None,
+        "the board waited for a walk of the whole fleet"
+    );
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while figure(NEW).is_none() {
+        assert!(
+            std::time::Instant::now() < until,
+            "the walk the start owed never came"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(figure(OLD).is_some());
+}
+
 /// The cockpit's create settles what `BoxLifecycle::Start` declares, in the server, when the child
 /// `skein start` has ended (SKEIN-1887, SKEIN-1893).
 ///
