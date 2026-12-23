@@ -2554,7 +2554,7 @@ mod tests {
         );
     }
 
-    /// **Nothing in this module runs a tmux client on a socket a box can replace** (ISO-6).
+    /// **No stop, destroy or probe runs a tmux client on a socket a box can replace** (ISO-6).
     ///
     /// tmux honours `MSG_SHELL` and `MSG_EXEC` from the server unconditionally, so a client is a
     /// place a hostile server runs a command — and every socket skein used to name lives under a
@@ -2563,7 +2563,7 @@ mod tests {
     /// cgroup write and [`session_socket_probe`], which sends nothing and so can be answered with
     /// nothing.
     ///
-    /// **Asserted on the three scripts and not by scanning the source**, which was the first
+    /// **Asserted on the scripts and not by scanning the source**, which was the first
     /// draft and was wrong twice over: it flagged `start_server` and `stop_serving`, whose socket
     /// is the fleet's own `server.tmux` and not any box's, and it flagged two error *messages*
     /// that tell a person which tmux command to run by hand. What the finding is about is which
@@ -2595,6 +2595,13 @@ mod tests {
         };
         for (what, script) in [
             ("the stop", stop_script("web-main", &record)),
+            (
+                "the destroy",
+                crate::sandbox::destroy_script(
+                    &crate::util::Name::new("web-main").unwrap(),
+                    &record,
+                ),
+            ),
             (
                 "the launch probe",
                 box_progress_script(&crate::util::Name::new("web-main").unwrap()),

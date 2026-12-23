@@ -96,6 +96,50 @@ mod tests {
 
     use crate::testutil::*;
 
+    /// **The launcher asks whether a box is running by connecting, and runs no tmux client**
+    /// (ISO-6). Its own lines are run here, up to the one that removes a dead box's socket.
+    ///
+    /// What would make it fail: a tmux client on the box's socket, or a check that takes a socket
+    /// nothing listens on for a running box, or a running box for a stopped one.
+    #[test]
+    fn the_launcher_asks_whether_a_box_runs_without_a_tmux_client() {
+        let dir = crate::testutil::tempdir();
+        let (bin, sock) = (dir.join("bin"), dir.join("session.sock"));
+        std::fs::create_dir_all(&bin).unwrap();
+        let ran = dir.join("tmux-ran");
+        let stub = format!("#!/bin/sh\ntouch {}\n", sh_quote(&ran.to_string_lossy()));
+        std::fs::write(bin.join("tmux"), stub).unwrap();
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        std::fs::set_permissions(bin.join("tmux"), mode).unwrap();
+        let from = BOX_SESSION_SH
+            .find("# Starting a box is not the same as adding a session to one.")
+            .expect("the launcher's check");
+        let to = BOX_SESSION_SH[from..]
+            .find("\nrm -f \"$sock\"")
+            .expect("where it removes a dead box's socket");
+        let ask = || {
+            std::process::Command::new("bash")
+                .args(["-c", &BOX_SESSION_SH[from..from + to]])
+                .env("box", "web-main")
+                .env("sock", &sock)
+                .env(
+                    "PATH",
+                    format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
+                )
+                .output()
+                .unwrap()
+        };
+        assert_eq!(ask().status.code(), Some(0), "no socket: {:?}", ask());
+        let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        let said = ask();
+        assert_eq!(said.status.code(), Some(4), "{said:?}");
+        assert!(String::from_utf8_lossy(&said.stderr).contains("web-main is already running"));
+        drop(listener);
+        assert!(sock.exists());
+        assert_eq!(ask().status.code(), Some(0), "nothing listens: {:?}", ask());
+        assert!(!ran.exists(), "it ran a tmux client on the box's socket");
+    }
+
     /// The create attaches the fleet kit, and attaches it where sbx will read it.
     ///
     /// Two halves, and the second is the one this file has already got wrong once. sbx's usage is

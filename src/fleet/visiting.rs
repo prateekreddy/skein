@@ -95,12 +95,12 @@ fn start_visiting_box_inner(name: &Name) -> Result<(), String> {
 
 /// The argv that opens a new window in box `name`'s own session, running `command` in `cwd`.
 ///
-/// **Through the box's tmux server, never a crossing.** The window's process is forked by that
-/// server, which is in the box's namespaces *and* its cgroup, and a process cannot leave its
-/// parent's cgroup by forking; a crossing (`place::argv`'s `nsenter`) enters the namespaces and not
-/// the cgroup (`src/jobs.rs`). The queue's whole accounting rests on the wrapper being in the box's
-/// cgroup, so this is the one way a job may be started in a box from outside it.
-/// `tests/fleet_launch/visiting.rs` reads the window's cgroup to prove it.
+/// **Through the box's tmux server, so the window is in the box's cgroup.** The window's process is
+/// forked by that server, which is in the box's namespaces *and* its cgroup, and a process cannot
+/// leave its parent's cgroup by forking. A command run by a crossing (`place::argv`'s `nsenter`)
+/// is in the namespaces and not the cgroup (`src/jobs.rs`), so a crossing carries only this tmux
+/// client in and never the job itself. The queue's whole accounting rests on the wrapper being in
+/// the box's cgroup. `tests/fleet_launch/visiting.rs` reads the window's cgroup to prove it.
 ///
 /// `-d` so nobody's view moves; `-P -F '#{window_id}'` so the caller learns which window it was;
 /// the name is the sending job's id, so a person attached to the box sees whose job it is.
@@ -129,8 +129,14 @@ pub fn open_window_argv(sock: &str, window: &str, cwd: &str, command: &[String])
     argv
 }
 
+/// How long the box has to open a window. Its server only forks, so this is for a loaded machine.
+const OPEN_WINDOW: Duration = Duration::from_secs(60);
+
 /// Open a window in box `name`'s session running `command` ([`open_window_argv`]), and answer the
 /// window's id.
+///
+/// **The tmux client runs inside the box** (ISO-6): the socket is in the box's own writable root,
+/// and a tmux client does what the server on it asks, so it is given no more than the box has.
 pub fn open_window(
     name: &Name,
     window: &str,
@@ -142,16 +148,65 @@ pub fn open_window(
         return Err(format!("box {name} has no session socket of its own"));
     }
     let argv = open_window_argv(place.tmux_sock(), window, cwd, command);
-    let out = std::process::Command::new(&argv[0])
-        .args(&argv[1..])
-        .stdin(std::process::Stdio::null())
-        .output()
-        .map_err(|e| format!("running tmux for {name}: {e}"))?;
-    if !out.status.success() {
-        return Err(format!(
-            "{name}'s session would not open a window: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
+    let script = argv
+        .iter()
+        .map(|word| sh_quote(word))
+        .collect::<Vec<_>>()
+        .join(" ");
+    place
+        .exec(&script, OPEN_WINDOW)
+        .map(|said| said.trim().to_string())
+        .map_err(|why| format!("{name}'s session would not open a window: {why}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// **Opening a window in a box runs nothing on the box's socket from outside it** (ISO-6).
+    ///
+    /// What would make it fail: `open_window` starting tmux itself, which never reaches the
+    /// crossing below, or running it at fleet scope, whose argv enters no box.
+    #[test]
+    fn a_window_is_opened_from_inside_the_box() {
+        let _lock = crate::testutil::env_lock();
+        let dir = crate::testutil::tempdir();
+        let mut pins = crate::testutil::env_pins();
+        pins.set("SKEIN_HOME", dir.join("home"));
+        pins.set("SKEIN_FLEET_ROOT", dir.join("fleet"));
+        let name = Name::new("visiting-a-b").unwrap();
+        crate::place::record_place(
+            &name,
+            &PlaceRecord {
+                sandbox: "skein-fleet".into(),
+                ns_pid: 4242,
+                home: "/home/agent".into(),
+                tree: format!("{}/tree", box_root(&name)),
+                sock: box_sock(&name),
+                generation: "boot-a".into(),
+                ns_start: 900,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let ran = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Vec<String>>::new()));
+        let seen = ran.clone();
+        let _crossing = crate::place::seam::install(Box::new(move |argv: &[String]| {
+            seen.lock().unwrap().push(argv.to_vec());
+            Some(vec!["echo".into(), "@7".into()])
+        }));
+        let command = ["sh".to_string(), "-c".to_string(), "echo 'a b'".to_string()];
+        let window = open_window(&name, "job-j", "/tree", &command);
+        assert_eq!(window, Ok("@7".to_string()));
+        let ran = ran.lock().unwrap();
+        let [argv] = ran.as_slice() else {
+            panic!("one crossing, not {ran:?}");
+        };
+        let enters = argv.iter().position(|w| w.contains("nsenter "));
+        let client = argv.iter().position(|w| w.contains(&box_sock(&name)));
+        assert!(
+            enters.is_some() && enters < client,
+            "tmux is run on the box's socket before the box is entered: {argv:?}"
+        );
     }
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }

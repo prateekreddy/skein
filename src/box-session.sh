@@ -941,6 +941,8 @@ done
 
 command -v bwrap >/dev/null 2>&1 || { echo "skein: bwrap is not installed in this sandbox" >&2; exit 3; }
 command -v tmux  >/dev/null 2>&1 || { echo "skein: tmux is not installed in this sandbox" >&2; exit 3; }
+# What asks whether the box is already running, below: without it a running box would read as stopped.
+command -v python3 >/dev/null 2>&1 || { echo "skein: python3 is not installed in this sandbox" >&2; exit 3; }
 
 home="$root/home"
 tmp="$root/tmp"
@@ -1172,10 +1174,12 @@ binds=()
 # Starting a box is not the same as adding a session to one. This creates the namespace, so running
 # it twice would build a SECOND namespace and server for the same box: the new server takes over the
 # socket, the anchor pid moves to it, and the first namespace is stranded with no way left to address
-# it. So the test is whether ANY server answers, not whether this session exists — a later runtime
-# adds `skein-agent-<runtime>` through the running server, which places it in the namespace for free.
-if tmux -S "$sock" ls >/dev/null 2>&1; then
-  echo "skein: box $box is already running; add a session with: tmux -S $sock new-session -d -s $session …" >&2
+# it. So the test is whether ANYTHING listens on the socket, not whether this session exists — a later
+# runtime adds `skein-agent-<runtime>` through the running server, which places it in the namespace for
+# free. Asked by connecting and sending nothing, never by a tmux client: the socket is in the box's own
+# writable root, this runs outside the box, and a client does what the server on it asks (ISO-6).
+if python3 -c 'import socket,sys; socket.socket(socket.AF_UNIX).connect(sys.argv[1])' "$sock" 2>/dev/null; then
+  echo "skein: box $box is already running; open it with: skein attach $box" >&2
   exit 4
 fi
 # Only now is unlinking safe: kill-server leaves the socket behind, so a socket nothing answers on is
