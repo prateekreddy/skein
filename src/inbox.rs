@@ -126,17 +126,32 @@ pub fn copy_box(box_name: &Name) -> Result<usize, String> {
 }
 
 /// One pass over the outboxes (SKEIN-1517): copy every box's new envelopes ([`copy_box`]), and
-/// tell each box that had any at once rather than at this module's own next pass. Returns what
-/// could not be done. skein-server runs it on the reconciler registry every `outbox::COPY_EVERY`.
+/// tell each box that had any at once rather than at this module's own next pass. A list of
+/// requests copies before it lists, so an envelope can be copied between two of these passes: when
+/// the count of copies says so ([`crate::outbox::copies`]), every box is looked at ([`keep`]), since
+/// the count does not say whose it was. Returns what could not be done. skein-server runs it on the
+/// reconciler registry every `outbox::COPY_EVERY`.
 pub fn read_outboxes() -> Vec<String> {
+    use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+    /// The count of copies whose boxes a pass has told.
+    static TOLD: AtomicU64 = AtomicU64::new(0);
+    let before = crate::outbox::copies();
+    let elsewhere = TOLD.load(SeqCst) != before;
+    let mut own = 0;
     let mut failed = Vec::new();
     for name in crate::outbox::filing_boxes() {
         match copy_box(&name) {
-            Ok(0) => {}
-            Ok(_) => failed.extend(keep(&name).1),
+            Ok(0) if !elsewhere => {}
+            Ok(copied) => {
+                own += copied as u64;
+                failed.extend(keep(&name).1)
+            }
             Err(e) => failed.push(format!("{name}: {e}")),
         }
     }
+    // This pass's own copies and those before it, so one another reader made during the pass is
+    // left for the next.
+    TOLD.store(before + own, SeqCst);
     failed
 }
 

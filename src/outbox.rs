@@ -592,7 +592,8 @@ pub(crate) fn nothing_new(box_name: &Name, look: &crate::unmoved::Look) -> bool 
 }
 
 /// How many envelopes [`copy_box`] has copied since skein started, by every caller: a reader of
-/// what the boxes asked compares it to know that more has come (`queue::take_moved`).
+/// what the boxes asked compares it to know that more has come (`queue::take_moved`,
+/// `inbox::read_outboxes`).
 pub fn copies() -> u64 {
     COPIES.load(std::sync::atomic::Ordering::SeqCst)
 }
@@ -1129,6 +1130,26 @@ mod tests {
         assert!(crate::queue::take_moved(), "the copy moved nothing");
         assert!(pass().is_empty());
         assert!(!crate::queue::take_moved(), "nothing new moved the Inbox");
+    }
+
+    /// **A box is told `received` by the outbox loop's next pass whoever copied its request**
+    /// (SKEIN-2056), not by the inbox pass up to `inbox::KEEP_EVERY` later: a list of requests
+    /// copies before it lists, and the loop's own pass then finds nothing new.
+    ///
+    /// What would make it fail: `inbox::read_outboxes` answering only what it copied itself.
+    #[test]
+    fn a_box_is_told_received_at_the_next_pass_whoever_copied_its_request() {
+        let f = fixture();
+        assert!(pass().is_empty());
+        file("q-0d000002", &question_envelope("q-0d000002", "Keep it?"));
+        assert_eq!(crate::asks::copy_box(&web_main()), Ok(1));
+        assert_eq!(state_of(&f, "q-0d000002"), "", "the copy itself answered");
+        assert!(pass().is_empty());
+        assert_eq!(
+            state_of(&f, "q-0d000002"),
+            "received",
+            "the pass after another reader's copy did not tell the box"
+        );
     }
 
     /// What the cockpit's Inbox makes of the questions it is shown: the rows waiting on the owner.
