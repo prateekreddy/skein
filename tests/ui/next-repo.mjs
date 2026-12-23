@@ -485,8 +485,8 @@ const typedHolds = async (sel, want) => {
   const got = await page.evaluate(s => { const e = document.querySelector(s); return [e.value, document.activeElement === e, e.selectionStart]; }, sel);
   if (JSON.stringify(got) !== JSON.stringify([want, true, want.length])) throw new Error(`${sel} is ${JSON.stringify(got)}, not ${JSON.stringify(want)} with the caret after it`);
 };
-await check("what is typed in a setting while its save is out is kept when the answer lands, and saved when the field is left", async () => {
-  for (const [sel, key, first, more] of TYPED) {
+for (const [sel, key, first, more] of TYPED) {
+  await check(`what is typed in ${sel} while its save is out is kept when the answer lands, and saved when it is left`, async () => {
     for (const how of sel === "#rpcidirs" ? ["leave"] : ["Enter", "leave"]) {
       const a = how === "leave" ? first : first.replace(/^4/, "3").replace(/one$/, "two");
       const go = await heldSave(key);
@@ -507,8 +507,8 @@ await check("what is typed in a setting while its save is out is kept when the a
       if (!(await until(() => page.evaluate(([s, v]) => document.querySelector(s).defaultValue === v, [sel, a + more])))) throw new Error(`the second answer for ${key} was not drawn`);
       if ((await page.locator(sel).inputValue()) !== a + more) throw new Error(`${sel} ends as ${await page.locator(sel).inputValue()}`);
     }
-  }
-});
+  });
+}
 await check("a refused save says so and keeps what was sent and what was typed after it, though another save's answer lands between", async () => {
   for (const [sel, key, , more] of TYPED.slice(0, 2)) {
     refuseSetting = "not today";
