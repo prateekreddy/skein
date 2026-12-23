@@ -36,6 +36,10 @@
 // The checks under "a save answered while its field is typed in", and next-repo.mjs's of the same,
 // fail when `rdStays` does not look at a field's last save (the answer draws over what was typed).
 //
+// Under "a form typed in while what it sent is out": the memory file fails when `saveMemory` puts
+// the saved text in `MM.draft` whatever was typed since; the pairing code when `fsPair` writes what
+// it sent back into its fields; the identity form when its fields are not `readonly` while it is out.
+//
 //   node tests/ui/next-keeptyping.mjs
 import { chromium } from "playwright";
 import fs from "node:fs";
@@ -532,6 +536,9 @@ await check("a Fleet setting typed in while its save is out keeps the text throu
 });
 const TRACK = "**/api/sync/connections";
 await check("a new connection's token begun while its URL is being saved stays in its card, and is saved to that connection", async () => {
+  // The real server's connections from here, not what the checks above stood in for them.
+  await page.unroute("**/api/sync");
+  await page.unroute(TRACK);
   await afresh();
   await openSetting("tracking");
   await page.locator("#trkadd").click();
@@ -553,22 +560,55 @@ await check("a new connection's token begun while its URL is being saved stays i
   if ((await page.locator("#tracking [data-conn]").count()) !== 1) throw new Error("a second connection was made");
   await save.end();
 });
-await check("a connection's name typed on while it is being saved stays, and is saved when it is left", async () => {
-  const sel = '#tracking [data-conn] [data-field="label"]';
+// Each field with what is sent first and what is typed after it.
+for (const [f, what, first, more] of [["gateway_url", "URL", "https://plane.example.net", ".au"], ["label", "name", "Team", " backlog"]]) await check(`a connection's ${what} typed on while it is being saved stays, and is saved when it is left`, async () => {
+  const sel = `#tracking [data-conn] [data-field="${f}"]`;
   const save = await holdPost(TRACK);
-  await page.locator(sel).fill("Team");
+  await page.locator(sel).fill(first);
   await page.locator(sel).press("Enter");
   if (!(await until(() => save.posts.length === 1))) throw new Error("nothing was saved");
   await page.keyboard.press("End");
-  await page.keyboard.type(" backlog");
+  await page.keyboard.type(more);
   save.release();
-  if (!(await drawnAs(sel, "Team"))) throw new Error("the answer was not drawn");
-  await holds(sel, null, "Team backlog");
+  if (!(await drawnAs(sel, first))) throw new Error("the answer was not drawn");
+  await holds(sel, null, first + more);
   await page.keyboard.press("Tab");
-  if (!(await until(() => save.posts.length === 2))) throw new Error("leaving the name saved nothing");
-  if (save.posts[1].label !== "Team backlog") throw new Error("the second save did not carry the name");
-  if (!(await drawnAs(sel, "Team backlog"))) throw new Error("the second answer was not drawn");
+  if (!(await until(() => save.posts.length === 2))) throw new Error("leaving it saved nothing");
+  if (save.posts[1][f] !== first + more) throw new Error("the second save did not carry it");
+  if (!(await drawnAs(sel, first + more))) throw new Error("the second answer was not drawn");
   await save.end();
+});
+await check("a read of the connections that began before a save or a Forget puts nothing old back when it lands after it", async () => {
+  const field = '#tracking [data-conn] [data-field="label"]', forget = '#tracking [data-conn] [data-trk="forget"]';
+  // The page's own read, answered with what the server had when it was asked and handed over later.
+  const oldRead = async () => {
+    let taken = null, open = null;
+    const has = new Promise(res => { taken = res; }), gate = new Promise(res => { open = res; });
+    const on = async route => {
+      const response = await route.fetch();
+      taken();
+      await gate;
+      await route.fulfill({ response });
+    };
+    await page.route("**/api/sync", on);
+    await page.evaluate(() => { window.__read = loadTracking(); });
+    await has;
+    return async () => { open(); await page.evaluate(() => window.__read); await page.unroute("**/api/sync", on); };
+  };
+  let land = await oldRead();
+  await page.locator(field).fill("Newer");
+  await page.locator(field).blur();
+  if (!(await drawnAs(field, "Newer"))) throw new Error("the save was not drawn");
+  await land();
+  if ((await page.locator(field).inputValue()) !== "Newer") throw new Error(`the name went back to ${JSON.stringify(await page.locator(field).inputValue())}`);
+  if ((await page.locator(forget).count()) !== 1) throw new Error("the connection has no token to forget");
+  land = await oldRead();
+  await page.locator(forget).click();
+  await page.locator("#tracking [data-trktyped]").fill("Newer");
+  await page.locator('#tracking [data-trk="forget-go"]').click();
+  if (!(await until(async () => (await page.locator("#tracking [data-said]").innerText()).startsWith("Its token is forgotten")))) throw new Error(`it says ${JSON.stringify(await page.locator("#tracking [data-said]").innerText())}`);
+  await land();
+  if (await page.locator(forget).count()) throw new Error("the forgotten token is shown as stored again");
 });
 await check("a box's setting typed in while its save is out keeps the text and saves it when it is left, and a refusal is said and loses nothing", async () => {
   // The server's side is stood in for: this box is a listening socket and nothing more.
@@ -606,6 +646,127 @@ await check("a box's setting typed in while its save is out keeps the text and s
   await holds(sel, null, "lots");
   await save.end();
   await page.unroute(`**/api/boxes/${BOX}/settings`, get);
+});
+await check("a box's Commit as is typed on while it is being saved, and a refusal that lands on another box's settings is a notice", async () => {
+  const kept = { own_git_name: "", own_git_email: "" };
+  const get = route => route.fulfill(json({ ...kept, own_disk: "", effective_disk_mb: null, exposure: "" }));
+  await page.route("**/api/boxes/*/settings", get);
+  await afresh();
+  await page.locator(`#railbody [data-box="${BOX}"]`).first().click();
+  if (!(await until(() => page.locator("#boxsetbtn").isVisible()))) throw new Error("the box did not open");
+  if (!(await page.locator("#boxset").isVisible())) await page.locator("#boxsetbtn").click();
+  const name = '#boxset [data-set="identity"][data-i="0"]', email = '#boxset [data-set="identity"][data-i="1"]';
+  if (!(await until(() => page.locator(name).isVisible()))) throw new Error("no Commit as fields");
+  const save = await holdPost(`**/api/boxes/${BOX}/identity`, (route, n) => {
+    Object.assign(kept, { own_git_name: save.posts[n - 1].name || "", own_git_email: save.posts[n - 1].email || "" });
+    return route.fulfill({ status: 204, body: "" });
+  });
+  await page.locator(name).fill("A");
+  await page.locator(name).press("Enter");
+  if (!(await until(() => save.posts.length === 1))) throw new Error("nothing was saved");
+  await page.keyboard.press("End");
+  await page.keyboard.type(" Dev");
+  save.release();
+  if (!(await drawnAs(name, "A"))) throw new Error("the answer was not drawn");
+  await holds(name, null, "A Dev");
+  await page.keyboard.press("Tab");
+  if (!(await until(() => save.posts.length === 2))) throw new Error("leaving the name saved nothing");
+  if (save.posts[1].name !== "A Dev") throw new Error(`it sent ${JSON.stringify(save.posts[1])}`);
+  await page.locator(email).fill("dev@example.test");
+  await page.locator(email).blur();
+  if (!(await until(() => save.posts.length === 3))) throw new Error("leaving the email saved nothing");
+  if (JSON.stringify(save.posts[2]) !== JSON.stringify({ name: "A Dev", email: "dev@example.test" })) throw new Error(`it sent ${JSON.stringify(save.posts[2])}`);
+  await save.end();
+  // Left for another box while a save is out.
+  const refused = await holdPost(`**/api/boxes/${BOX}/disk`, route => route.fulfill({ status: 400, contentType: "text/plain", body: "not a size" }));
+  await page.locator('#boxset [data-set="disk"]').fill("lots");
+  await page.locator('#boxset [data-set="disk"]').blur();
+  if (!(await until(() => refused.posts.length === 1))) throw new Error("the disk was not sent");
+  await page.locator('#railbody [data-box="alpha-1"]').first().click();
+  if (!(await until(async () => (await page.locator("#boxset .bshead").innerText()).includes("alpha-1") && (await page.locator('#boxset [data-set="disk"]').count()) === 1))) throw new Error("the other box's settings did not open");
+  refused.release();
+  const want = `In ${BOX}'s settings: Not saved: not a size`;
+  if (!(await until(async () => (await page.locator("#notices .ntext").allInnerTexts()).includes(want)))) throw new Error(`the notices are ${JSON.stringify(await page.locator("#notices .ntext").allInnerTexts())}`);
+  if ((await page.locator('#boxset [data-said="disk"]').innerText()) !== "") throw new Error("the other box's row says it");
+  await refused.end();
+  await page.unroute("**/api/boxes/*/settings", get);
+});
+
+console.log("\na form typed in while what it sent is out");
+await check("a memory file typed in after Save keeps the text as a change not saved yet, and Save saves it", async () => {
+  await afresh();
+  await openMemory();
+  await page.locator('#memlist .mmrow[data-mem="gates.md"]').click();
+  const sel = "#memtext";
+  if (!(await until(async () => (await page.locator("#memname").innerText()) === "gates.md" && (await page.locator(sel).count()) === 1))) throw new Error("the file did not open");
+  const save = await holdPost("**/api/repos/alpha/memory/file");
+  await page.locator(sel).fill("Run the gates");
+  await page.locator("#memsave").click();
+  if (!(await until(() => save.posts.length === 1))) throw new Error("nothing was saved");
+  await page.locator(sel).click();
+  await page.keyboard.press("Control+End");
+  await page.keyboard.type(", then push");
+  save.release();
+  if (!(await until(async () => (await page.locator("#memsaid").innerText()).startsWith("Saved.")))) throw new Error(`it says ${JSON.stringify(await page.locator("#memsaid").innerText())}`);
+  await holds(sel, "memtext", "Run the gates, then push");
+  if (!(await page.locator("#memsaid").innerText()).includes("What you typed after that is not saved yet.")) throw new Error("it does not say the rest is not saved");
+  if (await page.locator("#memsave").isDisabled()) throw new Error("Save is not offered for what was typed since");
+  await page.locator("#memsave").click();
+  if (!(await until(() => fs.readFileSync(path.join(memory, "gates.md"), "utf8") === "Run the gates, then push"))) throw new Error("the second Save did not write");
+  if (!(await until(() => page.locator("#memsave").isDisabled()))) throw new Error("Save is still offered with nothing unsaved");
+  await save.end();
+});
+await check("a pairing code typed while a pairing is out stays when it is refused, and when it is sent again for its tunnel", async () => {
+  await afresh();
+  await openSetting("fleet");
+  await page.locator('#fleetset [data-fspair="join"]').click();
+  let answer = { status: 502, contentType: "text/plain", body: "nothing answered" };
+  let join = await holdPost("**/api/machine/pair/join", route => route.fulfill(answer));
+  await page.locator("#fsjoinaddr").fill("127.0.0.1:1");
+  await page.locator("#fsjoincode").fill("0000");
+  await page.locator("#fsjoingo").click();
+  if (!(await until(() => join.posts.length === 1))) throw new Error("nothing was sent");
+  await page.locator("#fsjoincode").click();
+  await page.keyboard.press("End");
+  await page.keyboard.type("-1111");
+  join.release();
+  if (!(await until(async () => (await page.locator("#fspairsaid").innerText()).startsWith("Not paired")))) throw new Error(`it says ${JSON.stringify(await page.locator("#fspairsaid").innerText())}`);
+  await holds("#fsjoincode", "fsjoincode", "0000-1111");
+  // Now one that waits for a tunnel: typed on while it waits, and sent again by the page as it was.
+  let up = false;
+  const look = route => route.fulfill(json({ up }));
+  await page.route("**/api/machine/tunnel/up", look);
+  answer = { status: 409, contentType: "application/json", body: JSON.stringify({ tunnel: { command: "ssh -N machine.example" } }) };
+  await page.locator("#fsjoingo").click();
+  if (!(await until(async () => (await page.locator("#fsjoinwait").count()) === 1))) throw new Error("it does not wait for the tunnel");
+  await page.locator("#fsjoincode").click();
+  await page.keyboard.press("End");
+  await page.keyboard.type("-2222");
+  answer = { status: 502, contentType: "text/plain", body: "nothing answered" };
+  up = true;
+  if (!(await until(() => join.posts.length === 3))) throw new Error("the pairing was not sent again when the tunnel was up");
+  if (join.posts[2].code !== "0000-1111") throw new Error(`it was sent again as ${JSON.stringify(join.posts[2])}`);
+  if (!(await until(async () => (await page.locator("#fspairsaid").innerText()).startsWith("Not paired")))) throw new Error("the second answer was not drawn");
+  await holds("#fsjoincode", "fsjoincode", "0000-1111-2222");
+  await join.end();
+  await page.unroute("**/api/machine/tunnel/up", look);
+});
+await check("a form that closes when it is saved takes no keys while it is out, and takes them again when it is refused", async () => {
+  await afresh();
+  await openSetting("identities");
+  await page.locator("#idsnew").click();
+  const save = await holdPost("**/api/fleet/identities", route => route.fulfill({ status: 400, contentType: "text/plain", body: "not that name" }));
+  await page.locator("#idsname").fill("Client A");
+  await page.locator("#idsname").press("Enter");
+  if (!(await until(() => save.posts.length === 1))) throw new Error("nothing was sent");
+  await page.keyboard.press("End");
+  await page.keyboard.type(" and B");
+  await holds("#idsname", "idsname", "Client A");
+  save.release();
+  if (!(await until(async () => (await page.locator("#identities").innerText()).includes("not that name")))) throw new Error("the refusal was not said");
+  await page.keyboard.type(" and C");
+  await holds("#idsname", "idsname", "Client A and C");
+  await save.end();
 });
 
 console.log("\nthe add dialog");

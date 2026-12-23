@@ -156,14 +156,14 @@ function idsForm(c) {
   if (!f || f.cred !== c.id) return "";
   const busy = IDS.busy === c.id;
   if (f.kind === "replace") {
-    return `<div class="idform" data-form="replace" data-subject="${esc(idsFormKey())}"><label>The new token<input type="password" id="idstoken" autocomplete="off" spellcheck="false" aria-label="The new token"></label>`
+    return `<div class="idform" data-form="replace" data-subject="${esc(idsFormKey())}"><label>The new token<input type="password" id="idstoken" autocomplete="off" spellcheck="false" aria-label="The new token"${busy ? " readonly" : ""}></label>`
       + `<span class="dim">GitHub is asked whether it can push to every repo ticked here before it is stored. Refused, nothing changes and the token before it goes on working.</span>`
       + `<div class="idacts"><button type="button" class="btn" data-ids="cancel"${busy ? " disabled" : ""}>Cancel</button>`
       + `<button type="button" class="btn primary" data-ids="replace-go"${busy ? " disabled" : ""}>${busy ? "Asking GitHub…" : "Store it"}</button></div></div>`;
   }
   if (f.kind === "rename") {
     const now = (idsDetail(c.id) || {}).label || "";
-    return `<div class="idform" data-form="rename" data-subject="${esc(idsFormKey())}"><label>Name it<input type="text" id="idsrename" value="${esc(now)}" placeholder="work-pat" autocomplete="off" spellcheck="false" aria-label="The token's name"></label>`
+    return `<div class="idform" data-form="rename" data-subject="${esc(idsFormKey())}"><label>Name it<input type="text" id="idsrename" value="${esc(now)}" placeholder="work-pat" autocomplete="off" spellcheck="false" aria-label="The token's name"${busy ? " readonly" : ""}></label>`
       + `<div class="idacts"><button type="button" class="btn" data-ids="cancel"${busy ? " disabled" : ""}>Cancel</button>`
       + `<button type="button" class="btn primary" data-ids="rename-go"${busy ? " disabled" : ""}>${busy ? "Saving…" : "Rename"}</button></div></div>`;
   }
@@ -204,11 +204,11 @@ function idsAddForm(row) {
   if (!f || f.kind !== "add") return "";
   const can = idnAddOffer(row.id, IDS.repos, IDS.listing[IDS.open]);
   const busy = IDS.busy === "add";
-  return `<div class="idform" data-form="add" data-subject="${esc(idsFormKey())}"><div class="idfields"><label>Name it<input type="text" id="idslabel" placeholder="work-pat" autocomplete="off" spellcheck="false" aria-label="A name for the token"></label>`
-    + `<label>Token<input type="password" id="idstoken" autocomplete="off" spellcheck="false" aria-label="The token"></label></div>`
+  return `<div class="idform" data-form="add" data-subject="${esc(idsFormKey())}"><div class="idfields"><label>Name it<input type="text" id="idslabel" placeholder="work-pat" autocomplete="off" spellcheck="false" aria-label="A name for the token"${busy ? " readonly" : ""}></label>`
+    + `<label>Token<input type="password" id="idstoken" autocomplete="off" spellcheck="false" aria-label="The token"${busy ? " readonly" : ""}></label></div>`
     + `<span class="dim">Tick the repos skein may use it for${can.length ? "" : `: no repo uses ${esc(row.name)} yet, so type the first`}. GitHub is asked whether it can push to each before it is stored.</span>`
     + `<div class="idgrid">${can.map(s => `<label class="idtick"><input type="checkbox" data-addrepo="${esc(s)}"${f.repos.includes(s) ? " checked" : ""}><span class="mono idslug">${esc(s)}</span></label>`).join("")}</div>`
-    + `<label>Other repos on GitHub<input type="text" id="idsmore" placeholder="owner/name, owner/other" autocomplete="off" spellcheck="false" aria-label="Other repos on GitHub, as owner/name"></label>`
+    + `<label>Other repos on GitHub<input type="text" id="idsmore" placeholder="owner/name, owner/other" autocomplete="off" spellcheck="false" aria-label="Other repos on GitHub, as owner/name"${busy ? " readonly" : ""}></label>`
     + `<div class="idacts"><button type="button" class="btn" data-ids="cancel"${busy ? " disabled" : ""}>Cancel</button>`
     + `<button type="button" class="btn primary" data-ids="add-go"${busy ? " disabled" : ""}>${busy ? "Asking GitHub…" : "Add token"}</button></div></div>`;
 }
@@ -220,9 +220,9 @@ function idsIdentityForm(was) {
   if (!f || f.kind !== kind) return "";
   const busy = IDS.busy === kind;
   const v = k => esc(was ? (k === "name" ? (was.name || "").trim() || was.id : was[k] || "") : "");
-  return `<div class="idform" data-form="${kind}" data-subject="${esc(idsFormKey())}"><div class="idfields"><label>Name<input type="text" id="idsname" value="${v("name")}" placeholder="work" autocomplete="off" spellcheck="false" aria-label="The identity's name"></label>`
-    + `<label>Commits as<input type="text" id="idscname" value="${v("commit_name")}" placeholder="Your name" autocomplete="off" spellcheck="false" aria-label="The name on its commits"></label>`
-    + `<label>Commit email<input type="text" id="idscemail" value="${v("commit_email")}" placeholder="you@example.com" autocomplete="off" spellcheck="false" aria-label="The email on its commits"></label></div>`
+  return `<div class="idform" data-form="${kind}" data-subject="${esc(idsFormKey())}"><div class="idfields"><label>Name<input type="text" id="idsname" value="${v("name")}" placeholder="work" autocomplete="off" spellcheck="false" aria-label="The identity's name"${busy ? " readonly" : ""}></label>`
+    + `<label>Commits as<input type="text" id="idscname" value="${v("commit_name")}" placeholder="Your name" autocomplete="off" spellcheck="false" aria-label="The name on its commits"${busy ? " readonly" : ""}></label>`
+    + `<label>Commit email<input type="text" id="idscemail" value="${v("commit_email")}" placeholder="you@example.com" autocomplete="off" spellcheck="false" aria-label="The email on its commits"${busy ? " readonly" : ""}></label></div>`
     + `<span class="dim">${was ? "Its repos and its tokens stay with it under the new name. A box that is running commits as before until it restarts."
       : "It holds nothing until you add a token to it. Left empty, its repos' boxes commit as the fleet's own committer."}</span>`
     + `<div class="idacts"><button type="button" class="btn" data-ids="cancel"${busy ? " disabled" : ""}>Cancel</button>`
@@ -235,8 +235,8 @@ function idsAppForm(row) {
   const busy = IDS.busy === "app";
   if (a.setup) {
     return `<div class="idform" data-form="app" data-subject="${esc(idsFormKey())}"><div id="idsappsays">${esc(a.says)}</div>`
-      + `<div class="idfields"><label>App ID<input type="text" id="idsappid" inputmode="numeric" placeholder="123456" autocomplete="off" spellcheck="false" aria-label="The GitHub App's App ID"></label>`
-      + `<label>Private key<input type="password" id="idsappkey" autocomplete="off" spellcheck="false" placeholder="the .pem file's contents" aria-label="The App's private key"></label>`
+      + `<div class="idfields"><label>App ID<input type="text" id="idsappid" inputmode="numeric" placeholder="123456" autocomplete="off" spellcheck="false" aria-label="The GitHub App's App ID"${busy ? " readonly" : ""}></label>`
+      + `<label>Private key<input type="password" id="idsappkey" autocomplete="off" spellcheck="false" placeholder="the .pem file's contents" aria-label="The App's private key"${busy ? " readonly" : ""}></label>`
       + `<label>or its file<input type="file" data-appfile accept=".pem,application/x-pem-file" aria-label="The App's private key file"></label></div>`
       + `<span class="dim">The key is kept on this machine only, readable by skein alone, and is never shown again.</span>`
       + `<div class="idacts"><button type="button" class="btn" data-ids="cancel"${busy ? " disabled" : ""}>Cancel</button>`
@@ -256,7 +256,7 @@ function idsReadForm() {
       + `<div class="idacts"><button type="button" class="btn" data-ids="cancel"${busy ? " disabled" : ""}>Keep it</button>`
       + `<button type="button" class="btn danger" data-ids="readforget-go"${busy ? " disabled" : ""}>${busy ? "Taking it back from the boxes…" : "Forget it"}</button></div></div>`;
   }
-  return `<div class="idform" data-form="read" data-subject="${esc(idsFormKey())}"><label>${idnReadToken(IDS.grants).set ? "The new token" : "Token"}<input type="password" id="idsreadtoken" autocomplete="off" spellcheck="false" aria-label="The read-only token"></label>`
+  return `<div class="idform" data-form="read" data-subject="${esc(idsFormKey())}"><label>${idnReadToken(IDS.grants).set ? "The new token" : "Token"}<input type="password" id="idsreadtoken" autocomplete="off" spellcheck="false" aria-label="The read-only token"${busy ? " readonly" : ""}></label>`
     + `<span class="dim">Give it read access only. It is kept on this machine, readable by skein alone, and is never shown again.</span>`
     + `<div class="idacts"><button type="button" class="btn" data-ids="cancel"${busy ? " disabled" : ""}>Cancel</button>`
     + `<button type="button" class="btn primary" data-ids="read-go"${busy ? " disabled" : ""}>${busy ? "Storing…" : "Store it"}</button></div></div>`;
@@ -289,6 +289,8 @@ function idsFixButton(fix) {
   return `<button type="button" class="btn${fix.kind === "recipe" ? " quiet" : ""}" data-fix="${esc(fix.kind)}"${data}>${esc(fix.label)}</button>`;
 }
 
+// A form's fields take no keys while it is being sent (`readonly`): it closes when that is done, and
+// what was typed meanwhile would go with it.
 function idsFormKey() {
   return IDS.form ? `${IDS.open}:${IDS.form.kind}:${IDS.form.cred}:${IDS.form.repo || ""}` : "";
 }

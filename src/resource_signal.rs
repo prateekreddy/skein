@@ -822,6 +822,11 @@ struct Room {
     /// How much of `live` is held only because the job queue cannot be read
     /// (`CleanItem::jobs_unread`), rounded up: whether it is in use is not known.
     queue_unread: u64,
+    /// How much of `live` is held only because skein cannot read one of the box's processes
+    /// (`CleanItem::unreadable`), rounded up: whether it is in use is not known.
+    process_unread: u64,
+    /// Which those processes are, as `by` names its own.
+    unread_who: String,
 }
 
 const MIB: u64 = 1024 * 1024;
@@ -840,25 +845,28 @@ fn room(clean: Option<&CleanList>) -> Option<Room> {
             .sum::<u64>()
             .div_ceil(MIB)
     };
+    let named = |who: fn(&CleanItem) -> &str| {
+        let mut live: Vec<&CleanItem> = clean
+            .items
+            .iter()
+            .filter(|i| i.live && !who(i).is_empty())
+            .collect();
+        live.sort_by_key(|i| std::cmp::Reverse(i.bytes));
+        let mut names: Vec<&str> = Vec::new();
+        for i in live {
+            if !names.contains(&who(i)) && names.len() < 2 {
+                names.push(who(i));
+            }
+        }
+        names.join(" and ")
+    };
     Some(Room {
         clear: clearable_bytes(&removable_now(Some(clean))) / MIB,
         live: held(|_| true),
         queue_unread: held(|i| i.jobs_unread),
-        by: {
-            let mut live: Vec<&CleanItem> = clean
-                .items
-                .iter()
-                .filter(|i| i.live && !i.held_by.is_empty())
-                .collect();
-            live.sort_by_key(|i| std::cmp::Reverse(i.bytes));
-            let mut by: Vec<&str> = Vec::new();
-            for i in live {
-                if !by.contains(&i.held_by.as_str()) && by.len() < 2 {
-                    by.push(&i.held_by);
-                }
-            }
-            by.join(" and ")
-        },
+        process_unread: held(|i| !i.unreadable.is_empty()),
+        by: named(|i| &i.held_by),
+        unread_who: named(|i| &i.unreadable),
     })
 }
 
@@ -1802,22 +1810,34 @@ mod words {
 
     /// "3.0G of it is in use now", and when skein knows what is using it, ", by cargo (pid
     /// 1234)" after it (SKEIN-1475). A clause of its own, never inside parentheses: the holder
-    /// carries its own. What is held only because the job queue cannot be read is said apart, with
-    /// that reason (SKEIN-2051).
+    /// carries its own. What is held only because the job queue or one of the box's processes
+    /// cannot be read is said apart, with that reason (SKEIN-2051).
     pub(super) fn in_use(room: &Room) -> String {
-        let used = room.live.saturating_sub(room.queue_unread);
-        let known = match room.by.as_str() {
-            "" => format!("{} of it is in use now", gib_up(used)),
-            by => format!("{} of it is in use now, by {by}", gib_up(used)),
+        let mut said = match (in_use_now(room), room.by.as_str()) {
+            (0, _) => String::new(),
+            (used, "") => format!("{} of it is in use now", gib_up(used)),
+            (used, by) => format!("{} of it is in use now, by {by}", gib_up(used)),
         };
-        match (used, room.queue_unread) {
-            (_, 0) => known,
-            (0, unread) => format!("{} of it may be in use: {QUEUE_UNREAD}", gib_up(unread)),
-            (_, unread) => format!(
-                "{known}, and {} more may be: {QUEUE_UNREAD}",
-                gib_up(unread)
-            ),
+        let process = format!("skein cannot read {}", room.unread_who);
+        for (mib, why) in [
+            (room.process_unread, process.as_str()),
+            (room.queue_unread, QUEUE_UNREAD),
+        ] {
+            if mib == 0 {
+                continue;
+            }
+            said = match said.as_str() {
+                "" => format!("{} of it may be in use: {why}", gib_up(mib)),
+                before => format!("{before}, and {} more may be: {why}", gib_up(mib)),
+            };
         }
+        said
+    }
+
+    /// What of `room`'s `live` something was found using.
+    fn in_use_now(room: &Room) -> u64 {
+        room.live
+            .saturating_sub(room.queue_unread + room.process_unread)
     }
 
     /// Why something nothing was found using is held all the same (`CleanItem::jobs_unread`), as
@@ -1874,8 +1894,15 @@ mod words {
                     in_use(room)
                 );
                 let mut told = said.clone();
-                if room.live > room.queue_unread {
+                if in_use_now(room) > 0 {
                     told.push_str(" What is in use can be cleared once nothing has it open.");
+                }
+                if room.process_unread > 0 {
+                    told.push_str(&format!(
+                        " {} has to end before skein can tell: stop it if you started it, or ask \
+                         the person.",
+                        room.unread_who
+                    ));
                 }
                 if room.queue_unread > 0 {
                     told.push_str(
@@ -3281,6 +3308,8 @@ mod tests {
             live,
             by: "cargo (pid 1234)".into(),
             queue_unread: 0,
+            process_unread: 0,
+            unread_who: String::new(),
         };
         texts.extend([
             words::near_limit(8806, 10240, &target, Some(&room(5120, 0)), at(0)),
@@ -3902,6 +3931,61 @@ mod tests {
             )),
             "{}",
             both.hold
+        );
+    }
+
+    /// **What is held only because one of the box's processes cannot be read is said to be that,
+    /// not in use** (SKEIN-2051), in the disk ask's total as in its list: alone, and beside a
+    /// build that is running and a folder held for the job queue.
+    ///
+    /// What would make it fail: `room` not reading `CleanItem::unreadable` (the total says "in use
+    /// now").
+    #[test]
+    fn a_folder_held_for_an_unreadable_process_names_the_process_and_not_a_use() {
+        let hidden = CleanItem {
+            unreadable: "sshd (pid 77)".into(),
+            ..running_target(3072)
+        };
+        let ask = disk_ask(&next(None, &over_with(0, 2048, vec![hidden.clone()])));
+        assert_eq!((ask.amount, ask.live_mb), (0, 3072), "{ask:?}");
+        let told = ask.enter.expect("said");
+        assert!(
+            told.contains(
+                "3.0G of it may be in use: skein cannot read sshd (pid 77), so nothing skein lists"
+            ) && !told.contains("in use now")
+                && !told.contains("once nothing has it open"),
+            "{told}"
+        );
+        assert!(
+            told.contains("sshd (pid 77) has to end before skein can tell"),
+            "{told}"
+        );
+
+        let held = |shown: &str, mib| CleanItem {
+            live: true,
+            ..item(shown, "build output", mib)
+        };
+        let building = CleanItem {
+            held_by: "cargo (pid 4242)".into(),
+            ..held("~/work/one/target", 1024)
+        };
+        let queued = CleanItem {
+            jobs_unread: true,
+            ..held("~/work/two/target", 2048)
+        };
+        let all = disk_ask(&next(
+            None,
+            &over_with(0, 2048, vec![hidden, building, queued]),
+        ));
+        assert_eq!(all.live_mb, 6144, "{all:?}");
+        assert!(
+            all.hold.contains(
+                "1.0G of it is in use now, by cargo (pid 4242), and 3.0G more may be: skein \
+                 cannot read sshd (pid 77), and 2.0G more may be: skein cannot read the fleet's \
+                 heavy-work queue"
+            ),
+            "{}",
+            all.hold
         );
     }
 

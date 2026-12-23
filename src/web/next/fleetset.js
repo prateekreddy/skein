@@ -207,12 +207,14 @@ function fsMachinesHtml() {
   return html;
 }
 
-async function fsPair(kind) {
+// `again` is a join sent once more when its tunnel is up, as it was first sent. What is in the fields
+// is the person's throughout: they are read as the button is pressed and never written.
+async function fsPair(kind, again = null) {
   const P = FS.pair;
   if (P.busy) return;
-  const body = kind === "offer"
+  const body = again || (kind === "offer"
     ? { address: (document.getElementById("fsofferaddr") || {}).value || "" }
-    : { address: (document.getElementById("fsjoinaddr") || {}).value || "", code: (document.getElementById("fsjoincode") || {}).value || "" };
+    : { address: (document.getElementById("fsjoinaddr") || {}).value || "", code: (document.getElementById("fsjoincode") || {}).value || "" });
   P.busy = true; P.said = kind === "join" ? "Pairing…" : ""; P.tone = "";
   drawFleetSet();
   try {
@@ -234,11 +236,6 @@ async function fsPair(kind) {
   }
   P.busy = false;
   drawFleetSet();
-  // The address typed stays in its field after the redraw, so a mistyped code is fixed alone.
-  for (const [id, v] of Object.entries(kind === "offer" ? { fsofferaddr: body.address } : { fsjoinaddr: body.address, fsjoincode: body.code })) {
-    const el = document.getElementById(id);
-    if (el) el.value = v;
-  }
 }
 
 // ---------- A machine reached through SSH (SKEIN-1752) ----------
@@ -378,11 +375,7 @@ async function fsTunnelTick() {
     fsDrawTunnels();
     if (w.done) {
       FT.join = null;
-      for (const [id, v] of Object.entries({ fsjoinaddr: J.address, fsjoincode: J.code })) {
-        const el = document.getElementById(id);
-        if (el) el.value = v;
-      }
-      fsPair("join");
+      fsPair("join", { address: J.address, code: J.code });
     }
   }
   if (down) {

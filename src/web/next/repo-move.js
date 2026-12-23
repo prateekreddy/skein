@@ -323,7 +323,7 @@ function drawRepoImport() {
     + `<div class="note">A repo moved from another machine by file: choose the sealed file it saved, then type the passphrase it was sealed with. `
     + `The repo arrives archived and checked, and nothing of it starts until the machine it left records the code its import ends with.</div>`
     + `<div class="mvsec"><label class="rptype">The sealed file<input type="file" id="rifile"${RI.busy ? " disabled" : ""}></label>${chosen}`
-    + (RI.ticket ? `<label class="rptype">Passphrase<input type="password" id="ripass" value="${esc(RI.pass)}" autocomplete="off"></label>`
+    + (RI.ticket ? `<label class="rptype">Passphrase<input type="password" id="ripass" value="${esc(RI.pass)}" autocomplete="off"${RI.busy ? " readonly" : ""}></label>`
       + `<div class="rpmvbtns"><button type="button" class="btn primary" id="rigo"${RI.busy ? " disabled" : ""}>${esc(RI.busy === "import" ? "Importing…" : "Import")}</button></div>` : "")
     + `<div class="rpsaid${RI.tone ? ` ${RI.tone}` : ""}" id="risaid" aria-live="polite">${esc(RI.busy === "send" ? `Sending ${RI.name} to skein…` : RI.said)}</div>`
     + (RI.repo ? `<div class="rpmvbtns"><button type="button" class="btn" id="riopen" data-repo="${esc(RI.repo)}">Open ${esc(RI.repo)}'s page for its code</button></div>` : "")

@@ -108,9 +108,9 @@ const frSaid = key => {
   return s ? `<div class="frsaid ${s.tone || ""}" data-said="${esc(key)}">${esc(s.text)}</div>` : "";
 };
 function frBody(step, walk) {
-  const busy = FR.busy === step.key;
+  const busy = FR.busy === step.key;   // its fields take no keys then: the step goes when it is done
   if (step.key === "machine") {
-    return `<div class="frform"><label>Name for this machine<input type="text" id="frmachine" placeholder="mac-studio" autocomplete="off" spellcheck="false"></label>`
+    return `<div class="frform"><label>Name for this machine<input type="text" id="frmachine" placeholder="mac-studio" autocomplete="off" spellcheck="false"${busy ? " readonly" : ""}></label>`
       + `<button type="button" class="btn primary" data-fr="machine"${busy ? " disabled" : ""}>${busy ? "Naming it…" : "Name it"}</button></div>`
       + `<span class="dim">Letters, digits, '.', '-' and '_'. You can change it later on Fleet.</span>${frSaid("machine")}`;
   }
@@ -122,8 +122,8 @@ function frBody(step, walk) {
   if (step.key === "identity") {
     // Whether there is one is not known (`FR.error` says why), so none is asked for.
     if (walk.unread) return "";
-    return `<div class="frform"><label>Name for this identity<input type="text" id="frname" value="personal" autocomplete="off" spellcheck="false"></label>`
-      + `<label class="wide">Commits as<input type="text" id="frcommit" placeholder="Your Name &lt;you@example.com&gt;" autocomplete="off" spellcheck="false"></label>`
+    return `<div class="frform"><label>Name for this identity<input type="text" id="frname" value="personal" autocomplete="off" spellcheck="false"${busy ? " readonly" : ""}></label>`
+      + `<label class="wide">Commits as<input type="text" id="frcommit" placeholder="Your Name &lt;you@example.com&gt;" autocomplete="off" spellcheck="false"${busy ? " readonly" : ""}></label>`
       + `<button type="button" class="btn primary" data-fr="identity"${busy ? " disabled" : ""}>${busy ? "Making it…" : "Make it"}</button></div>`
       + `<span class="dim">Leave "Commits as" empty to commit as the fleet's own committer.</span>${frSaid("identity")}`;
   }

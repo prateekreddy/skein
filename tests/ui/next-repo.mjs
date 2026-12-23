@@ -987,6 +987,34 @@ await check("its page gives it a GitHub identity in full, for reading only, or n
   if (!(await until(async () => { const r = await rec(); return !r.identity && !r.identity_reads_only; }))) throw new Error(`the server has ${JSON.stringify(await rec())}`);
   if (!(await until(async () => !(await page.locator("#rplaccess").count()) && (await said()).includes("no GitHub token")))) throw new Error(`none again says ${JSON.stringify(await said())}`);
 });
+// SKEIN-2051.
+await check("an identity chosen while one is being saved stays chosen, how much of it too, and each is saved in turn", async () => {
+  const posts = [];
+  let gate = null;
+  const hold = async route => { posts.push(route.request().postDataJSON()); await gate; await route.continue(); };
+  await page.route("**/api/repos/notes/settings", hold);
+  const said = () => text('#repopage [data-said="local_identity"]');
+  let go;
+  const held = () => { gate = new Promise(r => { go = r; }); };
+  held();
+  await page.locator("#rplid").selectOption("work");
+  if (!(await until(async () => posts.length === 1 && (await said()) === "saving…"))) throw new Error("the choice did not start saving");
+  if ((await page.locator("#rplid").inputValue()) !== "work") throw new Error("the choice is not shown while it is saved");
+  await page.locator("#rplid").selectOption("bot");
+  go();
+  if (!(await until(async () => posts.length === 2 && (await said()) === "Saved."))) throw new Error(`it says ${await said()} after ${JSON.stringify(posts)}`);
+  if ((await page.locator("#rplid").inputValue()) !== "bot") throw new Error("the last choice is not shown");
+  held();
+  await page.locator("#rplaccess").selectOption("read");
+  if (!(await until(async () => posts.length === 3 && (await said()) === "saving…"))) throw new Error("reading only did not start saving");
+  if ((await page.locator("#rplaccess").inputValue()) !== "read") throw new Error("reading only is not shown while it is saved");
+  go();
+  if (!(await until(async () => (await said()) === "Saved."))) throw new Error(`it says ${await said()}`);
+  if (JSON.stringify(posts.map(p => [p.identity, p.identity_reads_only])) !== JSON.stringify([["work", false], ["bot", false], ["bot", true]])) throw new Error(`it sent ${JSON.stringify(posts)}`);
+  await page.locator("#rplid").selectOption("");
+  if (!(await until(async () => posts.length === 4 && (await said()) === "Saved."))) throw new Error("it did not go back to none");
+  await page.unroute("**/api/repos/notes/settings", hold);
+});
 
 // ---- a repo only on this machine, against the real route (moved from addlocal.mjs) ----
 // What the master copy's own config says for `key`, read as a file and never as git in it.
@@ -1041,6 +1069,27 @@ await check("a one-time copy is made by the real server, which records where it 
   await page.locator('#railbody .rrepo[data-repo="copy"] .rn').click();
   if (!(await until(async () => (await page.locator("#rpcopiedfrom").count()) > 0))) throw new Error("its page does not say where it came from");
   if (await text("#rpcopiedfrom") !== "https://git.example.test/upstream") throw new Error(`its page says ${await text("#rpcopiedfrom")}`);
+});
+// SKEIN-2051.
+await check("a refused save that lands on another repo's page is a notice there, and not said under that repo's setting", async () => {
+  let go;
+  const gate = new Promise(r => { go = r; });
+  let sent = 0;
+  const refuse = async route => { sent++; await gate; await route.fulfill({ status: 400, contentType: "text/plain", body: "no such branch" }); };
+  await page.route("**/api/repos/notes/settings", refuse);
+  await page.locator('#railbody .rrepo[data-repo="notes"] .rn').click();
+  if (!(await until(async () => (await text("#repopage h1")) === "notes" && (await visible("#rpbase"))))) throw new Error("notes's page did not open");
+  await page.locator("#rpbase").fill("nowhere");
+  await page.locator("#rpbase").blur();
+  if (!(await until(() => sent === 1))) throw new Error("nothing was sent");
+  await page.locator('#railbody .rrepo[data-repo="copy"] .rn').click();
+  if (!(await until(async () => (await text("#repopage h1")) === "copy" && (await visible("#rpbase"))))) throw new Error(`copy's page did not open: ${JSON.stringify(await text("#repopage"))}`);
+  go();
+  const notices = () => page.locator("#notices .ntext").allInnerTexts();
+  if (!(await until(async () => (await notices()).includes("In notes's settings: Not saved: no such branch")))) throw new Error(`the notices are ${JSON.stringify(await notices())}`);
+  if ((await text('#repopage [data-said="base_branch"]')) !== "") throw new Error(`copy's own row says ${await text('#repopage [data-said="base_branch"]')}`);
+  await page.locator("#notices button[data-notice]").last().click();
+  await page.unroute("**/api/repos/notes/settings", refuse);
 });
 // Two adds in a row (SKEIN-1696), on /next's button: the second over the master copy the first's
 // removal kept, so the add ends with a note. **What would make this fail:** the button not drawn

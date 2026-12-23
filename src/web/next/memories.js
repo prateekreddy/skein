@@ -218,9 +218,10 @@ async function showMemoryStep(commit) {
 
 // An edit, or a past version put back. `text` goes to the store's file and is one commit, the
 // owner's. A file that moved since it was read is not overwritten: the answer is 409, the text typed
-// stays in the editor, and what the file says now is shown under it.
+// stays in the editor, and what the file says now is shown under it. What is typed while it is being
+// saved stays too, as a change not saved yet.
 async function saveMemory(text, done) {
-  const repo = MM.repo, name = MM.sel;
+  const repo = MM.repo, name = MM.sel, was = MM.draft;
   if (!MM.file || MM.busy) return;
   MM.busy = true; MM.said = { text: "saving…", tone: "" };
   renderMemories();
@@ -230,8 +231,10 @@ async function saveMemory(text, done) {
     });
     if (MM.repo !== repo || MM.sel !== name) { MM.busy = false; return; }
     if (!memoryIsFor(file, repo, name)) throw new Error("skein answered for another file");
-    MM.file = file; MM.draft = file.text; MM.past = null; MM.theirs = null;
-    MM.said = { text: `${done} Every box of ${repo} reads the new text the next time it opens the file.`, tone: "ok" };
+    const more = MM.draft !== was;
+    MM.file = file; MM.past = null; MM.theirs = null;
+    if (!more) MM.draft = file.text;
+    MM.said = { text: `${done} Every box of ${repo} reads the new text the next time it opens the file.${more && memDirty() ? " What you typed after that is not saved yet." : ""}`, tone: "ok" };
   } catch (e) {
     if (MM.repo !== repo || MM.sel !== name) { MM.busy = false; return; }
     MM.said = { text: `Not saved: ${e.message}`, tone: "bad" };
