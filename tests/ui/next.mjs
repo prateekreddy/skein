@@ -155,7 +155,8 @@ await check("the rail shows Inbox, Fleet and Settings", async () => {
   }
 });
 await check("every repo has its line, a quiet one folded with its count", async () => {
-  if (!(await until(async () => (await railText()).includes("alpha")))) throw new Error(`the rail says: ${await railText()}`);
+  // The repos may be drawn before the boxes are read, and say no count until they are.
+  if (!(await until(async () => (await railText()).includes("running")))) throw new Error(`the rail says: ${await railText()}`);
   for (const [repo, note] of [["alpha", "2 running"], ["beta", "1 running"], ["gamma", "none running"]]) {
     const line = page.locator(`#railbody .rrepo.folded[data-repo="${repo}"]`);
     if (!(await line.isVisible())) throw new Error(`${repo} is not a folded line: ${await railText()}`);

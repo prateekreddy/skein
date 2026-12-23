@@ -27,7 +27,7 @@ function renderRail() {
     html += folded.map(l => `<button type="button" class="rrepo folded" data-repo="${esc(l.repo)}" aria-expanded="false">`
       + `<span class="chev">▸</span><span class="rn">${esc(l.repo || "no repo")}</span>`
       + (l.dot ? `<span class="dot ${l.dot}"></span>` : "")
-      + `<span class="rc">${esc(foldedNote(l))}</span></button>`).join("");
+      + `<span class="rc">${esc(foldedNote(l, !!NX.boxesAt))}</span></button>`).join("");
   }
   if (tree.stopped.boxes.length) {
     html += `<div class="rsep"></div>`;

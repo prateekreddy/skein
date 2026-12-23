@@ -141,8 +141,10 @@ export function railTree(boxes, { repos = [], archived = [], open = [], folds = 
   return { repos: repoLines, stopped: { folded: stoppedFolded, boxes: stopped }, archived: [...away].sort() };
 }
 
-// What a folded repo's line says on its right.
-export function foldedNote(line) {
+// What a folded repo's line says on its right. Nothing until the boxes have been read: the repos may
+// come first, and a line with no box yet is not one with none running.
+export function foldedNote(line, boxesRead) {
+  if (!boxesRead) return "";
   return line.running ? `${line.running} running` : "none running";
 }
 

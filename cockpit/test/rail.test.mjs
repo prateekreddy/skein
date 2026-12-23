@@ -44,8 +44,10 @@ test("stopped boxes leave their repo for one folded line at the end", () => {
   assert.equal(t.stopped.folded, true);
   assert.deepEqual(line(t, "slate").boxes.map(b => b.name), ["main"], "the stopped box is not under its repo");
   // A repo whose only box is stopped still has its line, and says none of them run.
-  assert.equal(foldedNote(line(t, "notes")), "none running");
-  assert.equal(foldedNote(line(t, "billing")), "2 running");
+  assert.equal(foldedNote(line(t, "notes"), true), "none running");
+  assert.equal(foldedNote(line(t, "billing"), true), "2 running");
+  // The repos came before the boxes: how many run is not known, and not said to be none.
+  assert.equal(foldedNote(line(t, "notes"), false), "");
 });
 
 // SKEIN-1629 on the rail: the engine's states the groups do not know. Each falls to `stale` in the
