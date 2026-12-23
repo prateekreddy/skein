@@ -489,7 +489,12 @@ pub fn docker_data_root() -> String {
 /// existing file is read first and kept if it holds other settings, a file that cannot be parsed is
 /// reported and left exactly as it is rather than overwritten with something valid, and the new
 /// content is re-read from disk before it replaces the old one.
+///
+/// Only on a machine this process may change: the file is `/etc`'s, or the person's home's.
 pub(super) fn install_docker_config(sandbox: &str) -> Result<(), String> {
+    if !crate::place::may_change_this_machine() {
+        return Ok(());
+    }
     // Empty when Docker keeps its own disk. Passed either way so the script has one shape.
     let root = if load_config().fleet_one_disk {
         docker_data_root()

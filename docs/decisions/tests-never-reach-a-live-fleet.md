@@ -72,8 +72,13 @@ scripts default to `/boxes` on their own (`src/plugin/bin/skein-mcp`, `src/plugi
   until they name a stub (SKEIN-2055). A test that clears its child's environment, or talks to the
   socket itself, is not covered. Two tests use a real daemon, both ignored but in
   `image/docker-check.sh`, whose daemon is in the image it booted.
-- `src/bin/skein-server/reconcilers.rs` — `look_after_docker`: a server a test started does not
-  shield or restart the machine's daemon (SKEIN-2055).
+- `src/place/mod.rs` — `may_change_this_machine`, the one question asked before skein changes what
+  neither path moves. A test's skein, and a server or command a test started, may not, unless the
+  test has installed a stand-in. Asked before the Docker watchdog looks, `daemon.json` is written, a
+  package is installed, a filesystem quota is set, the cockpit's default port is held, and a login
+  is moved in or out of the home of the person running the suite.
+- `src/fleet/boxcgroup.rs` — `Kernel::over`: a run over a tree that is not the machine's sets no
+  property on the user manager's slices.
 - `src/util.rs:153-176` — `cgroup_root` refuses a test that names no cgroup root
   (`$SKEIN_TEST_CGROUP_ROOT`), or names the machine's. The cgroup tree is the kernel's, not under
   the fleet root, and a test server's unowned pass offered every real box's empty cgroup to `rmdir`

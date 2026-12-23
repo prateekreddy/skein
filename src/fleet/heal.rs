@@ -118,3 +118,51 @@ pub(super) fn docker_not_pointed(sandbox: &str, e: &str) -> String {
          and the dockerd that starts after that keeps its containers inside."
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testutil::{env_lock, env_pins, tempdir};
+
+    /// **A test's skein leaves the machine as it was**, whatever it pinned: Docker's `daemon.json`,
+    /// the cockpit's port, and the logins in a home the test did not name.
+    ///
+    /// No stand-in is installed, so a crossing any of them made would be refused with a panic by
+    /// `Place::spawning` before it ran.
+    ///
+    /// What makes it fail: any of the five no longer asking `place::may_change_this_machine`.
+    #[test]
+    fn a_tests_skein_changes_nothing_of_the_machines() {
+        let _env = env_lock();
+        let (home, fleet) = (tempdir(), tempdir());
+        let mut pins = env_pins();
+        pins.set("SKEIN_HOME", &home)
+            .set("SKEIN_FLEET_ROOT", &fleet);
+        pins.unset("SKEIN_SERVER_PORT").unset("HOME");
+        let sandbox = fleet_sandbox();
+
+        assert_eq!(install_docker_config(&sandbox), Ok(()));
+        assert_eq!(ensure_fleet_door(&sandbox), Ok(()));
+        assert_eq!(super::super::login::heal_logins(), Ok(Vec::new()));
+        sync_fleet_login(&sandbox);
+        let shared = super::super::login::share_login_with_boxes().unwrap();
+        assert!(shared.reached.is_empty() && shared.left.is_empty());
+    }
+
+    /// **The home of the person running the suite is told from one a test made**, by any name for it.
+    ///
+    /// What makes it fail: the two compared by name alone, or a home that is not known taken for a
+    /// test's.
+    #[test]
+    fn the_persons_home_is_told_from_a_tests() {
+        let (person, test) = (tempdir(), tempdir());
+        let (person, test): (&std::path::Path, &std::path::Path) = (person.as_ref(), test.as_ref());
+        let link = test.join("link");
+        std::os::unix::fs::symlink(person, &link).unwrap();
+        assert!(is_not_the_persons(Some(test), Some(person)));
+        assert!(!is_not_the_persons(Some(person), Some(person)));
+        assert!(!is_not_the_persons(Some(&link), Some(person)));
+        assert!(!is_not_the_persons(None, Some(person)));
+        assert!(!is_not_the_persons(Some(test), None));
+    }
+}

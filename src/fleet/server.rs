@@ -236,7 +236,14 @@ fn install_doorway(sandbox: &str) -> Result<(), String> {
 /// The already-open case costs one `exec` and nothing else: a doorway that holds the port is left
 /// alone rather than reinstalled, because the launch path is not where an upgrade belongs (that is
 /// [`reload_server`], which swaps it deliberately).
+///
+/// A test's skein that names no `$SKEIN_SERVER_PORT` opens none: the default is the live cockpit's
+/// port, and a doorway holding it would be the cockpit.
 pub fn ensure_fleet_door(sandbox: &str) -> Result<(), String> {
+    let named = std::env::var("SKEIN_SERVER_PORT").is_ok_and(|p| !p.trim().is_empty());
+    if !named && !crate::place::may_change_this_machine() {
+        return Ok(());
+    }
     if door_holds_port(sandbox, server_sandbox_port()) {
         return Ok(());
     }

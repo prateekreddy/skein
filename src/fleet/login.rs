@@ -810,6 +810,9 @@ pub(super) fn heal_by_bash(home: &std::path::Path) -> Result<String, String> {
 /// It costs two more `cat`s a minute and almost never writes — [`login_move`] returns `Neither` when
 /// the two copies are already the same bytes, which is the ordinary case.
 pub fn heal_logins() -> Result<Vec<String>, String> {
+    if !home_logins_are_ours() {
+        return Ok(Vec::new());
+    }
     let sandbox = fleet_sandbox();
     let boxes = login_boxes();
     let (names, mut say) = match &boxes {
@@ -911,6 +914,9 @@ fn promoted_from(source: &str, root: &str) -> (String, String) {
 ///
 /// Which boxes is [`login_boxes`]'s answer, so a visiting box is never one of them.
 pub(super) fn share_login_with_boxes() -> Result<Shared, String> {
+    if !home_logins_are_ours() {
+        return Ok(Shared::default());
+    }
     let LoginBoxes { boxes, left } = login_boxes()?;
     let sandbox = fleet_sandbox();
     let told =

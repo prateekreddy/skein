@@ -215,6 +215,10 @@ fn a_boxs_use_is_read_from_its_project_and_matches_du() {
     std::os::unix::fs::symlink("/etc", web.join("tree/out")).unwrap();
     assert_eq!(box_bytes(&web), None, "read from a quota before it had one");
 
+    // A test's skein sets no limit on a filesystem, unless it says the machine is its own to change:
+    // this volume is.
+    assert_eq!(adopt_box(&web), Adopted::Unsupported);
+    let _own = skein::place::seam::install(Box::new(|_| None));
     let adopted = adopt_box(&web);
     assert!(
         matches!(adopted, Adopted::Quota { .. }),
@@ -315,6 +319,7 @@ fn a_volume_without_projects_is_walked() {
     let scratch = Scratch::temp("quota-none");
     let dir = scratch.join("plain-box");
     write(&dir.join("tree/f.bin"), 1);
+    let _own = skein::place::seam::install(Box::new(|_| None));
     let adopted = adopt_box(&dir);
     assert!(
         !matches!(adopted, Adopted::Quota { .. }),

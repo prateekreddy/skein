@@ -317,6 +317,8 @@ fn the_doorway_supervisor_stops_when_the_teardown_runs_and_not_when_the_fixture_
         skein_server()
             .env("SKEIN_HOME", home.path())
             .env("SKEIN_FLEET_ROOT", &root)
+            // With no port named, a test's server opens no door for this to stop.
+            .env("SKEIN_SERVER_PORT", free_port().to_string())
             // The warden too, where nothing listens — see the first spawn above.
             .env("SKEIN_WARDEN", "127.0.0.1:1")
             .stdout(Stdio::null())

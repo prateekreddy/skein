@@ -252,7 +252,13 @@ pub fn adopt(dir: &Path, volume_mib: u64, floor_mib: u64) -> Adopted {
 
 /// [`adopt`] for a box's directory on the volume it is on: the volume's size read where the box
 /// is, and the floor worked out from it.
+///
+/// Only on a machine this process may change: the limit is the filesystem's, set as root and kept
+/// after the directory is gone. A test with a volume of its own installs a stand-in to say so.
 pub fn adopt_box(dir: &Path) -> Adopted {
+    if !crate::place::may_change_this_machine() {
+        return Adopted::Unsupported;
+    }
     let Some((volume, _)) = dir.parent().and_then(statvfs) else {
         return Adopted::Unsupported;
     };

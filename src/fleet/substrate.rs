@@ -84,11 +84,12 @@ pub fn ensure_substrate(sandbox: &str, step: &dyn Fn(&str)) -> Result<(), String
 }
 
 /// The whole of what [`ensure_substrate`] sends: the approved lists, then [`SUBSTRATE_SCRIPT`].
-fn substrate_script(apt: &str, npm: &str) -> String {
+pub(crate) fn substrate_script(apt: &str, npm: &str) -> String {
     format!(
-        "SKEIN_APPROVED_APT={}; SKEIN_APPROVED_NPM={}; {SUBSTRATE_SCRIPT}",
+        "SKEIN_APPROVED_APT={}; SKEIN_APPROVED_NPM={}; {}",
         sh_quote(apt),
         sh_quote(npm),
+        crate::substrate::as_this_machine_allows(SUBSTRATE_SCRIPT),
     )
 }
 
