@@ -78,7 +78,7 @@ which takes the lock beside the file.
 | `warden/secret` | the secret skein and the warden share | `warden_client` |
 | `repos/<id>/moved-back.json` | `MovedBack` | `repos::backwards` |
 | `repos/<id>/ci-builds.json` | `CiBuilds` | `fleet::cibuild` |
-| `repos/<id>/runs/` | each box's journal and token counts, a line for each box destroyed, and the receipt of each shared-home import | `reports`, `sharedhome` |
+| `repos/<id>/runs/` | each box's journal and token counts, how far into each transcript those counts go, a line for each box destroyed, and the receipt of each shared-home import | `reports`, `sharedhome` |
 | `repos/<id>/mirror/`, `master/`, `store/` | git repositories | `repos`, `volume` |
 
 Every lock skein takes on a file is `state::locks`': it names each lock's path (`.config.lock`,
