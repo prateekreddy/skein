@@ -600,18 +600,16 @@ fn box_side_state(name: &Name) -> Vec<std::path::PathBuf> {
 /// Where skein keeps what was answered to a box's requests: to push to a repository, for a package,
 /// and its questions.
 fn answers_to_box(name: &Name) -> [std::path::PathBuf; 3] {
-    use crate::state::home;
-    let at = skein_home();
     [
-        home::gitgate_box(&at, name),
-        home::substrate_box(&at, name),
-        home::asks_box(&at, name),
+        crate::state::home::gitgate_box(&skein_home(), name),
+        crate::state::home::substrate_box(&skein_home(), name),
+        crate::state::home::asks_box(&skein_home(), name),
     ]
 }
 
 /// A box is being made under `name`, which no box has now: it begins with no answer an earlier box
 /// of the name was given, and with a making of its own, so no earlier grant is its
-/// ([`crate::state::access::Grant::is_for_this_box`]). Whatever the destroy of the earlier one left.
+/// ([`crate::state::access::is_for_this_box`]). Whatever the destroy of the earlier one left.
 pub(super) fn begin_new_box(name: &Name) -> Result<(), String> {
     for dir in answers_to_box(name) {
         match std::fs::remove_dir_all(&dir) {
@@ -1429,11 +1427,10 @@ pub fn sweep_departed_ask_drop_boxes() -> Result<Vec<String>, String> {
 ///
 /// One line per box or file, for the server's log.
 pub fn sweep_departed_answers() -> Result<Vec<String>, String> {
-    use crate::state::{access, home};
-    let at = skein_home();
+    use crate::state::access;
     let mut said = Vec::new();
     let mut names = std::collections::BTreeSet::new();
-    let grants = access::grants_path(&at);
+    let grants = crate::state::access::grants_path(&skein_home());
     match access::read_grants(&grants) {
         Ok(all) => names.extend(all.into_iter().map(|g| g.box_name)),
         Err(why) => said.push(format!(
@@ -1442,7 +1439,7 @@ pub fn sweep_departed_answers() -> Result<Vec<String>, String> {
         )),
     }
     for kind in ["gitgate", "substrate", "asks"] {
-        let dir = home::decisions_of(&at, kind, "");
+        let dir = crate::state::home::decisions_of(&skein_home(), kind, "");
         match std::fs::read_dir(&dir) {
             Ok(entries) => names.extend(
                 entries
@@ -1476,7 +1473,7 @@ pub fn sweep_departed_answers() -> Result<Vec<String>, String> {
             [
                 root.join(name.as_str()),
                 box_declared(name),
-                home::launch_spec(&at, name),
+                crate::repos::launch_spec_path(name),
             ]
             .iter()
             .all(|left| matches!(left.try_exists(), Ok(false)))
@@ -2318,8 +2315,8 @@ mod tests {
 
     /// Grants for `boxes`, and an answer of each kind to each, as skein keeps them.
     fn given(boxes: &[&str]) {
-        let home = crate::config::skein_home();
-        crate::state::access::update_grants(&crate::state::access::grants_path(&home), |all| {
+        let grants = crate::state::access::grants_path(&crate::config::skein_home());
+        crate::state::access::update_grants(&grants, |all| {
             all.extend(boxes.iter().map(|name| crate::state::access::Grant {
                 box_name: name.to_string(),
                 repo: "o/other".into(),
@@ -2413,15 +2410,16 @@ mod tests {
         let other = vec!["web-other".to_string()];
         assert_eq!(holds(&both), (other.clone(), other));
 
-        let home = crate::config::skein_home();
         let its_own = crate::state::access::Grant {
             box_name: name.to_string(),
-            made: crate::state::declared::made(&home, &name),
+            made: crate::state::declared::made(&crate::config::skein_home(), &name),
             ..Default::default()
         };
-        assert!(its_own.is_for_this_box(&home));
+        let is_its_own =
+            || crate::state::access::is_for_this_box(&crate::config::skein_home(), &its_own);
+        assert!(is_its_own());
         begin_new_box(&name).unwrap();
-        assert!(!its_own.is_for_this_box(&home), "two makings read as one");
+        assert!(!is_its_own(), "two makings read as one");
     }
 
     /// **At server start, only the grants and answers of a box with nothing left of it go.**
@@ -2435,7 +2433,6 @@ mod tests {
         let _lock = env_lock();
         let dir = crate::testutil::tempdir();
         let (root, _pins) = pinned_fleet(&dir);
-        let home = crate::config::skein_home();
         let kept = ["web-a", "web-b", "web-c", "web-d", "web-e"];
         let all = ["web-a", "web-b", "web-c", "web-d", "web-e", "web-gone"];
         given(&all);
@@ -2446,7 +2443,7 @@ mod tests {
 
         plant_fleet(&root, &["web-a"], &[]);
         std::fs::create_dir_all(root.join("web-b")).unwrap();
-        let places = crate::state::places::dir(&home);
+        let places = crate::state::places::dir(&crate::config::skein_home());
         std::fs::create_dir_all(&places).unwrap();
         std::fs::write(places.join("web-c.json"), "{").unwrap();
         crate::testutil::placed("web-d");

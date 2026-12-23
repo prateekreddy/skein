@@ -7,7 +7,7 @@ use super::*;
 
 /// Every grant on record, expired ones included — the cockpit shows those too, because "this box had
 /// access until Tuesday" is the answer to a question the list exists to answer. One given to an
-/// earlier box of the same name is left out ([`Grant::is_for_this_box`]).
+/// earlier box of the same name is left out ([`crate::state::access::is_for_this_box`]).
 ///
 /// A file that will not parse reads as no grants, and that is the safe direction *for this read*:
 /// [`access`] denies, the token refresher places nothing, and a box is locked out rather than let
@@ -24,8 +24,7 @@ pub fn grants() -> Vec<Grant> {
 pub fn grants_on_record() -> Option<Vec<Grant>> {
     match crate::state::access::read_grants(&grants_path()) {
         Ok(mut found) => {
-            let home = skein_home();
-            found.retain(|g| g.is_for_this_box(&home));
+            found.retain(|g| crate::state::access::is_for_this_box(&skein_home(), g));
             Some(found)
         }
         Err(why) => {

@@ -40,11 +40,6 @@ pub struct Grant {
 }
 
 impl Grant {
-    /// Whether this was given to the box that has its name now, not to an earlier one.
-    pub fn is_for_this_box(&self, home: &Path) -> bool {
-        self.made == super::declared::made(home, &self.box_name)
-    }
-
     /// Is this grant still good at `now`?
     ///
     /// An unparseable expiry counts as **expired**, not as permanent. The alternative fails open:
@@ -84,6 +79,11 @@ pub fn update_grants<R>(
     change: impl FnOnce(&mut Vec<Grant>) -> Result<R, String>,
 ) -> Result<R, String> {
     super::locks::update_json(path, change)
+}
+
+/// Whether `grant` was given to the box that has its name now, not to an earlier one.
+pub fn is_for_this_box(home: &Path, grant: &Grant) -> bool {
+    grant.made == super::declared::made(home, &grant.box_name)
 }
 
 /// Remove every grant whose box `gone` answers true for, and answer how many went. A file with
