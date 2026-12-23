@@ -727,8 +727,10 @@ pub(super) struct RestartBoxReq {
 /// `skein restart` and the update pane's restart all take the same hold, so none of them stops a
 /// box another is still bringing up.
 ///
-/// A box skein never placed is started as `skein start` would start it, a manual box: a first start
-/// that failed before placement is exactly the box a person restarts from a terminal.
+/// A box skein never placed is started as `skein start` would start it, a manual box, when a start
+/// of it is on record: a first start that failed before placement is exactly the box a person
+/// restarts from a terminal. A name with nothing of a box here is refused (SKEIN-2065), since a page
+/// that has not heard its box was deleted can still ask.
 pub(super) async fn api_restart_box(
     Path(name): Path<String>,
     body: Option<Json<RestartBoxReq>>,
@@ -1047,8 +1049,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
-    /// The route over the real path: a box skein never placed is taken, not refused (SKEIN-1932),
-    /// so its refusal is the start's own and is kept for the board; and a second press while the
+    /// The route over the real path: a box whose first start failed before skein placed it is taken,
+    /// not refused (SKEIN-1932), so its refusal is the start's own and is kept for the board; a name
+    /// with nothing here is refused and nothing is kept (SKEIN-2065); and a second press while the
     /// first restart is running is refused, with nothing kept.
     ///
     /// What would make this fail: the placement check put back (the refusal is then
@@ -1069,6 +1072,16 @@ mod tests {
                 .0
         };
 
+        let absent = run("thing-nowhere");
+        assert!(
+            absent["error"]
+                .as_str()
+                .is_some_and(|why| why.starts_with("there is no box called thing-nowhere")),
+            "{absent}"
+        );
+        assert_eq!(skein::fleet::last_start_failure("thing-nowhere"), None);
+
+        skein::fleet::remember_start_failure("thing-nowhere", "an earlier failure");
         let unplaced = run("thing-nowhere");
         assert_eq!(unplaced["ok"], false, "{unplaced}");
         let why = unplaced["error"].as_str().unwrap_or_default();

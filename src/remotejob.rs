@@ -1675,6 +1675,54 @@ mod tests {
         );
     }
 
+    /// **A visiting box that is being started is named when its machine is forgotten, and the others
+    /// go all the same** (SKEIN-2065).
+    ///
+    /// What would make it fail: `forget_visiting` waiting for as long as the box is held, or
+    /// stopping at the one that was refused.
+    #[test]
+    fn a_visiting_box_being_started_is_named_and_the_others_are_removed() {
+        let _g = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
+        let _warden = crate::testutil::no_warden();
+        env.set("SKEIN_TEST_DOCKER", "/dev/null/docker");
+        env.set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
+        let _crossing = crate::place::seam::doing_nothing();
+        let [busy, idle] = ["web-amber", "web-blue"].map(|from| {
+            let v =
+                crate::repos::visiting::ensure(&home, "f1ee7abc", "m3-max", "web", from).unwrap();
+            crate::testutil::placed(&v.box_name);
+            v
+        });
+        let name = crate::util::Name::new(&busy.box_name).unwrap();
+        let _held = crate::fleet::hold_start(&name, &mut |_| {}).expect("the hold");
+        let forgetting = std::thread::spawn({
+            let home = home.to_path_buf();
+            move || forget_visiting(&home, "f1ee7abc")
+        });
+        let until = std::time::Instant::now() + Duration::from_secs(30);
+        while !forgetting.is_finished() {
+            assert!(
+                std::time::Instant::now() < until,
+                "it waits for as long as the start"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let said = forgetting.join().unwrap();
+        assert!(
+            said.len() == 1 && said[0].starts_with(&format!("{0}: {0} is already", busy.box_name)),
+            "{said:?}"
+        );
+        assert!(crate::place::shared_record(&idle.box_name).is_none());
+        assert_eq!(
+            crate::repos::visiting::of_fleet(&home, "f1ee7abc"),
+            Ok(vec![busy])
+        );
+    }
+
     /// **A job that arrives while its visiting box is being deleted waits** (SKEIN-2065), and then
     /// looks at whether it is still one.
     ///

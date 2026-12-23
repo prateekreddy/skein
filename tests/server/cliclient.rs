@@ -263,6 +263,13 @@ fn restart_starts_the_server_restarts_through_it_and_keeps_a_failure() {
         return skip("this machine lacks tmux/python3, so it cannot run the doorway or its fleet");
     }
     let fleet = Installed::new("clirestart");
+    // Its first start failed, which is all there is of it: a restart of nothing at all is refused.
+    std::fs::create_dir_all(fleet.home.join("starts")).unwrap();
+    std::fs::write(
+        fleet.home.join("starts/nothing-here.err"),
+        "an earlier failure",
+    )
+    .unwrap();
     let (ok, said) = fleet.verb(&["restart", "nothing-here", "--branch", "feat/x"]);
     assert!(!ok, "a box with no repository was restarted: {said}");
     assert!(said.contains("skein is starting it"), "{said}");
