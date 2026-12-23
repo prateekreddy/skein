@@ -488,7 +488,8 @@ async function ibRestartNow(item, name, plan) {
     d = await r.json().catch(() => ({ ok: false, error: r.statusText }));
   } catch (e) { d = { ok: false, error: e.message }; }
   await Promise.all([loadQueue(), loadInboxLists(), loadBoxes()]);
-  // The agent alone was asked for and the box is out of date, so nothing ended: ask about the box.
+  // The agent alone was asked for, and the box is out of date or its last start did not finish, so
+  // nothing ended: ask about the box.
   const older = boxRestartOlder(boxNamed(name), d, groupOf, loginRestartAlso(name, NX.health));
   if (older) { ibRestartAsk(item, name, older); return; }
   IB.restart = null;

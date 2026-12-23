@@ -473,6 +473,18 @@ test("a box the server finds out of date is asked about whole, whatever its row 
   assert.equal(boxRestartOlder(null, { ok: false, stale: ["scope"] }, groupOf), null);
 });
 
+// SKEIN-2063. What would make it fail: the server's `unfinished` not read, so the refusal is only
+// words, or asked about as a box out of date.
+test("a box the server finds with its last start unfinished is asked about whole, whatever its row said", () => {
+  const row = { name: "a", state: "idle", agent: "claude", cover: "", stale: [] };
+  const plan = boxRestartOlder(row, { ok: false, error: "x", unfinished: "the kit was not installed" }, groupOf);
+  assert.equal(plan.path, "restart");
+  assert.equal(plan.ask, true);
+  assert.match(plan.says, /^This box's last start did not finish,/);
+  assert.equal(boxRestartOlder(row, { ok: false, unfinished: "" }, groupOf), null);
+  assert.equal(boxRestartOlder({ ...row, state: "stale" }, { ok: false, unfinished: "x" }, groupOf), null);
+});
+
 test("a stopped box or a failed start has nothing to restart, and no box has no plan", () => {
   assert.equal(boxRestartPlan({ name: "a", state: "stale" }, groupOf).can, false);
   assert.equal(boxRestartPlan({ name: "a", state: "unknown" }, groupOf).can, false);
