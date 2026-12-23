@@ -1030,6 +1030,9 @@ mod tests {
                 // SKEIN-1518, slice 9: the box's walls, which `skein box-start` applies and
                 // removes before bwrap runs (`BOX_START_REMOVES`).
                 "SKEIN_BOX_WALLS",
+                // SKEIN-1518: the floors, handed to `skein box-cgroup` and held by no box
+                // (`boxcgroup::DIFFERENCES`, 5).
+                "SKEIN_FLEET_GUARANTEES",
                 "SKEIN_FLEET_LIMITS",
                 "SKEIN_NPM_PREFIX",
                 "SSH_AUTH_SOCK",
