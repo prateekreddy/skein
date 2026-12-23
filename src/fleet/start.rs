@@ -3023,32 +3023,12 @@ mod tests {
         );
     }
 
-    /// The launcher's start-id block, lifted rather than restated — a copy here could mint ids the
-    /// real launcher does not.
-    fn launcher_writes_start_id(tmp: &std::path::Path) -> String {
-        let lines: Vec<&str> = BOX_SESSION_SH.lines().collect();
-        let at = lines
-            .iter()
-            .position(|l| l.starts_with("start_id=\"$(date"))
-            .expect("the start-id block moved");
-        let block = lines[at..at + 2].join("\n");
-        let out = std::process::Command::new("bash")
-            .arg("-c")
-            .arg(format!(
-                // `tmp_at` is the launcher's held `tmp` (SKEIN-1287); the plain path stands in.
-                "set -uo pipefail; tmp={}; tmp_at=\"$tmp\"\n{}\n{block}",
-                crate::util::sh_quote(&tmp.to_string_lossy()),
-                crate::fleet::kit::launcher_write_helpers(),
-            ))
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "the launcher's start-id block failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+    /// The start's own id, as the start of process `pid` writes it.
+    fn start_writes_its_id(tmp: &std::path::Path, pid: u32) -> String {
+        let held = crate::fleet::boxstart::Held::open_path(tmp).unwrap();
+        crate::fleet::boxstart::write_start_id(&held, pid).expect("the start wrote no id");
         std::fs::read_to_string(tmp.join("skein-start-id"))
-            .expect("the launcher wrote no start id")
+            .unwrap()
             .trim()
             .to_string()
     }
@@ -3100,7 +3080,7 @@ mod tests {
     /// Observed live as the bare-name failure this drives: a box whose provisioning timed out came
     /// up "working", its wait satisfied by the ready marker of the start before.
     ///
-    /// Two consecutive starts, three parties, all running their real lines: the launcher mints the
+    /// Two consecutive starts, three parties, all running their real lines: the start mints the
     /// id, the kit writes the markers, the wait reads them.
     #[test]
     fn a_restarted_boxs_agent_launch_waits_for_its_own_starts_provisioning() {
@@ -3108,7 +3088,7 @@ mod tests {
 
         // Start 1 runs to completion — and, separately, leaves a failure marker behind, which is
         // what a start whose provisioning was killed leaves via the kit's EXIT trap.
-        let first = launcher_writes_start_id(&dir);
+        let first = start_writes_its_id(&dir, 1);
         kit_marks(&dir, "touch \"$startup_ready\" \"$startup_failed\"");
         assert!(
             dir.join(format!("skein-startup.ready.{first}")).exists(),
@@ -3117,7 +3097,7 @@ mod tests {
 
         // Start 2: the launcher has run, provisioning has not. This is the window the wait opens
         // in, with both of start 1's markers still on disk.
-        let second = launcher_writes_start_id(&dir);
+        let second = start_writes_its_id(&dir, 2);
         assert_ne!(first, second, "two starts minted the same id");
         let (code, said) = setup_wait(&dir, 2);
         assert!(

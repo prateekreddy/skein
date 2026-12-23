@@ -15,31 +15,10 @@ use super::*;
 /// overlay, the state, the npm prefix, the project history and `/var/tmp`. The production function,
 /// not a copy, so a change to it is a change to what these tests run: the whole point of this file
 /// is that skein's own idea of its argv is not the authority on what those mounts mean.
-///
-/// **And nothing after it binds either path again.** The launcher goes on adding to the list for
-/// another eight hundred lines, and bwrap applies mounts in order, so a later `binds+=` naming the
-/// npm prefix or `$HOME/.local` would win over this one while every assertion built on it went on
-/// passing. Caught, not assumed: this was written because a rehearsal that added
-/// `binds+=(--bind /usr/local/share/npm-global …)` to the launcher left all three of these tests
-/// green. So the harness refuses rather than testing a mount list a box does not get.
 fn own_binds(
     own: &skein::fleet::binds::Own,
     can_overlay: &dyn Fn(&str) -> bool,
 ) -> (Vec<String>, String) {
-    let src = fs::read_to_string(script("box-session.sh")).unwrap();
-    for path in [skein::fleet::binds::NPM_PREFIX, "$HOME/.local"] {
-        let later: Vec<&str> = src
-            .lines()
-            .filter(|l| l.contains("binds+=(") && l.contains(path))
-            .map(str::trim)
-            .collect();
-        assert!(
-            later.is_empty(),
-            "box-session.sh binds {path} into a box after the start of the list built in Rust, so \
-             what this runs is not the mount list a box gets: bwrap applies these in order and a \
-             later bind wins. Found: {later:?}"
-        );
-    }
     let mut said = String::new();
     let words = skein::fleet::binds::own_binds(own, can_overlay, &mut |line| {
         said.push_str(line);

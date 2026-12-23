@@ -583,7 +583,7 @@ impl BoxProcesses {
     /// such a directory (SKEIN-1861).
     ///
     /// **The box's environment is its processes'.** skein lists a box's items from outside it,
-    /// and the launcher's `box-session.sh` exports `PLAYWRIGHT_BROWSERS_PATH` into the session
+    /// and the start sets `PLAYWRIGHT_BROWSERS_PATH` in the session
     /// every process of the box inherits, so `/proc/<pid>/environ` holds both that and whatever
     /// the box set for itself since — in a shell's profile, an agent's settings, a skein-job's
     /// command. A value is spelled as the box spells it, so it is looked up through the process's

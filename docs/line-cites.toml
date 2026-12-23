@@ -98,7 +98,7 @@ line = "|---|---|"
 window = "| architecture said | code says |\u000b|---|---|\u000b| no displayed state from an edge alone | …without saying so (§5) |"
 cited_by = ["docs/prose-symbols.toml"]
 
-["docs/modules.toml:555"]
+["docs/modules.toml:559"]
 line = "# (`seed_shared_paths`, `record_repo_source`) and for `write_atomic` to record where that checkout"
 cited_by = ["docs/prose-symbols.toml"]
 
@@ -738,34 +738,6 @@ cited_by = ["docs/recovery-survey.md"]
 line = "pub scoped: Option<bool>,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/box-session.sh:123"]
-line = "box_path=\"$HOME/.local/bin:/usr/local/share/npm-global/bin:$HOME/.repo-tools/tools/bin:$HOME/.cargo/bin:$HOME/.skein-bin:$PATH\""
-cited_by = ["docs/threat-model.md"]
-
-["src/box-session.sh:747"]
-line = "open_new \"$tmp_at\" skein-start-id && printf '%s\\n' \"$start_id\" >&\"$new_fd\" && land_new =rw || { drop_new; exit 1; }"
-cited_by = ["docs/threat-model.md"]
-
-["src/box-session.sh:925"]
-line = "# No --unshare-pid: the pid recorded below has to be the pid skein sees from outside, or nsenter has"
-cited_by = ["docs/threat-model.md"]
-
-["src/box-session.sh:1060"]
-line = "export DISABLE_AUTOUPDATER=1 DISABLE_UPDATES=1"
-cited_by = ["docs/threat-model.md"]
-
-["src/box-session.sh:1069"]
-line = "export SKEIN_GIT_TOKENS NO_PROXY no_proxy"
-cited_by = ["docs/threat-model.md"]
-
-["src/box-session.sh:1106"]
-line = "export SKEIN_STATE CLAUDE_CODE_TMPDIR"
-cited_by = ["docs/threat-model.md"]
-
-["src/box-session.sh:1176"]
-line = "export SKEIN_REPO_TOOLS=\"$repo_tools\" CARGO_INSTALL_ROOT=\"$repo_tools/tools\" \\"
-cited_by = ["docs/decisions/repos-are-the-trust-boundary.md", "docs/threat-model.md"]
-
 ["src/box_rules.rs:8"]
 line = "//! - **The owner's record**, `state::boxes::rules`. The host writes it, from the cockpit's"
 cited_by = ["docs/designs/move-a-repo.md"]
@@ -912,23 +884,19 @@ cited_by = ["docs/recovery-survey.md"]
 historical = "`save_boxes`' twin: one of the six `no fleet sandbox configured` guards SKEIN-756 deleted, and this is the line it stood on at `e8ff146`, the commit that wrote the survey — checked with `git show e8ff146:src/fleet.rs | sed -n '8346p'`, which prints the guard. `src/fleet.rs:2059` carries the family's reason; these five used to be relative `:N` addresses in the same cell, which no reader resolved and no ledger held, and SKEIN-876 spelled them out. The address is the 2026-09-09 measurement and is meant to stay put: the message is gone from the tree, so there is nothing to re-point it at."
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/boxstart.rs:34"]
+["src/fleet/boxstart.rs:39"]
 line = "pub const SEED_PATHS: [&str; 3] = [\".gitconfig\", \".bashrc\", \".profile\"];"
 cited_by = ["docs/threat-model.md"]
 
-["src/fleet/boxstart.rs:194"]
-line = "pub fn hold("
-cited_by = ["docs/threat-model.md"]
-
-["src/fleet/boxstart.rs:476"]
+["src/fleet/boxstart.rs:481"]
 line = "pub fn login_life(bytes: &[u8], now_ms: f64) -> Option<i64> {"
 cited_by = ["docs/decisions/login-is-judged-by-its-last-refresh.md"]
 
-["src/fleet/boxstart.rs:659"]
+["src/fleet/boxstart.rs:664"]
 line = "merge_login(mine.dir, canon.dir);"
 cited_by = ["docs/threat-model.md"]
 
-["src/fleet/boxstart.rs:824"]
+["src/fleet/boxstart.rs:829"]
 line = "data.insert(\"crossSessionInbound\".into(), \"accept\".into());"
 cited_by = ["docs/threat-model.md"]
 
@@ -1126,7 +1094,7 @@ cited_by = ["docs/decisions/login-is-judged-by-its-last-refresh.md"]
 line = "fn the_two_elections_agree_on_which_login_is_best() {"
 cited_by = ["docs/decisions/login-is-judged-by-its-last-refresh.md"]
 
-["src/fleet/mod.rs:157"]
+["src/fleet/mod.rs:158"]
 line = "/// Every function in this module used to open with `if sandbox.is_empty()`. None of those"
 cited_by = ["docs/recovery-survey.md"]
 
