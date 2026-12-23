@@ -134,7 +134,8 @@ drift with every edit; the landmark in the third column is what to search for.
    `src/git-shim.sh`, `src/sudo-shim.sh` and `src/rustup-shim.sh`, embedded in the binary
    (`fleet::kit`), and `skein box-start` writes each into the box's `bin` after the values that are
    the box's own (slice 9). `skein_gh` is still the second line of the `gh` shim, which a box
-   started from a box reads (SKEIN-1342). `launcher_revision` hashes `launcher_parts()`, the
+   started from a box reads (SKEIN-1342), as it reads `skein_git`, the fourth line of the `git` shim
+   (SKEIN-965). `launcher_revision` hashes `launcher_parts()`, the
    launcher and all five bodies, because what a shim stamps and refuses is part of what a box was
    started with, and `a_change_to_a_shim_body_moves_the_launcher_revision` holds each body to it.
    Every body has a test that runs what a start writes and fails without the body:
@@ -374,9 +375,9 @@ and so are the acts between the sections, which the verb has to do at the same p
 | 12 | agent CLI over the npm prefix | `binds::cli_rows`, `binds::agent_cli` | read each CLI entry's command link in the depot; list the prefix |
 | 13 | Rust toolchain, and the rustup home the session is pointed at | `binds::rust` (`RustIn`) | `mkdir -p ~/.cargo/bin` in the held home, or leave the section out; write the `rustup` shim (755) and, for a `.rustup` of the box's own, make it and write `settings.toml` (644), both by descriptor |
 | 14 | browsers, read-only | `binds::shared_dir` | `mkdir -p` it, or leave it out |
-| 15 | `gh` shim | `binds::gh_runs`, `binds::wrapped`, `binds::gh_shim` | before it: the route to GitHub (`boxgithub::route`) and the gitconfig (`boxgithub::gitconfig`); write the shim (755) and an empty `gh.real` |
+| 15 | `gh` shim | `binds::behind_shim`, `binds::wrapped`, `binds::gh_shim` | before it: the route to GitHub (`boxgithub::route`) and the gitconfig (`boxgithub::gitconfig`); write the shim (755) and an empty `gh.real` |
 | 16 | ssh-agent cover | `binds::ssh_agent` | write an empty `no-ssh-agent` in the root, kept open; `SSH_AUTH_SOCK` removed at the exec |
-| 17 | `git` shim | `binds::wrapped`, `binds::git_shim` | write the shim (755) and an empty `git.real` |
+| 17 | `git` shim | `binds::behind_shim`, `binds::wrapped`, `binds::git_shim` | write the shim (755) and an empty `git.real` |
 | 18 | `docker` shim | `binds::wrapped`, `binds::docker_shim` | write the shim (755) and an empty `docker.real` |
 | — | | | the verb's, before row 1: say the notice, record the store in the tree's `.git/skein-store` (`boxstart::record_store`), read the repo's kinds, and put the notice in front of the pane's command (`boxstart::pane_words`). After row 18: find tmux, or refuse, and exec bwrap over the signal wall (`boxstart::signal_wall`) and the session (`fleet::boxsession`) |
 

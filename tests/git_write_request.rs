@@ -15,8 +15,8 @@
 //! The helper sits on a path every box takes constantly, so it is driven here as git drives it,
 //! over git's own protocol on stdin, rather than as a Rust re-implementation of what it is believed
 //! to do. The `git` shim in front of it is run inside a started box, in
-//! `tests/fleet_launch/boxshims.rs`, and `skein box-request write`, which the shim files through,
-//! here.
+//! `tests/fleet_launch/boxshims.rs`. Here are `skein box-request write`, which the shim files
+//! through, and the shim of a box started inside a box.
 //!
 //! The cases that matter most are the refusals. A helper handing the write token to the wrong
 //! repository has quietly rebuilt the blast radius all of this exists to remove.
@@ -25,7 +25,7 @@ mod common;
 
 use common::{mode_bits_bind, skip, Scratch};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 fn script(name: &str) -> PathBuf {
@@ -81,7 +81,7 @@ impl Box_ {
 
     /// Put a `sleep` first on the scripts' `PATH` that writes `body` to `file` and returns: the file
     /// a host rename was half-way through placing, there by the second look (SKEIN-1553).
-    fn arrives_during_the_wait(&self, file: &std::path::Path, body: &str) {
+    fn arrives_during_the_wait(&self, file: &Path, body: &str) {
         let bin = self.root.join("bin");
         fs::create_dir_all(&bin).unwrap();
         let sleep = bin.join("sleep");
@@ -999,6 +999,80 @@ fn a_pair_grant_answers_the_next_box_of_that_repo_as_it_asks() {
             .exists(),
         "api-main's ask was answered"
     );
+}
+
+/// The `git` that box `name` runs when its start finds `git` on `path`: the shim the start writes
+/// into the box's `bin`, with what the start binds at `git.real` linked there, as bwrap mounts it.
+fn git_of_a_box(boxes: &Path, name: &str, path: &Path) -> PathBuf {
+    use skein::fleet::boxstart::{command_binds, CommandsOf, Held};
+    use std::os::fd::{FromRawFd, OwnedFd};
+    let root = boxes.join(name);
+    let bin = root.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let words = command_binds(&CommandsOf {
+        box_name: name,
+        root: root.to_str().unwrap(),
+        bin: &Held::open_path(&bin).unwrap(),
+        fleet_root: boxes.to_str().unwrap(),
+        fleet_name: "a-fleet",
+        own_repo: "",
+        path: path.to_str().unwrap(),
+        agent_sock: None,
+    })
+    .unwrap_or_else(|e| panic!("{name}: {e}"));
+    let [bind, runs, at, from_fd, shim, _over] = words.as_slice() else {
+        panic!("{name}: not one command, bound with its shim: {words:?}");
+    };
+    assert_eq!([bind.as_str(), from_fd], ["--ro-bind", "--ro-bind-fd"]);
+    // SAFETY: a descriptor left open for bwrap, owned by nothing here.
+    drop(unsafe { OwnedFd::from_raw_fd(shim.parse().unwrap()) });
+    fs::remove_file(at).unwrap();
+    std::os::unix::fs::symlink(runs, at).unwrap();
+    bin.join("git")
+}
+
+/// **A box started inside a box says once that GitHub is blocked** (SKEIN-965): the `git` its start
+/// finds is the outer box's shim, and its own shim runs the git behind that one. The outer box's
+/// name for that git is one its shim has to quote. A box inside the inner one says it once too.
+///
+/// The git and the `curl` that asks whether GitHub answers are both `false`, so every call fails and
+/// every shim that ran it finds GitHub blocked.
+///
+/// What makes it fail: a start that puts its shim over the outer box's; one that cannot read a
+/// quoted name.
+#[test]
+fn a_box_started_inside_a_box_says_once_that_github_is_blocked() {
+    let b = Box_::new("stacked");
+    let blocked = b.root.join("blocked");
+    fs::create_dir_all(&blocked).unwrap();
+    let no = ["/usr/bin/false", "/bin/false"]
+        .into_iter()
+        .find(|p| Path::new(p).is_file())
+        .expect("a `false`");
+    for name in ["git", "curl"] {
+        std::os::unix::fs::symlink(no, blocked.join(name)).unwrap();
+    }
+    let boxes = b.root.join("the boxes");
+    let mut path = blocked.clone();
+    for name in ["outer", "inner", "innermost"] {
+        let git = git_of_a_box(&boxes, name, &path);
+        let out = Command::new("sh")
+            .arg(&git)
+            .args(["ls-remote", "https://github.com/acme/thing.git"])
+            .env("PATH", format!("{}:/usr/bin:/bin", blocked.display()))
+            .env("SKEIN_GIT_TOKENS", &b.tokens)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{name}: git did not fail: {said}");
+        assert_eq!(
+            said.matches("GitHub is blocked by the sandbox's network policy")
+                .count(),
+            1,
+            "{name}: one blocked call, said other than once: {said}"
+        );
+        path = git.parent().unwrap().to_path_buf();
+    }
 }
 
 /// The sentence an inbox answer says, once its fields are checked to say the same (as
