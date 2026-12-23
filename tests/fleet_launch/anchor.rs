@@ -115,7 +115,7 @@ fn a_box_cannot_choose_the_pid_skein_records_as_its_address() {
     })
     .expect("configure the fleet this test is standing in");
     install_launcher(FLEET).expect("install box-session.sh");
-    let fleet = own_sandbox(FLEET);
+    let fleet = sandbox_itself(FLEET);
 
     let launched = fleet
         .exec(
@@ -316,7 +316,7 @@ fn a_box_that_writes_capped_where_its_ceiling_is_read_is_still_read_as_uncapped(
     })
     .expect("configure the fleet this test is standing in");
     install_launcher(FLEET).expect("install box-session.sh");
-    let fleet = own_sandbox(FLEET);
+    let fleet = sandbox_itself(FLEET);
 
     let forge = "capped max=64G,high=60G,pids=8192";
     // The root is bound into the box at its own path, as every box's is.

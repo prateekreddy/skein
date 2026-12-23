@@ -1105,7 +1105,7 @@ check("and they are gone from the scan once the processes are",
 //     the only mention of this tree in it was `OLDPWD=/boxes/…/tree`, left by the `cd` the other
 //     lane's agent made on the way INTO its own worktree, while the lane that owned it was named by
 //     `PWD` and by nothing else — no `$CARGO_MANIFEST_DIR` and no `$CARGO_TARGET_DIR` in that
-//     environment at all, because `own_sandbox(..).exec(..)` hands the tmux a curated one.
+//     environment at all, because `sandbox_itself(..).exec(..)` hands the tmux a curated one.
 //
 // So the three plants below are real `tmux new-session -d` servers, because the shape under test is
 // what tmux does to its own parentage and nothing else reproduces it. Each has a fixture directory

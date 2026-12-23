@@ -530,7 +530,7 @@ mod tests {
         let mut pins = crate::testutil::env_pins();
         pins.set("SKEIN_FLEET_ROOT", dir.join("fleet"));
         pins.set("SKEIN_HOME", dir.join("home"));
-        let here = own_sandbox("skein-fleet");
+        let here = sandbox_itself("skein-fleet");
 
         let missing = seam::install(Box::new(|_: &[String]| {
             Some(vec!["skein-no-such-program-1a2b3c".to_string()])
@@ -601,7 +601,7 @@ mod tests {
 
         // On a thread, because the assertion that matters first is about the world WHILE the call
         // is still inside its deadline.
-        let here = own_sandbox("skein-fleet");
+        let here = sandbox_itself("skein-fleet");
         let crossing = std::thread::spawn(move || {
             here.write("cat > /dev/null", b"a body", Duration::from_secs(4))
         });
@@ -673,7 +673,7 @@ mod tests {
             Some(vec!["sh".to_string(), "-c".into(), "sleep 60".into()])
         }));
 
-        let place = crate::place::own_sandbox("skein-fleet");
+        let place = crate::place::sandbox_itself("skein-fleet");
         // Bigger than any pipe this test could be handed, and the size is chosen against a
         // MEASURED ceiling rather than a remembered one. It read `1 << 20` with the comment
         // "sixteen times the pipe", which assumed the 64 KiB a stock kernel gives: on this box
@@ -941,7 +941,7 @@ mod tests {
             Some(argv.to_vec())
         }));
 
-        let ran = own_sandbox("skein-fleet")
+        let ran = sandbox_itself("skein-fleet")
             .attempt(&it.script, feed.as_bytes(), Duration::from_secs(30))
             .expect("the crossing never ran, so nothing below is about a process");
         assert_eq!(
@@ -1023,7 +1023,7 @@ mod tests {
             Some(argv.to_vec())
         }));
 
-        own_sandbox("skein-fleet")
+        sandbox_itself("skein-fleet")
             .write(&it.script, body.as_bytes(), Duration::from_secs(30))
             .expect("the write never ran, or the crossing it spawned exited non-zero");
 

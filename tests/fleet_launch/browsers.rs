@@ -62,7 +62,7 @@ fn run_in_box(name: &str, workshop: bool, agent: &str, report: &str) -> String {
     if workshop {
         script = with_launch_env(&script, "SKEIN_BOX_PRIVILEGED", "1");
     }
-    let launched = own_sandbox(FLEET)
+    let launched = sandbox_itself(FLEET)
         .exec(&script, Duration::from_secs(60))
         .unwrap_or_else(|e| panic!("start {name}: {e}"));
     let anchor = anchor_from_launch(&launched).expect("the launcher reports its anchor pid");
@@ -471,7 +471,7 @@ fn a_browser_request_is_answered_without_the_owner() {
 /// place it the way a start does, so skein's crossing can find it. Returns the anchor, and leaves
 /// the box running: [`end_box`] stops it.
 fn start_running(name: &str, sandbox_home: &Path, agent: &str, report: &str) -> (u32, String) {
-    let launched = own_sandbox(FLEET)
+    let launched = sandbox_itself(FLEET)
         .exec(
             &session_script(&skein::util::Name::new(name).unwrap(), "skein-agent", agent),
             Duration::from_secs(60),

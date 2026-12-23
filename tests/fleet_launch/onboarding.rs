@@ -231,7 +231,7 @@ fn an_uncovered_box_is_refused_until_it_is_allowed_and_then_says_so_where_someon
     // the test harness where nothing can read it. The session is ended first so that attaching has
     // to relaunch — a live session is a no-op and would prove nothing.
     let anchor = shared_record(adrift).unwrap().ns_pid;
-    own_sandbox(FLEET)
+    sandbox_itself(FLEET)
         .exec(
             &format!(
                 "tmux -S {} kill-server",
@@ -275,7 +275,7 @@ fn an_uncovered_box_is_refused_until_it_is_allowed_and_then_says_so_where_someon
     // in with `true`, so the pane's own copy of the banner (surface 1) cannot reach this socket and
     // be mistaken for skein's.
     let anchor = shared_record(adrift).unwrap().ns_pid;
-    own_sandbox(FLEET)
+    sandbox_itself(FLEET)
         .exec(
             &format!(
                 "tmux -S {} kill-server",
