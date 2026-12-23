@@ -5,7 +5,8 @@
 # Not a script on its own. `skein box-start` writes each box's shim as `#!/bin/sh`, then the
 # four values that are the box's own, then this file, which it carries (`DOCKER_SHIM_SH`):
 #
-#   skein_box            the box's name
+#   skein_box            the box whose containers they are: this one, or, for a box started inside
+#                        a box, the outer one, whose fleet's daemon this is (`binds::containers_of`)
 #   skein_docker         the real `docker`, bound into the box at `<box root>/bin/docker.real`
 #   skein_fleet          the fleet root, for telling whose a compose project is by where it started
 #   skein_cgroup_parent  where the box's containers go (`fleet::container_cgroup_parent`): a path

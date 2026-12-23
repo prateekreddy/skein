@@ -545,6 +545,13 @@ leaving them to be discovered.
    label, or for a stack started before compose was labelled, the box directory compose recorded
    it was started from. The refusal prints the command to run once the person agrees.
 
+   **A box started inside a box makes the outer box's containers.** The daemon is the outer fleet's,
+   and so are the names on it: the outer box's stop is the one that has to find them, and the inner
+   box's name may be another box's there. So the inner box's shim carries the outer box's name and
+   fleet root, stamps with them and refuses by them, and runs the real `docker`, not the outer shim
+   (`binds::containers_of`). Stopping the inner box alone leaves its containers running; stopping
+   the outer box ends them.
+
    **A convention, not a boundary**, in exactly the sense the git shim is: *"the shim is the message,
    not the boundary."* A box holds the daemon. It can curl the socket directly or run the real
    binary, and neither carries what this stamps nor meets what this refuses. So the stop **names
