@@ -831,6 +831,24 @@ fn accept_peers(claude: &Held) -> Edited {
     })
 }
 
+/// How long Claude Code keeps a box's chats, in days: a hundred years. The setting has no value for
+/// "never delete": `0` is refused, and its error says to set a large number. A hundred years back is
+/// still a date the CLI can count to, which a much larger number might not be.
+const KEEP_CHATS_DAYS: u32 = 36_500;
+
+/// A box's chats kept (SKEIN-1847). Claude Code deletes a session's transcript once nothing has
+/// written it for `cleanupPeriodDays`, 30 when nothing says otherwise. Only when absent: a period
+/// somebody set stays.
+fn keep_chats(claude: &Held) -> Edited {
+    edit_json(claude, "settings.json", true, &mut |data| {
+        if data.contains_key("cleanupPeriodDays") {
+            return Ok(Change::Keep);
+        }
+        data.insert("cleanupPeriodDays".into(), KEEP_CHATS_DAYS.into());
+        Ok(Change::Write)
+    })
+}
+
 /// Claude Code's built-in `telemetry` plugin, off unless the fleet's setting turned it on
 /// (SKEIN-1225), in the box's user settings, the one file every Claude session in the box reads.
 /// `false` is skein's value: off, it is added where the key is absent; on, it is removed where it is
@@ -922,6 +940,17 @@ pub fn say_trust(box_name: &str, home: &Held, tree: &str, tell: &mut dyn FnMut(&
             "skein: {box_name}'s ~/.claude.json could not be read or is not JSON this can extend \
              — it is left exactly as it is, so the agent may ask you once to trust {tree}"
         )),
+    }
+}
+
+/// The chats' setting ([`keep_chats`]), and the sentence for a file it could not change.
+pub fn say_keep_chats(box_name: &str, claude: &Held, tell: &mut dyn FnMut(&str)) {
+    if keep_chats(claude) == Edited::LeftAlone {
+        tell(&format!(
+            "skein: {box_name}'s ~/.claude/settings.json could not be read or is not JSON this \
+             can change — it is left exactly as it is, so Claude Code may delete chats nothing has \
+             written for 30 days"
+        ));
     }
 }
 
@@ -1019,6 +1048,7 @@ pub fn prepare(
         say_trust(box_name, &home, &tree.to_string_lossy(), tell);
     }
     accept_peers(&claude);
+    say_keep_chats(box_name, &claude, tell);
     say_telemetry(box_name, &claude, telemetry, tell);
     Ok(Prepared {
         home,
@@ -2249,6 +2279,66 @@ mod tests {
                 "the control start did not make {made}"
             );
         }
+    }
+
+    /// **A box's start keeps its chats: `cleanupPeriodDays` is written where nobody set it, and a
+    /// period somebody set stays** (SKEIN-1847).
+    ///
+    /// What makes it fail: the start not writing the key, so Claude Code deletes chats after its
+    /// own 30 days; writing it over the person's value; dropping the file's other keys; or writing
+    /// through a link at the file's name, or over a file that is not JSON, without a word.
+    #[test]
+    fn a_start_keeps_a_boxs_chats_unless_somebody_set_how_long() {
+        let dir = tempdir();
+        let base: &Path = dir.as_ref();
+        let sandbox = base.join("sandbox-home");
+        std::fs::create_dir_all(&sandbox).unwrap();
+        let start = |name: &str, plant: &dyn Fn(&Path)| {
+            let root = base.join(name);
+            let claude = root.join("home/.claude");
+            std::fs::create_dir_all(root.join("tree")).unwrap();
+            std::fs::create_dir_all(&claude).unwrap();
+            plant(&claude.join("settings.json"));
+            let mut said = String::new();
+            prepare("skein-test", &root, &sandbox, false, "0", &mut |l| {
+                said.push_str(l)
+            })
+            .expect("the start goes on");
+            (claude.join("settings.json"), said)
+        };
+        let read = |at: &Path| -> serde_json::Value {
+            serde_json::from_str(&std::fs::read_to_string(at).unwrap()).unwrap()
+        };
+
+        let (fresh, _) = start("fresh", &|_| {});
+        assert_eq!(read(&fresh)["cleanupPeriodDays"], 36_500);
+
+        let (theirs, _) = start("theirs", &|at| {
+            std::fs::write(at, r#"{"cleanupPeriodDays": 7, "model": "opus"}"#).unwrap()
+        });
+        assert_eq!(read(&theirs)["cleanupPeriodDays"], 7);
+        assert_eq!(read(&theirs)["model"], "opus");
+
+        let (others, _) = start("others", &|at| {
+            std::fs::write(at, r#"{"model": "opus"}"#).unwrap()
+        });
+        assert_eq!(read(&others)["cleanupPeriodDays"], 36_500);
+        assert_eq!(read(&others)["model"], "opus");
+
+        let (broken, said) = start("broken", &|at| std::fs::write(at, "{ not json").unwrap());
+        assert_eq!(std::fs::read_to_string(&broken).unwrap(), "{ not json");
+        assert!(said.contains("may delete chats"), "{said}");
+
+        let decoy = base.join("decoy.json");
+        std::fs::write(&decoy, "{}").unwrap();
+        start("linked", &|at| {
+            std::os::unix::fs::symlink(&decoy, at).unwrap()
+        });
+        assert_eq!(
+            std::fs::read_to_string(&decoy).unwrap(),
+            "{}",
+            "the start wrote through a link at settings.json"
+        );
     }
 
     /// **What a box is given of its repo's and the fleet's, word for word, and the files written for
