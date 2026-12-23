@@ -644,19 +644,13 @@ fn commits(n: u64) -> String {
 }
 
 /// When the transcript of the session whose scratchpad is `scratchpad` was last written, in
-/// seconds: `~/.claude/projects/<project>/<session>.jsonl`, the project and session being the
-/// scratchpad's last two names (`fleet::session_scratchpads`' layout). `None` when there is none.
-pub fn transcript_at(box_dir: &Path, scratchpad: &Path) -> Option<i64> {
-    use std::os::unix::fs::MetadataExt;
-    let session = scratchpad.file_name()?;
-    let project = scratchpad.parent()?.file_name()?;
-    let mut file = session.to_os_string();
-    file.push(".jsonl");
-    let path = box_dir
-        .join("home/.claude/projects")
-        .join(project)
-        .join(file);
-    std::fs::symlink_metadata(path).ok().map(|m| m.mtime())
+/// seconds: `<project>/<session>.jsonl` among the box's chats (`fleet::clean::Chats`), the project
+/// and session being the scratchpad's last two names (`fleet::session_scratchpads`' layout).
+/// `None` when there is none.
+fn transcript_at(box_dir: &Path, scratchpad: &Path) -> Option<i64> {
+    super::clean::Chats::of(box_dir, scratchpad.parent()?)?
+        .written(scratchpad)
+        .map(|(secs, _)| secs)
 }
 
 /// How often the server's `tidy-facts` reconciler ([`ask_wanted`]) asks the running boxes about their worktrees: the clean list's own
@@ -1199,30 +1193,35 @@ mod tests {
     /// **A scratchpad carries when its session's transcript was last written, and none when it has
     /// no transcript.**
     ///
-    /// What would make it fail: the transcript looked for anywhere but
-    /// `~/.claude/projects/<project>/<session>.jsonl`. Watched: with `.jsonl` made `.json` in
-    /// [`transcript_at`], the first assertion failed reading `None`.
+    /// What would make it fail: the transcript looked for in the box's home, where outside the box
+    /// there is only an empty mount point, or anywhere but `<project>/<session>.jsonl` in the box's
+    /// chats (the first assertion reads `None`); a link taken for a transcript (the last).
     #[test]
     fn a_scratchpad_carries_its_transcripts_age() {
         use std::os::unix::fs::MetadataExt;
         let b = Box_::new();
         let pads = b.box_dir.join("home/.cache/skein/claude/claude-1000/-proj");
-        let (ended, bare) = (pads.join("ended"), pads.join("bare"));
-        for d in [&ended, &bare] {
+        let (ended, bare, linked) = (pads.join("ended"), pads.join("bare"), pads.join("linked"));
+        for d in [&ended, &bare, &linked] {
             std::fs::create_dir_all(d).unwrap();
         }
-        let transcript = b.box_dir.join("home/.claude/projects/-proj/ended.jsonl");
-        std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(b.box_dir.join("home/.claude/projects")).unwrap();
+        let chats =
+            crate::state::boxes::projects(&b.root().join("skein"), "web-main").join("-proj");
+        std::fs::create_dir_all(&chats).unwrap();
+        let transcript = chats.join("ended.jsonl");
         std::fs::write(&transcript, "{}\n").unwrap();
+        std::os::unix::fs::symlink(&transcript, chats.join("linked.jsonl")).unwrap();
         let written = std::fs::metadata(&transcript).unwrap().mtime();
-        let (e, n) = (ended.display().to_string(), bare.display().to_string());
+        let [e, n, l] = [&ended, &bare, &linked].map(|p| p.display().to_string());
         let got = b.facts(
-            &[(&e, "scratchpad"), (&n, "scratchpad")],
+            &[(&e, "scratchpad"), (&n, "scratchpad"), (&l, "scratchpad")],
             &[],
             &mut GhCache::default(),
             0,
         );
         assert_eq!(got[&e].transcript_at, Some(written));
         assert_eq!(got[&n].transcript_at, None);
+        assert_eq!(got[&l].transcript_at, None, "a link is no transcript");
     }
 }
