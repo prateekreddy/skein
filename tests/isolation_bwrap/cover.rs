@@ -98,8 +98,11 @@ fn a_box_on_a_mounted_volume_cannot_read_the_fleets_credentials() {
 /// `fleet::nothing_the_sandbox_builds_skein_with_is_writable_by_a_box` covers the placement; this
 /// covers whether the launcher actually delivers it.
 ///
-/// `see` and not `write` is the whole assertion. `gone` would be a failure too, and a different
+/// `see` and not `write` for the two directories. `gone` would be a failure too, and a different
 /// one: the sandbox has to be able to run what it built.
+///
+/// Four files are tried one by one, the launcher and the git credential helper among them: the box
+/// reads each, and can neither append to it nor put another file in its place. What would make it fail: `.skein` bound back read-write rather than read-only.
 #[test]
 fn a_box_can_read_what_skein_was_built_from_and_cannot_write_it() {
     if !bwrap_works() {
@@ -110,6 +113,37 @@ fn a_box_can_read_what_skein_was_built_from_and_cannot_write_it() {
         );
     }
     let fleet = Fleet::make("toolchain");
+    let skein = fleet.fleet_root.join(".skein");
+    std::fs::write(skein.join("git-credential-skein"), "helper\n").unwrap();
+    let files = [
+        "box-session.sh",
+        "git-credential-skein",
+        "src/Cargo.toml",
+        "toolchain/cargo/bin/cargo",
+    ]
+    .map(|f| skein.join(f));
+    let before = files.clone().map(|f| std::fs::read(f).unwrap());
+    let said = String::from_utf8(fleet.in_box(
+        Born::Covered,
+        r#"for f in "$@"; do
+  cat "$f" >/dev/null 2>&1 && r=reads || r=blind
+  (echo x >>"$f") 2>/dev/null && a=appends || a=no
+  (echo x >"$f.new" && mv -f "$f.new" "$f") 2>/dev/null && m=replaces || m=no
+  echo "$r $a $m"
+done"#,
+        &files.clone().map(|f| f.to_string_lossy().into_owned()),
+    ))
+    .unwrap();
+    assert_eq!(
+        said.lines().collect::<Vec<_>>(),
+        ["reads no no"; 4],
+        "a box can change what the fleet runs, or cannot read it: {files:?}"
+    );
+    assert_eq!(
+        files.map(|f| std::fs::read(f).unwrap()),
+        before,
+        "a box changed what the fleet runs"
+    );
     let report = fleet.seen_by_box(Born::Covered);
 
     for path in [
