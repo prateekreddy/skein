@@ -33,6 +33,7 @@
 "127.0.0.1" = "the cockpit binds loopback; the address appears in every doc that says so"
 "192.168.1.10" = "an ordinary LAN address the guard must refuse"
 "8.8.8.8" = "a public address the guard must refuse"
+"192.0.2.1" = "TEST-NET-1, put on a dummy interface of the CI runner by install.yml's first-install job: the address the VM reaches krunboot/ci/gitfault.py at, the runner's own and nobody else's"
 "golang.org" = "not reached: the directory in go's module cache where go keeps a toolchain it fetched, which `fleet::repo_tools` lists (SKEIN-1432)"
 "api.github.com" = "GitHub's REST/GraphQL endpoint — the base every API call is built on"
 "uploads.github.com" = "GitHub's release-asset upload host: one of the hosts the GitHub broker opens to swap a placeholder for its token (`ghbroker::hosts::BROKERED`, SKEIN-2002)"
