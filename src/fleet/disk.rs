@@ -20,13 +20,18 @@ use super::*;
 /// for it. `-x` keeps it on the sandbox's own filesystem — a box's store is a host mount, and
 /// walking virtiofs to count bytes that are not on this disk would be both slow and wrong.
 pub fn fleet_disk_usage() -> std::collections::HashMap<String, u64> {
-    fleet_disk_measured(None)
-        .map(|(_, usage)| usage)
+    fleet_disk_measured(None, &[])
+        .map(|usage| {
+            usage
+                .into_iter()
+                .map(|(name, (_, mb))| (name, mb))
+                .collect()
+        })
         .unwrap_or_default()
 }
 
-/// [`fleet_disk_usage`] with the moment its walk began, and, given `not_before`, a walk that began
-/// no earlier than that (SKEIN-1870).
+/// [`fleet_disk_usage`] with the moment each box's walk began, and two ways to ask for a figure
+/// newer than the remembered one (SKEIN-1870).
 ///
 /// **The moment is the walk's, not the caller's.** The gate hands back a remembered figure up to
 /// five minutes old, and while it refreshes it hands back the old one, so a reader stamping the
@@ -34,36 +39,32 @@ pub fn fleet_disk_usage() -> std::collections::HashMap<String, u64> {
 /// its end, because a removal made while the walk runs may or may not be counted: everything
 /// removed before this moment is.
 ///
-/// `not_before` is for a caller that knows something was removed: a box's resource tick, when a
-/// box removed something skein listed or asked to be measured again. The gate is forgotten, so the
-/// caller waits for a walk rather than being served the remembered figure. One forget is enough: a
-/// walk already running behind another caller when this one forgets the gate began under the old
-/// generation, so it does not re-arm the gate when it finishes after the forget (SKEIN-1883, which
-/// replaced the second walk SKEIN-1870 took for exactly that case). The walk this caller is handed
-/// therefore began after the forget, and so after `not_before`, which the caller took before
-/// calling. A walk that fails keeps the remembered figure, stamped with its own older moment.
+/// `afresh` names the boxes a caller knows have changed: a box's resource tick passes each box that
+/// removed something skein listed or asked to be measured again. **Each is walked on its own, here,
+/// and the rest of the fleet is served from the gate.** One box's walk is its own entries; the
+/// fleet's is every box's, about 2.1M entries and 5 to 10 s of a core on the owner's fleet, and a
+/// box that builds removes an old incremental session most minutes, so forgetting the whole gate
+/// for it walked the fleet on nearly every tick (SKEIN-2029). A box walked on its own keeps its
+/// figure, stamped with its own walk, until a fleet walk that began later replaces it.
+///
+/// `not_before` forgets the gate itself, so the caller waits for a walk of the whole fleet. One
+/// forget is enough: a walk already running behind another caller when this one forgets the gate
+/// began under the old generation, so it does not re-arm the gate when it finishes after the forget
+/// (SKEIN-1883). The walk this caller is handed therefore began after the forget, and so after
+/// `not_before`, which the caller took before calling. A walk that fails keeps the remembered
+/// figure, stamped with its own older moment.
 pub fn fleet_disk_measured(
     not_before: Option<chrono::DateTime<chrono::Utc>>,
+    afresh: &[&str],
 ) -> Option<DiskMeasured> {
-    // No `fleet_sandbox()` call here at all: the name was read only to be tested for emptiness,
-    // and the measurement below is a local `du` under `fleet_root()` rather than anything
-    // addressed to a sandbox.
+    // No `fleet_sandbox()` call here at all: the measurement below is a local walk under
+    // `fleet_root()` rather than anything addressed to a sandbox.
     //
-    // Five minutes, not thirty seconds, and the number is the whole fix.
-    //
-    // This is a full recursive `stat` of every entry under the fleet root — measured on a live
-    // fleet at **383,606 files** — and `board::load_views` calls it, which is what `/api/boxes`
-    // answers, which the page polls every two seconds. At 30s that is ~767k stat calls a minute for
-    // as long as one cockpit tab is open, growing with the fleet rather than with what is being
-    // asked. It is by a distance the most expensive recurring thing skein does.
-    //
-    // What it feeds is a per-box megabyte figure on a row and a warning near a disk limit. Neither
-    // is a number anybody watches move; a box does not fill a disk between two board ticks. Ten
-    // times less often is the same answer for a tenth of the machine.
-    //
-    // The right long-term answer is not a bigger interval — it is not walking the tree at all
-    // (a filesystem quota, or a walk only for the box whose row is open). That is a design
-    // question and is recorded as one; this is the part that is free.
+    // Five minutes, not thirty seconds. The walk is a full recursive `stat` of every entry under
+    // the fleet root, and `board::load_views` asks for it, which is what `/api/boxes` answers. What
+    // it feeds is a per-box megabyte figure on a row and a warning near a disk limit, and a box
+    // does not fill a disk between two board ticks. A box that knows it changed is walked alone,
+    // above.
     let fresh = if cfg!(test) {
         Duration::ZERO
     } else {
@@ -72,17 +73,53 @@ pub fn fleet_disk_measured(
     if not_before.is_some() {
         DISK_GATE.invalidate();
     }
-    DISK_GATE.get(fresh, walk_the_fleet)
+    use std::os::unix::fs::MetadataExt;
+    let (at, usage) = DISK_GATE.get(fresh, walk_the_fleet)?;
+    let root = fleet_root();
+    let mut alone = BOX_WALKS.lock().unwrap_or_else(|e| e.into_inner());
+    // A fleet walk that began after a box's own walk counts everything that walk did.
+    alone.retain(|_, (when, _)| *when > at);
+    if !afresh.is_empty() {
+        let began = chrono::Utc::now();
+        let on_disk = std::fs::metadata(&root).map(|m| m.dev()).ok();
+        let mut walked: std::collections::HashMap<String, u64> = afresh
+            .iter()
+            .filter_map(|name| Some((name.to_string(), box_mib(&root, name, on_disk)?)))
+            .collect();
+        charge_ci_builds(&mut walked);
+        for (name, mb) in walked {
+            alone.insert((root.clone(), name), (began, mb));
+        }
+    }
+    let mut out: DiskMeasured = usage.into_iter().map(|(n, mb)| (n, (at, mb))).collect();
+    for ((of, name), figure) in alone.iter() {
+        if *of == root {
+            out.insert(name.clone(), *figure);
+        }
+    }
+    Some(out)
 }
 
-/// What each box is charged, as [`DISK_GATE`] remembers it: when the walk began, and MiB per box.
-pub type DiskMeasured = (
+/// What each box is charged, in MiB, with when the walk that measured it began.
+pub type DiskMeasured = std::collections::HashMap<String, (chrono::DateTime<chrono::Utc>, u64)>;
+
+/// What the gate remembers: when the fleet walk began, and MiB per box.
+type FleetWalk = (
     chrono::DateTime<chrono::Utc>,
     std::collections::HashMap<String, u64>,
 );
 
+/// Boxes walked on their own since the last fleet walk, by fleet root and name: when each walk
+/// began, and MiB (`fleet_disk_measured`'s `afresh`). By root as well as name because a test pins a
+/// fleet root of its own, and two tests' fleets both hold a `web-main`.
+static BOX_WALKS: std::sync::Mutex<BoxWalks> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// [`BOX_WALKS`]' map: (fleet root, box) to (when the walk began, MiB).
+type BoxWalks = std::collections::BTreeMap<(String, String), (chrono::DateTime<chrono::Utc>, u64)>;
+
 /// One walk of the fleet, the ask behind [`DISK_GATE`].
-fn walk_the_fleet() -> Option<DiskMeasured> {
+fn walk_the_fleet() -> Option<FleetWalk> {
     // In-fleet the fleet root is a local path, so the `du` is a walk and the `sbx exec`
     // around it was only ever transport (SKEIN-60). Still **one pass for the whole fleet**
     // — `local_disk_usage` lists the root once and walks what it finds, so this stays
@@ -136,35 +173,44 @@ fn local_disk_usage(root: &str) -> std::collections::HashMap<String, u64> {
     };
     let on_disk = std::fs::metadata(root).map(|m| m.dev()).ok();
     for entry in entries.flatten() {
-        let path = entry.path();
-        // `<root>/*/` is directories only — the glob does not match plain files.
-        if !path.is_dir() {
-            continue;
-        }
-        let Some(name) = path.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+        let Some(name) = entry.file_name().to_str().map(str::to_string) else {
             continue;
         };
-        // The glob's own rule, and the reason this map is boxes only. Two things now say a
-        // dotted entry is not a box, and it is worth knowing that they are independent: `du`'s
-        // glob never reported one (which is why the walk must not), and `util::valid_name`
-        // refuses to make one. The second of those was asserted here long before it was true —
-        // it rejected a leading `-` and an all-dots name and nothing else about dots, so
-        // `valid_name(".skein")` was `true` until SKEIN-742 measured it and made the rule real.
-        // [`live_box_names`] filters the same character for both reasons.
-        if name.starts_with('.') {
-            continue;
+        if let Some(mb) = box_mib(root, &name, on_disk) {
+            out.insert(name, mb);
         }
-        // Nor a name no box can have: a volume of its own for `/boxes` holds ext4's `lost+found`
-        // at its root, which `tests/disk_quota.rs` found charged as a box of 1 MiB (SKEIN-1521).
-        if !crate::util::valid_name(&name) {
-            continue;
-        }
-        const MIB: u64 = 1024 * 1024;
-        // The box's project quota when its filesystem keeps one, the walk otherwise (SKEIN-1521).
-        let bytes = super::quota::box_bytes(&path).unwrap_or_else(|| tree_bytes(&path, on_disk));
-        out.insert(name, bytes.div_ceil(MIB));
     }
     out
+}
+
+/// What [`local_disk_usage`] charges the entry `name` under `root`, in MiB, or `None` for an entry
+/// that is not a box's: one entry of the fleet walk, which `fleet_disk_measured` also takes alone
+/// for a box that changed.
+fn box_mib(root: &str, name: &str, on_disk: Option<u64>) -> Option<u64> {
+    // The glob's own rule, and the reason this map is boxes only. Two things now say a dotted
+    // entry is not a box, and it is worth knowing that they are independent: `du`'s glob never
+    // reported one (which is why the walk must not), and `util::valid_name` refuses to make one.
+    // The second of those was asserted here long before it was true — it rejected a leading `-`
+    // and an all-dots name and nothing else about dots, so `valid_name(".skein")` was `true` until
+    // SKEIN-742 measured it and made the rule real. [`live_box_names`] filters the same character
+    // for both reasons.
+    if name.starts_with('.') {
+        return None;
+    }
+    // Nor a name no box can have: a volume of its own for `/boxes` holds ext4's `lost+found` at its
+    // root, which `tests/disk_quota.rs` found charged as a box of 1 MiB (SKEIN-1521).
+    if !crate::util::valid_name(name) {
+        return None;
+    }
+    let path = std::path::Path::new(root).join(name);
+    // `<root>/*/` is directories only — the glob does not match plain files.
+    if !path.is_dir() {
+        return None;
+    }
+    const MIB: u64 = 1024 * 1024;
+    // The box's project quota when its filesystem keeps one, the walk otherwise (SKEIN-1521).
+    let bytes = super::quota::box_bytes(&path).unwrap_or_else(|| tree_bytes(&path, on_disk));
+    Some(bytes.div_ceil(MIB))
 }
 
 /// `du -s` over one directory, in bytes: every rule in [`local_disk_usage`]'s doc, applied once.
@@ -1536,7 +1582,7 @@ pub fn reclaimable_report(
 /// See [`crate::util::Gate`]: remembered, asked by one caller at a time, and asked less often while the
 /// sandbox is failing to answer — a `du` over every box is the most expensive question skein asks
 /// on a tick, and the last thing a struggling sandbox should be handed more of.
-pub(super) static DISK_GATE: crate::util::Gate<DiskMeasured> = crate::util::Gate::new();
+pub(super) static DISK_GATE: crate::util::Gate<FleetWalk> = crate::util::Gate::new();
 
 #[cfg(test)]
 mod tests {
@@ -3213,16 +3259,12 @@ mod tests {
         /// exists to delete, and `fleet-agent.token` for the same reason (SKEIN-2014).
         const FILES: &[&str] = &[
             "box-session.sh",
-            "docker-shim.sh",
             "fleet-agent.token",
             "fleet-size",
-            "gh-shim.sh",
             "git-credential-skein",
-            "git-shim.sh",
             "receive-mode",
             "release-state",
             "review-github.token",
-            "rustup-shim.sh",
             "server-doorway.py",
             "server.door",
             "server.tmux",
@@ -3232,7 +3274,6 @@ mod tests {
             "skein-server",
             "skein-startup.sh",
             "start-door.sh",
-            "sudo-shim.sh",
         ];
 
         // The name that follows an anchor, up to the next character a filename cannot hold. A

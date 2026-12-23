@@ -704,8 +704,8 @@ to refresh a running box. For additive
 caches, that is what binding time `use` means. Toolchains and CLIs are not farms. Their entry is
 chosen at start and changes with "restart to update".
 
-**What the launcher still does.** It makes the depot bind, read-only in every box including the
-workshop box, as the toolchain is today. It sets the providers' variables. It reports the binding
+**What the start still does.** `skein box-start` makes the depot bind, read-only in every box including
+the workshop box, as the toolchain is today. The launcher sets the providers' variables. It reports the binding
 digests (task A2). It writes nothing under a box's cache directories.
 
 ### 6.7 Container images: what the provider can and cannot do

@@ -336,6 +336,22 @@ test('a rule for every box of the repo is asked of the owner, and the compaction
 
 // Watched: with the import's ids counted from 0, the ids read a-import-0 and a-import-1, which
 // src/box_rules.rs `legacy_records` does not give them.
+// What would make it fail: `appendOwn` taking a failed read as an empty log. The one new rule would
+// then be the whole file, and every rule set in the box before it gone.
+test('a rules log that cannot be read is never written over', async ($, on) => {
+  const w = world(on, { SKEIN_STATE: STATE })
+  mock.clock(on, { now: NOW })
+  const log = line({ op: 'add', id: 'a-1', text: 'ask before deleting a branch', at: 't1' })
+  w.files.set(OWN_RULES, log)
+  w.stats.set(OWN_RULES, NOW)
+  w.unreadable.add(OWN_RULES)
+  await start($)
+
+  const done = await $.tool.call({ tool: 'mcp__skein__remember_rule', rule: 'keep lanes under the lock' })
+  expect(done.result).toContain(`not writing over ${OWN_RULES}`)
+  expect(w.files.get(OWN_RULES)).toBe(log)
+})
+
 test('a rules file from before the logs is imported once, as rules set in the box', async ($, on) => {
   const w = world(on)
   mock.clock(on, { now: NOW })

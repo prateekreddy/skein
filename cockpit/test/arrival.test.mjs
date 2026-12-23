@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { repoIdentityAsk, repoTrackerOffer } from "../src/arrival.mjs";
 
 const IDS = [{ id: "me", name: "Personal" }, { id: "work", name: "Work" }, { id: "spare", name: "" }];
-const NOTE = "No identity here can reach synapse. Pick one; until then its boxes cannot push.";
+const NOTE = "No identity here can reach synapse.";
 
 // SKEIN-1751. What fails it: asking a repo that has an identity, or one that lives only on this
 // machine (its page has its own row); a sentence other than the record's; the identities that each
@@ -15,15 +15,17 @@ test("a repo on GitHub with no identity is asked to pick one, in its record's ow
   const none = repoIdentityAsk({ id: "synapse", identity_note: NOTE }, IDS);
   assert.equal(none.says, NOTE);
   assert.deepEqual(none.choices.map(c => c.label), ["Personal", "Work", "spare"]);
-  assert.equal(none.none, "");
 
   const two = repoIdentityAsk({ id: "synapse", identity_candidates: ["work", "spare"], identity_note: "two reach it" }, IDS);
   assert.deepEqual(two.choices.map(c => c.id), ["work", "spare", "me"], "the identities that reach it come first");
 
   const empty = repoIdentityAsk({ id: "synapse", identity_note: NOTE }, []);
   assert.deepEqual(empty.choices, []);
-  assert.match(empty.none, /Settings → GitHub identities/);
-  assert.match(repoIdentityAsk({ id: "synapse" }, IDS).says, /No identity acts for synapse/);
+  assert.match(empty.stops, /added under Settings → GitHub identities/);
+  const bare = repoIdentityAsk({ id: "synapse" }, IDS);
+  assert.equal(bare.says, "No GitHub identity is chosen for synapse.");
+  assert.match(bare.stops, /no push, no gh and no private repos\. Choose No identity if they need/);
+  assert.equal(repoIdentityAsk({ id: "synapse", no_identity: true }, IDS), null, "none on purpose is not asked about");
 });
 
 // SKEIN-1751. What fails it: offering for a repo that has a connection or kept no gateway; missing

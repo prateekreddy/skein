@@ -49,10 +49,13 @@
 #
 # **While it waits it says where it is**: its place in the fleet's queue, why it waits, the jobs
 # running now (box, command, cores, how long so far) and, when skein can guess it from how long
-# those commands usually run, roughly when it starts. A line is said again only when its place, its
-# reason or the jobs running change. A second job in a box whose own job holds the box's lock is
-# filed in the queue before it waits on that lock, so the queue shows it, behind this box's own
-# job, rather than nothing (SKEIN-1608).
+# those commands usually run, roughly when it starts. It is said once, and again only when its place
+# changes, its reason comes to be of a kind not said yet at that place (`reason_kind`: memory,
+# cores, …; not the figures in it), or SAY_AGAIN_SECONDS have passed since that kind was said: the
+# agent reads every line back, and a job short of both memory and cores is told now one, now the
+# other. A second job in a box whose own job holds the box's lock is filed in the queue before it
+# waits on that lock, so the queue shows it, behind this box's own job, rather than nothing
+# (SKEIN-1608).
 #
 # **The owner can stop it from the cockpit**, waiting or running (SKEIN-1422). skein then marks the
 # job `stopped` in the box's view: a waiting job's wrapper reads that and exits; a running one's
@@ -102,6 +105,7 @@
 import fcntl
 import json
 import os
+import re
 import resource
 import secrets
 import shlex
@@ -140,6 +144,8 @@ NOT_FOLLOWED = 75
 LOST_SECONDS = float(os.environ.get("SKEIN_JOB_LOST_SECONDS") or 60)
 # How old the machines' offer may be and still be offered.
 OFFER_FRESH_SECONDS = 60
+# How long a wait line stands before one of the same place and kind of reason is said again.
+SAY_AGAIN_SECONDS = float(os.environ.get("SKEIN_JOB_SAY_AGAIN_SECONDS") or 300)
 # How many of the running jobs a wait line names before it says how many more.
 HOLDERS_SAID = 3
 # The command being run, for the wait line's offer to repeat.
@@ -258,6 +264,31 @@ def drop_box():
     return d, None
 
 
+def started_at(pid):
+    """When process `pid` started, in the kernel's ticks: with the pid it names one process, which a
+    pid alone does not, since pids are used again. None where that cannot be read."""
+    try:
+        with open("/proc/%d/stat" % pid, "rb") as f:
+            # The name in parentheses may hold anything, so the fields are counted after its end.
+            return int(f.read().rsplit(b")", 1)[1].split()[19])
+    except (OSError, IndexError, ValueError):
+        return None
+
+
+def held_by(path):
+    """The pid of the wrapper whose job the request at `path` is, while that job has not ended and
+    the wrapper runs; else None."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            body = json.load(f)
+        pid, started = int(body["pid"]), body.get("started")
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return None
+    if body.get("state") != "waiting" or started is None or started_at(pid) != started:
+        return None
+    return pid
+
+
 def write_request(path, body, raw=None):
     tmp = "%s.%s.tmp" % (path, secrets.token_hex(4))
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
@@ -322,7 +353,8 @@ def wait_for_grant(path, body, first=False):
             "alone" % e.strerror)
         return False
     filed = time.monotonic()
-    last = None
+    # The place last said, or "sending"; and when each kind of reason was last said there.
+    last, kinds = None, {}
     said_on = False
     while True:
         view = read_view()
@@ -373,14 +405,27 @@ def wait_for_grant(path, body, first=False):
             return False
         if job is not None:
             holders = [h for h in view.get("holders") or [] if isinstance(h, dict)]
-            # Not the minutes: a line every minute a job runs on is noise.
-            now = (job.get("position"), job.get("reason"),
-                   tuple((h.get("box"), h.get("command")) for h in holders),
-                   tuple((m.get("name"), m.get("free")) for m in read_offers()))
-            if now != last:
+            place, kind = (job.get("position"),), reason_kind(job.get("reason"))
+            if place != last:
+                last, kinds = place, {}
+            if kind not in kinds or time.monotonic() - kinds[kind] >= SAY_AGAIN_SECONDS:
                 say(wait_line(job, holders))
-                last = now
+                kinds[kind] = time.monotonic()
         time.sleep(POLL_SECONDS)
+
+
+def reason_kind(reason):
+    """What a waiting job's reason (`Job::reason` in src/jobs.rs) is about, without its figures:
+    `memory`, `cores`, `held back` behind a job short of memory, or, for any other reason, its
+    words with the numbers out."""
+    reason = str(reason or "")
+    if reason.startswith("memory: "):
+        return "memory"
+    if reason.startswith(("waiting for ", "machine busy: ")):
+        return "cores"
+    if reason.startswith("held back for "):
+        return "held back"
+    return re.sub(r"[0-9]+(\.[0-9]+)?", "N", reason)
 
 
 def roughly(secs):
@@ -702,9 +747,10 @@ def make_flags(flags, cores):
 
 
 def grant_env(env, job_id, cores):
-    """The child's environment: its job id, and, once skein granted it `cores`, the parallelism of
+    """The child's environment: its job id and this wrapper's pid, which are how the owner's stop
+    knows the job's processes, and, once skein granted it `cores`, the parallelism of
     the tools a heavy job runs, each set to the grant unless the caller already set it lower."""
-    env = dict(env, SKEIN_JOB_ID=job_id)
+    env = dict(env, SKEIN_JOB_ID=job_id, SKEIN_JOB_PID=str(os.getpid()))
     if not isinstance(cores, int) or isinstance(cores, bool) or cores < 1:
         return env
     for name in THREAD_VARS:
@@ -812,6 +858,12 @@ def run(args):
     job_id = given or "j-" + secrets.token_hex(4)
     drop, unqueued = drop_box()
     exit_path = None
+    # Two jobs of one id would share a request, a grant and a stop.
+    holder = held_by(os.path.join(drop, job_id + ".json")) if given and drop is not None else None
+    if holder is not None:
+        say("job %s is already running here, under process %d; not run. Name another --id, or none"
+            % (job_id, holder))
+        return 2
     # Kept output is for the machine that sent the job: where it cannot be kept, or skein here gave
     # the job up before this wrapper started, the command is not run, so the sending machine's "it
     # was not run there" is true (SKEIN-1830).
@@ -857,7 +909,8 @@ def run(args):
 def run_job(argv, job_class, counts, on, job_id, drop, unqueued, first=False):
     granted = False
     body = dict({"id": job_id, "class": job_class, "argv": argv, "cwd": os.getcwd(),
-                 "pid": os.getpid(), "state": "waiting"}, **counts)
+                 "pid": os.getpid(), "started": started_at(os.getpid()), "state": "waiting"},
+                **counts)
     request = os.path.join(drop, job_id + ".json") if drop is not None else None
     on = (on or "").strip()
     if on and drop is None:

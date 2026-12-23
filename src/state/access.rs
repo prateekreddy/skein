@@ -93,6 +93,13 @@ pub fn reason_path(tokens: &Path, slug: &str) -> PathBuf {
     tokens.join("why").join(slug.replace('/', "%2F"))
 }
 
+/// Where the host says that a box gets no GitHub token because its own repository has no GitHub
+/// identity: one line, for the box's credential helper to print. No repository's token file has
+/// this name, since each holds a `%2F`.
+pub fn no_identity_path(tokens: &Path) -> PathBuf {
+    tokens.join("identity")
+}
+
 /// What the owner decided.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Declared {

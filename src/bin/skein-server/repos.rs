@@ -18,7 +18,8 @@ pub(super) struct RepoSettingsReq {
     /// owner's choice, `[]` included
     #[serde(default, deserialize_with = "present")]
     kinds: Option<Option<Vec<String>>>,
-    /// The GitHub identity that acts for it: its Identity menu on the identities page (SKEIN-1668).
+    /// The GitHub identity that acts for it: its Identity menu on the identities page (SKEIN-1668),
+    /// its own page and its Inbox row. `""` is the owner's choice that none does (SKEIN-2031).
     #[serde(default)]
     identity: Option<String>,
     /// Which of its identity's tokens allowed for it it pushes with, by id; empty = the first one
@@ -390,14 +391,17 @@ async fn add_local_repo(local: AddLocalReq, r: &AddRepoReq) -> Response {
 
 /// Give a just-added repo the identity the owner picked, when the add gave it none (see
 /// [`AddRepoReq::identity`]). Best effort, as the add's own record of a chosen token is: the repo
-/// is added and cloned either way, and a record that could not be written is said in the log.
+/// is added and cloned either way, and a record that could not be written is said in the log. A repo
+/// already here that the owner set to no identity keeps that.
 fn record_picked_identity(repo: skein::repos::Repo, picked: &str) -> skein::repos::Repo {
-    if picked.is_empty() || repo.identity.is_some() {
+    if picked.is_empty() || repo.identity.is_some() || repo.no_identity {
         return repo;
     }
+    // One that cannot be looked up is recorded as picked: the page offered it from the list skein
+    // last read, and one that is gone says so once the list reads again.
     let known = skein::gitgate::load_identities()
         .map(|ids| ids.identities.iter().any(|i| i.id == picked))
-        .unwrap_or(false);
+        .unwrap_or(true);
     if !known {
         eprintln!(
             "skein: {} was added with no identity: the one picked, {picked:?}, is not one of yours",
@@ -410,7 +414,7 @@ fn record_picked_identity(repo: skein::repos::Repo, picked: &str) -> skein::repo
         let Some(r) = repos.iter_mut().find(|r| r.id == id) else {
             return Err(skein::repos::no_such_repo(&id));
         };
-        if r.identity.is_none() {
+        if r.identity.is_none() && !r.no_identity {
             r.identity = Some(picked.to_string());
             r.identity_candidates.clear();
             r.identity_note.clear();
@@ -800,5 +804,48 @@ pub(super) async fn api_set_repo_ci_builds(
         Ok(Ok(set)) => Json(set).into_response(),
         Ok(Err(e)) => (StatusCode::BAD_REQUEST, e).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// **An identity picked in the add dialog is not given to a repo set to no identity**
+    /// (SKEIN-2031), and is given to one with none chosen. What fails it: `record_picked_identity`
+    /// not asking `no_identity`, of the repo it is handed or, for a choice made while the add ran,
+    /// of the record under the lock.
+    #[test]
+    fn an_identity_picked_at_add_leaves_a_repo_set_to_no_identity_alone() {
+        let _env = super::super::env_lock();
+        let home = super::super::scratch_dir("2031");
+        let mut env = super::super::env_pins();
+        env.set("SKEIN_HOME", &home)
+            .set("SKEIN_FLEET_ROOT", home.join("fleet"));
+        let work = skein::gitgate::create_identity(
+            &serde_json::from_value(serde_json::json!({ "name": "Work" })).unwrap(),
+        )
+        .unwrap()
+        .id;
+        let unchosen = skein::repos::Repo {
+            id: "web".into(),
+            source: "https://github.com/acme/web.git".into(),
+            ..Default::default()
+        };
+        let declined = skein::repos::Repo {
+            no_identity: true,
+            ..unchosen.clone()
+        };
+        skein::repos::save_repos(std::slice::from_ref(&declined)).unwrap();
+        for handed in [&declined, &unchosen] {
+            let repo = record_picked_identity(handed.clone(), &work);
+            assert!(repo.no_identity && repo.identity.is_none(), "{repo:?}");
+            let kept = skein::repos::load_repos().remove(0);
+            assert!(kept.no_identity && kept.identity.is_none(), "{kept:?}");
+        }
+        skein::repos::save_repos(std::slice::from_ref(&unchosen)).unwrap();
+        let repo = record_picked_identity(unchosen, &work);
+        assert_eq!(repo.identity.as_deref(), Some(work.as_str()));
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

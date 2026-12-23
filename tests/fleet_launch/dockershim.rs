@@ -1,24 +1,23 @@
-//! The docker shim a box is given, as the installed launcher builds it from its static body
+//! The docker shim a box is given, as a real start builds it from its static body
 //! (SKEIN-1518, slice 7).
 
 use super::*;
 
-/// **The `docker` a box runs is the shim, built from the body installed beside the launcher with
-/// this box's own name written in front** (SKEIN-1518, slice 7).
+/// **The `docker` a box runs is the shim, built from the static body `skein` carries with this
+/// box's own name written in front** (SKEIN-1518, slice 7).
 ///
-/// The shim's body moved out of a heredoc in `box-session.sh` into `docker-shim.sh`, which
-/// `install_launcher` puts beside the launcher and the launcher reads from its own directory. The
-/// unit tests in `fleet::containers` run that body directly, with three lines of their own in
-/// front; this is the one that runs what a real box start writes, under real bwrap, through the
-/// installed copies. Asked of an unfiltered `docker system prune`, which the shim refuses before
-/// it reaches the daemon, so no daemon is needed or touched; the refusal names the box, which is
-/// the launcher's value.
+/// The body is `docker-shim.sh`, which `skein box-start --bwrap` writes after the box's own values
+/// (`fleet::boxstart::command_binds`). The unit tests in `fleet::containers` run that body directly,
+/// with three lines of their own in front; this is the one that runs what a real box start writes,
+/// under real bwrap. Asked of an unfiltered `docker system prune`, which the shim refuses before it
+/// reaches the daemon, so no daemon is needed or touched; the refusal names the box, which is the
+/// start's value.
 ///
-/// What would make it fail: the launcher not writing the body after its three lines (the shim is
-/// then three assignments, runs nothing and exits 0), reading it from anywhere the install does not
-/// put it (the start fails), or writing another name for `skein_box`.
+/// What would make it fail: the start not writing the body after its own lines (the shim is then
+/// assignments, runs nothing and exits 0), not binding it over `docker`, or writing another name
+/// for `skein_box`.
 #[test]
-fn the_docker_a_box_runs_is_the_shim_built_from_the_installed_body() {
+fn the_docker_a_box_runs_is_the_shim_built_from_its_static_body() {
     let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     if !bwrap_works() || !have("tmux") {
@@ -27,7 +26,7 @@ fn the_docker_a_box_runs_is_the_shim_built_from_the_installed_body() {
         );
     }
     if !have("docker") {
-        return skip("this machine has no `docker`, so the launcher gives a box no docker shim");
+        return skip("this machine has no `docker`, so a box is given no docker shim");
     }
     let name = "dockershim-main";
     let root = scratch_named("dockershim");
@@ -48,7 +47,7 @@ fn the_docker_a_box_runs_is_the_shim_built_from_the_installed_body() {
 
     let agent = "{ docker system prune -f; echo \"exit $?\"; } > /tmp/dockershim.tmp 2>&1 \
                  && mv /tmp/dockershim.tmp /tmp/dockershim.report; exec sleep 300";
-    let launched = own_sandbox(FLEET)
+    let launched = sandbox_itself(FLEET)
         .exec(
             &session_script(&box_name, "skein-agent", agent),
             Duration::from_secs(60),

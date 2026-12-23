@@ -28,20 +28,14 @@ pub(super) fn launcher_write_helpers() -> String {
         .join("\n")
 }
 pub(super) const GIT_CREDENTIAL_SH: &str = include_str!("../git-credential-skein.sh");
-/// The docker shim's body (SKEIN-1518, slice 7), which the launcher writes after each box's own
-/// three values to make that box's `docker`. Installed beside the launcher, where it reads it.
+/// The static bodies of the commands a box runs in place of the sandbox's (SKEIN-1518, slice 7).
+/// `skein box-start --bwrap` writes each after the values that are the box's own
+/// (`fleet::boxstart`, over the builders in `fleet::binds`), from this binary: nothing reads them
+/// off the disk.
 pub(super) const DOCKER_SHIM_SH: &str = include_str!("../docker-shim.sh");
-/// The `gh` shim's body, which the launcher writes after each box's own three values (SKEIN-1518,
-/// slice 7). Installed beside the launcher, where it reads it.
 pub(super) const GH_SHIM_SH: &str = include_str!("../gh-shim.sh");
-/// The `git` shim's body, which the launcher writes after each box's own four values (SKEIN-1518,
-/// slice 7). Installed beside the launcher, where it reads it.
 pub(super) const GIT_SHIM_SH: &str = include_str!("../git-shim.sh");
-/// The `sudo` shim's body, which the launcher writes after each box's own two values (SKEIN-1518,
-/// slice 7). Installed beside the launcher, where it reads it.
 pub(super) const SUDO_SHIM_SH: &str = include_str!("../sudo-shim.sh");
-/// The `rustup` shim's body, which the launcher writes after each box's own values (SKEIN-1518,
-/// slice 7). Installed beside the launcher, where it reads it.
 pub(super) const RUSTUP_SHIM_SH: &str = include_str!("../rustup-shim.sh");
 /// The fleet sandbox's own sbx kit — one startup command, and the only thing in that sandbox that
 /// survives its own restart.
@@ -231,7 +225,7 @@ mod tests {
     #[test]
     fn sudo_in_a_box_says_why_rather_than_failing_in_hex() {
         let launcher = BOX_SESSION_SH;
-        // The body the launcher writes after the box's own values (SKEIN-1518, slice 7).
+        // The body the start writes after the box's own values (SKEIN-1518, slice 7).
         let shim = SUDO_SHIM_SH;
         assert!(
             shim.contains("does not work inside a box"),
@@ -285,12 +279,12 @@ mod tests {
     /// That is the trade this shim must never make. A worse error message is a nuisance; a box that
     /// will not start is an outage. So every uncertain step skips, and this proves it skips on the
     /// shape that actually broke it, then that the case it is for is written and bound: the shim
-    /// in the box's `bin`, mode 755, with the box and the launcher a shell reads back and
+    /// in the box's `bin`, mode 755, with the box and the `skein` it files through a shell reads back and
     /// `sudo-shim.sh` after them, bound from its own descriptor over the RESOLVED `sudo`
     /// (`boxstart::sudo_binds`, SKEIN-1518 slice 9 step 4).
     ///
     /// What makes it fail: a dangling or absent `sudo` bound, the link bound rather than what it
-    /// resolves to, the shim written but not bound, or a launcher a shell reads back differently.
+    /// resolves to, the shim written but not bound, or a `skein` a shell reads back differently.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_sudo_it_cannot_shim_is_left_alone_rather_than_breaking_the_box() {
@@ -301,22 +295,17 @@ mod tests {
         let (path, bin) = (root.join("path"), root.join("bin"));
         std::fs::create_dir_all(&path).unwrap();
         std::fs::create_dir_all(&bin).unwrap();
-        let launcher = root.join("a box's launcher.sh");
-        std::fs::write(&launcher, "").unwrap();
-        let launcher = launcher.to_string_lossy().into_owned();
+        let fleet = root.join("a fleet's root").to_string_lossy().into_owned();
+        let asks = format!("{fleet}/.skein/skein");
+        std::fs::create_dir_all(format!("{fleet}/.skein")).unwrap();
+        std::fs::write(&asks, "").unwrap();
         let held = Held::open_path(&bin).unwrap();
         let run = |sudo_is: &dyn Fn(&std::path::Path)| -> Vec<String> {
             let _ = std::fs::remove_file(path.join("sudo"));
             let _ = std::fs::remove_file(bin.join("sudo"));
             sudo_is(&path);
-            sudo_binds(
-                "web-main",
-                &launcher,
-                &held,
-                "/boxes",
-                &path.to_string_lossy(),
-            )
-            .expect("a sudo shim that could be written was refused")
+            sudo_binds("web-main", &held, &fleet, &path.to_string_lossy())
+                .expect("a sudo shim that could be written was refused")
         };
 
         // The shape that broke it: a name that resolves to nothing.
@@ -379,15 +368,15 @@ mod tests {
         let out = std::process::Command::new("sh")
             .arg("-c")
             .arg(format!(
-                "{}\nprintf '%s\\0%s' \"$skein_box\" \"$skein_launcher\"",
+                "{}\nprintf '%s\\0%s' \"$skein_box\" \"$skein_asks\"",
                 written.lines().take(3).collect::<Vec<_>>().join("\n")
             ))
             .output()
             .unwrap();
         assert_eq!(
             String::from_utf8(out.stdout).unwrap(),
-            format!("web-main\0{launcher}"),
-            "the shim files through a launcher or a box other than its own"
+            format!("web-main\0{asks}"),
+            "the shim files through a skein or for a box other than its own"
         );
         assert_eq!(written.splitn(4, '\n').nth(3), Some(SUDO_SHIM_SH));
     }

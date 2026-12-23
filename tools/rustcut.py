@@ -21,6 +21,7 @@ arm with an unbalanced brace would confuse it (none exists here; `grep -c 'macro
 depth is tracked, which is enough to keep the `;` in `[u8; 32]` from ending an item.
 """
 
+import functools
 import os
 import re
 
@@ -31,6 +32,37 @@ RAW_STRING = re.compile(r'b?r(#*)"')
 # legitimately contain braces, which is the exact failure this module exists for. A lifetime
 # (`'a`) has no closing quote and deliberately does not match.
 CHAR_LITERAL = re.compile(r"'(\\u\{[0-9a-fA-F_]+\}|\\.|[^\\'])'", re.S)
+# What can end or lengthen a plain string, and a block comment.
+QUOTE_OR_ESCAPE = re.compile(r'"|\\.', re.S)
+COMMENT_EDGE = re.compile(r"/\*|\*/")
+
+# **Where a non-code token can start.** The scanners below search for the next one of these, or the
+# next character of their own, rather than asking `skip_token` at every character of the crate: a
+# position this does not match is one `skip_token` answers None for. An empty group ends each
+# alternative and says which it was: the first four (up to `WHOLE`) read their token to its end, and
+# the rest are only the start of one, for `skip_token` to read, or a lifetime's quote. `(?<!\wb)` is
+# `skip_token`'s `boundary`; `_check_token_start` below holds the two together.
+#
+# Every alternative here and beside it starts with one plain character, and has to: `re` then skips
+# from one possible start to the next, and otherwise tries every alternative at every character.
+_STRING = r'"[^"\\]*(?:\\[\s\S][^"\\]*)*"()'
+TOKEN_START = "|".join((
+    r"//[^\n]*()",
+    _STRING,
+    r"b(?<!\wb)" + _STRING,
+    r"'(?:\\u\{[0-9a-fA-F_]+\}|\\[\s\S]|[^\\'])'()",
+    r"/\*()",
+    r'b(?<!\wb)(?:r#*)?"()',
+    r'r(?<!\wr)#*"()',
+    r'"()',
+    r"'()",
+))
+WHOLE = 4
+ANY_TOKEN = re.compile(TOKEN_START)
+OR_BRACE = re.compile(TOKEN_START + r"|\{|\}")
+OR_ITEM = re.compile(TOKEN_START + r"|\(|\[|\)|\]|;|\{")
+OR_CFG = re.compile(TOKEN_START + r"|#\[cfg\(")
+OR_MOD = re.compile(TOKEN_START + r"|#\[cfg\(|mod(?<!\wmod)(?=\s)")
 
 
 def skip_token(text, i):
@@ -45,13 +77,12 @@ def skip_token(text, i):
         return n if end < 0 else end
     if text.startswith("/*", i):
         nested, j = 1, i + 2
-        while j < n and nested:
-            if text.startswith("/*", j):
-                nested, j = nested + 1, j + 2
-            elif text.startswith("*/", j):
-                nested, j = nested - 1, j + 2
-            else:
-                j += 1
+        while nested:
+            edge = COMMENT_EDGE.search(text, j)
+            if not edge:
+                return n
+            nested += 1 if edge.group() == "/*" else -1
+            j = edge.end()
         return j
     boundary = i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")
     raw = RAW_STRING.match(text, i)
@@ -62,71 +93,100 @@ def skip_token(text, i):
     c = text[i]
     if c == '"' or (c == "b" and text.startswith('b"', i) and boundary):
         j = i + (2 if c == "b" else 1)
-        while j < n:
-            if text[j] == "\\":
-                j += 2
-                continue
-            if text[j] == '"':
-                return j + 1
-            j += 1
-        return n
+        while True:
+            stop = QUOTE_OR_ESCAPE.search(text, j)
+            if not stop:
+                return n
+            j = stop.end()
+            if stop.group() == '"':
+                return j
     if c == "'":
         m = CHAR_LITERAL.match(text, i)
         return m.end() if m else None
     return None
 
 
+def code_stops(text, i, pattern):
+    """Each match of `pattern` at or after `i` that is code: a non-code token is stepped over. The
+    caller may `send` a position to go on from."""
+    while i is not None:
+        start, i = i, None
+        for m in pattern.finditer(text, start):
+            if m.lastindex is None:
+                i = yield m
+            elif m.lastindex > WHOLE:
+                i = _past(text, m.start())
+            if i is not None:
+                break
+
+
+def tokens(text):
+    """(start, end) of every string, char literal and comment in `text`, in order."""
+    i = 0
+    while i is not None:
+        start, i = i, None
+        for m in ANY_TOKEN.finditer(text, start):
+            if m.lastindex <= WHOLE:
+                yield m.span()
+                continue
+            at = m.start()
+            i = _past(text, at)
+            if i > at + 1:
+                yield at, i
+            break
+
+
+def _past(text, at):
+    """Where to go on from the token that starts at `at`; one character on, for a lifetime."""
+    return skip_token(text, at) or at + 1
+
+
+def _after(stops, i):
+    """The next of `code_stops`, from `i` when it is given."""
+    try:
+        return stops.send(i)
+    except StopIteration:
+        return None
+
+
 def end_of_block(text, start):
     """Index just past the `}` closing the block whose `{` is at `start`; len(text) if unclosed."""
-    i, depth, n = start, 0, len(text)
-    while i < n:
-        past = skip_token(text, i)
-        if past is not None and past > i:
-            i = past
-            continue
-        c = text[i]
-        if c == "{":
+    depth = 0
+    for m in code_stops(text, start, OR_BRACE):
+        if m.group() == "{":
             depth += 1
-        elif c == "}":
+        else:
             depth -= 1
             if depth == 0:
-                return i + 1
-        i += 1
-    return n
+                return m.end()
+    return len(text)
 
 
 def match_brace(text, start):
     """Index one past the `}` closing the first `{` at or after `start`, or -1."""
-    i, n = start, len(text)
-    while i < n:
-        past = skip_token(text, i)
-        if past is not None and past > i:
-            i = past
-            continue
-        if text[i] == "{":
-            return end_of_block(text, i)
-        i += 1
+    for m in code_stops(text, start, OR_BRACE):
+        if m.group() == "{":
+            return end_of_block(text, m.start())
     return -1
 
 
+def _recommented(text, stand_in):
+    """`text` with every comment replaced by what `stand_in(start, end)` gives for it."""
+    out, kept = [], 0
+    for start, end in tokens(text):
+        if text[start] == "/":
+            out.append(text[kept:start])
+            out.append(stand_in(start, end))
+            kept = end
+    out.append(text[kept:])
+    return "".join(out)
+
+
+@functools.lru_cache(maxsize=None)
 def uncommented(text):
     """Source with every comment removed — a doc comment that says "via nsenter" is prose."""
-    out, i, n = [], 0, len(text)
-    while i < n:
-        if text.startswith("//", i) or text.startswith("/*", i):
-            j = skip_token(text, i)
-            # Keep the newlines a comment spanned, so line numbers downstream still line up.
-            out.append("\n" * text.count("\n", i, j))
-            i = j
-            continue
-        past = skip_token(text, i)
-        if past is not None and past > i:
-            out.append(text[i:past])
-            i = past
-            continue
-        out.append(text[i])
-        i += 1
-    return "".join(out)
+    # Keep the newlines a comment spanned, so line numbers downstream still line up.
+    return _recommented(text, lambda a, b: "\n" * text.count("\n", a, b))
 
 
 def item_end(text, start):
@@ -139,27 +199,22 @@ def item_end(text, start):
     mis-cut as WTS-9, one level down. Generic `<…>` is not counted, because `<` is also
     less-than and a type-position `;` always sits inside a bracket or a paren as well.
     """
-    i, n, nest = start, len(text), 0
-    while i < n:
-        past = skip_token(text, i)
-        if past is not None and past > i:
-            i = past
-            continue
-        c = text[i]
+    nest = 0
+    for m in code_stops(text, start, OR_ITEM):
+        c = m.group()
         if c in "([":
             nest += 1
         elif c in ")]":
             nest -= 1
-        elif c == ";" and nest <= 0:
-            return i + 1
-        elif c == "{" and nest <= 0:
-            return end_of_block(text, i)
-        i += 1
-    return n
+        elif nest <= 0:
+            return m.end() if c == ";" else end_of_block(text, m.start())
+    return len(text)
 
 
-# `#[cfg(<predicate>)]` alone on its line. The predicate is captured rather than spelled out,
-# because `test` is not the only way to write "test only" — see `is_test_cfg`.
+NOT_NEWLINE = re.compile(r"[^\n]")
+
+
+@functools.lru_cache(maxsize=None)
 def blanked(text):
     """Source with every comment replaced by spaces — same length, same lines, same offsets.
 
@@ -178,24 +233,12 @@ def blanked(text):
     inside any string is not a comment, and `skip_token` is the one place that knows every spelling
     of "any string".
     """
-    out, i, n = [], 0, len(text)
-    while i < n:
-        if text.startswith("//", i) or text.startswith("/*", i):
-            j = skip_token(text, i)
-            # One space per character, newlines untouched: same length, same line breaks.
-            out.append(re.sub(r"[^\n]", " ", text[i:j]))
-            i = j
-            continue
-        past = skip_token(text, i)
-        if past is not None and past > i:
-            out.append(text[i:past])
-            i = past
-            continue
-        out.append(text[i])
-        i += 1
-    return "".join(out)
+    # One space per character, newlines untouched: same length, same line breaks.
+    return _recommented(text, lambda a, b: NOT_NEWLINE.sub(" ", text[a:b]))
 
 
+# `#[cfg(<predicate>)]` alone on its line. The predicate is captured rather than spelled out,
+# because `test` is not the only way to write "test only" — see `is_test_cfg`.
 CFG_ATTR = re.compile(r"[ \t]*#\[cfg\((?P<pred>[^\[\]]*)\)\][ \t]*\n")
 
 
@@ -237,30 +280,30 @@ def is_test_cfg(pred):
 
 
 def cfg_test_spans(text):
+    return list(_cfg_test_spans(text))
+
+
+@functools.lru_cache(maxsize=None)
+def _cfg_test_spans(text):
     """[(start, end)] of every test-only item, outermost first, non-overlapping.
 
     The attribute is looked for **at code positions only** — the scan steps over strings and
     comments on its way — so a Rust snippet quoted inside a raw-string fixture cannot be mistaken
     for a real attribute and take the production code after it out of the gate's sight. Nothing
-    in the tree does that today; the guard costs one linear pass (0.13s on `src/fleet.rs`, the
-    largest file) and the failure it prevents is silent.
+    in the tree does that today; the guard costs one linear pass and the failure it prevents is
+    silent.
     """
-    spans, i, n = [], 0, len(text)
-    while i < n:
-        past = skip_token(text, i)
-        if past is not None and past > i:
-            i = past
-            continue
-        if text[i] == "#":
-            line_start = text.rfind("\n", 0, i) + 1
-            if not text[line_start:i].strip():
-                m = CFG_ATTR.match(text, line_start)
-                if m and is_test_cfg(m.group("pred")):
-                    end = item_end(text, m.end())
-                    spans.append((line_start, end))
-                    i = end
-                    continue
-        i += 1
+    spans = []
+    stops = code_stops(text, 0, OR_CFG)
+    stop = next(stops, None)
+    while stop:
+        go_on = None
+        line_start = text.rfind("\n", 0, stop.start()) + 1
+        m = CFG_ATTR.match(text, line_start)
+        if m and is_test_cfg(m.group("pred")) and not text[line_start : stop.start()].strip():
+            go_on = item_end(text, m.end())
+            spans.append((line_start, go_on))
+        stop = _after(stops, go_on)
     return spans
 
 
@@ -418,14 +461,19 @@ def mod_decls(text):
     seeded off the obvious grep would be wrong twice over: it would take `src/prwork/facts.rs`'s
     `mod tests` — prose, and not a file — for a declaration, and miss all four that are.
     """
-    out, i, n = [], 0, len(text)
-    while i < n:
-        past = skip_token(text, i)
-        if past is not None and past > i:
-            i = past
-            continue
-        if text[i] == "#":
-            m = CFG_ATTR_ANY.match(text, i)
+    out = []
+    stops = code_stops(text, 0, OR_MOD)
+    stop = next(stops, None)
+    while stop:
+        go_on = None
+        at = stop.start()
+        if stop.group() == "mod":
+            m = MOD_DECL.match(text, at)
+            if m:
+                out.append((m.group("name"), False))
+                go_on = m.end()
+        else:
+            m = CFG_ATTR_ANY.match(text, at)
             if m and is_test_cfg(m.group("pred")):
                 end = item_end(text, m.end())
                 item = CFG_MOD_ITEM.match(text, m.end(), end)
@@ -433,15 +481,8 @@ def mod_decls(text):
                     out.append((item.group("name"), True))
                 # Past the whole item either way: what follows a `#[cfg(test)] mod tests { … }` is
                 # the code after the block, not the code inside it.
-                i = max(end, i + 1)
-                continue
-        if text.startswith("mod", i) and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")):
-            m = MOD_DECL.match(text, i)
-            if m:
-                out.append((m.group("name"), False))
-                i = m.end()
-                continue
-        i += 1
+                go_on = max(end, at + 1)
+        stop = _after(stops, go_on)
     return out
 
 
@@ -734,6 +775,26 @@ def _check_tokens():
         assert match_brace(src + "{}", 0) == len(src) + 2, (
             "rustcut self-check: a `}` inside %s was counted as a brace" % what
         )
+
+
+def _check_token_start():
+    """`TOKEN_START` finds every position `skip_token` steps over, and nothing else but a quote; and
+    a token it reads whole ends where `skip_token` ends it.
+
+    Asked at every position of every fixture here, with each token also put after a letter, where
+    `r"` and `b"` start no raw or byte string. A start it misses is a string or a comment read as
+    code, in every gate at once.
+    """
+    texts = [src for src, _, _ in TOKENS] + ["x" + src for src, _, _ in TOKENS]
+    texts += [SELF_CHECK, SELF_CHECK_SWALLOW, SELF_CHECK_QUOTED, SELF_CHECK_BLANKED]
+    for text in texts:
+        for i in range(len(text)):
+            token = skip_token(text, i) is not None
+            m = ANY_TOKEN.match(text, i)
+            whole = not m or m.lastindex > WHOLE or m.end() == skip_token(text, i)
+            assert whole and (bool(m) == token or (m and m.group() == "'")), (
+                "rustcut self-check: TOKEN_START and skip_token disagree at %r" % text[i : i + 12]
+            )
 
 
 def _check_cuts():
@@ -1074,6 +1135,7 @@ def _check_split_unit():
 
 def self_check():
     _check_tokens()
+    _check_token_start()
     _check_cuts()
     _check_blanked()
     _check_item_end()

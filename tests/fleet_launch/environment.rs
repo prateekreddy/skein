@@ -27,6 +27,8 @@ use super::*;
 ///   * `SANDBOX_NAME`: a filter that removes everything, which would also take the proxy and the
 ///     credential placeholders every box needs.
 ///   * `SKEIN_BOX`: running the filter after the spec's identity is set rather than before it.
+///   * what `skein box-start` consumes: a name dropped from `place::BOX_START_REMOVES`, or not
+///     removed by `fleet::boxstart::exec_bwrap`; and its notice said on stdout.
 ///   * `SKEIN_IN_BOX`: `BoxSpec::identity_env` no longer setting `SKEIN_IN_BOX=1` (SKEIN-1086).
 ///
 /// Only names and two chosen values leave the box: the fixture is kept when a test fails, and the
@@ -79,7 +81,7 @@ fn a_box_session_inherits_only_its_allow_list() {
                  if type skein_leak >/dev/null 2>&1; then echo 'fn defined'; else echo 'fn absent'; fi; \
                  env | cut -d= -f1 | sed 's/^/name /'; } > /tmp/env.tmp && mv /tmp/env.tmp /tmp/env.report; \
                  exec sleep 300";
-    let launched = own_sandbox(FLEET)
+    let launched = sandbox_itself(FLEET)
         .exec(
             &session_script(&skein::util::Name::new(name).unwrap(), "skein-agent", agent),
             Duration::from_secs(60),
@@ -159,6 +161,20 @@ fn a_box_session_inherits_only_its_allow_list() {
         .lines()
         .filter_map(|l| l.strip_prefix("name "))
         .collect();
+    let held: Vec<&&str> = skein::place::BOX_START_REMOVES
+        .iter()
+        .filter(|n| names.contains(*n) || server_env.iter().any(|s| s == *n))
+        .collect();
+    assert!(
+        held.is_empty(),
+        "the box holds what `skein box-start` was to consume: {held:?}"
+    );
+    // This box is uncovered, so its start has a notice to say; what the start prints is also where
+    // the box's own login profile prints, so a notice there is one a box could forge (SKEIN-1498).
+    assert!(
+        !launched.contains("UNCOVERED"),
+        "the start said its notice on stdout: {launched}"
+    );
     assert!(
         !names.contains(&"SKEIN_TEST_LEAK_CANARY") && field("canary") == "0",
         "a variable on no list reached the box from the process that started it, so a box still \
@@ -282,7 +298,7 @@ fn a_hook_sharding_by_sandbox_vm_id_writes_one_shard_per_box() {
             hook.display(),
             journal.display()
         );
-        let launched = own_sandbox(FLEET)
+        let launched = sandbox_itself(FLEET)
             .exec(
                 &session_script(
                     &skein::util::Name::new(name).unwrap(),
@@ -438,7 +454,7 @@ fn a_crossing_into_a_box_carries_only_its_allow_list() {
     .expect("configure the fleet this test is standing in");
     install_launcher(FLEET).expect("install box-session.sh");
 
-    let launched = own_sandbox(FLEET)
+    let launched = sandbox_itself(FLEET)
         .exec(
             &session_script(
                 &skein::util::Name::new(name).unwrap(),
@@ -702,7 +718,7 @@ fn a_crossing_into_a_scoped_box_carries_its_own_github_token_or_none() {
             )
             .unwrap();
         }
-        let launched = own_sandbox(FLEET)
+        let launched = sandbox_itself(FLEET)
             .exec(&script, Duration::from_secs(60))
             .unwrap_or_else(|e| panic!("start the {case} box: {e}"));
         // What the box is born as, which the placement record keeps and the board compares with
@@ -926,7 +942,7 @@ fn gh_in_a_running_box_uses_the_token_placed_now() {
     let placed = tokens.join("example%2Fthing");
     fs::write(&placed, "skein-test-box-token-old").unwrap();
 
-    let launched = own_sandbox(FLEET)
+    let launched = sandbox_itself(FLEET)
         .exec(&script, Duration::from_secs(60))
         .unwrap_or_else(|e| panic!("start the box: {e}"));
     let anchor = anchor_from_launch(&launched).expect("the launcher reports its anchor pid");
@@ -1129,7 +1145,7 @@ fn git_in_a_crossing_into_a_scoped_box_presents_its_placed_token() {
     fs::create_dir_all(&tokens).unwrap();
     fs::write(tokens.join("example%2Fthing"), "skein-test-box-token").unwrap();
 
-    let launched = own_sandbox(FLEET)
+    let launched = sandbox_itself(FLEET)
         .exec(&script, Duration::from_secs(60))
         .unwrap_or_else(|e| panic!("start the box: {e}"));
     let anchor = anchor_from_launch(&launched).expect("the launcher reports its anchor pid");
@@ -1286,7 +1302,7 @@ fn session_and_crossing_report_state_and_scratch(
     let state = box_state(&skein::util::Name::new(name).unwrap());
     fs::create_dir_all(&state).unwrap();
 
-    let launched = own_sandbox(FLEET)
+    let launched = sandbox_itself(FLEET)
         .exec(&script, Duration::from_secs(60))
         .unwrap_or_else(|e| panic!("start the box: {e}"));
     let anchor = anchor_from_launch(&launched).expect("the launcher reports its anchor pid");
@@ -1904,7 +1920,7 @@ fn every_box_finds_the_shared_toolchain_and_none_can_change_it() {
         if case == "workshop" {
             script = with_launch_env(&script, "SKEIN_BOX_PRIVILEGED", "1");
         }
-        let launched = own_sandbox(FLEET)
+        let launched = sandbox_itself(FLEET)
             .exec(&script, Duration::from_secs(60))
             .unwrap_or_else(|e| panic!("start the {case} box: {e}"));
         let anchor = anchor_from_launch(&launched).expect("the launcher reports its anchor pid");
@@ -2079,7 +2095,7 @@ fn cargo_install_in_a_box_lands_on_its_path() {
             "skein-agent",
             &agent,
         );
-        let launched = own_sandbox(FLEET)
+        let launched = sandbox_itself(FLEET)
             .exec(&script, Duration::from_secs(60))
             .unwrap_or_else(|e| panic!("start the box: {e}"));
         let anchor = anchor_from_launch(&launched).expect("the launcher reports its anchor pid");
@@ -2230,7 +2246,7 @@ fn cross_into_a_box_of_a_managed_store(tag: &str, linked: bool) -> CacheCrossing
         "SKEIN_BOX_TOOLS",
         &skein::util::sh_quote(&skein::fleet::tools_area_id(&store.to_string_lossy())),
     );
-    let launched = own_sandbox(FLEET)
+    let launched = sandbox_itself(FLEET)
         .exec(&script, Duration::from_secs(60))
         .unwrap_or_else(|e| panic!("start the box: {e}"));
     let anchor = anchor_from_launch(&launched).expect("the launcher reports its anchor pid");
@@ -2583,7 +2599,7 @@ fn a_crossing_into_a_box_carries_its_sessions_tool_variables() {
             "{{ {report} }} > /tmp/s.tmp && mv /tmp/s.tmp /tmp/session.report; exec sleep 300"
         ),
     );
-    let launched = own_sandbox(FLEET)
+    let launched = sandbox_itself(FLEET)
         .exec(&script, Duration::from_secs(60))
         .unwrap_or_else(|e| panic!("start the box: {e}"));
     let anchor = anchor_from_launch(&launched).expect("the launcher reports its anchor pid");
@@ -2819,7 +2835,7 @@ fn no_box_holds_the_placeholder_key_and_a_key_of_its_own_survives() {
             "skein-shell",
             &format!("{}; exec sleep 300", report("pane")),
         );
-        let launched = own_sandbox(FLEET)
+        let launched = sandbox_itself(FLEET)
             .exec(&script, Duration::from_secs(60))
             .unwrap_or_else(|e| panic!("start the {case} box: {e}"));
         let anchor = anchor_from_launch(&launched).expect("the launcher reports its anchor pid");

@@ -468,15 +468,12 @@ def verdict(ps):
 def code_only(text):
     """`text` (already comment-blanked) with every string and char literal blanked as well — same
     length, same lines — so a call spelled inside a fixture string is not read as a call."""
-    out, i, n = [], 0, len(text)
-    while i < n:
-        past = rustcut.skip_token(text, i)
-        if past is not None and past > i:
-            out.append(re.sub(r"[^\n]", " ", text[i:past]))
-            i = past
-            continue
-        out.append(text[i])
-        i += 1
+    out, kept = [], 0
+    for start, end in rustcut.tokens(text):
+        out.append(text[kept:start])
+        out.append(rustcut.NOT_NEWLINE.sub(" ", text[start:end]))
+        kept = end
+    out.append(text[kept:])
     return "".join(out)
 
 

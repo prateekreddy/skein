@@ -94,7 +94,7 @@ import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { fixtureRoot, freshFixture, openDoor, streamFromRoutes } from "./lift.mjs";
-import { erring, ledger } from "./harness/browser.mjs";
+import { closeBrowser, erring, ledger } from "./harness/browser.mjs";
 import { startServer } from "./harness/server.mjs";
 import { stopThenRemove } from "./harness/teardown.mjs";
 import { execFileSync } from "node:child_process";
@@ -129,7 +129,7 @@ fs.writeFileSync(path.join(home, "repos.json"), JSON.stringify([
   // connection here is for: what `volume::repo::row_for_here` leaves for its page to ask.
   {
     id: "zeta", source: "https://github.com/acme/zeta.git", identity_candidates: ["bot", "work"],
-    identity_note: "bot and work can each reach zeta here, so skein did not choose which of them acts for it. Pick one; until then its boxes cannot push.",
+    identity_note: "bot and work can each reach zeta here, so skein did not choose which of them acts for it.",
     tracker_gateway: "https://plane.example",
   },
   { id: "gamma", source: "https://github.com/acme/gamma.git", archived: true, moving: MOVING },
@@ -888,17 +888,49 @@ await check("a repo moved here is asked its identity and offered the connection 
   if (!(await until(() => visible("#rpgid")))) throw new Error("no identity pick on its page");
   if (!(await text("#rpgidsays")).startsWith("bot and work can each reach zeta here")) throw new Error(`it says ${JSON.stringify(await text("#rpgidsays"))}`);
   const picks = await page.locator("#rpgid option").evaluateAll(els => els.map(e => e.value));
-  if (JSON.stringify(picks) !== JSON.stringify(["", "work", "bot"])) throw new Error(`the pick offers ${picks}`);
+  if (JSON.stringify(picks) !== JSON.stringify(["", "work", "bot", "__none"])) throw new Error(`the pick offers ${picks}`);
   if (!(await until(() => visible("#rptrackoffer")))) throw new Error("no tracker offer on its page");
   if (!(await text("#rptrackoffer")).includes("tracked at https://plane.example. Ours here is for the same gateway")) throw new Error(`it offers ${JSON.stringify(await text("#rptrackoffer"))}`);
 
+  // No identity is an answer (SKEIN-2031): the server records it, and the page stops warning and
+  // still offers the identities. What would make this fail: the choice sent as an identity's id, or
+  // the page still warning once none is chosen.
+  if (!(await page.locator("#rpgidsays.wait").count())) throw new Error("a repo not chosen for is not a warning");
+  await page.locator("#rpgid").selectOption("__none");
+  if (!(await until(async () => { const r = await rec(); return r.no_identity === true && !r.identity && !r.identity_note; }))) throw new Error(`the server has ${JSON.stringify(await rec())}`);
+  if (!(await until(async () => (await page.locator("#rpgidsays.dim").count()) === 1))) throw new Error(`once none is chosen it says ${JSON.stringify(await text("#rpgidsays"))}`);
+  if (await page.locator("#rpgid").inputValue() !== "__none") throw new Error("the pick does not read No identity");
+
   await page.locator("#rpgid").selectOption("work");
-  if (!(await until(async () => { const r = await rec(); return r.identity === "work" && !r.identity_note && !(r.identity_candidates || []).length; }))) throw new Error(`the server has ${JSON.stringify(await rec())}`);
+  if (!(await until(async () => { const r = await rec(); return r.identity === "work" && !r.no_identity && !r.identity_note && !(r.identity_candidates || []).length; }))) throw new Error(`the server has ${JSON.stringify(await rec())}`);
   if (!(await until(async () => !(await page.locator("#rpgid").count()) && (await text('#repopage [data-row="identity"]')).includes("work")))) throw new Error("the page still asks once work is chosen");
 
   await page.locator('#repopage [data-tracker-use="ours"]').click();
   if (!(await until(async () => { const r = await rec(); return r.sync_connection === "ours" && !r.tracker_gateway; }))) throw new Error(`the server has ${JSON.stringify(await rec())}`);
   if (!(await until(async () => !(await page.locator("#rptrackoffer").count())))) throw new Error("the page still offers a connection once one is chosen");
+});
+
+// SKEIN-2031. What would make this fail: the page going on saying it acts as the identity that is
+// gone (`RP.ids` read only for a repo with none), or words of its own rather than the identities
+// page's; or no other choice offered there.
+await check("a repo whose identity no longer exists says so on its page, in the identities page's words, and offers another", async () => {
+  // zeta acts as work, from the check above; the server's list of identities is read without it.
+  const without = async route => {
+    const res = await route.fetch();
+    const grants = await res.json();
+    await route.fulfill({ response: res, json: { ...grants, identities: grants.identities.filter(i => i.id !== "work") } });
+  };
+  await page.route("**/api/fleet/git-grants", without);
+  try {
+    await page.evaluate(() => openRepo("zeta"));
+    if (!(await until(async () => (await page.locator("#rpgidsays.bad").count()) === 1))) throw new Error(`the row says ${await text('#repopage [data-row="identity"]')}`);
+    if (await text("#rpgidsays") !== "Its identity work no longer exists, so its boxes get no GitHub token. Pick another, or No identity.") throw new Error(`it says ${await text("#rpgidsays")}`);
+    if ((await text("#rpsub")).includes("acts as")) throw new Error(`its header still says ${await text("#rpsub")}`);
+    await page.locator("#rpgid").selectOption("bot");
+    if (!(await until(async () => (await text("#rpsub")).includes("acts as bot")))) throw new Error(`once bot is chosen its header says ${await text("#rpsub")}`);
+  } finally {
+    await page.unroute("**/api/fleet/git-grants", without);
+  }
 });
 
 // A machine-only repo whose master copy moved a branch backwards (SKEIN-1695), against the real
@@ -1116,7 +1148,7 @@ if (failed.length) {
   await page.screenshot({ path: shot }).catch(() => {});
   console.log(`fixture kept for inspection: ${root} (screenshot ${shot})`);
 }
-await browser.close();
+await closeBrowser(browser);
 for (const srv of listeners) srv.close();
 const leftRunning = stopThenRemove([root], { keep: failed.length > 0 || !!process.env.SKEIN_KEEP });
 process.exit(failed.length || leftRunning.length ? 1 : 0);

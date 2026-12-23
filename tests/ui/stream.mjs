@@ -58,7 +58,7 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { fixtureRoot, freshFixture, openDoor } from "./lift.mjs";
-import { erring, ledger } from "./harness/browser.mjs";
+import { closeBrowser, erring, ledger } from "./harness/browser.mjs";
 import { startServer } from "./harness/server.mjs";
 import { stopThenRemove } from "./harness/teardown.mjs";
 
@@ -363,7 +363,7 @@ if (failed.length) {
   console.log(`fixture kept for inspection: ${root}`);
 }
 for (const p of pages) await p.unrouteAll({ behavior: "ignoreErrors" });
-await browser.close();
+await closeBrowser(browser);
 for (const c of stream.conns) c.end();
 front.closeAllConnections();
 await new Promise(res => front.close(res));

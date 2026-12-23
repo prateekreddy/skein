@@ -1,7 +1,8 @@
-# Every box's containers, under agent's user manager, when Docker is rootless (SKEIN-2016): the
-# docker shim gives each box's its own child, skein-<box>.slice (`fleet::container_cgroup_parent`),
-# and the fleet's containers' ceiling is written here by the launcher
-# (`systemctl --user set-property --runtime skein.slice ...`). A sibling of the boxes' own
-# /sys/fs/cgroup/skein, not a child of it: image/README.md, "Docker".
+# The whole fleet, under agent's user manager, when Docker is rootless (SKEIN-2020): every box's
+# containers in skein-containers.slice, and every box in skein-boxes.service, so the fleet's one
+# ceiling, which the launcher writes here (`systemctl --user set-property --runtime skein.slice
+# ...`), covers both. skein puts the boxes here only on a cgroup2 mount with nsdelegate
+# (`fleet::boxes_tree`), and keeps them in root's /sys/fs/cgroup/skein otherwise, beside a ceiling
+# of their own: image/README.md, "Docker".
 [Unit]
-Description=skein's box containers
+Description=skein's boxes and their containers

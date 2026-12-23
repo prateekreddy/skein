@@ -107,7 +107,7 @@ const NODE_SUITES: [&str; 8] = [
 ];
 
 /// Needs Playwright's chromium as well.
-const BROWSER_SUITES: [&str; 38] = [
+const BROWSER_SUITES: [&str; 40] = [
     // A file attached from a box's page reaching the agent's PTY through a real upload into a real
     // namespace: the path as a paste with no Enter, a dropped terminal never told "attached" until
     // its reconnection takes it, and a box that stops confirming refused in the budget with the page
@@ -176,6 +176,10 @@ const BROWSER_SUITES: [&str; 38] = [
     // screen, and an Inbox item as a panel over the list on a phone, beside it on a laptop
     // (SKEIN-1789, SKEIN-1597).
     "next-layout",
+    // Every place of /next opened with each answer and stream event held back, then let through
+    // one at a time at 1280, 820 and 390: no control on screen moves or changes place under a press,
+    // and no scroller loses where it was (SKEIN-2030).
+    "next-steady",
     // A repo at /next: its page with only its own boxes and what each has not pushed, its settings
     // saved alone with when each applies and a restart for the boxes still on old caches, Remove
     // armed only by the typed name and refused by the real route without it, and the add dialog
@@ -207,6 +211,10 @@ const BROWSER_SUITES: [&str; 38] = [
     // a recipient that is gone, nothing that sends, a new message seen without asking, a failed
     // read said, and no reading after it closes (SKEIN-1726).
     "next-mailbox",
+    // Typing on /next while the stream redraws the page under it: a repo's setting and an Inbox
+    // answer keep their text, focus and caret as boxes and questions arrive, an answer typed for
+    // one question never lands in another's, and a focused select is not rebuilt (SKEIN-2030).
+    "next-keeptyping",
     // First run at /next: five steps ticked from the server's own readings, an identity made with
     // who it commits as, the App put under it, and the GitHub step moving on by itself once a fake
     // GitHub lists an installation, asked only while that step is on screen (SKEIN-1606).

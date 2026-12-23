@@ -476,7 +476,7 @@ fn an_answer_quotes_what_it_answers_and_is_late_once_the_session_that_asked_has_
     );
 }
 
-/// A box `web-main` whose own tool, skein-mcp, can file asks: the fleet's launcher and the
+/// A box `web-main` whose own tool, skein-mcp, can file asks: the fleet's `skein` and the
 /// box-self.sh it finds the store with where a box finds them, the repo's store, and the box's
 /// checkout that records it. Returns the box's outbox, its checkout and the source directory the
 /// tool runs from.
@@ -484,13 +484,9 @@ fn a_box_whose_tool_files(home: &Scratch) -> (PathBuf, PathBuf, PathBuf) {
     let fleet = fleet_root_in(home);
     let outbox = fleet.join(".skein/outbox/web-main");
     std::fs::create_dir_all(&outbox).unwrap();
-    // The fleet's launcher and the box-self.sh it finds the store with, where a box finds them.
+    // The fleet's `skein` and the box-self.sh it finds the store with, where a box finds them.
     let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
-    std::fs::write(
-        fleet.join(".skein/box-session.sh"),
-        std::fs::read(src.join("box-session.sh")).unwrap(),
-    )
-    .unwrap();
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_skein"), fleet.join(".skein/skein")).unwrap();
     let probe = fleet.join(".skein/plugin-turn-state/probe");
     std::fs::create_dir_all(&probe).unwrap();
     std::fs::write(
@@ -550,7 +546,7 @@ fn beat_engine(home: &Scratch, state: &str, session: &str, seen_secs_ago: i64) {
 /// test does between the two asks: it rewrites the box's engine signal, `mod.json` in its own
 /// reports (SKEIN-1896), to the new session while one skein-mcp process, with the old id in its
 /// environment, files a question before and a question and a package request after. The package
-/// request goes through the launcher's `--request-package`, the path the sudo shim takes. The
+/// request goes through `skein box-request package`, the path the sudo shim takes. The
 /// reports are found the way the box finds them, by box-self.sh from the box's name.
 ///
 /// **What would make it fail**: either envelope writer stamping `CLAUDE_CODE_SESSION_ID` (the asks
@@ -559,8 +555,8 @@ fn beat_engine(home: &Scratch, state: &str, session: &str, seen_secs_ago: i64) {
 /// first answer is not late).
 #[test]
 fn an_ask_after_a_clear_names_the_new_session_and_only_the_one_before_is_answered_late() {
-    if !have("python3") || !have("jq") || !have("git") {
-        return skip("no python3, jq or git, so the box's tool and launcher cannot run");
+    if !have("python3") || !have("git") {
+        return skip("no python3 or git, so the box's tool cannot run");
     }
     let home = fresh_home("reply-clear");
     let fleet = fleet_root_in(&home);
@@ -714,8 +710,8 @@ fn an_ask_after_a_clear_names_the_new_session_and_only_the_one_before_is_answere
 /// the second answer on time.
 #[test]
 fn an_ask_made_before_a_continued_restart_is_not_late_and_one_from_a_new_conversation_is() {
-    if !have("python3") || !have("jq") || !have("git") {
-        return skip("no python3, jq or git, so the box's tool and launcher cannot run");
+    if !have("python3") || !have("git") {
+        return skip("no python3 or git, so the box's tool cannot run");
     }
     let home = fresh_home("reply-continue");
     let fleet = fleet_root_in(&home);

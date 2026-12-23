@@ -314,19 +314,21 @@ function localStamp(iso, short = false) {
 // that lives only on this machine (whose page has its own row, `repoLocalIdentity`). Otherwise
 // `{ says, choices }`: the record's own sentence (`Repo::identity_note`), and the identities to pick
 // from, those that each reach it first when skein found more than one (`identity_candidates`).
+// `null` too for a repo the owner set to no identity (`Repo::no_identity`, SKEIN-2031): it is
+// answered. `stops` is what its boxes go without until then.
 function repoIdentityAsk(rec, ids) {
-  if (!rec || rec.machine_only || rec.identity) return null;
+  if (!rec || rec.machine_only || rec.identity || rec.no_identity) return null;
   const all = (ids || []).map(i => ({ id: i.id, label: (i.name || "").trim() || i.id }));
   const reach = rec.identity_candidates || [];
   const choices = reach.length > 1
     ? [...all.filter(c => reach.includes(c.id)), ...all.filter(c => !reach.includes(c.id))]
     : all;
   const says = (rec.identity_note || "").trim()
-    || `No identity acts for ${rec.id}, so its boxes cannot push. Pick one.`;
+    || `No GitHub identity is chosen for ${rec.id}.`;
   return {
     says,
+    stops: "Until you choose, its boxes get no GitHub token: no push, no gh and no private repos. Choose No identity if they need no GitHub access. Identities are added under Settings → GitHub identities.",
     choices,
-    none: !all.length ? "You have no GitHub identity yet. Add one under Settings → GitHub identities." : "",
   };
 }
 
@@ -1141,6 +1143,8 @@ function firstRunSteps(state) {
   const s = state || {};
   const logins = (s.health && s.health.logins) || [];
   const identity = firstRunIdentity(s.grants);
+  // skein cannot read them (`idnUnread`): the page says so, and the step does not ask for a new one.
+  const unread = !!(s.grants && s.grants.identities_unread);
   const access = firstRunAccess(s.grants, s.listing, s.skipped);
   const repos = (s.repos || []).filter(r => r && !r.archived);
   const boxes = (s.boxes || []).filter(Boolean);
@@ -1163,8 +1167,10 @@ function firstRunSteps(state) {
       : "Once for the whole fleet: every box inherits it, and without it each one waits at a sign-in prompt.",
     identity: done.identity
       ? `${named}${identity.commit_name ? `, committing as ${identity.commit_name}${identity.commit_email ? ` <${identity.commit_email}>` : ""}` : ""}. You can add more later.`
+      : unread ? "skein cannot read your GitHub identities, so it cannot say whether there is one."
       : "How boxes read and push, and who they commit as. You can add more later.",
-    access: !identity ? "Comes after the identity."
+    access: unread ? "Not known until skein can read your GitHub identities."
+      : !identity ? "Comes after the identity."
       : access.kind === "token" ? `Boxes push with the token ${access.label}${access.identity !== named ? `, under ${access.identity}` : ""}.`
       : access.kind === "app" ? `The GitHub App is installed on ${access.owners.join(", ")}.`
       : access.kind === "skipped" ? "Reading only: boxes read public repos and cannot push until you add a token or the App."
@@ -1186,7 +1192,7 @@ function firstRunSteps(state) {
   const left = steps.filter(x => x.state !== "done").length;
   const all = steps.length;
   return {
-    steps, current, access, identity,
+    steps, current, access, identity, unread,
     left,
     head: left ? `${all - left} of ${all} done. You can leave and come back; it carries on from where it was.`
       : "All done.",
@@ -3028,17 +3034,40 @@ function idnHere(text) {
 // hands its boxes (`gitgate::tokens_ticked_for`).
 //
 // `status.fix.kind` is what the button does: "pick" an identity in the row, "add" a token for the
-// repo under its identity, "replace" a token, or "switch" the repo to identity `to`.
+// repo under its identity, "replace" a token, or "switch" the repo to identity `to`. `status.also` is
+// a second button beside it: "none", for a repo not chosen for, sets it to no identity.
+//
+// `none` is a repo the owner set to no identity (`Repo::no_identity`, SKEIN-2031), which is nothing
+// to fix: its Status is quiet, and Needs attention leaves it out.
+const IDN_NONE = "__none";
+// What a page says while skein cannot read its identities (`git-grants`'s `identities_unread`, and
+// `identities` null beside it): the server's words, naming the file and what to do. "" while it can.
+// It is not the same as having none, so nothing drawn from the list may be said meanwhile.
+const idnUnread = grants => idnCannotRead(grants && grants.identities_unread);
+// The same for the standing grants for a pair of repos (`pairs_unread`, with `pairs` null).
+const idnPairsUnread = grants => idnCannotRead(grants && grants.pairs_unread);
+function idnCannotRead(u) {
+  if (!u || !u.says) return "";
+  const fix = String(u.fix || "").trim();
+  return `${idnCap(u.says)}.${fix ? ` To mend it, ${fix}.` : ""}`;
+}
+// A repo recorded under an identity that is not among `ids` any more: what its Status and its own
+// page both say. `null` for one whose identity is there, or that has none.
+function idnRepoGone(rec, ids) {
+  if (!rec || !rec.identity || ids.some(i => i.id === rec.identity)) return null;
+  return { short: "Identity gone", says: `Its identity ${rec.identity} no longer exists, so its boxes get no GitHub token. Pick another, or No identity.` };
+}
 function idnTable(grants, repos, boxes, now, probe) {
   const ids = (grants && grants.identities) || [];
   const details = new Map(((grants && grants.credentials) || []).map(c => [c.id, c]));
+  const unread = !!idnUnread(grants);
   const failed = new Map((Array.isArray(probe) ? probe : []).filter(p => !p.ok).map(p => [p.repo, p.detail]));
   const writes = i => (i.credentials || []).filter(c => c.kind !== "app" && !c.reads_only);
   const ticked = (i, slug) => writes(i).filter(c => (c.repos || []).some(s => idnSame(s, slug)));
   return (repos || []).map(r => {
     const slug = r.slug || "";
     const count = (boxes || []).filter(b => b.repo === r.id).length;
-    const row = { repo: r.id, slug, boxes: count, identity: r.identity || "", identityName: "", app: false, token: "", tokenName: "", tokens: [], others: [], options: [], status: null };
+    const row = { repo: r.id, slug, boxes: count, identity: r.identity || "", identityName: "", app: false, token: "", tokenName: "", tokens: [], others: [], options: [], none: false, status: null };
     // Every identity, each marked when it has nothing allowed for this repo: a token's ticks are an
     // allow-list skein keeps, whatever GitHub would let the token reach.
     row.options = ids.map(x => {
@@ -3048,14 +3077,28 @@ function idnTable(grants, repos, boxes, now, probe) {
     });
     const ok = { tone: "ok", short: "", says: "", fix: null };
     if (!slug) { row.status = { tone: "dim", short: "Not on GitHub", says: "", fix: null }; return row; }
+    // The identities cannot be read: the one recorded is named by its id, and whether it is there or
+    // works is not known. The page says why, once.
+    if (unread && r.identity) {
+      row.unread = true;
+      row.options = [{ id: r.identity, name: r.identity, allowed: true, label: r.identity }];
+      row.status = { tone: "dim", short: "Not known", says: "skein cannot read your GitHub identities, so it cannot say whether this works. The repo keeps its identity.", fix: null };
+      return row;
+    }
     const i = ids.find(x => x.id === r.identity);
     const pick = { kind: "pick", label: "Pick identity", repo: r.id };
     if (!i) {
       const asked = (r.identity_candidates || []).length;
+      const none = { kind: "none", label: "No identity", repo: r.id };
       row.identity = "";
-      row.status = { tone: "bad", short: "No identity", fix: pick,
-        says: r.identity ? `Its identity ${r.identity} no longer exists. Pick another.`
-          : asked ? `${asked} identities can reach it. Pick one.` : "Pick an identity, or its boxes have no GitHub access." };
+      row.none = !r.identity && !!r.no_identity;
+      const gone = idnRepoGone(r, ids);
+      row.status = gone
+        ? { tone: "bad", short: gone.short, fix: pick, also: none, says: gone.says }
+        : row.none
+        ? { tone: "dim", short: "No GitHub access", fix: null, says: "Set to No identity: its boxes get no GitHub token." }
+        : { tone: "wait", short: "Not chosen yet", fix: pick, also: none,
+          says: `${asked ? `${asked} identities can reach it. ` : ""}Until you choose, its boxes get no GitHub token: no push, no gh and no private repos. Pick an identity, or No identity if they need no GitHub access.` };
       return row;
     }
     row.identityName = (i.name || "").trim() || i.id;
@@ -3133,7 +3176,7 @@ function idnAttention(table, grants, health, now) {
     const key = s.fix && s.fix.kind === "replace" ? `cred:${s.fix.cred}` : `repo:${r.repo}`;
     const had = out.find(o => o.key === key);
     if (had) { had.repos.push(r.repo); had.boxes += r.boxes; continue; }
-    out.push({ key, repos: [r.repo], boxes: r.boxes, tone: s.tone, says: s.says, fix: s.fix });
+    out.push({ key, repos: [r.repo], boxes: r.boxes, tone: s.tone, says: s.says, fix: s.fix, ...(s.also ? { also: s.also } : {}) });
   }
   const h = idnHealthRow(health, grants, now);
   if (h) out.push(h);
@@ -3192,6 +3235,7 @@ function idnTickEffect(identity, slug, repos, grants) {
   return {
     repo: here.id, to: identity, button: `Switch ${here.id} to ${mine}`,
     says: known ? `${here.id} uses ${idnIdentityName(grants, here.identity)}, so this tick does nothing until ${here.id} switches to ${mine}.`
+      : here.no_identity && !here.identity ? `${here.id} is set to No identity, so this tick does nothing until it uses ${mine}.`
       : `${here.id} has no identity yet, so this tick does nothing until it uses ${mine}.`,
   };
 }
@@ -3279,6 +3323,9 @@ const INBOX_KINDS = {
   // A request queue the server could not read (`queue::unread_rows`, SKEIN-1567): what is waiting
   // in it is missing from this list, so it is said here rather than read as nothing waiting.
   "unread": "Could not read",
+  // Which GitHub identity acts for a repo nobody has chosen one for (`queue::identity_rows`,
+  // SKEIN-2031): a question about a repo, not a box, and not a fault.
+  "identity": "Choose an identity",
 };
 
 // The rows that are the owner's to answer, in the server's order, each made an item.
@@ -3337,7 +3384,7 @@ function inboxItems(rows) {
     } else if (r.source === "rule" && !(r.id && r.rule && typeof r.rule === "object")) {
       continue;
     }
-    const identity = r.source === "setup" && inboxIdentityQuestion(r);
+    const identity = r.source === "identity";
     if (r.source !== "setup" && r.source !== "box" && !r.name) continue;
     // A CI row is about a repository, not a box: its name is the repository's `owner/name`. An
     // unread row is about the queues it names, which are its name.
@@ -3346,11 +3393,10 @@ function inboxItems(rows) {
     out.push({
       key: inboxKeyOf(r),
       source: r.source,
-      tag: identity ? "Choose an identity" : tag,
-      // A question is not a fault, so it is not drawn as one.
-      bad: (r.source === "setup" && !identity) || ci || unread,
-      box: r.source === "setup" || ci || unread ? "" : r.name,
-      check: r.source === "setup" ? (identity ? "GitHub identity" : r.name) : ci || unread ? r.name : "",
+      tag,
+      bad: r.source === "setup" || ci || unread,
+      box: r.source === "setup" || ci || unread || identity ? "" : r.name,
+      check: r.source === "setup" || ci || unread || identity ? r.name : "",
       // Where the failing job is on GitHub, when GitHub said.
       link: ci && /^https:\/\/github\.com\//.test(r.url || "") ? r.url : "",
       repo: r.repo || "",
@@ -3400,15 +3446,6 @@ function inboxYourTurn(rows) {
     });
   }
   return out;
-}
-
-// Is a failed check the server asking which GitHub identity a repository belongs to
-// (`gitgate::identity_questions`, SKEIN-1638)? It reaches the Inbox as the `gitgate` check failing,
-// because a failing check is how the server puts something to the owner; that check's only other
-// failure is scoping switched on with nothing to scope with, whose diagnosis starts "ON but".
-function inboxIdentityQuestion(r) {
-  return !!r && r.source === "setup" && r.name === "gitgate"
-    && !/^\s*ON\b/.test(r.headline || "") && /identit/i.test(r.headline || "");
 }
 
 // The tool whose dialog is the agent's own question to its person (`permask::QUESTION_TOOL`).
@@ -3562,11 +3599,13 @@ function inboxKeyOf(r) {
 
 // The record a request row was drawn from, out of the lists the panels read, or null.
 //
-// `lists` is `{ asks, packages, writes }`: `/api/fleet/asks`, `/api/fleet/substrate`, and
-// `/api/fleet/git-grants`'s `requests`. By box and id together: an id is the box's choice, so two
+// `lists` is `{ asks, packages, writes, identities }`: `/api/fleet/asks`, `/api/fleet/substrate`, and
+// `/api/fleet/git-grants`'s `requests` and `identities`. By box and id together: an id is the box's choice, so two
 // boxes can file the same one.
 function inboxRecord(item, lists) {
   if (!item || !lists) return null;
+  // The identities to pick from are the same for every repo waiting for one.
+  if (item.source === "identity") return Array.isArray(lists.identities) ? { identities: lists.identities } : null;
   const list = { "question": lists.asks, "package": lists.packages, "git-write": lists.writes }[item.source];
   if (!Array.isArray(list)) return null;
   return list.find(x => x && x.id === item.id && x.box === item.box) || null;
@@ -3625,6 +3664,19 @@ function inboxAnswers(item, record) {
   // the box, and the page restarts it as the box view's Restart does, asking first.
   if (Array.isArray(item.restarts) && item.restarts.length) {
     return { ...none, choices: item.restarts.map(name => ({ label: `Restart ${name}`, note: "It is handed the fleet's login as it starts again", restart: name })) };
+  }
+  // A repo waiting for its identity: each identity there is, then none. Saved as the repo's own
+  // setting, where its page and GitHub identities save it (SKEIN-2031).
+  if (item.source === "identity") {
+    if (!record) return none;
+    const choose = identity => ({ url: `/api/repos/${enc(item.id)}/settings`, method: "POST", body: { identity } });
+    return { ...none, choices: [
+      ...record.identities.map(i => {
+        const name = (i.name || "").trim() || i.id;
+        return { label: name, note: `Its boxes act as ${name}, with the tokens allowed for this repo`, send: choose(i.id) };
+      }),
+      { label: "No identity", note: "Its boxes get no GitHub token, and you are not asked again", send: choose("") },
+    ] };
   }
   // Every answer below is sent to the one reply path, by the row's ref: the ref names the box and
   // the request, and the body is what the card showed and what was chosen (src/reply.rs). A row
@@ -3745,7 +3797,7 @@ function inboxAnswers(item, record) {
 // only on this machine has none. `step` is the next step in this page's words, and `setting` the
 // Settings page it is taken on, when there is one: a missing token is added on GitHub identities,
 // and so is the identity of a box's own repository that has none yet (`unassigned`, SKEIN-1717),
-// in the Identity column beside it there; any other identity's refusal no token fixes, so Deny is all that is
+// in the Identity column beside it there, or that the owner set to none (`declined`); any other identity's refusal no token fixes, so Deny is all that is
 // left to do.
 function inboxWriteBlocked(item, record) {
   if (!item || item.source !== "git-write" || !record) return null;
@@ -3763,6 +3815,13 @@ function inboxWriteBlocked(item, record) {
   if (parts.by === "unassigned") {
     return { says, setting: "identities",
       step: "Choose an identity for this box's own repo in the Identity column beside it, on GitHub identities, then grant this. Until then it can only be denied." };
+  }
+  if (parts.by === "declined") {
+    return { says, setting: "identities",
+      step: "You set this box's own repo to No identity. To allow this, choose an identity for it in the Identity column beside it, on GitHub identities, then grant this. Until then it can only be denied." };
+  }
+  if (parts.by === "unread") {
+    return { says, setting: "identities", step: "GitHub identities says which file to mend. Once skein can read it, this can be granted." };
   }
   return { says, setting: "", step: "Adding a token does not change this, so denying it is the only answer it can take." };
 }
@@ -5351,7 +5410,7 @@ function repoBoxRows(boxes, id, { groupOf, labelOf, railDot }) {
 const REPO_SETTING_WHEN = {
   base_branch: "From the next box. A box already made keeps the branch it was made on.",
   kinds: "From each box's next start. A running box keeps the caches it started with until it is restarted.",
-  identity: "Its boxes push as it from skein's next token refresh, and commit as it from their next start.",
+  identity: "A change reaches its boxes' GitHub tokens at skein's next token refresh, and who they commit as at each box's next start.",
   local_identity: "Its boxes' GitHub tokens change at skein's next token refresh, and who they commit as at each box's next start.",
   // Both read when a box is wired up (`tracking::sync_provision_box`, through `connection_for_box`
   // and the repo's `plane_project`). A change of connection also revokes, at once, the token each

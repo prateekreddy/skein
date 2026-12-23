@@ -78,11 +78,11 @@ fn pane_once_it_speaks(name: &str, want: &str) -> String {
 ///     or dropping the `uncovered_is_allowed` arm so the permission is never read. Either way the
 ///     second and third starts fail and the first assertion goes on passing, which is the whole
 ///     reason this half is here.
-///   * *surface 1, the box's own terminal* — deleting the `pane_cmd=(sh -c …)` wrapper from
-///     `box-session.sh`. The banner is still written, still correct, and the pane is empty: exactly
+///   * *surface 1, the box's own terminal* — deleting the notice's `sh -c` wrapper from
+///     `fleet::boxstart::session_words`. The banner is still written, still correct, and the pane is empty: exactly
 ///     the state this item found, reproduced.
 ///   * *surface 2, the command that started it* — deleting the `tell_notice` call from
-///     `fleet::ensure_box_session_telling` (the launcher's own `echo … >&2` reaches nobody on a
+///     `fleet::ensure_box_session_telling` (what `skein box-start` says on stderr reaches nobody on a
 ///     start that worked), or deleting the `eprintln!` in `fleet::say_on_stderr`, the sink `fleet::ensure_box_session` hands its
 ///     notices to. The real `skein attach` run below then prints nothing about the cover, which is
 ///     what it did before this.
@@ -231,7 +231,7 @@ fn an_uncovered_box_is_refused_until_it_is_allowed_and_then_says_so_where_someon
     // the test harness where nothing can read it. The session is ended first so that attaching has
     // to relaunch — a live session is a no-op and would prove nothing.
     let anchor = shared_record(adrift).unwrap().ns_pid;
-    own_sandbox(FLEET)
+    sandbox_itself(FLEET)
         .exec(
             &format!(
                 "tmux -S {} kill-server",
@@ -275,7 +275,7 @@ fn an_uncovered_box_is_refused_until_it_is_allowed_and_then_says_so_where_someon
     // in with `true`, so the pane's own copy of the banner (surface 1) cannot reach this socket and
     // be mistaken for skein's.
     let anchor = shared_record(adrift).unwrap().ns_pid;
-    own_sandbox(FLEET)
+    sandbox_itself(FLEET)
         .exec(
             &format!(
                 "tmux -S {} kill-server",

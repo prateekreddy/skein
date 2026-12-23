@@ -9,19 +9,21 @@
 // that lives only on this machine (whose page has its own row, `repoLocalIdentity`). Otherwise
 // `{ says, choices }`: the record's own sentence (`Repo::identity_note`), and the identities to pick
 // from, those that each reach it first when skein found more than one (`identity_candidates`).
+// `null` too for a repo the owner set to no identity (`Repo::no_identity`, SKEIN-2031): it is
+// answered. `stops` is what its boxes go without until then.
 export function repoIdentityAsk(rec, ids) {
-  if (!rec || rec.machine_only || rec.identity) return null;
+  if (!rec || rec.machine_only || rec.identity || rec.no_identity) return null;
   const all = (ids || []).map(i => ({ id: i.id, label: (i.name || "").trim() || i.id }));
   const reach = rec.identity_candidates || [];
   const choices = reach.length > 1
     ? [...all.filter(c => reach.includes(c.id)), ...all.filter(c => !reach.includes(c.id))]
     : all;
   const says = (rec.identity_note || "").trim()
-    || `No identity acts for ${rec.id}, so its boxes cannot push. Pick one.`;
+    || `No GitHub identity is chosen for ${rec.id}.`;
   return {
     says,
+    stops: "Until you choose, its boxes get no GitHub token: no push, no gh and no private repos. Choose No identity if they need no GitHub access. Identities are added under Settings → GitHub identities.",
     choices,
-    none: !all.length ? "You have no GitHub identity yet. Add one under Settings → GitHub identities." : "",
   };
 }
 

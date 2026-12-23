@@ -82,9 +82,10 @@ fn provider() -> Arc<CryptoProvider> {
 ///
 /// A certificate with no key beside it, or a key that does not load, is made again rather than
 /// refused: the pins other machines hold for the old one then stop matching, and each of them is
-/// told to pair again, which is the honest outcome for a machine that lost its key.
+/// told to pair again, which is the honest outcome for a machine that lost its key. A file that is
+/// there and cannot be read is no lost key, so it is refused and left alone.
 pub fn identity_in(dir: &Path) -> Result<Identity, String> {
-    if let Some(id) = read_identity(dir) {
+    if let Some(id) = read_identity(dir)? {
         return Ok(id);
     }
     let key = rcgen::KeyPair::generate().map_err(|e| format!("making a machine key: {e}"))?;
@@ -101,7 +102,7 @@ pub fn identity_in(dir: &Path) -> Result<Identity, String> {
     // the next start would make both again anyway.
     crate::secret::write_bytes(&key_path(dir), &key_der)?;
     crate::util::write_atomic(&cert_path(dir), dir, cert.der())?;
-    read_identity(dir).ok_or_else(|| {
+    read_identity(dir)?.ok_or_else(|| {
         format!(
             "the machine certificate just written in {} does not read back",
             dir.display()
@@ -109,13 +110,21 @@ pub fn identity_in(dir: &Path) -> Result<Identity, String> {
     })
 }
 
-fn read_identity(dir: &Path) -> Option<Identity> {
-    let cert = std::fs::read(cert_path(dir))
-        .ok()
-        .filter(|c| !c.is_empty())?;
-    let key = std::fs::read(key_path(dir))
-        .ok()
-        .filter(|k| !k.is_empty())?;
+/// The identity in `dir`: `None` when either file is missing or they are not a pair, `Err` when one
+/// is there and cannot be read.
+fn read_identity(dir: &Path) -> Result<Option<Identity>, String> {
+    let read = |path: std::path::PathBuf| {
+        crate::util::read_bytes_or_why(&path)
+            .map_err(|why| crate::state::locks::unreadable_refusal(&path, &why))
+    };
+    Ok(match (read(cert_path(dir))?, read(key_path(dir))?) {
+        (Some(cert), Some(key)) => pair_of(cert, key),
+        _ => None,
+    })
+}
+
+/// The identity a certificate and a key make, when the key loads and is the certificate's.
+fn pair_of(cert: Vec<u8>, key: Vec<u8>) -> Option<Identity> {
     let key = PrivatePkcs8KeyDer::from(key);
     // The key must load, and must be the certificate's: a server config refuses a pair that does
     // not match, which is the check this borrows.
@@ -357,6 +366,31 @@ mod tests {
             remade.fingerprint, first.fingerprint,
             "a certificate with no key was kept"
         );
+    }
+
+    /// **A key or certificate that is there and cannot be read is refused, naming the file, and
+    /// neither is replaced.** Replaced, every machine this one is paired with would turn it away.
+    ///
+    /// What would make it fail: `read_identity` taking a failed read as no identity. The file that
+    /// cannot be read here is a directory, which no user can read as a file, root included.
+    #[test]
+    fn an_identity_that_cannot_be_read_is_never_replaced() {
+        for unreadable in [key_path as fn(&Path) -> _, cert_path] {
+            let root = tempdir();
+            let dir = crate::state::home::machine(&root);
+            std::fs::create_dir_all(&dir).unwrap();
+            identity_in(&dir).unwrap();
+            let (bad, other) = match unreadable(&dir) == key_path(&dir) {
+                true => (key_path(&dir), cert_path(&dir)),
+                false => (cert_path(&dir), key_path(&dir)),
+            };
+            let before = std::fs::read(&other).unwrap();
+            std::fs::remove_file(&bad).unwrap();
+            std::fs::create_dir(&bad).unwrap();
+            let said = identity_in(&dir).unwrap_err();
+            assert!(said.contains(&bad.display().to_string()), "{said}");
+            assert_eq!(std::fs::read(&other).unwrap(), before, "a new one was made");
+        }
     }
 
     /// One TLS server on loopback answering `hello` once per connection, reporting the fingerprint

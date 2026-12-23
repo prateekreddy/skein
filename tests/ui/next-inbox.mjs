@@ -30,7 +30,7 @@ import http from "node:http";
 import net from "node:net";
 import path from "node:path";
 import { fixtureRoot, freshFixture, openDoor, streamFromRoutes } from "./lift.mjs";
-import { erring, ledger } from "./harness/browser.mjs";
+import { closeBrowser, erring, ledger } from "./harness/browser.mjs";
 import { startServer } from "./harness/server.mjs";
 import { stopThenRemove } from "./harness/teardown.mjs";
 
@@ -475,9 +475,10 @@ const READ = {
   permission: { tool: "Read", input: { file_path: "/etc/shadow" }, rules: [], rule_lines: [], agent: "explore" },
 };
 const IDENTITY = {
-  source: "setup", need: "you", repo: "", name: "gitgate", state: "unsatisfied", url: "/#health",
-  headline: "alice and acme-bot can each reach acme/web, so skein did not choose which of them acts for it. Choose one in the Identity column beside it, under Settings → GitHub identities",
-  fix: "under Settings → GitHub identities, choose one in the Identity column beside the repository",
+  source: "identity", need: "you", repo: "", name: "acme-web", id: "acme-web", state: "unchosen", url: "/#repo=acme-web",
+  headline: "alice and acme-bot can each reach acme/web, so skein did not choose which of them acts for it. Choose one in the Identity column beside it, under Settings → GitHub identities.",
+  fix: "Pick the identity its boxes act as, or No identity if they need no GitHub access. Either can be changed later",
+  if_declined: "Until you choose, its boxes get no GitHub token: they cannot push, use gh or reach a private repository. They start, run and commit as usual",
 };
 let fakeQueue = [{ source: "box", need: "you", repo: "alpha", name: BOX, headline: "Bash: git push", state: "needs-input", blocked: "permission", url: "" }, PUSH, READ, IDENTITY];
 const answers = [];
@@ -511,7 +512,7 @@ await check("a permission prompt is one item, and the identity question reads as
   }
   const q = page.locator("#inboxlist .qrow").nth(2);
   if (await q.locator(".tag.bad").count()) throw new Error("the identity question is drawn as a fault");
-  if (await q.locator(".from").innerText() !== "GitHub identity") throw new Error(`it is from ${JSON.stringify(await q.locator(".from").innerText())}`);
+  if (await q.locator(".from").innerText() !== "acme-web") throw new Error(`it is from ${JSON.stringify(await q.locator(".from").innerText())}`);
   const text = await q.locator(".qtext").innerText();
   if (!text.startsWith("alice and acme-bot can each reach acme/web") || !text.endsWith("under Settings → GitHub identities.")) throw new Error(`it reads ${JSON.stringify(text)}`);
 });
@@ -554,6 +555,29 @@ await check("Always allow sends back what the prompt showed, and the prompt leav
     body: { tool: "Bash", input: PUSH.permission.input, rules: RULES, decision: "always" } };
   if (JSON.stringify(answers[1]) !== JSON.stringify(want)) throw new Error(`sent ${JSON.stringify(answers[1])}`);
   if (!(await until(async () => (await rows()).length === 2))) throw new Error(`rows: ${JSON.stringify(await rows())}`);
+});
+// SKEIN-2031. What would make this fail: No identity not offered, sent to the row's reply path (it
+// has no ref) or sent as anything but an empty identity; or the identities never read.
+await check("the identity question is answered on the item, with No identity among the answers", async () => {
+  const sent = [];
+  const settings = async route => {
+    sent.push(JSON.parse(route.request().postData() || "null"));
+    fakeQueue = fakeQueue.filter(r => r !== IDENTITY);
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ id: "acme-web", no_identity: true }) });
+  };
+  await page.route("**/api/repos/acme-web/settings", settings);
+  try {
+    await page.locator("#inboxlist .qrow", { hasText: "alice and acme-bot" }).click();
+    const none = detail.locator(".opt", { hasText: "No identity" });
+    if (!(await until(async () => (await none.count()) === 1))) throw new Error(`it offers ${JSON.stringify(await detail.locator(".opt").allInnerTexts())}`);
+    if (!(await detail.innerText()).includes("they cannot push, use gh or reach a private repository")) throw new Error(`it says ${JSON.stringify(await detail.innerText())}`);
+    await none.click();
+    if (!(await until(() => sent.length === 1))) throw new Error("nothing was sent");
+    if (JSON.stringify(sent[0]) !== JSON.stringify({ identity: "" })) throw new Error(`it sent ${JSON.stringify(sent[0])}`);
+    if (!(await until(async () => (await page.locator("#inboxlist .qrow", { hasText: "alice and acme-bot" }).count()) === 0))) throw new Error("the answered question is still listed");
+  } finally {
+    await page.unroute("**/api/repos/acme-web/settings", settings);
+  }
 });
 await page.unroute("**/api/queue/*", promptAnswered);
 
@@ -1054,7 +1078,7 @@ if (failed.length) {
   console.log(`fixture kept for inspection: ${root} (screenshot ${shot})`);
 }
 if (process.env.SKEIN_INBOX_SHOT) await page.screenshot({ path: process.env.SKEIN_INBOX_SHOT }).catch(() => {});
-await browser.close();
+await closeBrowser(browser);
 listener.close();
 gateway.close();
 const leftRunning = stopThenRemove([root], { keep: failed.length > 0 || !!process.env.SKEIN_KEEP });

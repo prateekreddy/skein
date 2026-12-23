@@ -688,6 +688,11 @@ pub fn health_report() -> HealthReport {
         uncovered_boxes,
         uncapped_boxes,
     } = box_faults(views, &mut probes, &mut memory);
+    if crate::fleet::docker_rootless() {
+        let tree = crate::fleet::boxes_tree();
+        let there = boxes_in_tree(&tree);
+        boxes_tree_said(&tree, true, &there, &mut memory);
+    }
     // Said over the broker's "not answering", which is the same broker seen from its port, and
     // under every other fault on the GitHub line (no curl, GitHub out of reach), which says more.
     let gh = match gh.is_fault() && !broker_was_down {
@@ -847,6 +852,89 @@ fn mailbox_line(errors: &[String]) -> HealthCheck {
              waiting for a reply waits for good, until the directory exists or jq is installed",
         ),
     }
+}
+
+/// Where the boxes' cgroups are, on the memory line, on a fleet whose Docker is rootless
+/// (SKEIN-2020): one ceiling with their containers on agent's `skein.slice`, and the running boxes
+/// found there; or kept in root's `skein` with a ceiling each, which is a fault, with why. Nothing
+/// on any other fleet (sbx), whose boxes and containers are under `skein` as they always were.
+pub(super) fn boxes_tree_said(
+    tree: &crate::fleet::BoxesTree,
+    rootless: bool,
+    there: &[(String, bool)],
+    memory: &mut HealthCheck,
+) {
+    if !rootless {
+        return;
+    }
+    match tree {
+        crate::fleet::BoxesTree::UserManager => {
+            let names = |containers: bool| -> Vec<&str> {
+                there
+                    .iter()
+                    .filter(|(_, with)| *with || !containers)
+                    .map(|(name, _)| name.as_str())
+                    .collect()
+            };
+            let (boxes, beside) = (names(false), names(true));
+            memory.detail.push_str(&format!(
+                ". Boxes and their containers share one ceiling, on agent's {}",
+                crate::fleet::FLEET_SLICE
+            ));
+            if !boxes.is_empty() {
+                memory
+                    .detail
+                    .push_str(&format!(", where these run: {}", boxes.join(", ")));
+            }
+            if !beside.is_empty() {
+                memory.detail.push_str(&format!(
+                    "; with containers beside them: {}",
+                    beside.join(", ")
+                ));
+            }
+        }
+        crate::fleet::BoxesTree::Kept(why) => memory.fails_also(
+            ". ",
+            &format!(
+                "Boxes and their containers have a ceiling each rather than one between them: {why}"
+            ),
+            "run skein-server under agent's user manager, as the fleet image's skein-cockpit \
+             service does, then restart the boxes so they start under it",
+            "the boxes and their containers together can use more memory than the fleet's plan \
+             gives them, by up to the containers' share, until skein-server runs under agent's \
+             user manager",
+        ),
+        crate::fleet::BoxesTree::Root => {}
+    }
+}
+
+/// The boxes whose cgroups are under agent's `skein-boxes.service`, read off the cgroup tree, each
+/// with whether a container of it runs in its own slice of `skein-containers.slice` — which is
+/// what one ceiling is, seen from the tree rather than from the launcher's word (SKEIN-2020).
+/// Empty unless the boxes are there.
+fn boxes_in_tree(tree: &crate::fleet::BoxesTree) -> Vec<(String, bool)> {
+    if *tree != crate::fleet::BoxesTree::UserManager {
+        return Vec::new();
+    }
+    let root = crate::util::cgroup_root();
+    let dir = format!("{root}/{}", crate::fleet::boxes_cgroup_rel_for(tree));
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut there: Vec<(String, bool)> = entries
+        .flatten()
+        .filter(|e| e.path().join("cgroup.procs").exists())
+        .filter_map(|e| e.file_name().into_string().ok())
+        .map(|name| {
+            let slice = crate::fleet::box_container_cgroup_for(true, &name);
+            let with = std::fs::read_dir(&slice).is_ok_and(|mut d| {
+                d.any(|e| e.is_ok_and(|e| e.file_name().to_string_lossy().starts_with("docker-")))
+            });
+            (name, with)
+        })
+        .collect();
+    there.sort();
+    there
 }
 
 /// The boxes [`health_report`] names, in the board's own rows.
@@ -1825,6 +1913,10 @@ mod tests {
             ),
             (
                 "gitgate",
+                identity_gone_row(&[("acme".into(), "work".into())]),
+            ),
+            (
+                "gitgate",
                 identity_row(&one("Which identity is acme/web's?")),
             ),
             (
@@ -1977,6 +2069,43 @@ mod tests {
             wrong.len(),
             faults.len(),
             wrong.join("\n  ")
+        );
+    }
+    /// SKEIN-2020: the boxes' tree is said on the memory line only where Docker is rootless: as
+    /// one ceiling where it is, and as a fault with its reason where the boxes were kept in root's
+    /// `skein`. An sbx fleet's line is untouched whatever the tree. Fails if the fallback is said on
+    /// a rootful fleet, or not said as a fault on a rootless one.
+    #[test]
+    fn the_boxes_tree_is_said_on_the_memory_line_only_beside_a_rootless_docker() {
+        let kept = crate::fleet::BoxesTree::Kept("the mount has no nsdelegate".into());
+        let mut sbx = HealthCheck::satisfied("plan");
+        boxes_tree_said(&kept, false, &[], &mut sbx);
+        boxes_tree_said(
+            &crate::fleet::BoxesTree::UserManager,
+            false,
+            &[("web-main".into(), true)],
+            &mut sbx,
+        );
+        assert_eq!(sbx.detail, "plan");
+        assert!(!sbx.is_fault());
+        let mut image = HealthCheck::satisfied("plan");
+        boxes_tree_said(&kept, true, &[], &mut image);
+        assert!(image.is_fault(), "{image:?}");
+        assert!(image.detail.contains("no nsdelegate"), "{}", image.detail);
+        assert!(!image.fix.is_empty() && !image.if_declined.is_empty());
+        let mut one = HealthCheck::satisfied("plan");
+        let there = [("web-a".to_string(), true), ("web-b".to_string(), false)];
+        boxes_tree_said(
+            &crate::fleet::BoxesTree::UserManager,
+            true,
+            &there,
+            &mut one,
+        );
+        assert!(!one.is_fault());
+        assert_eq!(
+            one.detail,
+            "plan. Boxes and their containers share one ceiling, on agent's skein.slice, where \
+             these run: web-a, web-b; with containers beside them: web-a"
         );
     }
 }

@@ -15,8 +15,8 @@
 
 # The store. Tried in this order, and anything else is a refusal:
 #
-#   1. what skein recorded: `<git dir>/skein-store`, written by the launcher (src/box-session.sh)
-#      from the store the host named for this box, and by the kit at provisioning. In the checkout's
+#   1. what skein recorded: `<git dir>/skein-store`, written as the box starts (`record_store` in
+#      src/fleet/boxstart.rs) from the store the host named for this box, and by the kit at provisioning. In the checkout's
 #      git directory rather than in the environment, so that it answers for THIS checkout and for
 #      nothing else: a variable would follow every process a box starts, including a test suite run
 #      inside it, whose fixtures would then report into the box's live store;

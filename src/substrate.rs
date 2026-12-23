@@ -50,7 +50,7 @@
 //! the shim writes the same file. The check that matters is the one on this side of the wire,
 //! immediately before the name is spliced into a command running as root.
 
-use crate::place::own_sandbox;
+use crate::place::sandbox_itself;
 use crate::util::sh_quote;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -122,7 +122,7 @@ fn yes() -> bool {
 /// box's own tree and `npm install -g /path` ran that path's lifecycle scripts — both as root, both
 /// then written into the manifest and replayed at every launch. `/` is legitimate in exactly one
 /// place, an npm scope, so that is the only place it is allowed.
-fn package_is_nameable(kind: &str, p: &str) -> bool {
+pub fn package_is_nameable(kind: &str, p: &str) -> bool {
     if p.is_empty() || p.starts_with('-') || p.starts_with('.') || p.contains("..") {
         return false;
     }
@@ -160,8 +160,8 @@ fn package_is_nameable(kind: &str, p: &str) -> bool {
 ///
 /// A whitelist of shapes, like [`package_is_nameable`] above it and for the same stated reason: a
 /// blacklist is a list of the attacks somebody thought of. Every id this fleet files is
-/// `p-<8 hex>`, or `date -u +%Y%m%d-%H%M%S-$$` from before the outbox (`box-session.sh`,
-/// `request_package`), which this admits with room to spare.
+/// `p-<8 hex>`, or `date -u +%Y%m%d-%H%M%S-$$` from before the outbox
+/// (`fleet::boxrequest`), which this admits with room to spare.
 ///
 /// **Its own copy rather than [`crate::gitgate`]'s**, deliberately. The two queues are separate
 /// gates with separate id spaces, and a shared check would mean one of them could not tighten
@@ -1102,8 +1102,11 @@ fn install_leased(sandbox: &str, box_name: &str, id: &str) -> Result<Request, No
         crate::place::standing_in(sandbox).map_err(NotRun::Unreached)?;
         let deadline = Duration::from_secs(900);
         let started = std::time::Instant::now();
-        let ran =
-            own_sandbox(sandbox).attempt(&install_script(&req.kind, &req.packages), &[], deadline);
+        let ran = sandbox_itself(sandbox).attempt(
+            &install_script(&req.kind, &req.packages),
+            &[],
+            deadline,
+        );
         if let Err(why) = &ran {
             if started.elapsed() < deadline {
                 return Err(NotRun::Unreached(why.clone()));

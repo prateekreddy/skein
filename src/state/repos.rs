@@ -77,6 +77,15 @@ pub struct Repo {
     /// another repo only within this identity (`gitgate::token_blocker`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity: Option<String>,
+    /// **The owner said no GitHub identity acts for this repo** (SKEIN-2031). Not the same as
+    /// [`Repo::identity`] being `None`, which alone is a repo nobody has chosen for yet, and which
+    /// the owner is asked about (`gitgate::identity_questions`). Its boxes are given no GitHub
+    /// token and work as any box does. Set and cleared only by the owner's choice for this repo
+    /// (`gitgate::set_repo_identity`): adding it again, a token stored for it and a move to another
+    /// machine all leave it. An [`Repo::identity`] beside it wins, and a repo that lives only on
+    /// this machine never has it, since none is its ordinary state.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_identity: bool,
     /// **Which of its identity's tokens this repo pushes with**, by credential id, when the owner
     /// chose one (SKEIN-1988). A token's ticks are the repos it is allowed for, and several of an
     /// identity's tokens may be allowed for one repo; this picks among them without unticking the

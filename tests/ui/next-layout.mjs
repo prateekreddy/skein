@@ -56,6 +56,15 @@
 //   switch and Move are on screen" at 390 and 1280. This one passed until `reachAll` refused a
 //   sideways scroll: `scrollIntoView` had scrolled the clipped row to show them.
 //
+// - redraw.js not putting a scroller's scroll back after a rebuild, as it was: "Move stays where it
+//   was first drawn while the repo page's late answers arrive" at 1280 (the identities moved it on
+//   screen from y 497 to 799 with its place in the page unchanged: `.rppage` is drawn inside the
+//   part, so each answer rebuilt it scrolled to the top), the cause of CI's "#rpmove: off screen at
+//   1177,813".
+// - `.rploss`'s fixed two-line height taken out, as it was: "Move stays where it was first drawn
+//   while the repo page's late answers arrive" at 390 (what each box has not pushed moved it from
+//   201,1030 to 201,1284), the box rows growing as each answer landed under a press on Move.
+//
 // - `#rail`'s `min-width:0` taken out (SKEIN-2010): "the rail keeps its 236px, …" at 1280 and 1600
 //   (340px), and "the rail is beside the work area, and the tab strip is one row …" at 1280 (52px).
 //
@@ -65,7 +74,7 @@ import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { fixtureRoot, freshFixture, openDoor } from "./lift.mjs";
-import { erring, ledger } from "./harness/browser.mjs";
+import { closeBrowser, erring, ledger } from "./harness/browser.mjs";
 import { startServer } from "./harness/server.mjs";
 import { stopThenRemove } from "./harness/teardown.mjs";
 
@@ -250,7 +259,56 @@ async function closeSettings(page) {
 
 /** The repo page, its move dialog, Fleet and Settings at `w` (SKEIN-1828): at each, no sideways
  *  scroll on the page or on the place's own scroller, and its primary controls reachable. */
+/** Where `sel` is on screen, and where it sits in the repo page's own scroller. Both: a control can
+ *  stay put in the page and still leave the window, when the page under it gets shorter and its
+ *  scroll is pulled back. */
+const placeOnPage = (page, sel) => page.evaluate(q => {
+  const e = document.querySelector(q), sc = document.querySelector(".rppage");
+  if (!e || !sc) return null;
+  const r = e.getBoundingClientRect(), b = sc.getBoundingClientRect();
+  return { x: Math.round(r.left), y: Math.round(r.top), inX: Math.round(r.left - b.left + sc.scrollLeft), inY: Math.round(r.top - b.top + sc.scrollTop) };
+}, sel);
+/** The repo page opened afresh with each answer it reads after its first full draw held back, then
+ *  let through one at a time: Move must stay where it was first drawn, since a person may be pressing
+ *  it as an answer lands. Each answer is waited for by what the page draws from it. */
+async function lateAnswersAt(page, w) {
+  const late = [
+    ["the identities", "**/api/fleet/git-grants", () => !!document.getElementById("rpgid") || !document.getElementById("rpgidreading")],
+    ["what each box has not pushed", "**/api/boxes/*/unpushed", () => !document.querySelector("#repopage .rploss.asking, #repopage [data-loss=\"asking\"]")],
+  ];
+  const gates = [];
+  for (const [, pat] of late) {
+    let open;
+    const held = new Promise(r => { open = r; });
+    gates.push(open);
+    await page.route(pat, async route => { await held; await route.continue().catch(() => {}); });
+  }
+  try {
+    await check(`Move stays where it was first drawn while the repo page's late answers arrive (${w})`, async () => {
+      await page.evaluate(() => { RP.id = ""; openRepo("alpha"); });
+      await page.locator("#rpmove").waitFor();
+      // Scrolled to, as a person about to press it would have it.
+      await page.evaluate(() => document.getElementById("rpmove").scrollIntoView({ block: "center" }));
+      const first = await placeOnPage(page, "#rpmove");
+      const moved = [];
+      for (const [i, [what, , done]] of late.entries()) {
+        gates[i]();
+        await page.waitForFunction(done, null, { timeout: 8000 }).catch(() => {});
+        await page.waitForTimeout(300);
+        const now = await placeOnPage(page, "#rpmove");
+        if (!now || ["x", "y", "inX", "inY"].some(k => now[k] !== first[k])) {
+          moved.push(`${what} moved it from ${JSON.stringify(first)} to ${JSON.stringify(now)}`);
+        }
+      }
+      if (moved.length) throw new Error(moved.join("; "));
+    });
+  } finally {
+    for (const g of gates) g();
+    for (const [, pat] of late) await page.unroute(pat);
+  }
+}
 async function placesAt(page, w) {
+  await lateAnswersAt(page, w);
   await page.evaluate(() => openRepo("alpha"));
   await page.locator("#rpleave").waitFor();
   await check(`the repo page does not scroll sideways, and New box, the jobs switch and Move are on screen (${w})`, async () => {
@@ -497,7 +555,7 @@ try {
 
 const failed = report({ log });
 if (failed.length) console.log(`fixture kept for inspection: ${root}`);
-await browser.close();
+await closeBrowser(browser);
 for (const srv of listeners) srv.close();
 const leftRunning = stopThenRemove([root], { keep: failed.length > 0 || !!process.env.SKEIN_KEEP });
 process.exit(failed.length || leftRunning.length ? 1 : 0);

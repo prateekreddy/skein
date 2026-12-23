@@ -31,7 +31,9 @@ use skein::fleet::{
     server_tmux_sock_in, session_script, start_box,
 };
 use skein::kit::ensure_store;
-use skein::place::{forget_place, own_sandbox, place_of, record_place, shared_record, PlaceRecord};
+use skein::place::{
+    forget_place, place_of, record_place, sandbox_itself, shared_record, PlaceRecord,
+};
 use skein::probes::ensure_probe_in;
 use skein::repos::{branch_of, save_repos, Repo};
 use skein::sandbox::{destroy_box, stop_box};
@@ -112,6 +114,7 @@ mod ghbroker;
 mod homes;
 mod lifecycle;
 mod onboarding;
+mod oneceiling;
 mod realbox;
 mod repotools;
 mod sessionpath;

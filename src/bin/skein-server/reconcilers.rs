@@ -87,20 +87,21 @@ impl Reconciler for Pairs {
         "pairs"
     }
     fn keeps(&self) -> &'static str {
-        "each write request a standing pair grant covers, granted"
+        "each write request a standing pair grant covers, granted, and each that can only be denied, closed"
     }
     fn every(&self) -> Duration {
         Duration::from_secs(30)
     }
     fn pass(&self) -> Result<Vec<String>, String> {
+        let mut said = skein::gitgate::close_unanswerable();
         let granted = skein::gitgate::answer_by_pairs();
-        if !granted.is_empty() {
+        if !granted.is_empty() || !said.is_empty() {
             skein::queue::forget_decisions();
         }
-        let mut said = Vec::new();
         for (box_name, what) in granted {
             said.push(what);
-            for problem in skein::gitgate::refresh_tokens(&box_name) {
+            let problems = skein::gitgate::refresh_tokens(&box_name);
+            for problem in skein::gitgate::unchosen_said_once(&box_name, problems) {
                 said.push(format!("git token for {box_name}: {problem}"));
             }
         }
@@ -128,7 +129,7 @@ impl Reconciler for Revocations {
         Duration::ZERO
     }
     fn pass(&self) -> Result<Vec<String>, String> {
-        Ok(skein::tracking::retry_pending_revocations())
+        skein::tracking::retry_pending_revocations()
     }
 }
 
@@ -325,7 +326,7 @@ impl Reconciler for Tokens {
         // only: a sandbox skein did not place has none of this mounted, so a token minted for it is
         // written to a host directory nothing will ever read. The same loop a stored or forgotten
         // token runs (SKEIN-1278).
-        let mut said: Vec<String> = refresh_every_box()
+        let mut said: Vec<String> = refresh_every_box_for_the_log()
             .into_iter()
             .map(|problem| format!("git token for {problem}"))
             .collect();

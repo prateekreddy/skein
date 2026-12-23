@@ -4,7 +4,7 @@
 //! unfixable rather than unconfigured — and for a long time the shim said exactly that and stopped.
 //! It told agents to "ask for it in the fleet" with nowhere to ask, which is a dead end dressed up
 //! as advice. Now the install an agent typed becomes the request, and this drives that path through
-//! the real `box-session.sh` rather than a copy of its parsing.
+//! the real `skein box-request` rather than a copy of its parsing.
 //!
 //! The part worth testing hardest is not the happy path. Every name filed here is eventually spliced
 //! into an `apt-get install` running as **root** in the sandbox, so the interesting cases are the
@@ -12,7 +12,7 @@
 
 mod common;
 
-use common::{have, mode_bits_bind, skip, Scratch};
+use common::{mode_bits_bind, skip, Scratch};
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
@@ -36,13 +36,13 @@ impl Fleet {
         f
     }
 
-    /// Run `box-session.sh --request-package` the way the sudo shim runs it: the box's own name
+    /// Run `skein box-request package` the way the sudo shim runs it: the box's own name
     /// baked into argument 1, and **no `SKEIN_BOX` in the environment at all**.
     ///
     /// It is removed rather than left alone, because this test process is itself running inside a
-    /// box and would otherwise hand the launcher that box's name. It is not *set* either: set to
+    /// box and would otherwise hand the verb that box's name. It is not *set* either: set to
     /// the same name that was passed, it would make every assertion below blind to which of the two
-    /// the launcher read, and that is what decides whether a box can file under another box's name.
+    /// the verb read, and that is what decides whether a box can file under another box's name.
     fn ask(&self, box_name: &str, argv: &[&str]) -> (i32, String) {
         self.ask_as(box_name, None, argv)
     }
@@ -51,11 +51,8 @@ impl Fleet {
     /// do to itself, and therefore the interesting case. `SKEIN_STATE` is the state directory of
     /// the box named in argument 1, as it is in that box.
     fn ask_as(&self, arg_box: &str, env_box: Option<&str>, argv: &[&str]) -> (i32, String) {
-        let launcher = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/box-session.sh");
-        let mut cmd = Command::new("bash");
-        cmd.arg(&launcher)
-            .arg("--request-package")
-            .arg(arg_box)
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_skein"));
+        cmd.args(["box-request", "package", arg_box])
             .args(argv)
             .env("SKEIN_FLEET_ROOT", &self.root)
             .env("SKEIN_STATE", self.state(arg_box));
@@ -63,7 +60,7 @@ impl Fleet {
             Some(b) => cmd.env("SKEIN_BOX", b),
             None => cmd.env_remove("SKEIN_BOX"),
         };
-        let out = cmd.output().expect("bash to run the launcher");
+        let out = cmd.output().expect("skein to run");
         let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
         text.push_str(&String::from_utf8_lossy(&out.stderr));
         (out.status.code().unwrap_or(-1), text)
@@ -112,7 +109,7 @@ impl Fleet {
         Fleet::json_in(&self.outbox().join(box_name))
     }
 
-    /// File an envelope straight into a box's outbox, as a box can without the launcher.
+    /// File an envelope straight into a box's outbox, as a box can without the verb.
     fn plant(&self, box_name: &str, id: &str, manager: &str, packages: &[&str]) {
         let dir = self.outbox().join(box_name);
         fs::create_dir_all(&dir).expect("a box's own outbox");
@@ -173,9 +170,6 @@ impl Fleet {
 
 #[test]
 fn the_install_an_agent_typed_becomes_a_request() {
-    if !have("jq") {
-        return skip("jq is not installed");
-    }
     let f = Fleet::new("files");
     let (code, said) = f.ask(
         "web-main",
@@ -217,9 +211,6 @@ fn the_install_an_agent_typed_becomes_a_request() {
 /// an outbox (SKEIN-1517, slice 7).
 #[test]
 fn a_request_is_filed_in_its_own_boxs_drop_box() {
-    if !have("jq") {
-        return skip("jq is not installed");
-    }
     let f = Fleet::new("perbox");
     let (code, said) = f.ask("web-main", &["apt-get", "install", "ripgrep"]);
     assert_eq!(code, 0, "{said}");
@@ -244,7 +235,7 @@ fn a_request_is_filed_in_its_own_boxs_drop_box() {
 /// The launcher binds `outbox/<box>/` — and only that — read-write into each box, so a name that
 /// is not this box's names a directory this box cannot write. Here the mount is stood in for by
 /// mode bits: `web-main`'s outbox is writable, `api`'s is not, and the outbox root and the old
-/// drop-box root are left **writable** deliberately — with them read-only, a launcher that fell
+/// drop-box root are left **writable** deliberately — with them read-only, a verb that fell
 /// back to the old drop-box would fail for the wrong reason and this test would pass without
 /// proving anything.
 ///
@@ -253,8 +244,8 @@ fn a_request_is_filed_in_its_own_boxs_drop_box() {
 #[test]
 fn a_box_cannot_file_a_request_in_another_boxs_name() {
     // Mode bits are how the box's mount namespace is stood in for here, and root ignores them.
-    if !have("jq") || !mode_bits_bind() {
-        return skip("needs jq and a user that mode bits bind");
+    if !mode_bits_bind() {
+        return skip("needs a user that mode bits bind");
     }
     use std::os::unix::fs::PermissionsExt;
     let f = Fleet::new("impersonate");
@@ -297,21 +288,18 @@ fn a_box_cannot_file_a_request_in_another_boxs_name() {
 
 /// The environment does not decide which box filed a request.
 ///
-/// `$SKEIN_BOX` is an environment variable of a process the box owns. The launcher's own argument
+/// `$SKEIN_BOX` is an environment variable of a process the box owns. The verb's own argument
 /// is the better hint of the two, since the sudo shim bakes it in at generation time outside the
 /// namespace, so that is what is read, and the directory is what decides.
 #[test]
 fn the_environment_does_not_decide_which_box_filed_a_request() {
-    if !have("jq") {
-        return skip("jq is not installed");
-    }
     let f = Fleet::new("envbox");
     let (code, said) = f.ask_as("web-main", Some("api"), &["apt-get", "install", "ripgrep"]);
     assert_eq!(code, 0, "{said}");
     assert_eq!(
         f.filed_under("web-main").len(),
         1,
-        "the launcher's own argument names the box, not the box's environment"
+        "the verb's own argument names the box, not the box's environment"
     );
     assert!(
         f.filed_under("api").is_empty(),
@@ -326,9 +314,6 @@ fn the_environment_does_not_decide_which_box_filed_a_request() {
 /// EROFS from a path it did not mean to name.
 #[test]
 fn a_box_name_that_is_not_a_name_never_becomes_a_directory() {
-    if !have("jq") {
-        return skip("jq is not installed");
-    }
     let f = Fleet::new("badbox");
     for bad in ["../../.skein", "a/b", "-flag", "a;touch /tmp/x", ".."] {
         let (code, said) = f.ask(bad, &["apt-get", "install", "ripgrep"]);
@@ -348,13 +333,10 @@ fn a_box_name_that_is_not_a_name_never_becomes_a_directory() {
 /// and the arguments the other way round are the same ask. Another box's ask is not read at all
 /// (SKEIN-1517, slice 7): the host draws the two as one card (`substrate::merged_cards`).
 ///
-/// What would make it fail: the launcher's own-outbox scan dropped (web-main files twice), or a
+/// What would make it fail: the verb's own-outbox scan dropped (web-main files twice), or a
 /// scan reaching another box's outbox (api is told web-main already asked).
 #[test]
 fn asking_twice_for_the_same_thing_is_one_request() {
-    if !have("jq") {
-        return skip("jq is not installed");
-    }
     let f = Fleet::new("dedup");
     f.ask("web-main", &["apt-get", "install", "ripgrep", "fd-find"]);
     let (code, said) = f.ask("web-main", &["apt", "install", "fd-find", "ripgrep"]);
@@ -384,14 +366,11 @@ fn asking_twice_for_the_same_thing_is_one_request() {
 /// `withdrawn`, `superseded` or `refused` close it, so the same ask files again. A box that never
 /// gets an answer is therefore never told "already asked" for ever on a state it wrote itself.
 ///
-/// What would make it fail: `package_answer` treating every answer as open (`installed` files
+/// What would make it fail: `boxrequest`'s `Asker::open` treating every answer as open (`installed` files
 /// nothing), or reading the request file's own state (a box that writes `installed` into its
 /// envelope could not ask again, and one that writes `pending` would never be told).
 #[test]
 fn an_open_ask_is_one_request_until_the_inbox_closes_it() {
-    if !have("jq") {
-        return skip("jq is not installed");
-    }
     let f = Fleet::new("ownopen");
     f.plant("web-main", "p-00000001", "apt", &["libnss3"]);
     for (answer, word) in [
@@ -444,9 +423,6 @@ fn an_open_ask_is_one_request_until_the_inbox_closes_it() {
 /// What would make it fail: the scan reading any directory but this box's own outbox.
 #[test]
 fn a_neighbours_request_does_not_swallow_this_boxs_ask() {
-    if !have("jq") {
-        return skip("jq is not installed");
-    }
     let f = Fleet::new("neighbour");
     f.plant("api", "p-0000000a", "apt", &["libnss3"]);
     f.answer("api", "p-0000000a", "granted");
@@ -461,16 +437,13 @@ fn a_neighbours_request_does_not_swallow_this_boxs_ask() {
 ///
 /// skein reads requests from the outbox alone, so the old drop-box is a place a request waits
 /// forever. The refusal is "could not file" (4), which the shims turn into advice that still reaches
-/// the owner, and it names the way out. The old drop-box root is left **writable**, so a launcher
+/// the owner, and it names the way out. The old drop-box root is left **writable**, so a verb
 /// that still fell back to it would file there and fail this.
 ///
-/// What would make it fail: the launcher falling back to the old drop-box, or refusing without the
+/// What would make it fail: the verb falling back to the old drop-box, or refusing without the
 /// reason.
 #[test]
 fn a_box_with_no_outbox_is_refused_and_told_why() {
-    if !have("jq") {
-        return skip("jq is not installed");
-    }
     let f = Fleet::new("oldbox");
     fs::remove_dir_all(f.outbox().join("web-main")).unwrap();
     fs::create_dir_all(f.queue()).unwrap();
@@ -489,9 +462,6 @@ fn a_box_with_no_outbox_is_refused_and_told_why() {
 
 #[test]
 fn a_different_package_is_a_different_decision() {
-    if !have("jq") {
-        return skip("jq is not installed");
-    }
     let f = Fleet::new("distinct");
     f.ask("web-main", &["apt-get", "install", "ripgrep"]);
     f.ask("web-main", &["apt-get", "install", "jq"]);
@@ -510,9 +480,6 @@ fn a_different_package_is_a_different_decision() {
 /// root once a human clicks Approve. Approving "install ripgrep" must not also be approving a flag.
 #[test]
 fn nothing_shaped_like_an_argument_can_be_filed_as_a_package() {
-    if !have("jq") {
-        return skip("jq is not installed");
-    }
     let f = Fleet::new("refused");
     for argv in [
         vec!["apt-get", "install", "foo; rm -rf /"],
@@ -531,9 +498,6 @@ fn nothing_shaped_like_an_argument_can_be_filed_as_a_package() {
 
 #[test]
 fn a_sudo_that_is_not_an_install_is_left_to_the_usual_explanation() {
-    if !have("jq") {
-        return skip("jq is not installed");
-    }
     let f = Fleet::new("passthrough");
     // Exit 2 is the shim's cue to print the "sudo cannot work in a box" message instead. These are
     // not installs, and turning them into package requests would be worse than refusing them.
@@ -552,9 +516,6 @@ fn a_sudo_that_is_not_an_install_is_left_to_the_usual_explanation() {
 
 #[test]
 fn sudos_own_options_are_not_mistaken_for_the_command() {
-    if !have("jq") {
-        return skip("jq is not installed");
-    }
     let f = Fleet::new("sudoflags");
     let (code, said) = f.ask("web-main", &["-E", "apt-get", "install", "ripgrep"]);
     assert_eq!(code, 0, "{said}");
@@ -569,9 +530,6 @@ fn sudos_own_options_are_not_mistaken_for_the_command() {
 /// place for a field to be renamed on one side only. This asserts they still agree.
 #[test]
 fn what_a_box_writes_is_what_the_host_reads() {
-    if !have("jq") {
-        return skip("jq is not installed");
-    }
     let f = Fleet::new("roundtrip");
     f.ask("web-main", &["apt-get", "install", "libnss3"]);
     let dir = f.outbox().join("web-main");
@@ -606,17 +564,14 @@ fn what_a_box_writes_is_what_the_host_reads() {
 /// **A queue a box cannot write does not say a request was filed.**
 ///
 /// `/boxes/.skein` is `--ro-bind` in every unprivileged box, so a box whose outbox bind is missing
-/// meets EROFS and `request_package` returns 4, which the sudo shim tells apart from "not an install
+/// meets EROFS and the verb exits 4, which the sudo shim tells apart from "not an install
 /// command" (what it then says is read from a started box, in `tests/fleet_launch/boxshims.rs`).
 ///
 /// The other tests in this file point the fleet root at a writable temp directory with no bwrap
 /// namespace, where this cannot happen. So this one makes the box's outbox read-only, which is what
-/// a box sees when its bind is missing, and the launcher must not file anywhere past it.
+/// a box sees when its bind is missing, and the verb must not file anywhere past it.
 #[test]
 fn a_queue_a_box_cannot_write_does_not_claim_a_request_was_filed() {
-    if !have("jq") {
-        return skip("no jq, so the filing path cannot run at all");
-    }
     use std::os::unix::fs::PermissionsExt;
     let f = Fleet::new("readonly");
     let outbox = f.outbox().join("web-main");
@@ -639,21 +594,18 @@ fn a_queue_a_box_cannot_write_does_not_claim_a_request_was_filed() {
 
 /// **The box files a package name only when the host would accept it** (SKEIN-1285).
 ///
-/// Both sides check the shape of a name: the launcher before filing, the host's `Request::problem`
-/// before installing. When the two disagree, a name the launcher files and the host refuses sits
+/// Both sides check the shape of a name: the verb before filing, the host's `Request::problem`
+/// before installing. When the two disagree, a name the verb files and the host refuses sits
 /// pending for ever, a request nobody can approve, and a name the host would take that the
-/// launcher refuses cannot be asked for at all. So each name is asked for through the launcher's
-/// `--request-package`, as the sudo shim asks, and whatever it files is judged by the host.
+/// verb refuses cannot be asked for at all. So each name is asked for through the verb's
+/// `skein box-request package`, as the sudo shim asks, and whatever it files is judged by the host.
 ///
-/// What would make it fail: a looser rule in the launcher's name check, such as one shape for every
+/// What would make it fail: a looser rule in the verb's name check, such as one shape for every
 /// kind (`*[!A-Za-z0-9._+@/-]*`), which files `a/b`, `./x.deb` and `@scope` for apt, all of which
 /// the host refuses; a stricter one that refuses `g++` or a scoped npm package the host takes; the
-/// launcher filing a name other than the one it was given.
+/// verb filing a name other than the one it was given.
 #[test]
 fn the_box_and_the_host_agree_on_what_a_package_name_is() {
-    if !have("jq") {
-        return skip("jq is not installed");
-    }
     let names = [
         "jq",
         "libatk1.0-0",
@@ -684,14 +636,14 @@ fn the_box_and_the_host_agree_on_what_a_package_name_is() {
                 filed.len() <= 1,
                 "one name filed more than one request: {filed:?}"
             );
-            // What the launcher filed, judged as the host judges it, with the packages the
+            // What the verb filed, judged as the host judges it, with the packages the
             // envelope names rather than the name this test meant.
             let box_files = code == 0 && filed.len() == 1;
             if box_files {
                 assert_eq!(
                     filed[0]["body"]["packages"],
                     serde_json::json!([name]),
-                    "for {kind} {name:?} the launcher filed another name"
+                    "for {kind} {name:?} the verb filed another name"
                 );
             }
             let host = skein::substrate::Request {
@@ -706,7 +658,7 @@ fn the_box_and_the_host_agree_on_what_a_package_name_is() {
             .is_none();
             assert_eq!(
                 box_files, host,
-                "for {kind} {name:?} the launcher files it: {box_files}, the host takes it: {host} \
+                "for {kind} {name:?} the verb files it: {box_files}, the host takes it: {host} \
                  (exit {code}: {said})"
             );
         }
@@ -717,14 +669,11 @@ fn the_box_and_the_host_agree_on_what_a_package_name_is() {
 /// refused and nothing is filed** (SKEIN-1341). skein fetches these without the owner, so this is
 /// the first of the two checks between a box's words and an `npx` command line.
 ///
-/// What would make it fail: `valid_package` sending `playwright` to the apt rule, which refuses the
+/// What would make it fail: `substrate::package_is_nameable` sending `playwright` to the apt rule, which refuses the
 /// `@` (the good request is refused); a looser version pattern (`latest`, a pre-release, `2.x`);
 /// dropping the one-browser check.
 #[test]
 fn a_browser_request_names_one_browser_and_version_or_is_refused() {
-    if !have("jq") {
-        return skip("jq is not installed");
-    }
     let f = Fleet::new("browser");
     for bad in [
         &["playwright", "install", "chrome@1.62.0"][..],
@@ -764,14 +713,11 @@ fn a_browser_request_names_one_browser_and_version_or_is_refused() {
 /// **A box has one browser request waiting at a time; once it is answered, the next files**
 /// (SKEIN-1341).
 ///
-/// What would make it fail: dropping the launcher's one-outstanding loop (the second files),
+/// What would make it fail: dropping the verb's one-outstanding loop (the second files),
 /// reading any box's outbox rather than this box's own (a neighbour's request would block this
 /// box), or reading anything but skein's answer in the inbox (the installed one still blocks).
 #[test]
 fn a_box_has_one_browser_request_waiting_at_a_time() {
-    if !have("jq") {
-        return skip("jq is not installed");
-    }
     let f = Fleet::new("browser-one");
     f.plant("api-main", "n1", "playwright", &["webkit@1.62.0"]);
     let (code, said) = f.ask("web-main", &["playwright", "install", "chromium@1.62.0"]);
@@ -795,4 +741,80 @@ fn a_box_has_one_browser_request_waiting_at_a_time() {
         "an answered request still blocked the next: {said}"
     );
     assert_eq!(f.filed_under("web-main").len(), 2);
+}
+
+/// **A box started before `skein box-request` can still ask** (SKEIN-1518). Its shims, and the
+/// `skein-mcp` it is running, have `box-session.sh --request-package` and its two like baked in, and
+/// the launcher they name is this build's from the moment skein updates. So the launcher passes
+/// those words on, with the exit code and the id's descriptor.
+///
+/// What would make it fail: the words no longer passed on, which reads `--request-package` as a box
+/// to start; the box's name or a word of the command lost on the way.
+#[test]
+fn a_box_started_before_the_verb_still_asks_through_the_launcher() {
+    let f = Fleet::new("older-box");
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_skein"), f.root.join(".skein/skein")).unwrap();
+    let reports = f.root.join(".skein/reports/web-main");
+    fs::create_dir_all(&reports).unwrap();
+    fs::write(
+        reports.join("mod.json"),
+        r#"{"from":"mod","box":"web-main","session":"s-1"}"#,
+    )
+    .unwrap();
+    let launcher = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/box-session.sh");
+    let old = |args: &[&str]| {
+        let out = Command::new("bash")
+            .arg("-c")
+            .arg("exec 7>\"$1\"; shift; exec \"$@\"")
+            .arg("sh")
+            .arg(f.root.join("id"))
+            .arg("bash")
+            .arg(&launcher)
+            .args(args)
+            .env("SKEIN_FLEET_ROOT", &f.root)
+            .env("SKEIN_HOME", f.root.join("home"))
+            .env("SKEIN_STATE", f.state("web-main"))
+            .env("SKEIN_BOX", "web-main")
+            .env("SKEIN_REQUEST_ID_FD", "7")
+            .output()
+            .expect("bash to run the launcher");
+        let mut said = String::from_utf8_lossy(&out.stdout).into_owned();
+        said.push_str(&String::from_utf8_lossy(&out.stderr));
+        let id = fs::read_to_string(f.root.join("id")).unwrap();
+        (out.status.code(), said, id.trim().to_string())
+    };
+
+    let (code, said, id) = old(&["--request-package", "web-main", "apt-get", "install", "g++"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(
+        said.contains(&format!("Request {id} is pending approval")),
+        "{said}"
+    );
+    let (code, said, id) = old(&["--request-write", "web-main", "acme/thing", "a", "reason"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(
+        said.contains(&format!("Request {id} is pending approval")),
+        "{said}"
+    );
+    let filed: Vec<(serde_json::Value, serde_json::Value)> = f
+        .filed_under("web-main")
+        .into_iter()
+        .map(|e| (e["body"].clone(), e["session"].clone()))
+        .collect();
+    assert_eq!(
+        filed,
+        [
+            (
+                serde_json::json!({"manager": "apt", "packages": ["g++"], "why": ""}),
+                "s-1".into()
+            ),
+            (
+                serde_json::json!({"repo": "acme/thing", "reason": "a reason"}),
+                "s-1".into()
+            ),
+        ]
+    );
+    let (code, said, _) = old(&["--request-package", "web-main", "systemctl", "restart"]);
+    assert_eq!((code, said.as_str()), (Some(2), ""));
+    assert_eq!(old(&["--live-session"]).1, "s-1\n");
 }

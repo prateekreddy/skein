@@ -238,14 +238,15 @@ gets used for.
 
 `.github/workflows/ci.yml` invokes those same gates, one step per gate, as `tools/gates.sh run
 <name>` — so that a red X in the UI still names the gate that failed while the command it runs is
-written down only once. The gates are spread over four jobs that run side by side — `check` (every
+written down only once. The gates are spread over five jobs that run side by side — `check` (every
 gate that reads the tree rather than running it), `test` (`submodule-check` and the suite),
+`alone` (`alone-check`, every lib test in a process of its own),
 `citation` (`citation-check`) and `coverage`, whose `noskip-check` step judges the log of that job's
 own run of the suite rather than running it again (SKEIN-1273) — because one job running them in turn
 took thirty minutes a push (SKEIN-1228); each gate is still one step in one job, so a red X still
-names it. Eleven of the workflow's `- run:` steps are not gates. None is in the `test` job or in
-`coverage`: both set up their machine with one composite action, `.github/actions/suite-machine`,
-so that a skip means the same in both — it installs tmux and node and Playwright's chromium, builds
+names it. Eleven of the workflow's `- run:` steps are not gates. None is in the `test` job, in `alone` or in
+`coverage`: all three set up their machine with one composite action, `.github/actions/suite-machine`,
+so that a skip means the same in each — it installs tmux and node and Playwright's chromium, builds
 the bubblewrap release pinned there by its checksum (the runner's own is too old to overlay
 `~/.local`, SKEIN-1217), proves bwrap actually works, and proves it is that release and that it
 overlays; `try.yml` uses it too (SKEIN-1904). Two are in `check`: one runs gitleaks — a release
@@ -263,12 +264,11 @@ floor — both under
 "Releases, and what CI covers" below. The step that reports
 what the run skipped used to be an eighth — advisory, and therefore never acted on, which is what
 made `noskip-check` a gate instead (SKEIN-558, SKEIN-881). **The rest are gates that can fail your
-change**, and `tools/gates.sh`
-holds one more that CI deliberately does not run. Both numbers below are checked by
+change**, and they are every gate `tools/gates.sh` holds. Both numbers below are checked by
 `gate-list-check`, so neither can go stale the way the pair here did before SKEIN-741:
 
 ```sh
-grep -c '^      - run:' .github/workflows/ci.yml     # → 48
+grep -c '^      - run:' .github/workflows/ci.yml     # → 49
 tools/gates.sh --list | wc -l                        # → 38
 ```
 
@@ -278,7 +278,7 @@ tools/gates.sh --list | wc -l                        # → 38
 | `clippy` | lints, both crates | — |
 | `submodule-check` | every declared submodule is checked out, so the tests that read one run rather than skip | — |
 | `test` | the suite, every binary | — |
-| `alone-check` | every lib test still passes in a process of its own — **the one CI does not run**, below | — |
+| `alone-check` | every lib test still passes in a process of its own, below | — |
 | `module-check` | the module graph of architecture §10 | `docs/modules.toml` |
 | `source-check` | the Source law of §2.3, and every GitHub write spelled only in `src/github.rs` (SKEIN-1524) | `docs/sources.toml` |
 | `env-lock-check` | no `set_var` outside `env_lock()` | `docs/env-lock.toml` |
@@ -420,7 +420,7 @@ gate saw none of them:
 grep -rc 'set_var\|remove_var' src/fleet/*.rs | awk -F: '{s+=$2} END{print s}'     # → 244
 ```
 
-### The gate that is not in CI: every test alone
+### Every test alone
 
 ```sh
 python3 tools/alone-check.py
@@ -439,18 +439,12 @@ Two of them were containment tests computing their paths inside the live directo
 login-share script against the real `/boxes`, and reached the arm it asserts only because a
 *different* test removes `$HOME` from the process.
 
-**Why it is not a CI step.** It needs the lib test binary built and then runs 988 processes: 24s at
-the default `--jobs 8`, 98s at `--jobs 1`, on top of a build CI already does. That is affordable, and
-the argument against adding it is not cost — it is that the finding is a property of the *tests*,
-which changes when tests change, so the honest place for it is beside `residue-check.py` in the
-pre-push list rather than as one more `- run:` nobody reads. Run it when you add or move a test,
-and when a test starts passing for a reason you cannot name. If it does become a CI step, it belongs
-after the `test` gate, reusing that job's build — which is where `tools/gates.sh` already puts it.
-
-That exception is **declared, not remembered**: `alone-check`'s row in the list carries `no:` and the
-reason, and `gate-list-check` fails if `ci.yml` starts running it or if any other gate stops being
-run there. It used to be remembered, and for that reason it was also in the pre-push list, in the
-table above, and in no workflow step at all — which is how nobody noticed (SKEIN-786).
+**In CI it is the `alone` job** (SKEIN-2033), beside the others rather than a step of `test`, so a
+push waits no longer for it. Measured there on 2026-12-22 over 1592 lib tests: 70s to build the test
+binary from `test`'s cache and 81s for the sweep at the runner's default `--jobs 4`, about three and
+a half minutes with the machine set up; a run that finds something takes about three minutes more,
+to say whether the test passes in the suite. Run it yourself when you add or move a test, and when a
+test starts passing for a reason you cannot name.
 
 `gate-list-check` asks `tools/` itself as well, which is the part that would have caught this rather
 than reporting it after somebody looked. Three lists that agree with each other can agree perfectly
@@ -726,8 +720,7 @@ Run everything before you open it:
 tools/gates.sh
 ```
 
-That is every gate including `alone-check`, which CI does not run — see "The gate that is not in CI"
-above. It matters most when you added or moved a test. This used to be a block of nine commands
+That is every gate, `alone-check` included, which matters most when you added or moved a test. This used to be a block of nine commands
 copied out of the workflow, and keeping a copy of a list in the document that tells people to run
 the list is how the two stopped agreeing.
 
@@ -789,10 +782,9 @@ CI run stands behind that.
 `ubuntu-24.04` — named rather than `ubuntu-latest`, because the workflow argues from that image's
 bubblewrap and AppArmor defaults (SKEIN-1275):
 
-- the `check`, `test`, `citation` and `coverage` jobs, side by side: every gate `tools/gates.sh`
-  marks for CI, one step each, each in exactly one of them. That is 22 of the 23; `alone-check` is
-  the one CI does not run, for the reason under "The gate that is not in CI" above, and
-  `gate-list-check` fails if that ever stops being the only one.
+- the `check`, `test`, `alone`, `citation` and `coverage` jobs, side by side: every gate
+  `tools/gates.sh` marks for CI, one step each, each in exactly one of them. That is all of them
+  today, and `gate-list-check` fails if one stops being run there without its reason in the list.
 - the `msrv` job: `cargo build --locked --all --all-targets` on the toolchain `rust-version` in
   `Cargo.toml` names. That version was measured, not picked, and the comment beside it says how;
   the job reads it from `Cargo.toml`, so the number exists once. It is a build, not a second run of

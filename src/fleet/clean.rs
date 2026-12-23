@@ -432,8 +432,11 @@ fn box_of_cgroup(text: &str) -> Option<String> {
     }
     let boxes = box_cgroup_rel("");
     let rest = path.strip_prefix(boxes.as_str())?;
-    let parent = containers.strip_prefix(&boxes)?.trim_end_matches('/');
-    first(rest).filter(|name| name != parent)
+    // `containers` is a child of `skein` only when the boxes are in `skein`.
+    let parent = containers
+        .strip_prefix(&boxes)
+        .map(|p| p.trim_end_matches('/'));
+    first(rest).filter(|name| Some(name.as_str()) != parent)
 }
 
 /// Items by their last name, each with its (device, inode): what [`BoxProcesses::in_use`] looks

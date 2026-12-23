@@ -324,8 +324,9 @@ mod tests {
 
     /// The three states reach the cockpit under the names it renders.
     ///
-    /// The page switches on this string. A rename here that the page does not follow shows every
-    /// check as unknown, which is the one failure mode that looks like a working screen.
+    /// The page switches on this string: the identities page's expiry row reads an `unsatisfied`
+    /// `token_expiry` (`idnHealthRow`, which cockpit/test/identities.test.mjs and
+    /// tests/ui/next-identities.mjs drive with this name).
     #[test]
     fn the_wire_names_are_the_names_the_page_switches_on() {
         for (level, name) in [
@@ -346,20 +347,6 @@ mod tests {
             assert!(
                 json.contains(&format!("\"level\":\"{name}\"")),
                 "{level:?} does not serialise as {name}: {json}"
-            );
-            // The page compares a check's level with the name, in the page or in the bundle it
-            // calls: the identities page's expiry row (`idnHealthRow`, SKEIN-1988), which reads
-            // only a warning. Nothing compares with `satisfied` since the first run's sandbox check
-            // went with the `sbx` row (SKEIN-1513), nor with `unknown` since that row stopped
-            // saying a reading could not be taken, so only their wire names are held.
-            if level != Level::Unsatisfied {
-                continue;
-            }
-            let compared = format!("level === \"{name}\"");
-            assert!(
-                crate::cockpit::NEXT.contains(&compared)
-                    || crate::cockpit::BUNDLE.contains(&compared),
-                "/next never compares a check's level with `{name}`"
             );
         }
     }

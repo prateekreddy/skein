@@ -587,17 +587,40 @@ export function idnHere(text) {
 // hands its boxes (`gitgate::tokens_ticked_for`).
 //
 // `status.fix.kind` is what the button does: "pick" an identity in the row, "add" a token for the
-// repo under its identity, "replace" a token, or "switch" the repo to identity `to`.
+// repo under its identity, "replace" a token, or "switch" the repo to identity `to`. `status.also` is
+// a second button beside it: "none", for a repo not chosen for, sets it to no identity.
+//
+// `none` is a repo the owner set to no identity (`Repo::no_identity`, SKEIN-2031), which is nothing
+// to fix: its Status is quiet, and Needs attention leaves it out.
+export const IDN_NONE = "__none";
+// What a page says while skein cannot read its identities (`git-grants`'s `identities_unread`, and
+// `identities` null beside it): the server's words, naming the file and what to do. "" while it can.
+// It is not the same as having none, so nothing drawn from the list may be said meanwhile.
+export const idnUnread = grants => idnCannotRead(grants && grants.identities_unread);
+// The same for the standing grants for a pair of repos (`pairs_unread`, with `pairs` null).
+export const idnPairsUnread = grants => idnCannotRead(grants && grants.pairs_unread);
+function idnCannotRead(u) {
+  if (!u || !u.says) return "";
+  const fix = String(u.fix || "").trim();
+  return `${idnCap(u.says)}.${fix ? ` To mend it, ${fix}.` : ""}`;
+}
+// A repo recorded under an identity that is not among `ids` any more: what its Status and its own
+// page both say. `null` for one whose identity is there, or that has none.
+export function idnRepoGone(rec, ids) {
+  if (!rec || !rec.identity || ids.some(i => i.id === rec.identity)) return null;
+  return { short: "Identity gone", says: `Its identity ${rec.identity} no longer exists, so its boxes get no GitHub token. Pick another, or No identity.` };
+}
 export function idnTable(grants, repos, boxes, now, probe) {
   const ids = (grants && grants.identities) || [];
   const details = new Map(((grants && grants.credentials) || []).map(c => [c.id, c]));
+  const unread = !!idnUnread(grants);
   const failed = new Map((Array.isArray(probe) ? probe : []).filter(p => !p.ok).map(p => [p.repo, p.detail]));
   const writes = i => (i.credentials || []).filter(c => c.kind !== "app" && !c.reads_only);
   const ticked = (i, slug) => writes(i).filter(c => (c.repos || []).some(s => idnSame(s, slug)));
   return (repos || []).map(r => {
     const slug = r.slug || "";
     const count = (boxes || []).filter(b => b.repo === r.id).length;
-    const row = { repo: r.id, slug, boxes: count, identity: r.identity || "", identityName: "", app: false, token: "", tokenName: "", tokens: [], others: [], options: [], status: null };
+    const row = { repo: r.id, slug, boxes: count, identity: r.identity || "", identityName: "", app: false, token: "", tokenName: "", tokens: [], others: [], options: [], none: false, status: null };
     // Every identity, each marked when it has nothing allowed for this repo: a token's ticks are an
     // allow-list skein keeps, whatever GitHub would let the token reach.
     row.options = ids.map(x => {
@@ -607,14 +630,28 @@ export function idnTable(grants, repos, boxes, now, probe) {
     });
     const ok = { tone: "ok", short: "", says: "", fix: null };
     if (!slug) { row.status = { tone: "dim", short: "Not on GitHub", says: "", fix: null }; return row; }
+    // The identities cannot be read: the one recorded is named by its id, and whether it is there or
+    // works is not known. The page says why, once.
+    if (unread && r.identity) {
+      row.unread = true;
+      row.options = [{ id: r.identity, name: r.identity, allowed: true, label: r.identity }];
+      row.status = { tone: "dim", short: "Not known", says: "skein cannot read your GitHub identities, so it cannot say whether this works. The repo keeps its identity.", fix: null };
+      return row;
+    }
     const i = ids.find(x => x.id === r.identity);
     const pick = { kind: "pick", label: "Pick identity", repo: r.id };
     if (!i) {
       const asked = (r.identity_candidates || []).length;
+      const none = { kind: "none", label: "No identity", repo: r.id };
       row.identity = "";
-      row.status = { tone: "bad", short: "No identity", fix: pick,
-        says: r.identity ? `Its identity ${r.identity} no longer exists. Pick another.`
-          : asked ? `${asked} identities can reach it. Pick one.` : "Pick an identity, or its boxes have no GitHub access." };
+      row.none = !r.identity && !!r.no_identity;
+      const gone = idnRepoGone(r, ids);
+      row.status = gone
+        ? { tone: "bad", short: gone.short, fix: pick, also: none, says: gone.says }
+        : row.none
+        ? { tone: "dim", short: "No GitHub access", fix: null, says: "Set to No identity: its boxes get no GitHub token." }
+        : { tone: "wait", short: "Not chosen yet", fix: pick, also: none,
+          says: `${asked ? `${asked} identities can reach it. ` : ""}Until you choose, its boxes get no GitHub token: no push, no gh and no private repos. Pick an identity, or No identity if they need no GitHub access.` };
       return row;
     }
     row.identityName = (i.name || "").trim() || i.id;
@@ -692,7 +729,7 @@ export function idnAttention(table, grants, health, now) {
     const key = s.fix && s.fix.kind === "replace" ? `cred:${s.fix.cred}` : `repo:${r.repo}`;
     const had = out.find(o => o.key === key);
     if (had) { had.repos.push(r.repo); had.boxes += r.boxes; continue; }
-    out.push({ key, repos: [r.repo], boxes: r.boxes, tone: s.tone, says: s.says, fix: s.fix });
+    out.push({ key, repos: [r.repo], boxes: r.boxes, tone: s.tone, says: s.says, fix: s.fix, ...(s.also ? { also: s.also } : {}) });
   }
   const h = idnHealthRow(health, grants, now);
   if (h) out.push(h);
@@ -751,6 +788,7 @@ export function idnTickEffect(identity, slug, repos, grants) {
   return {
     repo: here.id, to: identity, button: `Switch ${here.id} to ${mine}`,
     says: known ? `${here.id} uses ${idnIdentityName(grants, here.identity)}, so this tick does nothing until ${here.id} switches to ${mine}.`
+      : here.no_identity && !here.identity ? `${here.id} is set to No identity, so this tick does nothing until it uses ${mine}.`
       : `${here.id} has no identity yet, so this tick does nothing until it uses ${mine}.`,
   };
 }

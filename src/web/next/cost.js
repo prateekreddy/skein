@@ -83,10 +83,12 @@ function drawCost() {
   const read = u ? usageRead(u.read_at, u.fresh, Date.now()) : null;
 
   const head = `<div class="phead"><h1>Cost</h1>`
-    + `<span class="dim cread${read && read.stale ? " stale" : ""}" id="costread">${esc(read
+    + `<span class="dim cread psub${read && read.stale ? " stale" : ""}" id="costread">${esc(read
       ? `${read.text[0].toUpperCase()}${read.text.slice(1)}, from each box's own transcripts.`
       : CO.reading ? "Reading each box's transcripts…" : "Not read yet.")}</span>`
-    + `<span class="pgrow"></span>${u && u.prices_as_of ? `<span class="dim">List prices as of ${esc(u.prices_as_of)}</span>` : ""}`
+    // Drawn empty until the answer names the prices, so in a narrow window its line is there from
+    // the start (next.css, `.psub`).
+    + `<span class="pgrow"></span><span class="dim psub psubone" id="costprices">${u && u.prices_as_of ? `List prices as of ${esc(u.prices_as_of)}` : ""}</span>`
     + `<button type="button" class="btn" id="costrefresh"${CO.reading ? " disabled" : ""}>${CO.refreshing ? "Reading…" : "Refresh"}</button></div>`;
 
   // The picker. Later stops at the period that holds today; Earlier at the first day with spend.
@@ -113,7 +115,7 @@ function drawCost() {
   if (!u) {
     const body = CO.error ? `<div class="note cerr" id="costerr">${esc(CO.error)}</div>`
       : `<div class="note">${CO.reading ? "Asking for the cost…" : ""}</div>`;
-    coEl.innerHTML = head + picker + body;
+    redraw(coEl, head + picker + body);
     return;
   }
 
@@ -191,8 +193,8 @@ function drawCost() {
 
   const showing = pending ? `<div class="note cpending" id="costpending">${CO.reading ? `Asking for ${esc(costLabel(sel, year))}. ` : ""}Below is still ${esc(costLabel(shown, year))}.</div>` : "";
   const err = CO.error ? `<div class="note cerr" id="costerr">${esc(CO.error)}</div>` : "";
-  coEl.innerHTML = head + picker + err + showing
-    + `<div class="cbody${pending ? " pending" : ""}">${stats}<div class="cwrap"><div class="cmain">${chart}${dayList}${boxList}</div>${aside}</div></div>`;
+  redraw(coEl, head + picker + err + showing
+    + `<div class="cbody${pending ? " pending" : ""}">${stats}<div class="cwrap"><div class="cmain">${chart}${dayList}${boxList}</div>${aside}</div></div>`);
 }
 
 coEl.addEventListener("click", e => {

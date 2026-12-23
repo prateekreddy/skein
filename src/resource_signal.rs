@@ -2273,15 +2273,12 @@ fn any_gone(list: &CleanList) -> bool {
     })
 }
 
-/// Whether this tick must measure the fleet's disk afresh: a box removed something its last file
-/// listed, so the disk figure, up to five minutes old, still counts it, and an ask made on it
-/// would ask for what is gone (2026-11-13: a box that had just freed 15.5G was held for 5.4G
-/// more). One fleet walk, the one the figure takes every five minutes anyway, and only on a tick
-/// that finds something gone.
-fn measure_afresh<'a>(prevs: impl IntoIterator<Item = Option<&'a Signals>>) -> bool {
-    prevs
-        .into_iter()
-        .any(|p| p.and_then(|p| p.clean.as_ref()).is_some_and(any_gone))
+/// Whether this box must be measured afresh on this tick: it removed something its last file
+/// listed, so its disk figure, up to five minutes old, still counts it, and an ask made on it would
+/// ask for what is gone (2026-11-13: a box that had just freed 15.5G was held for 5.4G more). The
+/// box is walked alone, not the fleet (`fleet::fleet_disk_measured`, SKEIN-2029).
+fn measure_afresh(prev: Option<&Signals>) -> bool {
+    prev.and_then(|p| p.clean.as_ref()).is_some_and(any_gone)
 }
 
 /// Drop the items that are no longer there, checked every tick: a carried list is up to
@@ -2379,12 +2376,14 @@ pub fn write_every_box() -> Result<usize, String> {
         .map(|(name, _, _)| (name.clone(), crate::fleet::self_asks::measure_asks(name)))
         .filter(|(_, asks)| !asks.is_empty())
         .collect();
-    let afresh =
-        measure_afresh(boxes.iter().map(|(_, _, prev)| prev.as_ref())) || !asked.is_empty();
-    let (disk_at, usage) = match crate::fleet::fleet_disk_measured(afresh.then(Utc::now)) {
-        Some((at, usage)) => (Some(at), usage),
-        None => (None, Default::default()),
-    };
+    let afresh: Vec<&str> = boxes
+        .iter()
+        .filter(|(name, _, prev)| {
+            measure_afresh(prev.as_ref()) || asked.iter().any(|(n, _)| n == name)
+        })
+        .map(|(name, _, _)| name.as_str())
+        .collect();
+    let usage = crate::fleet::fleet_disk_measured(None, &afresh).unwrap_or_default();
     // One reading of the fleet's disk for every box, so no two boxes are told about two fleets.
     let resources = crate::fleet::fleet_resources();
     let measured = resources.is_some();
@@ -2406,8 +2405,8 @@ pub fn write_every_box() -> Result<usize, String> {
     for (name, path, prev) in boxes {
         let reading = Reading {
             at,
-            disk_mb: usage.get(name.as_str()).copied(),
-            disk_at,
+            disk_mb: usage.get(name.as_str()).map(|(_, mb)| *mb),
+            disk_at: usage.get(name.as_str()).map(|(at, _)| *at),
             disk_limit_mb: crate::fleet::box_disk_limit(&name),
             fleet: match measured {
                 true => fleet_share(&name, demand.clone()),
@@ -2485,7 +2484,7 @@ pub fn write_every_box() -> Result<usize, String> {
     for (name, asks) in asked {
         let answered: Vec<String> = asks
             .into_iter()
-            .filter(|(_, when)| disk_at.is_some_and(|at| *when <= at))
+            .filter(|(_, when)| usage.get(name.as_str()).is_some_and(|(at, _)| *when <= *at))
             .map(|(id, _)| id)
             .collect();
         if answered.is_empty() {
@@ -6543,14 +6542,12 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(first.items.len(), 1, "{:?}", first.items);
-        assert!(!measure_afresh([Some(&file)]), "nothing is gone yet");
+        assert!(!measure_afresh(Some(&file)), "nothing is gone yet");
 
         let base: &Path = dir.as_ref();
         std::fs::remove_dir_all(base.join("fleet/web-main/home/.cache/pip")).unwrap();
-        assert!(
-            measure_afresh([None, Some(&file)]),
-            "a removal kept the old figure"
-        );
+        assert!(!measure_afresh(None), "a box with no file has nothing gone");
+        assert!(measure_afresh(Some(&file)), "a removal kept the old figure");
         let second = list(Some(&first), 1);
         assert_ne!(
             second.at, first.at,
@@ -6613,10 +6610,10 @@ mod tests {
             clean: Some(first.clone()),
             ..Default::default()
         };
-        assert!(!measure_afresh([Some(&file)]), "nothing is gone yet");
+        assert!(!measure_afresh(Some(&file)), "nothing is gone yet");
         std::fs::remove_file(&old).unwrap();
         assert!(
-            measure_afresh([Some(&file)]),
+            measure_afresh(Some(&file)),
             "a partial clean kept the old figure"
         );
         let second = list(Some(&first), 1);

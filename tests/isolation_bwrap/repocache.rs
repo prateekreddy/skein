@@ -36,26 +36,13 @@ fn held_block() -> String {
     )
 }
 
-/// The launcher's repo-tools block, lifted: it binds the area `skein box-start` made and held
-/// (`fleet::boxstart::tools_area`) at `~/.repo-tools`. Needs `$tools_at` from [`held_block`] and
-/// `$HOME`.
-fn repo_tools_block() -> String {
-    lift(r#"repo_tools="""#, "fi", "repo-tools block")
-}
-
-/// The launcher's block that binds skein's own commands at `~/.skein-bin` (SKEIN-1436), lifted:
-/// the directory `skein box-start` held (`fleet::boxstart::skein_bin`).
-fn skein_bin_block() -> String {
-    lift(r#"if [ -n "$skeinbin_at" ]; then"#, "fi", "skein-bin block")
-}
-
-/// The launcher's reading of the repo's kinds at fleet scope (SKEIN-1373), lifted: from
-/// `$SKEIN_BOX_KINDS` to `$repo_kinds`, which it hands into the box.
-fn repo_kinds_block() -> String {
+/// Where the launcher says the area is in the box, lifted: `$repo_tools`, which it hands to the
+/// session block. Needs `$tools_at` from [`held_block`] and `$HOME`.
+fn repo_tools_line() -> String {
     lift(
-        r#"repo_kinds="" kinds_in=()"#,
-        "unset kind kinds_in SKEIN_BOX_KINDS",
-        "repo-kinds block",
+        r#"repo_tools="""#,
+        r#"[ -z "$tools_at" ] || repo_tools="$HOME/.repo-tools""#,
+        "repo-tools path",
     )
 }
 
@@ -104,7 +91,7 @@ fn box_path_line() -> String {
 }
 
 /// Start covered box `name` of repo `repo` and run `probe` in it, with the launcher's isolation
-/// block, its repo-tools blocks, the session's exports and its `box_path`, in production's order,
+/// block, the tools area as a start binds it, the session's exports and its `box_path`, in production's order,
 /// and `extra` appended to the bwrap arguments after the launcher's. `$2` is `arg`.
 fn in_repo_box_with(
     f: &Fleet,
@@ -113,20 +100,6 @@ fn in_repo_box_with(
     probe: &str,
     arg: &Path,
     extra: &str,
-) -> String {
-    in_repo_box_of_kinds(f, name, repo, probe, arg, extra, None)
-}
-
-/// [`in_repo_box_with`], with skein handing the launcher `kinds` in `SKEIN_BOX_KINDS`, or nothing
-/// for `None`, as `fleet::session_script` does when a box's kinds cannot be told.
-fn in_repo_box_of_kinds(
-    f: &Fleet,
-    name: &str,
-    repo: &str,
-    probe: &str,
-    arg: &Path,
-    extra: &str,
-    kinds: Option<&str>,
 ) -> String {
     let root = f.fleet_root.join(name);
     for p in [
@@ -149,43 +122,6 @@ fn in_repo_box_of_kinds(
         tree = q(&root.join("tree")),
         exports = repo_tools_exports(),
         path = box_path_line(),
-    );
-    let runner = format!(
-        "set -uo pipefail\n\
-         binds=()\n\
-         box={name}\n\
-         root={root}\n\
-         state={state}\n\
-         export HOME={home}\n\
-         {held}\n\
-         export SKEIN_FLEET_ROOT={fleet} SKEIN_BOX_PRIVILEGED=0 \
-         SKEIN_BOX_WALLS={walls} SKEIN_BOX_STORE={store} SKEIN_BOX_TOOLS={tools_id}\n\
-         {iso}\n\
-         {tools}\n\
-         {kinds_env}\
-         {kinds}\n\
-         {skein_bin}\n\
-         exec bwrap --dev-bind / / ${{binds[@]+\"${{binds[@]}}\"}} {extra} -- \
-           /bin/bash -c {inside} skein-probe \"$repo_tools\" {arg} \"$repo_kinds\"\n",
-        name = skein::util::sh_quote(name),
-        root = q(&root),
-        state = q(&f.state_parent.join(name)),
-        home = q(&root.join("home")),
-        fleet = q(&f.fleet_root),
-        walls = f.walls(name, Born::Covered, &store.to_string_lossy(), ""),
-        store = q(&store),
-        tools_id = skein::util::sh_quote(&skein::fleet::tools_area_id(&store.to_string_lossy())),
-        iso = applied_walls(),
-        held = held_block(),
-        tools = repo_tools_block(),
-        kinds_env = match kinds {
-            Some(k) => format!("export SKEIN_BOX_KINDS={}\n", skein::util::sh_quote(k)),
-            None => "unset SKEIN_BOX_KINDS\n".to_string(),
-        },
-        kinds = repo_kinds_block(),
-        skein_bin = skein_bin_block(),
-        inside = skein::util::sh_quote(&inside),
-        arg = q(arg),
     );
     // What `skein box-start` does before it execs the launcher, done by the same functions: the
     // tools area and `~/.skein-bin` made, checked and held, and handed over by descriptor. This
@@ -213,6 +149,54 @@ fn in_repo_box_of_kinds(
         held.push(("skeinbin", b));
     }
     let handed = hand_over(&held);
+    let fd = |what: &str| -> Option<i32> {
+        handed
+            .split(' ')
+            .find_map(|p| p.strip_prefix(what)?.strip_prefix('=')?.parse().ok())
+    };
+    let box_home = root.join("home").to_string_lossy().into_owned();
+    // The binds `skein box-start --bwrap` puts after the walls, from the same builders.
+    let given = [
+        skein::fleet::binds::tools_area(&box_home, fd("tools")),
+        skein::fleet::binds::skein_bin(&box_home, fd("skeinbin")),
+    ]
+    .concat();
+    let runner = format!(
+        "set -uo pipefail\n\
+         binds=()\n\
+         box={name}\n\
+         root={root}\n\
+         state={state}\n\
+         export HOME={home}\n\
+         {held}\n\
+         export SKEIN_FLEET_ROOT={fleet} SKEIN_BOX_PRIVILEGED=0 \
+         SKEIN_BOX_WALLS={walls} SKEIN_BOX_STORE={store} SKEIN_BOX_TOOLS={tools_id}\n\
+         {iso}\n\
+         {tools}\n\
+         binds+=({given})\n\
+         exec bwrap --dev-bind / / ${{binds[@]+\"${{binds[@]}}\"}} {extra} -- \
+           /bin/bash -c {inside} skein-probe \"$repo_tools\" {arg} {kinds}\n",
+        name = skein::util::sh_quote(name),
+        root = q(&root),
+        state = q(&f.state_parent.join(name)),
+        home = q(&root.join("home")),
+        fleet = q(&f.fleet_root),
+        walls = f.walls(name, Born::Covered, &store.to_string_lossy(), ""),
+        store = q(&store),
+        tools_id = skein::util::sh_quote(&skein::fleet::tools_area_id(&store.to_string_lossy())),
+        iso = applied_walls(),
+        held = held_block(),
+        tools = repo_tools_line(),
+        // Every kind, which is what a box whose kinds skein could not tell is given.
+        kinds = skein::util::sh_quote(&skein::fleet::boxstart::repo_kinds(None)),
+        given = given
+            .iter()
+            .map(|w| skein::util::sh_quote(w))
+            .collect::<Vec<_>>()
+            .join(" "),
+        inside = skein::util::sh_quote(&inside),
+        arg = q(arg),
+    );
     let out = box_runner("bash")
         .arg("-c")
         .arg(&runner)

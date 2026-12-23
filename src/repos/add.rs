@@ -190,6 +190,7 @@ fn add_repo_with_token_with(
         // Set below, once the token it is added with is saved: the identity holding that token;
         // or, added with none, the one identity that reaches it (SKEIN-1638).
         identity: None,
+        no_identity: false,
         // The first token ticked for it, until the owner chooses one (SKEIN-1988).
         token: None,
         identity_candidates: Vec::new(),
@@ -272,11 +273,12 @@ fn add_repo_with_token_with(
     // (`gitgate::identity_questions`, an Inbox row); none, or GitHub not answering, leave it with
     // none and say why. Asked outside the lock, since it asks GitHub, and only when a repository
     // re-added without a token has no identity of its own to keep.
+    // Nor when the owner said none acts for it, which adding it again does not take back.
     let kept = load_repos()
         .into_iter()
         .find(|r| r.id == id)
-        .and_then(|r| r.identity);
-    if repo.identity.is_none() && kept.is_none() {
+        .is_some_and(|r| r.identity.is_some() || r.no_identity);
+    if repo.identity.is_none() && !kept {
         if let Some(slug) = crate::gitgate::slug_from_url(source) {
             match crate::gitgate::choose_identity(&slug) {
                 crate::gitgate::IdentityChoice::One(chosen) => repo.identity = Some(chosen),
@@ -300,15 +302,14 @@ fn add_repo_with_token_with(
         if let Some(why) = id_collision(repos, &id, source) {
             return Err(why);
         }
-        // Re-added with no token, it keeps the identity it had.
+        // Re-added with no token, it keeps the identity it had. Set to no identity, it stays so
+        // with a token too: only a choice made for the repo itself changes that (SKEIN-2031).
         let mut repo = repo.clone();
-        if repo.identity.is_none() {
-            if let Some(had) = repos
-                .iter()
-                .find(|r| r.id == id)
-                .and_then(|r| r.identity.clone())
-            {
-                repo.identity = Some(had);
+        if let Some(had) = repos.iter().find(|r| r.id == id) {
+            let declined = had.no_identity && had.identity.is_none();
+            if declined || (repo.identity.is_none() && had.identity.is_some()) {
+                repo.identity = had.identity.clone();
+                repo.no_identity = declined;
                 repo.identity_candidates.clear();
                 repo.identity_note.clear();
             }
@@ -1236,7 +1237,8 @@ mod tests {
     /// Each identity here holds a token ticked for `acme/private` that the private host lets in, so
     /// the clone works and the reach is a tick. What fails it: `add_repo_with_token` not asking
     /// `gitgate::choose_identity` (the first add has no identity); choosing the first that reaches
-    /// (the second add is given one); not keeping who reached it (`identity_questions` is empty).
+    /// (the second add is given one); not keeping who reached it (`identity_questions` is empty);
+    /// or a later add taking back the owner's "no identity" (SKEIN-2031).
     #[test]
     fn a_repo_added_without_a_token_is_given_the_identity_that_reaches_it_or_the_owner_is_asked() {
         let _g = env_lock();
@@ -1302,9 +1304,25 @@ mod tests {
         let asked = crate::gitgate::identity_questions();
         assert!(
             asked.len() == 1
-                && asked[0].contains("Work and Home")
-                && asked[0].contains("acme/private"),
+                && asked[0].says.contains("Work and Home")
+                && asked[0].says.contains("acme/private"),
             "{asked:?}"
         );
+
+        // Set to no identity, and added again when one identity alone reaches it, then with a
+        // token pasted for it: it stays with none, and nobody is asked.
+        crate::gitgate::set_repo_identity("private", "").unwrap();
+        identities(&[("work", "Work")]);
+        for token in [AddToken::None, AddToken::Paste(LET_IN)] {
+            let repo = github
+                .add(Some("private"), token)
+                .unwrap_or_else(|why| panic!("the add failed: {why}"));
+            assert!(
+                repo.identity.is_none() && repo.no_identity && repo.identity_note.is_empty(),
+                "adding it again gave it an identity: {repo:?}"
+            );
+            assert!(load_repos()[0].no_identity);
+        }
+        assert!(crate::gitgate::identity_questions().is_empty());
     }
 }

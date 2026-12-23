@@ -35,10 +35,10 @@
 #
 # and four ask (SKEIN-1061, SKEIN-1425), each into the box's own outbox and nowhere else:
 #
-#   skein_request_package  `box-session.sh --request-package`, the path the sudo shim takes: one
+#   skein_request_package  `skein box-request package`, the path the sudo shim takes: one
 #                          `package` envelope in the box's outbox (SKEIN-1517), the same ask from
 #                          other boxes drawn as one card by the host (`substrate::merged_cards`).
-#   skein_request_write    `box-session.sh --request-write`, the path the git shim takes: one
+#   skein_request_write    `skein box-request write`, the path the git shim takes: one
 #                          `write` envelope in the box's outbox (SKEIN-1517, slice 8).
 #   skein_ask_person       one `question` envelope in `<fleet root>/.skein/outbox/<box>/`, a question
 #                          for the fleet's owner, answered from the cockpit into the box's inbox
@@ -319,7 +319,9 @@ def own_cgroup():
     own processes are in its leaf `box`, and a granted heavy job's are in `job-<id>` beside it
     (`box-session.sh`, `src/jobs/cgroup.rs`). The box is the one two levels down whichever of those
     this process is in; a box started before the leaf is `0::/skein/<box>` itself. `skein/containers`
-    is Docker's, not a box's.
+    is Docker's, not a box's. Beside a rootless Docker the boxes may instead be under agent's user
+    manager, `0::/user.slice/.../skein.slice/skein-boxes.service/boxes/<box>/box`
+    (`fleet::boxes_cgroup_rel`, SKEIN-2020), and the box is the one under `boxes` there.
     """
     try:
         lines = read_text(real("/proc/self/cgroup")).splitlines()
@@ -333,6 +335,12 @@ def own_cgroup():
         bits = rel.strip("/").split("/")
         if len(bits) >= 2 and bits[0] == "skein" and bits[1] != "containers" and BOX_NAME.match(bits[1]):
             return real("/sys/fs/cgroup/skein/" + bits[1])
+        managed = "/skein.slice/skein-boxes.service/boxes/"
+        if bits[0] == "user.slice" and managed in rel:
+            head, rest = rel.split(managed, 1)
+            name = rest.split("/")[0]
+            if BOX_NAME.match(name):
+                return real("/sys/fs/cgroup" + head + managed + name)
     return None
 
 
@@ -2026,15 +2034,17 @@ def reply(result, said):
     return Reply(result, said)
 
 
-def launcher():
-    """The launcher every box's shims call, where `fleet::box_session_path` installs it."""
-    return os.path.join(os.environ.get("SKEIN_FLEET_ROOT") or "/boxes", ".skein", "box-session.sh")
+def box_request():
+    """`skein box-request`, which every box's shims file through (`fleet::boxrequest`): the fleet's
+    own `skein`, under its root's `.skein`, read-only in a box."""
+    root = os.environ.get("SKEIN_FLEET_ROOT") or "/boxes"
+    return [os.path.join(root, ".skein", "skein"), "box-request"]
 
 
-def file_through_launcher(kind, argv):
-    """Run one of the launcher's two filing entry points, and say what it said.
+def file_request(kind, argv):
+    """File through `skein box-request`, and say what it said.
 
-    The launcher does the filing, so there is one path per queue: the same validation, the same
+    It does the filing, so there is one path per queue: the same validation, the same
     collapse of a repeated ask, the same outbox, and the same sentences the shims print. Its exit
     codes are its vocabulary: 0 filed (or already asked), 3 refused for the name, 4 not recorded.
     """
@@ -2044,12 +2054,12 @@ def file_through_launcher(kind, argv):
     refused = at_cap(kind)
     if refused is not None:
         return refused
-    # The launcher says the id of the request it filed, or found already asked, on a pipe of its
+    # It says the id of the request it filed, or found already asked, on a pipe of its
     # own, `$SKEIN_REQUEST_ID_FD` (SKEIN-1517). Its sentences are for the agent and are never read.
     told, tell = os.pipe()
     try:
         done = subprocess.run(
-            ["bash", launcher()] + argv[:1] + [box] + argv[1:],
+            box_request() + argv[:1] + [box] + argv[1:],
             capture_output=True,
             text=True,
             timeout=60,
@@ -2059,9 +2069,9 @@ def file_through_launcher(kind, argv):
     except (OSError, subprocess.SubprocessError):
         os.close(tell)
         os.close(told)
-        return {"error": "launcher-failed"}
+        return {"error": "not-run"}
     os.close(tell)
-    # Not blocking: the launcher has exited, so what it said is in the pipe, and a process it left
+    # Not blocking: it has exited, so what it said is in the pipe, and a process it left
     # behind holding the pipe open must not hold this tool up waiting for an end of file.
     os.set_blocking(told, False)
     got = b""
@@ -2102,8 +2112,8 @@ def request_package(args):
     ):
         return {"error": "packages-must-be-a-list-of-names"}
     tool = {"apt": "apt-get", "npm": "npm", "playwright": "playwright"}[manager]
-    return file_through_launcher(
-        "package", ["--request-package", "--why", why.strip(), tool, "install"] + packages
+    return file_request(
+        "package", ["package", "--why", why.strip(), tool, "install"] + packages
     )
 
 
@@ -2114,7 +2124,7 @@ def request_write(args):
         return {"error": "repo-must-be-owner/name"}
     if not isinstance(why, str):
         return {"error": "why-must-be-text"}
-    return file_through_launcher("write", ["--request-write", repo] + ([why] if why else []))
+    return file_request("write", ["write", repo] + ([why] if why else []))
 
 
 def parse_mib(value):
@@ -2313,7 +2323,7 @@ def live_session():
     signal is what the host judges an answer late against (`transcript::session_ended`), and the
     plugin moves it to the new session at the swap, so an ask stamped from it agrees with the judge."""
     try:
-        done = subprocess.run(["bash", launcher(), "--live-session"], capture_output=True,
+        done = subprocess.run(box_request() + ["session"], capture_output=True,
                               text=True, timeout=10)
     except (OSError, subprocess.SubprocessError):
         return ""

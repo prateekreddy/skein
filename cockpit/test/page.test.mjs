@@ -26,15 +26,14 @@ test("esc encodes everything that can end an attribute or a tag", () => {
 });
 
 // A syntax error anywhere in the inline script fails the WHOLE script before a line of it runs, and
-// nothing else would see it: `tests/page_scripts.rs` reads declarations out of the text, the
-// suites beside this one import modules the page does not contain, and `cargo build` never opens the
-// page.
+// nothing else would see it: the suites beside this one import modules the page does not contain,
+// and `cargo build` never opens the page.
 //
 // Parsed, not run: `new Function` compiles the body and stops.
 //
 // Fails on: any unbalanced brace, quote or backtick in the page's inline script.
 test("the page's inline script parses", () => {
   const blocks = [...PAGE.matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/g)];
-  assert.equal(blocks.length, 1, "the page is one inline script — see tests/page_scripts.rs");
+  assert.equal(blocks.length, 1, "the page is one inline script");
   new Function(blocks[0][1]);
 });

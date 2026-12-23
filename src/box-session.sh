@@ -91,7 +91,7 @@ set -uo pipefail
 #
 #   * It is DERIVED rather than spelled. Its tail is `$PATH` — the line right above it — so the
 #     fixed six is written once and both PATHs move together. Its head is `$HOME`, which is also
-#     what the box's private home is bound over (`binds=(--bind "$home" "$HOME")` further down), so
+#     what the box's private home is bound over (`fleet::binds::home_binds`), so
 #     `$HOME` names the same directory inside the namespace and outside it. An empty `$HOME` is
 #     already refused before any of this runs: the `case` that rejects a box root under `"$HOME"/*`
 #     collapses to `/*` and turns every absolute path away.
@@ -159,13 +159,6 @@ box_path="$HOME/.local/bin:/usr/local/share/npm-global/bin:$HOME/.repo-tools/too
 # is also run straight out of the repo by tests, and a made-up revision there would be a claim.
 launcher_revision="@SKEIN_LAUNCHER_REVISION@"
 
-# The directory this file is in, which holds the static parts of a box it reads at start: the
-# bodies of the sudo, rustup, gh, git and docker shims (`sudo-shim.sh`, `rustup-shim.sh`,
-# `gh-shim.sh`, `git-shim.sh`, `docker-shim.sh`). Installed beside it by `fleet::install_launcher`, and
-# beside it in the repo, where tests run it from. Absolute, so nothing below that changes the
-# working directory can move it.
-launcher_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-
 # --- Where the cgroup tree is (SKEIN-1842) ----------------------------------------------------------
 #
 # Every cgroup this file makes or writes is under `$cgroup_mount`, and the caller names it in
@@ -183,6 +176,21 @@ launcher_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 # Read here into a variable that is not exported, and unset, so no box sees it.
 cgroup_mount="${SKEIN_CGROUP_ROOT-}"
 unset SKEIN_CGROUP_ROOT
+
+# Where under it every box's own cgroup is, `fleet::boxes_cgroup_rel`'s answer (SKEIN-2020): `skein`,
+# root's, or beside a rootless Docker the `boxes` child of agent's skein-boxes.service, under the
+# same skein.slice as the containers, so one ceiling covers both. skein decides it, nsdelegate
+# included (`fleet::boxes_tree`), and this file only follows it; a skein from before it names none,
+# which is `skein`. A name that climbs is refused for `skein`, so no spec can aim the writes below
+# outside the tree.
+boxes_rel="${SKEIN_BOXES_CGROUP:-skein}"
+unset SKEIN_BOXES_CGROUP
+case "/$boxes_rel/" in */../*|*/./*|*//*) boxes_rel=skein ;; esac
+# The boxes in agent's user manager are agent's to write, so every cgroup write below is tried
+# directly first and through `sudo -n` after, which is the only way root's `skein` takes it, with
+# the same words either way: what the image's sudoers admits is unchanged.
+cg_sh() { sh -c "$@" 2>/dev/null || sudo -n sh -c "$@" 2>/dev/null; }
+cg_mkdir() { mkdir -p "$1" 2>/dev/null || sudo -n mkdir -p "$1" 2>/dev/null; }
 
 # The ceilings on everything that is not one box — and the ones that actually keep the sandbox
 # answering, because a per-box ceiling cannot bound a sum and does not reach inside Docker.
@@ -221,17 +229,26 @@ unset SKEIN_CGROUP_ROOT
 # `containers` is a name no box can collide with: box names come from git branches, and skein's own
 # validation rejects a name that is not a single path component, so nothing else creates it here.
 ensure_container_cgroup() {
+  # A rootless daemon's containers are in its slices, not here, so only the boxes' parent is made,
+  # wherever `$boxes_rel` puts it. Under agent's user manager, the unit's cgroup above it hands the
+  # controllers down first: skein-boxes.service is delegated, so that is agent's to write.
+  set -- "$cgroup_mount/skein" "$cgroup_mount/skein/containers"
+  if [ -n "${containers_slice:-}" ]; then
+    set -- "$cgroup_mount/$boxes_rel"
+    [ "$boxes_rel" = skein ] \
+      || cg_sh 'echo "+memory +pids +cpu" > "$1/cgroup.subtree_control"' _ "${1%/*}" || true
+  fi
   # Make each level, THEN delegate it — a controller can only be handed to a cgroup that exists, and
   # only by a parent that was handed it first. Doing these in the wrong order leaves `containers`
   # there but with no memory controller in it, which is worse than not making it at all: dockerd
   # would place containers in a cgroup that cannot hold a limit.
-  for c in "$cgroup_mount/skein" "$cgroup_mount/skein/containers"; do
-    sudo -n mkdir -p "$c" 2>/dev/null || return 0
+  for c in "$@"; do
+    cg_mkdir "$c" || return 0
     # `+cpu` too, and it has to be delegated for the same reason the others do: `cpu.weight` on a
     # child only exists if the parent handed the controller down. Best-effort like the rest — a
     # kernel or a sandbox without the controller is a fleet with no CPU shares, not a fleet that
     # will not start.
-    sudo -n sh -c 'echo "+memory +pids +cpu" > "$1/cgroup.subtree_control"' _ "$c" 2>/dev/null || true
+    cg_sh 'echo "+memory +pids +cpu" > "$1/cgroup.subtree_control"' _ "$c" || true
   done
 }
 
@@ -243,7 +260,11 @@ ensure_container_cgroup() {
 # `fleet::docker_rootless` reads, so the launcher and skein never disagree about where a box's
 # containers are; a sandbox without it (sbx) keeps the rootful tree.
 containers_slice=""
-[ -f /etc/systemd/user/docker.service ] && containers_slice=skein.slice
+[ -f /etc/systemd/user/docker.service ] && containers_slice=skein-containers.slice
+# And with the boxes beside them in skein.slice, the fleet's ceiling, `skein=` below, is that
+# slice's rather than root's `skein` cgroup's.
+fleet_slice=""
+[ -n "$containers_slice" ] && [ "$boxes_rel" != skein ] && fleet_slice=skein.slice
 
 # `slice_ceiling <slice> <high> <max>`: the containers' ceiling on a slice of agent's user manager,
 # scaled as `apply_fleet_ceilings` scales its own, with the same half-a-box CPU weight. `max` is
@@ -316,17 +337,17 @@ apply_fleet_ceilings() {
     # no floor.
     if [ "${pair%%=*}" = boxes ]; then
       boxes_found=0
-      for box_cg in "$cgroup_mount"/skein/*/; do
+      for box_cg in "$cgroup_mount/$boxes_rel"/*/; do
         [ -d "$box_cg" ] && [ "$box_cg" != "$cgroup_mount/skein/containers/" ] && boxes_found=$(( boxes_found + 1 ))
       done
       [ "$boxes_found" -gt 0 ] || continue
-      for box_cg in "$cgroup_mount"/skein/*/; do
+      for box_cg in "$cgroup_mount/$boxes_rel"/*/; do
         [ -d "$box_cg" ] && [ "$box_cg" != "$cgroup_mount/skein/containers/" ] || continue
-        sudo -n sh -c 'echo "$1" > "$2"' _ "$(( mib / boxes_found ))M" "${box_cg}memory.min" 2>/dev/null || true
+        cg_sh 'echo "$1" > "$2"' _ "$(( mib / boxes_found ))M" "${box_cg}memory.min" || true
       done
       continue
     fi
-    sudo -n sh -c 'echo "$1" > "$2"' _ "${mib}M" "$dir/memory.min" 2>/dev/null || true
+    cg_sh 'echo "$1" > "$2"' _ "${mib}M" "$dir/memory.min" 2>/dev/null || true
   done
 
   # What a container is worth against a box when both want the machine (docs/decisions/a-box-is-covered-not-enumerated.md, R11).
@@ -342,7 +363,7 @@ apply_fleet_ceilings() {
   # hard-coded here rather than sent from the host because it says what things are worth, not a
   # share of a machine's size — the numbers that scale with the sandbox arrive in the spec above.
   if [ -d "$cgroup_mount/skein/containers" ]; then
-    sudo -n sh -c 'echo "$1" > "$2"' _ 50 "$cgroup_mount/skein/containers/cpu.weight" 2>/dev/null || true
+    cg_sh 'echo "$1" > "$2"' _ 50 "$cgroup_mount/skein/containers/cpu.weight" 2>/dev/null || true
   fi
 
   for pair in $(printf '%s' "$fleet_limits" | tr ',' ' '); do
@@ -389,6 +410,11 @@ apply_fleet_ceilings() {
       slice_ceiling "$containers_slice" "${spec##*/}" "${spec%%/*}"
       continue
     fi
+    # And the fleet's one ceiling, on the slice that holds the boxes and the containers both.
+    if [ "${pair%%=*}" = skein ] && [ -n "${fleet_slice:-}" ]; then
+      slice_ceiling "$fleet_slice" "${spec##*/}" "${spec%%/*}"
+      continue
+    fi
     # `high` before `max`, because these are written over a cgroup that may already be busy: the
     # soft limit makes the kernel reclaim, so the hard one lands on a cgroup that has just given
     # back its page cache rather than on one still over the line, which would be killed on the spot.
@@ -402,503 +428,22 @@ apply_fleet_ceilings() {
         [ -n "$scale" ] && mib=$(( mib * actual / planned ))
         value="${mib}M"
       fi
-      sudo -n sh -c 'echo "$1" > "$2"' _ "$value" "$dir/$file" 2>/dev/null || true
+      cg_sh 'echo "$1" > "$2"' _ "$value" "$dir/$file" 2>/dev/null || true
     done
   done
 }
 
-# A FILE THE HOST REPLACES CAN BRIEFLY LOOK MISSING (SKEIN-1553). The state and the request queues
-# live on the virtiofs share, where a file being replaced by rename can fail to open for a moment
-# (spike 6: 5 in 24,653 opens). A scan that takes that miss as final skips a live request and files
-# a duplicate, or reads a live grant as ended. So these look once more, 10 ms later, before they
-# believe a file is not there. A file that is really absent costs one more look.
-settled_file() { [ -f "$1" ] || { sleep 0.01; [ -f "$1" ]; }; }
-settled_exists() { [ -e "$1" ] || { sleep 0.01; [ -e "$1" ]; }; }
-settled_jq() { jq -r "$1" "$2" 2>/dev/null || { sleep 0.01; jq -r "$1" "$2" 2>/dev/null; }; }
-
-# Can a request be written here at all: is there a `jq`, and does it RUN? Says which, and why, and
-# fails, for the two filing paths below to return 4 on.
-#
-# Found is not runnable (SKEIN-1903). A `jq` that `command -v` finds and the kernel will not execute
-# (a mode-644 file, a binary for another architecture, a wrapper whose interpreter is gone) used to
-# pass the first question and fail at the write, whose stderr went to /dev/null, so the launcher
-# returned 4 having said nothing and the sudo shim told the agent it "could NOT file the request"
-# with no cause at all. What the failed run said is the cause, so it is what gets printed.
-jq_will_run() {
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "skein: jq is missing here, so the request could not be recorded." >&2
-    return 1
-  fi
-  local said rc=0
-  said="$(jq -n 1 2>&1 >/dev/null)" || rc=$?
-  [ "$rc" -eq 0 ] && return 0
-  printf 'skein: jq is found here (%s) but will not run (exit %s: %s), so the request could not be recorded.\n' \
-    "$(command -v jq)" "$rc" "${said:-it said nothing}" >&2
-  return 1
-}
-
-# **The agent session this box's engine names now**, or nothing (SKEIN-1951): the `session` of the
-# box's engine signal, `mod.json` in its own reports (SKEIN-1896), which the plugin's attention
-# module writes and moves to the new session at a `/clear` or a resume (`keep`). What an envelope's
-# `session` is stamped from, by both shims below and by skein-mcp (`--live-session`), because it is
-# what the host judges an answer late against (`transcript::session_ended`): stamped from anything
-# else, the two can disagree. `CLAUDE_CODE_SESSION_ID` was that source, and it is fixed when a
-# process starts, so skein-mcp, started once with the CLI, went on naming the session a `/clear` had
-# ended. The reports and the box are box-self.sh's answer, as they are for the module that writes
-# the file; nothing is printed where either is unknown, or the file is not the mod's for this box,
-# and then the envelope names no session, and no answer to it is late for its session's sake.
-live_session() (
-  self="${SKEIN_FLEET_ROOT:-/boxes}/.skein/plugin-turn-state/probe/box-self.sh"
-  [ -r "$self" ] && . "$self" 2>/dev/null || exit 0
-  reports="$(skein_box_reports)" && name="$(skein_box_name)" || exit 0
-  jq -r --arg box "$name" \
-    'select(.from == "mod" and .box == $box) | .session // empty
-      | select(type == "string" and test("^[A-Za-z0-9_-]{1,128}$"))' \
-    "$reports/mod.json" 2>/dev/null || true
-)
-
-if [ "${1-}" = "--live-session" ]; then
-  live_session
-  exit 0
-fi
-
-# Is this a box name, or something that would leave the queue when spelled as a directory?
-#
-# A request is filed at `.skein/outbox/<box>/<id>.json`, so the box name is a path component
-# before it is anything else. Nothing here is a trust check — a box can put any name in this
-# variable, and the whole design of the per-box outbox is that the *mount* answers rather than the
-# name. This only stops a traversal turning a refused ask into a write somewhere else, and gives a
-# box a sentence about what went wrong instead of an EROFS from a path it did not mean to name.
-valid_box() {
-  case "$1" in
-    "" | -* | *..* | */* | *[!A-Za-z0-9._-]*) return 1 ;;
-  esac
-  return 0
-}
-
-# Is this a name apt or npm could actually be asked for?
-#
-# This is the boundary that has to hold, not a politeness check. Everything filed here is eventually
-# spliced into a `sudo apt-get install` that runs as ROOT in the sandbox, so a name shaped like an
-# option or a path traversal must never reach the queue — approving a request must not be a way to
-# get an argument of your choosing onto a privileged command line.
-#
-# `valid_package <kind> <name>`, and the same rule as the host's `package_is_nameable` in
-# src/substrate.rs, per kind (SKEIN-1285). It used to admit `/` and `@` anywhere for both kinds,
-# which the host refuses, so `./x.deb` or `a/b` was filed and then sat pending as a name nobody
-# could approve. `/` is legitimate in one place only, an npm scope: `@scope/name`.
-valid_package() {
-  local name="$2" scope
-  case "$name" in
-    "" | -* | .* | *..*) return 1 ;; # empty, shaped like a flag, a hidden or relative path, a climb
-  esac
-  # A browser for the fleet's store (SKEIN-1341): `<browser>@1.<minor>.<patch>`, the host's
-  # `fleet::browsers::want_is_nameable`, which checks it again before anything is fetched.
-  if [ "$1" = playwright ]; then
-    case "${name%%@*}" in chromium | chromium-headless-shell | firefox | webkit | ffmpeg) ;; *) return 1 ;; esac
-    [[ "${name#*@}" =~ ^1\.(2[0-9]|[3-9][0-9]|[1-9][0-9]{2,3})\.(0|[1-9][0-9]{0,3})$ ]]
-    return
-  fi
-  if [ "$1" = npm ] && [ "${name#@}" != "$name" ]; then
-    scope="${name#@}"
-    case "$scope" in */*) ;; *) return 1 ;; esac
-    package_body "${scope%%/*}" && package_body "${scope#*/}"
-    return
-  fi
-  package_body "$name"
-}
-package_body() {
-  case "$1" in
-    "" | *[!A-Za-z0-9._+-]*) return 1 ;;
-  esac
-  return 0
-}
-
-# The id of the request a filing call made or found, for the caller that names a file descriptor
-# for it in `$SKEIN_REQUEST_ID_FD`: `skein-mcp`'s request tools (SKEIN-1517). They used to find the
-# id by matching this script's own sentence, so rewording the sentence would have made every request
-# read as not recorded. The sentence is for the agent; the id goes here, and nowhere else is it read.
-# Without the variable, as from the shims, this does nothing.
-tell_request_id() {
-  case "${SKEIN_REQUEST_ID_FD-}" in '' | *[!0-9]*) return 0 ;; esac
-  { printf '%s\n' "$1" >&"$SKEIN_REQUEST_ID_FD"; } 2>/dev/null || true
-}
-
-# `--request-package <box> <argv…>`: file what a box asked `sudo` to install.
-#
-# The parsing lives here rather than in the shim it is called from because a shim generated into a
-# box's private namespace has nowhere to be tested from, and this is argument handling that ends at
-# a root install — exactly the code that should not be written blind. `tests/substrate_request.rs`
-# drives this entry point directly.
-#
-# Exit codes are the shim's whole vocabulary: 0 filed, 2 "not an install command, say the usual
-# thing", 3 refused. Anything else is this script failing, which the shim also treats as 2.
-# A box with no outbox of its own was started before boxes had one. skein reads requests from the
-# outbox alone (SKEIN-1517), so there is nowhere else to file one that anybody reads: refused, with
-# the way out, rather than written somewhere it waits forever.
-no_outbox() {
-  [ -d "$1" ] && return 0
-  echo "skein: ${1##*/} has no outbox, because it was started before boxes had one, and skein reads requests nowhere else, so this one could not be filed. Restarting the box gives it an outbox." >&2
-  return 1
-}
-
-request_package() {
-  # **Neither of these is evidence, and the queue no longer asks them to be.** This line used to
-  # prefer `$SKEIN_BOX` and say it "cannot be argued with"; it is an environment variable of a
-  # process the box owns, so `SKEIN_BOX=other-box sudo apt-get install x` filed under `other-box`.
-  # What answers "which box is this" is the *directory the file lands in*: the launcher creates
-  # `outbox/<box>/` outside the namespace and binds that one read-write, so a name that is not
-  # this box's names a path this box cannot write, and the ask fails with the "could not be
-  # recorded" message rather than arriving under somebody else's name. The host takes the box from
-  # the path, and an envelope has no box field at all (`substrate::request_of`).
-  #
-  # Argument 1 first, because it is the better *hint* of the two: the sudo shim bakes it in at
-  # generation time, outside the namespace, from the launcher's own argv. `$SKEIN_BOX` is the
-  # fallback for a call typed by hand inside a box, where the attach shell has it and the caller
-  # would otherwise have to know its own name.
-  local box="${1:-${SKEIN_BOX:-}}" tool="" verb="" kind="" arg why=""
-  shift
-  # `--why <text>`: what the box wants it for, from the `skein_request_package` tool (SKEIN-1061).
-  # First and only first, so it is never mistaken for one of sudo's own options below. The sudo shim
-  # never passes it, and a request without one is filed exactly as before. One line, because the card
-  # shows it as one: the tool refuses anything else, and a line break typed here by hand is folded
-  # into a space rather than refused, so this path says nothing it was not already saying.
-  if [ "${1-}" = "--why" ]; then
-    why="${2-}"
-    shift 2 2>/dev/null || shift $#
-    why="${why//[$'\r\n']/ }"
-  fi
-  # sudo's own options are not the command's. Everything up to the first bare word belongs to sudo.
-  while [ $# -gt 0 ]; do
-    case "$1" in -*) shift ;; *) break ;; esac
-  done
-  tool="${1-}"
-  [ $# -gt 0 ] && shift
-  case "$tool" in
-    apt | apt-get) kind=apt ;;
-    npm) kind=npm ;;
-    playwright) kind=playwright ;;
-    *) return 2 ;;
-  esac
-  while [ $# -gt 0 ]; do
-    case "$1" in -*) shift ;; *) verb="$1"; shift; break ;; esac
-  done
-  case "$kind/$verb" in
-    apt/install | npm/install | npm/i | npm/add | playwright/install) ;;
-    *) return 2 ;;
-  esac
-
-  local -a packages=()
-  for arg in "$@"; do
-    case "$arg" in -*) continue ;; esac
-    if ! valid_package "$kind" "$arg"; then
-      echo "skein: '$arg' is not a package name that can be asked for" >&2
-      return 3
-    fi
-    packages+=("$arg")
-  done
-  [ "${#packages[@]}" -gt 0 ] || return 2
-  if [ "$kind" = playwright ] && [ "${#packages[@]}" -ne 1 ]; then
-    echo "skein: ask for one browser at a time, like chromium@1.56.1" >&2
-    return 3
-  fi
-
-  # 4 is "could not file", and the caller must not tell anyone to try again — see the shim.
-  jq_will_run || return 4
-
-  if ! valid_box "$box"; then
-    echo "skein: '$box' is not a box name, so there is no queue to file this in." >&2
-    return 4
-  fi
-  # **This box's own outbox** (SKEIN-1517, slice 7 of docs/designs/one-outbox.md). The launcher
-  # covers every box's outbox with a read-only tmpfs and binds this box's alone back writable, so
-  # where the file lands is the box's identity, and a request filed under another box's name is a
-  # write that fails rather than an impersonation that succeeds. An outbox that is there and cannot
-  # be written is refused.
-  #
-  # So is a box with no outbox: it was started before boxes had one, and skein reads no other
-  # place, so a request filed anywhere else would reach no one (SKEIN-1517).
-  local dir want
-  dir="${SKEIN_FLEET_ROOT:-/boxes}/.skein/outbox/$box"
-  no_outbox "$dir" || return 4
-  # Writability is asked as well as creation, and that is not belt-and-braces: `mkdir -p` succeeds
-  # on a directory that already exists whatever the mount says, so a box naming a NEIGHBOUR's
-  # directory got past it and failed two lines later with `mktemp: Permission denied`. Refusing
-  # here is what turns that into the sentence the shim's "could NOT file" advice is written against.
-  if [ ! -w "$dir" ]; then
-    echo "skein: the request could not be recorded — $dir is not writable from inside a box." >&2
-    return 4
-  fi
-  # The identity of a request is what it would install, so the same ask twice from this box is one
-  # decision to make rather than a queue that grows every time a stuck agent retries. Sorted, so
-  # argument order is not part of that identity. The same ask from another box is the host's to
-  # merge (`substrate::merged_cards`): a box no longer reads any other box's requests.
-  want="$kind $(printf '%s\n' "${packages[@]}" | LC_ALL=C sort -u | tr '\n' ' ')"
-
-  # **Only this box's own requests, and only skein's answers to them.** A request is still open
-  # while skein has not answered it, or has answered `received` or `granted`; once it is
-  # installed, not installed, denied, withdrawn, superseded or refused, the same ask files again.
-  # The answer is the file skein writes in this box's read-only inbox, named
-  # `answer.package.<id>.<state>.json` (`mailbox::write_answer`), never a field of the request: a
-  # box writes its own request, and the inbox it cannot. With no inbox to read, nothing is
-  # collapsed, so a box is never told "already asked" about an ask skein may have answered.
-  local f id state existing open
-  for f in "$dir"/*.json; do
-    settled_file "$f" || continue
-    existing="$(settled_jq 'if .schema then (if .kind == "package" then (.body.manager // "") + " " + ((.body.packages // []) | sort | unique | join(" ")) + " " else "" end) else (.kind // "") + " " + ((.packages // []) | sort | unique | join(" ")) + " " end' "$f")" || continue
-    [ "$existing" = "$want" ] || continue
-    id="${f##*/}"
-    id="${id%.json}"
-    open="$(package_answer "$id")" || continue
-    printf 'skein: already asked for (%s) — request %s is %s.\n' \
-      "${packages[*]}" "$id" "$open"
-    tell_request_id "$id"
-    return 0
-  done
-
-  # One browser request at a time per box (SKEIN-1341): skein fetches them without the owner, so
-  # this is what keeps one box from queueing the whole of Playwright's history. The host takes one
-  # per box per pass as well, for a box that writes its outbox without coming through here.
-  if [ "$kind" = playwright ]; then
-    for f in "$dir"/*.json; do
-      settled_file "$f" || continue
-      [ "$(settled_jq 'if .schema then (if .kind == "package" then .body.manager // "" else "" end) else .kind // "" end' "$f")" = playwright ] || continue
-      id="${f##*/}"
-      id="${id%.json}"
-      package_answer "$id" >/dev/null || continue
-      printf 'skein: this box already has a browser request waiting (%s). Ask again once it is answered.\n' \
-        "$id" >&2
-      return 3
-    done
-  fi
-
-  local tmp
-  id="p-$(od -An -N4 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')"
-  [ "${#id}" = 10 ] || id="p-$(date -u +%H%M%S)$$"
-  tmp="$(mktemp "$dir/.tmp.XXXXXX")" || return 4
-  # `--args` puts the packages in as a JSON array of strings rather than a string that has to be
-  # split again later. Nothing downstream re-parses this, which is the point.
-  local said asked rc=0
-  asked="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  # The envelope of `docs/designs/one-outbox.md` §2.2: the box's clock in `at`, trusted for
-  # nothing, and the agent session its engine names now (`live_session`), so an answer that comes
-  # once another session runs here is told as late (SKEIN-1566, `transcript::answered_late`).
-  said="$(jq -n --arg id "$id" --arg manager "$kind" --arg why "$why" --arg at "$asked" \
-     --arg session "$(live_session)" \
-     '{schema:1, id:$id, kind:"package", at:$at,
-       body:{manager:$manager, packages:$ARGS.positional, why:$why}}
-      + (if ($session | test("^[A-Za-z0-9_-]{1,128}$")) then {session:$session} else {} end)' \
-     --args "${packages[@]}" 2>&1 >"$tmp")" || rc=$?
-  if [ "$rc" -ne 0 ]; then
-    rm -f "$tmp"
-    echo "skein: the request could not be recorded — jq could not write it: ${said:-it said nothing}" >&2
-    return 4
-  fi
-  # Named only once it is complete: skein reads this directory, and a half-written request would be
-  # refused rather than arrive a moment later. A name starting with a dot is one skein never reads.
-  if ! said="$(mv -f "$tmp" "$dir/$id.json" 2>&1)"; then
-    rm -f "$tmp"
-    echo "skein: the request could not be recorded — it could not be put in place: ${said:-mv said nothing}" >&2
-    return 4
-  fi
-  chmod 644 "$dir/$id.json" 2>/dev/null || true
-
-  if [ "$kind" = playwright ]; then
-    printf 'skein: asked the fleet for %s. Request %s is pending.\n' "${packages[*]}" "$id"
-    tell_request_id "$id"
-    printf 'skein: skein fetches it for every box, with no approval needed. Until then, npx playwright install still downloads it for this box alone.\n'
-    return 0
-  fi
-  printf 'skein: asked the fleet for %s (%s). Request %s is pending approval.\n' \
-    "$kind" "${packages[*]}" "$id"
-  printf 'skein: it installs for every box once approved in the cockpit; nothing is installed yet.\n'
-  tell_request_id "$id"
-  return 0
-}
-
-# What skein last answered this box's request `<id>` in queue `<queue>` (`package` or `write`),
-# printed, when that leaves it open: no answer yet (`waiting`), `received` or `granted`. Fails when
-# skein has closed it, and when there is no inbox to read, so the caller files afresh rather than
-# collapse onto an ask nobody can see. The state is the answer's file name in the box's read-only
-# inbox (`mailbox::write_answer`), one file per request; nothing the box wrote is read.
-request_answer() {
-  local inbox="${SKEIN_STATE:-}/inbox" a state=waiting
-  [ -n "${SKEIN_STATE:-}" ] && [ -d "$inbox" ] && [ -r "$inbox" ] || return 1
-  for a in "$inbox/answer.$1.$2".*.json; do
-    [ -e "$a" ] || continue
-    state="${a##*/answer."$1"."$2".}"
-    state="${state%.json}"
-  done
-  case "$state" in waiting | received | granted) printf '%s' "$state" ;; *) return 1 ;; esac
-}
-
-package_answer() { request_answer package "$1"; }
-
-if [ "${1-}" = "--request-package" ]; then
-  shift
-  request_package "$@"
-  exit $?
-fi
-
-# Is this `owner/name`, and nothing else?
-#
-# The slug reaches a URL and a token request on the host, so a `..` or a slash too many must never
-# reach the queue. Mirrors `gitgate::slug_is_nameable`, and is checked again on that side — the queue
-# is a directory any box can write to, so what arrived here proves nothing about what wrote it.
-valid_slug() {
-  case "$1" in
-    */*/*) return 1 ;;
-    */*) ;;
-    *) return 1 ;;
-  esac
-  local owner="${1%%/*}" name="${1#*/}"
-  case "$owner" in '' | -* | *[!A-Za-z0-9._-]*) return 1 ;; esac
-  case "$name" in '' | -* | *[!A-Za-z0-9._-]*) return 1 ;; esac
-  return 0
-}
-
-# `--request-write <box> <owner/name> [reason…]`: ask for write access to another repository.
-#
-# Filing is all this does. Nothing here grants anything, and nothing here needs to: the box holds a
-# token scoped to its own repo and a read-only one for everything else, so a push elsewhere has no
-# credential of this box's to make it with, whatever this queue says. The request exists so the
-# refusal has somewhere to go. (A bound on the token and not on the box — see the GitHub block
-# below, and SKEIN-548.)
-request_write() {
-  # Defaulted rather than indexed directly: `set -u` is on, and an agent that types this with an
-  # argument missing would abort the shell it ran in rather than be told what it forgot.
-  #
-  # Argument 1 over `$SKEIN_BOX` — see `request_package` for why neither is trusted and what is.
-  # **This is the queue where getting it wrong costs the most**: `gitgate::decide` builds the grant
-  # from the request's box as well as its repo, and the refresher writes the minted installation
-  # token into the box the grant names. A box that could file in somebody else's name could put a
-  # live write token in a box of its choosing, off one approval a person read as somebody else's.
-  local box="${1:-${SKEIN_BOX:-}}" repo="${2-}"
-  if [ -z "$box" ] || [ -z "$repo" ]; then
-    echo "usage: box-session.sh --request-write <box> <owner/name> [reason…]" >&2
-    return 4
-  fi
-  shift 2
-  local reason="$*"
-
-  # **A box of a repo that lives only on this machine asking for its own repo** (SKEIN-1674). That
-  # repo has no GitHub name, so whatever such a box names for it is not `owner/name`: its id, its
-  # `origin`, the master copy's path. It already pushes there, and no grant could add anything, so
-  # it is told that rather than "not a repository name". A name that IS `owner/name` is a repository
-  # on GitHub, and is filed as any box's is. `SKEIN_BOX_MASTER` is in the box's environment because
-  # `fleet::session_script` hands it to the launcher for that box alone; a box that sets it on
-  # itself only turns away its own ask.
-  if [ -n "${SKEIN_BOX_MASTER-}" ] && ! valid_slug "$repo"; then
-    printf "skein: this box's repo lives only on this machine, so there is no write access to ask for: the box already pushes to it (\`git push origin\` sends to its master copy at %s). To write to a repository on GitHub, name it as owner/name.\n" \
-      "$SKEIN_BOX_MASTER" >&2
-    return 3
-  fi
-  if ! valid_slug "$repo"; then
-    echo "skein: '$repo' is not a repository name (expected owner/name)" >&2
-    return 3
-  fi
-  jq_will_run || return 4
-
-  if ! valid_box "$box"; then
-    echo "skein: '$box' is not a box name, so there is no queue to file this in." >&2
-    return 4
-  fi
-  # **This box's own outbox** (SKEIN-1517, slice 8 of docs/designs/one-outbox.md) — see
-  # `request_package` for why the directory is the identity, and why a box without one is refused.
-  local dir
-  dir="${SKEIN_FLEET_ROOT:-/boxes}/.skein/outbox/$box"
-  no_outbox "$dir" || return 4
-  # Writability is asked as well as creation, and that is not belt-and-braces: `mkdir -p` succeeds
-  # on a directory that already exists whatever the mount says, so a box naming a NEIGHBOUR's
-  # directory got past it and failed two lines later with `mktemp: Permission denied`. Refusing
-  # here is what turns that into the sentence the shim's "could NOT file" advice is written against.
-  if [ ! -w "$dir" ]; then
-    echo "skein: the request could not be recorded — $dir is not writable from inside a box." >&2
-    return 4
-  fi
-
-  # One open ask per box and repo. A stuck agent retrying a push must not grow the queue by one
-  # decision per attempt — it is the same decision every time.
-  #
-  # **Only this box's own requests, and only skein's answers to them.** A request is open while
-  # skein has not answered it, or has answered `received` or `granted`; once it is denied, revoked,
-  # withdrawn, superseded or refused, the same ask files again. The answer is the file skein writes
-  # in this box's read-only inbox, named `answer.write.<id>.<state>.json` (`mailbox::write_answer`),
-  # never a field of the request: a box writes its own request, and the inbox it cannot. With no
-  # inbox to read, nothing is collapsed, so a box is never told "already asked" about an ask skein
-  # may have answered.
-  #
-  # **A `granted` ask counts only while its grant is live here** (SKEIN-1495). The inbox says
-  # `granted` until the owner revokes it, and nothing answers again when a 24-hour grant lapses, so
-  # counting it unconditionally meant a box whose grant had run out could never ask again, and the
-  # old request cannot be answered twice (`gitgate::decide`). What the box can check is what the
-  # host keeps true on every refresh, in the box's own read-only state: a token file for the
-  # repository (`gitgate::token_file`), or the line saying why a still-live grant has none
-  # (`gitgate::token_reason_file`), which the refresher removes once the grant ends. Either means
-  # the grant is still wanted, and asking again is the same decision. Neither means it ended, and
-  # this files a fresh request. Only presence is asked; no token is read. With no token directory
-  # at all (`SKEIN_GIT_TOKENS` unset, an unscoped box) there is nothing to check against, and a
-  # granted ask still counts, as it always did.
-  local f id state existing tokens="${SKEIN_GIT_TOKENS-}" ended=''
-  local token_name="${repo%%/*}%2F${repo#*/}"
-  for f in "$dir"/*.json; do
-    settled_file "$f" || continue
-    existing="$(settled_jq 'if .schema then (if .kind == "write" then .body.repo // "" else "" end) else .repo // "" end' "$f")" || continue
-    [ "$existing" = "$repo" ] || continue
-    id="${f##*/}"
-    id="${id%.json}"
-    state="$(request_answer write "$id")" || continue
-    if [ "$state" = granted ] && [ -n "$tokens" ] &&
-      ! settled_exists "$tokens/$token_name" && ! settled_exists "$tokens/why/$token_name"; then
-      ended="$id"
-      continue
-    fi
-    printf 'skein: already asked to write %s — request %s is %s.\n' "$repo" "$id" "$state"
-    tell_request_id "$id"
-    return 0
-  done
-  if [ -n "$ended" ]; then
-    printf 'skein: request %s for %s was granted, but that grant has ended (expired or revoked) — asking again.\n' \
-      "$ended" "$repo"
-  fi
-
-  local tmp
-  id="w-$(od -An -N4 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')"
-  [ "${#id}" = 10 ] || id="w-$(date -u +%H%M%S)$$"
-  tmp="$(mktemp "$dir/.tmp.XXXXXX")" || return 4
-  local said asked rc=0
-  asked="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  # The envelope of `docs/designs/one-outbox.md` §2.2, with the session that asked, as
-  # `request_package` writes it.
-  said="$(jq -n --arg id "$id" --arg repo "$repo" --arg reason "$reason" --arg at "$asked" \
-     --arg session "$(live_session)" \
-     '{schema:1, id:$id, kind:"write", at:$at, body:{repo:$repo, reason:$reason}}
-      + (if ($session | test("^[A-Za-z0-9_-]{1,128}$")) then {session:$session} else {} end)' \
-     2>&1 >"$tmp")" || rc=$?
-  if [ "$rc" -ne 0 ]; then
-    rm -f "$tmp"
-    echo "skein: the request could not be recorded — jq could not write it: ${said:-it said nothing}" >&2
-    return 4
-  fi
-  # Named only once complete: skein reads this directory, and a half-written request would be
-  # refused rather than arrive a moment later. A name starting with a dot is one skein never reads.
-  if ! said="$(mv -f "$tmp" "$dir/$id.json" 2>&1)"; then
-    rm -f "$tmp"
-    echo "skein: the request could not be recorded — it could not be put in place: ${said:-mv said nothing}" >&2
-    return 4
-  fi
-  chmod 644 "$dir/$id.json" 2>/dev/null || true
-
-  printf 'skein: asked to write %s. Request %s is pending approval in the cockpit.\n' "$repo" "$id"
-  tell_request_id "$id"
-  return 0
-}
-
-if [ "${1-}" = "--request-write" ]; then
-  shift
-  request_write "$@"
-  exit $?
-fi
+# **What a box asks for is filed by `skein box-request`** (`fleet::boxrequest`, SKEIN-1518). A box
+# started before that has these words baked into its shims, or a `skein-mcp` that runs them, so they
+# are passed on until no such box runs.
+case "${1-}" in
+  --request-package | --request-write)
+    what="${1#--request-}"
+    shift
+    exec "${SKEIN_FLEET_ROOT:-/boxes}/.skein/skein" box-request "$what" "$@"
+    ;;
+  --live-session) exec "${SKEIN_FLEET_ROOT:-/boxes}/.skein/skein" box-request session ;;
+esac
 
 # `--ceilings`: apply the shared ceilings and stop, starting nothing. A cgroup limit is live, so
 # changing Fleet memory in the cockpit takes effect without restarting a box — and this is the whole
@@ -1012,49 +557,7 @@ mkdir -p "$root" "$tree" "$(dirname "$pidfile")" || exit 1
 # the use. So the check is an open, and the descriptor that opened is what everything after uses: a
 # write through `/proc/$$/fd/<n>/<file>`, a bind through `bwrap --bind-fd`. Whatever is at the name
 # afterwards is no longer asked (SKEIN-1287). The box's own directories, its tools area and
-# `~/.skein-bin` are opened and checked by `skein box-start` before this script runs (below); the
-# few directories still held here, the checkout's git directory and a linked gitconfig's, use
-# `pin_dir`.
-root_real="$(cd -P -- "$root" 2>/dev/null && pwd -P)" || {
-  echo "skein: $box cannot start: its root $root cannot be entered" >&2
-  exit 1
-}
-# Where `$1` really is: a path under `$root` as the root really is, or one under a directory
-# already held (`$home_at/.claude`, SKEIN-1287) under where that directory really is.
-real_name() {
-  local held
-  case "$1" in
-    "/proc/$$/fd/"*)
-      held="${1#"/proc/$$/fd/"}"
-      printf '%s/%s' "$(readlink -- "/proc/$$/fd/${held%%/*}" 2>/dev/null)" "${held#*/}" ;;
-    *) printf '%s' "$root_real${1#"$root"}" ;;
-  esac
-}
-# `pin_dir <var> <path>`: open the directory at the path, refuse the start unless the directory
-# that opened is the box's own and is the one the path names, and set `<var>` to a path that reaches
-# it through the open descriptor. The path is either under `$root`, or under a directory already
-# held (`$home_at/.claude`), in which case it is measured against where that one really is. `/.` so that only a directory opens: a FIFO planted
-# at the name would otherwise park the launcher in `open`. The descriptor's number is the last
-# component of that path, which is what `bwrap --bind-fd` takes. With `soft`, a directory that fails
-# is not held and the call fails, rather than refusing the start.
-pin_dir() {
-  local fd want got='' shown="$2"
-  want="$(real_name "$2")"
-  case "$2" in "/proc/$$/fd/"*) shown="$want" ;; esac
-  if exec {fd}<"$2/."; then
-    got="$(readlink -- "/proc/$$/fd/$fd" 2>/dev/null)"
-    if [ "$got" = "$want" ] && [ -O "/proc/$$/fd/$fd" ]; then
-      printf -v "$1" '/proc/%s/fd/%s' "$$" "$fd"
-      return 0
-    fi
-    exec {fd}<&-
-  fi 2>/dev/null
-  [ "${3-}" = soft ] && return 1
-  echo "skein: $box cannot start: $shown changed while it was being started (it now leads to \
-${got:-nothing that opens}). The launcher binds or writes this path at fleet scope, so it must be a \
-real directory belonging to the box; stop whatever in the box is still running and start it again." >&2
-  exit 1
-}
+# `~/.skein-bin` are opened and checked by `skein box-start` before this script runs (below).
 # --- The box's own directories, made, checked and held by `skein box-start` (SKEIN-1518, slice 9) --
 #
 # This script is not the start's first program: skein runs `skein box-start --launch`, which makes
@@ -1089,12 +592,6 @@ checks the box's own directories, so there is nothing here to bind its home from
 the cockpit or with skein does that." >&2
   exit 1
 fi
-# `open_new <held dir> <name>`: make a new file beside `<name>` in a directory held open, and
-# hold it open for writing in `new_fd`. Made and opened in one call, `set -C` being `O_CREAT|O_EXCL`,
-# so there is no moment at which the new name is in the directory and not yet open. `mktemp` and a
-# `>` after it reopened, by name, a file `mktemp` had just announced, and a box process watching
-# the directory could put a link there in between (SKEIN-1287). Write it with `>&"$new_fd"`, then
-# `land_new`; or `drop_new` to give up.
 # What this file runs last, in place of bwrap: the `skein` that held those descriptors.
 skein_exec="${SKEIN_BOX_EXEC-}"
 unset SKEIN_BOX_EXEC
@@ -1103,6 +600,12 @@ if [ ! -x "$skein_exec" ]; then
 start of its mount list and starts bwrap. Starting it from the cockpit or with skein does that." >&2
   exit 1
 fi
+# `open_new <held dir> <name>`: make a new file beside `<name>` in a directory held open, and
+# hold it open for writing in `new_fd`. Made and opened in one call, `set -C` being `O_CREAT|O_EXCL`,
+# so there is no moment at which the new name is in the directory and not yet open. `mktemp` and a
+# `>` after it reopened, by name, a file `mktemp` had just announced, and a box process watching
+# the directory could put a link there in between (SKEIN-1287). Write it with `>&"$new_fd"`, then
+# `land_new`; or `drop_new` to give up.
 open_new() {
   new_at="$1/.$2.$$.$RANDOM$RANDOM"; new_name="$1/$2"; new_fd=''
   set -C
@@ -1112,13 +615,11 @@ open_new() {
   drop_new
   return 1
 }
-# `land_new <mode> [keep]`: give the file `open_new` made its mode, through the descriptor, and
-# rename it over its target, which replaces a link there rather than writing through it. With
-# `keep`, `new_fd` stays open for `bwrap --ro-bind-fd`, which binds the file this launcher wrote
-# whatever is at its name by then.
+# `land_new <mode>`: give the file `open_new` made its mode, through the descriptor, and rename it
+# over its target, which replaces a link there rather than writing through it.
 land_new() {
   chmod "$1" "/proc/$$/fd/$new_fd" && mv -fT -- "$new_at" "$new_name" || { drop_new; return 1; }
-  [ "${2-}" = keep ] || exec {new_fd}>&-
+  exec {new_fd}>&-
 }
 drop_new() {
   [ -n "${new_fd-}" ] && exec {new_fd}>&-
@@ -1198,15 +699,10 @@ chmod 700 "$home_at" "$tmp_at" 2>/dev/null || true
 # at that stamp before writing its gateway URL or its CLAUDE.md block. SKEIN-1233 was the same leak
 # through the plugin marker. So a new box's `~/.local/state` now starts empty and holds only what
 # that box writes. Existing boxes keep what they have.
-# The start of the box's mount list is not built here: its home and the `~/.local` overlay, its
-# state, the npm prefix, its project history and `/var/tmp` are bound by `skein box-start --bwrap`,
-# which this file runs last, in place of bwrap (`fleet::binds::own_binds`, SKEIN-1518 slice 9
-# step 4). Their reasons moved with them. What is bound here is bound after them.
-binds=()
-
-# The `sudo` shim comes next in the mount list, and is written and bound by `skein box-start
-# --bwrap` (`fleet::boxstart::sudo_binds`, SKEIN-1518 slice 9 step 4), after the box's own binds:
-# its reasons moved with it, to `fleet::binds`.
+# None of the box's mount list is built here. `skein box-start --bwrap`, which this file runs last in
+# place of bwrap, builds all of it (`fleet::boxstart::exec_bwrap`, SKEIN-1518 slice 9 step 4), and
+# the reasons for each part are beside it in `fleet::binds`: the box's own directories, the `sudo`
+# shim, the walls, what the repo and the fleet give, and the `gh`, `git` and `docker` it runs.
 
 # Starting a box is not the same as adding a session to one. This creates the namespace, so running
 # it twice would build a SECOND namespace and server for the same box: the new server takes over the
@@ -1281,8 +777,13 @@ open_new "$tmp_at" skein-start-id && printf '%s\n' "$start_id" >&"$new_fd" && la
 # the one with none, and `2>/dev/null || true` on the kill made that silent.
 #
 # Under the root skein named (`$cgroup_mount`, SKEIN-1842), and not at all when it named none.
-cgroup_root="$cgroup_mount/skein"
+cgroup_root="$cgroup_mount/$boxes_rel"
 cg="$cgroup_root/$box"
+# Under agent's user manager the boxes' parent is a child of skein-boxes.service, whose cgroup has
+# to hand the controllers down before that parent can take them (`ensure_container_cgroup`).
+if [ -n "$cgroup_mount" ] && [ "$boxes_rel" != skein ]; then
+  cg_sh 'echo "+memory +pids +cpu" > "$1/cgroup.subtree_control"' _ "${cgroup_root%/*}" || true
+fi
 limits_state="uncapped no-cgroup-delegation"
 # A controller is only available in a child if the PARENT delegates it, so the order is: make the
 # parent, delegate, then make the leaf. Processes live only in the leaf — cgroup v2 forbids a
@@ -1290,9 +791,9 @@ limits_state="uncapped no-cgroup-delegation"
 if [ -z "$cgroup_mount" ]; then
   limits_state="uncapped no-cgroup-root"
   echo "skein: no cgroup root was named (\$SKEIN_CGROUP_ROOT is unset), so $box was given no cgroup and runs WITHOUT a memory ceiling" >&2
-elif sudo -n mkdir -p "$cgroup_root" 2>/dev/null \
-  && sudo -n sh -c 'echo "+memory +pids" > '"$cgroup_root"'/cgroup.subtree_control' 2>/dev/null \
-  && sudo -n mkdir -p "$cg" 2>/dev/null; then
+elif cg_mkdir "$cgroup_root" 2>/dev/null \
+  && cg_sh 'echo "+memory +pids" > '"$cgroup_root"'/cgroup.subtree_control' 2>/dev/null \
+  && cg_mkdir "$cg" 2>/dev/null; then
   # In a subshell, so that no way this can fail becomes a box that will not start. The guard above
   # closes the one that bit; this closes the shape. `set -u` aborts the shell it runs in, and the
   # spec here comes from a *newer* skein than the launcher reading it, so the next token nobody
@@ -1306,9 +807,9 @@ elif sudo -n mkdir -p "$cgroup_root" 2>/dev/null \
   ( apply_fleet_ceilings ) || echo "skein: the shared ceilings could not be applied for $box; it starts under whatever is already on those cgroups" >&2
   for kv in $(printf '%s' "$limits" | tr ',' ' '); do
     case "$kv" in
-      max=*)  sudo -n sh -c 'echo "$1" > "$2"' _ "${kv#max=}"  "$cg/memory.max"  2>/dev/null || true ;;
-      high=*) sudo -n sh -c 'echo "$1" > "$2"' _ "${kv#high=}" "$cg/memory.high" 2>/dev/null || true ;;
-      pids=*) sudo -n sh -c 'echo "$1" > "$2"' _ "${kv#pids=}" "$cg/pids.max"    2>/dev/null || true ;;
+      max=*)  cg_sh 'echo "$1" > "$2"' _ "${kv#max=}"  "$cg/memory.max"  2>/dev/null || true ;;
+      high=*) cg_sh 'echo "$1" > "$2"' _ "${kv#high=}" "$cg/memory.high" 2>/dev/null || true ;;
+      pids=*) cg_sh 'echo "$1" > "$2"' _ "${kv#pids=}" "$cg/pids.max"    2>/dev/null || true ;;
       *) echo "skein: ignoring unknown limit $kv for $box" >&2 ;;
     esac
   done
@@ -1326,15 +827,15 @@ elif sudo -n mkdir -p "$cgroup_root" 2>/dev/null \
   # `memory.min` is `max` because the box's floor reaches a child only through the child's own: a
   # leaf at 0 would leave the box with a floor that protects nothing.
   box_leaf="$cg"
-  if sudo -n mkdir -p "$cg/box" 2>/dev/null; then
+  if cg_mkdir "$cg/box" 2>/dev/null; then
     box_leaf="$cg/box"
     for ctl in cpu memory; do
-      sudo -n sh -c 'echo "+$1" > "$2/cgroup.subtree_control"' _ "$ctl" "$cg" 2>/dev/null || true
+      cg_sh 'echo "+$1" > "$2/cgroup.subtree_control"' _ "$ctl" "$cg" 2>/dev/null || true
     done
-    sudo -n sh -c 'echo "$1" > "$2/cpu.weight"' _ 50 "$box_leaf" 2>/dev/null || true
-    sudo -n sh -c 'echo "$1" > "$2/memory.min"' _ max "$box_leaf" 2>/dev/null || true
+    cg_sh 'echo "$1" > "$2/cpu.weight"' _ 50 "$box_leaf" 2>/dev/null || true
+    cg_sh 'echo "$1" > "$2/memory.min"' _ max "$box_leaf" 2>/dev/null || true
   fi
-  if sudo -n sh -c 'echo $1 > "$2"' _ "$$" "$box_leaf/cgroup.procs" 2>/dev/null; then
+  if cg_sh 'echo $1 > "$2"' _ "$$" "$box_leaf/cgroup.procs" 2>/dev/null; then
     # Two different states, and the difference is what somebody can do about it. In the cgroup
     # WITH a ceiling is the intended one. In the cgroup with NO ceiling means the box is contained
     # — a stop reaches it, the fleet accounts for it — and nothing bounds what it can take, which
@@ -1388,916 +889,31 @@ open_new "$state" limits.state && printf '%s\n' "$limits_state" >&"$new_fd" && l
 # --- The walls: the spec's covers and binds, applied (SKEIN-1518, slices 8 and 9) ---------------
 #
 # skein decides the cover (`fleet::walls::cover`) and hands it over in `SKEIN_BOX_WALLS`, and
-# `skein box-start --bwrap` applies it, after the sudo shim and before what this file binds: the
+# `skein box-start --bwrap` applies it, after the sudo shim and before the rest: the
 # box's drop-boxes, outbox and reports made, each wall's checks asked of the sandbox, and a box
 # with no walls, or walls it cannot read, refused (`fleet::binds::wall_binds`). The reasons for
 # every wall are beside it in `fleet::walls`; the reasons for the drop-boxes, in `fleet::binds`, with why a box is walled
 # off by a mount and not by a uid of its own.
 
-# Which store is this box's, recorded where every script skein ships into the box looks first
-# (`skein_box_store` in box-self.sh, SKEIN-1174): the checkout's git directory, beside the kit's
-# own markers there. Every one of them used to work it out from `.claude/skein` instead, and a repo
-# that tracks `.claude/` has no such link until the kit makes one — so they took the checkout's own
-# `.claude` for the store and wrote into the clone. This is the one place that knows the answer.
+# --- This repo's tools and caches, shared by its boxes alone (SKEIN-1431) -------------------------
 #
-# A file in the checkout rather than the variable left set, and not because the path is a secret:
-# the store is bound at this same path and `.claude/skein` names it. A variable follows every
-# process the box starts, and a test suite run in here would hand its fixtures' probes the box's
-# live store; a record in this checkout answers for this checkout only. Written at fleet scope,
-# before the namespace exists, for the workshop box as well as a covered one. An empty
-# SKEIN_BOX_STORE (a box skein cannot tie to a repo) leaves whatever the kit recorded.
-#
-# The checkout is the box's to rearrange, so its git directory is written only where it resolves to
-# the path it is named by, and the record is renamed over its target rather than written through
-# it, like every write under `$root` (SKEIN-1255).
-if [ -n "${SKEIN_BOX_STORE-}" ] && [ -d "$SKEIN_BOX_STORE" ] && [ -d "$tree/.git" ]; then
-  # Held open for the write, like the box's own directories (SKEIN-1287).
-  if [ ! -L "$tree/.git" ] && pin_dir tree_git_at "$tree/.git" soft 2>/dev/null; then
-    { open_new "$tree_git_at" skein-store && printf '%s\n' "$SKEIN_BOX_STORE" >&"$new_fd" && land_new =rw; } 2>/dev/null || drop_new
-    tree_git_fd="${tree_git_at##*/}"
-    exec {tree_git_fd}<&-
-    unset tree_git_at tree_git_fd
-  else
-    echo "skein: $box's checkout has a .git that is not a directory of its own, so the record of its store was not written there" >&2
-  fi
-fi
-# --- This repo's tools and caches, on the fleet's own disk, shared by its boxes alone (SKEIN-1431) -
-#
-# The owner's decision of 2026-10-29 (`docs/decisions/repos-are-the-trust-boundary.md`): the boxes
-# of one repo are one trust domain and share freely, and a box of another repo cannot see or change
-# anything that domain runs. And of 2026-10-31 (SKEIN-1426): each repo gets one durable, writable
-# area for the tools its agents install and for every download cache, on the fleet's own disk.
-# The caches used to be at `repos/<id>/store/cache` on the host's store mount (SKEIN-1350), which
-# is virtiofs; they are no longer used, and nothing here removes them.
-#
-# **Where: `<fleet root>/.repo-tools/<repo id>`.** On the fleet's disk, the file system the box
-# roots and their checkouts are on (measured: one device number), so a toolchain unpacks at local
-# disk speed. Under the fleet root and not under `.skein`: `.skein` is skein's own, read-only in
-# every box but for the drop-boxes, the outbox and the reports above, and a box-writable directory
-# inside it would be a hole in that rule. A name that begins with a dot, because nothing that lists the fleet
-# root takes one for a box (`util::valid_name` refuses a box named so). A covered box sees none of
-# it, since the fleet root is under a tmpfs above; this one area is bound back. An uncovered box
-# sees the fleet root whole, every repo's area with it, as it already sees every other box.
-#
-# **Seen in the box at `~/.repo-tools`, not at its own path.** Then `box_path` names its `bin`
-# without knowing the repo, and stays one string that `place::box_path` builds as well; and every
-# box of the repo sees its tools at one path, which is what a tool that writes its own absolute
-# path into what it installs (a rustup link, a uv tool's venv, an npm bin's shebang) needs.
-#
-# Which repo's area is skein's to say, in `SKEIN_BOX_TOOLS` (`fleet::tools_area_id`, SKEIN-1518
-# slice 9): the repo of a managed store, or a visiting box's repo; empty for a store kept elsewhere
-# by the old `skein add --store`, whose boxes get no area and keep their own tools and caches.
-# `skein box-start` checks the name, since it becomes a path component, makes both directories at
-# fleet scope and the mount point in the box's home, each opened without following a link and
-# checked through the descriptor, as the box's own directories are (SKEIN-1287), and hands the area
-# over held (`fleet::boxstart::tools_area`). Anything else is refused, with a line saying so, rather
-# than bound.
+# `skein box-start` makes, checks and holds the area (`fleet::boxstart::tools_area`) and binds it at
+# `~/.repo-tools`, with skein's own commands at `~/.skein-bin` after it (`fleet::binds::tools_area`,
+# `fleet::binds::skein_bin`, with the reasons). What is left here is the area's path in the box, for
+# the session block below: empty when no area was held.
 repo_tools=""
 unset SKEIN_BOX_TOOLS
-if [ -n "$tools_at" ]; then
-  binds+=(--bind-fd "${tools_at##*/}" "$HOME/.repo-tools")
-  repo_tools="$HOME/.repo-tools"
-fi
+[ -z "$tools_at" ] || repo_tools="$HOME/.repo-tools"
 
-# --- Which of the repo's caches this box is pointed at: the repo's kinds (SKEIN-1373) ------------
-#
-# The owner's decision of 2026-11-06: one shared compiler cache per repo, and a repo's kinds say
-# which caches it gets, because a node repo has no use for the Rust cache and a rust repo none for
-# npm's. skein reads them off the box's checkout, or takes the owner's choice for the repo, and
-# hands them over in `SKEIN_BOX_KINDS` (`fleet::box_kinds`), words from rust, node, python and go.
-# Unset, from a skein that could not tell, is every kind, which is what a box had before kinds. Only
-# known words are kept; the session block below matches them as whole words.
-repo_kinds="" kinds_in=()
-read -r -a kinds_in <<<"${SKEIN_BOX_KINDS-rust node python go}"
-for kind in ${kinds_in[@]+"${kinds_in[@]}"}; do
-  case "$kind" in rust | node | python | go) repo_kinds="$repo_kinds $kind" ;; esac
-done
-repo_kinds="${repo_kinds# }"
-unset kind kinds_in SKEIN_BOX_KINDS
+# **What else `skein box-start --bwrap` does as it runs this start's last step** (`fleet::boxstart`):
+# it records which store is the box's in its checkout (`record_store`), decides which of the repo's
+# caches the box is pointed at (`repo_kinds`), and says the notice of a box that is not covered on
+# stderr and in the box's own pane (`session_words`).
 
-# --- skein's own commands, for every agent in the box (SKEIN-1436) --------------------------------
-#
-# `skein-lock`, the repo's install lock above, is a command an agent runs by name. Claude Code puts
-# the plugin's `bin` on its own PATH; a shell in the box has no such thing. The
-# turn-state variant of the plugin is installed under the read-only `.skein` whatever the fleet's
-# switch says (`probes::plugin_install`), and its `bin` holds what every agent needs; it is bound
-# read-only at `~/.skein-bin`, which `box_path` names. Read-only, so no box can change what another
-# box runs by that name. `skein box-start` holds it, and makes the mount point in the box's home
-# (`fleet::boxstart::skein_bin`). A fleet whose install predates it has no such directory, and its
-# boxes go without, as before.
-if [ -n "$skeinbin_at" ]; then
-  binds+=(--ro-bind-fd "${skeinbin_at##*/}" "$HOME/.skein-bin")
-fi
-
-# Not a box's to pass on: the mount set names every repo on the host, which is the shape of the
-# fleet, and the box has no use for it after this point.
-unset SKEIN_BOX_STORE
-
-# --- The fleet agent's token is not a box's to hold ----------------------------------------------
-#
-# The agent is the HOST's channel into this sandbox: it takes a script on `/exec` and runs it at
-# fleet scope, outside any box's namespace, where `sudo` works (see `substrate.rs` — that is how a
-# package gets installed for the whole fleet). Nothing inside a box calls it; only the host does.
-#
-# But its token sat at a fixed path in the fleet root, mode 0600 and owned by uid 1000 — which every
-# box also is. Measured from a box: readable. So the shortest path out of a box was not an exploit
-# at all, it was `cat`: read the token, POST a script, and be root in the sandbox. That reaches every
-# other box's git tokens, its conversation history, and the credential helper itself.
-#
-# It is the `private/` cover above that closes this now, and the empty file that used to be bound
-# over this one name is gone with it. The reason for the swap is the second credential: the review
-# call's GitHub token was written into the same directory by the same argument — "beside the fleet
-# agent's token and for the same reason" — and got the path without the cover, because a cover
-# spelled as a file name protects only the file somebody remembered. `rm -f` below takes the empty
-# marker away rather than leaving a file whose only meaning was a mechanism that no longer exists.
-rm -f "$root/no-fleet-token" 2>/dev/null || true
-
-# The sentence a box that is not covered says at every start: the workshop box, and a box no
-# manifest reached (SKEIN-836). skein decides it, from the same workshop switch and mount manifest
-# the walls above are decided from (`fleet::walls::cover`), and puts it in front of whoever started
-# the box (`BoxSpec::notice`, src/fleet/spec.rs, SKEIN-1518). It is no longer printed on stdout for
-# skein to parse back: that stream also carries what the box's own login profile prints, so a line
-# there was one a box could forge (SKEIN-1498). Here it goes two places: the box's own pane (SURFACE
-# 1, below), and stderr, which a launcher that exits non-zero has turned into its error.
-announce="${SKEIN_BOX_NOTICE-}"
-unset SKEIN_BOX_NOTICE
-[ -z "$announce" ] || echo "skein: $announce" >&2
-
-# --- the fleet's agent CLIs: each one a version skein fetched, tested and rolled out (SKEIN-1372) --
-#
-# `fleet::versions` keeps each CLI version as its own immutable npm prefix in the depot,
-# `.skein/depot/agent-cli/<runtime>@<version>`, and skein names the rolled-out one for this box in
-# `SKEIN_BOX_VERSIONS` (`claude=claude@2.1.314`). When it names any, a
-# read-only tmpfs is mounted over the prefix bound above, holding everything of the sandbox's
-# own prefix read-only as before, except that each named CLI's package directory is bound from its
-# depot entry and its command is the link npm made in that entry. So a box runs exactly the version
-# skein rolled out, at the path its PATH already names, and a rollout changes nothing under a running
-# box: it changes what the NEXT start binds, and the box is shown "restart to apply". skein starts
-# no box with nothing rolled out: a fleet with none makes its first before the launch
-# (`versions::ensure_claude`, SKEIN-1382), so a CLI here with no entry named is only what a sandbox
-# kept from before, bound read-only and followed live (`share_item` below says why). skein names
-# only entries a box can be given (`versions::cli_is_bindable`), and the placement record keeps the
-# spec's names, not a report from here (SKEIN-1518 slice 4).
-#
-# `SKEIN_NPM_PREFIX` exists for the fleet tests, which cannot write the real prefix; skein never
-# sets it, and it names where the projection goes, not anything a box chooses.
-npm_prefix="${SKEIN_NPM_PREFIX:-/usr/local/share/npm-global}"
-depot="${SKEIN_FLEET_ROOT:-/boxes}/.skein/depot"
-# The whole depot read-only in EVERY box, the workshop box included, for the reason the toolchain
-# and browser binds below give: a covered box sees `.skein` read-only already, but the workshop box
-# and an uncovered one see the fleet root as the sandbox does, and an entry's directory keeps its
-# owner's write bit. Made here if missing, so a box started before the first fill still sees it.
-if mkdir -p -- "$depot" 2>/dev/null; then
-  binds+=(--ro-bind "$depot" "$depot")
-fi
-rustup_home=""
-# `box_version <key>`: the entry `SKEIN_BOX_VERSIONS` names for the key; fails when it names none.
-# skein names only published entries of an entry's shape (`versions::wanted_versions`). Read into
-# an array, so nothing in the value is globbed.
-box_version() {
-  local kv
-  local -a kvs=()
-  read -r -a kvs <<<"${SKEIN_BOX_VERSIONS-}"
-  for kv in "${kvs[@]}"; do
-    [ "${kv%%=*}" = "$1" ] || continue
-    printf '%s' "${kv#*=}"
-    return 0
-  done
-  return 1
-}
-# The CLIs skein manages, `<runtime> <package> <command>`: `fleet::versions::CLIS`, which a test
-# holds to this table.
-skein_clis=("claude @anthropic-ai/claude-code claude")
-cli_rows=()
-for row in "${skein_clis[@]}"; do
-  read -r rt pkg cmd <<<"$row"
-  entry="$(box_version "$rt")" || continue
-  # The command is the link npm made into the entry's own package, which skein checked before
-  # naming the entry (`versions::cli_is_bindable`); the box gets the same link.
-  link="$(readlink -- "$depot/agent-cli/$entry/bin/$cmd" 2>/dev/null)" || continue
-  cli_rows+=("$rt $entry $pkg $cmd $link")
-done
-if [ -d "$npm_prefix" ] && [ "${#cli_rows[@]}" -gt 0 ]; then
-  managed_pkgs=" "; managed_cmds=" "
-  for row in "${cli_rows[@]}"; do
-    read -r rt entry pkg cmd link <<<"$row"
-    managed_pkgs+="$pkg "; managed_cmds+="$cmd "
-  done
-  binds+=(--tmpfs "$npm_prefix" --dir "$npm_prefix/bin" --dir "$npm_prefix/lib/node_modules")
-  # **The sandbox's own items follow the sandbox, live** (SKEIN-1487). The whole prefix is bound
-  # read-only at `.skein-sandbox` inside the projection, and each item that is not a rolled-out CLI
-  # is a link to its own path there, so it reads whatever the sandbox has now: the same as a box
-  # with nothing rolled out, which binds the prefix itself. The first cut copied each item as it
-  # was at the box's start, a link as the same link text and a directory as a bind of that one
-  # directory. A staged install (`skein_npm_install`) then moves `bin/claude` to a new
-  # `lib/.skein-v.*` and removes the old one, and on 2026-11-13 every box started before that
-  # install was left with a `claude` naming an emptied directory: the session it was in kept
-  # running, and every new one said "waiting for claude" and then "not on this box".
-  live_prefix="$npm_prefix/.skein-sandbox"
-  binds+=(--ro-bind "$npm_prefix" "$live_prefix")
-  # `share_item <path>`: the sandbox's own item, at its own path, as a link to it in the live view.
-  share_item() {
-    binds+=(--symlink "$live_prefix${1#"$npm_prefix"}" "$1")
-  }
-  # Not the sandbox's own `.skein-sandbox`, which its prefix holds when the sandbox is itself a box
-  # (SKEIN-1971): the live view is bound at that name above, so a link there too is a destination
-  # bwrap finds taken, and the box does not start. It is still there, inside the live view.
-  for item in "$npm_prefix"/* "$npm_prefix"/.[!.]*; do
-    [ -e "$item" ] || [ -L "$item" ] || continue
-    case "${item##*/}" in
-      .skein-sandbox) ;;
-      bin)
-        for one in "$item"/* "$item"/.[!.]*; do
-          [ -e "$one" ] || [ -L "$one" ] || continue
-          case "$managed_cmds" in *" ${one##*/} "*) continue ;; esac
-          share_item "$one"
-        done ;;
-      lib)
-        for one in "$item"/* "$item"/.[!.]*; do
-          [ -e "$one" ] || [ -L "$one" ] || continue
-          [ "${one##*/}" = node_modules ] || { share_item "$one"; continue; }
-          for mod in "$one"/* "$one"/.[!.]*; do
-            [ -e "$mod" ] || [ -L "$mod" ] || continue
-            case "${mod##*/}" in
-              @*)
-                for scoped in "$mod"/*; do
-                  [ -e "$scoped" ] || [ -L "$scoped" ] || continue
-                  case "$managed_pkgs" in *" ${mod##*/}/${scoped##*/} "*) continue ;; esac
-                  share_item "$scoped"
-                done ;;
-              *)
-                case "$managed_pkgs" in *" ${mod##*/} "*) continue ;; esac
-                share_item "$mod" ;;
-            esac
-          done
-        done ;;
-      *) share_item "$item" ;;
-    esac
-  done
-  unset -f share_item
-  for row in "${cli_rows[@]}"; do
-    read -r rt entry pkg cmd link <<<"$row"
-    binds+=(--ro-bind "$depot/agent-cli/$entry/lib/node_modules/$pkg" "$npm_prefix/lib/node_modules/$pkg")
-    binds+=(--symlink "$link" "$npm_prefix/bin/$cmd")
-  done
-  binds+=(--remount-ro "$npm_prefix")
-elif [ -d "$npm_prefix" ] && [ "$npm_prefix" != /usr/local/share/npm-global ]; then
-  binds+=(--ro-bind "$npm_prefix" "$npm_prefix")
-fi
-unset cli_rows row rt pkg cmd entry link item one mod scoped managed_pkgs managed_cmds live_prefix
-unset SKEIN_NPM_PREFIX
-
-# --- the fleet's Rust toolchain: on every box's PATH, changed by none of them (SKEIN-1337) ---------
-#
-# `bootstrap.sh` installs one toolchain under the fleet root's `.skein`, and every box used to say
-# "cargo: command not found" and grow a private `~/.rustup` of its own. Its `bin` is bound over the
-# box's own `~/.cargo/bin`, which `box_path` carries, so a crossing's PATH is still a function of
-# the box's home alone (`place::box_path`); the session block below points `RUSTUP_HOME` at it; and
-# `CARGO_HOME` is in the repo's tools area if the box has one (SKEIN-1431), else `~/.cargo`.
-# What a box cannot do is `cargo install` into `~/.cargo/bin`, which is the shared one, so the
-# session block points `CARGO_INSTALL_ROOT` at the area's `tools`, else `~/.local` (SKEIN-1349).
-#
-# Read-only in EVERY box: a covered box already sees `.skein` read-only, but the workshop box and an
-# uncovered one see the fleet root as the sandbox does, and one box changing the toolchain would
-# change it under all of them. Owner's decision on SKEIN-1337.
-#
-# `rustup` would then fail on a read-only file system with a message about a settings file. The
-# shim bound over the box's `~/.cargo/bin/rustup` says why instead, for the subcommands that change
-# a toolchain, and runs the real one for everything else (`rustup show`, a bare `rustup default`).
-#
-# **The shim is also what `cargo`, `rustc` and every other proxy reach** (SKEIN-1379). bootstrap
-# makes them relative links to `rustup` in that same `bin`, so in a box each resolves to this shim,
-# and rustup decides which tool to be by the name it was run as. The shim used to `exec` rustup by
-# its own path, so `cargo --version` in a box printed rustup's version instead. It is bash, to keep
-# the name it was called by with `exec -a`, and it refuses only when that name is `rustup`.
-#
-# **A toolchain the repo pins and the fleet lacks is named by the shim** (SKEIN-1415). skein names
-# it as `rust-repo-missing` in `SKEIN_BOX_VERSIONS`, and the shim is what an agent's `cargo` runs,
-# so it is the one place that reaches the agent at the moment it matters. Run as a proxy, in this
-# box's tree or under it, where the nearest toolchain file names that channel, with no `+…` or
-# `RUSTUP_TOOLCHAIN` choosing another, and with no such toolchain in the `RUSTUP_HOME` in force (a
-# box may have its own home that holds it, and then rustup runs it), it says which toolchain is
-# missing and what happens next, where rustup said only "could not create temp file …: Read-only
-# file system". skein names it only in a toolchain entry's shape, the shim is handed it quoted, and
-# it looks at the file with a fixed-string grep, so nothing in the box's tree is run or parsed as
-# shell.
-#
-# **In a box with a repo tools area, rustup's home is the area's `rustup`** (SKEIN-1431), and it is
-# writable, so a toolchain the repo pins is installed there once and every box of the repo then
-# has it. Which home wins:
-#
-#   1. The read-only `~/.rustup` below, when the repo pins a toolchain the depot holds
-#      (`rust-repo` in `SKEIN_BOX_VERSIONS`, SKEIN-1415): it is there with no download, and SKEIN-1434
-#      retires this path once the area has replaced it.
-#   2. Else the area's, whenever the box has an area, with or without a fleet default rolled out.
-#   3. Else, with no area, what a box had before: `~/.rustup` for a rolled-out default, or the
-#      bootstrap's own home.
-#
-# In the area, the fleet's toolchain is the default, as a toolchain link named `fleet`, so a repo
-# with no toolchain file builds with no download: the rolled-out default when there is one, else
-# the bootstrap's `stable-<triple>`. The shim makes the link, in the box and so with the box's own
-# power, and remakes it when it names another toolchain; `rustup toolchain link` makes exactly
-# this, one symbolic link at `toolchains/fleet` (measured with rustup 1.29.0), and the shim makes it
-# by a rename so two boxes doing it at once cannot leave it half made. It writes `settings.toml`
-# only when there is none, so a default an agent chose stays. rustup refuses `stable` or a version
-# as a link's name, so a toolchain file naming one is installed into the area even when it is the
-# fleet's own.
-#
-# **The install lock.** rustup is not safe for two processes on one home (rust-lang/rustup#988),
-# and every box of the repo shares this one. So a proxy run with no toolchain resolved yet asks
-# rustup whether the toolchain it would use is there (`show active-toolchain` with auto-install off),
-# and only when it is not takes the repo's lock at `.locks/tools` in the area, asks again, and
-# installs it (`rustup toolchain install`, which reads the toolchain file's components and targets
-# too). A build whose toolchain is there never touches the lock. A proxy rustup itself started,
-# which it marks with `RUSTUP_TOOLCHAIN_SOURCE`, is skipped: its toolchain was resolved by the
-# rustup that started it, and every `rustc` cargo runs is one. One that names its own `+toolchain`
-# (a build script running `cargo +nightly fmt`) is not, as rustup resolved nothing for it. `skein-lock` (`src/plugin/bin`) takes
-# the same lock for an agent's own installs.
-#
-# In the area, rustup may change toolchains, so the refusal below is only for `rustup self`. An
-# agent's own change (`toolchain install|uninstall`, `update`, `component` or `target add|remove`)
-# runs under the same lock, and so does `run --install`; a read (`show`, `which`, `run`) never
-# takes it. rustup itself never installs here (`RUSTUP_AUTO_INSTALL=0`, below), so a proxy that
-# gets past the shim says the toolchain is missing rather than install it unlocked.
-toolchain="${SKEIN_FLEET_ROOT:-/boxes}/.skein/toolchain"
-rust_default="$(box_version rust)" || rust_default=""
-rust_pinned="$(box_version rust-repo)" || rust_pinned=""
-rust_area_tc=""
-if [ -n "$repo_tools" ] && [ -z "$rust_pinned" ]; then
-  if [ -n "$rust_default" ]; then
-    rust_area_tc="$depot/rust-toolchain/$rust_default"
-  else
-    for tc in "$toolchain/rustup/toolchains"/stable-*; do
-      [ -d "$tc" ] && [ ! -L "$tc" ] && { rust_area_tc="$tc"; break; }
-    done
-  fi
-fi
-rust_missing="$(box_version rust-repo-missing)" || rust_missing=""
-rust_missing_channel=""
-if [ -n "$rust_missing" ]; then
-  rust_missing_channel="${rust_missing%%[+@]*}"
-  case "$rust_missing_channel" in
-    nightly-*) rust_missing_channel="${rust_missing_channel:0:18}" ;;
-    beta-*) rust_missing_channel="${rust_missing_channel:0:15}" ;;
-    *) rust_missing_channel="${rust_missing_channel%%-*}" ;;
-  esac
-fi
-if [ -d "$toolchain/cargo/bin" ] && mkdir -p -- "$home_at/.cargo/bin" 2>/dev/null; then
-  binds+=(--ro-bind "$toolchain" "$toolchain")
-  binds+=(--ro-bind "$toolchain/cargo/bin" "$HOME/.cargo/bin")
-  if [ -f "$toolchain/cargo/bin/rustup" ]; then
-    # The shim's body is static, `rustup-shim.sh` beside this file; only the values that are this
-    # box's own are written in front of it here.
-    open_new "$bin_at" rustup || exit 1
-    {
-      printf '#!/bin/bash\n'
-      printf 'skein_rustup=%q\n' "$toolchain/cargo/bin/rustup"
-      printf 'skein_missing=%q skein_missing_at=%q skein_channel=%q skein_tree=%q\n' \
-        "$rust_missing" "${rust_missing%%[+@]*}" "$rust_missing_channel" "$tree"
-      printf 'skein_area_tc=%q\n' "$rust_area_tc"
-      cat -- "$launcher_dir/rustup-shim.sh"
-    } >&"$new_fd" && land_new 755 keep || { drop_new; exit 1; }
-    binds+=(--ro-bind-fd "$new_fd" "$HOME/.cargo/bin/rustup")
-  fi
-  # **Which toolchains, once skein has rolled one out or the repo pins one (SKEIN-1372,
-  # SKEIN-1415).** Each toolchain is then an immutable entry of the depot,
-  # `.skein/depot/rust-toolchain/<entry>`, and this box's rustup home is put together here from what
-  # `SKEIN_BOX_VERSIONS` names: a read-only tmpfs at `~/.rustup` holding the default toolchain, the
-  # box's repo's own toolchain when its `rust-toolchain.toml` pins one skein has fetched, rustup's
-  # `settings.toml` naming the default, and the empty `update-hashes` rustup insists on. rustup
-  # then picks the repo's toolchain by its file, from a home nothing can write (measured 2026-10-30
-  # with rustup 1.29.0: selection by `rust-toolchain.toml` works from a read-only home once
-  # `update-hashes` exists). The proxies stay the bootstrap's, bound above.
-  #
-  # An entry's name is its toolchain plus what it holds beyond the baseline,
-  # `1.98.1-<triple>@wasm32-unknown-unknown` (`fleet::versions::toolchain_entry_parts`), and it is
-  # bound at the toolchain's own name, the part before any `+` or `@`, which is the directory
-  # rustup looks for. The repo's entry takes that name when the default has the same toolchain,
-  # since it holds the baseline and more.
-  #
-  # **The default.** With a fleet default rolled out, it is that one, also under `stable-<triple>`
-  # so a repo that says `stable` gets it. With none, it stays what a box had before any of this:
-  # the bootstrap's own toolchains are bound in beside the repo's and `settings.toml` names the
-  # bootstrap's `stable-<triple>`, so only a build inside the pinning repo changes.
-  #
-  # `~/.rustup` is made by name only when absent and used only when it is a real directory, so a
-  # link the box put there is never followed out of the box.
-  #
-  # With a repo tools area and no depot pin, none of this is made: the area's home is the box's,
-  # and the default reaches it as the `fleet` link above.
-  rust_repo="$rust_pinned"
-  [ "$rust_repo" != "$rust_default" ] || rust_repo=""
-  rust_repo_at="${rust_repo%%[+@]*}"
-  rust_default_at="${rust_default%%[+@]*}"
-  if [ -z "$rust_default" ] && [ -n "$rust_repo" ]; then
-    for tc in "$toolchain/rustup/toolchains"/stable-*; do
-      [ -d "$tc" ] && [ ! -L "$tc" ] && { rust_default_at="${tc##*/}"; break; }
-    done
-    [ -n "$rust_default_at" ] || rust_default_at="$rust_repo_at"
-  fi
-  if [ -n "$rust_area_tc" ]; then
-    rustup_home="$repo_tools/rustup"
-  elif [ -n "$rust_default" ] || [ -n "$rust_repo" ]; then
-    [ -e "$home_at/.rustup" ] || [ -L "$home_at/.rustup" ] || mkdir -- "$home_at/.rustup" 2>/dev/null
-    if [ -d "$home_at/.rustup" ] && [ ! -L "$home_at/.rustup" ] && open_new "$bin_at" rustup-settings.toml; then
-      printf 'version = "12"\ndefault_toolchain = "%s"\nprofile = "minimal"\n\n[overrides]\n' \
-        "$rust_default_at" >&"$new_fd" && land_new 644 keep || { drop_new; exit 1; }
-      rustup_home="$HOME/.rustup"
-      binds+=(--tmpfs "$rustup_home" --dir "$rustup_home/update-hashes" --dir "$rustup_home/toolchains")
-      if [ -n "$rust_default" ]; then
-        [ "$rust_default_at" = "$rust_repo_at" ] ||
-          binds+=(--ro-bind "$depot/rust-toolchain/$rust_default" "$rustup_home/toolchains/$rust_default_at")
-        case "$rust_default_at" in
-          1.*) binds+=(--ro-bind "$depot/rust-toolchain/$rust_default" "$rustup_home/toolchains/stable-${rust_default_at#*-}") ;;
-        esac
-      else
-        for tc in "$toolchain/rustup/toolchains"/*; do
-          [ -d "$tc" ] && [ ! -L "$tc" ] || continue
-          case "${tc##*/}" in "$rust_repo_at" | .* | *[!A-Za-z0-9._-]*) continue ;; esac
-          binds+=(--ro-bind "$tc" "$rustup_home/toolchains/${tc##*/}")
-        done
-      fi
-      if [ -n "$rust_repo" ]; then
-        binds+=(--ro-bind "$depot/rust-toolchain/$rust_repo" "$rustup_home/toolchains/$rust_repo_at")
-      fi
-      binds+=(--ro-bind-fd "$new_fd" "$rustup_home/settings.toml" --remount-ro "$rustup_home")
-    fi
-  fi
-fi
-unset toolchain rust_default rust_repo rust_pinned rust_area_tc rust_default_at rust_repo_at rust_missing rust_missing_channel tc
-unset -f box_version
-unset SKEIN_BOX_VERSIONS
-
-# --- the fleet's Playwright browsers: one copy of each, read by every box, written by none ---------
-#
-# skein fetches each browser version once, from Playwright's own download, into the fleet root's
-# `.skein/browsers` (SKEIN-1341, `fleet::browsers`). Bound read-only into EVERY box, the workshop box
-# included, for the toolchain's reason above. The box's own `~/.cache/ms-playwright` holds one link
-# per entry, made inside the box by `.skein/skein-link-browsers.sh`: the kit runs it as the box
-# starts, and skein runs it in each running box after a fill (SKEIN-1355). The session block below
-# names that directory as `PLAYWRIGHT_BROWSERS_PATH`. A version the store lacks still downloads there, privately.
-# Made here if missing, so a box started before the first fetch still sees the ones that come later.
-browsers="${SKEIN_FLEET_ROOT:-/boxes}/.skein/browsers"
-if mkdir -p -- "$browsers" 2>/dev/null; then
-  binds+=(--ro-bind "$browsers" "$browsers")
-fi
-unset browsers
-
-# --- GitHub: one repo to write, everything else to read ------------------------------------------
-#
-# What this replaces, measured rather than assumed: every box held the same `GH_TOKEN` — a user token
-# with `repo`, `admin:public_key`, `gist` and `read:org`, reaching 460 repositories read and write —
-# plus a forwarded ssh-agent socket signing for anything that key could reach. Ten boxes, one
-# identity, and `admin:public_key` meant a box could add a key to the account: access that outlives
-# the sandbox and shows up nowhere in skein.
-#
-# Now the sandbox-wide `GH_TOKEN` is a read-only PAT, and write is a per-repository App token the
-# host mints and drops in this box's state directory. `git-credential-skein` picks between them by
-# the repository git is asking about. See `src/gitgate/`.
-#
-# **Why the credential is not enough on its own, and what the block below does about it (SKEIN-548).**
-# The sandbox routes HTTP through a credential-injecting proxy at `$HTTPS_PROXY` that TERMINATES TLS
-# for the GitHub hosts (issuer `O=Docker Sandboxes` through it, a real CA direct). Left to the proxy,
-# a request with no Authorization header, a deliberately invalid one, or this box's own per-repo
-# token all come back authenticated as the fleet ACCOUNT — so the credential this block places would
-# narrow what a box's token can DO while the proxy quietly handed the box the whole account's reach.
-# Measured from inside a box on 2026-09-06/07/11 and again 2026-09-15: garbage `Bearer` is 200
-# through the proxy and 401 direct, and the git wire protocol lists a private repo's refs through the
-# proxy with no credential.
-#
-# So the `SKEIN_GIT_TOKENS` block above puts the GitHub hosts in `NO_PROXY`. git and gh then reach
-# GitHub DIRECT, the proxy never sees them, and each presents THIS box's own token and is bounded by
-# it server-side — which is the boundary that was missing. That closes the reach for the tools an
-# agent actually uses: a push to a repo this box was not granted is refused by GitHub against this
-# box's own token; `gh` is handed, per call, the token git would use for the repository it acts on,
-# and none where git has none; and the ssh-agent that would have signed for the whole account has a regular file bound over its
-# socket.
-#
-# **What it is still not.** It is not a hard isolation boundary. A process that deliberately routes
-# back through the proxy — re-exporting `$HTTPS_PROXY` and clearing `$NO_PROXY` — can still be injected
-# as the account, exactly as one can re-export the ssh-agent socket path the block binds a file over:
-# a variable anything can set again is not a containment. This narrows the NORMAL path to skein's own
-# credential; escaping it takes intent, and the substrate (a deny-by-default egress policy, SKEIN-926)
-# is what turns intent away. `docs/architecture.md` §7 carries the mechanism; `docs/threat-model.md`
-# ("GitHub through the sandbox proxy", and the commands under "Checking this page") and
-# `tests/github_reach_live.rs` carry the reproduction.
-#
-# **Every box, with no opt-out** (SKEIN-1643, the owner's decision of 2026-12-10). There was one:
-# `SKEIN_GIT_SCOPE=fleet` skipped this block, so the box kept the proxy, the account-wide `GH_TOKEN`
-# and the forwarded ssh-agent. Now a box whose repository has no GitHub identity is given no token
-# at all, and nothing here hands it the account's instead. One group, not a condition. What it
-# does to the ssh-agent and the shims it writes are proved on a real box
-# (`tests/fleet_launch/sshagent.rs`, `tests/fleet_launch/boxshims.rs`).
-{ # the GitHub block
-  export SKEIN_GIT_TOKENS="$state/git-tokens"
-  mkdir -p "$SKEIN_GIT_TOKENS" 2>/dev/null || true
-  chmod 700 "$SKEIN_GIT_TOKENS" 2>/dev/null || true
-
-  # Route GitHub DIRECT for this scoped box — the line that makes the per-repo boundary REAL
-  # (SKEIN-548). Whether `$HTTPS_PROXY` terminates TLS for the GitHub hosts is the substrate's
-  # choice, not skein's, and it has already gone both ways: measured from inside a box on
-  # 2026-09-06 and again on 2026-09-15, it did, and had the final say on the credential — no token,
-  # a garbage token, and this box's own per-repo token were all answered as the fleet ACCOUNT.
-  # Measured again on 2026-09-21 it did not: every host tried presented its own real certificate
-  # (a plain CONNECT tunnel, MITMing nothing) and a garbage `Bearer` came back 401 where the same
-  # request came back 200 six days earlier. Nothing in this tree changed between those dates — the
-  # substrate did — and `/usr/local/share/ca-certificates/proxy-ca.crt`
-  # (`CN=Docker Sandboxes Proxy CA`) is still installed, so the 2026-09-06/15 behaviour is dormant
-  # machinery, not removed machinery, and can return without anything here changing. Do not read
-  # this comment for today's answer: `docs/threat-model.md`'s "GitHub through the sandbox proxy"
-  # row and the hourly `proxy_injection` health check (`src/health/reach.rs`, SKEIN-927) carry it,
-  # because they are re-measured rather than remembered. Everything below (the helper, the own-repo
-  # token, the shim) narrows what a box's token can DO regardless of which answer that is. With sbx
-  # v0.43.0 a client credential the proxy did not issue is no longer forwarded either, so through
-  # the proxy this box's own token is dropped anyway — DIRECT is the only path on which this box's
-  # own token is ever seen.
-  #
-  # So NO_PROXY names exactly the GitHub hosts the proxy has MITMed before and may again — see
-  # `docs/threat-model.md` for which is true today rather than a certificate issuer asserted here —
-  # and git and gh honour NO_PROXY through libcurl and Go respectively. `localhost`/`127.0.0.1`
-  # stay direct too, so the `$SKEIN_GITHUB_API` stub the tests point at loopback keeps working.
-  #
-  # **Unless the fleet has started its GitHub broker** (SKEIN-2002, `src/ghbroker/`): skein then names it
-  # on this launcher's command line (`BoxSpec::gh_broker`), the box's token files hold placeholders
-  # rather than tokens, and every HTTPS connection goes through the broker, which swaps a
-  # placeholder back for its token on GitHub's hosts and logs each destination. GitHub must then
-  # NOT be direct: a placeholder sent straight to GitHub is refused. The box is known to the broker
-  # by its key in `HTTPS_PROXY`, read here from the broker's directory, which no box sees, and it
-  # trusts the broker's CA through two files in its own state directory: a bundle of the roots it
-  # was already given (the `SSL_CERT_FILE` it inherited, else the system's) plus that CA, for git
-  # (`GIT_SSL_CAINFO`), curl (`CURL_CA_BUNDLE`), OpenSSL, Go and python's `ssl` (`SSL_CERT_FILE`)
-  # and python's requests (`REQUESTS_CA_BUNDLE`); and for node, which adds `NODE_EXTRA_CA_CERTS`
-  # to its own roots, the extra CA it inherited (the sandbox proxy's) plus the broker's. Kept,
-  # because every other host is a tunnel the broker chains through the sandbox proxy, and what
-  # that proxy signs must still verify. Node reads `HTTPS_PROXY` only with `NODE_USE_ENV_PROXY=1`,
-  # so that is set too. Measured 2026-12-21 on node 22.22, python 3, curl and gh: each sends the
-  # key in `HTTPS_PROXY`'s user part as `Proxy-Authorization: Basic`, the form the broker reads.
-  # The system's trust store is left alone, so skein-server and everything else outside a box
-  # never trusts the broker's CA.
-  gh_brokered=''
-  if [ -n "${SKEIN_GH_BROKER_AT-}" ] && [ -n "${SKEIN_GH_BROKER_DIR-}" ]; then
-    gh_key="$(cat -- "$SKEIN_GH_BROKER_DIR/boxes/$box/key" 2>/dev/null || true)"
-    gh_bundle_from=''
-    for gh_try in "${SSL_CERT_FILE-}" /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt /etc/ssl/cert.pem; do
-      [ -n "$gh_try" ] && [ -s "$gh_try" ] && { gh_bundle_from="$gh_try"; break; }
-    done
-    gh_node_from=''
-    [ -n "${NODE_EXTRA_CA_CERTS-}" ] && [ -s "$NODE_EXTRA_CA_CERTS" ] && gh_node_from="$NODE_EXTRA_CA_CERTS"
-    if [ -n "$gh_key" ] && [ -s "$SKEIN_GH_BROKER_DIR/ca.pem" ] \
-      && open_new "$state" ghbroker-ca.pem \
-      && { { [ -z "$gh_node_from" ] || cat -- "$gh_node_from"; cat -- "$SKEIN_GH_BROKER_DIR/ca.pem"; } >&"$new_fd" && land_new 644; } \
-      && open_new "$state" ghbroker-bundle.pem \
-      && { { [ -z "$gh_bundle_from" ] || cat -- "$gh_bundle_from"; cat -- "$SKEIN_GH_BROKER_DIR/ca.pem"; } >&"$new_fd" && land_new 644; }; then
-      gh_brokered=1
-      HTTPS_PROXY="http://$box:$gh_key@127.0.0.1:$SKEIN_GH_BROKER_AT"
-      https_proxy="$HTTPS_PROXY"
-      GIT_SSL_CAINFO="$state/ghbroker-bundle.pem"
-      SSL_CERT_FILE="$GIT_SSL_CAINFO"
-      CURL_CA_BUNDLE="$GIT_SSL_CAINFO"
-      REQUESTS_CA_BUNDLE="$GIT_SSL_CAINFO"
-      NODE_EXTRA_CA_CERTS="$state/ghbroker-ca.pem"
-      NODE_USE_ENV_PROXY=1
-      export HTTPS_PROXY https_proxy GIT_SSL_CAINFO SSL_CERT_FILE CURL_CA_BUNDLE REQUESTS_CA_BUNDLE NODE_EXTRA_CA_CERTS NODE_USE_ENV_PROXY
-      # And no GitHub host left direct by whatever started the box: one would skip the broker and
-      # present its placeholder to GitHub, which refuses it.
-      for gh_var in no_proxy NO_PROXY; do
-        gh_kept=''
-        IFS=',' read -r -a gh_hosts <<<"${!gh_var-}"
-        for gh_host in "${gh_hosts[@]}"; do
-          case "$gh_host" in
-            github.com | *.github.com | .github.com | *githubusercontent.com) ;;
-            '') ;;
-            *) gh_kept="${gh_kept:+$gh_kept,}$gh_host" ;;
-          esac
-        done
-        printf -v "$gh_var" '%s' "$gh_kept"
-        export "${gh_var?}"
-      done
-      unset gh_var gh_kept gh_hosts gh_host
-    else
-      drop_new
-      echo "skein: $box goes to GitHub directly, where its placeholders are refused: the fleet started a GitHub broker, but its key or CA could not be given to this box" >&2
-    fi
-    unset gh_key gh_bundle_from gh_node_from gh_try
-  fi
-  unset SKEIN_GH_BROKER_AT SKEIN_GH_BROKER_DIR
-  # And which route this namespace took, in the box's host state, where skein reads it before it
-  # places a placeholder (SKEIN-2024, `ghbroker::routed`): a placeholder is worth something only
-  # behind the broker, and a box started direct, its switch turned on afterwards, was once given
-  # placeholders its `gh` and `git push` then sent straight to GitHub. Every start says, so a word
-  # left by a previous start, or skein's `expect-…` from before this one, never stands.
-  rm -f -- "$state/ghbroker.route"
-  if open_new "$state" ghbroker.route \
-    && { if [ -n "$gh_brokered" ]; then echo broker; else echo direct; fi; } >&"$new_fd" && land_new =rw; then :
-  else
-    drop_new
-  fi
-  if [ -z "$gh_brokered" ]; then
-    gh_direct="api.github.com,github.com,raw.githubusercontent.com,gist.github.com,copilot.github.com"
-    case ",${no_proxy-}," in
-      *",github.com,"*) ;;
-      *) no_proxy="${no_proxy:+$no_proxy,}$gh_direct" ;;
-    esac
-    case ",${NO_PROXY-}," in
-      *",github.com,"*) ;;
-      *) NO_PROXY="${NO_PROXY:+$NO_PROXY,}$gh_direct" ;;
-    esac
-    export no_proxy NO_PROXY
-    unset gh_direct
-  fi
-  unset gh_brokered
-
-  # The sandbox-wide GH_TOKEN is dropped FIRST, and this is the line the whole boundary rests on.
-  #
-  # It holds whatever the sbx `github` secret was set to — for this fleet, a user token reaching 460
-  # repositories read and write. Leaving it in place while scoping everything else would mean the
-  # isolation held only if its owner had also remembered to swap that secret by hand, and a boundary
-  # that depends on a manual step nobody is reminded of is not a boundary.
-  #
-  # **And nothing is exported in its place** (SKEIN-1332, the owner's decision). This used to export
-  # the box's own-repo token as `GH_TOKEN`, and an export is a snapshot: every shell, terminal and
-  # agent session in the box descends from the tmux server started at the bottom of this file, and
-  # a crossing copies `GH_TOKEN` out of that server's environment (`place::as_the_session_holds`).
-  # So a key forgotten or replaced in Settings, or a share that ended, went on working from
-  # `$GH_TOKEN` in every running box until it restarted, while git and `gh` had already moved on.
-  # git reads the placed file through the credential helper on every call, and `gh` through the
-  # shim below; anything else that wants the GitHub API uses `gh api`, which the box's guide says.
-  unset GH_TOKEN
-  # **`gh` reads the placed tokens on every call, by the same lookup as git** (SKEIN-1240,
-  # SKEIN-1601).
-  #
-  # The host rewrites the box's token files the moment a key is replaced in Settings
-  # (`gitgate::refresh_tokens`) and removes them when one is forgotten. The owner's decision on
-  # SKEIN-1240: `gh` uses a replaced key straight away, without reopening anything. So this shim,
-  # bound over the real `gh` exactly as the git shim below is bound over git, sets `GH_TOKEN` for
-  # each invocation and execs the real one. Which token is the credential helper's answer for the
-  # repository the call is about — the write token placed for it, else the read token of its
-  # owner, else the read-only token — so `gh` reads what this box's identity can read and writes
-  # where git can write, and the two never disagree about which file means what. The repository is
-  # the one `gh` itself would act on: `GH_REPO`, then `-R`/`--repo`, then a `gh api` path under
-  # `repos/<owner>/<name>`, then this directory's `origin`; else this box's own. A call naming none
-  # in a box whose own repository is not on GitHub is handed the read token its identity placed
-  # (SKEIN-1737). With no answer it unsets `GH_TOKEN`, so `gh` has no credential: the sandbox-wide token dropped above is gone
-  # from this namespace and nothing here brings it back.
-  #
-  # **A `GH_TOKEN` somebody set on purpose still wins.** A person may export one by hand, and
-  # overriding it would be skein quietly replacing a credential somebody chose. Nothing in this box
-  # is given a `GH_TOKEN` by skein any more (the review crossing that exported the owner's own for
-  # one call went with the review engine), so any value present was set on purpose.
-  gh_real=$(command -v gh 2>/dev/null || true)
-  [ -n "$gh_real" ] && gh_real=$(readlink -e "$gh_real" 2>/dev/null || true)
-  # A box started from inside another box (a test run on a fleet box) finds that box's own shim
-  # here, and execing it would hand this box the outer box's token whenever this one has none.
-  # So the shim still goes over that path, and the binary behind it is what it execs (SKEIN-1342).
-  gh_exec="$gh_real"
-  if [ -n "$gh_real" ] && [ -f "$gh_real" ]; then
-    gh_inner=$(head -n 2 "$gh_real" 2>/dev/null | tr -d '\0' | sed -n 's/^skein_gh=//p')
-    [ -n "$gh_inner" ] && [ -f "$gh_inner" ] && gh_exec="$gh_inner"
-    unset gh_inner
-  fi
-  if [ -n "$gh_real" ] && [ -f "$gh_real" ]; then
-    # The shim's body is static, `gh-shim.sh` beside this file; only the values that are this box's
-    # own are written in front of it here.
-    #
-    # Same overlap trick as git's: the real binary is bound to a second path FIRST, because
-    # binding the shim over it shadows the very thing the shim has to exec.
-    # Both written beside their targets and renamed over them (SKEIN-1255).
-    open_new "$bin_at" gh.real && land_new =rw 2>/dev/null
-    open_new "$bin_at" gh || exit 1
-    {
-      printf '#!/bin/sh\n'
-      printf 'skein_gh=%q\n' "$root/bin/gh.real"
-      printf 'skein_gh_helper=%q\n' "${SKEIN_FLEET_ROOT:-/boxes}/.skein/git-credential-skein"
-      printf 'skein_gh_own=%q\n' "${SKEIN_BOX_REPO-}"
-      cat -- "$launcher_dir/gh-shim.sh"
-    } >&"$new_fd" && land_new 755 keep || { drop_new; exit 1; }
-    binds+=(--ro-bind "$gh_exec" "$root/bin/gh.real")
-    binds+=(--ro-bind-fd "$new_fd" "$gh_real")
-  fi
-  unset gh_real gh_exec
-
-  # The forwarded agent is account-wide, so leaving it reachable would undo all of the above: any
-  # box could sign for any repository the host's key reaches. Unsetting the variable is not enough —
-  # the socket path is well known, and anything can export it again — so a regular file goes over it
-  # and `connect()` fails on a thing that is not a socket.
-  # Bound by the descriptor it was written through, not by name: the name is in the box's root,
-  # and a link put there before the bind would mount whatever it leads to (SKEIN-1287).
-  if open_new "$root" no-ssh-agent && land_new =rw keep 2>/dev/null; then
-    if [ -n "${SSH_AUTH_SOCK-}" ] && [ -S "$SSH_AUTH_SOCK" ]; then
-      binds+=(--ro-bind-fd "$new_fd" "$SSH_AUTH_SOCK")
-    else
-      exec {new_fd}>&-
-    fi
-  fi
-  unset SSH_AUTH_SOCK
-
-  # Wire the helper into the box's own gitconfig. `useHttpPath` is what makes a per-repository answer
-  # possible at all: without it git sends only the host, and every GitHub URL looks identical to the
-  # helper. `insteadOf` rewrites a GitHub SSH address onto HTTPS — a checkout cloned before skein
-  # spoke only HTTPS has `git@github.com:…` as its origin, and skein does not re-point box origins
-  # (docs/decisions/https-only.md) — so nothing has to be re-pointed by hand and an old clone keeps
-  # working. Fleet-side git sets the same pair (`repos::fleetgit`).
-  helper="${SKEIN_FLEET_ROOT:-/boxes}/.skein/git-credential-skein"
-  if [ -x "$helper" ] && command -v git >/dev/null 2>&1; then
-    # Edited as a copy beside it and renamed over it (SKEIN-1255), because `git config --file`
-    # follows a link at the path it is given and rewrites whatever is at the far end. A link that
-    # stays inside the box's own home is a dotfiles setup and is honoured: the file it leads to is
-    # the one edited. A link that leads anywhere else is replaced by a file of the box's own,
-    # started from the sandbox's `~/.gitconfig`, which is what a box's copy is seeded from.
-    #
-    # And edited in a directory of the launcher's own, then written into the box through `open_new`
-    # (SKEIN-1287): `git config --file` reopens the path on every call, so a copy edited in place in
-    # the box's home is a name the box can swap for a link between two of them. The box's own file is
-    # read through one descriptor, checked to be the regular file at that name, for the same reason.
-    gitconfig_dir="$home_at"
-    gitconfig_from="$home_at/.gitconfig"
-    if [ -L "$home_at/.gitconfig" ]; then
-      gitconfig_from="$HOME/.gitconfig"
-      linked="$(readlink -f -- "$home_at/.gitconfig" 2>/dev/null || true)"
-      home_real="$(readlink -- "$home_at" 2>/dev/null)"
-      if [ -n "$home_real" ] && [ -n "$linked" ] && [ -f "$linked" ] && [ -O "$linked" ]; then
-        case "$linked" in
-          "$home_real"/*)
-            # The directory the dotfile is in is held like the box's own directories; one that
-            # cannot be is not edited, and the link is replaced as if it led outside.
-            linked_dir="${linked%/*}"
-            if pin_dir gitconfig_dir "$root${linked_dir#"$root_real"}" soft 2>/dev/null; then
-              gitconfig_from="$gitconfig_dir/${linked##*/}"
-            fi ;;
-        esac
-      fi
-      [ "$gitconfig_from" = "$HOME/.gitconfig" ] && gitconfig_dir="$home_at" \
-        && echo "skein: $box's ~/.gitconfig is a link to something outside its own home; it is replaced by a file of its own, started from the sandbox's ~/.gitconfig" >&2
-    fi
-    if work="$(mktemp -d)"; then
-      edit="$work/gitconfig"
-      gitconfig_mode='=rw'
-      if [ "$gitconfig_from" = "$HOME/.gitconfig" ]; then
-        if [ -f "$gitconfig_from" ]; then cat -- "$gitconfig_from" >"$edit" 2>/dev/null || true; fi
-      elif [ -f "$gitconfig_from" ] && { exec {gitconfig_fd}<"$gitconfig_from"; } 2>/dev/null; then
-        if [ "$(readlink -- "/proc/$$/fd/$gitconfig_fd")" = "$(readlink -- "$gitconfig_dir")/${gitconfig_from##*/}" ] \
-          && [ -f "/proc/$$/fd/$gitconfig_fd" ]; then
-          cat <&"$gitconfig_fd" >"$edit" 2>/dev/null || true
-          gitconfig_mode="$(stat -L -c %a -- "/proc/$$/fd/$gitconfig_fd" 2>/dev/null || echo =rw)"
-        fi
-        exec {gitconfig_fd}<&-
-      fi
-      [ -f "$edit" ] || : >"$edit"
-      git config --file "$edit" credential.useHttpPath true 2>/dev/null || true
-      git config --file "$edit" credential.helper "$helper" 2>/dev/null || true
-      # Cleared then re-added, because `insteadOf` is multi-valued: a plain `git config` sets the
-      # first value, so the second call would replace the first rather than join it, and `--add` on
-      # every box start would instead grow a duplicate a run. Unset-then-add is the only idempotent
-      # spelling of "these two, exactly".
-      git config --file "$edit" \
-        --unset-all url."https://github.com/".insteadOf 2>/dev/null || true
-      git config --file "$edit" \
-        --add url."https://github.com/".insteadOf "git@github.com:" 2>/dev/null || true
-      git config --file "$edit" \
-        --add url."https://github.com/".insteadOf "ssh://git@github.com/" 2>/dev/null || true
-      if [ "$gitconfig_from" = "$HOME/.gitconfig" ]; then gitconfig_name=.gitconfig; else gitconfig_name="${gitconfig_from##*/}"; fi
-      { open_new "$gitconfig_dir" "$gitconfig_name" && cat -- "$edit" >&"$new_fd" && land_new "$gitconfig_mode"; } 2>/dev/null || drop_new
-      rm -rf -- "$work"
-    fi
-    if [ "$gitconfig_dir" != "$home_at" ]; then
-      gitconfig_fd="${gitconfig_dir##*/}"
-      exec {gitconfig_fd}<&-
-    fi
-    unset gitconfig_dir gitconfig_from gitconfig_name gitconfig_mode gitconfig_fd work edit linked linked_dir home_real
-  fi
-  unset helper
-
-  # A push to a repo this box cannot write comes back from GitHub as a bare 403, and an agent that
-  # reads one does not conclude "I should ask" — it retries, re-authenticates, tries SSH, edits the
-  # remote, and burns a turn on a thing that was never going to work. This turns that dead end into
-  # the request it should have been.
-  #
-  # **The shim is the message, not the boundary.** It never blocks: it files the ask and then runs
-  # the real git anyway, so the push still fails exactly as it would have, with GitHub's own answer.
-  # Nothing here is load-bearing for isolation — the token is, and an agent calling the real binary
-  # directly gets the same 403. That is why every check below falls through rather than refusing.
-  #
-  # Unlike `sudo`, git is on every code path in every box, so the shape matters more than the logic:
-  # anything that is not a push execs the real binary on the first line, and any surprise on the push
-  # path execs it too.
-  # `skein_launcher` is resolved inside the sudo shim above, and that block is skipped entirely when
-  # a box has no sudo to shim. Under `set -u` an unset one would abort the launch — so it is worked
-  # out again here rather than assumed, by the same two steps and for the same reason: `$0` is right
-  # only when this was started as the launcher, and falls back to where it is actually installed.
-  if [ -z "${skein_launcher-}" ]; then
-    skein_launcher="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
-    [ -f "$skein_launcher" ] || skein_launcher="${SKEIN_FLEET_ROOT:-/boxes}/.skein/box-session.sh"
-  fi
-  git_real=$(command -v git 2>/dev/null || true)
-  [ -n "$git_real" ] && git_real=$(readlink -e "$git_real" 2>/dev/null || true)
-  if [ -n "$git_real" ] && [ -f "$git_real" ]; then
-    # The shim's body is static, `git-shim.sh` beside this file; only the values that are this
-    # box's own are written in front of it here.
-    #
-    # Binding the shim over git shadows the very binary the shim has to exec, so the real one is
-    # bound to a second path FIRST. bwrap resolves every source against the ORIGINAL filesystem, so
-    # both land correctly however they overlap — the same property `--bind "$home" "$HOME"` relies on
-    # above. The destination has to be somewhere this box can write: `/run/git.real` was tried and
-    # bwrap refused with "Can't create file", exactly as it does for a new file in /usr/bin.
-    # Both written beside their targets and renamed over them (SKEIN-1255).
-    open_new "$bin_at" git.real && land_new =rw 2>/dev/null
-    open_new "$bin_at" git || exit 1
-    {
-      printf '#!/bin/sh\n'
-      printf 'skein_box=%q\n' "$box"
-      printf 'skein_launcher=%q\n' "$skein_launcher"
-      printf 'skein_git=%q\n' "$root/bin/git.real"
-      # The sandbox's name, carried from skein (`fleet::session_script`) so the blocked-egress hint
-      # below prints a command a person pastes unedited. Empty when an OLDER launcher started this
-      # box — baked in anyway, because the hint tells "not told the name" apart from having one.
-      printf 'skein_fleet=%q\n' "${SKEIN_FLEET_NAME-}"
-      cat -- "$launcher_dir/git-shim.sh"
-    } >&"$new_fd" && land_new 755 keep || { drop_new; exit 1; }
-    binds+=(--ro-bind "$git_real" "$root/bin/git.real")
-    binds+=(--ro-bind-fd "$new_fd" "$git_real")
-  fi
-  unset git_real
-} # the GitHub block
-
-# The docker shim: whose container is this?
-#
-# Docker records nothing about which box asked. Every box reaches the same daemon over the same
-# socket at the same uid, and the daemon puts every container under one shared cgroup parent —
-# which is deliberate, and is what makes a box's containers count against the fleet's ceilings.
-# Shared accounting and per-box ownership are different questions, and the second had no answer at
-# all: stopping a box left its containers running, with nothing able to say which they were.
-#
-# So the shim stamps two things onto every container a box makes, and each reaches a case the
-# other cannot:
-#
-#   * a **label**, which is how the box's stop and destroy find them: the stop ends them with
-#     `docker stop` and keeps them, for the next start to run again, and the destroy removes them
-#     with `docker rm -f` (the owner, 2026-12-15). Either is the daemon's own ending rather than a
-#     signal, because killing a container's processes behind the daemon's back is a crash;
-#   * a **cgroup under the box's own name**, still inside the shared parent so the fleet ceiling
-#     above is untouched, which is what the stop can reach when dockerd is the thing that has
-#     stopped answering — and a container that wedged dockerd is one of the ways a box gets here.
-#
-# `run` and `create` take both as flags. `docker compose` makes its containers through the API
-# rather than through this binary, so for `up`, `create`, `run`, `scale` and `watch` the shim adds
-# one more compose file, which names every service of the project with the label and the cgroup
-# (SKEIN-1520). On 2026-11-22 none of the 16 containers on the fleet's daemon carried a label, and
-# every one of them was compose's.
-#
-# And one box's Docker commands stay off another box's containers (SKEIN-1520). Every box shares
-# the daemon, so `docker rm -f $(docker ps -aq)` in one box used to take down every box's databases.
-# `rm`, `stop`, `kill`, `restart`, `pause`, `rename` and `update`, and compose's commands that
-# change a project, are refused when they name a container that is not this box's, and every
-# `prune` is refused unless it is filtered to this box's label: a prune reaches every box. The
-# refusal says whose the containers are and prints the command to run once the person has agreed,
-# with `SKEIN_DOCKER_ANY_BOX=1` in front of it.
-#
-# Whose a container is: its label; failing that, the directory compose recorded it was started
-# from, when that is inside a box (`com.docker.compose.project.working_dir`, which compose stamps
-# on every container it makes, and which is how the stacks started before this shim labelled
-# compose are still told apart). A container with neither is no box's, and counts as not this one.
-#
-# **The shim is a convention, not a boundary**, exactly as the git shim above is. A box holds the
-# daemon: it can curl the socket directly and ask for anything, or run `docker.real`, and neither
-# carries what this stamps nor meets what this refuses. That is stated where it is decided
-# (docs/decisions/a-box-is-covered-not-enumerated.md, R11) rather than pretended away, and skein's stop names every running container
-# it cannot attribute rather than reporting success over the ones it missed. What the shim buys is
-# that the ordinary command is neither a leak nor an accident.
-#
-# Any surprise on the way, a daemon that cannot be asked or a compose project that cannot be read,
-# runs the command as it was given: a shim that broke `docker` would be routed around. An explicit
-# `--cgroup-parent` from the caller wins over the box's, because a person who asked for one meant
-# it; the label goes on anyway.
-#
-# The shim's body is static and the same for every box: `docker-shim.sh`, beside this file. Only
-# the four values that are this box's own are written in front of it here. The fourth is where the
-# box's containers go, `fleet::container_cgroup_parent`'s answer: its path under /skein/containers
-# for a rootful daemon, or for a rootless one (`$containers_slice`, above) its slice, the box's name
-# escaped as systemd escapes a unit's, where a box name's only such character is `-`.
-docker_real=$(command -v docker 2>/dev/null || true)
-[ -n "$docker_real" ] && docker_real=$(readlink -e "$docker_real" 2>/dev/null || true)
-if [ -n "$docker_real" ] && [ -f "$docker_real" ]; then
-  # Same overlap trick as git's: the real binary is bound to a second path FIRST, because binding
-  # the shim over it shadows the very thing the shim has to exec.
-  # Both written beside their targets and renamed over them (SKEIN-1255).
-  open_new "$bin_at" docker.real && land_new =rw 2>/dev/null
-  open_new "$bin_at" docker || exit 1
-  {
-    printf '#!/bin/sh\n'
-    printf 'skein_box=%q\n' "$box"
-    printf 'skein_docker=%q\n' "$root/bin/docker.real"
-    printf 'skein_fleet=%q\n' "${SKEIN_FLEET_ROOT:-/boxes}"
-    if [ -n "${containers_slice:-}" ]; then
-      printf 'skein_cgroup_parent=%q\n' "skein-${box//-/\\x2d}.slice"
-    else
-      printf 'skein_cgroup_parent=%q\n' "/skein/containers/$box"
-    fi
-    cat -- "$launcher_dir/docker-shim.sh"
-  } >&"$new_fd" && land_new 755 keep || { drop_new; exit 1; }
-  binds+=(--ro-bind "$docker_real" "$root/bin/docker.real")
-  binds+=(--ro-bind-fd "$new_fd" "$docker_real")
-fi
-unset docker_real
+# How the box reaches GitHub is `skein box-start --bwrap`'s too (`fleet::boxgithub`): it sets
+# `SKEIN_GIT_TOKENS`, the proxy and CA names and `NO_PROXY` for the box, records its route in
+# `$state/ghbroker.route`, wires the credential helper into its gitconfig, and removes `GH_TOKEN` and
+# `SSH_AUTH_SOCK` from its environment.
 
 # Who this box is (SKEIN_BOX, SANDBOX_VM_ID, SKEIN_STATE, SKEIN_IN_BOX, CLAUDE_CODE_TMPDIR) is not
 # decided here: skein decides it (`BoxSpec::identity_env`, src/fleet/spec.rs, SKEIN-1518) and sets
@@ -2381,40 +997,23 @@ rm -f -- "$state/signals.state"
 open_new "$state" signals.state && printf '%s\n' "$signals" >&"$new_fd" && land_new =rw || drop_new
 unset signals
 
-# SURFACE 1 — the box's own terminal (SKEIN-846).
-#
-# The banner read above, from skein, has not been anywhere a person looks yet, and *this* is the pty
-# that belongs to the box rather than to the command that started it: the tmux pane below is what
-# `skein attach` attaches to and what anyone opening a shell in this box lands in. The `echo` up
-# there happens in the launcher, long before this namespace or this pty exist, so it could never
-# have reached here however it was redirected.
-#
-# Spelled as a wrapper around the pane's own command rather than a second tmux call, because tmux
-# has no way to write into a pane it is not running: `send-keys` would TYPE the sentence at the
-# shell, which executes it, and `display-message` is a status flash that is gone before anybody
-# attaches. Printing it as the pane's first act puts it at the top of that pane's scrollback, where
-# it stays for the life of the box.
-#
-# `sh -c SCRIPT NAME ARGS…` makes NAME `$0` and ARGS `$@`, so the sentence rides as `$0` and needs no
-# quoting into the single-quoted bwrap block below — which is why the array is built out here, where
-# apostrophes are still allowed, and passed through as ordinary positionals.
-pane_cmd=("$@")
-if [ -n "$announce" ]; then
-  pane_cmd=(sh -c 'printf "\n%s\n\n" "$0"; exec "$@"' "$announce" "$@")
-fi
-
-# bwrap is exec'd by `skein box-start --bwrap`, which puts `/`, the box's `/tmp` and the start of the
-# mount list in front of `binds` (`fleet::boxstart::exec_bwrap`). The same process: the descriptors
-# are still open, and the pid skein started is bwrap's.
+# bwrap is exec'd by `skein box-start --bwrap`, which builds the mount list and puts it in front of
+# what follows here (`fleet::boxstart::exec_bwrap`). The same process: the descriptors
+# are still open, and the pid skein started is bwrap's. `--pane` stands before the pane's command; it
+# puts the repo's kinds there, the block's eighth word, and the notice in front of the command.
 exec "$skein_exec" box-start --bwrap "$box" "$root" "$state" \
-  "${tmp_at##*/}" "${home_at##*/}" "${state_at##*/}" "${vartmp_at##*/}" "${bin_at##*/}" "$0" \
-  ${binds[@]+"${binds[@]}"} \
+  "${tmp_at##*/}" "${home_at##*/}" "${state_at##*/}" "${vartmp_at##*/}" "${bin_at##*/}" \
+  "${tools_at##*/}" "${skeinbin_at##*/}" \
   -- \
   ${scope_cmd[@]+"${scope_cmd[@]}"} \
   bash --noprofile --norc -c '
     tmux_bin="$1"; session="$2"; sock="$3"; pidfile="$4"; tree="$5"; box_path="$6"; repo_tools="$7"
-    rustup_home="$8"; repo_kinds="$9"
-    shift 9
+    repo_kinds="$8"
+    shift 8
+    # The rustup home skein box-start gave this box, decided as it built the mounts, or empty. Not a
+    # name the box holds.
+    rustup_home="${SKEIN_BOX_RUSTUP_HOME-}"
+    unset SKEIN_BOX_RUSTUP_HOME
     # NOT a login shell, and that is the point of the spelling above (SKEIN-1492). This block is the
     # launcher talking: its stdout is the channel skein reads the anchor from. As bash -lc it
     # sourced ~/.bash_profile out of the box own home first, a file the box writes, so the box had
@@ -2459,19 +1058,18 @@ exec "$skein_exec" box-start --bwrap "$box" "$root" "$state" \
     # Exported HERE for the reason the paragraph above gives about PATH, and it reaches the agent
     # down the same tmux chain.
     export DISABLE_AUTOUPDATER=1 DISABLE_UPDATES=1
-    # How this box reaches GitHub, named again so a crossing carries it (SKEIN-1644). The launcher
-    # set all three above, in the GitHub block, and they are already in this shell environment, so
+    # How this box reaches GitHub, named again so a crossing carries it (SKEIN-1644). skein
+    # box-start set all three (src/fleet/boxgithub.rs) and they are already in this shell environment, so
     # this export changes nothing for the session. What it changes is a crossing: a crossing takes
     # from the anchor every name this block exports (place::session_exports), and these were
-    # exported only outside it, so a crossing into a scoped box had no SKEIN_GIT_TOKENS (git asked
+    # exported only outside it, so a crossing into a box had no SKEIN_GIT_TOKENS (git asked
     # the credential helper and got nothing, the git shim took its unscoped path, gh found no
     # token) and the NO_PROXY of skein-server, which sends GitHub back through the sandbox proxy
-    # that never sees this box token. The values are the session own, read from the anchor, and a
-    # name the launcher did not set (an unscoped box has no SKEIN_GIT_TOKENS) is in neither.
+    # that never sees this box token. The values are the session own, read from the anchor.
     export SKEIN_GIT_TOKENS NO_PROXY no_proxy
     # The GitHub broker names (SKEIN-2002), named again for the same reason: a crossing into a box
     # that goes through the broker goes through it too, known by the same key and trusting the same
-    # CA bundle, rather than taking the proxy and roots of skein-server. Set in the GitHub block
+    # CA bundle, rather than taking the proxy and roots of skein-server. Set by skein box-start
     # only for such a box; for any other box these are what it inherited, as before.
     export HTTPS_PROXY https_proxy GIT_SSL_CAINFO SSL_CERT_FILE CURL_CA_BUNDLE REQUESTS_CA_BUNDLE NODE_EXTRA_CA_CERTS NODE_USE_ENV_PROXY
     # Where the host writes for this box, and where its agent keeps model scratch, named again for
@@ -2500,8 +1098,8 @@ exec "$skein_exec" box-start --bwrap "$box" "$root" "$state" \
     #                 environment cannot be read. Taken from the anchor, a box that unset it in its
     #                 own server would have crossings that do not count as in a box, and that is
     #                 what apiauth reads.
-    #   GH_TOKEN      Carried, by the other route: the launcher unsets or replaces it per box, which
-    #                 makes it one of place::session_decides, and a crossing takes those from the
+    #   GH_TOKEN      Carried, by the other route: skein box-start removes it from every box,
+    #                 which makes it one of place::session_decides, and a crossing takes those from the
     #                 anchor too.
     # SKEIN_GIT_ASKED is exported by the git shim to the git it runs, per call, and is no part of
     # the session.
@@ -2515,12 +1113,12 @@ exec "$skein_exec" box-start --bwrap "$box" "$root" "$state" \
     # box_path. ~/.local is the per-box copy-on-write overlay, so an install lasts until the box
     # restarts; the box guide (src/plugin/guide/box-guide.md) says so.
     #
-    # Once a toolchain is rolled out (SKEIN-1372), RUSTUP_HOME is the read-only home the launcher put
+    # Once a toolchain is rolled out (SKEIN-1372), RUSTUP_HOME is the read-only home skein box-start put
     # together at ~/.rustup instead, and RUSTUP_AUTO_INSTALL=0 turns a toolchain it lacks into
     # rustup saying it is not installed, where an install attempt failed on a read-only temp root.
     #
     # In a box with a repo tools area and no depot pin, RUSTUP_HOME is the area rustup instead
-    # (SKEIN-1431, "which home wins" at the toolchain block above), and writable. Auto-install is
+    # (SKEIN-1431, "which home wins" in src/fleet/binds.rs), and writable. Auto-install is
     # still off: the shim installs a missing toolchain itself, under the repo lock, and rustup
     # installing one on its own would take no lock. What gets past the shim (the fleet toolchain
     # proxies at their own path, which the box can see) then hears the toolchain is not installed,
@@ -2635,4 +1233,4 @@ exec "$skein_exec" box-start --bwrap "$box" "$root" "$state" \
     printf "%s\n" "$anchor" > "$pidfile"
     printf "SKEIN_ANCHOR %s\n" "$anchor"
   ' bash "$tmux_bin" "$session" "$sock" "$pidfile" "$tree" "$box_path" "${repo_tools-}" \
-    "${rustup_home-}" "${repo_kinds-}" "${pane_cmd[@]}"
+    --pane "$@"

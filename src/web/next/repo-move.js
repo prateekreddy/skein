@@ -89,13 +89,21 @@ function repoMoveTargetHtml() {
     + `<span class="dim mvts">Sealed with a passphrase you type here and again on the other machine.</span></label></div>`;
 }
 function repoMoveGoesHtml() {
-  const p = MV.plan;
-  if (!p) return `<div class="mvsec"><div class="lab">What goes</div><div class="dim">Measuring the repo…</div></div>`;
+  // While the repo is measured its rows are drawn already, each size "measuring…", with the boxes
+  // this page knows and a line kept for each of the plan's two notes, so the answer fills them in
+  // rather than pushing Cancel and Move down under a press (SKEIN-2030).
+  const measuring = !MV.plan;
+  const unknown = { bytes: 0, size: "measuring…" };
+  const p = MV.plan || {
+    boxes: (NX.boxes || []).filter(b => b.repo === MV.id).map(b => ({ key: b.name, size: "…" })),
+    boxes_total: unknown, shared: unknown, memories: unknown, caches: unknown, total: unknown, total_with_caches: unknown,
+    free: null, never_sent: "\u00a0", not_moved: "\u00a0",
+  };
   const g = moveGoes(p, MV.caches);
-  return `<div class="mvsec" id="mvgoes"><div class="lab">What goes</div>`
+  return `<div class="mvsec" id="mvgoes"${measuring ? ` aria-busy="true"` : ""}><div class="lab">What goes</div>`
     + g.rows.map(r => `<label class="mvgo" data-go="${r.key}"><input type="checkbox"${r.on ? " checked" : ""}${r.fixed ? " disabled" : ` id="mvcaches"`}>`
       + `<span>${esc(r.label)}</span><span class="mono dim mvsz">${esc(r.size)}</span>${r.says ? `<span class="dim mvgs">${esc(r.says)}</span>` : ""}</label>`).join("")
-    + `<div id="mvtotal">About ${esc(g.total)} to write${g.free ? `, ${esc(g.free)} free here` : ""}.${g.tight ? " A file is written and then sealed beside it, which needs about twice that free." : ""}</div>`
+    + `<div id="mvtotal">${measuring ? "Measuring the repo…" : `About ${esc(g.total)} to write${g.free ? `, ${esc(g.free)} free here` : ""}.${g.tight ? " A file is written and then sealed beside it, which needs about twice that free." : ""}`}</div>`
     + `<div id="mvnever">${esc(p.never_sent)}</div>`
     + `<div class="dim" id="mvnotmoved">${esc(p.not_moved)}</div></div>`;
 }
@@ -180,10 +188,10 @@ function renderRepoMove() {
         + `<button type="button" class="btn" id="mvcancel"${MV.busy ? " disabled" : ""}>${MV.busy ? "Stopping…" : "Cancel"}</button>`
       : `<button type="button" class="btn" data-mvd="close"${there ? " disabled" : ""}>Close</button>`;
   }
-  el.innerHTML = `<div class="rpcard mvcard" role="dialog" aria-label="Move ${esc(id)} to another machine">`
+  redraw(el, `<div class="rpcard mvcard" role="dialog" aria-label="Move ${esc(id)} to another machine">`
     + `<div class="rpchead"><h2>Move ${esc(id)} to another machine</h2><span class="grow"></span><button type="button" class="btn quiet" data-mvd="close" aria-label="Close">×</button></div>`
     + `<div class="rpcbody mvbody"><div class="mvleft">${left}</div><div class="mvright"><div class="lab">What happens</div>${repoMoveStepsHtml()}</div></div>`
-    + `<div class="rpcfoot"><span class="rpsaid bad" id="mvsaid" aria-live="polite">${esc(MV.phase === "choose" ? MV.said : "")}</span><span class="grow"></span>${foot}</div></div>`;
+    + `<div class="rpcfoot"><span class="rpsaid bad" id="mvsaid" aria-live="polite">${esc(MV.phase === "choose" ? MV.said : "")}</span><span class="grow"></span>${foot}</div></div>`, id);
 }
 
 // Start the move by file. Nothing has stopped until the server answers.
@@ -309,7 +317,7 @@ function drawRepoImport() {
   const el = document.getElementById("repoimport");
   if (!el) return;
   const chosen = RI.ticket ? `<div id="risent">${esc(RI.name)} is here, waiting for its passphrase.</div>` : "";
-  el.innerHTML = `<div class="phead"><h1>Import a repo from a file</h1></div>`
+  redraw(el, `<div class="phead"><h1>Import a repo from a file</h1></div>`
     + `<div class="note">A repo moved from another machine by file: choose the sealed file it saved, then type the passphrase it was sealed with. `
     + `The repo arrives archived and checked, and nothing of it starts until the machine it left records the code its import ends with.</div>`
     + `<div class="mvsec"><label class="rptype">The sealed file<input type="file" id="rifile"${RI.busy ? " disabled" : ""}></label>${chosen}`
@@ -317,7 +325,7 @@ function drawRepoImport() {
       + `<div class="rpmvbtns"><button type="button" class="btn primary" id="rigo"${RI.busy ? " disabled" : ""}>${esc(RI.busy === "import" ? "Importing…" : "Import")}</button></div>` : "")
     + `<div class="rpsaid${RI.tone ? ` ${RI.tone}` : ""}" id="risaid" aria-live="polite">${esc(RI.busy === "send" ? `Sending ${RI.name} to skein…` : RI.said)}</div>`
     + (RI.repo ? `<div class="rpmvbtns"><button type="button" class="btn" id="riopen" data-repo="${esc(RI.repo)}">Open ${esc(RI.repo)}'s page for its code</button></div>` : "")
-    + `<div class="dim" id="riifnot">If you do not import it, nothing of the repo is on this machine, and the machine it left keeps it archived, with its boxes stopped.</div></div>`;
+    + `<div class="dim" id="riifnot">If you do not import it, nothing of the repo is on this machine, and the machine it left keeps it archived, with its boxes stopped.</div></div>`);
 }
 async function repoImportForget() {
   if (!RI.ticket) return;
@@ -363,7 +371,9 @@ async function repoImportGo() {
   drawRepoImport();
 }
 document.addEventListener("change", e => {
-  if (e.target.id === "rifile" && e.target.files && e.target.files[0]) repoImportSend(e.target.files[0]);
+  // The file is taken, and the input emptied: `redraw` keeps a file input rather than drawing a new
+  // empty one, and the same file chosen again must still be a change.
+  if (e.target.id === "rifile" && e.target.files && e.target.files[0]) { const f = e.target.files[0]; e.target.value = ""; repoImportSend(f); }
 });
 document.addEventListener("input", e => { if (e.target.id === "ripass") RI.pass = e.target.value; });
 document.addEventListener("keydown", e => { if (e.key === "Enter" && e.target.id === "ripass") repoImportGo(); });

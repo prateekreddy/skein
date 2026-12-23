@@ -344,7 +344,7 @@ fn start_box_leaves_a_box_that_is_actually_usable() {
     // checkout, private HOME and cgroup ceiling were all intact and its tmux server was gone. Every
     // such box was then unreachable, and what a user saw first was an nsenter error about a pid.
     let before = shared_record(name).unwrap().ns_pid;
-    let place = own_sandbox(FLEET);
+    let place = sandbox_itself(FLEET);
     // A re-login inside the box, made just before the session dies. It is newer than the sandbox's
     // copy and it STAYS HERE: the file a box writes is not evidence about itself, and a box that
     // could improve the fleet's copy could also poison it. See the launcher's direction rule.
@@ -820,7 +820,7 @@ fn a_server_restart_repairs_a_fleet_that_predates_it() {
     // **Presence, then absence, in that order.** An absence that was never a presence proves
     // nothing (SKEIN-833): asserted the other way round this passes on a `heal_fleet` that started
     // no server at all, which is the one outcome it must not be green about. `start_server` runs
-    // `tmux new-session -d` through `own_sandbox(..).exec(..)` and returns once tmux has taken it,
+    // `tmux new-session -d` through `sandbox_itself(..).exec(..)` and returns once tmux has taken it,
     // so this is read straight out of `/proc` with nothing waited on.
     //
     // **And presence-then-absence was still not enough** (SKEIN-919). Until the teardown was

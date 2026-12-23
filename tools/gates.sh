@@ -194,7 +194,8 @@ set -u
 #     the `upstream/sync` drift guards, which take their guard and return when the submodule is not
 #     checked out, and a skipped test PASSES. It costs milliseconds, so learning that a tree is
 #     under-provisioned before a four-minute test run is free (SKEIN-826).
-#   * `alone-check` needs the lib test binary, so it follows `test` and reuses that build.
+#   * `alone-check` needs the lib test binary, so it follows `test` and reuses that build. In CI it
+#     has a job of its own, which builds that binary from `test`'s cache.
 #   * `noskip-check` runs that same suite a second time with `$SKEIN_TESTS_NO_SKIP` set, through
 #     `tools/gates.sh run test` rather than a second copy of the command, so it follows `test` too
 #     and, locally, costs execution rather than a compile. It is the gate that can fail a change
@@ -210,7 +211,7 @@ gates() {
     "clippy|yes|cargo clippy --all-targets --all -- -D warnings" \
     "submodule-check|yes|python3 tools/submodule-check.py" \
     "test|yes|cargo test --all --no-fail-fast" \
-    "alone-check|no: 988 processes on top of a build, and the finding is a property of the tests rather than of the change — CONTRIBUTING.md argues this under 'The gate that is not in CI'|python3 tools/alone-check.py" \
+    "alone-check|yes|python3 tools/alone-check.py" \
     "module-check|yes|python3 tools/module-check.py" \
     "source-check|yes|python3 tools/source-check.py" \
     "env-lock-check|yes|python3 tools/env-lock-check.py" \
@@ -539,7 +540,7 @@ do_verify() { # do_verify <file>
 #
 # What makes it fail, and each of these was run before this was committed: delete a `- run:
 # tools/gates.sh run <name>` line from ci.yml; add one naming a gate that is not in the list; add
-# one naming `alone-check`, which is in the list and marked not-for-CI; delete a row from the gate
+# one naming a gate the list marks `no:`; delete a row from the gate
 # table in CONTRIBUTING.md; change the step count written beside the `grep -c` in that file.
 do_check() {
   local ci=".github/workflows/ci.yml" doc="CONTRIBUTING.md" bad=0 line name ci_flag
@@ -641,7 +642,10 @@ do_check() {
   #    `buildenv.py` is the other: it hands the tools that run cargo this file's `build_env`
   #    (`grep -l '^import buildenv' tools/*.py` names them), and has no verdict either.
   #    `refusal-pins.py` is the third: it enumerates the sites `docs/refusal-pins.md` triages, and
-  #    that document's section 4 is why it cannot be a gate (SKEIN-946).
+  #    that document's section 4 is why it cannot be a gate (SKEIN-946). `server-cpu-sample.py` is
+  #    the fourth: the owner runs it once, as root, beside a running skein-server, to count where
+  #    its threads spend their time (SKEIN-2029). It judges nothing, and there is no server here
+  #    for it to sample.
   #
   #    A tool that a workflow step runs DIRECTLY counts as run too — read out of ci.yml's own
   #    `- run: python3 tools/<name>.py` lines, not listed. `coverage-check.py` is the one today: it
@@ -649,7 +653,7 @@ do_check() {
   #    (an instrumented build is a second full compile, and this list is every local run's bill).
   #    That is still a gate something runs, which is all this clause asks; delete its step and the
   #    tool is reported here like any other orphan (SKEIN-508).
-  local not_a_gate=$'rustcut\nbuildenv\nrefusal-pins'  # one per line: grep -F reads each as a pattern
+  local not_a_gate=$'rustcut\nbuildenv\nrefusal-pins\nserver-cpu-sample'  # one per line: grep -F reads each as a pattern
   local on_disk in_list
   on_disk=$(ls tools/*.py 2>/dev/null | sed 's|^tools/||; s|\.py$||' | grep -vxF "$not_a_gate" | sort)
   in_list=$({ gates | grep -o 'tools/[a-z0-9-]*\.py'

@@ -1,0 +1,7 @@
+# Every box's containers when Docker is rootless (SKEIN-2016): the docker shim gives each box's its
+# own child, skein-containers-<box>.slice (`fleet::container_cgroup_parent`), and the containers'
+# share of the fleet's ceiling is written here by the launcher (`systemctl --user set-property
+# --runtime skein-containers.slice ...`). Inside skein.slice, so the fleet's one ceiling covers
+# them too.
+[Unit]
+Description=skein's box containers

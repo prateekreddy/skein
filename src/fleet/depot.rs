@@ -7,7 +7,7 @@
 //!
 //!   * **The kind's directory**, [`kind_dir`]: `<fleet root>/.skein/depot/<kind>/<entry>`, or the
 //!     path under `.skein` a kind keeps ([`Kind::at`]: the browsers keep `.skein/browsers`), one
-//!     directory per version. The launcher binds what a box uses read-only, and a covered box sees
+//!     directory per version. A start binds what a box uses read-only, and a covered box sees
 //!     all of `.skein` read-only besides.
 //!   * **The fill**, [`fill_with`]: the kind's fetch runs in a throwaway bwrap namespace
 //!     ([`namespace_script`]) that sees `/usr` and `/etc` read-only, the network, one staging
@@ -502,7 +502,7 @@ fn fill_staged(
     fill: &Fill,
     stage: &Path,
 ) -> Result<(Staged, Vec<String>), String> {
-    let ran = crate::place::own_sandbox(sandbox).attempt(
+    let ran = crate::place::sandbox_itself(sandbox).attempt(
         &namespace_script(&stage.display().to_string(), fill, kind.deadline),
         &[],
         kind.deadline + Duration::from_secs(60),

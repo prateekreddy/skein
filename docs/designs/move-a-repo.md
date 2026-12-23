@@ -53,8 +53,8 @@ mac-studio on 11 Dec". Its page has two buttons: **Delete the copy here**, which
 and its size, and **Bring it back here**.
 
 **On the target**, the repo appears in the rail with its boxes, which start as their conversations
-were. If no identity there reaches the repo, its page says so and offers to pick one, and the
-boxes run without a GitHub token until then. A tracker connection with the same gateway is used;
+were. If no identity there reaches the repo, its page says so and offers to pick one or to say none
+acts for it, and the boxes run without a GitHub token until then. A tracker connection with the same gateway is used;
 otherwise the page offers to connect one.
 
 As built (SKEIN-1751): the import asks as an add does (`gitgate::identity_on_arrival`): the one
@@ -86,7 +86,7 @@ move recorded by a command run beside the server.
 The source asks the target for room, both switches and whether it already has a repo with this id
 or a box with any of these keys. Each refusal is said in the dialog and nothing is touched. On the
 source it lists the repo's boxes, which are running, which are mid-turn, the heavy jobs running
-(`src/jobs.rs:2495` is what stops one), and the containers.
+(`src/jobs.rs:2576` is what stops one), and the containers.
 
 ### 2. Stop the repo here: archive it, and mark where it is going
 
@@ -96,7 +96,7 @@ anything, so no box can start in between; every start refuses an archived repo's
 `fleet::ensure_box_session`); and every box of the repo gives back its GitHub tokens
 (`src/repos/list.rs:602`).
 
-A move adds one field beside the flag (`src/state/repos.rs:120`): where the repo went and when,
+A move adds one field beside the flag (`src/state/repos.rs:129`): where the repo went and when,
 written in the same update. While it reads "moving", the page shows the move's progress. Once
 the target confirms, it reads "moved to mac-studio", and **Unarchive** gives way to **Bring it back
 here**. That replaces the per-repo "moved-out" mark the pool design proposed
@@ -159,14 +159,14 @@ where things land:
   link removes the file it was sent however the import ends, so its import keeps nothing
   (SKEIN-1833);
 - the store's absolute path in that row is rewritten, since the Macs can have different home
-  paths. The local volume move rewrites it this way (`src/volume.rs:836`); the whole-skein receive
+  paths. The local volume move rewrites it this way (`src/volume.rs:851`); the whole-skein receive
   does not, which is one more reason an import is not a receive;
 - the identity id and tracker connection id in the row are this machine's question: the identity is
-  chosen as adding a repo chooses one (`src/gitgate/identities.rs:563`), asked only when two
+  chosen as adding a repo chooses one (`src/gitgate/identities.rs:627`), asked only when two
   reach it, and the connection is matched by gateway.
 
 Box checkouts land at the same path they had, because a box's root is the fleet root and its key
-(`src/fleet/paths.rs:137`), and the fleet root is `/boxes` on every install **[U]**: it is read from
+(`src/fleet/paths.rs:109`), and the fleet root is `/boxes` on every install **[U]**: it is read from
 the environment (`src/util.rs:104`), so the import checks the two agree and refuses if not. That is what keeps a box's git worktrees working; a restore into
 another directory cannot promise it (`src/volume/receive.rs:499`).
 
@@ -254,7 +254,7 @@ files every current repo already has.
 | Target disk fills while the stream arrives | "Copying stopped: mac-studio ran out of room or could not write …" (`src/bin/skein-server/repomove.rs:1017`) | the target removes what arrived; moving again sends it from a new pack |
 | You press Cancel before step 6 | "synapse runs here again. Nothing was started on mac-studio." | source unarchived; target removes its stage |
 | A wrong passphrase on import | "That passphrase does not open this file." | nothing written |
-| No identity on the target reaches the repo | on its page: "No identity here can reach synapse. Pick one; until then its boxes cannot push." | boxes run |
+| No identity on the target reaches the repo | on its page: "No identity here can reach synapse. Until you choose, its boxes get no GitHub token: no push, no gh and no private repos. Choose No identity if they need no GitHub access. Identities are added under Settings → GitHub identities." | boxes run |
 
 ## Out of scope
 

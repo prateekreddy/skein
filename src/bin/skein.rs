@@ -33,6 +33,20 @@ fn main() {
         let rest: Vec<std::ffi::OsString> = std::env::args_os().skip(2).collect();
         skein::fleet::boxstart::run_os(&rest);
     }
+    // What a box asks for, filed from inside it by its shims and its tools: before anything below,
+    // because it runs in the box, where skein's home and the fleet are not.
+    if std::env::args_os()
+        .nth(1)
+        .as_deref()
+        .and_then(std::ffi::OsStr::to_str)
+        == Some(skein::fleet::boxrequest::VERB)
+    {
+        let rest: Vec<String> = std::env::args_os()
+            .skip(2)
+            .map(|word| word.to_string_lossy().into_owned())
+            .collect();
+        skein::fleet::boxrequest::run(&rest);
+    }
     // **Ctrl-C has to reach the command, and this is the only `main` where that is true.**
     // `util::run_bounded` puts every child it spawns in a process group of its own so that a
     // deadline ends the work and not the shell in front of it (SKEIN-912) — which also takes that
@@ -1468,6 +1482,10 @@ fn cmd_doctor() -> Result<(), String> {
     // proxy answers a request carrying no credential as the account
     // (SKEIN-548, open; `gitgate`'s module note has the measurement).
     match skein::gitgate::box_credential() {
+        // Its file and what to do are the GitHub scope line's, further down.
+        _ if skein::gitgate::identities_unread().is_some() => {
+            println!("{WARN} boxes push    not known — skein cannot read your GitHub identities");
+        }
         skein::gitgate::BoxCredential::None => {
             println!(
                 "{WARN} boxes push    nothing chosen — no GitHub credential is placed in a box"
@@ -1582,7 +1600,7 @@ fn cmd_doctor() -> Result<(), String> {
             }
         }
 
-        let place = skein::place::own_sandbox(&fleet);
+        let place = skein::place::sandbox_itself(&fleet);
         let probe = |script: &str| {
             place
                 .exec(script, std::time::Duration::from_secs(20))
@@ -1642,11 +1660,11 @@ fn cmd_doctor() -> Result<(), String> {
         // The cgroup root through its guard, which a test must pin (SKEIN-1840): this probe makes
         // a directory, and `doctor` is run by tests.
         let cgroups = skein::util::cgroup_root();
-        if probe(&format!(
-            "sudo -n mkdir -p {} 2>/dev/null && echo yes",
-            skein::util::sh_quote(&format!("{cgroups}/skein"))
-        )) == "yes"
-        {
+        // Where the boxes are is `fleet::boxes_tree`'s answer, and a rootless fleet that keeps them
+        // in root's `skein` says why (SKEIN-2020).
+        skein::fleet::boxes_kept_warning().inspect(|w| println!("{WARN} ceilings      {w}"));
+        let delegating = skein::fleet::boxes_mkdir_probe() + " 2>/dev/null && echo yes";
+        if probe(&delegating) == "yes" {
             println!(
                 "{OK} ceilings      cgroup delegation works {DIM}(per box: {}){RESET}",
                 skein::fleet::box_limits()
@@ -1676,57 +1694,24 @@ fn cmd_doctor() -> Result<(), String> {
 
         // A mount that is missing produces a box with no store, which looks entirely healthy.
         //
-        // **The set the sandbox was CREATED from, [`skein::fleet::fleet_serve_mounts`] — the same
-        // one the create line above prints** (SKEIN-678). This iterated `fleet_mounts()`, so the
-        // check and the thing it checks were written from two different lists inside one binary.
-        // `fleet_serve_mounts` is `[$SKEIN_HOME] + fleet_mounts()` deduped, and the entry the two
-        // differ by is the volume root — the one entry an install cannot proceed without, because
-        // `bootstrap.sh` locates the volume by scanning mountinfo for a mount point ending in
-        // `/.skein` and refuses rather than guess. A fleet missing exactly that reported every
-        // mount present and healthy here.
-        //
-        // **`test -d` cannot ask about the volume root, which is why the probe changed with the
-        // list.** `fleet_serve_mounts` dedupes `repos/` and `boxes/` away *because* they are under
-        // the volume root; on a fleet created without it those two are the mounts, and binding
-        // them makes `~/.skein` exist as an ordinary directory. `test -d` on the volume root is
-        // then true on precisely the fleet this row exists to catch — an assertion with no failing
-        // case. Measured, not reasoned: delete the volume root and run this, and the row still says
-        // the directory is there, because `create_line` two rows above calls `ensure_fleet_kit`
-        // and puts it back.
-        //
-        // So mountinfo is read once, and it answers two questions rather than one: is anything
-        // mounted AT this path, and — the diagnosis — is anything mounted BENEATH it while nothing
-        // is mounted at it, which is the hollow shape a short create line leaves behind. Nothing
-        // is claimed from the absence of a mount alone: this same command run inside a box reads
-        // the box's namespace rather than the sandbox's, where a path can be visible through the
-        // `/` dev-bind with no mount of its own. That says "not confirmed", not "missing".
-        //
-        // Mountinfo escapes space, tab, newline and backslash as octal, so the path is escaped the
-        // same way rather than the field unescaped: that direction is total, the other guesses.
+        // Each mount of the set the sandbox is created from, judged against this namespace's
+        // mountinfo (`fleet::mount_rows`, where why each judgement is made is said).
         let mountinfo = probe("awk '{print $5}' /proc/self/mountinfo 2>/dev/null");
-        let mounted_at: std::collections::HashSet<&str> = mountinfo.lines().collect();
-        for path in skein::fleet::fleet_serve_mounts() {
-            let escaped = path
-                .replace('\\', "\\134")
-                .replace(' ', "\\040")
-                .replace('\t', "\\011")
-                .replace('\n', "\\012");
-            let here = mounted_at.contains(escaped.as_str());
-            let beneath = mounted_at
-                .iter()
-                .any(|m| m.starts_with(&format!("{escaped}/")));
-            let there = probe(&format!("test -d '{path}' && echo yes")) == "yes";
-            let rebuild = format!(
-                "Run `skein save` to copy every box's work out, then `skein resize {}` for the destroy \
-                 and create lines to run on the host; it rebuilds nothing itself",
-                match cfg.fleet_memory.trim() {
-                    "" => "26g",
-                    size => size,
-                }
-            );
-            let (mark, note) = if here {
+        let rows = skein::fleet::mount_rows(&mountinfo, |path| {
+            probe(&format!("test -d '{path}' && echo yes")) == "yes"
+        });
+        let rebuild = format!(
+            "Run `skein save` to copy every box's work out, then `skein resize {}` for the destroy \
+             and create lines to run on the host; it rebuilds nothing itself",
+            match cfg.fleet_memory.trim() {
+                "" => "26g",
+                size => size,
+            }
+        );
+        for (path, seen) in rows {
+            let (mark, note) = if seen == skein::fleet::MountSeen::Mounted {
                 (OK, String::new())
-            } else if !there {
+            } else if seen == skein::fleet::MountSeen::Absent {
                 (
                     BAD,
                     format!(
@@ -1734,7 +1719,7 @@ fn cmd_doctor() -> Result<(), String> {
                          {rebuild}"
                     ),
                 )
-            } else if beneath {
+            } else if seen == skein::fleet::MountSeen::Hollow {
                 (
                     BAD,
                     format!(

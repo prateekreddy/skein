@@ -21,8 +21,8 @@
 //!
 //! **How a box gets its versions.** skein computes the map ([`wanted_versions`]), which names only
 //! entries the depot holds in a shape a box can be given ([`cli_is_bindable`]); the box's spec
-//! carries it (`BoxSpec::versions`, SKEIN-1518 slice 4) and hands it to the launcher in
-//! `SKEIN_BOX_VERSIONS`, and the launcher binds each named entry read-only where the box's PATH or
+//! carries it (`BoxSpec::versions`, SKEIN-1518 slice 4) and hands it to the start in
+//! `SKEIN_BOX_VERSIONS`, and `skein box-start` binds each named entry read-only where the box's PATH or
 //! rustup already looks. The placement record keeps the spec's map: the launcher used to print what
 //! it bound on a `SKEIN_VERSIONS` line for skein to parse back, an echo of what skein had just
 //! told it, on a stream the box's own profile also writes. "Restart to apply" is then a diff of the
@@ -113,8 +113,8 @@ pub struct Cli {
     pub command: &'static str,
 }
 
-/// The CLIs skein fetches, the same table the launcher's projection carries (`box-session.sh`, "the
-/// fleet's agent CLIs"); `the_launchers_cli_table_is_this_one` holds the two together.
+/// The CLIs skein fetches, and the ones a box's npm prefix is projected with
+/// (`fleet::binds::cli_rows`).
 pub const CLIS: [Cli; 1] = [Cli {
     runtime: "claude",
     package: "@anthropic-ai/claude-code",
@@ -281,7 +281,7 @@ pub struct ToolchainEntry<'a> {
 /// `1.98.1-aarch64-unknown-linux-gnu+llvm-tools+rust-src@wasm32-unknown-unknown`. Two repos pinning
 /// one version with different targets are two entries, and two that ask for the same set are one.
 /// Neither `+` nor `@` can appear in a channel, component or target, so the split is unambiguous,
-/// and both are in the launcher's `box_version` shape check. Only the canonical spelling is an entry:
+/// and the name is cut at either to find the toolchain (`fleet::binds::rust`). Only the canonical spelling is an entry:
 /// each list sorted, without repeats, without a baseline component or the host target, so one set
 /// has one name.
 pub fn toolchain_entry_parts(entry: &str) -> Option<ToolchainEntry<'_>> {
@@ -555,8 +555,8 @@ fn toml_list(v: Option<&str>) -> Option<Vec<String>> {
 /// component with nothing rolled out is absent, and the box binds what it did before.
 ///
 /// **A repo's pin does not wait for a fleet default** (SKEIN-1415). With none rolled out, the
-/// launcher puts the box's rustup home together from the bootstrap's own toolchains, still the
-/// default, and the repo's entry beside them (`box-session.sh`, "Which toolchains").
+/// start puts the box's rustup home together from the bootstrap's own toolchains, still the
+/// default, and the repo's entry beside them (`fleet::binds::rust`).
 pub fn wanted_versions(name: &Name) -> BTreeMap<String, String> {
     wanted_with(&rollouts(), &Path::new(&box_root(name)).join("tree"))
 }
@@ -602,7 +602,7 @@ pub fn shown(r: &Rollouts, component: &str) -> crate::state::versions::Shown {
 
 /// **Whether a box can be given CLI entry `entry`**: published, and its command the link npm made
 /// into the entry's own package, `../lib/node_modules/<package>/…` with no `..` past that, with the
-/// package directory there. The launcher binds the package at the box's npm prefix and makes the
+/// package directory there. A start binds the package at the box's npm prefix and makes the
 /// command that same link, so an entry that fails this has no command a box could run. The
 /// launcher used to make this check itself and leave such an entry out of what it reported bound;
 /// now the spec never names one (SKEIN-1518 slice 4), so the record and "restart to apply" agree
@@ -1130,7 +1130,7 @@ fn check_script(entry_dir: &str, source: &str, check: &CliCheck) -> String {
     )
 }
 
-/// Does the entry look like the prefix the launcher projects: `bin/<command>` a link into
+/// Does the entry look like the prefix a start projects: `bin/<command>` a link into
 /// `lib/node_modules/<package>/`?
 fn cli_entry_shape(entry_dir: &Path, cli: &Cli) -> Result<(), String> {
     let link = entry_dir.join("bin").join(cli.command);
@@ -1202,7 +1202,7 @@ pub fn test_cli(sandbox: &str, entry: &str) -> Result<Tested, String> {
     } else {
         let source = skein_source_path();
         for check in checks_for(cli, version, &ts_dir) {
-            let ran = crate::place::own_sandbox(sandbox).attempt(
+            let ran = crate::place::sandbox_itself(sandbox).attempt(
                 &check_script(&dir.display().to_string(), &source, &check),
                 &[],
                 Duration::from_secs(660),
@@ -1276,7 +1276,9 @@ fn upstream_versions(sandbox: &str) -> BTreeMap<String, String> {
             "timeout 60 npm view {} version 2>/dev/null",
             sh_quote(c.package)
         );
-        if let Ok(out) = crate::place::own_sandbox(sandbox).exec(&script, Duration::from_secs(90)) {
+        if let Ok(out) =
+            crate::place::sandbox_itself(sandbox).exec(&script, Duration::from_secs(90))
+        {
             let v = out.trim();
             if version_is_nameable(v) {
                 found.insert(c.runtime.to_string(), v.to_string());
@@ -1378,7 +1380,7 @@ pub fn test_pass(sandbox: &str) -> Vec<String> {
 }
 
 /// Fill the toolchain any placed box's repo names that the depot lacks, one per pass, whether or
-/// not the fleet has a default rolled out: the launcher binds a repo's entry beside the
+/// not the fleet has a default rolled out: a start binds a repo's entry beside the
 /// bootstrap's toolchain as well as beside a default (SKEIN-1415). A fill that failed is not tried
 /// again; its reason is kept in [`Rollouts::failed`].
 pub fn serve_repo_toolchains(sandbox: &str) -> Vec<String> {
@@ -1464,7 +1466,7 @@ pub fn adopt_bootstrap_toolchain(sandbox: &str) -> Result<String, String> {
         "{}/rustup/toolchains/stable-{triple}",
         skein_toolchain_path()
     );
-    let said = crate::place::own_sandbox(sandbox)
+    let said = crate::place::sandbox_itself(sandbox)
         .exec(
             &format!("{}/bin/rustc --version", sh_quote(&from)),
             Duration::from_secs(30),

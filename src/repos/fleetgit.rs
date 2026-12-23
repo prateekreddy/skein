@@ -211,7 +211,7 @@ fn wire(
 }
 
 /// The config every fleet-side git runs with, through `GIT_CONFIG_COUNT`: a GitHub SSH address
-/// rewritten to HTTPS, as every box's gitconfig rewrites it (`src/box-session.sh`), and — when a
+/// rewritten to HTTPS, as every box's gitconfig rewrites it (`fleet::boxgithub`), and — when a
 /// token was found — [`FLEET_CREDENTIAL_HELPER`] as the only helper git asks.
 ///
 /// One list, set whole each time, because `GIT_CONFIG_COUNT` is one number: a second writer that

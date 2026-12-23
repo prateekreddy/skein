@@ -9,7 +9,7 @@
 //!   helper nor the shim changes; what they hand git and gh is now worthless anywhere but the broker.
 //! * **Outside every box**, under `private/ghbroker/boxes/<box>/`, the real token for each of those
 //!   files sits at the same relative name under `tokens/`, and `key` is the box's proxy key, which
-//!   the launcher puts in the box's `HTTPS_PROXY` so the broker knows which box a connection is from.
+//!   the box's start puts in the box's `HTTPS_PROXY` so the broker knows which box a connection is from.
 //!
 //! **The box-side file is what says a placeholder is live.** [`resolve`] looks the offered value up
 //! among the files in the box's own `git-tokens/`, which the box sees read-only, and only then
@@ -67,8 +67,17 @@ pub fn dir(home: &Path) -> PathBuf {
 }
 
 pub(super) fn box_dir(home: &Path, box_name: &crate::util::Name) -> PathBuf {
+    box_dir_in(&dir(home), box_name)
+}
+
+fn box_dir_in(broker: &Path, box_name: &crate::util::Name) -> PathBuf {
     // state-paths: `boxes/` under the broker's own `private/ghbroker/`, not the home's.
-    dir(home).join("boxes").join(box_name.as_str())
+    broker.join("boxes").join(box_name.as_str())
+}
+
+/// Where a box's key is, in the broker's directory.
+pub(crate) fn key_in(broker: &Path, box_name: &crate::util::Name) -> PathBuf {
+    box_dir_in(broker, box_name).join("key")
 }
 
 fn real_tokens(home: &Path, box_name: &crate::util::Name) -> PathBuf {
@@ -140,6 +149,17 @@ pub fn place(
         None => format!("{PREFIX}{}", random_hex(32)?),
     };
     crate::secret::write_for_box(box_file, &Secret::new(placeholder))
+}
+
+/// The token `box_file` in `box_name`'s token directory gives it: the one in it, or the one behind
+/// the placeholder in it. `None` when there is none, or it cannot be read.
+pub fn token_behind(home: &Path, box_name: &crate::util::Name, box_file: &Path) -> Option<Secret> {
+    let boxed = std::fs::read_to_string(box_file).ok()?;
+    let file = match is_placeholder(boxed.trim()) {
+        true => real_tokens(home, box_name).join(relative(home, box_name, box_file).ok()?),
+        false => box_file.to_path_buf(),
+    };
+    crate::secret::read(&file).ok().flatten()
 }
 
 /// Remove the host-side tokens whose box-side file is gone or no longer holds a placeholder, and
@@ -219,7 +239,7 @@ pub fn resolve(home: &Path, box_name: &crate::util::Name, offered: &str) -> Opti
 
 /// The key `box_name` is known to the broker by, made if it has none.
 pub fn box_key(home: &Path, box_name: &crate::util::Name) -> Result<Secret, String> {
-    let path = box_dir(home, box_name).join("key");
+    let path = key_in(&dir(home), box_name);
     if let Some(key) = crate::secret::read(&path)? {
         return Ok(key);
     }
@@ -227,9 +247,17 @@ pub fn box_key(home: &Path, box_name: &crate::util::Name) -> Result<Secret, Stri
     crate::secret::mint(&path, 32)
 }
 
+/// `box_name`'s key in the broker directory `broker` ([`dir`]), as a box's start reads it: `None`
+/// when there is none, or it cannot be read.
+pub fn key_of(broker: &Path, box_name: &crate::util::Name) -> Option<Secret> {
+    crate::secret::read(&key_in(broker, box_name))
+        .ok()
+        .flatten()
+}
+
 /// Whether `offered` is `box_name`'s key. A box with no key yet has none to match.
 pub fn key_matches(home: &Path, box_name: &crate::util::Name, offered: &str) -> bool {
-    match crate::secret::read(&box_dir(home, box_name).join("key")) {
+    match crate::secret::read(&key_in(&dir(home), box_name)) {
         Ok(Some(key)) => key.same(offered),
         _ => false,
     }

@@ -15,7 +15,9 @@ name: install
 #           1. snapshots what an install could touch (krunboot/ci/leftovers.py);
 #           2. runs the curl line, and waits for the cockpit to answer on 127.0.0.1:7878 — the VM's
 #              first boot builds skein from this commit's branch with bootstrap.sh, as any install's
-#              does from its source;
+#              does from its source; then has that cockpit make a box and start a container from
+#              its shell, and asks Health whether both are under agent's one skein.slice ceiling
+#              (krunboot/ci/one-ceiling.py, SKEIN-2020);
 #           3. resizes the fleet (a stop, a larger disk, a start) and waits for the cockpit again;
 #           4. uninstalls with --delete-data, snapshots again, and fails on any difference: files,
 #              links, unit files, units, AppArmor profiles or packages.
@@ -107,6 +109,10 @@ jobs:
       # slow boot (SKEIN-2034).
       - name: the cockpit answers on 127.0.0.1:7878
         run: ~/.local/bin/skein-fleet wait --timeout 900 --quiet 300
+      # skein-server runs under agent's user manager, so a box it starts shares one ceiling with
+      # its containers on agent's skein.slice, and skein says so (SKEIN-2020).
+      - name: a box and its containers share one ceiling
+        run: python3 krunboot/ci/one-ceiling.py
       - name: resize, and the cockpit answers again
         run: |
           ~/.local/bin/skein-fleet resize --disk 65
@@ -373,13 +379,19 @@ jobs:
           echo "the sbx fleet's fleet-owner check, killed half way: exit $rc"
           test "$rc" = 3
       - name: skein-fleet migrate --back, run again
-        run: ~/.local/bin/skein-fleet migrate --back
+        run: |
+          set -o pipefail
+          ~/.local/bin/skein-fleet migrate --back 2>&1 | tee "$RUNNER_TEMP/back.log"
+          grep -q 'does not start at login any more; systemctl --user enable skein-fleet.service' "$RUNNER_TEMP/back.log"
+          grep -q "still hold the boxes' own logins" "$RUNNER_TEMP/back.log"
+          grep -qE '/\.skein/set-aside/[0-9a-f]+ \([0-9.]+[KMG]\)' "$RUNNER_TEMP/back.log"
       - name: the VM's work is back on the sbx fleet, which owns the volume and can read it
         run: |
           sbx exec skein-fleet skein fleet-owner check
           sbx exec skein-fleet skein repoint | tee "$RUNNER_TEMP/repoint.txt"
           grep -q 'nothing to repoint' "$RUNNER_TEMP/repoint.txt"
           ! systemctl --user is-active --quiet skein-fleet.service
+          ! systemctl --user is-enabled --quiet skein-fleet.service
           test ! -e ~/.skein/.skein-move
           python3 krunboot/ci/sbxmove.py back "$SBX_STUB_HOME" "$SBX_STUB_FLEET" "$RUNNER_TEMP/before.json"
       - name: what the boots left, with no credential in it

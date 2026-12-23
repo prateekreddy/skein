@@ -95,7 +95,7 @@ import { chromium } from "playwright";
 import fs from "node:fs";
 import path from "node:path";
 import { fixtureRoot, freshFixture, openDoor, streamFromRoutes } from "./lift.mjs";
-import { erring, ledger } from "./harness/browser.mjs";
+import { closeBrowser, erring, ledger } from "./harness/browser.mjs";
 import { startServer } from "./harness/server.mjs";
 import { stopThenRemove } from "./harness/teardown.mjs";
 
@@ -172,7 +172,8 @@ fs.writeFileSync(PAIRS, JSON.stringify([
 ]));
 const pairsOnDisk = () => JSON.parse(fs.readFileSync(PAIRS, "utf8"));
 const grantsBody = () => ({
-  identities: held.identities,
+  identities: held.unread ? null : held.identities,
+  identities_unread: held.unread || null,
   app_id: "123",
   credentials: held.identities.flatMap(i => i.credentials).filter(c => c.kind !== "app").map(c => ({
     id: c.id, label: held.labels[c.id] || "", kind: c.kind, repos: c.repos, has_token: true, unchecked: "", turned_down: "", cannot_read: "", reaches_more: [], reaches_all: false, problem: "",
@@ -181,7 +182,8 @@ const grantsBody = () => ({
   grants: held.grants,
   // The standing grants for a pair of repos, read from the real file the real withdraw route
   // writes (SKEIN-1702), so what the page shows after a withdrawal is what the server left.
-  pairs: pairsOnDisk(),
+  pairs: held.pairsUnread ? null : pairsOnDisk(),
+  pairs_unread: held.pairsUnread || null,
   read_pat_set: held.readSet,
 });
 let grantsAsks = 0;
@@ -782,7 +784,7 @@ await check("the GitHub App is put under another identity only after saying whic
 await check("the Identity menu moves a repo to another identity through the real route, and says so once", async () => {
   writes.length = 0;
   const offered = await page.locator('#idsuses select[data-pickid="alpha"] option').evaluateAll(els => els.map(e => `${e.value}=${e.textContent}`));
-  if (JSON.stringify(offered) !== JSON.stringify(["personal=personal — not allowed for alpha", "work=Day job", "lab=lab — not allowed for alpha", "client-a=Client A — not allowed for alpha"])) throw new Error(`it offers ${JSON.stringify(offered)}`);
+  if (JSON.stringify(offered) !== JSON.stringify(["personal=personal — not allowed for alpha", "work=Day job", "lab=lab — not allowed for alpha", "client-a=Client A — not allowed for alpha", "__none=No identity"])) throw new Error(`it offers ${JSON.stringify(offered)}`);
   // An identity with nothing allowed for the repo asks first, and sends nothing until answered.
   await page.locator('#idsuses select[data-pickid="alpha"]').selectOption("client-a");
   const offer = '#idsuses [data-offer="alpha"]';
@@ -937,6 +939,42 @@ await check("a reload comes back to the identities, and a repo's name there open
   if (!(await until(async () => await visible("#repopage")))) throw new Error("the repo's name did not open its page");
 });
 
+// Broken by: the page not drawing `pairs_unread`, or keeping the pairs it listed before.
+await check("standing grants skein cannot read are said where they are listed", async () => {
+  held.pairsUnread = { says: "skein cannot read the standing access you gave (parsing /x/git-pair-grants.json: EOF)", fix: "make that file readable" };
+  await page.evaluate(() => go("settings"));
+  await readAgain();
+  if (!(await until(async () => (await page.locator("#idspairsunread").count()) === 1))) throw new Error("the page does not say it");
+  const words = "Skein cannot read the standing access you gave (parsing /x/git-pair-grants.json: EOF). To mend it, make that file readable.";
+  if (await text("#idspairsunread") !== words) throw new Error(`it says ${await text("#idspairsunread")}`);
+  if (await page.locator("#idspairs").count()) throw new Error("it still lists pairs");
+  if (await page.locator("#idsunread").count()) throw new Error("it calls the identities unreadable too");
+  held.pairsUnread = null;
+  await readAgain();
+  if (!(await until(async () => (await page.locator("#idspairsunread").count()) === 0))) throw new Error("it still says it once the file reads again");
+  if (!(await page.locator("#idspairs").count())) throw new Error("the pairs did not come back");
+});
+
+// Broken by: either page reading `identities: null` as none (repo.js's `RP.ids`, identities.js's
+// list), or not drawing `identities_unread`.
+await check("identities skein cannot read are said on both pages, and nothing is called gone or missing", async () => {
+  held.unread = { says: "skein cannot read your GitHub identities (parsing /x/identities.json: EOF)", fix: "make that file readable" };
+  const words = "Skein cannot read your GitHub identities (parsing /x/identities.json: EOF). To mend it, make that file readable.";
+  await page.evaluate(() => go("settings"));
+  await readAgain();
+  if (!(await until(async () => (await page.locator("#idsunread").count()) === 1))) throw new Error("the identities page does not say it");
+  if (await text("#idsunread") !== words) throw new Error(`it says ${await text("#idsunread")}`);
+  if (await page.locator("#idsnone").count()) throw new Error("it says there is no identity");
+  if (!(await page.locator("#idsnew").isDisabled())) throw new Error("it offers to add one");
+  const row = '#idsuses [data-use="alpha"]';
+  if ((await text(`${row} .idtstat`)).trim() !== "Not known") throw new Error(`alpha's row says ${await text(row)}`);
+  if (/gone/i.test(await text("#identities"))) throw new Error("it calls an identity gone");
+  await page.locator(`${row} [data-repo="alpha"]`).click();
+  if (!(await until(async () => (await page.locator("#rpgidsays").count()) === 1))) throw new Error("the repo's page does not say it");
+  if (await text("#rpgidsays") !== words) throw new Error(`the repo's page says ${await text("#rpgidsays")}`);
+  if (!/acts as /.test(await text("#rpsub"))) throw new Error(`its header says ${await text("#rpsub")}`);
+});
+
 await check("the page raised no errors", () => {
   page.seen.sayBlips();
   if (page.seen.errors.length) throw new Error(page.seen.errors.slice(0, 5).join(" | "));
@@ -948,6 +986,6 @@ if (failed.length) {
   await page.screenshot({ path: shot }).catch(() => {});
   console.log(`fixture kept for inspection: ${root} (screenshot ${shot})`);
 }
-await browser.close();
+await closeBrowser(browser);
 const leftRunning = stopThenRemove([root], { keep: failed.length > 0 || !!process.env.SKEIN_KEEP });
 process.exit(failed.length || leftRunning.length ? 1 : 0);

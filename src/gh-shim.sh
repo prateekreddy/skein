@@ -1,10 +1,10 @@
 # The body of the `gh` shim every box is given in place of `gh` (SKEIN-1518, slice 7): it sets
 # `GH_TOKEN` for each call from the box's placed tokens, by the git credential helper's lookup for
-# the repository the call is about. Why, and what it is not, is said where the launcher binds it
-# (`box-session.sh`, the GitHub block).
+# the repository the call is about. Why, and what it is not, is said where the start builds it
+# (`fleet::binds`).
 #
-# Not a script on its own. The launcher writes each box's shim as `#!/bin/sh`, then the three
-# values that are the box's own, then this file, read from beside the launcher:
+# Not a script on its own. `skein box-start` writes each box's shim as `#!/bin/sh`, then the
+# three values that are the box's own, then this file, which it carries (`GH_SHIM_SH`):
 #
 #   skein_gh         the real `gh`, bound into the box at `<box root>/bin/gh.real`
 #   skein_gh_helper  the fleet's git credential helper, `.skein/git-credential-skein`

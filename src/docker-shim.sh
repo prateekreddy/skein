@@ -1,9 +1,9 @@
 # The body of the docker shim every box is given in place of `docker` (SKEIN-1518, slice 7):
 # whose container is this, and one box's Docker commands kept off another's. Why it exists, and
-# what it is not, is said where the launcher binds it (`box-session.sh`, "The docker shim").
+# what it is not, is said where the start builds it (`fleet::binds`).
 #
-# Not a script on its own. The launcher writes each box's shim as `#!/bin/sh`, then the four
-# values that are the box's own, then this file, read from beside the launcher:
+# Not a script on its own. `skein box-start` writes each box's shim as `#!/bin/sh`, then the
+# four values that are the box's own, then this file, which it carries (`DOCKER_SHIM_SH`):
 #
 #   skein_box            the box's name
 #   skein_docker         the real `docker`, bound into the box at `<box root>/bin/docker.real`
@@ -216,7 +216,7 @@ case "$verb" in
     labelled=''
     if [ "$piped" = 0 ]; then
       # The parent through the environment, not `-v`: awk reads escapes in a `-v` value, and a
-      # rootless box's slice has one (`skein-web\x2dmain.slice`).
+      # rootless box's slice has one (`skein-containers-web\x2dmain.slice`).
       body=$(project --profile '*' config 2>/dev/null </dev/null | parent="$skein_cgroup_parent" awk -v box="$skein_box" '
         /^services:/ { in_services = 1; next }
         /^[^ ]/ { in_services = 0 }

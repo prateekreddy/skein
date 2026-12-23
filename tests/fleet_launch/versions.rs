@@ -225,7 +225,7 @@ fn start(
     if workshop {
         script = with_launch_env(&script, "SKEIN_BOX_PRIVILEGED", "1");
     }
-    let launched = own_sandbox(FLEET)
+    let launched = sandbox_itself(FLEET)
         .exec(&script, Duration::from_secs(60))
         .unwrap_or_else(|e| panic!("start {name}: {e}"));
     let anchor = anchor_from_launch(&launched).expect("the launcher reports its anchor pid");
@@ -313,7 +313,7 @@ fn record_start(name: &str, launched: &str, anchor: u32) {
 ///   * `cli`: dropping the entry's package bind (the box runs the sandbox's own `0.0.1`), or the
 ///     command link (no `claude` at all).
 ///   * `other`: a projection that drops the sandbox's own packages.
-///   * every refusal: dropping `--remount-ro "$npm_prefix"` (the tmpfs is writable: `planted`,
+///   * every refusal: dropping the prefix's `--remount-ro` (the tmpfs is writable: `planted`,
 ///     `rm` and `mkdir` succeed), or binding the entry read-write (`append` and `entry` succeed).
 ///   * the spec's versions: naming no CLI for a rolled-out entry the box can be given.
 ///   * `nested`, and the start itself (SKEIN-1971): a prefix that already holds `.skein-sandbox`,
@@ -653,7 +653,7 @@ fn a_box_keeps_the_sandboxs_own_package_across_an_install_into_the_sandbox() {
     let name = "clilive-main";
     let (launched, anchor, report) = start(name, false, &prefix, &agent, "c");
     let in_box = || {
-        own_sandbox(FLEET)
+        sandbox_itself(FLEET)
             .exec(
                 &format!(
                     "nsenter -t {anchor} -U -m --preserve-credentials sh -c \"'{p}/bin/tool' 2>&1\""
@@ -772,7 +772,7 @@ fn an_idle_box_moves_onto_a_rollout_and_a_working_box_does_not() {
             "{name} is behind a rollout and the board would not say so: {:?}",
             stale(name)
         );
-        let still = own_sandbox(FLEET)
+        let still = sandbox_itself(FLEET)
             .exec(
                 &format!(
                     "nsenter -t {} -U -m --preserve-credentials '{p}/bin/claude' --version",
@@ -943,7 +943,7 @@ fn a_repos_rust_toolchain_file_selects_its_toolchain() {
     let (root, prefix, _pins) = versions_fleet("rustrepo");
     let bin = root.join("boxes/.skein/toolchain/cargo/bin");
     fs::create_dir_all(&bin).unwrap();
-    // A real file, as bootstrap leaves it: the launcher binds its shim over this name.
+    // A real file, as bootstrap leaves it: the start binds its shim over this name.
     crate::common::write_executable(
         bin.join("rustup"),
         fs::read(&rustup).expect("read rustup for the fixture toolchain"),
@@ -1006,7 +1006,7 @@ fn a_repos_rust_toolchain_file_selects_its_toolchain() {
 /// What would make each assertion fail:
 ///   * `here` in the wasm box: `wanted_with` reading the repo's file only once a default is rolled
 ///     out (the box runs the bootstrap's toolchain), `repo_toolchain` dropping the targets (no entry
-///     of that name is published, so nothing is bound), or the launcher binding the entry at its
+///     of that name is published, so nothing is bound), or the start binding the entry at its
 ///     own name rather than at the toolchain's (rustup finds no `1.98.1-<triple>`).
 ///   * `elsewhere` in the wasm box: a composed home that leaves out the bootstrap's toolchains or
 ///     names the repo's as the default.
@@ -1193,24 +1193,6 @@ fn the_clean_refuses_a_version_in_use() {
     }
 }
 
-/// **The launcher's table of CLIs is `fleet::versions::CLIS`, row for row.**
-///
-/// What would make it fail: a CLI added to one and not the other, or a package or command spelled
-/// differently in the two.
-#[test]
-fn the_launchers_cli_table_is_this_one() {
-    let script = include_str!("../../src/box-session.sh");
-    let line = script
-        .lines()
-        .find(|l| l.starts_with("skein_clis=("))
-        .expect("the launcher's CLI table");
-    let want: Vec<String> = versions::CLIS
-        .iter()
-        .map(|c| format!("\"{} {} {}\"", c.runtime, c.package, c.command))
-        .collect();
-    assert_eq!(line, format!("skein_clis=({})", want.join(" ")));
-}
-
 /// Start box `name` as [`start`] does, as a box of the repo whose managed store is `store`, so the
 /// launcher gives it the repo's tools area (SKEIN-1431).
 fn start_in_repo(
@@ -1234,7 +1216,7 @@ fn start_in_repo(
         "SKEIN_BOX_TOOLS",
         &skein::util::sh_quote(&skein::fleet::tools_area_id(&store.to_string_lossy())),
     );
-    let launched = own_sandbox(FLEET)
+    let launched = sandbox_itself(FLEET)
         .exec(&script, Duration::from_secs(60))
         .unwrap_or_else(|e| panic!("start {name}: {e}"));
     let anchor = anchor_from_launch(&launched).expect("the launcher reports its anchor pid");

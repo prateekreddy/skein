@@ -173,7 +173,7 @@ outputs and `--check` is a gate.
 **Other readers of the old page**, each repointed or deleted with its feature: SKEIN-1731
 repointed the Rust tests that read the page as text (`src/cockpit.rs`, `src/answer.rs`,
 `src/apiauth.rs`, `src/board.rs`, `src/stream.rs`, `src/health/check.rs`, `src/health/report.rs`,
-`src/fleet/resources.rs`, `tests/page_scripts.rs`) to read /next for every kept feature, and left
+`src/fleet/resources.rs`) to read /next for every kept feature, and left
 the dropped features' tests on `INDEX` for step 4; SKEIN-1732 does the same for the browser suites
 (`tests/ui/lift.mjs`'s `page` and `nextPage`). Run
 `grep -rln 'web/index.html\|cockpit::INDEX\|web/v2.html' src tests tools cockpit` for what is left.
@@ -270,7 +270,7 @@ lanes (`rebuild/firstrun`, `rebuild/firstrun2`), which `onboarding.mjs` needs.
 13. **The Rust tests that read the page as text read `/next` for every kept feature.** The
     `src/cockpit.rs` tests named in §2, `src/answer.rs`, `src/apiauth.rs`, `src/board.rs`,
     `src/stream.rs`, `src/health/check.rs`, `src/health/report.rs`, `src/fleet/resources.rs`,
-    `tests/page_scripts.rs`, `tests/queue_field_readers.rs` (list both pages until the swap).
+    `tests/queue_field_readers.rs` (list both pages until the swap).
 14. **The kept browser suites drive `/next`**: feedback, popups, gitqrefused, jobs, usage,
     addtoken, addlocal, smoke, fence, termkeys, tabs, stream, ptystall; merged with the `next-*`
     suite they overlap.

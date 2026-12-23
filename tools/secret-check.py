@@ -163,6 +163,7 @@ WRITERS = {
 
 # `path::fn` -> why this function takes a credential's bytes out of `Secret`.
 EXPOSED = {
+    "src/fleet/boxgithub.rs::through_broker": "the box's own key to the GitHub broker, in the proxy address of that box's environment, which is where its git and gh present it",
     "src/github.rs::config": "curl's config, fed to curl over stdin so the header never reaches argv",
     "src/apiauth.rs::stored": "handed to `skein doctor` as a String to print the cockpit URL. The "
     "?t= URL is Rule 4's open question (SKEIN-516), and this door closes when that is decided",
@@ -340,35 +341,46 @@ def functions(text):
     return out
 
 
+PAREN_OR_EXPOSE = re.compile(r"[()]|\.expose\(\)")
+
+
 def scan(text):
     """Every string literal, with the calls it is an argument of; and every `.expose()`.
 
-    One forward pass over the text with a stack of open parentheses, each tagged with the name
+    One forward pass over the text with a stack of open parentheses, each read for the name
     written before it — so `.arg(format!("{}", t.expose()))` knows it is inside `arg` as well as
     inside `format!`, which a search backwards from the `.expose()` would get wrong the first time
     a literal between them held a parenthesis.
     """
-    literals, exposures, stack = [], [], []
-    i, n = 0, len(text)
-    while i < n:
-        past = rustcut.skip_token(text, i)
-        if past is not None and past > i:
-            if text[i] != "'" and not text.startswith("//", i) and not text.startswith("/*", i):
-                raw = text[i:past]
-                body = re.sub(r'^b?r?#*"', "", raw)
-                body = re.sub(r'"#*$', "", body)
-                literals.append((i, body, [name for _, name in stack]))
-            i = past
-            continue
-        c = text[i]
-        if c == "(":
-            m = CALLEE.search(text, max(0, i - 64), i)
-            stack.append((i, m.group(1) if m else ""))
-        elif c == ")" and stack:
-            stack.pop()
-        elif c == "." and text.startswith(".expose()", i):
-            exposures.append((i, [name for _, name in stack]))
-        i += 1
+    literals, exposures, stack, names = [], [], [], {}
+
+    def calls():
+        """The name before each open parenthesis, outermost first."""
+        for at in stack:
+            if at not in names:
+                m = CALLEE.search(text, max(0, at - 64), at)
+                names[at] = m.group(1) if m else ""
+        return [names[at] for at in stack]
+
+    def code(lo, hi):
+        for stop in PAREN_OR_EXPOSE.finditer(text, lo, hi):
+            c, i = stop.group(), stop.start()
+            if c == "(":
+                stack.append(i)
+            elif c != ")":
+                exposures.append((i, calls()))
+            elif stack:
+                stack.pop()
+
+    last = 0
+    for i, past in rustcut.tokens(text):
+        code(last, i)
+        if text[i] not in "'/":
+            body = re.sub(r'^b?r?#*"', "", text[i:past])
+            body = re.sub(r'"#*$', "", body)
+            literals.append((i, body, calls()))
+        last = past
+    code(last, len(text))
     return literals, exposures
 
 

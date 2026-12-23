@@ -59,6 +59,9 @@ async function loadInboxLists() {
   if (Array.isArray(disks)) IB.lists.disks = disks;
   if (Array.isArray(packages)) IB.lists.packages = packages;
   if (grants && Array.isArray(grants.requests)) IB.lists.writes = grants.requests;
+  if (grants && Array.isArray(grants.identities)) IB.lists.identities = grants.identities;
+  // Ones read before cannot be chosen while skein cannot read them, so none is offered.
+  else if (idnUnread(grants)) IB.lists.identities = null;
   IB.listsAt = Date.now();
   renderInbox();
 }
@@ -103,6 +106,10 @@ function renderInbox() {
     IB.listsAt = Date.now();
     loadInboxLists();
   }
+  // What led up to each of the first few items is read while the list is on screen, so an item
+  // opened from it has its "Leading up to this" already, and the steps do not arrive after it is
+  // drawn and push its answers down under a press (SKEIN-2030).
+  for (const i of items.slice(0, 10)) if (i.box && i.asked && !IB.steps.has(i.key)) loadInboxSteps(i);
   if (!ibSelected(items)) {
     // A question the box replaced is followed to the card that took its place, with what was
     // being typed into it (SKEIN-1517).
@@ -287,36 +294,14 @@ function renderInboxDetail(item) {
   const past = earlier.length ? `<div class="idfacts"><span class="lab">Earlier answers to this box</span>`
     + earlier.map(d => `<span class="idpast">${esc(d.what)} · ${esc(d.text)} <span class="dim">· ${esc(localStamp(new Date(d.at).toISOString()))}</span></span>`).join("")
     + `</div>` : "";
-  // Not redrawn under someone writing an answer: the stream redraws the page every few seconds,
-  // and a redraw would take the caret out of the field.
-  const active = document.activeElement;
-  const writing = active && (active.id === "inboxreply" || (active.dataset && active.dataset.other !== undefined));
-  if (writing && ibDetail.dataset.item === item.key && !IB.sending && !IB.said) return;
   ibPut(ibDetail, head + `<div class="idbody"><div class="idmain">${body}</div>`
-    + (facts || past ? `<aside class="idside">${facts}${past}</aside>` : "") + `</div>`);
+    + (facts || past ? `<aside class="idside">${facts}${past}</aside>` : "") + `</div>`, item.key);
   ibDetail.dataset.item = item.key;
 }
-// Only when it changed, so a redraw that says the same thing leaves the hover and focus alone.
-// An age is not a change: every read of the queue stamps its own arrival into each age (agedSpan),
-// so a redraw compared whole replaced every row on every read, losing focus and a menu, and setting
-// each age back to what that read said. Where only the ages differ, the drawn spans take the new
-// stamps in place and the tick says them.
-const ibDrawn = new WeakMap();
-const IB_AGED = /<span class="[^"]*" data-age-secs="([^"]*)" data-age-at="([^"]*)">[^<]*<\/span>/g;
-function ibPut(el, html) {
-  const key = html.replace(IB_AGED, "<age>");
-  if (ibDrawn.get(el) === key) {
-    const stamps = [...html.matchAll(IB_AGED)];
-    const drawn = el.querySelectorAll("[data-age-at]");
-    if (drawn.length === stamps.length) {
-      drawn.forEach((d, i) => { d.dataset.ageSecs = stamps[i][1]; d.dataset.ageAt = stamps[i][2]; });
-      tickAges();
-      return;
-    }
-  }
-  el.innerHTML = html;
-  ibDrawn.set(el, key);
-}
+// Through the page's one redraw (redraw.js): only what changed is rebuilt, an age is not a change,
+// and a field being written keeps its text and its caret. The detail's subject is the item, so text
+// typed for one never lands in the next one's field.
+function ibPut(el, html, subject = "") { redraw(el, html, subject); }
 // A question dialog that asks several questions, or lets several options be picked, as a form with
 // one Send (SKEIN-1369): each question, its options to pick, and a line for its own words, which
 // stand in for the picks. What was picked and typed is kept per item across redraws.
@@ -395,13 +380,13 @@ async function ibSend(item, send) {
       // The box withdrew or replaced the question before the press (SKEIN-1517), or another
       // answer got there first (SKEIN-1564): either way a line typed on the card has nowhere to go.
       const refused = inboxRefused(r.status, await r.text().catch(() => ""), ibWhen);
-      if (refused.withdrawn || refused.answered) IB.typed.delete(item.key);
+      if (refused.withdrawn || refused.answered) ibForgetTyped(item.key);
       IB.said = { key: item.key, text: refused.text };
     } else {
       // Where a question's answer went, said once it is there (SKEIN-1375).
       const said = inboxAnswerSaid(item.box, (await r.json().catch(() => null) || {}).posted);
       if (said) notice(said.text, said.ok ? undefined : "warn");
-      IB.typed.delete(item.key);
+      ibForgetTyped(item.key);
       // The next item takes the selection, so answering down the list is one key after another.
       const items = ibItems();
       const i = items.findIndex(x => x.key === item.key);
@@ -418,6 +403,13 @@ async function ibSend(item, send) {
   // to be said on, so it goes in a notice: it is how the person learns the item was stale.
   if (IB.said && !ibItems().some(x => x.key === IB.said.key)) { notice(IB.said.text, "warn"); IB.said = ""; }
   renderInbox();
+}
+
+// What was typed for an item, forgotten once it has gone or has nowhere to go: from the page's
+// record and from the fields themselves, since a redraw keeps what a field holds (redraw.js).
+function ibForgetTyped(key) {
+  IB.typed.delete(key);
+  if (ibDetail.dataset.item === key) for (const f of ibDetail.querySelectorAll("textarea, input[type=text]")) f.value = "";
 }
 
 function ibAct(item, what) {
