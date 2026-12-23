@@ -1082,6 +1082,12 @@ fn start_box_inner(
     // name matches no repo was just let through `refuse_if_uncovered` as UNCOVERED, by somebody's
     // `--uncovered`; recording the repo it was handed here would turn it into a covered box of
     // that repo behind the check that was asked, and make the refusal and the box disagree.
+    //
+    // A name with no record and no box is a box `skein start` is making, so it begins with nothing
+    // an earlier box of the name was given, as an admitted one does.
+    if super::names::recorded_repo(name).is_none() && super::names::name_taken(name) == Ok(false) {
+        super::disk::begin_new_box(name)?;
+    }
     if super::names::recorded_repo(name).is_none()
         && repo_for_box(name).is_some_and(|by_name| by_name.id == repo.id)
     {

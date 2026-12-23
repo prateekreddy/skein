@@ -6,7 +6,8 @@ use super::*;
 // ───────────────────────────── the grant record ─────────────────────────────
 
 /// Every grant on record, expired ones included — the cockpit shows those too, because "this box had
-/// access until Tuesday" is the answer to a question the list exists to answer.
+/// access until Tuesday" is the answer to a question the list exists to answer. One given to an
+/// earlier box of the same name is left out ([`Grant::is_for_this_box`]).
 ///
 /// A file that will not parse reads as no grants, and that is the safe direction *for this read*:
 /// [`access`] denies, the token refresher places nothing, and a box is locked out rather than let
@@ -22,7 +23,11 @@ pub fn grants() -> Vec<Grant> {
 /// the second, so a status is not derived as "withdrawn" from a file nobody could read.
 pub fn grants_on_record() -> Option<Vec<Grant>> {
     match crate::state::access::read_grants(&grants_path()) {
-        Ok(found) => Some(found),
+        Ok(mut found) => {
+            let home = skein_home();
+            found.retain(|g| g.is_for_this_box(&home));
+            Some(found)
+        }
         Err(why) => {
             // Once per process, for `config::load_config`'s reason: this is on the path of the
             // token refresher and of every cockpit poll, and a line per call buries the one line
@@ -56,6 +61,7 @@ pub(super) fn record(req: &Request, hours: Option<i64>) -> Result<(), String> {
     let grant = Grant {
         box_name: req.box_name.clone(),
         repo: req.repo.clone(),
+        made: crate::state::declared::made(&skein_home(), &req.box_name),
         granted: now.to_rfc3339(),
         expires: match hours {
             // A grant with no hours is permanent, and says so by holding no date at all.

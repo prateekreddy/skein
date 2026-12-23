@@ -33,9 +33,18 @@ pub struct Grant {
     /// and so a permanent grant is a deliberate-looking record instead of a timestamp in 2099.
     #[serde(default)]
     pub expires: String,
+    /// Which making of the box it was given to ([`super::declared::made`]). A box made later under
+    /// the same name is another box, and this grant is not its.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub made: String,
 }
 
 impl Grant {
+    /// Whether this was given to the box that has its name now, not to an earlier one.
+    pub fn is_for_this_box(&self, home: &Path) -> bool {
+        self.made == super::declared::made(home, &self.box_name)
+    }
+
     /// Is this grant still good at `now`?
     ///
     /// An unparseable expiry counts as **expired**, not as permanent. The alternative fails open:
@@ -75,6 +84,19 @@ pub fn update_grants<R>(
     change: impl FnOnce(&mut Vec<Grant>) -> Result<R, String>,
 ) -> Result<R, String> {
     super::locks::update_json(path, change)
+}
+
+/// Remove every grant whose box `gone` answers true for, and answer how many went. A file with
+/// none of them is not written, and one that cannot be read is an error and is left as it is.
+pub fn remove_grants(path: &Path, gone: impl Fn(&str) -> bool) -> Result<usize, String> {
+    if !read_grants(path)?.iter().any(|g| gone(&g.box_name)) {
+        return Ok(0);
+    }
+    update_grants(path, |all| {
+        let before = all.len();
+        all.retain(|g| !gone(&g.box_name));
+        Ok(before - all.len())
+    })
 }
 
 /// A box's token directory, inside its state directory: the one directory a credential skein
@@ -552,6 +574,7 @@ mod tests {
             repo: repo.into(),
             granted: "2026-11-20T12:00:00Z".into(),
             expires: expires.into(),
+            ..Default::default()
         }
     }
 
