@@ -2198,7 +2198,10 @@ fn start_the_box(name: &skein::util::Name, opts: &[String]) -> Result<(), StartF
 
 /// Everything `skein start` does before the attach: the box brought up, and the runtime it runs.
 fn bring_up(name: &skein::util::Name, opts: &[String]) -> Result<String, String> {
-    let (repo, branch) = skein::sandbox::start_target(name, flag(opts, "--branch").as_deref())?;
+    let branch = flag(opts, "--branch");
+    // A box that cannot be started is refused before anything is written for it or waited for.
+    // `bring_box_up` asks again once no other start has the box.
+    skein::sandbox::start_target(name, branch.as_deref())?;
     let agent = flag(opts, "--agent").unwrap_or_else(|| skein::repos::agent_for_box(name));
     if !skein::runtime::valid_runtime(&agent) {
         return Err(skein::runtime::runtime_refusal(&agent));
@@ -2214,13 +2217,7 @@ fn bring_up(name: &skein::util::Name, opts: &[String]) -> Result<String, String>
     if opts.iter().any(|o| o == "--uncovered") {
         skein::fleet::allow_uncovered(name, true)?;
     }
-    let warnings = skein::fleet::start_box(
-        name,
-        &repo,
-        &branch,
-        "exec bash -l",
-        skein::place::Purpose::Manual,
-    )?;
+    let (branch, warnings) = skein::sandbox::bring_box_up(name, branch.as_deref())?;
     say_up(name, &branch);
     for warning in warnings {
         eprintln!("{warning}");
@@ -2674,6 +2671,74 @@ mod tests {
             Some("no branch for box web-main"),
             "a failed start must leave its reason for the reconnect to read"
         );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// **`skein start` waits for whoever is starting or restarting its box, then looks again**
+    /// (SKEIN-2063). The cockpit's create runs this command too. The repo is archived while it
+    /// waits, so what it answers says when it looked.
+    ///
+    /// What would make it fail: `bring_up` starting the box without the hold (it ends, or goes into
+    /// the sandbox, while the box is held).
+    #[test]
+    fn a_start_waits_for_the_box_to_be_let_go() {
+        let _env = env_lock();
+        let home = std::env::temp_dir().join(format!("skein-test-cli-{}-held", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        struct PutBack(Vec<(&'static str, Option<std::ffi::OsString>)>);
+        impl Drop for PutBack {
+            fn drop(&mut self) {
+                for (name, was) in self.0.drain(..) {
+                    match was {
+                        Some(v) => std::env::set_var(name, v),
+                        None => std::env::remove_var(name),
+                    }
+                }
+            }
+        }
+        let _put_back = PutBack(
+            ["SKEIN_HOME", "SKEIN_FLEET_ROOT", "SKEIN_WARDEN"]
+                .map(|name| (name, std::env::var_os(name)))
+                .into(),
+        );
+        std::env::set_var("SKEIN_HOME", &home);
+        std::env::set_var("SKEIN_FLEET_ROOT", home.join("fleet"));
+        std::env::set_var("SKEIN_WARDEN", "127.0.0.1:1");
+        let repo = skein::repos::Repo {
+            id: "thing".into(),
+            source: home.join("no-such-remote").to_string_lossy().into(),
+            store: home.join("store/.claude").to_string_lossy().into(),
+            ..Default::default()
+        };
+        skein::repos::save_repos(std::slice::from_ref(&repo)).unwrap();
+        let crossed = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let seen = crossed.clone();
+        let _stood_in = skein::place::seam::install(Box::new(move |argv: &[String]| {
+            seen.lock().unwrap().push(argv.join(" "));
+            Some(vec!["true".into()])
+        }));
+
+        let held = skein::state::locks::take(&skein::state::locks::box_start(&home, "thing-x"))
+            .expect("the hold");
+        let start = std::thread::spawn(|| {
+            super::bring_up(&skein::util::Name::new("thing-x").unwrap(), &[])
+        });
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        assert!(
+            !start.is_finished() && crossed.lock().unwrap().is_empty(),
+            "the start went on while the box was held: {:?}",
+            crossed.lock().unwrap()
+        );
+        skein::repos::save_repos(&[skein::repos::Repo {
+            archived: true,
+            ..repo
+        }])
+        .unwrap();
+        drop(held);
+        let why = start.join().unwrap().expect_err("an archived repo's box");
+        assert!(why.contains("archived"), "{why}");
+        assert!(crossed.lock().unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&home);
     }
 

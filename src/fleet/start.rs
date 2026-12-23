@@ -425,6 +425,9 @@ fn record_provisioned_kit(name: &Name, ns_pid: u32, ns_start: u64, tell: &mut dy
 /// warning, the one line of a start that nothing else would ever say (SKEIN-1937). Every other
 /// line goes to stderr as the start goes, which through the server is its log; this one is handed
 /// back so the caller puts it in front of whoever asked, a route's answer included.
+///
+/// **For a caller holding [`hold_start`]**, which this does not take: `sandbox::bring_box_up`, for
+/// every start a person asks for, and [`start_without_checkout`].
 pub fn start_box(
     name: &Name,
     repo: &Repo,
@@ -2038,16 +2041,16 @@ pub fn ensure_box_session_telling(name: &Name, tell: &mut dyn FnMut(&str)) -> Re
 }
 
 /// **The one hold on starting a box**, until the answer is dropped (SKEIN-2059): taken by a restart
-/// of the whole box for its stop and its start (`sandbox::restart_box`), and by a terminal that
-/// finds its box down ([`ensure_box_session_telling`]). Whoever comes second waits, then looks at
-/// the box as the first left it. A lock per box, so different boxes do not wait on each other.
+/// of the whole box for its stop and its start (`sandbox::restart_box`), by a start
+/// (`sandbox::bring_box_up`, SKEIN-2063), and by a terminal that finds its box down
+/// ([`ensure_box_session_telling`]). Whoever comes second waits, then looks at the box as the first
+/// left it. A lock per box, so different boxes do not wait on each other.
 ///
 /// **Across processes**: a lock on a file (`state::locks::box_start`), so `skein attach` in a
 /// terminal waits for the cockpit server's restart, and is let go if the process holding it dies.
 ///
-/// **Not reentrant, so it is taken only at those two entrances and never by [`start_box`]**, which
-/// both of them run while they hold it. A `skein start` therefore does not take it; one that finds
-/// its box up is [`up_as_a_start_leaves_it`]'s.
+/// **Not reentrant, so it is taken only at those entrances and never by [`start_box`]**, which each
+/// of them runs while it holds it.
 ///
 /// A wait of more than a moment is said to `tell`, because the terminal is otherwise blank for the
 /// minutes a start can take. A lock that cannot be taken at all is said, and the start goes on
