@@ -279,6 +279,11 @@ fn an_idle_server_over_a_working_fleet_spends_little_cpu_and_memory() {
     let home = token_home("idle");
     let built = Instant::now();
     let names = fleet(&home);
+    // The first box holds more than it is allowed, so it is asked for disk all through, and what it
+    // removes is measured at the next tick.
+    let declared = home.join("declared").join(&names[0]);
+    std::fs::create_dir_all(&declared).unwrap();
+    std::fs::write(declared.join("disk"), "1m").unwrap();
     eprintln!(
         "idle-cost: fleet of {BOXES} boxes written in {:.1?}",
         built.elapsed()
@@ -440,15 +445,15 @@ fn an_idle_server_over_a_working_fleet_spends_little_cpu_and_memory() {
         window - SETTLED.as_secs_f64(),
         series.join("\n")
     );
-    // A box that removed something is walked again on the next resource tick, once a minute; the
-    // rest of the fleet keeps the walk the five-minute gate made. The window is five minutes after
-    // the server's own first walk, so the box left alone may see that walk and its one refresh.
+    // A box asked for disk that removed something it was listed with is walked again on the next
+    // resource tick, alone; the rest of the fleet keeps the walk the five-minute gate made. The
+    // window is five minutes after the server's own first walk, so the box left alone may see that
+    // walk and its one refresh.
     let [busy_at, still_at] = &measured;
     assert!(
-        busy_at.len() >= 3,
-        "box {busy} removes an old build session every two seconds, and its disk figure was \
-         measured only at {busy_at:?} in {window:.0} s, so a box that cleans is not measured \
-         afresh: {report}"
+        busy_at.difference(still_at).next().is_some(),
+        "box {busy} is asked for disk and removes old build sessions, and its disk figure was \
+         measured only with the fleet's, at {busy_at:?}, in {window:.0} s: {report}"
     );
     assert!(
         still_at.len() <= 2,

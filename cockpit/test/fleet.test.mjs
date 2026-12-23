@@ -560,3 +560,11 @@ test("a stopped box's row says who stopped it, ahead of its old task", () => {
   assert.equal(rows.find(r => r.name === "gone").doing, "Stopped from the cockpit");
   assert.equal(rows.find(r => r.name === "back").doing, "Fixing the parser");
 });
+
+// What would make it fail: the moment left out of the disk cell, or drawn with none to say.
+test("a box's disk cell says when it was measured", () => {
+  const row = at => fleetRows([{ name: "b", state: "working", disk_at: at }], [{ name: "b", disk_mb: 2048 }], {},
+    { groupOf: () => "active", labelOf: s => s, stamp: (iso, short) => `${iso}/${short}` })[0].disk.hint;
+  assert.match(row("T"), / · measured at T\/true$/);
+  assert.doesNotMatch(row(undefined), /measured/);
+});

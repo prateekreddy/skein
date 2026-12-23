@@ -110,6 +110,7 @@ fn start_producing() {
             // The Inbox beside the board, from the same read (`who_needs_you_from`), and only when
             // something says it may have moved (`stream::queue_due`): it holds a health report.
             let Ok((views, rows)) = tokio::task::spawn_blocking(|| {
+                let _name = skein::util::thread_named("board-inbox");
                 let views = load_views();
                 let rows = skein::stream::queue_due(skein::stream::board_moved(&views))
                     .then(|| skein::queue::who_needs_you_from(&views));

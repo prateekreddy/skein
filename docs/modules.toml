@@ -626,7 +626,8 @@ depends_on = ["boxfile", "config", "registry", "reports", "state", "util"]
 # Inbox is sent anew at the event stream's next turn (SKEIN-1523).
 # `config` and `state` for the root of every box's state directory, `state::boxes::root` given
 # skein's home (SKEIN-1975).
-depends_on = ["asks", "box_rules", "config", "diskask", "fleet", "gitgate", "mailbox", "outbox", "permask", "queue", "state", "substrate", "util"]
+# `unmoved` so a pass reads nothing when no record and no inbox was written (SKEIN-2029).
+depends_on = ["asks", "box_rules", "config", "diskask", "fleet", "gitgate", "mailbox", "outbox", "permask", "queue", "state", "substrate", "unmoved", "util"]
 
 [current.outbox]
 # Each box's outbox (SKEIN-1517): envelopes read once, copied onto the host and refused with a
@@ -638,7 +639,8 @@ depends_on = ["asks", "box_rules", "config", "diskask", "fleet", "gitgate", "mai
 # depends on this module and never the other way.
 # `state` for one box's copy lock, `state::locks::outbox`, and the one way to take it (SKEIN-1516); the
 # outbox's own paths are under the fleet root, not the home.
-depends_on = ["boxfile", "config", "state", "util"]
+# `unmoved` so an outbox and its copies are read again only once one was written (SKEIN-2029).
+depends_on = ["boxfile", "config", "state", "unmoved", "util"]
 
 [current.reports]
 # What a box reports about itself, in the directory under the fleet root only that box can write
@@ -709,9 +711,10 @@ depends_on = ["asks", "board", "box_rules", "ci", "diskask", "gitgate", "health"
 
 [current.reconcile]
 # The registry of the loops `skein-server` runs, and their last run and result (SKEIN-1516). A
-# reconciler is a trait its owner implements, so this module names none of them and depends on
-# nothing; the server registers each.
-depends_on = []
+# reconciler is a trait its owner implements, so this module names none of them; the server
+# registers each. `util` for `thread_named` alone (SKEIN-2029): the thread a pass runs on carries the
+# reconciler's name, so a sample of the server says which pass is busy.
+depends_on = ["util"]
 
 [current.registry]
 # `reports` and `boxfile` for each box's entry, in its own reports and written by the box
@@ -859,7 +862,7 @@ depends_on = ["boxfile", "digest", "probes", "registry", "reports", "util"]
 # shapes `/api/fleet/resources` and `/api/fleet/claude-limits` answer. Types only; the producer in
 # the server reads them. `board` already names `fleet`, so the edge adds no knot.
 # `reconcile` for `Status`, the shape `/api/reconcilers` answers, which it carries to the Fleet page
-# when a pass ended (SKEIN-1523). `reconcile` depends on nothing, so it cannot reach back.
+# when a pass ended (SKEIN-1523). `reconcile` depends on `util` alone, so it cannot reach back.
 depends_on = ["board", "fleet", "queue", "reconcile"]
 
 [current.asks]
@@ -968,6 +971,11 @@ depends_on = ["signal"]
 # and the second is docs/decisions/five-nouns-replace-the-primitives.md §2.3's type rather than a string this module invents. Nothing else: provenance
 # that had to ask `config` or `fleet` anything would be provenance the subject could shape.
 depends_on = ["source"]
+
+[current.unmoved]
+# Whether what a loop reads was written since it last read it, by `lstat` (SKEIN-2029). `boxfile` to
+# hold open a directory a box writes while it looks at what is in it.
+depends_on = ["boxfile"]
 
 [current.update]
 # Whether the skein you are running is the newest one, and the button that makes it so.

@@ -193,6 +193,7 @@ pub fn end(entry: &Entry, got: &Result<Vec<String>, String>) {
 /// so the caller's loop goes on. Returns what the pass returned.
 pub fn tick(entry: &Entry) -> Result<Vec<String>, String> {
     begin(entry);
+    let _name = crate::util::thread_named(entry.reconciler.name());
     let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| entry.reconciler.pass()))
         .unwrap_or_else(|panic| {
             let why = panic

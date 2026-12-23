@@ -237,8 +237,9 @@ export const FLEET_JOBS_UNREAD = "Skein cannot read the queue of heavy jobs, so 
 // whose resume failed `fleetResumeFailed` after the rest of its hint, and one outside the signal
 // wall `fleetUnscoped` after that, and one whose heavy jobs run with no turn on `fleetUnattended` last,
 // or `FLEET_JOBS_UNREAD` while the queue they are in cannot be read, unless the box is stopped.
+// `stamp` is ago.mjs's `localStamp`, for when a box's disk was measured (`disk_at`).
 // `now` ages a quiet box's engine and those jobs, in milliseconds since the epoch.
-export function fleetRows(boxes, loads, res, { groupOf, labelOf, engineState, now = 0, by = "state" } = {}) {
+export function fleetRows(boxes, loads, res, { groupOf, labelOf, engineState, stamp, now = 0, by = "state" } = {}) {
   const r = res || {};
   const byName = new Map((Array.isArray(loads) ? loads : []).map(l => [l.name, l]));
   const memOf = r.workload_max > 0 ? r.workload_max : r.mem_total;
@@ -263,7 +264,8 @@ export function fleetRows(boxes, loads, res, { groupOf, labelOf, engineState, no
     const disk = l && l.disk_mb > 0 ? {
       text: share ? `${fleetGb(l.disk_mb)} / ${fleetGb(share)} GB` : `${fleetGb(l.disk_mb)} GB`,
       pct: flPct(l.disk_mb, share || r.disk_total),
-      hint: share ? `${fleetGb(l.disk_mb)} GB of this box's ${fleetGb(share)} GB share` : `${fleetGb(l.disk_mb)} GB on the disk every box shares`,
+      hint: (share ? `${fleetGb(l.disk_mb)} GB of this box's ${fleetGb(share)} GB share` : `${fleetGb(l.disk_mb)} GB on the disk every box shares`)
+        + (stamp && b.disk_at ? ` · measured at ${stamp(b.disk_at, true)}` : ""),
     } : null;
     return {
       name: b.name,

@@ -1483,8 +1483,9 @@ const FLEET_JOBS_UNREAD = "Skein cannot read the queue of heavy jobs, so it cann
 // whose resume failed `fleetResumeFailed` after the rest of its hint, and one outside the signal
 // wall `fleetUnscoped` after that, and one whose heavy jobs run with no turn on `fleetUnattended` last,
 // or `FLEET_JOBS_UNREAD` while the queue they are in cannot be read, unless the box is stopped.
+// `stamp` is ago.mjs's `localStamp`, for when a box's disk was measured (`disk_at`).
 // `now` ages a quiet box's engine and those jobs, in milliseconds since the epoch.
-function fleetRows(boxes, loads, res, { groupOf, labelOf, engineState, now = 0, by = "state" } = {}) {
+function fleetRows(boxes, loads, res, { groupOf, labelOf, engineState, stamp, now = 0, by = "state" } = {}) {
   const r = res || {};
   const byName = new Map((Array.isArray(loads) ? loads : []).map(l => [l.name, l]));
   const memOf = r.workload_max > 0 ? r.workload_max : r.mem_total;
@@ -1509,7 +1510,8 @@ function fleetRows(boxes, loads, res, { groupOf, labelOf, engineState, now = 0, 
     const disk = l && l.disk_mb > 0 ? {
       text: share ? `${fleetGb(l.disk_mb)} / ${fleetGb(share)} GB` : `${fleetGb(l.disk_mb)} GB`,
       pct: flPct(l.disk_mb, share || r.disk_total),
-      hint: share ? `${fleetGb(l.disk_mb)} GB of this box's ${fleetGb(share)} GB share` : `${fleetGb(l.disk_mb)} GB on the disk every box shares`,
+      hint: (share ? `${fleetGb(l.disk_mb)} GB of this box's ${fleetGb(share)} GB share` : `${fleetGb(l.disk_mb)} GB on the disk every box shares`)
+        + (stamp && b.disk_at ? ` · measured at ${stamp(b.disk_at, true)}` : ""),
     } : null;
     return {
       name: b.name,
@@ -5401,8 +5403,9 @@ function termMayTry(lastTriedAt, now) {
 // The rows of the repo's box table: every box whose `repo` is this one, running ones first, then by
 // name. `running` is the box Stop would stop (`boxCanStop`'s rule, cockpit/src/boxview.mjs): not
 // stopped and not a failed start, and a box up with its agent gone quiet counts (SKEIN-2011), which
-// is also the box a setting read at start is still waiting on.
-function repoBoxRows(boxes, id, { groupOf, labelOf, railDot }) {
+// is also the box a setting read at start is still waiting on. `stamp` is ago.mjs's `localStamp`, for
+// when a box's disk was measured (`disk_at`).
+function repoBoxRows(boxes, id, { groupOf, labelOf, railDot, stamp }) {
   const gib = mb => (mb / 1024).toFixed(mb >= 10240 ? 0 : 1);
   return (boxes || [])
     .filter(b => b && b.repo === id)
@@ -5418,6 +5421,7 @@ function repoBoxRows(boxes, id, { groupOf, labelOf, railDot }) {
         branch: b.branch || "",
         running,
         disk,
+        diskHint: disk && stamp && b.disk_at ? `measured at ${stamp(b.disk_at, true)}` : "",
       };
     })
     .sort((a, b) => (a.running === b.running ? (a.name < b.name ? -1 : a.name > b.name ? 1 : 0) : a.running ? -1 : 1));

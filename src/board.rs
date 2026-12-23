@@ -18,7 +18,7 @@
 //! is read at a glance answers exactly one question and the answer has to be the top row.
 
 use crate::diff::{read_diffstat_file, DiffStat};
-use crate::fleet::{box_disk_limit, fleet_disk_usage};
+use crate::fleet::box_disk_limit;
 use crate::place::{fleet_sandbox, placed_boxes, shared_record};
 use crate::registry::{all_sandboxes, Sandbox};
 use crate::repos::{launch_spec_agent, launch_spec_branch, repo_for_box};
@@ -90,7 +90,7 @@ pub fn load_views() -> Vec<BoxView> {
     names.remove(&fleet);
     // One measurement for the whole board, not one per row: it is a single `du` in the sandbox, and
     // asking per box would be one round trip each for a number they all read from the same walk.
-    let usage = fleet_disk_usage();
+    let usage = crate::fleet::fleet_disk_measured(None, &[]).unwrap_or_default();
     // The heavy-work queue, read once for the board as the disk is: each row says the jobs that run
     // with no turn watching them (SKEIN-1523), or that skein cannot read it.
     let queue = crate::jobs::read_queue(&crate::jobs::queue_path());
@@ -376,7 +376,10 @@ pub fn load_views() -> Vec<BoxView> {
                     (true, Some(rec)) => crate::fleet::signals_on_row(rec),
                     _ => String::new(),
                 },
-                disk_mb: usage.get(&name).copied(),
+                disk_mb: usage.get(&name).map(|(_, mb)| *mb),
+                disk_at: usage
+                    .get(&name)
+                    .map(|(at, _)| at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
                 disk_limit_mb: usage
                     .get(&name)
                     .and(Name::new(&name).and_then(|name| box_disk_limit(&name))),
@@ -662,6 +665,10 @@ pub struct BoxView {
     /// with a sandbox of its own, whose disk is nobody else's problem.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub disk_mb: Option<u64>,
+    /// RFC3339, when the walk that measured `disk_mb` began: five minutes ago at most on a fleet
+    /// whose walk is quick, an hour at most on one whose walk is slow (`util::paced`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub disk_limit_mb: Option<u64>,
     /// The status `claude --continue` exited with, while the agent running is the new conversation

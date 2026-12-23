@@ -2925,7 +2925,7 @@ function renderFleet() {
 
   // The boxes, each with its own jobs under it; a job whose box is not in the list (another
   // machine's, run here in a visiting box) gets a row of its own, so nothing running is missed.
-  const rows = fleetRows(NX.boxes, FL.loads || [], NX.res, { groupOf, labelOf, engineState: boxEngineState, now: Date.now(), by: FL.by });
+  const rows = fleetRows(NX.boxes, FL.loads || [], NX.res, { groupOf, labelOf, engineState: boxEngineState, stamp: localStamp, now: Date.now(), by: FL.by });
   const own = fleetBoxJobs(NX.jobs);
   const head = `<div class="frow fhead">${["Box", "Doing now", "CPU cores", "Memory", "Disk", "For"]
     .map((t, i) => `<span class="lab"${i === 5 ? ' style="text-align:right"' : ""}>${t}</span>`).join("")}</div>`;
@@ -5628,7 +5628,7 @@ function renderRepo() {
     redraw(repoEl, `<div class="phead"><h1>${esc(id)}</h1></div><div class="note" id="rpnote">skein has no repo called ${esc(id)} any more.</div>`, id);
     return;
   }
-  const rows = repoBoxRows(NX.boxes, id, { groupOf, labelOf, railDot });
+  const rows = repoBoxRows(NX.boxes, id, { groupOf, labelOf, railDot, stamp: localStamp });
   const slug = rec && rec.slug;
   const mv = repoMove(rec);
   // A repo that lives only on this machine has no GitHub side: no identity to act as, and none to wait for.
@@ -5647,7 +5647,7 @@ function renderRepo() {
     return `<div class="rprow" data-row="${esc(r.name)}"><button type="button" class="rpbn" data-box="${esc(r.name)}"><span class="dot ${r.dot}"></span>${esc(r.name)}</button>`
       + `<span class="rpst">${esc(r.label)}</span>`
       + `<span class="rpbr"><span class="mono">${esc(r.branch || "—")}</span><span class="rploss ${l.tone}" title="${esc(l.says)}">${esc(l.says)}</span></span>`
-      + `<span class="rpdisk mono">${esc(r.disk)}</span></div>`;
+      + `<span class="rpdisk mono" title="${esc(r.diskHint)}">${esc(r.disk)}</span></div>`;
   }).join("") : `<div class="note">${NX.boxesAt ? "No boxes yet. New box makes one." : "Reading the fleet…"}</div>`;
   html += `</div><aside class="rpside" aria-label="Settings for this repo"><div class="rpshead">Settings for this repo</div>`;
   if (!rec) html += `<div class="note">asking for ${esc(id)}'s settings…</div>`;
