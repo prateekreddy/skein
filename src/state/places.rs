@@ -54,8 +54,9 @@ pub struct PlaceRecord {
     /// Zero in a record written before this existed. Treated as unverifiable, never as a match.
     #[serde(default)]
     pub ns_start: u64,
-    /// Which cover this box was born under — `fleet::launcher_revision` of the `box-session.sh`
-    /// that actually built its namespace, as that script reported it on stdout.
+    /// Which launcher and shims this box was started with: `fleet::launcher_revision`, as the
+    /// launcher that started it reported it on stdout. What skein decided for the start is
+    /// [`Self::born`]'s.
     ///
     /// Recorded because it is unreadable afterwards. `install_launcher` refreshes the script in the
     /// sandbox at every start and every heal, so the copy on disk says what the NEXT box will get
@@ -87,28 +88,28 @@ pub struct PlaceRecord {
     /// that scope was removed (SKEIN-1643) could start a box with; every box starts scoped now, so
     /// `fleet` is a running box that has not restarted since. The rest of the start-time
     /// decisions travel the same way and for one reason: each is a switch in skein's configuration
-    /// whose effect the launcher builds once, and flipping it changes not one byte of
+    /// whose effect a start builds once, and flipping it changes not one byte of
     /// `box-session.sh`, so `fleet::launcher_revision`, which hashes that file, cannot see it. A
     /// running box keeps what it started with until it restarts, and the host can only say so if
     /// the start recorded what it gave (SKEIN-1331). `None` for each is a start too old to say, read as
-    /// neither answer: `is_none_or` in `fleet::cover_is_current` is where that third
-    /// answer is spent, and an unanswerable record is left alone rather than asked to restart.
+    /// neither answer, and left alone rather than asked to restart. Every start keeps them in
+    /// [`Self::born`] too, which is what "restart to apply" reads; this, [`Self::exposure`] and
+    /// [`Self::versions`] stay for the rows and the depot, which read one fact.
     #[serde(default)]
     pub scoped: Option<bool>,
     /// The mount cover the box was born under: `covered`, `workshop` or `uncovered` —
-    /// `fleet::Exposure::spelled` of the cover its spec named, from the same two inputs the
-    /// launcher covers by (`fleet::BoxSpec::exposure`).
+    /// `fleet::Exposure::spelled` of the cover its spec named (`fleet::BoxSpec::exposure`).
     #[serde(default)]
     pub exposure: Option<String>,
-    /// Whether Claude Code's built-in telemetry plugin was allowed in this box at start, which the
-    /// launcher writes into the box's own settings then and only then.
+    /// Whether Claude Code's built-in telemetry plugin was allowed in a box started before
+    /// [`Self::born`], which keeps it now. No start writes it.
     #[serde(default)]
     pub telemetry: Option<bool>,
     /// Whether this box's session was put behind the signal wall at start (SKEIN-1901, the wall is
     /// SKEIN-1898): `scoped`, `unscoped <why>`, or `workshop` — `fleet::signals_said`, what the
-    /// launcher and its helper left in the box's host state. An unscoped box can signal skein and every other
-    /// box, and the launcher's sentence about it went to a stderr nobody reads (SKEIN-846), so this
-    /// is the one place it is kept. `None` is a launcher too old to say, read as neither answer.
+    /// start left in the box's host state. An unscoped box can signal skein and every other
+    /// box, and the start's sentence about it went to a stderr nobody reads (SKEIN-846), so this
+    /// is the one place it is kept. `None` is a start too old to say, read as neither answer.
     #[serde(default)]
     pub signals: Option<String>,
     /// The depot entries this box was given at start: each agent CLI's version and its Rust
@@ -130,9 +131,14 @@ pub struct PlaceRecord {
     /// record from before this field, read as neither answer, as [`Self::scoped`] is.
     #[serde(default)]
     pub kit: Option<String>,
-    /// The walls this box was started behind (SKEIN-1518, slice 8): what `fleet::walls::cover`
-    /// was given, and the lines it rendered for the launcher. See [`WallsBorn`]. `None` is a record
-    /// from before this field, read as neither answer, as [`Self::scoped`] is.
+    /// What this box was started with ([`BornAs`], SKEIN-1518). `None` is a session no start made
+    /// (the adoption path) or a box started before this field; `fleet::why_cover_is_stale` then
+    /// reads the fields that were kept before it.
+    #[serde(default)]
+    pub born: Option<BornAs>,
+    /// The walls of a box started before [`Self::born`]: what `fleet::walls::cover` was given, and
+    /// the lines it rendered. No start writes it now. `None` is read as neither answer, as
+    /// [`Self::scoped`] is.
     #[serde(default)]
     pub walls: Option<WallsBorn>,
     /// Why this box exists — see [`Purpose`].
@@ -156,19 +162,110 @@ pub struct PlaceRecord {
     pub purpose: Purpose,
 }
 
-/// **The walls a box was started behind**, kept so a later skein can say whether it would build
-/// different ones (SKEIN-1518).
+/// Everything one box's start is given, decided before it runs.
 ///
-/// The cover moved out of `box-session.sh` into `fleet::walls`, so `fleet::launcher_revision`,
-/// which hashes the launcher's text, no longer moves when a wall does, and "restart to apply"
-/// would have gone quiet about exactly the change it exists for: a box running older isolation
-/// than a restart would give it. So the start keeps both halves: the inputs the cover was decided
-/// from, and what it rendered. A later skein runs its own `cover` over the same inputs and
-/// compares the lines, which is pure computation over this record, with no file read and no
-/// crossing, on the board's tick. A change in the inputs (a repository registered, the workshop
-/// switch) is the other reasons' to say; this one is the code that turns them into walls.
+/// Fields are the start's inputs in skein's own types; `fleet::BoxSpec::render` is the one place
+/// they become the environment and the words the start reads. `Default` is a spec with nothing in it,
+/// which a test fills in field by field.
 ///
-/// Plain data here rather than `fleet`'s type, because `state` does not depend on `fleet`.
+/// **Here and not in `fleet`** because the placement record keeps the one a box was started with
+/// ([`BornAs`]), and `state` does not depend on `fleet`, which decides it (`fleet::spec`).
+///
+/// **No field holds a credential, only where one is or what it is for**: this is written to a file.
+/// A value of the environment a start inherits is never here, only its name ([`Self::inherits`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BoxSpec {
+    /// The skein that runs the start, `skein box-start --launch`, in front of the launcher
+    /// (`fleet::boxstart::box_start_bin`).
+    pub start_bin: String,
+    /// The workshop box: exempt from the mount cover by a switch somebody threw. Already `false`
+    /// for a visiting box, which is never the workshop box whatever the switch says.
+    pub privileged: bool,
+    /// A box running another machine's job (SKEIN-1742): no login, no keys, no gateways.
+    pub visiting: bool,
+    /// The host mounts the box is covered from, one per line (`fleet::mount_manifest`). Empty when skein
+    /// could not name this box's repository, which is what leaves a box uncovered.
+    pub mounts: String,
+    /// This box's repository store, bound back through the cover. Empty with no repository.
+    pub store: String,
+    /// The master copy of a repo that lives only on this machine (SKEIN-1660), else empty.
+    pub master: String,
+    /// Whether Claude Code's built-in telemetry plugin may run in this box (SKEIN-1225).
+    pub telemetry: bool,
+    /// The repository this box may write on GitHub, `owner/name`, or empty.
+    pub repo: String,
+    /// The sandbox this box lives in, for sentences about it.
+    pub fleet_name: String,
+    /// The depot entries this box is given, by key: each agent CLI and its Rust toolchains
+    /// (SKEIN-1372), only ones the depot holds in a shape a box can be given
+    /// (`versions::wanted_versions`). The start binds what this names.
+    pub versions: std::collections::BTreeMap<String, String>,
+    /// The kinds of project the repo is, when they can be told (SKEIN-1373).
+    pub kinds: Option<String>,
+    /// The repo tools area this box gets, by repo id (`fleet::tools_area_id`): its repo's, or a visiting
+    /// box's repo's. Empty for a box with no area.
+    pub tools: String,
+    /// `$SKEIN_FLEET_ROOT`, which every box's root and the fleet's `.skein` are under.
+    pub fleet_root: String,
+    /// The sandbox user's `HOME`, the sandbox's runtime directory and its shell-environment file:
+    /// where the walls put the peer network, the `/run` cover and the `.sh` cover (slice 8b).
+    pub home: String,
+    pub runtime_dir: String,
+    pub shell_env_file: String,
+    /// The box's own root, pidfile and host state directory.
+    pub root: String,
+    pub pidfile: String,
+    pub state: String,
+    /// The box's cgroup ceiling, the fleet's shared ceilings, and its guarantees.
+    pub limits: String,
+    pub fleet_limits: String,
+    pub guarantees: String,
+    /// The cgroup tree every write a start makes is under (SKEIN-1842).
+    pub cgroup_root: String,
+    /// The boxes' cgroup below it (`fleet::boxes_cgroup_rel`, SKEIN-2020).
+    pub boxes_cgroup: String,
+    /// Where this box's agent keeps its model scratch: the sandbox user's `HOME` joined to
+    /// `fleet::MODEL_SCRATCH`, or empty when there is no `HOME` to join it to. See
+    /// `BoxSpec::identity_env`.
+    pub model_scratch: String,
+    /// The names this box inherits from the environment of whatever starts it (`fleet::inherits`);
+    /// everything else is removed in front of the start. Empty, as in `Default`, inherits
+    /// nothing.
+    pub inherits: Vec<String>,
+    /// Whether the box's "GitHub through the broker" switch is on (`ghbroker::on_for`), whether or
+    /// not there was a broker to send it to ([`Self::gh_broker`]): what [`Self::inherits`] leaves out
+    /// follows the switch.
+    pub brokered: bool,
+    /// The GitHub broker this box goes through (SKEIN-2002), as `<port> <broker dir>`, or empty
+    /// when the fleet has started none (`fleet::gh_broker`). The start reads the box's key and the CA from the
+    /// directory, outside the box, so neither is on this command line.
+    pub gh_broker: String,
+}
+
+/// **What a box was started with, kept so a later skein can say what a restart would change**
+/// (`fleet::why_cover_is_stale`, SKEIN-1518): the spec, and the two parts of the start that skein
+/// works out from the spec alone. A later skein works those out again from this same spec, so a
+/// difference is a change in skein's code; a difference between this spec and the one it would
+/// start the box with now is a change in what skein was told.
+///
+/// Written by the host from what it decided, never from anything the box said, and `places/` is
+/// under skein's home, which a covered box cannot open (`tests/isolation_bwrap/homewalls.rs`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BornAs {
+    pub spec: BoxSpec,
+    /// Its walls, as `SKEIN_BOX_WALLS` gave them to the start (`fleet::BoxSpec::walls`).
+    pub walls: String,
+    /// The environment skein sets in the box, name and value (`fleet::BoxSpec::environment`). What
+    /// the start works out in the sandbox is not here (`place::SESSION_NAMES`' `held` names), and
+    /// one of those is the GitHub broker's address with the box's key in it.
+    #[serde(default)]
+    pub environment: std::collections::BTreeMap<String, String>,
+}
+
+/// **The walls of a box started before [`BornAs`] was kept** (SKEIN-1518, slice 8): the inputs
+/// `fleet::walls::cover` was given and the lines it rendered. Read for such a box, and written by
+/// nothing now; it goes once no running box was started that long ago.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WallsBorn {
     pub fleet_root: String,
@@ -182,7 +279,7 @@ pub struct WallsBorn {
     pub home: String,
     pub runtime_dir: String,
     pub shell_env_file: String,
-    /// `SKEIN_BOX_WALLS` as the launcher was handed it.
+    /// `SKEIN_BOX_WALLS` as the start was handed it.
     pub rendered: String,
 }
 

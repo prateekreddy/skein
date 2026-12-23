@@ -40,6 +40,43 @@ use skein::sandbox::{destroy_box, stop_box};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// **A box that has just been started has nothing to restart for, and what its record says it was
+/// started with is what its session has** (SKEIN-1518). Asked after each way a box is started.
+///
+/// What would make it fail: that start not keeping its spec; a spec it keeps that is not the one it
+/// ran, so a fresh box asks to be restarted; or `BoxSpec::environment` working a value out other
+/// than the session does. The Rust toolchain's names are left out of that half: this fleet has
+/// none, which the record cannot know.
+fn starts_as_recorded(name: &str) {
+    let record = skein::place::shared_record(name).expect("the box is placed");
+    let born = record.born.as_ref().expect("the start kept its spec");
+    assert_eq!(
+        skein::fleet::why_cover_is_stale(name, &record),
+        Vec::<&str>::new(),
+        "a box that has just started asks to be restarted"
+    );
+    let session: std::collections::BTreeMap<String, String> =
+        fs::read(format!("/proc/{}/environ", record.ns_pid))
+            .expect("the session's environment")
+            .split(|b| *b == 0)
+            .filter_map(|e| {
+                let (k, v) = std::str::from_utf8(e).ok()?.split_once('=')?;
+                Some((k.to_string(), v.to_string()))
+            })
+            .collect();
+    let toolchain = |k: &str| k.starts_with("RUSTUP_") || k.starts_with("CARGO_");
+    let differs: Vec<_> = born
+        .environment
+        .iter()
+        .filter(|(k, v)| !toolchain(k) && session.get(*k) != Some(*v))
+        .map(|(k, v)| (k, v, session.get(k)))
+        .collect();
+    assert!(
+        differs.is_empty(),
+        "the record says the session was given what it has not: {differs:?}"
+    );
+}
+
 /// Box `name`'s host state directory, as a string the way these tests compare and format it:
 /// `state::boxes::of_box` under the pinned skein home.
 fn box_state(name: &skein::util::Name) -> String {

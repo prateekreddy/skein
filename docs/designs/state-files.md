@@ -29,7 +29,7 @@ to lock beside it.
 | `versions.json` | `state::versions::Rollouts` | `state::versions::read`, `write`, and `update` under its lock | `fleet::versions` |
 | `server-started.json`, the start record | `state::server_start::StartRecord` | `state::server_start::read`, `write` | `health::repair`, which a server start calls and `skein doctor` reads through |
 | `launch/<name>.json` | `state::launch::LaunchSpec` | `state::launch::read`, `write` | `repos::boxes`, and through it the board, `fleet::start` and `sandbox` |
-| `places/<name>.json` | `state::places::PlaceRecord` | `state::places` | `place::record`, `fleet` |
+| `places/<name>.json` | `state::places::PlaceRecord`, with the `BoxSpec` the box was started with | `state::places` | `place::record`, `fleet` |
 | `starts/<name>.*` | `state::starts::Starting`, plain text for `.step` and `.err` | `state::starts` | `fleet::start` |
 | `declared/<name>/<flag>` | plain text, one value a file | `state::declared::read`, `write`, `write_once`, `clear` | `fleet::declared` |
 | `git-grants.json`, `git-pair-grants.json` | `state::access::Grant` | `state::access::read_grants`, `update_grants` | `gitgate` |

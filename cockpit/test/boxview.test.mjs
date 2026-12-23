@@ -489,3 +489,19 @@ test("a running box whose last start did not finish says so, and Restart is the 
   assert.match(head({ ...box, state: "failed" }).word, /failed to start/);
   assert.equal(boxRestartPlan({ ...box, state: "failed" }, groupOf).whole, false);
 });
+
+// SKEIN-1518: a start's spec is compared whole, so a box can wait on more than the switches. Fails if
+// a key has no words on the page, where it would read as "the last update".
+test("each thing a start is given is named when it changed", () => {
+  const said = key => head({ state: "idle", cover: "older", stale: [key] }).detail;
+  for (const [key, words] of [
+    ["mounts", "a new folder was shared with the fleet"],
+    ["store", "where its repository is kept was changed"],
+    ["moved", "skein's own folder was moved"],
+    ["cgroup", "the way a box's memory is limited was changed"],
+    ["broker-address", "skein's GitHub broker moved"],
+  ]) {
+    assert.equal(said(key),
+      `It started before ${words}, which only a restart of the whole box picks up: Restart does that.`);
+  }
+});

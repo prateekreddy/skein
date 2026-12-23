@@ -55,7 +55,7 @@ drift with every edit; the landmark in the third column is what to search for.
    `a_box_session_inherits_only_its_allow_list`, `tests/fleet_launch/visiting.rs`, and
    `the_rendered_start_hands_the_launcher_only_the_specs_environment` at the spec.
 4. **Versions (N)** (done, slice 4). `BoxSpec::versions` is the map `versions::wanted_versions`
-   decides, and `BornAs` carries it into the placement record; the launcher's `versions_bound`,
+   decides, and `BoxSpec::born` carries it into the placement record; the launcher's `versions_bound`,
    its `SKEIN_VERSIONS` line and `versions_from_launch` are gone. So are the launcher's own checks
    on an entry: its shape and that it is a real directory were `depot::is_published` already, and
    that a CLI's command is npm's link into its own package is `versions::cli_is_bindable`, so the
@@ -185,12 +185,11 @@ drift with every edit; the landmark in the third column is what to search for.
 
    **Restart to apply, after slice 8, is done.** `launcher_revision` hashes the launcher and its
    shim bodies, and the walls are in neither, so a change to `fleet::walls` went unannounced. A
-   start now keeps the walls it gave the box in its placement record (`place::WallsBorn`): the
-   inputs `cover` was decided from, and the lines it rendered. `why_cover_is_stale` renders
+   start keeps the spec and the walls it gave the box in its placement record (`BornAs`; the
+   inputs alone, as `place::WallsBorn`, until the spec was kept). `why_cover_is_stale` renders
    today's cover from those same inputs and reads `launcher` when the lines differ, which is what
    a launcher change read before the walls moved. Pure computation over the record the board
-   already opens: no read and no crossing per tick. A change in the inputs is the other reasons'
-   (workshop, exposure). Proof: `a_box_started_behind_other_walls_reads_as_needing_a_restart`,
+   already opens: no read and no crossing per tick. A change in the inputs is the other reasons'. Proof: `a_box_started_behind_other_walls_reads_as_needing_a_restart`,
    which a sabotage dropping the comparison fails.
 9. **The session (R)**. With everything else rendered, skein runs bwrap itself and reads the pid,
    so `SKEIN_LAUNCHER` and `SKEIN_ANCHOR` go and the script is gone. C becomes `skein` verbs.
@@ -273,8 +272,8 @@ drift with every edit; the landmark in the third column is what to search for.
       resolves — and each has a test that lifts the launcher's block, runs it with stand-in
       writes and commands, and requires the same words; a shim's text is compared by what the
       shell reads back from it, because bash's `%q` quotes differently from `shell_word`, and its
-      static script byte for byte. Then `PlaceRecord` stores the spec, and "restart to apply"
-      becomes the one comparison described next.
+      static script byte for byte. `PlaceRecord` stores the spec, and "restart to apply"
+      is the one comparison described at the end.
 
       *Switched: the verb execs bwrap, and builds the whole mount list, rows 1–18.* The launcher's last act is
       `skein box-start --bwrap` (`exec_bwrap`) in place of `exec bwrap`, handing it the box, its
@@ -384,11 +383,55 @@ Two things the builders take as given: a listing is in name order, dotted names 
 (`binds::names_in`; the order of symlinks into an empty prefix does not change what a box sees); and
 every path is a `String`, as the walls' are, so a path that is not UTF-8 is the verb's to refuse.
 
-## "Restart to apply" once every slice lands
+## "Restart to apply"
 
-`PlaceRecord` stores the spec the box was born with, and `why_cover_is_stale` becomes one
-comparison of it with `BoxSpec::for_box` now, each differing field a reason key: exposure (and
-workshop), scope, telemetry, versions (agent CLI, Rust toolchain), mounts and store (a mount or
-repository added since), limits, kinds, the environment, and the identity environment. The launcher
-revision stops being needed as a proxy for "the code that built the box changed", because the box
-is the spec. Only the kit, which a provision runs after the start, stays a separate comparison.
+A start keeps in the box's `PlaceRecord` what it was started with (`BornAs`): the spec, the walls
+rendered from it, and the environment skein sets in the box, name and value.
+`fleet::why_cover_is_stale` is one comparison of that with now, in two halves:
+
+* **What skein was told** (`respecified`): the stored spec against `BoxSpec::now`, field by field.
+  The function takes the spec apart without `..`, so a field added to `BoxSpec` does not compile until
+  somebody says which reason it is, or why a change to it is none.
+* **What skein's code makes of it** (`remade`): the stored walls, environment and inherited names
+  against the ones today's code makes *from the stored spec*. A difference there is the last update's
+  and reads `launcher`. A session name that changes is noticed here.
+
+| Reason | Fields |
+|---|---|
+| `workshop`, `exposure` | `privileged`, `mounts` (empty or not) |
+| `mounts` | `mounts`: one added that is there to be covered, for a covered box |
+| `store` | `store`, `master` |
+| `scope` | `repo` |
+| `moved` | `fleet_root`, `root`, `state` |
+| `telemetry` | `telemetry` |
+| `agent-cli`, `rust-toolchain` | `versions` |
+| `cgroup` | `boxes_cgroup`, onto agent's user manager |
+| `broker-address` | `gh_broker`, when both name a broker |
+| `home` | `mounts` that left skein's home open (SKEIN-2012) |
+
+**No reason**, each because a restart is not what a change to it needs: the memory limits and
+guarantees, which are applied to running boxes; a mount taken away, which stays hidden; the paths of
+the sandbox's own user, which are read from whoever asks; and the project's kinds (`kinds`), which
+only say where its tools keep their caches. An agent adding a `package.json` is ordinary work, and a
+badge that comes up for that teaches people to ignore the badge, so the new caches wait for the next
+start, whenever it is. Two directories are the same when they
+resolve to the same one.
+
+**Three things stay beside the spec.** The launcher's text and the shims' bodies are a program and
+not an input, so `launcher_revision` stays while there are any. The kit is run by a provision after
+the start (`kit`). The route to GitHub is what the start left behind, not what it was told
+(`gh-broker`). *Not covered*: the start's own Rust past the walls and the environment (the binds of
+`fleet::binds`, the gitconfig, the signal wall), whose result depends on what it finds in the
+sandbox, so a release that changes only those does not ask for a restart.
+
+**A box started before the spec was kept** has none in its record. It is held to what its record
+does say (`respecified_unrecorded`): the launcher revision, its walls and their inputs, its cover,
+its telemetry and its versions. What skein sets in every box is compared with a hash of what it set
+when the spec began to be kept, so such a box is left alone until that changes.
+
+**No credential is in the record**: the spec holds the names a box inherits and never a value, and
+the directory a broker's key is in and never the key. **A box cannot write its record**: `places/`
+is under skein's home, which a covered box cannot open.
+
+The words for each reason are `fleet::RESTART_REASONS`, for `skein doctor`, and
+`BOX_RESTART_REASONS` in `cockpit/src/boxview.mjs`, for the page; a test holds them equal.
