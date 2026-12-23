@@ -1224,7 +1224,8 @@ fn old_build_copies(profile: &Path, dev: u64) -> Vec<std::path::PathBuf> {
                 continue;
             }
             if ext == "d" {
-                let text = std::fs::read_to_string(&path).unwrap_or_default();
+                let text =
+                    crate::boxfile::read_text(&path, super::disk::DEP_FILE_CAP).unwrap_or_default();
                 if text.contains("/registry/src/") || text.contains("/git/checkouts/") {
                     foreign.insert(krate.to_string());
                 } else if !text.is_empty() {
