@@ -153,6 +153,8 @@ fn a_move_hands_the_backup_over_and_shows_a_clean_result() {
 fn a_move_folder_that_is_a_link_is_refused() {
     let r = Rig::new("folder");
     symlink(r.top.join("host"), r.top.join("home/.skein/.skein-move")).unwrap();
+    // A VM that answers, so a move that went on ends here and not in an hour.
+    r.vm("for f in result status back.result back.status; do echo 1 > $f; done");
     for args in [&["migrate"][..], &["migrate", "--back"]] {
         let (out, said) = r.run(args);
         assert!(!out.status.success(), "{said}");
