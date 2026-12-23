@@ -4327,19 +4327,29 @@ const txFindOf = name => {
   return txFound.get(name);
 };
 
+let txDrawn = "";   // the box whose record, search row and all, the pane holds
+// Says why there is no newer record. Over the one on screen when it is this box's, so a search
+// being typed keeps its field; in the pane's place when there is none.
+function txCannot(name, words) {
+  const note = txDrawn === name && txPane.querySelector("#txnote");
+  if (note) { note.textContent = words; note.hidden = false; return; }
+  txDrawn = "";
+  txPane.innerHTML = `<div class="note" id="txnote">${esc(words)}</div>`;
+}
+
 async function showTranscript(name, want) {
   const w = want || txWant.get(name) || { bytes: TX_FIRST };
   txWant.set(name, w);
-  if (!txPane.querySelector(".txmsg")) txPane.innerHTML = `<div class="note">reading the record…</div>`;
+  if (txDrawn !== name && !txPane.querySelector(".txmsg")) txPane.innerHTML = `<div class="note">reading the record…</div>`;
   const where = w.session ? `&session=${encodeURIComponent(w.session)}&at=${Number(w.at) || 0}` : "";
   let d;
   try { d = await boxAsk(`/api/boxes/${encodeURIComponent(name)}/transcript?bytes=${w.bytes}${where}`); }
   catch (e) {
-    if (txShown(name)) txPane.innerHTML = `<div class="note" id="txnote">could not read the record: ${esc(e.message)}</div>`;
+    if (txShown(name)) txCannot(name, `could not read the record: ${e.message}`);
     return;
   }
   if (!txShown(name)) return;
-  if (d.note && !(d.messages || []).length) { txPane.innerHTML = `<div class="note" id="txnote">${esc(d.note)}</div>`; return; }
+  if (d.note && !(d.messages || []).length) { txCannot(name, d.note); return; }
   const kb = n => n < 1048576 ? `${Math.round(n / 1024)} KB` : `${(n / 1048576).toFixed(1)} MB`;
   const older = d.complete
     ? `<div class="txend dim">the beginning of this record</div>`
@@ -4354,7 +4364,8 @@ async function showTranscript(name, want) {
   const back = txFindBack(d);
   // What is being typed survives the redraw: a re-read must not take the field from under a person.
   const typing = document.activeElement && document.activeElement.id === "txq" ? document.activeElement.selectionStart : null;
-  redraw(txPane, `<div class="txtop"><div class="txhead"><span class="mono">${esc((d.path || "").split("/").pop() || "record")}</span>`
+  txDrawn = name;
+  redraw(txPane, `<div class="txtop"><div class="note" id="txnote" role="status" hidden></div><div class="txhead"><span class="mono">${esc((d.path || "").split("/").pop() || "record")}</span>`
     + `<span class="dim" id="txmeta">${(d.messages || []).length} messages · ${kb(d.size || 0)} on disk${d.current === false ? " · an earlier session" : ""}</span>`
     + `<span class="grow"></span><button type="button" class="btn quiet" id="txagain" title="Read the record again">Read again</button></div>`
     + txFindRow(name) + `</div>`
@@ -4546,15 +4557,15 @@ const rulesRead = new Map();   // box -> the last answer, for the tab's count
 const rulesShown = name => NX.place === "box" && NX.box === name && paneOf(name) === "rules";
 // What the tab is doing for the box on screen: `mode` is "", "add", "edit" (of `id`), "retract"
 // (of `id`) or "merge" (of `picked`); `draft` the text being written.
-const rulesFresh = box => ({ box, mode: "", id: "", picked: new Set(), draft: "", scope: "box", said: null, busy: false, past: false, q: "" });
+const rulesFresh = box => ({ box, mode: "", id: "", picked: new Set(), draft: "", scope: "box", said: null, unread: "", busy: false, past: false, q: "" });
 let RL = rulesFresh("");
 
+// Reads the box's rules. The last ones read stay when it fails, for `showRules` to draw under why.
 async function loadRules(name) {
   try {
     rulesRead.set(name, await boxAsk(`/api/boxes/${encodeURIComponent(name)}/rules`));
     return null;
   } catch (e) {
-    rulesRead.delete(name);
     return e.message;
   } finally {
     if (NX.place === "box" && NX.box === name) renderBoxTabs();
@@ -4565,7 +4576,8 @@ async function showRules(name) {
   if (!rulesRead.has(name)) rulesPane.innerHTML = `<div class="note">asking the box…</div>`;
   const failed = await loadRules(name);
   if (!rulesShown(name)) return;
-  if (failed) { rulesPane.innerHTML = `<div class="note" id="rulesnote">could not read this box's rules: ${esc(failed)}</div>`; return; }
+  RL.unread = failed || "";
+  if (failed && !rulesRead.has(name)) { rulesPane.innerHTML = `<div class="note" id="rulesnote">could not read this box's rules: ${esc(failed)}</div>`; return; }
   renderRules();
 }
 
@@ -4587,6 +4599,7 @@ async function sendRuleChange(body) {
   RL.busy = false;
   if (after) {
     rulesRead.set(name, after);
+    RL.unread = "";
     RL.mode = ""; RL.id = ""; RL.picked = new Set(); RL.draft = ""; RL.scope = "box";
     RL.said = { text: rulesDoneSays(body.action), tone: "ok" };
     if (NX.place === "box" && NX.box === name) renderBoxTabs();
@@ -4719,7 +4732,10 @@ function renderRules() {
     html += `<button type="button" class="btn" id="ruleadd">Add a rule</button>`
       + (active.length >= 2 ? `<button type="button" class="btn" id="rulemerge">Merge…</button>` : "");
   }
-  html += `</div><div class="rlsaid${RL.said && RL.said.tone ? ` ${RL.said.tone}` : ""}" id="rulessaid" role="status">${RL.said ? esc(RL.said.text) : ""}</div>`;
+  html += `</div>`;
+  // What is typed in the form or the filter stays, over the rules as last read.
+  if (RL.unread) html += `<div class="rlsaid bad" id="rulesunread" role="status">${esc(`This box's rules could not be read again: ${RL.unread}. Below they are as last read.`)}</div>`;
+  html += `<div class="rlsaid${RL.said && RL.said.tone ? ` ${RL.said.tone}` : ""}" id="rulessaid" role="status">${RL.said ? esc(RL.said.text) : ""}</div>`;
   if (RL.mode === "add") html += `<div class="rlbox">${rulesFormHtml("Add")}</div>`;
   if (RL.mode === "merge") {
     html += `<div class="rlbox"><div class="dim">Pick the rules to merge, then write the one rule that replaces them.</div>${rulesFormHtml(`Merge ${RL.picked.size} rules`)}</div>`;

@@ -22,19 +22,29 @@ const txFindOf = name => {
   return txFound.get(name);
 };
 
+let txDrawn = "";   // the box whose record, search row and all, the pane holds
+// Says why there is no newer record. Over the one on screen when it is this box's, so a search
+// being typed keeps its field; in the pane's place when there is none.
+function txCannot(name, words) {
+  const note = txDrawn === name && txPane.querySelector("#txnote");
+  if (note) { note.textContent = words; note.hidden = false; return; }
+  txDrawn = "";
+  txPane.innerHTML = `<div class="note" id="txnote">${esc(words)}</div>`;
+}
+
 async function showTranscript(name, want) {
   const w = want || txWant.get(name) || { bytes: TX_FIRST };
   txWant.set(name, w);
-  if (!txPane.querySelector(".txmsg")) txPane.innerHTML = `<div class="note">reading the record…</div>`;
+  if (txDrawn !== name && !txPane.querySelector(".txmsg")) txPane.innerHTML = `<div class="note">reading the record…</div>`;
   const where = w.session ? `&session=${encodeURIComponent(w.session)}&at=${Number(w.at) || 0}` : "";
   let d;
   try { d = await boxAsk(`/api/boxes/${encodeURIComponent(name)}/transcript?bytes=${w.bytes}${where}`); }
   catch (e) {
-    if (txShown(name)) txPane.innerHTML = `<div class="note" id="txnote">could not read the record: ${esc(e.message)}</div>`;
+    if (txShown(name)) txCannot(name, `could not read the record: ${e.message}`);
     return;
   }
   if (!txShown(name)) return;
-  if (d.note && !(d.messages || []).length) { txPane.innerHTML = `<div class="note" id="txnote">${esc(d.note)}</div>`; return; }
+  if (d.note && !(d.messages || []).length) { txCannot(name, d.note); return; }
   const kb = n => n < 1048576 ? `${Math.round(n / 1024)} KB` : `${(n / 1048576).toFixed(1)} MB`;
   const older = d.complete
     ? `<div class="txend dim">the beginning of this record</div>`
@@ -49,7 +59,8 @@ async function showTranscript(name, want) {
   const back = txFindBack(d);
   // What is being typed survives the redraw: a re-read must not take the field from under a person.
   const typing = document.activeElement && document.activeElement.id === "txq" ? document.activeElement.selectionStart : null;
-  redraw(txPane, `<div class="txtop"><div class="txhead"><span class="mono">${esc((d.path || "").split("/").pop() || "record")}</span>`
+  txDrawn = name;
+  redraw(txPane, `<div class="txtop"><div class="note" id="txnote" role="status" hidden></div><div class="txhead"><span class="mono">${esc((d.path || "").split("/").pop() || "record")}</span>`
     + `<span class="dim" id="txmeta">${(d.messages || []).length} messages · ${kb(d.size || 0)} on disk${d.current === false ? " · an earlier session" : ""}</span>`
     + `<span class="grow"></span><button type="button" class="btn quiet" id="txagain" title="Read the record again">Read again</button></div>`
     + txFindRow(name) + `</div>`
