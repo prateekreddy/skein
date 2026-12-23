@@ -18,6 +18,9 @@ name: krunboot
 #              under load on the share from host and guest, the escape suite with the network on,
 #              the forwarded port, and the measurements (boot to ready, memory, file speed).
 #
+# It runs when one of those three directories changes, or the workspace's Cargo.toml or Cargo.lock,
+# which the jail is built from (krunboot has its own lockfile).
+#
 # Not a gate of `tools/gates.sh`, for vmmjail.yml's reason: it needs root (the AppArmor profile,
 # the image build) and a hypervisor. Never on `try/**` pushes, and never for a pull request from a
 # fork (the image build runs as root, and the boot runs a fork's VMM). `workflow_dispatch` runs it
@@ -28,9 +31,9 @@ name: krunboot
 on:
   push:
     branches: ["**", "!try/**"]
-    paths: ["krunboot/**", "vmmjail/**", "image/**", ".github/workflows/krunboot.yml"]
+    paths: ["krunboot/**", "vmmjail/**", "image/**", "Cargo.toml", "Cargo.lock", ".github/workflows/krunboot.yml"]
   pull_request:
-    paths: ["krunboot/**", "vmmjail/**", "image/**", ".github/workflows/krunboot.yml"]
+    paths: ["krunboot/**", "vmmjail/**", "image/**", "Cargo.toml", "Cargo.lock", ".github/workflows/krunboot.yml"]
   workflow_dispatch:
     inputs:
       macos_only:

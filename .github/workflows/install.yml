@@ -27,15 +27,22 @@ name: install
 #              links, unit files, units, AppArmor profiles or packages.
 #
 # Not a gate of `tools/gates.sh`: it needs root and a hypervisor. Besides the host side and the
-# image, it runs when the move's own code changes (`src/volume`, `src/fence.rs`), which the
-# `migrate` job drives. Runs on `try/install-*`, `try/fleetmove-*` and `try/fleetback-*` pushes,
+# image, it runs when what these jobs drive for real changes:
+#   the first install   bootstrap.sh, the doorway that answers on :7878, and what cargo builds from.
+#   the move            src/volume and src/fence.rs, and what they stand on: how a file is replaced
+#                       (src/util.rs), where each thing on the volume is and its lock (src/state),
+#                       when a box is idle, and a box's project quota.
+#   the one ceiling     src/fleet/containers.rs, which decides where boxes and containers go.
+# The rest of skein is built and run here too, and is left out because ci.yml tests it without a VM:
+# src/bin/skein.rs's verbs (tests/migrate_fleetmove.rs), and the launcher and the docker shim, which
+# image.yml also runs in the image. Runs on `try/install-*`, `try/fleetmove-*` and `try/fleetback-*` pushes,
 # so a sabotage can be proved there; never for a pull request from a fork.
 on:
   push:
     branches: ["**"]
-    paths: ["krunboot/**", "vmmjail/**", "image/**", "bootstrap.sh", "src/volume/**", "src/volume.rs", "src/fence.rs", ".github/workflows/install.yml", ".github/workflows/fleet-release.yml", ".github/workflows/fleet-linux.yml", ".github/workflows/fleet-macos.yml"]
+    paths: ["krunboot/**", "vmmjail/**", "image/**", "bootstrap.sh", "src/server-doorway.py", "Cargo.toml", "Cargo.lock", "build.rs", "src/volume/**", "src/volume.rs", "src/fence.rs", "src/util.rs", "src/state/home.rs", "src/state/boxes.rs", "src/state/places.rs", "src/state/repos.rs", "src/state/locks.rs", "src/fleet/idle.rs", "src/fleet/quota.rs", "src/fleet/containers.rs", ".github/workflows/install.yml", ".github/workflows/fleet-release.yml", ".github/workflows/fleet-linux.yml", ".github/workflows/fleet-macos.yml"]
   pull_request:
-    paths: ["krunboot/**", "vmmjail/**", "image/**", "bootstrap.sh", "src/volume/**", "src/volume.rs", "src/fence.rs", ".github/workflows/install.yml", ".github/workflows/fleet-release.yml", ".github/workflows/fleet-linux.yml", ".github/workflows/fleet-macos.yml"]
+    paths: ["krunboot/**", "vmmjail/**", "image/**", "bootstrap.sh", "src/server-doorway.py", "Cargo.toml", "Cargo.lock", "build.rs", "src/volume/**", "src/volume.rs", "src/fence.rs", "src/util.rs", "src/state/home.rs", "src/state/boxes.rs", "src/state/places.rs", "src/state/repos.rs", "src/state/locks.rs", "src/fleet/idle.rs", "src/fleet/quota.rs", "src/fleet/containers.rs", ".github/workflows/install.yml", ".github/workflows/fleet-release.yml", ".github/workflows/fleet-linux.yml", ".github/workflows/fleet-macos.yml"]
   workflow_dispatch:
     inputs:
       macos_for:
