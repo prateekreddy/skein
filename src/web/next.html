@@ -2634,6 +2634,9 @@ function ibRestart(item, name) {
     return;
   }
   if (!plan.ask) { ibRestartNow(item, name, plan); return; }
+  ibRestartAsk(item, name, plan);
+}
+function ibRestartAsk(item, name, plan) {
   IB.restart = { key: item.key, name, plan, asking: true, busy: false };
   renderInbox();
   // Cancel has the focus, so a stray Enter costs nothing.
@@ -2655,6 +2658,9 @@ async function ibRestartNow(item, name, plan) {
     d = await r.json().catch(() => ({ ok: false, error: r.statusText }));
   } catch (e) { d = { ok: false, error: e.message }; }
   await Promise.all([loadQueue(), loadInboxLists(), loadBoxes()]);
+  // The agent alone was asked for and the box is out of date, so nothing ended: ask about the box.
+  const older = boxRestartOlder(boxNamed(name), d, groupOf, loginRestartAlso(name, NX.health));
+  if (older) { ibRestartAsk(item, name, older); return; }
   IB.restart = null;
   const out = loginRestarted(name, plan, d, NX.health);
   if (out.ok) notice(out.text);
@@ -3980,10 +3986,22 @@ function pressBoxRestart(name) {
   const mine = boxRestarts.get(name);
   if (!plan || !plan.can || (mine && (mine.busy || mine.asking))) return;
   if (!plan.ask) { restartBoxNow(name, plan); return; }
+  askBoxRestart(name, plan);
+}
+function askBoxRestart(name, plan) {
   boxRestarts.set(name, { plan, asking: true, busy: false, said: "", tone: "" });
   renderBoxHead();
-  // Cancel has the focus, so a stray Enter costs nothing.
-  document.getElementById("boxrestartno")?.focus();
+  // Cancel has the focus, so a stray Enter costs nothing. Only on this box's own page: the server
+  // can be what makes it ask, after the person has gone to another.
+  if (NX.place === "box" && NX.box === name) document.getElementById("boxrestartno")?.focus();
+}
+// Ask about the whole box when `answer`, from `restart-agent`, says it is out of date. Whether it did.
+function askIfOlder(name, answer) {
+  const plan = boxRestartOlder(boxNamed(name), answer, groupOf, loginRestartAlso(name, NX.health));
+  if (!plan) return false;
+  askBoxRestart(name, plan);
+  loadBoxes();
+  return true;
 }
 function cancelBoxRestart(name) {
   boxRestarts.delete(name);
@@ -4006,6 +4024,8 @@ async function restartBoxNow(name, plan) {
       : { method: "POST" });
     d = await r.json().catch(() => ({ ok: false, error: r.statusText }));
   } catch (e) { d = { ok: false, error: e.message }; }
+  if (askIfOlder(name, d)) return;
+  if (d.ok && plan.whole) wiredBoxRestarted(name);
   boxRestarts.set(name, { plan: null, asking: false, busy: false,
     said: d.ok ? plan.done : `${plan.failed}: ${d.error || "no reason given"}`, tone: d.ok ? "ok" : "bad" });
   // The agent's terminal was attached to the session that just ended: drop it, so showing the box
@@ -4932,8 +4952,8 @@ if (rulesPane) {
 // (`tracking::set_box_tracking` records the choice, and revokes a token minted elsewhere), so the
 // box is given its own token by `POST /api/boxes/<name>/sync`, a press of its own on a running box.
 // Its agent reads its MCP servers as it starts, so the answer offers
-// `POST /api/boxes/<name>/restart-agent`. What the button says is cockpit/src/tracking.mjs's
-// `trkBoxWire`.
+// `POST /api/boxes/<name>/restart-agent`; a box out of date is asked about whole (`askIfOlder`).
+// What the button says is cockpit/src/tracking.mjs's `trkBoxWire`.
 //
 // Not here yet: renaming a box (no route renames one), and starting the agent with the sandbox (no
 // setting holds it).
@@ -5084,12 +5104,21 @@ async function restartWiredAgent(name) {
     d = await r.json().catch(() => ({}));
     if (!d.ok) throw new Error(d.error || r.statusText || "no reason given");
   } catch (e) {
+    // Out of date: its page asks about the whole box, whose start loads the tracker's tools too.
+    if (!boxRestarts.get(name)?.busy) askIfOlder(name, d);
     if (boxWiring.name !== name) return;
     boxWiring = { ...boxWiring, busy: "", said: `Its agent was not restarted: ${e.message}`, tone: "bad" };
     renderBoxWire();
     return;
   }
   if (boxWiring.name !== name) return;
+  boxWiring = { name, busy: "", said: "Its agent restarted, with the tracker's tools.", tone: "ok", restart: false };
+  renderBoxWire();
+}
+
+// The whole box restarted, its agent with it, so the agent's restart is no longer offered.
+function wiredBoxRestarted(name) {
+  if (boxWiring.name !== name || !boxWiring.restart) return;
   boxWiring = { name, busy: "", said: "Its agent restarted, with the tracker's tools.", tone: "ok", restart: false };
   renderBoxWire();
 }

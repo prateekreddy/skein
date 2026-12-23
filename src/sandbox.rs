@@ -2394,6 +2394,35 @@ mod tests {
         );
     }
 
+    /// **A start of a box that is already running leaves its record as it is** (SKEIN-2061): it
+    /// launched nothing, so what the record says the box was started with is still so, whichever
+    /// launcher that was.
+    ///
+    /// What would make it fail: `start_box_inner` writing the record over for a session it kept
+    /// (its launcher and spec go empty, and a current box reads as out of date).
+    #[test]
+    fn a_start_of_a_running_box_keeps_what_its_record_says_it_was_started_with() {
+        let _g = env_lock();
+        let fleet = one_box(false, || {});
+        fleet.start().expect("the start that brings the box up");
+        let made = shared_record("thing-x").expect("a started box has a record");
+        assert!(crate::fleet::cover_is_current("thing-x", &made));
+        let older = PlaceRecord {
+            launcher: "an-older-launcher".into(),
+            ..made.clone()
+        };
+        for record in [made, older] {
+            record_place("thing-x", &record).unwrap();
+            fleet.start().expect("a start of a running box");
+            assert_eq!(
+                serde_json::to_value(shared_record("thing-x")).unwrap(),
+                serde_json::to_value(&record).unwrap(),
+                "a start that launched nothing changed the box's record"
+            );
+        }
+        assert_eq!(fleet.launched_by.lock().unwrap().len(), 1);
+    }
+
     /// **A start refused because another start brought the box up meanwhile has what it asked for**
     /// (SKEIN-2059): it answers success, keeps the other start's record, which says which launcher
     /// the box is on, and leaves no failure on the board. A box up on an older launcher is not

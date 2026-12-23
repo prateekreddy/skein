@@ -5,7 +5,7 @@ import { railDot } from "../src/rail.mjs";
 import {
   BOX_PANES, BOX_SETTING_WHEN, boxEngineState, boxHeadState, boxPane, boxSettingRows, boxSettingWrite, fileKind,
   filesCrumbs, filesDir, filesJoin, filesPlaces, filesResolve, rulesCount,
-  boxCanStop, boxEndWait, boxNotUpWhy, destroyArmed, destroyLoss, destroyNotice, boxRestartPlan,
+  boxCanStop, boxEndWait, boxNotUpWhy, destroyArmed, destroyLoss, destroyNotice, boxRestartPlan, boxRestartOlder,
   SAVE_SAYS, saveOffered, savedFile, savedSays,
 } from "../src/boxview.mjs";
 
@@ -453,6 +453,24 @@ test("a reason only the box's start picks up makes it the whole-box restart, sai
   assert.equal(boxRestartPlan({ name: "a", state: "idle", agent: "claude" }, groupOf, ["nothing-known"]).whole, false);
   assert.equal(boxRestartPlan({ name: "a", state: "idle", agent: "claude" }, groupOf, []).whole, false);
   assert.equal(boxRestartPlan({ name: "a", state: "stale" }, groupOf, ["login"]).can, false);
+});
+
+// SKEIN-2061. What would make it fail: the server's `stale` not read (the refusal is then only words,
+// and nothing offers the restart that works), its reasons lost for the row's, or a plan made of an
+// answer that is not about the box's age.
+test("a box the server finds out of date is asked about whole, whatever its row said", () => {
+  const row = { name: "a", state: "idle", agent: "claude", cover: "", stale: [] };
+  const plan = boxRestartOlder(row, { ok: false, error: "x", stale: ["scope"] }, groupOf);
+  assert.deepEqual(plan, boxRestartPlan({ ...row, cover: "older", stale: ["scope"] }, groupOf));
+  assert.equal(plan.whole, true);
+  assert.equal(plan.ask, true);
+  assert.match(boxRestartOlder(row, { ok: false, stale: ["launcher"] }, groupOf, ["login"]).says,
+    /^This box started before the last update and before the fleet held a working Claude login,/);
+  for (const answer of [{ ok: true }, { ok: false, error: "x" }, { ok: false, stale: [] }, null]) {
+    assert.equal(boxRestartOlder(row, answer, groupOf), null, JSON.stringify(answer));
+  }
+  assert.equal(boxRestartOlder({ ...row, state: "stale" }, { ok: false, stale: ["scope"] }, groupOf), null);
+  assert.equal(boxRestartOlder(null, { ok: false, stale: ["scope"] }, groupOf), null);
 });
 
 test("a stopped box or a failed start has nothing to restart, and no box has no plan", () => {

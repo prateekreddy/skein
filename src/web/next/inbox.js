@@ -464,6 +464,9 @@ function ibRestart(item, name) {
     return;
   }
   if (!plan.ask) { ibRestartNow(item, name, plan); return; }
+  ibRestartAsk(item, name, plan);
+}
+function ibRestartAsk(item, name, plan) {
   IB.restart = { key: item.key, name, plan, asking: true, busy: false };
   renderInbox();
   // Cancel has the focus, so a stray Enter costs nothing.
@@ -485,6 +488,9 @@ async function ibRestartNow(item, name, plan) {
     d = await r.json().catch(() => ({ ok: false, error: r.statusText }));
   } catch (e) { d = { ok: false, error: e.message }; }
   await Promise.all([loadQueue(), loadInboxLists(), loadBoxes()]);
+  // The agent alone was asked for and the box is out of date, so nothing ended: ask about the box.
+  const older = boxRestartOlder(boxNamed(name), d, groupOf, loginRestartAlso(name, NX.health));
+  if (older) { ibRestartAsk(item, name, older); return; }
   IB.restart = null;
   const out = loginRestarted(name, plan, d, NX.health);
   if (out.ok) notice(out.text);
