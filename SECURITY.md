@@ -115,13 +115,25 @@ page lists, is the accepted risk and not a vulnerability; a new route is still w
 
   **A known risk, kept on purpose (SKEIN-516):** the cockpit link skein prints ends in `?t=`
   followed by the long-lived `api-token` itself, and the cookie the page swaps it for holds that
-  same token for a year (`src/bin/skein-server/door.rs:151-191`). So anyone who sees that link —
+  same token for a year (`src/bin/skein-server/door.rs:161-198`). So anyone who sees that link —
   over a shoulder, in a screenshot, in shell history or a pasted log — can open the cockpit until
   the token is changed, and changing it means minting a new `api-token`, which signs out every
   browser that holds the old one. Treat the link as you would the token. A way to use it without
   having seen it is still in scope.
-* **Reaching the cockpit from off-origin.** It binds loopback and guards the `Origin` header;
-  bypassing that guard is in scope.
+
+  **The cookie is not kept to the cockpit's port, which is a limit of cookies and not of this one.**
+  A browser sends a host's cookies to every port of that host. So another server on the same machine,
+  opened in the same browser at the same host (a dev server on `127.0.0.1:3000` beside a cockpit on
+  `127.0.0.1:7878`), is sent the `skein_api` cookie, and could keep it or log it. That page cannot
+  use it through the browser (the next item), but the value itself is the `api-token`, and whoever
+  has it can use it without a browser. Opening the cockpit at `localhost` and other local pages at
+  `127.0.0.1`, or the other way round, keeps the cookie from them.
+* **Reaching the cockpit from off-origin.** It binds loopback, and it takes a browser's change or
+  WebSocket only from its own page: the `Origin`'s host and port are the ones the request was sent
+  to, that host is loopback, the tailnet or listed in `SKEIN_ALLOWED_ORIGINS`, and
+  `Sec-Fetch-Site`, where the browser sends it, does not name another site (`from_the_cockpit`,
+  `src/bin/skein-server/door.rs`). The gate asks this of every route, before any handler runs. A
+  page that gets past it, one on another port of the same host included, is in scope.
 * **Content in a repository skein reads turning into execution.** skein reads pull requests, diffs
   and directory listings from repositories it did not write. A file name, a branch name or a PR
   title that runs code is a vulnerability, and this class has produced a real one already.
