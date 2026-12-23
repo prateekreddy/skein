@@ -204,9 +204,9 @@ pub const INHERITED_ENV: &[&str] = &[
 /// holds it (SKEIN-1518, slice 9). Six it consumes (`fleet::boxstart`): the box's walls, the depot
 /// entries it is given and the fleet tests' npm prefix, which it binds; the box's store, which it
 /// records in the checkout and which is a path on the host; and the repo's kinds and the notice,
-/// which it puts into the session's words. Four are switches of the start alone: the telemetry
-/// setting, the repo's tools area, whether the box is a visiting one, and the fleet's ceilings, which
-/// the launcher writes.
+/// which it puts into the session's words. Five are switches of the start alone: the telemetry
+/// setting, the repo's tools area, whether the box is a visiting one, and the fleet's ceilings and
+/// floors, which `skein box-cgroup` writes (the launcher has already unset the floors).
 ///
 /// Two are the sandbox's whole account, and removing them is what the box's GitHub boundary rests
 /// on (SKEIN-1643, `fleet::boxgithub`). `GH_TOKEN` is whatever the sandbox's `github` secret was set
@@ -228,6 +228,7 @@ pub const BOX_START_REMOVES: &[&str] = &[
     "SKEIN_BOX_TOOLS",
     "SKEIN_BOX_VISITING",
     "SKEIN_FLEET_LIMITS",
+    "SKEIN_FLEET_GUARANTEES",
     "GH_TOKEN",
     "SSH_AUTH_SOCK",
 ];
@@ -669,6 +670,9 @@ mod tests {
                 // SKEIN-1518, slice 9: the box's walls, which `skein box-start` applies and
                 // removes before bwrap runs (`BOX_START_REMOVES`).
                 "SKEIN_BOX_WALLS",
+                // SKEIN-1518: the floors, handed to `skein box-cgroup` and held by no box
+                // (`boxcgroup::DIFFERENCES`, 5).
+                "SKEIN_FLEET_GUARANTEES",
                 "SKEIN_FLEET_LIMITS",
                 "SKEIN_NPM_PREFIX",
                 "SSH_AUTH_SOCK",

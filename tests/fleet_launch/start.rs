@@ -820,7 +820,7 @@ fn a_server_restart_repairs_a_fleet_that_predates_it() {
         "a running fleet keeps the launcher it was given"
     );
     assert!(
-        now.contains("apply_fleet_ceilings"),
+        now.contains("box-cgroup \"$box\""),
         "the launcher installed is the embedded one, whole: {now:.120}"
     );
 

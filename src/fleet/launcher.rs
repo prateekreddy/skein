@@ -616,12 +616,17 @@ mod tests {
     }
 
     /// The other direction, and the one that costs a cover rather than a restart: anything the
-    /// launcher *runs* has to move it, including a condition around what it does to a box and not only
-    /// the doing: WHICH boxes get a ceiling can change with no ceiling's own line changing.
+    /// launcher *runs* has to move it, including what it hands on and not only what it does: the
+    /// box's ceiling can change with no ceiling's own line changing. Which boxes get one is
+    /// `fleet::boxcgroup`'s since SKEIN-1518; what the launcher still decides is what it hands that
+    /// verb, so the edit here is a box handed no limits.
     #[test]
     fn a_change_to_who_gets_a_ceiling_moves_the_revision() {
         let before = revision_of(BOX_SESSION_SH);
-        let widened = BOX_SESSION_SH.replace("if [ -z \"$cgroup_mount\" ]; then", "if true; then");
+        let widened = BOX_SESSION_SH.replace(
+            "box-cgroup \"$box\" \"$$\" \"$limits\")",
+            "box-cgroup \"$box\" \"$$\" \"\")",
+        );
         assert_ne!(widened, BOX_SESSION_SH, "the edit did not apply");
         assert_ne!(
             revision_of(&widened),
