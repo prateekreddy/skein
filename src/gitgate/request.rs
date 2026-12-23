@@ -270,6 +270,7 @@ mod tests {
             repo: repo.into(),
             granted: "2026-08-13T00:00:00Z".into(),
             expires: expires.into(),
+            ..Default::default()
         }
     }
 

@@ -759,8 +759,8 @@ fn destroy_box_inner(name: &Name) -> Result<Option<String>, String> {
 /// The other half of forgetting a box, and the half that is not about disk (SKEIN-736).
 ///
 /// [`forget_box_files`] drops the box's live files in the store. This drops what skein *decided*
-/// about it — `privileged`, `disk`, `identity` — and the two request drop-boxes the launcher makes
-/// for it outside its namespace. Neither `destroy_script`'s `rm -rf` nor `forget_box_files` reaches
+/// about it — `privileged`, `disk`, `identity`, its write grants, its answers — and the two request
+/// drop-boxes the launcher makes for it outside its namespace. Neither `destroy_script`'s `rm -rf` nor `forget_box_files` reaches
 /// any of them, so before this every destroyed box left all of those answers on disk under its name, and a box later created with that name read them as its own.
 ///
 /// Best-effort and reported, never fatal: the box itself is already gone by the time this runs, so
@@ -772,8 +772,8 @@ fn forget_what_skein_decided(name: &str) {
     if let Err(why) = crate::fleet::forget_departed_box(name) {
         eprintln!(
             "skein: destroyed {name}, but what skein had DECIDED about it is still on disk, so a \
-             box later created with this name would inherit it — including `privileged`, which \
-             skips every isolation bind. Remove it by hand: {why}"
+             box later created with this name could inherit it, `privileged` included, which skips \
+             every isolation bind. Remove it by hand: {why}"
         );
     }
 }
