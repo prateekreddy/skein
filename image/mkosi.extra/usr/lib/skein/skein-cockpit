@@ -42,7 +42,7 @@ set -eu
 if [ -z "${SKEIN_COCKPIT_SCOPED-}" ]; then
     uid=$(id -u)
     export XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus"
-    scope() { systemd-run --user --scope --quiet --collect --slice=app.slice "$@"; }
+    scope() { systemd-run --user --scope --quiet --collect --slice=app.slice -p OOMPolicy=continue "$@"; }
     n=0
     until scope true >/dev/null 2>&1; do
         n=$((n + 1))
@@ -52,9 +52,13 @@ if [ -z "${SKEIN_COCKPIT_SCOPED-}" ]; then
         fi
         sleep 1
     done
+    # OOMPolicy=continue: a compiler the kernel kills for memory during a first install's build is
+    # one process of this scope, not the scope, and the first install below says what happened.
+    # The default, stop, ended the whole scope at the first kill, this script with it, and the VM
+    # said nothing more (SKEIN-2034).
     if [ "$n" -lt 30 ]; then
         SKEIN_COCKPIT_SCOPED=1 exec systemd-run --user --scope --quiet --collect --slice=app.slice \
-            --description="skein's cockpit" -- "$0" "$@"
+            -p OOMPolicy=continue --description="skein's cockpit" -- "$0" "$@"
     fi
 fi
 
@@ -103,7 +107,9 @@ bootstrap() {
 # The move, run once: its status file says it has been.
 receive() {
     if [ ! -x "$skein" ]; then
-        bootstrap SKEIN_BOOTSTRAP_RECEIVE=1 || return 1
+        # On the console (descriptor 3), not into the move's result: what the first install says
+        # is what `skein-fleet migrate` waits on and gives up on.
+        first_install SKEIN_BOOTSTRAP_RECEIVE=1 >&3 2>&3 || return 3
     else
         : > /boxes/.skein/receive-mode
     fi
@@ -127,29 +133,6 @@ back() {
     chmod 600 "$move/back.bundle.part"
     mv "$move/back.bundle.part" "$move/back.bundle"
 }
-
-if [ "$(arg skein.back)" = 1 ] && [ -f "$move/back.request" ] && [ ! -f "$move/back.status" ]; then
-    echo "skein-cockpit: a move back to sbx: writing this fleet's boxes to $move/back.bundle"
-    rc=0
-    back > "$move/back.result.new" 2>&1 || rc=$?
-    mv "$move/back.result.new" "$move/back.result"
-    echo "$rc" > "$move/back.status"
-    sed 's/^/skein-cockpit: /' "$move/back.result"
-fi
-
-if [ "$(arg skein.move)" = 1 ] && [ -f "$move/move.bundle" ] && [ ! -f "$move/status" ]; then
-    echo "skein-cockpit: a move onto this fleet: receiving $move/move.bundle"
-    rc=0
-    receive > "$move/result.new" 2>&1 || rc=$?
-    mv "$move/result.new" "$move/result"
-    echo "$rc" > "$move/status"
-    sed 's/^/skein-cockpit: /' "$move/result"
-    [ "$rc" = 0 ] || exit "$rc"
-fi
-
-if [ -x "$door" ]; then
-    exec "$door"
-fi
 
 # ## The first install, and what it says when it fails
 #
@@ -226,9 +209,10 @@ failure_kind() {
 stopped() {
     echo "skein-cockpit: the first install stopped: $1"
     echo "skein-cockpit: to go on: $2"
-    exit 1
 }
 
+# Run the first install, with any environment given as arguments for bootstrap.sh: 0 once it has
+# installed, 1 when it has stopped (having said why), 2 when nothing was asked for.
 first_install() {
     pause=30 attempt=0 jobs=''
     while :; do
@@ -239,7 +223,7 @@ first_install() {
         # install starts (the door's tmux session) can hold a pipe's end open for good, and the
         # wait here is for bootstrap.sh itself, not for everything it left running.
         # shellcheck disable=SC2086 # no word at all when $jobs is empty, not an empty one
-        bootstrap ${jobs:+CARGO_BUILD_JOBS=$jobs} > "$log" 2>&1 &
+        bootstrap "$@" ${jobs:+CARGO_BUILD_JOBS=$jobs} > "$log" 2>&1 &
         pid=$!
         tail -n +1 -f --pid="$pid" "$log" &
         tailer=$!
@@ -250,8 +234,7 @@ first_install() {
         wait "$watcher" 2>/dev/null || true
         memory_line /var/tmp/skein-first-install.memory
         # No skein.source: nothing was asked for, which is not a failure.
-        [ "$rc" = 2 ] && exit 0
-        [ "$rc" = 0 ] && exit 0
+        if [ "$rc" = 0 ] || [ "$rc" = 2 ]; then return "$rc"; fi
         last=$(sed '/^[[:space:]]*$/d' "$log" | tail -n 1 | cut -c1-200)
         mem=$(awk '/^MemTotal:/ { print int($2 / 1024) }' /proc/meminfo)
         case $(failure_kind) in
@@ -259,6 +242,7 @@ first_install() {
                 gib=$(df -BG --output=size /boxes 2>/dev/null | tail -n 1 | tr -dc 0-9)
                 stopped "a volume ran out of room (/boxes is ${gib:-?} GiB): $last" \
                     "skein-fleet resize --disk $(( ${gib:-32} * 2 > 64 ? ${gib:-32} * 2 : 64 ))"
+                return 1
                 ;;
             memory)
                 if [ -z "$jobs" ] && [ "$mem" -ge 1536 ]; then
@@ -269,6 +253,7 @@ first_install() {
                 if [ -n "$jobs" ]; then again=" again, building one crate at a time"; else again=''; fi
                 stopped "it was killed for want of memory$again; the VM has $mem MiB" \
                     "skein-fleet resize --memory $((mem < 3072 ? 4096 : mem * 2))"
+                return 1
                 ;;
             network)
                 echo "skein-cockpit: the first install tries again in $pause s: it could not download what it needs ($last)"
@@ -278,9 +263,47 @@ first_install() {
             *)
                 stopped "$last" \
                     "skein-fleet log shows the whole console; skein-fleet stop; skein-fleet start tries it again"
+                return 1
                 ;;
         esac
     done
 }
 
-first_install
+
+if [ "$(arg skein.back)" = 1 ] && [ -f "$move/back.request" ] && [ ! -f "$move/back.status" ]; then
+    echo "skein-cockpit: a move back to sbx: writing this fleet's boxes to $move/back.bundle"
+    rc=0
+    back > "$move/back.result.new" 2>&1 || rc=$?
+    mv "$move/back.result.new" "$move/back.result"
+    echo "$rc" > "$move/back.status"
+    sed 's/^/skein-cockpit: /' "$move/back.result"
+fi
+
+if [ "$(arg skein.move)" = 1 ] && [ -f "$move/move.bundle" ] && [ ! -f "$move/status" ]; then
+    echo "skein-cockpit: a move onto this fleet: receiving $move/move.bundle"
+    rc=0
+    exec 3>&1
+    receive > "$move/result.new" 2>&1 || rc=$?
+    # A first install that stopped writes no status, so the boot after its fix (a resize) receives
+    # the move again rather than starting a fleet without it (SKEIN-2040).
+    if [ "$rc" = 3 ]; then
+        rm -f "$move/result.new"
+        echo "skein-cockpit: the move is received once the first install has gone on, at the next boot"
+        exit 1
+    fi
+    mv "$move/result.new" "$move/result"
+    echo "$rc" > "$move/status"
+    sed 's/^/skein-cockpit: /' "$move/result"
+    [ "$rc" = 0 ] || exit "$rc"
+fi
+
+if [ -x "$door" ]; then
+    exec "$door"
+fi
+
+
+rc=0
+first_install || rc=$?
+# No skein.source: nothing was asked for, which is not a failure.
+[ "$rc" = 2 ] && exit 0
+exit "$rc"
