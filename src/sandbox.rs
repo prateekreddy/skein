@@ -11,7 +11,6 @@ use crate::registry::{parse_registry, store_for_box};
 use crate::repos::{agent_for_box, repo_for_box, write_launch_spec_for_agent, Repo};
 use crate::runtime::*;
 use crate::sbx::{box_liveness, Liveness};
-use crate::tracking::sync_revoke_token;
 use crate::util::valid_name;
 use crate::util::*;
 use chrono::Utc;
@@ -671,9 +670,9 @@ pub fn destroy_typed_name(name: &str, typed: Option<&str>) -> Result<(), String>
 /// teardown leaves the box on the board to retry rather than orphaning a box you can no longer see.
 /// Destructive — the box's tree goes with it.
 ///
-/// `Ok(Some(warning))` is a box that is gone whose work-tracking token could not be revoked: said
-/// to the person who destroyed it, because a bearer token outlives the box and only they can
-/// retire it now (SKEIN-1333). It used to go to the server's stderr, which nobody reads.
+/// `Ok(Some(warning))` is a box that is gone whose work-tracking token could not be revoked: said to
+/// the person who destroyed it, because a bearer token outlives the box (SKEIN-1333). skein goes on
+/// trying where trying can help, and the warning says which (`tracking::LeftToken`, SKEIN-1351).
 pub fn destroy_box(name: &Name) -> Result<Option<String>, String> {
     // Asked before, because afterwards there is no placement either way, and the log must not say
     // a checkout went when there never was a placed one to remove (SKEIN-1627).
@@ -702,14 +701,9 @@ pub fn destroy_box(name: &Name) -> Result<Option<String>, String> {
 fn destroy_box_inner(name: &Name) -> Result<Option<String>, String> {
     // Before the box goes: a bearer token outlives the filesystem it was written to, so a destroy
     // that leaves it live hands the fleet a credential nobody is holding any more. Best-effort by
-    // design — an unreachable gateway must not strand a box on the board — and reported to the
-    // person when it fails, which is the part that was missing.
-    let unrevoked = sync_revoke_token(name).err().map(|why| {
-        format!(
-            "its work-tracking token could not be revoked ({why}). Revoke the agent {name} at \
-             that gateway by hand"
-        )
-    });
+    // design: an unreachable gateway must not strand a box on the board. One that fails is queued
+    // to be tried again once the box is gone, and reported to the person.
+    let live_token = crate::tracking::revoke_or_left(name).err();
     if let Some(rec) = shared_record(name) {
         // Same reasoning as stop_box, and this one REMOVES — `sbx rm -f <box>` aimed at a sandbox
         // that shares the box's name would destroy someone else's work, which is why there is no
@@ -732,7 +726,7 @@ fn destroy_box_inner(name: &Name) -> Result<Option<String>, String> {
         // placement record is one of the two registers `fleet::live_box_names` reads, and the sweep
         // refuses a name that still reads as live.
         forget_what_skein_decided(name);
-        return Ok(unrevoked);
+        return Ok(live_token.and_then(|token| token.hand_on(name)));
     }
     // **A create that failed is removed by forgetting its start record, and only that** (SKEIN-1627).
     // Its row is on the board because of the record (`fleet::boxes_with_start_records`), and
@@ -750,6 +744,7 @@ fn destroy_box_inner(name: &Name) -> Result<Option<String>, String> {
                  again carries on from it"
             )
         });
+        let unrevoked = live_token.and_then(|token| token.hand_on(name));
         return Ok(match (unrevoked, kept) {
             (Some(a), Some(b)) => Some(format!("{a}. {b}")),
             (a, b) => a.or(b),
@@ -1393,6 +1388,53 @@ mod tests {
     use crate::place::{record_place, PlaceRecord};
     use crate::repos::save_repos;
     use crate::testutil::*;
+
+    /// **At server start, the tracker token on record for a box that is gone is queued to be
+    /// revoked, and a live box keeps its own** (SKEIN-1351).
+    ///
+    /// What would make it fail: `departed_box_names` not subtracting the live boxes (the live box's
+    /// token is queued, and its record goes), or `queue_departed_tokens` keeping the departed box's
+    /// record (its connection cannot be removed), or forgetting a token it did not queue.
+    #[test]
+    fn at_start_only_a_departed_boxs_tracker_token_is_queued() {
+        let _g = env_lock();
+        let (home, fleet) = (tempdir(), tempdir());
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_FLEET_ROOT", &fleet);
+        fs::create_dir_all(fleet.join("web-main/tree")).unwrap();
+        crate::tracking::upsert_connection(Some("old"), "old", "http://127.0.0.1:1", None).unwrap();
+        let record = |name: &str| crate::state::boxes::tracking_minted(&home, name);
+        for (name, at) in [
+            ("web-main", "old"),
+            ("web-gone", "old"),
+            ("web-odd", "vanished"),
+        ] {
+            fs::create_dir_all(record(name).parent().unwrap()).unwrap();
+            fs::write(record(name), at).unwrap();
+        }
+
+        let gone = crate::fleet::departed_box_names().unwrap();
+        assert_eq!(gone, ["web-gone", "web-odd"]);
+        let said = crate::tracking::queue_departed_tokens(&gone);
+        assert_eq!(said.len(), 2, "{said:?}");
+        assert!(
+            said[1].contains("Revoke the agent web-odd"),
+            "a token nothing here can revoke was not handed on: {said:?}"
+        );
+        assert_eq!(
+            crate::tracking::pending_revocations().unwrap(),
+            [("web-gone".to_string(), "old".to_string())]
+        );
+        assert!(!record("web-gone").exists());
+        assert!(record("web-main").exists() && record("web-odd").exists());
+        // The live box still holds the connection, and the departed one no longer does.
+        let held = crate::tracking::remove_connection("old").unwrap_err();
+        assert!(
+            held.contains("web-main") && !held.contains("web-gone"),
+            "{held}"
+        );
+    }
 
     #[test]
     fn repo_launch_command_uses_skein_kit_and_persistent_session() {

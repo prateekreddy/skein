@@ -109,8 +109,8 @@ impl Reconciler for Pairs {
     }
 }
 
-/// **A token a tracking change could not revoke, tried again** (SKEIN-1333, the owner's decision
-/// of 2026-10-26: save and warn). The person was told when they made the change; this is the
+/// **A token a tracking change or a destroy could not revoke, tried again** (SKEIN-1333, the owner's
+/// decision of 2026-10-26: save and warn; SKEIN-1351). The person was told at the time; this is the
 /// "skein will try again" half. Five minutes: nothing is waiting on it, and a tracker that was down
 /// is usually back by then.
 struct Revocations;
@@ -120,7 +120,7 @@ impl Reconciler for Revocations {
         "revocations"
     }
     fn keeps(&self) -> &'static str {
-        "each token a tracking change could not revoke, revoked"
+        "each token a tracking change or a deleted box left unrevoked, revoked"
     }
     fn every(&self) -> Duration {
         Duration::from_secs(300)
