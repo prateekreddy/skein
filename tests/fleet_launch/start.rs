@@ -340,6 +340,13 @@ fn start_box_leaves_a_box_that_is_actually_usable() {
         Some(serde_json::Value::Bool(false)),
         "a new box's Claude Code would run its telemetry plugin although the fleet never allowed it"
     );
+    // ---- and takes a message from another box without asking anyone first ----
+    // What fails it: `fleet::boxstart::accept_peers` not writing the key.
+    assert_eq!(
+        peer_messages_in(name),
+        Some(serde_json::json!("accept")),
+        "a new box holds another box's message for an approval nobody is there to give"
+    );
 
     // ---- the sandbox cycles: the tree survives, the session does not ----
     // Measured against a real sandbox, not imagined: after sbx restarted skein-fleet, the box's
@@ -519,6 +526,8 @@ fn start_box_leaves_a_box_that_is_actually_usable() {
         None,
         "the relaunch half below would be about nothing"
     );
+    // And somebody in the box chose to hold other boxes' messages.
+    hold_peer_messages_in(name);
     ensure_box_session(&skein::util::Name::new(name).unwrap())
         .expect("restart the session from the tree");
     assert_eq!(
@@ -568,6 +577,14 @@ fn start_box_leaves_a_box_that_is_actually_usable() {
         Some(serde_json::Value::Bool(false)),
         "a box relaunched by ensure_box_session would run Claude Code's telemetry plugin although \
          its repo never allowed it"
+    );
+
+    // And still holds messages, as whoever uses it chose. What fails it: `accept_peers` writing
+    // `accept` over a value that is there.
+    assert_eq!(
+        peer_messages_in(name),
+        Some(serde_json::json!("hold")),
+        "a relaunch turned a box that holds other boxes' messages back to accepting them"
     );
 
     // ---- the fleet's setting allows the plugin again, at the box's next start (SKEIN-1225) ----
@@ -807,7 +824,7 @@ fn a_server_restart_repairs_a_fleet_that_predates_it() {
         "a running fleet keeps the launcher it was given"
     );
     assert!(
-        now.contains("apply_fleet_ceilings"),
+        now.contains("box-cgroup \"$box\""),
         "the launcher installed is the embedded one, whole: {now:.120}"
     );
 
@@ -969,5 +986,22 @@ fn forget_telemetry_plugin_in(name: &str) {
     {
         plugins.remove("telemetry@builtin");
     }
+    fs::write(&path, serde_json::to_string_pretty(&parsed).unwrap()).unwrap();
+}
+
+/// `crossSessionInbound` in the box's user settings: what Claude Code does with a message from
+/// another session. `None` where it is not set.
+fn peer_messages_in(name: &str) -> Option<serde_json::Value> {
+    let text = fs::read_to_string(box_user_settings(name)).ok()?;
+    let parsed: serde_json::Value = serde_json::from_str(&text).ok()?;
+    parsed.get("crossSessionInbound").cloned()
+}
+
+/// Set `crossSessionInbound` to `hold` in the box's user settings, keeping the rest.
+fn hold_peer_messages_in(name: &str) {
+    let path = box_user_settings(name);
+    let mut parsed: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    parsed["crossSessionInbound"] = serde_json::json!("hold");
     fs::write(&path, serde_json::to_string_pretty(&parsed).unwrap()).unwrap();
 }

@@ -47,7 +47,7 @@ ran() { # <what> <command...>: the command, through sudo for real, must succeed
 }
 
 echo "sudoers-check: what skein runs is admitted"
-# src/box-session.sh: `ensure_container_cgroup`, the per-box block, `apply_fleet_ceilings`
+# src/fleet/boxcgroup.rs, in the launcher's words: a box's cgroup, its leaf, the shared ceilings
 allowed mkdir -p "$cg"
 allowed mkdir -p "$cg/containers"
 allowed mkdir -p "$cg/web-main"

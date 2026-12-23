@@ -361,6 +361,60 @@ pub fn create_env() -> Vec<(String, String)> {
     vec![("DOCKER_SANDBOXES_ROOT_SIZE".to_string(), disk)]
 }
 
+/// What `skein doctor` can say about one mount of the fleet sandbox, from this namespace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MountSeen {
+    /// Something is mounted at the path.
+    Mounted,
+    /// Nothing is mounted at it and the directory is not there: boxes for it come up with no store.
+    Absent,
+    /// Nothing is mounted at it while something is mounted beneath it: the hollow directory a
+    /// create line short of this mount leaves, whose binds below made it exist.
+    Hollow,
+    /// The directory is there and nothing is mounted at it or beneath it. Not called missing: run
+    /// inside a box, this reads the box's namespace, where a path can be visible through the `/`
+    /// dev-bind with no mount of its own.
+    Unconfirmed,
+}
+
+/// Each mount of the set the fleet sandbox is created from ([`fleet_serve_mounts`], what
+/// [`create_line`] hands over, the volume root in it), judged against `mountinfo` (the mount
+/// points, one per line, as `/proc/self/mountinfo`'s fifth field writes them) and `is_dir`.
+///
+/// Whether the directory is there cannot settle the volume root on its own: on a fleet created
+/// without it, `repos/` and `boxes/` are the mounts, binding them makes the volume root exist as
+/// an ordinary directory, and that is the fleet whose install `bootstrap.sh` refuses. So a mount
+/// beneath the path with none at it is [`MountSeen::Hollow`].
+///
+/// Mountinfo escapes space, tab, newline and backslash as octal, so each path is escaped the same
+/// way rather than the field unescaped: that direction is total, the other guesses.
+pub fn mount_rows(mountinfo: &str, is_dir: impl Fn(&str) -> bool) -> Vec<(String, MountSeen)> {
+    let mounted_at: std::collections::HashSet<&str> = mountinfo.lines().collect();
+    fleet_serve_mounts()
+        .into_iter()
+        .map(|path| {
+            let escaped = path
+                .replace('\\', "\\134")
+                .replace(' ', "\\040")
+                .replace('\t', "\\011")
+                .replace('\n', "\\012");
+            let seen = if mounted_at.contains(escaped.as_str()) {
+                MountSeen::Mounted
+            } else if !is_dir(&path) {
+                MountSeen::Absent
+            } else if mounted_at
+                .iter()
+                .any(|m| m.starts_with(&format!("{escaped}/")))
+            {
+                MountSeen::Hollow
+            } else {
+                MountSeen::Unconfirmed
+            };
+            (path, seen)
+        })
+        .collect()
+}
+
 /// Every host directory the fleet sandbox must be able to see.
 ///
 /// [`fleet_workspace`] covers repos skein manages, whose mirror and store both live under it. It

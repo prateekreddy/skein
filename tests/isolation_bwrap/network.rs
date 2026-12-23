@@ -55,6 +55,10 @@ struct Peers {
     /// `connect()` whatever the mounts say, which would make every transport answer "no" and every
     /// assertion below vacuous.
     _peer: std::os::unix::net::UnixListener,
+    /// Two more listeners in the runtime directory, for the same reason: a rootless Docker's socket
+    /// where the fleet image's daemon puts it, and one where agent's user manager keeps its own.
+    _docker: std::os::unix::net::UnixListener,
+    _manager: std::os::unix::net::UnixListener,
 }
 
 impl Peers {
@@ -71,6 +75,7 @@ impl Peers {
             // this block opens a hole in is only worth anything if the hole is the size of one
             // directory, and nothing here says so unless something else is there to stay hidden.
             runtime.join("some-daemon"),
+            runtime.join("systemd"),
         ] {
             fs::create_dir_all(&p).unwrap();
         }
@@ -88,18 +93,25 @@ impl Peers {
         fs::write(runtime.join("bus-socket-marker"), "not the peer network\n").unwrap();
         let peer = std::os::unix::net::UnixListener::bind(runtime.join("cc-socks/4242.sock"))
             .expect("a listening peer");
+        let docker = std::os::unix::net::UnixListener::bind(runtime.join("docker.sock"))
+            .expect("a listening rootless Docker");
+        let manager = std::os::unix::net::UnixListener::bind(runtime.join("systemd/private"))
+            .expect("a listening user manager");
         Peers {
             sandbox_home,
             box_home,
             runtime,
             _peer: peer,
+            _docker: docker,
+            _manager: manager,
             dir,
         }
     }
 
     /// What this box can reach of that peer, and of the runtime directory around it.
     ///
-    /// Five lines: `discovery`, `transport`, `neighbour`, `socket-dir` and `secrets`. `peers` is what an old
+    /// Seven lines: `discovery`, `transport`, `neighbour`, `socket-dir`, `secrets`, `docker` and
+    /// `manager`, the last two whether the box connects to those sockets. `peers` is what an old
     /// host puts in `$SKEIN_BOX_PEERS`, the per-repo switch that is gone (SKEIN-1618) — `None` for
     /// a host that does not set it. Nothing reads it, and the tests below say so.
     fn seen(&self, privileged: bool, peers: Option<&str>) -> String {
@@ -124,7 +136,13 @@ impl Peers {
                      \x20   print('transport no-' + e.__class__.__name__)\n\
                      print('neighbour', 'yes' if os.path.isfile(neighbour) else 'no')\n\
                      print('socket-dir', 'yes' if os.path.isdir(socks) else 'no')\n\
-                     print('secrets', 'yes' if os.path.exists('/run/secrets/planted') else 'no')\n";
+                     print('secrets', 'yes' if os.path.exists('/run/secrets/planted') else 'no')\n\
+                     for name, at in (('docker', 'docker.sock'), ('manager', 'systemd/private')):\n\
+                     \x20   s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)\n\
+                     \x20   try:\n\
+                     \x20       s.connect(os.path.join(os.path.dirname(socks), at)); print(name, 'yes')\n\
+                     \x20   except OSError:\n\
+                     \x20       print(name, 'no')\n";
         let args = [
             self.sandbox_home
                 .join(".claude/sessions/4242.json")
@@ -280,6 +298,52 @@ fn nothing_but_the_socket_directory_comes_through_the_run_cover() {
         "no",
         "the peer network's bind carried the whole runtime directory through the cover, not just \
          the socket directory:\n{open}"
+    );
+}
+
+/// **A rootless Docker's socket comes through the `/run` cover, and agent's user manager's does
+/// not** (SKEIN-2016, SKEIN-2026).
+///
+/// In the fleet image both are in agent's runtime directory. A box reaches Docker by decision (R11).
+/// The user manager would let it start a process outside its box and lift the fleet's ceilings with
+/// `systemctl --user set-property`, so it stays behind the cover. `image/docker-check.sh` checks the
+/// other half on the built image: that the manager's socket is in that directory and none of its
+/// sockets is abstract.
+///
+/// The workshop box has no `/run` cover and connects to both, so the covered box's refusal is the
+/// cover's and not a socket nothing listens on.
+///
+/// **What would make this fail.** Dropping `rootless_docker` from the walls (`docker` reads `no`);
+/// dropping the runtime directory's `--tmpfs`, or binding the whole directory back to reach the
+/// Docker socket (`manager` reads `yes`).
+#[test]
+fn a_rootless_dockers_socket_comes_through_the_run_cover_and_the_user_managers_does_not() {
+    if !bwrap_works() {
+        return skip(
+            "bwrap cannot create a user namespace here, so which sockets come through the /run \
+             cover was NOT checked",
+        );
+    }
+    let f = Peers::make("rootless");
+    let ordinary = f.seen(false, None);
+    assert_eq!(
+        answer(&ordinary, "docker"),
+        "yes",
+        "a box cannot connect to the rootless Docker's socket, so its docker finds no daemon:\n\
+         {ordinary}"
+    );
+    assert_eq!(
+        answer(&ordinary, "manager"),
+        "no",
+        "a box connects to agent's user manager, which starts processes outside every box:\n\
+         {ordinary}"
+    );
+    let workshop = f.seen(true, None);
+    assert_eq!(
+        (answer(&workshop, "docker"), answer(&workshop, "manager")),
+        ("yes", "yes"),
+        "the box with no /run cover cannot connect either, so the refusal above proves nothing:\n\
+         {workshop}"
     );
 }
 

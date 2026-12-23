@@ -137,6 +137,16 @@ fn handed_with(cmd: &mut Command, pin: TheDoorwaysPin) -> (Child, String) {
         cmd.pre_exec(move || on_the_first_descriptor(fd));
     }
     cmd.env("LISTEN_FDS", "1").env_remove("LISTEN_PID");
+    // The fleet repair runs `skein box-cgroup --ceilings` with the fleet's installed skein
+    // (`fleet::ceilings_command`, SKEIN-1518), and a fixture fleet has none installed: this names
+    // the binary under test, as `common::env_pins` does for a box start. A test that named one
+    // keeps it.
+    if !cmd
+        .get_envs()
+        .any(|(key, _)| key == OsStr::new("SKEIN_BOX_START_BIN"))
+    {
+        cmd.env("SKEIN_BOX_START_BIN", env!("CARGO_BIN_EXE_skein"));
+    }
     match pin {
         TheDoorwaysPin::Set => cmd.env(INHERITED_ONLY, "1"),
         TheDoorwaysPin::Unset => cmd.env_remove(INHERITED_ONLY),

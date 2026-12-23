@@ -47,13 +47,13 @@ wherever it moves next.
 
 | when | what | where |
 |---|---|---|
-| **every box start** | create the box's cgroup, enable `+memory +pids +cpu` on the parent | `box-session.sh`, `ensure_container_cgroup` |
-| **every box start** | enable `+memory +pids` on the box's own cgroup root, then write `memory.max`, `memory.high`, `pids.max` | `box-session.sh`, the `cgroup_root=` block |
-| **every box start** | make the box's leaf, `<box>/box`, hand `+cpu` and `+memory` on from the box's cgroup, write the leaf's `cpu.weight` and `memory.min`, and move the session into the leaf (`cgroup.procs`) | `box-session.sh`, the `box_leaf=` block |
+| **every box start** | create the box's cgroup, enable `+memory +pids +cpu` on the parent | `fleet/boxcgroup.rs`, `ensure_container_cgroup` (run by `box-session.sh` as `skein box-cgroup`) |
+| **every box start** | enable `+memory +pids` on the box's own cgroup root, then write `memory.max`, `memory.high`, `pids.max` | `fleet/boxcgroup.rs`, `place` |
+| **every box start** | make the box's leaf, `<box>/box`, hand `+cpu` and `+memory` on from the box's cgroup, write the leaf's `cpu.weight` and `memory.min`, and move the session into the leaf (`cgroup.procs`) | `fleet/boxcgroup.rs`, `place` |
 | **every heavy-job grant** | make the job's cgroup, `<box>/job-<id>`, write its `cpu.weight` and `memory.min`, and move the wrapper into it; each tick, write every running job's `cpu.max` at its granted cores while another job runs or waits, and `max` while it is alone; at the job's end write its `cgroup.kill` if the wrapper is gone, read it and `rmdir` it | `jobs/cgroup.rs`, `place`, `cap`, `finish`, `sweep` |
 | **every queue tick** | write each box cgroup's `cpu.weight` from its running jobs' granted cores, and its leaf's `cpu.weight` at `BOX_LEAF_WEIGHT`, each when it changed | `jobs/cgroup.rs`, `weigh_boxes` |
-| **every server start** | write cgroup ceilings for every box — `heal_fleet` shells the launcher's `--ceilings` path, a *different* mechanism from the per-box writes above | `fleet/limits.rs`, `apply_box_limits` → `box-session.sh`, `apply_fleet_ceilings` |
-| cockpit "apply now" | write one box's ceilings with `sudo tee` | `fleet/limits.rs`, `apply_box_limits` |
+| **every server start** | write cgroup ceilings for every box — `heal_fleet` runs `skein box-cgroup --ceilings` in the sandbox, a *different* mechanism from the per-box writes above | `fleet/limits.rs`, `apply_box_limits` → `fleet/boxcgroup.rs`, `apply_fleet_ceilings` |
+| cockpit "apply now" | write one box's ceilings, directly and then with `sudo tee` | `fleet/limits.rs`, `apply_box_limits` |
 | **every box start** | replay the approved-package manifest as root (via `ensure_fleet`, not on server start) | `fleet/substrate.rs`, `ensure_substrate` → `substrate::approved_packages` |
 | **every box start** | create and chown the fleet root (one caller: `ensure_fleet`) | `fleet/create.rs`, `ensure_fleet_root` |
 | every box start **and** every server start | write `/etc/docker/daemon.json` (ensure *and* heal) | `fleet/containers.rs`, `install_docker_config` |
@@ -270,7 +270,7 @@ been derived from:
 | `ensure_fleet_door` | in-sandbox, unprivileged — the doorway that holds the cockpit port across restarts, and the server behind it |
 | `ensure_box_session` | box |
 | `ensure_store`, `ensure_probe_all`, `ensure_probe_in`, `ensure_mirror`, `ensure_volume` | filesystem |
-| `heal_fleet` | **sandbox root** (cgroup ceilings, by shelling the launcher's `--ceilings` path) |
+| `heal_fleet` | **sandbox root** (cgroup ceilings, by running `skein box-cgroup --ceilings`) |
 
 Note `ensure_probe_all` deserves its own line in any design: it writes 19 scripts and rewrites
 **every registered repo's `settings.json` on every server start** — no longer to add skein's hooks,

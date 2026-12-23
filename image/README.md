@@ -189,7 +189,7 @@ and `/host/etc` and `/host/etc/shadow` are root's.
 So the fleet's one ceiling, `skein=` in the plan, is written on `skein.slice` and covers boxes and
 containers together, first come, as `/skein` did when containers were in `/skein/containers`; the
 containers' share is on `skein-containers.slice` inside it. Both go through `agent`'s user
-manager (`systemctl --user set-property --runtime`, the launcher's `apply_fleet_ceilings`).
+manager (`systemctl --user set-property --runtime`, `fleet::boxcgroup`).
 
 skein decides this in one place, `fleet::boxes_tree`, and hands the launcher its answer
 (`SKEIN_BOXES_CGROUP`). The boxes go under the user manager only when Docker is rootless,

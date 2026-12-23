@@ -349,7 +349,7 @@ gives today's lines. "Refusals" is the count on the action's path.
 | `src/fleet/containers.rs` | `a_prune_reaches_every_box_so_it_asks_first` | `docker shim` | 3 | none | **a-fixed** |
 | `src/fleet/containers.rs` | `a_test_that_has_not_named_a_docker_is_refused_the_real_one` | `docker_program` | 1 | none | **a** |
 | `src/fleet/limits.rs` | `applying_the_limits_with_places_unlistable_says_so_and_writes_nothing` | `apply_box_limits` | 2 | none | **a-fixed** |
-| `src/fleet/limits.rs` | `with_no_cgroup_root_the_launcher_writes_no_cgroup_and_says_so` | `launcher apply_fleet_ceilings` | 4 | none before pin | **a-fixed** |
+| `src/fleet/limits.rs` | `with_no_cgroup_root_the_launcher_writes_no_cgroup_and_says_so` | `boxcgroup::Work::apply_fleet_ceilings` | 4 | none before pin | **a-fixed** |
 | `src/fleet/transcript.rs` | `a_conversation_is_never_written_through_a_linked_destination` | `realign_transcript` | 4 | none | **a-fixed** |
 | `src/gitgate/credentials.rs` | `a_repo_in_no_identity_is_given_the_token_stored_for_it` ×2 | `mint_token` | 7 | none | **a-fixed** |
 | `src/gitgate/credentials.rs` | `a_token_is_shared_only_when_github_says_it_can_push_to_the_new_repo` | `shareable_token` | 5 | curl absent github.rs → credentials.rs | **b** |
