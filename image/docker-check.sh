@@ -131,12 +131,12 @@ as_agent 'docker pull -q alpine' >/dev/null || fail "alpine could not be pulled"
 
 echo "docker-check: 2. a privileged container with / mounted is still only agent"
 # Each container says it started, so a refusal is the write's or the read's, not a container that
-# never ran.
+# never ran. What it says and its errors are kept apart: in one file they can share a line.
 escape() { # <what> <shell run in a privileged container with / at /host>
   rc=0
-  as_agent "docker run --rm --privileged -v /:/host alpine sh -c 'echo started; $2'" >"$work/escape" 2>&1 || rc=$?
-  grep -qx started "$work/escape" || { cat "$work/escape" >&2; fail "the container for '$1' did not start"; }
-  [ $rc -ne 0 ] || { cat "$work/escape" >&2; fail "a privileged container could $1"; }
+  as_agent "docker run --rm --privileged -v /:/host alpine sh -c 'echo started; $2'" >"$work/said" 2>"$work/escape" || rc=$?
+  grep -qx started "$work/said" || { cat "$work/said" "$work/escape" >&2; fail "the container for '$1' did not start"; }
+  [ $rc -ne 0 ] || { cat "$work/said" "$work/escape" >&2; fail "a privileged container could $1"; }
   echo "docker-check:    refused: $1 ($(tail -n 1 "$work/escape"))"
 }
 escape "write the VM's /usr" "echo escaped > /host/usr/skein-escape"
