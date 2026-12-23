@@ -924,3 +924,128 @@ fn no_process_the_server_starts_holds_the_cockpits_listening_socket() {
         );
     }
 }
+
+/// One request with the fleet's token in the browser's cookie, and `headers` beside it.
+fn with_cookie(addr: &str, line: &str, headers: &str, body: &str) -> (u16, String) {
+    let raw = format!(
+        "{line} HTTP/1.1\r\nCookie: skein_api={API_TOKEN}\r\n{headers}Content-Length: {}\r\n\
+         Connection: close\r\n\r\n{body}",
+        body.len()
+    );
+    send(addr, line, raw.as_bytes())
+}
+
+/// **Holding the cookie is not enough: a browser's change is taken from the cockpit's page only.**
+///
+/// The machine's name is the change, because it is one file and reading it back says whether the
+/// handler ran. A route with no body and one that does not exist are asked too: the gate decides,
+/// so what the route is does not matter.
+///
+/// **What would make this fail:** `gate` not calling `from_the_cockpit`, or calling it after the
+/// handler; or refusing a client that sends no `Origin`.
+#[test]
+fn a_change_is_taken_from_the_cockpits_own_page_and_no_other() {
+    let home = token_home("page");
+    let (child, addr) = serving(
+        skein_server()
+            .env("SKEIN_HOME", home.path())
+            .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
+            .env("SKEIN_WARDEN", "127.0.0.1:1")
+            .env_remove("SKEIN_ALLOWED_ORIGINS")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
+    let _kid = Kid(child);
+    let port = addr.rsplit(':').next().unwrap();
+    let named = || http_get(&addr, "/api/fleet/machine").1;
+    let name = |headers: &str, to: &str| {
+        with_cookie(
+            &addr,
+            "POST /api/fleet/machine",
+            &format!("Content-Type: application/json\r\n{headers}"),
+            &format!("{{\"name\":\"{to}\"}}"),
+        )
+    };
+
+    let taken = [
+        ("no-origin", format!("Host: {addr}\r\n")),
+        (
+            "own-page",
+            format!("Host: {addr}\r\nOrigin: http://{addr}\r\nSec-Fetch-Site: same-origin\r\n"),
+        ),
+        (
+            "localhost",
+            format!("Host: localhost:{port}\r\nOrigin: http://localhost:{port}\r\n"),
+        ),
+        (
+            "tailscale-serve",
+            "Host: m.tnet.ts.net\r\nOrigin: https://m.tnet.ts.net\r\n".to_string(),
+        ),
+    ];
+    for (to, headers) in taken {
+        let (st, said) = name(&headers, to);
+        assert_eq!(st, 200, "{to}: {said}");
+        assert!(named().contains(to), "{to} was answered 200 and not made");
+    }
+
+    let refused = [
+        (
+            "other-port",
+            format!("Host: {addr}\r\nOrigin: http://127.0.0.1:1\r\n"),
+        ),
+        (
+            "same-site",
+            format!("Host: {addr}\r\nSec-Fetch-Site: same-site\r\n"),
+        ),
+        (
+            "renamed",
+            format!("Host: example.com:{port}\r\nOrigin: http://example.com:{port}\r\n"),
+        ),
+    ];
+    for (to, headers) in &refused {
+        let (st, said) = name(headers, to);
+        assert_eq!(st, 403, "{to}: {said}");
+        assert!(
+            said.contains("open the cockpit at the address"),
+            "{to} is not told what to do: {said}"
+        );
+        assert!(!named().contains(to), "{to} was refused and made anyway");
+        for line in ["POST /api/fleet/git-probe", "DELETE /api/no/such/route"] {
+            assert_eq!(with_cookie(&addr, line, headers, "").0, 403, "{to}: {line}");
+        }
+        // Reading is not held to it: the browser keeps the answer from a page that is not ours.
+        assert_eq!(
+            with_cookie(&addr, "GET /api/repos", headers, "").0,
+            200,
+            "{to}"
+        );
+    }
+
+    // A socket is refused in words its page can read, wherever it was asked for.
+    let socket = "Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n\
+                  Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n";
+    for route in [
+        "/api/login/claude/terminal",
+        "/api/boxes/some-box/terminal?shell=1",
+        "/api/acts/some-act/stream",
+    ] {
+        let raw = format!(
+            "GET {route} HTTP/1.1\r\nCookie: skein_api={API_TOKEN}\r\n{}{socket}\r\n",
+            refused[0].1
+        );
+        let (st, said) = send(&addr, route, raw.as_bytes());
+        assert_eq!(st, 101, "{route}: {said}");
+        assert!(
+            said.contains("skein: this page is open at http://127.0.0.1:1,"),
+            "{route} did not say why: {said}"
+        );
+    }
+
+    // And no token is still no token, whichever page asks.
+    let (st, _) = send(
+        &addr,
+        "POST with no token",
+        format!("POST /api/fleet/git-probe HTTP/1.1\r\n{}Content-Length: 0\r\nConnection: close\r\n\r\n", refused[0].1).as_bytes(),
+    );
+    assert_eq!(st, 401);
+}
