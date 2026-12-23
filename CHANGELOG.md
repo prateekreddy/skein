@@ -3,7 +3,8 @@
 Notable changes to skein, in the shape Keep a Changelog describes: grouped under Added, Changed,
 Fixed, Removed and Security, newest first.
 
-**Two versions have been released: v0.2.0 on `2026-12-21`, whose section is next, and v0.1.0, "Loose Ends", on `2026-09-28`.** `git tag` lists `v0.1.0`
+**Three versions have been released: v0.2.1, whose section is next, v0.2.0 on `2026-12-21`, whose
+section follows it, and v0.1.0, "Loose Ends", on `2026-09-28`.** `git tag` lists `v0.1.0`
 beside `archive/in-fleet-final` and `archive/rescue-2026-08-29`, which mark archived branches, not
 versions, and `gh release view v0.1.0` gives its name and date. This file was written before that
 release and has no section for it: it records how skein got here, what the tree held on
@@ -35,6 +36,53 @@ The anchor in that last command is not decoration. Unanchored it returns 1, and 
 *this paragraph*, quoted inside the commit body that added it: a falsifier that can be satisfied by
 the sentence it is checking is not a falsifier. The footer form conventional commits defines is at
 the start of a line, so anchoring it is both stricter and self-immune.
+
+
+## v0.2.1 — 2026-12-23
+
+A security release on top of v0.2.0, with one other fix. Everyone running v0.2.0 should update.
+Afterwards, **give the cockpit a new token**: README, "To change the token", has the four lines. Until
+then, a token another program on your machine may have been sent still opens the cockpit.
+
+### Security
+
+- **skein keeps to a box's own files when it works on them from outside the box** (SKEIN-2039).
+  What it reads, writes, moves and removes in a repo's store, a box's checkout and a box's home is
+  reached through directories it holds open, never through a link (8ec147a4, 9f30213b).
+- **What a repo's store says of a box is taken only from the store of that box's own repo**
+  (SKEIN-2039): an old report or launch record another repo's store holds stays there (74857718).
+- **git that skein runs on a repository a box can write has nothing else in reach** (SKEIN-2039):
+  no other file or repository, no network, and no program the repository names run outside it. A
+  box's `origin` is repaired without running git in its checkout (760a2738, 479bb0d8).
+- **The cockpit takes a change, or opens a terminal, only from its own page** (f2afe386). A page
+  served from another port of the same host is refused.
+- **A browser no longer holds the cockpit's token** (e644c921). It holds two values made from the
+  token, and neither opens anything without the other.
+- **The Claude login is shared only between boxes skein's own records name** (ea8cbfbd). A box
+  visiting from another machine is neither given it nor a source of it, and a login whose expiry no
+  real one has is given to nobody.
+- **Every tmux client skein runs on a box's socket runs inside that box** (ea8a8977).
+- **The Docker watchdog knows the fleet's daemon by who started it, not by its name** (595530b6).
+- **What a box was granted ends with that box** (0980824b): its write access and the answers it was
+  given go when it is destroyed, and a new box of the same name starts with none.
+
+### Fixed
+
+- skein's server no longer reads every message in every inbox every ten seconds, which kept an idle
+  fleet with a long history busy (SKEIN-2029, b7b5009f).
+
+### Changed
+
+- A link where skein keeps its own files in a store is not followed: skein says so and writes
+  nothing there.
+- The command a repo's page shows for putting an old branch tip back in a machine-only repo's
+  master copy is longer, since it confines git to that copy.
+- A browser that is signed in stays signed in. Each address the cockpit is opened at
+  (`127.0.0.1`, `localhost`, a Tailscale name) needs the link with the token once.
+- A change from an address skein does not expect, such as the machine's LAN address, is refused with
+  a sentence that names the setting to add it to, `SKEIN_ALLOWED_ORIGINS`.
+- A script that sent the token as a cookie has to send it as `Authorization: Bearer`.
+- `skein login` says which boxes it left alone, if any, and needs python3 in the sandbox.
 
 
 ## v0.2.0 — 2026-12-21
