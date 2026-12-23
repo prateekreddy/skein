@@ -36,6 +36,10 @@
 // The checks under "a save answered while its field is typed in", and next-repo.mjs's of the same,
 // fail when `rdStays` does not look at a field's last save (the answer draws over what was typed).
 //
+// Under "a form typed in while what it sent is out": the memory file fails when `saveMemory` puts
+// the saved text in `MM.draft` whatever was typed since; the pairing code when `fsPair` writes what
+// it sent back into its fields; the identity form when its fields are not `readonly` while it is out.
+//
 //   node tests/ui/next-keeptyping.mjs
 import { chromium } from "playwright";
 import fs from "node:fs";
@@ -606,6 +610,83 @@ await check("a box's setting typed in while its save is out keeps the text and s
   await holds(sel, null, "lots");
   await save.end();
   await page.unroute(`**/api/boxes/${BOX}/settings`, get);
+});
+
+console.log("\na form typed in while what it sent is out");
+await check("a memory file typed in after Save keeps the text as a change not saved yet, and Save saves it", async () => {
+  await afresh();
+  await openMemory();
+  await page.locator('#memlist .mmrow[data-mem="gates.md"]').click();
+  const sel = "#memtext";
+  if (!(await until(async () => (await page.locator("#memname").innerText()) === "gates.md" && (await page.locator(sel).count()) === 1))) throw new Error("the file did not open");
+  const save = await holdPost("**/api/repos/alpha/memory/file");
+  await page.locator(sel).fill("Run the gates");
+  await page.locator("#memsave").click();
+  if (!(await until(() => save.posts.length === 1))) throw new Error("nothing was saved");
+  await page.locator(sel).click();
+  await page.keyboard.press("Control+End");
+  await page.keyboard.type(", then push");
+  save.release();
+  if (!(await until(async () => (await page.locator("#memsaid").innerText()).startsWith("Saved.")))) throw new Error(`it says ${JSON.stringify(await page.locator("#memsaid").innerText())}`);
+  await holds(sel, "memtext", "Run the gates, then push");
+  if (!(await page.locator("#memsaid").innerText()).includes("What you typed after that is not saved yet.")) throw new Error("it does not say the rest is not saved");
+  if (await page.locator("#memsave").isDisabled()) throw new Error("Save is not offered for what was typed since");
+  await page.locator("#memsave").click();
+  if (!(await until(() => fs.readFileSync(path.join(memory, "gates.md"), "utf8") === "Run the gates, then push"))) throw new Error("the second Save did not write");
+  if (!(await until(() => page.locator("#memsave").isDisabled()))) throw new Error("Save is still offered with nothing unsaved");
+  await save.end();
+});
+await check("a pairing code typed while a pairing is out stays when it is refused, and when it is sent again for its tunnel", async () => {
+  await afresh();
+  await openSetting("fleet");
+  await page.locator('#fleetset [data-fspair="join"]').click();
+  let answer = { status: 502, contentType: "text/plain", body: "nothing answered" };
+  let join = await holdPost("**/api/machine/pair/join", route => route.fulfill(answer));
+  await page.locator("#fsjoinaddr").fill("127.0.0.1:1");
+  await page.locator("#fsjoincode").fill("0000");
+  await page.locator("#fsjoingo").click();
+  if (!(await until(() => join.posts.length === 1))) throw new Error("nothing was sent");
+  await page.locator("#fsjoincode").click();
+  await page.keyboard.press("End");
+  await page.keyboard.type("-1111");
+  join.release();
+  if (!(await until(async () => (await page.locator("#fspairsaid").innerText()).startsWith("Not paired")))) throw new Error(`it says ${JSON.stringify(await page.locator("#fspairsaid").innerText())}`);
+  await holds("#fsjoincode", "fsjoincode", "0000-1111");
+  // Now one that waits for a tunnel: typed on while it waits, and sent again by the page as it was.
+  let up = false;
+  const look = route => route.fulfill(json({ up }));
+  await page.route("**/api/machine/tunnel/up", look);
+  answer = { status: 409, contentType: "application/json", body: JSON.stringify({ tunnel: { command: "ssh -N machine.example" } }) };
+  await page.locator("#fsjoingo").click();
+  if (!(await until(async () => (await page.locator("#fsjoinwait").count()) === 1))) throw new Error("it does not wait for the tunnel");
+  await page.locator("#fsjoincode").click();
+  await page.keyboard.press("End");
+  await page.keyboard.type("-2222");
+  answer = { status: 502, contentType: "text/plain", body: "nothing answered" };
+  up = true;
+  if (!(await until(() => join.posts.length === 3))) throw new Error("the pairing was not sent again when the tunnel was up");
+  if (join.posts[2].code !== "0000-1111") throw new Error(`it was sent again as ${JSON.stringify(join.posts[2])}`);
+  if (!(await until(async () => (await page.locator("#fspairsaid").innerText()).startsWith("Not paired")))) throw new Error("the second answer was not drawn");
+  await holds("#fsjoincode", "fsjoincode", "0000-1111-2222");
+  await join.end();
+  await page.unroute("**/api/machine/tunnel/up", look);
+});
+await check("a form that closes when it is saved takes no keys while it is out, and takes them again when it is refused", async () => {
+  await afresh();
+  await openSetting("identities");
+  await page.locator("#idsnew").click();
+  const save = await holdPost("**/api/fleet/identities", route => route.fulfill({ status: 400, contentType: "text/plain", body: "not that name" }));
+  await page.locator("#idsname").fill("Client A");
+  await page.locator("#idsname").press("Enter");
+  if (!(await until(() => save.posts.length === 1))) throw new Error("nothing was sent");
+  await page.keyboard.press("End");
+  await page.keyboard.type(" and B");
+  await holds("#idsname", "idsname", "Client A");
+  save.release();
+  if (!(await until(async () => (await page.locator("#identities").innerText()).includes("not that name")))) throw new Error("the refusal was not said");
+  await page.keyboard.type(" and C");
+  await holds("#idsname", "idsname", "Client A and C");
+  await save.end();
 });
 
 console.log("\nthe add dialog");
