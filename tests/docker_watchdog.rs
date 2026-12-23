@@ -268,6 +268,32 @@ fn what_the_reading_carries_is_a_fact_rather_than_a_diagnosis() {
     );
 }
 
+/// A `/proc` of made-up processes: each one's entry, name, uid, `NSpid` and cgroup.
+fn made_up_proc(tag: &str, processes: &[(&str, &str, u32, &str, &str)]) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("skein-proc-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for (entry, comm, uid, nspid, cgroup) in processes {
+        let at = dir.join(entry);
+        std::fs::create_dir_all(&at).unwrap();
+        std::fs::write(at.join("comm"), format!("{comm}\n")).unwrap();
+        std::fs::write(
+            at.join("status"),
+            format!("Name:\t{comm}\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\nNSpid:\t{nspid}\n"),
+        )
+        .unwrap();
+        std::fs::write(at.join("cgroup"), format!("0::{cgroup}\n")).unwrap();
+        std::fs::write(at.join("cmdline"), format!("/{entry}/{comm}\0--flag\0")).unwrap();
+        std::fs::write(at.join("oom_score_adj"), "0").unwrap();
+    }
+    dir
+}
+
+/// This process's uid, which is what a box's processes run as.
+fn my_uid() -> u32 {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata("/proc/self").unwrap().uid()
+}
+
 /// `/proc` is read for what it is, and a pid that is not a number is not a pid.
 ///
 /// Its own test because the Python this replaced got it for free from `str.isdigit()`, and the port
@@ -276,12 +302,10 @@ fn what_the_reading_carries_is_a_fact_rather_than_a_diagnosis() {
 /// none — cheap, but it is the kind of thing that turns into a wrong pid rather than no pid.
 #[test]
 fn only_the_numbered_entries_of_proc_are_pids() {
-    let dir = std::env::temp_dir().join(format!("skein-proc-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    for name in ["12", "34", "self", "meminfo"] {
-        std::fs::create_dir_all(dir.join(name)).unwrap();
-        std::fs::write(dir.join(name).join("comm"), "dockerd\n").unwrap();
-    }
+    let dir = made_up_proc(
+        "numbered",
+        &["12", "34", "self", "meminfo"].map(|n| (n, "dockerd", 0, n, "/docker")),
+    );
     let found = skein::dockerd::pids_named(&["dockerd"], &dir.to_string_lossy());
     let pid = skein::dockerd::daemon_pid(&dir.to_string_lossy());
     let _ = std::fs::remove_dir_all(&dir);
@@ -292,4 +316,103 @@ fn only_the_numbered_entries_of_proc_are_pids() {
         Some(12),
         "the daemon's pid is the lowest numbered match, deterministically"
     );
+}
+
+/// **A process of a box's, or of a container's, is not the daemon, whatever it is called**: boxes
+/// share the process list and run as skein's user.
+///
+/// What would make it fail: the daemon picked by name, which answers 50; `Uid` not asked, or
+/// `NSpid`, or a cgroup that only resembles the unit's taken for it.
+#[test]
+fn the_daemon_is_known_by_who_started_it_and_not_by_its_name() {
+    let me = my_uid();
+    if me == 0 {
+        return common::skip("running as root, whose processes are not a box's");
+    }
+    let manager = format!("/user.slice/user-{me}.slice/user@{me}.service");
+    let a_box = format!("{manager}/skein.slice/skein-boxes.service/boxes/web-main");
+    let nested = format!("{a_box}{manager}/app.slice/docker.service");
+    let beside = format!("{manager}/app.slice/docker.service-of-mine");
+    let boxes = [
+        ("50", "dockerd", me, "50", a_box.as_str()),
+        ("51", "containerd", me, "51", "/skein/web-main/box"),
+        ("52", "dockerd", me, "52", nested.as_str()),
+        ("53", "dockerd", me, "53", beside.as_str()),
+        // Root's, inside a container: Docker run in Docker.
+        ("60", "dockerd", 0, "60 1", "/skein/containers/abc"),
+    ];
+    let names = ["dockerd", "containerd"];
+
+    let dir = made_up_proc("boxes", &boxes);
+    let at = dir.to_string_lossy().into_owned();
+    assert_eq!(skein::dockerd::pids_named(&names, &at), Vec::<u32>::new());
+    assert_eq!(skein::dockerd::daemon_pid(&at), None);
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // An sbx sandbox's, root's.
+    let mut with_root = boxes.to_vec();
+    with_root.push(("900", "dockerd", 0, "900", "/docker"));
+    with_root.push(("901", "containerd", 0, "901", "/docker"));
+    let dir = made_up_proc("root", &with_root);
+    let at = dir.to_string_lossy().into_owned();
+    assert_eq!(skein::dockerd::pids_named(&names, &at), vec![900, 901]);
+    assert_eq!(skein::dockerd::daemon_pid(&at), Some(900));
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // The VM's, rootless, in the user manager's unit.
+    let unit = format!("{manager}/app.slice/docker.service");
+    let below = format!("{unit}/daemon");
+    let mut with_unit = boxes.to_vec();
+    with_unit.push(("900", "dockerd", me, "900", unit.as_str()));
+    with_unit.push(("901", "containerd", me, "901", below.as_str()));
+    let dir = made_up_proc("unit", &with_unit);
+    let at = dir.to_string_lossy().into_owned();
+    assert_eq!(skein::dockerd::pids_named(&names, &at), vec![900, 901]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// **When the daemon goes, what is started is its own command line, though a box's process has its
+/// name by then**, and only the daemon was shielded.
+///
+/// What would make it fail: `find` or `kin` answering a box's process.
+#[test]
+fn a_restart_never_runs_a_command_line_from_a_box() {
+    let me = my_uid();
+    if me == 0 {
+        return common::skip("running as root, whose processes are not a box's");
+    }
+    let dir = made_up_proc(
+        "restart",
+        &[
+            ("50", "dockerd", me, "50", "/skein/web-main/box"),
+            ("900", "dockerd", 0, "900", "/docker"),
+        ],
+    );
+    let proc = dir.to_string_lossy().into_owned();
+    let seen = Arc::new(Mutex::new(Seen::default()));
+    let (spawned, shielded) = (seen.clone(), seen.clone());
+    let (a, b, c) = (proc.clone(), proc.clone(), proc.clone());
+    let mut watch = Watch::over(World {
+        find: Box::new(move || skein::dockerd::daemon_pid(&a)),
+        argv_of: Box::new(move |pid| skein::dockerd::daemon_argv(pid, &b)),
+        spawn: Box::new(move |argv| {
+            spawned.lock().unwrap().spawned.push(argv.to_vec());
+            Ok(())
+        }),
+        now: Box::new(String::new),
+        sleep: Box::new(|_| {}),
+        log: Box::new(|_| {}),
+        kin: Box::new(move |names| skein::dockerd::pids_named(names, &c)),
+        shield: Box::new(move |pid| {
+            shielded.lock().unwrap().shielded.push(pid);
+            true
+        }),
+    });
+    assert_eq!(watch.look(), Verdict::Alive);
+    std::fs::remove_dir_all(dir.join("900")).unwrap();
+    assert_eq!(watch.look(), Verdict::Restarted);
+    let _ = std::fs::remove_dir_all(&dir);
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.spawned, vec![vec!["/900/dockerd", "--flag"]]);
+    assert_eq!(seen.shielded, vec![900]);
 }
