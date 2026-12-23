@@ -2658,7 +2658,8 @@ async function ibRestartNow(item, name, plan) {
     d = await r.json().catch(() => ({ ok: false, error: r.statusText }));
   } catch (e) { d = { ok: false, error: e.message }; }
   await Promise.all([loadQueue(), loadInboxLists(), loadBoxes()]);
-  // The agent alone was asked for and the box is out of date, so nothing ended: ask about the box.
+  // The agent alone was asked for, and the box is out of date or its last start did not finish, so
+  // nothing ended: ask about the box.
   const older = boxRestartOlder(boxNamed(name), d, groupOf, loginRestartAlso(name, NX.health));
   if (older) { ibRestartAsk(item, name, older); return; }
   IB.restart = null;
@@ -3995,7 +3996,8 @@ function askBoxRestart(name, plan) {
   // can be what makes it ask, after the person has gone to another.
   if (NX.place === "box" && NX.box === name) document.getElementById("boxrestartno")?.focus();
 }
-// Ask about the whole box when `answer`, from `restart-agent`, says it is out of date. Whether it did.
+// Ask about the whole box when `answer`, from `restart-agent`, says it is out of date, or that its
+// last start did not finish. Whether it did.
 function askIfOlder(name, answer) {
   const plan = boxRestartOlder(boxNamed(name), answer, groupOf, loginRestartAlso(name, NX.health));
   if (!plan) return false;

@@ -117,7 +117,8 @@ function askBoxRestart(name, plan) {
   // can be what makes it ask, after the person has gone to another.
   if (NX.place === "box" && NX.box === name) document.getElementById("boxrestartno")?.focus();
 }
-// Ask about the whole box when `answer`, from `restart-agent`, says it is out of date. Whether it did.
+// Ask about the whole box when `answer`, from `restart-agent`, says it is out of date, or that its
+// last start did not finish. Whether it did.
 function askIfOlder(name, answer) {
   const plan = boxRestartOlder(boxNamed(name), answer, groupOf, loginRestartAlso(name, NX.health));
   if (!plan) return false;

@@ -932,7 +932,8 @@ function destroyNotice(name, answer) {
 // `fleet::why_cover_is_stale`'s keys) is restarted whole, through `POST /api/boxes/<name>/restart`,
 // which is `skein restart`'s own path. Every other box gets `POST …/restart-agent`, which leaves a
 // dev server somebody left running alone, and which ends nothing in a box the server finds out of
-// date: that press is then asked about as the whole box's (`boxRestartOlder`).
+// date, or with its last start unfinished: that press is then asked about as the whole box's
+// (`boxRestartOlder`).
 //
 // Restart ends the agent's process mid-turn, so an agent-only restart asks first only when the box
 // is working: an idle one has no turn to interrupt, and a question in front of the cheap case
@@ -1037,12 +1038,14 @@ function boxRestartPlan(box, groupOf, also = []) {
 }
 
 // The whole-box restart to ask about once `restart-agent` has answered that the box is out of date
-// (SKEIN-2061), or null for any other answer. The row the first plan was read from can be from
-// before an update; the server's `stale` is the same keys read as it answered, and it ended nothing.
+// (SKEIN-2061) or that its last start did not finish (SKEIN-2063), or null for any other answer. The
+// row the first plan was read from can be from before either; the server's `stale` is the same keys,
+// and its `unfinished` the row's `failure`, read as it answered, and it ended nothing.
 function boxRestartOlder(box, answer, groupOf, also = []) {
   const stale = answer && !answer.ok && Array.isArray(answer.stale) ? answer.stale : [];
-  if (!stale.length) return null;
-  const plan = boxRestartPlan(box && { ...box, cover: "older", stale }, groupOf, also);
+  const failure = answer && !answer.ok && typeof answer.unfinished === "string" ? answer.unfinished.trim() : "";
+  if (!stale.length && !failure) return null;
+  const plan = boxRestartPlan(box && { ...box, ...(failure ? { failure } : { cover: "older", stale }) }, groupOf, also);
   return plan && plan.can ? plan : null;
 }
 

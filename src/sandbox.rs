@@ -1254,21 +1254,35 @@ pub struct Restarted {
     pub warnings: Vec<String>,
 }
 
+/// **Bring a box up as `skein start` does**, a manual box on `branch`, or on the branch it was last
+/// on when the caller names none ([`start_target`]). Answers the branch it was started on and what
+/// the start handed back for the person ([`crate::fleet::start_box`]).
+///
+/// The one way in for a start that is not a restart or a terminal's: `skein start`, which is also
+/// what the cockpit's create runs, and a moved repo's boxes ([`start_arrived_repo`]). **Under
+/// [`crate::fleet::hold_start`]** (SKEIN-2063), so one that finds the box being restarted waits for
+/// that, and what the box is started from is read once it is held: the restart may have been given
+/// another branch.
+pub fn bring_box_up(name: &Name, branch: Option<&str>) -> Result<(String, Vec<String>), String> {
+    let _one = crate::fleet::hold_start(name, &mut |said| eprintln!("skein: {said}"));
+    let (repo, branch) = start_target(name, branch)?;
+    let warnings = crate::fleet::start_box(
+        name,
+        &repo,
+        &branch,
+        "exec bash -l",
+        crate::place::Purpose::Manual,
+    )?;
+    Ok((branch, warnings))
+}
+
 /// **Start a repo moved here, given the machine it left's answer** (`docs/designs/move-a-repo.md`
 /// §6): [`crate::repos::finish_arrival`], each box it names started as `skein start` starts one,
 /// a manual box on its recorded branch. One function for `skein unarchive <id> --arrived <code>`
 /// and the repo page's field, so the two start the same boxes the same way.
 pub fn start_arrived_repo(id: &str, code: &str) -> Result<crate::repos::Arrived, String> {
     crate::repos::finish_arrival(id, code, |name| {
-        let name = &Name::checked(name)?;
-        let (repo, branch) = start_target(name, None)?;
-        let warnings = crate::fleet::start_box(
-            name,
-            &repo,
-            &branch,
-            "exec bash -l",
-            crate::place::Purpose::Manual,
-        )?;
+        let (_, warnings) = bring_box_up(&Name::checked(name)?, None)?;
         // Printed, as the start printed it before it handed it back: this answer names boxes,
         // not what each start said.
         for warning in warnings {
@@ -2424,6 +2438,77 @@ mod tests {
             None,
             "a restart that worked left a failed start on the board"
         );
+    }
+
+    /// **A start asked for while its box is being restarted waits for the restart, and the box is
+    /// started once** (SKEIN-2063), for both callers of [`bring_box_up`]: what `skein start` and
+    /// the cockpit's create run, and a moved repo's boxes. The restart is on another branch, and
+    /// the start that waited is on that one: it looked at the box after the restart, not before.
+    ///
+    /// What would make it fail: either caller starting its box without `fleet::hold_start` (its start
+    /// is on record while the restart has the box), or `bring_box_up` reading the branch before it holds
+    /// the box (it answers the base branch).
+    #[test]
+    fn a_start_asked_for_during_a_restart_waits_for_it_and_the_box_starts_once() {
+        type Start = fn(&crate::util::Name) -> Result<Option<String>, String>;
+        const BUNDLE: &str = "0123456789abcdef0123456789abcdef";
+        let start: Start = |name| bring_box_up(name, None).map(|(branch, _)| Some(branch));
+        let arrival: Start = |_| {
+            let done = start_arrived_repo("thing", &crate::repos::arrived_code(BUNDLE))?;
+            match done.warnings.is_empty() && done.started == ["thing-x"] {
+                true => Ok(None),
+                false => Err(format!("{:?} {:?}", done.started, done.warnings)),
+            }
+        };
+        let _g = env_lock();
+        for (case, asked) in [("skein start", start), ("a moved repo", arrival)] {
+            let fleet = one_box(false, || {});
+            if case == "a moved repo" {
+                save_repos(&[Repo {
+                    archived: true,
+                    arrival: Some(crate::repos::Arrival {
+                        bundle: BUNDLE.into(),
+                        checked_at: String::new(),
+                        start: vec!["thing-x".into()],
+                    }),
+                    ..fleet.repo.clone()
+                }])
+                .unwrap();
+            }
+            // The restart, from before its stop.
+            let held = crate::fleet::hold_start(&fleet.name, &mut |_| {}).expect("the hold");
+            let name = fleet.name.clone();
+            let second = std::thread::spawn(move || asked(&name));
+            // A start that does not wait is on record at once, and stays there for its steps.
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            while std::time::Instant::now() < until {
+                assert!(
+                    !crate::fleet::start_in_progress("thing-x"),
+                    "{case}: the box was being started while a restart had it"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert!(
+                !crate::repos::load_repos()[0].archived,
+                "{case}: it never got to its box"
+            );
+            restart_box_held(
+                &fleet.name,
+                Some("feat/y"),
+                crate::reports::StopReason::Restart,
+            )
+            .expect("the restart");
+            drop(held);
+            let on = second.join().unwrap().expect(case);
+            assert_eq!(
+                fleet.launched_by.lock().unwrap().clone(),
+                vec![std::thread::current().id()],
+                "{case}: the box was not started once, by its restart"
+            );
+            if let Some(on) = on {
+                assert_eq!(on, "feat/y", "{case}: read before the restart");
+            }
+        }
     }
 
     /// **A start of a box that is already running leaves its record as it is** (SKEIN-2061): it

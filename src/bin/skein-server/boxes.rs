@@ -604,6 +604,7 @@ pub(super) struct RestartAgentReq {
 /// answered with `stale`, the reasons `fleet::why_cover_is_stale` gives and the board's row carries,
 /// so the page asks about restarting the whole box. The page picks the restart from its row, which
 /// can be from before an update. A box whose launcher is unknown is one of them, as on the board.
+/// So is a running box whose last start did not finish (SKEIN-2063), answered with `unfinished`.
 pub(super) async fn api_restart_agent(
     Path(name): Path<String>,
     body: Option<Json<RestartAgentReq>>,
@@ -629,12 +630,28 @@ pub(super) async fn api_restart_agent(
     Json(result.unwrap_or_else(|e| serde_json::json!({ "ok": false, "error": e.to_string() })))
 }
 
-/// What `restart-agent` answers for a running box that only a whole start brings up to date; `None`
-/// for any other, a stopped one included, whose refusal is the restart's own.
+/// What `restart-agent` answers for a running box that only a whole start brings up to date, or
+/// whose last start did not finish; `None` for any other, a stopped one included, whose refusal is
+/// the restart's own.
 fn older_box_answer(name: &skein::util::Name) -> Option<serde_json::Value> {
     let record = skein::place::shared_record(name)?;
     if skein::fleet::fleet_liveness().get(name.as_str()) != Some(&true) {
         return None;
+    }
+    // As the board reads it for a box that is up (`state::box_status`), and first, as in the page's
+    // plan: the whole box's start is what finishes it.
+    if skein::fleet::last_failed_step(name).is_some_and(|s| s >= skein::fleet::StartStep::Provision)
+    {
+        if let Some(why) = skein::fleet::start_failure_now(name) {
+            return Some(serde_json::json!({
+                "ok": false,
+                "unfinished": why,
+                "error": format!(
+                    "{name}'s last start did not finish, and restarting its agent alone won't \
+                     finish it. Restart the whole box instead"
+                ),
+            }));
+        }
     }
     let stale = skein::fleet::why_cover_is_stale(name, &record);
     if stale.is_empty() {
@@ -1087,12 +1104,15 @@ mod tests {
     }
 
     /// **Restarting the agent of a box a whole start would change ends nothing, and says why**
-    /// (SKEIN-2061): the answer carries the reasons the board's row does. One whose launcher is
+    /// (SKEIN-2061): the answer carries the reasons the board's row does. So is one whose last start
+    /// did not finish (SKEIN-2063), the answer carrying why; a start that failed before it reached
+    /// the box left nothing unfinished in it. One whose launcher is
     /// unknown is one of them, as on the board. A box that is up to date has its agent restarted.
     ///
     /// What would make this fail: `api_restart_agent` not asking `why_cover_is_stale` before it
     /// ends the session (the older boxes' `kill-session` goes out and they answer ok), an unknown
-    /// launcher let through, or every box refused (the last one's session is never ended).
+    /// launcher let through, or every box refused (the last one's session is never ended); or the
+    /// unfinished start not asked about, or asked about without its step.
     #[test]
     fn restarting_the_agent_of_an_older_box_ends_nothing_and_says_what_it_started_before() {
         let _env = super::super::env_lock();
@@ -1118,19 +1138,7 @@ mod tests {
             seen.lock().unwrap().push(argv.join(" "));
             Some(vec!["true".into()])
         }));
-        let restart = |launcher: &str| {
-            let record = skein::place::PlaceRecord {
-                sandbox: "skein-fleet".into(),
-                ns_pid: 1,
-                home: "/boxes/thing-x/home".into(),
-                tree: "/boxes/thing-x/tree".into(),
-                sock: sock.to_string_lossy().into_owned(),
-                generation: "test-boot".into(),
-                ns_start: 1,
-                launcher: launcher.into(),
-                ..Default::default()
-            };
-            skein::place::record_place("thing-x", &record).unwrap();
+        let ask = || {
             skein::fleet::forget_fleet_liveness();
             crossed.lock().unwrap().clear();
             let answer = tokio::runtime::Builder::new_current_thread()
@@ -1145,6 +1153,21 @@ mod tests {
                 .filter(|argv| argv.contains("kill-session"))
                 .count();
             (answer, ended)
+        };
+        let restart = |launcher: &str| {
+            let record = skein::place::PlaceRecord {
+                sandbox: "skein-fleet".into(),
+                ns_pid: 1,
+                home: "/boxes/thing-x/home".into(),
+                tree: "/boxes/thing-x/tree".into(),
+                sock: sock.to_string_lossy().into_owned(),
+                generation: "test-boot".into(),
+                ns_start: 1,
+                launcher: launcher.into(),
+                ..Default::default()
+            };
+            skein::place::record_place("thing-x", &record).unwrap();
+            ask()
         };
 
         for older in ["an-older-launcher", ""] {
@@ -1163,6 +1186,30 @@ mod tests {
             restart(&skein::fleet::launcher_revision()),
             (serde_json::json!({ "ok": true }), 1),
             "a box that is up to date"
+        );
+        // Its last start stopped at `step`, after the record above was written.
+        let stopped_at = |step: &str| {
+            let current = skein::fleet::launcher_revision();
+            restart(&current);
+            skein::fleet::remember_start_failure("thing-x", "the kit was not installed");
+            let kept = skein::state::starts::step(&home.join("home"), "thing-x");
+            std::fs::write(&kept, step).unwrap();
+            ask()
+        };
+        assert_eq!(
+            stopped_at("provision"),
+            (
+                serde_json::json!({ "ok": false, "unfinished": "the kit was not installed",
+                    "error": "thing-x's last start did not finish, and restarting its agent alone \
+                              won't finish it. Restart the whole box instead" }),
+                0
+            ),
+            "a box whose last start did not finish"
+        );
+        assert_eq!(
+            stopped_at("clone"),
+            (serde_json::json!({ "ok": true }), 1),
+            "a box that was up before a start that failed early"
         );
         let _ = std::fs::remove_dir_all(&home);
     }
