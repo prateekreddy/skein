@@ -251,24 +251,6 @@ impl Beneath {
         Ok(unsafe { File::from_raw_fd(fd) })
     }
 
-    /// Give the file `from` here the second name `to` here. Refused when anything has it, so
-    /// nothing is written over.
-    pub(crate) fn link(&self, from: &str, to: &str) -> io::Result<()> {
-        let (f, t) = (cstr(from)?, cstr(to)?);
-        // SAFETY: both NUL-terminated, both relative to this directory; no flag, so a link at
-        // `from` is not followed.
-        check(unsafe {
-            libc::linkat(
-                self.0.as_raw_fd(),
-                f.as_ptr(),
-                self.0.as_raw_fd(),
-                t.as_ptr(),
-                0,
-            )
-        })
-        .map(|_| ())
-    }
-
     /// A link called `name` here, to `target`.
     pub(crate) fn symlink(&self, target: &OsStr, name: &str) -> io::Result<()> {
         let c = cstr(name)?;
