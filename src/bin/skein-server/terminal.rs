@@ -42,11 +42,7 @@ pub(super) async fn terminal(
     ws: WebSocketUpgrade,
     Path(name): Path<String>,
     Query(q): Query<HashMap<String, String>>,
-    headers: axum::http::HeaderMap,
 ) -> Response {
-    if !origin_ok(&headers) {
-        return refuse_origin(ws, &headers);
-    }
     let Some(name) = skein::util::Name::new(&name) else {
         return (
             StatusCode::BAD_REQUEST,
@@ -767,14 +763,7 @@ async fn pump_pty(socket: &mut WebSocket, cmd: CommandBuilder, own_fault: &str) 
 /// Upgrade to a WebSocket that runs the interactive runtime login — the same flow `skein login`
 /// attaches to a terminal, on a PTY the cockpit owns. The UI half opens this when the fleet's
 /// credential expires (`/api/health` → `expired_logins`), so repair is a click rather than a shell.
-pub(super) async fn login_terminal(
-    ws: WebSocketUpgrade,
-    Path(runtime): Path<String>,
-    headers: axum::http::HeaderMap,
-) -> Response {
-    if !origin_ok(&headers) {
-        return refuse_origin(ws, &headers);
-    }
+pub(super) async fn login_terminal(ws: WebSocketUpgrade, Path(runtime): Path<String>) -> Response {
     if !skein::runtime::valid_runtime(&runtime) {
         return (
             StatusCode::BAD_REQUEST,

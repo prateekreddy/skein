@@ -21,7 +21,7 @@ function openLogin(runtime, done) {
   term.loadAddon(fit);
   term.open(lgHost);
   const proto = location.protocol === "https:" ? "wss" : "ws";
-  const ws = new WebSocket(`${proto}://${location.host}/api/login/${encodeURIComponent(runtime)}/terminal`);
+  const ws = new WebSocket(keyed(`${proto}://${location.host}/api/login/${encodeURIComponent(runtime)}/terminal`));
   ws.binaryType = "arraybuffer";
   const st = LG.open = { ws, term, runtime, said: "", done };
   const size = () => { if (ws.readyState === 1) ws.send(JSON.stringify({ resize: { cols: term.cols, rows: term.rows } })); };

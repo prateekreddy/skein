@@ -28,7 +28,7 @@
 # guard's whole trust boundary.
 [hosts]
 "100.128.0.1" = "just outside the /10, which the guard must refuse"
-"100.64.0.1" = "the bottom of Tailscale's CGNAT /10, which the guard accepts"
+"100.64.0.1" = "the bottom of Tailscale's CGNAT /10, whose page the guard refuses at another tailnet address"
 "100.64.0.30" = "an address inside that /10, in the same test — it stands in for a real box's tailnet address that the history rewrite removed, and stays inside the /10 because the test asserts a CGNAT origin is allowed and a public one is not, so a documentation address would have inverted it"
 "127.0.0.1" = "the cockpit binds loopback; the address appears in every doc that says so"
 "192.168.127.254" = "the address gvproxy gives the host in its own private network, which krunboot/ci/guest.sh checks leads nowhere"
@@ -43,6 +43,7 @@
 "objects.githubusercontent.com" = "a host the GitHub broker deliberately does NOT open, in the test that says so: reached by a signed URL, so it needs no token"
 "bitbucket.org" = "same: recognised by the URL parser so the refusal can say which host it is"
 "box.my-tnet.ts.net" = "a made-up tailnet host, in the origin-guard test that must ACCEPT it"
+"other.my-tnet.ts.net" = "another made-up machine of that tailnet, whose page the guard must REFUSE at the first one's address"
 "box.ts.net.evil.com" = "the look-alike the same test must REFUSE — it only contains ts.net"
 "linuxcontainers.org" = "Incus's home page, linked from the README's install for a Linux host with no hypervisor"
 "pkgs.zabbly.com" = "the Incus maintainers' apt repository; the README's Incus install adds it, because Ubuntu's own Incus 6.0 breaks Docker inside the container"
@@ -64,6 +65,8 @@
 "api.openai.com" = "OpenAI's API, in the same probe"
 "generativelanguage.googleapis.com" = "Google's Gemini API, in the same probe"
 "mcp-gateway.docker.internal" = "the sandbox's MCP gateway, the address `MCP_GATEWAY_URL` names; the threat model probes it for asking no credential (SKEIN-1797)"
+"other.host" = "a second made-up host on that allow-list, with a port, and accepted at that port"
+"whole.host" = "a third, written there as a whole origin, and accepted over https"
 "nope.local" = "the host that is not on that allow-list, and refused"
 "plane.host" = "a placeholder host in a tracking.rs test"
 "proxy.local" = "a host set through SKEIN_ALLOWED_ORIGINS in that test, and accepted"

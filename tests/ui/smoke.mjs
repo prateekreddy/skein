@@ -388,8 +388,9 @@ await check("the page and its vendored assets stay open, so a visitor sees somet
 await check("the token in a URL is exchanged for a cookie and then dropped from it", async () => {
   const r = await fetch(`http://127.0.0.1:${port}/?t=${apiToken()}`, { redirect: "manual" });
   if (r.status !== 303) throw new Error(`expected a redirect, got ${r.status}`);
-  if (r.headers.get("location") !== "/") throw new Error(`the token must not survive in the URL: ${r.headers.get("location")}`);
+  if (!/^\/#k=[0-9a-f]{64}$/.test(r.headers.get("location")) || r.headers.get("location").includes(apiToken())) throw new Error(`the token must not survive in the URL: ${r.headers.get("location")}`);
   const cookie = r.headers.get("set-cookie") || "";
+  if (cookie.includes(apiToken())) throw new Error("the cookie goes to every port of this host, so it must not be the token");
   if (!cookie.includes("HttpOnly")) throw new Error("page script must not be able to read it back");
   if (!cookie.includes("SameSite=Strict")) throw new Error("SameSite=Strict is what closes cross-site POSTs");
 });

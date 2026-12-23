@@ -637,6 +637,17 @@ pub(super) fn send_within(addr: &str, what: &str, raw: &[u8], patience: Duration
     );
 }
 
+/// What a browser that opened the cockpit's link sends with each request: its cookie and its page's
+/// key, as header lines.
+pub(super) fn as_the_page() -> String {
+    let token = skein::secret::Secret::new(API_TOKEN);
+    format!(
+        "Cookie: skein_api={}\r\nX-Skein-Page: {}\r\n",
+        skein::apiauth::session_cookie(&token).expose(),
+        skein::apiauth::page_key(&token).expose()
+    )
+}
+
 /// One request over a fresh `Connection: close` socket → (status, full raw response incl. headers).
 pub(super) fn http_get(addr: &str, path: &str) -> (u16, String) {
     let raw = format!(

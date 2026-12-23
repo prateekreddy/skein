@@ -4,9 +4,6 @@
 # same tool: a finding not listed here fails the build, a row here that no longer applies fails the
 # build too, and `python3 tools/env-lock-check.py --update-trailing` prunes but never adds.
 
-[leaks."src/bin/skein-server/door::origin_guard_honours_allowlist"]
-vars = ["SKEIN_ALLOWED_ORIGINS"]
-
 [leaks."src/board::a_box_started_under_an_older_launcher_says_so_on_its_row"]
 vars = ["SKEIN_FLEET_ROOT", "SKEIN_HOME"]
 
@@ -196,10 +193,10 @@ vars = ["SKEIN_HOME"]
 [leaks."src/place/argv::an_address_that_cannot_be_proved_is_refused_rather_than_entered"]
 vars = ["SKEIN_HOME"]
 
-[leaks."src/place/argv::another_sandbox_is_not_silently_run_in_the_one_skein_stands_in"]
+[leaks."src/place/argv::an_unprovable_address_reaches_no_nsenter"]
 vars = ["SKEIN_HOME"]
 
-[leaks."src/place/argv::an_unprovable_address_reaches_no_nsenter"]
+[leaks."src/place/argv::another_sandbox_is_not_silently_run_in_the_one_skein_stands_in"]
 vars = ["SKEIN_HOME"]
 
 [leaks."src/place/argv::in_fleet_runs_in_the_sandbox_it_stands_in_and_refuses_every_other"]

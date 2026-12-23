@@ -102,17 +102,16 @@ test("a page on an origin skein refuses says so, names the setting and the host,
   assert.equal(termAfterClose(4003, ""), "origin");
   const next = termNext("origin", 0);
   assert.deepEqual(next, { cover: false, retryIn: 0, waitFor: "", offer: true });
-  const page = { origin: "https://proxy.local:8443", hostname: "proxy.local" };
+  const page = { origin: "https://proxy.local:8443", host: "proxy.local:8443" };
   const said = termSays("origin", next, 0, 0, 0, page);
   assert.equal(said.title, "skein does not serve this page's address");
   assert.match(said.body, /open at https:\/\/proxy\.local:8443,/);
-  assert.match(said.body, /add proxy\.local to SKEIN_ALLOWED_ORIGINS where skein-server is started/);
+  assert.match(said.body, /add proxy\.local:8443 to SKEIN_ALLOWED_ORIGINS where skein-server is started/);
   assert.match(said.body, /restart skein-server, and press Try again\./);
   // What declining costs, last (SKEIN-1839): no terminal here, and the boxes untouched.
   assert.match(said.body, /Until you do one or the other, no terminal opens on this page; the boxes themselves go on working\.$/);
   assert.doesNotMatch(said.body, /reachable/);
   assert.equal(said.offer, true);
   assert.deepEqual(termSays("origin", next, 0, 0, 0, page), termOriginSays(page));
-  // An IPv6 literal is listed without its brackets, as `origin_host` compares it.
-  assert.match(termOriginSays({ origin: "http://[fd00::1]:7878", hostname: "[fd00::1]" }).body, /add fd00::1 to /);
+  assert.match(termOriginSays({ origin: "https://proxy.local", host: "proxy.local" }).body, /add proxy\.local to /);
 });

@@ -104,12 +104,12 @@ export function termSays(after, next, tries, retryAt, now, page) {
   return null;
 }
 
-// What a pane refused for the page's origin says. The host is what `SKEIN_ALLOWED_ORIGINS` lists:
-// no port, and an IPv6 literal without its brackets. Try again rather than tries of its own, since
+// What a pane refused for the page's origin says. `page.host` is what to put in
+// `SKEIN_ALLOWED_ORIGINS`: the host, with the port when the page's address has one. Try again rather than tries of its own, since
 // the setting is read when skein-server starts and the page cannot see that happen.
 export function termOriginSays(page) {
   const origin = (page && page.origin) || "this address";
-  const host = String((page && page.hostname) || "").replace(/^\[|\]$/g, "") || "this page's host";
+  const host = (page && page.host) || "this page's host";
   return { title: "skein does not serve this page's address",
     body: `This page is open at ${origin}, and skein refuses its terminals to an address it does not serve. `
       + "Open the cockpit at its own address instead, the one the install's last words give. "

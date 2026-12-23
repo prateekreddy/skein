@@ -491,7 +491,7 @@ can just run `skein` / `skein-server` with no prefix:
 |-----|------|---------|
 | `SKEIN_HOME` | skein's own dir (`repos.json`, embedded `kit/`, cloned repos) | `~/.skein` |
 | `SKEIN_ADDR` | server bind address | `127.0.0.1:7878` |
-| `SKEIN_ALLOWED_ORIGINS` | extra WS origins to allow (comma-sep hosts). Always allowed: loopback, any `*.ts.net` host, and any Tailscale IP — CGNAT `100.64.0.0/10` and `fd7a:115c:a1e0::/48` (`origin_ok`, `src/bin/skein-server/door.rs`) | — |
+| `SKEIN_ALLOWED_ORIGINS` | where a reverse proxy of yours serves the cockpit: a comma-separated list of hosts, `host:port` or whole origins. An entry with no port means the scheme's own port, or the port the proxy passes on in `Host`. Needs no entry: loopback, any `*.ts.net` host, and any Tailscale IP — CGNAT `100.64.0.0/10` and `fd7a:115c:a1e0::/48` (`from_the_cockpit`, `src/bin/skein-server/door.rs`) | — |
 | `SKEIN_LAUNCH_CMD` | launch-a-box template — `{branch}`/`{name}` substituted; a relative path resolves against the server's working directory. **Optional**: unset, skein builds the launch itself (below), so the repo needs no launch script | _(native builder)_ |
 | `SKEIN_ATTACH_CMD` | agent-terminal attach — `{name}`/`{dir}` substituted | the box's `skein-agent` tmux session (`agent_session_name`, `src/runtime.rs`) |
 | `SKEIN_SHELL_CMD` | shell-terminal command (the **Shell** tab) — `{name}`/`{dir}` substituted | the box's `skein-shell` tmux session (`shell_argv`, `src/sandbox.rs`) |

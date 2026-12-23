@@ -45,7 +45,7 @@ function repoMoveFileRow(rec) {
   const to = rec && rec.moving && rec.moving.to;
   // Once the move arrived the file is removed from the moves folder (SKEIN-1806).
   if (!to || !to.file || rec.moving.arrived) return "";
-  return `<div class="rpmvbtns"><a class="btn" id="rpmovefile" href="/api/repos/${encodeURIComponent(rec.id)}/move-file" download>Download the sealed file</a>`
+  return `<div class="rpmvbtns"><a class="btn" id="rpmovefile" href="${keyed(`/api/repos/${encodeURIComponent(rec.id)}/move-file`)}" download>Download the sealed file</a>`
     + `<button type="button" class="btn quiet" id="rpmoveshow">How the move goes</button></div>`
     + `<span class="rpwhen">It is at <span class="mono">${esc(to.file)}</span> on this machine.</span>`;
 }
@@ -175,7 +175,7 @@ function renderRepoMove() {
       left += `<div class="dim" id="mvrunning" aria-live="polite">${esc(pr.stage === "check" ? `The whole copy is on ${machine}, which is checking it. It is no longer called off from here.` : `${machine} has checked the copy; starting it there.`)}</div>`;
     } else if (pr.stage === "done") {
       left += `<div class="rpsaid ok" id="mvdone">${esc(id)} is packed and sealed, and stays here archived.</div>`
-        + `<div class="rpmvbtns"><a class="btn primary" id="mvdownload" href="/api/repos/${encodeURIComponent(id)}/move-file" download>Download the sealed file</a></div>`
+        + `<div class="rpmvbtns"><a class="btn primary" id="mvdownload" href="${keyed(`/api/repos/${encodeURIComponent(id)}/move-file`)}" download>Download the sealed file</a></div>`
         + `<div class="dim">On this machine it is at <span class="mono" id="mvfile">${esc(pr.file)}</span>. It stays there until you remove it.</div>`
         + `<div id="mvnext">On the other machine: Settings, Import a repo, choose the file and type the passphrase. Its import ends with a code: type it on ${esc(id)}'s page here, under Move.</div>`;
     } else if (running) {

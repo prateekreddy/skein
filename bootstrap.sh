@@ -1803,7 +1803,8 @@ publishes:
 
     xdg-open "http://127.0.0.1:$port/?t=\$(cat $skein_home/private/api-token)"
 
-Your browser keeps the token in a cookie, so this is a one-time step.
+Your browser keeps what the link gives it, so this is a one-time step for each
+address you open the cockpit at.
 EOF
   exit 0
 fi
@@ -1824,7 +1825,8 @@ Then open the cockpit from the host with its token:
 
     open "http://127.0.0.1:$port/?t=\$(cat ~/.skein/private/api-token)"
 
-(xdg-open on Linux.) Your browser keeps the token in a cookie, so this is a one-time step.
+(xdg-open on Linux.) Your browser keeps what the link gives it, so this is a one-time step for each
+address you open the cockpit at.
 
 If the browser cannot reach :$port, the create did not publish it. Publishing is the one thing a
 sandbox cannot do for itself, which is why it belongs on the create -- "sbx create ... -p
