@@ -172,7 +172,9 @@ In v0.3 the fleet runs in a VM skein starts itself (`skein-krun`,
 [`the-vmm-is-booted-by-skein-krun.md`](decisions/the-vmm-is-booted-by-skein-krun.md)), in place of
 the `sbx` sandbox. The table above is about what separates one box from another. This one is about
 the VM's root and the host. These rows hold for a box that uses the Docker
-socket too, except the one about memory.
+socket too, except the one about memory. The VM is what protects the host, so getting past a row
+about the host is a vulnerability even when it is done on purpose
+([`SECURITY.md`](../SECURITY.md#in-scope)).
 
 | from inside the v0.3 VM… | reach | evidence |
 |---|---|---|
