@@ -1085,7 +1085,9 @@ pub fn restart_agent_session(name: &Name, runtime: Option<&str>) -> Result<(), S
         place.spawning(place.exec_argv(&format!("{} kill-session -t {session}", place.tmux())));
     let args: Vec<&str> = argv[1..].iter().map(String::as_str).collect();
     let (out, err, code) = run_capture(&argv[0], &args)?;
-    if code == 0 {
+    // No such session is one already ended: a box just started has only its shell's (SKEIN-2067).
+    // tmux's own words for it, so that a server that did not answer is still a failure.
+    if code == 0 || err.trim() == format!("can't find session: {session}") {
         Ok(())
     } else {
         let detail = if err.trim().is_empty() { out } else { err };
@@ -1224,7 +1226,11 @@ pub fn restart_box_and_reopen(
     for warning in &restarted.warnings {
         eprintln!("{warning}");
     }
-    reopen_agent_session(name)?;
+    reopen_agent_session(name).map_err(|why| {
+        format!(
+            "the box is up, but its agent was not reopened ({why}). Open its Agent tab to start it"
+        )
+    })?;
     Ok(restarted)
 }
 
@@ -4031,6 +4037,84 @@ mod tests {
             "the conversation is not reopened — the create does not carry the resume command: \
              {create}"
         );
+    }
+
+    /// **A box with no agent session gets one** (SKEIN-2067): a box just started has only its
+    /// shell's, and every restart that reopens the agent comes here right after the start. The kill
+    /// is answered by a real tmux with only that session, since what it says is the point.
+    ///
+    /// What would make it fail: a session tmux cannot find read as a failed kill (nothing is
+    /// created, and the box is left without its agent), or any failed kill read as a session
+    /// already gone (the second half).
+    #[test]
+    fn a_box_with_no_agent_session_has_one_opened() {
+        struct Server(std::path::PathBuf);
+        impl Server {
+            fn run(&self, args: &[&str]) -> bool {
+                std::process::Command::new("tmux")
+                    .arg("-S")
+                    .arg(&self.0)
+                    .args(["-f", "/dev/null"])
+                    .args(args)
+                    .status()
+                    .is_ok_and(|s| s.success())
+            }
+        }
+        impl Drop for Server {
+            fn drop(&mut self) {
+                self.run(&["kill-server"]);
+            }
+        }
+        let _g = env_lock();
+        let home = tempdir();
+        let root = home.join("fleet");
+        let mut env = crate::testutil::no_warden();
+        env.set("SKEIN_HOME", &home).set("SKEIN_FLEET_ROOT", &root);
+        save_config(&Config {
+            fleet_sandbox: "skein-fleet".into(),
+            ..Config::default()
+        })
+        .unwrap();
+        fs::create_dir_all(root.join("thing-x")).unwrap();
+        let server = Server(root.join("thing-x/session.sock"));
+        assert!(
+            server.run(&["new-session", "-d", "-s", "skein-shell", "sleep 300"]),
+            "no tmux server for the box"
+        );
+        placed("thing-x");
+        let name = crate::util::Name::new("thing-x").unwrap();
+        // Reopen the box's agent with the kill answered by `kill`: what came of it, and whether
+        // the session was created.
+        let reopen = |kill: Vec<String>| {
+            let created = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let made = created.clone();
+            let _stood_in = crate::place::seam::install(Box::new(move |argv: &[String]| {
+                let all = argv.join(" ");
+                if all.contains("kill-session -t skein-agent") {
+                    return Some(kill.clone());
+                }
+                if all.contains("new-session -d -s skein-agent") {
+                    made.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+                Some(vec!["true".into()])
+            }));
+            let out = reopen_agent_session(&name);
+            (out, created.load(std::sync::atomic::Ordering::SeqCst))
+        };
+        let words = |args: &[&str]| args.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+        let sock = server.0.display().to_string();
+        let real = reopen(words(&[
+            "tmux",
+            "-S",
+            &sock,
+            "kill-session",
+            "-t",
+            "skein-agent",
+        ]));
+        let failed = reopen(words(&["sh", "-c", "echo 'no server running' >&2; exit 1"]));
+        forget_place("thing-x");
+        assert_eq!(real, (Ok(()), true), "the box was left without its agent");
+        assert_eq!(failed, (Err("no server running".to_string()), false));
     }
 
     /// A launch that never reached `skein` says which program the shell could not run, and where it

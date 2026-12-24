@@ -5855,7 +5855,10 @@ function restartsSaid(run, ago) {
     const n = done.length;
     out.push(n ? `Cancelled. ${rstBoxes(n)} had already restarted.` : "Cancelled. No box had restarted.");
   } else if (!run.standing) {
-    out.push(done.length ? `Restarted ${rstBoxes(done.length)}.` : "No box was restarted.");
+    // Beside a failure the count is left out when it is none: a box can be up with only its agent
+    // not reopened, and its own line says which.
+    if (done.length) out.push(`Restarted ${rstBoxes(done.length)}.`);
+    else if (!failed.length) out.push("No box was restarted.");
   } else if (done.length) {
     const idle = done.every(b => !b.worked);
     out.push(done.length === 1 ? (idle ? "1 was idle and is done." : "1 is done.") : `${done.length} ${idle ? "were idle and are done" : "are done"}.`);
@@ -5870,7 +5873,7 @@ function restartsSaid(run, ago) {
     });
     out.push(`${timed.length} ${timed.length === 1 ? "has" : "have"} work running: ${each.join(", ")}.`);
   }
-  for (const b of failed) out.push(`${b.name} did not come back: ${String(b.why || "no reason given").replace(/\.$/, "")}.`);
+  for (const b of failed) out.push(`${b.name} did not restart fully: ${String(b.why || "no reason given").replace(/\.$/, "")}.`);
   if (stopped.length) out.push(`${names(stopped)} ${stopped.length === 1 ? "was" : "were"} stopped meanwhile.`);
   return { standing: !!run.standing, text: out.join(" "), bad: failed.length > 0, waits: !!run.standing && waiting.length > 0 };
 }

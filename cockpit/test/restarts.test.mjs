@@ -44,11 +44,14 @@ test("a run counts down each box with work running and says what each asked", ()
 });
 
 // Broken by: a box that did not come back counted as restarted or left out; Cancel's count taken
-// from every box; a run the server no longer gives still shown.
+// from every box; a run the server no longer gives still shown; a failure said to mean that no box
+// was restarted.
 test("a run that is over says what came of it", () => {
   const over = boxes => restartsSaid({ standing: false, cancelled: false, boxes }, 0);
   const a = { name: "a", state: "restarted" }, b = { name: "b", state: "failed", why: "no disk left." };
-  assert.deepEqual(over([a, b]), { standing: false, text: "Restarted 1 box. b did not come back: no disk left.", bad: true, waits: false });
+  assert.deepEqual(over([a, b]), { standing: false, text: "Restarted 1 box. b did not restart fully: no disk left.", bad: true, waits: false });
+  assert.equal(over([b]).text, "b did not restart fully: no disk left.");
+  assert.equal(over([{ name: "c", state: "stopped" }]).text, "No box was restarted. c was stopped meanwhile.");
   const cancelled = restartsSaid({ standing: false, cancelled: true, boxes: [a, { name: "c", state: "cancelled" }] }, 0);
   assert.equal(cancelled.text, "Cancelled. 1 box had already restarted.");
   assert.equal(restartsSaid({ standing: false, cancelled: true, boxes: [{ name: "c", state: "cancelled" }] }, 0).text, "Cancelled. No box had restarted.");
