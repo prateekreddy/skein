@@ -22,7 +22,7 @@ async function askFor(url, { json, line, away, ...init } = {}) {
   throw Object.assign(new Error(), refusalOf(r.status, r.statusText, await r.text(), line));
 }
 // The same for a caller that goes on either way: `ok` says which, and a refusal keeps what came with it.
-const askEither = (url, init) => ask(url, init).then(d => ({ ok: true, ...d }), e => ({ ...e.answer, ok: false, error: e.message }));
+const askEither = (url, init) => ask(url, init).then(d => ({ ...d, ok: true }), e => ({ ...e.answer, ok: false, error: e.message }));
 // A read whose refusal is drawn as nothing known.
 const readJson = url => ask(url).catch(e => { if (e.status) return null; throw e; });
 // A read whose failure is drawn, in skein's own words when it gave some.
