@@ -1394,8 +1394,18 @@ fn only_a_dead_unseals_temp_is_removed() {
     let mut feed = fs::OpenOptions::new().write(true).open(&pipe).unwrap();
     std::io::Write::write_all(&mut feed, &sealed[..sealed.len() - 1]).unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
-    while names_in(&out) == listing {
-        assert!(std::time::Instant::now() < deadline, "no temp appeared");
+    // Until it holds its temp: a second run that sweeps between the file's making and its lock takes
+    // the file, and the live run then makes another, under another name.
+    let held = || {
+        let locks = fs::read_to_string("/proc/locks").unwrap();
+        let new = names_in(&out).into_iter().find(|n| !listing.contains(n));
+        new.is_some_and(|n| {
+            let ino = fs::metadata(out.join(n)).map_or(0, |m| m.ino());
+            locks.contains(&format!(":{ino} "))
+        })
+    };
+    while !held() {
+        assert!(std::time::Instant::now() < deadline, "no temp is held");
         assert!(live.try_wait().unwrap().is_none(), "unseal ended early");
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
