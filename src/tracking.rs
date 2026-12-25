@@ -4393,8 +4393,9 @@ exit 0
                 }
             });
             let had = (everything_in(&home), everything_in(&fleet));
-            let _crossing = crate::place::seam::install(Box::new(move |_: &[String]| {
-                Some(vec!["sh".into(), "-c".into(), answer.into()])
+            let _crossing = crate::place::seam::install(Box::new(move |argv: &[String]| {
+                crate::place::seam::asks(argv, &[crate::testutil::crossings::DELETE])
+                    .then(|| vec!["sh".into(), "-c".into(), answer.into()])
             }));
 
             let refused = destroy_box(&gone);
