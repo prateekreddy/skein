@@ -83,6 +83,27 @@ function attachTerminal(box) {
   return attachSid(box, kind);
 }
 
+// Type `words` into the agent of `box`, on its Agent tab, without sending them. Whether they were
+// typed: a terminal that dropped is reconnected first, and one still connecting is typed into once
+// it has shown something, since skein takes the socket before it can say the box refuses it.
+async function typeToAgent(box, words) {
+  setPane(box, "agent");
+  attachTerminal(box);
+  const s = terms.get(box);
+  if (!s) return false;
+  const type = () => { s.ws.send(new TextEncoder().encode(words)); return true; };
+  if (s.live && s.ws.readyState === 1) return type();
+  return new Promise(typed => {
+    const shown = e => {
+      if (typeof e.data === "string") return;
+      s.ws.removeEventListener("message", shown);
+      typed(type());
+    };
+    s.ws.addEventListener("message", shown);
+    s.ws.addEventListener("close", () => typed(false), { once: true });
+  });
+}
+
 // Turn a DataTransferItem list into [{rel, file}], expanding dropped folders (webkitGetAsEntry is
 // the only way a browser exposes a folder's contents; `rel` keeps each file's path inside it).
 async function collectEntries(items) {

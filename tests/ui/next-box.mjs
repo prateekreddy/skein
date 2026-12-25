@@ -959,6 +959,30 @@ await check("pushing first types the request into the Agent and does not send it
   const times = ((await screenOf("agent", BOX)).match(/push every branch/g) || []).length;
   if (times !== 1) throw new Error(`the request is on the agent's screen ${times} times, so it was sent`);
 });
+// SKEIN-2072. The Agent's socket is closed under the page, as a dropped connection closes it, and
+// then every new one is refused. What would make it fail: "Typed" said of a socket that is gone, or
+// the request parked on it for ever; or a dropped terminal not reconnected when it can be.
+await check("a dropped terminal is reconnected and typed into, and one that cannot be is said to be, with nothing typed", async () => {
+  const drop = () => page.evaluate(n => { const s = terms.get(n); s.ws.close(); return new Promise(r => s.ws.addEventListener("close", () => setTimeout(r, 50))); }, BOX);
+  await drop();
+  await page.locator("#bspush").click();
+  if (!(await until(async () => (await screenOf("agent", BOX)).includes("push every branch")))) throw new Error(`the agent shows ${JSON.stringify(await screenOf("agent", BOX))}`);
+  if (!(await until(async () => (await text("#bsendsaid")).startsWith("Typed into its Agent tab")))) throw new Error(`the panel says ${await text("#bsendsaid")}`);
+  await page.evaluate(() => {
+    window.__realWS = window.WebSocket;
+    window.WebSocket = class extends window.__realWS { constructor(u) { super(String(u).replace("/terminal?", "/no-terminal?")); } };
+  });
+  try {
+    await drop();
+    await page.locator("#bspush").click();
+    if (!(await until(async () => (await text("#bsendsaid")).startsWith("Nothing was typed: its terminal is not connected.")))) throw new Error(`the panel says ${JSON.stringify(await text("#bsendsaid"))}`);
+    // The same request from the repo page's Remove, which leaves for the box and says it in a notice.
+    await page.evaluate(n => { repoAskPush(n); }, BOX);
+    if (!(await until(async () => (await page.locator("#notices .ntext").allInnerTexts()).some(t => t.startsWith(`Nothing was typed to ${BOX}: its terminal is not connected.`))))) throw new Error("the repo page's Push branch says nothing");
+  } finally {
+    await page.evaluate(n => { window.WebSocket = window.__realWS; notices.length = 0; renderNotices(); reconnectTerm(n, "agent"); }, BOX);
+  }
+});
 // SKEIN-2011: while the stop runs, Delete is held back and the panel says why. What would make it
 // fail: nothing said while the press is in flight, which is how it was.
 await check("Stop says it keeps the checkout, says Delete waits while it runs, and stops", async () => {

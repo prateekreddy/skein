@@ -318,15 +318,18 @@ async function deleteBox(name) {
 }
 // The safe step: the request typed into the agent's session and not sent, on the Agent tab, so
 // the person reads what it will be asked and presses Enter. Check again reads the loss afresh.
-function askAgentToPush(name) {
-  setPane(name, "agent");
-  showBox(name);
-  const s = terms.get(name);
-  if (!s) return;
-  const type = () => s.ws.send(new TextEncoder().encode(DESTROY_PUSH_ASK));
-  if (s.ws.readyState === 1) type(); else s.ws.addEventListener("open", type, { once: true });
-  endSays(boxEnd, "Typed into its Agent tab, not sent: read it there and press Enter. Once it has pushed, Check again.", "ok");
+async function askAgentToPush(name) {
+  const end = boxEnd;
+  if (end.asking) return;
+  end.asking = true;
+  endSays(end, "Waiting for its terminal to connect…");
+  const asked = typeToAgent(name, DESTROY_PUSH_ASK);
   renderBoxEnd();
+  const typed = await asked;
+  end.asking = false;
+  if (typed) endSays(end, "Typed into its Agent tab, not sent: read it there and press Enter. Once it has pushed, Check again.", "ok");
+  else endSays(end, "Nothing was typed: its terminal is not connected. Once its Agent tab shows the agent again, press Ask its agent to push first again.", "bad");
+  if (boxEnd === end) renderBoxEnd();
 }
 // ---------- Save to this Mac (SKEIN-1658) ----------
 // The bundle fetched and handed to the browser as a download; answers what to say about it, or

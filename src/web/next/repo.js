@@ -394,14 +394,10 @@ async function removeRepoNow() {
 }
 // The safe step for one box: its Agent tab opened with the request typed and not sent, as a box's
 // own Delete does (`askAgentToPush`). The page leaves the repo for the box, so Remove closes.
-function repoAskPush(name) {
+async function repoAskPush(name) {
   closeRepoRemove();
-  setPane(name, "agent");
-  openBox(name);
-  const s = terms.get(name);
-  if (!s) return;
-  const type = () => s.ws.send(new TextEncoder().encode(DESTROY_PUSH_ASK));
-  if (s.ws.readyState === 1) type(); else s.ws.addEventListener("open", type, { once: true });
+  if (await typeToAgent(name, DESTROY_PUSH_ASK)) return;
+  notice(`Nothing was typed to ${name}: its terminal is not connected. Once its Agent tab shows the agent again, ask it there to push its branches.`, "warn");
 }
 document.addEventListener("click", e => {
   const over = e.target.closest("#rprmbox");

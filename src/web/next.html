@@ -5272,15 +5272,18 @@ async function deleteBox(name) {
 }
 // The safe step: the request typed into the agent's session and not sent, on the Agent tab, so
 // the person reads what it will be asked and presses Enter. Check again reads the loss afresh.
-function askAgentToPush(name) {
-  setPane(name, "agent");
-  showBox(name);
-  const s = terms.get(name);
-  if (!s) return;
-  const type = () => s.ws.send(new TextEncoder().encode(DESTROY_PUSH_ASK));
-  if (s.ws.readyState === 1) type(); else s.ws.addEventListener("open", type, { once: true });
-  endSays(boxEnd, "Typed into its Agent tab, not sent: read it there and press Enter. Once it has pushed, Check again.", "ok");
+async function askAgentToPush(name) {
+  const end = boxEnd;
+  if (end.asking) return;
+  end.asking = true;
+  endSays(end, "Waiting for its terminal to connect…");
+  const asked = typeToAgent(name, DESTROY_PUSH_ASK);
   renderBoxEnd();
+  const typed = await asked;
+  end.asking = false;
+  if (typed) endSays(end, "Typed into its Agent tab, not sent: read it there and press Enter. Once it has pushed, Check again.", "ok");
+  else endSays(end, "Nothing was typed: its terminal is not connected. Once its Agent tab shows the agent again, press Ask its agent to push first again.", "bad");
+  if (boxEnd === end) renderBoxEnd();
 }
 // ---------- Save to this Mac (SKEIN-1658) ----------
 // The bundle fetched and handed to the browser as a download; answers what to say about it, or
@@ -5470,6 +5473,27 @@ function attachTerminal(box) {
   const s = (kind === "shell" ? shells : terms).get(box);
   if (s && (s.dead || s.ws.readyState > 1)) reconnectTerm(box, kind);
   return attachSid(box, kind);
+}
+
+// Type `words` into the agent of `box`, on its Agent tab, without sending them. Whether they were
+// typed: a terminal that dropped is reconnected first, and one still connecting is typed into once
+// it has shown something, since skein takes the socket before it can say the box refuses it.
+async function typeToAgent(box, words) {
+  setPane(box, "agent");
+  attachTerminal(box);
+  const s = terms.get(box);
+  if (!s) return false;
+  const type = () => { s.ws.send(new TextEncoder().encode(words)); return true; };
+  if (s.live && s.ws.readyState === 1) return type();
+  return new Promise(typed => {
+    const shown = e => {
+      if (typeof e.data === "string") return;
+      s.ws.removeEventListener("message", shown);
+      typed(type());
+    };
+    s.ws.addEventListener("message", shown);
+    s.ws.addEventListener("close", () => typed(false), { once: true });
+  });
 }
 
 // Turn a DataTransferItem list into [{rel, file}], expanding dropped folders (webkitGetAsEntry is
@@ -6048,14 +6072,10 @@ async function removeRepoNow() {
 }
 // The safe step for one box: its Agent tab opened with the request typed and not sent, as a box's
 // own Delete does (`askAgentToPush`). The page leaves the repo for the box, so Remove closes.
-function repoAskPush(name) {
+async function repoAskPush(name) {
   closeRepoRemove();
-  setPane(name, "agent");
-  openBox(name);
-  const s = terms.get(name);
-  if (!s) return;
-  const type = () => s.ws.send(new TextEncoder().encode(DESTROY_PUSH_ASK));
-  if (s.ws.readyState === 1) type(); else s.ws.addEventListener("open", type, { once: true });
+  if (await typeToAgent(name, DESTROY_PUSH_ASK)) return;
+  notice(`Nothing was typed to ${name}: its terminal is not connected. Once its Agent tab shows the agent again, ask it there to push its branches.`, "warn");
 }
 document.addEventListener("click", e => {
   const over = e.target.closest("#rprmbox");
