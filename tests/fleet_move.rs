@@ -1511,6 +1511,62 @@ fn skein_is_on_the_path_after_an_install_an_update_and_a_restart() {
     );
 }
 
+/// **A cockpit stopped with `skein cockpit-stop` is started again by `start-door.sh`**, which a
+/// person runs by hand and every sandbox start runs (SKEIN-2077).
+///
+/// What would make it fail: `start-door.sh` leaving the server's link away, so the doorway holds the
+/// port with nothing behind it until skein is installed again.
+#[test]
+fn a_stopped_cockpit_is_started_again_by_the_script_every_sandbox_start_runs() {
+    let _env = env_lock();
+    if cannot_hold_a_door() {
+        return;
+    }
+    let root = scratch();
+    let fleet = Install::new(&root);
+    let (ok, said) = fleet.bootstrap("aaaa111", 20);
+    assert!(ok, "the first install did not succeed:\n{said}");
+    let door = fleet.door_pid();
+
+    fs::write(
+        fleet.home.join("config.json"),
+        format!("{{\"fleet_sandbox\": \"{FLEET}\"}}\n"),
+    )
+    .unwrap();
+    let was = {
+        let mut pins = env_pins();
+        pins.set("SKEIN_FLEET_ROOT", &fleet.fleet_root);
+        pins.set("SKEIN_HOME", &fleet.home);
+        pins.set("SKEIN_SERVER_PORT", fleet.port.to_string());
+        let _real = skein::place::seam::real_crossings();
+        stop_serving(FLEET).expect("the stop")
+    };
+    assert_eq!(was, "running");
+    // Past the doorway's two-second restart: the stop holds until somebody undoes it.
+    std::thread::sleep(Duration::from_secs(4));
+    assert!(
+        !fleet.fleet_root.join(".skein/skein-server").exists() && fleet.door_pid() == door,
+        "the cockpit was not stopped with its door left open, so nothing here is undone"
+    );
+
+    let started = Command::new(fleet.fleet_root.join(".skein/start-door.sh"))
+        .env_clear()
+        .env("PATH", fleet.path())
+        .env("HOME", fleet.root.join("container-home"))
+        .env("SKEIN_FLEET_ROOT", &fleet.fleet_root)
+        .env("SKEIN_HOME", &fleet.home)
+        .env("SKEIN_SERVER_PORT", fleet.port.to_string())
+        .output()
+        .expect("start-door.sh ran");
+    assert!(
+        fleet.wait_answering("aaaa111"),
+        "the stopped cockpit did not come back; it answers as {:?}:\n{}",
+        fleet.answering(),
+        String::from_utf8_lossy(&started.stderr)
+    );
+    assert_eq!(fleet.door_pid(), door, "the door was replaced to do it");
+}
+
 /// **An update to a build that will not start leaves the cockpit on the build before it, and the
 /// install says so** (SKEIN-1557, TARGET.md outcome 1b). The second build exits at start; the
 /// doorway swaps `current` and `previous` and starts the first build again, and the install's

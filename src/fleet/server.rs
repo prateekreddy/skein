@@ -439,7 +439,9 @@ fn stop_server_script() -> String {
 /// has rather than a mechanism added beside it: with nothing executable at [`server_path`] it holds
 /// the socket and waits, saying so once. That is the **create-time** state — `ensure_fleet` opens
 /// the door before any binary exists — so this returns the fleet to a shape it has already been in,
-/// and the supervisor starts one again as soon as a binary is back on disk.
+/// and the supervisor starts one again as soon as a binary is back on disk. What is removed is the
+/// link to it, not the build: `start-door.sh` ([`start_door_path`]) puts the link back, run by hand
+/// or by the sandbox's next start.
 ///
 /// **Removed before stopped**, and the order is the whole correctness of it: the doorway restarts
 /// its child two seconds after it exits, so stopping first leaves a window in which the binary is

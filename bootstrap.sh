@@ -1161,6 +1161,16 @@ chmod 700 "$private"
 
 supervising() { tmux -S "$1" has-session -t skein-server 2>/dev/null; }
 
+# `skein cockpit-stop` stops the server by taking away the link the doorway starts it by, because a
+# doorway that finds one starts it again two seconds after it ends. The build is still in its release,
+# so the link goes back here: run by hand this starts the cockpit again, and so does the next start of
+# the sandbox. Nothing to do on a fleet with no release yet.
+if [ ! -e "$server" ] && [ -x "$skein_dir/current/skein-server" ]; then
+  say "the cockpit was stopped; starting it again"
+  ln -sfn current/skein-server "$server.new"
+  mv -T "$server.new" "$server"
+fi
+
 # The doorway the stamp names, and the reload: the same bytes `fleet::door_pid` and
 # `fleet::reload_server` run, so the two ways into a cockpit cannot pick different processes.
 # >>> door.sh — a byte-for-byte copy of src/door.sh; edit that file, not this

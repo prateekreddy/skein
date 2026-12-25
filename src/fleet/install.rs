@@ -306,6 +306,12 @@ pub fn server_doorway_path() -> String {
     format!("{}/.skein/server-doorway.py", fleet_root())
 }
 
+/// The script `bootstrap.sh` leaves beside the binaries, which puts the cockpit's door back: run at
+/// every sandbox start, and by a person. It also puts back the link [`stop_serving`] takes away.
+pub fn start_door_path() -> String {
+    format!("{}/.skein/start-door.sh", fleet_root())
+}
+
 /// Where the doorway records that it holds the cockpit's port.
 ///
 /// The distinction this file exists to make is between *something answers on the port* and *the
