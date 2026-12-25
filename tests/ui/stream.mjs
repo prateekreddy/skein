@@ -398,6 +398,8 @@ await check("it says so with the time, at every width, and calls neither a box n
   if (!at.some(t => said === `Not connected to skein since ${t}. What is shown is from before that. It is trying again by itself.`)) throw new Error(`it says ${JSON.stringify(said)}, at ${at}`);
   for (const width of [1440, 800, 390]) {
     await page.setViewportSize({ width, height: 800 });
+    // The terminal takes its new width on the page's next frame, which this stopped clock holds.
+    await page.clock.runFor(100);
     // Down the page as well: at a phone's width the page itself scrolls.
     await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
     const seen = await lost.evaluate(el => {
