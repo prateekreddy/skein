@@ -5114,7 +5114,7 @@ mod tests {
         let (up, over, waited) = (dir.join("up"), dir.join("over"), dir.join("waited"));
         // Each wait ends when `over` is there, and says it has.
         crate::testutil::write_executable(
-            &bin.join("sleep"),
+            bin.join("sleep"),
             format!(
                 "#!/bin/sh\nuntil [ -e '{}' ]; do /bin/sleep 0.02; done\n: >'{}'\n",
                 over.display(),
