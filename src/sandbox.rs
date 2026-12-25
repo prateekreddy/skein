@@ -18,33 +18,18 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-/// The host shell command that launches a new box for `branch`. Override with
-/// $SKEIN_LAUNCH_CMD (a template; `{branch}` is substituted); default assumes
-/// `setup-sandbox.sh` is on PATH.
-pub fn launch_command(name: &str, branch: &str) -> String {
-    launch_command_with_agent(name, branch, None)
-}
-
-/// Build a launch command with an optional per-box runtime override. The repo's configured agent
-/// remains the default; the cockpit uses this seam when the New box dialog explicitly selects
-/// the agent.
-pub fn launch_command_with_agent(name: &str, branch: &str, agent: Option<&str>) -> String {
-    launch_command_as(name, branch, agent, Attach::Yes)
-}
-
 /// Whether the launch ends by attaching to the box's agent session.
 ///
-/// `Yes` is a terminal creating a box: the person is watching, and when it comes up they are already
-/// in it. `No` is any surface that is not a terminal — it wants the box created and will attach
-/// separately, or not at all. The difference is one flag on the command and it is the whole of what
-/// made box creation reachable only from a WebSocket.
+/// `No` is what the cockpit asks for: it wants the box created and opens its terminal separately.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Attach {
     Yes,
     No,
 }
 
-/// The command that creates a box, attaching or not.
+/// The host shell command that creates a box for `branch`, attaching or not. Override with
+/// $SKEIN_LAUNCH_CMD (a template; `{branch}` and `{name}` are substituted). The repo's configured
+/// agent is the default; the New box dialog passes the one it was given.
 pub fn launch_command_as(name: &str, branch: &str, agent: Option<&str>, attach: Attach) -> String {
     if let Ok(t) = env::var("SKEIN_LAUNCH_CMD") {
         if !t.is_empty() {
@@ -1610,7 +1595,7 @@ mod tests {
         let _g = env_lock();
         env::set_var("SKEIN_HOME", tempdir());
         env::remove_var("SKEIN_LAUNCH_CMD");
-        let cmd = launch_command("nobody-x", "x");
+        let cmd = launch_command_as("nobody-x", "x", None, Attach::No);
         assert!(
             cmd.contains("belongs to no registered repo") && cmd.contains("with Add a repo"),
             "the terminal must be told what to do about it, and with the argument that command \
@@ -1633,7 +1618,10 @@ mod tests {
         // $SKEIN_LAUNCH_CMD still wins outright, with {branch}/{name} substituted + shell-quoted.
         // It is the seam for anyone driving box creation themselves, and it never consulted repos.
         env::set_var("SKEIN_LAUNCH_CMD", "setup.sh {branch} {name}");
-        assert_eq!(launch_command("thing-x", "x"), "setup.sh 'x' 'thing-x'");
+        assert_eq!(
+            launch_command_as("thing-x", "x", None, Attach::No),
+            "setup.sh 'x' 'thing-x'"
+        );
         env::remove_var("SKEIN_LAUNCH_CMD");
         env::remove_var("SKEIN_HOME");
     }
@@ -1661,7 +1649,7 @@ mod tests {
         }])
         .unwrap();
 
-        let fleet = launch_command("web-feat-x", "feat/x");
+        let fleet = launch_command_as("web-feat-x", "feat/x", None, Attach::No);
         assert!(
             fleet.contains(" start 'web-feat-x' --branch 'feat/x' --agent 'claude'"),
             "a box is brought up by skein, not by `sbx create`: {fleet}"

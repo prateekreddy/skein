@@ -150,9 +150,7 @@ pub(super) async fn api_create_box(
 /// **The transcript is not the record.** An act holds what the command said for `act::RETENTION`
 /// and then forgets it, and it is only ever in this server's memory — so a create that died because
 /// `skein` could not be executed leaves nothing behind, and the next surface to ask about the box
-/// reads `starts/<box>.err`, finds nothing, and says no start was attempted (SKEIN-589). The
-/// terminal route keeps the same reason the same way; two launch surfaces that answer differently
-/// about the same failure is what one of these is for.
+/// reads `starts/<box>.err`, finds nothing, and says no start was attempted (SKEIN-589).
 fn keep_a_launch_that_never_ran(id: String, name: String) {
     tokio::spawn(async move {
         let Some((_, mut rest)) = skein::act::watch(&id) else {

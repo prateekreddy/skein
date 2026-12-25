@@ -81,10 +81,10 @@ const API_TOKEN = "d".repeat(64);
 // `slow`: reads nothing for two seconds and then reads everything, which is an agent that comes
 // back to its input. What it prints is what it was sent, so a byte dropped on the way in is a byte
 // missing on the way out.
-const LAUNCH_CMD =
-  `case {branch} in ` +
-  `(stall) stty -echo; while :; do printf 'TICK %s\\r\\n' "$(stty size)"; sleep 0.15; done ;; ` +
-  `(slow) stty -echo; printf 'READY\\r\\n'; sleep 2; exec cat ;; ` +
+const SHELL_CMD =
+  `case {name} in ` +
+  `(ptystall-stall) stty -echo; while :; do printf 'TICK %s\\r\\n' "$(stty size)"; sleep 0.15; done ;; ` +
+  `(ptystall-slow) stty -echo; printf 'READY\\r\\n'; sleep 2; exec cat ;; ` +
   `(*) exec sleep 300 ;; ` +
   `esac`;
 
@@ -94,7 +94,14 @@ const fx = freshFixture(fixtureRoot(), "skein-ptystall-ui");
 const home = path.join(fx, "home");
 fs.mkdirSync(home, { recursive: true });
 fs.mkdirSync(path.join(fx, "fleet"), { recursive: true });
-fs.writeFileSync(path.join(home, "config.json"), "{}");
+fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({ fleet_sandbox: "skein-ptystall-fleet" }));
+// Placed, so opening either's terminal gets past `fleet::absent_box_reason` and runs the shell's command.
+// Neither has a checkout or a repo, so the start that opening one makes is refused first, in words.
+fs.mkdirSync(path.join(home, "places"));
+for (const box of ["ptystall-stall", "ptystall-slow"]) {
+  fs.writeFileSync(path.join(home, "places", `${box}.json`),
+    JSON.stringify({ sandbox: "skein-ptystall-fleet", ns_pid: 0, home: "", tree: "" }));
+}
 fs.mkdirSync(path.join(home, "private"), { recursive: true, mode: 0o700 });
 fs.writeFileSync(path.join(home, "private", "api-token"), API_TOKEN, { mode: 0o600 });
 
@@ -103,7 +110,7 @@ const port = door.port;
 const serverEnv = {
   SKEIN_HOME: home,
   SKEIN_FLEET_ROOT: path.join(fx, "fleet"),
-  SKEIN_LAUNCH_CMD: LAUNCH_CMD,
+  SKEIN_SHELL_CMD: SHELL_CMD,
 };
 await startServer({ door, token: API_TOKEN, env: serverEnv });
 
@@ -151,7 +158,7 @@ function saidSoFar(buf) {
 }
 
 /** A terminal socket that reads everything the server sends, for as long as it is held open. */
-function terminal(box, branch) {
+function terminal(box) {
   return new Promise((resolve, reject) => {
     const sock = net.connect(port, "127.0.0.1");
     let buf = Buffer.alloc(0);
@@ -159,7 +166,7 @@ function terminal(box, branch) {
     sock.on("data", d => { buf = Buffer.concat([buf, d]); });
     sock.on("connect", () => {
       sock.write(
-        `GET /api/boxes/${encodeURIComponent(box)}/terminal?launch=${branch}&agent=claude HTTP/1.1\r\n` +
+        `GET /api/boxes/${encodeURIComponent(box)}/terminal?shell=1 HTTP/1.1\r\n` +
           `Host: 127.0.0.1:${port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n` +
           `Sec-WebSocket-Key: ${crypto.randomBytes(16).toString("base64")}\r\n` +
           `Sec-WebSocket-Version: 13\r\nAuthorization: Bearer ${API_TOKEN}\r\n\r\n`,
@@ -194,7 +201,7 @@ const LINE = "x".repeat(1023) + "\n";
 let stallSock = null, slowSock = null;
 try {
   // ---------- a pane whose command has stopped reading ----------
-  stallSock = await terminal("ptystall-stall", "stall");
+  stallSock = await terminal("ptystall-stall");
   const ticks = () => (stallSock.said().match(/TICK /g) || []).length;
   const started = await until(() => ticks() >= 2, 15000);
   t.check("the pane is saying something before anything is sent to it", started, true);
@@ -219,7 +226,7 @@ try {
   // ---------- and nothing was thrown away to keep it alive ----------
   // A `try_send` that drops on a full queue passes both checks above and fails this one: what the
   // child prints when it comes back to its input is what it was sent, byte for byte and in order.
-  slowSock = await terminal("ptystall-slow", "slow");
+  slowSock = await terminal("ptystall-slow");
   // ONLCR is on, so what comes back carries the carriage returns the terminal added.
   const back = () => slowSock.said().replace(/\r/g, "");
   // Wait for the child to have turned echo OFF before sending it anything. A terminal echoes by

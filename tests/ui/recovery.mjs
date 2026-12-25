@@ -174,6 +174,7 @@ function placeBox(home, name) {
 
 const fx = makeFixture(freshFixture(fixtureRoot(), "skein-recovery-ui"));
 placeBox(fx.home, CAPPED);   // the cap is what refuses this one, not its absence
+placeBox(fx.home, HOLDER);
 fs.writeFileSync(path.join(fx.home, "repos.json"), JSON.stringify([{
   id: MOVED_REPO, source: path.join(fx.root, "no-such-remote"), work: path.join(fx.root, "work", MOVED_REPO),
   store: path.join(fx.root, "no-such-store", MOVED_REPO), agent: "claude", check: "", plane_project: "",
@@ -188,7 +189,7 @@ const { log } = await startServer({
   env: {
     SKEIN_HOME: fx.home,
     SKEIN_FLEET_ROOT: path.join(fx.root, "fleet"),
-    SKEIN_LAUNCH_CMD: HOLD_CMD,
+    SKEIN_SHELL_CMD: HOLD_CMD,
     // `{name}` arrives single-quoted, which `case` matches as the bare word; outside the double
     // quotes, or its quotes would be part of the path.
     SKEIN_ATTACH_CMD: `case {name} in `
@@ -207,7 +208,7 @@ fs.writeFileSync(path.join(fx.home, "places", `${EARLIER}.json`), JSON.stringify
 const fixCause = box => fs.writeFileSync(`${path.join(fx.root, "fixed")}-${box}`, "");
 
 // The second server exists for one reason: `pump_pty`'s spawn failure is only reachable when the
-// program behind the terminal cannot be started, and every seam this fixture has (`$SKEIN_LAUNCH_CMD`,
+// program behind the terminal cannot be started, and every seam this fixture has (`$SKEIN_SHELL_CMD`,
 // `$SKEIN_ATTACH_CMD`) is handed to `sh`. So this one runs with a `$PATH` holding nothing but an empty
 // directory of its own: `sh` does not resolve, `spawn_command` fails with ENOENT, and the pane meets the one
 // class of refusal skein cannot watch its way out of.
@@ -220,9 +221,7 @@ const { log: log2 } = await startServer({
   env: {
     SKEIN_HOME: fx2.home,
     SKEIN_FLEET_ROOT: path.join(fx2.root, "fleet"),
-    SKEIN_LAUNCH_CMD: HOLD_CMD,
-    // Through `sh` as well, so a try the pane makes on its own — which reconnects rather than
-    // re-launching — meets the same spawn failure rather than a stub that starts (SKEIN-883).
+    // Through `sh`, so every try the pane makes on its own meets the same spawn failure (SKEIN-883).
     SKEIN_ATTACH_CMD: HOLD_CMD,
     PATH: fx2.bin,
   },
@@ -328,7 +327,7 @@ const holdPermits = n => page.evaluate(([box, count]) => {
   const proto = location.protocol === "https:" ? "wss" : "ws";
   const opened = [];
   for (let i = 0; i < count; i++) {
-    const ws = new WebSocket(keyed(`${proto}://${location.host}/api/boxes/${encodeURIComponent(box)}/terminal?launch=hold&agent=claude`));
+    const ws = new WebSocket(keyed(`${proto}://${location.host}/api/boxes/${encodeURIComponent(box)}/terminal?shell=1`));
     ws.binaryType = "arraybuffer";
     window.__holders.push(ws);
     opened.push(new Promise(done => { ws.onopen = () => done(true); ws.onerror = () => done(false); }));

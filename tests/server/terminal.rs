@@ -69,8 +69,8 @@ fn terminal_says(addr: &str, route: &str) -> (String, Option<(u16, String)>) {
 /// server was started with, and says what the pane does next: the box terminal tries again, the
 /// login modal sends the person back to the sign-in** (SKEIN-673, SKEIN-883, SKEIN-752).
 ///
-/// The server runs with a `$PATH` of one empty directory, so the login's `bash` and the launch's
-/// `sh` are found nowhere. The login modal has no Try again of its own (`src/web/next/login.js`
+/// The server runs with a `$PATH` of one empty directory, so the login's `bash` and the box
+/// attach's `sh` are found nowhere. The login modal has no Try again of its own (`src/web/next/login.js`
 /// closes with its socket), so its close says `no-watch`; a box pane retries by itself, so its
 /// close says `retry`. Both close with 4001, nothing to reconnect to.
 ///
@@ -83,6 +83,13 @@ fn a_terminal_whose_program_is_not_on_the_servers_path_says_so_and_what_the_pane
     let home = token_home("terminal-path");
     let empty = home.join("empty-path");
     std::fs::create_dir_all(&empty).unwrap();
+    // Placed, so opening its terminal reaches the attach.
+    std::fs::create_dir_all(home.join("places")).unwrap();
+    std::fs::write(
+        home.join("places/acme-fox.json"),
+        r#"{"sandbox":"skein-fleet","ns_pid":0,"home":"","tree":""}"#,
+    )
+    .unwrap();
     // Not `serving`: its readiness is a fleet repair that worked, and a repair needs programs this
     // server is deliberately given no way to find.
     let (mut child, addr) = handed(
@@ -90,7 +97,7 @@ fn a_terminal_whose_program_is_not_on_the_servers_path_says_so_and_what_the_pane
             .env("SKEIN_HOME", home.path())
             .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
             .env("PATH", &empty)
-            .env_remove("SKEIN_LAUNCH_CMD")
+            .env("SKEIN_ATTACH_CMD", "true")
             .stdout(Stdio::null())
             .stderr(Stdio::null()),
     );
@@ -118,7 +125,7 @@ fn a_terminal_whose_program_is_not_on_the_servers_path_says_so_and_what_the_pane
         "the login terminal's close: {said}"
     );
 
-    let (said, close) = terminal_says(&addr, "/api/boxes/acme-fox/terminal?launch=main");
+    let (said, close) = terminal_says(&addr, "/api/boxes/acme-fox/terminal?agent=claude");
     assert!(
         said.contains(&format!(
             "skein: could not start the program behind this terminal: `sh` {path_named}"
