@@ -364,19 +364,23 @@ export function toldAnswer(fields: unknown, ts?: unknown): string | null {
   const a = fields as Partial<Answers>
   if (typeof a.request !== 'string' || a.request === '') return null
   if (a.state === 'refused') return toldRefusal(a)
-  const told =
-    a.queue === 'disk'
-      ? toldDisk(a.request, a.state, ts, quoted(a.question))
-      : a.queue === 'package'
-        ? toldPackage(a.request, a.state, a.why, quoted(a.question))
-        : a.queue === 'write'
-          ? toldWrite(a.request, a.state, quoted(a.question))
-          : a.queue === 'question'
-            ? toldQuestion(a)
-            : null
+  const told = QUEUES.get(a.queue ?? '')?.told?.(a, ts) ?? null
 
   return told === null || a.late !== true || a.state === 'dismissed' ? told : `${told}${LATE}`
 }
+
+/** What the agent is told of each queue's answers, one entry each: `what` it filed, for a refusal,
+ * and `told`, an outcome, for a queue that has one. The box's own table, since the plugin runs in
+ * the box and skein's records of the kinds (`request::KINDS`) are the server's. An
+ * answer in any other queue (a permission prompt's, a rule's, a restart's) wakes nobody. */
+const QUEUES = new Map<string, { what: (id: string, a: Partial<Answers>) => string; told?: (a: Partial<Answers>, ts: unknown) => string | null }>([
+  ['question', { what: (id, a) => `your question ${id}${quoted(a.question)}`, told: toldQuestion }],
+  ['disk', { what: id => `your disk ask ${id}`, told: (a, ts) => toldDisk(a.request ?? '', a.state, ts, quoted(a.question)) }],
+  ['package', { what: id => `your package request ${id}`, told: a => toldPackage(a.request ?? '', a.state, a.why, quoted(a.question)) }],
+  ['write', { what: id => `your write request ${id}`, told: a => toldWrite(a.request ?? '', a.state, quoted(a.question)) }],
+  ['envelope', { what: id => `your request ${id}` }],
+  ['withdraw', { what: id => `your withdrawal ${id}` }],
+])
 
 /** What a late answer adds (SKEIN-1566): the turn or the session that asked had ended when it
  * came, so the agent reading it may not be the one that asked, or may have gone on without it. */
@@ -444,23 +448,8 @@ function toldWrite(id: string, state: string | undefined, asked: string): string
  * neither (one-outbox.md §2.7). */
 function toldRefusal(a: Partial<Answers>): string | null {
   const id = a.request ?? ''
-  const what =
-    a.queue === 'question'
-      ? typeof a.question === 'string'
-        ? `your question ${id}, ${JSON.stringify(a.question)}`
-        : `your question ${id}`
-      : a.queue === 'disk'
-        ? `your disk ask ${id}`
-        : a.queue === 'package'
-          ? `your package request ${id}`
-          : a.queue === 'write'
-          ? `your write request ${id}`
-          : a.queue === 'envelope'
-            ? `your request ${id}`
-            : a.queue === 'withdraw'
-              ? `your withdrawal ${id}`
-              : null
-  if (what === null) return null
+  const what = QUEUES.get(a.queue ?? '')?.what(id, a)
+  if (what === undefined) return null
   const why = typeof a.why === 'string' && a.why.trim() !== '' ? `: ${a.why.trim().replace(/\.$/, '')}.` : '.'
   const unseen = a.queue === 'withdraw' ? '' : ' The owner never saw it.'
 
