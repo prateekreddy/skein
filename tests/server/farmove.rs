@@ -313,8 +313,16 @@ fn a_running_box_moves_through_a_cut_link_and_a_stopped_server() {
         &format!("/api/boxes/{BOX}/create"),
         serde_json::json!({ "repo": "web" }),
     );
-    assert_eq!(status, 200, "{raw}");
-    until_box("the box never started", &m.from_home);
+    assert_eq!(status, 202, "{raw}");
+    let made = json_of(&raw)["id"].as_str().unwrap().to_string();
+    let deadline = Instant::now() + Duration::from_secs(90);
+    while running_in(&m.from_home).is_none() {
+        if Instant::now() > deadline {
+            let (_, act) = http_get(&m.from, &format!("/api/acts/{made}"));
+            panic!("the box never started: {act}");
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
     in_the_box(&m.from_home, &tree, "echo 'not committed' > work.txt");
     let start_here = |m: &Machines| {
         let (_, raw) = post(
