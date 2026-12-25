@@ -57,6 +57,7 @@
 "evil.com" = "the plain refusal case in that test"
 "gist.github.com" = "GitHub's own, named here because it is one of the five hosts the sandbox's proxy terminates TLS for: it is in the NO_PROXY set that takes a scoped box off the proxy (SKEIN-548) and in the --noproxy list skein's own curl calls carry"
 "github.com" = "the code host skein reads and writes, and Cargo.lock's crate registry index"
+"ssh.github.com" = "GitHub's ssh on port 443, which the box's `git` knows for GitHub when a push goes there (`src/git-shim.sh`, SKEIN-2103)"
 "gitlab.com" = "not used — recognised, so a GitLab remote is parsed and then refused by name"
 "host" = "the placeholder in the doc comment that shows the SSH-to-HTTPS URL rewrite"
 "host.docker.internal" = "how a container reaches the sandbox host — the documented Docker name"
@@ -99,6 +100,7 @@
 # An email address.
 [addresses]
 "git@github.com" = "the SSH login on every GitHub remote URL — a username, not a mailbox"
+"git@ssh.github.com" = "the same login at GitHub's ssh on port 443"
 "git@gitlab.com" = "the same login on the GitLab remotes the URL parser recognises"
 "git@thing.git" = "not an address: a malformed SCP-style remote in a src/repos/source.rs refusal test"
 "toolchain@v0.0.1-go1.22.0.linux-amd64" = "not an address: the module path go gives a toolchain it fetched, in `src/fleet/repotools.rs` and its tests"
