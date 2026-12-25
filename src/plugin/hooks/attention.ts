@@ -223,20 +223,29 @@ async function keep($: EngineInterface, by: string): Promise<void> {
  * A turn of the main loop began, and with what: the first line of its prompt is what the cockpit
  * says the box is working on, rather than a terminal title read off the screen (SKEIN-1583). A subagent's turn is not the box's, and neither is its prompt.
  *
- * A turn begun by the notice that something in the background finished is still about what the
- * person asked last, so their words stay (SKEIN-2104). The engine gives such a turn no other mark
- * than its text, which is the notice and nothing else.
+ * A turn begun by the notice that something in the background finished, or by a message from a
+ * plugin or another agent, is still about what the person asked last, so their words stay
+ * (SKEIN-2104, SKEIN-2108). The engine gives such a turn no other mark than its text, which is the
+ * notice or the message in Claude Code's words and nothing else.
  */
 export async function onTurnStart($: EngineInterface, e: TurnStartInput): Promise<void> {
   if (e.agentId === undefined) {
-    const said = NOTICE.test(e.text) ? {} : { prompt: firstLine(e.text) }
+    const said = OTHERS.some(form => form.test(e.text)) ? {} : { prompt: firstLine(e.text) }
     await change($, was => moved(was, 'working', { detail: '', stop: '', ...said }))
   }
   await keep($, 'turn.start')
 }
 
-/** A turn's text when Claude Code began it to say that a background task or a subagent finished. */
-const NOTICE = /^\s*<task-notification>[\s\S]*<\/task-notification>\s*$/
+/**
+ * A turn's text when the person did not begin it: that a background task or a subagent finished,
+ * another agent's message, of this session or of another, and a plugin's. `prompt.submit` names
+ * where a prompt came from, but a plugin does not hear its own, and skein's is the one that wakes a
+ * box. A control the person pressed sends its words bare, as theirs.
+ */
+const OTHERS = [
+  /^\s*<(task-notification|agent-message|cross-session-message)(?: [^>]*)?>[\s\S]*<\/\1>\s*$/,
+  /^The .+ plugin sent a message:\n[\s\S]*\nThis is how Claude Code surfaces a prompt a plugin submits/,
+]
 
 /** The longest first line written, in characters: one line of a board's row, and the file is
  * rewritten on every heartbeat. */
