@@ -23,7 +23,10 @@
 #[path = "../common/mod.rs"]
 mod common;
 
-use common::{bwrap_works, env_lock, env_pins, have, landlock_scopes, skip, Scratch};
+use common::{
+    bwrap_works, env_lock, env_pins, have, landlock_scopes, plant_claude_rollout,
+    plant_claude_that, skip, Scratch,
+};
 use skein::config::{load_config, save_config, Config};
 use skein::fleet::{
     anchor_from_launch, box_root, box_session_path, box_sock, clone_script, ensure_box_session,
@@ -97,36 +100,6 @@ fn sh(script: &str) -> String {
         .output()
         .expect("bash");
     String::from_utf8_lossy(&out.stdout).trim().to_string()
-}
-
-/// **A fleet that has Claude Code rolled out**, under the pinned `$SKEIN_HOME` and
-/// `$SKEIN_FLEET_ROOT`, so a start goes past `versions::ensure_claude` without fetching anything
-/// onto this machine (SKEIN-1382; the substrate's npm install it replaced did that once). The entry
-/// is the fixture prefix `versions::stage_cli` publishes, laid out as npm lays one out, because a
-/// start hands over only an entry a box can be given (`versions::cli_is_bindable`, SKEIN-1967): an
-/// empty directory reads as no rollout, and the start would go and fetch one. The box runs the
-/// fixture's agent, which is all a test about something else needs.
-fn plant_claude_rollout() {
-    plant_claude_that("");
-}
-
-/// [`plant_claude_rollout`], with an agent that goes on to run `then`.
-fn plant_claude_that(then: &str) {
-    use skein::fleet::versions;
-    let home = skein::config::skein_home();
-    fs::create_dir_all(&home).unwrap();
-    let entry =
-        self::versions::stage_cli_that(&home, "claude", versions::CLAUDE_CODE_PIN.trim(), then);
-    let mut r = versions::rollouts();
-    r.current.insert(
-        "claude".into(),
-        versions::Rolled {
-            entry,
-            previous: None,
-            at: 0,
-        },
-    );
-    fs::write(home.join("versions.json"), serde_json::to_vec(&r).unwrap()).unwrap();
 }
 
 /// A bare repo with one commit on `main`, standing in for the remote a box clones from.

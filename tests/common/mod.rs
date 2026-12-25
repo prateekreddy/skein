@@ -47,6 +47,9 @@ pub mod crossings;
 mod docker;
 #[allow(unused_imports)]
 pub(crate) use docker::{docker_stand_in, DockerStandIn};
+mod claude;
+#[allow(unused_imports)]
+pub use claude::{npm_package, plant_claude_rollout, plant_claude_that, stage_cli, stage_cli_that};
 use std::process::Command;
 use std::sync::{Mutex, MutexGuard};
 
