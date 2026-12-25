@@ -2645,7 +2645,7 @@ mod tests {
             );
         }
         // And the class every real name is already in stays accepted, or this fix would have
-        // renamed the fleet. These are the shapes `repos::box_name` actually produces.
+        // renamed the fleet. These are the shapes a box's key has.
         for real in [
             "gadget-demo-invoice-line-numbering",
             "example-work",

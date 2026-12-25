@@ -150,8 +150,8 @@ One file per envelope, `<id>.json`, written to a temporary name and renamed into
   `--continue` across Claude Code 2.1.220 to 2.1.347: one transcript, one `sessionId` in every
   line, and the live process's `CLAUDE_CODE_SESSION_ID` and scratchpad named the same id.
 
-skein reads each envelope **once**, through the same reader the drop-boxes use today
-(`boxfile::drop_box_objects`: no link, no FIFO, a regular file, at most 64 KB). It then copies the
+skein reads each envelope **once**, through the drop-box reader
+(`boxfile::drop_box_dir`: no link, no FIFO, a regular file, at most 64 KB). It then copies the
 bytes it read into its own record on the host, `outbox/<box>/<id>.json` under the skein home. That
 copy is what the cockpit renders and what a decision acts on, which is the rule of architecture
 §2.2: "the approving side keeps the bytes it rendered and acts on those". After that, rewriting or

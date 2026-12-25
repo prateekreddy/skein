@@ -2368,9 +2368,8 @@ fn settle_start(name: &skein::util::Name, out: Result<(), StartFailed>) -> Resul
 
 fn start_the_box(name: &skein::util::Name, opts: &[String]) -> Result<(), StartFailed> {
     let agent = bring_up(name, opts).map_err(StartFailed::Start)?;
-    // `--attach` exists so the cockpit's create-a-box terminal can hand off into the agent without
-    // the caller having to name the box's placement — which does not exist until the box is up.
-    // Resolved here, after the box is real.
+    // The attach names the box's placement, which does not exist until the box is up, so it is
+    // resolved here, after the box is real.
     if opts.iter().any(|o| o == "--attach") {
         return run_attach(&skein::sandbox::initial_attach_argv_as(name, &agent))
             .map_err(StartFailed::Attach);

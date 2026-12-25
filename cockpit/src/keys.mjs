@@ -2,7 +2,7 @@
 // because moving the selection and opening a terminal need a DOM and this does not.
 //
 // **The typing guard is the whole feature.** A shortcut that steals a keystroke in a text field or a
-// live terminal is worse than no shortcut: the agent in that terminal needs Escape, and somebody
+// live terminal is worse than no shortcut: the agent in that terminal needs its `/`, and somebody
 // naming a box needs every letter. So the guard comes first, before any match, and it returns
 // nothing rather than something harmless — "no shortcut" is the answer, not "a shortcut that does
 // nothing".
@@ -12,21 +12,8 @@
 
 // What a key means when nothing owns the focus. `null` is "not a shortcut".
 const FLEET = {
-  Escape: "deselect",
-  j: "next",
-  ArrowDown: "next",
-  k: "previous",
-  ArrowUp: "previous",
-  Enter: "open",
-  o: "open",
-  d: "diff",
   "?": "keys",
   "/": "filter",
-  "]": "next-needs-you",
-  L: "load",
-  l: "load",
-  "[": "previous-session",
-  "}": "next-session",
 };
 
 // The tab keys, which must work *while you are typing in the agent*, so they are decided apart from
@@ -75,7 +62,7 @@ export function shortcutFor(event, where) {
   // Any other modifier chord belongs to the browser or the terminal, not to the fleet keymap.
   if (mod) return null;
 
-  // A dialog owns its own keys; one that leaks to the fleet keymap moves the selection behind it.
+  // A dialog owns its own keys; one that leaks to the fleet keymap acts on the page behind it.
   if (dialogOpen) return key === "Escape" ? "close-dialog" : null;
 
   // The guard. Nothing below this line may fire while somebody is typing.
@@ -112,17 +99,6 @@ export function nextShortcutFor(event, where) {
   return NEXT_PLAIN[event.key] || null;
 }
 
-// Every action this can return, so a caller that switches on it can be checked for completeness.
-export const ACTIONS = [
-  ...new Set([
-    "palette", "new-box", "tx-search", "close-dialog",
-    ...Object.values(FLEET),
-    ...Object.values(TABS),
-    ...Object.values(NEXT_PLAIN),
-    ...Array.from({ length: 9 }, (_, i) => `tab-${i + 1}`),
-  ]),
-];
-
 // ⌘/⌥/⇧/⌃ are Mac glyphs; away from a Mac the same bindings are Ctrl/Alt/Shift (the handlers
 // accept either), so print what that keyboard actually has on it. Every place the cockpit names a
 // modifier goes through this — the sheet, the footer, the buttons' hints — so a Linux user is not
@@ -135,8 +111,7 @@ export function platformKeys(text, mac) {
 
 // ---- the page's key sheet (SKEIN-1727) ------------------------------------------------------
 //
-// **Only what the page acts on.** The tables above bind keys the page does not act on — the
-// board's j/k and `d` — and a sheet that lists a key the page ignores teaches a
+// **Only what the page acts on.** A sheet that lists a key the page ignores teaches a
 // reflex that does nothing, so this one takes `acts`, the actions the page's dispatcher handles
 // (the keys of `NX_KEY_ACTS` in src/web/next/boot.js), and a row appears only when its action is
 // among them. The keys come from the same tables, so a key

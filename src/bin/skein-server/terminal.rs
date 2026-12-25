@@ -37,7 +37,6 @@ impl Drop for PtySlot {
 }
 
 /// Upgrade to a WebSocket that bridges the browser terminal to a PTY.
-/// `?launch=<branch>` creates the box, then attaches to its first persistent agent session.
 pub(super) async fn terminal(
     ws: WebSocketUpgrade,
     Path(name): Path<String>,
@@ -50,7 +49,6 @@ pub(super) async fn terminal(
         )
             .into_response();
     };
-    let launch = q.get("launch").filter(|s| !s.is_empty()).cloned();
     let shell = q
         .get("shell")
         .map(|v| v == "1" || v == "true")
@@ -59,7 +57,7 @@ pub(super) async fn terminal(
         .get("agent")
         .filter(|a| skein::runtime::valid_runtime(a))
         .cloned();
-    ws.on_upgrade(move |socket| terminal_session(socket, name, launch, shell, agent))
+    ws.on_upgrade(move |socket| terminal_session(socket, name, shell, agent))
 }
 
 /// The WS↔PTY bridge: attach to an in-box tmux session through `sbx exec`, pipe bytes both ways,
@@ -68,7 +66,6 @@ pub(super) async fn terminal(
 async fn terminal_session(
     mut socket: WebSocket,
     name: skein::util::Name,
-    launch: Option<String>,
     shell: bool,
     agent: Option<String>,
 ) {
@@ -97,88 +94,85 @@ async fn terminal_session(
     // starting again. A no-op for a live box and for one that owns its sandbox.
     // Whether `ensure_box_session` failed, which decides how a child that then fails is closed.
     let mut restored = true;
-    if launch.is_none() {
-        // A box that does not exist cannot be attached to, and trying is not harmless: `sbx exec`
-        // names a sandbox, sbx says it has never heard of it, the browser reconnects, and the loop
-        // buries the real error from the failed start under a message about a sandbox that was
-        // never meant to exist. Say what is wrong once and stop, rather than forever and mislead.
-        let boxed = name.clone();
-        if let Ok(Some(why)) =
-            tokio::task::spawn_blocking(move || skein::fleet::absent_box_reason(&boxed)).await
-        {
-            // `why` is the best recovery sentence skein has — it names the command to run and the
-            // command NOT to run. What it could not say is that nobody has to come back here
-            // afterwards, so that is added rather than left to be guessed at (SKEIN-702).
-            refuse(
+    // A box that does not exist cannot be attached to, and trying is not harmless: `sbx exec`
+    // names a sandbox, sbx says it has never heard of it, the browser reconnects, and the loop
+    // buries the real error from the failed start under a message about a sandbox that was
+    // never meant to exist. Say what is wrong once and stop, rather than forever and mislead.
+    let boxed = name.clone();
+    if let Ok(Some(why)) =
+        tokio::task::spawn_blocking(move || skein::fleet::absent_box_reason(&boxed)).await
+    {
+        // `why` is the best recovery sentence skein has — it names the command to run and the
+        // command NOT to run. What it could not say is that nobody has to come back here
+        // afterwards, so that is added rather than left to be guessed at (SKEIN-702).
+        refuse(
+            &mut socket,
+            format!("skein: {why}{}", watching_for_box(&name)),
+            AFTER_WAIT_BOX,
+        )
+        .await;
+        return;
+    }
+    // What the relaunch says on the way up comes back rather than being printed: printed, it
+    // would go to this server's own stderr, which nobody reads, so a box relaunched here as the
+    // developer box or UNCOVERED would say so to no one (SKEIN-862), and so would "had no live
+    // session, so it was restarted" and the provisioning line (SKEIN-1837). Written into this
+    // socket, as `skein attach` writes it to its own stderr, ahead of anything the attach
+    // prints — and as each is said rather than all at the end, because "provisioning … up to 5
+    // minutes" is only worth reading before those minutes.
+    let boxed = name.clone();
+    let (says, mut said) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let ensuring = tokio::task::spawn_blocking(move || {
+        skein::fleet::ensure_box_session_telling(&boxed, &mut |notice| {
+            let _ = says.send(notice.to_string());
+        })
+    });
+    // Ends when the relaunch does: the sender is dropped with the closure that holds it.
+    while let Some(notice) = said.recv().await {
+        let _ = socket.send(Message::Text(launcher_notice(&notice))).await;
+    }
+    let ensured = ensuring.await;
+    // Asked again, because the box can be deleted while this waited (SKEIN-2065): there is then
+    // nothing to attach to and nothing to try again.
+    let boxed = name.clone();
+    if let Ok(Some(absent)) =
+        tokio::task::spawn_blocking(move || skein::fleet::absent_box_reason(&boxed)).await
+    {
+        let why = match ensured {
+            Ok(Err(why)) => format!("{why}\r\n"),
+            _ => absent,
+        };
+        refuse(
+            &mut socket,
+            format!("skein: {why}{}", watching_for_box(&name)),
+            AFTER_WAIT_BOX,
+        )
+        .await;
+        return;
+    }
+    if let Ok(Err(e)) = ensured {
+        restored = false;
+        let _ = socket
+            .send(Message::Text(session_not_restored(&name, &e)))
+            .await;
+        // The attach is tried anyway, for a session that came up part-way, except where it
+        // cannot enter whatever came up: skein's own attach crosses into the box through the
+        // address on record, and the crossing's guard refuses one written before skein
+        // checked anchors, or in another boot of the sandbox. Run, it added that refusal's
+        // sentence, with a different step in it, under the two above (SKEIN-2006). The pane
+        // retries as it would after a failed attach, since each try starts the box again.
+        // `$SKEIN_ATTACH_CMD` and `$SKEIN_SHELL_CMD` replace that attach, so with one set the
+        // attach is theirs to try.
+        let crossing_refused = std::env::var(attach_override(shell)).map_or(true, |c| c.is_empty())
+            && skein::place::place_of(&name).is_some_and(|p| p.refused_at_the_guard());
+        if crossing_refused {
+            close_saying(
                 &mut socket,
-                format!("skein: {why}{}", watching_for_box(&name)),
-                AFTER_WAIT_BOX,
+                AFTER_NOT_RESTORED,
+                "its address cannot be proved, so the attach was not tried",
             )
             .await;
             return;
-        }
-        // What the relaunch says on the way up comes back rather than being printed: printed, it
-        // would go to this server's own stderr, which nobody reads, so a box relaunched here as the
-        // developer box or UNCOVERED would say so to no one (SKEIN-862), and so would "had no live
-        // session, so it was restarted" and the provisioning line (SKEIN-1837). Written into this
-        // socket, as `skein attach` writes it to its own stderr, ahead of anything the attach
-        // prints — and as each is said rather than all at the end, because "provisioning … up to 5
-        // minutes" is only worth reading before those minutes.
-        let boxed = name.clone();
-        let (says, mut said) = tokio::sync::mpsc::unbounded_channel::<String>();
-        let ensuring = tokio::task::spawn_blocking(move || {
-            skein::fleet::ensure_box_session_telling(&boxed, &mut |notice| {
-                let _ = says.send(notice.to_string());
-            })
-        });
-        // Ends when the relaunch does: the sender is dropped with the closure that holds it.
-        while let Some(notice) = said.recv().await {
-            let _ = socket.send(Message::Text(launcher_notice(&notice))).await;
-        }
-        let ensured = ensuring.await;
-        // Asked again, because the box can be deleted while this waited (SKEIN-2065): there is then
-        // nothing to attach to and nothing to try again.
-        let boxed = name.clone();
-        if let Ok(Some(absent)) =
-            tokio::task::spawn_blocking(move || skein::fleet::absent_box_reason(&boxed)).await
-        {
-            let why = match ensured {
-                Ok(Err(why)) => format!("{why}\r\n"),
-                _ => absent,
-            };
-            refuse(
-                &mut socket,
-                format!("skein: {why}{}", watching_for_box(&name)),
-                AFTER_WAIT_BOX,
-            )
-            .await;
-            return;
-        }
-        if let Ok(Err(e)) = ensured {
-            restored = false;
-            let _ = socket
-                .send(Message::Text(session_not_restored(&name, &e)))
-                .await;
-            // The attach is tried anyway, for a session that came up part-way, except where it
-            // cannot enter whatever came up: skein's own attach crosses into the box through the
-            // address on record, and the crossing's guard refuses one written before skein
-            // checked anchors, or in another boot of the sandbox. Run, it added that refusal's
-            // sentence, with a different step in it, under the two above (SKEIN-2006). The pane
-            // retries as it would after a failed attach, since each try starts the box again.
-            // `$SKEIN_ATTACH_CMD` and `$SKEIN_SHELL_CMD` replace that attach, so with one set the
-            // attach is theirs to try.
-            let crossing_refused = std::env::var(attach_override(shell))
-                .map_or(true, |c| c.is_empty())
-                && skein::place::place_of(&name).is_some_and(|p| p.refused_at_the_guard());
-            if crossing_refused {
-                close_saying(
-                    &mut socket,
-                    AFTER_NOT_RESTORED,
-                    "its address cannot be proved, so the attach was not tried",
-                )
-                .await;
-                return;
-            }
         }
     }
     let dir = skein::sbx::lookup_dir(&name).unwrap_or_default();
@@ -186,73 +180,40 @@ async fn terminal_session(
     // `sh -c`, `{name}`/`{dir}` substituted). Default agent: reconnect to the box's tmux+`claude
     // --continue` session; default shell: `sbx exec -it <box> /bin/bash` — a plain terminal.
     let override_var = attach_override(shell);
-    let mut cmd = if let Some(branch) = &launch {
-        // create-a-box mode: provision without an agent attach, then enter the same tmux-backed
-        // agent session all future UI reloads reconnect to.
-        let mut b = CommandBuilder::new("sh");
-        b.arg("-c");
-        b.arg(skein::sandbox::launch_command_with_agent(
-            &name,
-            branch,
-            Some(&target_agent),
-        ));
-        b
-    } else {
-        match std::env::var(override_var) {
-            Ok(c) if !c.is_empty() => {
-                let c = c
-                    .replace("{name}", &skein::util::sh_quote(&name))
-                    .replace("{dir}", &skein::util::sh_quote(&dir));
-                let mut b = CommandBuilder::new("sh");
-                b.arg("-c");
-                b.arg(c);
-                b
+    let mut cmd = match std::env::var(override_var) {
+        Ok(c) if !c.is_empty() => {
+            let c = c
+                .replace("{name}", &skein::util::sh_quote(&name))
+                .replace("{dir}", &skein::util::sh_quote(&dir));
+            let mut b = CommandBuilder::new("sh");
+            b.arg("-c");
+            b.arg(c);
+            b
+        }
+        _ => {
+            // The program comes from the argv rather than being spelled here. It is `sbx` on a
+            // host and something else in the fleet, and a spawner that names it cannot be told
+            // otherwise — which is how a terminal ends up attached to the wrong machine.
+            let argv = if shell {
+                skein::sandbox::shell_argv(&name)
+            } else {
+                skein::sandbox::attach_argv_as(&name, &dir, &target_agent)
+            };
+            let mut b = CommandBuilder::new(argv.first().map(String::as_str).unwrap_or("sh"));
+            for a in argv.iter().skip(1) {
+                b.arg(a);
             }
-            _ => {
-                // The program comes from the argv rather than being spelled here. It is `sbx` on a
-                // host and something else in the fleet, and a spawner that names it cannot be told
-                // otherwise — which is how a terminal ends up attached to the wrong machine.
-                let argv = if shell {
-                    skein::sandbox::shell_argv(&name)
-                } else {
-                    skein::sandbox::attach_argv_as(&name, &dir, &target_agent)
-                };
-                let mut b = CommandBuilder::new(argv.first().map(String::as_str).unwrap_or("sh"));
-                for a in argv.iter().skip(1) {
-                    b.arg(a);
-                }
-                b
-            }
+            b
         }
     };
     browser_terminal_env(&mut cmd);
-    // Run launch/attach from the server's own working directory, so a *relative* `$SKEIN_LAUNCH_CMD`
+    // Run from the server's own working directory, so a *relative* path in `$SKEIN_ATTACH_CMD`
     // resolves against where the server was started rather than wherever the PTY would default to.
     if let Ok(dir) = std::env::current_dir() {
         cmd.cwd(dir);
     }
 
-    let launching = launch.is_some();
     let code = pump_pty(&mut socket, cmd, AFTER_RETRY).await;
-    // The one failure a box start cannot record for itself: `skein` never ran, so nothing inside it
-    // wrote `starts/<box>.err`, and the reconnect that follows this PTY closing was told "There is
-    // no record of a start having been attempted" — about a launch someone had just pressed a button
-    // for (SKEIN-589). Kept here, and said here, because the shell's own `not found` scrolls away
-    // with the terminal that carried it.
-    if launching {
-        if let Some(code) = code {
-            let boxed = name.clone();
-            if let Ok(Some(why)) = tokio::task::spawn_blocking(move || {
-                skein::sandbox::remember_launch_never_ran(&boxed, code)
-            })
-            .await
-            {
-                let _ = socket
-                    .send(Message::Text(format!("\r\nskein: {why}\r\n")))
-                    .await;
-            }
-        }
-    }
     // Say which of the two ways this session could have ended actually ended it, because the browser
     // cannot tell and the answer decides what it draws over the last thing on screen (SKEIN-672).
     // [`pump_pty`] returns a code only for a child that exited under a live socket, so this is

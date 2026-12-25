@@ -30,8 +30,8 @@
 // - palette.js's `newBoxRepos` call given no `here`: "⌘N from inside a box's terminal asks which
 //   repo, the box's own first".
 // - `palNewBoxIn` not calling `newBoxFromRepo`: "↵ asks for a box in that repo, from its page, ...".
-// - `nextKeySheet` given every action (`ACTIONS`) rather than `NX_KEY_ACTS`'s: "? lists the keys
-//   /next acts on, and none it ignores".
+// - `nextKeySheet` given an action `NX_KEY_ACTS` has not (`tx-search`): "? lists the keys /next acts
+//   on, and none it ignores".
 // - box.js's terminal no longer handing ⌘N back: "⌘N from inside a box's terminal asks which repo,
 //   the box's own first".
 // - keys.js without its `loadView` wrap: "a reload comes back to the key list".

@@ -159,9 +159,7 @@ pub(super) async fn api_create_box(
 /// **The transcript is not the record.** An act holds what the command said for `act::RETENTION`
 /// and then forgets it, and it is only ever in this server's memory — so a create that died because
 /// `skein` could not be executed leaves nothing behind, and the next surface to ask about the box
-/// reads `starts/<box>.err`, finds nothing, and says no start was attempted (SKEIN-589). The
-/// terminal route keeps the same reason the same way; two launch surfaces that answer differently
-/// about the same failure is what one of these is for.
+/// reads `starts/<box>.err`, finds nothing, and says no start was attempted (SKEIN-589).
 fn keep_a_launch_that_never_ran(id: String, name: String) {
     tokio::spawn(async move {
         let Some((_, mut rest)) = skein::act::watch(&id) else {
@@ -279,45 +277,6 @@ pub(super) async fn api_act(Path(id): Path<String>) -> Response {
         )
             .into_response(),
     }
-}
-
-/// Follow an act: what it has already said, then the rest as it arrives.
-///
-/// Both from one call, because taking them separately loses whatever the act said in between — for
-/// a create, the line that mattered.
-pub(super) async fn act_stream(ws: WebSocketUpgrade, Path(id): Path<String>) -> Response {
-    let Some((so_far, rest)) = skein::act::watch(&id) else {
-        return (StatusCode::NOT_FOUND, "no such act").into_response();
-    };
-    ws.on_upgrade(move |mut socket| async move {
-        if !so_far.is_empty() && socket.send(Message::Text(so_far)).await.is_err() {
-            return;
-        }
-        let mut rest = rest;
-        loop {
-            match rest.recv().await {
-                // The empty chunk the act sends when it ends. A closed socket is the only signal a
-                // watcher cannot mistake for a slow act.
-                Ok(chunk) if chunk.is_empty() => break,
-                Ok(chunk) => {
-                    if socket.send(Message::Text(chunk)).await.is_err() {
-                        return;
-                    }
-                }
-                // Lagged: this watcher fell behind the buffer. Told, never silently skipped —
-                // docs/decisions/a-signal-says-where-it-came-from.md's rule, and the alternative is a transcript with a hole nobody can see.
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(missed)) => {
-                    let _ = socket
-                        .send(Message::Text(format!(
-                            "\r\n… {missed} lines were dropped because this window fell behind …\r\n"
-                        )))
-                        .await;
-                }
-                Err(_) => break,
-            }
-        }
-        let _ = socket.close().await;
-    })
 }
 
 /// Snapshot of the fleet, on request. `load_views` is blocking, so it runs on the blocking pool and

@@ -538,7 +538,6 @@ mod tests {
             (Method::GET, "/api/events?kk=x", false),
             (Method::GET, "/api/boxes?k=x", false),
             (Method::GET, "/api/boxes/web/files?k=x", false),
-            (Method::GET, "/api/acts/1/stream?k=x", false),
             (Method::HEAD, "/api/events?k=x", false),
             (Method::POST, "/api/boxes/web/file?k=x", false),
             (Method::POST, "/api/boxes/web/stop?k=x", false),

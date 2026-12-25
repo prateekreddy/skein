@@ -269,7 +269,7 @@ pub fn recorded_fleet_size() -> Option<(String, String)> {
 /// premise that "the two binaries are built and installed together". That is true of a cargo build
 /// directory and was false of this install, which built and copied `--bin skein-server` alone: the
 /// sibling lookup found nothing, fell back to the bare name, and nothing named `skein` is on a
-/// sandbox's `$PATH` either. So `launch_command` produced `skein start <box> …` and every box start
+/// sandbox's `$PATH` either. So `launch_command_as` produced `skein start <box> …` and every box start
 /// in-fleet died on `sh: skein: command not found` — which is the exact failure `skein_exe`'s doc
 /// comment describes and believed it had closed.
 pub fn skein_cli_path() -> String {
@@ -987,7 +987,7 @@ mod tests {
         );
         assert!(
             root.join(".skein/skein").is_file(),
-            "the `skein` CLI was not installed beside the server, so `launch_command` builds a bare \
+            "the `skein` CLI was not installed beside the server, so `launch_command_as` builds a bare \
              `skein start …` and every box start dies on `sh: skein: command not found`:\n{ran}"
         );
         assert!(

@@ -69,7 +69,6 @@ DECLARED = [
         "its view is built, which this lane was told is not its job",
     ),
     ("/api/machine/doorstep", "GET", "asked by `skein doctor` and by the host, not by a page"),
-    ("/api/acts/:id/stream", "GET", "an EventSource, not a fetch; this reads fetch calls"),
     ("/api/boxes/:name/terminal", "GET", "a WebSocket upgrade: xterm opens it, no fetch"),
     (
         "/api/fleet/resize",

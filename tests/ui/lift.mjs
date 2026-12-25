@@ -226,11 +226,11 @@ reader; do not list the files by hand.`);
 //   have to agree about where that build actually landed.
 //
 // **Both binaries, not just the server.** Launching a box is not something `skein-server` does in
-// process: the terminal route runs `sh -c "<skein> start <box> --branch … --attach"` on a PTY
-// (src/bin/skein-server/terminal.rs, `terminal_session`), and `sandbox::skein_exe` resolves that `<skein>` as
+// process: the create route runs `sh -c "<skein> start <box> --branch …"` as an act
+// (src/bin/skein-server/boxes.rs, `api_create_box`), and `sandbox::skein_exe` resolves that `<skein>` as
 // the sibling of the running `skein-server`, falling back to the bare name `skein` when there is
 // none. With only `--bin skein-server` built there was no sibling, the bare name was not on `$PATH`,
-// and the PTY died with `skein: not found` — no box, no provisioning, and an EMPTY terminal, because
+// and the launch died with `skein: not found` — no box and no provisioning, because
 // everything that reports a launch failure lives inside the binary that never started.
 //
 // That cost `onboarding.mjs` two checks ("and the box ends up on the board", "provisioning ran in

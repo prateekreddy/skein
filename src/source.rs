@@ -9,10 +9,6 @@
 //! was false on day one. The same draft left `github` outside the primitive set entirely, which is a
 //! world-facing transport carrying credentials.
 //!
-//! **Not a 4×3 matrix.** Each Source carries only the modes it can support. `http`×pty and
-//! `file`×pty are meaningless, and asserting a clean product is an invitation to implement the empty
-//! cells — so the empty cells are refused here rather than left to a reviewer to notice.
-//!
 //! **This is *how* a thing was reached, not which copy of it was read.** A second `Source` once
 //! said which copy (the box, the store, the host's checkout); the shared word hid that they were
 //! different axes, and nothing read the second one, so it is gone (SKEIN-1804). docs/decisions/a-signal-says-where-it-came-from.md says a signal
@@ -24,39 +20,6 @@
 
 use serde::Serialize;
 use std::fmt;
-
-/// What a Source can do to the thing it reaches.
-///
-/// `stream` exists because "execute" does not cover what the work needs: stdin or stdout as bytes,
-/// up to gigabytes, never buffered whole. A file read is a stream and **must be bytes, not text** —
-/// a lossy UTF-8 conversion silently corrupts every image and every PDF that passes through.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Mode {
-    /// Run something and collect what it said.
-    Exec,
-    /// Bytes in or bytes out, unbounded, never held whole.
-    Stream,
-    /// An interactive terminal, with a size and a lifetime.
-    Pty,
-}
-
-impl Mode {
-    pub const ALL: [Mode; 3] = [Mode::Exec, Mode::Stream, Mode::Pty];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Mode::Exec => "exec",
-            Mode::Stream => "stream",
-            Mode::Pty => "pty",
-        }
-    }
-}
-
-impl fmt::Display for Mode {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.name())
-    }
-}
 
 /// The four ways anything is reached.
 ///
@@ -101,28 +64,6 @@ impl Source {
         }
     }
 
-    /// What this Source reaches — the second column of docs/decisions/five-nouns-replace-the-primitives.md's first table, kept here so the code and
-    /// the design can be compared rather than believed.
-    pub fn reaches(self) -> &'static str {
-        match self {
-            Source::Enter => "a box's namespace, via nsenter",
-            Source::Socket => "a box's tmux server, without entering",
-            Source::File => "the volume, and paths visible in the fleet",
-            Source::Http => "GitHub, and the warden",
-        }
-    }
-
-    /// The modes this Source carries. docs/decisions/five-nouns-replace-the-primitives.md's second table, and the empty cells are absences here
-    /// rather than falsehoods.
-    pub fn modes(self) -> &'static [Mode] {
-        match self {
-            Source::Enter => &[Mode::Exec, Mode::Stream, Mode::Pty],
-            Source::Socket => &[Mode::Exec, Mode::Pty],
-            Source::File => &[Mode::Stream],
-            Source::Http => &[Mode::Exec, Mode::Stream],
-        }
-    }
-
     /// **What one reach through this Source forks**, which is where docs/decisions/five-nouns-replace-the-primitives.md says cost lives: *"each
     /// declares its cost and its failure modes"*.
     ///
@@ -145,83 +86,10 @@ impl Source {
             Source::Socket | Source::File | Source::Http => 0,
         }
     }
-
-    pub fn supports(self, mode: Mode) -> bool {
-        self.modes().contains(&mode)
-    }
 }
 
 impl fmt::Display for Source {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.name())
-    }
-}
-
-/// One reach: a Source and a mode it actually carries.
-///
-/// The constructor is the gate. A pair that is not in the table cannot be built, so "implement the
-/// empty cell" is a change to [`Source::modes`] — one line, in the file that documents why the cell
-/// is empty — rather than a call somewhere that nobody compares against the design.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Reach {
-    source: Source,
-    mode: Mode,
-}
-
-impl Reach {
-    pub fn new(source: Source, mode: Mode) -> Result<Reach, String> {
-        if !source.supports(mode) {
-            return Err(format!(
-                "{source} cannot {mode}: it carries {}. Adding it means changing what a {source} \
-                 Source is, in `source.rs`, where the reason it does not is written down.",
-                source
-                    .modes()
-                    .iter()
-                    .map(|m| m.name())
-                    .collect::<Vec<_>>()
-                    .join(" and ")
-            ));
-        }
-        Ok(Reach { source, mode })
-    }
-
-    pub fn source(&self) -> Source {
-        self.source
-    }
-
-    pub fn mode(&self) -> Mode {
-        self.mode
-    }
-}
-
-impl fmt::Display for Reach {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}·{}", self.source, self.mode)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// An empty cell cannot be reached by accident.
-    #[test]
-    fn a_source_refuses_a_mode_it_does_not_carry() {
-        let why = Reach::new(Source::Http, Mode::Pty).unwrap_err();
-        assert!(why.contains("http cannot pty"), "{why}");
-        assert!(
-            why.contains("source.rs"),
-            "the refusal must say where the decision lives: {why}"
-        );
-        assert!(Reach::new(Source::File, Mode::Pty).is_err());
-        assert!(Reach::new(Source::File, Mode::Exec).is_err());
-        assert!(Reach::new(Source::Socket, Mode::Stream).is_err());
-
-        // And every cell the design does carry is buildable.
-        for source in Source::ALL {
-            for mode in source.modes() {
-                Reach::new(source, *mode).unwrap();
-            }
-        }
     }
 }

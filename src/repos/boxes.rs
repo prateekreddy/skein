@@ -66,17 +66,6 @@ pub(crate) fn launch_spec_agent(name: &str) -> Option<String> {
     Some(launch_spec(name)?.agent).filter(|s| !s.is_empty())
 }
 
-/// The key an OLD page derives for a box from a repo and a branch: `<repo-id>-<branch-slug>`.
-///
-/// **Not how skein names a box any more** (rebuild 0.3): a box has a short name of its own and its
-/// key is [`crate::fleet::box_key`]. This stays only because the pages that still build a name from
-/// a branch (`cockpit/src/naming.mjs`'s `boxNameFor`, held equal to this by a test in
-/// `src/cockpit.rs`) have not moved yet, and nothing on the server reads a branch back out of a
-/// name: the function that did is gone (SKEIN-1649).
-pub fn box_name(repo_id: &str, branch: &str) -> String {
-    format!("{}-{}", repo_id, slug(branch))
-}
-
 // ───────────────────────────── kit / store provisioning ─────────────────────────────
 
 /// Record, for box `name`, what its kit startup needs (branch + agent) at [`launch_spec_path`].
@@ -395,12 +384,11 @@ mod tests {
     }
 
     #[test]
-    fn slug_and_box_name_handle_slashes() {
+    fn a_slug_has_no_slashes() {
         assert_eq!(slug("feat/auth"), "feat-auth");
         assert_eq!(slug("feat/auth/v2"), "feat-auth-v2");
         assert_eq!(slug("user@host~weird"), "user-host-weird");
         assert_eq!(slug("keep.dots_and-dashes"), "keep.dots_and-dashes");
         assert_eq!(slug("/leading/and/trailing/"), "leading-and-trailing");
-        assert_eq!(box_name("thing", "feat/auth"), "thing-feat-auth");
     }
 }

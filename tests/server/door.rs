@@ -1031,7 +1031,6 @@ fn a_change_is_taken_from_the_cockpits_own_page_and_no_other() {
     for route in [
         "/api/login/claude/terminal",
         "/api/boxes/some-box/terminal?shell=1",
-        "/api/acts/some-act/stream",
     ] {
         let raw = format!(
             "GET {route} HTTP/1.1\r\n{}{}{socket}\r\n",

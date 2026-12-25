@@ -24,16 +24,11 @@ fn main() {
     // Derived from the volume root, so the secret below sits under the cover skein derives over
     // the same root (docs/decisions/the-warden-is-a-separate-host-service.md, R5) — `home()` says why, and `warden_client::secret` is the other end.
     let home = skein_warden::home();
-    // A secret from before the home followed the volume is moved in, not re-minted — the pairing
-    // survives the path change, and nothing secret-shaped stays at the uncovered old default.
-    skein_warden::secret::adopt_left_behind(&home);
     // The RECORD goes the other way (SKEIN-218). The home above follows the volume for the
     // secret's sake, and delivery 4c mounts that volume into the fleet — so the log and the
     // outcomes, which must sit where the audited thing cannot reach them, live beside it instead.
-    // `audit_home()` derives that, and anything left under the volume by an earlier warden is
-    // moved out rather than read in place.
+    // `audit_home()` derives that.
     let record = skein_warden::audit_home();
-    skein_warden::audit::adopt_left_behind(&home, &record);
 
     // Loopback and each Docker or Incus bridge; `serve::bind` says why, and why never `0.0.0.0`. The error
     // names the addresses it was going to take rather than one guessed name, because on a Linux

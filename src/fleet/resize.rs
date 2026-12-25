@@ -124,37 +124,15 @@ pub(super) fn archive_script(name: &Name, archive: &str) -> String {
     )
 }
 
-/// Put one box back into a freshly rebuilt sandbox, exactly as it was, and drop the copy.
+/// The shell that puts one box back into a rebuilt sandbox, exactly as it was, and drops the copy.
 ///
-/// **Nothing calls it since the resize stopped rebuilding** (SKEIN-679), and since SKEIN-1811 there
-/// is no resize in skein at all — `skein resize` refuses and prints the host lines. It is `pub`
-/// rather than deleted: the escaping-archive test in this file is what establishes that `tar` refuses a member trying to
-/// leave the directory it extracts into, which is a property nobody should have to re-derive.
+/// **skein never runs it: it is what [`save_boxes`] hands back for a person to run** (SKEIN-680).
+/// The sandbox it is for is one just created on the host, and the skein that made the copy went
+/// with the old one.
 ///
-/// **SKEIN-680 landed and still does not call it, which is worth saying precisely.** [`save_boxes`]
-/// hands back [`restore_script`] per box, so what a person is told to type to bring a box back is
-/// the text this function would run — the street is two-way, and the second half of it is a line
-/// somebody pastes into a rebuilt sandbox rather than a call from here. There is nothing in-fleet
-/// left to make that call: the sandbox a restore targets is one that has just been created on the
-/// host, and this skein died with the old one.
-///
-/// The delete is the point of doing it here rather than leaving it to a caller: an archive is the
-/// size of the box, so a resize that kept them would leave gigabytes on the host every time it ran —
-/// measured, 16 GiB of boxes against 61 GiB free, which is two resizes before the host is full.
-/// Once `tar -x` has succeeded the bytes are back where they belong and the copy is redundant.
-///
-/// `set -e` is what makes that safe: the `rm` is only reached if the extraction returned zero, so a
-/// resize that fails partway keeps the only copy of the box it could not restore. That copy is then
-/// deliberately left behind — the caller says where it is, because at that point it is the box.
-pub fn restore_box(fleet: &Place, name: &Name, archive: &str) -> Result<(), String> {
-    fleet
-        .exec(&restore_script(name, archive), Duration::from_secs(1800))
-        .map(|_| ())
-        .map_err(|e| format!("could not put {name} back: {e}"))
-}
-
-/// The shell [`restore_box`] runs. Its own function for the same reason [`archive_script`] is: the
-/// ordering here — extract, *then* delete, under `set -e` — is the whole safety property.
+/// It deletes the copy because an archive is the size of the box. `set -e` is what makes that
+/// safe: the `rm` is reached only once the extraction returned zero, so a restore that fails
+/// partway keeps the only copy of the box.
 fn restore_script(name: &Name, archive: &str) -> String {
     format!(
         // Root on the way back too, and for the matching reason: the archive holds modes and owners
@@ -178,9 +156,7 @@ pub struct SavedBox {
     /// The archive on the host — empty when the copy failed.
     pub archive: String,
     /// The shell that puts this box back into a rebuilt sandbox — empty when there is nothing to
-    /// put back. It is [`restore_script`], the same text [`restore_box`] runs, rather than a
-    /// sentence about it: what somebody is told to type and what skein would run then cannot drift,
-    /// which is the argument [`create_line`] makes for itself.
+    /// put back. It is [`restore_script`].
     pub restore: String,
     /// Why this box was not copied out — empty when it was.
     pub error: String,

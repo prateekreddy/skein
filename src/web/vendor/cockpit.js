@@ -2446,12 +2446,7 @@ function goneTabs(tabs, boxes, known) {
 }
 
 // ── groups.mjs ──
-// Which group a box's state belongs to, and what "owed to you" means.
-//
-// One place, because it was written out three times and they disagreed: the tab title and the
-// needs-you navigation counted `waiting` and both voice paths did not — so the title said "3 need
-// you" while the mouth stayed shut, and "read what needs me" answered "nothing needs you" with boxes
-// visibly waiting on screen.
+// Which group a box's state belongs to.
 const GROUPS = [
   { key: "error", label: "error", match: s => s === "error" },
   { key: "attn", label: "needs you", match: s => ["needs-input", "needs-decision", "blocked", "not-started"].includes(s) },
@@ -2465,12 +2460,6 @@ const GROUPS = [
 // An unrecognised state falls to the last group rather than to nothing: a box whose state this page
 // has never heard of is a box that is not talking, which is what `stale` means.
 const groupOf = s => (GROUPS.find(g => g.match(s)) || GROUPS[GROUPS.length - 1]).key;
-
-// `waiting` is a box that ended its turn and wants your next instruction, which is the most ordinary
-// way a box needs you there is.
-const NEEDS_YOU = ["error", "attn", "waiting"];
-
-const owedIn = list => list.filter(b => NEEDS_YOU.includes(groupOf(b.state)));
 
 // One word per thing a person can tell apart. The state that waits on a person is "needs you"
 // wherever it is read — the pill, the section, a notification — and never "decision" on one and
@@ -4108,7 +4097,7 @@ function inboxSuccessor(items, key, lists) {
 // because moving the selection and opening a terminal need a DOM and this does not.
 //
 // **The typing guard is the whole feature.** A shortcut that steals a keystroke in a text field or a
-// live terminal is worse than no shortcut: the agent in that terminal needs Escape, and somebody
+// live terminal is worse than no shortcut: the agent in that terminal needs its `/`, and somebody
 // naming a box needs every letter. So the guard comes first, before any match, and it returns
 // nothing rather than something harmless — "no shortcut" is the answer, not "a shortcut that does
 // nothing".
@@ -4118,21 +4107,8 @@ function inboxSuccessor(items, key, lists) {
 
 // What a key means when nothing owns the focus. `null` is "not a shortcut".
 const FLEET = {
-  Escape: "deselect",
-  j: "next",
-  ArrowDown: "next",
-  k: "previous",
-  ArrowUp: "previous",
-  Enter: "open",
-  o: "open",
-  d: "diff",
   "?": "keys",
   "/": "filter",
-  "]": "next-needs-you",
-  L: "load",
-  l: "load",
-  "[": "previous-session",
-  "}": "next-session",
 };
 
 // The tab keys, which must work *while you are typing in the agent*, so they are decided apart from
@@ -4181,7 +4157,7 @@ function shortcutFor(event, where) {
   // Any other modifier chord belongs to the browser or the terminal, not to the fleet keymap.
   if (mod) return null;
 
-  // A dialog owns its own keys; one that leaks to the fleet keymap moves the selection behind it.
+  // A dialog owns its own keys; one that leaks to the fleet keymap acts on the page behind it.
   if (dialogOpen) return key === "Escape" ? "close-dialog" : null;
 
   // The guard. Nothing below this line may fire while somebody is typing.
@@ -4218,17 +4194,6 @@ function nextShortcutFor(event, where) {
   return NEXT_PLAIN[event.key] || null;
 }
 
-// Every action this can return, so a caller that switches on it can be checked for completeness.
-const ACTIONS = [
-  ...new Set([
-    "palette", "new-box", "tx-search", "close-dialog",
-    ...Object.values(FLEET),
-    ...Object.values(TABS),
-    ...Object.values(NEXT_PLAIN),
-    ...Array.from({ length: 9 }, (_, i) => `tab-${i + 1}`),
-  ]),
-];
-
 // ⌘/⌥/⇧/⌃ are Mac glyphs; away from a Mac the same bindings are Ctrl/Alt/Shift (the handlers
 // accept either), so print what that keyboard actually has on it. Every place the cockpit names a
 // modifier goes through this — the sheet, the footer, the buttons' hints — so a Linux user is not
@@ -4241,8 +4206,7 @@ function platformKeys(text, mac) {
 
 // ---- the page's key sheet (SKEIN-1727) ------------------------------------------------------
 //
-// **Only what the page acts on.** The tables above bind keys the page does not act on — the
-// board's j/k and `d` — and a sheet that lists a key the page ignores teaches a
+// **Only what the page acts on.** A sheet that lists a key the page ignores teaches a
 // reflex that does nothing, so this one takes `acts`, the actions the page's dispatcher handles
 // (the keys of `NX_KEY_ACTS` in src/web/next/boot.js), and a row appears only when its action is
 // among them. The keys come from the same tables, so a key
@@ -5023,40 +4987,6 @@ function movePassProblem(first, second) {
   if (first !== second) return "The two passphrases differ.";
   return "";
 }
-
-// ── naming.mjs ──
-// A box's name, in the browser, agreeing with the one skein computes in Rust.
-//
-// **A mirror, and mirrors drift** — which is why `src/cockpit.rs` runs this and `util::slug` over
-// the same cases and compares. The alternative was asking the server for the name before creating
-// the box, and that is a round trip on every keystroke to compute a string neither end disagrees
-// about; the alternative to *that* is showing a placeholder shaped like a name, which is how
-// somebody ends up creating `thing-<branch>`.
-//
-// The rule, from `util::slug`: an sbx sandbox name cannot carry every branch character — `/`
-// especially — so the *name* is a slug of the branch while the real branch travels in the launch
-// spec and reaches `git checkout` intact. Same branch, same name, so reconnect and lookup agree.
-
-function slug(s) {
-  let out = "";
-  let prevDash = false;
-  for (const c of String(s ?? "")) {
-    // ASCII alphanumerics only, deliberately: the Rust side asks `is_ascii_alphanumeric`, and a
-    // JavaScript `\w` or a unicode-aware test would keep characters it drops — which is a name the
-    // browser shows and the fleet does not have.
-    if (/[A-Za-z0-9._-]/.test(c) && c.charCodeAt(0) < 128) {
-      out += c;
-      prevDash = false;
-    } else if (!prevDash) {
-      out += "-";
-      prevDash = true;
-    }
-  }
-  return out.replace(/^-+/, "").replace(/-+$/, "");
-}
-
-// `<repo-id>-<branch-slug>`, which is `repos::box_name`.
-const boxNameFor = (repoId, branch) => `${repoId}-${slug(branch)}`;
 
 // ── narrow.mjs ──
 // A narrow window, about 820px (screen 16, SKEIN-1985): the rail folds to a 52px strip and the

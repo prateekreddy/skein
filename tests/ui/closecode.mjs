@@ -4,9 +4,8 @@
 // `ws.onclose` reads 4001, marks the pane `.ended`, leaves the card off the shell's error and does
 // not try it again (SKEIN-1730). Everything there is downstream of the code arriving. This suite is
 // about the arrival, and it exists because the arrival was not reliable (SKEIN-746). It drives the
-// socket by hand and loads no page, so moving the cockpit to /next changed nothing it measures; the
-// launch it opens is the server's, which the old page used and /next does not, and the close path
-// it exercises (`close_saying`) is the one every attach and refusal ends in too.
+// socket by hand and loads no page. The terminal it opens is a box's shell, and the close path it
+// exercises (`close_saying`) is the one every attach and refusal ends in too.
 //
 // The constant was `CLOSE_CHILD_ENDED` when this was written and is `CLOSE_NOTHING_TO_RECONNECT`
 // now — the same 4001, widened to carry the refusals too, which is SKEIN-702. Nothing here moved
@@ -51,11 +50,8 @@ const API_TOKEN = "c".repeat(64);
 // The same shape panecover.mjs launches: a command that says something on the PTY and exits 127, so
 // the server has both a line to deliver and an exit code to report a close for.
 const SAID_BY_THE_SHELL = "sh: 1: skein: not found";
-const LAUNCH_CMD =
-  `case {branch} in ` +
-  `(ends) printf '${SAID_BY_THE_SHELL}\\r\\n' >&2; exit 127 ;; ` +
-  `(*) exec sleep 300 ;; ` +
-  `esac`;
+const SHELL_CMD = `printf '${SAID_BY_THE_SHELL}\\r\\n' >&2; exit 127`;
+const BOX = "closecode-ends";
 
 // RFC 6455's private range, agreed with `src/bin/skein-server/terminal.rs` and `cockpit/src/reconnect.mjs` and
 // spelled here rather than imported because a constant read out of the thing under test is not a
@@ -68,7 +64,12 @@ const fx = freshFixture(fixtureRoot(), "skein-closecode-ui");
 const home = path.join(fx, "home");
 fs.mkdirSync(home, { recursive: true });
 fs.mkdirSync(path.join(fx, "fleet"), { recursive: true });
-fs.writeFileSync(path.join(home, "config.json"), "{}");
+fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({ fleet_sandbox: "skein-closecode-fleet" }));
+// Placed, so opening its terminal gets past `fleet::absent_box_reason` and runs the shell's command.
+// It has no checkout and no repo, so the start that opening it makes is refused first, in words.
+fs.mkdirSync(path.join(home, "places"));
+fs.writeFileSync(path.join(home, "places", `${BOX}.json`),
+  JSON.stringify({ sandbox: "skein-closecode-fleet", ns_pid: 0, home: "", tree: "" }));
 fs.mkdirSync(path.join(home, "private"), { recursive: true, mode: 0o700 });
 fs.writeFileSync(path.join(home, "private", "api-token"), API_TOKEN, { mode: 0o600 });
 
@@ -80,7 +81,7 @@ await startServer({
   env: {
     SKEIN_HOME: home,
     SKEIN_FLEET_ROOT: path.join(fx, "fleet"),
-    SKEIN_LAUNCH_CMD: LAUNCH_CMD,
+    SKEIN_SHELL_CMD: SHELL_CMD,
   },
 });
 
@@ -110,10 +111,10 @@ function readFrames(buf) {
   return { said, code };
 }
 
-/** The upgrade request for a launch terminal on `box`, carrying the fleet's token. */
+/** The upgrade request for a shell terminal on `box`, carrying the fleet's token. */
 function upgrade(sock, box) {
   sock.write(
-    `GET /api/boxes/${encodeURIComponent(box)}/terminal?launch=ends&agent=claude HTTP/1.1\r\n` +
+    `GET /api/boxes/${encodeURIComponent(box)}/terminal?shell=1 HTTP/1.1\r\n` +
       `Host: 127.0.0.1:${port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n` +
       `Sec-WebSocket-Key: ${crypto.randomBytes(16).toString("base64")}\r\n` +
       `Sec-WebSocket-Version: 13\r\nAuthorization: Bearer ${API_TOKEN}\r\n\r\n`,
@@ -179,7 +180,7 @@ function promptReader(box, giveUpMs) {
 
 try {
   // ---------- the close a starved page is owed ----------
-  const starved = await starvedReader("closecode-ends", 1500);
+  const starved = await starvedReader(BOX, 3000);
 
   // THE defect. Not "the server wrote a close" — it always did — but "the page was still holding
   // the bytes when the connection was reset, so it got none of them".
@@ -190,18 +191,18 @@ try {
   );
 
   // The same reset takes the terminal's contents with it, and that is the half a reader sees: the
-  // shell's own error, and the reason skein recorded because `skein` never ran (SKEIN-589).
+  // shell's own error, and what skein said of the start that was refused.
   t.check(
     "and the two sentences the pane is left showing survive with it",
     {
       shell: starved.said.includes(SAID_BY_THE_SHELL),
-      recorded: /was never started/.test(starved.said),
+      refused: starved.said.includes(`could not start ${BOX}'s session again`),
     },
-    { shell: true, recorded: true },
+    { shell: true, refused: true },
   );
 
   // ---------- and the wait is a handshake, not a delay ----------
-  const prompt = await promptReader("closecode-ends", 20000);
+  const prompt = await promptReader(BOX, 20000);
   t.check(
     "a page that answers the close ends the session at once, not after the deadline",
     {

@@ -626,7 +626,6 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         // works and still creates — this is beside it, not instead of it.
         .route("/api/boxes/:name/create", post(api_create_box))
         .route("/api/acts/:id", get(api_act))
-        .route("/api/acts/:id/stream", get(act_stream))
         // Everything waiting on you, boxes and pull requests in one ordering.
         .route("/api/queue", get(api_queue))
         // The one reply path: any row of it answered by its short ref (SKEIN-1563).

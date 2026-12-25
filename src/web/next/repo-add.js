@@ -262,7 +262,7 @@ async function runAddRepo() {
         const body = t.local ? addRepoLocalBody(t.local, AR.local.ticket) : addRepoBody(pick, AR.identity);
         const res = (await arJson("/api/repos", { method: "POST", ...json(body) })).v;
         AR.added = res.repo || res;
-        AR.notes = [res.warning, res.token_note, res.kept].filter(Boolean);
+        AR.notes = [res.token_note, res.kept].filter(Boolean);
       } catch (e) { arFail("clone", e.message); return; }
       AR.done.push("clone");
       loadRepos();
