@@ -236,8 +236,8 @@ pub fn stale_of(logins: &[RuntimeLogin], now_ms: i64) -> Vec<StaleLogin> {
 /// Best-effort by design: a fleet running on API keys has no login to carry, and failing a launch
 /// over that would be absurd.
 ///
-/// And a credentials file is not a login. `box-session.sh` learned that — a logged-out agent leaves
-/// the file in place with its tokens blanked, and that husk is *newer* than the working copy it
+/// And a credentials file is not a login. `box-session.sh` learned that — a file can be there with
+/// its tokens blanked, and that husk is *newer* than the working copy it
 /// replaced — but this side was still "non-empty wins", so the sandbox's husk overwrote the host's
 /// saved login and the fleet lost the copy it keeps precisely so a rebuild can restore it. Same bug,
 /// one layer up. [`carries_login`] is the same test the launcher applies, kept in step by
@@ -404,7 +404,7 @@ enum LoginMove {
 /// The rule, as a decision rather than as control flow — because getting it wrong is silent, and
 /// costs the fleet the copy it keeps precisely so a rebuild can restore it.
 ///
-/// "The sandbox has a file" was the old test, and a husk is a file. A logged-out sandbox therefore
+/// "The sandbox has a file" was the old test, and a husk is a file. A sandbox holding one therefore
 /// overwrote a perfectly good saved login, and after that there was nothing left to heal from.
 ///
 /// **Then the same hole one notch along.** The husk was caught and the *expired* credential was
@@ -459,7 +459,7 @@ fn login_move(in_sandbox: &[u8], on_host: Option<&[u8]>, now_ms: i64) -> LoginMo
         // reads. A credential skein cannot vouch for still travels — see above.
         (true, _) => LoginMove::Save,
         // Nothing in the sandbox and something on the host: put the host's back. Covers a freshly
-        // rebuilt sandbox (empty HOME) and a logged-out one (a husk).
+        // rebuilt sandbox (empty HOME) and a logged-out one (no file, or a husk).
         (false, true) => LoginMove::Restore,
         // Two voids. Not an error — a fleet on API keys never has one.
         (false, false) => LoginMove::Neither,
