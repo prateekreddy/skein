@@ -469,8 +469,42 @@ pub fn no_room(machine: &str, tree: &Path, need: u64) -> Option<String> {
     })
 }
 
-/// Take a job from `peer`: its header and its tar, read from `body`; unpack into the visiting box
-/// of its box, started first if need be; delete what is gone; open the job's window.
+/// Where the files of visiting box `box_name`'s jobs arrive, each job's in a directory of its own.
+fn incoming(home: &Path, box_name: &str) -> PathBuf {
+    crate::state::home::machine(home)
+        .join("incoming")
+        .join(box_name)
+}
+
+/// One thing only one request at a time works on, by name, until this goes. Kept in memory: only
+/// skein-server takes jobs, and a request does not outlive it.
+struct Held(String);
+
+static HELD: std::sync::Mutex<BTreeSet<String>> = std::sync::Mutex::new(BTreeSet::new());
+static LET_GO: std::sync::Condvar = std::sync::Condvar::new();
+
+impl Held {
+    fn wait(name: &str) -> Held {
+        let held = HELD.lock().unwrap_or_else(|e| e.into_inner());
+        let mut held = LET_GO
+            .wait_while(held, |held| held.contains(name))
+            .unwrap_or_else(|e| e.into_inner());
+        held.insert(name.to_string());
+        Held(name.to_string())
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
+        held.remove(&self.0);
+        LET_GO.notify_all();
+    }
+}
+
+/// Take a job from `peer`: its header and its tar, read from `body` to its end; start the visiting
+/// box of its box if need be; put the files in its checkout; delete what is gone; open the job's
+/// window.
 pub fn receive(
     home: &Path,
     peer: &crate::machine::pair::Peer,
@@ -503,14 +537,16 @@ pub fn receive(
         &job.from_box,
     )
     .map_err(|e| (400, e))?;
+    let staged = jobfiles::stage(&incoming(home, &v.box_name).join(&job.id), body)
+        .map_err(|e| (422, format!("its files were refused: {e}")))?;
     crate::fleet::start_visiting_box(&v)
         .map_err(|e| (503, format!("its visiting box would not start: {e}")))?;
     let name = crate::util::Name::checked(&v.box_name).map_err(|e| (400, e))?;
     let tree = tree_of(&v)?;
-    let stage = crate::state::home::machine(home)
-        .join("incoming")
-        .join(&v.box_name);
-    let placed = jobfiles::unpack(&tree, &stage, body)
+    // One job's files at a time, until its window is open: the checkout is every job's of that box.
+    let _placing = Held::wait(&v.box_name);
+    let placed = staged
+        .place(&tree)
         .map_err(|e| (422, format!("its files were refused: {e}")))?;
     let (deleted, not_deleted) = match delete_gone(home, &v.box_name, &tree, &job.files) {
         Ok(deleted) => (deleted, String::new()),
@@ -1234,6 +1270,16 @@ pub fn sweep(home: &Path, places: &Places, now: std::time::SystemTime) {
                 let _ = std::fs::write(&mark, b"");
             }
         }
+    }
+    // Files that arrived for a job and were left by a skein that stopped.
+    let arrived = crate::state::home::machine(home).join("incoming");
+    for b in std::fs::read_dir(&arrived).into_iter().flatten().flatten() {
+        for f in std::fs::read_dir(b.path()).into_iter().flatten().flatten() {
+            if older_than(modified(&f.path()), now, KEEP_OUTPUT) {
+                let _ = std::fs::remove_dir_all(f.path());
+            }
+        }
+        let _ = std::fs::remove_dir(b.path());
     }
     // The marks of windows opened here, each kept as long as the output it would explain.
     let sent = crate::state::home::machine(home).join("visiting-sent");
@@ -2213,6 +2259,100 @@ mod tests {
         assert_eq!(answer.arch, std::env::consts::ARCH);
         assert_eq!(answer.lacking, ["Cargo.toml"]);
         assert!(crate::repos::visiting::for_box("visiting-f1ee7abc-synapse-amber").is_some());
+    }
+
+    /// **Two jobs of one box that arrive together each have all their own files, and only one at a
+    /// time puts them in the checkout.** The first one's body stops half way while the second's
+    /// arrives whole. Neither has a visiting box to start here, which is where each is refused,
+    /// after its files arrived.
+    ///
+    /// What would make it fail: the two unpacked in one directory (the first is refused for its
+    /// files, which the second removed), or `Held` letting a second in.
+    #[test]
+    fn two_jobs_of_one_box_arriving_together_do_not_share_a_folder() {
+        use std::io::Read;
+        let (_g, _env, home) = pinned();
+        let _no_box = crate::place::seam::install(Box::new(|_: &[String]| {
+            Some(vec!["sh".into(), "-c".into(), "exit 1".into()])
+        }));
+        std::fs::write(crate::state::home::config(&home), r#"{"takes_jobs":true}"#).unwrap();
+        let from = crate::testutil::tempdir();
+        for f in ["a.rs", "b.rs"] {
+            std::fs::write(from.join(f), f.repeat(2000)).unwrap();
+        }
+        let files = jobfiles::listed(&from, b"a.rs\0b.rs\0").unwrap().entries;
+        let body = |id: &str| {
+            let head = serde_json::to_vec(&SendJob {
+                id: id.into(),
+                from_box: "web-amber".into(),
+                from_repo: "web".into(),
+                class: "test".into(),
+                cores: None,
+                min: None,
+                argv: vec!["true".into()],
+                cwd: String::new(),
+                files: files.iter().map(|e| e.path.clone()).collect(),
+            })
+            .unwrap();
+            let mut body = (head.len() as u64).to_be_bytes().to_vec();
+            body.extend(head);
+            jobfiles::write_tar(&from, &files, &mut body).unwrap();
+            body
+        };
+        /// A body whose next bytes come when the sender gives them.
+        struct Fed(std::sync::mpsc::Receiver<Vec<u8>>, Vec<u8>);
+        impl Read for Fed {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if self.1.is_empty() {
+                    self.1 = self.0.recv().unwrap_or_default();
+                }
+                let n = buf.len().min(self.1.len());
+                buf[..n].copy_from_slice(&self.1[..n]);
+                self.1.drain(..n);
+                Ok(n)
+            }
+        }
+        let peer = crate::machine::pair::Peer {
+            fleet_id: "f1ee7abc".into(),
+            name: "m3-max".into(),
+            address: None,
+            paired_at: 0,
+            fingerprint: "ab".repeat(32),
+            ssh: None,
+        };
+        let refused = |r: Result<Started, Refused>| {
+            let (status, said) = r.expect_err("no visiting box can start here");
+            assert!(
+                status == 503 && said.contains("its visiting box would not start"),
+                "refused before its files had all arrived: {status} {said}"
+            );
+        };
+        let (feed, fed) = std::sync::mpsc::channel();
+        let first = body("j-1");
+        let half = first.len() - 8000;
+        feed.send(first[..half].to_vec()).unwrap();
+        let taking = std::thread::spawn({
+            let (home, peer) = (home.to_path_buf(), peer.clone());
+            move || receive(&home, &peer, &mut Fed(fed, Vec::new()))
+        });
+        let arrived = crate::state::home::machine(&home).join("incoming");
+        let until = std::time::Instant::now() + Duration::from_secs(20);
+        while !arrived.exists() {
+            assert!(std::time::Instant::now() < until, "nothing arrived");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        refused(receive(&home, &peer, &mut body("j-2").as_slice()));
+        feed.send(first[half..].to_vec()).unwrap();
+        std::mem::drop(feed);
+        refused(taking.join().unwrap());
+
+        let one = Held::wait("a-visiting-box");
+        let other = std::thread::spawn(|| std::mem::drop(Held::wait("a-visiting-box")));
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!other.is_finished(), "two were let in at once");
+        std::mem::drop(one);
+        other.join().unwrap();
     }
 
     /// **While the list of what the last job left cannot be read, nothing in the visiting checkout
