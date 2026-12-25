@@ -27,7 +27,7 @@ pub fn stage_cli(root: &Path, runtime: &str, version: &str) -> String {
 }
 
 /// [`stage_cli`], for a CLI that goes on to run `then` once it has said its version.
-fn stage_cli_that(root: &Path, runtime: &str, version: &str, then: &str) -> String {
+pub fn stage_cli_that(root: &Path, runtime: &str, version: &str, then: &str) -> String {
     let entry = format!("{runtime}@{version}");
     let out = root.join(format!("staged-{entry}"));
     assert_eq!(runtime, "claude", "skein manages one CLI");

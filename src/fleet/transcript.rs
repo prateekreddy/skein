@@ -2,13 +2,19 @@
 
 use super::*;
 
-/// Claude's transcript directory for a working directory: every `/` and `.` becomes `-`.
+/// Claude's transcript directory for a working directory: everything but an ASCII letter or digit
+/// becomes `-`, one for each UTF-16 unit.
 ///
-/// Not a guess — read off a real box: `/Users/you/.skein/repos/sync/work` is stored as
-/// `-Users-you--skein-repos-sync-work` (the `/.` giving the doubled dash).
+/// Not a guess: `/Users/you/.skein/repos/sync/work` is stored as
+/// `-Users-you--skein-repos-sync-work` (the `/.` giving the doubled dash), and
+/// `tests/claude_files.rs` compares it with where the pinned Claude Code writes for a box whose name
+/// has a `_`.
 pub fn transcript_slug(dir: &str) -> String {
-    dir.chars()
-        .map(|c| if c == '/' || c == '.' { '-' } else { c })
+    dir.encode_utf16()
+        .map(|unit| match char::from_u32(unit.into()) {
+            Some(c) if c.is_ascii_alphanumeric() => c,
+            _ => '-',
+        })
         .collect()
 }
 
@@ -203,6 +209,11 @@ mod tests {
             )),
             "-boxes-sample-master-tree",
             "a box on the shipped fleet root keys its conversation by this slug"
+        );
+        assert_eq!(
+            transcript_slug("/boxes/my_app-main/tree"),
+            "-boxes-my-app-main-tree",
+            "a `_` is kept, so the box's own conversation is taken for another's"
         );
 
         let projects = crate::state::boxes::of_box(&crate::config::skein_home(), "sample-master")

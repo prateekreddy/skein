@@ -460,6 +460,15 @@ struct Import {
 }
 
 impl Import {
+    /// The import of repo `id` with `boxes` on this machine.
+    fn here(id: &str, boxes: &[String]) -> Import {
+        Import {
+            home: PathBuf::from(resolved(&skein_home().to_string_lossy())),
+            fleet: PathBuf::from(fleet_root()),
+            id: id.to_string(),
+            boxes: boxes.to_vec(),
+        }
+    }
     fn work_home(&self) -> PathBuf {
         self.home.join(IMPORT_DIR).join(&self.id)
     }
@@ -633,14 +642,10 @@ pub fn import_refusal(
              second name would rename every box. Remove it there first, then move it again."
         ));
     }
-    let import = Import {
-        home: PathBuf::from(resolved(&skein_home().to_string_lossy())),
-        fleet: PathBuf::from(fleet_root()),
-        id: id.to_string(),
-        boxes: boxes.to_vec(),
-    };
+    let import = Import::here(id, boxes);
     // Only an import kept for a rerun of the same file leaves an unfinished receipt: every other
-    // failure takes back what it placed ([`discard`]). A finished one says nothing of the next.
+    // failure takes back what it placed ([`discard`]), and so does [`take_back_import`] for one that
+    // was cut off with skein. A finished one says nothing of the next.
     if import.unfinished() {
         return Some(format!(
             "{machine} holds part of an earlier import of {id}, kept so that importing the \
@@ -819,6 +824,32 @@ pub fn receive_repo_once(file: &str) -> Result<String, String> {
     receive(file, Rerun::Never)
 }
 
+/// **Take back what an import of the bundle at `file` placed before it was cut off with the program
+/// that ran it** (SKEIN-2081), as one that failed takes it back ([`discard`]), so the repo's next
+/// move is taken. Only for a bundle nothing imports now. `None` when there is nothing to take back:
+/// the import never began, or its repo is registered here, which it is only once it is whole.
+pub fn take_back_import(file: &Path) -> Option<String> {
+    let bundle = fs::File::open(file).ok()?;
+    let mut reader = BundleReader::open(BufReader::new(bundle)).ok()?;
+    let (payload, digest) = reader.frame(KIND_MANIFEST, "the manifest").ok()?;
+    let manifest: Manifest = parse(&payload, "the manifest").ok()?;
+    let note = manifest.repo.as_ref()?;
+    let id = &note.row.id;
+    let named = std::iter::once(id).chain(&note.boxes);
+    if !named.into_iter().all(|name| valid_name(name)) || load_repos().iter().any(|r| r.id == *id) {
+        return None;
+    }
+    let import = Import::here(id, &note.boxes);
+    let receipt: Receipt = serde_json::from_slice(&fs::read(import.receipt()).ok()?).ok()?;
+    if receipt.bundle != hex(&digest) || receipt.complete {
+        return None;
+    }
+    Some(format!(
+        "an import of {id} was cut off when skein stopped here.{}",
+        discard(&import, &manifest, &receipt)
+    ))
+}
+
 /// Whether the file an import reads can be imported again to finish it.
 #[derive(Clone, Copy, PartialEq)]
 enum Rerun {
@@ -912,12 +943,7 @@ fn receive(file: &str, rerun: Rerun) -> Result<String, String> {
             plain(&note.fleet_root)
         ));
     }
-    let import = Import {
-        home: PathBuf::from(resolved(&skein_home().to_string_lossy())),
-        fleet: PathBuf::from(&fleet),
-        id: id.clone(),
-        boxes: note.boxes.clone(),
-    };
+    let import = Import::here(&id, &note.boxes);
     let bundle_id = hex(&digest);
     let registered = load_repos().iter().any(|r| r.id == id);
 

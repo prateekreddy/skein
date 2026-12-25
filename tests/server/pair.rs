@@ -194,7 +194,7 @@ pub(super) fn until(what: &str, mut f: impl FnMut() -> bool) {
 }
 
 /// Pair `max` with `mini` through both cockpits, as a person would, at the machine port `port`.
-fn pair_through_the_pages(mini: &str, max: &str, port: &str) {
+pub(super) fn pair_through_the_pages(mini: &str, max: &str, port: &str) {
     let (_, offered) = post_json(
         mini,
         "/api/machine/pair/offer",

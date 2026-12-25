@@ -89,7 +89,7 @@ fn mover(
     (Kid(child), addr)
 }
 
-fn port_of(home: &Scratch) -> String {
+pub(super) fn port_of(home: &Scratch) -> String {
     let file = home.join("private/machine/port");
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
@@ -104,7 +104,7 @@ fn port_of(home: &Scratch) -> String {
     }
 }
 
-fn post(addr: &str, path: &str, body: serde_json::Value) -> (u16, String) {
+pub(super) fn post(addr: &str, path: &str, body: serde_json::Value) -> (u16, String) {
     http_post(
         addr,
         path,
@@ -113,16 +113,16 @@ fn post(addr: &str, path: &str, body: serde_json::Value) -> (u16, String) {
     )
 }
 
-fn body_of(raw: &str) -> &str {
+pub(super) fn body_of(raw: &str) -> &str {
     raw.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("")
 }
 
-fn json_of(raw: &str) -> serde_json::Value {
+pub(super) fn json_of(raw: &str) -> serde_json::Value {
     serde_json::from_str(body_of(raw)).unwrap_or(serde_json::Value::Null)
 }
 
 /// The repo's row as `addr`'s server serves it, or null.
-fn row_on(addr: &str, id: &str) -> serde_json::Value {
+pub(super) fn row_on(addr: &str, id: &str) -> serde_json::Value {
     let (status, raw) = http_get(addr, "/api/repos");
     assert_eq!(status, 200, "{raw}");
     json_of(&raw)
@@ -132,7 +132,12 @@ fn row_on(addr: &str, id: &str) -> serde_json::Value {
 }
 
 /// The move's progress until it reads one of `stages`, for up to `secs`.
-fn progress_until(addr: &str, id: &str, stages: &[&str], secs: u64) -> serde_json::Value {
+pub(super) fn progress_until(
+    addr: &str,
+    id: &str,
+    stages: &[&str],
+    secs: u64,
+) -> serde_json::Value {
     let deadline = Instant::now() + Duration::from_secs(secs);
     loop {
         let (_, raw) = http_get(addr, &format!("/api/repos/{id}/move-progress"));
@@ -149,7 +154,7 @@ fn progress_until(addr: &str, id: &str, stages: &[&str], secs: u64) -> serde_jso
 }
 
 /// Names in a directory, none when it is not there.
-fn names_in(dir: &Path) -> Vec<String> {
+pub(super) fn names_in(dir: &Path) -> Vec<String> {
     std::fs::read_dir(dir)
         .map(|e| {
             e.flatten()

@@ -49,7 +49,7 @@ mod docker;
 pub(crate) use docker::{docker_stand_in, DockerStandIn};
 mod claude;
 #[allow(unused_imports)]
-pub use claude::{npm_package, plant_claude_rollout, plant_claude_that, stage_cli};
+pub use claude::{npm_package, plant_claude_rollout, plant_claude_that, stage_cli, stage_cli_that};
 use std::process::Command;
 use std::sync::{Mutex, MutexGuard};
 
@@ -378,6 +378,8 @@ pub const REQUIREMENTS: &[(&str, &[Tool])] = &[
     // machine without one has no download to bound and skips.
     ("bootstrap_installer_stall", &[CURL]),
     ("browser_suites", &[NODE, CHROMIUM]),
+    // The CLI itself writes the files here, on a terminal of tmux's for the screens it draws.
+    ("claude_files", &[PINNED_CLAUDE, TMUX]),
     // `python3` because the launcher's credential leg IS python — `login_life`, `merge_login`, and
     // the onboarding flag that goes with a seeded login (SKEIN-957). It was always needed and was
     // written down nowhere, which is the same gap SKEIN-765 closed for `tmux` in `server`.
@@ -1495,6 +1497,32 @@ pub fn landlock_scopes() -> bool {
         .is_ok_and(|s| s.success())
 }
 
+/// **Is the pinned Claude Code here**, the version `src/claude-code.version` names? Never the
+/// `claude` on PATH, which on a person's machine is another version. CI's suite machine installs it
+/// at [`CLAUDE_AT`] (`.github/actions/suite-machine/action.yml`); `$SKEIN_TEST_CLAUDE` names one
+/// somewhere else.
+pub fn pinned_claude() -> bool {
+    Command::new("sh")
+        .args([
+            "-c",
+            "\"${SKEIN_TEST_CLAUDE:-/opt/skein-claude/node_modules/.bin/claude}\" --version \
+             | grep -qF \"$(cat src/claude-code.version) (\"",
+        ])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// Where [`pinned_claude`] looks when `$SKEIN_TEST_CLAUDE` names nothing.
+#[allow(dead_code)]
+pub const CLAUDE_AT: &str = "/opt/skein-claude/node_modules/.bin/claude";
+
+/// A capability: [`pinned_claude`].
+pub const PINNED_CLAUDE: Tool = Tool {
+    name: "pinned-claude",
+    probe: Some(pinned_claude),
+};
 /// A capability: [`landlock_scopes`].
 pub const LANDLOCK_SCOPE: Tool = Tool {
     name: "landlock-scope",
