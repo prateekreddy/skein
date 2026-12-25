@@ -162,15 +162,17 @@ def bind_address() -> str:
     `$SKEIN_LXC_PROBE_ROOT` is the test seam, as in bootstrap.sh.
     """
     root = os.environ.get("SKEIN_LXC_PROBE_ROOT", "") or "/"
+    return "127.0.0.1" if in_lxc(root) else "0.0.0.0"
+
+
+def in_lxc(root: str) -> bool:
     try:
         with open(os.path.join(root, "run/systemd/container")) as f:
             if f.read().strip() == "lxc":
-                return "127.0.0.1"
+                return True
     except OSError:
         pass
-    if os.path.isdir(os.path.join(root, "dev/.lxc")):
-        return "127.0.0.1"
-    return "0.0.0.0"
+    return os.path.isdir(os.path.join(root, "dev/.lxc"))
 
 
 def acquire(port: int) -> socket.socket:
@@ -509,9 +511,22 @@ def fleet_sandbox() -> str:
         return "<fleet>"
 
 
+def retry_command(start_door: str) -> str:
+    """The host's command that runs `start_door`, by how the fleet runs, as `place::Way` tells it.
+
+    skein's own VM has no way in from the host, and runs it each time it starts.
+    """
+    root = os.environ.get("SKEIN_LXC_PROBE_ROOT", "") or "/"
+    if in_lxc(root):
+        return f"incus exec {socket.gethostname()} -- su - agent -c {start_door}"
+    if os.path.isfile(os.path.join(root, "usr/lib/skein/skein-cockpit")):
+        return "skein-fleet stop && skein-fleet start"
+    return f"sbx exec {fleet_sandbox()} {start_door}"
+
+
 def stopped_page(skein_dir: str, failures: list) -> bytes:
     """The one page served when no build answers: each build and why, and the command to retry."""
-    retry = f"sbx exec {fleet_sandbox()} {os.path.join(skein_dir, 'start-door.sh')}"
+    retry = retry_command(os.path.join(skein_dir, "start-door.sh"))
     log = os.path.join(os.environ.get("SKEIN_HOME", "") or "$SKEIN_HOME", "server.log")
     items = "".join(f"<li><b>{escape(build)}</b>: {escape(why)}.</li>" for build, why in failures)
     if len(failures) > 1:

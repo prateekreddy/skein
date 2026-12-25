@@ -664,55 +664,8 @@ mod tests {
         // next — which is exactly the mistake the gate's own three-source precedence could hide.
         let run = |case: &str, cpus: &str, mem_kb: u64, env: Vec<(&str, &str)>| {
             let root = scratch.join(case);
-            let bin = root.join("bin");
-            std::fs::create_dir_all(&bin).unwrap();
-            let log = root.join("ran.log");
-            let stub = |name: &str, body: &str| {
-                let at = bin.join(name);
-                crate::testutil::write_executable(
-                    &at,
-                    format!(
-                        "#!/bin/sh\nprintf '{name} %s\\n' \"$*\" >> {log}\n{body}\n",
-                        log = log.display()
-                    ),
-                );
-            };
-            stub("nproc", &format!("echo {cpus}"));
-            apt_has_nothing_to_do(&bin, &log);
-            sudo_refuses(&bin, &log);
-            stub(
-                "git",
-                "case \"$*\" in *rev-parse*) echo deadbee ;; esac\nexit 0",
-            );
-            stub(
-                "cargo",
-                &format!(
-                    "mkdir -p {src}/target/release\nprintf 'ELF' > {src}/target/release/skein-server\nprintf 'ELF' > {src}/target/release/skein\nexit 0",
-                    src = root.join(".skein/src").display(),
-                ),
-            );
-            let meminfo = root.join("meminfo");
-            std::fs::write(&meminfo, format!("MemTotal: {mem_kb} kB\n")).unwrap();
-
-            let mut cmd = std::process::Command::new("bash");
-            cmd.arg("-c")
-                .arg(BOOTSTRAP_SH)
-                .env("PATH", format!("{}:{}", bin.display(), env!("PATH")))
-                .env_remove("BASH_ENV")
-                .env_remove("SKEIN_FLEET_MEMORY")
-                .env_remove("SKEIN_FLEET_CPUS")
-                .env("SKEIN_FLEET_ROOT", &root)
-                .env("SKEIN_HOME", root.join("home"))
-                .env("SKEIN_MEMINFO", &meminfo)
-                .env("SKEIN_BOOTSTRAP_STOP_AFTER", "build");
-            for (k, v) in env {
-                cmd.env(k, v);
-            }
-            let out = cmd.output().expect("bootstrap.sh ran");
-            let said = String::from_utf8_lossy(&out.stderr).to_string();
-            let ran = std::fs::read_to_string(&log).unwrap_or_default();
-            never_escalated(&ran);
-            (out.status.success(), said, ran, root)
+            let (ok, said, ran) = install_sized(&root, "sbx", cpus, mem_kb, env);
+            (ok, said, ran, root)
         };
 
         // 4 GiB in kB, and the same figure a little short of it: a VM keeps some of its own memory
@@ -787,6 +740,122 @@ mod tests {
             "the size that was checked was not recorded, so `skein doctor` cannot tell a chosen \
              size from one sbx picked"
         );
+    }
+
+    /// The bootstrap up to its build, with git and cargo stubbed, in the fleet at `root`: on a
+    /// machine of this `way`, CPU count and memory, with `env` stated. Whether it succeeded, what it
+    /// said, and what it ran.
+    fn install_sized(
+        root: &std::path::Path,
+        way: &str,
+        cpus: &str,
+        mem_kb: u64,
+        env: Vec<(&str, &str)>,
+    ) -> (bool, String, String) {
+        let marks = root.join("marks");
+        std::fs::create_dir_all(&marks).unwrap();
+        crate::testutil::mark_way(&marks, way);
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let log = root.join("ran.log");
+        let stub = |name: &str, body: &str| {
+            let at = bin.join(name);
+            crate::testutil::write_executable(
+                &at,
+                format!(
+                    "#!/bin/sh\nprintf '{name} %s\\n' \"$*\" >> {log}\n{body}\n",
+                    log = log.display()
+                ),
+            );
+        };
+        stub("nproc", &format!("echo {cpus}"));
+        apt_has_nothing_to_do(&bin, &log);
+        sudo_refuses(&bin, &log);
+        stub(
+            "git",
+            "case \"$*\" in *rev-parse*) echo deadbee ;; esac\nexit 0",
+        );
+        stub(
+            "cargo",
+            &format!(
+                "mkdir -p {src}/target/release\nprintf 'ELF' > {src}/target/release/skein-server\nprintf 'ELF' > {src}/target/release/skein\nexit 0",
+                src = root.join(".skein/src").display(),
+            ),
+        );
+        let meminfo = root.join("meminfo");
+        std::fs::write(&meminfo, format!("MemTotal: {mem_kb} kB\n")).unwrap();
+
+        let mut cmd = std::process::Command::new("bash");
+        cmd.arg("-c")
+            .arg(BOOTSTRAP_SH)
+            .env("PATH", format!("{}:{}", bin.display(), env!("PATH")))
+            .env_remove("BASH_ENV")
+            .env_remove("SKEIN_FLEET_MEMORY")
+            .env_remove("SKEIN_FLEET_CPUS")
+            .env("SKEIN_FLEET_ROOT", root)
+            .env("SKEIN_LXC_PROBE_ROOT", &marks)
+            .env("SKEIN_HOME", root.join("home"))
+            .env("SKEIN_MEMINFO", &meminfo)
+            .env("SKEIN_BOOTSTRAP_STOP_AFTER", "build");
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
+        let out = cmd.output().expect("bootstrap.sh ran");
+        let said = String::from_utf8_lossy(&out.stderr).to_string();
+        let ran = std::fs::read_to_string(&log).unwrap_or_default();
+        never_escalated(&ran);
+        (out.status.success(), said, ran)
+    }
+
+    /// **An Update after a resize goes on where a host command resizes, and records the new size**
+    /// (SKEIN-2079). An Update states no size, so the gate reads the one the last install recorded.
+    ///
+    /// What would make it fail: that record checked against the resized machine, which stops every
+    /// Update after `skein-fleet resize` or `incus config set`; the record left at the old size; the
+    /// check dropped for an sbx sandbox, or for a size stated for this run; or a refusal that sends
+    /// a person to another way's commands.
+    #[test]
+    fn an_update_after_a_resize_in_place_goes_on_and_records_the_new_size() {
+        const GIB_KB: u64 = 1024 * 1024;
+        let scratch = crate::testutil::tempdir();
+        let stated = |mem, cpus| vec![("SKEIN_FLEET_MEMORY", mem), ("SKEIN_FLEET_CPUS", cpus)];
+        let other = |way: &str| match way {
+            "vm" => ["sbx ", "incus "],
+            "incus" => ["sbx ", "skein-fleet resize"],
+            _ => ["incus ", "skein-fleet resize"],
+        };
+        for (way, resize) in [
+            ("vm", "skein-fleet resize --cpus N"),
+            ("incus", "incus config set "),
+            ("sbx", "sbx rm "),
+        ] {
+            let root = scratch.join(way);
+            let (ok, said, _) = install_sized(&root, way, "4", 4 * GIB_KB, stated("4g", "4"));
+            assert!(ok, "{way}: the first install was refused:\n{said}");
+
+            let size = || std::fs::read_to_string(root.join(".skein/fleet-size")).unwrap();
+            let update = vec![("SKEIN_BOOTSTRAP_FROM", "update")];
+            let (ok, said, _) = install_sized(&root, way, "6", 8 * GIB_KB, update);
+            if way == "sbx" {
+                assert!(!ok, "{way}: a sandbox of another size was not refused");
+                assert!(said.contains(resize), "{way}: {said}");
+                assert_eq!(size(), "memory=4g\ncpus=4\n");
+            } else {
+                assert!(ok, "{way}: the Update after a resize was refused:\n{said}");
+                assert_eq!(size(), "memory=8192m\ncpus=6\n", "{way}");
+            }
+
+            let (ok, said, _) = install_sized(&root, way, "6", 8 * GIB_KB, stated("8g", "2"));
+            assert!(
+                !ok,
+                "{way}: a stated CPU count the machine lacks was let by"
+            );
+            assert!(said.contains("asked for 2 CPUs and has 6"), "{way}: {said}");
+            assert!(said.contains(resize), "{way}: {said}");
+            for program in other(way) {
+                assert!(!said.contains(program), "{way} is told {program}: {said}");
+            }
+        }
     }
 
     /// The bootstrap, RUN — with git and cargo stubbed, because the only parts this machine
@@ -1732,6 +1801,23 @@ mod tests {
         );
         assert!(said.contains("Nothing puts the cockpit back"), "{said}");
         assert!(said.contains("start-door.sh"), "{said}");
+    }
+
+    /// **An install in skein's own VM ends with that VM's steps, not sbx's** (SKEIN-2079). What
+    /// would make it fail: the VM's mark not read, or the sbx ending printed for it.
+    #[test]
+    fn an_install_in_skeins_vm_ends_with_skein_fleets_steps() {
+        let scratch = crate::testutil::tempdir();
+        let vm = scratch.join("vm");
+        crate::testutil::mark_way(&vm, "vm");
+        let said = FirstInstall::run_under(&scratch, &vm).said();
+        let ending = said.split("the install is done").nth(1).expect(&said);
+        assert!(
+            !ending.contains("sbx"),
+            "the VM was told sbx's steps:\n{ending}"
+        );
+        assert!(ending.contains("skein-fleet start"), "{ending}");
+        assert!(ending.contains("private/api-token"), "{ending}");
     }
 
     /// Opening the door is a **file in the sandbox**, and running that file is all it takes.

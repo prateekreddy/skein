@@ -157,6 +157,11 @@ fn statvfs(path: &Path) -> Option<(u64, u64)> {
     Some((sv.f_blocks as u64 * unit, sv.f_bfree as u64 * unit))
 }
 
+/// The size of the filesystem that holds `path`, in bytes.
+pub(super) fn volume_bytes(path: &Path) -> Option<u64> {
+    statvfs(path).map(|(size, _)| size)
+}
+
 /// The directory whose filesystem holds `path`: the highest ancestor still on the same device.
 fn mount_point(path: &Path) -> Option<PathBuf> {
     use std::os::unix::fs::MetadataExt;

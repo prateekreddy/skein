@@ -520,11 +520,11 @@ test("a box whose agent has not started says what it waits on, needs you, and is
 // unanswered read said as nothing, several pauses said as only the newest, or a quiet sandbox
 // given a notice.
 test("a sandbox that is not answering says so, with how long and what to check", () => {
-  const s = fleetSandbox({ answered: true, sandbox: { stalled_secs: 95, recent: [{ kind: "paused", secs: 40, ago_secs: 600 }] } });
+  const s = fleetSandbox({ answered: true, status: "skein-fleet status", sandbox: { stalled_secs: 95, recent: [{ kind: "paused", secs: 40, ago_secs: 600 }] } });
   assert.equal(s.tone, "attn");
   assert.equal(s.title, "The sandbox is not answering");
   assert.match(s.text, /has not come back for 2 min\. Until it does, no job starts or ends/);
-  assert.match(s.todo, /still running \(sbx ls\)/);
+  assert.match(s.todo, /still running \(skein-fleet status\)\./);
   const unread = fleetSandbox({ answered: false, sandbox: { stalled_secs: null, recent: [] } });
   assert.equal(unread.tone, "attn");
   assert.match(unread.text, /could not read the heavy jobs from the sandbox within 2 seconds/);

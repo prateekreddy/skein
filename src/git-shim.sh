@@ -1,6 +1,6 @@
 # The body of the `git` shim every box is given in place of `git` (SKEIN-1518, slice 7): a push to
 # a repository this box holds no write token for files the ask and still runs, and a GitHub call
-# that cannot connect says which network policy blocks it. Why, and what it is not, is said where
+# that cannot connect says what the owner can do about it. Why, and what it is not, is said where
 # the start builds it (`fleet::binds`).
 #
 # Not a script on its own. `skein box-start` writes each box's shim as `#!/bin/sh`, then the
@@ -9,7 +9,7 @@
 #   skein_box   the box's name
 #   skein_asks  the `skein` whose `box-request write` files the ask
 #   skein_git   the real `git`, bound into the box at `<box root>/bin/git.real`
-#   skein_fleet the sandbox's name, for the network-policy command (empty when not told)
+#   skein_blocked  what to say when GitHub cannot be reached, for how this fleet runs
 #
 # Static, so the same bytes serve every box; `fleet::launcher_revision` hashes it with the
 # launcher.
@@ -31,15 +31,7 @@ skein_reach_hint() {
       "${SKEIN_GITHUB_REACH_URL:-https://api.github.com/}" >/dev/null 2>&1; then
     return 0
   fi
-  # The name is baked in at box start (`skein_fleet`, from $SKEIN_FLEET_NAME) so this command can be
-  # pasted unedited. A box started by an OLDER launcher carries no name — then say that plainly. An
-  # empty `--sandbox ` would be worse than the placeholder this replaced: it reads as a finished
-  # command and is not one.
-  if [ -n "${skein_fleet-}" ]; then
-    printf '%s\n' "skein: GitHub is blocked by the sandbox's network policy. This is a wall, not a fault, and nothing in this box can lift it: ask the owner with skein_ask_person to run on their host:  sbx policy allow network --sandbox $skein_fleet github.com,api.github.com" >&2
-  else
-    printf '%s\n' "skein: GitHub is blocked by the sandbox's network policy, and this box was never told its sandbox's name, so skein cannot finish the command. This is a wall, not a fault, and nothing in this box can lift it: ask the owner with skein_ask_person to run 'sbx ls' on their host for the name, then: sbx policy allow network --sandbox THAT-NAME github.com,api.github.com" >&2
-  fi
+  printf '%s\n' "$skein_blocked" >&2
 }
 
 # Run the real git, then — only if it failed — add the blocked-egress hint. Used on the paths that

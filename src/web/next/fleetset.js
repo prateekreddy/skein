@@ -425,18 +425,18 @@ function drawFleetSet() {
   const size = sandboxSize(FS.res, fmtGb) || "not measured yet: the sandbox has not answered";
   html += `<div class="bsrows"><div class="bsrow" data-row="has"><div class="bsk"><span class="bsl">This sandbox has</span>`
     + `<span class="bswhen">Measured inside it, now.</span></div><div class="bsv"><span class="mono" id="fshas">${esc(size)}</span></div></div></div>`;
-  const rows = fleetSetRows(FS.settings);
+  const { groups, rows } = fleetSizeSaid(FS.plan, FLEETSET_GROUPS, fleetSetRows(FS.settings));
   const host = fleetHostLine(FS.plan);
-  for (const g of FLEETSET_GROUPS) {
+  for (const g of groups) {
     const sub = g.key === "machine" ? fleetMachineSub(FS.machine) : g.sub;
     html += `<div class="bshead" data-group="${g.key}"><h2>${esc(g.title)}</h2>${sub ? `<span class="dim">${esc(sub)}</span>` : ""}</div><div class="bsrows">`;
     for (const r of rows.filter(x => x.group === g.key)) html += fsRow(r);
     if (g.key === "machine") html += fsMachinesHtml();
     if (g.key === "next") {
-      html += `<div class="bsrow" data-row="host"><div class="bsk"><span class="bsl">Making it again is a job for the host</span>`
-        + `<span class="bswhen">Its size is fixed when it is made, and skein runs inside it, so this page cannot remake it.</span></div>`
+      html += `<div class="bsrow" data-row="host"><div class="bsk"><span class="bsl">${esc(host.title)}</span>`
+        + `<span class="bswhen">${esc(host.why)}</span></div>`
         + (host.line ? `<div class="bshint mono" id="fshostline">${esc(host.line)}</div>` : "")
-        + (host.size ? `<div class="bshint" id="fshostsize">${esc(host.size)}</div>` : "")
+        + (host.sizedBy ? `<div class="bshint" id="fshostsize">${esc(host.sizedBy)}</div>` : "")
         + `</div>`;
     }
     if (g.key === "boxes") {

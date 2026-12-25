@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import {
-  FLEETSET_ROWS, FLEETSET_PLUGIN_SAVED, fleetBrowserUse, fleetHostLine, fleetLimitsApplied,
+  FLEETSET_GROUPS, FLEETSET_ROWS, FLEETSET_PLUGIN_SAVED, fleetBrowserUse, fleetHostLine, fleetSizeSaid, fleetLimitsApplied,
   fleetMachineSub, fleetPairOffered, fleetPairRefused, fleetPeerLine, fleetSaveRefused, fleetSetRows,
   fleetSetSaid, fleetSetWrite, fleetForgetLines, fleetForgetRefused, FLEETSET_TELEMETRY_SAVED,
   fleetForgetDone, fleetPeersOf, fleetPeerHeard, fleetForgottenByLine,
@@ -46,7 +46,6 @@ test("the page holds the settings the owner kept, and none of the ones dropped",
   for (const k of ["ai_enrichment", "default_agent", "git_name", "git_email", "review_summaries", "review_model"]) {
     assert.ok(!keys.includes(k), k);
   }
-  for (const r of FLEETSET_ROWS) assert.ok(r.label && r.when && r.hint, r.key);
 });
 
 test("a stored 0 day count reads as 0, and the plugin switch reads as on when the server leaves it out", () => {
@@ -126,25 +125,29 @@ test("applying the ceilings names the boxes left as they were", () => {
   assert.equal(fleetLimitsApplied({ failed: ["web-a"] }).tone, "warn");
 });
 
-test("the host line is the plan's own sentence", () => {
-  // Fails if the page composes its own line instead of showing what the route would refuse with.
-  assert.equal(fleetHostLine({ lifecycle_refusal: "run on the host: sbx rm x" }).line, "run on the host: sbx rm x");
-  assert.deepEqual(fleetHostLine(null), { line: "", size: "" });
+// What `/api/fleet/plan` sends for a VM, in short words.
+const SIZE = { title: "The VM's size", sub: "sub", when: "when", disk_when: "disk when", one_disk_when: "one disk when", memory_hint: "hint", host_title: "host title", host_why: "host why", sized_by: "sized by" };
+
+test("the host line and the words around it are the plan's own", () => {
+  // Fails if the page composes its own line or its own words (SKEIN-2079), or says what the line is
+  // sized by with no line for it to be about (SKEIN-688).
+  assert.deepEqual(fleetHostLine({ lifecycle_refusal: "run on the host: x", size: SIZE }),
+    { line: "run on the host: x", title: "host title", why: "host why", sizedBy: "sized by" });
+  assert.equal(fleetHostLine({ lifecycle_refusal: "", size: SIZE }).sizedBy, "");
+  assert.deepEqual(fleetHostLine(null), { line: "", title: "", why: "", sizedBy: "" });
 });
 
-test("the host line says it is sized by this page's settings (SKEIN-688)", () => {
-  // Fails if the sentence goes, or is said with no line for it to be about.
-  assert.equal(fleetHostLine({ lifecycle_refusal: "sbx create skein-fleet --memory 26g" }).size,
-    "This line creates the sandbox at the size in Settings → Fleet. Change the size there first, or edit the size flags in the line before you run it.");
-  assert.equal(fleetHostLine({ lifecycle_refusal: "" }).size, "");
-});
-
-test("an Incus fleet's host line is said to resize the running container", () => {
-  // Fails if an Incus fleet is told its line creates a sandbox, or an sbx fleet is told it resizes.
-  const incus = fleetHostLine({ lifecycle_refusal: "incus config set f limits.cpu=2", incus: true }).size;
-  assert.match(incus, /running container/);
-  assert.match(incus, /limits\.cpu and limits\.memory/);
-  assert.doesNotMatch(fleetHostLine({ lifecycle_refusal: "sbx create f", incus: false }).size, /running container/);
+test("the size's own group and rows are worded by the plan, and no other row is", () => {
+  // Fails if a size row keeps words of the page's own, or a plan that has not answered leaves the
+  // group with no title.
+  const { groups, rows } = fleetSizeSaid({ size: SIZE }, FLEETSET_GROUPS, fleetSetRows({}));
+  const row = k => rows.find(r => r.key === k);
+  assert.deepEqual([groups.find(g => g.key === "next").title, groups.find(g => g.key === "next").sub], ["The VM's size", "sub"]);
+  assert.deepEqual([row("fleet_memory").when, row("fleet_memory").hint], ["when", "hint"]);
+  assert.deepEqual([row("fleet_cpus").when, row("fleet_disk").when, row("fleet_one_disk").when], ["when", "disk when", "one disk when"]);
+  for (const r of rows) assert.ok(r.label && r.when && r.hint, r.key);
+  assert.deepEqual(row("box_memory_max"), fleetSetRows({}).find(r => r.key === "box_memory_max"));
+  assert.equal(fleetSizeSaid(null, FLEETSET_GROUPS, []).groups.find(g => g.key === "next").title, "Size");
 });
 
 test("a paired machine reads as its name, where it is reached, and when it paired", () => {

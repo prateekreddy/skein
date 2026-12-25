@@ -144,8 +144,11 @@ await page.click('.setnav [data-setting="update"]');
 // (SKEIN-1172, SKEIN-1179.) The sentence names where THIS token is replaced: the fixture's is
 // `$GH_TOKEN`, which the cockpit cannot replace.
 {
+  // The host command is the server's own, by how the fleet runs (SKEIN-2079).
+  const setToken = await page.evaluate(async () => (await (await fetch("/api/update")).json()).set_gh_token);
+  check("the server says which host command sets $GH_TOKEN", /^sbx secret set github --sandbox \S+$/.test(setToken), true);
   const WORDS = {
-    env: "GitHub refused the token in $GH_TOKEN, so the check asked without it. Set a new one where skein-server gets its environment (for a fleet: sbx secret set github --sandbox <fleet> on your host), then restart skein.",
+    env: `GitHub refused the token in $GH_TOKEN, so the check asked without it. Set a new one where skein-server gets its environment (${setToken} on your host), then restart skein.`,
     repo: "GitHub refused the token you stored for this repository, so the check asked without it. Replace it under Settings → GitHub identities.",
     read: "GitHub refused your read token, so the check asked without it. Replace it under Settings → GitHub identities → Read-only token.",
     gh: "GitHub refused the gh login of the fleet sandbox skein runs in, so the check asked without it. Run gh auth login again in that sandbox's own shell (not in a box, whose home is its own), then restart skein.",

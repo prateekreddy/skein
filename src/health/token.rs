@@ -23,8 +23,8 @@ pub const RENEW_WINDOW_DAYS: i64 = 30;
 /// sources where a command would be a lie: a token stored in Settings is replaced in Settings, and
 /// inventing a CLI for it would send somebody to a prompt that cannot help them.
 ///
-/// The `$GH_TOKEN` arm is the fleet's own sandbox-scoped secret, and its recipe carries the two
-/// halves that were learned the hard way (SKEIN-928): the permissions the replacement needs, so the
+/// The `$GH_TOKEN` arm is, in an sbx sandbox, the fleet's own sandbox-scoped secret, and its recipe
+/// carries the two halves that were learned the hard way (SKEIN-928): the permissions the replacement needs, so the
 /// new token is not narrower than the one it replaces, and the fact that a fleet rebuild drops it
 /// again, because `sbx rm` deletes a sandbox-scoped secret with the sandbox.
 pub(crate) fn renew_recipe(source: crate::gitgate::GhToken, fleet: &str) -> String {
@@ -32,9 +32,18 @@ pub(crate) fn renew_recipe(source: crate::gitgate::GhToken, fleet: &str) -> Stri
     match source {
         Environment => format!(
             "regenerate it on github.com under Settings → Developer settings → personal access \
-             tokens, with the same repositories and Contents + Pull requests read/write, then on \
-             your HOST run:  sbx secret set github --sandbox {fleet}   — and again after any fleet \
-             rebuild, because `sbx rm` deletes a sandbox-scoped secret along with the sandbox"
+             tokens, with the same repositories and Contents + Pull requests read/write, then {}",
+            match crate::place::Way::here().set_gh_token {
+                Some(set) => format!(
+                    "on your HOST run:  {}   — and again after any fleet rebuild, because `sbx rm` \
+                     deletes a sandbox-scoped secret along with the sandbox",
+                    set(fleet)
+                ),
+                // Not a bare `None`, which is `GhToken::None` here.
+                Option::None =>
+                    "set it where $GH_TOKEN is set for skein's server, and restart the server"
+                        .to_string(),
+            }
         ),
         // Each is replaced where it is stored, and a recipe naming the other place would send
         // somebody to a field that does not hold it. A write token is replaced on its own line of

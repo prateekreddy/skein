@@ -181,6 +181,8 @@ where
     if let Some(map) = body.as_object_mut() {
         map.insert("running".into(), (fresh && answered).into());
         map.insert("answered".into(), answered.into());
+        // The host command that says whether the machine is running, for when it does not answer.
+        map.insert("status".into(), skein::place::Way::here().status.into());
         map.insert(
             "sandbox".into(),
             serde_json::to_value(pulse.seen(skein::jobs::pulse::Clocks::now())).unwrap_or_default(),
@@ -291,7 +293,7 @@ pub(super) async fn api_claude_limits() -> Response {
 /// **It does not say whether the sandbox is there** (SKEIN-627): this process is standing in it,
 /// so the answer is always yes and nothing would branch on it.
 pub(super) async fn api_fleet_plan() -> Json<serde_json::Value> {
-    let (host, sandbox, refusal, incus) = tokio::task::spawn_blocking(|| {
+    let (host, sandbox, refusal) = tokio::task::spawn_blocking(|| {
         let sandbox = skein::place::fleet_sandbox();
         // What the rebuild route would refuse with, verbatim — null only if this blocking task
         // itself failed. It is here because the page HIDES that button in-fleet, and a hidden control
@@ -299,18 +301,16 @@ pub(super) async fn api_fleet_plan() -> Json<serde_json::Value> {
         // Rendering the refusal itself rather than the page composing its own means what somebody
         // is told here and what pressing would have said cannot drift.
         let refusal = Some(skein::fleet::fleet_lifecycle_refusal("rebuild", true));
-        // Whether the fleet is an Incus container, for the page's sentence about what the line
-        // is sized by: an Incus line resizes in place, an sbx line creates.
-        let incus = skein::place::is_lxc_container(&skein::place::lxc_probe_root());
-        (skein::fleet::host_capacity(), sandbox, refusal, incus)
+        (skein::fleet::host_capacity(), sandbox, refusal)
     })
     .await
-    .unwrap_or_else(|_| (skein::fleet::host_capacity(), String::new(), None, false));
+    .unwrap_or_else(|_| (skein::fleet::host_capacity(), String::new(), None));
     let proposed = skein::fleet::proposed_fleet_size(&host);
     Json(serde_json::json!({
         "sandbox": sandbox,
         "lifecycle_refusal": refusal,
-        "incus": incus,
+        // The page's words about the size, which differ by what the host line does.
+        "size": skein::place::Way::here().size_page,
         "host": host,
         "proposed": proposed,
     }))
@@ -503,6 +503,55 @@ mod tests {
             "the rebuild route asked the warden for something, and the only act it has ever had to \
              ask for is the destroy"
         );
+        drop(env);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// **The plan carries the size page's words for how this fleet runs** (SKEIN-2079), and the
+    /// jobs answer the command that says whether it is running. What would make it fail: the page
+    /// told a VM's or an Incus container's size is fixed until the sandbox is made again.
+    #[test]
+    fn the_plan_says_how_this_fleets_size_changes() {
+        let _env = super::super::env_lock();
+        let home = super::super::scratch_dir("2079");
+        let mut env = super::super::env_pins();
+        env.set("SKEIN_HOME", home.join("skein"))
+            // state-paths: the fleet root, beside the skein home at `skein/`
+            .set("SKEIN_FLEET_ROOT", home.join("boxes"));
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a tokio runtime for this test's body");
+        for (way, mark, line, status) in [
+            ("sbx", None, "'rm' '-f'", "sbx ls"),
+            (
+                "incus",
+                Some("dev/.lxc/x"),
+                "incus config set",
+                "incus list",
+            ),
+            (
+                "vm",
+                Some("usr/lib/skein/skein-cockpit"),
+                "skein-fleet resize",
+                "skein-fleet status",
+            ),
+        ] {
+            let root = home.join(way);
+            std::fs::create_dir_all(&root).unwrap();
+            if let Some(mark) = mark {
+                let mark = root.join(mark);
+                std::fs::create_dir_all(mark.parent().unwrap()).unwrap();
+                std::fs::write(mark, "").unwrap();
+            }
+            env.set("SKEIN_LXC_PROBE_ROOT", &root);
+            let axum::Json(plan) = rt.block_on(api_fleet_plan());
+            let refusal = plan["lifecycle_refusal"].as_str().unwrap();
+            assert!(refusal.contains(line), "{way}: {refusal}");
+            let why = plan["size"]["host_why"].as_str().unwrap();
+            assert_eq!(why.contains("fixed"), way == "sbx", "{way}: {why}");
+            assert_eq!(skein::place::Way::here().status, status);
+        }
         drop(env);
         let _ = std::fs::remove_dir_all(&home);
     }

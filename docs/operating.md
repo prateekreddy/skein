@@ -406,6 +406,8 @@ public repos and is refused everything else. There is no exception since SKEIN-1
 the proxy for GitHub, so none reaches it as the account. `skein doctor` also carries a reachability
 line: if the sandbox's egress policy blocks GitHub, the direct path cannot connect, and it prints the
 one `sbx policy allow network` command that clears it rather than silently falling back to the proxy.
+In an Incus container or skein's own VM there is no such policy, and it says what to look at on the host
+instead (`place::Way`).
 
 #### Asking to write another repo
 
@@ -428,7 +430,7 @@ token is what isolates, so the shim can afford to be timid. **What the shim does
 particular outcome** — it states only that no *write* grant for that repo exists in this box, not
 what the push returns. For a scoped box the push now goes direct and is bounded by the token, so a
 repo the box holds nothing for is refused by GitHub itself (SKEIN-548, closed for the git path); the
-shim also adds the `sbx policy allow network` hint if the direct connection is blocked outright.
+shim also adds the same hint if the direct connection is blocked outright.
 
 ```
 $ /boxes/.skein/skein box-request write "$SKEIN_BOX" acme/thing "fix the shared type"
@@ -539,7 +541,7 @@ bash < bootstrap.sh` line, as [Getting started](../README.md#getting-started) do
 
 | var | what | default |
 |-----|------|---------|
-| `SKEIN_FLEET_MEMORY`, `SKEIN_FLEET_CPUS` | the sandbox's `-m` and `--cpus`, said again to the install. It refuses unless they match what the sandbox got, then records them in `fleet-size` so an update need not say them again (the size gate in `bootstrap.sh`, before the toolchain is installed). The numbers to choose are in the README's [sizing table](../README.md#getting-started) | none: the install refuses |
+| `SKEIN_FLEET_MEMORY`, `SKEIN_FLEET_CPUS` | the sandbox's `-m` and `--cpus`, said again to the install. It refuses unless they match what the sandbox got, then records them in `fleet-size` so an update need not say them again (the size gate in `bootstrap.sh`, before the toolchain is installed). In an Incus container and in skein's own VM, whose size a host command changes in place, an update measures the size again and records it. The numbers to choose are in the README's [sizing table](../README.md#getting-started) | none: the install refuses |
 | `SKEIN_SOURCE_URL` | the repository the fleet builds skein from: a fork, or a private mirror with an `sbx secret` behind it. The cockpit's Update passes its own value on (`bootstrap_env`, `src/fleet/server.rs`) | `https://github.com/prateekreddy/skein.git` |
 | `SKEIN_SOURCE_REF` | the branch, tag or sha to build | the remote's `HEAD` |
 | `SKEIN_NET_STALL_SECS` | seconds a download may stall before the install gives up on it; a whole number, or it is ignored | `60` |

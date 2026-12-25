@@ -67,8 +67,9 @@ export const UPD_WORDS = {
   unknown: "unknown",
   // GitHub refused the token the check ran on, and the check asked again without it (SKEIN-1172);
   // by where that token came from (SKEIN-1179), because only some are replaced in the cockpit.
-  tokenRefused: source => ({
-    env: "GitHub refused the token in $GH_TOKEN, so the check asked without it. Set a new one where skein-server gets its environment (for a fleet: sbx secret set github --sandbox <fleet> on your host), then restart skein.",
+  // `set` is the host command that sets $GH_TOKEN, from `/api/update`, or nothing where there is none.
+  tokenRefused: (source, set) => ({
+    env: `GitHub refused the token in $GH_TOKEN, so the check asked without it. Set a new one where skein-server gets its environment${set ? ` (${set} on your host)` : ""}, then restart skein.`,
     repo: "GitHub refused the token you stored for this repository, so the check asked without it. Replace it under Settings → GitHub identities.",
     read: "GitHub refused your read token, so the check asked without it. Replace it under Settings → GitHub identities → Read-only token.",
     gh: "GitHub refused the gh login of the fleet sandbox skein runs in, so the check asked without it. Run gh auth login again in that sandbox's own shell (not in a box, whose home is its own), then restart skein.",

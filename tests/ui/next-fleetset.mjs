@@ -101,9 +101,11 @@ page.seen = erring(page, { say: (kind, what) => `${kind}: ${what}` });
 const json = body => ({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
 
 const HOST_LINE = "skein cannot remake the sandbox it runs in. On the host: sbx rm skein-fleet && sbx create skein-fleet";
+// The server's words about the size, which the page draws as they are (SKEIN-2079).
+const SIZE = { title: "The VM's size", sub: "What the line gives the VM.", when: "When you run the line.", disk_when: "A disk only grows.", one_disk_when: "Not used.", memory_hint: "Shares of the VM.", host_title: "Changing its size is a job for the host", host_why: "The VM restarts to change size.", sized_by: "This line carries the sizes saved here." };
 const G = 1024 ** 3;
 await page.route("**/api/fleet/resources", route => route.fulfill(json({ cpus: 8, mem_total: 16384, disk_total: 40960 })));
-await page.route("**/api/fleet/plan", route => route.fulfill(json({ sandbox: "skein-fleet", why: "", lifecycle_refusal: HOST_LINE, host: {}, proposed: {} })));
+await page.route("**/api/fleet/plan", route => route.fulfill(json({ sandbox: "skein-fleet", why: "", lifecycle_refusal: HOST_LINE, size: SIZE, host: {}, proposed: {} })));
 await page.route("**/api/fleet/browsers", route => route.fulfill(json({ bytes: 5 * G, budget: 6 * G, fill_cap: 2 * G, entries: [{ name: "chromium-1", bytes: 5 * G, boxes: [] }], limits_problem: "" })));
 // What happened, in order: each settings POST as it was sent and as it was answered, and each
 // apply.
@@ -163,7 +165,8 @@ await check("what this sandbox has is the measured reading, and the host line is
   want(await text("#fshas"), "8 CPUs · 16.0G memory · 40.0G disk", "This sandbox has");
   want(await text("#fshostline"), HOST_LINE, "the host line");
   // SKEIN-688: the line is sized by this page's settings, and says so beside it.
-  want(await text("#fshostsize"), "This line creates the sandbox at the size in Settings → Fleet. Change the size there first, or edit the size flags in the line before you run it.", "the host line's size sentence");
+  want(await text("#fshostsize"), SIZE.sized_by, "the host line's size sentence");
+  for (const w of Object.values(SIZE)) want(await text("#fleetset"), w, "the page");
   want(await text("#fsbrowseruse"), "The store holds 5.0G of 6.0G now, in 1 browser. New browser requests wait until there is room for one more fetch.", "the browser store");
 });
 await check("the settings the owner dropped are not on the page", async () => {

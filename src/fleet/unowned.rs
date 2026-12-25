@@ -19,6 +19,7 @@
 //! polled endpoint must not spawn `docker`.
 
 use super::*;
+use crate::place::Way;
 use serde::Serialize;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -355,11 +356,11 @@ fn word(name: &str) -> String {
 /// one level down would cover those two, but not `skein/containers/<box>`, where docker makes a
 /// cgroup per container and a container can make its own beneath that, so the depth is not skein's
 /// to know. `find` reads every `cgroup.procs` at any depth, and `-exec cat {} +` is POSIX, so it
-/// needs no shell of its own on the far side of `sbx exec`. The path is one word for the person's
+/// needs no shell of its own on the far side of the way in from the host ([`Way::exec`]). The path is one word for the person's
 /// shell ([`path_word`]).
-fn see_procs(sandbox: &str, path: &str) -> String {
+fn see_procs(path: &str) -> String {
     format!(
-        "sbx exec {sandbox} find {} -name cgroup.procs -exec cat {{}} +",
+        "find {} -name cgroup.procs -exec cat {{}} +",
         path_word(path)
     )
 }
@@ -369,15 +370,48 @@ fn see_procs(sandbox: &str, path: &str) -> String {
 /// `job-<id>/` and a container's nested cgroups alike, so one write covers the whole subtree that
 /// [`procs_in`] counts, and the kernel deals with forks made while it runs.
 ///
-/// `sudo`, because `cgroup.kill` is root's, and `sbx exec`, because the cgroup is in the sandbox
-/// and the person reading this is not. The redirect needs a shell, so there are two to quote for:
+/// `sudo`, because `cgroup.kill` is root's. [`stale_offers`] puts the way in from the host before it,
+/// because the cgroup is in the sandbox and the person reading this is not. The redirect needs a shell, so there are two to quote for:
 /// the path is one word for the `sh -c` run as root ([`path_word`]), and that whole script is one
 /// word for the person's shell. A path made of box names is quoted by neither, so the command
 /// reads as it always has; any other path can no longer split, or leave the quotes, as root
 /// (SKEIN-1849).
-fn end_procs(sandbox: &str, path: &str) -> String {
+fn end_procs(path: &str) -> String {
     let script = format!("echo 1 > {}", path_word(&format!("{path}/cgroup.kill")));
-    format!("sbx exec {sandbox} sudo sh -c {}", sh_quote(&script))
+    format!("sudo sh -c {}", sh_quote(&script))
+}
+
+/// The commands under a gone box's cgroup. With no way into the machine from the host, as with
+/// skein's VM, there is nothing to look with, and what ends the processes is a restart of the whole
+/// machine: a box cannot do either, since its namespace hides every other's cgroup.
+fn stale_offers(way: &Way, sandbox: &str, stale: &StaleCgroup) -> Vec<Offer> {
+    let one = stale.procs == 1;
+    let Some(exec) = way.exec else {
+        return vec![Offer {
+            lead: format!(
+                "restarting the {} ends {}, and everything running in every box:",
+                way.machine,
+                if one { "it" } else { "them" }
+            ),
+            command: (way.restart)(sandbox),
+            destructive: true,
+        }];
+    };
+    vec![
+        Offer {
+            lead: format!("see {}:", if one { "it" } else { "them" }),
+            command: exec(sandbox, &see_procs(&stale.path)),
+            destructive: false,
+        },
+        Offer {
+            lead: match one {
+                true => "if it is yours to end:".into(),
+                false => "if they are yours to end:".into(),
+            },
+            command: exec(sandbox, &end_procs(&stale.path)),
+            destructive: true,
+        },
+    ]
 }
 
 /// A path as one shell word: as it is when it holds only the characters a cgroup path made of box
@@ -399,6 +433,7 @@ pub fn unowned_row(
     held: &[StaleCgroup],
     sandbox: &str,
 ) -> UnownedRow {
+    let way = Way::here();
     let mut said = Vec::new();
     match containers {
         Err(_) => said.push(Said {
@@ -410,12 +445,12 @@ pub fn unowned_row(
             text: "every running container belongs to a box".into(),
             offers: Vec::new(),
         }),
-        Ok(found) => said.extend(containers_said(found, sandbox)),
+        Ok(found) => said.extend(containers_said(found, way, sandbox)),
     }
     for stale in held {
-        let (holds, them, count) = match stale.procs {
-            1 => ("1 process".to_string(), "it", "it counts"),
-            n => (format!("{n} processes"), "them", "they count"),
+        let (holds, count) = match stale.procs {
+            1 => ("1 process".to_string(), "it counts"),
+            n => (format!("{n} processes"), "they count"),
         };
         said.push(Said {
             text: format!(
@@ -425,21 +460,7 @@ pub fn unowned_row(
                 stale.owner,
                 memory(stale.memory_bytes),
             ),
-            offers: vec![
-                Offer {
-                    lead: format!("see {them}:"),
-                    command: see_procs(sandbox, &stale.path),
-                    destructive: false,
-                },
-                Offer {
-                    lead: match stale.procs {
-                        1 => "if it is yours to end:".into(),
-                        _ => "if they are yours to end:".into(),
-                    },
-                    command: end_procs(sandbox, &stale.path),
-                    destructive: true,
-                },
-            ],
+            offers: stale_offers(way, sandbox, stale),
         });
     }
     UnownedRow {
@@ -449,7 +470,7 @@ pub fn unowned_row(
 }
 
 /// The paragraphs about containers that belong to no box, and the two commands under them.
-fn containers_said(found: &[Unowned], sandbox: &str) -> Vec<Said> {
+fn containers_said(found: &[Unowned], way: &Way, sandbox: &str) -> Vec<Said> {
     let mem = |u: &Unowned| u.memory_bytes.map(memory).unwrap_or_else(|| "?".into());
     let items: Vec<String> = found
         .iter()
@@ -492,13 +513,23 @@ fn containers_said(found: &[Unowned], sandbox: &str) -> Vec<Said> {
         .collect::<Vec<_>>()
         .join(" ");
     let one = found.len() == 1;
+    // Every box shares the one daemon, so with no way in from the host a box's own shell reaches
+    // these; the variable is what its `docker` asks for before touching a container that is not the
+    // box's (`docker-shim.sh`).
+    let (place, run) = match way.exec {
+        Some(exec) => ("", exec(sandbox, "docker")),
+        None => (
+            " in any box's Shell tab",
+            "SKEIN_DOCKER_ANY_BOX=1 docker".to_string(),
+        ),
+    };
     let offers = vec![
         Offer {
             lead: match one {
-                true => "stopping keeps it and frees its memory:".into(),
-                false => "stopping keeps them and frees their memory:".into(),
+                true => format!("stopping keeps it and frees its memory{place}:"),
+                false => format!("stopping keeps them and frees their memory{place}:"),
             },
-            command: format!("sbx exec {sandbox} docker stop {names}"),
+            command: format!("{run} stop {names}"),
             destructive: false,
         },
         Offer {
@@ -509,7 +540,7 @@ fn containers_said(found: &[Unowned], sandbox: &str) -> Vec<Said> {
                           to delete:"
                     .into(),
             },
-            command: format!("sbx exec {sandbox} docker rm -f {names}"),
+            command: format!("{run} rm -f {names}"),
             destructive: true,
         },
     ];
@@ -1170,6 +1201,46 @@ mod tests {
             !root.join("skein/box-gone").exists() && root.join("skein/box-a").is_dir(),
             "the pass did not reclaim against the pinned fleet's own boxes: {removed:?}"
         );
+    }
+
+    /// **In skein's VM, where the host has no way in, what no box owns is acted on from a box's
+    /// shell or by a restart** (SKEIN-2079). What would make it fail: `sbx exec` offered there; a
+    /// container command `docker-shim.sh` refuses; or the restart not marked as ending work.
+    #[test]
+    fn a_vm_fleet_is_offered_what_it_can_run_about_what_no_box_owns() {
+        let found = [Unowned {
+            name: "pg-scratch".into(),
+            gone_box: None,
+            memory_bytes: None,
+            disk_bytes: 0,
+        }];
+        let stale = StaleCgroup {
+            owner: "box-old".into(),
+            path: "/sys/fs/cgroup/skein/box-old".into(),
+            procs: 3,
+            memory_bytes: 0,
+        };
+        let vm = &crate::place::OWN_VM;
+        let mut offers: Vec<Offer> = containers_said(&found, vm, "example")
+            .into_iter()
+            .flat_map(|said| said.offers)
+            .collect();
+        offers.extend(stale_offers(vm, "example", &stale));
+        let commands: Vec<(&str, bool)> = offers
+            .iter()
+            .map(|o| (o.command.as_str(), o.destructive))
+            .collect();
+        assert_eq!(
+            commands,
+            [
+                ("SKEIN_DOCKER_ANY_BOX=1 docker stop pg-scratch", false),
+                ("SKEIN_DOCKER_ANY_BOX=1 docker rm -f pg-scratch", true),
+                ("skein-fleet stop && skein-fleet start", true),
+            ]
+        );
+        assert!(offers[0].lead.contains("Shell tab"), "{}", offers[0].lead);
+        let incus = stale_offers(&crate::place::INCUS, "example", &stale);
+        assert!(incus.iter().all(|o| o.command.starts_with("incus exec ")));
     }
 
     /// **The reconciler never calls `docker stop` or `docker rm`**, or anything else that

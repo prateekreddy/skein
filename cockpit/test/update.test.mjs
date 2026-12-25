@@ -42,6 +42,9 @@ test("a refused token is sent where that token is replaced", () => {
   // Fails if one sentence is used for every source: $GH_TOKEN and the host's gh login are not
   // replaced in the cockpit at all.
   assert.match(UPD_WORDS.tokenRefused("env"), /\$GH_TOKEN/);
+  // The host command is the server's, and a fleet with none is given none (SKEIN-2079).
+  assert.match(UPD_WORDS.tokenRefused("env", "sbx secret set github --sandbox f"), /environment \(sbx secret set github --sandbox f on your host\), then/);
+  assert.match(UPD_WORDS.tokenRefused("env", null), /environment, then restart skein/);
   assert.match(UPD_WORDS.tokenRefused("gh"), /gh auth login/);
   assert.match(UPD_WORDS.tokenRefused("repo"), /Settings → GitHub identities/);
   assert.match(UPD_WORDS.tokenRefused("read"), /read token/);

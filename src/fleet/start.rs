@@ -1191,9 +1191,19 @@ fn start_box_inner(
         // that exact command as step one, with what it costs in boxes and the save to take first.
         // Two sentences about the same command, one forbidding and one instructing, is worse than
         // either alone.
+        let cannot_see = format!(
+            "the fleet {} cannot see {}, so box {name} would come up with no store.",
+            crate::place::Way::here().machine,
+            repo.store
+        );
+        // Where a directory can be shown to the machine as it is, that is the fix, and nothing is
+        // made again.
+        if let Some(show) = crate::place::Way::here().show_dir {
+            return Err(format!("{cannot_see}\n{}.", show(&repo.store)));
+        }
         let how = fleet_lifecycle_refusal("rebuild", true);
         return Err(format!(
-            "the fleet sandbox cannot see {store}, so box {name} would come up with no store.\n\
+            "{cannot_see}\n\
              Host paths are mounted when the sandbox is created, and this repo was registered after \
              that — a repo whose store is under the workspace lands on a path that is already \
              mounted, one pointed somewhere else does not.\n\
@@ -3744,6 +3754,29 @@ mod tests {
             said.contains("cannot see") && !said.contains('`'),
             "the diagnosis in front of the way out names a command of its own:\n{said}"
         );
+
+        // Where the machine can be shown a directory as it is, nothing is made again (SKEIN-2079).
+        for (way, fix) in [
+            ("incus", "incus config device add "),
+            ("vm", "The VM sees only ~/.skein of the host"),
+        ] {
+            let marks = tempdir();
+            crate::testutil::mark_way(&marks, way);
+            env.set("SKEIN_LXC_PROBE_ROOT", &marks);
+            let refused = start_box(
+                &crate::util::Name::new("thing-x").unwrap(),
+                &repo,
+                "feat/x",
+                "exec bash -l",
+                crate::place::Purpose::Manual,
+            )
+            .expect_err("a box whose store the machine cannot see was started");
+            assert!(refused.contains(fix), "{way}: {refused}");
+            assert!(refused.contains(&repo.store), "{way}: {refused}");
+            for wrong in ["sbx", "destroy", "resize"] {
+                assert!(!refused.contains(wrong), "{way} is told {wrong}: {refused}");
+            }
+        }
     }
 
     /// Watch the record the board reads a starting box's row from ([`start_step_now`], which

@@ -572,6 +572,47 @@ mod tests {
         );
     }
 
+    /// **The page for a stopped cockpit gives the command of the way this fleet runs**
+    /// (SKEIN-2079): the doorway's own `retry_command`, called by `python3`. What would make it
+    /// fail: an Incus or VM fleet told to run `sbx exec`, or the VM told to run something inside
+    /// itself, which its host cannot.
+    #[test]
+    fn a_stopped_cockpits_page_gives_the_command_of_the_way_the_fleet_runs() {
+        let dir = crate::testutil::tempdir();
+        let script = dir.join("server_doorway.py");
+        std::fs::write(&script, super::SERVER_DOORWAY_PY).unwrap();
+        for way in crate::place::WAYS {
+            let marks = dir.join(way.key);
+            std::fs::create_dir_all(&marks).unwrap();
+            crate::testutil::mark_way(&marks, way.key);
+            let out = std::process::Command::new("python3")
+                .args([
+                    "-c",
+                    "import server_doorway as d; print(d.retry_command('/f/start-door.sh'))",
+                ])
+                .env("PYTHONPATH", &*dir)
+                .env("PYTHONDONTWRITEBYTECODE", "1")
+                .env("SKEIN_LXC_PROBE_ROOT", &marks)
+                .env("SKEIN_HOME", dir.join("no-home"))
+                .output()
+                .expect("python3 runs the doorway");
+            let said = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            let want = match way.exec {
+                Some(exec) => exec("", "/f/start-door.sh"),
+                None => (way.restart)(""),
+            };
+            // The doorway names the sandbox from its own settings; the rest is the record's.
+            let words = |line: &str| -> Vec<String> {
+                line.split_whitespace()
+                    .filter(|w| way.key != "sbx" || !w.contains("fleet"))
+                    .filter(|w| way.key != "sbx" || !w.contains("sandbox"))
+                    .map(|w| w.trim_matches('\'').to_string())
+                    .collect()
+            };
+            assert_eq!(words(&said), words(&want), "{}: {said}", way.key);
+        }
+    }
+
     /// **What the server prints reaches its log and still reaches the pane, and the log is moved
     /// aside rather than growing** (SKEIN-1286). Run by `sh` for real, with a small cap.
     ///
