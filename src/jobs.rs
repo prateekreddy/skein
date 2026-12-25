@@ -1949,6 +1949,7 @@ pub fn tick(
     apply_owner_stops(&mut queue, &stops, now);
     // Where each job sent to another machine went, or why it runs here (SKEIN-1743).
     remote::apply_results(&mut queue, &remote::results_dir(places));
+    remote::note_quiet(&mut queue, places);
     // What each command used before (SKEIN-1421), read only on a tick that needs it: one with a
     // job that ended or one waiting.
     let mut history: Option<history::History> = None;
@@ -2949,6 +2950,9 @@ pub struct FleetJob {
     /// The machine a `sent` job runs on, as it paired (SKEIN-1744): the row reads "on mini-01".
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub on: String,
+    /// Of a `sent` job whose machine does not answer: for how many seconds ([`remote::note_quiet`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quiet_secs: Option<i64>,
     /// Whose a visiting box's job is: "from m3-max · synapse/amber-fox", from skein's own record of
     /// the visiting box (`repos::visiting`), never from anything the box wrote. Empty for this
     /// machine's own jobs.
@@ -3030,6 +3034,10 @@ pub fn fleet_view(
                 "sent" => job.on.clone(),
                 _ => String::new(),
             },
+            quiet_secs: (job.state == "sent")
+                .then(|| parse_stamp(&job.sent.as_ref()?.quiet_since))
+                .flatten()
+                .map(|since| (now - since).num_seconds().max(0)),
             from: match job.visiting() {
                 true => crate::repos::visiting::for_box(&job.box_name)
                     .map(|v| format!("from {} · {}/{}", v.from_machine, v.from_repo, v.from_box))

@@ -1701,7 +1701,11 @@ function fleetBoxJobs(view) {
     ]);
   }
   for (const j of jobs.filter(j => j.state === "sent")) {
-    add(j, "sent", [`running on ${j.on || "another machine"}`, fleetSpan(j.secs)]);
+    add(j, "sent", [
+      `running on ${j.on || "another machine"}`,
+      flNum(j.quiet_secs) ? `no answer from it for ${fleetSpan(j.quiet_secs)}` : "",
+      fleetSpan(j.secs),
+    ]);
   }
   for (const [i, j] of jobs.filter(flWaiting).entries()) {
     const n = Number.isInteger(j.position) && j.position > 0 ? j.position : i + 1;

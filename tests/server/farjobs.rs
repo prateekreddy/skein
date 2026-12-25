@@ -7,6 +7,7 @@
 //! nothing stands in for any of them.
 
 use super::link::Link;
+use super::movestream::body_of;
 use super::pair::*;
 use super::*;
 use std::collections::HashMap;
@@ -475,6 +476,57 @@ fn a_job_whose_machine_stays_away_ends_and_says_so() {
     // SAFETY: the job this test sent, seen running just now.
     unsafe { libc::kill(pid as i32, libc::SIGKILL) };
     job.until_says("\nwaiting\n");
+    m.go();
+    let (status, said) = job.ended(60);
+    came_back_whole(status, &said);
+}
+
+/// **While the other machine does not answer, the job's row on m3-max says so and since when, also
+/// once m3-max's skein has started again, and it stops saying so when it answers** (SKEIN-2122).
+///
+/// What would make it fail: the silence kept only in the memory of the skein that heard it; a row
+/// that goes on saying it once the output comes again.
+#[test]
+fn a_job_whose_machine_is_silent_says_since_when() {
+    let Some(mut m) = machines("quiet") else {
+        return;
+    };
+    let mut job = m.job("j-quiet", &talker());
+    job.until_says("\nwaiting\n");
+    let row = |max: &str| {
+        let (_, raw) = http_get(max, "/api/fleet/jobs");
+        let view: serde_json::Value = serde_json::from_str(body_of(&raw)).unwrap();
+        view["jobs"][0].clone()
+    };
+    assert!(row(&m.max)["quiet_secs"].is_null(), "{}", row(&m.max));
+
+    m.link.cut();
+    until("the row never said that mini-01 is silent", || {
+        row(&m.max)["quiet_secs"].is_u64()
+    });
+    let said = row(&m.max);
+    assert_eq!(said["state"], "sent", "{said}");
+    assert!(
+        said["reason"]
+            .as_str()
+            .unwrap()
+            .starts_with("no answer from mini-01 since "),
+        "{said}"
+    );
+    m.max_kid = None;
+    let (kid, max) = machine(&m.max_home, "m3-max", None);
+    (m.max_kid, m.max) = (Some(kid), max);
+    until("the skein started again has no such job", || {
+        row(&m.max)["state"] == "sent"
+    });
+    // Past the 5 s after which this skein notes a silence of its own.
+    std::thread::sleep(Duration::from_secs(8));
+    assert_eq!(row(&m.max)["reason"], said["reason"], "since when was lost");
+
+    m.link.mend();
+    until("the row still says that mini-01 is silent", || {
+        row(&m.max)["reason"] == "running on mini-01"
+    });
     m.go();
     let (status, said) = job.ended(60);
     came_back_whole(status, &said);

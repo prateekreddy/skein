@@ -46,6 +46,9 @@ pub struct Sent {
     /// Whether it arrived there at all is not known, so none of the rest is.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unsure: bool,
+    /// Since when that machine has not answered ([`note_quiet`]); empty while it does.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub quiet_since: String,
 }
 
 /// How a send ended: sent, or to run here for the reason given.
@@ -59,6 +62,32 @@ pub enum Outcome {
 /// The ending of the note a send leaves beside where its outcome goes, `<box>/<id>.unsure`, while
 /// the other machine may have its job and has not said so (`crate::remotejob`).
 pub const UNSURE: &str = ".unsure";
+
+/// The ending of the note a follower leaves beside a job's output, `<id>.quiet`, for as long as its
+/// machine does not answer: since when, RFC 3339.
+pub const QUIET: &str = ".quiet";
+
+/// Say of each `sent` job whether its machine answers, as its follower notes it.
+pub fn note_quiet(queue: &mut Queue, places: &Places) {
+    for job in queue.jobs.iter_mut().filter(|j| j.state == "sent") {
+        let note = remote_dir(places, &job.box_name).join(format!("{}{QUIET}", job.id));
+        let since = std::fs::read_to_string(note)
+            .ok()
+            .filter(|t| parse_stamp(t).is_some());
+        let Some(sent) = job.sent.as_mut() else {
+            continue;
+        };
+        sent.quiet_since = since.unwrap_or_default();
+        job.reason = match parse_stamp(&sent.quiet_since) {
+            Some(at) => format!(
+                "no answer from {} since {} UTC; the job may still be running there",
+                sent.machine,
+                at.format("%H:%M:%S")
+            ),
+            None => format!("running on {}", sent.machine),
+        };
+    }
+}
 
 /// Where sends leave their outcome for the tick: beside the queue, on the host, `<box>/<id>.json`.
 pub fn results_dir(places: &Places) -> PathBuf {
@@ -308,6 +337,32 @@ pub(crate) mod tests {
         assert_eq!(
             queue.jobs.iter().find(|j| j.id == "j-1").unwrap().state,
             "waiting"
+        );
+    }
+
+    /// **A queue an earlier skein wrote with a job running on another machine is taken on**: the job
+    /// is followed from it and its row says it runs. What would make it fail: a field of [`Sent`]
+    /// that such a queue does not have being needed (the queue cannot be read, and nothing starts).
+    #[test]
+    fn a_job_an_earlier_skein_sent_is_followed_on() {
+        let (_g, _env, home) = pinned();
+        let mut queue: Queue = serde_json::from_str(
+            r#"{"schema": 1, "jobs": [{"id": "j-1", "box": "demo-one", "repo": "demo",
+                "class": "test", "command": "cargo test", "cwd": "/", "pid": 7,
+                "state": "sent", "queued": "2026-12-25T10:00:00+00:00",
+                "reason": "running on mini-01", "on": "mini-01",
+                "sent": {"machine": "mini-01", "files": 3, "bytes": 9, "changed": 1,
+                         "visiting_box": "visiting-f1-demo-one", "window": "@4"}}]}"#,
+        )
+        .unwrap();
+        let places = places(&home);
+        apply_results(&mut queue, &results_dir(&places));
+        note_quiet(&mut queue, &places);
+        assert_eq!(queue.jobs[0].reason, "running on mini-01");
+        let next = to_send(&queue);
+        assert!(
+            next.len() == 1 && next[0].follow && next[0].pid == 7,
+            "{next:?}"
         );
     }
 

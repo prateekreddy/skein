@@ -407,6 +407,27 @@ has left. Those are two files in the visiting box's drop-box, `<id>.out` and `<i
 cannot write where the record is, so they are how it says what happened, and once a job is over the
 record alone is read. The record and both files go 24 h after the end.
 
+**As built (SKEIN-2122): one interface to where a job runs, and a silent machine is said.**
+
+- **A machine a job is sent to is a `Runner`** (`src/remotejob.rs`): start a job there or say why it
+  runs here, its output past a byte, and stop. `runner_for` is the one place that says which a
+  job's `--on` names, and a paired machine is the one kind there is. Another kind is one more
+  `Runner` and one more line there: the queue, the wrapper, Heavy jobs and Stop ask nothing else of
+  it. Whether the repo's jobs may leave is asked before any of them.
+- **A job that stays is not a `Runner`.** Its own wrapper starts it in its box, so that it is born
+  under the box's memory ceiling, and its output goes straight to its caller. A start, an offset
+  and a stop for it would be a second way to do what the wrapper does.
+- **Each sent job is followed on a thread of its own**, not all by one loop: an ask of a dead
+  connection takes up to 10 s and a Stop there some 8 s, and in one loop every other job's output
+  would wait for it, and the 60 s would grow with each job.
+- **What a restart needs is on disk**: where the job runs, in the queue; how far its output has
+  come, which is the length of `<id>.out`; and since when its machine is silent, `<id>.quiet`
+  beside it, which the tick copies to the job's `sent.quiet_since`.
+- **A machine silent for 5 s**, a twelfth of the limit, is said on the job's row, "running on
+  mini-01 · no answer from it for 40s", until it answers. The limit is as it was: 60 s without an
+  answer ends the job here with 75. A skein that restarts asks for 60 s again before it gives up,
+  and the row still says since when.
+
 ## Which primitives it composes
 
 - **State.** Declared: the two switches, the repo's switch, the peer records. Requested: the box's
@@ -433,7 +454,7 @@ record alone is read. The record and both files go 24 h after the end.
 | The job's window opens on mini-01 but its wrapper never starts | after 60 s, exits 75: "the job did not start on mini-01; it was not run there" |
 | mini-01 takes the job's files and does not answer | asks again for 60 s, then exits 75: "lost touch with mini-01 while this job was being sent; it may be running there, so it was not run here" |
 | The visiting box or its session stops mid-job | exits 75 with the output so far: "mini-01 lost this job before it ended: its box or session there stopped, or it was killed. How far its command got is not known" |
-| mini-01 stops answering mid-job | waits 60 s, then exits 75 with the output so far: "lost touch with mini-01; the job may still be running there" |
+| mini-01 stops answering mid-job | its row says so and for how long; waits 60 s, then exits 75 with the output so far: "lost touch with mini-01; the job may still be running there" |
 | m3-max goes away mid-job | mini-01 runs the job to its end and keeps the output for 24 h; after 30 min with nobody reading, it stops the job |
 | The visiting box does not start | "its visiting box would not start: " and why; running here. The job on m3-max keeps it, and mini-01's record of the job keeps it for a sender that lost the answer (`FarJob::why`); mini-01's board shows no visiting box, so it says nothing there |
 | A disk on mini-01 too full to unpack | refused before the command starts; running here |

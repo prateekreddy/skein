@@ -109,7 +109,7 @@ HOME_USERS = {
     "src/sandbox.rs": (1, "a destroyed box's record is filed by `reports`, given the home as above"),
     "src/health/volume.rs": (1, "how full the disk the home is on is"),
     "src/machine/pair.rs": (1, "a pairing carries the home it was made in"),
-    "src/remotejob.rs": (3, "a remote job is given the home; its paths are `state::home::machine`"),
+    "src/remotejob.rs": (2, "a remote job is given the home; its paths are `state::home::machine`"),
     "src/repos/visiting.rs": (1, "the visiting list is given the home"),
     "src/volume.rs": (4, "the volume's owner and usability checks, and the move, repoint and settle, which "
                        "act on the home as the volume it is; its files are `state::home`'s"),

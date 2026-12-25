@@ -42,7 +42,8 @@
 //!   to the far machine ([`STOP_PATH`], [`stop`]), which stops its job as its own cockpit's Stop
 //!   does; the far wrapper says so and exits 137, and that comes back as any end does. Stop on the
 //!   far machine's own Heavy jobs is that same Stop.
-//! - **Lost touch.** A machine that does not answer for [`LOST_AFTER`] ends the job here with
+//! - **Lost touch.** While a machine does not answer, the job's row says so and since when
+//!   (`jobs::remote::note_quiet`). One that does not for [`LOST_AFTER`] ends the job here with
 //!   [`NOT_FOLLOWED`] and "lost touch with mini-01; the job may still be running there".
 //! - **Lost there.** A job whose wrapper is gone with no status written ([`State::Lost`]) ends
 //!   here with [`NOT_FOLLOWED`], saying that machine lost it.
@@ -53,7 +54,7 @@
 //! Visiting jobs rank after local ones (item 8) by their repo, `visiting-…`
 //! (`jobs::repo_of_box`), SKEIN-1745.
 
-use crate::jobs::remote::{results_dir, write_outcome, Outcome, Sent, ToSend};
+use crate::jobs::remote::{remote_dir, results_dir, write_outcome, Outcome, Sent, ToSend, QUIET};
 use crate::jobs::{Places, Request, CLASSES};
 use crate::machine::call::{Link, Reply, Route, Who};
 use crate::volume::jobfiles::{self, Entry};
@@ -131,14 +132,43 @@ pub static STOP: Route = Route {
     ..OFFER
 };
 
+/// **Where a job that leaves this machine runs**: the whole of what the queue, the row and the
+/// wrapper need of it, so a new kind of machine is one more of these and one more line in
+/// [`runner_for`]. Made for one job.
+///
+/// A job that stays is not behind this: its own wrapper starts it in its box when the queue grants
+/// it, and its output never passes through skein.
+pub trait Runner: Send {
+    /// The machine, as a person knows it.
+    fn name(&self) -> &str;
+    /// Start the job there, or say why it runs here ([`send`]), which is only for a job that is
+    /// certain not to run there. `ready` is why it cannot be sent only when a send before this one
+    /// may have arrived.
+    fn start(&mut self, places: &Places, job: &ToSend, ready: Result<Ready, String>) -> Outcome;
+    /// The job as it is there now, and its output past `from` bytes. An `Err` is no answer.
+    fn output(&mut self, from: u64) -> Result<(FarJob, Vec<u8>), String>;
+    fn stop(&mut self) -> Result<(), String>;
+}
+
+/// Which machine a job's [`ToSend::on`] names, `None` when it is none skein knows.
+pub type Find = dyn Fn(&ToSend) -> Option<Box<dyn Runner>> + Send + Sync;
+
+/// The machine `job` names, among all this one can send to: those paired with it.
+pub fn runner_for(home: &Path, job: &ToSend) -> Option<Box<dyn Runner>> {
+    let peer = crate::machine::call::peer_named(home, &job.on)?;
+    Some(Box::new(Paired::new(home, &peer, job)))
+}
+
 /// What the queue's loop sends its `sending` and `sent` jobs to ([`crate::jobs::watch_jobs`]): each
 /// job not already on its way is sent, or followed, on a thread of its own. About once a minute it
 /// also sweeps the visiting boxes' output ([`sweep`]).
 pub fn dispatcher() -> impl Fn(Vec<ToSend>) + Send + Sync + 'static {
     let going = std::sync::Arc::new(std::sync::Mutex::new(BTreeSet::new()));
+    let find: std::sync::Arc<Find> =
+        std::sync::Arc::new(|job| runner_for(&crate::config::skein_home(), job));
     let swept = std::sync::Mutex::new(None::<std::time::Instant>);
     move |jobs| {
-        dispatch(jobs, &going, &Places::live());
+        dispatch(jobs, &going, &Places::live(), &find);
         let Ok(mut last) = swept.lock() else { return };
         if last.is_none_or(|t| t.elapsed() >= Duration::from_secs(60)) {
             *last = Some(std::time::Instant::now());
@@ -148,70 +178,57 @@ pub fn dispatcher() -> impl Fn(Vec<ToSend>) + Send + Sync + 'static {
     }
 }
 
-/// Send each of `jobs` not already on its way, each on a thread of its own, its outcome left for
-/// the tick. `going` is what is on its way, kept by the caller from one tick to the next.
+/// Send or follow each of `jobs` not already on its way, on the machine `find` says it names. Each
+/// on a thread of its own: a machine that is silent, or slow to stop a job, holds up no other job.
+/// `going` is what is on its way, kept by the caller from one tick to the next. All a skein started
+/// again needs is on disk: the queue, the output brought back so far, and the notes beside them.
 pub fn dispatch(
     jobs: Vec<ToSend>,
     going: &std::sync::Arc<std::sync::Mutex<BTreeSet<ToSend>>>,
     places: &Places,
+    find: &std::sync::Arc<Find>,
 ) {
     for job in jobs {
-        {
-            let Ok(mut g) = going.lock() else { return };
-            if !g.insert(job.clone()) {
-                continue;
-            }
-        }
-        // Followed to its end already: its wrapper has what it needs, and the queue keeps a stopped
-        // job for an hour after (SKEIN-1830).
-        if job.follow
-            && crate::jobs::remote::remote_dir(places, &job.box_name)
-                .join(format!("{}.end", job.id))
-                .exists()
-        {
-            if let Ok(mut g) = going.lock() {
-                g.remove(&job);
-            }
-            continue;
-        }
-        // Sent already, and the tick has still to read how that went.
-        let told = results_dir(places)
-            .join(&job.box_name)
-            .join(format!("{}.json", job.id));
-        if !job.follow && told.exists() {
-            if let Ok(mut g) = going.lock() {
-                g.remove(&job);
-            }
-            continue;
-        }
-        let going = going.clone();
-        let places = places.clone();
-        if job.follow {
-            std::thread::spawn(move || {
-                follow_live(&places, &crate::config::skein_home(), &job);
-                if let Ok(mut g) = going.lock() {
-                    g.remove(&job);
-                }
-            });
-            continue;
-        }
+        let done = match job.follow {
+            // Followed to its end already: its wrapper has what it needs, and the queue keeps a
+            // stopped job for an hour after (SKEIN-1830).
+            true => remote_dir(places, &job.box_name).join(format!("{}.end", job.id)),
+            // Sent already, and the tick has still to read how that went.
+            false => results_dir(places)
+                .join(&job.box_name)
+                .join(format!("{}.json", job.id)),
+        };
+        match going.lock() {
+            // Looked for with the job held, so a send that ends in between is not made twice.
+            Ok(mut g) if !g.contains(&job) && !done.exists() => g.insert(job.clone()),
+            _ => continue,
+        };
+        let (going, places, find) = (going.clone(), places.clone(), find.clone());
         std::thread::spawn(move || {
-            let outcome = send(&places, &crate::config::skein_home(), &job);
-            match write_outcome(&results_dir(&places), &job.box_name, &job.id, &outcome) {
-                // Only now: a skein that stops before this sends the job again, by its id.
-                Ok(()) => {
-                    let drop = places.requests.join(&job.box_name);
-                    let _ = std::fs::remove_file(drop.join(format!("{}.files", job.id)));
-                }
-                Err(e) => eprintln!(
-                    "skein: the outcome of sending {}'s job {} was not kept: {e}",
-                    job.box_name, job.id
-                ),
+            match job.follow {
+                true => follow_live(&places, &*find, &job),
+                false => send_live(&places, &*find, &job),
             }
             if let Ok(mut g) = going.lock() {
                 g.remove(&job);
             }
         });
+    }
+}
+
+/// [`send`] one job, its outcome left for the tick.
+fn send_live(places: &Places, find: &Find, job: &ToSend) {
+    let outcome = send(places, find, job);
+    match write_outcome(&results_dir(places), &job.box_name, &job.id, &outcome) {
+        // Only now: a skein that stops before this sends the job again, by its id.
+        Ok(()) => {
+            let drop = places.requests.join(&job.box_name);
+            let _ = std::fs::remove_file(drop.join(format!("{}.files", job.id)));
+        }
+        Err(e) => eprintln!(
+            "skein: the outcome of sending {}'s job {} was not kept: {e}",
+            job.box_name, job.id
+        ),
     }
 }
 
@@ -312,104 +329,143 @@ pub struct FarJob {
 /// it never runs there. The person is told meanwhile, through the note ([`unsure_path`]), which is
 /// on disk before the first byte so that a skein started again asks too. With no such answer in
 /// [`LOST_AFTER`] the job ends [`NOT_FOLLOWED`], saying so, and does not run here.
-pub fn send(places: &Places, home: &Path, job: &ToSend) -> Outcome {
-    send_within(places, home, job, LOST_AFTER, Duration::from_secs(2))
+pub fn send(places: &Places, find: &Find, job: &ToSend) -> Outcome {
+    let runner = find(job);
+    let ready = ready(places, job, runner.is_some());
+    match (ready, runner) {
+        (Err(why), _) if !unsure_path(places, &job.box_name, &job.id).exists() => here(why),
+        (ready, Some(mut runner)) => runner.start(places, job, ready),
+        (_, None) => not_known(places, job),
+    }
 }
 
-/// [`send`], asking again every `poll` for `lost_after`.
-fn send_within(
-    places: &Places,
-    home: &Path,
-    job: &ToSend,
-    lost_after: Duration,
+fn here(why: String) -> Outcome {
+    Outcome::Here(format!("{why}; running here"))
+}
+
+/// A paired machine, over its machine port.
+struct Paired {
+    link: Link,
+    from_box: String,
+    id: String,
+    /// How often it is asked again whether a send arrived, and for how long.
     poll: Duration,
-) -> Outcome {
-    let here = |why: String| Outcome::Here(format!("{why}; running here"));
-    let note = unsure_path(places, &job.box_name, &job.id);
-    let mut unsure = note.exists();
-    let ready = ready(places, home, job);
-    let peer = match (&ready, crate::machine::call::peer_named(home, &job.on)) {
-        (Err(why), _) if !unsure => return here(why.clone()),
-        (_, Some(peer)) => peer,
-        (_, None) => return not_known(places, job),
-    };
-    let mut far = Live {
-        link: Link::to(home, &peer),
-        from_box: &job.box_name,
-        id: &job.id,
-    };
-    let mut heard = std::time::Instant::now();
-    // What the other machine last said against the job: why it runs here, once it is given up there.
-    let mut refusal = None;
-    let mut changed = 0;
-    loop {
-        if unsure && stopped_here(places, job).unwrap_or(false) {
-            // Its follower tells the other machine to stop it.
-            return Outcome::Sent(Sent {
-                machine: peer.name.clone(),
-                unsure: true,
-                ..Sent::default()
-            });
+    lost_after: Duration,
+}
+
+impl Paired {
+    fn new(home: &Path, peer: &crate::machine::pair::Peer, job: &ToSend) -> Paired {
+        Paired {
+            link: Link::to(home, peer),
+            from_box: job.box_name.clone(),
+            id: job.id.clone(),
+            poll: Duration::from_secs(2),
+            lost_after: LOST_AFTER,
         }
-        match ask_offer(&mut far, ready.as_ref().ok()) {
-            Asked::Has(there) => match there.state {
-                State::Receiving => heard = std::time::Instant::now(),
-                State::GivenUp if !there.why.is_empty() => return here(there.why),
-                State::GivenUp => return here(refusal.unwrap_or_else(|| gave_up(&peer.name))),
-                _ => return went(&peer.name, ready.ok(), changed, there),
-            },
-            Asked::No(said) if !unsure => return here(said),
-            Asked::No(said) => refusal = Some(said),
-            Asked::Lacks(answer) => match &ready {
-                Ok(with) => {
-                    if !unsure && !still_asked(places, job) {
-                        return here(format!("no longer asked onto {}", peer.name));
-                    }
-                    let lacking: BTreeSet<&String> = answer.lacking.iter().collect();
-                    let crossing: Vec<Entry> = with
-                        .listed
-                        .entries
-                        .iter()
-                        .filter(|e| lacking.contains(&e.path))
-                        .cloned()
-                        .collect();
-                    changed = crossing.len() as u64;
-                    // Noted already while unsure, and then nothing here may have it run here.
-                    if !unsure {
-                        if let Err(e) = write_note(&note, "") {
-                            return here(format!("the send could not be noted here ({e})"));
+    }
+
+    fn ask(&mut self, route: &Route, from: u64) -> Result<Reply, String> {
+        let (from_box, id) = (self.from_box.clone(), self.id.clone());
+        let ask = Follow { from_box, id, from };
+        self.link.ask(route, &ask)?.done()
+    }
+}
+
+impl Runner for Paired {
+    fn name(&self) -> &str {
+        &self.link.peer.name
+    }
+
+    /// Once all of a job's bytes have gone, no answer leaves open whether it arrived, so the
+    /// machine is asked again by the job's id ([`send`]).
+    fn start(&mut self, places: &Places, job: &ToSend, ready: Result<Ready, String>) -> Outcome {
+        let note = unsure_path(places, &job.box_name, &job.id);
+        let mut unsure = note.exists();
+        let name = self.link.peer.name.clone();
+        let mut heard = std::time::Instant::now();
+        // What the other machine last said against the job: why it runs here, once it is given up
+        // there.
+        let mut refusal = None;
+        let mut changed = 0;
+        loop {
+            if unsure && stopped_here(places, job).unwrap_or(false) {
+                // Its follower tells the other machine to stop it.
+                return Outcome::Sent(Sent {
+                    machine: name.clone(),
+                    unsure: true,
+                    ..Sent::default()
+                });
+            }
+            match ask_offer(self, ready.as_ref().ok()) {
+                Asked::Has(there) => match there.state {
+                    State::Receiving => heard = std::time::Instant::now(),
+                    State::GivenUp if !there.why.is_empty() => return here(there.why),
+                    State::GivenUp => return here(refusal.unwrap_or_else(|| gave_up(&name))),
+                    _ => return went(&name, ready.ok(), changed, there),
+                },
+                Asked::No(said) if !unsure => return here(said),
+                Asked::No(said) => refusal = Some(said),
+                Asked::Lacks(answer) => match &ready {
+                    Ok(with) => {
+                        if !unsure && !still_asked(places, job) {
+                            return here(format!("no longer asked onto {name}"));
                         }
-                    }
-                    match send_files(&mut far, with, &crossing) {
-                        Went::Taken(there) => return went(&peer.name, ready.ok(), changed, there),
-                        Went::No(said) if !unsure => return here(said),
-                        Went::No(said) => refusal = Some(said),
-                        Went::Unknown(why) => {
-                            if !unsure {
-                                heard = std::time::Instant::now();
-                                refusal = Some(why.clone());
+                        let lacking: BTreeSet<&String> = answer.lacking.iter().collect();
+                        let crossing: Vec<Entry> = with
+                            .listed
+                            .entries
+                            .iter()
+                            .filter(|e| lacking.contains(&e.path))
+                            .cloned()
+                            .collect();
+                        changed = crossing.len() as u64;
+                        // Noted already while unsure, and then nothing here may have it run here.
+                        if !unsure {
+                            if let Err(e) = write_note(&note, "") {
+                                return here(format!("the send could not be noted here ({e})"));
                             }
-                            unsure = true;
-                            let said = format!(
-                                "{why}, after this job's files had gone, so {} may have it: asking \
-                                 again, and not running it here meanwhile",
-                                peer.name
-                            );
-                            let _ = write_note(&note, &said);
+                        }
+                        match send_files(self, with, &crossing) {
+                            Went::Taken(there) => return went(&name, ready.ok(), changed, there),
+                            Went::No(said) if !unsure => return here(said),
+                            Went::No(said) => refusal = Some(said),
+                            Went::Unknown(why) => {
+                                if !unsure {
+                                    heard = std::time::Instant::now();
+                                    refusal = Some(why.clone());
+                                }
+                                unsure = true;
+                                let said = format!(
+                                    "{why}, after this job's files had gone, so {name} may have it: \
+                                     asking again, and not running it here meanwhile"
+                                );
+                                let _ = write_note(&note, &said);
+                            }
                         }
                     }
-                }
-                // Nothing to send it with again, so it is given up there, which the next ask says.
-                Err(why) => {
-                    refusal = Some(why.clone());
-                    let _ = far.stop();
-                }
-            },
+                    // Nothing to send it with again, so it is given up there, which the next ask
+                    // says.
+                    Err(why) => {
+                        refusal = Some(why.clone());
+                        let _ = self.stop();
+                    }
+                },
+            }
+            if heard.elapsed() >= self.lost_after {
+                return not_known(places, job);
+            }
+            std::thread::sleep(self.poll);
         }
-        if heard.elapsed() >= lost_after {
-            return not_known(places, job);
-        }
-        std::thread::sleep(poll);
+    }
+
+    fn output(&mut self, from: u64) -> Result<(FarJob, Vec<u8>), String> {
+        let body = self.ask(&OUTPUT, from)?.body;
+        parse_output_reply(&body)
+            .ok_or_else(|| format!("{} answered unreadably", self.link.peer.name))
+    }
+
+    fn stop(&mut self) -> Result<(), String> {
+        self.ask(&STOP, 0).map(|_| ())
     }
 }
 
@@ -426,7 +482,7 @@ fn went(machine: &str, ready: Option<Ready>, changed: u64, there: FarJob) -> Out
         left_out: listed.left_out,
         visiting_box: there.visiting_box,
         window: there.window,
-        unsure: false,
+        ..Sent::default()
     })
 }
 
@@ -448,7 +504,7 @@ fn write_note(note: &Path, said: &str) -> Result<(), String> {
 /// The end of a job that may run on the other machine and that nothing more can be learnt of: it
 /// ends here, and is not run here.
 fn not_known(places: &Places, job: &ToSend) -> Outcome {
-    let dir = crate::jobs::remote::remote_dir(places, &job.box_name);
+    let dir = remote_dir(places, &job.box_name);
     let end = End {
         exit: NOT_FOLLOWED,
         said: Some(format!(
@@ -491,7 +547,7 @@ fn still_asked(places: &Places, job: &ToSend) -> bool {
 }
 
 /// What a send needs from this machine.
-struct Ready {
+pub struct Ready {
     req: Request,
     repo_id: String,
     tree: PathBuf,
@@ -499,8 +555,8 @@ struct Ready {
 }
 
 /// Read what a send needs, or why the job runs here: everything this machine can tell without
-/// asking the other one.
-fn ready(places: &Places, home: &Path, job: &ToSend) -> Result<Ready, String> {
+/// asking the other one. `known` is whether that one is a machine jobs can go to.
+fn ready(places: &Places, job: &ToSend, known: bool) -> Result<Ready, String> {
     let list_path = places
         .requests
         .join(&job.box_name)
@@ -516,7 +572,7 @@ fn ready(places: &Places, home: &Path, job: &ToSend) -> Result<Ready, String> {
             "jobs of {repo_id} may not leave this machine (its page has the switch)"
         ));
     }
-    if crate::machine::call::peer_named(home, &job.on).is_none() {
+    if !known {
         return Err(format!(
             "{} is not a machine this one is paired with",
             job.on
@@ -548,14 +604,14 @@ enum Asked {
 }
 
 /// Offer the job, or with nothing `ready` only ask after it.
-fn ask_offer(far: &mut Live, ready: Option<&Ready>) -> Asked {
+fn ask_offer(far: &mut Paired, ready: Option<&Ready>) -> Asked {
     let ask = OfferAsk {
         id: far.id.to_string(),
         from_box: far.from_box.to_string(),
         from_repo: ready.map(|r| r.repo_id.clone()).unwrap_or_default(),
         files: ready.map(|r| r.listed.entries.clone()).unwrap_or_default(),
     };
-    let machine = &far.link.peer.name;
+    let machine = &far.link.peer.name.clone();
     let reply = match far.link.ask(&OFFER, &ask) {
         Err(why) => return Asked::No(format!("{machine} did not answer: {why}")),
         Ok(r) if r.status != 200 => return Asked::No(r.said()),
@@ -582,7 +638,7 @@ enum Went {
 }
 
 /// Send the job with the files `crossing`.
-fn send_files(far: &mut Live, ready: &Ready, crossing: &[Entry]) -> Went {
+fn send_files(far: &mut Paired, ready: &Ready, crossing: &[Entry]) -> Went {
     let req = &ready.req;
     let cwd = Path::new(&req.cwd)
         .strip_prefix(&ready.tree)
@@ -1297,13 +1353,6 @@ pub fn stop(home: &Path, peer: &crate::machine::pair::Peer, ask: &Follow) -> Res
         .map_err(|why| (409, why))
 }
 
-/// What a follower asks of the far machine: [`OUTPUT_PATH`] and [`STOP_PATH`] over the machine
-/// port in skein-server ([`follow_live`]); a test's own stand-in otherwise.
-pub trait Far {
-    fn output(&mut self, from: u64) -> Result<(FarJob, Vec<u8>), String>;
-    fn stop(&mut self) -> Result<(), String>;
-}
-
 /// What a follower watches here, and how often it asks.
 pub struct Watch<'a> {
     /// Its wrapper is still in its box: somebody is reading.
@@ -1314,18 +1363,13 @@ pub struct Watch<'a> {
     pub lost_after: Duration,
 }
 
-/// Follow one job sent to `machine`: append its output to `<dir>/<id>.out` from where that file
-/// ends, until it ends there, and then write `<id>.end`. Tells the far machine to stop it once
+/// Follow one job on the machine it was sent to: append its output to `<dir>/<id>.out` from where
+/// that file ends, until it ends there, and then write `<id>.end`. A machine that has not answered
+/// for a twelfth of `watch.lost_after`, 5 s, is noted as `<id>.quiet` until it does. Tells the far machine to stop it once
 /// `watch.stopped` says so, which is checked before whether its wrapper is still here, so a wrapper
 /// cancelled and gone still has its job stopped. Answers the end written, or `None` when its
 /// wrapper left first: nobody is reading, and the far machine stops it in [`UNREAD_STOP`].
-pub fn follow(
-    dir: &Path,
-    id: &str,
-    machine: &str,
-    far: &mut dyn Far,
-    watch: &Watch,
-) -> Option<End> {
+pub fn follow(dir: &Path, id: &str, far: &mut dyn Runner, watch: &Watch) -> Option<End> {
     use std::io::Write;
     let out = dir.join(format!("{id}.out"));
     let end_at = dir.join(format!("{id}.end"));
@@ -1337,8 +1381,13 @@ pub fn follow(
     let finish = |exit: i32, said: Option<String>, size: u64| -> Option<End> {
         let end = End { exit, said, size };
         crate::jobs::write_json(&end_at, &end).ok()?;
+        let _ = std::fs::remove_file(dir.join(format!("{id}{QUIET}")));
         Some(end)
     };
+    let machine = &far.name().to_string();
+    // Said while it goes unanswered, and since when, from before a restart of skein if need be.
+    // The wait before the job is given up is of asking, so a restart begins that again.
+    let quiet = dir.join(format!("{id}{QUIET}"));
     let mut heard = std::time::Instant::now();
     let mut stop_asked: Option<std::time::Instant> = None;
     let mut stop_told = false;
@@ -1376,6 +1425,7 @@ pub fn follow(
         match far.output(offset) {
             Ok((job, bytes)) => {
                 heard = std::time::Instant::now();
+                let _ = std::fs::remove_file(&quiet);
                 if !bytes.is_empty() {
                     let mut f = std::fs::OpenOptions::new()
                         .create(true)
@@ -1431,36 +1481,15 @@ pub fn follow(
                     offset,
                 );
             }
-            Err(_) => {}
+            Err(_) => {
+                let silent = heard.elapsed();
+                if silent >= watch.lost_after / 12 && !quiet.exists() {
+                    let since = chrono::Utc::now() - silent;
+                    let _ = crate::util::write_atomic(&quiet, dir, since.to_rfc3339().as_bytes());
+                }
+            }
         }
         std::thread::sleep(watch.poll);
-    }
-}
-
-/// The far machine over its machine port.
-struct Live<'a> {
-    link: Link<'a>,
-    from_box: &'a str,
-    id: &'a str,
-}
-
-impl Live<'_> {
-    fn ask(&mut self, route: &Route, from: u64) -> Result<Reply, String> {
-        let (from_box, id) = (self.from_box.to_string(), self.id.to_string());
-        let ask = Follow { from_box, id, from };
-        self.link.ask(route, &ask)?.done()
-    }
-}
-
-impl Far for Live<'_> {
-    fn output(&mut self, from: u64) -> Result<(FarJob, Vec<u8>), String> {
-        let body = self.ask(&OUTPUT, from)?.body;
-        parse_output_reply(&body)
-            .ok_or_else(|| format!("{} answered unreadably", self.link.peer.name))
-    }
-
-    fn stop(&mut self) -> Result<(), String> {
-        self.ask(&STOP, 0).map(|_| ())
     }
 }
 
@@ -1498,14 +1527,14 @@ fn stopped_here(places: &Places, job: &ToSend) -> Result<bool, String> {
 pub fn follow_job(
     places: &Places,
     job: &ToSend,
-    machine: &str,
-    far: &mut dyn Far,
+    far: &mut dyn Runner,
     poll: Duration,
     lost_after: Duration,
 ) -> Option<End> {
-    let dir = crate::jobs::remote::remote_dir(places, &job.box_name);
+    let dir = remote_dir(places, &job.box_name);
     let alive = || crate::jobs::wrapper_alive(&places.cgroups, &job.box_name, job.pid, job.started);
     let said = std::cell::Cell::new(false);
+    let machine = far.name().to_string();
     let stopped = || match stopped_here(places, job) {
         Ok(stopped) => {
             said.set(false);
@@ -1525,7 +1554,6 @@ pub fn follow_job(
     follow(
         &dir,
         &job.id,
-        machine,
         far,
         &Watch {
             alive: &alive,
@@ -1536,43 +1564,24 @@ pub fn follow_job(
     )
 }
 
-/// Follow one `sent` job in skein-server ([`follow_job`] against the machine port).
-fn follow_live(places: &Places, home: &Path, job: &ToSend) {
-    let dir = crate::jobs::remote::remote_dir(places, &job.box_name);
-    let Some(peer) = crate::machine::call::peer_named(home, &job.on) else {
-        let end = dir.join(format!("{}.end", job.id));
-        if !end.exists() && std::fs::create_dir_all(&dir).is_ok() {
-            let size = std::fs::metadata(dir.join(format!("{}.out", job.id)))
-                .map(|m| m.len())
-                .unwrap_or(0);
-            let _ = crate::jobs::write_json(
-                &end,
-                &End {
-                    exit: NOT_FOLLOWED,
-                    said: Some(format!(
-                        "{} is no longer paired with this machine; the job may still be running \
-                         there",
-                        job.on
-                    )),
-                    size,
-                },
-            );
-        }
+/// [`follow_job`] on the machine `find` says it is on.
+fn follow_live(places: &Places, find: &Find, job: &ToSend) {
+    if let Some(mut runner) = find(job) {
+        let poll = Duration::from_millis(500);
+        follow_job(places, job, &mut *runner, poll, LOST_AFTER);
         return;
+    }
+    let dir = remote_dir(places, &job.box_name);
+    let size = std::fs::metadata(dir.join(format!("{}.out", job.id))).map_or(0, |m| m.len());
+    let end = End {
+        exit: NOT_FOLLOWED,
+        said: Some(format!(
+            "{} is no longer paired with this machine; the job may still be running there",
+            job.on
+        )),
+        size,
     };
-    let mut far = Live {
-        link: Link::to(home, &peer),
-        from_box: &job.box_name,
-        id: &job.id,
-    };
-    follow_job(
-        places,
-        job,
-        &peer.name,
-        &mut far,
-        Duration::from_millis(500),
-        LOST_AFTER,
-    );
+    let _ = crate::jobs::write_json(&dir.join(format!("{}.end", job.id)), &end);
 }
 
 fn modified(path: &Path) -> Option<std::time::SystemTime> {
@@ -1779,6 +1788,12 @@ mod tests {
         job
     }
 
+    /// The machines paired with the skein at `home`, as skein-server finds them.
+    fn live(home: &Path) -> impl Fn(&ToSend) -> Option<Box<dyn Runner>> + Send + Sync {
+        let home = home.to_path_buf();
+        move |job| runner_for(&home, job)
+    }
+
     fn just_now() -> u64 {
         unix(std::time::SystemTime::now())
     }
@@ -1817,7 +1832,13 @@ mod tests {
         stops: u32,
     }
 
-    impl Far for Played {
+    impl Runner for Played {
+        fn name(&self) -> &str {
+            "mini-01"
+        }
+        fn start(&mut self, _: &Places, _: &ToSend, _: Result<Ready, String>) -> Outcome {
+            unreachable!("it was sent already")
+        }
         fn output(&mut self, from: u64) -> Result<(FarJob, Vec<u8>), String> {
             if !self.answers {
                 return Err("nothing answered".into());
@@ -1874,7 +1895,7 @@ mod tests {
             stops: 0,
         };
         std::fs::write(dir.join("j-1.out"), b"line").unwrap();
-        let end = follow(&dir, "j-1", "mini-01", &mut far, &watch(&yes, &no)).unwrap();
+        let end = follow(&dir, "j-1", &mut far, &watch(&yes, &no)).unwrap();
         assert_eq!(
             std::fs::read(dir.join("j-1.out")).unwrap(),
             far.output,
@@ -1899,7 +1920,7 @@ mod tests {
             answers: false,
             stops: 0,
         };
-        let end = follow(&dir, "j-2", "mini-01", &mut silent, &watch(&yes, &no)).unwrap();
+        let end = follow(&dir, "j-2", &mut silent, &watch(&yes, &no)).unwrap();
         assert_eq!(end.exit, NOT_FOLLOWED);
         assert_eq!(
             end.said.as_deref(),
@@ -1914,7 +1935,7 @@ mod tests {
             stops: 0,
         };
         // Its wrapper cancelled and already gone: the stop is still told.
-        let end = follow(&dir, "j-3", "mini-01", &mut running, &watch(&no, &yes)).unwrap();
+        let end = follow(&dir, "j-3", &mut running, &watch(&no, &yes)).unwrap();
         assert_eq!((end.exit, running.stops), (STOPPED, 1));
         assert!(std::fs::read_to_string(dir.join("j-3.out"))
             .unwrap()
@@ -1927,10 +1948,7 @@ mod tests {
             answers: true,
             stops: 0,
         };
-        assert_eq!(
-            follow(&dir, "j-4", "mini-01", &mut unread, &watch(&no, &no)),
-            None
-        );
+        assert_eq!(follow(&dir, "j-4", &mut unread, &watch(&no, &no)), None);
         assert!(!dir.join("j-4.end").exists());
     }
 
@@ -1948,7 +1966,13 @@ mod tests {
             job: FarJob,
             asks: u32,
         }
-        impl Far for NeverStarted {
+        impl Runner for NeverStarted {
+            fn name(&self) -> &str {
+                "mini-01"
+            }
+            fn start(&mut self, _: &Places, _: &ToSend, _: Result<Ready, String>) -> Outcome {
+                unreachable!("it was sent already")
+            }
             fn output(&mut self, from: u64) -> Result<(FarJob, Vec<u8>), String> {
                 self.asks += 1;
                 if self.asks > 200 {
@@ -1973,7 +1997,7 @@ mod tests {
             asks: 0,
         };
         let (yes, no) = (|| true, || false);
-        let end = follow(&back, "j-1", "mini-01", &mut far, &watch(&yes, &no)).unwrap();
+        let end = follow(&back, "j-1", &mut far, &watch(&yes, &no)).unwrap();
         assert_eq!(
             (end.exit, end.said.as_deref()),
             (
@@ -2028,7 +2052,6 @@ mod tests {
                 follow_job(
                     &places,
                     j,
-                    "mini-01",
                     &mut far,
                     Duration::from_millis(5),
                     Duration::from_millis(200),
@@ -2325,7 +2348,13 @@ mod tests {
             drop: PathBuf,
             asks: u32,
         }
-        impl Far for There {
+        impl Runner for There {
+            fn name(&self) -> &str {
+                "mini-01"
+            }
+            fn start(&mut self, _: &Places, _: &ToSend, _: Result<Ready, String>) -> Outcome {
+                unreachable!("it was sent already")
+            }
             fn output(&mut self, from: u64) -> Result<(FarJob, Vec<u8>), String> {
                 self.asks += 1;
                 match self.asks > 50 {
@@ -2354,13 +2383,7 @@ mod tests {
                 drop: drop.to_path_buf(),
                 asks: 0,
             };
-            let end = follow(
-                &back,
-                "j-1",
-                "mini-01",
-                &mut there,
-                &watch(&|| true, stopped),
-            );
+            let end = follow(&back, "j-1", &mut there, &watch(&|| true, stopped));
             assert_eq!(
                 std::fs::read(back.join("j-1.out")).unwrap(),
                 b"half way\n",
@@ -2493,7 +2516,7 @@ mod tests {
         };
         file_request(&places, "demo-one", "j-1");
         assert_eq!(
-            send(&places, &home, &job),
+            send(&places, &live(&home), &job),
             Outcome::Here(
                 "jobs of demo may not leave this machine (its page has the switch); running here"
                     .into()
@@ -2506,7 +2529,7 @@ mod tests {
         .unwrap();
         file_request(&places, "demo-one", "j-1");
         assert_eq!(
-            send(&places, &home, &job),
+            send(&places, &live(&home), &job),
             Outcome::Here("mini-01 is not a machine this one is paired with; running here".into())
         );
     }
@@ -2727,7 +2750,18 @@ mod tests {
             );
             let send = || {
                 let (lost, poll) = (Duration::from_millis(500), Duration::from_millis(20));
-                send_within(&places, &home, &job, lost, poll)
+                let from = home.to_path_buf();
+                let find = move |job: &ToSend| {
+                    let peer = crate::machine::call::peer_named(&from, &job.on)?;
+                    let paired = Paired::new(&from, &peer, job);
+                    let lost_after = lost;
+                    Some(Box::new(Paired {
+                        poll,
+                        lost_after,
+                        ..paired
+                    }) as Box<dyn Runner>)
+                };
+                super::send(&places, &find, &job)
             };
             let outcome = send();
             assert_eq!(sends.load(Ordering::SeqCst), 1, "{then:?}: sent twice");
@@ -3012,5 +3046,176 @@ mod tests {
         std::fs::write(&list, &good).unwrap();
         assert_eq!(delete_gone(&home, "visiting-one", &tree, &both[..1]), Ok(1));
         assert!(!tree.join("gone.rs").exists() && tree.join("kept.rs").exists());
+    }
+
+    /// **A kind of machine skein does not know is added with a [`Runner`] and the line that finds
+    /// it, and a job goes to it from the queue to its end** (SKEIN-2122): asked onto `cloud-1`,
+    /// which is paired with nothing, started there, its output brought back while the skein that
+    /// asked is started again in the middle, and ended with the status it had there. It is silent
+    /// for a while on the way, which its row says until it answers.
+    ///
+    /// What would make it fail: anything outside [`Runner`] asking whether the machine is a paired
+    /// one; the output asked from its start again, or its end lost, after the restart; a row that
+    /// says it runs while nothing answers, or that goes on saying nothing does.
+    #[test]
+    fn a_new_kind_of_machine_is_one_runner_and_a_job_goes_through_it_to_its_end() {
+        use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
+        use std::sync::{Arc, Mutex};
+        /// What it has written, how it ended, and whether it answers.
+        #[derive(Default)]
+        struct Cloud {
+            said: Mutex<Vec<u8>>,
+            exit: Mutex<Option<i32>>,
+            silent: Mutex<bool>,
+            starts: AtomicU32,
+        }
+        /// As one skein reaches it, until that skein is stopped: its threads then go no further.
+        struct OnCloud(Arc<Cloud>, Arc<AtomicBool>);
+        impl Runner for OnCloud {
+            fn name(&self) -> &str {
+                "cloud-1"
+            }
+            fn start(&mut self, _: &Places, _: &ToSend, ready: Result<Ready, String>) -> Outcome {
+                assert_eq!(ready.unwrap().req.argv, ["cargo", "test"]);
+                self.0.starts.fetch_add(1, SeqCst);
+                Outcome::Sent(Sent {
+                    machine: "cloud-1".into(),
+                    ..Sent::default()
+                })
+            }
+            fn output(&mut self, from: u64) -> Result<(FarJob, Vec<u8>), String> {
+                while self.1.load(SeqCst) {
+                    std::thread::park();
+                }
+                if *self.0.silent.lock().unwrap() {
+                    return Err("nothing answered".into());
+                }
+                let exit = *self.0.exit.lock().unwrap();
+                let said = self.0.said.lock().unwrap();
+                let job = FarJob {
+                    state: exit.map_or(State::Running, State::Ended),
+                    size: said.len() as u64,
+                    ..FarJob::default()
+                };
+                Ok((job, said[from as usize..].to_vec()))
+            }
+            fn stop(&mut self) -> Result<(), String> {
+                unreachable!("nobody stopped it")
+            }
+        }
+
+        let (_g, _env, home) = pinned();
+        let (places, _) = one_to_send(&home);
+        // Its wrapper: this process, which is there throughout.
+        let request = places.requests.join("demo-one/j-1.json");
+        let ask = |more: serde_json::Value| {
+            let mut r = serde_json::json!({"id": "j-1", "argv": ["cargo", "test"], "cwd": "/",
+                "pid": std::process::id(), "state": "waiting", "on": "cloud-1"});
+            r.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            crate::jobs::write_json(&request, &r).unwrap();
+        };
+        ask(serde_json::json!({}));
+        let cloud = Arc::new(Cloud::default());
+        let limits = crate::jobs::Limits {
+            cores: 4,
+            max_cores_per_job: 4,
+            oversubscribe: 1.0,
+            mem_free_mib: None,
+        };
+        let tick = || {
+            let mut rates = crate::jobs::cgroup::Rates::default();
+            let queue = crate::jobs::tick(
+                &places,
+                limits,
+                &|b| b.to_string(),
+                chrono::Utc::now(),
+                &mut rates,
+                &Default::default(),
+            )
+            .unwrap();
+            let view = std::fs::read_to_string(crate::jobs::fleet_view_path(&places)).unwrap();
+            let view: crate::jobs::FleetView = serde_json::from_str(&view).unwrap();
+            (queue, view)
+        };
+        // A skein: what it sends and follows, how it finds a machine, and whether it is stopped.
+        struct Skein {
+            going: Arc<Mutex<BTreeSet<ToSend>>>,
+            find: Arc<Find>,
+            stopped: Arc<AtomicBool>,
+        }
+        let skein = || {
+            let (far, stopped) = (cloud.clone(), Arc::new(AtomicBool::new(false)));
+            let gone = stopped.clone();
+            let find = move |job: &ToSend| {
+                let runner = OnCloud(far.clone(), gone.clone());
+                (job.on == "cloud-1").then(|| Box::new(runner) as Box<dyn Runner>)
+            };
+            Skein {
+                going: Arc::default(),
+                find: Arc::new(find),
+                stopped,
+            }
+        };
+        let until = |on: &Skein, what: &str, met: &dyn Fn(&crate::jobs::FleetView) -> bool| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(20);
+            loop {
+                let (queue, view) = tick();
+                if met(&view) {
+                    break;
+                }
+                assert!(std::time::Instant::now() < deadline, "{what}: {view:#?}");
+                let jobs = crate::jobs::remote::to_send(&queue);
+                dispatch(jobs, &on.going, &places, &on.find);
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
+        let out = remote_dir(&places, "demo-one").join("j-1.out");
+        let back = || std::fs::read(&out).unwrap_or_default();
+
+        let first = skein();
+        until(&first, "it was never sent", &|v| {
+            v.jobs
+                .first()
+                .is_some_and(|j| j.state == "sent" && j.on == "cloud-1")
+        });
+        cloud.said.lock().unwrap().extend(b"one\n");
+        until(&first, "its output did not come", &|_| back() == b"one\n");
+
+        *cloud.silent.lock().unwrap() = true;
+        until(&first, "its silence is not said", &|v| {
+            v.jobs[0].quiet_secs.is_some()
+        });
+        let since = |queue: crate::jobs::Queue| queue.jobs[0].sent.clone().unwrap().quiet_since;
+        let was = since(tick().0);
+        // Started again with nothing but what is on disk, while the machine is still silent.
+        first.stopped.store(true, SeqCst);
+        let second = skein();
+        until(&second, "a skein started again forgot it", &|_| {
+            second.going.lock().unwrap().iter().any(|j| j.follow)
+        });
+        assert_eq!(since(tick().0), was, "since when is not kept");
+        cloud.said.lock().unwrap().extend(b"two\nthree\n");
+        *cloud.silent.lock().unwrap() = false;
+        until(&second, "it still says nothing answers", &|v| {
+            v.jobs[0].quiet_secs.is_none()
+        });
+        assert_eq!(tick().0.jobs[0].reason, "running on cloud-1");
+
+        *cloud.exit.lock().unwrap() = Some(3);
+        let end = out.with_file_name("j-1.end");
+        until(&second, "its end did not come", &|_| end.exists());
+        let end: End = serde_json::from_str(&std::fs::read_to_string(&end).unwrap()).unwrap();
+        assert_eq!((end.exit, end.said), (3, None));
+        assert_eq!(back(), b"one\ntwo\nthree\n", "not whole, or not once");
+        // As its wrapper does with that end.
+        ask(serde_json::json!({"state": "done", "exit": end.exit}));
+        let (queue, _) = tick();
+        assert_eq!(
+            (queue.jobs[0].state.as_str(), queue.jobs[0].exit),
+            ("done", Some(3))
+        );
+        assert_eq!(cloud.starts.load(SeqCst), 1, "started more than once");
     }
 }
