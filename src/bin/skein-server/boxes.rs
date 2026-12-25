@@ -1167,7 +1167,7 @@ mod tests {
         let seen = crossed.clone();
         let _stood_in = skein::place::seam::install(Box::new(move |argv: &[String]| {
             seen.lock().unwrap().push(argv.join(" "));
-            Some(vec!["true".into()])
+            skein::place::seam::nothing(argv, &[&["kill-session -t skein-agent"]])
         }));
         let ask = || {
             skein::fleet::forget_fleet_liveness();
