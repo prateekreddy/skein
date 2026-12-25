@@ -577,45 +577,60 @@ async function stamp($: Engine): Promise<string> {
   return new Date(await $.clock.now()).toISOString()
 }
 
-/** The box's rules could not be read, so they were not rewritten. Its message is for whoever asked. */
-class NotRewritten extends Error {}
+/** The box's rules could not be read or added to. Its message is for whoever asked. */
+class NotWritten extends Error {}
 
 /** What a change to the rules says, or why it was not made: an error thrown out of a hook is told to nobody. */
 async function orWhyNot(change: Promise<string>): Promise<string> {
   try {
     return await change
   } catch (no) {
-    if (no instanceof NotRewritten) return no.message
+    if (no instanceof NotWritten) return no.message
     throw no
   }
 }
 
-/**
- * A file's text, read to be rewritten with more in it: '' only when it is not there. One that is there
- * and cannot be read throws, naming it, since what is written next would replace all it holds.
- */
-async function readToRewrite($: Engine, path: string): Promise<string> {
+/** Throws, naming the file, when it is there and cannot be read: what is added to it could not be read back. */
+async function mustRead($: Engine, path: string): Promise<void> {
   try {
-    return await $.fs.read(path)
+    await $.fs.read(path)
   } catch (no) {
     const gone = await $.fs.stat(path).then(
       () => false,
       (why: Error) => /ENOENT/.test(why.message),
     )
-    if (gone) return ''
-    throw new NotRewritten(
-      `not writing over ${path}: skein cannot read it (${no instanceof Error ? no.message : String(no)}). It holds this box's rules, ` +
-        'and writing now would lose them. The file is left alone; make it readable, then try again.',
+    if (gone) return
+    throw new NotWritten(
+      `nothing was recorded: skein cannot read ${path} (${no instanceof Error ? no.message : String(no)}), which holds this box's rules, ` +
+        'so one added to it would not be kept to. Make it readable, then try again.',
     )
   }
 }
 
-/** Append records to the box's own log. The engine writes whole files, so it is read and rewritten. */
+/** Appends each argument after the file's name as a line, on a line of its own even where the last was left unended. */
+const APPEND = [
+  'f="$1"; shift; mkdir -p "$(dirname "$f")" || exit 1',
+  'if [ -s "$f" ] && [ -n "$(tail -c 1 "$f")" ]; then set -- "" "$@"; fi',
+  'printf "%s\\n" "$@" >> "$f"',
+].join('\n')
+
+/**
+ * Append records to the box's own log. By `>>` and never a rewrite: the engine runs the tools of two
+ * agents at once (seen on Claude Code 2.1.314 and 2.1.358; two calls in one message run in turn),
+ * and of two rewrites from one reading the second would lose the first's rule (SKEIN-2074).
+ */
 async function appendOwn($: Engine, records: RuleRecord[]): Promise<void> {
   const path = await ownPath($)
-  const before = await readToRewrite($, path)
-  const lines = records.map(r => JSON.stringify(r)).join('\n')
-  await $.fs.write(path, `${before === '' || before.endsWith('\n') ? before : `${before}\n`}${lines}\n`)
+  await mustRead($, path)
+  let why: string
+  try {
+    const ran = await $.process.run(['sh', '-c', APPEND, 'skein-rules', path, ...records.map(r => JSON.stringify(r))], { timeoutMs: 5_000 })
+    if (ran.exitCode === 0) return
+    why = ran.stderr.trim()
+  } catch (no) {
+    why = no instanceof Error ? no.message : String(no)
+  }
+  throw new NotWritten(`nothing was recorded: skein could not write to ${path}${why === '' ? '' : ` (${why})`}.`)
 }
 
 /** Where this box files its rule asks, its outbox, or null outside a box skein launched. */

@@ -141,6 +141,14 @@ export function world(on: On, env: Record<string, string> = {}): World {
 
       return { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
     }
+    // keeper.ts's `appendOwn`: each record added to the box's rules log as a line of its own.
+    if (e.argv[3] === 'skein-rules') {
+      const log = e.argv[4] ?? ''
+      const had = w.files.get(log) ?? ''
+      w.files.set(log, `${had}${had === '' || had.endsWith('\n') ? '' : '\n'}${e.argv.slice(5).map(r => `${r}\n`).join('')}`)
+
+      return { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    }
     // outbox.ts: whether the outbox can be written, and an envelope renamed into place.
     if (e.argv[3] === 'skein-outbox') {
       const [from, to] = [e.argv[4] ?? '', e.argv[5] ?? '']

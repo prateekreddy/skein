@@ -336,9 +336,29 @@ test('a rule for every box of the repo is asked of the owner, and the compaction
 
 // Watched: with the import's ids counted from 0, the ids read a-import-0 and a-import-1, which
 // src/box_rules.rs `legacy_records` does not give them.
-// What would make it fail: `appendOwn` taking a failed read as an empty log. The one new rule would
-// then be the whole file, and every rule set in the box before it gone.
-test('a rules log that cannot be read is never written over', async ($, on) => {
+// Two agents of one session run their tools at the same time. What would make it fail: `appendOwn`
+// reading the log and writing it back whole, so that the second of the two drops the first's rule.
+test('two rules recorded at the same time are both kept', async ($, on) => {
+  const w = world(on, { SKEIN_STATE: STATE })
+  mock.clock(on, { now: NOW })
+  // The last line left unended, as an edit by hand can leave it.
+  w.files.set(OWN_RULES, line({ op: 'add', id: 'a-1', text: 'ask before deleting a branch', at: 't1' }).trimEnd())
+  await start($)
+
+  const remember = (rule: string) => $.tool.call({ tool: 'mcp__skein__remember_rule', rule })
+  const done = await Promise.all([remember('never push to main'), remember('keep lanes under the lock')])
+
+  for (const d of done) expect(String(d.result)).toContain('recorded as a-')
+  expect(records(w, OWN_RULES).map(r => r.text).sort()).toEqual([
+    'ask before deleting a branch',
+    'keep lanes under the lock',
+    'never push to main',
+  ])
+})
+
+// What would make it fail: `appendOwn` adding to a log it cannot read, and saying the rule was
+// recorded when no start or compaction could ever say it.
+test('nothing is added to a rules log that cannot be read', async ($, on) => {
   const w = world(on, { SKEIN_STATE: STATE })
   mock.clock(on, { now: NOW })
   const log = line({ op: 'add', id: 'a-1', text: 'ask before deleting a branch', at: 't1' })
@@ -348,7 +368,7 @@ test('a rules log that cannot be read is never written over', async ($, on) => {
   await start($)
 
   const done = await $.tool.call({ tool: 'mcp__skein__remember_rule', rule: 'keep lanes under the lock' })
-  expect(done.result).toContain(`not writing over ${OWN_RULES}`)
+  expect(done.result).toContain(`nothing was recorded: skein cannot read ${OWN_RULES}`)
   expect(w.files.get(OWN_RULES)).toBe(log)
 })
 
