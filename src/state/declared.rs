@@ -16,9 +16,30 @@ pub fn of_box(home: &Path, key: &str) -> PathBuf {
     dir(home).join(key)
 }
 
+/// Every box something is decided about, by its key, in order.
+pub fn boxes(home: &Path) -> Vec<String> {
+    let mut keys: Vec<String> = std::fs::read_dir(dir(home))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
+    keys.sort();
+    keys
+}
+
 /// One decision's value, or `None` when there is none or it does not read.
 pub fn read(home: &Path, key: &str, flag: &str) -> Option<String> {
     std::fs::read_to_string(of_box(home, key).join(flag)).ok()
+}
+
+/// [`read`], for a decision whose absence means something else than that it does not read.
+pub fn read_or_why(home: &Path, key: &str, flag: &str) -> Result<Option<String>, String> {
+    match std::fs::read_to_string(of_box(home, key).join(flag)) {
+        Ok(said) => Ok(Some(said)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 /// Write one decision, replacing what was there, whole or not at all (`util::write_atomic`).

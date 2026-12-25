@@ -105,14 +105,40 @@ pub(crate) fn declared_clear(name: &Name, flag: &str) -> Result<(), String> {
 
 /// This box's disk allowance in MiB: its own if it has one, else the fleet-wide default, `None` for
 /// unlimited. Read at every check, so changing it takes effect on the next refresh — no restart.
+///
+/// Its own that cannot be read is not no limit, which nobody chose: the default stands in for it, and
+/// [`box_disk_problem`] says so. A box over an allowance is told and asked, and is stopped in nothing
+/// for it, so a default smaller than what was meant costs the box no work.
 pub fn box_disk_limit(name: &Name) -> Option<u64> {
-    let own = declared_read(name, "disk").map(|s| s.trim().to_string());
-    match own {
-        // An empty override is a decision — this box is allowed to use the whole disk.
-        Some(v) if v.is_empty() => None,
-        Some(v) => parse_mib(&v),
-        None => super::limits::default_box_disk_mib(),
+    match own_disk_limit(name) {
+        Ok(Some(own)) => own,
+        Ok(None) | Err(_) => super::limits::default_box_disk_mib(),
     }
+}
+
+/// The allowance the owner gave this box, `Some(None)` for the whole disk and `None` for none of its
+/// own, or why what is stored cannot be read.
+fn own_disk_limit(name: &Name) -> Result<Option<Option<u64>>, String> {
+    let stored = crate::state::declared::read_or_why(&skein_home(), name.as_str(), "disk")
+        .map_err(|e| format!("cannot be read ({e})"))?;
+    match stored.as_deref().map(str::trim) {
+        None => Ok(None),
+        // An empty override is a decision — this box is allowed to use the whole disk.
+        Some("") => Ok(Some(None)),
+        Some(v) => match parse_mib(v) {
+            Some(mib) => Ok(Some(Some(mib))),
+            None => Err(format!("is {v:?}, which is not a size")),
+        },
+    }
+}
+
+/// What is wrong with the disk share stored for this box, and what is used instead.
+pub fn box_disk_problem(name: &Name) -> Option<String> {
+    let why = own_disk_limit(name).err()?;
+    Some(format!(
+        "{name}'s own disk share {why}. It has the fleet's share until it is set again, in the box's \
+         settings."
+    ))
 }
 
 /// Give one box a different allowance, or hand it back to the default. Takes effect immediately.
@@ -848,6 +874,50 @@ mod tests {
             ("Edited Name".to_string(), "edited@example.com".to_string()),
             "the box kept the identity its first start wrote, so the edit never reached it"
         );
+    }
+
+    /// **A disk share of a box's own that cannot be read is not no limit** (SKEIN-2129): the fleet's
+    /// share stands in, and it is said where the box starts, on the disk's row and in its settings.
+    ///
+    /// What would make it fail: the text parsed with nothing in its place, a file that does not read
+    /// taken for no file, or either told to nobody.
+    #[test]
+    fn a_disk_share_of_a_boxs_own_that_cannot_be_read_is_the_fleets_and_is_said() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &home)
+            .set("SKEIN_FLEET_ROOT", home.join("fleet"))
+            .set("SKEIN_TEST_CGROUP_ROOT", "/nonexistent/cgroup");
+        save_config(&Config::default()).unwrap();
+        let name = Name::new("web-main").unwrap();
+        let start_says = || {
+            let mut said = Vec::new();
+            crate::fleet::BoxSpec::for_box(&name, &mut |line| said.push(line.to_string()));
+            said.retain(|line| line.contains("own disk share"));
+            said
+        };
+        for (size, limit) in [("40g", Some(40 * 1024)), ("none", None)] {
+            set_box_disk_limit(&name, Some(size)).unwrap();
+            assert_eq!(box_disk_limit(&name), limit);
+            assert_eq!(box_disk_problem(&name), None, "{size}");
+            assert_eq!(start_says(), Vec::<String>::new());
+        }
+        for (stored, why) in [
+            (&b"plenty"[..], "is \"plenty\", which is not a size"),
+            (&b"\xff\xfe"[..], "cannot be read"),
+        ] {
+            std::fs::write(box_declared(&name).join("disk"), stored).unwrap();
+            assert_eq!(box_disk_limit(&name), Some(10 * 1024), "{why}");
+            let said = box_disk_problem(&name).unwrap_or_default();
+            assert!(
+                said.contains(why) && said.starts_with("web-main's"),
+                "{said}"
+            );
+            assert_eq!(start_says(), [said]);
+        }
+        set_box_disk_limit(&name, None).unwrap();
+        assert_eq!(box_disk_problem(&name), None);
     }
 
     /// Memory has a kernel ceiling per box; disk has one filesystem and no ceiling at all. So the
