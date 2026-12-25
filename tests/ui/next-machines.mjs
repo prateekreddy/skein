@@ -56,7 +56,7 @@ const browser = await chromium.launch();
 
 // One machine: a skein with its own home and server, and a page open on it.
 async function machine(name) {
-  const root = freshFixture(fixtureRoot(), `skein-next-machines-${name}`);
+  const root = freshFixture(fixtureRoot(), "skein-next-machines-ui");
   const home = path.join(root, "home"), fleet = path.join(root, "fleet");
   fs.mkdirSync(path.join(home, "private"), { recursive: true, mode: 0o700 });
   fs.mkdirSync(fleet, { recursive: true });
