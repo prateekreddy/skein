@@ -69,8 +69,12 @@ pub const RETENTION: Duration = Duration::from_secs(30 * 60);
 /// `desired` and no `check`: they are streaming, non-idempotent, and **doing them twice is doing
 /// them twice**. Forcing them into Operation makes "ensure, never do" a lie.
 ///
-/// Every accessor below is an exhaustive match, so a new Act must say what it disturbs before it
-/// compiles — which is the same discipline `signal::Signal` uses for cost, and for the same reason.
+/// Every Act reports its outcome. Having no `check` is not having no result: an upload nobody
+/// acknowledged could arrive short, with nothing to say so.
+///
+/// [`disturbs`](crate::signal::Disturbs::disturbs) is an exhaustive match, so a new Act must say what
+/// it disturbs before it compiles — which is the same discipline `signal::Signal` uses for cost, and
+/// for the same reason.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Act {
     /// Sending a message to an agent, or answering the question it stopped on.
@@ -81,32 +85,6 @@ pub enum Act {
     Upload,
     /// Attaching a terminal to a box's session.
     Attach,
-}
-
-impl Act {
-    pub const ALL: [Act; 4] = [Act::Say, Act::Interrupt, Act::Upload, Act::Attach];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Act::Say => "say",
-            Act::Interrupt => "interrupt",
-            Act::Upload => "upload",
-            Act::Attach => "attach",
-        }
-    }
-
-    /// **Every Act reports an outcome**, and this returns `true` for all of them by construction.
-    ///
-    /// An earlier draft of docs/decisions/five-nouns-replace-the-primitives.md called Acts "unacknowledged", and upload is the counter-example that
-    /// settles it: an empty piece mid-stream is how chunked encoding spells "that was the last one",
-    /// so an unacknowledged upload had a **silent truncation** mode — the file arrived, shorter, and
-    /// nothing said so. That is a defect, not a design. Having no `check` is a different thing from
-    /// having no result.
-    pub fn reports_outcome(self) -> bool {
-        match self {
-            Act::Say | Act::Interrupt | Act::Upload | Act::Attach => true,
-        }
-    }
 }
 
 impl crate::signal::Disturbs for Act {

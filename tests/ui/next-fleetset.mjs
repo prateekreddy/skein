@@ -81,7 +81,7 @@ const HOST_LINE = "skein cannot remake the sandbox it runs in. On the host: sbx 
 const SIZE = { title: "The VM's size", sub: "What the line gives the VM.", when: "When you run the line.", disk_when: "A disk only grows.", one_disk_when: "Not used.", memory_hint: "Shares of the VM.", cpus_hint: "Blank, it stays as it is.", host_title: "Changing its size is a job for the host", host_why: "The VM restarts to change size.", sized_by: "This line carries the sizes saved here." };
 const G = 1024 ** 3;
 await page.route("**/api/fleet/resources", route => route.fulfill(json({ cpus: 8, mem_total: 16384, disk_total: 40960 })));
-await page.route("**/api/fleet/plan", route => route.fulfill(json({ sandbox: "skein-fleet", why: "", lifecycle_refusal: HOST_LINE, size: SIZE, host: {}, proposed: {} })));
+await page.route("**/api/fleet/plan", route => route.fulfill(json({ sandbox: "skein-fleet", lifecycle_refusal: HOST_LINE, size: SIZE })));
 await page.route("**/api/fleet/browsers", route => route.fulfill(json({ bytes: 5 * G, budget: 6 * G, fill_cap: 2 * G, entries: [{ name: "chromium-1", bytes: 5 * G, boxes: [] }], limits_problem: "" })));
 // What happened, in order: each settings POST as it was sent and as it was answered, and each
 // apply.

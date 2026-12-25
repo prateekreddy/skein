@@ -18,19 +18,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-/// Whether the launch ends by attaching to the box's agent session.
-///
-/// `No` is what the cockpit asks for: it wants the box created and opens its terminal separately.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Attach {
-    Yes,
-    No,
-}
-
-/// The host shell command that creates a box for `branch`, attaching or not. Override with
+/// The host shell command that creates a box for `branch`. Override with
 /// $SKEIN_LAUNCH_CMD (a template; `{branch}` and `{name}` are substituted). The repo's configured
 /// agent is the default; the New box dialog passes the one it was given.
-pub fn launch_command_as(name: &str, branch: &str, agent: Option<&str>, attach: Attach) -> String {
+pub fn launch_command_as(name: &str, branch: &str, agent: Option<&str>) -> String {
     if let Ok(t) = env::var("SKEIN_LAUNCH_CMD") {
         if !t.is_empty() {
             return t
@@ -38,7 +29,7 @@ pub fn launch_command_as(name: &str, branch: &str, agent: Option<&str>, attach: 
                 .replace("{name}", &sh_quote(name));
         }
     }
-    native_launch_command(name, branch, agent, attach)
+    native_launch_command(name, branch, agent)
 }
 
 /// skein's own launch command, used when `$SKEIN_LAUNCH_CMD` is unset.
@@ -56,10 +47,9 @@ pub(crate) fn native_launch_command(
     name: &str,
     branch: &str,
     agent_override: Option<&str>,
-    attach: Attach,
 ) -> String {
     match repo_for_box(name) {
-        Some(repo) => repo_launch_command_as(name, &repo, branch, agent_override, attach),
+        Some(repo) => repo_launch_command_as(name, &repo, branch, agent_override),
         None => format!(
             "echo 'skein: {} belongs to no registered repo, so there is nothing to create it from. \
              Register its repository with Add a repo, in the cockpit.' >&2; exit 1",
@@ -73,7 +63,6 @@ pub(crate) fn repo_launch_command_as(
     repo: &Repo,
     branch: &str,
     agent_override: Option<&str>,
-    attach: Attach,
 ) -> String {
     // The branch comes from the caller or not at all. Empty is the ordinary case now: a box is made
     // on its repo's base branch (rebuild 0.3), and its name says nothing about a branch, so there is
@@ -93,20 +82,12 @@ pub(crate) fn repo_launch_command_as(
     // `fleet::start_box`) — not something a single shell line can express, and not worth open-coding
     // into one. The launcher runs `skein start`; `skein attach` then does the full agent setup in the
     // same tmux server the box is anchored to.
-    //
-    // `--attach` rather than `&& sbx <argv>`: the attach argv names the box's PLACEMENT, and this
-    // string is built before `skein start` has created one. Precomputed, it addressed a sandbox named
-    // after the box — `ERROR: no sandbox named …` the moment the box came up perfectly.
     format!(
-        "{} start {} --branch {} --agent {}{}",
+        "{} start {} --branch {} --agent {}",
         skein_exe(),
         sh_quote(name),
         sh_quote(&branch),
         sh_quote(&agent),
-        match attach {
-            Attach::Yes => " --attach",
-            Attach::No => "",
-        },
     )
 }
 
@@ -1597,12 +1578,11 @@ mod tests {
             ..Default::default()
         };
         // box name is the slug `thing-feat-auth`; the REAL branch (with the slash) is feat/auth.
-        let cmd = repo_launch_command_as("thing-feat-auth", &repo, "feat/auth", None, Attach::Yes);
+        let cmd = repo_launch_command_as("thing-feat-auth", &repo, "feat/auth", None);
         // `skein start`, not `sbx create`: a box is assembled inside the shared sandbox by a sequence
-        // of round-trips, which no single shell line can express. The attach happens after the box
-        // exists, because its argv names a placement that does not exist yet when this string is built.
+        // of round-trips, which no single shell line can express.
         assert!(
-            cmd.contains(" start 'thing-feat-auth' --branch 'feat/auth' --agent 'claude' --attach"),
+            cmd.contains(" start 'thing-feat-auth' --branch 'feat/auth' --agent 'claude'"),
             "the launcher carries the real branch and the runtime: {cmd}"
         );
         // the launch spec carries the real branch (feat/auth) for the kit to check out — not the slug
@@ -1624,7 +1604,7 @@ mod tests {
         let _g = env_lock();
         env::set_var("SKEIN_HOME", tempdir());
         env::remove_var("SKEIN_LAUNCH_CMD");
-        let cmd = launch_command_as("nobody-x", "x", None, Attach::No);
+        let cmd = launch_command_as("nobody-x", "x", None);
         assert!(
             cmd.contains("belongs to no registered repo") && cmd.contains("with Add a repo"),
             "the terminal must be told what to do about it, and with the argument that command \
@@ -1648,7 +1628,7 @@ mod tests {
         // It is the seam for anyone driving box creation themselves, and it never consulted repos.
         env::set_var("SKEIN_LAUNCH_CMD", "setup.sh {branch} {name}");
         assert_eq!(
-            launch_command_as("thing-x", "x", None, Attach::No),
+            launch_command_as("thing-x", "x", None),
             "setup.sh 'x' 'thing-x'"
         );
         env::remove_var("SKEIN_LAUNCH_CMD");
@@ -1678,7 +1658,7 @@ mod tests {
         }])
         .unwrap();
 
-        let fleet = launch_command_as("web-feat-x", "feat/x", None, Attach::No);
+        let fleet = launch_command_as("web-feat-x", "feat/x", None);
         assert!(
             fleet.contains(" start 'web-feat-x' --branch 'feat/x' --agent 'claude'"),
             "a box is brought up by skein, not by `sbx create`: {fleet}"

@@ -2562,7 +2562,7 @@ fn save_failed(failed: &[&str], total: usize, sandbox: &str) -> String {
 ///
 /// So it refuses, through [`skein::fleet::fleet_lifecycle_refusal`] — the cockpit's own refusal
 /// rather than the same thing said again here. **Two surfaces, one wall, one message.** The person
-/// typing this and the person clicking Rebuild have hit the same limit and need the same four
+/// typing this and the person reading the fleet page have hit the same limit and need the same four
 /// things: what is refused, what a destroy costs in boxes, the save to take first, and the two
 /// lines to run on the host. A second copy in the CLI's own voice is two messages that drift apart
 /// the first time either is edited, and drift is the whole failure this item is about.

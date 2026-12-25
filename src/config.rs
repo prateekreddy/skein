@@ -159,9 +159,9 @@ pub fn config_path_if_written() -> Option<String> {
 /// Every field of [`Config`] has a serde default, which is what keeps old files working — and it
 /// also means a loaded `Config` cannot tell a choice from a fallback. Usually that is fine: a
 /// default is meant to be indistinguishable in use. It is not fine when the question is "has anyone
-/// decided this yet?", which is exactly what sizing a new fleet asks: `fleet_memory` reads back
-/// "26g" on a machine nobody has ever configured, because that is this build's default, and a
-/// proposal that deferred to it would propose a number chosen for a different laptop.
+/// decided this yet?", which is what a line that makes a fleet asks: `fleet_memory` reads back
+/// "26g" on a machine nobody has ever configured, because that is this build's default, chosen for
+/// a different laptop.
 ///
 /// So this reads the file, not the struct. Absent file, absent key, empty value and unreadable JSON
 /// all answer `None` — in every one of them, nobody has said.

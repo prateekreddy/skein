@@ -9,10 +9,11 @@ use super::*;
 /// apt's output is kept, not discarded: when this step fails it is the only thing that says whether
 /// the mirror was unreachable, sudo refused, or the package simply isn't there — and "missing
 /// required tools: tmux" with the reason thrown away is a dead end.
-/// It begins with `src/package-install.sh`, the one package install every caller runs, and only
-/// decides here WHAT to install and what a failure means for a launch.
+/// It begins with `src/package-install.sh` and `src/npm-install.sh`, the installs every caller runs,
+/// and only decides here WHAT to install and what a failure means for a launch.
 const SUBSTRATE_SCRIPT: &str = concat!(
     include_str!("../package-install.sh"),
+    include_str!("../npm-install.sh"),
     r#"need='';
          command -v tmux >/dev/null 2>&1 || need="$need tmux";
          command -v jq   >/dev/null 2>&1 || need="$need jq";
@@ -488,6 +489,79 @@ for p; do : >"$HAVE/$p"; done"#,
             String::from_utf8_lossy(&out.stderr)
         );
         assert!(!dir.join("ran").exists(), "a package's name was run");
+    }
+
+    /// **A box start is refused, naming what is missing, when the sandbox has no jq or no tmux and
+    /// they cannot be installed** (SKEIN-2096). The kit a box runs as it starts only checks for the
+    /// two and installs nothing, so this refusal is what a start with neither meets.
+    ///
+    /// Through [`start_box`], with the script it sends run on a `PATH` without the tool and with its
+    /// installs refused ([`crate::substrate::as_this_machine_allows`]). The stand-in is told of no
+    /// other command, so one that crosses after the refusal fails the test.
+    ///
+    /// **What makes it fail:** either tool dropped from the script's `need`, or its last check
+    /// dropped; [`ensure_fleet_steps`] or [`start_box`] going on after the script has failed.
+    #[test]
+    fn a_start_is_refused_when_the_sandbox_has_no_jq_or_no_tmux() {
+        let _g = crate::testutil::env_lock();
+        let _warden = crate::testutil::no_warden();
+        for absent in ["jq", "tmux"] {
+            let dir = crate::testutil::tempdir();
+            let fleet = crate::testutil::tempdir();
+            let mut env = crate::testutil::env_pins();
+            env.set("SKEIN_HOME", &dir)
+                .set("SKEIN_FLEET_ROOT", &fleet)
+                .set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
+            crate::config::save_config(&crate::config::Config {
+                fleet_sandbox: "skein-fleet".into(),
+                ..Default::default()
+            })
+            .unwrap();
+            let repo = crate::repos::Repo {
+                id: "thing".into(),
+                source: dir.join("no-such-remote").to_string_lossy().into(),
+                store: dir.join("store/.claude").to_string_lossy().into(),
+                ..Default::default()
+            };
+            crate::repos::save_repos(std::slice::from_ref(&repo)).unwrap();
+            let bin = dir.join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            for tool in ["jq", "tmux", "bwrap"] {
+                if tool != absent {
+                    stub(&bin, tool, "exit 0");
+                }
+            }
+            for tool in ["sh", "cat", "grep", "tail", "tr", "cut", "date", "sed"] {
+                let at = ["/usr/bin", "/bin"]
+                    .iter()
+                    .map(|d| std::path::Path::new(d).join(tool))
+                    .find(|p| p.exists())
+                    .unwrap_or_else(|| panic!("no {tool} on this machine"));
+                std::os::unix::fs::symlink(at, bin.join(tool)).unwrap();
+            }
+            let path = format!("PATH={}", bin.display());
+            let log = dir.join("log").to_string_lossy().into_owned();
+            // Made before the stand-in is in place, so its installs are refused.
+            let script = substrate_script("", "").replace("/tmp/skein-substrate.log", &log);
+            let run = ["/usr/bin/env", "-i", &path, "sh", "-c", &script].map(str::to_string);
+            let _crossing = crate::place::seam::install(Box::new(move |argv: &[String]| {
+                argv.iter()
+                    .any(|a| a.contains("SKEIN_APPROVED_APT="))
+                    .then(|| run.to_vec())
+            }));
+            let refused = start_box(
+                &crate::util::Name::new("thing-x").unwrap(),
+                &repo,
+                "feat/x",
+                "exec bash -l",
+                crate::place::Purpose::Manual,
+            )
+            .expect_err("a box started in a sandbox without its tools");
+            assert!(
+                refused.contains(&format!("missing required tools: {absent}")),
+                "the refusal does not name {absent}: {refused}"
+            );
+        }
     }
 
     /// [`substrate_script`] whole, for a test that runs it with nothing but stubs to install with.

@@ -137,18 +137,11 @@ pub(super) async fn api_create_box(
     }
     let id = skein::act::creating(&name);
     let boxed = name.clone();
-    // `Attach::No`: the terminal path ends by attaching because a person is already looking at it.
-    // A surface that is not a terminal wants the box made and will attach separately, or not at all
-    // — and an attach with nobody on the other end is a tmux session talking to a closed pipe.
-    let command = blocking(move || {
-        skein::sandbox::launch_command_as(
-            &name,
-            &branch,
-            agent.as_deref(),
-            skein::sandbox::Attach::No,
-        )
-    })
-    .await;
+    // The command makes the box and does not attach to it: a surface that wants its terminal opens
+    // it separately, and an attach with nobody on the other end is a tmux session talking to a
+    // closed pipe.
+    let command =
+        blocking(move || skein::sandbox::launch_command_as(&name, &branch, agent.as_deref())).await;
     // An empty command would run, end well, and read as a box that was made.
     let command = match command {
         Ok(command) => command,

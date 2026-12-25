@@ -188,9 +188,9 @@ export function fleetLimitsApplied(res) {
   };
 }
 
-// The host line, from `GET /api/fleet/plan`: `lifecycle_refusal` is the rebuild route's refusal,
-// which carries the lines to run on the host, shown as it is so what somebody is told to type and
-// what skein would have run cannot drift. `size` is the server's words about the fleet's size
+// The host line, from `GET /api/fleet/plan`: `lifecycle_refusal` is the refusal `skein resize`
+// gives, which carries the lines to run on the host, shown as it is so what somebody is told to
+// type is said in one place. `size` is the server's words about the fleet's size
 // (`place::SizePage`), since what the line does differs by how the fleet runs: `title` and `why` are
 // the row's, and `sizedBy` what the line is sized by, said only when there is a line (SKEIN-688).
 // Each is "" when the plan has none.

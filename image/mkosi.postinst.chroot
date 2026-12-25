@@ -47,7 +47,7 @@ JSON
 chown agent:agent /home/agent/.config/docker/daemon.json
 
 # npm's global prefix, agent's (SKEIN-2018): the npm-global prefix every box's PATH leads with
-# (`fleet::binds::NPM_PREFIX`), so src/package-install.sh installs into it without the
+# (`fleet::binds::NPM_PREFIX`), so src/npm-install.sh installs into it without the
 # `sudo npm` it falls back to on a root-owned prefix. /etc/npmrc is Debian npm's global config.
 install -d -o agent -g agent -m 0755 /usr/local/share/npm-global
 echo 'prefix=/usr/local/share/npm-global' > /etc/npmrc

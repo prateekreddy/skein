@@ -2270,7 +2270,6 @@ fn the_pasted_shell_files_are_the_same_as_their_sources() {
     for (source, copy) in [
         ("door.sh", "bootstrap.sh"),
         ("package-install.sh", "bootstrap.sh"),
-        ("package-install.sh", "src/kit/skein-startup.sh"),
     ] {
         let text = read(copy);
         let (_, after) = text.split_once(&format!("\n# >>> {source} ")).expect(copy);

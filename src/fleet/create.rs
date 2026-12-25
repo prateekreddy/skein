@@ -105,7 +105,7 @@ pub fn create_line(sandbox: &str) -> String {
 /// irreversible half worked (SKEIN-467).
 ///
 /// **It lives here, in the library, rather than in either binary** (SKEIN-679). The cockpit's
-/// rebuild route and `skein resize` are one person meeting one wall from two directions, and the
+/// fleet page and `skein resize` are one person meeting one wall from two directions, and the
 /// wall has to say one thing; the CLI stating it in its own voice would be a second message
 /// drifting from the first the moment either is edited. That is the argument [`create_line`] makes
 /// for itself just above — "a second renderer beside the first is exactly the drift the prompt was
@@ -578,112 +578,6 @@ pub(super) fn under(path: &str, dir: &str) -> bool {
     path == dir || path.starts_with(&format!("{dir}/"))
 }
 
-/// What this machine actually has, so a fleet can be sized against it rather than against a number
-/// someone typed once.
-///
-/// Every field is the HOST's — the quantities `sbx create` is about to take a share of, invisible
-/// from inside afterwards. Which is exactly why it answers all-zero in-fleet rather than measuring:
-/// from in there the same three readings describe the sandbox, and a share of a share is not a
-/// proposal, it is a shrink nobody asked for. Reported in MB because that is what the arithmetic
-/// below wants; the UI turns them back into GB, which is how the flags are spelled.
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
-pub struct HostCapacity {
-    pub cpus: u64,
-    /// Total RAM. `0` when it could not be read — reported as unknown rather than guessed, because a
-    /// proposal derived from a wrong total is worse than no proposal.
-    pub memory_mb: u64,
-    /// Free space on [`HostCapacity::disk_path`], which is where the sandbox's disk image grows.
-    pub disk_free_mb: u64,
-    pub disk_total_mb: u64,
-    pub disk_path: String,
-}
-
-/// This machine, measured.
-pub fn host_capacity() -> HostCapacity {
-    // **In-fleet these readings are the SANDBOX's, and reporting them as the host's is worse than
-    // reporting nothing.** `available_parallelism`, `/proc/meminfo` and `df /` all answer about the
-    // machine the process is on, and in-fleet that is the fleet sandbox: measured here at 11 CPUs
-    // and 25.8 GiB against a 12-core host. `proposed_fleet_size` would then offer 70% of the
-    // fleet's own share as "70% of your machine", and a fleet resized from that proposal shrinks
-    // every time somebody accepts it.
-    //
-    // Zero is not a special case invented for this — it is what every field already means by
-    // "could not be read", and [`HostCapacity::memory_mb`] says why that is the right answer:
-    // "reported as unknown rather than guessed, because a proposal derived from a wrong total is
-    // worse than no proposal". Same rule `bootstrap.sh` applies to an ambiguous `$SKEIN_HOME`.
-    //
-    // The honest fix for the DIALOG is not here: a host-sized proposal cannot be made from inside,
-    // so the cockpit has to ask the person or be told by the host. This function's job is to stop
-    // supplying a confident wrong number to it.
-    // **Zeros, always** (SKEIN-576). This describes the machine the fleet sandbox is created ON,
-    // and skein is inside that sandbox: the numbers it could read here are the sandbox's own, which
-    // is the one thing they must not be. A confident wrong number feeding the create's sizing is
-    // worse than nothing, and nothing is what a caller checks for.
-    HostCapacity {
-        cpus: 0,
-        memory_mb: 0,
-        disk_free_mb: 0,
-        disk_total_mb: 0,
-        disk_path: String::new(),
-    }
-}
-
-/// A size for the fleet, proposed from what the host has. Every field is a string in sbx's own
-/// spelling, so the dialog shows exactly what will be passed.
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
-pub struct FleetSize {
-    pub memory: String,
-    pub cpus: String,
-    pub disk: String,
-    pub box_disk_max: String,
-}
-
-/// What skein would ask for, given this host — the numbers the confirmation dialog starts on.
-///
-/// Deliberately a *proposal* and not a default that silently applies. A fleet sandbox is the largest
-/// thing skein creates on someone's machine, and until now it was created by a side effect of
-/// launching a first box, at whatever `fleet_memory` happened to say — 26g, a number chosen for a
-/// different machine. On a 16 GB laptop that is most of the RAM, decided by nobody.
-///
-/// The shares: memory is 70% of the host, which leaves the host itself working while the fleet is
-/// busy; CPUs are all but one, so a saturated fleet still leaves a core to type in, and none are
-/// proposed for a host whose count skein was not told; disk is half the
-/// free space capped at 60 GB, because the image is sparse and grows into what it is given.
-pub fn proposed_fleet_size(host: &HostCapacity) -> FleetSize {
-    let gb = |mb: u64| format!("{}g", (mb / 1024).max(1));
-    // `configured_field`, not the loaded `Config`: `fleet_memory` reads back this build's 26g on a
-    // machine nobody has configured, so deferring to it would defer to a number chosen elsewhere.
-    let memory =
-        crate::config::configured_field("fleet_memory").unwrap_or_else(|| match host.memory_mb {
-            0 => default_fleet_memory_hint(),
-            total => gb((total * 7 / 10).max(4096)),
-        });
-    // From the capacity passed in, not a fresh probe: this function's whole contract is "given this
-    // machine", and a proposal that measured a different one would be untestable and, on a host
-    // whose CPU count skein was told rather than read, wrong.
-    let cpus = crate::config::configured_field("fleet_cpus").unwrap_or_else(|| match host.cpus {
-        0 => String::new(),
-        cpus => cpus.saturating_sub(1).max(1).to_string(),
-    });
-    let disk =
-        crate::config::configured_field("fleet_disk").unwrap_or_else(|| match host.disk_free_mb {
-            0 => "20g".to_string(),
-            free => gb((free / 2).clamp(20 * 1024, 60 * 1024)),
-        });
-    FleetSize {
-        memory,
-        cpus,
-        disk,
-        box_disk_max: load_config().box_disk_max,
-    }
-}
-
-/// The memory to propose when the host will not say how much it has. Named rather than inlined so
-/// the one place a guess survives is obvious.
-fn default_fleet_memory_hint() -> String {
-    "8g".to_string()
-}
-
 /// The host directory the fleet sandbox mounts: the parent of every repo's store.
 ///
 /// sbx mounts a workspace at its **host absolute path** (verified in a real sandbox — the host's
@@ -951,58 +845,6 @@ mod tests {
         );
         let (begun, ended) = steps("some-other-sandbox");
         assert!(begun.is_empty() && ended.is_err(), "{begun:?} {ended:?}");
-    }
-
-    /// The fleet is sized against the machine it is going onto.
-    ///
-    /// It used to be sized by `fleet_memory`, whose default is a number chosen for the machine this
-    /// was written on. On a 16 GB laptop that default is most of the RAM, applied by a first box
-    /// launch, to a sandbox whose memory cannot be changed afterwards without rebuilding it.
-    #[test]
-    fn a_fleet_is_proposed_from_what_the_machine_actually_has() {
-        let _g = env_lock();
-        let home = tempdir();
-        std::env::set_var("SKEIN_HOME", home.as_ref() as &std::path::Path);
-
-        let host = HostCapacity {
-            cpus: 8,
-            memory_mb: 16 * 1024,
-            disk_free_mb: 100 * 1024,
-            disk_total_mb: 500 * 1024,
-            disk_path: "/".into(),
-        };
-        let want = proposed_fleet_size(&host);
-        // 70% of 16 GB, leaving the host itself able to work while the fleet is busy.
-        assert_eq!(want.memory, "11g", "{want:?}");
-        // All but one: a saturated fleet still leaves a core to type in.
-        assert_eq!(want.cpus, "7", "{want:?}");
-        // Half the free space, and the cap: sparse or not, 300 GB of headroom is not a proposal.
-        assert_eq!(want.disk, "50g", "{want:?}");
-
-        // A machine that will not say how much memory it has gets a modest number rather than a
-        // number derived from zero — which is what "70% of unknown" would be.
-        let blind = HostCapacity {
-            cpus: 0,
-            memory_mb: 0,
-            disk_free_mb: 0,
-            ..host.clone()
-        };
-        let want = proposed_fleet_size(&blind);
-        assert_eq!(want.memory, default_fleet_memory_hint());
-        assert_eq!(want.cpus, "", "a count nobody gave: {want:?}");
-        assert_eq!(want.disk, "20g", "sbx's own default, not a guess: {want:?}");
-
-        // What is already configured wins over any proposal: this dialog also opens on a fleet that
-        // has been sized before, and overwriting that with an arithmetic default would silently undo
-        // a decision someone made.
-        let mut config = load_config();
-        config.fleet_memory = "26g".into();
-        config.fleet_cpus = "3".into();
-        save_config(&config).unwrap();
-        let want = proposed_fleet_size(&host);
-        assert_eq!((want.memory.as_str(), want.cpus.as_str()), ("26g", "3"));
-
-        std::env::remove_var("SKEIN_HOME");
     }
 
     #[test]
@@ -1449,46 +1291,6 @@ mod tests {
         );
         std::env::remove_var("SKEIN_FLEET_ROOT");
         std::env::remove_var("SKEIN_HOME");
-    }
-
-    /// The host's capacity is not measured, because what is measurable here is not the host.
-    ///
-    /// `available_parallelism`, `/proc/meminfo` and `df /` all answer about the machine the process
-    /// is standing on, and that is the SANDBOX — 11 CPUs and 25.8 GiB on the fleet this was written
-    /// on, against a 12-core host. `proposed_fleet_size` would then offer 70% of the fleet's own
-    /// share as 70% of the machine, and a fleet resized from that proposal shrinks every time
-    /// somebody accepts it.
-    ///
-    /// Zero is the existing vocabulary for "could not be read", not a new one: `HostCapacity` says
-    /// a wrong total is worse than no proposal.
-    ///
-    /// It used to have a second half, asserting that host-driven skein still measured something —
-    /// there is no host-driven skein (SKEIN-576), and that half went with it. The falsifiability it
-    /// bought is bought instead by asserting **every** field, including the disk path: a
-    /// `host_capacity` that started reading this machine again would fill them, and the one that
-    /// reads most obviously wrong is the path, which would name a directory inside the sandbox.
-    ///
-    /// **What would make this fail**: putting `available_parallelism()` (or the `df` walk) back
-    /// into `host_capacity`.
-    #[test]
-    fn the_capacity_dialog_is_not_offered_a_share_of_a_share() {
-        let inside = host_capacity();
-        assert_eq!(
-            (
-                inside.cpus,
-                inside.memory_mb,
-                inside.disk_free_mb,
-                inside.disk_total_mb
-            ),
-            (0, 0, 0, 0),
-            "skein measured the sandbox it is inside and offered it as the host's capacity: \
-             {inside:?}"
-        );
-        assert_eq!(
-            inside.disk_path, "",
-            "a path was reported for a machine skein cannot see, and it names one in here: \
-             {inside:?}"
-        );
     }
 
     /// **The refusal says what `sbx rm -f` costs, counts it, and still hands over the line**
