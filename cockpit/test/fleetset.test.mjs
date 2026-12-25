@@ -2,7 +2,7 @@ import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import {
   FLEETSET_GROUPS, FLEETSET_ROWS, FLEETSET_PLUGIN_SAVED, fleetBrowserUse, fleetHostLine, fleetSizeSaid, fleetLimitsApplied,
-  fleetMachineSub, fleetPairRefused, fleetPeerLine, fleetSaveRefused, fleetSetRows,
+  fleetMachineSub, fleetPairRefused, fleetPeerLine, fleetHeldRepos, fleetSetRows,
   fleetSetSaid, fleetSetWrite, fleetForgetLines, fleetForgetRefused, FLEETSET_TELEMETRY_SAVED,
   fleetForgetDone, fleetPeersOf, fleetPeerHeard, fleetForgottenByLine,
 } from "../src/fleetset.mjs";
@@ -25,13 +25,10 @@ test("this machine's two switches read as a fresh install has them, and each sav
   assert.match(by("takes_jobs").hint, /A paired machine sends one when .*"Heavy jobs may run on other machines" on\.$/);
 });
 
-test("Holds off refused over held repos says the server's sentence and hands back the repos", () => {
-  // Fails if the 409's JSON is shown raw, its repos are dropped, or another refusal is read as
-  // naming repos.
-  const body = JSON.stringify({ error: "mini-01 holds web, so it cannot be set to hold no repos.", repos: ["web"] });
-  assert.deepEqual(fleetSaveRefused(409, body), { said: "Not saved: mini-01 holds web, so it cannot be set to hold no repos.", repos: ["web"] });
-  assert.deepEqual(fleetSaveRefused(400, "too small"), { said: "Not saved: too small", repos: [] });
-  assert.deepEqual(fleetSaveRefused(409, "not json"), { said: "Not saved: not json", repos: [] });
+test("Holds off refused over held repos hands back the repos", () => {
+  // Fails if its repos are dropped, or another refusal is read as naming repos.
+  assert.deepEqual(fleetHeldRepos({ error: "mini-01 holds web, so it cannot be set to hold no repos.", repos: ["web"] }), ["web"]);
+  assert.deepEqual(fleetHeldRepos({ error: "too small" }), []);
   assert.equal(fleetMachineSub({ machine: "mini-01" }), "mini-01");
   assert.equal(fleetMachineSub(null), "");
 });

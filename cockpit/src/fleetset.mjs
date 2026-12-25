@@ -230,19 +230,10 @@ export function fleetMachineSub(status) {
   return name;
 }
 
-// What a refused save says, from the status and body `POST /api/settings` answered: the server's
-// sentence, and for Holds repos and boxes turned off over held repos (a 409 carrying
-// `{ error, repos }`), the repos, so the page can offer each one's page to move or remove it.
-export function fleetSaveRefused(status, text) {
-  const raw = String(text == null ? "" : text).trim();
-  if (status === 409) {
-    try {
-      const v = JSON.parse(raw);
-      const repos = Array.isArray(v.repos) ? v.repos.filter(x => typeof x === "string") : [];
-      if (typeof v.error === "string" && v.error) return { said: `Not saved: ${v.error}`, repos };
-    } catch { /* not the switch's answer: said as it came */ }
-  }
-  return { said: `Not saved: ${raw || `the server answered ${status}`}`, repos: [] };
+// The repos a refused save of Holds repos and boxes names (`POST /api/settings`'s `{ error, repos }`),
+// so the page can offer each one's page to move or remove it; none for any other refusal.
+export function fleetHeldRepos(answer) {
+  return Array.isArray(answer.repos) ? answer.repos.filter(x => typeof x === "string") : [];
 }
 
 // One paired machine's line, from `GET /api/machine/peers` (`machine::pair::Peer`, SKEIN-1740): its

@@ -36,6 +36,7 @@ use tokio_stream::StreamExt;
 
 use skein::cockpit::NEXT;
 
+mod answer;
 mod asks;
 mod boxes;
 mod door;
@@ -60,6 +61,7 @@ mod update;
 mod upload;
 mod versions;
 
+use answer::*;
 use asks::*;
 use boxes::*;
 use door::*;
@@ -1049,24 +1051,6 @@ fn scratch_dir(what: &str) -> std::path::PathBuf {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("a scratch directory for this test");
     dir
-}
-
-/// A route's work that died: it panicked, or the server was stopping. Answered as a 500, which the
-/// page reads as no answer and keeps what it last drew. **Never an empty list in its place**, which
-/// the page draws as nothing there: an Inbox with nothing in it (SKEIN-2080).
-#[derive(Debug)]
-struct Died(tokio::task::JoinError);
-
-impl IntoResponse for Died {
-    fn into_response(self) -> Response {
-        let why = format!("skein could not answer this: {}", self.0);
-        (StatusCode::INTERNAL_SERVER_ERROR, why).into_response()
-    }
-}
-
-/// Run `work` off the threads that carry every terminal, and hand back what it answered.
-async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Result<T, Died> {
-    tokio::task::spawn_blocking(work).await.map_err(Died)
 }
 
 /// The startup lines below are what the server's log says when one of its own installs or repairs

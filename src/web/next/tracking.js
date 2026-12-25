@@ -106,11 +106,7 @@ function drawTracking() {
 
 // The answer of every write is the new `GET /api/sync`, with a `warning` when something is left
 // to do (a token that could not be revoked yet).
-async function trkSend(url, init) {
-  const r = await fetch(url, init);
-  if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim().split("\n")[0]);
-  return r.json();
-}
+const trkSend = (url, init) => ask(url, { line: true, ...init });
 // One save at a time, each the card as it was when the field was left. What is typed in the card
 // meanwhile stays (`rdSent`, redraw.js).
 let trkSaving = Promise.resolve();
@@ -135,7 +131,7 @@ async function trkSaveCard(to, sent, settle) {
   setTimeout(drawTracking);
   const before = new Set(((TRK.status && TRK.status.connections) || []).map(c => c.id));
   try {
-    const s = await trkSend("/api/sync/connections", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const s = await trkSend("/api/sync/connections", { method: "POST", json: body });
     TRK.status = s; trkTicket++;
     let saved = id;
     if (!id) {
@@ -164,7 +160,7 @@ async function trkDrop(id, kind) {
   drawTracking();
   const url = kind === "forget" ? `/api/sync/connections/${encodeURIComponent(id)}/token` : `/api/sync/connections/${encodeURIComponent(id)}`;
   try {
-    const s = await trkSend(url, { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: typed.trim() }) });
+    const s = await trkSend(url, { method: "DELETE", json: { name: typed.trim() } });
     TRK.status = s; trkTicket++; TRK.ask = null;
     const said = kind === "forget" ? "Its token is forgotten." : `${id} is removed.`;
     if (kind === "forget") TRK.said[id] = { text: s.warning ? `${said} ${s.warning}` : said, tone: s.warning ? "bad" : "ok" };

@@ -312,6 +312,28 @@ function localStamp(iso, short = false) {
   return short ? time : `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${time}`;
 }
 
+// ── answer.mjs ──
+// The one reader of a refusal (SKEIN-2111). `ask` (src/web/next/boot.js) throws an Error carrying
+// what this gives.
+//
+// A handler refuses with `{ error, code?, … }` and a status that is true of it
+// (src/bin/skein-server/answer.rs): `error` is why, for a person. What stands in front of the
+// handlers, the check on who may call and a body that is not the JSON a route takes, refuses in
+// plain words, which are the reason as they are. A proxy's error page is no reason.
+
+// `{ status, error, answer, message }` of a refusal whose body was `text`: `error` the reason, or ""
+// when none was given; `answer` the whole object, for what comes beside it; and `message` what to
+// say, which is never empty. `line` cuts it to its first line: `true`, or the most characters of it.
+function refusalOf(status, statusText, text, line) {
+  const said = String(text || "").trim();
+  let answer = null;
+  try { answer = JSON.parse(said); } catch { /* a refusal in words */ }
+  if (!answer || typeof answer !== "object") answer = null;
+  let error = answer ? String(answer.error || "").trim() : said.startsWith("<") ? "" : said;
+  if (line) error = error.split("\n")[0].slice(0, line === true ? undefined : line);
+  return { status, error, answer: answer || {}, message: error || statusText || `the server answered ${status}` };
+}
+
 // ── arrival.mjs ──
 // A repo's GitHub identity and its tracker, asked on its page when skein could not settle them
 // itself (SKEIN-1751, `docs/designs/move-a-repo.md` "On the target"). A repo moved here from another
@@ -2153,19 +2175,10 @@ function fleetMachineSub(status) {
   return name;
 }
 
-// What a refused save says, from the status and body `POST /api/settings` answered: the server's
-// sentence, and for Holds repos and boxes turned off over held repos (a 409 carrying
-// `{ error, repos }`), the repos, so the page can offer each one's page to move or remove it.
-function fleetSaveRefused(status, text) {
-  const raw = String(text == null ? "" : text).trim();
-  if (status === 409) {
-    try {
-      const v = JSON.parse(raw);
-      const repos = Array.isArray(v.repos) ? v.repos.filter(x => typeof x === "string") : [];
-      if (typeof v.error === "string" && v.error) return { said: `Not saved: ${v.error}`, repos };
-    } catch { /* not the switch's answer: said as it came */ }
-  }
-  return { said: `Not saved: ${raw || `the server answered ${status}`}`, repos: [] };
+// The repos a refused save of Holds repos and boxes names (`POST /api/settings`'s `{ error, repos }`),
+// so the page can offer each one's page to move or remove it; none for any other refusal.
+function fleetHeldRepos(answer) {
+  return Array.isArray(answer.repos) ? answer.repos.filter(x => typeof x === "string") : [];
 }
 
 // One paired machine's line, from `GET /api/machine/peers` (`machine::pair::Peer`, SKEIN-1740): its
@@ -4220,19 +4233,15 @@ function inboxStale(refusal, when) {
   return null;
 }
 
-// What the card says when its answer was refused, from the route's status and body. The box
+// What the card says when its answer was refused, from the refusal (`refusalOf`, answer.mjs). The box
 // withdrew or replaced the question first ([`inboxStale`]); or another answer got there first, the
 // route's 409 in words (SKEIN-1564), which says what that answer was and is said whole, and the
 // card is `answered`, so a line typed on it goes; or the server's own words, and the status when
 // it gave none.
-function inboxRefused(status, body, when) {
-  const said = String(body || "").trim();
-  let refusal = null;
-  try { refusal = JSON.parse(said); } catch { /* a refusal in words */ }
-  const stale = inboxStale(refusal, when);
+function inboxRefused({ status, error, answer }, when) {
+  const stale = inboxStale(answer, when);
   if (stale) return { text: stale.text, withdrawn: stale.withdrawn, answered: false };
-  if (status === 409 && said && !refusal) return { text: said, withdrawn: false, answered: true };
-  return { text: said || `Not recorded (HTTP ${status}).`, withdrawn: false, answered: false };
+  return { text: error || `Not recorded (HTTP ${status}).`, withdrawn: false, answered: status === 409 && !!error };
 }
 
 // What a phone's list says of the ask that filled the screen and went away (`key`, `inboxKeyOf`'s),

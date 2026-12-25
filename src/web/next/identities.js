@@ -90,9 +90,7 @@ async function loadIdsListing(id, again) {
   delete IDS.listErr[id];
   drawIds();
   try {
-    const r = await fetch(`/api/github/repos?identity=${encodeURIComponent(id)}`);
-    if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim());
-    IDS.listing[id] = await r.json();
+    IDS.listing[id] = await ask(`/api/github/repos?identity=${encodeURIComponent(id)}`);
   } catch (e) {
     IDS.listing[id] = { repos: [], notes: [], cut: false };
     IDS.listErr[id] = e.message;
@@ -109,9 +107,7 @@ async function idsMore(credId) {
   IDS.said[credId] = { text: "Asking GitHub for more…", tone: "" };
   drawIds();
   try {
-    const r = await fetch(`/api/github/repos?identity=${encodeURIComponent(id)}&credential=${encodeURIComponent(credId)}&page=${page}`);
-    if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim());
-    const got = await r.json();
+    const got = await ask(`/api/github/repos?identity=${encodeURIComponent(id)}&credential=${encodeURIComponent(credId)}&page=${page}`);
     if (IDS.listing[id]) IDS.listing[id] = idnWithMore(IDS.listing[id], credId, got);
     delete IDS.said[credId];
   } catch (e) {
@@ -427,18 +423,13 @@ function drawIds() {
 // `token` is what is known of a token being sent, for a refusal that may be an organisation's
 // approval (`idnOrgPending`): the open identity's `login` and whether the token typed is `classic`.
 async function idsSend(url, opts, token) {
-  const r = await fetch(url, opts);
-  const text = await r.text();
-  if (!r.ok) {
+  try { return await ask(url, opts); } catch (e) {
+    if (!e.status) throw e;
     // GitHub's address for authorising the token, when the refusal came with one. Read here and
     // drawn as a link; never fetched.
-    const said = text.trim() || r.statusText;
-    const sso = idnSsoUrl(r.headers.get("x-skein-sso-url"));
-    const e = new Error(idnRefusal(said, sso, token));
-    e.link = idnSsoLink(said, sso, "", Date.now());
-    throw e;
+    const sso = idnSsoUrl(e.answer.sso_url || e.sso);
+    throw Object.assign(new Error(idnRefusal(e.message, sso, token)), { link: idnSsoLink(e.message, sso, "", Date.now()) });
   }
-  try { return JSON.parse(text); } catch { return null; }
 }
 async function idsTick(credId, slug, on) {
   const c = idsCred(credId);
@@ -449,7 +440,7 @@ async function idsTick(credId, slug, on) {
   IDS.said[credId] = { text: "saving…", tone: "" };
   drawIds();
   try {
-    await idsSend("/api/fleet/git-credentials", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(made.body) });
+    await idsSend("/api/fleet/git-credentials", { method: "POST", json: made.body });
     // A tick under an identity the repo does not use does nothing for its boxes: said, with the
     // switch offered, and kept until it is answered (SKEIN-1986).
     const effect = on ? idnTickEffect(IDS.open, slug, IDS.repos, IDS.grants) : null;
@@ -469,7 +460,7 @@ async function idsReplace(credId) {
   drawIds();
   try {
     const token = document.getElementById("idstoken").value.trim();
-    await idsSend("/api/fleet/git-credentials", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: credId, token }) }, idsAsked(token));
+    await idsSend("/api/fleet/git-credentials", { method: "POST", json: { id: credId, token } }, idsAsked(token));
     IDS.form = null;
     idsOk(credId, "Replaced. Its ticks are as they were.");
   } catch (e) {
@@ -488,7 +479,7 @@ async function idsRemove(credId) {
   drawIds();
   try {
     const bare = idnRemoval(idsCred(credId) || { id: credId, repos: [] }, idsIdentity(IDS.open), IDS.repos, NX.boxes).bare;
-    const d = await idsSend(`/api/fleet/git-credentials/${encodeURIComponent(credId)}`, { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: typed.trim() }) });
+    const d = await idsSend(`/api/fleet/git-credentials/${encodeURIComponent(credId)}`, { method: "DELETE", json: { name: typed.trim() } });
     const problems = [...new Set((d && d.problems) || [])];
     IDS.form = null;
     // The repos left with no token are rows of Needs attention once the identities are read again,
@@ -515,7 +506,7 @@ async function idsAdd() {
   drawIds();
   try {
     const token = document.getElementById("idstoken").value.trim();
-    await idsSend("/api/fleet/git-credentials", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...made.body, token }) }, idsAsked(token));
+    await idsSend("/api/fleet/git-credentials", { method: "POST", json: { ...made.body, token } }, idsAsked(token));
     IDS.form = null;
     idsOk("add", `Added as ${made.body.id}. Its repos' boxes are being given it.`);
     delete IDS.listing[IDS.open];
@@ -537,7 +528,7 @@ async function idsSaveIdentity(kind) {
   drawIds();
   try {
     const url = was ? `/api/fleet/identities/${encodeURIComponent(was.id)}` : "/api/fleet/identities";
-    const now = await idsSend(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(made.body) });
+    const now = await idsSend(url, { method: "POST", json: made.body });
     IDS.form = null;
     if (was) idsOk(key, "Saved. Its repos and tokens are as they were; a box that is running commits as before until it restarts.");
     else {
@@ -577,7 +568,7 @@ async function idsSetUpApp() {
   delete IDS.said[":app"];
   drawIds();
   try {
-    const app = await idsSend("/api/fleet/github-app", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(made.body) });
+    const app = await idsSend("/api/fleet/github-app", { method: "POST", json: made.body });
     IDS.form = null;
     const href = idnSsoUrl(app && app.install_url);
     IDS.said[":app"] = {
@@ -612,9 +603,7 @@ function idsWatchInstall() {
     idsInstallTimer = 0;
     if (IDS.open !== open) return;
     try {
-      const r = await fetch(`/api/github/repos?identity=${encodeURIComponent(open)}`, { method: "GET" });
-      if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim());
-      const got = await r.json();
+      const got = await ask(`/api/github/repos?identity=${encodeURIComponent(open)}`, { method: "GET" });
       if (IDS.open !== open) return;
       IDS.listing[open] = got;
       delete IDS.listErr[open];
@@ -638,7 +627,7 @@ async function idsMoveRepo(repo, to) {
   drawIds();
   try {
     const none = to === IDN_NONE;
-    await idsSend(`/api/repos/${encodeURIComponent(repo)}/settings`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ identity: none ? "" : to }) });
+    await idsSend(`/api/repos/${encodeURIComponent(repo)}/settings`, { method: "POST", json: { identity: none ? "" : to } });
     idsOk("top", none ? `${repo} is set to No identity. Its boxes get no GitHub token; running boxes keep committing as before until they restart.`
       : `${repo} now uses ${idnIdentityName(IDS.grants, to)}. New boxes get it now; running boxes keep committing as before until they restart.`);
   } catch (e) {
@@ -658,8 +647,8 @@ async function idsPickToken(repo, identity, slug, to) {
   delete IDS.said[key];
   drawIds();
   try {
-    if (made.tick) await idsSend("/api/fleet/git-credentials", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(made.tick) });
-    await idsSend(`/api/repos/${encodeURIComponent(repo)}/settings`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token: made.token }) });
+    if (made.tick) await idsSend("/api/fleet/git-credentials", { method: "POST", json: made.tick });
+    await idsSend(`/api/repos/${encodeURIComponent(repo)}/settings`, { method: "POST", json: { token: made.token } });
     const kept = made.kept.length ? ` ${made.kept.map(k => k[0].toUpperCase() + k.slice(1)).join(", ")} ${made.kept.length === 1 ? "stays" : "stay"} allowed for ${repo}, unused.` : "";
     idsOk("top", `${repo} now uses ${made.name}.${kept} Its boxes are being given it.`);
   } catch (e) {
@@ -680,8 +669,8 @@ async function idsAllow(repo, identity, slug, cred, andSwitch) {
   delete IDS.said[key];
   drawIds();
   try {
-    await idsSend("/api/fleet/git-credentials", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(made.body) });
-    if (andSwitch) await idsSend(`/api/repos/${encodeURIComponent(repo)}/settings`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ identity }) });
+    await idsSend("/api/fleet/git-credentials", { method: "POST", json: made.body });
+    if (andSwitch) await idsSend(`/api/repos/${encodeURIComponent(repo)}/settings`, { method: "POST", json: { identity } });
     IDS.offer = null;
     const name = idnTokenName(c, idsDetail(cred)).ref;
     idsOk("top", andSwitch
@@ -703,7 +692,7 @@ async function idsRename(credId) {
   delete IDS.said[credId];
   drawIds();
   try {
-    await idsSend("/api/fleet/git-credentials", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(made.body) });
+    await idsSend("/api/fleet/git-credentials", { method: "POST", json: made.body });
     IDS.form = null;
     idsOk(credId, `Renamed ${made.body.label}.`);
   } catch (e) {
@@ -722,7 +711,7 @@ async function idsStoreRead() {
   delete IDS.said[":read"];
   drawIds();
   try {
-    await idsSend("/api/fleet/git-read-token", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token: document.getElementById("idsreadtoken").value.trim() }) });
+    await idsSend("/api/fleet/git-read-token", { method: "POST", json: { token: document.getElementById("idsreadtoken").value.trim() } });
     IDS.form = null;
     idsOk(":read", was ? "Replaced. The boxes are being given the new one." : "Stored. The boxes are being given it.");
   } catch (e) {
@@ -735,7 +724,7 @@ async function idsForgetRead() {
   IDS.busy = "read";
   drawIds();
   try {
-    const d = await idsSend("/api/fleet/git-read-token", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token: "" }) });
+    const d = await idsSend("/api/fleet/git-read-token", { method: "POST", json: { token: "" } });
     const problems = (d && d.problems) || [];
     IDS.form = null;
     if (problems.length) IDS.said[":read"] = { text: `Forgotten on this machine, but:\n${[...new Set(problems)].join("\n")}`, tone: "bad" };
@@ -763,7 +752,7 @@ async function idsCheckAll() {
 }
 async function idsWithdrawPair(from, repo) {
   try {
-    await idsSend("/api/fleet/git-pairs/withdraw", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ from, repo }) });
+    await idsSend("/api/fleet/git-pairs/withdraw", { method: "POST", json: { from, repo } });
     idsOk("top", `A box of ${from} that asks to push to ${repo} is put to you again. Boxes already let in keep their access until you end it.`);
   } catch (e) {
     IDS.said.top = { text: `Every box of ${from} may still push to ${repo}: ${e.message}`, tone: "bad" };
