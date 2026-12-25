@@ -400,15 +400,18 @@ pub fn who_needs_you_from(views: &[BoxView]) -> Vec<Row> {
     let refs_unread = give_refs(&mut rows);
     rows.extend(refs_unread);
 
-    rows.sort_by(|a, b| {
-        a.need
-            .cmp(&b.need)
-            // Longest-waiting first, and unknown last: "we do not know how long" is not evidence of
-            // urgency, and putting it first would make every row with a missing timestamp shout.
-            .then(waited(b).cmp(&waited(a)))
-            .then(a.name.cmp(&b.name))
-    });
+    rows.sort_by(by_need);
     rows
+}
+
+/// The order of the Inbox: by need, then longest-waiting first and unknown last ("we do not know how
+/// long" is not evidence of urgency, and putting it first would make every row with a missing
+/// timestamp shout), then by name.
+fn by_need(a: &Row, b: &Row) -> std::cmp::Ordering {
+    a.need
+        .cmp(&b.need)
+        .then(waited(b).cmp(&waited(a)))
+        .then(a.name.cmp(&b.name))
 }
 
 /// The kinds the owner answers through `POST /api/queue/:ref`, each by its row's ref.
@@ -1194,8 +1197,8 @@ fn seconds_since(rfc3339: &str) -> Option<i64> {
 
 /// Does anything box `name` asked of the owner still wait for an answer? The rollout's "truly
 /// idle" (`fleet::idle::truly`) is handed this by skein-server, so `fleet` does not read the queue. Read through the same
-/// filters the Inbox ranks with ([`decisions`], [`disk_decisions`], [`permission_decisions`]), so
-/// "waiting on you" cannot mean one thing in the Inbox and another here. A queue that cannot be
+/// filters the Inbox ranks with ([`decisions`], [`disk_decisions`], [`permission_decisions`],
+/// [`rule_decisions`]), so "waiting on you" cannot mean one thing in the Inbox and another here. A queue that cannot be
 /// read is an error, not an empty list: an unreadable queue must not read as nothing waiting (the
 /// Inbox draws it as a [`Source::Unread`] row for the same reason).
 pub fn waits_on_owner(name: &str) -> Result<bool, String> {
@@ -1211,13 +1214,19 @@ pub fn waits_on_owner(name: &str) -> Result<bool, String> {
         crate::diskask::with_figures(crate::diskask::list(&sandbox)?),
         &no_repos,
     ));
-    let (prompts, unread) = crate::permask::fleet_prompts();
-    if let Some((_, e)) = unread.iter().find(|(b, _)| b == name) {
-        return Err(format!(
-            "{name}'s permission prompts could not be read: {e}"
-        ));
-    }
+    let unread = |what: &str, unread: Vec<(String, String)>| {
+        let mut of_box = unread.into_iter().filter(|(b, _)| b == name);
+        match of_box.next() {
+            Some((_, e)) => Err(format!("{name}'s {what} could not be read: {e}")),
+            None => Ok(()),
+        }
+    };
+    let (prompts, missing) = crate::permask::fleet_prompts();
+    unread("permission prompts", missing)?;
     rows.extend(permission_decisions(prompts, &no_repos));
+    let (rule_asks, missing) = crate::box_rules::fleet_rule_asks();
+    unread("requests to change rules", missing)?;
+    rows.extend(rule_decisions(rule_asks, &no_repos));
     Ok(rows.iter().any(|r| r.name == name))
 }
 
@@ -1278,24 +1287,27 @@ mod tests {
     }
 
     fn ordered(mut rows: Vec<Row>) -> Vec<String> {
-        rows.sort_by(|a, b| {
-            a.need
-                .cmp(&b.need)
-                .then(waited(b).cmp(&waited(a)))
-                .then(a.name.cmp(&b.name))
-        });
+        rows.sort_by(by_need);
         rows.into_iter().map(|r| r.name).collect()
     }
 
-    /// An unknown age does not shout. It is the absence of evidence, not evidence of urgency.
+    /// **What needs you is first, then what waited longest, then by name**, and an unknown age does
+    /// not shout: it is the absence of evidence, not evidence of urgency.
+    ///
+    /// What would make it fail: [`by_need`] with any of its three parts turned round or left out.
     #[test]
     fn a_row_with_no_known_age_sorts_last_within_its_rank() {
         let rows = ordered(vec![
+            boxed("working-long", 2, Some(9000)),
             boxed("unknown", 0, None),
-            boxed("recent", 0, Some(5)),
+            boxed("recent-b", 0, Some(5)),
+            boxed("recent-a", 0, Some(5)),
             boxed("older", 0, Some(500)),
         ]);
-        assert_eq!(rows, vec!["older", "recent", "unknown"]);
+        assert_eq!(
+            rows,
+            ["older", "recent-a", "recent-b", "unknown", "working-long"]
+        );
     }
 
     /// **"Nothing needs you" is a state, not an empty list.**
@@ -2001,6 +2013,119 @@ mod tests {
             .collect();
         assert_eq!(waiting, ["web-one"], "{rows:?}");
         assert_ne!(standing(&rows), Standing::Calm);
+    }
+
+    /// **A box waits on its owner while anything it asked for is unanswered, whatever it asked**,
+    /// and only that box: the rollout restarts a box this says `false` of. One whose asks cannot be
+    /// read is an error, never a box with nothing waiting.
+    ///
+    /// Each box files its one ask in its own outbox, as its tools do.
+    ///
+    /// What would make it fail: any one of the reads left out of [`waits_on_owner`] (that kind's box
+    /// is said to wait on nobody), the box's name not compared (`quiet` waits), an answered ask
+    /// still counted, or a read's failure passed over.
+    #[test]
+    fn a_box_with_any_ask_unanswered_waits_on_its_owner() {
+        let _lock = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let fleet = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &*home);
+        env.set("SKEIN_FLEET_ROOT", &*fleet);
+        std::fs::write(
+            crate::state::home::config(&home),
+            r#"{"fleet_sandbox":"skein-fleet"}"#,
+        )
+        .unwrap();
+        let now = chrono::Utc::now().to_rfc3339();
+        let asks = [
+            (
+                "asks-question",
+                "q-0000aaa1",
+                "question",
+                serde_json::json!({"question": "keep it?", "options": ["Keep it"]}),
+            ),
+            (
+                "asks-package",
+                "p-0000aaa1",
+                "package",
+                serde_json::json!({"manager": "apt", "packages": ["jq"], "why": "tests"}),
+            ),
+            (
+                "asks-write",
+                "w-0000aaa1",
+                "write",
+                serde_json::json!({"repo": "acme/docs", "reason": "publish"}),
+            ),
+            (
+                "asks-disk",
+                "d-0000aaa1",
+                "disk",
+                serde_json::json!({"size": "20g", "why": "the index"}),
+            ),
+            (
+                "asks-permission",
+                "toolu_1",
+                "permission",
+                serde_json::json!({"session": "s1", "tool": "Bash", "input": {"command": "ls"},
+                    "rules": [], "agent": "", "box": "asks-permission"}),
+            ),
+            (
+                "asks-rule",
+                "p-0000aaa2",
+                "rule",
+                serde_json::json!({"change": "add", "text": "lint first", "scope": "box",
+                    "reason": "it keeps failing CI"}),
+            ),
+        ];
+        let boxes = asks.iter().map(|(b, ..)| *b).chain(["quiet"]);
+        for b in boxes.clone() {
+            std::fs::create_dir_all(crate::outbox::box_outbox_dir(b)).unwrap();
+            std::fs::create_dir_all(crate::state::boxes::of_box(&home, b)).unwrap();
+        }
+        crate::fleet::set_box_disk_limit(
+            &crate::util::Name::new("asks-disk").unwrap(),
+            Some("10g"),
+        )
+        .unwrap();
+        // The session that files a permission prompt is the one its engine says is beating.
+        let engine = crate::reports::report("asks-permission", crate::reports::ENGINE);
+        std::fs::create_dir_all(engine.parent().unwrap()).unwrap();
+        std::fs::write(
+            engine,
+            serde_json::json!({"box": "asks-permission", "from": "mod", "shape": "attention-1",
+                "session": "s1", "state": "permission", "at": now, "seen": now})
+            .to_string(),
+        )
+        .unwrap();
+        let waiting = || -> Vec<&str> {
+            boxes
+                .clone()
+                .filter(|b| waits_on_owner(b).unwrap_or_else(|e| panic!("{b}: {e}")))
+                .collect()
+        };
+        assert_eq!(waiting(), Vec::<&str>::new(), "nothing is asked yet");
+        for (b, id, kind, body) in &asks {
+            let envelope =
+                serde_json::json!({"schema": 1, "id": id, "kind": kind, "at": now, "body": body});
+            std::fs::write(
+                std::path::Path::new(&crate::outbox::box_outbox_dir(b)).join(format!("{id}.json")),
+                envelope.to_string(),
+            )
+            .unwrap();
+        }
+        assert_eq!(waiting(), asks.each_ref().map(|(b, ..)| *b));
+
+        let package = crate::substrate::list("skein-fleet").unwrap().remove(0);
+        crate::substrate::decide(&package, false, false).expect("denied");
+        assert!(!waiting().contains(&"asks-package"), "it was answered");
+
+        // Its copies cannot be made any more: where skein keeps them is a file.
+        let copies = crate::outbox::copies_dir("asks-rule");
+        std::fs::remove_dir_all(&copies).unwrap();
+        std::fs::write(&copies, "not a directory").unwrap();
+        waits_on_owner("asks-rule").expect_err("asks that could not be read were said to be none");
+        assert_eq!(waits_on_owner("quiet"), Ok(false), "another box's trouble");
     }
 
     /// Make `path` a file nobody but root can read, and check that it is one: a test run as root

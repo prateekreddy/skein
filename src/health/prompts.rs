@@ -140,7 +140,7 @@ pub fn login_health(asking: &[(String, LoginPrompt)], fleet_live: bool) -> Healt
     let Some((first, _)) = asking.first() else {
         return HealthCheck::satisfied("no box is waiting at Claude Code's sign-in screen");
     };
-    if !asking.iter().any(|(_, prompt)| prompt.is_certain()) {
+    let Some((certain, _)) = asking.iter().find(|(_, prompt)| prompt.is_certain()) else {
         let detail = asking
             .iter()
             .map(|(name, prompt)| format!("{name} {}", prompt.says()))
@@ -155,7 +155,7 @@ pub fn login_health(asking: &[(String, LoginPrompt)], fleet_live: bool) -> Healt
             boxes: asking.iter().map(|(name, _)| name.clone()).collect(),
             ..HealthCheck::unknown(detail)
         };
-    }
+    };
     let detail = asking
         .iter()
         .map(|(name, prompt)| format!("{name} {}", prompt.says()))
@@ -168,21 +168,21 @@ pub fn login_health(asking: &[(String, LoginPrompt)], fleet_live: bool) -> Healt
             // at the sign-in screen while the fleet holds a working login is `loginRestartAlso`'s
             // `login`, which `boxRestartPlan` restarts whole (cockpit/src/login.mjs).
             true => format!(
-                "Restart, on {first}'s page or on this row of the Inbox — the fleet holds a \
+                "Restart, on {certain}'s page or on this row of the Inbox — the fleet holds a \
                  working login, and a start hands it to the box"
             ),
             false => format!(
-                "Log in to claude, on this row of the Inbox, then Restart on {first}'s page — \
+                "Log in to claude, on this row of the Inbox, then Restart on {certain}'s page — \
                  the fleet holds no working login, so there is none to hand the box"
             ),
         },
         match fleet_live {
             true => format!(
-                "{first} waits at Claude Code's sign-in screen and does no work until it is \
+                "{certain} waits at Claude Code's sign-in screen and does no work until it is \
                  restarted or someone signs it in from its terminal"
             ),
             false => format!(
-                "{first}, and every box started after it, opens on the sign-in screen and does no \
+                "{certain}, and every box started after it, opens on the sign-in screen and does no \
                  work until the fleet holds a login"
             ),
         },
@@ -443,7 +443,8 @@ mod tests {
     /// **A box that is only stale is a warning, and beside a box that will certainly ask it is
     /// part of the fault** (SKEIN-490). What would make it fail: a stale-only check that is a
     /// fault (the banner goes red over a doubt), one that is calm (the doubt is said nowhere), or
-    /// a certain prompt demoted to a warning because a stale box was named first.
+    /// a certain prompt demoted to a warning because a stale box was named first, or whose fix
+    /// names the stale box (SKEIN-2083).
     #[test]
     fn a_stale_box_is_a_warning_unless_a_box_beside_it_will_certainly_ask() {
         let stale = ("web-main".to_string(), LoginPrompt::Stale { hours_ago: 14 });
@@ -462,10 +463,8 @@ mod tests {
         assert!(!only.if_declined.is_empty());
         assert_eq!(only.boxes, ["web-main".to_string()]);
 
-        let both = login_health(
-            &[stale, ("api-fix".to_string(), LoginPrompt::Expired)],
-            true,
-        );
+        let both_asking = [stale, ("api-fix".to_string(), LoginPrompt::Expired)];
+        let both = login_health(&both_asking, true);
         assert!(both.is_fault());
         assert!(
             both.detail.contains("last worked 14 hours ago"),
@@ -473,6 +472,20 @@ mod tests {
             both.detail
         );
         assert!(both.detail.contains("api-fix holds"), "{}", both.detail);
+        // The step and the cost are the box's that will certainly ask, whichever is named first.
+        for fleet_live in [true, false] {
+            let check = login_health(&both_asking, fleet_live);
+            assert!(
+                check.fix.contains("on api-fix's page") && !check.fix.contains("web-main"),
+                "{}",
+                check.fix
+            );
+            assert!(
+                check.if_declined.starts_with("api-fix"),
+                "{}",
+                check.if_declined
+            );
+        }
     }
 
     /// **`skein doctor`'s login line: dead is a failure, stale a warning that says when it last
