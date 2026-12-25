@@ -279,7 +279,9 @@ pub struct DiskDemand {
     /// the line with nothing for any box to free — and so is a fleet sitting exactly on it.
     /// Nothing is asked of anybody then; who is still told is [`crate::announce`]'s question.
     pub over_by: u64,
-    /// Every box holding disk, largest first — [`biggest_first`] itself, never a second ordering.
+    /// Every running box holding disk, largest first: [`biggest_first`]'s order, less the boxes
+    /// that are stopped. An ask goes to a box's agent, and a stopped box has none to read it; the
+    /// disk's health row names the largest boxes to the person, stopped or not.
     pub boxes: Vec<(String, u64)>,
 }
 
@@ -289,11 +291,17 @@ pub struct DiskDemand {
 /// a thirty-second gate, so one tick's verdict and its demand are the same
 /// reading rather than two.
 pub(crate) fn disk_demand() -> DiskDemand {
+    let up = crate::fleet::fleet_liveness();
+    let mut boxes = biggest_first();
+    // An empty map is a fleet whose boxes could not be read, not one with none running.
+    if !up.is_empty() {
+        boxes.retain(|(name, _)| up.get(name) == Some(&true));
+    }
     DiskDemand {
         over_by: crate::fleet::fleet_resources()
             .map(|r| over_by(&r))
             .unwrap_or(0),
-        boxes: biggest_first(),
+        boxes,
     }
 }
 
