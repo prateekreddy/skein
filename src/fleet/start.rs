@@ -1703,6 +1703,11 @@ fn uncapped_warning(name: &str, why: &str) -> String {
             "skein started it without naming the cgroup tree: `skein restart {name}` starts it \
              with one"
         )
+    } else if why.contains("limit-not-written") {
+        format!(
+            "Its cgroup is there and the ceiling could not be written on it: `skein restart \
+             {name}` tries again"
+        )
     } else {
         "This sandbox will not give a box a cgroup of its own, and no setting of skein's \
                   changes that. The ceilings on the fleet as a whole still hold, and `skein \
@@ -2432,6 +2437,12 @@ mod tests {
             "skein: web-main is running WITHOUT a memory ceiling (no-limit-computed); a runaway \
              build in it can take down every other box in the fleet. skein's memory plan gave it \
              none: `skein restart web-main` puts it under the current one."
+        );
+        assert_eq!(
+            uncapped_warning("web-main", "limit-not-written"),
+            "skein: web-main is running WITHOUT a memory ceiling (limit-not-written); a runaway \
+             build in it can take down every other box in the fleet. Its cgroup is there and the \
+             ceiling could not be written on it: `skein restart web-main` tries again."
         );
         for why in ["no-cgroup-delegation", "could-not-join-cgroup"] {
             assert_eq!(

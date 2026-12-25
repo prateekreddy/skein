@@ -624,16 +624,15 @@ pub fn apply_box_limits() -> Result<Vec<String>, String> {
     }
     for (name, _) in placed.boxes {
         let mut writes = Vec::new();
+        let mut wanted = Vec::new();
         for kv in limits.split(',') {
-            let Some((key, value)) = kv.split_once('=') else {
+            let Some((file, value)) = kv
+                .split_once('=')
+                .and_then(|(key, value)| Some((super::boxcgroup::limit_file(key)?, value)))
+            else {
                 continue;
             };
-            let file = match key {
-                "max" => "memory.max",
-                "high" => "memory.high",
-                "pids" => "pids.max",
-                _ => continue,
-            };
+            wanted.push((file, value));
             // Both halves quoted. `value` always was; `name` was not, and this is the one place in
             // the crate where an unquoted box name reached a `sudo` pipeline — so it was the most
             // expensive of the nine sites `valid_name`'s allow-list now covers. Quoted here as well,
@@ -641,23 +640,44 @@ pub fn apply_box_limits() -> Result<Vec<String>, String> {
             //
             // Directly first: a box under agent's user manager (SKEIN-2020) is agent's to write, and
             // the image's sudoers admits `tee` only for root's `/sys/fs/cgroup/skein`.
-            let (value, file) = (
+            //
+            // And read back, each on a line of its own after the file's name: what the kernel then
+            // holds is the answer, and not what any of the commands exited with.
+            let (value, path) = (
                 sh_quote(value),
                 sh_quote(&format!("{}/{file}", box_cgroup(&name))),
             );
             writes.push(format!(
-                "{{ printf '%s\\n' {value} > {file}; }} 2>/dev/null \
-                 || printf '%s\\n' {value} | sudo tee {file} >/dev/null",
+                "{{ printf '%s\\n' {value} > {path}; }} 2>/dev/null \
+                 || printf '%s\\n' {value} | sudo tee {path} >/dev/null 2>&1; \
+                 echo \"{file} $(cat {path} 2>/dev/null)\"",
             ));
         }
         // `test -d` first, so a box with no cgroup is reported rather than counted as adjusted.
         let script = format!(
             "test -d {} || exit 1; {}",
             sh_quote(&box_cgroup(&name)),
-            writes.join(" && ")
+            writes.join("; ")
         );
-        if fleet.exec(&script, Duration::from_secs(30)).is_err() {
+        let Ok(said) = fleet.exec(&script, Duration::from_secs(30)) else {
             failed.push(name.to_string());
+            continue;
+        };
+        let missing: Vec<&str> = wanted
+            .iter()
+            .filter(|(file, value)| {
+                !said.lines().any(|l| {
+                    l.strip_prefix(file)
+                        .is_some_and(|got| super::boxcgroup::holds(value, got))
+                })
+            })
+            .map(|(file, _)| *file)
+            .collect();
+        if !missing.is_empty() {
+            failed.push(format!(
+                "{name} ({} was not written)",
+                missing.join(" and ")
+            ));
         }
     }
     Ok(failed)
@@ -735,6 +755,61 @@ mod tests {
             why.contains("could not list the boxes") && why.contains("nothing was adjusted"),
             "the error does not say the boxes could not be listed and nothing was written: {why}"
         );
+    }
+
+    /// **A limit is applied to a running box only when it reads back**, and the box is named with the
+    /// one that does not. The box here has a `memory.max` nobody can write, and a `sudo` that
+    /// refuses; the two limits after it are written, and one that could not be must not be hidden
+    /// by them.
+    ///
+    /// What would make it fail: the box's script answering for the last write alone (nothing is
+    /// reported), or the limits read as text, when a box whose every write took is named too.
+    #[test]
+    fn a_running_boxs_limit_that_does_not_read_back_is_said_with_its_name() {
+        use std::os::unix::fs::PermissionsExt;
+        // SAFETY: geteuid cannot fail and touches no memory.
+        assert_ne!(unsafe { libc::geteuid() }, 0, "root can write anything");
+        let _g = env_lock();
+        let home = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &home)
+            .set("SKEIN_FLEET_ROOT", home.join("fleet"))
+            .set("SKEIN_TEST_CGROUP_ROOT", home.join("cgroup"));
+        save_config(&Config {
+            fleet_memory: "26g".into(),
+            box_memory_max: "4g".into(),
+            ..Config::default()
+        })
+        .unwrap();
+        for name in ["web-main", "api-main"] {
+            placed(name);
+            std::fs::create_dir_all(box_cgroup(name)).unwrap();
+        }
+        let stuck = std::path::PathBuf::from(box_cgroup("web-main")).join("memory.max");
+        std::fs::write(&stuck, "max\n").unwrap();
+        std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(0o444)).unwrap();
+        let bin = home.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        write_executable(bin.join("sudo"), "#!/bin/sh\ncat >/dev/null\nexit 1\n");
+        let _seam = crate::place::seam::install(Box::new(move |argv: &[String]| {
+            // The boxes' own writes alone: the rest is the launcher's install and the shared
+            // ceilings, which this is not about.
+            let script = argv.last().filter(|s| s.contains("pids.max"));
+            Some(match script {
+                Some(script) => vec![
+                    "sh".into(),
+                    "-c".into(),
+                    format!("PATH={}:$PATH\n{script}", sh_quote(&bin.to_string_lossy())),
+                ],
+                None => vec!["sh".into(), "-c".into(), "cat >/dev/null; echo ok".into()],
+            })
+        }));
+        assert_eq!(
+            apply_box_limits(),
+            Ok(vec!["web-main (memory.max was not written)".to_string()])
+        );
+        let pids = std::path::PathBuf::from(box_cgroup("web-main")).join("pids.max");
+        assert_eq!(std::fs::read_to_string(pids).unwrap(), "8192\n");
     }
 
     /// The ceiling exists so ONE runaway box cannot take the fleet down with it. That means max sits
@@ -1901,7 +1976,8 @@ mod tests {
             strays.is_empty(),
             "the start handed sudo cgroup paths outside the root it was given: {strays:?}\n{log}"
         );
-        assert_eq!(said, "capped max=1G,high=800M,pids=512");
+        // This `sudo` writes nothing, so no limit is there to read back.
+        assert_eq!(said, "uncapped limit-not-written");
     }
 
     /// **The CPU controller is handed down to the cgroup whose weight is set, and the weight is
