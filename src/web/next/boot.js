@@ -217,13 +217,25 @@ let nxStreamLost = false;
 // Since when it has been down, in ms, or 0. Unlike `nxStreamLost` it is about what the page may
 // say meanwhile: that skein is not answering, and so not that a box or a repo is gone.
 let nxLostAt = 0;
+// What the server last said while it is still starting, or null: then the line says that, and at once.
+let nxStarting = null;
 function sayLost() {
   const el = document.getElementById("lost");
   const now = Date.now();
-  const say = !!nxLostAt && now - nxLostAt >= LOST_SAY_MS;
+  const starting = startingLine(nxStarting, !!NX.boxesAt);
+  const say = !!nxLostAt && (!!starting || now - nxLostAt >= LOST_SAY_MS);
   el.hidden = !say;
   document.body.classList.toggle("lost", say);
-  if (say) el.textContent = lostLine(nxLostAt, !!NX.boxesAt, now, localStamp);
+  if (say) el.textContent = starting || lostLine(nxLostAt, !!NX.boxesAt, now, localStamp);
+}
+// Why the stream is down: a stream that was refused does not say, so a cheap route is asked. A server
+// that is starting is asked again every second, so its step stays true and the page is back as soon
+// as it is ready.
+async function whyLost() {
+  try { await ask("/api/fleet/owner", { signal: AbortSignal.timeout(5000) }); nxStarting = null; } catch (e) { nxStarting = e.answer?.starting ? e.answer : null; }
+  sayLost();
+  if (nxStarting) nxFollowTries = 0;
+  setTimeout(follow, nxStarting ? 1000 : streamRetryIn(nxFollowTries++));
 }
 function follow() {
   const live = document.getElementById("live");
@@ -263,7 +275,9 @@ function follow() {
     if (nxStreamLost) {
       nxStreamLost = false;
       nxLostAt = 0;
+      nxStarting = null;
       sayLost();
+      termsWaiting("skein");
       for (const ask of Object.values(NX_STALE)) ask();
       if (NX.place === "box") renderBoxHead();
       if (NX.place === "repo" && RP.unread) loadRepoPage(RP.id);
@@ -287,7 +301,7 @@ function follow() {
     live.classList.remove("on");
     document.getElementById("livetext").textContent = "reconnecting";
     events.close();
-    setTimeout(follow, streamRetryIn(nxFollowTries++));
+    whyLost();
   };
 }
 

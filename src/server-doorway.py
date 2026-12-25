@@ -57,9 +57,10 @@ other box's broker key. A reload carries it across the exec as it carries the co
 An install keeps each build in a directory of its own, with `current` and `previous` links beside
 the binaries (bootstrap.sh, "the release"); the server path this is given is a link through
 `current`. A build that has never answered gets one chance: started, and asked `/api/health` until
-it gives any HTTP answer at all — a 401 is an answer, since it proves the server is accepting. If
-it exits first, or is still silent after `ANSWER_SECONDS`, the doorway swaps the two links and
-starts `previous` instead, and writes what happened to `release-state` beside them, where the
+it gives any HTTP answer at all — a 401 is an answer, since it proves the server is accepting —
+except one that says it is still starting (`STARTING`): a server answers from the first of its
+repairs on, and one that never ends them does not work. If it exits first, or has given no other
+answer after `ANSWER_SECONDS`, the doorway swaps the two links and starts `previous` instead, and writes what happened to `release-state` beside them, where the
 install's closing check and the cockpit read it. If `previous` does not answer either, or there is
 none, the links are put back as the install left them and the doorway itself answers every request
 with one page: both errors, and the command that makes it try again. Only a reload ends that, and
@@ -107,8 +108,15 @@ BROKER = None
 # `sleep` in the supervisor would open, because nothing here is *waiting* on it in the good case.
 BIND_RETRY_SECONDS = 10.0
 
+# The header on every answer of a server that is still starting (src/bin/skein-server/starting.rs).
+STARTING = "X-Skein-Starting"
+
+# doorway.rs::KNOWS_STARTING: said to every server started here, which answers while it starts only
+# to a doorway that reads `STARTING`.
+KNOWS_STARTING = "SKEIN_DOORWAY_KNOWS_STARTING"
+
 # How long a build that has never answered is given to answer before `previous` is started in its
-# place. A real skein-server heals the fleet before it serves, so this is generous; the install's own
+# place. A real skein-server heals the fleet before it is ready, so this is generous; the install's own
 # wait (bootstrap.sh `answer_wait`) is longer, so it is the doorway that decides, not a race.
 # `SKEIN_DOORWAY_ANSWER_SECONDS` is a seam for tests.
 ANSWER_SECONDS = float(os.environ.get("SKEIN_DOORWAY_ANSWER_SECONDS", "45"))
@@ -327,6 +335,7 @@ def spawn(door: socket.socket, server: str) -> int:
     # Binding here would be the race run by the process meant to close it: doorway.rs
     # turns a start that lost its descriptor into a refusal instead of a bind.
     env["SKEIN_LISTEN_INHERITED_ONLY"] = "1"
+    env[KNOWS_STARTING] = "1"
     try:
         os.execve(server, [server], env)
     except OSError as e:
@@ -458,8 +467,18 @@ def stop_child(pid: int) -> None:
         pass
 
 
+def why_starting(said: bytes) -> str:
+    """What a server that is still starting says it is doing: its `error`, with no full stop."""
+    import json
+
+    try:
+        return str(json.loads(said)["error"]).rstrip(".")
+    except (ValueError, KeyError, TypeError):
+        return "it is starting"
+
+
 def answers(state: dict, port: int):
-    """Wait for the child to answer HTTP on the cockpit's port.
+    """Wait for the child to answer HTTP on the cockpit's port, other than that it is starting.
 
     None when it did. "reload" when a reload arrived meanwhile (the handler has already ended the
     child; it is reaped here). Otherwise why it did not answer, and the child is stopped and reaped.
@@ -470,6 +489,7 @@ def answers(state: dict, port: int):
 
     child = state["child"]
     deadline = time.monotonic() + ANSWER_SECONDS
+    starting = ""
     while True:
         try:
             done, status = os.waitpid(child, os.WNOHANG)
@@ -484,15 +504,22 @@ def answers(state: dict, port: int):
         try:
             ask = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
             ask.request("GET", "/api/health")
-            ask.getresponse().read()
+            answer = ask.getresponse()
+            said = answer.read()
             ask.close()
-            return None
+            if not answer.getheader(STARTING):
+                return None
+            starting = why_starting(said)
         except (OSError, http.client.HTTPException):
             pass
         if time.monotonic() >= deadline:
             stop_child(child)
             state["child"] = 0
-            return "reload" if state["reload"] else f"it did not answer within {int(ANSWER_SECONDS)} seconds"
+            if state["reload"]:
+                return "reload"
+            if starting:
+                return f"it was not ready within {int(ANSWER_SECONDS)} seconds, and last said: {starting}"
+            return f"it did not answer within {int(ANSWER_SECONDS)} seconds"
         time.sleep(0.5)
 
 

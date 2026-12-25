@@ -2,7 +2,7 @@
 // (cockpit/src/stream.mjs, SKEIN-1523). The page's wiring is tests/ui/stream.mjs.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { boardAfter, boardOver, gaugesFrom, lostLine, staleAsks, streamRetryIn, STREAM_RETRY_MS } from "../src/stream.mjs";
+import { boardAfter, boardOver, gaugesFrom, lostLine, staleAsks, startingLine, streamRetryIn, STREAM_RETRY_MS } from "../src/stream.mjs";
 import { localStamp } from "../src/ago.mjs";
 
 const box = (name, state, age) => ({ name, state, age_secs: age });
@@ -94,4 +94,15 @@ test("the line for a server that does not answer says since when, and what is on
     "Not connected to skein since 09:05. What is shown is from before that. It is trying again by itself.");
   assert.equal(lostLine(at, false, at + 6000, localStamp), "Not connected to skein since 09:05. It is trying again by itself.");
   assert.equal(lostLine(at, false, at + 86400000, localStamp), "Not connected to skein since 2026-06-01 09:05. It is trying again by itself.");
+});
+
+// A server that answers and is still starting (SKEIN-2120). What would make it fail: any other
+// refusal taken for one, or the command given before the step has taken too long.
+test("a server that is still starting is said in its own words", () => {
+  const said = { error: "skein is starting. It is mending the fleet.", starting: true, command: "sbx exec f x" };
+  assert.equal(startingLine(said, true),
+    "skein is starting. It is mending the fleet. What is shown is from before that. This page goes on by itself when it is ready.");
+  assert.equal(startingLine({ ...said, slow: true }, false),
+    "skein is starting. It is mending the fleet. To start skein again, run this on your host: sbx exec f x");
+  for (const other of [null, {}, { error: "no" }]) assert.equal(startingLine(other, true), null);
 });

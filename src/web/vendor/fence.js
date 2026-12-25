@@ -1,5 +1,6 @@
 // The take-over banner, loaded by both cockpit pages. It covers the page only when the server says
 // another fleet owns this volume. The button asks first, in the page, with Cancel focused.
+// Also the cover of a page loaded while skein is still starting, which goes by itself.
 (() => {
   const el = (tag, css, text) => {
     const node = document.createElement(tag);
@@ -11,19 +12,62 @@
     + "background:#24272d;color:#e6e8ec;cursor:pointer";
   const PRIMARY = BUTTON + ";background:#e0a458;border-color:#e0a458;color:#16181c";
 
-  function show(state, note) {
+  function cover() {
     document.getElementById("fence-banner")?.remove();
-    const cover = el("div", "position:fixed;inset:0;z-index:2147483647;background:#0e0f11;"
+    const over = el("div", "position:fixed;inset:0;z-index:2147483647;background:#0e0f11;"
       + "color:#e6e8ec;display:flex;align-items:center;justify-content:center;padding:16px;"
       + "font:14px/1.5 ui-sans-serif,system-ui,sans-serif;overflow:auto");
-    cover.id = "fence-banner";
-    cover.setAttribute("role", "alertdialog");
-    cover.setAttribute("aria-labelledby", "fence-title");
+    over.id = "fence-banner";
+    over.setAttribute("role", "alertdialog");
+    over.setAttribute("aria-labelledby", "fence-title");
     const card = el("div", "max-width:560px;width:100%;background:#16181c;border:1px solid #24272d;"
       + "border-radius:10px;padding:22px");
-    cover.append(card);
-    document.body.append(cover);
-    banner(card, state, note);
+    over.append(card);
+    document.body.append(over);
+    return card;
+  }
+
+  function show(state, note) {
+    banner(cover(), state, note);
+  }
+
+  // skein answers and is not ready (src/bin/skein-server/starting.rs): which step it is on, asked
+  // every second, and the ordinary page once any other answer comes.
+  async function starting(said) {
+    const card = cover();
+    const began = Date.now();
+    let command = said.command;
+    const title = el("h2", "margin:0 0 10px;font-size:18px", "skein is starting");
+    title.id = "fence-title";
+    const step = el("p", "margin:0 0 10px");
+    step.id = "starting-step";
+    step.setAttribute("role", "status");
+    const next = el("p", "margin:0;color:#9aa0aa");
+    const line = el("code", "display:block;margin-top:10px;padding:8px;background:#0e0f11;border-radius:6px;"
+      + "font-size:12px;overflow-wrap:anywhere;user-select:all");
+    line.id = "starting-command";
+    card.append(title, step, next, line);
+    for (;;) {
+      const words = said ? said.error.replace("skein is starting. ", "") : "It stopped answering. This page asks again by itself.";
+      if (step.textContent !== words) step.textContent = words;
+      // `slow` is one step's; a server that keeps ending and starting again has none.
+      const help = command && (said?.slow || Date.now() - began > 90000);
+      next.textContent = help ? "To start it again, run this on your host:" : "This page opens by itself when it is ready.";
+      line.textContent = help ? command : "";
+      line.style.display = help ? "block" : "none";
+      await new Promise(r => setTimeout(r, 1000));
+      try {
+        const res = await fetch("/api/fleet/owner", { signal: AbortSignal.timeout(5000) });
+        said = await saysStarting(res);
+        if (!said) return location.reload();
+        command = said.command;
+      } catch { said = null; }
+    }
+  }
+  async function saysStarting(res) {
+    if (res.status !== 503) return null;
+    const said = await res.json().catch(() => null);
+    return said?.starting ? said : null;
   }
 
   // `RESTORED_FLEET` in src/fence.rs.
@@ -188,7 +232,11 @@
   }
 
   const start = async () => {
-    const state = await read();
+    const res = await fetch("/api/fleet/owner").catch(() => null);
+    if (!res) return;
+    const said = await saysStarting(res);
+    if (said) return starting(said);
+    const state = res.ok ? await res.json().catch(() => null) : null;
     if (state?.fenced) show(state);
   };
   if (document.body) start();

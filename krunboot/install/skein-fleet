@@ -696,12 +696,15 @@ Its last lines are above, and \`skein-fleet log\` shows its whole console."
 }
 
 # Whether the VM's cockpit answers on 127.0.0.1:7878: the VM is there, so the port is its own, and
-# there is an HTTP status, any status. passt
+# there is an HTTP status, any status, from a skein that is not still starting: that one says so in a
+# header (src/bin/skein-server/starting.rs), and does nothing it is asked yet. passt
 # accepts a connection on the host's side whether or not anything in the guest listens, and then
 # closes it, so a connection alone says nothing; curl reports that as code 000.
 cockpit_answers() {
     [ -n "$(vm_state)" ] || return 1
-    code=$(curl -s -o /dev/null -m 10 -w '%{http_code}' "$url/" || true)
+    heard=$(curl -s -D - -o /dev/null -m 10 -w '%{http_code}' "$url/" || true)
+    case $heard in *[Xx]-[Ss]kein-[Ss]tarting:*) return 1 ;; esac
+    code=$(printf '%s\n' "$heard" | tail -n 1)
     [ "${code:-000}" != 000 ]
 }
 

@@ -191,9 +191,13 @@ struct Patience {
 }
 
 /// Whether `peer` is taking a repo in now. A skein that does not know the question is taken to be:
-/// it answered, and cannot say otherwise.
+/// it answered, and cannot say otherwise. One that is only starting takes nothing in, and has not
+/// said yes.
 pub fn still_importing(home: &Path, peer: &Peer) -> Result<bool, String> {
     let reply = Link::to(home, peer).ask(&IMPORTING, &serde_json::json!({}))?;
+    if reply.status == 503 {
+        return Err(reply.said());
+    }
     let said = reply
         .done()
         .ok()

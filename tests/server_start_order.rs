@@ -10,11 +10,12 @@
 mod common;
 
 use common::{free_port, skein_server, Scratch};
-use skein::doorway::{FIRST, INHERITED_ONLY};
+use skein::doorway::{FIRST, INHERITED_ONLY, KNOWS_STARTING};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -56,7 +57,8 @@ impl Drop for Kid {
     }
 }
 
-/// Block until something answers an HTTP request on `addr`, failing at once if the child exits.
+/// Block until something that is not still starting answers an HTTP request on `addr`, failing at
+/// once if the child exits.
 fn until_it_answers(child: &mut Child, addr: &str) {
     let start = Instant::now();
     loop {
@@ -66,8 +68,9 @@ fn until_it_answers(child: &mut Child, addr: &str) {
         let answered = TcpStream::connect(addr).ok().and_then(|mut s| {
             s.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
             s.write_all(b"GET /api/health HTTP/1.0\r\n\r\n").ok()?;
-            let mut byte = [0u8; 1];
-            (s.read(&mut byte).ok()? == 1).then_some(())
+            let mut said = String::new();
+            s.read_to_string(&mut said).ok()?;
+            (!said.is_empty() && !said.contains("x-skein-starting")).then_some(())
         });
         if answered.is_some() {
             return;
@@ -80,31 +83,14 @@ fn until_it_answers(child: &mut Child, addr: &str) {
     }
 }
 
-/// **No process the server starts on its way up inherits `LISTEN_FDS` or `LISTEN_PID`**
-/// (SKEIN-1089).
+/// A home with a fleet under it, and a directory of its own to go first on the server's PATH.
 ///
-/// The server is started the way the fleet's doorway starts it — the listener on descriptor 3,
-/// `LISTEN_FDS=1`, `SKEIN_LISTEN_INHERITED_ONLY=1` — with `LISTEN_PID` left out, which is the
-/// older half of the convention and the dangerous one: a child that inherits `LISTEN_FDS=1` with no
-/// pid beside it is told, in the convention's own words, that its descriptor 3 is a socket meant
-/// for it. The children looked at are the ones every start makes: `heal_fleet` runs its repairs as
-/// fleet-scope commands before the port is served — the door, the launcher, the ceilings — so once
-/// the server answers, each of them has already started its `env`.
-///
-/// **Presence before absence.** At least one `env` must have been started, and what each wrote down
-/// must carry this fixture's `SKEIN_FLEET_ROOT` — so "LISTEN_FDS is not there" is about an
-/// environment this server handed on, and not about a stand-in nobody ran.
-///
-/// **What makes it fail**: moving `doorway::from_environment()` out of `main` and down to where the
-/// port is served — which is where the variables used to be cleared, after `heal_fleet` — so the
-/// stand-in `env` records `LISTEN_FDS=1` and the absence assertion names it.
-#[test]
-fn nothing_the_server_starts_inherits_the_socket_activation_variables() {
-    // The stand-in keeps every fleet-scope command from running, so nothing should be left to stop.
-    // Stopped anyway on every way out: were `env` ever pinned to an absolute path, the stand-in
-    // would be skipped and `heal_fleet` would start a real supervisor under this fixture — the
-    // presence assertion below says so, and this keeps that failure from also being a leak.
-    let home = Scratch::temp("skein-start-order-it").quiesce_with(|home| {
+/// A test's stand-in `env` keeps every fleet-scope command from running, so nothing should be left
+/// to stop. Stopped anyway on every way out: were `env` ever pinned to an absolute path, the
+/// stand-in would be skipped and `heal_fleet` would start a real supervisor under this fixture.
+fn fixture(name: &str) -> (Scratch, PathBuf) {
+    let home = Scratch::temp(name).quiesce_with(|home| {
+        let _ = std::fs::remove_file(home.join("hold"));
         let root = home.join("fleet");
         let _ = std::fs::remove_file(root.join(".skein").join("server-doorway.py"));
         let _ = Command::new("tmux")
@@ -117,10 +103,206 @@ fn nothing_the_server_starts_inherits_the_socket_activation_variables() {
             .stderr(Stdio::null())
             .status();
     });
-    let root = home.join("fleet");
     let shims = home.join("bin");
-    let seen = home.join("seen");
     std::fs::create_dir_all(&shims).unwrap();
+    (home, shims)
+}
+
+/// The server, started as the fleet's doorway starts it, and the address of the socket it was
+/// handed.
+fn behind_a_doorway(home: &Path, shims: &Path, with: impl FnOnce(&mut Command)) -> (Kid, String) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a loopback listener");
+    let addr = listener.local_addr().unwrap().to_string();
+    let fd = listener.as_raw_fd();
+    let mut cmd = skein_server();
+    // SAFETY: the closure runs between fork and exec and calls only `dup`, `dup2` and `close`; `fd`
+    // is valid for the whole of `spawn`, and the parent's copy is dropped after it returns.
+    unsafe {
+        cmd.pre_exec(move || on_the_first_descriptor(fd));
+    }
+    let path = std::env::var("PATH").unwrap_or_default();
+    cmd.env("PATH", format!("{}:{path}", shims.to_string_lossy()))
+        .env("SKEIN_HOME", home)
+        .env("SKEIN_FLEET_ROOT", home.join("fleet"))
+        // Never 7878: the port `heal_fleet` would open a door on, were the stand-in to let it run.
+        .env("SKEIN_SERVER_PORT", free_port().to_string())
+        .env("SKEIN_WARDEN", "127.0.0.1:1")
+        .env_remove(skein::apiauth::IN_BOX)
+        .env("LISTEN_FDS", "1")
+        .env_remove("LISTEN_PID")
+        .env(INHERITED_ONLY, "1")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    with(&mut cmd);
+    (Kid(cmd.spawn().expect("the server binary spawned")), addr)
+}
+
+/// What `addr` answers to `ask`, a request's first line, or `None` when it says nothing in `wait`.
+fn answer(addr: &str, ask: &str, more: &str, wait: Duration) -> Option<String> {
+    let mut s = TcpStream::connect(addr).ok()?;
+    s.set_read_timeout(Some(wait)).ok()?;
+    write!(s, "{ask} HTTP/1.1\r\nHost: {addr}\r\n{more}\r\n").ok()?;
+    let mut said = Vec::new();
+    // A timeout partway keeps what came: a WebSocket stays open after its close is said.
+    let _ = s.read_to_end(&mut said);
+    (!said.is_empty()).then(|| String::from_utf8_lossy(&said).into_owned())
+}
+
+const CLOSE: &str = "Connection: close\r\n";
+
+/// A stand-in `env` that holds the first repair that asks for one until `<home>/hold` is gone, and
+/// says it is there by `<home>/held`.
+fn hold_the_repairs(home: &Path, shims: &Path) {
+    std::fs::write(home.join("hold"), "").unwrap();
+    let h = home.display();
+    common::write_executable(
+        &shims.join("env"),
+        format!("#!/bin/sh\n: > '{h}/held'\nwhile [ -e '{h}/hold' ]; do sleep 0.1; done\nexit 1\n"),
+    );
+}
+
+fn until(what: &str, mut is: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !is() {
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "not within 30 s: {what}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// **A server whose repairs are not done answers, says so, and does nothing else; then it is the
+/// ordinary server** (SKEIN-2120), on a connection opened before as well.
+///
+/// A real server, whose repair of the fleet is held for as long as the test wants. What would make
+/// it fail: the port served only after the repairs (nothing answers while they are held); a request
+/// let through to a route or to the token's check meanwhile (it answers other than 503, and a token
+/// is made, which would sign every browser out when it is not the fleet's); an answer with no
+/// `x-skein-starting`, which the doorway would take for a build that works; or the starting answers
+/// kept after the start is over.
+#[test]
+fn a_server_says_it_is_starting_until_its_repairs_are_done() {
+    let (home, shims) = fixture("skein-says-starting-it");
+    hold_the_repairs(&home, &shims);
+    let began = Instant::now();
+    let (mut server, addr) = behind_a_doorway(&home, &shims, |cmd| {
+        cmd.env(KNOWS_STARTING, "1");
+    });
+    let ask = |ask: &str| answer(&addr, ask, CLOSE, Duration::from_secs(5));
+    let mut first = None;
+    until("an answer from a server that is still starting", || {
+        first = first.take().or_else(|| ask("GET /api/health"));
+        first.is_some()
+    });
+    let took = began.elapsed();
+    println!("the first answer came {took:?} after the server was started");
+    assert!(
+        took < Duration::from_secs(5),
+        "the first answer took {took:?}"
+    );
+    until("the held repair", || home.join("held").exists());
+
+    let mut kept = TcpStream::connect(&addr).unwrap();
+    kept.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let mut over_kept = || {
+        write!(kept, "GET /api/boxes HTTP/1.1\r\nHost: {addr}\r\n\r\n").unwrap();
+        let mut some = [0u8; 16384];
+        let n = kept.read(&mut some).unwrap();
+        String::from_utf8_lossy(&some[..n]).into_owned()
+    };
+    for said in [
+        ask("GET /api/health").unwrap(),
+        ask("GET /api/boxes").unwrap(),
+        ask("POST /api/boxes").unwrap(),
+        ask("DELETE /api/boxes/some-box").unwrap(),
+        ask("GET /no/such/page").unwrap(),
+        over_kept(),
+    ] {
+        assert!(said.starts_with("HTTP/1.1 503"), "{said}");
+        assert!(said.contains("x-skein-starting: 1"), "{said}");
+        assert!(
+            said.contains("skein is starting. It is getting the fleet ready to run boxes."),
+            "{said}"
+        );
+    }
+    let page = ask("GET /?t=anything").unwrap();
+    assert!(page.starts_with("HTTP/1.1 200"), "{}", &page[..200]);
+    assert!(page.contains("x-skein-starting: 1") && page.contains("/vendor/fence.js"));
+    assert!(
+        !page.to_lowercase().contains("set-cookie"),
+        "a session was given out"
+    );
+    let upgrade = "Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n\
+                   Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n";
+    let terminal = answer(
+        &addr,
+        "GET /api/boxes/some-box/terminal",
+        upgrade,
+        Duration::from_secs(2),
+    )
+    .unwrap();
+    assert!(terminal.starts_with("HTTP/1.1 101"), "{terminal}");
+    assert!(terminal.contains("skein is starting."), "{terminal}");
+    assert!(
+        terminal.contains("retry"),
+        "the close does not say to try again: {terminal}"
+    );
+    assert!(
+        !home.join("private/api-token").exists(),
+        "a request made the fleet a token before its credentials were in place"
+    );
+
+    std::fs::remove_file(home.join("hold")).unwrap();
+    until_it_answers(&mut server.0, &addr);
+    for said in [ask("GET /api/boxes").unwrap(), over_kept()] {
+        assert!(said.starts_with("HTTP/1.1 401"), "{said}");
+        assert!(!said.contains("x-skein-starting"), "{said}");
+    }
+}
+
+/// **Under a doorway that cannot tell a server that is starting from one that works, nothing is
+/// answered until the repairs are done** (SKEIN-2120). The doorway running during the first update
+/// to this build is one, and it would keep a build that never gets past them.
+///
+/// What would make it fail: the port served early whatever the doorway said it knows.
+#[test]
+fn an_older_doorway_hears_nothing_until_the_repairs_are_done() {
+    let (home, shims) = fixture("skein-older-doorway-it");
+    hold_the_repairs(&home, &shims);
+    let (mut server, addr) = behind_a_doorway(&home, &shims, |cmd| {
+        cmd.env_remove(KNOWS_STARTING);
+    });
+    until("the held repair", || home.join("held").exists());
+    let early = answer(&addr, "GET /api/health", CLOSE, Duration::from_secs(2));
+    assert_eq!(early, None);
+    std::fs::remove_file(home.join("hold")).unwrap();
+    until_it_answers(&mut server.0, &addr);
+}
+
+/// **No process the server starts on its way up inherits `LISTEN_FDS` or `LISTEN_PID`**
+/// (SKEIN-1089).
+///
+/// The server is started the way the fleet's doorway starts it — the listener on descriptor 3,
+/// `LISTEN_FDS=1`, `SKEIN_LISTEN_INHERITED_ONLY=1` — with `LISTEN_PID` left out, which is the
+/// older half of the convention and the dangerous one: a child that inherits `LISTEN_FDS=1` with no
+/// pid beside it is told, in the convention's own words, that its descriptor 3 is a socket meant
+/// for it. The children looked at are the ones every start makes: `heal_fleet` runs its repairs as
+/// fleet-scope commands before the server is ready — the door, the launcher, the ceilings — so once
+/// the server answers, each of them has already started its `env`.
+///
+/// **Presence before absence.** At least one `env` must have been started, and what each wrote down
+/// must carry this fixture's `SKEIN_FLEET_ROOT` — so "LISTEN_FDS is not there" is about an
+/// environment this server handed on, and not about a stand-in nobody ran.
+///
+/// **What makes it fail**: moving `doorway::from_environment()` out of `main` and down to where the
+/// port is served — which is where the variables used to be cleared, after `heal_fleet` — so the
+/// stand-in `env` records `LISTEN_FDS=1` and the absence assertion names it.
+#[test]
+fn nothing_the_server_starts_inherits_the_socket_activation_variables() {
+    let (home, shims) = fixture("skein-start-order-it");
+    let root = home.join("fleet");
+    let seen = home.join("seen");
     std::fs::create_dir_all(&seen).unwrap();
     // The real `env`, found before the stand-in is put in front of it, so the stand-in can print
     // with it without finding itself.
@@ -134,43 +316,14 @@ fn nothing_the_server_starts_inherits_the_socket_activation_variables() {
         "no `env` on PATH to stand in front of: {real_env:?}"
     );
     // Written aside and renamed into place: the server goes on starting fleet-scope commands after
-    // it answers (its ticks), and a record read while its `env` was still writing it would be empty.
+    // it is ready (its ticks), and a record read while its `env` was still writing it would be empty.
     let shim = shims.join("env");
     crate::common::write_executable(&shim, format!(
             "#!/bin/sh\n'{real_env}' > '{seen}'/.env.$$ && mv '{seen}'/.env.$$ '{seen}'/env.$$\nexit 1\n",
             seen = seen.to_string_lossy()
         ));
 
-    let listener = TcpListener::bind("127.0.0.1:0").expect("a loopback listener");
-    let addr = listener.local_addr().unwrap().to_string();
-    let fd = listener.as_raw_fd();
-    let mut cmd = skein_server();
-    // SAFETY: the closure runs between fork and exec and calls only `dup`, `dup2` and `close`; `fd`
-    // is valid for the whole of `spawn`, and the parent's copy is dropped after it returns.
-    unsafe {
-        cmd.pre_exec(move || on_the_first_descriptor(fd));
-    }
-    cmd.env(
-        "PATH",
-        format!(
-            "{}:{}",
-            shims.to_string_lossy(),
-            std::env::var("PATH").unwrap_or_default()
-        ),
-    )
-    .env("SKEIN_HOME", home.path())
-    .env("SKEIN_FLEET_ROOT", &root)
-    // Never 7878: the port `heal_fleet` would open a door on, were the stand-in to let it run.
-    .env("SKEIN_SERVER_PORT", free_port().to_string())
-    .env("SKEIN_WARDEN", "127.0.0.1:1")
-    .env_remove(skein::apiauth::IN_BOX)
-    .env("LISTEN_FDS", "1")
-    .env_remove("LISTEN_PID")
-    .env(INHERITED_ONLY, "1")
-    .stdout(Stdio::null())
-    .stderr(Stdio::null());
-    let mut server = Kid(cmd.spawn().expect("the server binary spawned"));
-    drop(listener);
+    let (mut server, addr) = behind_a_doorway(&home, &shims, |_| {});
     until_it_answers(&mut server.0, &addr);
 
     let records: Vec<(String, String)> = std::fs::read_dir(&seen)

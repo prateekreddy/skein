@@ -447,7 +447,7 @@ const AFTER_WAIT_PTY: &str = "wait-pty";
 const AFTER_WAIT_BOX: &str = "wait-box";
 
 /// Skein's own failure, where the pane must not reopen by itself. Offer the control.
-const AFTER_NO_WATCH: &str = "no-watch";
+pub(super) const AFTER_NO_WATCH: &str = "no-watch";
 
 /// The box's session could not be brought back and the attach tried anyway failed (SKEIN-1821, see
 /// [`after_child`]). The pane retries on the same backoff as [`AFTER_RETRY`], since each try calls
@@ -458,7 +458,7 @@ const AFTER_NOT_RESTORED: &str = "not-restored";
 /// Skein's own failure inside [`pump_pty`], for a box terminal (SKEIN-883). Nothing names the moment
 /// it clears, so the pane retries on a bounded backoff — 3s, 10s, 30s, 60s, 120s — and falls back to
 /// the control after the fifth.
-const AFTER_RETRY: &str = "retry";
+pub(super) const AFTER_RETRY: &str = "retry";
 
 /// Close a terminal socket the way [`CLOSE_NOTHING_TO_RECONNECT`] describes, and wait to be told the
 /// close was read.
@@ -482,7 +482,7 @@ async fn close_saying(socket: &mut WebSocket, after: &str, trace: &str) {
 
 /// Refuse a terminal: say what happened and what to do about it, say there is nothing to reconnect
 /// to, say what the pane should wait for, and stay until that has been read.
-async fn refuse(socket: &mut WebSocket, sentence: String, after: &str) {
+pub(super) async fn refuse(socket: &mut WebSocket, sentence: String, after: &str) {
     let _ = socket.send(Message::Text(sentence)).await;
     close_saying(socket, after, "").await;
 }

@@ -210,7 +210,7 @@ pub(super) fn until_it_answers(child: &mut Child, addr: &str) {
                 "the server was handed a socket on {addr} and had not answered on it in {BOOT:?}"
             )
         };
-        let answered = first_byte(addr, left);
+        let answered = ready_answer(addr, left);
         let gone = child.try_wait().expect("the spawned server is waitable");
         match (answered, gone) {
             (Ok(()), None) => return,
@@ -222,7 +222,7 @@ pub(super) fn until_it_answers(child: &mut Child, addr: &str) {
                 "the server exited ({status}) without serving the socket it was handed on {addr}; \
                  the last attempt to reach it said: {e}"
             ),
-            // Alive and not answering yet. Ordinarily `first_byte` has just spent its patience
+            // Alive and not answering yet. Ordinarily `ready_answer` has just spent its patience
             // blocking on the read, so this is one more turn rather than a spin; an error that
             // comes back faster than that is bounded by the same ceiling either way.
             (Err(_), None) => continue,
@@ -230,22 +230,27 @@ pub(super) fn until_it_answers(child: &mut Child, addr: &str) {
     }
 }
 
-/// One byte of a response, or the error that stopped it arriving.
+/// A response from a server that is ready, or the error that stopped it arriving.
 ///
-/// Deliberately indifferent to what the byte says: any status line means the server accepted a
-/// connection and wrote to it, and asking `/api/health` without caring whether it answers 200 or
-/// 401 keeps this usable by a fixture whose token it does not know.
-fn first_byte(addr: &str, patience: Duration) -> std::io::Result<()> {
+/// Deliberately indifferent to its status: asking `/api/health` without caring whether it answers
+/// 200 or 401 keeps this usable by a fixture whose token it does not know. One that says the server
+/// is still starting (SKEIN-2120) is an error.
+fn ready_answer(addr: &str, patience: Duration) -> std::io::Result<()> {
     let mut s = TcpStream::connect(addr)?;
     s.set_read_timeout(Some(patience))?;
     s.write_all(
         format!("GET /api/health HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n").as_bytes(),
     )?;
-    let mut byte = [0u8; 1];
-    match s.read(&mut byte)? {
-        0 => Err(std::io::Error::other(
+    let mut said = Vec::new();
+    s.read_to_end(&mut said)?;
+    match String::from_utf8_lossy(&said).to_lowercase() {
+        said if said.is_empty() => Err(std::io::Error::other(
             "the connection closed without a byte on it",
         )),
+        said if said.contains("\r\nx-skein-starting:") => {
+            std::thread::sleep(Duration::from_millis(50));
+            Err(std::io::Error::other("it is still starting"))
+        }
         _ => Ok(()),
     }
 }
@@ -595,7 +600,7 @@ const BACKOFF: Duration = Duration::from_millis(200);
 /// A ceiling on liveness, not a tolerance: it bounds each `read`, not the whole response, so a
 /// server that is slow but still sending never reaches it. What reaches it is a server that
 /// accepted the connection and then went quiet — which, with no ceiling, was a suite that hung
-/// for ever rather than one that failed naming the request. `stream_once` and `first_byte` had
+/// for ever rather than one that failed naming the request. `stream_once` and `ready_answer` had
 /// one already; this was the helper under every `http_get` and `http_post` in the file.
 const PATIENCE: Duration = Duration::from_secs(20);
 

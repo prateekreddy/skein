@@ -651,7 +651,7 @@ pub(super) async fn serve_machine_port(
     let door = machine_doorstep();
     let grace = skein::knock::grace();
     let mut failing = 0u32;
-    let routes = machine_routes(served);
+    let routes = machine_routes(served).layer(axum::middleware::from_fn(super::starting::hold));
     loop {
         let arrived = tokio::select! {
             arrived = listener.accept() => arrived,
@@ -770,7 +770,8 @@ mod tests {
         let _env = super::super::env_lock();
         let dir = super::super::scratch_dir("made-up");
         let mut pins = super::super::env_pins();
-        pins.set("SKEIN_HOME", dir.join("here"));
+        pins.set("SKEIN_HOME", dir.join("here"))
+            .set("SKEIN_FLEET_ROOT", dir.join("fleet"));
         // Each home's certificate, and its record of the machine whose certificate is `theirs`.
         let id = |home: &str| {
             std::fs::create_dir_all(skein::state::home::machine(&dir.join(home))).unwrap();
@@ -810,6 +811,12 @@ mod tests {
         assert!(!link.connected(), "a connection nobody asks over was kept");
         let said = link.ask(&MADE_UP, &"again").unwrap();
         assert_eq!(said.read::<String>().unwrap(), "again, m3-max");
+        // While this server starts, its peer is told so, and nothing it asks is done (SKEIN-2120).
+        super::super::starting::step("mending the fleet");
+        let held = link.ask(&MADE_UP, &"now").unwrap();
+        super::super::starting::Front::default().ready(Router::new());
+        assert_eq!(held.status, 503);
+        assert!(held.said().contains("mending the fleet"), "{}", held.said());
         let home = dir.join("stranger");
         let said = call::Link::to(&home, &peer).ask(&MADE_UP, &"hello");
         assert_eq!(said.unwrap().status, 403, "{}", stranger.fingerprint);

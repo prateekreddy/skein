@@ -42,7 +42,7 @@ function renderBoxHead() {
   const b = boxNamed(name);
   if (!b) {
     redraw(head, `<span class="dot stop"></span><span class="bname">${esc(name || "")}</span>`
-      + `<span class="bstate">${nxLostAt ? "skein is not answering" : NX.boxesAt ? "not in the fleet" : ""}</span>` + termLine());
+      + `<span class="bstate">${nxLostAt ? nxStarting ? "skein is starting" : "skein is not answering" : NX.boxesAt ? "not in the fleet" : ""}</span>` + termLine());
     renderBoxTabs();
     return;
   }
@@ -358,11 +358,12 @@ function termText(s) {
   } catch { return ""; }
 }
 // The fleet said what a refused terminal waits for: a slot came free (`pty-freed` on the events
-// stream), or the box list was read again (`wait-box`, tried only for a box now on it).
+// stream), or the box list was read again (`wait-box`, tried only for a box now on it). Or skein
+// answers again (`skein`): a terminal with a timed try to come goes now.
 function termsWaiting(what) {
   const now = Date.now();
   for (const s of [...terms.values(), ...shells.values()]) {
-    if (!s.dead || s.next?.waitFor !== what) continue;
+    if (!s.dead || (what === "skein" ? !s.next?.retryIn : s.next?.waitFor !== what)) continue;
     if (what === "wait-box") {
       // Not while the box is still starting, and once for each failure, to say its reason.
       const row = boxNamed(s.name);

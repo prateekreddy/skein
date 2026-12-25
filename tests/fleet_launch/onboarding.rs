@@ -630,8 +630,9 @@ fn box_terminal_says(home: &Path, name: &str) -> String {
         let answered = std::net::TcpStream::connect(&addr).ok().and_then(|mut s| {
             s.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
             s.write_all(b"GET /api/health HTTP/1.0\r\n\r\n").ok()?;
-            let mut byte = [0u8; 1];
-            (s.read(&mut byte).ok()? == 1).then_some(())
+            let mut said = String::new();
+            s.read_to_string(&mut said).ok()?;
+            (!said.is_empty() && !said.contains("x-skein-starting")).then_some(())
         });
         if answered.is_some() {
             break;
