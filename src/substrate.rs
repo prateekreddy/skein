@@ -1412,7 +1412,10 @@ mod tests {
         }
 
         {
-            let _crossing = crate::place::seam::install(Box::new(|_argv: &[String]| {
+            let _crossing = crate::place::seam::install(Box::new(|argv: &[String]| {
+                if !crate::place::seam::asks(argv, &[&["skein_apt_install"]]) {
+                    return None;
+                }
                 Some(vec![
                     "sh".into(),
                     "-c".into(),
@@ -1422,7 +1425,10 @@ mod tests {
             install("skein-fleet", "web-main", ok).expect("installed");
         }
         {
-            let _crossing = crate::place::seam::install(Box::new(|_argv: &[String]| {
+            let _crossing = crate::place::seam::install(Box::new(|argv: &[String]| {
+                if !crate::place::seam::asks(argv, &[&["skein_apt_install"]]) {
+                    return None;
+                }
                 Some(vec![
                     "sh".into(),
                     "-c".into(),
@@ -1452,7 +1458,7 @@ mod tests {
 
     /// A fixture for the install pass: skein's home with the sandbox this skein stands in, and an
     /// install crossing that appends a line to `installs` each time it runs, after `pause` seconds,
-    /// and succeeds. Every other crossing does nothing.
+    /// and succeeds. It is the only crossing expected.
     fn counting_installs(
         pause: &str,
     ) -> (
@@ -1478,7 +1484,7 @@ mod tests {
     }
 
     /// The install crossing [`counting_installs`] stands in: a line appended to `installs` after
-    /// `pause` seconds, and success. Every other crossing does nothing.
+    /// `pause` seconds, and success. It is the only crossing expected.
     fn counting_crossing(
         installs: &std::path::Path,
         pause: &str,
@@ -1488,10 +1494,10 @@ mod tests {
             sh_quote(&installs.to_string_lossy())
         );
         Box::new(move |argv: &[String]| {
-            Some(match argv.iter().any(|a| a.contains("skein_apt_install")) {
-                true => vec!["sh".into(), "-c".into(), script.clone()],
-                false => vec!["true".into()],
-            })
+            match argv.iter().any(|a| a.contains("skein_apt_install")) {
+                true => Some(vec!["sh".into(), "-c".into(), script.clone()]),
+                false => None,
+            }
         })
     }
 
@@ -1750,10 +1756,10 @@ mod tests {
         )];
 
         let unstartable = crate::place::seam::install(Box::new(|argv: &[String]| {
-            Some(match argv.iter().any(|a| a.contains("skein_apt_install")) {
-                true => vec!["/nonexistent/skein-no-such-crossing".into()],
-                false => vec!["true".into()],
-            })
+            match argv.iter().any(|a| a.contains("skein_apt_install")) {
+                true => Some(vec!["/nonexistent/skein-no-such-crossing".into()]),
+                false => None,
+            }
         }));
         let said = install_granted("skein-fleet");
         drop(unstartable);
@@ -1856,7 +1862,10 @@ mod tests {
             // No `>&2` anywhere: everything a real `install_script` failure prints lands on
             // stdout (it merges apt's stdout and stderr into `$log`, then `tail`s that to its
             // own stdout), and the exit code is apt's, 100 for "no such package".
-            let _crossing = crate::place::seam::install(Box::new(|_argv: &[String]| {
+            let _crossing = crate::place::seam::install(Box::new(|argv: &[String]| {
+                if !crate::place::seam::asks(argv, &[&["skein_apt_install"]]) {
+                    return None;
+                }
                 Some(vec![
                     "sh".into(),
                     "-c".into(),
@@ -2486,7 +2495,7 @@ mod tests {
     fn npm_installs_globally_or_it_has_not_installed_for_every_box() {
         // Stood in for, so this is the script a fleet runs and not the one a test's skein does.
         let _g = crate::testutil::env_lock();
-        let _stood_in = crate::place::seam::doing_nothing();
+        let _stood_in = crate::place::seam::expecting(&[]);
         let s = install_script("npm", &["prettier".into()]);
         let call = s
             .strip_prefix(PACKAGE_INSTALL_SH)
