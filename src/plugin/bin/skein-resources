@@ -27,6 +27,11 @@
 # session's own, so a subagent held for a crossing or a restart to come never takes it from the main
 # agent, which hears it too (SKEIN-2074). What the main agent has been told, no subagent is held for.
 #
+# A record is removed once it is of no use (SKEIN-2092): nothing has written it for `KEEP_SHOWN`, and
+# nothing skein says now is in it. Every crossing has an id of its own, so a session resumed after
+# that is told only what it was never told. Looked at as a session starts, resumes or compacts, and a
+# subagent's record on its own.
+#
 # A note (the file's `notes`, SKEIN-1455) is told to the agent once per crossing in a session, at
 # SessionStart or at the next prompt, whichever comes first, and is never held for. It is the
 # agent's to act on, so nothing that draws for the person reads it. A note with no words is one
@@ -106,6 +111,10 @@ EVERY = 30
 
 # The least time between two disk crossings told to one session.
 DISK_EVERY = 3600
+
+# How long a session's or a subagent's record is kept after the last write to it, at the least: as
+# long as Claude Code keeps by default what a session leaves behind.
+KEEP_SHOWN = 30 * 24 * 3600
 
 # The note kinds said once per crossing in the whole box rather than in each session.
 BOX_ONCE = ("disk-tidy",)
@@ -288,6 +297,55 @@ def record(path, ids):
         return False
 
 
+def said_now(s):
+    """Every id a record could still be asked about: what the resources file `s` holds, words or not,
+    and the notice of a restart, with the one it calls off. None when the notice cannot be read."""
+    ids = {
+        i.get("crossing_id")
+        for i in (s.get("asks") or []) + (s.get("notes") or []) + [s.get("slept")]
+        if isinstance(i, dict)
+    }
+    try:
+        with open(
+            os.path.join(os.environ.get("SKEIN_STATE", ""), "signals", "notice.json"), encoding="utf-8"
+        ) as f:
+            n = json.load(f)
+        ids |= {n["id"], n.get("calls_off")}
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    return ids
+
+
+def prune_shown(path, s):
+    """Remove the records that are of no use, never this session's own at `path`. None is when what
+    skein says now cannot be read: a record that names it would then go too."""
+    ids = said_now(s) if path and s else None
+    if ids is None:
+        return
+    base = os.path.dirname(path)
+    records = {}
+    for name in os.listdir(base):
+        # `<session>` or `<session>.agent-<id>`, each with its marks beside it. An id holds no dot.
+        parts = name.split(".")
+        whose = ".".join(parts[: 2 if parts[1:] and parts[1].startswith("agent-") else 1])
+        records.setdefault(whose, []).append(os.path.join(base, name))
+    for whose, files in records.items():
+        record_at = os.path.join(base, whose)
+        try:
+            if record_at == path or time.time() - max(map(os.path.getmtime, files)) < KEEP_SHOWN:
+                continue
+            if os.path.exists(record_at):
+                with open(record_at, encoding="utf-8") as f:
+                    if ids & set(f.read().split("\n")):
+                        continue
+            for file in files:
+                os.remove(file)
+        except (OSError, ValueError):
+            continue
+
+
 def idle_file(path):
     """The mark that this session's turn is over, beside its record."""
     return path + ".idle" if path else None
@@ -431,6 +489,7 @@ def session_start():
         if any(a["kind"] == "disk" for a in told):
             disk_record(path, dict(disk_said(path), warned=time.time()))
         context("SessionStart", [a["start"] for a in told] + [n["text"] for n in fresh])
+    prune_shown(path, s)
 
 
 def pre_tool_use():
