@@ -284,7 +284,19 @@ fn opened_where_it_was_written(home: &Path) -> Result<(), String> {
     if crate::util::resolved(&recorded) == crate::util::resolved(&here.to_string_lossy()) {
         return Ok(());
     }
-    let stale = repoint(Path::new(&recorded), &here, false).unwrap_or(0);
+    // Not known is not none: the marker is what makes this ask again, so it stays as it is.
+    let stale = repoint(Path::new(&recorded), &here, false).map_err(|why| {
+        format!(
+            "this volume was written at {recorded} and $SKEIN_HOME points at {}, and skein could \
+             not check whether what it records still names {recorded}: {why}.\n\
+             Nothing was changed. If it does, skein here would read and write the volume over \
+             there.\n\
+             If you moved or copied it here:   put that file right, or move it out of the way, \
+             and start skein again\n\
+             If you meant the original:        export SKEIN_HOME={recorded}",
+            here.display()
+        )
+    })?;
     if stale == 0 {
         return remember_here(home);
     }
@@ -892,12 +904,20 @@ fn repoint_remotes(
         .map(|id| (crate::state::home::repo_mirror(target, id), "config"))
         .collect();
     let root = PathBuf::from(crate::util::fleet_root());
-    if let Ok(entries) = fs::read_dir(&root) {
-        let boxes = entries.flatten().filter(|e| {
-            !e.file_name().to_string_lossy().starts_with('.')
-                && e.file_type().is_ok_and(|t| t.is_dir())
-        });
-        files.extend(boxes.map(|e| (e.path(), crate::boxgit::CHECKOUT_CONFIG)));
+    let unlisted = |e: std::io::Error| format!("listing {}: {e}", root.display());
+    match fs::read_dir(&root) {
+        Ok(entries) => {
+            for entry in entries {
+                let entry = entry.map_err(unlisted)?;
+                if !entry.file_name().to_string_lossy().starts_with('.')
+                    && entry.file_type().is_ok_and(|t| t.is_dir())
+                {
+                    files.push((entry.path(), crate::boxgit::CHECKOUT_CONFIG));
+                }
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(unlisted(e)),
     }
     let old = old.trim_end_matches('/');
     let new = new.trim_end_matches('/');
@@ -1897,6 +1917,53 @@ mod tests {
             Some(home.canonicalize().unwrap()),
             "the stale marker was left in place, so this refuses again next time"
         );
+    }
+
+    /// **A check that could not be made is said, and is asked again at the next start**
+    /// (SKEIN-2075). A copied volume names the original's stores, and one box's git config is not
+    /// text, so how many paths name the original cannot be counted.
+    ///
+    /// What would make it fail: the count's error taken for none, which opens the copy on the
+    /// original's stores and rewrites the marker, so nothing asks again.
+    #[test]
+    fn a_copy_whose_check_fails_is_refused_until_it_can_be_made() {
+        let _g = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let fleet = crate::testutil::tempdir();
+        let original = "/somewhere/else/.skein";
+        fs::write(crate::state::home::version(&home), "1\n").unwrap();
+        fs::write(
+            crate::state::home::written_at(&home),
+            format!("{original}\n"),
+        )
+        .unwrap();
+        fs::write(
+            crate::state::home::repos(&home),
+            format!(r#"[{{"id":"demo","source":"","store":"{original}/repos/demo/store"}}]"#),
+        )
+        .unwrap();
+        let config = fleet.join("demo-one").join(crate::boxgit::CHECKOUT_CONFIG);
+        fs::create_dir_all(config.parent().unwrap()).unwrap();
+        fs::write(&config, b"[user]\n\tname = \xff\xfe\n").unwrap();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", home.as_ref() as &Path);
+        env.set("SKEIN_FLEET_ROOT", fleet.as_ref() as &Path);
+
+        let why = ensure_volume().expect_err("a copy that could not be checked was opened");
+        assert!(
+            why.contains("could not check") && why.contains(&config.display().to_string()),
+            "{why}"
+        );
+        assert_eq!(
+            written_at(&home).as_deref(),
+            Some(original),
+            "the marker was rewritten, so nothing asks again"
+        );
+
+        // Once it can be made, it says what it always said.
+        fs::write(&config, "[user]\n\tname = t\n").unwrap();
+        let why = ensure_volume().expect_err("the copy still names the original");
+        assert!(why.contains("1 path(s)"), "{why}");
     }
 
     /// A volume from before the marker is adopted, exactly as one with no `VERSION` is.
