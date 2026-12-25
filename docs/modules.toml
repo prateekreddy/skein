@@ -629,8 +629,9 @@ depends_on = ["asks", "config", "mailbox", "outbox", "request", "state", "unmove
 # kind may depend on another to dispatch to it (`asks` joining `permask` would pull `permask` into the
 # knot), and nothing a kind depends on may depend on this: a kind hands `mailbox` its own `QUEUE`
 # and `outbox` its own `KIND`. `mailbox` and `outbox` for the types a record is written in, `state`
-# and `config` for where each kind's records are, and `util` for a box's name.
-depends_on = ["asks", "box_rules", "config", "diskask", "fleet", "gitgate", "mailbox", "outbox", "permask", "state", "substrate", "util"]
+# and `config` for where each kind's records are, and `util` for a box's name. `reply` for the
+# `says_*` sentence each waiting request is read out in.
+depends_on = ["asks", "box_rules", "config", "diskask", "fleet", "gitgate", "mailbox", "outbox", "permask", "reply", "state", "substrate", "util"]
 
 [current.outbox]
 # Each box's outbox (SKEIN-1517): envelopes read once, copied onto the host and refused with a
@@ -686,16 +687,13 @@ depends_on = ["boxfile", "config", "kit", "registry", "reports", "repos", "runti
 # `health` because a failing check belongs in the SAME queue as the work: a fleet whose substrate
 # will not install is not a quiet fleet, and putting that somewhere else is how a first run looks
 # like nothing happening.
-# `asks`, `substrate` and `gitgate` for the decision inbox (SKEIN-1375): a box's question, its
-# package request and its write request are each work that stopped and waits on you, so they are
-# rows in the same queue. Each is read through the function its own panel reads (`fleet_asks`,
-# `fleet_requests`), so the inbox and the panel cannot disagree about what is waiting, and none of
-# them is written from here.
-# `diskask` for the fourth (SKEIN-1425): a box's ask for a bigger disk allowance, read through
-# `diskask::fleet_asks` and shown only while it waits and is above the box's allowance.
-# `permask` for one source: a box's permission prompt is an Inbox row of its own (SKEIN-1592).
-# `box_rules` for another: a box's ask to change a standing rule, read through
-# `box_rules::fleet_rule_asks`, off the host from the box's drop-box (SKEIN-1646, SKEIN-1664).
+# `request` for every kind of request the owner answers (SKEIN-2102), each a row in the same queue
+# (SKEIN-1375): a box's question, package, write, disk, permission prompt or rule ask is work that
+# stopped and waits on you. Each is read through its kind's own list (`request::Owner::list`), which
+# is what its panel reads, so the two cannot disagree about what is waiting, and none is written from
+# here.
+# `permask` for a box whose question dialog is a prompt's row, so the box is counted once, and
+# `gitgate` for the repositories nobody has chosen an identity for (SKEIN-2031).
 # `place` for `waits_on_owner`'s sandbox name: the rollout's "truly idle" (SKEIN-1617) reads what
 # a box waits on through these same filters, handed to `fleet` by skein-server, so `fleet` does not
 # read the queue itself.
@@ -711,9 +709,8 @@ depends_on = ["boxfile", "config", "kit", "registry", "reports", "repos", "runti
 # `outbox::fleet_unreadable` which, and draws each as a row naming its box and file; and why the
 # fleet's outbox or skein's copies could not be listed, as a row naming the directory (SKEIN-1949,
 # SKEIN-1952).
-# `request` for which kinds of request there are (SKEIN-2102).
 # `seen` for which finished boxes were answered or dismissed (SKEIN-2085).
-depends_on = ["asks", "board", "box_rules", "ci", "diskask", "gitgate", "health", "outbox", "permask", "place", "reply", "request", "seen", "substrate", "tracking"]
+depends_on = ["board", "ci", "gitgate", "health", "outbox", "permask", "place", "reply", "request", "seen", "tracking"]
 
 [current.reconcile]
 # The registry of the loops `skein-server` runs, and their last run and result (SKEIN-1516). A

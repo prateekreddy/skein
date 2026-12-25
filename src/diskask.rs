@@ -1005,7 +1005,7 @@ mod tests {
                 "a box's own {claimed:?} was believed"
             );
             let now = crate::fleet::box_disk_limit(&crate::util::Name::new("web-main").unwrap());
-            // The inbox's own filter (`queue::disk_decisions`).
+            // The inbox's own filter (`request::waiting::disks`).
             assert!(
                 open_above(&ask, now),
                 "a box that says {claimed:?} left the inbox"

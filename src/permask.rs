@@ -1099,8 +1099,9 @@ mod tests {
         assert!(crate::inbox::read_outboxes().is_empty());
         assert_eq!(shown(), ["toolu_2"], "the card stayed");
         assert_eq!(told("toolu_1"), ("withdrawn".into(), Some(wid.clone())));
-        let rows = crate::queue::permission_decisions(
-            offered(filed(), |_| Some("s1".into())),
+        let rows = crate::queue::rows_of(
+            KIND,
+            crate::request::waiting::prompts(offered(filed(), |_| Some("s1".into()))),
             &Default::default(),
         );
         assert_eq!(rows.len(), 1, "{rows:?}");
@@ -1303,7 +1304,11 @@ mod tests {
         let qs = q.questions();
         assert_eq!(qs.len(), 2);
         assert_eq!(qs[0].options, ["Postgres", "SQLite"]);
-        let rows = crate::queue::permission_decisions(vec![q], &Default::default());
+        let rows = crate::queue::rows_of(
+            KIND,
+            crate::request::waiting::prompts(vec![q]),
+            &Default::default(),
+        );
         assert_eq!(
             rows[0].says,
             "web-main asks you: Which database? (and 1 more)."
