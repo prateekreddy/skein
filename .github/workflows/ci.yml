@@ -486,6 +486,8 @@ jobs:
   # the floor is measured where the launcher overlays `~/.local`, which is what a fleet does, so
   # this job builds the same release, from the same pin, and proves it.
   coverage:
+    # Not on a `lane/` branch: a lane reaches master only inside a `ci/` batch, which runs this.
+    if: ${{ !startsWith(github.ref, 'refs/heads/lane/') }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
