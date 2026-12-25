@@ -653,6 +653,34 @@ argue with — a prohibition on its own is just something to route around.
      from the deliberate column alignment in `src/bin/skein.rs` and `src/signals.rs` by measuring
      how much of a sentence stands in front of the gap — `--show` prints the margin.
 
+## Landmines
+
+What the code knows that is expensive to learn twice. Each shows up as an intermittent mystery rather
+than a clean failure.
+
+- **Pipes and children.** Write a child's stdin on its own thread: a pipe holds about 64 KB, past
+  which `write_all` blocks before the timeout has started. Null a stdout nobody reads, or a chatty
+  command looks like a hang. Follow a kill with a wait, or every timed-out write leaves a zombie. A
+  terminal (`-t`) corrupts binary bytes. An empty piece in the middle of a chunked upload ends the
+  stream and silently truncates the file; an empty body is legal.
+- **Carrying a tree.** A symlink is carried as a symlink only while it points inside the tree, as its
+  content when it points outside, and is reported, not carried, when it dangles. Ignored files are
+  work too, and are filtered by size, not by name. `--ignore-failed-read` restores a box short of its
+  contents with nobody told.
+- **Credentials.** `chmod` before the rename, because an ordinary write takes the umask and leaves a
+  window at 0644, and remember that `chmod` follows symlinks. An expiry that does not parse counts as
+  expired; the other way fails open. A GitHub App token's `iat` is backdated a minute, because GitHub
+  refuses one from the future and laptops drift.
+- **Memory and cgroups.** `memory.high` belongs on a box, never on the `docker` cgroup: init, socat and
+  dockerd share it, and throttling it wedged a whole fleet with 16 GB free. Read both halves of a
+  ceiling before writing either, because a `high` with no `max` above it throttles for ever. Ceilings
+  scale down to the memory observed, never up. Remove a box's cgroup only after its tmux server is
+  gone, or the next box of that name inherits its limits.
+- **An old launcher meets a new skein.** A launcher skips a ceiling value it does not recognise. Under
+  `set -u`, arithmetic on a word ends the shell, and that once killed every box.
+- **The event tick.** `load_views` takes 1 to 2 s and runs off the async thread; inline, it made typing
+  lag only while the box was idle.
+
 ## Comments and tests
 
 Two rules from the owner's checkpoint decision 13 (SKEIN-1490), applied area by area as each is
