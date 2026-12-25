@@ -37,10 +37,15 @@ skein_reach_hint() {
 # Run the real git, then — only if it failed — add the blocked-egress hint. Used on the paths that
 # actually reach GitHub, so a passthrough (`status`, `log`) still execs immediately below and pays
 # nothing. Exits with git's own code, so nothing downstream sees a difference on success.
+#
+# A command that may push where the shim cannot read (`unsure`) says so too, and how to ask.
 skein_git_run() {
   "$skein_git" "$@"
   rc=$?
-  [ "$rc" -ne 0 ] && skein_reach_hint
+  if [ "$rc" -ne 0 ]; then
+    skein_reach_hint
+    [ -z "$unsure" ] || printf '%s\n' "skein: \`git $verb\` may push, and skein cannot tell where to, so the owner was not asked. If GitHub refused a push, ask for write access to that repository with skein_request_write." >&2
+  fi
   exit "$rc"
 }
 
@@ -143,6 +148,44 @@ skein_push() {
     return
   fi
   [ -n "$remote" ] || remote="$repo"
+  skein_goes "$@"
+}
+
+# `git subtree push --prefix=DIR REPOSITORY REFSPEC` runs git's own `git push REPOSITORY`, past this
+# shim. It has no dry run, and without both words it pushes nothing.
+skein_subtree() {
+  remote=''
+  does=''
+  n=0
+  skip=''
+  for arg in "$@"; do
+    n=$((n + 1))
+    [ "$n" -gt "$((before + 1))" ] || continue
+    if [ -n "$skip" ]; then
+      skip=''
+      continue
+    fi
+    case "$arg" in
+      -h | --help) return ;;
+      -P | -b | -m | --prefix | --annotate | --branch | --onto | --message) skip=1 ;;
+      -*) ;;
+      *)
+        if [ -z "$does" ]; then
+          [ "$arg" = push ] || return
+          does=push
+        elif [ -z "$remote" ]; then
+          remote="$arg"
+        else
+          verb=push
+        fi ;;
+    esac
+  done
+  [ "$verb" != push ] || skein_goes "$@"
+}
+
+# Which repository a push to `remote` is to, or a push that names none when that is empty. Sets what
+# `skein_push` says.
+skein_goes() {
   # No command of git's names the remote of a bare push on every HEAD (`@{push}` and `for-each-ref`
   # need a branch with a commit, and the first a branch the other side has), so its settings are read
   # in the order `git push` reads them. With none set it is the only remote there is, else `origin`.
@@ -166,6 +209,10 @@ skein_push() {
   # a URL as well as a name, and applies `pushurl`, `pushInsteadOf` and `insteadOf` as a push does. A
   # remote can have several push URLs, and one push goes to them all: the ask is for the first this
   # box has no token for. Only github.com's count; anything else is not ours to have an opinion about.
+  #
+  # A host that is a name for GitHub in ~/.ssh/config is one of those: skein gives a box no ssh key,
+  # and what the owner can grant is a token, which git uses over https only, so asking would not make
+  # that push work. (`git@github.com:` is rewritten to https in a box; such a name is not.)
   while IFS= read -r line; do
     case "$line" in
       '  Push  URL: '*) rest="${line#'  Push  URL: '}" ;;
@@ -206,11 +253,21 @@ URLS
 # What the command is, once git has put an alias's words in the alias's place: `verb`, and for a push
 # what `skein_push` sets. The words made here are only read. Git runs the command as it was given.
 #
-# An alias is split at its spaces, so one with a quoted space is not read right, and one that is a
-# shell command (`!…`) is not read at all: git runs that with its own `git` first on the PATH.
+# An alias is split at its spaces, and one with quotes that has `push` in it as git splits it. One
+# that is a shell command (`!…`) is not read: git runs it with its own `git` first on the PATH, and
+# only running it says what it does. With `push` in it, it may push (`unsure`); one that runs a script
+# that pushes is not known from any other.
+#
+# Nor is it read where `git lfs push` sends: the server can be set in `.lfsconfig` and in settings of
+# its own, which only git-lfs reads. The files a push needs go with `git push`, which asks.
 skein_read() {
   case "$verb" in
     push) skein_push "$@"; return ;;
+    subtree) skein_subtree "$@"; return ;;
+    lfs)
+      shift "$((before + 1))"
+      [ "${1-}" != push ] || unsure=1
+      return ;;
     # Git's own commands, which no alias can stand for: nothing is asked for the ones a box runs all
     # day. One missing here costs a read of the configuration.
     '' | add | am | apply | archive | bisect | blame | branch | bundle | cat-file | check-attr | \
@@ -218,7 +275,7 @@ skein_read() {
       clone | commit | commit-graph | commit-tree | config | count-objects | credential | describe | \
       diff | diff-files | diff-index | diff-tree | difftool | fast-export | fast-import | fetch | \
       fetch-pack | for-each-ref | format-patch | fsck | gc | grep | hash-object | help | \
-      index-pack | init | lfs | log | ls-files | ls-remote | ls-tree | maintenance | merge | \
+      index-pack | init | log | ls-files | ls-remote | ls-tree | maintenance | merge | \
       merge-base | merge-file | merge-tree | mergetool | mv | name-rev | notes | pack-objects | \
       pack-refs | patch-id | prune | pull | range-diff | read-tree | rebase | receive-pack | \
       reflog | remote | repack | replace | rerere | reset | restore | rev-list | rev-parse | \
@@ -231,14 +288,25 @@ skein_read() {
   deep=$((deep + 1))
   [ "$deep" -le 10 ] || return
   alias="$(skein_asked 3 config --get "alias.$verb" "$@")" || return
-  case "$alias" in '' | '!'*) return ;; esac
+  lines=''
+  case "$alias" in
+    '!'*push*) unsure=1; return ;;
+    '' | '!'*) return ;;
+    *push*[\"\'\\]* | *[\"\'\\]*push*)
+      # One word a line, without its quotes.
+      lines=1
+      alias="$(printf '%s\n' "$alias" | xargs printf '%s\n' 2>/dev/null)" || return ;;
+  esac
   n=0
   for arg in "$@"; do
     [ "$n" -gt 0 ] || set --
     if [ "$n" -eq "$before" ]; then
       set -f
+      [ -z "$lines" ] || IFS='
+'
       # Unquoted: its words.
       set -- "$@" $alias
+      unset IFS
       set +f
     else
       set -- "$@" "$arg"
@@ -251,13 +319,15 @@ skein_read() {
 
 held=''
 asks=''
+unsure=''
 deep=0
 skein_verb "$@"
 skein_read "$@"
 
 # Push falls through to the write-request logic below. The other GitHub-reaching verbs run through
 # `skein_git_run`, so a box blocked from GitHub gets the policy hint on a fetch or clone too, not
-# only on a push. Everything else is git, immediately.
+# only on a push, and so does one that may push. Everything else is git, immediately.
+[ -z "$unsure" ] || skein_git_run "$@"
 case "$verb" in
   push) ;;
   fetch | pull | clone | ls-remote | fetch-pack) skein_git_run "$@" ;;
