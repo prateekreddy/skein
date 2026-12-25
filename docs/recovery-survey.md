@@ -245,7 +245,7 @@ The new sentence carries a next step and a watchable condition, which no `Health
 and not a hard-coded `/boxes` — and says skein re-asks at most every 30 seconds and clears the row
 itself, so nobody goes hunting for something to restart.
 `health::tests::a_disk_that_could_not_be_measured_blames_the_sandbox_and_not_the_settings` asserts
-both halves, and reaches this arm through `seam::doing_nothing`.
+both halves, and reaches this arm through `seam::expecting`.
 
 **Its near-twin is NOT a defect, and the difference is worth stating** (it was nearly filed as one
 here). `src/volume.rs:606` refuses `skein move` with *"the fleet sandbox {sandbox} is up"* and never

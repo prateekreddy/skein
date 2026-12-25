@@ -63,12 +63,13 @@ fn answering_docker() -> String {
 "system df") printf '{{"Volumes":[{{"Name":"pgdata","Size":"1MB"}},{{"Name":"{ANON}","Size":"5MB"}}]}}\n' ;;
 "ps -aq") echo c1 ;;
 "inspect --format") printf '/thing-postgres\tvolume={ANON}\n' ;;
-*) exit 1 ;;
+*) not_told ;;
 esac"#
     )
 }
 
 struct Fixture {
+    _docker: common::DockerStandIn,
     _scratch: Scratch,
     base: PathBuf,
     home: PathBuf,
@@ -106,8 +107,10 @@ fn fixture(tag: &str) -> Fixture {
     fs::create_dir_all(root.join("record-with-empty-dir")).unwrap();
     write(&root.join("no-tree-dir/leftover.txt"), &"l".repeat(5000));
     write(&root.join("stray-file"), "x");
-    stub_docker(&bin, &answering_docker());
+    fs::create_dir_all(&bin).unwrap();
+    let docker = common::docker_stand_in(bin.join("docker"), &answering_docker());
     Fixture {
+        _docker: docker,
         _scratch: scratch,
         base,
         home,

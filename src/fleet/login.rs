@@ -1689,13 +1689,13 @@ mod tests {
     }
 
     /// The fleet sandbox stood in for: a script that names a login file runs for real with `home` as
-    /// its `$HOME`, and every other crossing does nothing.
+    /// its `$HOME`, and nothing else is expected to cross.
     fn in_sandbox(home: &std::path::Path) -> crate::place::seam::Installed {
         let home = home.to_path_buf();
         crate::place::seam::install(Box::new(move |argv: &[String]| {
             let script = argv.last().cloned().unwrap_or_default();
             if !script.contains(LOGIN_FILES[0]) {
-                return Some(vec!["true".to_string()]);
+                return None;
             }
             Some(vec![
                 "env".to_string(),
@@ -1709,7 +1709,7 @@ mod tests {
 
     /// [`heal_logins`] run against a fixture: the sandbox's `$HOME` is `home`, the boxes are under
     /// `$SKEIN_FLEET_ROOT`, and every script that names a login file runs for real under that
-    /// `$HOME`; every other crossing does nothing. What the sandbox's `$HOME` and `fleet-home`
+    /// `$HOME`; nothing else is expected to cross. What the sandbox's `$HOME` and `fleet-home`
     /// hold afterwards is what the tick did.
     fn a_tick(home: &std::path::Path) {
         let _stood_in = in_sandbox(home);

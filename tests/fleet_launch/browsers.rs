@@ -429,7 +429,7 @@ fn a_browser_request_is_answered_without_the_owner() {
         .join(" ");
     let _crossing = skein::place::seam::install(Box::new(move |argv: &[String]| {
         if !argv.iter().any(|a| a.contains("'npx' '-y'")) {
-            return None;
+            return skein::place::seam::as_asked(argv);
         }
         let swapped: Vec<String> = argv
             .iter()

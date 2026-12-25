@@ -175,7 +175,7 @@ fn pinned(pct: u64) -> (common::Scratch, impl Sized) {
                 "printf 'mem_total 8192\\nmem_used 1024\\ncpus 4\\ndisk_dev /dev/x\\n\
                  disk_total 100000\\ndisk_used {pct}000\\ndisk_avail 10000\\n'"
             ),
-            false => "true".into(),
+            false => return None,
         };
         Some(vec!["sh".into(), "-c".into(), out])
     }));

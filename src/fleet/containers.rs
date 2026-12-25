@@ -1137,8 +1137,7 @@ mod tests {
     /// reach the container here, as it would not with the real compose. (That real compose merges
     /// the extra file's labels into a service's own, keeps its override file and its project name,
     /// was checked by hand with `docker compose config`, which reads files and asks no daemon.)
-    const FAKE_DOCKER: &str = r##"#!/bin/sh
-# A fake docker daemon and CLI, in one: `$state/containers` is what the daemon holds, one line per
+    const FAKE_DOCKER: &str = r##"# A fake docker daemon and CLI, in one: `$state/containers` is what the daemon holds, one line per
 # container, `name|label|working_dir|project|running-or-exited`, and `$state/log` is every call that
 # reached it.
 state=${FAKE_DOCKER_STATE:?}
@@ -1255,14 +1254,19 @@ case "$1" in
         done
         ;;
       down | rm) drop "|$proj|[a-z]*\$" ;;
+      *) not_told ;;
     esac
     ;;
+  prune) ;;
+  system) [ "$2" = prune ] || not_told ;;
+  *) not_told ;;
 esac
 exit 0
 "##;
 
     /// Two boxes on one daemon, each with its own docker shim, as the launcher writes it.
     struct TwoBoxes {
+        _docker: crate::testutil::DockerStandIn,
         dir: crate::testutil::TempDir,
     }
 
@@ -1275,7 +1279,7 @@ exit 0
             std::fs::create_dir_all(dir.join("state")).unwrap();
             std::fs::write(dir.join("state/containers"), "").unwrap();
             std::fs::write(dir.join("state/log"), "").unwrap();
-            crate::testutil::write_executable(dir.join("docker.real"), FAKE_DOCKER);
+            let docker = crate::testutil::docker_stand_in(dir.join("docker.real"), FAKE_DOCKER);
             let block = DOCKER_SHIM_SH;
             for name in [Self::A, Self::B] {
                 std::fs::create_dir_all(dir.join(format!("fleet/{name}/tree"))).unwrap();
@@ -1292,7 +1296,10 @@ exit 0
                     ),
                 );
             }
-            TwoBoxes { dir }
+            TwoBoxes {
+                _docker: docker,
+                dir,
+            }
         }
 
         fn write(&self, path: &str, body: &str) {

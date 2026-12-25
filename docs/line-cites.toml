@@ -958,7 +958,7 @@ cited_by = ["docs/recovery-survey.md"]
 line = "use crate::fleet::testkit::*;"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/create.rs:1115"]
+["src/fleet/create.rs:1118"]
 line = "assert!(!under(\"/Users/y/dev/skein-shared/.claude\", &workspace));"
 cited_by = ["docs/residue.toml"]
 
@@ -1859,20 +1859,20 @@ cited_by = ["docs/citations.toml"]
 line = "pub fn pty_freed() {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/testutil.rs:15"]
+["src/testutil.rs:18"]
 line = "use crate::place::{record_place, PlaceRecord};"
 cited_by = ["docs/modules.toml"]
 
-["src/testutil.rs:16"]
+["src/testutil.rs:19"]
 line = "use crate::registry::Sandbox;"
 cited_by = ["docs/modules.toml"]
 
-["src/testutil.rs:108"]
+["src/testutil.rs:111"]
 line = "fn drop(&mut self) {"
 window = "impl Drop for EnvGuard {\u000bfn drop(&mut self) {\u000blet now: std::collections::HashMap<std::ffi::OsString, std::ffi::OsString> ="
 cited_by = ["docs/env-lock.toml"]
 
-["src/testutil.rs:204"]
+["src/testutil.rs:207"]
 line = "fn drop(&mut self) {"
 window = "impl Drop for EnvPins {\u000bfn drop(&mut self) {\u000b// Reverse, so the FIRST pin of a name is the last one undone and therefore the one that"
 cited_by = ["docs/env-lock.toml"]
@@ -2130,15 +2130,15 @@ cited_by = ["docs/recovery-survey.md"]
 line = "try { d = await boxAsk(`/api/boxes/${encodeURIComponent(name)}/files?scope=box&path=${encodeURIComponent(dir)}`); }"
 cited_by = ["docs/recovery-survey.md"]
 
-["tests/common/mod.rs:1129"]
+["tests/common/mod.rs:1137"]
 line = "pub fn env_pins() -> EnvPins {"
 cited_by = ["docs/env-lock.toml"]
 
-["tests/common/mod.rs:1169"]
+["tests/common/mod.rs:1177"]
 line = "/// Set `name` to `value`, or remove it when there is no value."
 cited_by = ["docs/env-lock.toml"]
 
-["tests/common/mod.rs:1183"]
+["tests/common/mod.rs:1191"]
 line = "fn put(name: &std::ffi::OsStr, value: Option<&std::ffi::OsStr>) {"
 cited_by = ["docs/env-lock.toml"]
 
