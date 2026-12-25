@@ -499,6 +499,8 @@ mod tests {
     /// `no proxy is not a fault`.
     #[test]
     fn only_an_accepted_garbage_credential_reads_as_injection() {
+        // The recipe is of the way this fleet runs, which other tests set in the environment.
+        let _g = crate::testutil::env_lock();
         let injected =
             proxy_injection_line(ProxyCredential::Injected { ceiling: 5000 }, "thing-fleet");
         assert!(
