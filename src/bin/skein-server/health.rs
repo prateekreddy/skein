@@ -2,89 +2,21 @@
 
 use super::*;
 
-/// What is true of this machine right now.
-///
-/// There is one deployment (SKEIN-576), so where skein runs is not reported (the note at the merge
-/// site below).
-///
-/// Boxes cannot see this either way — the route is behind the same token as the rest.
-pub(super) async fn api_health() -> Json<serde_json::Value> {
-    let report = {
-        tokio::task::spawn_blocking(|| {
-            let _name = skein::util::thread_named("health-report");
-            skein::health::health_report()
-        })
-        .await
-        // Every check UNKNOWN, and none of them a fault — `crashed_report` says why.
-        .unwrap_or_else(|error| crashed_report(&error))
-    };
-    // `ok: false` and nothing else, for the reason the arm above gives: a report the page cannot
-    // read is a broken report, not a healthy fleet, and the banner is how it says so.
-    let body = serde_json::to_value(&report).unwrap_or_else(|_| serde_json::json!({"ok": false}));
-    // The report goes as it is. There is one deployment (SKEIN-576), so nothing about where skein
-    // runs is added for the page to branch on: fleet lifecycle is outside the fleet
-    // (`docs/architecture.md` §5), and the page offers no rebuild.
-    Json(body)
-}
+/// The longest a report waits for a check that something has just asked to run again, from when it
+/// was asked: long enough for one that answers, so the page a person fixed something on reads what
+/// is so after it.
+const ASKED_WAIT: Duration = Duration::from_secs(3);
 
-/// The report when the health task itself falls over: every check UNKNOWN, and none of them a fault.
+/// What each health check last found (`skein::health::LOOKS`). No check runs for it: a fenced
+/// server, which runs no loops, is the exception.
 ///
-/// The health task falling over says nothing about whether sbx is installed or whether scoping is
-/// configured — a red line for each would blame seven subsystems for one panic somewhere else
-/// entirely. `ok: false` on the report itself says something is wrong: the report is broken, not
-/// everything it was asked about.
-///
-/// **Each row says where the panic is and that nothing needs doing to clear it** (SKEIN-752). The
-/// panic hook prints to the server's stderr, which `skein_logged` keeps in the server's log, and
-/// the page asks again every 15 seconds: one run that gets through replaces this whole report.
-fn crashed_report(error: &dyn std::fmt::Display) -> skein::health::HealthReport {
-    let why = format!(
-        "the health check itself failed: {error}. What it panicked on is in the server's log, \
-         {log}; the page asks again every 15 seconds, and the first check that gets through \
-         replaces this, with nothing to restart",
-        log = skein::fleet::server_log_path()
-    );
-    let failed = || skein::health::HealthCheck::unknown(why.clone());
-    let mut report = skein::health::HealthReport {
-        ok: false,
-        // Written below from the report itself, as `health_report` does: nothing here is a fault
-        // so it chooses no headline, but the page reads this as what `OnBanner` says and it must
-        // not say something else (SKEIN-1013).
-        counted: Vec::new(),
-        // The one field a crashed health task can still answer: it is about the binary, not about
-        // anything the task had to go and ask.
-        build: skein::health::BUILD_REVISION,
-        labels: &skein::health::CHECK_LABELS,
-        git: failed(),
-        gh: failed(),
-        probes: failed(),
-        mailbox: failed(),
-        memory: failed(),
-        disk: failed(),
-        gitgate: failed(),
-        token_expiry: failed(),
-        proxy_injection: failed(),
-        warden: failed(),
-        cover: failed(),
-        repairs: failed(),
-        agent_trust: failed(),
-        agent_login: failed(),
-        logins: Vec::new(),
-        expired_logins: Vec::new(),
-        stale_logins: Vec::new(),
-        dark_boxes: Vec::new(),
-        stale_boxes: Vec::new(),
-        uncovered_boxes: Vec::new(),
-        uncapped_boxes: Vec::new(),
-        unowned: None,
-        runtimes: skein::runtime::supported_runtimes(),
-        // Empty rather than guessed: this is the report for a health task that *failed*, and the
-        // checklist reads this field as "boxes can push". Naming a credential here would tick that
-        // step off on the strength of a crash.
-        git_credential: String::new(),
-    };
-    report.counted = report.counted_on_the_wire();
-    report
+/// Boxes cannot see this: the route is behind the same token as the rest.
+pub(super) async fn api_health() -> Result<Json<skein::health::HealthReport>, Died> {
+    let is_look = |name: &str| skein::health::LOOKS.iter().any(|l| l.name == name);
+    skein::reconcile::registry()
+        .caught_up(is_look, ASKED_WAIT)
+        .await;
+    blocking(skein::health::health_report).await.map(Json)
 }
 
 /// How old a cached reading may be before a plain page load pays to take a new one.
@@ -257,52 +189,5 @@ pub(super) async fn api_usage(Query(q): Query<HashMap<String, String>>) -> Respo
             format!("the fleet usage reader did not finish: {joined}"),
         )
             .into_response(),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// **A health task that panicked says where the panic is and that it clears itself**
-    /// (SKEIN-752), not only "the health check itself failed".
-    ///
-    /// What would make it fail: any row saying only the bare sentence, the log's path dropped or
-    /// taken from somewhere other than `server_log_path`, or a row made a fault.
-    #[test]
-    fn a_crashed_health_task_names_the_log_and_that_nothing_needs_restarting() {
-        let _env = super::super::env_lock();
-        let home = super::super::scratch_dir("752-health");
-        let mut env = super::super::env_pins();
-        env.set("SKEIN_HOME", &home);
-        let report = crashed_report(&"task 7 panicked with message \"boom\"");
-        let log = skein::state::home::server_log(&home);
-        let want = format!(
-            "the health check itself failed: task 7 panicked with message \"boom\". What it \
-             panicked on is in the server's log, {}; the page asks again every 15 seconds, and the \
-             first check that gets through replaces this, with nothing to restart",
-            log.display()
-        );
-        let rows = [
-            &report.git,
-            &report.gh,
-            &report.probes,
-            &report.mailbox,
-            &report.memory,
-            &report.disk,
-            &report.gitgate,
-            &report.token_expiry,
-            &report.proxy_injection,
-            &report.warden,
-            &report.cover,
-            &report.repairs,
-            &report.agent_trust,
-            &report.agent_login,
-        ];
-        for row in rows {
-            assert_eq!(row.detail, want);
-            assert!(!row.is_fault(), "{}", row.detail);
-        }
-        assert!(!report.ok);
     }
 }

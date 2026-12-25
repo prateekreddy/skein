@@ -278,7 +278,6 @@ pub fn who_needs_you_from(views: &[BoxView]) -> Vec<Row> {
     let report = crate::health::health_report();
     let mut rows: Vec<Row> = report
         .checks()
-        .into_iter()
         .filter(|(_, check)| check.is_fault())
         .map(|(name, check)| Row {
             source: Source::Setup,
@@ -314,14 +313,16 @@ pub fn who_needs_you_from(views: &[BoxView]) -> Vec<Row> {
         .collect();
     rows.extend(
         report
-            .expired_logins
+            .boxes
             .iter()
+            .flat_map(|b| &b.expired_logins)
             .map(|dead| login_row(&dead.runtime, &dead.expired_at)),
     );
     rows.extend(
         report
-            .stale_logins
+            .boxes
             .iter()
+            .flat_map(|b| &b.stale_logins)
             .map(|stale| stale_login_row(&stale.runtime, &stale.says, &stale.worked_until)),
     );
 
@@ -699,12 +700,12 @@ static MOVED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new
 /// Whether something the Inbox lists has moved since this was last asked; asking clears it. A box's
 /// request copied since is one such thing, whichever reader's pass copied it (SKEIN-2051): the
 /// outbox loop's, or a list's own (`asks::list` copies before it lists), which leaves that loop
-/// nothing new to notice.
+/// nothing new to notice. A health check that found other faults than before is another.
 pub fn take_moved() -> bool {
     static SEEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let copies = crate::outbox::copies();
-    let copied = SEEN.swap(copies, std::sync::atomic::Ordering::SeqCst) != copies;
-    MOVED.swap(false, std::sync::atomic::Ordering::SeqCst) || copied
+    let counts = crate::outbox::copies() + crate::health::moves();
+    let moved = SEEN.swap(counts, std::sync::atomic::Ordering::SeqCst) != counts;
+    MOVED.swap(false, std::sync::atomic::Ordering::SeqCst) || moved
 }
 
 /// CI's rows (`crate::ci`, SKEIN-1554): a red default branch, and nothing else. It is

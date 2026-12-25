@@ -146,7 +146,9 @@ A reconciler compares what is with what should be, and closes the gap. `reconcil
 one: a name, what it keeps, the wait between passes, and one pass, which returns what it closed or
 why it could not. `reconcile::start` runs each on a task of its own and records every pass in the
 server's `reconcile::Registry`: last start and end, `ok` or `failed`, the reason, what was closed,
-and failures in a row. A pass that errs or panics is recorded and the next one runs; nothing a pass
+and failures in a row. A reconciler can name what it does not wait out its period for
+(`Reconciler::on`): whatever did it says so with `reconcile::happened`, which knows no loop by name.
+A pass that errs or panics is recorded and the next one runs; nothing a pass
 does ends its loop. `GET /api/reconcilers` lists every registered reconciler with that status, so an
 unattended job's last run and result are in one place rather than in the server's log
 (`src/bin/skein-server/reconcilers.rs`). Every unattended loop is on it. Three run on clocks of
@@ -171,6 +173,7 @@ the pass ends.
 | `heavy-jobs` (`jobs::watch_jobs`), its own clock | the fleet's heavy-work queue |
 | `paired-machines` (`machine::look::look_once`) | the machine port as its switch says, each paired machine told this one's status, and its own heard |
 | `fleet-disk` (`announce::watch_fleet_disk`), `box-resources` | the fleet's disk and each box's resource file |
+| `git-check` to `repairs-check` (`health::LOOKS`), each on its own period | the last result of each health check, which the report, `/api/health` and the Inbox read |
 | `unowned` (`fleet::reconcile_unowned`) | containers no box owns reported, empty cgroups removed |
 | `tidy-facts`, `tool-caches` | what each box's git says about its clean items; tool caches pruned |
 | `usage`, hourly | the fleet's usage and each box's own spend |

@@ -1,24 +1,15 @@
-//! The one report the cockpit and `skein doctor` render: every check it carries, which of them
-//! may raise the banner, and `health_report`, which builds it.
+//! The one report the cockpit and `skein doctor` render, and the look at the boxes that most of its
+//! checks come from. Which checks there are is [`LOOKS`]'s.
 
 use super::*;
 
-/// **Whether a check's fault turns the cockpit's health banner red** — the third element of every
-/// entry in [`HealthReport::checks_with_banner`], and a type rather than a second list because an
-/// exclusion has to be *argued where it is made* (SKEIN-1003).
-///
-/// It replaces a hand-written array of eleven `&field` references in `health_report` that had
-/// nothing tying it to the struct. Three of the fourteen checks were missing from it, and nothing
-/// anywhere said whether that was a decision or an omission — which is the defect, not the
-/// membership: `gh` was an omission, and cost a fleet that could not reach GitHub *at all* its
-/// banner entirely, while `memory`'s absence was deliberate and argued in a comment above the
-/// array rather than at the check it was about.
+/// **Whether a check's fault turns the cockpit's health banner red**, said on the check's own record
+/// ([`Answer::banner`]): an exclusion is argued where the check is, not achieved by its absence from a
+/// list somewhere else (SKEIN-1003).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OnBanner {
-    /// A fault here sets `ok = false`, so the banner appears and the page names it — under its
-    /// label from [`CHECK_LABELS`], which the report serves as `labels` and the page walks, so a
-    /// counted check cannot be one the page has no name for
-    /// (`every_check_has_one_label_and_every_surface_reads_it`).
+    /// A fault here sets `ok = false`, so the banner appears and the page names it, under the label
+    /// the report serves in `labels`.
     Counted,
     /// A fault here is *reported* — the diagnostics pane, the work queue, and the banner's own
     /// list once it is up for some other reason — but never raises the banner on its own. The
@@ -34,241 +25,84 @@ pub enum OnBanner {
 /// (`docs/decisions/warden-audits-and-observes.md`), and a fleet without one is a supported state rather
 /// than a broken one — every privileged host act it would perform is shown to the person as the
 /// line to run instead.
-const WARDEN_IS_OPTIONAL: &str =
+pub(super) const WARDEN_IS_OPTIONAL: &str =
     "the warden is optional (docs/decisions/warden-audits-and-observes.md): \
      without one, skein shows the person the command a warden would have run, so its absence is \
      not a fault the fleet has — and a banner that is red for a state somebody chose teaches them \
      to read past the next one (SKEIN-913)";
 
-/// A check's wire name and its one label; `named`, as secret-check reads `new`'s literals as paths.
+/// A check's wire name and its one label, as the report serves them in `labels`: what the banner, the
+/// page, `skein doctor` and the Inbox call it (SKEIN-1186).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct CheckLabel {
-    /// The field serde writes the check under, which is what the page indexes the report by.
+    /// The name the report carries the check under.
     pub key: &'static str,
-    /// What the banner, the diagnostics pane, `skein doctor`, the work queue and `/v2` call it.
     pub label: &'static str,
 }
 
-impl CheckLabel {
-    const fn named(key: &'static str, label: &'static str) -> CheckLabel {
-        CheckLabel { key, label }
+/// Each check as the report carries it, in [`LOOKS`]' order: on the wire, one key each.
+#[derive(Debug, Clone, Default)]
+pub struct Checks(pub Vec<(&'static Answer, HealthCheck)>);
+
+impl Serialize for Checks {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        to.collect_map(self.0.iter().map(|(a, check)| (a.key, check)))
     }
 }
 
-/// **The one name each check has, wherever it is shown** (SKEIN-1186).
-///
-/// The banner sends a reader to the diagnostics pane, so a check with a name per surface arrives
-/// under two names one click apart. The report serves this table as `labels`, the page renders
-/// from it, and the CLI asks [`label`] — so a label is changed here or nowhere.
-///
-/// In [`HealthReport::checks_with_banner`]'s order, which is the order the page lists them in;
-/// `every_check_has_one_label_and_every_surface_reads_it` holds the two level.
-pub const CHECK_LABELS: [CheckLabel; HealthReport::CHECK_COUNT] = [
-    CheckLabel::named("git", "git"),
-    // Keyed `gh`, but about "curl is installed" and "GitHub can be connected to at all"
-    // (SKEIN-548, SKEIN-926) — so it is named for the second.
-    CheckLabel::named("gh", "github reach"),
-    CheckLabel::named("probes", "box probes"),
-    CheckLabel::named("mailbox", "mailbox"),
-    CheckLabel::named("memory", "fleet memory"),
-    CheckLabel::named("disk", "fleet disk"),
-    // The same credential asked three questions — what it can reach, whether it will still reach
-    // it next month (SKEIN-928), and whether it is the one GitHub is actually answering
-    // (SKEIN-548) — so the three sit together. "token life" and not "expiry": this report also
-    // carries `expired_logins`, so an unqualified "expiry" names two deadlines with two owners.
-    CheckLabel::named("gitgate", "github scope"),
-    CheckLabel::named("token_expiry", "token life"),
-    CheckLabel::named("proxy_injection", "proxy credential"),
-    CheckLabel::named("warden", "host warden"),
-    // "isolation" is a word somebody can act on where "cover" is jargon.
-    CheckLabel::named("cover", "box isolation"),
-    // What skein repairs by itself and could not (SKEIN-1591): the fleet's launcher and ceilings
-    // at start, and the Docker daemon when it dies.
-    CheckLabel::named("repairs", "self-repair"),
-    // Claude Code's two setup prompts (SKEIN-1628), read off the files it decides them from rather
-    // than off the screen.
-    CheckLabel::named("agent_trust", "folder trust"),
-    CheckLabel::named("agent_login", "agent login"),
-];
-
-/// The label for the check serde writes as `key`, from [`CHECK_LABELS`] — for a surface that
-/// prints one check at a time rather than the whole report, which is `skein doctor`.
-///
-/// Empty for a key that is not a check, and a test runs `skein doctor` and finds each of its
-/// checks under its label (`doctor_names_its_health_checks_by_the_reports_labels` in
-/// `tests/migrate_fence.rs`), because a label that printed nothing is the quiet version of the
-/// drift this exists to stop.
-pub fn label(key: &str) -> &'static str {
-    CHECK_LABELS
-        .iter()
-        .find(|c| c.key == key)
-        .map(|c| c.label)
-        .unwrap_or("")
+impl std::ops::Index<&str> for HealthReport {
+    type Output = HealthCheck;
+    /// The check named `key`, which must be one there is.
+    fn index(&self, key: &str) -> &HealthCheck {
+        let found = self.checks.0.iter().find(|(a, _)| a.key == key);
+        &found.unwrap_or_else(|| panic!("no check named {key}")).1
+    }
 }
 
 impl HealthReport {
-    /// How many checks [`HealthReport::checks`] returns — the length of its array, named rather
-    /// than written into the signature so that [`CHECK_LABELS`] can be sized by it.
-    pub const CHECK_COUNT: usize = 14;
-
-    /// Every check in the report, by its name on the wire, each with whether it turns the banner
-    /// red ([`OnBanner`]). One list, so a check added to the struct and forgotten here shows up as
-    /// a compile error rather than as a check nothing ever looks at.
-    ///
-    /// **That sentence was false for as long as this pattern ended in `..`** (SKEIN-1000). A `..`
-    /// makes the destructuring accept whatever it has not been told about, so two checks were added
-    /// to the struct and never listed here — `token_expiry` (SKEIN-928) and `proxy_injection`
-    /// (SKEIN-548) — and nothing failed. `health_report`'s `ok` counts both, so a fleet inside its
-    /// token's renewal window put a red row above the cockpit; and [`crate::queue::who_needs_you`]
-    /// builds its rows from THIS list, so the one surface whose job is "what needs a person" could
-    /// not produce a row for either. A red banner and a work queue that does not say why is the
-    /// exact shape the sentence above promises cannot happen.
-    ///
-    /// So every field is named, including the ones that are not checks: discarding them by name
-    /// costs one line each and is what makes the next addition — of any type — stop the build until
-    /// somebody decides which half it belongs in.
-    ///
-    /// **And the last element is the same argument one step on** (SKEIN-1003). `ok` is derived
-    /// from this array ([`HealthReport::first_counted_fault`]) rather than kept as a list of its
-    /// own, which a new check could be silently left out of; so a check cannot reach the report without
-    /// somebody having written down whether it belongs on the banner and, if not, why not.
-    ///
-    /// **The first column is the check's name on the wire** (SKEIN-1013): the field serde writes
-    /// it under, which is what the page indexes the report by.
-    /// `every_check_the_report_sends_is_named_in_the_list` holds it equal to the key serde sends.
-    /// What a person reads is not here: it is [`CHECK_LABELS`], one table for every surface
-    /// (SKEIN-1186).
-    pub fn checks_with_banner(
-        &self,
-    ) -> [(&'static str, &HealthCheck, OnBanner); Self::CHECK_COUNT] {
-        use OnBanner::{Counted, NotCounted};
-        let HealthReport {
-            git,
-            gh,
-            probes,
-            mailbox,
-            memory,
-            disk,
-            gitgate,
-            token_expiry,
-            proxy_injection,
-            warden,
-            cover,
-            repairs,
-            agent_trust,
-            agent_login,
-            // Not checks, and named one by one rather than swept up by a wildcard, which is the
-            // whole point: a field added to the struct fails to compile until somebody has decided
-            // which of these two halves it belongs in.
-            ok: _,
-            build: _,
-            labels: _,
-            logins: _,
-            expired_logins: _,
-            stale_logins: _,
-            dark_boxes: _,
-            stale_boxes: _,
-            uncovered_boxes: _,
-            uncapped_boxes: _,
-            unowned: _,
-            runtimes: _,
-            git_credential: _,
-            counted: _,
-        } = self;
-        [
-            ("git", git, Counted),
-            // **Counted** (SKEIN-1003): this is "curl is installed" and `github_reach_health` —
-            // whether GitHub can be connected to AT ALL, which a deny-by-default egress policy
-            // refuses rather than answers (SKEIN-548, SKEIN-926). Both arms produce `unsatisfied`
-            // with a fix, and uncounted, a fleet with no route to GitHub would show no banner and
-            // nothing would send anybody to the diagnostics pane that shows it.
-            ("gh", gh, Counted),
-            ("probes", probes, Counted),
-            ("mailbox", mailbox, Counted),
-            // **Counted** (SKEIN-1003). Being at the ceiling is the fleet working as configured,
-            // and that *throttling* arm returns `satisfied`, so it never raises the banner. The
-            // two arms that return `unsatisfied` are faults: the kernel having killed something
-            // for memory ("whatever it was did not finish"), and no memory ceiling anywhere, where
-            // one build can reach the VM's memory and the kernel picks a victim by badness rather
-            // than by blame.
-            ("memory", memory, Counted),
-            // A filesystem past its threshold is not a ceiling being used, it is a wall being
-            // approached, and the only warning anyone gets before a build dies somewhere in the
-            // middle — in whichever box happened to ask for the next block, usually not the one
-            // that took the space. It can only be a fault past the threshold: an unknown disk (no
-            // sandbox, no answer) is never one.
-            ("disk", disk, Counted),
-            ("gitgate", gitgate, Counted),
-            ("token_expiry", token_expiry, Counted),
-            ("proxy_injection", proxy_injection, Counted),
-            // **Not counted** (SKEIN-1184, warden-audits-and-observes): with no warden, skein shows
-            // the person the line, so nothing is unavailable, and the only fix a banner could
-            // offer a first run that followed the README is compiling Rust on the host.
-            ("warden", warden, NotCounted(WARDEN_IS_OPTIONAL)),
-            ("cover", cover, Counted),
-            // **Counted**: a repair skein makes by itself and could not is a fleet that is not as
-            // skein believes it is — boxes starting with an old launcher, or no container running
-            // anywhere — and otherwise the only place it says so is stderr (SKEIN-1591).
-            // `unknown` (a process that runs no repair) is not a fault and `is_fault` declines it.
-            ("repairs", repairs, Counted),
-            // **Counted**: a box at either prompt does nothing at all until a person answers it,
-            // and the prompt is skein's own setup not landing — the launcher trusts the tree and
-            // hands over the login — so it is a fault of the fleet, not a state of the agent
-            // (SKEIN-1628). Only boxes in the fleet whose mod has not reported since are named.
-            ("agent_trust", agent_trust, Counted),
-            ("agent_login", agent_login, Counted),
-        ]
+    /// Every check in the report, by the label a person reads: what the Inbox and `skein doctor`
+    /// walk, whether or not it reaches the banner.
+    pub fn checks(&self) -> impl Iterator<Item = (&'static str, &HealthCheck)> {
+        self.checks.0.iter().map(|(a, check)| (a.label, check))
     }
 
-    /// Every check in the report, by the label a person reads — the list
-    /// [`crate::queue::who_needs_you`] iterates, which is every check whether or not it reaches
-    /// the banner.
-    ///
-    /// Derived from [`HealthReport::checks_with_banner`] rather than written out again: two lists
-    /// of the same checks is how this file came to have three of them and no two the
-    /// same set (SKEIN-1003).
-    pub fn checks(&self) -> [(&'static str, &HealthCheck); Self::CHECK_COUNT] {
-        self.checks_with_banner()
-            .map(|(key, check, _)| (label(key), check))
-    }
-
-    /// **The first check that is both a fault and counted — the whole of what turns the banner
-    /// red**, by its name on the wire, and `None` when there is none.
-    ///
-    /// Returns the key rather than a bool so that a caller, a test or a person reading a failure
-    /// message learns *which* check decided it. `ok` is this plus "no stale sessions"; nothing
-    /// else contributes to it.
-    ///
-    /// `is_fault` is what "fault" means here, and it declines `Unknown` — telling somebody their
-    /// fleet is broken because skein could not reach it for two seconds is the false alarm the
-    /// third state exists to stop. The cockpit reports the unknowns beside the faults either way,
-    /// in the mark it already has for "look at this but nothing is wrong".
+    /// **The first check that is both a fault and counted**, by its name on the wire: what turns the
+    /// banner red, beside a stale session. `Unknown` is not a fault, so a question skein could not
+    /// put turns nothing red.
     pub fn first_counted_fault(&self) -> Option<&'static str> {
-        self.checks_with_banner()
-            .into_iter()
-            .find(|(_, check, banner)| *banner == OnBanner::Counted && check.is_fault())
-            .map(|(key, _, _)| key)
+        self.checks
+            .0
+            .iter()
+            .find(|(a, check)| a.banner == OnBanner::Counted && check.is_fault())
+            .map(|(a, _)| a.key)
     }
 
-    /// **The checks whose fault raises the banner, by the names the page reads them under**
-    /// (SKEIN-1013) — what goes out as `counted`.
-    ///
-    /// The page's banner has one sentence a person can read and copy, and it has to be the reason
-    /// the banner is up. The page cannot know which checks those are: that is decided here, by
-    /// [`OnBanner`], and a page that kept its own list of them would be a second place deciding it
-    /// — which is SKEIN-1003's failure exactly, a check reaching one list and not the other. So
-    /// the report says. Every check is still in the report either way; this only says which of
-    /// them may speak for the banner.
-    ///
-    /// In [`HealthReport::checks_with_banner`]'s order, which is the order of the `labels` the page
-    /// walks, so the first counted fault the page finds is the one
-    /// [`HealthReport::first_counted_fault`] finds.
-    pub fn counted_on_the_wire(&self) -> Vec<&'static str> {
-        self.checks_with_banner()
-            .into_iter()
-            .filter(|(_, _, banner)| *banner == OnBanner::Counted)
-            .map(|(key, _, _)| key)
-            .collect()
+    /// The report over `checks` and what the look at the boxes found beside them.
+    pub(super) fn of(checks: Checks, boxes: Option<BoxesSaid>) -> HealthReport {
+        let all = || checks.0.iter().map(|(a, _)| *a);
+        let mut report = HealthReport {
+            ok: false,
+            counted: all()
+                .filter(|a| a.banner == OnBanner::Counted)
+                .map(|a| a.key)
+                .collect(),
+            labels: all()
+                .map(|a| CheckLabel {
+                    key: a.key,
+                    label: a.label,
+                })
+                .collect(),
+            build: BUILD_REVISION,
+            checks,
+            boxes,
+            unowned: crate::fleet::unowned_report(),
+            runtimes: supported_runtimes(),
+            git_credential: crate::gitgate::box_credential().label(),
+        };
+        // Stale sessions are not a check: the banner prints how many there are.
+        let stale = report.boxes.iter().any(|b| !b.stale_boxes.is_empty());
+        report.ok = report.first_counted_fault().is_none() && !stale;
+        report
     }
 }
 
@@ -282,127 +116,20 @@ const THROTTLE_NOTICEABLE: f64 = 60.0;
 #[derive(Debug, Clone, Serialize)]
 pub struct HealthReport {
     pub ok: bool,
-    /// **Which checks may raise the banner**, by their names on the wire:
-    /// [`HealthReport::counted_on_the_wire`], written beside `ok` because it is the other half of
-    /// the same verdict. `ok` says whether the banner is up; this says which checks can be the
-    /// reason, so the page's headline is always one of them (SKEIN-1013).
+    /// **Which checks may raise the banner**, by their names on the wire, in the order of `labels`:
+    /// `ok` says whether the banner is up, and this which checks can be the reason (SKEIN-1013).
     pub counted: Vec<&'static str>,
-    /// **Every check's key and the one label a person reads for it** — [`CHECK_LABELS`], served
-    /// so that the page renders the banner and the diagnostics pane from the same names `skein
-    /// doctor` and the work queue print, instead of keeping its own (SKEIN-1186). In the order the
-    /// page lists the checks.
-    pub labels: &'static [CheckLabel],
+    /// Every check's key and the one label a person reads for it.
+    pub labels: Vec<CheckLabel>,
     /// Which build is answering: [`BUILD_REVISION`]. On the report because /api/health is the one
     /// surface every deployment serves — the cockpit, curl, and a box all reach it — so it is where
     /// "is the fix deployed" gets answered without grepping HTML for marker strings.
     pub build: &'static str,
-    pub git: HealthCheck,
-    pub gh: HealthCheck,
-    pub probes: HealthCheck,
-    pub mailbox: HealthCheck,
-    /// How the fleet sandbox's memory is divided between the boxes, its inner Docker daemon, and
-    /// the reserve that keeps the sandbox itself answering. Worth a line of its own because when
-    /// this is wrong the symptom is not a message — it is a sandbox that stops responding.
-    pub memory: HealthCheck,
-    /// How full the fleet's two filesystems are — the boxes' and Docker's image store.
-    ///
-    /// Beside memory rather than inside it because they fail differently: memory is divided by a
-    /// plan and enforced by cgroups, while one filesystem serves every box with nothing enforcing
-    /// anything. This is the resource the fleet actually runs out of, and it was the one nothing
-    /// mentioned until asked (SKEIN-133).
-    pub disk: HealthCheck,
-    /// Whether a box's GitHub credential is actually scoped, and why not when it isn't.
-    ///
-    /// Never `ok: false` for nothing being set up yet — that is "not yet", not "broken". It reports
-    /// `false` only when something was configured and cannot issue a token: an App ID that
-    /// GitHub rejects, a key for a different App, an App installed on none of the repos in use.
-    /// Said here because `refresh_tokens`'s exact errors otherwise reach only a detached process's
-    /// stderr, and the first place anyone would learn of one is a 403 inside a box minutes later.
-    pub gitgate: HealthCheck,
-    /// **How long the GitHub credentials skein holds have left** (SKEIN-928).
-    ///
-    /// Beside `gitgate` rather than inside it because the two answer different questions and fail
-    /// on different days: `gitgate` says whether a box's access is *scoped*, and this says whether
-    /// it will still work next month. A fleet can be perfectly scoped and three days from losing
-    /// GitHub entirely.
-    ///
-    /// `unsatisfied` inside [`RENEW_WINDOW_DAYS`], because only the owner can renew one of these
-    /// and an expiry has no symptom until it has no symptoms left. `unknown` when GitHub could not
-    /// be asked — never `satisfied`, since a dead credential and a credential with no expiry are
-    /// the same silence on the wire.
-    pub token_expiry: HealthCheck,
-    /// **Whether the sandbox proxy is answering GitHub as the account** (SKEIN-548).
-    ///
-    /// skein cannot stop this — it is the substrate's, set on the host with `sbx secret set` — so
-    /// the whole of skein's answer is to notice and say so. It is a banner rather than a refusal to
-    /// start, because a false positive here would lock the owner out of their own fleet; and it is
-    /// a banner rather than a `skein doctor` line, because a boundary nobody is looking at is a
-    /// boundary nobody knows has gone.
-    ///
-    /// **Why it is a check rather than a sentence in a document.** It has flipped under this fleet
-    /// twice in a fortnight in opposite directions, silently: injecting on 2026-09-06, injecting on
-    /// 2026-09-15, and not injecting on 2026-09-21 (`docs/threat-model.md`). A document records the
-    /// day it was written; only a check records today.
-    ///
-    /// Never `ok: false` for having no proxy — that is most deployments, and it is a correct state.
-    pub proxy_injection: HealthCheck,
-    /// Whether the host warden is answering, and what it says it can do.
-    ///
-    /// A fault when it is not: fleet create and destroy go only through it and there is no
-    /// fallback, so without it two lifecycle operations are simply unavailable. Said here so that
-    /// is learned at a glance rather than at the moment somebody presses Launch.
-    pub warden: HealthCheck,
-
-    /// Whether every running box is as its next start would make it, isolation included.
-    ///
-    /// Nothing in the sandbox answers it, since what is installed there is always current. The
-    /// answer travels with each box, in its placement record (`fleet::why_cover_is_stale`).
-    pub cover: HealthCheck,
-    /// **Whether the repairs skein makes by itself worked** (SKEIN-1591): the fleet sandbox's
-    /// launcher and ceilings brought up to date at start, and the Docker daemon restarted when it
-    /// dies. A failure is one sentence of what was tried and what happened ([`repairs_from`]),
-    /// rather than a line on the server's stderr only.
-    pub repairs: HealthCheck,
-    /// **The boxes whose Claude Code will ask "Do you trust the files in this folder?"**
-    /// before it starts (SKEIN-1628): [`trust_health`], from each box's boot record.
-    pub agent_trust: HealthCheck,
-    /// **The boxes whose Claude Code will open on its sign-in screen** (SKEIN-1628):
-    /// [`login_health`], from each box's boot record and the fleet's shared login.
-    pub agent_login: HealthCheck,
-    /// Which agent runtimes have a login every new box will inherit **and can still use**. Empty
-    /// means `skein login` has not been run — the single most common way a first run goes quiet,
-    /// since each box then comes up sitting at a sign-in prompt doing nothing. A credential whose
-    /// refresh token has died is deliberately not in this list: on a fleet-wide logout every surface
-    /// would say "signed in", and the symptom would read as "each box needs a login" instead of
-    /// "the fleet's credential is dead".
-    pub logins: Vec<String>,
-    /// Runtimes holding a credential whose refresh token has already died, and when it died.
-    /// Beside `logins` rather than folded into it because the two states need different sentences:
-    /// absent is "run `skein login`", expired is "one login heals every box — they all hold the
-    /// same dead token". The dead token still seeds and heals boxes (reported here, never removed:
-    /// a box with nothing is worse off than a box with a token a heal can replace).
-    pub expired_logins: Vec<crate::fleet::ExpiredLogin>,
-    /// Runtimes whose credential's refresh token has not died but whose last successful refresh is
-    /// long past ([`crate::fleet::STALE_AFTER_MS`]), and when it last worked: a box may have
-    /// refreshed since and superseded it. Neither in `logins` nor in `expired_logins`, because
-    /// skein cannot tell which it is, and says so.
-    #[serde(default)]
-    pub stale_logins: Vec<crate::fleet::StaleLogin>,
-    pub dark_boxes: Vec<String>,
-    pub stale_boxes: Vec<String>,
-    /// Running boxes a restart would change, whose reasons [`Self::cover`] says.
-    ///
-    /// Named rather than counted because the fix is per box and costs the agent's unfinished work:
-    /// "3 boxes" is not something anybody can act on at the moment they read it.
-    #[serde(default)]
-    pub uncovered_boxes: Vec<String>,
-    /// Running boxes with no memory ceiling on them at all.
-    ///
-    /// Named rather than counted, because the two reasons need different people: skein's own plan
-    /// producing nothing for a box is a restart, and a sandbox that will not delegate cgroups is a
-    /// different fleet.
-    #[serde(default)]
-    pub uncapped_boxes: Vec<String>,
+    #[serde(flatten)]
+    pub checks: Checks,
+    #[serde(flatten)]
+    /// Absent until the boxes have been looked at once: no login is said to be missing before then.
+    pub boxes: Option<BoxesSaid>,
     /// Running containers and cgroups that no box owns, as the Settings → Diagnostics row draws
     /// them ([`crate::fleet::unowned_row`]).
     ///
@@ -421,8 +148,42 @@ pub struct HealthReport {
     pub git_credential: String,
 }
 
-/// Read-only environment diagnosis for detached server deployments. Unlike startup `eprintln!`,
-/// this remains inspectable from the cockpit and makes a missing box-side jq dependency explicit.
+/// What the look at the boxes finds beside its checks: the fleet's logins, and the boxes named.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct BoxesSaid {
+    /// Which agent runtimes have a login every new box will inherit **and can still use**. Empty
+    /// means `skein login` has not been run — the single most common way a first run goes quiet,
+    /// since each box then comes up sitting at a sign-in prompt doing nothing. A credential whose
+    /// refresh token has died is deliberately not in this list: on a fleet-wide logout every surface
+    /// would say "signed in", and the symptom would read as "each box needs a login" instead of
+    /// "the fleet's credential is dead".
+    pub logins: Vec<String>,
+    /// Runtimes holding a credential whose refresh token has already died, and when it died.
+    /// Beside `logins` rather than folded into it because the two states need different sentences:
+    /// absent is "run `skein login`", expired is "one login heals every box — they all hold the
+    /// same dead token". The dead token still seeds and heals boxes (reported here, never removed:
+    /// a box with nothing is worse off than a box with a token a heal can replace).
+    pub expired_logins: Vec<crate::fleet::ExpiredLogin>,
+    /// Runtimes whose credential's refresh token has not died but whose last successful refresh is
+    /// long past ([`crate::fleet::STALE_AFTER_MS`]), and when it last worked: a box may have
+    /// refreshed since and superseded it. Neither in `logins` nor in `expired_logins`, because
+    /// skein cannot tell which it is, and says so.
+    pub stale_logins: Vec<crate::fleet::StaleLogin>,
+    pub dark_boxes: Vec<String>,
+    pub stale_boxes: Vec<String>,
+    /// Running boxes a restart would change, whose reasons the `cover` check says.
+    ///
+    /// Named rather than counted because the fix is per box and costs the agent's unfinished work:
+    /// "3 boxes" is not something anybody can act on at the moment they read it.
+    pub uncovered_boxes: Vec<String>,
+    /// Running boxes with no memory ceiling on them at all.
+    ///
+    /// Named rather than counted, because the two reasons need different people: skein's own plan
+    /// producing nothing for a box is a restart, and a sandbox that will not delegate cgroups is a
+    /// different fleet.
+    pub uncapped_boxes: Vec<String>,
+}
+
 /// The memory check when something was killed for it: the fleet's count since skein last looked,
 /// and which boxes it happened in (SKEIN-1504). Either can be there without the other, because
 /// the two are read on different ticks.
@@ -486,7 +247,9 @@ pub(super) fn no_memory_ceiling() -> HealthCheck {
     }
 }
 
-pub fn health_report() -> HealthReport {
+/// The look at the boxes and what they share: their stores and reports, the board's rows, the
+/// fleet's memory and its logins. One look for six checks, because they are read from the same rows.
+pub(super) fn look_at_the_boxes() -> Found {
     // Named in GiB rather than MiB: these are numbers a person compares against how much memory the
     // Mac has, and 15975 does not read as "about sixteen gigabytes" at a glance.
     let gib = |mib: u64| format!("{:.1}G", mib as f64 / 1024.0);
@@ -536,51 +299,6 @@ pub fn health_report() -> HealthReport {
         // kernel's global OOM killer picks a victim by badness rather than by blame.
         None => no_memory_ceiling(),
     };
-    let tool = |name: &str, required: bool| match (program_on_path(name), required) {
-        (true, _) => HealthCheck::satisfied("available"),
-        (false, true) => missing_tool(name),
-        // Optional means optional: absent is a correct state, so it is not a fault and there is
-        // nothing to fix.
-        (false, false) => HealthCheck::satisfied("not found (optional)"),
-    };
-    let git = tool("git", true);
-    // What actually reads GitHub: the queue talks to the API with a token skein already has, rather
-    // than through `gh`, which would make a third-party CLI and its keyring a requirement of a
-    // default-on feature. curl carries that, and gitgate needs it to mint App tokens.
-    //
-    // And — since the scoped path reaches GitHub DIRECT (SKEIN-548) — whether GitHub is reachable at
-    // all. A deny-by-default egress policy (SKEIN-926) that blocks GitHub does not answer a request;
-    // it refuses the connection, and `crate::github::call` then fails as a transport error rather
-    // than falling back to the proxy. So this line reports the block and the one command that clears
-    // it, and clears ITSELF the next time the probe connects — a 401/403 is an answer, so only a
-    // failure to connect at all counts as blocked.
-    //
-    // And, once the fleet has started its GitHub broker (SKEIN-2002), whether it answers: every box
-    // then reaches GitHub through it, so one that does not is the same wall from the inside, and
-    // the nearer one: it is said first.
-    let broker_down = gh_broker_line(&crate::config::skein_home());
-    let broker_was_down = broker_down.is_some();
-    let gh = match (crate::github::have_curl(), broker_down) {
-        (false, _) => no_curl(),
-        (true, Some(down)) => down,
-        // Reachable is not the same as working: a credential GitHub refuses overrules the
-        // reachability line, naming the repositories left with nothing that works (SKEIN-1277).
-        // From the expiry line's hourly reading — no request of its own.
-        (true, None) => {
-            let fleet = crate::place::fleet_sandbox();
-            let slugs: Vec<String> = load_repos()
-                .iter()
-                .filter_map(crate::gitgate::repo_slug)
-                .collect();
-            credential_refusal_line(
-                github_reach_health(&fleet),
-                &credential_readings().unwrap_or_default(),
-                &slugs,
-                &fleet,
-            )
-        }
-    };
-
     let repos = load_repos();
     let mut probe_errors = Vec::new();
     let mut mailbox_errors = Vec::new();
@@ -681,13 +399,6 @@ pub fn health_report() -> HealthReport {
     let mut probes = probes_line(repos.len(), &probe_errors);
     let mailbox = mailbox_line(&mailbox_errors);
     let views = load_views();
-    // The running boxes whose broker switch is on while the broker is not running (SKEIN-2024),
-    // for the GitHub line: off the rows, which already asked.
-    let broker_absent: Vec<String> = views
-        .iter()
-        .filter(|view| view.gh_broker == "not-running")
-        .map(|view| view.name.clone())
-        .collect();
     let BoxFaults {
         dark_boxes,
         stale_boxes,
@@ -699,82 +410,74 @@ pub fn health_report() -> HealthReport {
         let there = boxes_in_tree(&tree);
         boxes_tree_said(&tree, true, &there, &mut memory);
     }
-    // Said over the broker's "not answering", which is the same broker seen from its port, and
-    // under every other fault on the GitHub line (no curl, GitHub out of reach), which says more.
-    let gh = match gh.is_fault() && !broker_was_down {
-        true => gh,
-        false => broker_not_running_line(&broker_absent).unwrap_or(gh),
-    };
     // Deliberately NOT reported here: a box on hook-only turn state (its mod not loaded, the row's
     // `engine_health`) is not unhealthy — it degrades to exactly its pre-mod behaviour. Nagging in
     // the environment banner would be crying wolf; the caveat belongs on the row it applies to.
-    let cover = cover_health(&uncovered);
-    let uncovered_boxes = uncovered.into_iter().map(|b| b.name).collect();
-    // Behind the same 30s gate the resources overlay reads, so a doctor run and an open cockpit
-    // cost one measurement between them.
-    let disk = disk_health();
-    let gitgate = git_scope_health();
-    // Asked through the gate rather than directly, so as many open tabs as you like cost one probe
-    // per ten seconds between them, and a warden that has gone slow is asked progressively less
-    // often instead of being handed a fresh connection every fifteen.
-    let warden = warden_health(crate::warden_client::sighting());
-    // `token_expiry` is `Counted` on the banner for the reason `cover` is: a credential inside its
-    // renewal window has no symptom whatsoever until the day it stops working, and on that day the
-    // symptom is every box at once. An `unknown` here — GitHub unreachable, no credential answered
-    // — is not a fault and `is_fault` already says so.
-    let token_expiry = token_expiry_health();
-    // `proxy_injection` is `Counted` for the reason `token_expiry` is, one step further on: an
-    // injected account credential has no symptom at all from inside a box — every request simply
-    // works — so the first sign of it is somebody else's repository in a diff. skein cannot close
-    // it, which is exactly why it has to be the thing that says it is open (SKEIN-548). An
-    // `unknown` here is a rate limit or an unreachable proxy and `is_fault` already declines it.
-    let proxy_injection = proxy_injection_health(&crate::place::fleet_sandbox());
-    // The shared-login half of `agent_login`: whether a restart can hand a box a working login.
     let logins = crate::fleet::signed_in_runtimes_of(&runtime_logins);
+    Found {
+        checks: vec![
+            probes,
+            mailbox,
+            memory,
+            cover_health(&uncovered),
+            trust_health(&trust_asking),
+            // The shared login: whether a restart can hand a box a working one.
+            login_health(&login_asking, logins.iter().any(|r| r == "claude")),
+        ],
+        boxes: Some(BoxesSaid {
+            logins,
+            expired_logins: crate::fleet::expired_of(&runtime_logins),
+            stale_logins: crate::fleet::stale_of(&runtime_logins, now_ms),
+            dark_boxes,
+            stale_boxes,
+            uncovered_boxes: uncovered.into_iter().map(|b| b.name).collect(),
+            uncapped_boxes,
+        }),
+        again: None,
+    }
+}
 
-    // **`ok` is derived from the one list, not written out beside it** (SKEIN-1003): a second list
-    // is one a check can be added to the report without, never reaching the verdict, with nothing
-    // saying whether that was a decision.
-    //
-    // The report is built first and its verdict written onto it, because the verdict is a
-    // function of the report. `ok: false` here is not a default that could survive — the next
-    // statement overwrites it unconditionally.
-    let mut report = HealthReport {
-        ok: false,
-        // Overwritten beside `ok`, for the same reason: it is read off the report once it exists.
-        counted: Vec::new(),
-        build: BUILD_REVISION,
-        labels: &CHECK_LABELS,
-        git,
-        gh,
-        probes,
-        mailbox,
-        memory,
-        disk,
-        gitgate,
-        token_expiry,
-        proxy_injection,
-        warden,
-        cover,
-        repairs: repairs_health(),
-        agent_trust: trust_health(&trust_asking),
-        agent_login: login_health(&login_asking, logins.iter().any(|r| r == "claude")),
-        logins,
-        expired_logins: crate::fleet::expired_of(&runtime_logins),
-        stale_logins: crate::fleet::stale_of(&runtime_logins, now_ms),
-        dark_boxes,
-        stale_boxes,
-        uncovered_boxes,
-        uncapped_boxes,
-        unowned: crate::fleet::unowned_report(),
-        runtimes: supported_runtimes(),
-        git_credential: crate::gitgate::box_credential().label(),
-    };
-    // Stale sessions are the second half and are not a check: there is no `HealthCheck` for them,
-    // only a list of box names, and the banner prints the count rather than a sentence.
-    report.ok = report.first_counted_fault().is_none() && report.stale_boxes.is_empty();
-    report.counted = report.counted_on_the_wire();
-    report
+/// The `git` check: git is how skein mirrors a repo and reads a box's branch and diff.
+pub(super) fn git_health() -> HealthCheck {
+    match program_on_path("git") {
+        true => HealthCheck::satisfied("available"),
+        false => missing_tool("git"),
+    }
+}
+
+/// The `gh` check: whether GitHub can be read, from the nearest wall outwards. curl, which carries
+/// every call; the fleet's GitHub broker, once it has started one (SKEIN-2002), since every box then
+/// goes through it; whether GitHub is reachable at all, which a deny-by-default egress policy
+/// refuses rather than answers (SKEIN-548, SKEIN-926); and a credential GitHub refuses, from the
+/// `token_expiry` look's reading, with no request of its own (SKEIN-1277).
+pub(super) fn github_health() -> HealthCheck {
+    if !crate::github::have_curl() {
+        return no_curl();
+    }
+    let home = crate::config::skein_home();
+    // The running boxes whose broker switch is on while the broker is not running (SKEIN-2024): the
+    // same broker as one not answering, seen from its boxes, so it is said over that.
+    let mut without: Vec<String> = crate::fleet::fleet_liveness()
+        .into_iter()
+        .filter(|(name, up)| *up && crate::fleet::broker_switch_without_broker(name))
+        .map(|(name, _)| name)
+        .collect();
+    without.sort();
+    let without = broker_not_running_line(&without);
+    if let Some(down) = gh_broker_line(&home) {
+        return without.unwrap_or(down);
+    }
+    let fleet = crate::place::fleet_sandbox();
+    let slugs: Vec<String> = load_repos()
+        .iter()
+        .filter_map(crate::gitgate::repo_slug)
+        .collect();
+    let readings = credential_readings();
+    let line = credential_refusal_line(github_reach_health(&fleet), &readings, &slugs, &fleet);
+    match line.is_fault() {
+        true => line,
+        false => without.unwrap_or(line),
+    }
 }
 
 /// **The GitHub line when boxes set to go through the broker are not, because it is not running**
@@ -944,7 +647,7 @@ fn boxes_in_tree(tree: &crate::fleet::BoxesTree) -> Vec<(String, bool)> {
     there
 }
 
-/// The boxes [`health_report`] names, in the board's own rows.
+/// The boxes [`look_at_the_boxes`] names, in the board's own rows.
 pub(super) struct BoxFaults {
     dark_boxes: Vec<String>,
     stale_boxes: Vec<String>,
@@ -954,7 +657,7 @@ pub(super) struct BoxFaults {
 
 /// What the board's rows say is wrong with the boxes themselves, put on the two checks it belongs to
 /// — `probes` for a box whose signals do not arrive, `memory` for one outside the ceiling — each
-/// with the step that clears it. Apart from [`health_report`] so a test can hand it rows, since the
+/// with the step that clears it. Apart from [`look_at_the_boxes`] so a test can hand it rows, since the
 /// board's tokens for these are drawn nowhere and these lines are where a person reads them.
 pub(super) fn box_faults(
     views: Vec<crate::board::BoxView>,
@@ -1212,21 +915,21 @@ mod tests {
         .unwrap();
 
         let report = health_report();
-        let complaints = report.probes.detail.matches(';').count() + 1;
+        let complaints = report["probes"].detail.matches(';').count() + 1;
         assert_eq!(
             complaints, 1,
             "one missing store produced {complaints} complaints: {}",
-            report.probes.detail
+            report["probes"].detail
         );
         assert!(
-            report.probes.detail.contains("its store does not exist"),
+            report["probes"].detail.contains("its store does not exist"),
             "the one complaint must name the cause rather than a symptom: {}",
-            report.probes.detail
+            report["probes"].detail
         );
         assert!(
-            !report.mailbox.is_fault(),
+            !report["mailbox"].is_fault(),
             "the mailbox check repeated the same cause: {}",
-            report.mailbox.detail
+            report["mailbox"].detail
         );
         std::env::remove_var("SKEIN_FLEET_ROOT");
         std::env::remove_var("SKEIN_HOME");
@@ -1405,23 +1108,22 @@ mod tests {
         std::env::remove_var("SKEIN_HOME");
 
         assert_eq!(
-            report.disk.level,
+            report["disk"].level,
             Level::Unknown,
             "the disk check answered from a real filesystem, so this test's verdict is again a \
              reading of how full the machine running it happens to be: {}",
-            report.disk.detail
+            report["disk"].detail
         );
 
         let faults: Vec<&str> = report
             .checks()
-            .into_iter()
             .filter(|(_, check)| check.is_fault())
             .map(|(name, _)| name)
             .collect();
         assert!(
             faults
                 .iter()
-                .all(|name| [label("git"), label("gh"), label("warden")].contains(name)),
+                .all(|name| ["git", "github reach", "host warden"].contains(name)),
             "something that is not a tool is reported broken, which on a machine with no fleet \
              means a check invented a fault out of a question it could not put: {faults:?}"
         );
@@ -1466,7 +1168,7 @@ mod tests {
         // (SKEIN-1013). What the list holds is `the_report_tells_the_page_which_checks_count`'s.
         assert_eq!(
             report.counted,
-            report.counted_on_the_wire(),
+            counted_checks(),
             "`health_report` sends `counted` as something other than what `OnBanner` says, so the \
              page cannot tell which fault is the reason its banner is up (SKEIN-1013)"
         );
@@ -1503,316 +1205,82 @@ mod tests {
         std::env::remove_var("SKEIN_HOME");
     }
 
-    /// **The one list is the whole list**: every check the report sends is named in
-    /// [`HealthReport::checks_with_banner`], under the name serde sends it by (SKEIN-1000,
-    /// SKEIN-1013).
-    ///
-    /// The destructuring in that function, with no `..`, makes a check added to the struct a compile
-    /// error until it is named on one side or the other. This holds the two ways that goes quiet
-    /// again: a `..` put back, or a check bound as `field: _` and left out of the array, either of
-    /// which puts a check on the wire that `who_needs_you` and the banner never see, because both
-    /// read the list. And the list's first column must be the key the page finds the check under.
-    /// Read off the serialised report, which is what the page reads.
-    ///
-    /// **The concrete changes that make it fail:** `token_expiry: _` in the destructuring with its
-    /// array entry deleted; an entry's first column spelled other than its field.
-    #[test]
-    fn every_check_the_report_sends_is_named_in_the_list() {
-        let report = every_check_satisfied();
-        let wire = serde_json::to_value(&report).expect("a health report serialises");
-        let sent: std::collections::BTreeSet<&str> = wire
-            .as_object()
-            .expect("a health report is a JSON object")
-            .iter()
-            .filter(|(_, value)| value.get("level").is_some())
-            .map(|(key, _)| key.as_str())
-            .collect();
-        let listed: std::collections::BTreeSet<&str> = report
-            .checks_with_banner()
-            .iter()
-            .map(|(key, _, _)| *key)
-            .collect();
-        assert_eq!(
-            sent, listed,
-            "the checks the report sends and the ones `checks_with_banner` names are not the same \
-             set. One sent and not listed is a check nothing looks at; one listed and not sent is a \
-             name the page cannot find (SKEIN-1000, SKEIN-1013)"
-        );
+    /// The keys of the checks that may raise the banner, in the page's order.
+    fn counted_checks() -> Vec<&'static str> {
+        let counted = |a: &&Answer| a.banner == OnBanner::Counted;
+        let keys = all_checks().into_iter().filter(counted).map(|a| a.key);
+        keys.collect()
     }
 
-    /// **Every check has one label, and it goes out with the report** (SKEIN-1186).
-    ///
-    /// One check under several names one click apart reads as several faults. There is one table,
-    /// [`CHECK_LABELS`]: the page reads it from
-    /// the report's `labels`, and the CLI through [`label`]. This asserts the table is complete and
-    /// in the report's order, and that it goes out on the wire; `tests/ui/healthban.mjs` drives the
-    /// banner and the pane from the served labels.
-    ///
-    /// **The concrete change that makes it fail:** swapping two rows of `CHECK_LABELS` fails `in
-    /// the report's order`.
-    #[test]
-    fn every_check_has_one_label_and_every_surface_reads_it() {
-        let report = every_check_satisfied();
-        let order: Vec<&str> = report
-            .checks_with_banner()
-            .iter()
-            .map(|(key, _, _)| *key)
-            .collect();
-        let labelled: Vec<&str> = CHECK_LABELS.iter().map(|c| c.key).collect();
-        assert_eq!(
-            labelled, order,
-            "`CHECK_LABELS` must name every check exactly once, in the report's order — the \
-             order is the page's, so the first counted fault it finds is `first_counted_fault`'s"
-        );
-        let names: std::collections::BTreeSet<&str> =
-            CHECK_LABELS.iter().map(|c| c.label).collect();
-        assert_eq!(
-            names.len(),
-            HealthReport::CHECK_COUNT,
-            "two checks share a label, so a reader cannot tell which one is failing: {:?}",
-            CHECK_LABELS
-        );
-        assert!(
-            CHECK_LABELS.iter().all(|c| !c.label.trim().is_empty()),
-            "a check with an empty label prints nothing where its name should be"
-        );
-
-        // On the wire, where the page reads it.
-        let wire = serde_json::to_value(&report).expect("a health report serialises");
-        let served: Vec<(&str, &str)> = wire["labels"]
-            .as_array()
-            .expect("`labels` goes out as a list")
-            .iter()
-            .map(|l| {
-                (
-                    l["key"].as_str().expect("a label has a key"),
-                    l["label"].as_str().expect("a label has a label"),
-                )
-            })
-            .collect();
-        assert_eq!(
-            served,
-            CHECK_LABELS
-                .iter()
-                .map(|c| (c.key, c.label))
-                .collect::<Vec<_>>(),
-            "the report does not serve the labels the CLI prints"
-        );
-    }
-
-    /// **A fleet with no warden is not a fault and cannot turn the banner red** (SKEIN-1184).
-    ///
-    /// The owner's decision (`docs/decisions/warden-audits-and-observes.md`) makes the warden
-    /// optional, so the first screen neither waits on it nor goes red over it. This is the banner
-    /// half; the checklist
-    /// half is `tests/ui/onboarding.mjs`, against the real page.
-    ///
-    /// **The concrete change that makes it fail:** marking `warden` `Counted` fails `even a warden that answers wrongly does not raise the banner`.
-    /// Planted.
-    #[test]
-    fn a_missing_warden_does_not_turn_the_banner_red() {
+    /// A report whose every check holds but those `faults` names, so that nothing else moves.
+    fn report_with(faults: &[&str]) -> HealthReport {
         let _g = crate::testutil::env_lock();
-        let _warden = crate::testutil::no_warden();
-        let mut report = every_check_satisfied();
-        // The real line for a warden nobody started, not a fixture of one.
-        report.warden = warden_health(crate::warden_client::sighting());
-        assert!(
-            !report.warden.is_fault(),
-            "no warden answering is reported as a fault: {:?}",
-            report.warden
-        );
-        assert_eq!(report.first_counted_fault(), None);
-        // And the stronger half, which is the disposition itself: even the one warden state that
-        // IS a fault — something answering on its port that is not a warden — is for the
-        // diagnostics pane, not for the banner.
-        report.warden = HealthCheck::unsatisfied(
-            "something else is on that port",
-            "check it",
-            "host commands are shown rather than done",
-        );
-        assert_eq!(
-            report.first_counted_fault(),
-            None,
-            "even a warden that answers wrongly does not raise the banner: the warden is optional, \
-             and a banner red over a part somebody chose not to run is read past next time"
-        );
-        assert!(
-            !report.counted_on_the_wire().contains(&"warden"),
-            "the page is told the warden may headline the banner"
-        );
-        // Non-vacuity: the same report does go red for a counted check.
-        report.disk = HealthCheck::unsatisfied(
-            "the disk is full",
-            "clear it",
-            "builds die part way in every box",
-        );
-        assert_eq!(report.first_counted_fault(), Some("disk"));
+        let home = crate::testutil::tempdir();
+        let mut pins = crate::testutil::env_pins();
+        pins.set("SKEIN_HOME", &home)
+            .set("SKEIN_FLEET_ROOT", home.join("fleet"));
+        let check = |a: &'static Answer| match faults.contains(&a.key) {
+            true => (a, HealthCheck::unsatisfied("wrong", "clear it", "it stays")),
+            false => (a, HealthCheck::satisfied("nothing wrong with this one")),
+        };
+        HealthReport::of(Checks(all_checks().into_iter().map(check).collect()), None)
     }
 
-    /// A report built here with every check satisfied, so that one check's level is the only
-    /// thing a test moves. `health_report`'s own fixture cannot do this job: it has a fault of its
-    /// own (no warden answers a test process, by design), so `ok` is already false there.
+    /// **Every check has a key, a label and a place of its own, and goes out with its label under
+    /// its key** (SKEIN-1186, SKEIN-1000), in the page's order: the first counted fault the page
+    /// finds is then [`HealthReport::first_counted_fault`]'s.
     ///
-    /// The literal names all 27 fields, which is deliberate and costs nothing to keep: a field
-    /// added to `HealthReport` stops this compiling, in the same breath as the destructuring in
-    /// `checks_with_banner`.
-    fn every_check_satisfied() -> HealthReport {
-        let satisfied = || HealthCheck::satisfied("nothing wrong with this one");
-        HealthReport {
-            // `true` would be a lie the tests then assert around: `ok` is whatever
-            // `first_counted_fault` says, and that is what they read.
-            ok: false,
-            counted: Vec::new(),
-            build: BUILD_REVISION,
-            labels: &CHECK_LABELS,
-            git: satisfied(),
-            gh: satisfied(),
-            probes: satisfied(),
-            mailbox: satisfied(),
-            memory: satisfied(),
-            disk: satisfied(),
-            gitgate: satisfied(),
-            token_expiry: satisfied(),
-            proxy_injection: satisfied(),
-            warden: satisfied(),
-            cover: satisfied(),
-            repairs: satisfied(),
-            agent_trust: satisfied(),
-            agent_login: satisfied(),
-            logins: Vec::new(),
-            expired_logins: Vec::new(),
-            stale_logins: Vec::new(),
-            dark_boxes: Vec::new(),
-            stale_boxes: Vec::new(),
-            uncovered_boxes: Vec::new(),
-            uncapped_boxes: Vec::new(),
-            unowned: None,
-            runtimes: Vec::new(),
-            git_credential: String::new(),
+    /// What would make it fail: two checks of one key, label or place; `labels` in another order
+    /// than the checks', or a check sent under a name that is not its key.
+    #[test]
+    fn every_check_goes_out_once_under_its_key_with_its_label() {
+        let all = all_checks();
+        for one_each in [
+            all.iter().map(|a| a.key.to_string()).collect::<Vec<_>>(),
+            all.iter().map(|a| a.label.to_string()).collect(),
+            all.iter().map(|a| a.place.to_string()).collect(),
+        ] {
+            let unique: std::collections::BTreeSet<_> = one_each.iter().collect();
+            assert_eq!(unique.len(), one_each.len(), "{one_each:?}");
+            assert!(one_each.iter().all(|said| !said.trim().is_empty()));
+        }
+        let wire = serde_json::to_value(report_with(&[])).unwrap();
+        let labels = wire["labels"].as_array().unwrap();
+        assert_eq!(labels.len(), all.len());
+        for (sent, a) in labels.iter().zip(&all) {
+            assert_eq!(
+                (&sent["key"], &sent["label"]),
+                (&a.key.into(), &a.label.into())
+            );
+            assert_eq!(wire[a.key]["level"], "satisfied", "{}", a.key);
         }
     }
 
-    /// **What turns the banner red is `OnBanner::Counted` and nothing else** (SKEIN-1003).
+    /// **What turns the banner red is a fault of a check that is `OnBanner::Counted` and nothing
+    /// else** (SKEIN-1003, SKEIN-1184), and `counted` tells the page which those are (SKEIN-1013).
+    /// The warden is the one that is not, by the owner's decision
+    /// (`docs/decisions/warden-audits-and-observes.md`).
     ///
-    /// The arithmetic on its own, against [`every_check_satisfied`], so that one check's level is
-    /// the only thing moving — an assertion that `ok` *becomes* false could not fail against
-    /// `health_report`'s own fixture, which is false already.
-    ///
-    /// **The concrete changes that make it fail, named before it was written:** marking `gh`
-    /// `NotCounted` fails `a counted check decides it`; marking `warden` `Counted` fails `a check the
-    /// banner does not count cannot raise it`.
+    /// What would make it fail: `gh` made `NotCounted`, `warden` made `Counted`, or
+    /// [`HealthReport::of`] leaving a counted check out of `counted`.
     #[test]
     fn only_a_counted_check_turns_the_banner_red() {
-        let mut report = every_check_satisfied();
-        // The absence has to have been a presence: a report that was never clean would make every
-        // assertion below unfalsifiable.
-        assert_eq!(
-            report.first_counted_fault(),
-            None,
-            "the fixture starts with every check satisfied, so nothing can be a fault in it yet"
-        );
-
-        report.warden = HealthCheck::unsatisfied(
-            "no warden answers",
-            "start one",
-            "host commands are shown rather than done",
-        );
-        assert_eq!(
-            report.first_counted_fault(),
-            None,
-            "a check the banner does not count cannot raise it — `warden` is `NotCounted`, and a \
-             banner that goes red for a reason its owner knows is fine is a banner people learn \
-             to read past (SKEIN-913)"
-        );
-
-        report.gh = HealthCheck::unsatisfied(
-            "GitHub could not be reached at all",
-            "allow egress to github.com",
-            "no box can push",
-        );
-        assert_eq!(
-            report.first_counted_fault(),
-            Some("gh"),
-            "a counted check decides it, and `gh` is the case the item was filed for: it is \
-             \"curl is installed\" and \"GitHub can be reached at all\", and while `ok` was a \
-             hand-written list that did not name it, a fleet with no route to GitHub showed no \
-             banner whatever (SKEIN-1003)"
-        );
-    }
-
-    /// **The report tells the page which checks may raise its banner, under the names the page
-    /// reads them by** (SKEIN-1013).
-    ///
-    /// The banner's headline is one sentence, and the owner's rule is that it is always the reason
-    /// the banner is up — so the page takes it from the first failing check that is `Counted`. It
-    /// cannot know which those are unless the report says: `OnBanner` is the one place that
-    /// decides, and a page with its own list would be the second (SKEIN-1003). This reads the
-    /// report *as serde writes it*, because the property is about the wire and not about a Rust
-    /// value: a name in `counted` that is not a key of the serialised report is a check the page
-    /// can never find, and its fault could never be the headline.
-    ///
-    /// **The concrete changes that make it fail, named before it was written:** mapping
-    /// `counted_on_the_wire` to the first column (the label) instead of the second fails
-    /// `every name counted sends is a check the report carries`, on "token life", "proxy
-    /// credential" and "isolation"; leaving `disk` out of `counted_on_the_wire` fails `the checks
-    /// the report does not offer are exactly the NotCounted ones`; marking `warden` `Counted`
-    /// leaves the last assertion to fail when it is the only `NotCounted` check — `warden` is
-    /// `NotCounted` today — which is what that assertion is there for. All three planted.
-    #[test]
-    fn the_report_tells_the_page_which_checks_count() {
-        let mut report = every_check_satisfied();
-        report.counted = report.counted_on_the_wire();
-        let wire = serde_json::to_value(&report).expect("a health report serialises");
-        let wire = wire.as_object().expect("a health report is a JSON object");
-        // Every key serde wrote that is shaped like a check.
-        let checks: std::collections::BTreeSet<&str> = wire
-            .iter()
-            .filter(|(_, value)| value.get("level").is_some())
-            .map(|(key, _)| key.as_str())
-            .collect();
-        // The whole report was read before anything is concluded from it: an empty set would make
-        // both assertions below true of nothing.
-        assert_eq!(
-            checks.len(),
-            HealthReport::CHECK_COUNT,
-            "found {} check-shaped keys on the wire and the report has {} checks: {checks:?}",
-            checks.len(),
-            HealthReport::CHECK_COUNT
-        );
-        let counted: std::collections::BTreeSet<&str> = wire["counted"]
-            .as_array()
-            .expect("`counted` goes out as a list")
-            .iter()
-            .map(|name| name.as_str().expect("`counted` is a list of names"))
-            .collect();
-        let strangers: Vec<&&str> = counted.difference(&checks).collect();
-        assert!(
-            strangers.is_empty(),
-            "every name counted sends is a check the report carries, and these are not keys of \
-             the report at all: {strangers:?}. The page looks a check up by the name serde gives \
-             it, so a fault under any of these could never be the banner's headline (SKEIN-1013)"
-        );
-        let not_counted: std::collections::BTreeSet<&str> = report
-            .checks_with_banner()
-            .into_iter()
-            .filter(|(_, _, banner)| matches!(banner, OnBanner::NotCounted(_)))
-            .map(|(wire, _, _)| wire)
-            .collect();
-        assert_eq!(
-            checks
-                .difference(&counted)
-                .copied()
-                .collect::<std::collections::BTreeSet<_>>(),
-            not_counted,
-            "the checks the report does not offer are exactly the NotCounted ones. One missing \
-             from `counted` loses the headline to a check that cannot raise the banner; one extra \
-             hands the headline to a check whose fault is not why the banner is up"
-        );
-        assert!(
-            !not_counted.is_empty() && !counted.contains("warden"),
-            "`warden` is `NotCounted` today, so this fixture has something to leave out — if that \
-             changed, the assertion above compares two empty sets and says nothing"
-        );
+        for a in all_checks() {
+            let report = report_with(&[a.key]);
+            let counts = a.key != "warden";
+            assert_eq!(
+                (report.first_counted_fault(), report.ok),
+                (counts.then_some(a.key), !counts),
+                "a fault of {}",
+                a.key
+            );
+            assert_eq!(report.counted.contains(&a.key), counts, "{}", a.key);
+        }
+        assert!(report_with(&[]).ok);
+        let _g = crate::testutil::env_lock();
+        let _warden = crate::testutil::no_warden();
+        let none = warden_health(crate::warden_client::sighting());
+        assert!(!none.is_fault(), "no warden is a fault: {none:?}");
     }
 
     /// Every fault this module can build, each through the function that builds it in production,

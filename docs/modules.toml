@@ -282,7 +282,8 @@ depends_on = ["util"]
 # take-over page shows. `fence` reaches only `util`, so no cycle forms.
 # `state` for the paths of `config.json`, `repos.json` and their locks, `state::home` (SKEIN-1975):
 # what each file holds stays here, where it lives is written down there.
-depends_on = ["fence", "state", "util"]
+# `reconcile` to say the settings were saved, so a health check of them runs at once (SKEIN-2119).
+depends_on = ["fence", "reconcile", "state", "util"]
 
 [current.diff]
 # The shortstat the box wrote is read by `signals::Reports` with the rest of its reports, which is
@@ -417,6 +418,9 @@ depends_on = [
   # plugin variants; `runtime` keeps only the directories, which the argv names. Asking `runtime`
   # for the bytes instead would make `runtime` depend on `probes`, which already depends on it.
   "probes",
+  # `reconcile` to say that a box act or a login happened, so that what reads either does so at once
+  # rather than after its period (SKEIN-2119).
+  "reconcile",
   "repos",
   # `runtime` for the skein plugin a box is given: its files, which `versions::plugin_build`
   # hashes so a Claude Code test passes only against the plugin of now (SKEIN-1617), and its
@@ -501,6 +505,8 @@ depends_on = [
   "mailbox",
   "outbox",
   "place",
+  # `reconcile` to say that a credential or an identity changed (SKEIN-2119).
+  "reconcile",
   "repos",
   "secret",
   # `state` for the access noun (SKEIN-1516): the grant's format and the one derived status.
@@ -560,7 +566,9 @@ depends_on = ["secret", "util"]
 # rest of its reports by `signals::Reports` (SKEIN-2109).
 # `ghbroker` for whether the GitHub broker the fleet started answers (SKEIN-2002): every box goes to
 # GitHub through it once it has started, so one that does not answer is the `github reach` line.
-depends_on = ["board", "config", "dockerd", "fleet", "ghbroker", "gitgate", "github", "kit", "place", "reports", "repos", "resource_signal", "runtime", "signals", "state", "util", "warden_client"]
+# `reconcile` because each look is a reconciler of the server's (`health::watches`, SKEIN-2119), on
+# its clock and with its last run listed there.
+depends_on = ["board", "config", "dockerd", "fleet", "ghbroker", "gitgate", "github", "kit", "place", "reconcile", "reports", "repos", "resource_signal", "runtime", "signals", "state", "util", "warden_client"]
 
 [current.help]
 # What `skein help` prints, and nothing else: a constant, so no edges. In the library rather than
@@ -775,6 +783,8 @@ depends_on = [
   "fleet",
   "gitgate",
   "kit",
+  # `reconcile` to say that the list was saved (SKEIN-2119).
+  "reconcile",
   "registry",
   "runtime",
   "sbx",

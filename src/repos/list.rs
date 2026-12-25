@@ -137,6 +137,7 @@ fn write_repos(repos: &[Repo]) -> Result<(), String> {
     *cache = None;
     crate::state::repos::write(&skein_home(), repos)?;
     *cache = Some((std::time::Instant::now(), repos.to_vec()));
+    crate::reconcile::happened(crate::reconcile::Happened::Repos);
     Ok(())
 }
 

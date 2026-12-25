@@ -63,16 +63,11 @@ enum Probe {
 /// (the module note says when). An `Err` is a server that was started and never answered, or
 /// something else answering where it should be, each said in a sentence a person can act on.
 pub fn server_for(verb: &str) -> Result<Option<Server>, String> {
-    let pinned = std::env::var("SKEIN_SERVER_PORT").is_ok_and(|p| !p.trim().is_empty());
-    if crate::util::in_test() && !pinned {
-        return Ok(None);
-    }
     if !std::path::Path::new(&server_path()).is_file() {
         return Ok(None);
     }
-    let server = Server {
-        addr: format!("127.0.0.1:{}", server_sandbox_port()),
-        verb: verb.to_string(),
+    let Some(server) = server_at_its_port(verb) else {
+        return Ok(None);
     };
     match server.probe() {
         Probe::Ours => return Ok(Some(server)),
@@ -103,6 +98,28 @@ pub fn server_for(verb: &str) -> Result<Option<Server>, String> {
             }
             Probe::Silent => std::thread::sleep(Duration::from_millis(300)),
         }
+    }
+}
+
+/// The server on its port, not yet asked anything; `None` in a test that has not said which port.
+fn server_at_its_port(verb: &str) -> Option<Server> {
+    let pinned = std::env::var("SKEIN_SERVER_PORT").is_ok_and(|p| !p.trim().is_empty());
+    (pinned || !crate::util::in_test()).then(|| Server {
+        addr: format!("127.0.0.1:{}", server_sandbox_port()),
+        verb: verb.to_string(),
+    })
+}
+
+/// What this fleet's server answers to `GET path` for `verb`, or `None` when it is not serving:
+/// nothing is started for it, and no answer is waited for longer than `within`.
+pub fn ask_if_serving(verb: &str, path: &str, within: Duration) -> Option<serde_json::Value> {
+    let server = server_at_its_port(verb)?;
+    if !matches!(server.probe(), Probe::Ours) {
+        return None;
+    }
+    match server.request("GET", path, None, true, Some(within)) {
+        Ok((200, body)) => serde_json::from_str(&body).ok(),
+        _ => None,
     }
 }
 

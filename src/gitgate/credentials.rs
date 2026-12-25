@@ -1703,19 +1703,10 @@ pub fn forget_gh_login() {
     credentials_changed();
 }
 
-/// Bumped whenever a credential skein holds is stored, replaced or forgotten here, so an answer
-/// remembered from GitHub about "whichever token was in use" can tell it is about a token that may
-/// be gone (SKEIN-1280). A count rather than the token itself, so nothing holding
-/// the memo ever holds a credential.
-static CREDENTIALS_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
+/// Said wherever a credential is stored, replaced or forgotten, so that what GitHub said of the one
+/// before is not repeated of it.
 fn credentials_changed() {
-    CREDENTIALS_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-}
-
-/// See [`CREDENTIALS_GENERATION`].
-pub fn credentials_generation() -> u64 {
-    CREDENTIALS_GENERATION.load(std::sync::atomic::Ordering::Relaxed)
+    crate::reconcile::happened(crate::reconcile::Happened::Credentials);
 }
 
 /// **The one resolver for a GitHub credential about one repository** (SKEIN-953, the owner's

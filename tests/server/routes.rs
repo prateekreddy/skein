@@ -1715,6 +1715,15 @@ fn the_server_lists_each_reconciler_with_its_last_run() {
     assert_eq!(
         names,
         [
+            "git-check",
+            "github-check",
+            "boxes-check",
+            "disk-check",
+            "scope-check",
+            "tokens-check",
+            "proxy-check",
+            "warden-check",
+            "repairs-check",
             "logins",
             "browsers",
             "pairs",

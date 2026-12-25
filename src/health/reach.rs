@@ -89,8 +89,8 @@ pub(crate) fn probe_github_reach_at(target: &str) -> GithubReach {
 
 /// The `gh` health line: curl is present (the caller has checked), so this answers reachability.
 ///
-/// **It must not spend the box's shared api.github.com budget from a test** (SKEIN-693), and it must
-/// not probe the network on a polled endpoint gratuitously — so a test that wants to exercise this
+/// **It must not spend the box's shared api.github.com budget from a test** (SKEIN-693),
+/// so a test that wants to exercise this
 /// pins `$SKEIN_GITHUB_REACH_URL` at its own listener, and without that pin an in-test call reports
 /// reachable rather than reaching out. In production it probes `github.com` — the web host, not the
 /// rate-limited REST API — because all that matters is whether a connection to GitHub can be made.
@@ -305,19 +305,12 @@ pub(crate) fn probe_proxy_injection_at(proxy: &str, target: &str) -> ProxyCreden
 
 /// Ask the proxy the question, and say so on the board when the answer is yes.
 ///
-/// **Behind a gate for [`token_expiry_health`]'s reason**: `/api/health` is polled every fifteen
-/// seconds by every open board, and this costs an HTTP request. **An hour**, and the interval is
-/// argued from measurement rather than from taste — this is a property of the substrate and not of
-/// anything skein installs, and it changed under this fleet inside six days (the dates are in
-/// `docs/threat-model.md`) with nothing in the tree to say so. A day would have been wrong.
-///
 /// **It does not reach out from a test.** The rule [`github_reach_health`] and
-/// [`token_expiry_health`] both keep: a unit test that depends on a network fails for somebody
+/// [`look_at_the_tokens`] both keep: a unit test that depends on a network fails for somebody
 /// else's reason, and this one would spend the box's shared api.github.com budget as well. A test
 /// that wants the live path pins `$SKEIN_PROXY_PROBE_URL` at its own listener, exactly as
 /// `$SKEIN_GITHUB_REACH_URL` does for the neighbour above.
 pub(super) fn proxy_injection_health(fleet: &str) -> HealthCheck {
-    static GATE: crate::util::Gate<HealthCheck> = crate::util::Gate::new();
     let proxy = ["HTTPS_PROXY", "https_proxy"]
         .iter()
         .find_map(|name| std::env::var(name).ok().filter(|value| !value.is_empty()));
@@ -332,16 +325,7 @@ pub(super) fn proxy_injection_health(fleet: &str) -> HealthCheck {
     match pinned {
         Some(target) => proxy_injection_line(probe_proxy_injection_at(&proxy, &target), fleet),
         None if crate::util::in_test() => HealthCheck::unknown("not asked from a test"),
-        None => {
-            let fleet = fleet.to_string();
-            GATE.get(std::time::Duration::from_secs(60 * 60), move || {
-                Some(proxy_injection_line(
-                    probe_proxy_injection_at(&proxy, PROBE_TARGET),
-                    &fleet,
-                ))
-            })
-            .unwrap_or_else(|| HealthCheck::unknown("skein has not been able to ask the proxy yet"))
-        }
+        None => proxy_injection_line(probe_proxy_injection_at(&proxy, PROBE_TARGET), fleet),
     }
 }
 

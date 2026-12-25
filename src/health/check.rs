@@ -24,7 +24,7 @@ pub const BUILD_REVISION: &str = env!("SKEIN_BUILD_REVISION");
 /// **`Unknown` may never drive a doer.** It may only be reported. Whatever would act on
 /// `Unsatisfied` must do nothing at all on `Unknown` — the honest response to "I could not tell" is
 /// to say so and wait, never to guess in the direction that happens to be cheap to write.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Level {
     /// Checked, and it holds.
@@ -35,7 +35,7 @@ pub enum Level {
     Unknown,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
 pub struct HealthCheck {
     pub level: Level,
     /// What is true. The diagnosis, and only the diagnosis.
@@ -53,7 +53,7 @@ pub struct HealthCheck {
     /// restart writes the answer (SKEIN-1915). Such a step is reported, never driven, as nothing
     /// acts on `Unknown` ([`Level`]). **Never empty for an unsatisfied one**, which the tests
     /// enforce rather than trust.
-    #[serde(skip_serializing_if = "String::is_empty")]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub fix: String,
     /// **What leaving the fault costs** — the third part every command skein proposes carries
     /// (SKEIN-452, SKEIN-1839), beside the command (`fix`) and why it is wanted (`detail`).
@@ -68,14 +68,14 @@ pub struct HealthCheck {
     /// and [`HealthCheck::fails_also`] take it as an argument, and
     /// `every_fault_names_only_listed_commands_and_says_what_leaving_it_costs` builds every fault
     /// and reads what it says.
-    #[serde(skip_serializing_if = "String::is_empty")]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub if_declined: String,
     /// Would running the fix destroy something? architecture §2.5's `destructive` class.
     ///
     /// A destructive recipe is **printed and never run**. Nothing auto-drives one however
     /// unsatisfied its check is, because the cost of being wrong is not a wasted minute — it is a
     /// sandbox with every box's unpushed work on it.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub destructive: bool,
     /// **The failing part of `detail` alone**, where `detail` also says what is fine (SKEIN-1298).
     ///
@@ -85,14 +85,23 @@ pub struct HealthCheck {
     /// one clause and must lead with the problem, so the failing clauses are kept here as well,
     /// by [`HealthCheck::fails_also`]. Empty means `detail` is all problem (or there is none),
     /// which is every check built faulty by [`HealthCheck::unsatisfied`].
-    #[serde(skip_serializing_if = "String::is_empty")]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub problem: String,
     /// **The boxes the fault is about, by name**, where a surface can act on each (SKEIN-1760):
     /// `agent_login`'s boxes at the sign-in screen, which the Inbox offers a Restart for. `detail`
     /// names them too, but as prose for a person, and a page that split it back into names would
     /// break the first time the sentence changed. Empty for every check that names none.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub boxes: Vec<String>,
+    /// When the look this came from began, RFC 3339 ([`Look`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_at: Option<String>,
+}
+
+/// What clears a fault, indented under the line that names it, and what leaving it costs.
+pub fn way_out(fix: &str, if_declined: &str) -> String {
+    let pad = " ".repeat(14);
+    format!("\x1b[2m{pad}→ {fix}\x1b[0m\n\x1b[2m{pad}  if you don't: {if_declined}\x1b[0m")
 }
 
 impl HealthCheck {
@@ -105,6 +114,7 @@ impl HealthCheck {
             destructive: false,
             problem: String::new(),
             boxes: Vec::new(),
+            read_at: None,
         }
     }
 
@@ -124,6 +134,7 @@ impl HealthCheck {
             destructive: false,
             problem: String::new(),
             boxes: Vec::new(),
+            read_at: None,
         }
     }
 
@@ -137,6 +148,7 @@ impl HealthCheck {
             destructive: false,
             problem: String::new(),
             boxes: Vec::new(),
+            read_at: None,
         }
     }
 
@@ -170,6 +182,21 @@ impl HealthCheck {
     pub fn destroys(mut self) -> HealthCheck {
         self.destructive = true;
         self
+    }
+
+    /// The check as `skein doctor` prints it under `label`: a mark, what is so, and under it the way
+    /// out with what leaving it costs.
+    pub fn printed(&self, label: &str) -> String {
+        let mark = match self.level {
+            Level::Satisfied => "\x1b[32m✓",
+            Level::Unsatisfied => "\x1b[31m✗",
+            Level::Unknown => "\x1b[33m!",
+        };
+        let said = format!("{mark}\x1b[0m {label:<13} {}", self.detail);
+        match self.fix.is_empty() {
+            true => said,
+            false => format!("{said}\n{}", way_out(&self.fix, &self.if_declined)),
+        }
     }
 
     /// Is this a fault? `Unknown` is not one — see [`Level`].
@@ -342,6 +369,7 @@ mod tests {
                 destructive: false,
                 problem: String::new(),
                 boxes: Vec::new(),
+                read_at: None,
             })
             .unwrap();
             assert!(

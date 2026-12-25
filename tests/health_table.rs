@@ -30,7 +30,7 @@ struct Fleet {
 
 impl Fleet {
     fn home(&self) -> PathBuf {
-        self.dir.path().join("home")
+        self.dir.path().join("skein")
     }
     fn root(&self) -> PathBuf {
         self.dir.path().join("fleet")
@@ -358,9 +358,10 @@ fn told(plant: Plant) -> Vec<(String, String)> {
             write!(line, "\n    inbox: {words}").unwrap();
         }
         let named = format!(" {label:<13} ");
+        // Doctor is a process of its own, so its memory line has this machine's figures.
         if let Some(at) = doctor.lines().find(|l| {
             let mark = l.find(' ').unwrap_or(0);
-            l[mark..].starts_with(&named)
+            key != "memory" && l[mark..].starts_with(&named)
         }) {
             let first = said(check, "detail");
             let first = first.lines().next().unwrap_or("");

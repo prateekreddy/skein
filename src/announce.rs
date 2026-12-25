@@ -1,7 +1,7 @@
 //! What skein says **without being asked**.
 //!
 //! Every other check in this repository answers a question somebody put. `skein doctor` runs when
-//! it is typed; the health report is computed when a browser tab asks for it. That is the right
+//! it is typed; the health report is read when a browser tab asks for it. That is the right
 //! shape for a diagnosis and the wrong shape for a wall you are walking towards, and on 2026-09-09
 //! the difference cost an afternoon: the fleet reached 88% of 118 GB,
 //! [`crate::health::disk_health`] had already computed exactly that verdict and already named the
@@ -401,9 +401,9 @@ pub fn announce_fleet_disk(policy: &Policy) -> Result<Outcome, String> {
 
 /// How often skein LOOKS, which is never how often it speaks.
 ///
-/// **Five minutes because that is [`crate::fleet::fleet_disk_usage`]'s own gate.** Ticking faster
-/// would not read a fresher number, it would only ask more often for the cached one; the
-/// announcement's own cadence is an hour and lives in [`Policy`], not here.
+/// It also looks as soon as the disk has been read again (`crate::health::DISK`), so this is only
+/// the longest it goes without looking; the announcement's own cadence is an hour and lives in
+/// [`Policy`], not here.
 ///
 /// A `const` reached by one caller in this module rather than an argument to [`watch_fleet_disk`],
 /// so there is no signature anywhere a caller could pass a different number through by accident —
@@ -422,7 +422,7 @@ pub fn watch_fleet_disk() -> impl crate::reconcile::Reconciler {
     FleetDisk {
         every: LOOK_EVERY,
         policy: Policy::default(),
-        measure: crate::health::disk_health,
+        measure: crate::health::disk_as_last_read,
         demand: crate::health::disk_demand,
     }
 }
@@ -436,9 +436,8 @@ pub fn watch_fleet_disk() -> impl crate::reconcile::Reconciler {
 /// choosing stops at this file's edge.
 ///
 /// `crate::reconcile::start` runs each pass on the blocking pool and not on the runtime: behind
-/// [`crate::health::disk_health`] is a `du` of the whole fleet root — measured at 383,606 files —
-/// and running that on a runtime thread would stall every cockpit connection the server is
-/// holding.
+/// [`crate::health::disk_demand`] is a `du` of the whole fleet root, measured at 383,606 files, and
+/// running that on a runtime thread would stall every cockpit connection the server is holding.
 ///
 /// A failed announcement is the pass's error, recorded and said once per reason, and the next pass
 /// runs at its time. There is nothing else to do with it: the record is only written after a
@@ -466,6 +465,9 @@ where
     }
     fn first(&self) -> Duration {
         Duration::ZERO
+    }
+    fn on(&self) -> &'static [crate::reconcile::Happened] {
+        &[crate::reconcile::Happened::Pass(crate::health::DISK)]
     }
     fn pass(&self) -> Result<Vec<String>, String> {
         let done = announce_disk(&(self.measure)(), &self.policy, &self.demand)?;

@@ -35,11 +35,16 @@ pub fn forget_fleet_liveness() {
 
 impl Remembered {
     fn forget(self) {
+        use crate::reconcile::{happened, Happened};
         match self {
             Remembered::BoxLiveness => LIVENESS_GATE.invalidate(),
             Remembered::BoxDisk => DISK_GATE.invalidate(),
             Remembered::FleetResources => RESOURCE_GATE.invalidate(),
         }
+        happened(match self {
+            Remembered::BoxLiveness => Happened::Boxes,
+            Remembered::BoxDisk | Remembered::FleetResources => Happened::Disk,
+        });
     }
 }
 
