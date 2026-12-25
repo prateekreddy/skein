@@ -2988,11 +2988,14 @@ mod tests {
             if argv.iter().any(|a| a.contains("SKEIN_APPROVED_APT=")) {
                 FLEET_STEPS.fetch_add(1, Ordering::SeqCst);
             }
-            Some(vec![
-                "sh".into(),
-                "-c".into(),
-                "cat >/dev/null; echo ok".into(),
-            ])
+            crate::place::seam::nothing(
+                argv,
+                &[
+                    crate::testutil::crossings::FLEET,
+                    crate::testutil::crossings::INSTALL,
+                    crate::testutil::crossings::START,
+                ],
+            )
         }));
         OVERLAPPED.store(false, Ordering::SeqCst);
         let name = crate::util::Name::new("thing-x").unwrap();
@@ -3759,11 +3762,17 @@ mod tests {
         crate::repos::save_repos(std::slice::from_ref(&repo)).unwrap();
         a_rolled_out_claude();
         let _crossing = crate::place::seam::install(Box::new(|argv: &[String]| {
-            let answer = match argv.iter().any(|a| a.contains("test -d ")) {
-                true => "cat >/dev/null; echo no",
-                false => "cat >/dev/null; echo ok",
-            };
-            Some(vec!["sh".into(), "-c".into(), answer.into()])
+            match argv.iter().any(|a| a.contains("test -d ")) {
+                true => Some(vec!["echo".into(), "no".into()]),
+                false => crate::place::seam::nothing(
+                    argv,
+                    &[
+                        crate::testutil::crossings::FLEET,
+                        crate::testutil::crossings::INSTALL,
+                        crate::testutil::crossings::START,
+                    ],
+                ),
+            }
         }));
         let refused = start_box(
             &crate::util::Name::new("thing-x").unwrap(),
@@ -3882,7 +3891,7 @@ mod tests {
 
     /// **Bringing the fleet into line names the step it is stalled in** (SKEIN-409), driven through
     /// [`start_box`] for real: the substrate script is stood in for by one that names an install
-    /// and stalls in it, and every other crossing answers `ok` and does nothing.
+    /// and stalls in it, and the start's other crossings do nothing.
     ///
     /// What would make this fail: [`ensure_fleet_steps`] or [`ensure_substrate`] not passing the
     /// script's steps on, `start_box_inner` calling plain [`ensure_fleet`], or the streaming in
@@ -3913,7 +3922,14 @@ mod tests {
             let script = if argv.iter().any(|a| a.contains("SKEIN_APPROVED_APT=")) {
                 "printf 'npm warn deprecated\\nskein-step: installing npm packages\\n' >&2; sleep 6"
             } else {
-                "cat >/dev/null; echo ok"
+                return crate::place::seam::nothing(
+                    argv,
+                    &[
+                        crate::testutil::crossings::FLEET,
+                        crate::testutil::crossings::INSTALL,
+                        crate::testutil::crossings::START,
+                    ],
+                );
             };
             Some(vec!["sh".into(), "-c".into(), script.into()])
         }));
@@ -3942,8 +3958,8 @@ mod tests {
     /// (SKEIN-1645), before anything on the host reads its rules. The keeper reads
     /// `$SKEIN_STATE/rules.jsonl` as its first session starts, and before this the copy was made
     /// only by the cockpit's read of the box's rules, so a new box worked its first session without
-    /// its repo's rules. Driven through [`start_box`] for real, against a crossing that answers every
-    /// command with `ok` and does nothing: the start fails at the launch, which is after the point
+    /// its repo's rules. Driven through [`start_box`] for real, against a crossing that answers a
+    /// start's commands and does nothing: the start fails at the launch, which is after the point
     /// the record has to be written by.
     ///
     /// What would make this fail: dropping the `catch_up` call from [`start_box_inner`], or moving
@@ -4004,11 +4020,17 @@ mod tests {
             if argv.iter().any(|a| a.contains("skein-shell")) {
                 *noted.lock().unwrap() = Some(std::fs::read_to_string(&read).unwrap_or_default());
             }
-            Some(vec![
-                "sh".into(),
-                "-c".into(),
-                "cat >/dev/null; echo ok".into(),
-            ])
+            if argv.iter().any(|a| a.contains("test -d ")) {
+                return Some(vec!["echo".into(), "ok".into()]);
+            }
+            crate::place::seam::nothing(
+                argv,
+                &[
+                    crate::testutil::crossings::FLEET,
+                    crate::testutil::crossings::INSTALL,
+                    crate::testutil::crossings::START,
+                ],
+            )
         }));
         start_box(
             &crate::util::Name::new("thing-x").unwrap(),
@@ -4182,7 +4204,14 @@ mod tests {
             } else if all.contains("test -d ") {
                 "echo no" // the store the start checks for, which stops it there
             } else {
-                "echo ok"
+                return crate::place::seam::nothing(
+                    argv,
+                    &[
+                        crate::testutil::crossings::FLEET,
+                        crate::testutil::crossings::INSTALL,
+                        crate::testutil::crossings::START,
+                    ],
+                );
             };
             Some(vec![
                 "sh".into(),
