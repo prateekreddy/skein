@@ -272,45 +272,6 @@ pub(super) async fn api_act(Path(id): Path<String>) -> Response {
     }
 }
 
-/// Follow an act: what it has already said, then the rest as it arrives.
-///
-/// Both from one call, because taking them separately loses whatever the act said in between — for
-/// a create, the line that mattered.
-pub(super) async fn act_stream(ws: WebSocketUpgrade, Path(id): Path<String>) -> Response {
-    let Some((so_far, rest)) = skein::act::watch(&id) else {
-        return (StatusCode::NOT_FOUND, "no such act").into_response();
-    };
-    ws.on_upgrade(move |mut socket| async move {
-        if !so_far.is_empty() && socket.send(Message::Text(so_far)).await.is_err() {
-            return;
-        }
-        let mut rest = rest;
-        loop {
-            match rest.recv().await {
-                // The empty chunk the act sends when it ends. A closed socket is the only signal a
-                // watcher cannot mistake for a slow act.
-                Ok(chunk) if chunk.is_empty() => break,
-                Ok(chunk) => {
-                    if socket.send(Message::Text(chunk)).await.is_err() {
-                        return;
-                    }
-                }
-                // Lagged: this watcher fell behind the buffer. Told, never silently skipped —
-                // docs/decisions/a-signal-says-where-it-came-from.md §10.1's rule, and the alternative is a transcript with a hole nobody can see.
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(missed)) => {
-                    let _ = socket
-                        .send(Message::Text(format!(
-                            "\r\n… {missed} lines were dropped because this window fell behind …\r\n"
-                        )))
-                        .await;
-                }
-                Err(_) => break,
-            }
-        }
-        let _ = socket.close().await;
-    })
-}
-
 /// Snapshot of the fleet, on request. `load_views` is blocking, so it runs on the blocking pool and
 /// never inline on an async worker — see `start_producing` for why blocking a worker stalls every
 /// terminal websocket scheduled on it.
