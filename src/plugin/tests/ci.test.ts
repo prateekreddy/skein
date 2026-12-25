@@ -146,6 +146,50 @@ test('CI is told finished only once two looks find the same runs completed', asy
   expect(b.submitted).toEqual([`skein: CI finished on lane/wake (${SHA.slice(0, 12)}), which this box pushed to origin: all 2 checks passed.`])
 })
 
+/** The minutes between the looks GitHub was asked at, over the next `minutes` of ticks. */
+async function gaps(b: Box, minutes: number): Promise<number[]> {
+  const looks: number[] = []
+  for (let i = 0; i < (minutes * LOOK) / TICK; i++) {
+    const before = b.asked.length
+    await b.clock.advance(TICK)
+    if (b.asked.length > before) looks.push(b.clock.now())
+  }
+
+  return looks.slice(1).map((t, k) => (t - (looks[k] ?? 0)) / LOOK)
+}
+
+// What would make it fail: a look a minute however often `gh` fails, or a wait that grows past its
+// limit. A commit not in `runs` makes `gh` fail.
+test('while gh fails GitHub is asked less and less often, up to a limit', async ($, on) => {
+  const b = engine(on)
+  await $.session.start(START)
+  b.reflog = [pushed('lane/wake', SHA, NOW + 1_000)]
+
+  expect(await gaps(b, 30)).toEqual([2, 4, 8, 15])
+})
+
+// What would make it fail: the longer wait kept once GitHub answers.
+test('once gh answers again GitHub is asked at the usual pace', async ($, on) => {
+  const b = engine(on)
+  await $.session.start(START)
+  b.reflog = [pushed('lane/wake', SHA, NOW + 1_000)]
+  expect(await gaps(b, 3)).toEqual([2])
+
+  b.runs.set(SHA, [running('fmt')])
+  expect(await gaps(b, 6)).toEqual([1, 1])
+})
+
+// What would make it fail: one commit GitHub cannot answer for slowing the looks at the others.
+test('one push gh cannot answer for does not slow the rest', async ($, on) => {
+  const b = engine(on)
+  await $.session.start(START)
+  b.reflog = [pushed('lane/wake', SHA, NOW + 1_000), pushed('lane/other', OTHER, NOW + 2_000)]
+  b.runs.set(SHA, [running('fmt')])
+
+  await b.clock.advance(TICK + LOOK * 4)
+  expect(b.asked.filter(s => s === SHA)).toHaveLength(5)
+})
+
 // What would make it fail: a box woken for CI its own turn pushed and waited out, or a turn that
 // only overlapped the run taken for one that saw it end. Watched: with `sawItself` answering false,
 // the first comparison read a prompt for SHA.

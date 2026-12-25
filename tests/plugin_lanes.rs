@@ -342,6 +342,45 @@ fn drop_removes_the_worktree_and_nothing_outside_it() {
     assert!(f.at("outside/kept").exists() && f.at("lanes/b/README").exists());
 }
 
+/// A lane git cannot answer for is kept, with what git said and what to do; once its worktree is
+/// really gone, the lane still drops.
+///
+/// What would make it fail: the drop going on to the removal when `git status` fails.
+#[test]
+fn a_lane_git_cannot_answer_for_is_kept_and_one_really_gone_still_drops() {
+    if !ready() {
+        return;
+    }
+    let f = Fixture::new("skein-lanes-it-git-fails");
+    f.create("a");
+    fs::write(f.at("lanes/a/notes.txt"), "unsaved").unwrap();
+    // The repository forgets the worktree, as a `git worktree prune` run where it cannot be seen does.
+    fs::remove_dir_all(f.at("repo/.git/worktrees/a")).unwrap();
+
+    let (code, refused) = f.cli(&["drop", "a"]);
+    assert!(
+        f.at("lanes/a/notes.txt").exists(),
+        "work not committed was removed: {refused}"
+    );
+    assert_eq!(code, Some(1), "{refused}");
+    assert_eq!(refused["result"]["error"], "git-refused", "{refused}");
+    let said = refused["said"].as_str().unwrap();
+    assert!(said.contains("git said: fatal: "), "{said}");
+    assert!(
+        said.contains(&format!("Look in {}", f.s("lanes/a"))),
+        "{said}"
+    );
+    assert!(
+        f.at("boxhome/.local/state/skein/lanes/a.json").exists(),
+        "the record went"
+    );
+
+    fs::remove_dir_all(f.at("lanes/a")).unwrap();
+    let (code, done) = f.cli(&["drop", "a"]);
+    assert_eq!(code, Some(0), "{done}");
+    assert!(!f.at("boxhome/.local/state/skein/lanes/a.json").exists());
+}
+
 /// The contract's records, result and sentence, read as the JSON after `LANE_CONTRACT = `.
 fn contract() -> Value {
     let (_, json) = LANE_CONTRACT

@@ -2744,11 +2744,19 @@ def lane_drop(args):
                      % (name, os.path.join(root, name)))
     if os.path.lexists(worktree):
         if not os.path.islink(worktree):
-            rc, out, _ = git(["status", "--porcelain", "--untracked-files=normal"], cwd=worktree)
+            rc, out, err = git(["status", "--porcelain", "--untracked-files=normal"], cwd=worktree)
+            # Only git can say nothing here is unsaved. Where it cannot answer (its entry for this
+            # worktree was pruned, or it timed out), the files stay: they may be the only copy.
+            if rc:
+                return reply({"error": "git-refused", "name": name, "worktree": worktree, "git": err},
+                             "skein: removed nothing. git cannot tell whether lane %s has changes not "
+                             "committed. git said: %s. Look in %s and keep what you need; then drop it "
+                             "again if git can read it, or remove that directory yourself and drop it."
+                             % (name, (err.splitlines() or ["nothing"])[-1].rstrip("."), worktree))
             # A lane has no build output of its own to excuse (it builds into the shared folder), so
             # anything not committed is somebody's work.
             changed = [ln for ln in out.splitlines() if ln.strip()]
-            if rc == 0 and changed:
+            if changed:
                 return reply({"error": "uncommitted", "name": name, "changes": len(changed)},
                              "skein: removed nothing. Lane %s has changes not committed: commit or "
                              "discard them, then drop it again." % name)

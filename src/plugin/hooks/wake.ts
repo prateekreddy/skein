@@ -55,8 +55,9 @@
 //   from the owner's inbox in `$HOME/.skein-mail-seen`, one file name a line (the inbox itself
 //   cannot be written from in here). This feature reads that record and skips what is in it, and
 //   appends to it **before** it submits, the same way `mailbox.sh` does, so the hook that runs as
-//   the woken turn starts finds it delivered. Until a prompt carrying it is accepted it is also kept
-//   in `$.store` and retried, because the engine can refuse a submit (SKEIN-1551). An answer whose
+//   the woken turn starts finds it delivered. From just before it is
+//   marked until a prompt carrying it is accepted it is also kept in `$.store` and retried, because
+//   the engine can refuse a submit (SKEIN-1551) and the session can end in between (SKEIN-2074). An answer whose
 //   mark cannot be appended is left to the
 //   turn-boundary path, which delivers it once. What it wakes for is also kept in `$.store`, so a
 //   reload, a resumed session or a lost `$HOME` record never wakes for it twice. Shared mail is
@@ -85,7 +86,7 @@ export const POLL_MS = 15_000
 export const WOKEN_KEY = 'wake.woken'
 
 /**
- * `$.store` key: lines already taken and marked delivered that no accepted prompt has carried yet.
+ * `$.store` key: lines taken, and marked delivered or about to be, that no accepted prompt has carried yet.
  * The engine can refuse a submit, as it does after the person stops a turn, and by then the
  * turn-boundary hooks will find these marked and say nothing, so this is the only copy (SKEIN-1551).
  */
@@ -179,16 +180,27 @@ export async function tick($: Engine): Promise<void> {
     if (full >= 100) return
     // What reset the limit is said first, as what the turn is for; the owner's answers last, after
     // the boxes' mail and CI, as `mailbox.sh inbox` tells them: last is where the eye ends.
-    const reset = await limitReset($)
-    const ci = full >= PACE_PERCENT ? [] : await ciFinished($)
-    const owner = await ownerAnswers($)
-    const restart = await restartNotice($)
-    const fresh = [...reset, ...(await mail($)), ...ci, ...owner, ...restart]
-    const said = [...(await strings($, UNTOLD_KEY)), ...fresh]
-    if (said.length === 0) return
+    const before = await strings($, UNTOLD_KEY)
+    const fresh: Record<'reset' | 'mail' | 'ci' | 'owner' | 'restart', string[]> = { reset: [], mail: [], ci: [], owner: [], restart: [] }
+    const all = () => [...before, ...fresh.reset, ...fresh.mail, ...fresh.ci, ...fresh.owner, ...fresh.restart]
     // Kept until a prompt carrying them is accepted: they are marked delivered, so a refused or
     // failed submit would otherwise deliver them by neither path. The next idle tick tries again.
-    if (fresh.length > 0) await $.store.set(UNTOLD_KEY, said)
+    // Each source's lines are kept as they are taken, since a later source can take a minute and the
+    // session can end meanwhile. The owner's and the restart's are kept before they are marked: one
+    // kept by a look that ended there is found again by the next, and not added twice.
+    const keep = async (from: keyof typeof fresh, lines: string[]): Promise<void> => {
+      if (lines.length === 0 && fresh[from].length === 0) return
+      fresh[from] = lines
+      await $.store.set(UNTOLD_KEY, all())
+    }
+    const unkept = (lines: string[]) => lines.filter(l => !before.includes(l))
+    await keep('reset', await limitReset($))
+    if (full < PACE_PERCENT) await keep('ci', await ciFinished($))
+    await ownerAnswers($, lines => keep('owner', unkept(lines)))
+    await restartNotice($, lines => keep('restart', unkept(lines)))
+    await keep('mail', await mail($))
+    const said = all()
+    if (said.length === 0) return
     // Submitted even if a turn began since the look above: a plugin's prompt waits for the session
     // to be idle, and it is marked delivered now, so returning here would deliver it by neither path.
     const entered = await $.prompt.submit({ text: said.join('\n') })
@@ -202,27 +214,26 @@ export async function tick($: Engine): Promise<void> {
  * The notice of a restart to come, or that one was called off (`signals/notice.json`,
  * `state::notice::Told`), recorded as told: an idle session is given one only while something runs in
  * its background. Its record is the command hooks' own (`bin/skein-resources`), so each of them and
- * this say it once between them; none if it cannot be recorded.
+ * this say it once between them; none if it cannot be recorded. `keep` as [`ownerAnswers`] has it.
  */
-async function restartNotice($: Engine): Promise<string[]> {
+async function restartNotice($: Engine, keep: (lines: string[]) => Promise<void>): Promise<void> {
   const state = (await $.env.get('SKEIN_STATE')) ?? ''
   const home = (await $.env.get('HOME')) ?? ''
   const session = (await $.session.id()).replace(/[^\p{L}\p{N}_-]/gu, '')
-  if (state === '' || home === '' || session === '') return []
+  if (state === '' || home === '' || session === '') return
   let n: Record<string, unknown>
   try {
     n = JSON.parse(await $.fs.read(`${state}/signals/notice.json`)) as Record<string, unknown>
   } catch {
-    return []
+    return
   }
-  if (n === null || typeof n.id !== 'string' || typeof n.text !== 'string' || n.going === true) return []
+  if (n === null || typeof n.id !== 'string' || typeof n.text !== 'string' || n.going === true) return
   const dir = `${(await $.env.get('XDG_STATE_HOME')) || `${home}/.local/state`}/skein/shown`
   const told = await lines($, `${dir}/${session}`)
-  if (told.includes(n.id) || (typeof n.calls_off === 'string' && !told.includes(n.calls_off))) return []
+  if (told.includes(n.id) || (typeof n.calls_off === 'string' && !told.includes(n.calls_off))) return
   const secs = typeof n.due === 'string' ? (Date.parse(n.due) - (await $.clock.now())) / 1000 : 0
-  if (!(await markDelivered($, `${dir}/${session}`, [n.id]))) return []
-
-  return [n.text.replace('{left}', timeLeft(secs))]
+  await keep([n.text.replace('{left}', timeLeft(secs))])
+  if (!(await markDelivered($, `${dir}/${session}`, [n.id]))) await keep([])
 }
 
 /** Seconds in words, as `bin/skein-resources` says them. */
@@ -233,19 +244,23 @@ export function timeLeft(secs: number): string {
   return `${Math.round(secs / 60)} minutes`
 }
 
-/** The inbox lines that wake (the head of this file) neither path has delivered, marked delivered; none if unmarked. */
-async function ownerAnswers($: Engine): Promise<string[]> {
+/**
+ * The inbox lines that wake (the head of this file) neither path has delivered, given to `keep` and
+ * then marked delivered; given up again (`keep` with none) if they cannot be marked. Kept first, so
+ * that an ending between the two tells them twice and never loses them.
+ */
+async function ownerAnswers($: Engine, keep: (lines: string[]) => Promise<void>): Promise<void> {
   const state = (await $.env.get('SKEIN_STATE')) ?? ''
   const box = (await $.env.get('SKEIN_BOX')) ?? ''
   const home = (await $.env.get('HOME')) ?? ''
-  if (state === '' || box === '' || home === '') return []
+  if (state === '' || box === '' || home === '') return
 
   const inbox = `${state}/inbox`
   let names: string[]
   try {
     names = (await $.fs.list(inbox)).filter(f => f.kind === 'file' && f.name.endsWith('.json')).map(f => f.name)
   } catch {
-    return []
+    return
   }
   names.sort()
   const seenFile = `${home}/.skein-mail-seen`
@@ -258,15 +273,14 @@ async function ownerAnswers($: Engine): Promise<string[]> {
     const line = await answer($, `${inbox}/${name}`, box)
     if (line !== null) found.push({ name, line })
   }
-  if (found.length === 0) return []
+  if (found.length === 0) return
 
   // Marked delivered before the prompt is submitted: the woken turn's own UserPromptSubmit runs
   // `mailbox.sh inbox`, which must find it delivered. A mark that cannot be made wakes nothing.
   const ids = found.map(f => f.name)
-  if (!(await markDelivered($, seenFile, ids))) return []
+  await keep(found.map(f => f.line))
+  if (!(await markDelivered($, seenFile, ids))) return keep([])
   await $.store.set(WOKEN_KEY, [...woken, ...ids].slice(-KEEP))
-
-  return found.map(f => f.line)
 }
 
 /**

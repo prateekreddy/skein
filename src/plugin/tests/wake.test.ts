@@ -40,6 +40,10 @@ type Box = {
   refuse: number
   /** How many coming submits throw. */
   fail: number
+  /** Run as `mailbox.sh wake` is, before it prints. */
+  onMail: () => void
+  /** Run once names have been appended to a delivered record. */
+  onMark: () => void
 }
 
 /** An answer as `mailbox::send_answer` and `send_question_answer` write it into an owner inbox: the
@@ -82,10 +86,19 @@ function wakeStandIn(b: Box): string {
   return out.map(l => `${l}\n`).join('')
 }
 
-function engine(on: On, store: Record<string, unknown> = {}): Box {
-  const b: Box = { clock: mock.clock(on, { now: NOW }), files: new Map(), submitted: [], listed: [], wakeRuns: 0, refuse: 0, fail: 0 }
+/** The engine beneath the plugin. `live`, in place of `store`, is a store the test can read at any moment. */
+function engine(on: On, store: Record<string, unknown> = {}, live?: Record<string, unknown>): Box {
+  const b: Box = { clock: mock.clock(on, { now: NOW }), files: new Map(), submitted: [], listed: [], wakeRuns: 0, refuse: 0, fail: 0, onMail: () => {}, onMark: () => {} }
   mock.env(on, { HOME, SKEIN_BOX: BOX, SKEIN_STATE: STATE })
-  mock.store(on, store)
+  if (live === undefined) mock.store(on, store)
+  else {
+    on('store.get', (_, e) => ({ value: live[e.key] }))
+    on('store.set', (_, e) => {
+      live[e.key] = e.value
+
+      return { value: undefined }
+    })
+  }
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('session.id', () => ({ value: 'session-1' }))
   on('turn.start', (_, e) => ({ turnId: e.turnId }))
@@ -114,11 +127,13 @@ function engine(on: On, store: Record<string, unknown> = {}): Box {
     const argv = [...e.argv]
     if (argv[0] === 'bash' && argv[1]?.endsWith('/probe/mailbox.sh') && argv[2] === 'wake') {
       b.wakeRuns += 1
+      b.onMail()
 
       return { value: { exitCode: 0, stdout: wakeStandIn(b), stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
     }
     const ok = argv[0] === 'sh' && argv[3] === 'skein-wake'
     if (ok) b.files.set(argv[4] ?? '', (b.files.get(argv[4] ?? '') ?? '') + argv.slice(5).map(id => `${id}\n`).join(''))
+    if (ok) b.onMark()
 
     return { value: { exitCode: ok ? 0 : 1, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
   })
@@ -204,6 +219,38 @@ test('an answer whose submit threw is told at the next idle tick', async ($, on)
   expect(b.submitted).toEqual([])
   await b.clock.advance(TICK)
   expect(b.submitted).toEqual(['skein: the owner answered your question q-12ab34cd: "yes".'])
+})
+
+// A session can end at any moment, so at each of them an answer marked delivered must already be in
+// the store. What would make it fail: the lines kept after the mark, or only after the mail, which
+// can take a minute. The world is looked at as the mark is made and as the mail is asked for.
+test('an answer is kept to be told before it is marked delivered, and through the mail that follows', async ($, on) => {
+  const store: Record<string, unknown> = {}
+  const b = engine(on, {}, store)
+  const LINE = 'skein: the owner answered your question q-12ab34cd: "yes".'
+  const kept: Record<string, unknown> = {}
+  b.onMark = () => (kept.mark ??= store['wake.untold'])
+  b.onMail = () => (kept.mail ??= store['wake.untold'])
+  await $.session.start(START)
+  b.files.set(`${INBOX}/100-skein.json`, owner(said('q-12ab34cd', 'yes')))
+
+  await b.clock.advance(TICK)
+  expect(kept).toEqual({ mark: [LINE], mail: [LINE] })
+  expect(b.submitted).toEqual([LINE])
+  expect(store['wake.untold']).toEqual([])
+})
+
+// What would make it fail: a look that finds an answer kept, but not yet marked, by one that ended
+// between the two, and adds it to what it says a second time.
+test('an answer kept by a session that ended before marking it is told once by the next', async ($, on) => {
+  const LINE = 'skein: the owner answered your question q-12ab34cd: "yes".'
+  const b = engine(on, { 'wake.untold': [LINE] })
+  await $.session.start(START)
+  b.files.set(`${INBOX}/100-skein.json`, owner(said('q-12ab34cd', 'yes')))
+
+  await b.clock.advance(TICK * 2)
+  expect(b.submitted).toEqual([LINE])
+  expect(b.files.get(SEEN)).toBe('100-skein.json\n')
 })
 
 // What would make it fail: a retry that carries only what is new, or tells the old line twice.

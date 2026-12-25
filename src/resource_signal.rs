@@ -4672,11 +4672,20 @@ mod tests {
         }
 
         fn tool(&self, session: &str) -> Option<String> {
-            let out = self.run(
-                &["pre-tool-use"],
-                &format!(r#"{{"session_id":"{session}","tool_name":"Bash"}}"#),
-                None,
-            );
+            self.held(&format!(
+                r#"{{"session_id":"{session}","tool_name":"Bash"}}"#
+            ))
+        }
+
+        /// A Bash call made by a subagent of `session`: Claude Code adds its `agent_id` to the input.
+        fn subagent_tool(&self, session: &str, agent: &str) -> Option<String> {
+            self.held(&format!(
+                r#"{{"session_id":"{session}","tool_name":"Bash","agent_id":"{agent}","agent_type":"general-purpose"}}"#
+            ))
+        }
+
+        fn held(&self, input: &str) -> Option<String> {
+            let out = self.run(&["pre-tool-use"], input, None);
             match out.trim() {
                 "" => None,
                 said => {
@@ -4775,6 +4784,51 @@ mod tests {
         assert!(
             h.tool("s2").is_some(),
             "a new session was not held for a crossing it has never been shown"
+        );
+    }
+
+    /// **What a subagent is told does not count as told to the main agent**, and what the main agent
+    /// was told holds no subagent (SKEIN-2074).
+    ///
+    /// What would make each assertion fail: the subagent's crossing recorded as the session's (the
+    /// main agent never held); no record of the subagent's own (its second call held); the
+    /// session's record not read for a subagent (`b` held for what the main agent knows); or a
+    /// subagent's call taking away the mark that the main agent's turn is over.
+    #[test]
+    fn what_a_subagent_is_told_is_not_told_to_the_main_agent() {
+        let h = hooked();
+        h.write(0, with_pids(7000), FleetDisk::NotAsked { over_by: 0 });
+        h.run(&["stop"], r#"{"session_id":"s1"}"#, None);
+        let idle = h.home.join(".local/state/skein/shown/s1.idle");
+        assert!(idle.exists(), "Stop left no idle mark");
+
+        assert!(
+            h.subagent_tool("s1", "a").is_some(),
+            "the subagent was not held"
+        );
+        assert_eq!(
+            h.subagent_tool("s1", "a"),
+            None,
+            "its next call was held too"
+        );
+        assert!(
+            idle.exists(),
+            "a subagent's call ended the main agent's rest"
+        );
+
+        assert!(
+            h.tool("s1").is_some(),
+            "the main agent was not told: the subagent's telling counted as its own"
+        );
+        assert_eq!(
+            h.tool("s1"),
+            None,
+            "the main agent's next call was held too"
+        );
+        assert_eq!(
+            h.subagent_tool("s1", "b"),
+            None,
+            "a subagent was held for what the main agent has been told"
         );
     }
 

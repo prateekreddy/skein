@@ -18,6 +18,9 @@
 //   completed, is the end. A commit with no check run `NO_CI_MS` after its push has no CI, and is
 //   dropped. GitHub is asked through `gh`, the box's own shim, with the token skein placed: a token
 //   that may not read check runs finds nothing, and the push ages out without a wake.
+// * **A GitHub that does not answer is asked less and less often.** After a look where `gh` failed for
+//   every push asked about, the wait to the next look doubles, up to `CI_BACKOFF_MAX_MS`; the first
+//   answer brings back `CI_POLL_MS`. A push GitHub alone does not know slows nothing.
 // * **Once per commit** (`CI_TOLD_KEY`, in `$.store`, so a reload or a restart does not tell it
 //   again). Several branches at one commit are one event and one line.
 // * **Not when the agent watched it itself.** CI that was pushed and finished inside one turn of the
@@ -32,6 +35,9 @@ type Engine = EngineInterface
 
 /** How often GitHub is asked about the pushes still watched, at most, while the session is idle. */
 export const CI_POLL_MS = 60_000
+
+/** The longest wait between two looks while GitHub answers none of them. */
+export const CI_BACKOFF_MAX_MS = 15 * 60_000
 
 /** How long after its push a commit is watched. */
 export const WATCH_MS = 12 * 60 * 60 * 1000
@@ -65,6 +71,8 @@ type Run = { name: string; status: string; conclusion: string | null; completedA
 
 let cwd = ''
 let lastLook = Number.NEGATIVE_INFINITY
+/** The wait from the last look to the next, longer while GitHub does not answer. */
+let wait = CI_POLL_MS
 /** The main loop's turns this module has seen, oldest first: when each started and ended. */
 let turns: { start: number; end: number | null }[] = []
 /** Per sha, how many check runs the last look found all completed. */
@@ -77,6 +85,7 @@ let settled = new Map<string, number>()
 export async function onStart($: Engine, checkout: string): Promise<void> {
   cwd = checkout
   lastLook = Number.NEGATIVE_INFINITY
+  wait = CI_POLL_MS
   settled = new Map()
   const since = await $.store.get(CI_SINCE_KEY)
   if (typeof since !== 'number') await $.store.set(CI_SINCE_KEY, await $.clock.now())
@@ -95,11 +104,11 @@ export async function onTurnComplete($: Engine): Promise<void> {
 
 /**
  * What CI finished on this box's pushes since the last look, one line per commit, each marked told
- * before it is returned; none when the last look was under `CI_POLL_MS` ago.
+ * before it is returned; none when it is not yet time to look again.
  */
 export async function finished($: Engine): Promise<string[]> {
   const now = await $.clock.now()
-  if (cwd === '' || now - lastLook < CI_POLL_MS) return []
+  if (cwd === '' || now - lastLook < wait) return []
   lastLook = now
 
   const since = await $.store.get(CI_SINCE_KEY)
@@ -109,9 +118,11 @@ export async function finished($: Engine): Promise<string[]> {
 
   const done: string[] = []
   const said: string[] = []
+  let answered = watched.length === 0
   for (const w of watched) {
     const runs = await checkRuns($, w.sha)
     if (runs === null) continue
+    answered = true
     if (runs.length === 0) {
       if (now - w.at > NO_CI_MS) done.push(w.sha)
       continue
@@ -130,6 +141,7 @@ export async function finished($: Engine): Promise<string[]> {
     const at = Math.max(...runs.map(r => r.completedAt))
     if (!sawItself(w.at, at)) said.push(toldCi(w.branches, w.sha, runs))
   }
+  wait = answered ? CI_POLL_MS : Math.min(wait * 2, CI_BACKOFF_MAX_MS)
   if (done.length > 0) await $.store.set(CI_TOLD_KEY, [...told, ...done].slice(-KEEP))
 
   return said
