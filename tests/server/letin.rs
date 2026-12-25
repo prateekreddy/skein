@@ -343,6 +343,9 @@ fn a_job_runs_across_and_the_switch_off_refuses_the_next() {
     let tree = fleet_root_in(&max_home).join("web-main/tree");
     std::fs::create_dir_all(&tree).unwrap();
     std::fs::write(tree.join("greeting.txt"), "hello from m3-max\n").unwrap();
+    // The drop-box its launcher makes when a box starts.
+    std::fs::create_dir_all(fleet_root_in(&max_home).join(".skein/jobs/requests/web-main"))
+        .unwrap();
     let git = Command::new("git")
         .args(["init", "-q"])
         .current_dir(&tree)

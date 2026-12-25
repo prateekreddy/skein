@@ -60,13 +60,16 @@ async function machine(name) {
   const home = path.join(root, "home"), fleet = path.join(root, "fleet");
   fs.mkdirSync(path.join(home, "private"), { recursive: true, mode: 0o700 });
   fs.mkdirSync(fleet, { recursive: true });
+  // What is around the fleet: nothing any place skein knows would show.
+  const around = path.join(root, "around");
+  fs.mkdirSync(around);
   fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({ github_app_id: "123" }));
   fs.writeFileSync(path.join(home, "private", "api-token"), API_TOKEN, { mode: 0o600 });
   fs.writeFileSync(path.join(home, "repos.json"), "[]");
   const door = await openDoor();
   const { log } = await startServer({
     door, token: API_TOKEN,
-    env: { SKEIN_HOME: home, SKEIN_FLEET_ROOT: fleet, SKEIN_MACHINE_ADDR: "127.0.0.1:0", SKEIN_LXC_PROBE_ROOT: root },
+    env: { SKEIN_HOME: home, SKEIN_FLEET_ROOT: fleet, SKEIN_MACHINE_ADDR: "127.0.0.1:0", SKEIN_LXC_PROBE_ROOT: around },
   });
   const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
   page.setDefaultTimeout(6000);

@@ -281,23 +281,28 @@ function ageOf(pid, now) {
  * paths (`<fixture>/fleet` and `<fixture>/home` give `<fixture>`). It arrives that way rather than
  * as `dirname` of one path because a common ancestor of two siblings is a directory this run
  * certainly created, whereas `dirname` of a single path is one level up from wherever it happened
- * to point — which for a fixture directly under `/var/tmp/skein-uifix` is the shared root again. */
+ * to point — which for a fixture directly under `/var/tmp/skein-uifix` is the shared root again.
+ * That ancestor is held to the two segments too: a suite that names its fixture's own root in the
+ * environment, beside anything under it, would otherwise make the shared root the ancestor of both,
+ * and end every other suite's processes when it finishes (SKEIN-2087). */
 export function fixtureScopes(env = {}) {
   const roots = [...new Set(["/tmp", "/var/tmp", os.tmpdir(), process.env.TMPDIR].filter(Boolean))]
     .map(r => r.replace(/\/+$/, ""));
+  // At least two segments below its temporary root, for a path of the env and for a parent alike.
+  const ownPath = path => {
+    const root = roots.find(r => path.startsWith(`${r}/`));
+    return !!root && path.slice(root.length + 1).split("/").filter(Boolean).length >= 2;
+  };
   const accepted = [];
   for (const value of Object.values(env)) {
     if (typeof value !== "string" || !value.startsWith("/") || /[\s:]/.test(value)) continue;
     const path = value.replace(/\/+$/, "");
-    const root = roots.find(r => path.startsWith(`${r}/`));
-    if (!root) continue;
-    if (path.slice(root.length + 1).split("/").filter(Boolean).length < 2) continue;
-    accepted.push(path);
+    if (ownPath(path)) accepted.push(path);
   }
   const scopes = new Set(accepted);
   for (const path of accepted) {
     const parent = path.slice(0, path.lastIndexOf("/"));
-    if (accepted.filter(p => p === parent || p.startsWith(`${parent}/`)).length >= 2) {
+    if (ownPath(parent) && accepted.filter(p => p === parent || p.startsWith(`${parent}/`)).length >= 2) {
       scopes.add(parent);
     }
   }
