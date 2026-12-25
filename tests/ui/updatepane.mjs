@@ -407,6 +407,8 @@ await page.click('.setnav [data-setting="update"]');
     await page.route("**/api/events*", r => r.abort());
     await page.reload({ waitUntil: "domcontentloaded" });
     await ready();
+    // The first boxes read can open the setup walk, so the Inbox is gone to after it.
+    await page.waitForFunction(() => NX.boxesAt > 0);
     await page.evaluate(() => { window.__stayed = true; go("inbox"); return loadQueue(); });
     const pick = page.locator("#inboxdetail [data-pick]").first();
     await pick.click();
