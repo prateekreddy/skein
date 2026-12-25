@@ -235,7 +235,7 @@ pub(super) fn until_it_answers(child: &mut Child, addr: &str) {
 /// Deliberately indifferent to its status: asking `/api/health` without caring whether it answers
 /// 200 or 401 keeps this usable by a fixture whose token it does not know. One that says the server
 /// is still starting (SKEIN-2120) is an error.
-fn ready_answer(addr: &str, patience: Duration) -> std::io::Result<()> {
+pub(super) fn ready_answer(addr: &str, patience: Duration) -> std::io::Result<()> {
     let mut s = TcpStream::connect(addr)?;
     s.set_read_timeout(Some(patience))?;
     s.write_all(

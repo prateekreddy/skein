@@ -337,12 +337,12 @@ os.execv(sys.argv[2], sys.argv[2:])
     let addr = loop {
         if let Ok(port) = std::fs::read_to_string(&where_port) {
             let addr = format!("127.0.0.1:{}", port.trim());
-            if TcpStream::connect(&addr).is_ok() {
+            if ready_answer(&addr, Duration::from_secs(5)).is_ok() {
                 break addr;
             }
         }
         assert!(
-            start.elapsed() < Duration::from_secs(15),
+            start.elapsed() < BOOT,
             "the server never served on the socket it was handed"
         );
         std::thread::sleep(Duration::from_millis(50));

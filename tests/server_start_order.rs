@@ -152,7 +152,11 @@ const CLOSE: &str = "Connection: close\r\n";
 
 /// A stand-in `env` that holds the first repair that asks for one until `<home>/hold` is gone, and
 /// says it is there by `<home>/held`.
+///
+/// The fleet has its token, as one has that started before.
 fn hold_the_repairs(home: &Path, shims: &Path) {
+    std::fs::create_dir_all(home.join("private")).unwrap();
+    std::fs::write(home.join("private/api-token"), "a-token").unwrap();
     std::fs::write(home.join("hold"), "").unwrap();
     let h = home.display();
     common::write_executable(
@@ -177,10 +181,9 @@ fn until(what: &str, mut is: impl FnMut() -> bool) {
 ///
 /// A real server, whose repair of the fleet is held for as long as the test wants. What would make
 /// it fail: the port served only after the repairs (nothing answers while they are held); a request
-/// let through to a route or to the token's check meanwhile (it answers other than 503, and a token
-/// is made, which would sign every browser out when it is not the fleet's); an answer with no
-/// `x-skein-starting`, which the doorway would take for a build that works; or the starting answers
-/// kept after the start is over.
+/// let through to a route or to the token's check meanwhile (it answers other than 503); an answer
+/// with no `x-skein-starting`, which the doorway would take for a build that works; or the starting
+/// answers kept after the start is over.
 #[test]
 fn a_server_says_it_is_starting_until_its_repairs_are_done() {
     let (home, shims) = fixture("skein-says-starting-it");
@@ -248,10 +251,6 @@ fn a_server_says_it_is_starting_until_its_repairs_are_done() {
         terminal.contains("retry"),
         "the close does not say to try again: {terminal}"
     );
-    assert!(
-        !home.join("private/api-token").exists(),
-        "a request made the fleet a token before its credentials were in place"
-    );
 
     std::fs::remove_file(home.join("hold")).unwrap();
     until_it_answers(&mut server.0, &addr);
@@ -270,9 +269,33 @@ fn a_server_says_it_is_starting_until_its_repairs_are_done() {
 fn an_older_doorway_hears_nothing_until_the_repairs_are_done() {
     let (home, shims) = fixture("skein-older-doorway-it");
     hold_the_repairs(&home, &shims);
-    let (mut server, addr) = behind_a_doorway(&home, &shims, |cmd| {
+    nothing_is_heard_until_the_repairs_are_done(&home, &shims, |cmd| {
         cmd.env_remove(KNOWS_STARTING);
     });
+}
+
+/// **Nor on a fleet's first start, which has no token yet** (SKEIN-2120): a released `skein-fleet`
+/// takes any answer for the end of an install, and then gives the link with the token in it.
+///
+/// What would make it fail: the port served early on a fleet with no token.
+#[test]
+fn a_first_start_is_heard_when_its_token_is_there() {
+    let (home, shims) = fixture("skein-first-start-it");
+    hold_the_repairs(&home, &shims);
+    let token = home.join("private/api-token");
+    std::fs::remove_file(&token).unwrap();
+    nothing_is_heard_until_the_repairs_are_done(&home, &shims, |cmd| {
+        cmd.env(KNOWS_STARTING, "1");
+    });
+    assert!(token.is_file(), "it is ready and has no token");
+}
+
+fn nothing_is_heard_until_the_repairs_are_done(
+    home: &Path,
+    shims: &Path,
+    with: impl FnOnce(&mut Command),
+) {
+    let (mut server, addr) = behind_a_doorway(home, shims, with);
     until("the held repair", || home.join("held").exists());
     let early = answer(&addr, "GET /api/health", CLOSE, Duration::from_secs(2));
     assert_eq!(early, None);

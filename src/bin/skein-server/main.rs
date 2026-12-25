@@ -240,11 +240,17 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
     //   words, and does not start.
     //
     // Under a doorway from before it could tell this from a server that works, the port waits for
-    // the end instead: that doorway would take a build that never gets there for a good one.
+    // the end instead: that doorway would take a build that never gets there for a good one. And so
+    // it does on a fleet's first start, which has no token: no browser is signed in to be told, and
+    // a `skein-fleet` that takes any answer for the end of an install would give no link.
     starting::step("setting up what boxes report with");
     let front = starting::Front::default();
+    // Resolved before the port is taken: a test's server that names no fleet root is refused here
+    // (`util::fleet_root`), and not after it has served.
+    let _ = skein::util::fleet_root();
     let (listener, addr) = take_socket(handed, listen_addr()).await;
-    let (listener, serving) = match skein::doorway::may_answer_while_starting() {
+    let early = skein::doorway::may_answer_while_starting() && skein::apiauth::made();
+    let (listener, serving) = match early {
         true => (None, Some(tokio::spawn(accept(listener, front.router())))),
         false => (Some(listener), None),
     };

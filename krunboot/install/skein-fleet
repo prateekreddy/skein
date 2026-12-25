@@ -702,9 +702,10 @@ Its last lines are above, and \`skein-fleet log\` shows its whole console."
 # closes it, so a connection alone says nothing; curl reports that as code 000.
 cockpit_answers() {
     [ -n "$(vm_state)" ] || return 1
-    heard=$(curl -s -D - -o /dev/null -m 10 -w '%{http_code}' "$url/" || true)
-    case $heard in *[Xx]-[Ss]kein-[Ss]tarting:*) return 1 ;; esac
-    code=$(printf '%s\n' "$heard" | tail -n 1)
+    # Not `heard`: that name is watch_vm's, and a name here is the whole script's.
+    answered=$(curl -s -D - -o /dev/null -m 10 -w '%{http_code}' "$url/" || true)
+    case $answered in *[Xx]-[Ss]kein-[Ss]tarting:*) return 1 ;; esac
+    code=$(printf '%s\n' "$answered" | tail -n 1)
     [ "${code:-000}" != 000 ]
 }
 

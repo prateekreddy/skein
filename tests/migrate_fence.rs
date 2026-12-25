@@ -1061,7 +1061,9 @@ fn door(v: &Volume, root: &Path) -> Door {
         root: root.to_path_buf(),
     };
     for _ in 0..200 {
-        if http(door.port, "GET", "/api/fleet/owner", Some(TOKEN), "").0 != 0 {
+        // A 503 is a server that is still starting (SKEIN-2120).
+        let (status, _) = http(door.port, "GET", "/api/fleet/owner", Some(TOKEN), "");
+        if status != 0 && status != 503 {
             return door;
         }
         std::thread::sleep(std::time::Duration::from_millis(50));

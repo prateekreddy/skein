@@ -93,7 +93,8 @@ fn fleet(root: &Path, home: &Path, command: &str, args: &[&str]) -> (Output, Dur
 /// and what to do**, rather than waited on until `--timeout`.
 ///
 /// What would make it fail: the quiet check dropped from skein-fleet's watch (the wait runs to its 120 s
-/// timeout and says the VM is still writing); the console read by unit (`journalctl -u`, which
+/// timeout and says the VM is still writing); the cockpit's silence taken for the VM's, or the time it
+/// last wrote lost (it is given up on at once, SKEIN-2120); the console read by unit (`journalctl -u`, which
 /// files none of the VM's console under skein-fleet.service), so the last line is not shown.
 #[test]
 fn a_vm_that_says_nothing_is_given_up_on_with_its_last_line() {
@@ -111,6 +112,10 @@ fn a_vm_that_says_nothing_is_given_up_on_with_its_last_line() {
     let said = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "{said}");
     assert!(took < Duration::from_secs(60), "waited {took:?}: {said}");
+    assert!(
+        took >= Duration::from_secs(6),
+        "waited only {took:?}: {said}"
+    );
     assert!(said.contains("has written nothing for 6 s"), "{said}");
     assert!(
         said.contains("A start job is running for docker.service"),
