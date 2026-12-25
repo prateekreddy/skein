@@ -376,7 +376,8 @@ def wait_for_send(path, body):
         job = view_job(body["id"])
         state = job.get("state") if job is not None else None
         if state == "stopped":
-            say("%s; the command did not run" % STOPPED_BY_OWNER)
+            say("%s while it was being sent to %s: it was not run here, and if it arrived there "
+                "skein stops it there" % (STOPPED_BY_OWNER, on))
             return "stopped"
         if state == "sent":
             return job

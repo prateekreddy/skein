@@ -69,7 +69,9 @@ pub fn write_outcome(
     write_json(&dir.join(format!("{id}.json")), outcome)
 }
 
-/// Apply every send's outcome to its job, if the job is still being sent, and remove it.
+/// Apply every send's outcome to its job, if the job is still being sent, and remove it. A job
+/// stopped or cancelled while it was being sent keeps its state and is given only where it went,
+/// so [`to_send`] has a follower tell that machine to stop it.
 pub fn apply_results(queue: &mut Queue, dir: &Path) {
     let Ok(boxes) = std::fs::read_dir(dir) else {
         return;
@@ -96,14 +98,16 @@ pub fn apply_results(queue: &mut Queue, dir: &Path) {
                 .and_then(|t| serde_json::from_str::<Outcome>(&t).ok());
             let _ = std::fs::remove_file(&path);
             let Some(outcome) = outcome else { continue };
-            let Some(job) = queue
-                .jobs
-                .iter_mut()
-                .find(|j| j.box_name == name && j.id == id && j.state == "sending")
-            else {
+            let Some(job) = queue.jobs.iter_mut().find(|j| {
+                j.box_name == name
+                    && j.id == id
+                    && matches!(j.state.as_str(), "sending" | "stopped" | "cancelled")
+            }) else {
                 continue;
             };
             match outcome {
+                Outcome::Sent(sent) if job.state != "sending" => job.sent = Some(sent),
+                Outcome::Here(_) if job.state != "sending" => {}
                 Outcome::Sent(sent) => {
                     // Not ended: it runs there, and ends when its wrapper says the status.
                     job.state = "sent".into();
@@ -258,12 +262,47 @@ pub(crate) mod tests {
         let followed = to_send(&queue);
         assert_eq!(followed.len(), 1);
         assert!(followed[0].follow && followed[0].id == "j-2");
-        // A late outcome for a job no longer being sent changes nothing.
+        // A late outcome for a job sent back to run here changes nothing.
         write_outcome(&dir, "demo-one", "j-1", &Outcome::Sent(sent)).unwrap();
         apply_results(&mut queue, &dir);
         assert_eq!(
             queue.jobs.iter().find(|j| j.id == "j-1").unwrap().state,
             "waiting"
         );
+    }
+
+    /// **A job stopped or cancelled while it was being sent stays so, and once its send says it
+    /// went, is followed, which is what tells the other machine to stop it.** One whose send came
+    /// back is not. What would make it fail: `apply_results` dropping the outcome of a job no
+    /// longer `sending` (nobody is told, and the job runs on there), or making it `sent` again.
+    #[test]
+    fn a_job_stopped_while_it_was_being_sent_is_followed_once_it_arrived() {
+        let (_g, _env, home) = pinned();
+        let dir = results_dir(&places(&home));
+        let mut queue = Queue::default();
+        for (id, state) in [("j-stop", "stopped"), ("j-ctrlc", "cancelled")] {
+            queue.jobs.push(Job {
+                id: id.into(),
+                box_name: "demo-one".into(),
+                state: state.into(),
+                on: "mini-01".into(),
+                ..Job::default()
+            });
+        }
+        let write = |id: &str, outcome| write_outcome(&dir, "demo-one", id, &outcome).unwrap();
+        write("j-stop", Outcome::Here("no; running here".into()));
+        apply_results(&mut queue, &dir);
+        assert_eq!(to_send(&queue), []);
+        for id in ["j-stop", "j-ctrlc"] {
+            write(id, Outcome::Sent(Sent::default()));
+        }
+        apply_results(&mut queue, &dir);
+        let told: Vec<_> = to_send(&queue)
+            .into_iter()
+            .map(|j| (j.id, j.follow))
+            .collect();
+        assert_eq!(told, [("j-stop".into(), true), ("j-ctrlc".into(), true)]);
+        let states: Vec<_> = queue.jobs.iter().map(|j| j.state.as_str()).collect();
+        assert_eq!(states, ["stopped", "cancelled"]);
     }
 }

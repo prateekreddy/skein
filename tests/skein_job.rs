@@ -1801,6 +1801,47 @@ fn a_job_sent_away_does_not_wait_for_this_boxs_own_job() {
     finish_within(first, Duration::from_secs(10)).unwrap();
 }
 
+/// **A job the owner stops while it is being sent says that it may have arrived there, ends 137,
+/// and is told to stop there once its send says it went** (SKEIN-2076). What would make it fail:
+/// the wrapper saying the command did not run, which it cannot know, or the send's outcome dropped
+/// because the job is no longer being sent (`sent` stays empty, so nobody tells that machine).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_job_stopped_while_it_is_being_sent_is_stopped_there_too() {
+    if Command::new("git").arg("--version").output().is_err() {
+        return skip("git is not here, so a checkout's files cannot be listed");
+    }
+    let fleet = Fleet::new(
+        "skein-job-stop-sending",
+        PathBuf::from("/nonexistent-cgroup-root"),
+        2,
+    );
+    let child = fleet
+        .wrapper()
+        .current_dir(a_checkout(&fleet))
+        .args(["run", "--on", "mini-01", "--", "true"])
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let id = job_in(&fleet, "sending").id;
+    skein::jobs::ask_owner_stop(&fleet.places, &fleet.name, &id).unwrap();
+    let (code, err) = ended(child, Duration::from_secs(20));
+    assert_eq!(code, Some(137), "{err}");
+    assert!(
+        err.contains("while it was being sent to mini-01")
+            && err.contains("if it arrived there skein stops it there"),
+        "{err}"
+    );
+    let went = skein::jobs::remote::Outcome::Sent(skein::jobs::remote::Sent::default());
+    let sent = skein::jobs::remote::results_dir(&fleet.places);
+    skein::jobs::remote::write_outcome(&sent, &fleet.name, &id, &went).unwrap();
+    let told = eventually(Duration::from_secs(10), "nobody tells mini-01", || {
+        let told = skein::jobs::remote::to_send(&fleet.queue());
+        (!told.is_empty()).then_some(told)
+    });
+    assert!(told[0].follow && told[0].id == id, "{told:?}");
+}
+
 /// A checkout with one tracked file, for a job asked onto another machine to list.
 fn a_checkout(fleet: &Fleet) -> PathBuf {
     let tree = fleet.dir.path().join("tree");
