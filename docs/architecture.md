@@ -349,6 +349,6 @@ answers is fenced, the verb runs in-process, as it did before (SKEIN-1519, check
 
 Four verbs are standalone and never ask the server: `doctor`, `migrate`, `repoint` and `attach`. The
 server still runs `skein start` and the repo-move verbs as its own children (`skein_cli`,
-`src/sandbox.rs:161`), and those run in-process. Declared files are still written under a lock
+`src/sandbox.rs:146`), and those run in-process. Declared files are still written under a lock
 (§2.1), for the writes the server makes on behalf of several tabs at once.
 

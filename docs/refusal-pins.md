@@ -368,7 +368,6 @@ gives today's lines. "Refusals" is the count on the action's path.
 | `src/repos/staging.rs` | `a_ticket_takes_so_many_bytes_and_files_and_no_more` ×2 | `folder upload` | 17 | none | **a-fixed** |
 | `src/repos/staging.rs` | `a_ticket_given_up_is_removed_at_once_unless_it_is_in_hand` ×2 | `forget_folder_upload` | 2 | none | **a-fixed** |
 | `src/secret.rs` | `a_credential_outside_private_is_refused_and_nothing_is_written` | `secret::write` | 2+ | none | **a-fixed** |
-| `src/source.rs` | `a_source_refuses_a_mode_it_does_not_carry` ×2 | `Reach::new` | 1 | none | **a** |
 | `src/tracking.rs` | `a_box_can_claim_somewhere_other_than_its_repo_or_nowhere_at_all` | `set_box_tracking` | 8 | none | **a-fixed** |
 | `src/tracking.rs` | `a_connection_in_use_is_not_removed_out_from_under_its_repos` | `remove_connection` | 5 | none | **a-fixed** |
 | `src/tracking.rs` | `wiring_a_box_up_refuses_before_it_spends_anything` ×2 | `sync_provision_box` | 12+ | none | **a-fixed** |

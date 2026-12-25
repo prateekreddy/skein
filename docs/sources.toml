@@ -6,8 +6,7 @@
 # spread is right — `socket` is spelled in three units. It is there so the spread cannot quietly
 # get wider while the rewrite is under way.
 #
-# architecture.md §2.3 is the design; `src/source.rs` is the taxonomy, and its own test
-# checks itself against docs/decisions/five-nouns-replace-the-primitives.md §2.3.
+# architecture.md §2.3 is the design; `src/source.rs` is the taxonomy.
 #
 # Two crates are read. `warden/…` units are the host service (architecture §6), which is deliberately not
 # part of skein — and is the one component whose reaches matter most, because it is the

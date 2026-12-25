@@ -396,7 +396,7 @@ assumed, because "the API is a stable seam" is true of transport and false of se
 
 - **some semantics are client-side, not all.** The server already computes `tier` (a six-level
   who-needs-me ranking), `pause`, `headline`, `task`, `blocked_kind`, `hook_health`, `scoped` and
-  `diff` (and computed the screen's health until SKEIN-1523 stopped reading the screen). What lives in the page is `GROUPS`, `NEEDS_YOU`, `labelOf`, the away deltas and
+  `diff` (and computed the screen's health until SKEIN-1523 stopped reading the screen). What lives in the page is `GROUPS`, `labelOf`, the away deltas and
   provenance *rendering*. The conclusion holds; the earlier evidence for it did not. A `/v2`
   cockpit re-derives them and drifts from `/` unless they move server-side — which the architecture
   requires anyway for transitions, and which means new endpoints, i.e. not purely "against the
