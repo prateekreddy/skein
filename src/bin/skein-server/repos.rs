@@ -495,13 +495,8 @@ pub(super) async fn api_archive_repo(
 ) -> Response {
     let r = tokio::task::spawn_blocking(move || match req.archived {
         true => {
-            let live = skein::fleet::fleet_liveness();
             let boxes = boxes_of_repo(&id);
-            let running: Vec<String> = boxes
-                .iter()
-                .filter(|n| live.get(*n).copied().unwrap_or(false))
-                .cloned()
-                .collect();
+            let running = skein::fleet::may_be_running(boxes.iter().cloned());
             skein::repos::archive_repo(&id, &boxes, &running, |name: &str| {
                 skein::sandbox::stop_box(
                     &skein::util::Name::checked(name)?,

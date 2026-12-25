@@ -1218,12 +1218,29 @@ fn one_start_at_a_time(
     Ok(held)
 }
 
-/// Whether anything listens at the box's socket, asked by connecting and never by being a tmux
-/// client: the socket is in the box's own writable root, and this runs outside every box (ISO-6,
+/// Why a start of `box_name` must not go on past its socket, as the exit code and what to say, or
+/// `None` when nothing listens there. Asked by connecting and never by being a tmux client: the
+/// socket is in the box's own writable root, and this runs outside every box (ISO-6,
 /// `session_socket_probe` in `fleet::stop`). Any server, and not this session: a later runtime adds
 /// `skein-agent-<runtime>` through the running server, which places it in the namespace for free.
-fn already_running(sock: &str) -> bool {
-    std::os::unix::net::UnixStream::connect(sock).is_ok()
+///
+/// A socket that could not be asked is a refusal too (SKEIN-2070): the box may be running, and a
+/// second session beside it would share its checkout and home.
+fn already_running(box_name: &str, sock: &str) -> Option<(i32, String)> {
+    match crate::place::answers(Path::new(sock)) {
+        Some(false) => None,
+        Some(true) => Some((
+            4,
+            format!("skein: box {box_name} {ALREADY_RUNNING} {box_name}"),
+        )),
+        None => Some((
+            1,
+            format!(
+                "skein: {box_name} cannot start: skein could not tell whether it is already \
+                 running, because its session's socket {sock} could not be asked. Start it again"
+            ),
+        )),
+    }
 }
 
 /// **Which start this is**, for the provisioning handshake: `<UTC time>-<pid>` in the box's
@@ -2109,11 +2126,8 @@ pub fn run(args: &[String]) -> ! {
     // Starting a box is not adding a session to one: this makes the namespace, so a second one would
     // take over the socket and strand the first.
     let sock = boxsession::sock_in(root);
-    if already_running(&sock) {
-        fail(
-            4,
-            &format!("skein: box {box_name} {ALREADY_RUNNING} {box_name}"),
-        );
+    if let Some((code, why)) = already_running(box_name, &sock) {
+        fail(code, &why);
     }
     // The box's host state directory and its project history, made now rather than where they are
     // bound: the launcher writes `limits.state` into the one, and the walls check it is there
@@ -2232,20 +2246,30 @@ mod tests {
         let dir = crate::testutil::tempdir();
         let sock = dir.join("session.sock");
         let at = sock.to_str().unwrap();
-        assert!(!already_running(at), "nothing is there yet");
+        assert_eq!(already_running("web", at), None, "nothing is there yet");
         let listening = std::os::unix::net::UnixListener::bind(&sock).unwrap();
         let sent = std::thread::spawn(move || {
             let (mut from, _) = listening.accept().unwrap();
             let mut first = [0u8; 1];
             std::io::Read::read(&mut from, &mut first).unwrap_or(0)
         });
-        assert!(already_running(at));
+        assert_eq!(already_running("web", at).map(|(code, _)| code), Some(4));
         assert_eq!(sent.join().unwrap(), 0, "the check spoke to the socket");
         // A process another test is starting holds a copy of the listener until it runs its program.
         let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
-        while already_running(at) {
+        while already_running("web", at).is_some() {
             assert!(std::time::Instant::now() < until, "the listener is gone");
             std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        // One that may not be asked is not one with nothing behind it (SKEIN-2070). Root may ask any.
+        // SAFETY: takes nothing and cannot fail.
+        if unsafe { libc::geteuid() } != 0 {
+            use std::os::unix::fs::PermissionsExt as _;
+            let barred = dir.join("barred.sock");
+            let _listening = std::os::unix::net::UnixListener::bind(&barred).unwrap();
+            std::fs::set_permissions(&barred, std::fs::Permissions::from_mode(0o000)).unwrap();
+            let refused = already_running("web", barred.to_str().unwrap());
+            assert_eq!(refused.map(|(code, _)| code), Some(1));
         }
     }
 

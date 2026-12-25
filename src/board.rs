@@ -137,6 +137,7 @@ pub fn load_views() -> Vec<BoxView> {
                 status,
                 blocked_kind,
                 from: status_from,
+                since,
                 engine,
                 launch,
             } = turn_state(&name, &agent);
@@ -180,6 +181,15 @@ pub fn load_views() -> Vec<BoxView> {
                     .is_some_and(|step| step >= crate::fleet::StartStep::Provision),
             });
             let (state, tier) = (shown.state, shown.tier);
+            // Only of a row that waits on its person: a working box's edge is written again at every
+            // tool call, and a time that moves would send the row again at each.
+            let waiting_since = match (state.as_str(), tier) {
+                ("failed", _) => crate::fleet::start_failed_at(&name),
+                (_, 0 | 1) => since,
+                _ => None,
+            }
+            .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+            .unwrap_or_default();
             let (failure, start) = match shown.start {
                 box_status::Start::None => (None, None),
                 box_status::Start::Running => (None, crate::fleet::start_step_now(&name)),
@@ -338,6 +348,7 @@ pub fn load_views() -> Vec<BoxView> {
                 branch,
                 age: sb.age(),
                 age_secs: sb.age_secs(),
+                waiting_since,
                 dir: shorten(&dir),
                 repo: repo.as_ref().map(|rp| rp.id.clone()).unwrap_or_default(),
                 agent,
@@ -534,12 +545,15 @@ pub struct BoxView {
     pub age: String,
     /// The same age in seconds, when it is knowable.
     ///
-    /// `age` is for reading and this is for comparing. The unified queue orders equally-urgent rows
-    /// by how long they have been waiting, and a string like "2m" cannot be compared with a pull
-    /// request's timestamp — so the number travels beside the words rather than being parsed back
-    /// out of them.
+    /// `age` is for reading and this is for comparing: a string like "2m" cannot be compared with
+    /// anything, so the number travels beside the words rather than being parsed back out of them.
     #[serde(default)]
     pub age_secs: Option<i64>,
+    /// Since when a box that waits on its person has (`tier` 0 and 1), RFC 3339: when its question,
+    /// its permission prompt, its turn's end or its failed start came, not when it last reported,
+    /// which is `age` (SKEIN-2070). Empty for any other box, and where nothing says when.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub waiting_since: String,
     pub dir: String,
     /// the registered repo this box belongs to (`<repo>-<branch>`), empty if it matches none.
     /// Lets the cockpit group rows by repo once more than one is managed.

@@ -847,14 +847,18 @@ depends_on = ["config", "kit", "place", "probes", "repos", "state", "util"]
 # `probes` for `probe_revision`, the hook revision this build installs, which `probe_is_stale`
 # compares with a box's boot report rather than reading the store's copy a box could rewrite
 # (SKEIN-1954).
-depends_on = ["boxfile", "digest", "probes", "registry", "reports", "util"]
+# `jobs` for `jobs::pulse`, which knows when the sandbox did not run: a mod could not beat then, so
+# its silence is counted without it (SKEIN-2070). One way: nothing in the knot reads `signals`.
+depends_on = ["boxfile", "digest", "jobs", "probes", "registry", "reports", "util"]
 
 [current.stream]
 # `board` for the shape it carries, and nothing else. docs/decisions/five-nouns-replace-the-primitives.md §14 lists `stream` beside `api` for the same
 # reason it is separate here: the fan-out is a mechanism, and the *policy* — how often, and where a
 # snapshot comes from — belongs to whoever is producing. A stream module that fetched its own would
 # be a second producer, which is the thing it exists to end.
-# `config` and `util` went with the "since you were away" mark (SKEIN-1735).
+# `config` went with the "since you were away" mark (SKEIN-1735).
+# `util` for `thread_named`: the Inbox is built on a pool thread of its own, off the producer's turn,
+# and `tools/server-cpu-sample.py` tells the pool's threads apart by name (SKEIN-2070).
 # `queue` for the Inbox it carries beside the board (SKEIN-1523): `Row` and `standing`, the shape
 # `/api/queue` answers, and `take_moved`, which an answer or a copied request sets so the producer knows to
 # recompute it. Not the other way round: `queue` naming `stream` pulled `stream` into the knot.
@@ -863,7 +867,7 @@ depends_on = ["boxfile", "digest", "probes", "registry", "reports", "util"]
 # the server reads them. `board` already names `fleet`, so the edge adds no knot.
 # `reconcile` for `Status`, the shape `/api/reconcilers` answers, which it carries to the Fleet page
 # when a pass ended (SKEIN-1523). `reconcile` depends on `util` alone, so it cannot reach back.
-depends_on = ["board", "fleet", "queue", "reconcile"]
+depends_on = ["board", "fleet", "queue", "reconcile", "util"]
 
 [current.asks]
 # A box's questions for the fleet's owner (SKEIN-1061), shaped as `gitgate`'s write requests are:
