@@ -226,6 +226,9 @@ pub(crate) fn unique_connection_id(base: &str, taken: &[SyncConnection]) -> Stri
 ///
 /// `token: None` leaves whatever is stored alone — a blank field on a settings screen means "I came
 /// here to change something else", never "forget my credential". Forgetting is its own act.
+///
+/// The gateway's address is not changed while a token it gave is held or waits to be revoked
+/// ([`refuse_a_moved_gateway`]).
 pub fn upsert_connection(
     id: Option<&str>,
     label: &str,
@@ -246,6 +249,9 @@ pub fn upsert_connection(
         }
         None => unique_connection_id(&connection_slug(&url), &list),
     };
+    if let Some(now) = list.iter().find(|c| c.id == id) {
+        refuse_a_moved_gateway(now, &url)?;
+    }
     let label = {
         let l = label.trim();
         if l.is_empty() {
@@ -462,6 +468,35 @@ fn refuse_while_held(id: &str, what: &str) -> Result<(), String> {
         holders.join(", "),
         if holders.len() == 1 { "holds" } else { "hold" },
         if holders.len() == 1 { "its" } else { "their" },
+    ))
+}
+
+/// The refusal for giving connection `now` another gateway address while a token the gateway at its
+/// present one gave is held by a box or waits to be revoked. skein notes only which connection a
+/// token is from, so the revocation would go to the new address, and a gateway there that knows no
+/// such agent reads as nothing left to revoke.
+fn refuse_a_moved_gateway(now: &SyncConnection, url: &str) -> Result<(), String> {
+    let old = now.gateway_url.trim().trim_end_matches('/');
+    if old.is_empty() || old == url {
+        return Ok(());
+    }
+    let mut names = boxes_holding_tokens_from(&now.id)?;
+    names.extend(
+        pending_revocations()?
+            .into_iter()
+            .filter(|(_, at)| *at == now.id)
+            .map(|(name, _)| name),
+    );
+    names.sort();
+    names.dedup();
+    if names.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "the gateway at {old} gave {} a work-tracking token that is not revoked yet, and only that \
+         gateway can revoke it, so its address is not changed. Add the new address as another \
+         connection, and choose that one for the repos and boxes that use this one",
+        names.join(", ")
     ))
 }
 
@@ -3957,16 +3992,13 @@ exit 0
         let dir = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &dir);
-        let old_at = |port: u16| {
-            upsert_connection(
-                Some("old"),
-                "old",
-                &format!("http://127.0.0.1:{port}"),
-                Some("skein-test-old-plane"),
-            )
-            .unwrap()
-        };
-        old_at(nobody_listening());
+        upsert_connection(
+            Some("old"),
+            "old",
+            &format!("http://127.0.0.1:{}", nobody_listening()),
+            Some("skein-test-old-plane"),
+        )
+        .unwrap();
         set_box_tracking(&crate::util::Name::new("worker").unwrap(), Some("old")).unwrap();
         record_minted("worker", "old").unwrap();
 
@@ -3992,7 +4024,7 @@ exit 0
 
         // It answers: the next retry revokes there, with that connection's Plane token.
         let (port, seen) = one_revocation();
-        old_at(port);
+        moved_to("old", &format!("http://127.0.0.1:{port}"));
         assert_eq!(retry_pending_revocations().unwrap().len(), 1);
         let request = seen.join().unwrap();
         assert!(
@@ -4005,7 +4037,7 @@ exit 0
         // An entry for a box wired up at that connection again is dropped, never sent: the
         // gateway names a token by its agent, so it would retire the box's new one.
         let (port, seen) = one_revocation();
-        old_at(port);
+        moved_to("old", &format!("http://127.0.0.1:{port}"));
         queue_revocation("worker", "old").unwrap();
         record_minted("worker", "old").unwrap();
         assert!(retry_pending_revocations().unwrap().is_empty());
@@ -4015,6 +4047,56 @@ exit 0
             "",
             "the box's current token was revoked"
         );
+    }
+
+    /// Give connection `id` another address, as a test's gateway that comes back on another port.
+    fn moved_to(id: &str, url: &str) {
+        update_connections(|all: &mut Vec<SyncConnection>| {
+            all.iter_mut().find(|c| c.id == id).unwrap().gateway_url = url.into();
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    /// **A connection's gateway address is not changed while a token that gateway gave is held or
+    /// waits to be revoked**, and the refusal says what to do. Its name and its Plane token can be
+    /// changed meanwhile, and its address once nothing is left to revoke.
+    ///
+    /// What would make it fail: [`upsert_connection`] saving the new address, so the revocation is
+    /// asked of a gateway that did not give the token; only one of the two looked for; or a save that
+    /// leaves the address as it is refused.
+    #[test]
+    fn a_gateways_address_stays_while_a_token_it_gave_is_not_revoked() {
+        let _g = env_lock();
+        let dir = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &dir);
+        let save = |label: &str, url: &str, token| upsert_connection(Some("a"), label, url, token);
+        let is_at = || load_connections().remove(0).gateway_url;
+        save("A", "https://one.example", Some("skein-test-plane")).unwrap();
+        for held in [true, false] {
+            match held {
+                true => record_minted("web-main", "a").unwrap(),
+                false => queue_revocation("web-main", "a").unwrap(),
+            }
+            let why = save("A", "https://two.example", Some("skein-test-other"))
+                .expect_err("the address changed under a token");
+            assert!(
+                why.starts_with("the gateway at https://one.example gave web-main ")
+                    && why.contains("Add the new address as another connection"),
+                "{why}"
+            );
+            assert_eq!(is_at(), "https://one.example");
+            assert_eq!(
+                connection_token("a").unwrap().expose(),
+                "skein-test-plane",
+                "a refused save kept its token"
+            );
+            save("renamed", "https://one.example/", None).unwrap();
+        }
+        drop_pending("web-main", "a").unwrap();
+        save("A", "https://two.example", None).unwrap();
+        assert_eq!(is_at(), "https://two.example");
     }
 
     /// **A revocation still waiting does not hold a connection for ever** (SKEIN-1333): forgetting
@@ -4133,6 +4215,9 @@ exit 0
 
     fn old_connection(port: u16, token: &str) {
         let url = format!("http://127.0.0.1:{port}");
+        if load_connections().iter().any(|c| c.id == "old") {
+            moved_to("old", &url);
+        }
         upsert_connection(Some("old"), "Old tracker", &url, Some(token)).unwrap();
     }
 
@@ -4775,8 +4860,8 @@ exit 0
         drop_pending("web-worker", "a").unwrap();
         let (port, seen) = answering_once(MINTED);
         let one = format!("http://127.0.0.1:{port}");
-        upsert_connection(Some("a"), "A", &one, Some("skein-test-a-plane")).unwrap();
-        upsert_connection(Some("b"), "B", &one, Some("skein-test-b-plane")).unwrap();
+        moved_to("a", &one);
+        moved_to("b", &one);
         record_minted("web-worker", "a").unwrap();
         let refused =
             sync_provision_box(&crate::util::Name::new("web-worker").unwrap()).unwrap_err();
@@ -4803,8 +4888,8 @@ exit 0
         queue_revocation("web-worker", "a").unwrap();
         let (port, seen) = answering_once(MINTED);
         let one = format!("http://127.0.0.1:{port}");
-        upsert_connection(Some("a"), "A", &one, Some("skein-test-a-plane")).unwrap();
-        upsert_connection(Some("b"), "B", &one, Some("skein-test-b-plane")).unwrap();
+        moved_to("a", &one);
+        moved_to("b", &one);
         let refused =
             sync_provision_box(&crate::util::Name::new("web-worker").unwrap()).unwrap_err();
         let asked = seen.join().unwrap();
