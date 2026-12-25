@@ -71,6 +71,9 @@ pub struct Remake {
     pub steps: Option<&'static str>,
 }
 
+/// A command and the one that undoes it, for a fleet and a port.
+pub type PassPort = fn(fleet: &str, port: u16) -> (String, String);
+
 /// One way to run a fleet. `fleet` in the functions below is skein's name for it
 /// ([`fleet_sandbox`]), which is also sbx's name for the sandbox; Incus's container is named by
 /// [`incus_container`], and there is one VM, which has no name.
@@ -108,6 +111,9 @@ pub struct Way {
     pub weaker_wall: Option<&'static str>,
     /// The host's network bridge it is on, whose traffic the host's own firewall can drop.
     pub bridge: Option<&'static str>,
+    /// The host commands that pass a port of the computer's in to the fleet and that stop doing so,
+    /// or `None` where nobody has to type one.
+    pub pass_port: Option<PassPort>,
     pub size_page: SizePage,
 }
 
@@ -152,6 +158,13 @@ pub static SBX: Way = Way {
     }),
     weaker_wall: None,
     bridge: None,
+    pass_port: Some(|fleet, port| {
+        let spec = format!("0.0.0.0:{port}:{port}");
+        (
+            format!("sbx ports {fleet} --publish {spec}"),
+            format!("sbx ports {fleet} --unpublish {spec}"),
+        )
+    }),
     size_page: SizePage {
         title: "The next sandbox",
         sub: "What the sandbox is made with. The one running now keeps its size until it is made \
@@ -219,6 +232,16 @@ pub static INCUS: Way = Way {
          kernel flaw would let a box out onto the host. Run skein on a dedicated VM or machine",
     ),
     bridge: Some("incusbr0"),
+    pass_port: Some(|_, port| {
+        let c = incus_container();
+        (
+            format!(
+                "incus config device add {c} skein-machines proxy listen=tcp:0.0.0.0:{port} \
+                 connect=tcp:127.0.0.1:{port}"
+            ),
+            format!("incus config device remove {c} skein-machines"),
+        )
+    }),
     size_page: SizePage {
         title: "The container's size",
         sub: "What the line below gives the Incus container on the host.",
@@ -269,6 +292,8 @@ pub static OWN_VM: Way = Way {
     gh_token: None,
     weaker_wall: None,
     bridge: None,
+    // Its launcher passes the port in when the server asks (`machine::letin`).
+    pass_port: None,
     size_page: SizePage {
         title: "The VM's size",
         sub: "What the line below gives the VM on the host.",
@@ -449,6 +474,10 @@ mod tests {
             lines.extend(way.resize.map(|f| f(&size)));
             lines.extend(way.exec.map(|f| f("a-fleet", "docker ps")));
             lines.extend(way.gh_token.as_ref().map(|s| (s.set)("a-fleet")));
+            let port = way
+                .pass_port
+                .map(|f| <[String; 2]>::from(f("a-fleet", 7879)));
+            lines.extend(port.into_iter().flatten());
             if let Some(remake) = &way.remake {
                 lines.push(format!("{} {}", remake.destroy, (remake.name)("a-fleet")));
             }

@@ -75,11 +75,10 @@ pub enum Place {
 
 impl Place {
     pub fn here() -> Place {
-        let root = crate::place::machine_root();
-        // The fleet image's own start script, which no other place has.
-        if root.join("usr/lib/skein/skein-cockpit").is_file() {
+        let key = crate::place::Way::here().key;
+        if key == crate::place::OWN_VM.key {
             Place::Vm
-        } else if crate::place::is_lxc_container(&root) {
+        } else if key == crate::place::INCUS.key {
             Place::Incus
         } else if !crate::place::fleet_sandbox().is_empty() {
             Place::Sbx
@@ -90,27 +89,14 @@ impl Place {
 
     /// The command that has the host pass the port in, and the one that undoes it.
     fn commands(self) -> Option<(String, String)> {
-        match self {
-            Place::Vm | Place::Host => None,
-            Place::Sbx => {
-                let fleet = crate::place::fleet_sandbox();
-                let spec = format!("0.0.0.0:{PORT}:{PORT}");
-                Some((
-                    format!("sbx ports {fleet} --publish {spec}"),
-                    format!("sbx ports {fleet} --unpublish {spec}"),
-                ))
-            }
-            Place::Incus => {
-                let c = crate::place::incus_container();
-                Some((
-                    format!(
-                        "incus config device add {c} skein-machines proxy \
-                         listen=tcp:0.0.0.0:{PORT} connect=tcp:127.0.0.1:{PORT}"
-                    ),
-                    format!("incus config device remove {c} skein-machines"),
-                ))
-            }
-        }
+        let way = match self {
+            Place::Vm => &crate::place::OWN_VM,
+            Place::Sbx => &crate::place::SBX,
+            Place::Incus => &crate::place::INCUS,
+            Place::Host => return None,
+        };
+        way.pass_port
+            .map(|lines| lines(&crate::place::fleet_sandbox(), PORT))
     }
 }
 
