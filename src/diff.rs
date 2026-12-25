@@ -30,7 +30,7 @@ pub struct DiffStat {
 /// override covers the filters, whose names the box chooses. Inside the box the same config runs
 /// with the box's own reach, which it already had (SKEIN-1252).
 fn in_box_lines(name: &Name, script: &str) -> Option<Vec<String>> {
-    if box_liveness(name) != Some(Liveness::Running) {
+    if box_liveness(name) != Liveness::Running {
         return None;
     }
     let out = located(name).and_then(|p| p.exec(script, Duration::from_secs(15)));

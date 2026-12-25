@@ -8,7 +8,7 @@
 use crate::answer::Answer;
 use crate::place::located;
 use crate::sbx::lookup_dir;
-use crate::sbx::{box_liveness, Liveness};
+use crate::sbx::{box_liveness, not_up, Liveness, NotUp};
 use crate::util::valid_name;
 use crate::util::*;
 use serde::Serialize;
@@ -384,6 +384,19 @@ pub fn list_box_files(name: &str, rel: &str) -> Result<Answer<FileListing>, Stri
 pub(crate) const WHOLE_BOX_NEEDS_IT_RUNNING: &str =
     "the whole box can be read only while it is running, from inside it — start it, or read its checkout";
 
+/// [`WHOLE_BOX_NEEDS_IT_RUNNING`], of a box skein could not tell about.
+pub(crate) const WHOLE_BOX_CANNOT_TELL: &str =
+    "skein could not tell whether this box is running, and the whole box is read from inside it — try again, or read its checkout";
+
+/// `Err` with why, when box `name` cannot be asked for a path outside its checkout.
+fn whole_box_can_be_read(name: &Name) -> Result<(), String> {
+    match not_up(name) {
+        None => Ok(()),
+        Some(NotUp::NotRunning) => Err(WHOLE_BOX_NEEDS_IT_RUNNING.into()),
+        Some(NotUp::CannotTell) => Err(WHOLE_BOX_CANNOT_TELL.into()),
+    }
+}
+
 /// [`list_box_files`] relative to `scope`'s root. The whole box is read inside the box or not at
 /// all: the host clone is the checkout, and offering it as "the whole box" would be the silent
 /// substitution this module's header refuses.
@@ -396,9 +409,7 @@ pub fn list_box_files_in(
         if path_leaves_the_workspace(rel) {
             return Err("invalid path".into());
         }
-        if box_liveness(name) != Some(Liveness::Running) {
-            return Err(WHOLE_BOX_NEEDS_IT_RUNNING.into());
-        }
+        whole_box_can_be_read(name)?;
         return list_files_in_box_in(Scope::Box, name, rel)
             .map(|listing| Answer::from_box(listing, crate::source::Source::Enter));
     }
@@ -409,7 +420,7 @@ pub fn list_box_files_in(
     if path_leaves_the_workspace(rel) {
         return Err("invalid path".into());
     }
-    if box_liveness(name) == Some(Liveness::Running) {
+    if box_liveness(name) == Liveness::Running {
         match list_files_in_box(name, rel) {
             // Same reach as the diff: `list_files_in_box` runs its `find` inside the box's
             // namespace, so the listing is `enter` and the host fallback below is `file`.
@@ -426,10 +437,12 @@ pub fn list_box_files_in(
         }
     }
     let listing = list_host_files(name, rel)?;
-    let why = if box_liveness(name) == Some(Liveness::Running) {
-        "read from the host clone — the box could not be asked"
-    } else {
-        "read from the host clone — this box isn't running"
+    let why = match not_up(name) {
+        None => "read from the host clone — the box could not be asked",
+        Some(NotUp::NotRunning) => "read from the host clone — this box isn't running",
+        Some(NotUp::CannotTell) => {
+            "read from the host clone — skein could not tell whether this box is running"
+        }
     };
     Ok(annotate(Answer::from_host(listing, why)))
 }
@@ -460,15 +473,13 @@ pub fn read_box_file_in(scope: Scope, name: &Name, rel: &str) -> Result<(Vec<u8>
         if path_leaves_the_workspace(rel) {
             return Err("invalid path".into());
         }
-        if box_liveness(name) != Some(Liveness::Running) {
-            return Err(WHOLE_BOX_NEEDS_IT_RUNNING.into());
-        }
+        whole_box_can_be_read(name)?;
         return read_file_in_box_in(Scope::Box, name, rel);
     }
     if path_leaves_the_workspace(rel) {
         return Err("invalid path".into());
     }
-    if box_liveness(name) == Some(Liveness::Running) {
+    if box_liveness(name) == Liveness::Running {
         match read_file_in_box(name, rel) {
             Ok(v) => return Ok(v),
             Err(e) if e.contains("escapes") || e.contains("not a file") => return Err(e),

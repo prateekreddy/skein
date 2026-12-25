@@ -11,7 +11,7 @@ use crate::fleet::versions::{self, Rollouts};
 use crate::util::Name;
 
 /// The `box agent` verdict for this fleet: the rollout as `versions.json` records it, the depot as
-/// it stands, and the running boxes Settings → Update lists as still to move
+/// it stands, and the boxes Settings → Update lists as still to move
 /// ([`versions::running_behind`], the same census, so the two cannot disagree).
 pub fn box_agent(placed: &[(Name, crate::place::PlaceRecord)]) -> HealthCheck {
     let behind = versions::running_behind(placed)
@@ -25,7 +25,7 @@ pub fn box_agent(placed: &[(Name, crate::place::PlaceRecord)]) -> HealthCheck {
 }
 
 /// The verdict from its three inputs, so every arm is drivable from a test with no fleet: the
-/// record, whether the depot holds an entry, and the running boxes still on another one.
+/// record, whether the depot holds an entry, and the boxes still on another one.
 pub fn box_agent_verdict(
     r: &Rollouts,
     in_depot: &dyn Fn(&str) -> bool,
@@ -39,19 +39,22 @@ pub fn box_agent_verdict(
         ));
     };
     let entry = &rolled.entry;
-    let moving =
-        match behind {
-            [] => String::new(),
-            names => format!(
-            "; {} running {} still on another Claude Code: {}. Each moves onto {entry} once it \
+    let moving = match behind {
+        [] => String::new(),
+        names => format!(
+            "; {} {} still on another Claude Code: {}. Each moves onto {entry} once it \
              has been idle for {} minutes, or now with Restart, on its page, which restarts the \
              whole box",
             names.len(),
-            if names.len() == 1 { "box is" } else { "boxes are" },
+            if names.len() == 1 {
+                "box is"
+            } else {
+                "boxes are"
+            },
             names.join(", "),
             versions::IDLE_GRACE.as_secs() / 60,
         ),
-        };
+    };
     let mut check = if !in_depot(entry) {
         HealthCheck::unsatisfied(
             format!(
@@ -68,9 +71,7 @@ pub fn box_agent_verdict(
     } else if versions::passes_now(&r.tested, entry) {
         let said = format!("{entry}, rolled out, in the depot and passing skein's test of its mod");
         match behind {
-            [] => {
-                HealthCheck::satisfied(format!("{said}; no running box is waiting to move onto it"))
-            }
+            [] => HealthCheck::satisfied(format!("{said}; no box is waiting to move onto it")),
             _ => HealthCheck::unknown(format!("{said}{moving}")),
         }
     } else if let Some(failed) = r.tested.get(entry).filter(|t| !t.ok) {
@@ -170,7 +171,7 @@ mod tests {
         assert_eq!(v.level, Level::Unknown, "{}", v.detail);
         assert!(
             v.detail
-                .contains("1 running box is still on another Claude Code: web"),
+                .contains("1 box is still on another Claude Code: web"),
             "{}",
             v.detail
         );

@@ -608,7 +608,7 @@ pub fn shown_access(
 /// started before the fleet-wide scope was removed (SKEIN-1643), which holds the account-wide
 /// credential until it restarts and so has no use for a grant.
 fn box_takes_tokens(box_name: &str) -> bool {
-    !crate::fleet::running_record(box_name).is_some_and(|rec| rec.scoped == Some(false))
+    !crate::fleet::unstopped_record(box_name).is_some_and(|rec| rec.scoped == Some(false))
 }
 
 /// Whether this box's repo is archived ([`crate::repos::Repo::archived`]). Such a box holds no

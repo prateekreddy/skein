@@ -782,7 +782,8 @@ try {
   // right to be (nothing is running to stop or restart), so each says that beside it, and names the
   // step that works instead. What would make it fail: `#boxrestartwhy` not drawn, the reason only in
   // a tooltip, or the board reading this record as running. Made to fail by box.js not drawing
-  // `#boxrestartwhy`: the header read only "unknown" beside the buttons, as the owner's did.
+  // `#boxrestartwhy`: the header read only "unknown" beside the buttons, as the owner's did. Its
+  // directory is gone, so nothing answers for it and it is stopped, not a box skein cannot tell about.
   console.log("\na box placed in an earlier boot, with no session");
   const page5 = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   page5.setDefaultTimeout(8000);
@@ -791,11 +792,11 @@ try {
   await page5.waitForFunction(() => typeof openBox === "function" && typeof terms !== "undefined");
   // On its Files tab, so no terminal opens and starts it before the page is read.
   await page5.evaluate(b => { boxPanes[b] = "files"; openBox(b); }, EARLIER);
-  const why = "skein cannot see it running, so there is nothing to restart. Opening its Agent or Shell tab starts it, or reconnects to it if it is up after all.";
+  const why = "It is not running, so there is nothing to restart. Opening its Agent or Shell tab starts it again, as it was left.";
   await check("its header says beside the disabled Restart why, and that its Agent tab starts it", async () => {
     await page5.locator("#boxrestartbtn").waitFor();
     const row = await page5.evaluate(async b => (await (await fetch("/api/boxes")).json()).find(x => x.name === b), EARLIER);
-    if (!row || row.state !== "unknown") throw new Error(`the board reads it ${JSON.stringify(row && row.state)}`);
+    if (!row || row.state !== "stale") throw new Error(`the board reads it ${JSON.stringify(row && row.state)}`);
     if (await page5.locator("#boxrestartbtn").isEnabled()) throw new Error("Restart is enabled");
     const line = page5.locator("#boxrestartwhy");
     if (!(await line.count()) || !(await line.isVisible())) throw new Error(`nothing beside Restart: ${JSON.stringify(await page5.locator("#boxhead").innerText())}`);

@@ -25,7 +25,8 @@
 pub enum Live {
     Running,
     Stopped,
-    /// Nothing could say: the age of the registry entry is read instead.
+    /// Nothing could say, which is never "stopped": the box's own last word is read, or the age of
+    /// its registry entry.
     Unknown,
 }
 
@@ -111,8 +112,8 @@ fn of_age(secs: Option<i64>) -> (String, u8) {
     let (word, tier) = match secs {
         Some(s) if s < 120 => ("live", 3),
         Some(s) if s < 1800 => ("idle", 4),
-        Some(_) => ("stale", 5),
-        None => ("unknown", 5),
+        // Not `stale`, which is a box known to be stopped (SKEIN-2095).
+        _ => ("unknown", 5),
     };
     (word.to_string(), tier)
 }
@@ -121,9 +122,10 @@ fn of_age(secs: Option<i64>) -> (String, u8) {
 ///
 /// A box whose process is up is never aged: with no turn state it is `live`, and its turn state
 /// wins when it has one. A stopped box is `stale` whatever its last turn state said. Only when
-/// liveness cannot be read does the registry entry's age decide. A start under way beats every one of those, a failed start beats
-/// them while the box is not up, and a box that came up and then failed its start keeps its status
-/// and says the failure beside it.
+/// liveness cannot be read does the registry entry's age decide, and an old one is `unknown`, not
+/// `stale`. A start under way beats every one of those, a failed start beats them while the box is
+/// not up, and a box that came up and then failed its start keeps its status and says the failure
+/// beside it, one that skein cannot tell about included.
 pub fn derive(o: &Observed) -> Shown {
     let (mut state, mut tier) = match o.live {
         Live::Running => of_turn(&o.turn).unwrap_or_else(|| ("live".into(), 3)),
@@ -134,7 +136,7 @@ pub fn derive(o: &Observed) -> Shown {
         state = "starting".into();
         tier = 3;
         Start::Running
-    } else if o.live != Live::Running {
+    } else if o.live == Live::Stopped || (o.live == Live::Unknown && !o.failed_after_up) {
         match &o.start_failure {
             Some(why) => {
                 state = "failed".into();
@@ -199,7 +201,7 @@ mod tests {
             ("waiting", Live::Unknown, Some(99_999), ("waiting", 1)),
             ("", Live::Unknown, Some(10), ("live", 3)),
             ("", Live::Unknown, Some(600), ("idle", 4)),
-            ("", Live::Unknown, Some(7200), ("stale", 5)),
+            ("", Live::Unknown, Some(7200), ("unknown", 5)),
             ("", Live::Unknown, None, ("unknown", 5)),
         ];
         for (turn, live, secs, (want, tier)) in cases {
@@ -257,6 +259,12 @@ mod tests {
             failed_after_up: true,
             ..up
         };
+        // It came up and nothing says it went: `failed` would say that it is not running.
+        let cannot_tell = Observed {
+            live: Live::Unknown,
+            ..up_then_failed.clone()
+        };
+        assert_eq!(derive(&cannot_tell), derive(&up_then_failed));
         assert_eq!(
             derive(&up_then_failed),
             Shown {

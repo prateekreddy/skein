@@ -303,24 +303,25 @@ test("Stop is offered for a box that is up, and not for a stopped one or a faile
   }
 });
 
-// SKEIN-2011: a disabled Stop or Restart says why beside it, and what works instead. The owner's
-// box was placed in an earlier boot with no session and no directory, which the board reads as
-// `unknown`: both buttons were disabled and the header said nothing. Fails if any state that
-// disables them answers "", if a box that is up is given a reason, or if a reason names no step.
+// SKEIN-2011: a disabled Stop or Restart says why beside it, and what works instead. Fails if any
+// state that disables them answers "", if a box that is up is given a reason, or if a reason names no
+// step. SKEIN-2095: of a box skein cannot tell about it does not say that nothing runs.
 test("a box that is not up says why Stop and Restart are held back, and what to do instead", () => {
-  for (const state of ["stale", "unknown", "starting", "failed", "some-new-state"]) {
+  for (const state of ["stale", "starting", "failed"]) {
     for (const verb of ["stop", "restart"]) {
       const why = boxNotUpWhy({ name: "a", state }, groupOf, verb);
       assert.match(why, new RegExp(`nothing (is running )?to ${verb}`), `${state} ${verb}: ${why}`);
     }
   }
-  assert.equal(boxNotUpWhy({ name: "a", state: "unknown" }, groupOf, "restart"),
-    "skein cannot see it running, so there is nothing to restart. Opening its Agent or Shell tab starts it, or reconnects to it if it is up after all.");
+  for (const state of ["unknown", "some-new-state"]) {
+    assert.equal(boxNotUpWhy({ name: "a", state }, groupOf, "restart"),
+      "skein cannot tell whether it is running, so Restart is held back. Restart comes back once skein can tell that it is.");
+  }
   assert.equal(boxNotUpWhy({ name: "a", state: "failed" }, groupOf, "stop"),
     "Its last start failed, so nothing is running to stop. Opening its Agent or Shell tab starts it again.");
   assert.equal(boxNotUpWhy({ name: "a", state: "starting" }, groupOf, "restart"),
     "It is still starting, so there is nothing to restart yet. Restart comes back once it is up.");
-  for (const state of ["stale", "unknown", "failed"]) assert.match(boxNotUpWhy({ state }, groupOf, "stop"), /Opening its Agent or Shell tab/);
+  for (const state of ["stale", "failed"]) assert.match(boxNotUpWhy({ state }, groupOf, "stop"), /Opening its Agent or Shell tab/);
   for (const state of ["working", "idle", "not-reporting"]) assert.equal(boxNotUpWhy({ name: "a", state }, groupOf, "stop"), "");
   assert.equal(boxNotUpWhy(null, groupOf, "stop"), "");
   // The plan carries it, so the header's line and tooltip read the same words.

@@ -6,11 +6,13 @@ export const GROUPS = [
   { key: "working", label: "working", match: s => ["working", "running", "live", "compacting", "agent-starting"].includes(s) },
   { key: "ended", label: "ended", match: s => s === "ended" },
   { key: "idle", label: "idle", match: s => s === "idle" },
-  { key: "stale", label: "stale", match: s => s === "stale" || s === "unknown" },
+  { key: "stale", label: "stale", match: s => s === "stale" },
+  { key: "unknown", label: "unknown", match: s => s === "unknown" },
 ];
 
-// An unrecognised state falls to the last group rather than to nothing: a box whose state this page
-// has never heard of is a box that is not talking, which is what `stale` means.
+// `stale` is a box known to be stopped, and nothing else is (SKEIN-2095). An unrecognised state falls
+// to the last group rather than to nothing: a box whose state this page has never heard of is one it
+// cannot tell about.
 export const groupOf = s => (GROUPS.find(g => g.match(s)) || GROUPS[GROUPS.length - 1]).key;
 
 // One word per thing a person can tell apart. The state that waits on a person is "needs you"

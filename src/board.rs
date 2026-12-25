@@ -151,7 +151,7 @@ pub fn load_views() -> Vec<BoxView> {
             let live = match unreadable.contains_key(&name) {
                 true => crate::fleet::fleet_liveness()
                     .get(&name)
-                    .map(|up| match up {
+                    .map_or(Liveness::Unknown, |up| match up {
                         true => Liveness::Running,
                         false => Liveness::Stopped,
                     }),
@@ -165,11 +165,7 @@ pub fn load_views() -> Vec<BoxView> {
             let starting = crate::fleet::start_in_progress(&name);
             let shown = box_status::derive(&box_status::Observed {
                 turn: status.unwrap_or_default(),
-                live: match live {
-                    Some(Liveness::Running) => box_status::Live::Running,
-                    Some(Liveness::Stopped) => box_status::Live::Stopped,
-                    None => box_status::Live::Unknown,
-                },
+                live,
                 last_seen_secs: sb.age_secs(),
                 starting,
                 start_failure: if starting {
@@ -302,9 +298,9 @@ pub fn load_views() -> Vec<BoxView> {
             // spelled out here while the refusal it discloses lived in `signals.rs`, so a signal
             // could be refused there and announced as healthy here. It is `hook_health` now, beside
             // `signal_is_ours`, so the disclosure cannot be one reason short of the refusal again.
-            let hook_health = hook_health(&name, live == Some(Liveness::Running)).to_string();
+            let hook_health = hook_health(&name, live == Liveness::Running).to_string();
             // Whether skein's mod is reporting from inside the session, said quietly on the row.
-            let running = live == Some(Liveness::Running);
+            let running = live == Liveness::Running;
             let engine_health = engine_health(&name, &agent, &engine, launch.as_ref(), running);
             // When the engine last beat: a fixed time rather than an age, so a row that reads
             // `not-reporting` does not change on every tick and is not re-sent on every one.
@@ -320,7 +316,7 @@ pub fn load_views() -> Vec<BoxView> {
             // uncovered in, and starting it runs the current launcher. Saying "older" of one would
             // be asking somebody to restart a box that is already going to get the current cover
             // the moment it exists. A running box whose record does not read has none to compare.
-            let stale: Vec<String> = match (live == Some(Liveness::Running), record.as_ref()) {
+            let stale: Vec<String> = match (live == Liveness::Running, record.as_ref()) {
                 (true, Some(rec)) => crate::fleet::why_cover_is_stale(&name, rec)
                     .into_iter()
                     .map(str::to_string)
@@ -328,7 +324,7 @@ pub fn load_views() -> Vec<BoxView> {
                 _ => Vec::new(),
             };
             // Only of a running box, for `stale`'s reason: a stopped one has no route to report.
-            let gh_broker = match live == Some(Liveness::Running)
+            let gh_broker = match live == Liveness::Running
                 && crate::fleet::broker_switch_without_broker(&name)
             {
                 true => "not-running".to_string(),
@@ -368,7 +364,7 @@ pub fn load_views() -> Vec<BoxView> {
                 // Same record, same tick. `uncapped …` is the launcher's own word for it and the
                 // rest of the line is the reason; empty means no launcher answered, which is not
                 // the same as capped and must not read as it.
-                ceiling: match live == Some(Liveness::Running) {
+                ceiling: match live == Liveness::Running {
                     false => String::new(),
                     true => record
                         .as_ref()
@@ -385,12 +381,12 @@ pub fn load_views() -> Vec<BoxView> {
                 gh_broker,
                 scoped: record
                     .as_ref()
-                    .filter(|_| live == Some(Liveness::Running))
+                    .filter(|_| live == Liveness::Running)
                     .and_then(|rec| rec.scoped),
                 // Same record, same tick. Empty for a stopped box, which has no session to be
                 // walled, and for one whose record does not read; a running box whose launcher did
                 // not say is `unrecorded` (SKEIN-1915).
-                signals: match (live == Some(Liveness::Running), record.as_ref()) {
+                signals: match (live == Liveness::Running, record.as_ref()) {
                     (true, Some(rec)) => crate::fleet::signals_on_row(rec),
                     _ => String::new(),
                 },
@@ -405,9 +401,12 @@ pub fn load_views() -> Vec<BoxView> {
                 jobs_unread,
                 resume_failed,
                 // Not while a start is under way: the row says the start's step then, and the
-                // record is the stop before it.
-                stopped: match (running || starting, crate::signals::stopped_by(&name)) {
-                    (false, Some(why)) => crate::signals::stopped_words(why).to_string(),
+                // record is the stop before it. Nor of a box skein cannot tell about.
+                stopped: match (
+                    live == Liveness::Stopped && !starting,
+                    crate::signals::stopped_by(&name),
+                ) {
+                    (true, Some(why)) => crate::signals::stopped_words(why).to_string(),
                     _ => String::new(),
                 },
             }
@@ -486,17 +485,19 @@ fn outcome_line(state: &str, reason: Option<&str>) -> String {
 
 /// **The state the idle test reads for a box** (`fleet::idle`): its engine's word
 /// (`signals::engine_turn_state`) while its process is up, `stale` when it is not, and `unknown`
-/// when the engine says nothing.
+/// when the engine says nothing or skein cannot tell whether the process is up.
 ///
 /// Never the row's `state`, which falls back to the plugin's hook edges, and which for a box whose
 /// engine went quiet used to read as idle (SKEIN-1580): a rollout restart decided on an
 /// inference cuts off a turn. Here rather than in `fleet::idle` because the two readings it joins,
 /// liveness and the engine, are both ones this module already makes for every row.
 pub fn engine_state(name: &str) -> String {
-    if box_liveness(name) != Some(Liveness::Running) {
-        return "stale".into();
+    match box_liveness(name) {
+        Liveness::Running => crate::signals::engine_turn_state(name),
+        Liveness::Stopped => Some("stale".into()),
+        Liveness::Unknown => None,
     }
-    crate::signals::engine_turn_state(name).unwrap_or_else(|| "unknown".into())
+    .unwrap_or_else(|| "unknown".into())
 }
 
 /// **The exact facts the idle test reads for a box** (`fleet::idle::ExactTurn`), from its engine's

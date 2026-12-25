@@ -9,7 +9,7 @@ use crate::kit::ensure_store;
 use crate::place::{forget_place, place_of, sandbox_itself, shared_record};
 use crate::repos::{agent_for_box, repo_for_box, write_launch_spec_for_agent, Repo};
 use crate::runtime::*;
-use crate::sbx::{box_liveness, Liveness};
+use crate::sbx::{box_liveness, not_up, Liveness, NotUp};
 use crate::util::valid_name;
 use crate::util::*;
 use std::env;
@@ -559,14 +559,14 @@ impl LossFrom {
 pub fn destroy_loss(name: &Name) -> Loss {
     let unknown = |why: String| Loss::Unknown { why };
     match box_liveness(name) {
-        Some(Liveness::Running) => match crate::diff::box_unpushed(name) {
+        Liveness::Running => match crate::diff::box_unpushed(name) {
             Some(unpushed) => Loss::Known {
                 unpushed,
                 from: LossFrom::Box,
             },
             None => unknown(format!("{name} is running, but git in it did not answer")),
         },
-        Some(Liveness::Stopped) => match shared_record(name).filter(|r| !r.tree.is_empty()) {
+        Liveness::Stopped => match shared_record(name).filter(|r| !r.tree.is_empty()) {
             Some(rec) => match sandbox_itself(&rec.sandbox)
                 .exec(
                     &crate::diff::checkout_unpushed_script(&rec.tree),
@@ -592,11 +592,11 @@ pub fn destroy_loss(name: &Name) -> Loss {
             },
             None => unknown(format!("skein has no record of where {name}'s checkout is")),
         },
-        None if shared_record(name).is_none() => unknown(format!(
+        Liveness::Unknown if shared_record(name).is_none() => unknown(format!(
             "skein has not placed {name}, so it holds no checkout skein can read. Destroying it \
              forgets the record of its start and touches nothing in the fleet"
         )),
-        None => unknown(format!(
+        Liveness::Unknown => unknown(format!(
             "skein could not tell whether {name} is running, so it did not read its work"
         )),
     }
@@ -624,17 +624,17 @@ const BUNDLE_TIMEOUT: Duration = Duration::from_secs(300);
 /// that printed something else is a refusal rather than a file that will not open.
 pub fn bundle_box(name: &Name) -> Result<Bundle, String> {
     let raw = match box_liveness(name) {
-        Some(Liveness::Running) => {
+        Liveness::Running => {
             crate::place::located(name)?.bytes(&crate::diff::bundle_script(), BUNDLE_TIMEOUT)
         }
-        Some(Liveness::Stopped) => match shared_record(name).filter(|r| !r.tree.is_empty()) {
+        Liveness::Stopped => match shared_record(name).filter(|r| !r.tree.is_empty()) {
             Some(rec) => sandbox_itself(&rec.sandbox).bytes(
                 &crate::diff::checkout_bundle_script(&rec.tree),
                 BUNDLE_TIMEOUT,
             ),
             None => return Err(format!("skein has no record of where {name}'s checkout is")),
         },
-        None => {
+        Liveness::Unknown => {
             return Err(format!(
                 "skein could not tell whether {name} is running, so it did not read its branches"
             ))
@@ -1132,10 +1132,19 @@ pub fn restart_agent_session(name: &Name, runtime: Option<&str>) -> Result<(), S
     if !valid_runtime(runtime) {
         return Err(crate::runtime::runtime_refusal(runtime));
     }
-    if box_liveness(name) != Some(Liveness::Running) {
-        return Err(format!(
-            "box {name:?} is not running: opening its Agent tab starts it again"
-        ));
+    match not_up(name) {
+        None => {}
+        Some(NotUp::NotRunning) => {
+            return Err(format!(
+                "box {name:?} is not running: opening its Agent tab starts it again"
+            ))
+        }
+        Some(NotUp::CannotTell) => {
+            return Err(format!(
+                "skein could not tell whether box {name:?} is running, so it restarted nothing. \
+                 Try again"
+            ))
+        }
     }
     let session = agent_session_name(name, runtime);
     let place = crate::place::located(name)?;
@@ -1881,6 +1890,37 @@ mod tests {
         assert!(sock.exists());
         assert_eq!(stop(&sock), "");
         assert!(!sock.exists(), "a dead session's socket was kept");
+
+        // One skein may not ask is not one nothing answers (SKEIN-2095). Root may ask any.
+        // SAFETY: takes nothing and cannot fail.
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = |path: &std::path::Path, mode| {
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap()
+        };
+        let shut = dir.join("shut");
+        fs::create_dir(&shut).unwrap();
+        let hidden = shut.join("session.sock");
+        let _listening = std::os::unix::net::UnixListener::bind(&hidden).unwrap();
+        mode(&shut, 0o000);
+        let said = stop(&hidden);
+        mode(&shut, 0o700);
+        assert_eq!(said, "SKEIN_CANNOT_TELL");
+        assert!(crate::fleet::ended("thing-x", &said).is_err());
+        assert!(
+            hidden.exists(),
+            "a session that may be live lost its socket"
+        );
+        // A box that took the permission off its own socket still stops, and is still seen to run.
+        mode(&hidden, 0o000);
+        assert_eq!(stop(&hidden), "SKEIN_STILL_RUNNING");
+        let barred = dir.join("barred.sock");
+        drop(std::os::unix::net::UnixListener::bind(&barred).unwrap());
+        mode(&barred, 0o000);
+        assert_eq!(stop(&barred), "");
+        assert!(!barred.exists());
     }
 
     /// Destroying does the same and then some, and a cgroup that will not go away is not a failure.
@@ -3301,7 +3341,7 @@ mod tests {
         .unwrap();
         placed("thing-x");
         fs::create_dir_all(fleet.join("thing-x")).unwrap();
-        assert_eq!(box_liveness("thing-x"), Some(Liveness::Stopped));
+        assert_eq!(box_liveness("thing-x"), Liveness::Stopped);
 
         {
             let (_crossing, seen) = crossing_answering("printf '3\\n2\\n1\\n'");
@@ -3354,7 +3394,7 @@ mod tests {
         // Running: asked of the box itself, never read from outside it.
         let sock = fleet.join("thing-x/session.sock");
         let _server = std::os::unix::net::UnixListener::bind(&sock).unwrap();
-        assert_eq!(box_liveness("thing-x"), Some(Liveness::Running));
+        assert_eq!(box_liveness("thing-x"), Liveness::Running);
         {
             let (_crossing, seen) = crossing_answering("printf '0\\n0\\n0\\n'");
             assert_eq!(
@@ -3715,7 +3755,7 @@ mod tests {
         let listening = std::os::unix::net::UnixListener::bind(&sock).expect("a listener");
         assert_eq!(
             box_liveness("thing-x"),
-            Some(Liveness::Running),
+            Liveness::Running,
             "the box's own tmux server IS its liveness — sbx ls knows nothing about a shared box"
         );
 
@@ -3728,12 +3768,12 @@ mod tests {
             sock.exists(),
             "the stale socket file is the whole subject here"
         );
-        assert_eq!(box_liveness("thing-x"), Some(Liveness::Stopped));
+        assert_eq!(box_liveness("thing-x"), Liveness::Stopped);
 
         // Nothing to answer for: unknown, which must not be reported as stopped. Reporting a box
         // skein cannot see as gone invites somebody to start a second one over its work.
         fs::remove_dir_all(root.join("thing-x")).unwrap();
-        assert_eq!(box_liveness("thing-x"), None);
+        assert_eq!(box_liveness("thing-x"), Liveness::Unknown);
 
         forget_place("thing-x");
         env::remove_var("SKEIN_FLEET_ROOT");
@@ -4065,7 +4105,7 @@ mod tests {
         placed("thing-x");
         assert_eq!(
             box_liveness("thing-x"),
-            Some(Liveness::Running),
+            Liveness::Running,
             "the fixture box does not read as running, so the call below reaches no crossing"
         );
 
@@ -4134,7 +4174,7 @@ mod tests {
         env::remove_var("SKEIN_RESUME_CMD");
         assert_eq!(
             box_liveness("thing-x"),
-            Some(Liveness::Running),
+            Liveness::Running,
             "the fixture box does not read as running, so the restart would refuse before crossing"
         );
 

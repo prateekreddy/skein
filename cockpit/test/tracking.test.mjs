@@ -54,6 +54,10 @@ test("Wire up says what pressing it does, and is offered only for a running box 
   const stopped = trkBoxWire({ effective_connection: "Plane" }, false);
   assert.deepEqual([stopped.disabled, stopped.label], [true, "Wire up Plane"]);
   assert.match(stopped.says, /not running/);
+  // Nor of a box skein cannot tell about (SKEIN-2095).
+  const unknown = trkBoxWire({ effective_connection: "Plane" }, false, "unknown");
+  assert.equal(unknown.disabled, true);
+  assert.match(unknown.says, /^skein cannot tell whether it is running/);
   // And what starts it (SKEIN-2011): a held-back button names the step that works instead.
   assert.match(stopped.says, /opening its Agent or Shell tab starts it/);
   const fresh = trkBoxWire({ effective_connection: "Plane", wired: false }, true);

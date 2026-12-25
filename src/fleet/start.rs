@@ -2328,9 +2328,19 @@ fn no_usable_home(home: &str) -> String {
 /// launcher ever starts on that socket, and what they do with a `false` is run the launcher — which
 /// refuses rather than starting a second one. What the name bought was `tmux has-session`, and that
 /// is a tmux client on a socket the box can replace (ISO-6).
+///
+/// `Err` when the socket could not be asked (SKEIN-2095): every caller starts the box on a session
+/// that is not alive, and one that may be is not that.
 pub(super) fn box_progress(fleet: &Place, name: &Name) -> Result<(bool, bool), String> {
     let out = fleet.exec(&box_progress_script(name), Duration::from_secs(30))?;
     let out = out.trim();
+    if out.ends_with('?') {
+        return Err(format!(
+            "skein could not tell whether {name} is already running, because its session's socket \
+             {} could not be asked, so it started nothing. Try again",
+            box_sock(name)
+        ));
+    }
     Ok((out.starts_with('1'), out.ends_with('1')))
 }
 
@@ -2339,8 +2349,9 @@ fn box_progress_script(name: &Name) -> String {
     format!(
         "tree=0; sess=0; \
          [ -e {tree_q}/.git ] && tree=1; \
-         {alive} && sess=1; \
+         {alive}; case $? in 0) sess=1 ;; {nothing}) ;; *) sess='?' ;; esac; \
          echo \"$tree$sess\"",
+        nothing = super::stop::NOTHING_ANSWERS,
         tree_q = sh_quote(&format!("{}/tree", box_root(name))),
         alive = session_socket_probe(&box_sock(name)),
     )
@@ -3091,6 +3102,45 @@ mod tests {
             );
         }
         std::env::remove_var("SKEIN_FLEET_ROOT");
+    }
+
+    /// **A start does not take a session it could not ask about for none** (SKEIN-2095): started
+    /// beside it, a second session would share its checkout and home.
+    ///
+    /// What would make it fail: any failed connect read as "nothing answers", which answers
+    /// `(false, false)` for the third.
+    #[test]
+    fn a_session_that_could_not_be_asked_is_not_a_box_to_start() {
+        use std::os::unix::fs::PermissionsExt as _;
+        // SAFETY: takes nothing and cannot fail.
+        if unsafe { libc::geteuid() } == 0 {
+            crate::testutil::skip("root may connect to any socket");
+            return;
+        }
+        let _g = env_lock();
+        let dir = tempdir();
+        let mut pins = env_pins();
+        let root = dir.join("fleet");
+        pins.set("SKEIN_HOME", dir.join("skein"))
+            .set("SKEIN_FLEET_ROOT", &root);
+        // The script itself, run here.
+        let _crossing = crate::place::seam::install(Box::new(|argv: &[String]| {
+            let script = argv.iter().find(|a| a.contains("tree=0; sess=0"))?;
+            Some(vec!["bash".into(), "-c".into(), script.clone()])
+        }));
+        let fleet = sandbox_itself("skein-fleet");
+        let name = Name::new("web-main").unwrap();
+        let sock = root.join("web-main/session.sock");
+        std::fs::create_dir_all(sock.parent().unwrap()).unwrap();
+        assert_eq!(box_progress(&fleet, &name), Ok((false, false)));
+        let _listening = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        assert_eq!(box_progress(&fleet, &name), Ok((false, true)));
+        std::fs::set_permissions(&sock, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let why = box_progress(&fleet, &name).unwrap_err();
+        assert!(
+            why.starts_with("skein could not tell whether web-main is already running"),
+            "{why}"
+        );
     }
 
     /// **The advice matches the failure, or there is none.**

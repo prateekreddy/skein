@@ -12,7 +12,7 @@
 use crate::config::*;
 use crate::place::located;
 use crate::repos::{load_repos, repo_for_box, Repo};
-use crate::sbx::{box_liveness, Liveness};
+use crate::sbx::{not_up, NotUp};
 use crate::util::*;
 use serde::Serialize;
 use std::fs;
@@ -1355,11 +1355,20 @@ fn provision_box(name: &Name) -> Result<String, String> {
             conn.label
         ));
     }
-    if box_liveness(name) != Some(Liveness::Running) {
-        return Err(format!(
-            "{name} is not running, and a box is wired up while it runs: start it with `skein \
-             start {name}` or by opening it in the cockpit, then wire it up again"
-        ));
+    match not_up(name) {
+        None => {}
+        Some(NotUp::NotRunning) => {
+            return Err(format!(
+                "{name} is not running, and a box is wired up while it runs: start it with `skein \
+                 start {name}` or by opening it in the cockpit, then wire it up again"
+            ))
+        }
+        Some(NotUp::CannotTell) => {
+            return Err(format!(
+                "skein could not tell whether {name} is running, and a box is wired up while it \
+                 runs. Wire it up again"
+            ))
+        }
     }
     // A token given the box earlier at this gateway that is still waiting to be revoked goes
     // first: the gateway names a token by its agent, so revoking it after the new one is minted

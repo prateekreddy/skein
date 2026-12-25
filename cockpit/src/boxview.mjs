@@ -157,7 +157,7 @@ export function boxHeadState(box, now, { groupOf, labelOf, railDot }) {
   // without. Only the whole box's start runs that step, so Restart is that (`boxRestartPlan`).
   const unfinished = boxStartUnfinished(box);
   if (unfinished) lines.push(unfinished);
-  if (box && box.cover === "older" && groupOf(state) !== "stale") {
+  if (box && box.cover === "older" && !["stale", "unknown"].includes(groupOf(state))) {
     const said = (box.stale || []).map(k => BOX_RESTART_REASONS[k]).filter(Boolean);
     const reasons = [...new Set(said.length ? said : [BOX_RESTART_REASONS.launcher])];
     lines.push(`It started before ${reasons.join(" and before ")}, which only a restart of the whole box `
@@ -178,7 +178,7 @@ export function boxHeadState(box, now, { groupOf, labelOf, railDot }) {
 export function boxStartUnfinished(box) {
   const state = (box && box.state) || "";
   const why = String((box && box.failure) || "").trim();
-  if (!why || state === "failed" || state === "starting" || state === "stale") return "";
+  if (!why || ["failed", "starting", "stale", "unknown"].includes(state)) return "";
   const st = box.start && typeof box.start === "object" && box.start.number > 0 ? box.start : null;
   const where = st ? ` at step ${st.number} of ${st.of} (${st.doing || st.step})` : "";
   return `It is running, but its last start stopped${where}, so its hooks may not report what it `
@@ -392,14 +392,13 @@ export function rulesCount(read) {
 // box's name, offers the safe step (pushing first) as a control of its own, and the delete is
 // still one typed name away for someone who knows their state.
 
-// Whether a box is up, so Stop and Restart have something to act on. A stopped box (`stale`), one
-// skein cannot see running (`unknown`: a placement from an earlier boot with no session answering
-// for it, SKEIN-2011), a start under way and a start that failed have nothing running. A box that is
-// up with its agent gone quiet (`not-reporting`) is running, though the rail's groups file it under
-// `stale`.
+// Whether a box is known to be up, so Stop and Restart have something to act on. A stopped box
+// (`stale`), a start under way and a start that failed have nothing running, and of an `unknown` one
+// skein cannot tell. A box that is up with its agent gone quiet (`not-reporting`) is running, though
+// the rail's groups do not know that state.
 export function boxIsUp(box, groupOf) {
   const state = (box && box.state) || "";
-  return !!box && (state === "not-reporting" || (state !== "failed" && groupOf(state) !== "stale"));
+  return !!box && (state === "not-reporting" || (state !== "failed" && !["stale", "unknown"].includes(groupOf(state))));
 }
 export const boxCanStop = boxIsUp;
 
@@ -415,7 +414,7 @@ export function boxNotUpWhy(box, groupOf, verb) {
   if (state === "starting") return `It is still starting, so there is nothing to ${verb} yet. ${Verb} comes back once it is up.`;
   if (state === "failed") return `Its last start failed, so nothing is running to ${verb}. Opening its Agent or Shell tab starts it again.`;
   if (state === "stale") return `It is not running, so there is nothing to ${verb}. Opening its Agent or Shell tab starts it again, as it was left.`;
-  return `skein cannot see it running, so there is nothing to ${verb}. Opening its Agent or Shell tab starts it, or reconnects to it if it is up after all.`;
+  return `skein cannot tell whether it is running, so ${Verb} is held back. ${Verb} comes back once skein can tell that it is.`;
 }
 
 // What Stop and Delete say while the other's press is in flight, which is why the other is held

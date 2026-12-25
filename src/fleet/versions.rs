@@ -1687,7 +1687,8 @@ pub fn waiting(name: &str, fleet: &impl Boxes) -> Waiting {
     }
 }
 
-/// **The running boxes still on another entry than a restart would give them**, by component:
+/// **The boxes not known to be stopped that are still on another entry than a restart would give
+/// them**, by component:
 /// what Settings -> Update lists as waiting to restart ([`ComponentView::waiting_to_restart`]) and
 /// `skein doctor`'s `box agent` line names, read from each box's placement record ([`pending_for`]).
 /// A box's own pinned toolchain counts under [`RUST`]. One computation for both, so the page and the
@@ -1697,7 +1698,7 @@ pub fn running_behind(
 ) -> BTreeMap<String, Vec<String>> {
     let mut behind: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (name, record) in placed {
-        if running_record(name).is_none() {
+        if unstopped_record(name).is_none() {
             continue;
         }
         for p in pending_for(record, name) {

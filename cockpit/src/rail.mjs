@@ -63,6 +63,8 @@ export function railDot(state, groupOf) {
   if (g === "attn") return "wait";
   if (g === "working") return "work";
   if (g === "stale") return "stop";
+  // Not the hollow one, and not under "Stopped boxes": it may be running (SKEIN-2095).
+  if (g === "unknown") return "quiet";
   return "done";
 }
 
@@ -98,7 +100,8 @@ export function railMatches(box, filter) {
 //
 // Returns `{ repos, stopped, archived }`:
 //   repos:   [{ repo, folded, running, dot, boxes: [{ name, state, dot, note, open, branch }] }],
-//            the open ones first and the folded ones after, each part in repo-name order;
+//            the open ones first and the folded ones after, each part in repo-name order. `boxes` is
+//            all that are not stopped, and `running` how many of those are not `unknown`;
 //   stopped: { folded, boxes: [...] } — `boxes` is every stopped box, folded or not.
 export function railTree(boxes, { repos = [], archived = [], open = [], folds = {}, filter = "", groupOf, engineState, now = 0 } = {}) {
   const tabbed = new Set(open);
@@ -129,7 +132,7 @@ export function railTree(boxes, { repos = [], archived = [], open = [], folds = 
     const wants = rows.some(r => r.open || r.dot === "attn" || r.dot === "wait");
     const folded = filtering ? false : repo in folds ? !!folds[repo] : !wants;
     const dot = RAIL_URGENCY.find(d => rows.some(r => r.dot === d)) || "";
-    lines.push({ repo, folded, running: rows.length, dot, boxes: rows });
+    lines.push({ repo, folded, running: rows.filter(r => r.state !== "unknown").length, dot, boxes: rows });
   }
   const byRepoName = (a, b) => (a.repo < b.repo ? -1 : a.repo > b.repo ? 1 : 0);
   const repoLines = [
@@ -145,7 +148,9 @@ export function railTree(boxes, { repos = [], archived = [], open = [], folds = 
 // come first, and a line with no box yet is not one with none running.
 export function foldedNote(line, boxesRead) {
   if (!boxesRead) return "";
-  return line.running ? `${line.running} running` : "none running";
+  const unknown = line.boxes.length - line.running;
+  const said = line.running || !unknown ? [line.running ? `${line.running} running` : "none running"] : [];
+  return [...said, ...(unknown ? [`${unknown} unknown`] : [])].join(", ");
 }
 
 // The names in the order the rail shows them, open lines only — what j/k and the palette walk.

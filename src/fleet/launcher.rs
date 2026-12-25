@@ -483,17 +483,18 @@ fn kit_helpers() -> Vec<String> {
     names
 }
 
-/// A running box's placement record, which says what it was started with — `None` for a box that
-/// is not running, whose next start decides everything again.
+/// The placement record of a box that runs or may, which says what it was started with — `None` for
+/// a box known not to be running, whose next start decides everything again. One skein cannot tell
+/// about keeps its record's answers (SKEIN-2095): it may be running on them.
 ///
 /// For a decision that must hold until the box restarts rather than follow the configuration at
 /// once: un-scoping a running box used to delete its tokens within a tick while it still had
 /// `SKEIN_GIT_TOKENS` set, so it could not push at all until somebody restarted it (SKEIN-1331).
 ///
 /// The record is read first, so a box skein never placed costs no liveness sweep.
-pub fn running_record(name: &str) -> Option<crate::place::PlaceRecord> {
+pub fn unstopped_record(name: &str) -> Option<crate::place::PlaceRecord> {
     let record = crate::place::shared_record(name)?;
-    (fleet_liveness().get(name) == Some(&true)).then_some(record)
+    (!known_stopped(name)).then_some(record)
 }
 
 /// The line in `box-session.sh` that [`install_launcher`] replaces with [`launcher_revision`].

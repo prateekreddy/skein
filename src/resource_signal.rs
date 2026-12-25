@@ -2578,7 +2578,7 @@ pub fn write_every_box() -> Result<usize, String> {
             }),
         };
         let asked = crate::fleet::versions::restart_requested(&name);
-        let updates = crate::fleet::running_record(&name)
+        let updates = crate::fleet::unstopped_record(&name)
             .map(|record| crate::fleet::versions::pending_for(&record, &name))
             .unwrap_or_default()
             .into_iter()
@@ -2613,7 +2613,7 @@ pub fn write_every_box() -> Result<usize, String> {
         })
         .collect();
     let box_dir = |n: &Name| PathBuf::from(crate::fleet::box_root(n));
-    let home = |n: &Name| crate::fleet::running_record(n).map(|r| r.home);
+    let home = |n: &Name| crate::fleet::unstopped_record(n).map(|r| r.home);
     // Neither a placement nor the reports its launcher made: a destroy takes both and leaves the
     // state directory.
     let destroyed = |n: &Name| {

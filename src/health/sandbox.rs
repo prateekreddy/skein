@@ -352,12 +352,14 @@ pub fn unfinished_starts() -> Vec<(String, String)> {
 /// [`unfinished_starts`] over rows already read. The board's own condition, read off the row it
 /// made of it (SKEIN-1922): a `failure` on a box that is up, which the board writes only for a last
 /// start that stopped at [`crate::fleet::StartStep::Provision`] or later. A `failed` or `starting`
-/// row is a box that is not up, or not up yet, and says its start its own way.
+/// row is a box that is not up, or not up yet, and says its start its own way; an `unknown` one is
+/// not known to be running, which is what the line says of each it names.
 pub fn unfinished_of(views: &[crate::board::BoxView]) -> Vec<(String, String)> {
     views
         .iter()
         .filter(|v| {
-            v.failure.is_some() && !["failed", "starting", "stale"].contains(&v.state.as_str())
+            v.failure.is_some()
+                && !["failed", "starting", "stale", "unknown"].contains(&v.state.as_str())
         })
         .filter_map(|v| {
             let start = v.start.as_ref()?;
