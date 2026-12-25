@@ -108,15 +108,15 @@ fn a_vm_that_says_nothing_is_given_up_on_with_its_last_line() {
         ),
     )
     .unwrap();
-    let (out, took) = wait(&root, &home, &["--quiet", "6", "--timeout", "120"]);
+    let (out, took) = wait(&root, &home, &["--quiet", "12", "--timeout", "120"]);
     let said = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "{said}");
     assert!(took < Duration::from_secs(60), "waited {took:?}: {said}");
     assert!(
-        took >= Duration::from_secs(6),
+        took >= Duration::from_secs(10),
         "waited only {took:?}: {said}"
     );
-    assert!(said.contains("has written nothing for 6 s"), "{said}");
+    assert!(said.contains("has written nothing for 12 s"), "{said}");
     assert!(
         said.contains("A start job is running for docker.service"),
         "{said}"
