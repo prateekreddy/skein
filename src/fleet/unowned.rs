@@ -1271,12 +1271,12 @@ mod tests {
         std::fs::create_dir_all(&bin).unwrap();
         // `incus exec <name> -- su - agent -c <command>`, as `su` runs it.
         crate::testutil::write_executable(
-            &bin.join("incus"),
+            bin.join("incus"),
             "#!/bin/sh\nshift 7\nexec sh -c \"$@\"\n",
         );
         for program in ["docker", "sudo", "find"] {
             let says = format!("#!/bin/sh\necho {program} \"$@\"\n");
-            crate::testutil::write_executable(&bin.join(program), &says);
+            crate::testutil::write_executable(bin.join(program), &says);
         }
         let found = ["pg-scratch", "a3f9c01e"].map(|name| Unowned {
             name: name.into(),
