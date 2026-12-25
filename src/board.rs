@@ -380,9 +380,9 @@ fn headline(
     signed_out: bool,
 ) -> Option<String> {
     let by_engine = from == StatusFrom::Engine;
-    // A refused turn reads as waiting on you, so the row says why. Not once the session it was in is
-    // over: there is no prompt to reword it at.
-    if by_engine {
+    // A refused turn reads as waiting on you, so the row says why. Not once its session is over or its
+    // box is stopped: there is no prompt to reword it at.
+    if by_engine && state == "waiting" {
         if let Some(line) = engine_stop_line(&said.engine) {
             return Some(line.to_string());
         }

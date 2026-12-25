@@ -250,7 +250,8 @@ fn table() -> Vec<Case> {
         ("badge", Up, vec![t(), (DIFF, Says(json!({"files": 2, "ins": 30, "del": 4})))], "waiting 1 | from edge | since -600s | mod absent | diff 2/30/4 | engine unknown"),
         ("badge-none", Up, vec![t(), (DIFF, Says(json!({"files": 0, "ins": 0, "del": 0})))], "waiting 1 | from edge | since -600s | mod absent | engine unknown"),
         // Two lines that could each be the headline.
-        ("refused-then-closed", Up, vec![launch("closed", 20), engine("refused", 500, 30)], "ended 4 | from launcher | says The model refused the last turn. Reword it and try again. | hooks never | beat -30s | engine waiting"),
+        ("refused-then-closed", Up, vec![launch("closed", 20), engine("refused", 500, 30)], "ended 4 | from launcher | says claude is not running: its session was closed while it ran. Open the box's terminal to start it again. | hooks never | beat -30s | engine waiting"),
+        ("refused-stopped", Stopped, vec![engine("refused", 500, 30), said("I cannot.")], "stale 5 | from engine | says I cannot. | pause Statement | beat -30s | engine stale"),
         ("limit-then-closed", Up, vec![launch("closed", 20), engine("error", 500, 30).with(limit("<+7200>"))], "ended 4 | from launcher | says claude is not running: its session was closed while it ran. Open the box's terminal to start it again. | hooks never | beat -30s | engine error"),
         ("limit-stopped", Stopped, vec![engine("error", 500, 30).with(limit("<+7200>"))], "stale 5 | from engine | says Stopped at its 5-hour usage limit, which resets at <+7200>. It needs nothing from you until then. | beat -30s | engine stale"),
         ("agents-stopped", Stopped, vec![engine("waiting", 500, 30).with(json!({"turn": {"complete": true, "asks": 0, "subagents": 3}})), said("Started three.")], "stale 5 | from engine | says Started three. | pause Statement | beat -30s | engine stale | turn true/0/3"),
