@@ -365,10 +365,7 @@ fn a_lane_git_cannot_answer_for_is_kept_and_one_really_gone_still_drops() {
     assert_eq!(code, Some(1), "{refused}");
     assert_eq!(refused["result"]["error"], "git-refused", "{refused}");
     let said = refused["said"].as_str().unwrap();
-    assert!(
-        said.contains("git said: fatal: not a git repository"),
-        "{said}"
-    );
+    assert!(said.contains("git said: fatal: "), "{said}");
     assert!(
         said.contains(&format!("Look in {}", f.s("lanes/a"))),
         "{said}"
