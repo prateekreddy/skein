@@ -99,6 +99,35 @@ touch "$C/flags/guest-listening"
 wait_flag host-port-checked 60 || echo "FAIL the host never checked the forwarded port" | out net.txt
 kill "$web" 2>/dev/null
 
+# ---- the machine port: open from other machines only while it is asked for (src/letin.rs) --------
+# As skein's server does it: the port is held here first, then the request is made, as agent.
+M=$S/private/machine
+agent() { runuser -u agent -- sh -c "$1"; }
+(cd /tmp/www && exec python3 -m http.server 7879 --bind 0.0.0.0) >/dev/null 2>&1 &
+web=$!
+agent "mkdir -p -m 700 $M"
+says() { # says true|false: the launcher's answer, as agent reads it
+  i=0
+  until agent "grep -q '\"open\":$1' $M/host.json" 2>/dev/null; do
+    i=$((i + 1))
+    [ "$i" -gt 100 ] && { agent "cat $M/host.json"; return 1; }
+    sleep 0.1
+  done
+}
+check net.txt "the launcher says the machine port is shut" says false
+touch "$C/flags/letin-shut"
+wait_flag letin-shut-checked 60
+agent ": > $M/open-port"
+check net.txt "the launcher opens the machine port when asked" says true
+agent "cat $M/host.json" >"$C/out/host.json"
+touch "$C/flags/letin-open"
+wait_flag letin-open-checked 60
+agent "rm $M/open-port"
+check net.txt "the launcher shuts the machine port when the request goes" says false
+touch "$C/flags/letin-shut-again"
+wait_flag letin-shut-again-checked 60 || echo "FAIL the host never checked the machine port" | out net.txt
+kill "$web" 2>/dev/null
+
 # ---- git under load, on the share, from both sides at once --------------------------------------
 touch "$C/flags/guest-load-start"
 wait_flag host-load-start 120 || echo "FAIL the host never started its load" | out guest-verify.txt

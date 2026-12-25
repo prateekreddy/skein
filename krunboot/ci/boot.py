@@ -12,6 +12,7 @@ guest.sh doing the guest's half through files on the share:
   - checks the volumes, the share and image/probe.sh inside the guest;
   - checks the network: egress works, the forwarded port answers on 127.0.0.1 and on no other host
     address, and the host's own loopback is out of the guest's reach;
+  - opens the machine port when the guest asks, on this host's network address, and shuts it again;
   - starts a second VM on the same state, which must be refused, with the first left running and
     each volume locked by its VMM;
   - has the guest put its clock an hour back, and checks it comes right from the host's;
@@ -48,6 +49,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 HOST_LOOPBACK_PORT = 7999
+MACHINE_PORT = 7879
 
 FULL = dict(WORKERS=4, COMMITS=150, BIGFILES=20000, SPEED_MB=1024, SMALL_FILES=5000)
 QUICK = dict(WORKERS=1, COMMITS=10, BIGFILES=500, SPEED_MB=32, SMALL_FILES=200)
@@ -408,6 +410,8 @@ def run(a, vm, t0, share, sockets, ci, token, sampler, m):
     finally:
         open(os.path.join(ci, "flags", "host-port-checked"), "w").close()
 
+    machine_port(vm, share, ci, token)
+
     # ---- git load from the host, while the guest runs its own ----
     wait_flag(share, "guest-load-start", 300, vm)
     load = os.path.join(ci, "load")
@@ -464,6 +468,39 @@ def run(a, vm, t0, share, sockets, ci, token, sampler, m):
 
     # ---- stop, cleanly ----
     stop(vm, sockets, m, "stop_ms", "")
+
+
+def machine_port(vm, share, ci, token):
+    """The machine port (src/letin.rs): on this host's network address while the guest asks for it,
+    and nothing there before and after."""
+    ip = subprocess.run(["hostname", "-I"], capture_output=True, text=True).stdout.split()[0]
+
+    def answers():
+        return subprocess.run(["curl", "-s", "--max-time", "5", "http://%s:%d/token" % (ip, MACHINE_PORT)],
+                              capture_output=True, text=True)
+
+    def shut(when):
+        r = answers()
+        record(r.returncode == 7, "the machine port is shut %s" % when, "curl exit %d" % r.returncode)
+
+    for name, judge in (
+        ("letin-shut", lambda: shut("until it is asked for")),
+        ("letin-open", lambda: opened(ip, answers(), token, os.path.join(ci, "out", "host.json"))),
+        ("letin-shut-again", lambda: shut("once the request goes")),
+    ):
+        wait_flag(share, name, 120, vm)
+        try:
+            judge()
+        finally:
+            open(os.path.join(ci, "flags", name + "-checked"), "w").close()
+
+
+def opened(ip, r, token, said):
+    record(r.stdout.strip() == token, "a machine reaches the guest's machine port at %s" % ip,
+           "curl exit %d, got %r" % (r.returncode, r.stdout))
+    says = json.load(open(said))
+    record(ip in [a["ip"] for a in says["addresses"]], "the launcher names the address it is reached at",
+           json.dumps(says))
 
 
 def after_checks(work, before, sockets, host_canary, share, quick):

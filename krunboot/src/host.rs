@@ -16,17 +16,23 @@
 //!    - macOS: gvproxy in vfkit mode, on a configuration file of skein's own ([`gvproxy_config`])
 //!      that forwards each `--port` from 127.0.0.1 and gives the guest no way to the host's
 //!      loopback and none to change what is forwarded.
+//!
+//!    One more forward is made, from a loopback port picked at this start to the guest's machine
+//!    port, where nothing listens until the person lets their other machines in (`letin.rs`).
 //! 5. Start `skein-vmmjail` with this binary inside as `vmm`. On Linux it runs in a delegated
 //!    cgroup, with cpu, memory and pids limits: the fleet service's own (`--delegated`), so that
 //!    systemd stops the VM with the service and never before it, or, started by hand, one that
 //!    `systemd-run --user --scope -p Delegate=yes` makes.
-//! 6. Wait for the jail to end, end the helper, and exit with the jail's code. Told to end
+//! 6. While it runs, open the machine port on this computer's network addresses when the guest asks,
+//!    and close it when it takes that back (`letin.rs`).
+//! 7. Wait for the jail to end, end the helper, and exit with the jail's code. Told to end
 //!    (SIGTERM, which is all launchd says at a logout), power the guest off first. When the helper
 //!    ends before the VM, the VM has no network and cannot be given another, so it is powered off
 //!    and `up` fails, which has the service start both again.
 
 use crate::control;
 use crate::kernel;
+use crate::letin::{self, LetIn};
 use crate::volumes;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -229,9 +235,10 @@ fn wait_for(p: &Path, child: &mut Child, what: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The arguments passt is started with. Only `--port`s are forwarded, and only from 127.0.0.1.
+/// The arguments passt is started with. Only `--port`s are forwarded, and `let_in` to the guest's
+/// machine port, and only from 127.0.0.1.
 #[cfg(not(target_os = "macos"))]
-pub fn passt_args(sock: &Path, ports: &[u16]) -> Vec<String> {
+pub fn passt_args(sock: &Path, ports: &[u16], let_in: u16) -> Vec<String> {
     let mut a: Vec<String> = [
         "--foreground",
         "--one-off",
@@ -248,6 +255,8 @@ pub fn passt_args(sock: &Path, ports: &[u16]) -> Vec<String> {
         a.push("--tcp-ports".into());
         a.push(format!("127.0.0.1/{p}"));
     }
+    a.push("--tcp-ports".into());
+    a.push(format!("127.0.0.1/{let_in}:{}", letin::PORT));
     a
 }
 
@@ -282,11 +291,12 @@ pub fn guest_dns(etc: &str, resolved: Option<&str>) -> Vec<String> {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn start_network(cfg: &Config) -> Result<Child, String> {
+fn start_network(cfg: &Config, let_in: u16) -> Result<Child, String> {
     let sock = cfg.sockets.join(PASST_SOCK);
     let _ = fs::remove_file(&sock);
     let mut c = Command::new(&cfg.passt);
-    c.args(passt_args(&sock, &cfg.ports)).stdin(Stdio::null());
+    c.args(passt_args(&sock, &cfg.ports, let_in))
+        .stdin(Stdio::null());
     let dns = guest_dns(
         &fs::read_to_string("/etc/resolv.conf").unwrap_or_default(),
         fs::read_to_string("/run/systemd/resolve/resolv.conf")
@@ -342,7 +352,13 @@ fn yaml(s: &str) -> String {
 /// brings the default back without a word: read its `config.go` again before moving the pin. The
 /// guest's own check is in ci/guest.sh.
 #[cfg(any(test, target_os = "macos"))]
-pub fn gvproxy_config(sock: &Path, token: &Path, ports: &[u16], search: &[String]) -> String {
+pub fn gvproxy_config(
+    sock: &Path,
+    token: &Path,
+    ports: &[u16],
+    let_in: u16,
+    search: &[String],
+) -> String {
     const GATEWAY: &str = "192.168.127.1";
     const GUEST: &str = "192.168.127.2";
     const HOST: &str = "192.168.127.254";
@@ -369,6 +385,10 @@ pub fn gvproxy_config(sock: &Path, token: &Path, ports: &[u16], search: &[String
     for p in ports {
         c.push_str(&format!("    \"127.0.0.1:{p}\": \"{GUEST}:{p}\"\n"));
     }
+    c.push_str(&format!(
+        "    \"127.0.0.1:{let_in}\": \"{GUEST}:{}\"\n",
+        letin::PORT
+    ));
     c
 }
 
@@ -408,6 +428,7 @@ fn start_gvproxy(
     state: &Path,
     sockets: &Path,
     ports: &[u16],
+    let_in: u16,
     search: &[String],
 ) -> Result<Child, String> {
     use std::io::Read;
@@ -421,7 +442,10 @@ fn start_gvproxy(
         .map_err(|e| format!("/dev/urandom: {e}"))?;
     let secret: String = secret.iter().map(|b| format!("{b:02x}")).collect();
     write_private(&token, &secret)?;
-    write_private(&config, &gvproxy_config(&sock, &token, ports, search))?;
+    write_private(
+        &config,
+        &gvproxy_config(&sock, &token, ports, let_in, search),
+    )?;
     let mut c = Command::new(gvproxy);
     c.arg("-config").arg(&config).stdin(Stdio::null());
     // It reads the token before it makes its socket.
@@ -432,13 +456,14 @@ fn start_gvproxy(
 }
 
 #[cfg(target_os = "macos")]
-fn start_network(cfg: &Config) -> Result<Child, String> {
+fn start_network(cfg: &Config, let_in: u16) -> Result<Child, String> {
     let resolv = fs::read_to_string("/etc/resolv.conf").unwrap_or_default();
     start_gvproxy(
         &cfg.gvproxy,
         &cfg.state,
         &cfg.sockets,
         &cfg.ports,
+        let_in,
         &search_domains(&resolv),
     )
 }
@@ -490,7 +515,13 @@ fn end_vm(jail: &mut Child, sockets: &Path) -> Result<ExitStatus, String> {
 }
 
 /// Wait for the VM to end, and end it when this process is told to end or its network is gone.
-fn watch(jail: &mut Child, helper: &mut Child, sockets: &Path) -> Result<ExitStatus, String> {
+/// Meanwhile the machine port is what the guest asks for.
+fn watch(
+    jail: &mut Child,
+    helper: &mut Child,
+    sockets: &Path,
+    let_in: &mut LetIn,
+) -> Result<ExitStatus, String> {
     let mut lost: Option<(Instant, ExitStatus)> = None;
     loop {
         match jail.try_wait() {
@@ -509,6 +540,7 @@ fn watch(jail: &mut Child, helper: &mut Child, sockets: &Path) -> Result<ExitSta
                 .flatten()
                 .map(|s| (Instant::now(), s));
         }
+        let_in.look();
         // The helper also ends when the VM does, a moment before the jail.
         if let Some((_, how)) = lost.filter(|(at, _)| at.elapsed() > Duration::from_secs(5)) {
             eprintln!(
@@ -549,7 +581,8 @@ pub fn up(cfg: &Config) -> Result<u8, String> {
     let jail = lay_out_jail(cfg)?;
     let vols = volumes::ensure(&volumes_dir, cfg.volume_bytes)?;
     socket_dir(&cfg.sockets)?;
-    let mut helper = start_network(cfg)?;
+    let mut let_in = LetIn::new(&cfg.share)?;
+    let mut helper = start_network(cfg, let_in.inner())?;
 
     let mut c = if cfg.cgroup == Cgroup::Scope && cfg!(target_os = "linux") {
         let mut c = Command::new("systemd-run");
@@ -624,8 +657,9 @@ pub fn up(cfg: &Config) -> Result<u8, String> {
     );
     let status = spawn(c, "the jail").and_then(|mut jail| {
         let _ = held.name(jail.id());
-        watch(&mut jail, &mut helper, &cfg.sockets)
+        watch(&mut jail, &mut helper, &cfg.sockets, &mut let_in)
     });
+    drop(let_in);
     let _ = helper.kill();
     let _ = helper.wait();
     let status = status?;
@@ -658,14 +692,17 @@ mod tests {
     #[test]
     #[cfg(not(target_os = "macos"))]
     fn passt_forwards_from_host_loopback_only_and_keeps_the_host_loopback_out_of_reach() {
-        let a = passt_args(Path::new("/k/passt.sock"), &[7878, 4173]);
+        let a = passt_args(Path::new("/k/passt.sock"), &[7878, 4173], 40123);
         let tcp: Vec<&String> = a
             .iter()
             .zip(a.iter().skip(1))
             .filter(|(f, _)| *f == "--tcp-ports")
             .map(|(_, v)| v)
             .collect();
-        assert_eq!(tcp, ["127.0.0.1/7878", "127.0.0.1/4173"]);
+        assert_eq!(
+            tcp,
+            ["127.0.0.1/7878", "127.0.0.1/4173", "127.0.0.1/40123:7879"]
+        );
         assert!(a.contains(&"--no-map-gw".to_string()));
         let udp = a.iter().position(|x| x == "--udp-ports").unwrap();
         assert_eq!(a[udp + 1], "none");
@@ -694,6 +731,7 @@ mod tests {
             Path::new("/s/a \"b\"/gvproxy.sock"),
             Path::new("/s/gvproxy.token"),
             &[7878, 4173],
+            40123,
             &search_domains("nameserver 10.0.0.2\nsearch corp.example  lan\n"),
         );
         let settings: Vec<&str> = c.lines().filter(|l| !l.starts_with('#')).collect();
@@ -718,6 +756,7 @@ mod tests {
                 "  forwards:",
                 r#"    "127.0.0.1:7878": "192.168.127.2:7878""#,
                 r#"    "127.0.0.1:4173": "192.168.127.2:4173""#,
+                r#"    "127.0.0.1:40123": "192.168.127.2:7879""#,
             ]
         );
     }
@@ -743,7 +782,7 @@ mod tests {
         fs::set_permissions(&stand_in, fs::Permissions::from_mode(0o755)).unwrap();
         let mut tokens = Vec::new();
         for _ in 0..2 {
-            let mut child = start_gvproxy(&stand_in, &dir, &dir, &[7878], &[]).unwrap();
+            let mut child = start_gvproxy(&stand_in, &dir, &dir, &[7878], 40123, &[]).unwrap();
             let _ = child.kill();
             let _ = child.wait();
             let read = |f: &str| fs::read_to_string(dir.join(f)).unwrap();

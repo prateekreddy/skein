@@ -59,7 +59,8 @@ fn missing(e: &io::Error) -> bool {
     e.kind() == io::ErrorKind::NotFound
 }
 
-/// The move's folder, held open.
+/// A folder in the share, held open: the move's, or the one the machine port is asked for in
+/// ([`crate::letin`]).
 pub struct Folder {
     dir: File,
     path: PathBuf,
@@ -69,20 +70,30 @@ impl Folder {
     /// The folder in `share`: `None` when there is none, and an error when it is not a directory
     /// of its own.
     pub fn find(share: &Path) -> Result<Option<Folder>, String> {
-        let path = share.join(FOLDER);
-        let top = File::open(share).map_err(|e| format!("{}: {e}", share.display()))?;
-        match open_at(&top, FOLDER, libc::O_RDONLY | libc::O_DIRECTORY, 0) {
-            Ok(dir) => Ok(Some(Folder { dir, path })),
-            Err(e) if missing(&e) => Ok(None),
-            Err(e) if matches!(e.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR)) => {
-                Err(format!(
-                    "{0} is not a folder: it is a link or a file, so nothing was read or written \
-                     through it. Look at what it is, delete it, and run this again",
-                    path.display()
-                ))
-            }
-            Err(e) => Err(format!("{}: {e}", path.display())),
+        Folder::below(share, &[FOLDER])
+    }
+
+    /// The folder at `names`, one inside the other, below `share`: `None` when one is missing, and
+    /// an error when one is not a directory of its own.
+    pub fn below(share: &Path, names: &[&str]) -> Result<Option<Folder>, String> {
+        let mut path = share.to_path_buf();
+        let mut dir = File::open(share).map_err(|e| format!("{}: {e}", share.display()))?;
+        for name in names {
+            path.push(name);
+            dir = match open_at(&dir, name, libc::O_RDONLY | libc::O_DIRECTORY, 0) {
+                Ok(dir) => dir,
+                Err(e) if missing(&e) => return Ok(None),
+                Err(e) if matches!(e.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR)) => {
+                    return Err(format!(
+                        "{0} is not a folder: it is a link or a file, so nothing was read or \
+                         written through it. Look at what it is, delete it, and run this again",
+                        path.display()
+                    ))
+                }
+                Err(e) => return Err(format!("{}: {e}", path.display())),
+            };
         }
+        Ok(Some(Folder { dir, path }))
     }
 
     /// The folder in `share`, made if it is not there, and closed to everyone but this user.
