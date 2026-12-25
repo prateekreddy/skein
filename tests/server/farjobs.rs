@@ -10,10 +10,16 @@ use super::link::Link;
 use super::pair::*;
 use super::*;
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+/// A box's heavy jobs run one at a time, by a lock in its own `/var/tmp`. A box under `/var/tmp`, as
+/// a test's is, has the machine's instead, so the boxes of two of these tests would wait for each
+/// other.
+static ONE_BOXS_JOBS: Mutex<()> = Mutex::new(());
 
 /// m3-max, whose box `web-main` asks, and mini-01, which takes jobs.
 struct Machines {
+    _alone: MutexGuard<'static, ()>,
     link: Link,
     max: String,
     mini: Option<Kid>,
@@ -70,6 +76,7 @@ fn machines(tag: &str) -> Option<Machines> {
         skip("this machine cannot make a bwrap namespace, or lacks tmux, python3 or git");
         return None;
     }
+    let alone = ONE_BOXS_JOBS.lock().unwrap_or_else(|e| e.into_inner());
     let (mini_home, max_home) = (
         token_home_for_boxes(&format!("far-{tag}-mini")),
         token_home(&format!("far-{tag}-max")),
@@ -113,6 +120,7 @@ fn machines(tag: &str) -> Option<Machines> {
     let link = Link::to(&machine_port(&mini_home));
     pair_through_the_pages(&mini, &max, &link.port);
     let m = Machines {
+        _alone: alone,
         link,
         max,
         mini: Some(mini_kid),
@@ -323,7 +331,7 @@ fn a_job_on_the_other_machine_outlives_a_cut_link() {
     let Some(m) = machines("cut") else { return };
     std::fs::write(m.web().join("gone.txt"), "soon deleted\n").unwrap();
     let mut job = m.job("j-first", &talker());
-    job.until_says("waiting");
+    job.until_says("\nwaiting\n");
     let said = job.said();
     assert!(said.contains("in visiting-"), "not run on mini-01: {said}");
     assert!(said.contains("hello from m3-max\nin sub\n"), "{said}");
@@ -350,7 +358,7 @@ fn a_job_on_the_other_machine_outlives_a_cut_link() {
     std::fs::write(m.web().join("greeting.txt"), "hello again\n").unwrap();
     std::fs::remove_file(m.web().join("gone.txt")).unwrap();
     let mut job = m.job("j-second", &talker());
-    job.until_says("waiting");
+    job.until_says("\nwaiting\n");
     m.go();
     let (status, said) = job.ended(60);
     came_back_whole(status, &said);
@@ -381,7 +389,7 @@ fn a_job_stopped_here_is_stopped_on_the_other_machine() {
     };
 
     let mut job = m.job("j-page", SLEEPER);
-    job.until_says("sleeping");
+    job.until_says("\nsleeping\n");
     let pid = m.far_sleeper();
     stop("j-page");
     let (status, said) = job.ended(60);
@@ -389,7 +397,7 @@ fn a_job_stopped_here_is_stopped_on_the_other_machine() {
     until("the owner's Stop left it running there", || !sleeps(pid));
 
     let mut job = m.job("j-ctrl-c", SLEEPER);
-    job.until_says("sleeping");
+    job.until_says("\nsleeping\n");
     let pid = m.far_sleeper();
     // SAFETY: the wrapper this test started and has not reaped.
     unsafe { libc::kill(job.kid.0.id() as i32, libc::SIGINT) };
@@ -398,7 +406,7 @@ fn a_job_stopped_here_is_stopped_on_the_other_machine() {
     until("Ctrl-C left it running there", || !sleeps(pid));
 
     let mut job = m.job("j-cut", SLEEPER);
-    job.until_says("sleeping");
+    job.until_says("\nsleeping\n");
     let pid = m.far_sleeper();
     m.link.cut();
     stop("j-cut");
@@ -423,7 +431,7 @@ fn a_job_outlives_a_restart_of_either_machines_skein() {
         return;
     };
     let mut job = m.job("j-restart", &talker());
-    job.until_says("waiting");
+    job.until_says("\nwaiting\n");
 
     m.mini = None;
     let (kid, _) = mini_server(&m.mini_home);
@@ -440,16 +448,17 @@ fn a_job_outlives_a_restart_of_either_machines_skein() {
     came_back_whole(status, &said);
 }
 
-/// **A machine that stays away ends its job here, saying it may still run there**, and one that
-/// comes back takes the next job.
+/// **A machine that stays away ends its job here, saying it may still run there, which it does**,
+/// and one that comes back takes the box's next job, behind that one.
 ///
 /// What would make it fail: a wrapper that waits for ever; one that says the job failed, or was not
-/// run; mini-01 left holding the lost job's place, so the next never starts.
+/// run; mini-01 refusing the next job, or never starting it.
 #[test]
 fn a_job_whose_machine_stays_away_ends_and_says_so() {
     let Some(m) = machines("away") else { return };
     let mut job = m.job("j-away", SLEEPER);
-    job.until_says("sleeping");
+    job.until_says("\nsleeping\n");
+    let pid = m.far_sleeper();
     m.link.cut();
     let (status, said) = job.ended(90);
     assert_eq!(status, Some(75), "{said}");
@@ -457,9 +466,13 @@ fn a_job_whose_machine_stays_away_ends_and_says_so() {
         said.contains("lost touch with mini-01; the job may still be running there"),
         "{said}"
     );
+    assert!(sleeps(pid), "it said the job may still run there");
     m.link.mend();
     let mut job = m.job("j-after", &talker());
-    job.until_says("waiting");
+    job.until_says("on mini-01: waiting for this box's own heavy job to finish");
+    // SAFETY: the job this test sent, seen running just now.
+    unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+    job.until_says("\nwaiting\n");
     m.go();
     let (status, said) = job.ended(60);
     came_back_whole(status, &said);
