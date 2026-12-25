@@ -19,6 +19,14 @@ use std::path::{Path, PathBuf};
 /// Refuses rather than reuses when the tree is already populated: a box root left behind by a
 /// previous box of the same name would otherwise silently give the new one someone else's work.
 ///
+/// **The checkout becomes `tree` only once it is whole** (SKEIN-2073): it is made in `tree.new`
+/// beside it, and the rename is the last step. A start asks only whether `tree/.git` is there, which
+/// git makes before it fetches anything, so a clone into `tree` itself that was killed part-way was
+/// kept as the box's checkout. What an earlier try left in `tree.new` is removed first; nothing but
+/// this writes there. A `tree` that already has a `.git` is never judged here or removed, because an
+/// unfinished one cannot be told from one with work in it by what a start can cheaply ask: a start
+/// keeps it, one a clone cut off before SKEIN-2073 included.
+///
 /// `upstream` repairs the case where cloning and pushing want different sources, which is now
 /// **every** repo rather than only an adopted one. The clone comes from the repo's mirror
 /// ([`clone_source`]), a path on the volume — and `git clone <path>` sets `origin` to that path, so
@@ -42,6 +50,7 @@ pub fn clone_script(name: &Name, url: &str, base: &str, branch: &str, upstream: 
     let root = box_root(name);
     let tree = format!("{root}/tree");
     let tree_q = sh_quote(&tree);
+    let new_q = sh_quote(&format!("{root}/tree.new"));
     let url_q = sh_quote(url);
     // An empty base is not a missing value to substitute a guess for — it is skein saying it could
     // not learn the remote's default, and a plain `git clone` asks the remote for it directly.
@@ -53,12 +62,12 @@ pub fn clone_script(name: &Name, url: &str, base: &str, branch: &str, upstream: 
     // box in neither place until someone woke the old sandbox by hand. A tree cloned from the wrong base
     // is a non-event by comparison, since the branch is checked out over it immediately.
     let clone = if base.is_empty() {
-        format!("git clone --single-branch {url_q} {tree_q}")
+        format!("git clone --single-branch {url_q} {new_q}")
     } else {
         format!(
-            "git clone --single-branch --branch {base_q} {url_q} {tree_q} || \
+            "git clone --single-branch --branch {base_q} {url_q} {new_q} || \
              {{ echo 'skein: no {base} on the remote; cloning its default branch instead' >&2; \
-                rm -rf {tree_q}; git clone --single-branch {url_q} {tree_q}; }}",
+                rm -rf {new_q}; git clone --single-branch {url_q} {new_q}; }}",
             base_q = sh_quote(base),
         )
     };
@@ -86,13 +95,21 @@ pub fn clone_script(name: &Name, url: &str, base: &str, branch: &str, upstream: 
     format!(
         "set -e; \
          if [ -e {tree_q}/.git ]; then echo 'skein: {name} already has a checkout; destroy the box first' >&2; exit 1; fi; \
+         if [ -L {tree_q} ] || [ -e {tree_q} ] && ! rmdir {tree_q} 2>/dev/null; then echo {not_ours} >&2; exit 1; fi; \
          mkdir -p {root_q}; \
+         rm -rf {new_q}; \
          {clone}; \
-         cd {tree_q}; \
+         cd {new_q}; \
          git config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'; \
          git config skein.base \"$(git symbolic-ref --short HEAD)\" || true\
-         {checkout}{remotes}",
+         {checkout}{remotes}; \
+         mv {new_q} {tree_q}",
         root_q = sh_quote(&root),
+        // An empty directory is nobody's work, and a rename would land inside it.
+        not_ours = sh_quote(&format!(
+            "skein: {tree} is not empty and has no .git, so {name}'s checkout was not made: what is \
+             there may be work. Move it somewhere else, then start {name} again"
+        )),
     )
 }
 
@@ -505,6 +522,95 @@ mod tests {
             head("web-named"),
             "feat/x",
             "a named branch is still honoured"
+        );
+    }
+
+    /// **A clone cut off part-way is not a checkout, and the next start makes a whole one**
+    /// (SKEIN-2073). The first `git` makes the directory's `.git`, as git does before it fetches, and
+    /// then kills the shell running the clone, as the clone's time limit does.
+    ///
+    /// What would make it fail: `clone_script` cloning into `tree` itself (the cut-off clone leaves
+    /// `tree/.git`); it not removing what the first try left (the second clone is refused); the
+    /// rename before the checkout is finished (the branch or `origin` is not set); files with no
+    /// `.git` being removed or cloned into (the last).
+    #[test]
+    fn a_clone_cut_off_part_way_never_becomes_the_checkout() {
+        let _g = env_lock();
+        let dir = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_FLEET_ROOT", crate::testutil::fleet_root_beside(&dir));
+        let run = |script: &str, path: &str| {
+            std::process::Command::new("sh")
+                .args(["-c", script])
+                .env("PATH", path)
+                .output()
+                .expect("sh")
+        };
+        let path = std::env::var("PATH").unwrap();
+        let remote = dir.join("remote.git");
+        let made = run(
+            &format!(
+                "set -e; git init --bare -q -b main {r}; cd {r}; \
+                 b=$(echo hello | git hash-object -w --stdin); \
+                 t=$(printf '100644 blob %s\tREADME.md\n' $b | git mktree); \
+                 c=$(git -c user.email=t@example.com -c user.name=t commit-tree $t -m seed); \
+                 git update-ref refs/heads/main $c",
+                r = remote.display()
+            ),
+            &path,
+        );
+        assert!(made.status.success(), "{made:?}");
+        let name = Name::new("web-main").unwrap();
+        let root = PathBuf::from(box_root(&name));
+        let script = |branch: &str| {
+            let remote = remote.to_string_lossy();
+            clone_script(&name, &remote, "main", branch, "git@github.com:o/r.git")
+        };
+
+        let stub = dir.join("stub");
+        std::fs::create_dir_all(&stub).unwrap();
+        let git = stub.join("git");
+        std::fs::write(
+            &git,
+            "#!/bin/sh\nfor into in \"$@\"; do :; done\nmkdir -p \"$into/.git\"\nkill -9 $PPID\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&git, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        let cut = run(&script("feat/x"), &format!("{}:{path}", stub.display()));
+        assert!(!cut.status.success(), "the clone was not cut off: {cut:?}");
+        assert!(
+            root.join("tree.new/.git").exists() || root.join("tree/.git").exists(),
+            "the clone was cut off before it made anything"
+        );
+        assert!(
+            !root.join("tree").exists(),
+            "a clone cut off part-way is the box's checkout"
+        );
+
+        let whole = run(&script("feat/x"), &path);
+        assert!(whole.status.success(), "{whole:?}");
+        let tree = root.join("tree");
+        assert_eq!(
+            std::fs::read_to_string(tree.join("README.md")).unwrap(),
+            "hello\n"
+        );
+        let head = std::fs::read_to_string(tree.join(".git/HEAD")).unwrap();
+        assert_eq!(head.trim(), "ref: refs/heads/feat/x");
+        let config = std::fs::read_to_string(tree.join(".git/config")).unwrap();
+        assert!(config.contains("url = git@github.com:o/r.git"), "{config}");
+        assert!(!root.join("tree.new").exists());
+
+        std::fs::remove_dir_all(tree.join(".git")).unwrap();
+        let kept = run(&script(""), &path);
+        assert!(
+            !kept.status.success()
+                && String::from_utf8_lossy(&kept.stderr).contains("is not empty and has no .git"),
+            "{kept:?}"
+        );
+        assert!(
+            tree.join("README.md").exists(),
+            "files with no .git were removed"
         );
     }
 
