@@ -1629,6 +1629,7 @@ mod tests {
         )]);
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_GITHUB_API", &github.url);
+        env.set("SKEIN_FLEET_ROOT", "/nonexistent/fleet");
         env.set("SKEIN_SOURCE_URL", "https://github.com/acme/skein?x=1.git");
         env.set("SKEIN_SOURCE_REF", "release#2");
 
@@ -1767,6 +1768,7 @@ mod tests {
         let (base, heard) = token_github();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_GITHUB_API", &base);
+        env.set("SKEIN_FLEET_ROOT", "/nonexistent/fleet");
         env.set("SKEIN_SOURCE_URL", "https://github.com/acme/skein.git");
         env.set("SKEIN_SOURCE_REF", "");
 
@@ -1808,6 +1810,7 @@ mod tests {
         let (base, heard) = token_github();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_GITHUB_API", &base);
+        env.set("SKEIN_FLEET_ROOT", "/nonexistent/fleet");
         env.set("SKEIN_SOURCE_URL", "https://github.com/acme/skein.git");
         env.set("SKEIN_SOURCE_REF", "");
 
@@ -1845,6 +1848,7 @@ mod tests {
     fn a_token_ask_that_fails_for_another_reason_is_returned_as_it_came_and_asked_once() {
         let _g = crate::testutil::env_lock();
         let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_FLEET_ROOT", "/nonexistent/fleet");
         env.set("SKEIN_SOURCE_URL", "https://github.com/acme/skein.git");
         env.set("SKEIN_SOURCE_REF", "");
         for (status, body, said) in [
@@ -1900,6 +1904,7 @@ mod tests {
     fn every_wording_get_json_gives_a_401_is_a_refused_token_and_no_other_status_is() {
         let _g = crate::testutil::env_lock();
         let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_FLEET_ROOT", "/nonexistent/fleet");
         env.set("SKEIN_SOURCE_URL", "https://github.com/acme/skein.git");
         env.set("SKEIN_SOURCE_REF", "");
         let mut worded = |status: &'static str, body: &'static str| {

@@ -2801,6 +2801,113 @@ fn the_updates_fetch_sends_no_stored_token_even_when_a_helper_has_one() {
 
 /// **A first install's clone, refused a login, names the address it was given** (SKEIN-1171).
 ///
+/// **The page compares and Update fetches one address and branch, across a sandbox restart**
+/// (SKEIN-2077): an install given a fork and a branch, then a server and an Update whose environment
+/// carries neither, as after a restart, and then an install given another branch of another address.
+///
+/// **What would make it fail:** the page's address or branch read from the environment or the default
+/// rather than what was built; bootstrap fetching the old `origin` when it is given another address,
+/// or not recording the branch.
+#[test]
+fn the_page_and_update_use_the_address_and_branch_last_built() {
+    let _env = env_lock();
+    let root = scratch();
+    let fleet = Install::new(&root);
+    fleet.use_real_git();
+    let git = |dir: &Path, args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(args)
+            .env_clear()
+            .env("PATH", fleet.path())
+            .env("HOME", &root)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    // Two repositories, each with a default branch and another one step on.
+    let source = |name: &str| {
+        let dir = root.join(name);
+        fs::create_dir_all(&dir).unwrap();
+        git(&dir, &["init", "-q", "-b", "trunk"]);
+        fs::write(dir.join(".gitignore"), "target\n").unwrap();
+        git(&dir, &["add", ".gitignore"]);
+        git(&dir, &["commit", "-qm", name]);
+        git(&dir, &["checkout", "-qb", "next"]);
+        git(&dir, &["commit", "-q", "--allow-empty", "-m", "next"]);
+        git(&dir, &["checkout", "-q", "trunk"]);
+        (
+            format!("file://{}", dir.display()),
+            git(&dir, &["rev-parse", "trunk"]),
+            git(&dir, &["rev-parse", "next"]),
+        )
+    };
+    let (fork, fork_trunk, fork_next) = source("fork");
+    let (other, _, other_next) = source("other");
+
+    // Bootstrap as far as the build, with only these two of its variables: `None` is unset.
+    let install = |url: Option<&str>, reference: Option<&str>| {
+        let script = fs::File::open(concat!(env!("CARGO_MANIFEST_DIR"), "/bootstrap.sh"));
+        let mut run = Command::new("bash");
+        run.stdin(script.expect("bootstrap.sh"))
+            .env_clear()
+            .env("PATH", fleet.path())
+            .env("HOME", fleet.root.join("container-home"))
+            .env("SKEIN_FLEET_ROOT", &fleet.fleet_root)
+            .env("SKEIN_HOME", &fleet.home)
+            .env("SKEIN_MEMINFO", fleet.root.join("meminfo"))
+            .env("SKEIN_FLEET_MEMORY", "4g")
+            .env("SKEIN_FLEET_CPUS", "2")
+            .env("SKEIN_CLI_LINK_DIR", fleet.cli_bin())
+            .env("SKEIN_BOOTSTRAP_STOP_AFTER", "build");
+        if let Some(url) = url {
+            run.env("SKEIN_SOURCE_URL", url);
+        }
+        if let Some(reference) = reference {
+            run.env("SKEIN_SOURCE_REF", reference);
+        }
+        let out = run.output().expect("bootstrap.sh ran");
+        assert!(
+            out.status.success(),
+            "the install failed:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        git(&fleet.fleet_root.join(".skein/src"), &["rev-parse", "HEAD"])
+    };
+    // What the page compares with, in a server whose environment names neither.
+    let page = || {
+        let mut pins = env_pins();
+        pins.set("SKEIN_FLEET_ROOT", &fleet.fleet_root);
+        pins.unset("SKEIN_SOURCE_URL");
+        pins.unset("SKEIN_SOURCE_REF");
+        (
+            skein::fleet::skein_source_url(),
+            skein::fleet::skein_source_ref(),
+        )
+    };
+
+    assert_eq!(install(Some(&fork), Some("next")), fork_next);
+    assert_eq!(
+        page(),
+        (fork.clone(), "next".to_string()),
+        "the page compares with something else than the install built"
+    );
+    // Update passes both on, as the page has them, and a run by hand names neither.
+    let (url, reference) = page();
+    assert_eq!(install(Some(&url), Some(&reference)), fork_next);
+    assert_eq!(install(None, None), fork_next);
+
+    // Another address given to an installed skein is the one fetched, and the page follows.
+    assert_eq!(install(Some(&other), None), other_next);
+    assert_eq!(page(), (other.clone(), "next".to_string()));
+    // The remote's default is a choice too, and is kept.
+    assert_eq!(install(Some(&fork), Some("")), fork_trunk);
+    assert_eq!(page(), (fork, String::new()));
+}
+
 /// With no checkout yet, bootstrap clones `$SKEIN_SOURCE_URL` rather than fetching `origin`, and
 /// the sentence names that address.
 ///

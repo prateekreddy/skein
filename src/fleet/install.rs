@@ -379,10 +379,23 @@ pub fn server_sandbox_port() -> u16 {
 /// story is "download one file, run one sbx command" and a default that needs a credential is not
 /// that. `$SKEIN_SOURCE_URL` overrides — a fork, or a private mirror the sandbox has been given an
 /// `sbx secret` for.
+///
+/// **The one the installed skein was built from, where there is a checkout to say**: its `origin`,
+/// which `bootstrap.sh` sets. The variable was the install's, and a server started again by the
+/// sandbox does not have it, so the page then compared with the public repository while Update
+/// fetched the checkout's (SKEIN-2077).
 pub fn skein_source_url() -> String {
-    std::env::var("SKEIN_SOURCE_URL")
+    let built_from = std::process::Command::new("git")
+        .args(["-C", &skein_source_path(), "config", "--local"])
+        .args(["--get", "remote.origin.url"])
+        .output()
         .ok()
-        .filter(|v| !v.trim().is_empty())
+        .filter(|out| out.status.success())
+        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string());
+    built_from
+        .into_iter()
+        .chain(std::env::var("SKEIN_SOURCE_URL").ok())
+        .find(|v| !v.trim().is_empty())
         .unwrap_or_else(|| "https://github.com/prateekreddy/skein.git".to_string())
 }
 
@@ -394,9 +407,13 @@ pub fn skein_source_url() -> String {
 /// `main`: the documented install 404ed fetching the bootstrap and then failed the clone
 /// (SKEIN-461). A default branch is also not skein's to choose — it is a property of whatever
 /// remote [`skein_source_url`] points at, including a fork.
+///
+/// The one last built, which `bootstrap.sh` records in `source-ref`, for the reason
+/// [`skein_source_url`] gives; the variable where nothing is recorded.
 pub fn skein_source_ref() -> String {
-    std::env::var("SKEIN_SOURCE_REF")
+    std::fs::read_to_string(format!("{}/.skein/source-ref", fleet_root()))
         .ok()
+        .or_else(|| std::env::var("SKEIN_SOURCE_REF").ok())
         .map(|v| v.trim().to_string())
         .unwrap_or_default()
 }
@@ -2284,7 +2301,9 @@ mod tests {
     #[test]
     fn no_branch_name_is_hardcoded_in_the_install() {
         let _env = env_lock();
-        std::env::remove_var("SKEIN_SOURCE_REF");
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_FLEET_ROOT", "/nonexistent/fleet")
+            .unset("SKEIN_SOURCE_REF");
         assert_eq!(
             skein_source_ref(),
             "",

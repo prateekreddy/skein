@@ -841,12 +841,27 @@ source_git() {
 }
 net_tries_left=0
 
+# Which address and which branch: the ones this run was given, and for one it was not given, the
+# last one built. The checkout's `origin` is the record of the address, and `source-ref` of the
+# branch, tag or sha, empty for the remote's default; `fleet::skein_source_url` and
+# `fleet::skein_source_ref` read the same two, so the Update page compares what Update fetches,
+# whatever environment the server was started in. A variable set to nothing is a choice for the
+# branch, the remote's default, and none for the address.
+source_ref="$skein_dir/source-ref"
 if [ -d "$src/.git" ]; then
+  if [ -z "${SKEIN_SOURCE_URL:-}" ]; then
+    built_from=$(git -C "$src" config --get remote.origin.url 2>/dev/null || true)
+    [ -z "$built_from" ] || url=$built_from
+  fi
+  if [ -z "${SKEIN_SOURCE_REF+given}" ] && [ -f "$source_ref" ]; then
+    IFS= read -r ref < "$source_ref" || true
+  fi
   say "fetching ${ref:-the default branch}"
   # `HEAD` is a ref the remote always has, and it is the same thing a bare clone would take.
-  source_git "$(git -C "$src" remote get-url origin 2>/dev/null || printf '%s' "$url")" \
-    -C "$src" fetch --depth 1 origin "${ref:-HEAD}"
+  source_git "$url" -C "$src" fetch --depth 1 "$url" "${ref:-HEAD}"
   git -C "$src" checkout -f FETCH_HEAD
+  # After the fetch, so an address that does not answer is not what the next run asks.
+  git -C "$src" config remote.origin.url "$url"
 else
   say "cloning $url at ${ref:-the default branch}"
   if [ -n "$ref" ]; then
@@ -855,6 +870,11 @@ else
     source_git "$url" clone --depth 1 "$url" "$src"
   fi
 fi
+printf '%s\n' "$ref" > "$source_ref.new"
+mv "$source_ref.new" "$source_ref"
+# The record speaks from here on. A server started below would otherwise carry this run's values
+# for as long as it runs, past a later run given others.
+unset SKEIN_SOURCE_URL SKEIN_SOURCE_REF
 
 # ---- the Rust the source asks for ---------------------------------------------------------------
 
