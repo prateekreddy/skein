@@ -98,12 +98,6 @@ pub struct HealthCheck {
     pub read_at: Option<String>,
 }
 
-/// What clears a fault, indented under the line that names it, and what leaving it costs.
-pub fn way_out(fix: &str, if_declined: &str) -> String {
-    let pad = " ".repeat(14);
-    format!("\x1b[2m{pad}→ {fix}\x1b[0m\n\x1b[2m{pad}  if you don't: {if_declined}\x1b[0m")
-}
-
 impl HealthCheck {
     pub fn satisfied(detail: impl Into<String>) -> HealthCheck {
         HealthCheck {
@@ -193,9 +187,12 @@ impl HealthCheck {
             Level::Unknown => "\x1b[33m!",
         };
         let said = format!("{mark}\x1b[0m {label:<13} {}", self.detail);
-        match self.fix.is_empty() {
+        let (fix, cost, pad) = (&self.fix, &self.if_declined, " ".repeat(14));
+        match fix.is_empty() {
             true => said,
-            false => format!("{said}\n{}", way_out(&self.fix, &self.if_declined)),
+            false => format!(
+                "{said}\n\x1b[2m{pad}→ {fix}\x1b[0m\n\x1b[2m{pad}  if you don't: {cost}\x1b[0m"
+            ),
         }
     }
 

@@ -37,14 +37,16 @@ pub struct Look {
 }
 
 /// One check: what the report calls it, and where it is said.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct Answer {
     /// Its place on the page. The first counted fault is the banner's headline.
+    #[serde(skip)]
     pub place: u8,
     /// The name the report carries it under.
     pub key: &'static str,
-    /// What a person reads.
+    /// What a person reads, on every surface (SKEIN-1186).
     pub label: &'static str,
+    #[serde(skip)]
     pub banner: OnBanner,
 }
 
@@ -226,11 +228,10 @@ pub fn all_checks() -> Vec<&'static Answer> {
 struct Last {
     /// When the look began.
     at: DateTime<Utc>,
-    /// What each check answered, or why the look fell over.
-    checks: Result<Vec<HealthCheck>, String>,
+    /// What it found, or why it fell over.
+    found: Result<Found, String>,
     /// What the last look that finished found beside its checks.
     boxes: Option<BoxesSaid>,
-    again: Option<Duration>,
 }
 
 /// The last result of every look that has ended.
@@ -256,25 +257,20 @@ impl Kept {
     /// Look, and keep what was found; an `Err` is a look that fell over.
     pub(super) fn run(&self, look: &Look) -> Result<(), String> {
         let at = Utc::now();
-        let got = std::panic::catch_unwind(|| {
+        let found = std::panic::catch_unwind(|| {
             let found = (look.look)();
             assert_eq!(found.checks.len(), look.answers.len(), "{}", look.name);
             found
         })
         .map_err(|panic| crate::util::panic_said(&*panic));
+        let ended = found.as_ref().map(|_| ()).map_err(String::clone);
         let mut kept = self.lock();
         let was = kept.remove(look.name);
-        let (checks, boxes, again) = match got {
-            Ok(found) => (Ok(found.checks), found.boxes, found.again),
-            Err(why) => (Err(why), None, None),
+        let boxes = match &found {
+            Ok(found) => found.boxes.clone(),
+            Err(_) => was.as_ref().and_then(|w| w.boxes.clone()),
         };
-        let ended = checks.as_ref().map(|_| ()).map_err(String::clone);
-        let now = Last {
-            at,
-            checks,
-            boxes: boxes.or_else(|| was.as_ref().and_then(|w| w.boxes.clone())),
-            again,
-        };
+        let now = Last { at, found, boxes };
         if was.as_ref().map(Last::in_the_inbox) != Some(now.in_the_inbox()) {
             MOVES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         }
@@ -300,11 +296,10 @@ impl Kept {
 impl Last {
     /// What the Inbox says of it: its faults, and the logins it found.
     fn in_the_inbox(&self) -> (Vec<String>, Option<BoxesSaid>) {
-        let faults = self.checks.iter().flatten().filter(|c| c.is_fault());
-        (
-            faults.map(|c| format!("{c:?}")).collect(),
-            self.boxes.clone(),
-        )
+        let checks = self.found.iter().flat_map(|f| &f.checks);
+        let faults = checks.filter(|c| c.is_fault());
+        let faults = faults.map(|c| format!("{c:?}")).collect();
+        (faults, self.boxes.clone())
     }
 }
 
@@ -318,8 +313,8 @@ fn reads(look: &Look, last: Option<&Last>, now: DateTime<Utc>) -> Vec<HealthChec
                 .into(),
         );
     };
-    let mut checks = match &last.checks {
-        Ok(checks) => checks.clone(),
+    let mut checks = match &last.found {
+        Ok(found) => found.checks.clone(),
         Err(why) => unread(format!(
             "the check itself failed: {why}. What it stopped on is in the server's log, {log}; \
              skein checks again by itself, and the first check that gets through replaces this, \
@@ -412,8 +407,9 @@ impl crate::reconcile::Reconciler for Watch {
         self.0.keeps
     }
     fn every(&self) -> Duration {
-        let again = self.1.lock().get(self.0.name).and_then(|last| last.again);
-        again.unwrap_or(self.0.every)
+        let kept = self.1.lock();
+        let found = kept.get(self.0.name).and_then(|l| l.found.as_ref().ok());
+        found.and_then(|f| f.again).unwrap_or(self.0.every)
     }
     fn first(&self) -> Duration {
         Duration::ZERO

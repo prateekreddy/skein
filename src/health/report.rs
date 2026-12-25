@@ -12,33 +12,20 @@ pub enum OnBanner {
     /// the report serves in `labels`.
     Counted,
     /// A fault here is *reported* — the diagnostics pane, the work queue, and the banner's own
-    /// list once it is up for some other reason — but never raises the banner on its own. The
-    /// string is why, in one line, and it is the whole point of this variant: an exclusion states
-    /// itself here instead of being achieved by absence from a list somewhere else.
+    /// list once it is up for some other reason — but never raises the banner on its own, for the
+    /// reason given.
     ///
     /// A check that goes red for somebody else's reason teaches people to read past the banner,
     /// and the next red is read past too (SKEIN-913) — so this is a real half, not a waiting room.
     NotCounted(&'static str),
 }
 
-/// Why `warden` is [`OnBanner::NotCounted`]: the warden is optional
-/// (`docs/decisions/warden-audits-and-observes.md`), and a fleet without one is a supported state rather
-/// than a broken one — every privileged host act it would perform is shown to the person as the
-/// line to run instead.
+/// Why `warden` is [`OnBanner::NotCounted`].
 pub(super) const WARDEN_IS_OPTIONAL: &str =
     "the warden is optional (docs/decisions/warden-audits-and-observes.md): \
      without one, skein shows the person the command a warden would have run, so its absence is \
      not a fault the fleet has — and a banner that is red for a state somebody chose teaches them \
      to read past the next one (SKEIN-913)";
-
-/// A check's wire name and its one label, as the report serves them in `labels`: what the banner, the
-/// page, `skein doctor` and the Inbox call it (SKEIN-1186).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-pub struct CheckLabel {
-    /// The name the report carries the check under.
-    pub key: &'static str,
-    pub label: &'static str,
-}
 
 /// Each check as the report carries it, in [`LOOKS`]' order: on the wire, one key each.
 #[derive(Debug, Clone, Default)]
@@ -86,12 +73,7 @@ impl HealthReport {
                 .filter(|a| a.banner == OnBanner::Counted)
                 .map(|a| a.key)
                 .collect(),
-            labels: all()
-                .map(|a| CheckLabel {
-                    key: a.key,
-                    label: a.label,
-                })
-                .collect(),
+            labels: all().collect(),
             build: BUILD_REVISION,
             checks,
             boxes,
@@ -120,15 +102,15 @@ pub struct HealthReport {
     /// `ok` says whether the banner is up, and this which checks can be the reason (SKEIN-1013).
     pub counted: Vec<&'static str>,
     /// Every check's key and the one label a person reads for it.
-    pub labels: Vec<CheckLabel>,
+    pub labels: Vec<&'static Answer>,
     /// Which build is answering: [`BUILD_REVISION`]. On the report because /api/health is the one
     /// surface every deployment serves — the cockpit, curl, and a box all reach it — so it is where
     /// "is the fix deployed" gets answered without grepping HTML for marker strings.
     pub build: &'static str,
     #[serde(flatten)]
     pub checks: Checks,
-    #[serde(flatten)]
     /// Absent until the boxes have been looked at once: no login is said to be missing before then.
+    #[serde(flatten)]
     pub boxes: Option<BoxesSaid>,
     /// Running containers and cgroups that no box owns, as the Settings → Diagnostics row draws
     /// them ([`crate::fleet::unowned_row`]).
@@ -254,9 +236,9 @@ pub(super) fn look_at_the_boxes() -> Found {
     // Mac has, and 15975 does not read as "about sixteen gigabytes" at a glance.
     let gib = |mib: u64| format!("{:.1}G", mib as f64 / 1024.0);
     // Every box shares one sandbox, so there is always a division to report.
-    // How the memory is divided, and whether the division is actually being *hit*. A plan is a claim about what should happen; the kernel's counters are
-    // what did. The fleet had been throttling ninety thousand times an hour and the only place that
-    // showed was a file nobody read.
+    // How the memory is divided, and whether the division is actually being *hit*. A plan is a
+    // claim about what should happen; the kernel's counters are what did. The fleet had been
+    // throttling ninety thousand times an hour and the only place that showed was a file nobody read.
     let squeeze = crate::fleet::pressure();
     let lost_to_oom =
         crate::resource_signal::oom_sentence(&crate::resource_signal::boxes_lost_to_oom(

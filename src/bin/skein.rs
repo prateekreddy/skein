@@ -1480,24 +1480,23 @@ fn cmd_doctor() -> Result<(), String> {
     // there by the start from the `limits.state` the launcher leaves in the box's host state
     // directory (`fleet::ceiling_said`).
     {
+        use skein::health::HealthCheck;
         let uncapped = skein::health::uncapped_boxes();
-        if uncapped.is_empty() {
-            println!("{OK} box ceilings  {DIM}every running box is inside the fleet's{RESET}");
-        } else {
-            println!(
-                "{BAD} box ceilings  {} running outside the fleet's ceiling: {}",
-                match uncapped.len() {
-                    1 => "one box is".to_string(),
-                    n => format!("{n} boxes are"),
-                },
-                uncapped.join(", ")
-            );
-            way_out(
+        let outside = |boxes: &str| {
+            let names = uncapped.join(", ");
+            HealthCheck::unsatisfied(
+                format!("{boxes} running outside the fleet's ceiling: {names}"),
                 "`skein restart <box>` puts it under the current plan",
                 "a runaway build in any of these can use all the memory the boxes share and get \
                  processes in every other box killed, until each is restarted",
-            );
-        }
+            )
+        };
+        let check = match uncapped.len() {
+            0 => HealthCheck::satisfied("every running box is inside the fleet's"),
+            1 => outside("one box is"),
+            n => outside(&format!("{n} boxes are")),
+        };
+        println!("{}", check.printed("box ceilings"));
     }
 
     // Which boxes can signal skein and every other box (SKEIN-1901). Beside the ceilings because
@@ -1857,13 +1856,6 @@ fn cmd_doctor() -> Result<(), String> {
         "\n{DIM}host notes:{RESET}\n  {DIM}· runtimes: {runtimes}; each uses its native resume command and its own tmux session.\n  · jq and tmux are required managed-box dependencies; creation fails if either cannot be installed.\n  · a box reaches GitHub over HTTPS with its repository's identity's token, and none when the\n    repository has no identity. skein speaks only HTTPS to git hosts: it uses no key and no\n    ssh-agent, and sets none up for a box.{RESET}"
     );
     Ok(())
-}
-
-/// The way out under a doctor line, and what leaving it costs (SKEIN-452, SKEIN-1839): every
-/// command skein proposes says what happens if the person does not run it. Both are arguments, so
-/// a line cannot offer the first without saying the second.
-fn way_out(fix: &str, if_declined: &str) {
-    println!("{}", skein::health::way_out(fix, if_declined));
 }
 
 /// The informational mark: a fact `skein doctor` states that asks nothing of anybody.
