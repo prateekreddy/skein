@@ -107,7 +107,7 @@ const NODE_SUITES: [&str; 8] = [
 ];
 
 /// Needs Playwright's chromium as well.
-const BROWSER_SUITES: [&str; 44] = [
+const BROWSER_SUITES: &[&str] = &[
     // A file attached from a box's page reaching the agent's PTY through a real upload into a real
     // namespace: the path as a paste with no Enter, a dropped terminal never told "attached" until
     // its reconnection takes it, and a box that stops confirming refused in the budget with the page
@@ -904,7 +904,7 @@ fn the_cockpit_suites_that_drive_a_browser_pass_or_report_that_they_were_skipped
             BROWSER_SUITES.join(", ")
         ));
     }
-    let Some(broken) = run_all(&BROWSER_SUITES) else {
+    let Some(broken) = run_all(BROWSER_SUITES) else {
         return skip("no node on this machine, so the browser suites cannot be run");
     };
     assert!(
